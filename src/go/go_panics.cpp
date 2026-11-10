@@ -591,7 +591,7 @@ void go_convertert::convert_defer(const irept &stmt, code_blockt &dest)
     object.get("kind") == "builtin"
       ? saved_builtin_call(call, thunk_id, location, prefix)
       : saved_call(call, thunk_id, location, prefix);
-  if(deferred.is_nil())
+  if(dropped(deferred))
     return;
 
   for(auto &statement : prefix.statements())
@@ -825,7 +825,7 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
     object.get("kind") == "builtin"
       ? saved_builtin_call(call, thunk_id, location, prefix)
       : saved_call(call, thunk_id, location, prefix);
-  if(function.is_nil())
+  if(dropped(function))
     return;
   // The thread calls the generated function directly (rather than through
   // the function value), so that it is the only function called there.

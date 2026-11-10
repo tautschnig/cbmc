@@ -827,7 +827,7 @@ void go_convertert::finish_nondet_interfaces()
           continue;
         code_blockt choice;
         const exprt value = nondet_value(type, location, choice, depth + 1);
-        if(value.is_nil())
+        if(dropped(value))
           continue;
         choice.add(code_frontend_returnt{
           typecast_exprt::conditional_cast(box(value, location), iface_type)});
@@ -882,7 +882,7 @@ void go_convertert::convert_entry()
       return;
     }
     const exprt value = nondet_value(parameter.type(), location, body);
-    if(value.is_nil())
+    if(dropped(value))
       return;
     arguments.push_back(evaluate_once(value, location, body));
   }
@@ -1480,7 +1480,7 @@ void go_convertert::convert_clear(const irept &call, code_blockt &dest)
   // the zero value of T". "If the map or slice is nil, clear is a no-op."
   const source_locationt location = location_of(call);
   exprt s = convert_expr(go_list(call, "Args").front());
-  if(s.is_nil())
+  if(dropped(s))
     return;
   if(is_go_map(s.type()))
   {

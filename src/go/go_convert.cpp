@@ -257,6 +257,27 @@ void go_convertert::unsupported(
   error_found = true;
 }
 
+bool go_convertert::dropped(const exprt &value)
+{
+  if(!value.is_nil())
+    return false;
+  const bool reported = error_found || (unsupported_in_body != nullptr &&
+                                        !unsupported_in_body->empty());
+  if(!reported)
+  {
+    unsupported(
+      statement_location,
+      "an expression that the front-end failed to convert (internal "
+      "error)");
+  }
+  return true;
+}
+
+bool go_convertert::dropped(const typet &type)
+{
+  return type.is_nil() && dropped(nil_exprt{});
+}
+
 typet go_convertert::convert_type(const irep_idt &index, const irept &where)
 {
   typet type = type_converter(index);
@@ -878,6 +899,52 @@ static struct_typet environment_type(
   return struct_typet{std::move(components)};
 }
 
+/// Whether \p code (converted code or an expression) has a nil expression
+/// where it needs a value: an operand of an expression, either side of an
+/// assignment, the function or an argument of a call, or the expression of
+/// an expression statement. The converter returns nil for constructs that
+/// it has reported as unsupported; a nil that it has not reported would be
+/// dropped silently.
+/// \param code: the code to search
+/// \param [in,out] location: the location of the innermost enclosing
+///   expression that has one, if found
+static bool has_unreported_nil(const exprt &code, source_locationt &location)
+{
+  if(code.source_location().is_not_nil())
+    location = code.source_location();
+  bool value_operands = code.id() != ID_code;
+  if(code.id() == ID_code)
+  {
+    const irep_idt &statement = to_code(code).get_statement();
+    value_operands = statement == ID_assign || statement == ID_expression;
+    // A call is (lhs, function, arguments); a nil lhs discards the result.
+    if(statement == ID_function_call && code.operands().size() == 3)
+    {
+      if(code.operands()[1].is_nil())
+        return true;
+      for(const auto &argument : code.operands()[2].operands())
+      {
+        if(argument.is_nil())
+          return true;
+      }
+    }
+  }
+  const source_locationt enclosing = location;
+  for(const auto &op : code.operands())
+  {
+    if(op.is_nil())
+    {
+      if(value_operands)
+        return true;
+      continue;
+    }
+    if(has_unreported_nil(op, location))
+      return true;
+    location = enclosing;
+  }
+  return false;
+}
+
 void go_convertert::convert_function_body(const irept &decl)
 {
   const irept &name = go_field(decl, "Name");
@@ -905,6 +972,16 @@ void go_convertert::convert_function_body(const irept &decl)
       parse_tree.object(object_id).get("type"),
       go_field(decl, "Body"),
       location);
+    source_locationt nil_location = location;
+    if(
+      messages.empty() &&
+      has_unreported_nil(symbol_table.lookup_ref(function).value, nil_location))
+    {
+      unsupported(
+        nil_location,
+        "an expression that the front-end failed to convert (internal "
+        "error)");
+    }
     unsupported_in_body = nullptr;
   }
   if(messages.empty())
@@ -1037,7 +1114,7 @@ void go_convertert::convert_function(
           convert_type(parse_tree.object(id).get("type"), body_node));
     }
     for(const auto &type : types)
-      if(type.is_nil())
+      if(dropped(type))
         return;
     const struct_typet env_type = environment_type(captured, types);
     const exprt env_param{symbol_exprt{
@@ -1075,7 +1152,7 @@ void go_convertert::convert_function(
     if(result_object.empty())
       continue;
     typet type = convert_type(result.get("type"), body_node);
-    if(type.is_nil())
+    if(dropped(type))
       return;
     const exprt var = declare_local(result_object, type, location, body);
     state.named_results.push_back(var);
@@ -1134,7 +1211,17 @@ void go_convertert::convert_package_init(
       break;
     }
     if(rhs.is_nil())
-      continue;
+    {
+      // Not reported as unsupported: an internal error, which must not
+      // drop the initialisation silently.
+      source_locationt location = location_of(init.rhs);
+      location.set_function(init_id);
+      body.append(unsupported_body(
+        location,
+        "Go front-end: an expression that the front-end failed to convert "
+        "(internal error) is not supported yet"));
+      break;
+    }
     // var a, b = f() initialises several variables from one call.
     std::vector<exprt> values{rhs};
     if(init.lhs.size() > 1)
@@ -1324,6 +1411,7 @@ code_blockt go_convertert::convert_block(const irept &block)
 
 void go_convertert::convert_statement(const irept &stmt, code_blockt &dest)
 {
+  statement_location = location_of(stmt);
   const irep_idt &kind = stmt.id();
   if(kind == "BlockStmt")
     dest.add(convert_block(stmt));
@@ -1502,7 +1590,7 @@ void go_convertert::convert_decl_stmt(const irept &stmt, code_blockt &dest)
       const irept &name = names[i];
       const irept &object = parse_tree.object(name.get("_obj"));
       typet type = convert_type(object.get("type"), name);
-      if(type.is_nil())
+      if(dropped(type))
         continue;
       if(name.get("Name") == "_")
       {
@@ -1516,7 +1604,7 @@ void go_convertert::convert_decl_stmt(const irept &stmt, code_blockt &dest)
       exprt value = values.empty()
                       ? *zero_initializer(type, location_of(name), ns)
                       : assign_cast(initialisers[i], type);
-      if(value.is_nil())
+      if(dropped(value))
         continue;
       code_frontend_assignt assign{sym, value};
       assign.add_source_location() = location_of(name);
@@ -1551,7 +1639,7 @@ void go_convertert::convert_assign(const irept &stmt, code_blockt &dest)
     access_partst parts;
     exprt target = convert_access(lhs.front(), parts);
     exprt y = convert_expr(rhs.front());
-    if(target.is_nil() || y.is_nil())
+    if(dropped(target) || dropped(y))
       return;
     for(auto &code : parts.operands.statements())
       dest.add(std::move(code));
@@ -1565,7 +1653,7 @@ void go_convertert::convert_assign(const irept &stmt, code_blockt &dest)
       rhs.front(),
       target.type(),
       location);
-    if(value.is_nil())
+    if(dropped(value))
       return;
     code_frontend_assignt assign{target, value};
     assign.add_source_location() = location;
@@ -1601,7 +1689,7 @@ void go_convertert::convert_assign(const irept &stmt, code_blockt &dest)
       // the entry is set in phase 2.
       exprt map = access_operand(go_field(target, "X"), parts);
       exprt key = access_operand(go_field(target, "Index"), parts);
-      if(map.is_nil() || key.is_nil())
+      if(dropped(map) || dropped(key))
         return;
       map = evaluate_once(map, location, parts.operands);
       key = evaluate_once(
@@ -1630,7 +1718,7 @@ void go_convertert::convert_assign(const irept &stmt, code_blockt &dest)
   for(const auto &value : rhs)
     values.push_back(convert_expr(value));
   for(const auto &value : values)
-    if(value.is_nil())
+    if(dropped(value))
       return;
   if(lhs.size() != rhs.size())
   {
@@ -1687,11 +1775,11 @@ void go_convertert::convert_assign(const irept &stmt, code_blockt &dest)
       // others (redeclared) are just assigned.
       const irept &object = parse_tree.object(target.get("_obj"));
       typet type = convert_type(object.get("type"), target);
-      if(type.is_nil())
+      if(dropped(type))
         continue;
       lvalue = declare_local(target.get("_obj"), type, location, dest);
     }
-    if(lvalue.is_nil())
+    if(dropped(lvalue))
       continue;
     code_frontend_assignt assign{lvalue, assign_cast(values[i], lvalue.type())};
     assign.add_source_location() = location;
@@ -1711,7 +1799,7 @@ void go_convertert::convert_map_update(
   const source_locationt location = location_of(stmt);
   exprt map = convert_expr(go_field(target, "X"));
   exprt key = convert_expr(go_field(target, "Index"));
-  if(map.is_nil() || key.is_nil())
+  if(dropped(map) || dropped(key))
     return;
   map = evaluate_once(map, location, dest);
   const struct_typet &header =
@@ -1731,11 +1819,11 @@ void go_convertert::convert_map_update(
       dereference_exprt{plus_exprt{vals, found}},
       *zero_initializer(element, location, ns)}});
   exprt y = y_node.is_nil() ? from_integer(1, element) : convert_expr(y_node);
-  if(y.is_nil())
+  if(dropped(y))
     return;
   exprt value = convert_arithmetic(
     op, old, y, y_node.is_nil() ? stmt : y_node, element, location);
-  if(value.is_nil())
+  if(dropped(value))
     return;
   map_insert(map, key, evaluate_once(value, location, dest), stmt, dest);
 }
@@ -1755,7 +1843,7 @@ void go_convertert::convert_inc_dec(const irept &stmt, code_blockt &dest)
   // overflow, Go1.27 §Integer_overflow), evaluating x once.
   access_partst parts;
   exprt target = convert_access(go_field(stmt, "X"), parts);
-  if(target.is_nil())
+  if(dropped(target))
     return;
   for(auto &code : parts.operands.statements())
     dest.add(std::move(code));
@@ -1769,7 +1857,7 @@ void go_convertert::convert_inc_dec(const irept &stmt, code_blockt &dest)
     stmt,
     target.type(),
     location_of(stmt));
-  if(value.is_nil())
+  if(dropped(value))
     return;
   code_frontend_assignt assign{target, value};
   assign.add_source_location() = location_of(stmt);
@@ -1798,7 +1886,7 @@ void go_convertert::convert_if(const irept &stmt, code_blockt &dest)
   }
   else if(else_node.is_not_nil())
     else_code = convert_block(else_node);
-  if(cond.is_nil())
+  if(dropped(cond))
     return;
   code_ifthenelset ite{cond, std::move(then_block)};
   if(else_code.get_statement() != ID_nil)
@@ -1950,7 +2038,7 @@ void go_convertert::convert_spin_wait(const irept &stmt, code_blockt &dest)
   code_blockt scope;
 
   exprt first = convert_expr(cond_node);
-  if(first.is_nil())
+  if(dropped(first))
     return;
   code_blockt iteration;
   code_ifthenelset ends{not_exprt{as_condition(first)}, code_gotot{done}};
@@ -1965,7 +2053,7 @@ void go_convertert::convert_spin_wait(const irept &stmt, code_blockt &dest)
   scope.add(std::move(maybe));
 
   exprt last = convert_expr(cond_node);
-  if(last.is_nil())
+  if(dropped(last))
     return;
   const symbol_exprt continues = new_temporary(bool_typet{}, location, scope);
   scope.add(code_frontend_assignt{continues, as_condition(last)});
@@ -2040,7 +2128,7 @@ void go_convertert::convert_for(
     {label_object, true, prefix + "break", prefix + "continue"});
   code_blockt body = convert_block(go_field(stmt, "Body"));
   state.jump_targets.pop_back();
-  if(cond.is_nil())
+  if(dropped(cond))
     return;
   if(!label_object.empty())
     body.add(code_labelt{prefix + "continue", code_skipt{}});
@@ -2086,21 +2174,21 @@ void go_convertert::convert_range(
   if(k == "map")
   {
     exprt map = convert_expr(x_node);
-    if(map.is_nil())
+    if(dropped(map))
       return;
     return convert_map_range(stmt, map, dest, label_object);
   }
   if(k == "chan")
   {
     exprt chan = convert_expr(x_node);
-    if(chan.is_nil())
+    if(dropped(chan))
       return;
     return convert_chan_range(stmt, chan, dest, label_object);
   }
   if(k == "signature")
   {
     exprt function = convert_expr(x_node);
-    if(function.is_nil())
+    if(dropped(function))
       return;
     return convert_range_func(stmt, function, dest, label_object);
   }
@@ -2122,7 +2210,7 @@ void go_convertert::convert_range(
     // the number of iterations is 0" (its length is 0).
     index_type = signedbv_typet{config.go.int_width};
     exprt value = convert_expr(x_node);
-    if(value.is_nil())
+    if(dropped(value))
       return;
     value = assign_cast(value, convert_type(x_node.get("_t"), x_node));
     symbol_exprt tmp = new_temporary(value.type(), location, scope);
@@ -2137,10 +2225,10 @@ void go_convertert::convert_range(
         ? key_node
         : x_node;
     index_type = expr_type(type_source);
-    if(index_type.is_nil())
+    if(dropped(index_type))
       return;
     exprt n = convert_expr(x_node);
-    if(n.is_nil())
+    if(dropped(n))
       return;
     n = assign_cast(n, index_type);
     if(!n.is_constant())
@@ -2162,7 +2250,7 @@ void go_convertert::convert_range(
     if(has_value || contains_call(x_node))
     {
       exprt value = convert_expr(x_node);
-      if(value.is_nil())
+      if(dropped(value))
         return;
       symbol_exprt tmp = new_temporary(value.type(), location, scope);
       scope.add(code_frontend_assignt{tmp, value});
@@ -2215,7 +2303,7 @@ void go_convertert::convert_range(
     {
       typet type =
         convert_type(parse_tree.object(node.get("_obj")).get("type"), node);
-      if(type.is_nil())
+      if(dropped(type))
         return;
       target = declare_local(node.get("_obj"), type, location_of(node), body);
     }
@@ -2223,7 +2311,7 @@ void go_convertert::convert_range(
     {
       access_partst parts;
       target = convert_access(node, parts);
-      if(target.is_nil())
+      if(dropped(target))
         return;
       for(auto &code : parts.operands.statements())
         body.add(std::move(code));
@@ -2328,7 +2416,7 @@ void go_convertert::convert_switch(
   if(tag_node.is_not_nil())
   {
     exprt value = convert_expr(tag_node);
-    if(value.is_nil())
+    if(dropped(value))
       return;
     symbol_exprt tmp = new_temporary(value.type(), location, scope);
     scope.add(code_frontend_assignt{tmp, value});
@@ -2353,11 +2441,11 @@ void go_convertert::convert_switch(
     for(const auto &case_node : cases)
     {
       exprt value = convert_expr(case_node);
-      if(value.is_nil())
+      if(dropped(value))
         continue;
       exprt condition =
         tag.is_nil() ? value : convert_comparison("==", value, tag, case_node);
-      if(condition.is_nil())
+      if(dropped(condition))
         continue;
       code_ifthenelset dispatch{
         as_condition(condition), code_gotot{clause_label(i)}};
@@ -2419,7 +2507,7 @@ void go_convertert::convert_return(const irept &stmt, code_blockt &dest)
     for(const auto &result : results)
       values.push_back(convert_expr(result));
     for(const auto &value : values)
-      if(value.is_nil())
+      if(dropped(value))
         return;
     if(results.size() == 1 && is_tuple(values.front().type()))
       values = unpack(values.front(), location, dest);
@@ -2518,7 +2606,7 @@ void go_convertert::convert_expr_stmt(const irept &stmt, code_blockt &dest)
   if(x.id() == "CallExpr" && convert_intrinsic_call(x, dest))
     return;
   exprt value = convert_expr(x);
-  if(value.is_nil())
+  if(dropped(value))
     return;
   code_expressiont code{value};
   code.add_source_location() = location_of(stmt);

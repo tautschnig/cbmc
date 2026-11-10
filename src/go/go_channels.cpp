@@ -476,7 +476,7 @@ void go_convertert::convert_send(const irept &stmt, code_blockt &dest)
   const source_locationt location = location_of(stmt);
   exprt chan = convert_expr(go_field(stmt, "Chan"));
   exprt value = convert_expr(go_field(stmt, "Value"));
-  if(chan.is_nil() || value.is_nil())
+  if(dropped(chan) || dropped(value))
     return;
   chan = evaluate_once(chan, location, dest);
   const typet element = to_pointer_type(field(chan, "buf").type()).base_type();
@@ -488,7 +488,7 @@ void go_convertert::convert_close(const irept &call, code_blockt &dest)
 {
   const source_locationt location = location_of(call);
   exprt chan = convert_expr(go_list(call, "Args").front());
-  if(chan.is_nil())
+  if(dropped(chan))
     return;
   close_channel(evaluate_once(chan, location, dest), location, dest);
 }
@@ -594,7 +594,7 @@ void go_convertert::convert_chan_range(
     {
       typet type =
         convert_type(parse_tree.object(key.get("_obj")).get("type"), key);
-      if(type.is_nil())
+      if(dropped(type))
         return;
       target = declare_local(key.get("_obj"), type, location_of(key), body);
     }
@@ -602,7 +602,7 @@ void go_convertert::convert_chan_range(
     {
       access_partst parts;
       target = convert_access(key, parts);
-      if(target.is_nil())
+      if(dropped(target))
         return;
       for(auto &code : parts.operands.statements())
         body.add(std::move(code));
@@ -677,7 +677,7 @@ void go_convertert::convert_select(
       c.is_send = true;
       exprt chan = convert_expr(go_field(comm, "Chan"));
       exprt value = convert_expr(go_field(comm, "Value"));
-      if(chan.is_nil() || value.is_nil())
+      if(dropped(chan) || dropped(value))
         return;
       c.chan = evaluate_once(chan, location, scope);
       const typet element =
@@ -694,7 +694,7 @@ void go_convertert::convert_select(
       while(recv->id() == "ParenExpr")
         recv = &go_field(*recv, "X");
       exprt chan = convert_expr(go_field(*recv, "X"));
-      if(chan.is_nil())
+      if(dropped(chan))
         return;
       c.chan = evaluate_once(chan, location, scope);
       const typet element =
@@ -865,7 +865,7 @@ void go_convertert::convert_select(
               typet type = convert_type(
                 parse_tree.object(target_node.get("_obj")).get("type"),
                 target_node);
-              if(type.is_nil())
+              if(dropped(type))
                 return;
               target = declare_local(
                 target_node.get("_obj"),
@@ -877,7 +877,7 @@ void go_convertert::convert_select(
             {
               access_partst parts;
               target = convert_access(target_node, parts);
-              if(target.is_nil())
+              if(dropped(target))
                 return;
               for(auto &code : parts.operands.statements())
                 clause.add(std::move(code));

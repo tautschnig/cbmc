@@ -247,6 +247,15 @@ private:
   /// in the body of a function (see convert_function_body).
   void unsupported(const irept &node, const std::string &what);
   void unsupported(const source_locationt &location, const std::string &what);
+  /// Whether \p value is nil, which the converter returns for constructs
+  /// that it has reported (as unsupported, or as an error). A nil that
+  /// nothing has reported is reported here, as an internal error at the
+  /// statement being converted, so that skipping the code that needs
+  /// \p value never drops it silently.
+  bool dropped(const exprt &value);
+  bool dropped(const typet &type);
+  /// The location of the statement being converted, for dropped.
+  source_locationt statement_location;
   /// The messages about unsupported constructs in the body of the function
   /// that convert_function_body converts, or null outside of one.
   std::vector<std::string> *unsupported_in_body = nullptr;

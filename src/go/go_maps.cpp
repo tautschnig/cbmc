@@ -311,7 +311,7 @@ void go_convertert::convert_delete(const irept &call, code_blockt &dest)
   const auto &args = go_list(call, "Args");
   exprt map = convert_expr(args[0]);
   exprt key = convert_expr(args[1]);
-  if(map.is_nil() || key.is_nil())
+  if(dropped(map) || dropped(key))
     return;
   map = evaluate_once(map, location, dest);
   key = evaluate_once(assign_cast(key, key_type(map.type())), location, dest);
@@ -434,7 +434,7 @@ void go_convertert::convert_map_range(
     {
       typet type =
         convert_type(parse_tree.object(node.get("_obj")).get("type"), node);
-      if(type.is_nil())
+      if(dropped(type))
         return;
       target = declare_local(node.get("_obj"), type, location_of(node), body);
     }
@@ -442,7 +442,7 @@ void go_convertert::convert_map_range(
     {
       access_partst parts;
       target = convert_access(node, parts);
-      if(target.is_nil())
+      if(dropped(target))
         return;
       for(auto &code : parts.operands.statements())
         body.add(std::move(code));

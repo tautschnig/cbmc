@@ -299,7 +299,7 @@ void go_convertert::convert_range_func(
       {
         typet var_type =
           convert_type(parse_tree.object(node.get("_obj")).get("type"), node);
-        if(var_type.is_nil())
+        if(dropped(var_type))
           return;
         target = declare_local(node.get("_obj"), var_type, location, code);
       }
@@ -307,7 +307,7 @@ void go_convertert::convert_range_func(
       {
         access_partst parts;
         target = convert_access(node, parts);
-        if(target.is_nil())
+        if(dropped(target))
           return;
         for(auto &statement : parts.operands.statements())
           code.add(std::move(statement));
@@ -334,7 +334,7 @@ void go_convertert::convert_range_func(
 
   // f(yield)
   const typet yield_type = convert_type(yield_signature, stmt);
-  if(yield_type.is_nil())
+  if(dropped(yield_type))
     return;
   const struct_typet env_type = [&]
   {

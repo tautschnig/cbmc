@@ -640,7 +640,7 @@ void go_convertert::convert_type_switch(
                              ? go_list(guard, "Rhs").front()
                              : go_field(guard, "X");
   exprt x = convert_expr(go_field(assertion, "X"));
-  if(x.is_nil())
+  if(dropped(x))
     return;
   const symbol_exprt value = new_temporary(x.type(), location, scope);
   scope.add(code_frontend_assignt{value, x});
@@ -684,7 +684,7 @@ void go_convertert::convert_type_switch(
     {
       const irept &object = parse_tree.object(implicit);
       const typet type = convert_type(object.get("type"), clause);
-      if(type.is_nil())
+      if(dropped(type))
         continue;
       const exprt var =
         declare_local(implicit, type, location_of(clause), block);
