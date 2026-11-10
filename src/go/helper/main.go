@@ -952,6 +952,10 @@ func (e *encoder) node(n ast.Node) any {
 	if n == nil || reflect.ValueOf(n).IsNil() {
 		return nil
 	}
+	if c, ok := n.(*ast.CallExpr); ok && e.regexps != nil &&
+		e.regexps.dropped[c] {
+		return e.droppedRegexp(c)
+	}
 	if c, ok := n.(*ast.CompositeLit); ok {
 		if out := e.constantArray(c); out != nil {
 			return out
@@ -1557,6 +1561,7 @@ func main() {
 	if *smtRegexp || *dfaRegexp {
 		enc.regexps = newRegexpOps(info, files)
 		enc.regexps.dfa = *dfaRegexp
+		enc.dropUnusedRegexps(files)
 	}
 
 	// The runtime package, which the conversion calls (models may have

@@ -35,7 +35,11 @@ import (
 // initialiser that are never assigned and whose address is never taken.
 type regexpOps struct {
 	patterns map[*types.Var]string
-	dfa      bool // -regexp-dfa: as automata (regexp_dfa.go)
+	inits    map[*types.Var]*ast.CallExpr // their initialisers
+	dfa      bool                         // -regexp-dfa: as automata (regexp_dfa.go)
+	// The initialisers regexp.MustCompile(P) of variables all of whose uses
+	// are rewritten (see dropUnused): the variable is then nil.
+	dropped map[*ast.CallExpr]bool
 }
 
 // mustCompilePattern returns P if x is a call regexp.MustCompile(P) with a
@@ -67,7 +71,8 @@ func mustCompilePattern(info *types.Info, x ast.Expr) (string, bool) {
 
 // newRegexpOps finds the variables of files (see regexpOps).
 func newRegexpOps(info *types.Info, files []*ast.File) *regexpOps {
-	r := &regexpOps{patterns: map[*types.Var]string{}}
+	r := &regexpOps{patterns: map[*types.Var]string{},
+		inits: map[*types.Var]*ast.CallExpr{}, dropped: map[*ast.CallExpr]bool{}}
 	disqualified := map[*types.Var]bool{}
 	define := func(id *ast.Ident, value ast.Expr) {
 		v, ok := info.Defs[id].(*types.Var)
@@ -76,6 +81,7 @@ func newRegexpOps(info *types.Info, files []*ast.File) *regexpOps {
 		}
 		if p, ok := mustCompilePattern(info, value); ok {
 			r.patterns[v] = p
+			r.inits[v] = ast.Unparen(value).(*ast.CallExpr)
 		}
 	}
 	use := func(x ast.Expr) {

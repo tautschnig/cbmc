@@ -135,3 +135,45 @@ func (e *encoder) regexpCall(c *ast.CallExpr, out map[string]any) {
 	}
 	out["Args"] = append(args, out["Args"].([]any)[rw.subject])
 }
+
+// dropUnusedRegexps records the initialisers regexp.MustCompile(P) of the
+// variables of regexpOps all of whose uses are receivers of rewritten
+// calls (see rewriteOf): with a constant P that compiles, MustCompile has
+// no effect other than its result, so the variable can be nil instead,
+// which saves executing regexp's compiler symbolically.
+func (e *encoder) dropUnusedRegexps(files []*ast.File) {
+	r := e.regexps
+	uses := map[*types.Var]int{}
+	rewritten := map[*types.Var]int{}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.Ident:
+				if v, ok := e.info.Uses[n].(*types.Var); ok {
+					uses[v]++
+				}
+			case *ast.CallExpr:
+				if rw, ok := e.rewriteOf(n); ok && rw.receiver != nil {
+					rewritten[rw.receiver]++
+				}
+			}
+			return true
+		})
+	}
+	for v, init := range r.inits {
+		if _, ok := r.patterns[v]; ok && uses[v] == rewritten[v] {
+			r.dropped[init] = true
+		}
+	}
+}
+
+// droppedRegexp encodes a dropped initialiser (see dropUnusedRegexps) as
+// nil.
+func (e *encoder) droppedRegexp(c *ast.CallExpr) any {
+	out := map[string]any{"_k": "Ident", "Name": "nil",
+		"_obj": e.objID(types.Universe.Lookup("nil"))}
+	if p := e.fset.Position(c.Pos()); p.IsValid() {
+		out["_p"] = []int{e.fileIdx[p.Filename], p.Line, p.Column}
+	}
+	return out
+}
