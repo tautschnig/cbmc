@@ -879,10 +879,12 @@ goto_convertt::clean_expr_resultt goto_convertt::clean_function_call_operands(
 
   // The C and C++ standards leave the order of evaluation of function call
   // arguments unspecified; model the fixed order that the configured
-  // architecture/compiler combination uses.
+  // architecture/compiler combination uses. Other languages (Go, Java,
+  // Python) specify left-to-right evaluation.
   if(
+    (mode == ID_C || mode == ID_cpp) &&
     config.ansi_c.argument_evaluation_order ==
-    configt::ansi_ct::argument_evaluation_ordert::RIGHT_TO_LEFT)
+      configt::ansi_ct::argument_evaluation_ordert::RIGHT_TO_LEFT)
   {
     for(auto it = arguments.rbegin(); it != arguments.rend(); ++it)
       side_effects.add(clean_expr(*it, mode));

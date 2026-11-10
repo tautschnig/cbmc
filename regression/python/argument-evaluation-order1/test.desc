@@ -1,0 +1,11 @@
+CORE
+main.py
+--arch x86_64
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Python evaluates call arguments from left to right, also on x86_64, where
+goto conversion models GCC's right-to-left evaluation of C arguments.

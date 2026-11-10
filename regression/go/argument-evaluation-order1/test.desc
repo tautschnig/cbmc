@@ -1,0 +1,12 @@
+CORE
+main.go
+--arch x86_64
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Go evaluates the operands of a call from left to right (Go1.27 §Order of
+evaluation), also on x86_64, where goto conversion models GCC's
+right-to-left evaluation of C arguments.
