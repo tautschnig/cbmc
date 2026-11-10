@@ -150,3 +150,4 @@ them:
 |---|---|---|
 | `4d9f403df1` | --isolate-properties: traces of failing properties, and refinement | `06d3062fd8` (`--trace` failed an invariant; `--refine-concurrency`'s constraints were skipped, or held only for one goal) |
 | `611fb6cde2` | goto conversion: right-to-left arguments only for C and C++ | `26c74148a0` (on x86, Go and Python calls evaluated their arguments right to left) |
+| `745d90ebd9` | SMT2 regex bridge: no truncation of long subjects, honour the offset | `d5e5b1ba7f` (subjects over 64 characters matched on a prefix; offset of `&array[k]` ignored); on branch `spike/go-smt-regexp` |

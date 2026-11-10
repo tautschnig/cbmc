@@ -1,0 +1,235 @@
+# Go front-end: regular expressions in SMT-LIB, and maps with an index
+
+Status: spikes on branch `spike/go-smt-regexp`, not merged into
+`go-frontend`.
+
+This document records two spikes that apply ideas of the Python
+front-end (`py`) to Go: matching regular expressions with the SMT-LIB
+theory of strings, and replacing the linear search of maps by an
+unbounded array (as `--python-smt-containers` does). Neither is enabled
+by default: the regular-expression rewrite applies only under `--z3`,
+`--cvc5` or `--cvc4`, the map index only with `--go-map-index`.
+
+Solvers: MiniSat (CBMC's default), z3 4.16.0, cvc5 1.2.1. Limits: 16 GiB
+of address space, 600 to 900 s, unless stated otherwise.
+
+## 1. Regular expressions in SMT-LIB
+
+### 1.1 Problem
+
+The front-end converts package `regexp` from its Go source. That model
+is exact, but costly: the compiled program runs regexp's parser,
+compiler and matcher symbolically. For
+
+```go
+re := regexp.MustCompile(`^[a-z]+[0-9]$`)
+// s: 4 nondet bytes
+if re.MatchString(s) {
+	cprover.Assert(s[3] >= '0' && s[3] <= '9', "last is a digit")
+}
+```
+
+MiniSat takes 49 s (`--unwind 12`); z3 and cvc5 time out after 900 s.
+
+### 1.2 Design
+
+`py` lowers Python's and Java's `re` calls with constant patterns to
+`str.in_re` (`src/solvers/strings/python_regex_to_smt.cpp`). Its
+translator reads Python/Java syntax, which differs from Go's (RE2)
+syntax: in Go, `$` without `(?m)` is the end of the text only; `\s`
+does not contain `\v`; `{,n}` is a literal; there are `[[:alpha:]]`
+classes and flags anywhere in the pattern. Reusing it would need a
+dialect layer and would still risk mismatches.
+
+Instead, the helper translates the syntax tree that Go's own
+`regexp/syntax` package parses (with the flags `regexp.Compile` uses),
+after `Simplify` (`src/go/helper/regexp_smt.go`):
+
+- Rewrite. With `-smt-regexp` (passed by the front-end when the back end
+  is z3, cvc5 or cvc4), a call `X.MatchString(s)` becomes
+  `rt.RegexpMatchString(L, s)`. The receiver `X` must be
+  `regexp.MustCompile(P)` for a constant `P` that compiles, or a variable
+  that is always that: declared with that initialiser, never assigned
+  (including by `range` and `IncDec`), its address never taken, and not
+  an exported package-level variable. Library code is never rewritten.
+- Language. `L` is the RegLan term of the strings that contain a match of
+  `P` (`MatchString` searches). The pattern, or each of its top-level
+  alternatives, may start with `\A`/`^` and end with `\z`/`$`; without
+  them, the term is wrapped in `re.all`. Other empty-width assertions
+  (`(?m)^`, `\b`, anchors inside the pattern) are rejected, and the call
+  keeps the model.
+- Code points. The translation works on runes. SMT-LIB code points end
+  at 0x2FFFF, so runes from there on are treated as one code point
+  (0x2FFFF); classes that contain some but not all of them, and literals
+  of them, are rejected. Case folding uses the orbit of
+  `unicode.SimpleFold`, as `regexp/syntax` does.
+- Converter (`go_convertert::convert_regexp_match`). The subject's bytes
+  go into a 64-element array of code points through
+  `rt.RegexpCodePoints`, which returns -1 for subjects longer than 64
+  bytes or with a byte of 0x80 or more. Unused elements hold 0x30000,
+  whose `str.from_code` is the empty string, so the solver need not
+  reason about the length. The match is the function application
+  `cprover_string_go_regexp_match_func(L, n, c_0, ..., c_63)` with the
+  code points as separate operands (as one array operand, z3 and cvc5
+  got an array-theory term inside the string term, which was much
+  slower). For n = -1, the result is a nondet bool: an
+  over-approximation, which shows as a counterexample whose subject is
+  long or not ASCII.
+- Back end (`smt2_convt`). The application lowers to
+  `(str.in_re (str.++ (str.from_code (bv2nat c_0)) ...) L)`.
+
+ASCII only: decoding UTF-8 in `rt.RegexpCodePoints` (as `regexp` does,
+invalid bytes as U+FFFD) is exact for all subjects, but z3 took 209 s
+instead of 18 s on the ASCII-assumed case below, and 451 s on the
+any-bytes case.
+
+### 1.3 Results
+
+| Program | MiniSat (model) | z3 | cvc5 |
+|---|---|---|---|
+| 4 bytes, ASCII assumed (property holds) | 49 s | 18 s | > 600 s |
+| 4 bytes, any bytes | 49 s | 17 s, spurious failure (non-ASCII subject) | > 600 s |
+| 16 bytes, ASCII assumed | out of memory (16 GiB) after 387 s | 148 s | > 600 s |
+| `(?i)^go+(lang)?$\|^gopher`, 6 bytes, 5 properties | not run | 103 s (`--unwind 40`, for `MustCompile` at package initialisation) | not run |
+
+Without the rewrite, z3 and cvc5 time out (900 s) on the first two
+programs.
+
+Where the time goes:
+
+- cvc5's time-outs come from combining the string theory with the rest
+  of the formula. Replacing `str.in_re` by the equivalent bit-vector
+  constraint, cvc5 takes 9 s and z3 1.2 s. The string term alone (a
+  hand-written 4-character problem) takes cvc5 0.3 s and z3 3 s. cvc5
+  options `--strings-exp`, `--strings-fmf`, `--re-elim=on` did not help.
+- Importing `regexp` brings the initialisation of `regexp`, `unicode`,
+  `strconv` and `math` into the formula (7 MB of SMT-LIB). It costs z3
+  10 s on its own. The rewrite cannot remove it while other code of the
+  program may use the package.
+
+### 1.4 Not done
+
+- An unbounded subject (a String variable tied to the bytes by a
+  quantified constraint). Given that cvc5 already fails on the bounded
+  form, and z3 slows down with the array-theory variant, this was not
+  tried.
+- Other methods (`FindString`, `ReplaceAllString`, `Match` on byte
+  slices), patterns from non-constant expressions, and dropping
+  `MustCompile` when all uses of the variable are rewritten.
+- An alternative that works for every back end: compile the pattern to
+  a DFA in the helper and emit its transition function on the bytes
+  (no string theory at all, exact for any subject up to the unwinding
+  bound).
+
+### 1.5 Fixes of py found on the way
+
+`py`'s bridge from a refined-string subject `(length, &array[k])` to an
+SMT-LIB string (`smt2_convt`, `extract_array_view`) read 64 elements from
+`array[0]` and cut them to the length: subjects longer than 64
+characters were matched on a prefix, and `k` was ignored. Commit
+`745d90ebd9` reads from `array[k + i]` and uses the nondet result for
+longer subjects. No program of the Python or Java front-ends that
+reaches this path with a long subject or a non-zero offset was found,
+so there is no regression test.
+
+## 2. Maps with an index (`--go-map-index`)
+
+### 2.1 Problem
+
+A map is a header `{len, cap, keys *K, vals *V}`; lookups, assignments
+and deletions search `keys[0:len]` with Go's `==` (`go_maps.cpp`). That
+needs a loop iteration per entry and a chain of key comparisons. The
+benchmark (`benchN.go`):
+
+```go
+m := map[int]int{}
+for i := 0; i < N; i++ {
+	m[cprover.Nondet[int]()] = i
+}
+k := cprover.Nondet[int]()
+v, ok := m[k]
+if ok {
+	cprover.Assert(v >= 0 && v < N, "value in range")
+}
+delete(m, k)
+_, ok = m[k]
+cprover.Assert(!ok, "deleted")
+cprover.Assert(len(m) <= N, "at most N entries")
+```
+
+times out after 900 s for N = 8 with MiniSat (with or without its
+preprocessor), z3 and cvc5 (`--unwind N+2 --unwinding-assertions`).
+
+### 2.2 Design
+
+`py`'s `--python-smt-containers` represents containers by unbounded
+arrays with quantified operations, and requires an SMT back end. For Go
+maps, an index suffices, and it works with both back ends (the SAT back
+end handles unbounded arrays with its array theory):
+
+- Maps whose keys are integers of at most 64 bits or booleans get a
+  header component `pos *[inf]int` (`go_type_convertert::map_type`).
+  `pos[k]` is one more than the position of key `k` in `keys`, 0 if `k`
+  is absent. Booleans index as 0 or 1 (any non-zero byte is true).
+- `map_find` reads `pos[k]` instead of searching.
+- New keys (`map_insert`, map literals, arbitrary maps of
+  `nondet_value`) set `pos[k]`.
+- Deletion (`remove_entry`, also used by reflect's `mapDelete`) moves
+  the last entry into the hole and updates both positions.
+- `make` and `clear` allocate a new, zeroed index (a typed allocation of
+  the unbounded array).
+- `range` keeps iterating over `keys`.
+- The data-race check treats accesses of `pos` as accesses of the map,
+  as it does for `keys` and `vals`.
+
+Other key types (strings, floats, pointers, interfaces, structs, arrays)
+keep the search. Floats would need care (+0 and -0 are equal keys, NaN
+never equals itself); pointers could index by their bits.
+
+A related change: `make(map[K]V, n)` with a constant `n` of at most 1,024
+now allocates `n` entries, so that the map does not grow while it has at
+most `n` entries (commit `c7ef15dc98`; capacity is not observable).
+
+### 2.3 Results
+
+`benchN.go`, times in seconds:
+
+| N | MiniSat, search | MiniSat, index | z3, search | z3, index | cvc5, index |
+|---|---|---|---|---|---|
+| 4 | > 900 (16 without preprocessor) | 1.0 | 0.7 | 0.4 | not run |
+| 8 | > 900 (also without preprocessor) | 8.5 (11 without preprocessor) | 597 | 35 | > 900 |
+| 16 | > 900 (also without preprocessor) | 150 (106 with `make(..., 16)`) | not run | > 900 | not run |
+| 32 | not run | out of memory (14 GiB) after 62 s | not run | not run | not run |
+
+For N = 16 with the index, MiniSat gets 7.8 million variables and 26.5
+million clauses from 3,164 steps, mostly from the array theory's
+constraints on the index: every update of `pos` is a new array, and the
+theory relates every pair of indices read from them.
+
+Race oracle (`~/go-scratch/race/oracle`, the 26 `map.*` harnesses,
+`--go-race-check --unwind 4`, 8 GiB, 600 s, 4 jobs), against the same
+build without the flag, run right after:
+
+- Same verdicts, except `TestRaceMapVariable2` (race after 375 s, now a
+  time-out): symex gives 132,840 steps instead of 86,684, and SAT
+  solving dominates.
+- The 24 harnesses with the same conclusive verdict took 1,546 s
+  instead of 1,807 s; `TestNoRaceMapRangeRange` 227 s to 28 s,
+  `TestRaceMapRange` and `TestRaceMapRange2` about 100 s to 28 s. The
+  harnesses with large keys or values (`BigKey*`, `BigVal*`) do not use
+  the index; their times vary by up to 1.5x from run to run.
+
+`regression/go` passes with `--go-map-index` added to every test;
+`map-index1` covers the index's operations.
+
+### 2.4 Open questions
+
+- Whether the index should be the default. It is far better than the
+  search for maps of more than a few entries under both back ends, but
+  its array-theory cost grows quickly (N = 32 runs out of memory), and
+  under the race check one harness got slower.
+- The steps added under the race check (shadow memory of the index
+  object is the likely source; not yet confirmed).
+- Keys of other types: strings through a hash would need a sound
+  collision treatment; pointers by their bits; floats with the special
+  cases of +0/-0 and NaN.
