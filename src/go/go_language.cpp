@@ -46,6 +46,7 @@ void go_languaget::set_language_options(
   deadlock_check = !options.get_bool_option("go-no-deadlock-check");
   race_check = options.get_bool_option("go-race-check");
   keep_unreachable = options.get_bool_option("go-keep-unreachable");
+  map_index = options.get_bool_option("go-map-index");
   smt_regexp = options.get_bool_option("z3") ||
                options.get_bool_option("cvc5") ||
                options.get_bool_option("cvc4");
@@ -272,6 +273,7 @@ bool go_languaget::typecheck(
   options.entry_function = function_entry_point;
   options.deadlock_check = deadlock_check;
   options.race_check = race_check;
+  go_type_convertert::map_index = map_index;
   return go_convertert{symbol_table, parse_tree, options, message_handler}();
 }
 

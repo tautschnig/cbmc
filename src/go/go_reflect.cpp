@@ -756,23 +756,9 @@ void go_convertert::finish_reflect()
         to_pointer_type(header.get_component("keys").type()).base_type();
       const symbol_exprt map = new_temporary(type, location, block);
       block.add(code_frontend_assignt{map, at(p[1], type)});
-      const symbol_exprt found = map_find(map, at(p[2], key), irept{}, block);
-      const auto field = [&](const char *name) {
-        return member_exprt{dereference_exprt{map}, header.get_component(name)};
-      };
-      code_blockt remove;
-      const exprt last =
-        minus_exprt{field("len"), from_integer(1, field("len").type())};
-      for(const char *array : {"keys", "vals"})
-      {
-        remove.add(code_frontend_assignt{
-          dereference_exprt{plus_exprt{field(array), found}},
-          dereference_exprt{plus_exprt{field(array), last}}});
-      }
-      remove.add(code_frontend_assignt{field("len"), last});
-      block.add(code_ifthenelset{
-        binary_relation_exprt{found, ID_ge, from_integer(0, found.type())},
-        std::move(remove)});
+      const exprt k = evaluate_once(at(p[2], key), location, block);
+      const symbol_exprt found = map_find(map, k, irept{}, block);
+      remove_entry(map, k, found, location, block);
       block.add(code_frontend_returnt{});
     });
   generate(

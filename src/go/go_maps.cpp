@@ -19,6 +19,12 @@ Author: Michael Tautschnig
 /// arrays keys[0:len] and vals[0:len], in no particular order. Lookups,
 /// assignments and deletions search the keys linearly using Go's ==, so
 /// they need loop iterations up to the number of entries.
+///
+/// With --go-map-index, maps with integer or boolean keys also have an
+/// index `pos *[inf]int` (go_type_convertert::map_type): pos[k] is one
+/// more than the position of key k in keys, 0 if k is absent. Lookups,
+/// assignments and deletions then read and write pos[k] instead of
+/// searching; goto-symex and the solvers see pos as an unbounded array.
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
@@ -60,6 +66,53 @@ static typet value_type(const typet &map_type)
   const struct_typet &type =
     to_struct_type(to_pointer_type(map_type).base_type());
   return to_pointer_type(type.get_component("vals").type()).base_type();
+}
+
+/// Whether maps of type \p map_type have an index (see the file comment).
+static bool has_index(const typet &map_type)
+{
+  return to_struct_type(to_pointer_type(map_type).base_type())
+    .has_component("pos");
+}
+
+/// The entry of key \p key in the index \p pos (a pointer).
+static index_exprt position(const exprt &pos, const exprt &key)
+{
+  // Distinct keys are distinct indices: integers of at most 64 bits, and
+  // booleans as 0 or 1 (any non-zero byte is true, see go_types.cpp).
+  const exprt index =
+    key.type().id() == ID_c_bool
+      ? exprt{typecast_exprt{typecast_exprt{key, bool_typet{}}, c_index_type()}}
+      : exprt{typecast_exprt::conditional_cast(key, c_index_type())};
+  return index_exprt{dereference_exprt{pos}, index};
+}
+
+/// Record in the index of \p map (if any) that \p key is at \p at.
+static void set_position(
+  const exprt &map,
+  const exprt &key,
+  const exprt &at,
+  code_blockt &dest)
+{
+  if(!has_index(map.type()))
+    return;
+  dest.add(code_frontend_assignt{
+    position(field(map, "pos"), key),
+    plus_exprt{at, from_integer(1, at.type())}});
+}
+
+/// A new, empty index for maps of type \p map_type.
+static exprt new_index(const typet &map_type, const source_locationt &location)
+{
+  const typet &pos_type = to_struct_type(to_pointer_type(map_type).base_type())
+                            .get_component("pos")
+                            .type();
+  // A typed allocation, zeroed: the object is the unbounded array.
+  return side_effect_exprt{
+    ID_allocate,
+    {from_integer(0, size_type()), true_exprt{}},
+    pos_type,
+    location};
 }
 
 /// A loop `for i := 0; i < count; i++ { body }` with a new counter i.
@@ -105,6 +158,26 @@ symbol_exprt go_convertert::map_find(
   }
   const symbol_exprt found = new_temporary(int_type(), location, dest);
   dest.add(code_frontend_assignt{found, from_integer(-1, int_type())});
+  if(has_index(map.type()))
+  {
+    // As the search below: the header is read once (here pos), and the
+    // index through a marked snapshot, whose reads the data-race check
+    // ignores.
+    code_blockt lookup;
+    typet pos_type = field(map, "pos").type();
+    pos_type.set(ID_C_go_map_entries, true);
+    const symbol_exprt pos = new_temporary(pos_type, location, lookup);
+    lookup.add(code_frontend_assignt{pos, field(map, "pos")});
+    lookup.add(code_frontend_assignt{
+      found,
+      minus_exprt{
+        typecast_exprt::conditional_cast(position(pos, key), int_type()),
+        from_integer(1, int_type())}});
+    dest.add(code_ifthenelset{
+      notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
+      std::move(lookup)});
+    return found;
+  }
   code_blockt search;
   // The search reads the header once, then the entries through a snapshot
   // of the keys pointer whose type is marked: the data-race check
@@ -219,6 +292,7 @@ void go_convertert::map_insert(
   add.add(code_frontend_assignt{
     dereference_exprt{plus_exprt{field(map, "vals"), field(map, "len")}},
     value});
+  set_position(map, key, field(map, "len"), add);
   add.add(code_frontend_assignt{
     field(map, "len"),
     plus_exprt{field(map, "len"), from_integer(1, int_type())}});
@@ -248,6 +322,9 @@ exprt go_convertert::make_map(
     field(map, "vals"),
     allocate_elements(
       value_type(type), from_integer(0, int_type()), false, location, dest)});
+  if(has_index(type))
+    dest.add(
+      code_frontend_assignt{field(map, "pos"), new_index(type, location)});
   return map;
 }
 
@@ -294,6 +371,7 @@ exprt go_convertert::convert_map_lit(const irept &lit, const typet &type)
     block.add(code_frontend_assignt{
       dereference_exprt{plus_exprt{field(map, "vals"), field(map, "len")}},
       value});
+    set_position(map, key, field(map, "len"), block);
     block.add(code_frontend_assignt{
       field(map, "len"),
       plus_exprt{field(map, "len"), from_integer(1, int_type())}});
@@ -331,19 +409,74 @@ void go_convertert::delete_entry(
     notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
     std::move(write)});
   const symbol_exprt found = map_find(map, key, where, dest);
+  remove_entry(map, key, found, location_of(where), dest);
+}
+
+void go_convertert::remove_entry(
+  const exprt &map,
+  const exprt &key,
+  const symbol_exprt &found,
+  const source_locationt &location,
+  code_blockt &dest)
+{
+  // The last entry takes the place of the removed one.
   code_blockt remove;
   const exprt last =
-    minus_exprt{field(map, "len"), from_integer(1, int_type())};
+    minus_exprt{field(map, "len"), from_integer(1, found.type())};
+  const exprt last_key =
+    dereference_exprt{plus_exprt{field(map, "keys"), last}};
+  if(has_index(map.type()))
+  {
+    // Before the keys move: the last key is at found (if it is the key,
+    // that is undone below).
+    const symbol_exprt moved = new_temporary(last_key.type(), location, remove);
+    remove.add(code_frontend_assignt{moved, last_key});
+    set_position(map, moved, found, remove);
+    remove.add(code_frontend_assignt{
+      position(field(map, "pos"), key),
+      from_integer(
+        0,
+        to_array_type(to_pointer_type(field(map, "pos").type()).base_type())
+          .element_type())});
+  }
   remove.add(code_frontend_assignt{
-    dereference_exprt{plus_exprt{field(map, "keys"), found}},
-    dereference_exprt{plus_exprt{field(map, "keys"), last}}});
+    dereference_exprt{plus_exprt{field(map, "keys"), found}}, last_key});
   remove.add(code_frontend_assignt{
     dereference_exprt{plus_exprt{field(map, "vals"), found}},
     dereference_exprt{plus_exprt{field(map, "vals"), last}}});
   remove.add(code_frontend_assignt{field(map, "len"), last});
   dest.add(code_ifthenelset{
-    binary_relation_exprt{found, ID_ge, from_integer(0, int_type())},
+    binary_relation_exprt{found, ID_ge, from_integer(0, found.type())},
     std::move(remove)});
+}
+
+void go_convertert::clear_map(
+  const exprt &map,
+  const source_locationt &location,
+  code_blockt &dest)
+{
+  // "clear(m) map[K]T deletes all entries, resulting in an empty map
+  // (len(m) == 0)": no entries, and an empty index.
+  code_blockt empty;
+  empty.add(
+    code_frontend_assignt{field(map, "len"), from_integer(0, int_type())});
+  if(has_index(map.type()))
+  {
+    empty.add(code_frontend_assignt{
+      field(map, "pos"), new_index(map.type(), location)});
+  }
+  dest.add(code_ifthenelset{
+    notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
+    std::move(empty)});
+}
+
+void go_convertert::set_map_position(
+  const exprt &map,
+  const exprt &key,
+  const exprt &at,
+  code_blockt &dest)
+{
+  set_position(map, key, at, dest);
 }
 
 void go_convertert::convert_map_range(

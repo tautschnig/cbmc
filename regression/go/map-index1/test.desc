@@ -1,0 +1,21 @@
+CORE
+main.go
+--go-map-index --unwind 5 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ value in range: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ updated: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ deleted: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line \d+ at most 3 entries: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line \d+ range sees the entries: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line \d+ range visits all: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line \d+ cleared: SUCCESS$
+^\[go::main\.main\.assertion\.8\] line \d+ both present: SUCCESS$
+^\[go::main\.main\.assertion\.9\] line \d+ false stays: SUCCESS$
+^\[go::main\.main\.assertion\.10\] line \d+ true is gone: FAILURE$
+^\*\* 1 of \d+ failed
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Maps with integer and boolean keys, with the index of --go-map-index.

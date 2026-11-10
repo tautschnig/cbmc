@@ -294,6 +294,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-keep-unreachable", true);
   if(cmdline.isset("go-race-check"))
     options.set_option("go-race-check", true);
+  if(cmdline.isset("go-map-index"))
+    options.set_option("go-map-index", true);
 
   // PLR §3.2: Python integers have arbitrary precision — no overflow.
   // Disable signed overflow checks for Python source files.
@@ -1312,6 +1314,9 @@ void cbmc_parse_optionst::help()
     " constructs)\n"
     " {y--go-race-check} \t report data races (Go memory model): a property"
     " per access that fails if the access may race with another one\n"
+    " {y--go-map-index} \t (experimental) find the entries of maps with"
+    " integer or boolean keys through an array indexed by the key, rather"
+    " than a search\n"
     "\n"
     "Platform options:\n"
     HELP_CONFIG_PLATFORM

@@ -496,6 +496,8 @@ pointer_typet go_type_convertert::chan_type(const typet &element)
   return pointer_typet{std::move(header), config.ansi_c.pointer_width};
 }
 
+bool go_type_convertert::map_index = false;
+
 pointer_typet go_type_convertert::map_type(const typet &key, const typet &value)
 {
   const signedbv_typet int_type{config.go.int_width};
@@ -506,6 +508,18 @@ pointer_typet go_type_convertert::map_type(const typet &key, const typet &value)
     "keys", pointer_typet{key, config.ansi_c.pointer_width});
   components.emplace_back(
     "vals", pointer_typet{value, config.ansi_c.pointer_width});
+  const bool indexable =
+    key.id() == ID_bool || key.id() == ID_c_bool ||
+    ((key.id() == ID_signedbv || key.id() == ID_unsignedbv) &&
+     to_bitvector_type(key).get_width() <= 64);
+  if(map_index && indexable)
+  {
+    components.emplace_back(
+      "pos",
+      pointer_typet{
+        array_typet{int_type, infinity_exprt{c_index_type()}},
+        config.ansi_c.pointer_width});
+  }
   struct_typet header{std::move(components)};
   header.set(ID_C_go_map, true);
   return pointer_typet{std::move(header), config.ansi_c.pointer_width};

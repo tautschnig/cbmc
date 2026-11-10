@@ -230,15 +230,19 @@ static exprt map_of_part(const exprt &expr)
     }
     return nil_exprt{};
   }
-  if(expr.id() != ID_dereference)
+  // An entry of the index (pos[k], with --go-map-index).
+  const bool is_index_entry =
+    expr.id() == ID_index && to_index_expr(expr).array().id() == ID_dereference;
+  const exprt &entry = is_index_entry ? to_index_expr(expr).array() : expr;
+  if(entry.id() != ID_dereference)
     return nil_exprt{};
-  exprt pointer = skip_typecasts(to_dereference_expr(expr).pointer());
+  exprt pointer = skip_typecasts(to_dereference_expr(entry).pointer());
   if(pointer.id() == ID_plus && pointer.operands().size() == 2)
     pointer = skip_typecasts(to_plus_expr(pointer).op0());
   if(pointer.id() != ID_member)
     return nil_exprt{};
   const irep_idt &name = to_member_expr(pointer).get_component_name();
-  if(name != "keys" && name != "vals")
+  if(is_index_entry ? name != "pos" : name != "keys" && name != "vals")
     return nil_exprt{};
   return map_of_part(pointer);
 }
@@ -385,9 +389,11 @@ static void collect(
   {
     // The entries a map search reads (go_maps.cpp, map_find) are covered by
     // the operation's read of the map's header.
-    if(expr.id() == ID_dereference)
+    const exprt &entry =
+      expr.id() == ID_index ? to_index_expr(expr).array() : expr;
+    if(entry.id() == ID_dereference)
     {
-      exprt pointer = skip_typecasts(to_dereference_expr(expr).pointer());
+      exprt pointer = skip_typecasts(to_dereference_expr(entry).pointer());
       if(pointer.id() == ID_plus && pointer.operands().size() == 2)
         pointer = skip_typecasts(to_plus_expr(pointer).op0());
       if(pointer.type().get_bool(ID_C_go_map_entries))

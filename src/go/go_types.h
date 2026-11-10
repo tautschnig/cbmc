@@ -170,6 +170,10 @@ public:
   /// `{len int, cap int, keys *K, vals *V}` (go_maps.cpp). Go1.27
   /// §Map_types: "The value of an uninitialized map is nil."
   static pointer_typet map_type(const typet &key, const typet &value);
+  /// Whether map_type gives maps with integer or boolean keys an index: a
+  /// header component `pos *[inf]int` with the position of each key in
+  /// keys plus one, 0 for absent keys (--go-map-index, go_maps.cpp).
+  static bool map_index;
   /// Channels: pointers to a header on the heap (go_channels.cpp).
   static pointer_typet chan_type(const typet &element);
 

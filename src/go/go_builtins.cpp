@@ -519,6 +519,7 @@ exprt go_convertert::nondet_value(
       entry.add(code_frontend_assignt{
         dereference_exprt{plus_exprt{vals, from_integer(i, int_type())}},
         value});
+      set_map_position(result, key, from_integer(i, int_type()), entry);
       entries.add(code_ifthenelset{
         binary_relation_exprt{from_integer(i, int_type()), ID_lt, count},
         std::move(entry)});
@@ -1486,16 +1487,7 @@ void go_convertert::convert_clear(const irept &call, code_blockt &dest)
     return;
   if(is_go_map(s.type()))
   {
-    // "clear(m) map[K]T deletes all entries, resulting in an empty map
-    // (len(m) == 0)".
-    const exprt map = evaluate_once(s, location, dest);
-    const struct_typet &header =
-      to_struct_type(to_pointer_type(map.type()).base_type());
-    dest.add(code_ifthenelset{
-      notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
-      code_frontend_assignt{
-        member_exprt{dereference_exprt{map}, header.get_component("len")},
-        from_integer(0, int_type())}});
+    clear_map(evaluate_once(s, location, dest), location, dest);
     return;
   }
   if(!is_go_slice(s.type()))

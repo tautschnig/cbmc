@@ -640,6 +640,26 @@ private:
     const exprt &key,
     const irept &where,
     code_blockt &dest);
+  /// Remove the entry of \p key, at \p found (none if negative), from
+  /// \p map.
+  void remove_entry(
+    const exprt &map,
+    const exprt &key,
+    const symbol_exprt &found,
+    const source_locationt &location,
+    code_blockt &dest);
+  /// Remove all entries of \p map (unless it is nil).
+  void clear_map(
+    const exprt &map,
+    const source_locationt &location,
+    code_blockt &dest);
+  /// Record in the index of \p map, if it has one, that \p key is the
+  /// entry at \p at (go_maps.cpp).
+  void set_map_position(
+    const exprt &map,
+    const exprt &key,
+    const exprt &at,
+    code_blockt &dest);
   void convert_map_range(
     const irept &stmt,
     const exprt &map,
