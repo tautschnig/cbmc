@@ -229,10 +229,10 @@ report.
 
 **Bugs the spike found outside the check itself:**
 
-- goto-symex (`8d3b69c931`): renaming produced conditionals and byte
+- goto-symex (`b49b62d906`): renaming produced conditionals and byte
   updates of inconsistent types after a phi node of an array size symbol
   (invariant failure).
-- Shadow memory (`97f789ce71`): objects of pointer type were not
+- Shadow memory (`7f1a574da9`): objects of pointer type were not
   accessible through `char *`, so the flags of every captured pointer,
   channel and map were silently dropped.
 - Shadow memory is not thread-aware (§4). Making the shadow symbols
@@ -295,10 +295,10 @@ property.
 
 | Gap | Now |
 |---|---|
-| Shadow memory cannot resolve an object (unknown value set, no shadow memory) and drops the flag with a warning | `__CPROVER_shadow_memory_incomplete` is set (goto-symex, `6f0e9ce28c`), and every instrumented access asserts it is false: "data race check: shadow memory does not resolve the accessed object" |
-| An object allocated by a thread that symex runs later had no shadow memory in earlier threads | registrations of all threads and paths, and of the previous symex run, are consulted (`99d23955dd`) |
-| Bytes of pointer-typed objects not accessible through `char *` or `char[N] *` | fixed in shadow memory (`97f789ce71`, `7cdcc55c4e`) |
-| A goroutine started in the last unwound iteration read unconstrained arguments (spurious failures) | symex saves and restores a thread's names at its start (`6b95e60032`) |
+| Shadow memory cannot resolve an object (unknown value set, no shadow memory) and drops the flag with a warning | `__CPROVER_shadow_memory_incomplete` is set (goto-symex, `4e8ce89d1a`), and every instrumented access asserts it is false: "data race check: shadow memory does not resolve the accessed object" |
+| An object allocated by a thread that symex runs later had no shadow memory in earlier threads | registrations of all threads and paths, and of the previous symex run, are consulted (`71bcf8a092`) |
+| Bytes of pointer-typed objects not accessible through `char *` or `char[N] *` | fixed in shadow memory (`7f1a574da9`, `c058d1f1da`) |
+| A goroutine started in the last unwound iteration read unconstrained arguments (spurious failures) | symex saves and restores a thread's names at its start (`aca770bf24`) |
 | Only the first byte of an access was flagged | all bytes are flagged (`unsigned char (*)[N]`), so overlapping accesses conflict wherever they start, also through `unsafe.Pointer` |
 | Arrays over 32 elements, and parts beyond the budget, were flagged at their first byte | parts over 64 bytes, and bulk operations (`array_copy`, `array_replace`, `array_set`, `havoc_object`: `copy`, `append`), are accesses of the whole object (RW/RR flags), which conflict with any access of the object (OW/OR) |
 | `cprover/rt` helpers and generated `go::$` functions were not instrumented | they are; `sync` and `sync/atomic` are models: their atomic sections are announced without checks, and outside them only `rt.RaceRead`/`RaceWrite` count (gc's annotations, such as `WaitGroup`'s `sema`) |
@@ -336,10 +336,10 @@ maps.
 
 | Cause | Fix |
 |---|---|
-| Byte operators between arrays of the same element type, of symbolic size, lowered through bytes: a comprehension with divisions by the element size, instantiated for every index (a two-goroutine `append` beyond capacity: out of memory at 24 GiB) | lowered element by element (`357c121d83`); also when only one size is symbolic (`ec006be75e`: ten `struct{x, y int}` copied between goroutines went from 10 million variables and 168 s to 73,000 and 0.4 s). Both also fix spurious failures (`array_copy_symbolic_size`, `array_replace_constant_from_symbolic`) |
-| `simplify_byte_update` built one `with` per element of the value, 8,000 deep for a `[1000]*int` map key into an empty map's array, which overflowed the stack | empty arrays are not updated, and chains of more than 256 elements are left to lowering (`8c5154f7ef`) |
-| Shadow memory of a dynamic array typed with its size symbol, mismatched when reused from the previous symex run | unbounded shadow arrays (`ac23ea0997`) |
-| The race checks read the flags of every byte of an access (82,113 instead of 36,441 steps) | the first byte suffices for the check (`969b834200`): of two overlapping accesses, the check of the one starting later can be scheduled to see the other's flags |
+| Byte operators between arrays of the same element type, of symbolic size, lowered through bytes: a comprehension with divisions by the element size, instantiated for every index (a two-goroutine `append` beyond capacity: out of memory at 24 GiB) | lowered element by element (`00965f5aa8`); also when only one size is symbolic (`477838724c`: ten `struct{x, y int}` copied between goroutines went from 10 million variables and 168 s to 73,000 and 0.4 s). Both also fix spurious failures (`array_copy_symbolic_size`, `array_replace_constant_from_symbolic`) |
+| `simplify_byte_update` built one `with` per element of the value, 8,000 deep for a `[1000]*int` map key into an empty map's array, which overflowed the stack | empty arrays are not updated, and chains of more than 256 elements are left to lowering (`f687b9f608`) |
+| Shadow memory of a dynamic array typed with its size symbol, mismatched when reused from the previous symex run | unbounded shadow arrays (`cd9d252f73`) |
+| The race checks read the flags of every byte of an access (82,113 instead of 36,441 steps) | the first byte suffices for the check (`9e625344e9`): of two overlapping accesses, the check of the one starting later can be scheduled to see the other's flags |
 
 **Run J on the whole oracle, `--unwind 4`:**
 
@@ -375,7 +375,7 @@ tears values. A property proven after a race would then only hold if
 nothing was corrupted, which is a quiet under-approximation.
 
 The data-race assertions are therefore *fatal* properties, as CBMC uses
-for undefined behaviour in C (`8261ea72ce`). Symex continues past them,
+for undefined behaviour in C (`62f6fcbeb3`). Symex continues past them,
 and after the solver has run, proven properties that may be checked after
 a refuted fatal property are reported as UNKNOWN. Ending the path at a
 race (an assumption after each check) was the alternative. It would
@@ -384,7 +384,7 @@ SUCCESS, proven on race-free paths only.
 
 The computation of what follows a refuted fatal property
 (`goto-checker/fatal_assertions.cpp`) missed code in two cases, and both
-are fixed in general, also for C (`627d2df578`):
+are fixed in general, also for C (`7f13c73974`):
 
 - the code after the call sites of the function holding the property,
   once it returns; and
@@ -410,33 +410,33 @@ failed an unwinding assertion. Grouped by the loop that failed:
 
 | Loop | Harnesses | Now |
 |---|---|---|
-| Spin-waits, such as `for atomic.LoadInt32(&s) != 1 { runtime.Gosched() }` | 9 | an await: at most one iteration that continues the loop, then an assumption that the condition fails (`41517a9373`). An iteration that continues writes nothing other goroutines can observe (the condition is read-only, or a failing compare-and-swap; the body calls only `runtime.Gosched` and `time.Sleep`), so removing such iterations keeps adjacent accesses adjacent; the one kept iteration covers the checks of any of them |
-| `for range s {}` | 3 | no loop (`47115f657c`) |
-| `copy` and `append` of elements with pointers, one by one | 5 | by `__CPROVER_array_copy` (`5b1d9668b5`), which keeps pointers since the element-wise lowering of section 10 |
-| comparisons with `"sync: negative WaitGroup counter"` (`rt.StringEqual`) | 2 | comparisons with constants of at most 64 bytes, also through interfaces, compare the length and each byte (`ad859c7571`). Comparing arbitrary strings as arrays of a common symbolic length (`__CPROVER_array_equal`, with a witness of a difference) needs no loop either, but made encoding/json from source 40 times slower |
+| Spin-waits, such as `for atomic.LoadInt32(&s) != 1 { runtime.Gosched() }` | 9 | an await: at most one iteration that continues the loop, then an assumption that the condition fails (`1c1f873a3a`). An iteration that continues writes nothing other goroutines can observe (the condition is read-only, or a failing compare-and-swap; the body calls only `runtime.Gosched` and `time.Sleep`), so removing such iterations keeps adjacent accesses adjacent; the one kept iteration covers the checks of any of them |
+| `for range s {}` | 3 | no loop (`fe61650b6a`) |
+| `copy` and `append` of elements with pointers, one by one | 5 | by `__CPROVER_array_copy` (`386e385b85`), which keeps pointers since the element-wise lowering of section 10 |
+| comparisons with `"sync: negative WaitGroup counter"` (`rt.StringEqual`) | 2 | comparisons with constants of at most 64 bytes, also through interfaces, compare the length and each byte (`7deb1e8c85`). Comparing arbitrary strings as arrays of a common symbolic length (`__CPROVER_array_equal`, with a witness of a difference) needs no loop either, but made encoding/json from source 40 times slower |
 | loops of fixed counts above the bound (4 to 1,000,000 iterations, 32 goroutines) | 7 | unchanged: they need a larger bound |
 
 **Precision.**
 
 - `copy` accesses the elements it copies, not the whole objects
-  (`1da8788be7`): range markers `go::$race_read_range` and
+  (`1141d7505b`): range markers `go::$race_read_range` and
   `go::$race_write_range`, flagged as an array of unsigned chars of
-  symbolic size. Copies of map entries keep no markers (`2c978538d3`),
+  symbolic size. Copies of map entries keep no markers (`e1e7153822`),
   as their accesses are of the map's header. This needed two fixes in
   CBMC itself: a byte update of symbolic size into an array of elements
-  wider than a byte left its last element unchanged (`5a16a5847d`, also
+  wider than a byte left its last element unchanged (`9ed1698060`, also
   in the 6.x releases), and symex failed on a set_field of symbolic size
-  whose value depends on the path (`731c8613f7`).
+  whose value depends on the path (`1b2c77393c`).
 - A failed symbol in a value set makes shadow memory incomplete only if
-  the pointer points to it (`bb98255232`): value sets merge paths, so a
+  the pointer points to it (`05bd0f67ed`): value sets merge paths, so a
   pointer that is assigned wherever it is used still has one.
 - Objects that a model's atomic section allocates (the value of a
   run-time error, with `recover`) are not shared before the section ends,
-  and are not announced (`49146dfe50`): their pointers are not assigned
+  and are not announced (`7d36963797`): their pointers are not assigned
   where the section's accesses are announced.
 
-**Run K4 on the whole oracle, `--unwind 4`** (build `036b30283a`, the
-map harnesses rerun with `2c978538d3`):
+**Run K4 on the whole oracle, `--unwind 4`** (build `592e2a12a2`, the
+map harnesses rerun with `e1e7153822`):
 
 | | found / clean | incomplete | unwind | error | timeout | silent / false |
 |---|---|---|---|---|---|---|
@@ -467,12 +467,13 @@ The oracle took 37,580 s in total (run J: 37,535 s).
 
 ## 13. Symex time and very large values
 
-**Symex time.** Five changes to goto-symex and util (`31e9ceed9a` to
-`c15a94ab47`: `irept::compare` of shared data, guards at the end of
-atomic sections, guard merging when the equation shares expressions,
-symbol-table suffixes) bring the symex time of `TestNoRaceSelect4` at
+**Symex time.** Five changes to goto-symex and util (`irept::compare`
+of shared data, guards at the end of atomic sections, guard merging when
+the equation shares expressions, symbol-table suffixes; for the first and
+the last, `go-frontend` now has `py`'s equivalent commits, see
+`go-upstreaming.md`) bring the symex time of `TestNoRaceSelect4` at
 `--unwind 3` from 199 s to 6.6 s without the race check, and from 479 s
-to 25 s with it (build `47115f657c` against `63c2313a5c`); at
+to 25 s with it (build `fe61650b6a` against `a077adf29b`); at
 `--unwind 4`, with the check, from 778 s to 552 s. Rerun
 with a timeout of 1,800 s, the 16 harnesses that timed out in K4 or ran
 out of their bound gave:
@@ -491,9 +492,9 @@ check, remove the exponential cost of nested small arrays such as the
 
 | Change | 2^20-element copy in C, without threads |
 |---|---|
-| The zero initializer flattens an array only if the elements that flattening copies, those of nested arrays included, are at most 1,000 (`c6fc82d8ba`) | 106 s to 2.5 s with `--no-array-field-sensitivity` |
-| Field sensitivity divides an array only if its elements have at most 64² fields together (`85b1145528`) | out of memory (8 GB) to 18 s |
-| Value sets skip array elements that equal the previous one (`63c2313a5c`) | 18 s to 5.6 s |
+| The zero initializer flattens an array only if the elements that flattening copies, those of nested arrays included, are at most 1,000 (`0bd7255060`) | 106 s to 2.5 s with `--no-array-field-sensitivity` |
+| Field sensitivity divides an array only if its elements have at most 64² fields together (`34ce0a3bf3`) | out of memory (8 GB) to 18 s |
+| Value sets skip array elements that equal the previous one (`a077adf29b`) | 18 s to 5.6 s |
 
 The profiling suite is unchanged by them (7.20 s of symex before, 7.23 s
 after).
@@ -611,10 +612,10 @@ Linearizing nested arrays of constant size (an index `a[i][j]` as
 
 **Status.**
 
-- Cause 1 is fixed by `12fde03b52`: writes to addresses that no event
+- Cause 1 is fixed by `f486378358`: writes to addresses that no event
   reads are no events of the memory model, and traces keep them in their
   place (`regression/cbmc-concurrency/unread-shared-writes1`).
-- Cause 2 is fixed by `bf65092c0b`: `is_shared_object` excludes shadow
+- Cause 2 is fixed by `bce725921a`: `is_shared_object` excludes shadow
   memory (`regression/go/race-map-insert1`).
 - Cause 3 is not fixed. Bytes help the race check, which flags at most 64
   bytes per byte and larger accesses at the object, but hurt other users
@@ -628,7 +629,7 @@ Linearizing nested arrays of constant size (an index `a[i][j]` as
   `BigValInsert`: error to timeout).
 - Cause 4 is a project of its own.
 
-Run K10, the whole oracle with `bf65092c0b` (8 GB, 600 s), against run
+Run K10, the whole oracle with `bce725921a` (8 GB, 600 s), against run
 K9 (the build before these fixes, same limits): no verdict changed apart
 from `BigKeyInsert` (error to timeout) and
 `TestNoRaceMutexPureHappensBefore` (timeout to unwind, after 306 s); the
