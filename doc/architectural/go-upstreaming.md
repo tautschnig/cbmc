@@ -32,8 +32,9 @@ PR branches are prepared in a separate clone (`~/cbmc-upstream`, remotes
 
 ## Prepared, not pushed
 
-Branch `kiro/symex-guard-perf` in `~/cbmc-upstream` has five commits. Three
-are on this branch:
+Branch `kiro/symex-guard-perf` in `~/cbmc-upstream` (on upstream
+`develop`; builds, and the unit tests, `regression/cbmc` and
+`regression/cbmc-concurrency` pass) has three commits of this branch:
 
 | Commit | Subject | Alone |
 |---|---|---|
@@ -41,12 +42,11 @@ are on this branch:
 | `ec6244af41` | merge_ireps: reuse the merged guard of the previous step | yes |
 | `6253e4c919` | symex: merge the state's guard into the equation's shared expressions | yes |
 
-The other two duplicate commits of `py`, which are not upstream either:
-`irept::compare: ireps that share their data are equal` is the same change
-as `py`'s `4002749dca`, and `symbol_tablet: remember the next free suffix
-of each prefix` is superseded by `py`'s `aa6bad94e5` (the cache in
-`symbol_table_baset`, with unit tests). Upstream `py`'s versions instead,
-and drop ours from that branch.
+and two of `py`, which replaced the Go work's own versions of the same
+changes: `4002749dca` (`irept::compare` of shared data) and `aa6bad94e5`
+(the symbol table's suffix cache in `symbol_table_baset`, with unit
+tests). Tag `archive/symex-guard-perf-v1` in that clone keeps the branch
+with the Go work's versions.
 
 ## Candidates, independent of Go
 
