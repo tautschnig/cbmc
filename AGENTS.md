@@ -115,6 +115,13 @@ The source is organized into modular directories by functionality:
 - **`cpp/`** - C++ language front-end
   - C++ specific parsing (depends on `ansi-c`)
 
+- **`go/`** - Go front-end
+  - `go/helper/` is a Go program (`cbmc-go-helper`) that parses and
+    type-checks Go with go/parser and go/types and writes JSON; the C++
+    side converts it to GOTO. Needs a Go toolchain when configuring
+    CMake (else the helper is not built), and on `PATH` for
+    `regression/go`.
+
 #### **Analysis and Verification**
 
 - **`goto-symex/`** - Symbolic execution engine
@@ -942,6 +949,14 @@ CLI flags worth knowing about:
 - `--python-required-kwarg-checks` — flag missing `Required[...]` TypedDict keys at call sites.
 - `--python-check-typeddict-fields` — flag unknown keys when constructing a TypedDict.
 - `--python-raising-ops-check` — opt-in (default OFF) soundness mode: operations that can raise an exception but whose success the frontend cannot prove are modeled as *may-raise* (a nondet-guarded uncaught-exception path) instead of silently succeeding. Covers `int()`/`float()` of a non-constant string (`ValueError`), `os.*` file ops (`OSError`, via the declarative `@may_raise('Exc')` library decorator in `__cbmc__`), and `re.search`/`match`/`fullmatch` with a non-provably-string pattern (`TypeError`). The default favors precision (no false positives); the flag favors soundness. See the strings/soundness-audit notes in the plans doc.
+
+### Go Frontend
+
+- [doc/architectural/go-frontend-plan.md](doc/architectural/go-frontend-plan.md) - Design and status of the Go front-end: helper/converter split, representation of Go values, source models of the standard library, unsupported constructs (they fail a property of class "unsupported" when reached, never silently).
+- [doc/architectural/go-data-races.md](doc/architectural/go-data-races.md) - Data-race check (`--go-race-check`): design, soundness argument, oracle runs, performance work.
+- [doc/architectural/go-upstreaming.md](doc/architectural/go-upstreaming.md) - Ledger of the Go branch's changes outside `src/go` and their upstreaming state.
+
+CLI flags worth knowing about: `--go-compiler gc|any` (the compiler's choices the specification leaves open, such as `append` capacities), `--go-race-check`, `--go-no-deadlock-check`, `--go-keep-unreachable` (no pruning of unreachable functions in the helper). `CBMC_GO_HELPER` names the helper binary.
 
 ### Architecture Decision Records (ADRs)
 - [doc/ADR/](doc/ADR/) - Design decisions
