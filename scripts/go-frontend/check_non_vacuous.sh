@@ -10,6 +10,8 @@
 #
 # Usage: scripts/go-frontend/check_non_vacuous.sh CBMC [TEST-DIR...]
 # (default: all of regression/go). Exits 1 if a test is vacuous.
+# Each cbmc run is limited to 300 s and to CBMC_MEM_MB MiB of address space
+# (default 8192; 0 for no limit).
 
 set -u
 
@@ -19,6 +21,7 @@ if [ $# -lt 1 ]; then
 fi
 cbmc="$(realpath "$1")"
 shift
+mem_kib=$(( ${CBMC_MEM_MB:-8192} * 1024 ))
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -56,7 +59,9 @@ for dir in "$@"; do
   fi
 
   # shellcheck disable=SC2086 # options are a word list
-  output="$(cd "$work/test" && timeout 300 "$cbmc" main.go $options 2>&1)"
+  output="$(cd "$work/test" &&
+    { [ "$mem_kib" -eq 0 ] || ulimit -v "$mem_kib"; } &&
+    timeout 300 "$cbmc" main.go $options 2>&1)"
   if echo "$output" | grep -q 'non-vacuity: FAILURE$'; then
     echo "ok      $name"
   else

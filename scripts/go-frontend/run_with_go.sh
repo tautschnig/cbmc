@@ -16,8 +16,11 @@
 # Usage: scripts/go-frontend/run_with_go.sh [TEST-DIR...]
 # (default: all of regression/go). Needs `go` (1.27) on PATH.
 # Exits 1 if a test expected to succeed does not.
+# Each run is limited to 300 s and to GO_MEM_MB MiB of address space
+# (default 4096; 0 for no limit).
 
 set -u
+mem_kib=$(( ${GO_MEM_MB:-4096} * 1024 ))
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
@@ -71,7 +74,9 @@ for dir in "$@"; do
     printf 'module oracle\n\ngo 1.27\n' > "$work/main/go.mod"
   (cd "$work/main" && GOTOOLCHAIN=local go mod edit \
     -require=cprover@v0.0.0 -replace=cprover="$work/cprover")
-  output="$(cd "$work/main" && env GOTOOLCHAIN=local GOFLAGS=-mod=mod \
+  output="$(cd "$work/main" &&
+    { [ "$mem_kib" -eq 0 ] || ulimit -v "$mem_kib"; } &&
+    env GOTOOLCHAIN=local GOFLAGS=-mod=mod \
     ${goarch:+GOARCH=$goarch} timeout 300 $runner . 2>&1)"
   result=$?
   if echo "$expected" | grep -q '^\^VERIFICATION SUCCESSFUL\$$'; then
