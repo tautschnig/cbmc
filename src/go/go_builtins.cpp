@@ -1050,15 +1050,37 @@ exprt go_convertert::convert_make(const irept &call)
   {
     // make(T, n) for a map type T is a "map of type T with initial space for
     // approximately n elements"; the hint does not change the map's
-    // behaviour, but it is evaluated.
+    // behaviour, but it is evaluated. A constant hint is the initial
+    // capacity, so that the arrays need not grow while the map has at most
+    // that many entries.
+    exprt hint = nil_exprt{};
     if(args.size() > 1)
     {
-      exprt hint = convert_expr(args[1]);
+      hint = convert_expr(args[1]);
       if(hint.is_nil())
         return nil_exprt{};
-      block.add(expression_statement(std::move(hint), location));
+      if(!hint.is_constant())
+        block.add(expression_statement(hint, location));
     }
     const exprt map = make_map(type, location, block);
+    const auto capacity = numeric_cast<mp_integer>(hint);
+    if(capacity.has_value() && *capacity > 0 && *capacity <= 1024)
+    {
+      const struct_typet &header =
+        to_struct_type(to_pointer_type(type).base_type());
+      const dereference_exprt fields{map};
+      const exprt count = from_integer(*capacity, int_type());
+      for(const char *array : {"keys", "vals"})
+      {
+        const typet &element =
+          to_pointer_type(header.get_component(array).type()).base_type();
+        block.add(code_frontend_assignt{
+          member_exprt{fields, header.get_component(array)},
+          allocate_elements(element, count, false, location, block)});
+      }
+      block.add(code_frontend_assignt{
+        member_exprt{fields, header.get_component("cap")}, count});
+    }
     return with_prefix(map, block, location);
   }
   if(is_go_chan(type))
