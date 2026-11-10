@@ -1986,11 +1986,22 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       position,
       forward ? exprt{plus_exprt{position, size}}
               : exprt{minus_exprt{position, size}}});
-    code_whilet loop{
-      forward ? exprt{binary_relation_exprt{position, ID_lt, length}}
-              : exprt{binary_relation_exprt{
-                  position, ID_gt, from_integer(0, position.type())}},
-      std::move(body)};
+    // Every rune has at least one byte: at most length iterations, a number
+    // that goto-symex often knows (unlike the number of runes).
+    const symbol_exprt count = new_temporary(length.type(), location, prefix);
+    code_blockt step;
+    step.add(code_frontend_assignt{
+      count, plus_exprt{count, from_integer(1, count.type())}});
+    code_fort loop{
+      code_frontend_assignt{count, from_integer(0, count.type())},
+      binary_relation_exprt{count, ID_lt, length},
+      side_effect_expr_statement_expressiont{
+        std::move(step), empty_typet{}, location},
+      code_ifthenelset{
+        forward ? exprt{binary_relation_exprt{position, ID_lt, length}}
+                : exprt{binary_relation_exprt{
+                    position, ID_gt, from_integer(0, position.type())}},
+        std::move(body)}};
     loop.add_source_location() = location;
     prefix.add(std::move(loop));
     return state;
