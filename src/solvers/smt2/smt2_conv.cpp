@@ -3730,22 +3730,23 @@ void smt2_convt::convert_expr(const exprt &expr)
         //
         // Recognised shape: subject is a struct_exprt with two
         //   ops: (length, data)
-        // where data is `address_of(index(<array>, 0))`. The
+        // where data is `address_of(index(<array>, k))`. The
         // <array> may be a symbol_exprt or any sub-expression
         // smt2_conv can index. For each i in [0, BOUND), emit
-        //   (str.from_code (bv2nat (select <array> <i>)))
+        //   (str.from_code (bv2nat (select <array> <k + i>)))
         // and concatenate via str.++. Truncate to the actual
-        // length via str.substr.
+        // length via str.substr; longer subjects get the nondet.
         //
         // BOUND mirrors the Python front-end's
         // PYTHON_MAX_STRING_LENGTH (currently 64). Using a fixed
         // unroll matches the rest of the front-end's bounded
         // string model and keeps the SMT problem finite.
         constexpr std::size_t REGEX_SUBJECT_BOUND = 64;
-        auto extract_array_view =
-          [](const exprt &e,
-             exprt &length_out,
-             exprt &array_out) -> bool
+        auto extract_array_view = [](
+                                    const exprt &e,
+                                    exprt &length_out,
+                                    exprt &array_out,
+                                    exprt &offset_out) -> bool
         {
           if(e.id() != ID_struct || e.operands().size() != 2)
             return false;
@@ -3759,6 +3760,7 @@ void smt2_convt::convert_expr(const exprt &expr)
             return false;
           length_out = len_op;
           array_out = data_op.operands()[0].operands()[0];
+          offset_out = data_op.operands()[0].operands()[1];
           // The array's element type must be byte-sized for
           // (str.from_code (bv2nat ...)) to make sense.
           if(array_out.type().id() != ID_array)
@@ -3767,21 +3769,35 @@ void smt2_convt::convert_expr(const exprt &expr)
         };
         exprt subject_length;
         exprt subject_array;
-        if(extract_array_view(args[1], subject_length, subject_array))
+        exprt subject_offset;
+        if(extract_array_view(
+             args[1], subject_length, subject_array, subject_offset))
         {
-          out << "(let ((__re_subj (str.substr (str.++";
+          // Only subjects of at most REGEX_SUBJECT_BOUND characters are
+          // exposed; for longer ones, the result is the fresh nondet
+          // declared in find_symbols (truncating them would be unsound).
+          auto it = defined_expressions.find(expr);
+          CHECK_RETURN(it != defined_expressions.end());
+          const typet &offset_type = subject_offset.type();
+          out << "(ite ";
+          convert_expr(binary_relation_exprt{
+            typecast_exprt::conditional_cast(subject_length, offset_type),
+            ID_le,
+            from_integer(REGEX_SUBJECT_BOUND, offset_type)});
+          out << " (let ((__re_subj (str.substr (str.++";
           for(std::size_t i = 0; i < REGEX_SUBJECT_BOUND; i++)
           {
             out << " (str.from_code (bv2nat ";
             convert_expr(index_exprt(
-              subject_array, from_integer(i, signedbv_typet{64})));
+              subject_array,
+              plus_exprt{subject_offset, from_integer(i, offset_type)}));
             out << "))";
           }
           out << ") 0 (bv2nat ";
           convert_expr(subject_length);
           out << "))))"
-              << "(ite (str.in_re __re_subj " << *smt_re << ") (_ bv1 "
-              << width << ") (_ bv0 " << width << ")))";
+              << "(ite (str.in_re __re_subj " << *smt_re << ") (_ bv1 " << width
+              << ") (_ bv0 " << width << "))) " << it->second << ")";
           return;
         }
 
