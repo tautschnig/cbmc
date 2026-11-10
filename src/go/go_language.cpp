@@ -47,6 +47,7 @@ void go_languaget::set_language_options(
   race_check = options.get_bool_option("go-race-check");
   keep_unreachable = options.get_bool_option("go-keep-unreachable");
   map_index = options.get_bool_option("go-map-index");
+  regexp_dfa = options.get_bool_option("go-regexp-dfa");
   smt_regexp = options.get_bool_option("z3") ||
                options.get_bool_option("cvc5") ||
                options.get_bool_option("cvc4");
@@ -239,7 +240,9 @@ bool go_languaget::load_pending(message_handlert &message_handler)
   std::vector<std::string> arguments{"-goarch", goarch, "-o", json_file()};
   if(keep_unreachable)
     arguments.push_back("-no-prune");
-  if(smt_regexp)
+  if(regexp_dfa)
+    arguments.push_back("-regexp-dfa");
+  else if(smt_regexp)
     arguments.push_back("-smt-regexp");
   arguments.insert(arguments.end(), paths.begin(), paths.end());
   if(run_helper(arguments, message_handler))

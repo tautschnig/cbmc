@@ -1452,6 +1452,8 @@ func main() {
 		"only check the syntax of the files (no output)")
 	smtRegexp := flag.Bool("smt-regexp", false,
 		"match constant regular expressions in SMT-LIB (see regexp_smt.go)")
+	dfaRegexp := flag.Bool("regexp-dfa", false,
+		"match constant regular expressions as automata (see regexp_dfa.go)")
 	flag.Parse()
 	if flag.NArg() == 0 {
 		fmt.Fprintln(os.Stderr, "usage: cbmc-go-helper [-goarch ARCH] [-o OUT] FILE.go...")
@@ -1552,8 +1554,9 @@ func main() {
 		os.Exit(3)
 	}
 	pkg := mainPkg.pkg
-	if *smtRegexp {
+	if *smtRegexp || *dfaRegexp {
 		enc.regexps = newRegexpOps(info, files)
+		enc.regexps.dfa = *dfaRegexp
 	}
 
 	// The runtime package, which the conversion calls (models may have

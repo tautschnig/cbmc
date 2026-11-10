@@ -296,6 +296,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-race-check", true);
   if(cmdline.isset("go-map-index"))
     options.set_option("go-map-index", true);
+  if(cmdline.isset("go-regexp-dfa"))
+    options.set_option("go-regexp-dfa", true);
 
   // PLR §3.2: Python integers have arbitrary precision — no overflow.
   // Disable signed overflow checks for Python source files.
@@ -1317,6 +1319,9 @@ void cbmc_parse_optionst::help()
     " {y--go-map-index} \t (experimental) find the entries of maps with"
     " integer or boolean keys through an array indexed by the key, rather"
     " than a search\n"
+    " {y--go-regexp-dfa} \t (experimental) match constant regular"
+    " expressions with automata built from them, rather than with package"
+    " regexp\n"
     "\n"
     "Platform options:\n"
     HELP_CONFIG_PLATFORM

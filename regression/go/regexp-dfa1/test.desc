@@ -1,0 +1,18 @@
+CORE
+main.go
+--go-regexp-dfa --unwind 12
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ last is a digit: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ first is a letter: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ q can be third: FAILURE$
+^\[go::main\.main\.assertion\.4\] line \d+ \$ is the end of the text: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line \d+ one rune of two bytes: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line \d+ an invalid byte is one rune: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line \d+ two invalid bytes: SUCCESS$
+^\[go::main\.main\.assertion\.8\] line \d+ a two-byte rune: FAILURE$
+--
+^warning: ignoring
+--
+The helper rewrites re.MatchString(s) into rt.RegexpMatchDFA, which the
+converter runs on the runes of s.

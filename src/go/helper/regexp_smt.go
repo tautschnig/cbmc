@@ -35,6 +35,7 @@ import (
 // initialiser that are never assigned and whose address is never taken.
 type regexpOps struct {
 	patterns map[*types.Var]string
+	dfa      bool // -regexp-dfa: as automata (regexp_dfa.go)
 }
 
 // mustCompilePattern returns P if x is a call regexp.MustCompile(P) with a
@@ -171,15 +172,24 @@ func (e *encoder) regexpMatchCall(c *ast.CallExpr, out map[string]any) {
 	if !ok {
 		return
 	}
-	term, ok := regLanSearch(pattern)
-	if !ok {
-		return
+	var term, name string
+	if e.regexps.dfa {
+		d, ok := searchDFA(pattern)
+		if !ok {
+			return
+		}
+		term, name = encodeDFA(d), "RegexpMatchDFA"
+	} else {
+		if term, ok = regLanSearch(pattern); !ok {
+			return
+		}
+		name = "RegexpMatchString"
 	}
 	rt, err := e.loader.runtime()
 	if err != nil {
 		return
 	}
-	match, _ := rt.Scope().Lookup("RegexpMatchString").(*types.Func)
+	match, _ := rt.Scope().Lookup(name).(*types.Func)
 	if match == nil {
 		return
 	}

@@ -46,6 +46,7 @@ Author: Michael Tautschnig
 
 #include <algorithm>
 #include <cstring>
+#include <sstream>
 
 /// The type of lengths, capacities and indices: int.
 static signedbv_typet int_type()
@@ -1830,4 +1831,110 @@ exprt go_convertert::convert_regexp_match(const irept &call)
     side_effect_expr_nondett{bool_typet{}, location}};
   return with_prefix(
     typecast_exprt::conditional_cast(result, type), prefix, location);
+}
+
+exprt go_convertert::convert_regexp_dfa(const irept &call)
+{
+  // rt.RegexpMatchDFA(dfa, s), the helper's translation of X.MatchString(s)
+  // with --go-regexp-dfa (helper/regexp_dfa.go): run the automaton on the
+  // runes of s, as `for range s` decodes them (rt.DecodeRune), which are
+  // the runes that package regexp matches.
+  const auto &args = go_list(call, "Args");
+  const source_locationt location = location_of(call);
+  const typet type = expr_type(call);
+  PRECONDITION(args.size() == 2 && args.front().get("_cvk") == "string");
+  std::string text;
+  for(const auto &b : go_list(args.front(), "_sb"))
+    text += static_cast<char>(std::stoi(b.id_string()));
+  exprt subject = convert_expr(args.back());
+  if(type.is_nil() || subject.is_nil())
+    return nil_exprt{};
+
+  // The encoding of encodeDFA.
+  std::istringstream in{text};
+  std::size_t states = 0;
+  in >> states;
+  struct transitiont
+  {
+    mp_integer lo, hi;
+    std::size_t target;
+  };
+  std::vector<bool> accepting(states);
+  std::vector<std::vector<transitiont>> transitions(states);
+  for(std::size_t q = 0; q < states; ++q)
+  {
+    int accept = 0;
+    std::size_t count = 0;
+    in >> accept >> count;
+    accepting[q] = accept != 0;
+    for(std::size_t k = 0; k < count; ++k)
+    {
+      long long lo, hi;
+      std::size_t target;
+      in >> lo >> hi >> target;
+      transitions[q].push_back({lo, hi, target});
+    }
+  }
+  INVARIANT(!in.fail(), "the helper encodes the automaton");
+
+  code_blockt prefix;
+  const exprt s = evaluate_once(subject, location, prefix);
+  const signedbv_typet state_type{32};
+  const symbol_exprt state = new_temporary(state_type, location, prefix);
+  prefix.add(code_frontend_assignt{state, from_integer(0, state_type)});
+  const exprt length = component(s, "len");
+  const symbol_exprt index = new_temporary(length.type(), location, prefix);
+  prefix.add(code_frontend_assignt{index, from_integer(0, index.type())});
+
+  code_blockt body;
+  const exprt decoded = runtime_call("DecodeRune", {s, index}, location);
+  const symbol_exprt pair = new_temporary(decoded.type(), location, body);
+  const auto &parts = to_struct_type(pair.type()).components();
+  body.add(code_frontend_assignt{pair, decoded});
+  const member_exprt rune{pair, parts[0]};
+  // The next state: per state, the target of the interval of the rune; the
+  // last interval of each state needs no test (the intervals cover all
+  // runes).
+  exprt next = from_integer(0, state_type);
+  for(std::size_t q = states; q-- > 0;)
+  {
+    const auto &row = transitions[q];
+    PRECONDITION(!row.empty());
+    exprt target = from_integer(row.back().target, state_type);
+    for(std::size_t k = row.size() - 1; k-- > 0;)
+    {
+      target = if_exprt{
+        binary_relation_exprt{
+          rune, ID_le, from_integer(row[k].hi, rune.type())},
+        from_integer(row[k].target, state_type),
+        target};
+    }
+    next =
+      q + 1 == states
+        ? target
+        : exprt{if_exprt{
+            equal_exprt{state, from_integer(q, state_type)}, target, next}};
+  }
+  body.add(code_frontend_assignt{state, next});
+  body.add(code_frontend_assignt{
+    index,
+    plus_exprt{
+      index,
+      typecast_exprt::conditional_cast(
+        member_exprt{pair, parts[1]}, index.type())}});
+  code_whilet loop{
+    binary_relation_exprt{index, ID_lt, length}, std::move(body)};
+  loop.add_source_location() = location;
+  prefix.add(std::move(loop));
+
+  exprt::operandst accepted;
+  for(std::size_t q = 0; q < states; ++q)
+  {
+    if(accepting[q])
+      accepted.push_back(equal_exprt{state, from_integer(q, state_type)});
+  }
+  return with_prefix(
+    typecast_exprt::conditional_cast(disjunction(std::move(accepted)), type),
+    prefix,
+    location);
 }

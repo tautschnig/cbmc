@@ -293,6 +293,12 @@ func Float32frombits(b uint32) float32
 // using RegexpCodePoints.
 func RegexpMatchString(regLan, s string) bool
 
+// RegexpMatchDFA reports whether the deterministic automaton dfa, a
+// constant (helper/regexp_dfa.go, encodeDFA), accepts the runes of s: the
+// helper's translation of X.MatchString(s) with -regexp-dfa. The converter
+// generates the run (go_convertert::convert_regexp_dfa).
+func RegexpMatchDFA(dfa, s string) bool
+
 // RegexpCodePoints stores the bytes of s in cps, which are its code points
 // if they are ASCII, and returns their number, or -1 if s has more than
 // len(cps) bytes or a byte that is not ASCII. (Decoding UTF-8 here, as
