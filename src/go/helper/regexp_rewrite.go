@@ -1,0 +1,137 @@
+// The calls of package regexp that the helper rewrites for flags
+// -smt-regexp (regexp_smt.go) and -regexp-dfa (regexp_dfa.go).
+
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/types"
+	"regexp"
+)
+
+// regexpRewrite is a call that regexpCall rewrites: the runtime's
+// intrinsic that replaces it, the constant texts it passes first, the
+// index of the subject among the call's arguments, and the variable that
+// is the receiver (if any).
+type regexpRewrite struct {
+	intrinsic string
+	texts     []string
+	subject   int
+	receiver  *types.Var
+}
+
+// rewriteOf returns how c is rewritten, if it is. With -smt-regexp, only
+// X.MatchString(s) is (as rt.RegexpMatchString); with -regexp-dfa, the
+// methods MatchString, Match, FindStringIndex, FindIndex and FindString of
+// receivers X that are always regexp.MustCompile(P) for a constant P (see
+// regexpOps), and the functions regexp.MatchString(P, s) and
+// regexp.Match(P, b), if the pattern translates.
+func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
+	r := e.regexps
+	if r == nil || c.Ellipsis.IsValid() || e.inLibraryModel(c.Pos()) {
+		return regexpRewrite{}, false
+	}
+	sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return regexpRewrite{}, false
+	}
+	f, ok := e.info.Uses[sel.Sel].(*types.Func)
+	if !ok || f.Pkg() == nil || f.Pkg().Path() != "regexp" {
+		return regexpRewrite{}, false
+	}
+	var pattern string
+	var rw regexpRewrite
+	if isMethod(f) {
+		if len(c.Args) != 1 {
+			return regexpRewrite{}, false
+		}
+		if pattern, ok = r.receiverPattern(e.info, sel.X); !ok {
+			return regexpRewrite{}, false
+		}
+		if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok {
+			rw.receiver, _ = e.info.Uses[id].(*types.Var)
+		}
+	} else {
+		if len(c.Args) != 2 {
+			return regexpRewrite{}, false
+		}
+		tv, ok := e.info.Types[c.Args[0]]
+		if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+			return regexpRewrite{}, false
+		}
+		pattern = constant.StringVal(tv.Value)
+		if _, err := regexp.Compile(pattern); err != nil {
+			return regexpRewrite{}, false // the error is the model's
+		}
+		rw.subject = 1
+	}
+	method := isMethod(f)
+	if !r.dfa {
+		if !method || f.Name() != "MatchString" {
+			return regexpRewrite{}, false
+		}
+		term, ok := regLanSearch(pattern)
+		rw.intrinsic, rw.texts = "RegexpMatchString", []string{term}
+		return rw, ok
+	}
+	switch {
+	case method && (f.Name() == "MatchString" || f.Name() == "Match"),
+		!method && (f.Name() == "MatchString" || f.Name() == "Match"):
+		d, ok := searchDFA(pattern)
+		if !ok {
+			return regexpRewrite{}, false
+		}
+		rw.intrinsic, rw.texts = "RegexpMatchDFA", []string{encodeDFA(d)}
+		if !method {
+			rw.intrinsic = "RegexpMatchDFAErr"
+		}
+	case method && (f.Name() == "FindStringIndex" || f.Name() == "FindIndex" ||
+		f.Name() == "FindString"):
+		forward, backward, ok := findDFAs(pattern)
+		if !ok {
+			return regexpRewrite{}, false
+		}
+		rw.intrinsic = "RegexpFindIndexDFA"
+		if f.Name() == "FindString" {
+			rw.intrinsic = "RegexpFindStringDFA"
+		}
+		rw.texts = []string{encodeDFA(forward), encodeDFA(backward)}
+	default:
+		return regexpRewrite{}, false
+	}
+	return rw, true
+}
+
+// regexpCall rewrites the call c, encoded as out, if rewriteOf says so:
+// into a call of the intrinsic with the texts and the subject.
+func (e *encoder) regexpCall(c *ast.CallExpr, out map[string]any) {
+	rw, ok := e.rewriteOf(c)
+	if !ok {
+		return
+	}
+	rt, err := e.loader.runtime()
+	if err != nil {
+		return
+	}
+	intrinsic, _ := rt.Scope().Lookup(rw.intrinsic).(*types.Func)
+	if intrinsic == nil {
+		return
+	}
+	pos := out["_p"]
+	out["Fun"] = map[string]any{"_k": "Ident", "_p": pos,
+		"Name": intrinsic.Name(), "_obj": e.objID(intrinsic),
+		"_t": e.typ(intrinsic.Type())}
+	var args []any
+	for _, text := range rw.texts {
+		var sb []int
+		for _, b := range []byte(text) {
+			sb = append(sb, int(b))
+		}
+		args = append(args, map[string]any{"_k": "BasicLit", "_p": pos,
+			"_t": e.typ(types.Typ[types.String]), "_cv": fmt.Sprintf("%q", text),
+			"_cvk": "string", "_sb": sb})
+	}
+	out["Args"] = append(args, out["Args"].([]any)[rw.subject])
+}

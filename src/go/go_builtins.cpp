@@ -46,6 +46,7 @@ Author: Michael Tautschnig
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <sstream>
 
 /// The type of lengths, capacities and indices: int.
@@ -1833,108 +1834,266 @@ exprt go_convertert::convert_regexp_match(const irept &call)
     typecast_exprt::conditional_cast(result, type), prefix, location);
 }
 
-exprt go_convertert::convert_regexp_dfa(const irept &call)
+namespace
 {
-  // rt.RegexpMatchDFA(dfa, s), the helper's translation of X.MatchString(s)
-  // with --go-regexp-dfa (helper/regexp_dfa.go): run the automaton on the
-  // runes of s, as `for range s` decodes them (rt.DecodeRune), which are
-  // the runes that package regexp matches.
-  const auto &args = go_list(call, "Args");
-  const source_locationt location = location_of(call);
-  const typet type = expr_type(call);
-  PRECONDITION(args.size() == 2 && args.front().get("_cvk") == "string");
-  std::string text;
-  for(const auto &b : go_list(args.front(), "_sb"))
-    text += static_cast<char>(std::stoi(b.id_string()));
-  exprt subject = convert_expr(args.back());
-  if(type.is_nil() || subject.is_nil())
-    return nil_exprt{};
-
-  // The encoding of encodeDFA.
-  std::istringstream in{text};
-  std::size_t states = 0;
-  in >> states;
+/// An automaton of helper/regexp_dfa.go, as encodeDFA encodes it.
+struct go_dfat
+{
   struct transitiont
   {
     mp_integer lo, hi;
     std::size_t target;
   };
-  std::vector<bool> accepting(states);
-  std::vector<std::vector<transitiont>> transitions(states);
-  for(std::size_t q = 0; q < states; ++q)
+  std::size_t initial[2];
+  std::vector<bool> here, at_end;
+  std::vector<std::vector<transitiont>> transitions;
+
+  explicit go_dfat(const std::string &text)
   {
-    int accept = 0;
-    std::size_t count = 0;
-    in >> accept >> count;
-    accepting[q] = accept != 0;
-    for(std::size_t k = 0; k < count; ++k)
+    std::istringstream in{text};
+    std::size_t states = 0;
+    in >> states >> initial[0] >> initial[1];
+    here.resize(states);
+    at_end.resize(states);
+    transitions.resize(states);
+    for(std::size_t q = 0; q < states; ++q)
     {
-      long long lo, hi;
-      std::size_t target;
-      in >> lo >> hi >> target;
-      transitions[q].push_back({lo, hi, target});
+      int h = 0, e = 0;
+      std::size_t count = 0;
+      in >> h >> e >> count;
+      here[q] = h != 0;
+      at_end[q] = e != 0;
+      for(std::size_t k = 0; k < count; ++k)
+      {
+        long long lo, hi;
+        std::size_t target;
+        in >> lo >> hi >> target;
+        transitions[q].push_back({lo, hi, target});
+      }
+      INVARIANT(!transitions[q].empty(), "the intervals cover all runes");
     }
+    INVARIANT(!in.fail(), "the helper encodes the automaton");
   }
-  INVARIANT(!in.fail(), "the helper encodes the automaton");
+
+  /// The state after \p state on \p rune: per state, the target of the
+  /// interval of the rune (the last interval needs no test).
+  exprt next(const exprt &state, const exprt &rune) const
+  {
+    const typet &type = state.type();
+    exprt result = nil_exprt{};
+    for(std::size_t q = transitions.size(); q-- > 0;)
+    {
+      const auto &row = transitions[q];
+      exprt target = from_integer(row.back().target, type);
+      for(std::size_t k = row.size() - 1; k-- > 0;)
+      {
+        target = if_exprt{
+          binary_relation_exprt{
+            rune, ID_le, from_integer(row[k].hi, rune.type())},
+          from_integer(row[k].target, type),
+          target};
+      }
+      result =
+        result.is_nil()
+          ? target
+          : exprt{if_exprt{
+              equal_exprt{state, from_integer(q, type)}, target, result}};
+    }
+    return result;
+  }
+
+  /// Whether \p state is one of the states of \p flags.
+  exprt is(const exprt &state, const std::vector<bool> &flags) const
+  {
+    exprt::operandst states;
+    for(std::size_t q = 0; q < flags.size(); ++q)
+    {
+      if(flags[q])
+        states.push_back(equal_exprt{state, from_integer(q, state.type())});
+    }
+    return disjunction(std::move(states));
+  }
+};
+} // namespace
+
+exprt go_convertert::convert_regexp_dfa(const irept &call)
+{
+  // The intrinsics that the helper emits with --go-regexp-dfa
+  // (helper/regexp_dfa.go): the automata (constant texts), then the
+  // subject, a string or a []byte. The automata run on the runes of the
+  // subject as `for range` decodes them (rt.DecodeRune, and rt.DecodeLastRune
+  // backwards), which are the runes that package regexp matches.
+  const irep_idt callee = callee_object(call);
+  const auto &args = go_list(call, "Args");
+  const source_locationt location = location_of(call);
+  const typet type = expr_type(call);
+  std::vector<go_dfat> automata;
+  for(std::size_t i = 0; i + 1 < args.size(); ++i)
+  {
+    PRECONDITION(args[i].get("_cvk") == "string");
+    std::string text;
+    for(const auto &b : go_list(args[i], "_sb"))
+      text += static_cast<char>(std::stoi(b.id_string()));
+    automata.emplace_back(text);
+  }
+  exprt subject = convert_expr(args.back());
+  if(type.is_nil() || subject.is_nil())
+    return nil_exprt{};
 
   code_blockt prefix;
-  const exprt s = evaluate_once(subject, location, prefix);
-  const signedbv_typet state_type{32};
-  const symbol_exprt state = new_temporary(state_type, location, prefix);
-  prefix.add(code_frontend_assignt{state, from_integer(0, state_type)});
+  subject = evaluate_once(subject, location, prefix);
+  // A []byte as a string with the same bytes (not copied: the runs only
+  // read them).
+  const struct_typet string_type = go_type_convertert::string_type();
+  const exprt s = is_go_string(subject.type())
+                    ? subject
+                    : exprt{struct_exprt{
+                        {typecast_exprt::conditional_cast(
+                           component(subject, "data"),
+                           string_type.get_component("data").type()),
+                         typecast_exprt::conditional_cast(
+                           component(subject, "len"),
+                           string_type.get_component("len").type())},
+                        string_type}};
   const exprt length = component(s, "len");
-  const symbol_exprt index = new_temporary(length.type(), location, prefix);
-  prefix.add(code_frontend_assignt{index, from_integer(0, index.type())});
+  const signedbv_typet state_type{32};
 
-  code_blockt body;
-  const exprt decoded = runtime_call("DecodeRune", {s, index}, location);
-  const symbol_exprt pair = new_temporary(decoded.type(), location, body);
-  const auto &parts = to_struct_type(pair.type()).components();
-  body.add(code_frontend_assignt{pair, decoded});
-  const member_exprt rune{pair, parts[0]};
-  // The next state: per state, the target of the interval of the rune; the
-  // last interval of each state needs no test (the intervals cover all
-  // runes).
-  exprt next = from_integer(0, state_type);
-  for(std::size_t q = states; q-- > 0;)
+  // A run over the runes, forward from 0 to the length or backward from
+  // start to 0, starting in \p initial; on_here is added at each position
+  // before the rune is read.
+  const auto run = [&](
+                     const go_dfat &dfa,
+                     const exprt &initial,
+                     const symbol_exprt &position,
+                     bool forward,
+                     const std::function<codet(const symbol_exprt &)> &on_here)
   {
-    const auto &row = transitions[q];
-    PRECONDITION(!row.empty());
-    exprt target = from_integer(row.back().target, state_type);
-    for(std::size_t k = row.size() - 1; k-- > 0;)
+    const symbol_exprt state = new_temporary(state_type, location, prefix);
+    prefix.add(code_frontend_assignt{state, initial});
+    code_blockt body;
+    if(on_here)
+      body.add(on_here(state));
+    const exprt decoded = runtime_call(
+      forward ? "DecodeRune" : "DecodeLastRune", {s, position}, location);
+    const symbol_exprt pair = new_temporary(decoded.type(), location, body);
+    const auto &parts = to_struct_type(pair.type()).components();
+    body.add(code_frontend_assignt{pair, decoded});
+    body.add(code_frontend_assignt{
+      state, dfa.next(state, member_exprt{pair, parts[0]})});
+    const exprt size = typecast_exprt::conditional_cast(
+      member_exprt{pair, parts[1]}, position.type());
+    body.add(code_frontend_assignt{
+      position,
+      forward ? exprt{plus_exprt{position, size}}
+              : exprt{minus_exprt{position, size}}});
+    code_whilet loop{
+      forward ? exprt{binary_relation_exprt{position, ID_lt, length}}
+              : exprt{binary_relation_exprt{
+                  position, ID_gt, from_integer(0, position.type())}},
+      std::move(body)};
+    loop.add_source_location() = location;
+    prefix.add(std::move(loop));
+    return state;
+  };
+  const exprt zero = from_integer(0, length.type());
+
+  if(
+    callee == "cprover/rt.RegexpMatchDFA" ||
+    callee == "cprover/rt.RegexpMatchDFAErr")
+  {
+    PRECONDITION(automata.size() == 1);
+    const go_dfat &dfa = automata.front();
+    const symbol_exprt index = new_temporary(length.type(), location, prefix);
+    prefix.add(code_frontend_assignt{index, zero});
+    const symbol_exprt state =
+      run(dfa, from_integer(dfa.initial[0], state_type), index, true, {});
+    const exprt matched = dfa.is(state, dfa.at_end);
+    if(callee == "cprover/rt.RegexpMatchDFA")
     {
-      target = if_exprt{
-        binary_relation_exprt{
-          rune, ID_le, from_integer(row[k].hi, rune.type())},
-        from_integer(row[k].target, state_type),
-        target};
+      return with_prefix(
+        typecast_exprt::conditional_cast(matched, type), prefix, location);
     }
-    next =
-      q + 1 == states
-        ? target
-        : exprt{if_exprt{
-            equal_exprt{state, from_integer(q, state_type)}, target, next}};
+    // (matched, nil): the pattern compiles.
+    const auto &components = to_struct_type(type).components();
+    return with_prefix(
+      struct_exprt{
+        {typecast_exprt::conditional_cast(matched, components[0].type()),
+         *zero_initializer(components[1].type(), location, ns)},
+        type},
+      prefix,
+      location);
   }
-  body.add(code_frontend_assignt{state, next});
-  body.add(code_frontend_assignt{
-    index,
-    plus_exprt{
-      index,
-      typecast_exprt::conditional_cast(
-        member_exprt{pair, parts[1]}, index.type())}});
-  code_whilet loop{
-    binary_relation_exprt{index, ID_lt, length}, std::move(body)};
-  loop.add_source_location() = location;
-  prefix.add(std::move(loop));
 
-  exprt::operandst accepted;
-  for(std::size_t q = 0; q < states; ++q)
+  // Find: where the leftmost-first match ends (the last position where the
+  // forward automaton matches), then where it starts (the last position
+  // where the reverse automaton matches, backwards from the end).
+  PRECONDITION(automata.size() == 2);
+  const go_dfat &forward = automata[0];
+  const go_dfat &backward = automata[1];
+  const symbol_exprt end = new_temporary(length.type(), location, prefix);
+  prefix.add(code_frontend_assignt{end, from_integer(-1, end.type())});
+  const symbol_exprt index = new_temporary(length.type(), location, prefix);
+  prefix.add(code_frontend_assignt{index, zero});
+  const auto record =
+    [&](
+      const go_dfat &dfa, const symbol_exprt &at, const symbol_exprt &position)
   {
-    if(accepting[q])
-      accepted.push_back(equal_exprt{state, from_integer(q, state_type)});
+    return [&dfa, at, position](const symbol_exprt &state) -> codet
+    {
+      return code_ifthenelset{
+        dfa.is(state, dfa.here), code_frontend_assignt{at, position}};
+    };
+  };
+  const symbol_exprt forward_state = run(
+    forward,
+    from_integer(forward.initial[0], state_type),
+    index,
+    true,
+    record(forward, end, index));
+  prefix.add(code_ifthenelset{
+    forward.is(forward_state, forward.at_end),
+    code_frontend_assignt{end, length}});
+
+  const symbol_exprt start = new_temporary(length.type(), location, prefix);
+  prefix.add(code_frontend_assignt{start, from_integer(-1, start.type())});
+  code_blockt backwards;
+  {
+    code_blockt outer = std::move(prefix);
+    prefix = code_blockt{};
+    const symbol_exprt position =
+      new_temporary(length.type(), location, prefix);
+    prefix.add(code_frontend_assignt{position, end});
+    // At the end of the text, the reverse automaton starts at a boundary.
+    const symbol_exprt backward_state = run(
+      backward,
+      if_exprt{
+        equal_exprt{end, length},
+        from_integer(backward.initial[0], state_type),
+        from_integer(backward.initial[1], state_type)},
+      position,
+      false,
+      record(backward, start, position));
+    prefix.add(code_ifthenelset{
+      backward.is(backward_state, backward.at_end),
+      code_frontend_assignt{start, zero}});
+    backwards = std::move(prefix);
+    prefix = std::move(outer);
   }
+  prefix.add(code_ifthenelset{
+    binary_relation_exprt{end, ID_ge, zero}, std::move(backwards)});
+
+  if(callee == "cprover/rt.RegexpFindIndexDFA")
+  {
+    return with_prefix(
+      typecast_exprt::conditional_cast(
+        runtime_call("RegexpIndexResult", {start, end}, location), type),
+      prefix,
+      location);
+  }
+  PRECONDITION(callee == "cprover/rt.RegexpFindStringDFA");
   return with_prefix(
-    typecast_exprt::conditional_cast(disjunction(std::move(accepted)), type),
+    typecast_exprt::conditional_cast(
+      runtime_call("RegexpStringResult", {s, start, end}, location), type),
     prefix,
     location);
 }

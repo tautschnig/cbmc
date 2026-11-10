@@ -152,60 +152,6 @@ func (r *regexpOps) receiverPattern(info *types.Info, x ast.Expr) (string,
 	return p, ok
 }
 
-// regexpMatchCall rewrites a call X.MatchString(s) (see regexpOps) into a
-// call rt.RegexpMatchString(L, s), L being the RegLan term (see
-// regLanSearch), if the pattern translates.
-func (e *encoder) regexpMatchCall(c *ast.CallExpr, out map[string]any) {
-	if e.regexps == nil || len(c.Args) != 1 || e.inLibraryModel(c.Pos()) {
-		return
-	}
-	sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
-	if !ok {
-		return
-	}
-	f, ok := e.info.Uses[sel.Sel].(*types.Func)
-	if !ok || f.Pkg() == nil || f.Pkg().Path() != "regexp" ||
-		f.Name() != "MatchString" || !isMethod(f) {
-		return
-	}
-	pattern, ok := e.regexps.receiverPattern(e.info, sel.X)
-	if !ok {
-		return
-	}
-	var term, name string
-	if e.regexps.dfa {
-		d, ok := searchDFA(pattern)
-		if !ok {
-			return
-		}
-		term, name = encodeDFA(d), "RegexpMatchDFA"
-	} else {
-		if term, ok = regLanSearch(pattern); !ok {
-			return
-		}
-		name = "RegexpMatchString"
-	}
-	rt, err := e.loader.runtime()
-	if err != nil {
-		return
-	}
-	match, _ := rt.Scope().Lookup(name).(*types.Func)
-	if match == nil {
-		return
-	}
-	pos := out["_p"]
-	var sb []int
-	for _, b := range []byte(term) {
-		sb = append(sb, int(b))
-	}
-	out["Fun"] = map[string]any{"_k": "Ident", "_p": pos, "Name": match.Name(),
-		"_obj": e.objID(match), "_t": e.typ(match.Type())}
-	lit := map[string]any{"_k": "BasicLit", "_p": pos,
-		"_t": e.typ(types.Typ[types.String]), "_cv": fmt.Sprintf("%q", term),
-		"_cvk": "string", "_sb": sb}
-	out["Args"] = append([]any{lit}, out["Args"].([]any)...)
-}
-
 // regLanSearch returns the SMT-LIB RegLan term of the strings that contain
 // a match of pattern (regexp.MatchString), for ASCII strings (see the
 // comment at the top of the file), if the translation supports the

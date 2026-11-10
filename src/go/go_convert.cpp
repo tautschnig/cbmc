@@ -3427,8 +3427,14 @@ exprt go_convertert::convert_call(const irept &call)
     return convert_copy(call);
   if(callee == "cprover/rt.RegexpMatchString")
     return convert_regexp_match(call);
-  if(callee == "cprover/rt.RegexpMatchDFA")
+  if(
+    callee == "cprover/rt.RegexpMatchDFA" ||
+    callee == "cprover/rt.RegexpMatchDFAErr" ||
+    callee == "cprover/rt.RegexpFindIndexDFA" ||
+    callee == "cprover/rt.RegexpFindStringDFA")
+  {
     return convert_regexp_dfa(call);
+  }
 
   if(callee == "cprover.Nondet")
   {

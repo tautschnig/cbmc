@@ -299,6 +299,61 @@ func RegexpMatchString(regLan, s string) bool
 // generates the run (go_convertert::convert_regexp_dfa).
 func RegexpMatchDFA(dfa, s string) bool
 
+// RegexpMatchDFAErr is RegexpMatchDFA with a nil error, for the functions
+// regexp.MatchString and regexp.Match; the subject may also be a []byte
+// (also for the other RegexpMatch and RegexpFind intrinsics).
+func RegexpMatchDFAErr(dfa, s string) (bool, error)
+
+// RegexpFindIndexDFA is the leftmost-first match of s as FindStringIndex
+// (and FindIndex) return it, found by the automata forward and backward
+// (helper/regexp_dfa.go, findDFAs); the converter generates the runs.
+func RegexpFindIndexDFA(forward, backward, s string) []int
+
+// RegexpFindStringDFA is the text of that match, as FindString returns
+// it.
+func RegexpFindStringDFA(forward, backward, s string) string
+
+// RegexpIndexResult is FindStringIndex's result for a match from start to
+// end, or none if start is negative.
+func RegexpIndexResult(start, end int) []int {
+	if start < 0 {
+		return nil
+	}
+	return []int{start, end}
+}
+
+// RegexpStringResult is FindString's result on s for a match from start
+// to end, or none if start is negative.
+func RegexpStringResult(s string, start, end int) string {
+	if start < 0 {
+		return ""
+	}
+	return s[start:end]
+}
+
+// DecodeLastRune returns the rune that ends at s[end-1] and its width, as
+// utf8.DecodeLastRuneInString(s[:end]) does (0 < end <= len(s)): for an
+// invalid encoding, U+FFFD and 1. Package regexp decodes the same runes
+// backwards as DecodeRune does forwards.
+func DecodeLastRune(s string, end int) (rune, int) {
+	if s[end-1] < 0x80 {
+		return rune(s[end-1]), 1
+	}
+	lim := max(end-4, 0)
+	start := end - 1
+	for start--; start >= lim; start-- {
+		if s[start]&0xC0 != 0x80 {
+			break
+		}
+	}
+	start = max(start, 0)
+	r, size := DecodeRune(s[:end], start)
+	if start+size != end {
+		return runeError, 1
+	}
+	return r, size
+}
+
 // RegexpCodePoints stores the bytes of s in cps, which are its code points
 // if they are ASCII, and returns their number, or -1 if s has more than
 // len(cps) bytes or a byte that is not ASCII. (Decoding UTF-8 here, as

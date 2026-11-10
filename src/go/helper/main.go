@@ -1099,7 +1099,7 @@ func (e *encoder) node(n ast.Node) any {
 	}
 	if c, ok := n.(*ast.CallExpr); ok && e.loader != nil {
 		e.errorfCall(c, out)
-		e.regexpMatchCall(c, out)
+		e.regexpCall(c, out)
 	}
 	if se, ok := n.(*ast.SelectorExpr); ok {
 		if s := e.info.Selections[se]; s != nil {

@@ -576,8 +576,9 @@ private:
   /// A call of rt.RegexpMatchString, which the helper emits for SMT back
   /// ends with a theory of strings (helper/regexp_smt.go).
   exprt convert_regexp_match(const irept &call);
-  /// A call of rt.RegexpMatchDFA, which the helper emits with
-  /// --go-regexp-dfa (helper/regexp_dfa.go).
+  /// A call of rt.RegexpMatchDFA, RegexpMatchDFAErr, RegexpFindIndexDFA
+  /// or RegexpFindStringDFA, which the helper emits with --go-regexp-dfa
+  /// (helper/regexp_dfa.go).
   exprt convert_regexp_dfa(const irept &call);
   /// Add to \p grow the choice of the capacity of the array that append
   /// allocates for \p length elements of a slice of type \p slice_type
