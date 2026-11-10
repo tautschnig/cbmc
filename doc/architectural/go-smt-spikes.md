@@ -1,7 +1,8 @@
 # Go front-end: regular expressions in SMT-LIB, and maps with an index
 
-Status: spikes on branch `spike/go-smt-regexp`, not merged into
-`go-frontend`.
+Status: both spikes are on `go-frontend`, as they were measured. The
+map index stays behind `--go-map-index`. A spike of the automaton
+alternative (section 1.4) follows.
 
 This document records two spikes that apply ideas of the Python
 front-end (`py`) to Go: matching regular expressions with the SMT-LIB
