@@ -573,6 +573,9 @@ private:
     const typet &type,
     const source_locationt &location);
   exprt convert_append(const irept &call);
+  /// A call of rt.RegexpMatchString, which the helper emits for SMT back
+  /// ends with a theory of strings (helper/regexp_smt.go).
+  exprt convert_regexp_match(const irept &call);
   /// Add to \p grow the choice of the capacity of the array that append
   /// allocates for \p length elements of a slice of type \p slice_type
   /// that has length \p old_len and capacity \p old_cap, as

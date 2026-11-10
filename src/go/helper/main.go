@@ -196,6 +196,7 @@ type encoder struct {
 	selObj      map[*ast.Ident]types.Object // re-resolved selectors and keys
 	selPath     map[*ast.SelectorExpr]selPath
 	loader      *loader
+	regexps     *regexpOps   // for flag -smt-regexp, else nil
 	namedTypes  []types.Type // the types named by typeName,
 	typeNames   []string     // and their names
 	usedNames   map[string]bool
@@ -1098,6 +1099,7 @@ func (e *encoder) node(n ast.Node) any {
 	}
 	if c, ok := n.(*ast.CallExpr); ok && e.loader != nil {
 		e.errorfCall(c, out)
+		e.regexpMatchCall(c, out)
 	}
 	if se, ok := n.(*ast.SelectorExpr); ok {
 		if s := e.info.Selections[se]; s != nil {
@@ -1448,6 +1450,8 @@ func main() {
 		"keep the functions that the program cannot reach (see prune)")
 	syntaxOnly := flag.Bool("syntax", false,
 		"only check the syntax of the files (no output)")
+	smtRegexp := flag.Bool("smt-regexp", false,
+		"match constant regular expressions in SMT-LIB (see regexp_smt.go)")
 	flag.Parse()
 	if flag.NArg() == 0 {
 		fmt.Fprintln(os.Stderr, "usage: cbmc-go-helper [-goarch ARCH] [-o OUT] FILE.go...")
@@ -1548,6 +1552,9 @@ func main() {
 		os.Exit(3)
 	}
 	pkg := mainPkg.pkg
+	if *smtRegexp {
+		enc.regexps = newRegexpOps(info, files)
+	}
 
 	// The runtime package, which the conversion calls (models may have
 	// imported it already).

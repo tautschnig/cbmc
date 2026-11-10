@@ -97,6 +97,10 @@ protected:
   /// Whether the helper keeps the functions of imported packages that the
   /// program cannot reach (--go-keep-unreachable; it prunes them otherwise).
   bool keep_unreachable = false;
+  /// Whether the back end is an SMT solver with a theory of strings, for
+  /// which the helper matches constant regular expressions in SMT-LIB
+  /// (helper/regexp_smt.go).
+  bool smt_regexp = false;
   /// Bounds of arbitrary values with references (--max-nondet-tree-depth,
   /// --min-null-tree-depth).
   object_factory_parameterst nondet_parameters;

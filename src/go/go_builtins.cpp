@@ -31,6 +31,8 @@ Author: Michael Tautschnig
 #include <util/config.h>
 #include <util/expr_initializer.h>
 #include <util/expr_util.h>
+#include <util/mathematical_expr.h>
+#include <util/mathematical_types.h>
 #include <util/mp_arith.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
@@ -1741,4 +1743,77 @@ exprt go_convertert::convert_string_conversion(
       runtime_call("StringToRunes", {value}, location), type);
   }
   return nil_exprt{};
+}
+
+exprt go_convertert::convert_regexp_match(const irept &call)
+{
+  // rt.RegexpMatchString(regLan, s), the helper's translation of
+  // X.MatchString(s) for SMT back ends (helper/regexp_smt.go): whether the
+  // code points of s are in the SMT-LIB regular language regLan
+  // (smt2_convt lowers cprover_string_go_regexp_match_func), for the
+  // subjects that rt.RegexpCodePoints stores (ASCII, at most 64 bytes).
+  // For other subjects, the result is arbitrary (an over-approximation).
+  const auto &args = go_list(call, "Args");
+  const source_locationt location = location_of(call);
+  const typet type = expr_type(call);
+  PRECONDITION(args.size() == 2 && args.front().get("_cvk") == "string");
+  std::string reg_lan;
+  for(const auto &b : go_list(args.front(), "_sb"))
+    reg_lan += static_cast<char>(std::stoi(b.id_string()));
+  exprt subject = convert_expr(args.back());
+  if(type.is_nil() || subject.is_nil())
+    return nil_exprt{};
+
+  code_blockt prefix;
+  const symbolt &decode = ns.lookup("go::cprover/rt.RegexpCodePoints");
+  const code_typet &decode_type = to_code_type(decode.type);
+  const typet &cps_type =
+    to_pointer_type(decode_type.parameters()[1].type()).base_type();
+  const symbol_exprt cps = new_temporary(cps_type, location, prefix);
+  // After the code points, a value that is not a code point, whose
+  // str.from_code is the empty string: the solver need not consider the
+  // length.
+  prefix.add(code_frontend_assignt{
+    cps,
+    array_of_exprt{
+      from_integer(0x30000, to_array_type(cps_type).element_type()),
+      to_array_type(cps_type)}});
+  const symbol_exprt count =
+    new_temporary(decode_type.return_type(), location, prefix);
+  code_frontend_assignt decoded{
+    count,
+    runtime_call(
+      "RegexpCodePoints", {subject, address_of_exprt{cps}}, location)};
+  decoded.add_source_location() = location;
+  prefix.add(std::move(decoded));
+
+  // The code points as separate operands, which symex can track
+  // individually (field sensitivity), rather than an array for the solver.
+  const array_typet &cps_array = to_array_type(cps_type);
+  const auto bound = numeric_cast<std::size_t>(cps_array.size());
+  CHECK_RETURN(bound.has_value());
+  mathematical_function_typet::domaint domain{string_typet{}, count.type()};
+  exprt::operandst operands{constant_exprt{reg_lan, string_typet{}}, count};
+  for(std::size_t i = 0; i < *bound; ++i)
+  {
+    domain.push_back(cps_array.element_type());
+    operands.push_back(
+      index_exprt{cps, from_integer(i, cps_array.index_type())});
+  }
+  const irep_idt function_id{ID_cprover_string_go_regexp_match_func};
+  const mathematical_function_typet function_type{domain, bool_typet{}};
+  if(symbol_table.lookup(function_id) == nullptr)
+  {
+    symbolt function{function_id, function_type, "go"};
+    function.base_name = function_id;
+    symbol_table.add(function);
+  }
+  const function_application_exprt match{
+    symbol_exprt{function_id, function_type}, std::move(operands)};
+  const exprt result = if_exprt{
+    binary_relation_exprt{count, ID_ge, from_integer(0, count.type())},
+    match,
+    side_effect_expr_nondett{bool_typet{}, location}};
+  return with_prefix(
+    typecast_exprt::conditional_cast(result, type), prefix, location);
 }

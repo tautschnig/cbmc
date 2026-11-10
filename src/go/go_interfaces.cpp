@@ -944,6 +944,7 @@ bool go_convertert::is_intrinsic(const irep_idt &object_id)
     "cprover/rt.Float32frombits",
     "cprover/rt.AsTarget",
     "cprover/rt.AsAssign",
+    "cprover/rt.RegexpMatchString", // calls only, see convert_regexp_match
     // models/reflect (see go_reflect.cpp)
     "reflect.typeOf",
     "reflect.ifaceType",

@@ -1,0 +1,15 @@
+CORE
+main.go
+--z3 --unwind 12
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ last is a digit: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ first is a letter: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ q can be third: FAILURE$
+^\[go::main\.main\.assertion\.4\] line \d+ a match: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line \d+ \$ is the end of the text: SUCCESS$
+--
+^warning: ignoring
+--
+The helper rewrites re.MatchString(s) into rt.RegexpMatchString, which the
+SMT back end lowers to str.in_re.
