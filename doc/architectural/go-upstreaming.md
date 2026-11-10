@@ -142,3 +142,11 @@ back end (native SMT-LIB strings, a regular-expression encoder that
 JBMC also uses), `src/cbmc` options, `src/util` and `src/goto-symex`.
 Their upstreaming belongs to the Python work; where the Go work depends
 on one of them (as for the two duplicates above), note it here.
+
+Fixes on this branch of `py`'s general commits, to go upstream with
+them:
+
+| Commit | Subject | Fixes |
+|---|---|---|
+| `4d9f403df1` | --isolate-properties: traces of failing properties, and refinement | `06d3062fd8` (`--trace` failed an invariant; `--refine-concurrency`'s constraints were skipped, or held only for one goal) |
+| `611fb6cde2` | goto conversion: right-to-left arguments only for C and C++ | `26c74148a0` (on x86, Go and Python calls evaluated their arguments right to left) |
