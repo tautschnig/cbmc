@@ -1,8 +1,9 @@
 # Go front-end: regular expressions in SMT-LIB, and maps with an index
 
 Status: both spikes are on `go-frontend`, as they were measured. The
-map index stays behind `--go-map-index`. A spike of the automaton
-alternative (section 1.4) follows.
+map index stays behind `--go-map-index`. The automaton alternative
+(section 1.6, `--go-regexp-dfa`) is a spike on branch
+`spike/go-regexp-dfa`.
 
 This document records two spikes that apply ideas of the Python
 front-end (`py`) to Go: matching regular expressions with the SMT-LIB
@@ -118,9 +119,7 @@ Where the time goes:
   slices), patterns from non-constant expressions, and dropping
   `MustCompile` when all uses of the variable are rewritten.
 - An alternative that works for every back end: compile the pattern to
-  a DFA in the helper and emit its transition function on the bytes
-  (no string theory at all, exact for any subject up to the unwinding
-  bound).
+  a DFA in the helper and emit its transition function (section 1.6).
 
 ### 1.5 Fixes of py found on the way
 
@@ -132,6 +131,51 @@ characters were matched on a prefix, and `k` was ignored. Commit
 longer subjects. No program of the Python or Java front-ends that
 reaches this path with a long subject or a non-zero offset was found,
 so there is no regression test.
+
+### 1.6 Automata (`--go-regexp-dfa`)
+
+With `--go-regexp-dfa`, the helper (flag `-regexp-dfa`, which takes
+precedence over `-smt-regexp`) rewrites the same calls into
+`rt.RegexpMatchDFA(D, s)` (`src/go/helper/regexp_dfa.go`):
+
+- Automaton. A Thompson automaton over rune ranges, built from the tree
+  `regexp/syntax` parses (after `Simplify`), for the strings that contain
+  a match: the same anchors as in section 1.2, with loops on all runes
+  before unanchored starts and after unanchored ends. Subset
+  construction over the elementary intervals of all ranges gives the
+  DFA; each state's transitions are merged into maximal intervals. More
+  than 256 states or 4,096 transitions keep the model. Case folding uses
+  the full orbit of `unicode.SimpleFold`; there is no code-point limit.
+- Encoding. `D` is a constant string: the number of states, then per
+  state its acceptance and its transitions as `lo hi target`.
+- Converter (`go_convertert::convert_regexp_dfa`). A loop over the runes
+  of `s`, decoded by `rt.DecodeRune` as `for range` does (invalid UTF-8
+  as U+FFFD, one byte), which are the runes package `regexp` matches.
+  The next state is one conditional expression: per state, a chain of
+  `rune <= hi` tests. The result is whether the final state accepts.
+  The loop needs as many unwindings as the subject has runes.
+
+The result is exact for every subject and needs no theory of strings.
+`regexp_dfa_test.go` compares the automata with package `regexp` on
+random subjects with non-ASCII and invalid bytes.
+
+| Program | Model, MiniSat | DFA, MiniSat | DFA, z3 | DFA, cvc5 | SMT-LIB, z3 |
+|---|---|---|---|---|---|
+| 4 bytes, any bytes | 49 s | 5.0 s | 17 s | 176 s | 17 s (spurious failure) |
+| 16 bytes, ASCII assumed | out of memory | 3.2 s | 11 s | not run | 148 s |
+| 16 bytes, any bytes | not run | 3.2 s | 19 s | not run | not run |
+| `(?i)^go+(lang)?$\|^gopher`, 6 bytes | not run | 12 s | 66 s | not run | 103 s |
+
+Remaining costs: the program still runs `MustCompile` (at package
+initialisation, for package-level variables), which needs enough
+unwinding for the pattern (`--unwind 12` for the first pattern, 40 for
+the third), and the initialisation of the packages `regexp` imports.
+
+Open: making the automaton the default (it is exact, so the only risk is
+cost for patterns with large automata, which fall back to the model);
+the other methods of `Regexp` (`FindStringIndex` needs the leftmost-first
+match semantics, not only membership); skipping `MustCompile` when all
+uses of a variable are rewritten.
 
 ## 2. Maps with an index (`--go-map-index`)
 
