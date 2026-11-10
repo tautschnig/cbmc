@@ -403,8 +403,8 @@ void run_property_decider(
   if(property_decider.get_options().get_bool_option("isolate-properties"))
   {
     auto const sat_solver_start = std::chrono::steady_clock::now();
-    property_decider.solve_goals_individually(
-      properties, result.updated_properties, log);
+    const bool found_fail = property_decider.solve_goals_individually(
+      properties, result.updated_properties, log, refine);
     auto const sat_solver_stop = std::chrono::steady_clock::now();
     std::chrono::duration<double> sat_solver_runtime =
       std::chrono::duration<double>(sat_solver_stop - sat_solver_start);
@@ -415,6 +415,11 @@ void run_property_decider(
       std::chrono::duration<double>(solver_stop_i - solver_start);
     log.statistics() << "Runtime decision procedure: " << solver_runtime.count()
                      << "s" << messaget::eom;
+    if(found_fail)
+    {
+      result.progress =
+        incremental_goto_checkert::resultt::progresst::FOUND_FAIL;
+    }
     return;
   }
 

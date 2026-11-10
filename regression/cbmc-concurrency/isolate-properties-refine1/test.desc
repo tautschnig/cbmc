@@ -1,0 +1,18 @@
+CORE
+main.c
+--isolate-properties --refine-concurrency --trace
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 15 sees the first write: FAILURE$
+^\[main\.assertion\.2\] line 17 coherent: SUCCESS$
+^VERIFICATION FAILED$
+--
+^Invariant check failed
+^warning: ignoring
+--
+Properties solved in isolation also get the lazily added from-read
+constraints of --refine-concurrency, which "coherent" needs (without them,
+r2 could read the first write after r1 read the second). These constraints
+must be added outside the goal's context: added while the goal's assumption
+was pushed, they held only for that goal, and as the refinement adds each
+constraint once, "coherent" was reported as failing.

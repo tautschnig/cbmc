@@ -1,0 +1,21 @@
+CORE
+main.c
+--isolate-properties --trace --no-signed-overflow-check
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 5 first: FAILURE$
+^\[main\.assertion\.2\] line 6 second: FAILURE$
+^\[main\.assertion\.3\] line 7 holds: SUCCESS$
+^Trace for main\.assertion\.1:$
+^  x=3 
+^Trace for main\.assertion\.2:$
+^  y=7 
+^VERIFICATION FAILED$
+--
+^Invariant check failed
+^warning: ignoring
+--
+Each property solved in isolation gets the trace of its own query (x=3 for
+the first, y=7 for the second): the assumption of a satisfiable goal stays in
+place until its trace is built. Before, --trace failed an invariant, as no
+trace was built.

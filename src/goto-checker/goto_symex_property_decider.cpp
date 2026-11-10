@@ -112,12 +112,20 @@ decision_proceduret::resultt goto_symex_property_decidert::solve()
   return solver->decision_procedure()();
 }
 
-void goto_symex_property_decidert::solve_goals_individually(
+bool goto_symex_property_decidert::solve_goals_individually(
   propertiest &properties,
   std::unordered_set<irep_idt> &updated_properties,
-  messaget &log)
+  messaget &log,
+  const std::function<std::size_t()> &refine)
 {
   stack_decision_proceduret &dp = solver->decision_procedure();
+  // The goal of the previous call was satisfiable: its assumption stayed in
+  // place so that the caller could build a trace from the model.
+  if(isolated_goal_pushed)
+  {
+    dp.pop();
+    isolated_goal_pushed = false;
+  }
   for(auto &goal_pair : goal_map)
   {
     auto &status = properties.at(goal_pair.first).status;
@@ -127,13 +135,29 @@ void goto_symex_property_decidert::solve_goals_individually(
                  << messaget::eom;
     dp.push({goal_pair.second.condition});
     decision_proceduret::resultt dec_result = dp();
-    dp.pop();
+    while(dec_result == decision_proceduret::resultt::D_SATISFIABLE && refine)
+    {
+      // The constraints that refine adds hold for every goal: add them
+      // outside the goal's context (constraints added in it would be
+      // conditional on the goal), from the model, which popping keeps.
+      dp.pop();
+      const std::size_t added = refine();
+      dp.push({goal_pair.second.condition});
+      if(added == 0)
+        break;
+      log.statistics() << "Refinement: added " << added
+                       << " constraints violated by the model" << messaget::eom;
+      dec_result = dp();
+    }
     switch(dec_result)
     {
     case decision_proceduret::resultt::D_SATISFIABLE:
       status |= property_statust::FAIL;
       updated_properties.insert(goal_pair.first);
-      break;
+      // Keep the assumption, and so the model, until the next call: the
+      // caller builds the trace of this property from it.
+      isolated_goal_pushed = true;
+      return true;
     case decision_proceduret::resultt::D_UNSATISFIABLE:
       status |= property_statust::PASS;
       updated_properties.insert(goal_pair.first);
@@ -143,7 +167,9 @@ void goto_symex_property_decidert::solve_goals_individually(
       updated_properties.insert(goal_pair.first);
       break;
     }
+    dp.pop();
   }
+  return false;
 }
 
 stack_decision_proceduret &

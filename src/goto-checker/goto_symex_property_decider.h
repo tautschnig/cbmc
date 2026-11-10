@@ -17,6 +17,8 @@ Author: Daniel Kroening, Peter Schrammel
 #include "properties.h"
 #include "solver_factory.h"
 
+#include <functional>
+
 class ui_message_handlert;
 
 /// Provides management of goal variables that encode properties
@@ -50,11 +52,17 @@ public:
   /// keeps quantifier-heavy encodings tractable -- N sites in one
   /// query can be unsolvable while every site is trivial alone
   /// (E-matching poisoning is structural, not formula size).
-  /// Sets FAIL/PASS/ERROR per goal from its own query result.
-  void solve_goals_individually(
+  /// Sets FAIL/PASS/ERROR per goal from its own query result, until a goal
+  /// is satisfiable: then its assumption stays in place, so that the model
+  /// (and so its trace) is that of this goal, until the next call, which
+  /// continues with the remaining goals. \p refine, if set, adds
+  /// constraints violated by a model and returns their number (see
+  /// run_property_decider). \return whether a goal was satisfiable
+  bool solve_goals_individually(
     propertiest &properties,
     std::unordered_set<irep_idt> &updated_properties,
-    messaget &log);
+    messaget &log,
+    const std::function<std::size_t()> &refine);
 
   const optionst &get_options() const
   {
@@ -104,6 +112,10 @@ protected:
   /// the property. Uses `std::string` to maintain consistent (lexicographic)
   /// ordering as we iterate over this map to produce constraints.
   std::map<std::string, goalt> goal_map;
+
+  /// Whether the assumption of a satisfiable goal of
+  /// solve_goals_individually is still pushed.
+  bool isolated_goal_pushed = false;
 };
 
 #endif // CPROVER_GOTO_CHECKER_GOTO_SYMEX_PROPERTY_DECIDER_H
