@@ -5,7 +5,7 @@ import (
 	"regexp"
 )
 
-// With --go-regexp-dfa: submatches (FindStringSubmatch and its Index and
+// With the automata: submatches (FindStringSubmatch and its Index and
 // All variants) and ReplaceAllString with $ expansions, by a tagged
 // automaton (src/go/helper/regexp_tagged.go).
 var kv = regexp.MustCompile(`(\w+)=(\d*)`)

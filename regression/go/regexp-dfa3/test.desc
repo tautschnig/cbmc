@@ -1,6 +1,6 @@
 CORE
 main.go
---go-regexp-dfa --unwind 14
+--unwind 14
 ^EXIT=10$
 ^SIGNAL=0$
 ^\[go::main\.main\.assertion\.1\] line \d+ word boundary: SUCCESS$

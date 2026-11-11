@@ -5,7 +5,7 @@ import (
 	"regexp"
 )
 
-// With --go-regexp-dfa: word boundaries, (?m) anchors, FindAllString,
+// With the automata: word boundaries, (?m) anchors, FindAllString,
 // FindAllStringIndex, ReplaceAllString and ReplaceAllLiteralString as
 // automata (src/go/helper/regexp_dfa.go).
 var word = regexp.MustCompile(`\bab+`)

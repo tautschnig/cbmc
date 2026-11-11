@@ -574,7 +574,7 @@ private:
     const source_locationt &location);
   exprt convert_append(const irept &call);
   /// A call of rt.RegexpMatchDFA, RegexpMatchDFAErr, RegexpFindIndexDFA
-  /// or RegexpFindStringDFA, which the helper emits with --go-regexp-dfa
+  /// or RegexpFindStringDFA, which the helper emits by default
   /// (helper/regexp_dfa.go).
   exprt convert_regexp_dfa(const irept &call);
   /// Add to \p grow the choice of the capacity of the array that append

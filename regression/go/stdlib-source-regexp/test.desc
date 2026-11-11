@@ -1,6 +1,6 @@
 CORE
 main.go
---unwind 10 --unwinding-assertions
+--go-no-regexp-dfa --unwind 10 --unwinding-assertions
 ^EXIT=0$
 ^SIGNAL=0$
 ^VERIFICATION SUCCESSFUL$

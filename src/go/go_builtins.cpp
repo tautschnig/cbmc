@@ -2007,7 +2007,7 @@ struct go_tdfat
 
 exprt go_convertert::convert_regexp_dfa(const irept &call)
 {
-  // The intrinsics that the helper emits with --go-regexp-dfa
+  // The intrinsics that the helper emits by default
   // (helper/regexp_dfa.go): the automata (constant texts), then the
   // subject (a string or a []byte) and the call's other arguments. The
   // automata run on the runes of the subject as `for range` decodes them

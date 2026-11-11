@@ -101,8 +101,8 @@ protected:
   /// (--go-map-index, go_maps.cpp).
   bool map_index = false;
   /// Whether the helper matches constant regular expressions with
-  /// automata (--go-regexp-dfa, helper/regexp_dfa.go).
-  bool regexp_dfa = false;
+  /// automata (helper/regexp_dfa.go; not with --go-no-regexp-dfa).
+  bool regexp_dfa = true;
   /// Bounds of arbitrary values with references (--max-nondet-tree-depth,
   /// --min-null-tree-depth).
   object_factory_parameterst nondet_parameters;

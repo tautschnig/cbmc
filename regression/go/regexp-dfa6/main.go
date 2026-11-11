@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// With --go-regexp-dfa: ReplaceAllStringFunc and ReplaceAllFunc, whose
+// With the automata: ReplaceAllStringFunc and ReplaceAllFunc, whose
 // function is called where regexp calls it (src/go/helper/regexp_rewrite.go).
 var word = regexp.MustCompile(`[a-z]+`)
 

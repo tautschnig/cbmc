@@ -1,7 +1,9 @@
 # Go front-end: regular expressions in SMT-LIB, and maps with an index
 
 Status: all on `go-frontend`. The map index stays behind
-`--go-map-index`, the automata (section 1.6) behind `--go-regexp-dfa`.
+`--go-map-index`. The automata (section 1.6) are the default
+(`--go-no-regexp-dfa` selects the model of package regexp instead); they
+were behind `--go-regexp-dfa` when the measurements below were taken.
 The SMT-LIB rewrite of sections 1.1 to 1.5 has been removed: the
 automata decide more, faster, under every back end (section 1.10).
 Sections 1.1 to 1.5 describe it as it was.
@@ -558,13 +560,20 @@ Runs with the automaton take 3 to 5 s. All 18 matches are real: Go's
 without a match needs at least 5 bytes. Where the model is conclusive
 (9 patterns), it agrees with the automaton. Where the model is not, it
 says so: it times out, runs out of memory, or reports a failure
-(`MustCompile` panics, because the model does not support the tables
-behind the Perl classes, or an unsupported unicode table). The model
+(`MustCompile` panics, see below, or an unsupported unicode table). The model
 found no match in any pattern.
 
 The automaton therefore decides more, faster, and has not given a wrong
 answer. Making it the default changes nothing where a call is not
 rewritten.
+
+Done: the automata are the default, `--go-no-regexp-dfa` restores the
+model, and the SMT-LIB rewrite is gone. The 3 `MustCompile` panics came
+from package initialisation, not from missing tables: package `main` was
+initialised before `regexp/syntax`, whose tables of Perl classes were
+still nil (fixed in "initialise models before the packages that import
+them"). With the fix, the model verifies 2 of the 3 patterns in 5 to 6 s
+and runs out of memory on the third (`^([-+]?\d*)(\.\d*)?$`).
 
 ## 2. Maps with an index (`--go-map-index`)
 

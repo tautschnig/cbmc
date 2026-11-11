@@ -5,7 +5,7 @@ import (
 	"regexp"
 )
 
-// With --go-regexp-dfa, the helper builds an automaton from the pattern
+// The helper builds an automaton from the pattern
 // (src/go/helper/regexp_dfa.go), which runs on the runes of the subject:
 // exact for every subject, including non-ASCII and invalid UTF-8.
 var re = regexp.MustCompile(`^[a-z]+[0-9]$`)

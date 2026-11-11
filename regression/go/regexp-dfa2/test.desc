@@ -1,6 +1,6 @@
 CORE
 main.go
---go-regexp-dfa --unwind 8
+--unwind 8
 ^EXIT=10$
 ^SIGNAL=0$
 ^\[go::main\.main\.assertion\.1\] line \d+ starts with a: SUCCESS$

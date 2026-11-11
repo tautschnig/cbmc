@@ -47,7 +47,7 @@ void go_languaget::set_language_options(
   race_check = options.get_bool_option("go-race-check");
   keep_unreachable = options.get_bool_option("go-keep-unreachable");
   map_index = options.get_bool_option("go-map-index");
-  regexp_dfa = options.get_bool_option("go-regexp-dfa");
+  regexp_dfa = !options.get_bool_option("go-no-regexp-dfa");
   nondet_parameters.set(options);
 }
 

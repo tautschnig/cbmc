@@ -1,6 +1,6 @@
 CORE
 main.go
---go-regexp-dfa --unwind 12
+--unwind 12
 ^EXIT=10$
 ^SIGNAL=0$
 ^\[go::main\.main\.assertion\.1\] line \d+ last is a digit: SUCCESS$

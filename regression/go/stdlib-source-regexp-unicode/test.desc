@@ -1,6 +1,6 @@
 CORE
 main.go
---unwind 10
+--go-no-regexp-dfa --unwind 10
 ^EXIT=10$
 ^SIGNAL=0$
 ^\[go::main\.main\.assertion\.1\] line 13 classes without tables work: SUCCESS$

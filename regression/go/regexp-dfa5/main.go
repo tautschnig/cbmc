@@ -6,7 +6,7 @@ import (
 	"regexp"
 )
 
-// With --go-regexp-dfa: the []byte variants that return bytes (Find,
+// With the automata: the []byte variants that return bytes (Find,
 // FindAll, FindSubmatch, FindAllSubmatch, ReplaceAll, ReplaceAllLiteral) and
 // Split (src/go/helper/regexp_rewrite.go).
 var kv = regexp.MustCompile(`(\w+)=(\d*)`)

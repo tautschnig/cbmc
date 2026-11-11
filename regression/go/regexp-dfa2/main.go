@@ -5,7 +5,7 @@ import (
 	"regexp"
 )
 
-// With --go-regexp-dfa: FindStringIndex, FindString, FindIndex, Match and
+// With the automata: FindStringIndex, FindString, FindIndex, Match and
 // regexp.MatchString as automata (src/go/helper/regexp_dfa.go). word is
 // only used by rewritten calls, so its MustCompile is not executed.
 var word = regexp.MustCompile(`a+b?`)
