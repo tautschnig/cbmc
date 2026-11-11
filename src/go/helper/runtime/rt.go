@@ -344,6 +344,126 @@ func RegexpFindAllSubmatchStringDFA(tagged, s string, n int) [][]string
 // regexp_tagged.go, encodeTemplate).
 func RegexpReplaceAllTemplateDFA(tagged, pieces, src string) string
 
+// RegexpFindBytesDFA is Find(b), RegexpFindAllBytesDFA FindAll(b, n),
+// RegexpReplaceAllBytesDFA ReplaceAllLiteral(src, repl) (and ReplaceAll
+// for a constant repl without $), with the automata of
+// RegexpFindIndexDFA.
+func RegexpFindBytesDFA(forward, backward string, b []byte) []byte
+func RegexpFindAllBytesDFA(forward, backward string, b []byte, n int) [][]byte
+func RegexpReplaceAllBytesDFA(forward, backward string, src, repl []byte) []byte
+
+// RegexpSplitDFA is Split(s, n) for a non-empty pattern, from the matches
+// of RegexpFindAllIndexDFA (see RegexpSplitter).
+func RegexpSplitDFA(forward, backward, s string, n int) []string
+
+// RegexpSubmatchBytesDFA is FindSubmatch(b), RegexpFindAllSubmatchBytesDFA
+// FindAllSubmatch(b, n), RegexpReplaceAllTemplateBytesDFA ReplaceAll(src,
+// template) for a constant template with $ expansions, with the tagged
+// automaton of RegexpSubmatchIndexDFA.
+func RegexpSubmatchBytesDFA(tagged string, b []byte) [][]byte
+func RegexpFindAllSubmatchBytesDFA(tagged string, b []byte, n int) [][][]byte
+func RegexpReplaceAllTemplateBytesDFA(tagged, pieces string, src []byte) []byte
+
+// RegexpSplitter is the state of regexp's Split(s, n) for a non-empty
+// pattern, which RegexpSplitAdd advances for each match of
+// FindAllStringIndex(s, n), in a single loop with the search for them
+// (go_convertert::convert_regexp_dfa), and RegexpSplitEnd finishes.
+type RegexpSplitter struct {
+	Pieces   []string
+	Beg, End int
+}
+
+// RegexpSplitAdd is the body of Split's loop over the matches, for the
+// match from start to end.
+func RegexpSplitAdd(p RegexpSplitter, s string, n, start, end int) RegexpSplitter {
+	if n > 0 && len(p.Pieces) == n-1 {
+		return p // Split's break
+	}
+	p.End = start
+	if end != 0 {
+		// By appending (see RegexpSubmatchStrings).
+		p.Pieces = append(p.Pieces, s[p.Beg:p.End])
+	}
+	p.Beg = end
+	return p
+}
+
+// RegexpSplitEnd is Split's result after its loop.
+func RegexpSplitEnd(p RegexpSplitter, s string, n int) []string {
+	if n == 0 {
+		return nil
+	}
+	if len(s) == 0 {
+		return []string{""}
+	}
+	if p.End != len(s) {
+		p.Pieces = append(p.Pieces, s[p.Beg:])
+	}
+	return p.Pieces
+}
+
+// RegexpBytesResult is Find's result on b for a match from start to end,
+// or none if start is negative.
+func RegexpBytesResult(b []byte, start, end int) []byte {
+	if start < 0 {
+		return nil
+	}
+	return b[start:end:end]
+}
+
+// RegexpAppendBytes appends the match from start to end of b to matches,
+// as FindAll does.
+func RegexpAppendBytes(matches [][]byte, b []byte, start, end int) [][]byte {
+	return append(matches, b[start:end:end])
+}
+
+// RegexpSubmatchBytes is FindSubmatch's result on b for match a.
+func RegexpSubmatchBytes(b []byte, a []int) [][]byte {
+	if a == nil {
+		return nil
+	}
+	var result [][]byte
+	for i := 0; i+1 < len(a); i += 2 {
+		var group []byte
+		if a[i] >= 0 {
+			group = b[a[i]:a[i+1]:a[i+1]]
+		}
+		result = append(result, group)
+	}
+	return result
+}
+
+// RegexpAppendSubmatchBytes appends the groups of match a of b to matches.
+func RegexpAppendSubmatchBytes(matches [][][]byte, b []byte,
+	a []int) [][][]byte {
+	return append(matches, RegexpSubmatchBytes(b, a))
+}
+
+// RegexpReplacePieceBytes appends to buf the bytes of src from last to
+// start, and repl if insert, as regexp's replaceAll does for ReplaceAll.
+func RegexpReplacePieceBytes(buf, src []byte, last, start int, repl []byte,
+	insert bool) []byte {
+	buf = append(buf, src[last:start]...)
+	if insert {
+		buf = append(buf, repl...)
+	}
+	return buf
+}
+
+// RegexpAppendGroupBytes appends to buf the bytes of src from start to
+// end, if start is not negative (expand of ReplaceAll).
+func RegexpAppendGroupBytes(buf, src []byte, start, end int) []byte {
+	if start < 0 {
+		return buf
+	}
+	return append(buf, src[start:end]...)
+}
+
+// RegexpAppendTextBytes appends the bytes of s to buf.
+func RegexpAppendTextBytes(buf []byte, s string) []byte {
+	return append(buf, s...)
+}
+
 // RegexpAppendInt appends v to a.
 func RegexpAppendInt(a []int, v int) []int { return append(a, v) }
 

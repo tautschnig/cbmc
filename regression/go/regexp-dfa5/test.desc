@@ -1,0 +1,23 @@
+CORE
+main.go
+--go-regexp-dfa --unwind 12
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ find: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ capacity of a match: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ find all: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line \d+ submatch: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line \d+ all submatches: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line \d+ replace template: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line \d+ replace literal: SUCCESS$
+^\[go::main\.main\.assertion\.8\] line \d+ kept: SUCCESS$
+^\[go::main\.main\.assertion\.9\] line \d+ split: SUCCESS$
+^\[go::main\.main\.assertion\.10\] line \d+ split n: SUCCESS$
+^\[go::main\.main\.assertion\.11\] line \d+ parts: SUCCESS$
+^\[go::main\.main\.assertion\.12\] line \d+ no comma: FAILURE$
+^\*\* 1 of \d+ failed
+--
+^warning: ignoring
+--
+Results that share the subject's bytes, and Split in one loop with the
+search for matches.

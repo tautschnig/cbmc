@@ -90,31 +90,48 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 		if !method {
 			rw.intrinsic = "RegexpMatchDFAErr"
 		}
-	case method && taggedIntrinsics[f.Name()] != "" ||
-		method && f.Name() == "ReplaceAllString" && hasExpansion(e.info, c):
+	case method && (f.Name() == "ReplaceAllString" || f.Name() == "ReplaceAll"):
+		// regexp expands $ in the replacement: known only if it is constant
+		// (a string constant, or a conversion of one to []byte).
+		template, ok := constantText(e.info, c.Args[1])
+		if !ok {
+			return regexpRewrite{}, false
+		}
+		bytes := f.Name() == "ReplaceAll"
+		if !strings.Contains(template, "$") {
+			forward, backward, ok := findDFAs(pattern)
+			if !ok {
+				return regexpRewrite{}, false
+			}
+			rw.intrinsic = "RegexpReplaceAllDFA"
+			if bytes {
+				rw.intrinsic = "RegexpReplaceAllBytesDFA"
+			}
+			rw.texts = []string{encodeDFA(forward), encodeDFA(backward)}
+			break
+		}
+		d, ok := taggedDFA(pattern)
+		if !ok {
+			return regexpRewrite{}, false
+		}
+		pieces := templatePieces(regexp.MustCompile(pattern), template)
+		rw.intrinsic = "RegexpReplaceAllTemplateDFA"
+		if bytes {
+			rw.intrinsic = "RegexpReplaceAllTemplateBytesDFA"
+		}
+		rw.texts = []string{encodeTagged(d), encodeTemplate(pieces)}
+		// The template is in the texts; only the source remains.
+		rw.only = 1
+	case method && taggedIntrinsics[f.Name()] != "":
 		d, ok := taggedDFA(pattern)
 		if !ok {
 			return regexpRewrite{}, false
 		}
 		rw.intrinsic = taggedIntrinsics[f.Name()]
 		rw.texts = []string{encodeTagged(d)}
-		if f.Name() == "ReplaceAllString" {
-			tv := e.info.Types[c.Args[1]]
-			pieces := templatePieces(regexp.MustCompile(pattern),
-				constant.StringVal(tv.Value))
-			rw.intrinsic = "RegexpReplaceAllTemplateDFA"
-			rw.texts = append(rw.texts, encodeTemplate(pieces))
-			// The template is in the texts; only the source remains.
-			rw.only = 1
-		}
 	case method && findIntrinsics[f.Name()] != "":
-		if f.Name() == "ReplaceAllString" {
-			// A constant replacement without $ expansions is literal.
-			tv, ok := e.info.Types[c.Args[1]]
-			if !ok || tv.Value == nil || tv.Value.Kind() != constant.String ||
-				strings.Contains(constant.StringVal(tv.Value), "$") {
-				return regexpRewrite{}, false
-			}
+		if f.Name() == "Split" && pattern == "" {
+			return regexpRewrite{}, false // Split's special case
 		}
 		forward, backward, ok := findDFAs(pattern)
 		if !ok {
@@ -134,11 +151,14 @@ var findIntrinsics = map[string]string{
 	"FindStringIndex":         "RegexpFindIndexDFA",
 	"FindIndex":               "RegexpFindIndexDFA",
 	"FindString":              "RegexpFindStringDFA",
+	"Find":                    "RegexpFindBytesDFA",
 	"FindAllStringIndex":      "RegexpFindAllIndexDFA",
 	"FindAllIndex":            "RegexpFindAllIndexDFA",
 	"FindAllString":           "RegexpFindAllStringDFA",
+	"FindAll":                 "RegexpFindAllBytesDFA",
 	"ReplaceAllLiteralString": "RegexpReplaceAllDFA",
-	"ReplaceAllString":        "RegexpReplaceAllDFA",
+	"ReplaceAllLiteral":       "RegexpReplaceAllBytesDFA",
+	"Split":                   "RegexpSplitDFA",
 }
 
 // taggedIntrinsics is, by method of *regexp.Regexp, the intrinsic that
@@ -150,17 +170,25 @@ var taggedIntrinsics = map[string]string{
 	"FindAllStringSubmatchIndex": "RegexpFindAllSubmatchIndexDFA",
 	"FindAllSubmatchIndex":       "RegexpFindAllSubmatchIndexDFA",
 	"FindAllStringSubmatch":      "RegexpFindAllSubmatchStringDFA",
+	"FindSubmatch":               "RegexpSubmatchBytesDFA",
+	"FindAllSubmatch":            "RegexpFindAllSubmatchBytesDFA",
 }
 
-// hasExpansion reports whether the replacement of the call c of
-// ReplaceAllString is a constant with $ expansions.
-func hasExpansion(info *types.Info, c *ast.CallExpr) bool {
-	if len(c.Args) != 2 {
-		return false
+// constantText is the value of x if it is a string constant or a
+// conversion of one to []byte.
+func constantText(info *types.Info, x ast.Expr) (string, bool) {
+	if c, ok := ast.Unparen(x).(*ast.CallExpr); ok && len(c.Args) == 1 {
+		if tv, ok := info.Types[c.Fun]; ok && tv.IsType() {
+			if _, ok := tv.Type.Underlying().(*types.Slice); ok {
+				x = c.Args[0]
+			}
+		}
 	}
-	tv, ok := info.Types[c.Args[1]]
-	return ok && tv.Value != nil && tv.Value.Kind() == constant.String &&
-		strings.Contains(constant.StringVal(tv.Value), "$")
+	tv, ok := info.Types[x]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(tv.Value), true
 }
 
 // regexpCall rewrites the call c, encoded as out, if rewriteOf says so:

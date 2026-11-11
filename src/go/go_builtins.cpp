@@ -2095,11 +2095,12 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
   const bool tagged =
     has_prefix(id2string(callee), "cprover/rt.RegexpSubmatch") ||
     has_prefix(id2string(callee), "cprover/rt.RegexpFindAllSubmatch") ||
-    callee == "cprover/rt.RegexpReplaceAllTemplateDFA";
+    has_prefix(id2string(callee), "cprover/rt.RegexpReplaceAllTemplate");
   const std::size_t first =
     callee == "cprover/rt.RegexpMatchDFA" ||
         callee == "cprover/rt.RegexpMatchDFAErr" ||
-        (tagged && callee != "cprover/rt.RegexpReplaceAllTemplateDFA")
+        (tagged &&
+         !has_prefix(id2string(callee), "cprover/rt.RegexpReplaceAllTemplate"))
       ? 1
       : 2;
   PRECONDITION(args.size() > first);
@@ -2387,15 +2388,23 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
   // regexp's replaceAll, with the match from position search found by
   // find(search, dest) and the replacement appended to the buffer by
   // replace(buffer, dest).
+  // Whether the results are []byte (built from the subject itself).
+  const bool bytes = !is_go_string(subject.type());
+  const exprt &source = bytes ? subject : s;
+  const std::string piece_function =
+    bytes ? "RegexpReplacePieceBytes" : "RegexpReplacePiece";
   const auto replace_all =
     [&](
       const std::function<std::pair<exprt, exprt>(const exprt &, code_blockt &)>
         &find,
       const std::function<void(const symbol_exprt &, code_blockt &)> &replace)
   {
-    const symbol_exprt buffer = new_temporary(string_type, location, prefix);
+    // For []byte, the result is built by appending, as regexp does.
+    const typet buffer_type = bytes ? subject.type() : typet{string_type};
+    const symbol_exprt buffer = new_temporary(buffer_type, location, prefix);
     prefix.add(code_frontend_assignt{
-      buffer, *zero_initializer(string_type, location, ns)});
+      buffer, *zero_initializer(buffer_type, location, ns)});
+    const exprt nothing = *zero_initializer(buffer_type, location, ns);
     const symbol_exprt last = new_temporary(int_type, location, prefix);
     const symbol_exprt search = new_temporary(int_type, location, prefix);
     const symbol_exprt done = new_temporary(bool_typet{}, location, prefix);
@@ -2407,10 +2416,12 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     code_blockt matched;
     matched.add(code_frontend_assignt{
       buffer,
-      runtime_call(
-        "RegexpReplacePiece",
-        {buffer, s, last, match.first, buffer, false_exprt{}},
-        location)});
+      typecast_exprt::conditional_cast(
+        runtime_call(
+          piece_function,
+          {buffer, source, last, match.first, nothing, false_exprt{}},
+          location),
+        buffer_type)});
     code_blockt insert;
     replace(buffer, insert);
     matched.add(code_ifthenelset{
@@ -2438,8 +2449,8 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       std::move(body),
       and_exprt{not_exprt{done}, binary_relation_exprt{search, ID_le, length}});
     return runtime_call(
-      "RegexpReplacePiece",
-      {buffer, s, last, length, buffer, false_exprt{}},
+      piece_function,
+      {buffer, source, last, length, nothing, false_exprt{}},
       location);
   };
 
@@ -2573,25 +2584,30 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
 
     if(
       callee == "cprover/rt.RegexpSubmatchIndexDFA" ||
-      callee == "cprover/rt.RegexpSubmatchStringDFA")
+      callee == "cprover/rt.RegexpSubmatchStringDFA" ||
+      callee == "cprover/rt.RegexpSubmatchBytesDFA")
     {
       const exprt a = as_slice(tagged_at(zero, prefix), prefix);
       const exprt result =
-        callee == "cprover/rt.RegexpSubmatchIndexDFA"
-          ? a
-          : runtime_call("RegexpSubmatchStrings", {s, a}, location);
+        callee == "cprover/rt.RegexpSubmatchIndexDFA" ? a
+        : callee == "cprover/rt.RegexpSubmatchStringDFA"
+          ? runtime_call("RegexpSubmatchStrings", {s, a}, location)
+          : runtime_call("RegexpSubmatchBytes", {subject, a}, location);
       return with_prefix(
         typecast_exprt::conditional_cast(result, type), prefix, location);
     }
     if(
       callee == "cprover/rt.RegexpFindAllSubmatchIndexDFA" ||
-      callee == "cprover/rt.RegexpFindAllSubmatchStringDFA")
+      callee == "cprover/rt.RegexpFindAllSubmatchStringDFA" ||
+      callee == "cprover/rt.RegexpFindAllSubmatchBytesDFA")
     {
       PRECONDITION(operands.size() == 2);
-      const bool strings =
-        callee == "cprover/rt.RegexpFindAllSubmatchStringDFA";
       const irep_idt append_name =
-        strings ? "RegexpAppendStrings" : "RegexpAppendIndices";
+        callee == "cprover/rt.RegexpFindAllSubmatchStringDFA"
+          ? "RegexpAppendStrings"
+        : callee == "cprover/rt.RegexpFindAllSubmatchBytesDFA"
+          ? "RegexpAppendSubmatchBytes"
+          : "RegexpAppendIndices";
       const typet &result_type =
         to_code_type(ns.lookup("go::cprover/rt." + id2string(append_name)).type)
           .return_type();
@@ -2607,16 +2623,22 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
         },
         [&](const exprt &result) -> exprt
         {
-          return strings
-                   ? runtime_call(
-                       "RegexpAppendStrings", {result, s, last_match}, location)
-                   : runtime_call(
-                       "RegexpAppendIndices", {result, last_match}, location);
+          if(append_name == "RegexpAppendIndices")
+            return runtime_call(
+              id2string(append_name), {result, last_match}, location);
+          return runtime_call(
+            id2string(append_name),
+            {result,
+             append_name == "RegexpAppendStrings" ? s : subject,
+             last_match},
+            location);
         });
       return with_prefix(
         typecast_exprt::conditional_cast(result, type), prefix, location);
     }
-    PRECONDITION(callee == "cprover/rt.RegexpReplaceAllTemplateDFA");
+    PRECONDITION(
+      callee == "cprover/rt.RegexpReplaceAllTemplateDFA" ||
+      callee == "cprover/rt.RegexpReplaceAllTemplateBytesDFA");
     // The template's pieces: literal texts and groups.
     std::istringstream in{texts[1]};
     std::size_t count = 0;
@@ -2653,19 +2675,25 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
             const exprt text = string_constant(piece.first, location);
             dest.add(code_frontend_assignt{
               buffer,
-              runtime_call(
-                "RegexpAppendGroup",
-                {buffer, text, zero, component(text, "len")},
-                location)});
+              typecast_exprt::conditional_cast(
+                bytes ? runtime_call(
+                          "RegexpAppendTextBytes", {buffer, text}, location)
+                      : runtime_call(
+                          "RegexpAppendGroup",
+                          {buffer, text, zero, component(text, "len")},
+                          location),
+                buffer.type())});
             continue;
           }
           const std::size_t g = numeric_cast_v<std::size_t>(piece.second);
           dest.add(code_frontend_assignt{
             buffer,
-            runtime_call(
-              "RegexpAppendGroup",
-              {buffer, s, best[2 * g], best[2 * g + 1]},
-              location)});
+            typecast_exprt::conditional_cast(
+              runtime_call(
+                bytes ? "RegexpAppendGroupBytes" : "RegexpAppendGroup",
+                {buffer, source, best[2 * g], best[2 * g + 1]},
+                location),
+              buffer.type())});
         }
       });
     return with_prefix(
@@ -2716,30 +2744,39 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
 
   if(
     callee == "cprover/rt.RegexpFindIndexDFA" ||
-    callee == "cprover/rt.RegexpFindStringDFA")
+    callee == "cprover/rt.RegexpFindStringDFA" ||
+    callee == "cprover/rt.RegexpFindBytesDFA")
   {
     const auto match = find_at(zero, prefix);
     const exprt result =
       callee == "cprover/rt.RegexpFindIndexDFA"
         ? runtime_call(
             "RegexpIndexResult", {match.first, match.second}, location)
+      : callee == "cprover/rt.RegexpFindStringDFA"
+        ? runtime_call(
+            "RegexpStringResult", {s, match.first, match.second}, location)
         : runtime_call(
-            "RegexpStringResult", {s, match.first, match.second}, location);
+            "RegexpBytesResult",
+            {subject, match.first, match.second},
+            location);
     return with_prefix(
       typecast_exprt::conditional_cast(result, type), prefix, location);
   }
 
   if(
     callee == "cprover/rt.RegexpFindAllIndexDFA" ||
-    callee == "cprover/rt.RegexpFindAllStringDFA")
+    callee == "cprover/rt.RegexpFindAllStringDFA" ||
+    callee == "cprover/rt.RegexpFindAllBytesDFA" ||
+    callee == "cprover/rt.RegexpSplitDFA")
   {
     PRECONDITION(operands.size() == 2);
-    const bool strings = callee == "cprover/rt.RegexpFindAllStringDFA";
+    const std::string append_name =
+      callee == "cprover/rt.RegexpFindAllStringDFA"  ? "RegexpAppendString"
+      : callee == "cprover/rt.RegexpFindAllBytesDFA" ? "RegexpAppendBytes"
+      : callee == "cprover/rt.RegexpSplitDFA"        ? "RegexpSplitAdd"
+                                                     : "RegexpAppendIndex";
     const typet &result_type =
-      to_code_type(ns.lookup(
-                       strings ? "go::cprover/rt.RegexpAppendString"
-                               : "go::cprover/rt.RegexpAppendIndex")
-                     .type)
+      to_code_type(ns.lookup("go::cprover/rt." + append_name).type)
         .return_type();
     std::pair<symbol_exprt, symbol_exprt> match{
       symbol_exprt{irep_idt{}, int_type}, symbol_exprt{irep_idt{}, int_type}};
@@ -2753,21 +2790,43 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       },
       [&](const exprt &result) -> exprt
       {
-        return strings ? runtime_call(
-                           "RegexpAppendString",
-                           {result, s, match.first, match.second},
-                           location)
-                       : runtime_call(
-                           "RegexpAppendIndex",
-                           {result, match.first, match.second},
-                           location);
+        if(append_name == "RegexpAppendIndex")
+        {
+          return runtime_call(
+            append_name, {result, match.first, match.second}, location);
+        }
+        if(append_name == "RegexpSplitAdd")
+        {
+          return runtime_call(
+            append_name,
+            {result, s, operands[1], match.first, match.second},
+            location);
+        }
+        return runtime_call(
+          append_name,
+          {result,
+           append_name == "RegexpAppendString" ? s : subject,
+           match.first,
+           match.second},
+          location);
       });
+    if(callee == "cprover/rt.RegexpSplitDFA")
+    {
+      return with_prefix(
+        typecast_exprt::conditional_cast(
+          runtime_call("RegexpSplitEnd", {result, s, operands[1]}, location),
+          type),
+        prefix,
+        location);
+    }
     return with_prefix(
       typecast_exprt::conditional_cast(result, type), prefix, location);
   }
 
   // regexp's replaceAll, with a literal replacement.
-  PRECONDITION(callee == "cprover/rt.RegexpReplaceAllDFA");
+  PRECONDITION(
+    callee == "cprover/rt.RegexpReplaceAllDFA" ||
+    callee == "cprover/rt.RegexpReplaceAllBytesDFA");
   PRECONDITION(operands.size() == 2);
   const exprt &replacement = operands[1];
   const exprt result = replace_all(
@@ -2780,10 +2839,12 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     {
       dest.add(code_frontend_assignt{
         buffer,
-        runtime_call(
-          "RegexpAppendGroup",
-          {buffer, replacement, zero, component(replacement, "len")},
-          location)});
+        typecast_exprt::conditional_cast(
+          runtime_call(
+            bytes ? "RegexpAppendGroupBytes" : "RegexpAppendGroup",
+            {buffer, replacement, zero, component(replacement, "len")},
+            location),
+          buffer.type())});
     });
   return with_prefix(
     typecast_exprt::conditional_cast(result, type), prefix, location);
