@@ -1,0 +1,13 @@
+CORE
+main.go
+--unwind 10
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The helper orders the packages for initialisation by their imports. The
+program's import of regexp names the standard-library path, while the
+model is checked as cprover/std/regexp; regexp/syntax must still be
+initialised before package main.

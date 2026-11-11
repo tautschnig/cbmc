@@ -172,25 +172,49 @@ func initOrder(pkgs []*sourcePkg) []*sourcePkg {
 	for _, p := range pkgs {
 		inList[p.path] = true
 	}
+	// The package that an import of path refers to: path itself, or the
+	// model that is checked as modelPrefix+path (see loadModel), whose
+	// importers' Imports name the standard-library package's path.
+	dependency := func(path string) (string, bool) {
+		if inList[path] {
+			return path, true
+		}
+		if inList[modelPrefix+path] {
+			return modelPrefix + path, true
+		}
+		return "", false
+	}
 	done := map[string]bool{}
 	var out []*sourcePkg
 	for len(out) < len(sorted) {
+		var next *sourcePkg
 		for _, p := range sorted {
 			if done[p.path] {
 				continue
 			}
 			ready := true
 			for _, imp := range p.pkg.Imports() {
-				if inList[imp.Path()] && !done[imp.Path()] {
+				d, ok := dependency(imp.Path())
+				if ok && d != p.path && !done[d] {
 					ready = false
 				}
 			}
 			if ready {
-				done[p.path] = true
-				out = append(out, p)
+				next = p
 				break
 			}
 		}
+		if next == nil {
+			// Not for Go's acyclic imports; a guard against looping.
+			for _, p := range sorted {
+				if !done[p.path] {
+					next = p
+					break
+				}
+			}
+		}
+		done[next.path] = true
+		out = append(out, next)
 	}
 	return out
 }
