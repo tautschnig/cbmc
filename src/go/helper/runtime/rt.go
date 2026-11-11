@@ -776,145 +776,153 @@ func roundUpSize(size uintptr, noscan bool) uintptr {
 // sizeClass returns the smallest of gc's size classes
 // (internal/runtime/gc/sizeclasses.go) of at least size bytes.
 func sizeClass(size uintptr) uintptr {
-	switch {
-	case size == 0:
-		return 0
-	case size <= 8:
-		return 8
-	case size <= 16:
-		return 16
-	case size <= 24:
-		return 24
-	case size <= 32:
-		return 32
-	case size <= 48:
-		return 48
-	case size <= 64:
-		return 64
-	case size <= 80:
-		return 80
-	case size <= 96:
-		return 96
-	case size <= 112:
-		return 112
-	case size <= 128:
-		return 128
-	case size <= 144:
-		return 144
-	case size <= 160:
-		return 160
-	case size <= 176:
-		return 176
-	case size <= 192:
-		return 192
-	case size <= 208:
-		return 208
-	case size <= 224:
-		return 224
-	case size <= 240:
-		return 240
-	case size <= 256:
-		return 256
-	case size <= 288:
-		return 288
-	case size <= 320:
-		return 320
-	case size <= 352:
-		return 352
-	case size <= 384:
-		return 384
-	case size <= 416:
-		return 416
-	case size <= 448:
-		return 448
-	case size <= 480:
-		return 480
-	case size <= 512:
-		return 512
-	case size <= 576:
-		return 576
-	case size <= 640:
-		return 640
-	case size <= 704:
-		return 704
-	case size <= 768:
-		return 768
-	case size <= 896:
-		return 896
-	case size <= 1024:
-		return 1024
-	case size <= 1152:
-		return 1152
-	case size <= 1280:
-		return 1280
-	case size <= 1408:
-		return 1408
-	case size <= 1536:
-		return 1536
-	case size <= 1792:
-		return 1792
-	case size <= 2048:
-		return 2048
-	case size <= 2304:
-		return 2304
-	case size <= 2688:
-		return 2688
-	case size <= 3072:
-		return 3072
-	case size <= 3200:
-		return 3200
-	case size <= 3456:
-		return 3456
-	case size <= 4096:
-		return 4096
-	case size <= 4864:
-		return 4864
-	case size <= 5376:
-		return 5376
-	case size <= 6144:
-		return 6144
-	case size <= 6528:
-		return 6528
-	case size <= 6784:
-		return 6784
-	case size <= 6912:
-		return 6912
-	case size <= 8192:
-		return 8192
-	case size <= 9472:
-		return 9472
-	case size <= 9728:
-		return 9728
-	case size <= 10240:
-		return 10240
-	case size <= 10880:
-		return 10880
-	case size <= 12288:
-		return 12288
-	case size <= 13568:
-		return 13568
-	case size <= 14336:
-		return 14336
-	case size <= 16384:
-		return 16384
-	case size <= 18432:
-		return 18432
-	case size <= 19072:
-		return 19072
-	case size <= 20480:
-		return 20480
-	case size <= 21760:
-		return 21760
-	case size <= 24576:
-		return 24576
-	case size <= 27264:
-		return 27264
-	case size <= 28672:
-		return 28672
-	case size <= 32768:
-		return 32768
+	if size > maxSmallSize {
+		return size
 	}
-	return size
+	// On 16 bits (size and the classes are at most 32768 here), which makes
+	// the encoding of the comparisons and of the result a quarter of a
+	// 64-bit one.
+	s := uint16(size)
+	var class uint16
+	switch {
+	case s == 0:
+		class = 0
+	case s <= 8:
+		class = 8
+	case s <= 16:
+		class = 16
+	case s <= 24:
+		class = 24
+	case s <= 32:
+		class = 32
+	case s <= 48:
+		class = 48
+	case s <= 64:
+		class = 64
+	case s <= 80:
+		class = 80
+	case s <= 96:
+		class = 96
+	case s <= 112:
+		class = 112
+	case s <= 128:
+		class = 128
+	case s <= 144:
+		class = 144
+	case s <= 160:
+		class = 160
+	case s <= 176:
+		class = 176
+	case s <= 192:
+		class = 192
+	case s <= 208:
+		class = 208
+	case s <= 224:
+		class = 224
+	case s <= 240:
+		class = 240
+	case s <= 256:
+		class = 256
+	case s <= 288:
+		class = 288
+	case s <= 320:
+		class = 320
+	case s <= 352:
+		class = 352
+	case s <= 384:
+		class = 384
+	case s <= 416:
+		class = 416
+	case s <= 448:
+		class = 448
+	case s <= 480:
+		class = 480
+	case s <= 512:
+		class = 512
+	case s <= 576:
+		class = 576
+	case s <= 640:
+		class = 640
+	case s <= 704:
+		class = 704
+	case s <= 768:
+		class = 768
+	case s <= 896:
+		class = 896
+	case s <= 1024:
+		class = 1024
+	case s <= 1152:
+		class = 1152
+	case s <= 1280:
+		class = 1280
+	case s <= 1408:
+		class = 1408
+	case s <= 1536:
+		class = 1536
+	case s <= 1792:
+		class = 1792
+	case s <= 2048:
+		class = 2048
+	case s <= 2304:
+		class = 2304
+	case s <= 2688:
+		class = 2688
+	case s <= 3072:
+		class = 3072
+	case s <= 3200:
+		class = 3200
+	case s <= 3456:
+		class = 3456
+	case s <= 4096:
+		class = 4096
+	case s <= 4864:
+		class = 4864
+	case s <= 5376:
+		class = 5376
+	case s <= 6144:
+		class = 6144
+	case s <= 6528:
+		class = 6528
+	case s <= 6784:
+		class = 6784
+	case s <= 6912:
+		class = 6912
+	case s <= 8192:
+		class = 8192
+	case s <= 9472:
+		class = 9472
+	case s <= 9728:
+		class = 9728
+	case s <= 10240:
+		class = 10240
+	case s <= 10880:
+		class = 10880
+	case s <= 12288:
+		class = 12288
+	case s <= 13568:
+		class = 13568
+	case s <= 14336:
+		class = 14336
+	case s <= 16384:
+		class = 16384
+	case s <= 18432:
+		class = 18432
+	case s <= 19072:
+		class = 19072
+	case s <= 20480:
+		class = 20480
+	case s <= 21760:
+		class = 21760
+	case s <= 24576:
+		class = 24576
+	case s <= 27264:
+		class = 27264
+	case s <= 28672:
+		class = 28672
+	case s <= 32768:
+		class = 32768
+	}
+	return uintptr(class)
 }
 
 // Unsupported reports, with constant description what, an operation that
