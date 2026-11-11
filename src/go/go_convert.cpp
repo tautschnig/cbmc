@@ -2287,6 +2287,18 @@ void go_convertert::convert_range(
   add_symbol(index_symbol);
   const symbol_exprt index = index_symbol.symbol_expr();
   scope.add(code_frontend_declt{index});
+  // For strings, the loop runs over the byte indices k and executes the
+  // body where k is the index of the next code point: the string is read
+  // at k, which goto-symex knows (for strings of constant length), rather
+  // than at the index, which depends on the bytes (SMT solvers handle
+  // reads at constant indices much better), and the loop has as many
+  // iterations as bytes, rather than up to the unwinding bound. Constant
+  // strings keep the loop over the code points, whose positions goto-symex
+  // knows, and which needs fewer iterations.
+  const bool by_bytes = is_string && x_node.get("_cv").empty();
+  const symbol_exprt byte_index = by_bytes
+                                    ? new_temporary(index_type, location, scope)
+                                    : symbol_exprt{irep_idt{}, index_type};
 
   const std::string prefix =
     "$for" + std::to_string(state.label_counter++) + "$";
@@ -2332,12 +2344,12 @@ void go_convertert::convert_range(
     // first byte of successive UTF-8-encoded code points in the string, and
     // the second value, of type rune, will be the value of the
     // corresponding code point." (rt.DecodeRune)
-    const exprt decoded =
-      runtime_call("DecodeRune", {range_value, index}, location);
+    const exprt decoded = runtime_call(
+      "DecodeRune", {range_value, by_bytes ? byte_index : index}, location);
     const symbol_exprt pair = new_temporary(decoded.type(), location, scope);
     const auto &parts = to_struct_type(pair.type()).components();
     body.add(code_frontend_assignt{pair, decoded});
-    bind(key_node, index);
+    bind(key_node, by_bytes ? byte_index : index);
     if(has_value)
       bind(value_node, member_exprt{pair, parts[0]});
     step = typecast_exprt::conditional_cast(
@@ -2377,13 +2389,32 @@ void go_convertert::convert_range(
     body.add(code_labelt{prefix + "continue", code_skipt{}});
 
   code_blockt advance;
-  advance.add(code_frontend_assignt{index, plus_exprt{index, step}});
+  if(by_bytes)
+  {
+    // After an iteration (also after continue), the index of the next code
+    // point; then the next byte.
+    advance.add(code_ifthenelset{
+      equal_exprt{byte_index, index},
+      code_frontend_assignt{index, plus_exprt{index, step}}});
+    advance.add(code_frontend_assignt{
+      byte_index, plus_exprt{byte_index, from_integer(1, index_type)}});
+    scope.add(code_frontend_assignt{index, from_integer(0, index_type)});
+  }
+  else
+    advance.add(code_frontend_assignt{index, plus_exprt{index, step}});
+  const symbol_exprt &counter = by_bytes ? byte_index : index;
+  // By bytes, the loop ends after the last code point too.
   code_fort loop{
-    code_frontend_assignt{index, from_integer(0, index_type)},
-    binary_relation_exprt{index, ID_lt, count},
+    code_frontend_assignt{counter, from_integer(0, index_type)},
+    by_bytes ? exprt{and_exprt{
+                 binary_relation_exprt{counter, ID_lt, count},
+                 binary_relation_exprt{index, ID_lt, count}}}
+             : exprt{binary_relation_exprt{counter, ID_lt, count}},
     side_effect_expr_statement_expressiont{
       std::move(advance), empty_typet{}, location},
-    std::move(body)};
+    by_bytes
+      ? codet{code_ifthenelset{equal_exprt{byte_index, index}, std::move(body)}}
+      : codet{std::move(body)}};
   loop.add_source_location() = location;
   scope.add(std::move(loop));
   if(!label_object.empty())
