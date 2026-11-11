@@ -3446,7 +3446,8 @@ exprt go_convertert::convert_call(const irept &call)
     callee == "cprover/rt.RegexpSplitDFA" ||
     callee == "cprover/rt.RegexpSubmatchBytesDFA" ||
     callee == "cprover/rt.RegexpFindAllSubmatchBytesDFA" ||
-    callee == "cprover/rt.RegexpReplaceAllTemplateBytesDFA")
+    callee == "cprover/rt.RegexpReplaceAllTemplateBytesDFA" ||
+    callee == "cprover/rt.RegexpReplaceAllFuncDFA")
   {
     return convert_regexp_dfa(call);
   }

@@ -352,6 +352,14 @@ func RegexpFindBytesDFA(forward, backward string, b []byte) []byte
 func RegexpFindAllBytesDFA(forward, backward string, b []byte, n int) [][]byte
 func RegexpReplaceAllBytesDFA(forward, backward string, src, repl []byte) []byte
 
+// RegexpReplaceAllFuncDFA is ReplaceAllStringFunc(src, repl) (and
+// ReplaceAllFunc for a []byte src and repl) with the automata of
+// RegexpFindIndexDFA: repl is called on each match where regexp calls it.
+func RegexpReplaceAllFuncDFA(forward, backward string, src, repl any) any
+
+// RegexpSliceBytes is b[start:end], the argument of ReplaceAllFunc's repl.
+func RegexpSliceBytes(b []byte, start, end int) []byte { return b[start:end] }
+
 // RegexpSplitDFA is Split(s, n) for a non-empty pattern, from the matches
 // of RegexpFindAllIndexDFA (see RegexpSplitter).
 func RegexpSplitDFA(forward, backward, s string, n int) []string

@@ -2823,6 +2823,71 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       typecast_exprt::conditional_cast(result, type), prefix, location);
   }
 
+  if(callee == "cprover/rt.RegexpReplaceAllFuncDFA")
+  {
+    // regexp's replaceAll, with the replacement repl(match), called only
+    // where regexp calls it (where it inserts the replacement): for
+    // ReplaceAllStringFunc, repl(src[start:end]); for ReplaceAllFunc,
+    // repl(src[start:end]), whose capacity extends to that of src.
+    PRECONDITION(operands.size() == 2);
+    const exprt &function = operands[1];
+    const typet &value_type = go_follow(ns, function.type());
+    PRECONDITION(is_func_value(value_type));
+    const auto &components = to_struct_type(value_type).components();
+    const code_typet &code_type =
+      to_code_type(to_pointer_type(components[0].type()).base_type());
+    std::pair<exprt, exprt> match;
+    const exprt result = replace_all(
+      [&](const exprt &pos, code_blockt &dest)
+      {
+        const auto found = find_at(pos, dest);
+        match = std::make_pair(exprt{found.first}, exprt{found.second});
+        return match;
+      },
+      [&](const symbol_exprt &buffer, code_blockt &dest)
+      {
+        const member_exprt code{function, components[0]};
+        add_panic(
+          dest,
+          notequal_exprt{
+            code, null_pointer_exprt{to_pointer_type(code.type())}},
+          "nil-dereference",
+          "runtime error: invalid memory address or nil pointer dereference",
+          location);
+        const exprt argument =
+          bytes
+            ? runtime_call(
+                "RegexpSliceBytes",
+                {subject, match.first, match.second},
+                location)
+            : runtime_call(
+                "RegexpStringResult", {s, match.first, match.second}, location);
+        dereference_exprt callee_expr{code};
+        callee_expr.add_source_location() = location;
+        const symbol_exprt replacement =
+          new_temporary(code_type.return_type(), location, dest);
+        dest.add(code_frontend_assignt{
+          replacement,
+          side_effect_expr_function_callt{
+            std::move(callee_expr),
+            {member_exprt{function, components[1]},
+             typecast_exprt::conditional_cast(
+               argument, code_type.parameters()[1].type())},
+            code_type.return_type(),
+            location}});
+        dest.add(code_frontend_assignt{
+          buffer,
+          typecast_exprt::conditional_cast(
+            runtime_call(
+              bytes ? "RegexpAppendGroupBytes" : "RegexpAppendGroup",
+              {buffer, replacement, zero, component(replacement, "len")},
+              location),
+            buffer.type())});
+      });
+    return with_prefix(
+      typecast_exprt::conditional_cast(result, type), prefix, location);
+  }
+
   // regexp's replaceAll, with a literal replacement.
   PRECONDITION(
     callee == "cprover/rt.RegexpReplaceAllDFA" ||

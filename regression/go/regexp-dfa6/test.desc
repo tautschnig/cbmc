@@ -1,0 +1,16 @@
+CORE
+main.go
+--go-regexp-dfa --unwind 10
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ func: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ called per match: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ bytes func \(repl writes into src\): SUCCESS$
+^\[go::main\.main\.assertion\.4\] line \d+ not reached: SUCCESS$
+^\[go::main\.main\$lit3\.assertion\.1\] line \d+ nil func panics: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The function may write into the subject (as gc's regexp shows: "x!!y!"),
+and a nil function panics when it would be called.

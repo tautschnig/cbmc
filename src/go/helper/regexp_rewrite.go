@@ -158,6 +158,8 @@ var findIntrinsics = map[string]string{
 	"FindAll":                 "RegexpFindAllBytesDFA",
 	"ReplaceAllLiteralString": "RegexpReplaceAllDFA",
 	"ReplaceAllLiteral":       "RegexpReplaceAllBytesDFA",
+	"ReplaceAllStringFunc":    "RegexpReplaceAllFuncDFA",
+	"ReplaceAllFunc":          "RegexpReplaceAllFuncDFA",
 	"Split":                   "RegexpSplitDFA",
 }
 
