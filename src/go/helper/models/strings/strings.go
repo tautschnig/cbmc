@@ -92,15 +92,18 @@ func Count(s, substr string) int {
 		}
 		return n + 1
 	}
+	// The occurrences that Index finds one after the other, from the end of
+	// the previous one, in a single pass over the start positions k (which
+	// goto-symex knows, unlike positions after an occurrence).
 	n := 0
-	for {
-		i := Index(s, substr)
-		if i == -1 {
-			return n
+	next := 0
+	for k := 0; k+len(substr) <= len(s); k++ {
+		if k >= next && s[k:k+len(substr)] == substr {
+			n++
+			next = k + len(substr)
 		}
-		n++
-		s = s[i+len(substr):]
 	}
+	return n
 }
 
 // Repeat returns a new string consisting of count copies of the string s.
@@ -206,23 +209,70 @@ func genSplit(s, sep string, sepSave, n int) []string {
 	n = min(n, len(s)+1)
 	a := make([]string, n)
 	n--
+	// The first n occurrences, from the end of the previous one, in a single
+	// pass (see Count).
 	i := 0
-	for i < n {
-		m := Index(s, sep)
-		if m < 0 {
-			break
+	start := 0
+	for k := 0; k+len(sep) <= len(s); k++ {
+		if i < n && k >= start && s[k:k+len(sep)] == sep {
+			a[i] = s[start : k+sepSave]
+			start = k + len(sep)
+			i++
 		}
-		a[i] = s[:m+sepSave]
-		s = s[m+len(sep):]
-		i++
 	}
-	a[i] = s
+	a[i] = s[start:]
 	return a[:i+1]
 }
 
 // Split slices s into all substrings separated by sep and returns a slice
 // of the substrings between those separators.
 func Split(s, sep string) []string { return genSplit(s, sep, 0, -1) }
+
+// Replace returns a copy of the string s with the first n non-overlapping
+// instances of old replaced by new. If old is empty, it matches at the
+// beginning of the string and after each UTF-8 sequence, yielding up to
+// k+1 replacements for a k-rune string. If n < 0, there is no limit on the
+// number of replacements.
+func Replace(s, old, new string, n int) string {
+	if old == new || n == 0 {
+		return s // avoid allocation
+	}
+	// Compute number of replacements.
+	if m := Count(s, old); m == 0 {
+		return s // avoid allocation
+	} else if n < 0 || m < n {
+		n = m
+	}
+	// Apply replacements to buffer.
+	var b Builder
+	b.Grow(len(s) + n*(len(new)-len(old)))
+	start := 0
+	if len(old) == 0 {
+		for i := 0; i < n; i++ {
+			j := start
+			if i > 0 {
+				_, wid := rt.DecodeRune(s, start)
+				j += wid
+			}
+			b.WriteString(s[start:j])
+			b.WriteString(new)
+			start = j
+		}
+	} else {
+		// The first n occurrences in a single pass (see Count).
+		i := 0
+		for k := 0; k+len(old) <= len(s); k++ {
+			if i < n && k >= start && s[k:k+len(old)] == old {
+				b.WriteString(s[start:k])
+				b.WriteString(new)
+				start = k + len(old)
+				i++
+			}
+		}
+	}
+	b.WriteString(s[start:])
+	return b.String()
+}
 
 // Join concatenates the elements of its first argument to create a single
 // string. The separator string sep is placed between elements in the
