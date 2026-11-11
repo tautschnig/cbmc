@@ -265,6 +265,79 @@ Open:
   stays in the formula while the program imports `regexp` (2.5 s for
   z3 and cvc5).
 
+### 1.7 Strings under SMT, more methods, and the strings package
+
+Concatenation and "unknown". This program reproduces the "unknown"
+results of section 1.6:
+
+```go
+func groups(s string, a []int) []string {
+	var result []string
+	for i := 0; i+1 < len(a); i += 2 {
+		result = append(result, s[a[i]:a[i+1]])
+	}
+	return result
+}
+
+func main() {
+	// s: 3 nondet bytes; i, j nondet with 0 <= i < j <= 3
+	g := groups(s, []int{0, j, 0, i, i + 1, j})
+	cprover.Assert(len(g[1]) == i, "a key")
+	cprover.Assert(s[i] != '=' || g[0] == g[1]+"="+g[2], "whole match")
+	cprover.Assert(g[2] == "", "empty") // fails
+}
+```
+
+Copies of symbolic numbers of elements are array comprehensions, which
+smt2_convt gives z3 as lambdas and cvc5 as quantified constraints. Only
+satisfiable formulas are affected (with the failing assertion removed,
+both solvers prove the rest):
+
+- cvc5 1.2.1 and 1.4.2 report "unknown" (incomplete) without
+  model-based quantifier instantiation, and find the counterexample in
+  0.6 s with `--mbqi`. CBMC now runs cvc5 with `--mbqi` (`4c26abff65`):
+  in `regression/cbmc` under `--cvc5`, 12 more tests pass and none fails
+  that passed.
+- z3 4.16.0 reports "unknown" (incomplete theory array) with lambdas. It
+  decides the formula only with both `as const` (disabled in CBMC for z3
+  because of Z3Prover/z3#9550, which 4.16.0 still has) and quantified
+  comprehensions. z3 5.4.1 decides it with CBMC's current encoding, and
+  also the submatch program of section 1.6 (24 s). So for z3, the remedy
+  is a newer z3; CBMC's encoding stays.
+
+More methods:
+
+- `[]byte` variants and `Split` (`9ffd542469`): `Find`, `FindAll`,
+  `FindSubmatch`, `FindAllSubmatch`, `ReplaceAllLiteral`, `ReplaceAll`
+  (constant replacement, also with `$`), `Split`. Results are built as
+  regexp builds them (matches `b[start:end:end]`, `ReplaceAll` by
+  appending). Split's loop over the matches runs in the loop that finds
+  them; as a second loop over a `[][]int` of symbolic length, it
+  unwound to `--unwind` (Split of 3 nondet bytes: 377 s; now 8.3 s).
+- `ReplaceAllStringFunc` and `ReplaceAllFunc` (`e26013b46c`): the function
+  is called where regexp calls it; writes of it into the subject are seen
+  as with gc (`regexp-dfa6`).
+
+The strings package (`32b7257ae0`). Automata for constant needles do
+not help `Index`/`Contains`: the model already compares at positions
+that goto-symex knows (0.7 to 2.8 s for 8 to 32 nondet bytes with all
+three solvers), and a KMP loop takes as long or longer. The cost was
+in `Count`, `Split` and `Replace`, which called `Index` on the rest of
+the string after each occurrence. They now pass once over the start
+positions: Split of 8 nondet bytes 23 s to 2.2 s (135,939 to 2,896
+steps), Count 4.3 s to 0.7 s, ReplaceAll 19 s to 4.0 s with MiniSat.
+
+Open:
+
+- Building strings of symbolic length (`strings.Builder`, `ReplaceAll`,
+  concatenation) stays hard for z3 (also 5.4.1) and cvc5: ReplaceAll of
+  8 nondet bytes times out after 600 s with both.
+- A range loop over a string of nondet bytes reads at symbolic positions
+  and unwinds to `--unwind`: 8 bytes take MiniSat 0.6 s and z3 4.4 s, but
+  cvc5 more than 600 s. The automata's fix (iterate over byte indices,
+  step where the index is the position) would apply to the conversion of
+  `for range` over strings.
+
 ## 2. Maps with an index (`--go-map-index`)
 
 ### 2.1 Problem
