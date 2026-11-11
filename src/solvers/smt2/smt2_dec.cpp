@@ -89,12 +89,16 @@ decision_proceduret::resultt smt2_dect::dec_solve(const exprt &assumption)
 
   case solvert::CVC5:
     // --arrays-exp enables constant arrays (STORE_ALL), which the
-    // conversion emits for array_of expressions.
+    // conversion emits for array_of expressions. --mbqi lets cvc5 find
+    // models of the quantified constraints that define arrays of symbolic
+    // size (array comprehensions, emitted without lambdas); without it,
+    // satisfiable formulas with them are often reported unknown.
     argv = {
       solver_binary_name("cvc5"),
       "--lang",
       "smtlib",
       "--arrays-exp",
+      "--mbqi",
       temp_file_problem()};
     if(time_limit_seconds > 0)
       argv.insert(
