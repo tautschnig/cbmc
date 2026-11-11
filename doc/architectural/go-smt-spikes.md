@@ -1,9 +1,7 @@
 # Go front-end: regular expressions in SMT-LIB, and maps with an index
 
-Status: both spikes are on `go-frontend`, as they were measured. The
-map index stays behind `--go-map-index`. The automaton alternative
-(section 1.6, `--go-regexp-dfa`) is a spike on branch
-`spike/go-regexp-dfa`.
+Status: all on `go-frontend`. The map index stays behind
+`--go-map-index`, the automata (section 1.6) behind `--go-regexp-dfa`.
 
 This document records two spikes that apply ideas of the Python
 front-end (`py`) to Go: matching regular expressions with the SMT-LIB
@@ -166,16 +164,51 @@ random subjects with non-ASCII and invalid bytes.
 | 16 bytes, any bytes | not run | 3.2 s | 19 s | not run | not run |
 | `(?i)^go+(lang)?$\|^gopher`, 6 bytes | not run | 12 s | 66 s | not run | 103 s |
 
-Remaining costs: the program still runs `MustCompile` (at package
-initialisation, for package-level variables), which needs enough
-unwinding for the pattern (`--unwind 12` for the first pattern, 40 for
-the third), and the initialisation of the packages `regexp` imports.
+These numbers are from the first version (`ffcc00449e`). The follow-ups:
 
-Open: making the automaton the default (it is exact, so the only risk is
-cost for patterns with large automata, which fall back to the model);
-the other methods of `Regexp` (`FindStringIndex` needs the leftmost-first
-match semantics, not only membership); skipping `MustCompile` when all
-uses of a variable are rewritten.
+- More calls (`4341a2ba41`, `regexp_rewrite.go`): `Match` on a `[]byte`,
+  the functions `regexp.MatchString` and `regexp.Match`, and
+  `FindStringIndex`, `FindIndex` and `FindString`. Positions follow RE2:
+  a forward automaton over ordered sets of threads (their order is the
+  priority of leftmost-first semantics; threads of lower priority than a
+  match are dropped) gives the end of the match as its last match
+  position; an anchored automaton of the reversed pattern, run backwards
+  from there (`rt.DecodeLastRune`), gives the start. Beginning and end of
+  text are now assertions of the automata, so they may appear anywhere
+  in the pattern.
+- No `MustCompile` (`41938a8837`): a variable all of whose uses are
+  receivers of rewritten calls is initialised to nil instead, so
+  regexp's compiler is not executed symbolically and needs no unwinding.
+- Runs bounded by bytes (`64957188a7`): the loop counts up to the
+  subject's length in bytes, which symex often knows, rather than
+  unwinding to `--unwind`.
+
+With all three (`--unwind 20`, 600 s):
+
+| Program | DFA, MiniSat | DFA, z3 | DFA, cvc5 | SMT-LIB, z3 | SMT-LIB, cvc5 |
+|---|---|---|---|---|---|
+| 4 bytes, ASCII assumed (`--unwind 12`) | not run | 9.3 s | 13 s | 18 s | > 600 s |
+| 4 bytes, any bytes | 2.4 s | 9.5 s | 26 s | not run | not run |
+| 16 bytes, ASCII assumed | not run | 10 s | 25 s | 151 s | > 600 s |
+| 16 bytes, any bytes | 2.8 s | 18 s | > 600 s | not run | not run |
+| `(?i)^go+(lang)?$\|^gopher`, 6 bytes | 2.6 s | 18 s | 36 s | not run | not run |
+| `regexp-dfa2` (Find*, 4 bytes) | 6.5 s | 43 s | > 600 s | not supported | not supported |
+
+On these programs the automata are faster than the SMT-LIB strings also
+under z3 and cvc5, and exact for every subject.
+
+Open:
+
+- Whether the automata should be the default for all back ends,
+  replacing the SMT-LIB rewrite. They are exact, and patterns with large
+  automata fall back to the model, so the risk is cost.
+- cvc5's time-outs on 16 arbitrary bytes and on the Find* program.
+- The package initialisation of `regexp` and the packages it imports
+  stays in the formula while the program imports `regexp`.
+- More methods: `ReplaceAllString` (repeated leftmost-first matches),
+  `FindAllString`, submatches (capture positions need more than a DFA:
+  a tagged automaton or the backtracker's semantics), `(?m)` anchors and
+  word boundaries (one rune of look-behind and look-ahead).
 
 ## 2. Maps with an index (`--go-map-index`)
 
