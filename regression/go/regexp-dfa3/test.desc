@@ -1,0 +1,20 @@
+CORE
+main.go
+--go-regexp-dfa --unwind 14
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ word boundary: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ no word boundary: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ multiline: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line \d+ find all: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line \d+ find all n: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line \d+ replace: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line \d+ empty matches: SUCCESS$
+^\[go::main\.main\.assertion\.8\] line \d+ shorter: SUCCESS$
+^\[go::main\.main\.assertion\.9\] line \d+ replaced: SUCCESS$
+^\[go::main\.main\.assertion\.10\] line \d+ all of it: FAILURE$
+^\*\* 1 of \d+ failed
+--
+^warning: ignoring
+--
+Repeated leftmost-first matches, and assertions on the neighbouring runes.

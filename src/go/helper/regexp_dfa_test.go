@@ -8,50 +8,133 @@ import (
 	"unicode/utf8"
 )
 
-// matchRun is the converter's run of a membership automaton.
-func matchRun(d *dfa, s string) bool {
-	q := d.initial[0]
-	for _, r := range s {
-		q = d.step(q, r)
+// The converter's runs of the automata (go_convertert::convert_regexp_dfa),
+// which these tests compare with package regexp.
+
+// classBefore is the class of the rune before position i of s.
+func classBefore(s string, i int) int {
+	if i == 0 {
+		return classBoundary
 	}
-	return d.atEnd[q]
+	r, _ := utf8.DecodeLastRuneInString(s[:i])
+	return runeClass(r)
 }
 
-// findRun is the converter's runs of the automata of findDFAs.
-func findRun(forward, backward *dfa, s string) []int {
+// classAfter is the class of the rune at position i of s.
+func classAfter(s string, i int) int {
+	if i == len(s) {
+		return classBoundary
+	}
+	r, _ := utf8.DecodeRuneInString(s[i:])
+	return runeClass(r)
+}
+
+// matchRun is a run of a membership automaton.
+func matchRun(d *dfa, s string) bool {
+	q := d.initial[classBoundary]
+	for _, r := range s {
+		q, _ = d.step(q, r)
+	}
+	return d.atEnd[q][classBoundary]
+}
+
+// findAt is the leftmost-first match of s that starts at pos or later.
+func findAt(forward, backward *dfa, s string, pos int) (int, int) {
 	end := -1
-	q := forward.initial[0]
-	for i := 0; i < len(s); {
-		if forward.here[q] {
+	q := forward.initial[classBefore(s, pos)]
+	for i := pos; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		next, matched := forward.step(q, r)
+		if matched {
 			end = i
 		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		q = forward.step(q, r)
+		q = next
 		i += size
 	}
-	if forward.atEnd[q] {
+	if forward.atEnd[q][classBoundary] {
 		end = len(s)
 	}
 	if end < 0 {
-		return nil
+		return -1, -1
 	}
 	start := -1
-	q = backward.initial[1]
-	if end == len(s) {
-		q = backward.initial[0]
-	}
-	for j := end; j > 0; {
-		if backward.here[q] {
+	q = backward.initial[classAfter(s, end)]
+	for j := end; j > pos; {
+		r, size := utf8.DecodeLastRuneInString(s[:j])
+		next, matched := backward.step(q, r)
+		if matched {
 			start = j
 		}
-		r, size := utf8.DecodeLastRuneInString(s[:j])
-		q = backward.step(q, r)
+		q = next
 		j -= size
 	}
-	if backward.atEnd[q] {
-		start = 0
+	if backward.atEnd[q][classBefore(s, pos)] {
+		start = pos
 	}
-	return []int{start, end}
+	return start, end
+}
+
+// findAll is regexp's allMatches with findAt.
+func findAll(forward, backward *dfa, s string, n int) [][]int {
+	if n < 0 {
+		n = len(s) + 1
+	}
+	var result [][]int
+	for pos, i, prevMatchEnd := 0, 0, -1; i < n && pos <= len(s); {
+		a0, a1 := findAt(forward, backward, s, pos)
+		if a1 < 0 {
+			break
+		}
+		accept := true
+		if a1 == pos {
+			if a0 == prevMatchEnd {
+				accept = false
+			}
+			if pos < len(s) {
+				_, width := utf8.DecodeRuneInString(s[pos:])
+				pos += width
+			} else {
+				pos = len(s) + 1
+			}
+		} else {
+			pos = a1
+		}
+		prevMatchEnd = a1
+		if accept {
+			result = append(result, []int{a0, a1})
+			i++
+		}
+	}
+	return result
+}
+
+// replaceAll is regexp's replaceAll with findAt and a literal repl.
+func replaceAll(forward, backward *dfa, src, repl string) string {
+	lastMatchEnd, searchPos := 0, 0
+	buf := ""
+	for searchPos <= len(src) {
+		a0, a1 := findAt(forward, backward, src, searchPos)
+		if a1 < 0 {
+			break
+		}
+		buf += src[lastMatchEnd:a0]
+		if a1 > lastMatchEnd || a0 == 0 {
+			buf += repl
+		}
+		lastMatchEnd = a1
+		width := 0
+		if searchPos < len(src) {
+			_, width = utf8.DecodeRuneInString(src[searchPos:])
+		}
+		if searchPos+width > a1 {
+			searchPos += width
+		} else if searchPos+1 > a1 {
+			searchPos++
+		} else {
+			searchPos = a1
+		}
+	}
+	return buf + src[lastMatchEnd:]
 }
 
 var dfaPatterns = []string{
@@ -59,12 +142,13 @@ var dfaPatterns = []string{
 	`é`, `^.$`, `^[^a]$`, `\x{fffd}`, `^\pL+$`, `a{2,3}b`, `^(ab|a)*$`,
 	`x*`, `[^\n]z`, `^$`, `\Az|y\z`, `(?s).b`, `a+?`, `(a|ab)(c|bcd)`,
 	`a*?b`, `(a+)(b+)?`, `(^|x)a`, `a($|b)`, `[ab]{1,3}?a`, `b*$`,
-	`(?U)a+`, `(a|b)*?b`, `ab|a`, `a|ab`,
+	`(?U)a+`, `(a|b)*?b`, `ab|a`, `a|ab`, `\bab`, `a\b`, `\Ba`, `\b`,
+	`(?m)^a`, `(?m)a$`, `(?m)^$`, `(?m)^\w+$`, `\w+\b`, `\B`, `(?m)$`,
 }
 
 var dfaAlphabet = []string{"a", "b", "c", "d", "k", "K", "\u212a", "z",
 	"y", "0", "9", "\n", "é", "\xe9", "\xc3", "\xff", "\xf0\x9f\x98", "g",
-	"o", "l", "n", "x", "ab"}
+	"o", "l", "n", "x", "ab", " ", "_"}
 
 func randomSubject(rng *rand.Rand) string {
 	s := ""
@@ -92,16 +176,27 @@ func TestRegexpDFA(t *testing.T) {
 				t.Errorf("%q MatchString(%q): %v, want %v", p, s, got, want)
 				break
 			}
-			got, want := findRun(forward, backward, s), re.FindStringIndex(s)
-			if !slices.Equal(got, want) {
+			var got []int
+			if a0, a1 := findAt(forward, backward, s, 0); a1 >= 0 {
+				got = []int{a0, a1}
+			}
+			if want := re.FindStringIndex(s); !slices.Equal(got, want) {
 				t.Errorf("%q FindStringIndex(%q): %v, want %v", p, s, got, want)
 				break
 			}
-		}
-	}
-	for _, p := range []string{`a\b`, `(?m)^a`, `\Ba`} {
-		if _, ok := searchDFA(p); ok {
-			t.Errorf("%q: unexpected automaton", p)
+			all, wantAll := findAll(forward, backward, s, -1),
+				re.FindAllStringIndex(s, -1)
+			if !slices.EqualFunc(all, wantAll, slices.Equal[[]int]) {
+				t.Errorf("%q FindAllStringIndex(%q): %v, want %v", p, s, all,
+					wantAll)
+				break
+			}
+			if got, want := replaceAll(forward, backward, s, "<>"),
+				re.ReplaceAllLiteralString(s, "<>"); got != want {
+				t.Errorf("%q ReplaceAllLiteralString(%q): %q, want %q", p, s, got,
+					want)
+				break
+			}
 		}
 	}
 }

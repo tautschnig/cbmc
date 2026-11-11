@@ -949,6 +949,9 @@ bool go_convertert::is_intrinsic(const irep_idt &object_id)
     "cprover/rt.RegexpMatchDFAErr",
     "cprover/rt.RegexpFindIndexDFA",
     "cprover/rt.RegexpFindStringDFA",
+    "cprover/rt.RegexpFindAllIndexDFA",
+    "cprover/rt.RegexpFindAllStringDFA",
+    "cprover/rt.RegexpReplaceAllDFA",
     // models/reflect (see go_reflect.cpp)
     "reflect.typeOf",
     "reflect.ifaceType",

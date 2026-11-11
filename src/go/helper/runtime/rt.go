@@ -313,6 +313,39 @@ func RegexpFindIndexDFA(forward, backward, s string) []int
 // it.
 func RegexpFindStringDFA(forward, backward, s string) string
 
+// RegexpFindAllIndexDFA is FindAllStringIndex(s, n) (and FindAllIndex)
+// with the automata of RegexpFindIndexDFA.
+func RegexpFindAllIndexDFA(forward, backward, s string, n int) [][]int
+
+// RegexpFindAllStringDFA is FindAllString(s, n).
+func RegexpFindAllStringDFA(forward, backward, s string, n int) []string
+
+// RegexpReplaceAllDFA is ReplaceAllLiteralString(src, repl) (and
+// ReplaceAllString for a repl without $).
+func RegexpReplaceAllDFA(forward, backward, src, repl string) string
+
+// RegexpAppendIndex appends the match from start to end to matches.
+func RegexpAppendIndex(matches [][]int, start, end int) [][]int {
+	return append(matches, []int{start, end})
+}
+
+// RegexpAppendString appends the text of the match from start to end of
+// s to matches.
+func RegexpAppendString(matches []string, s string, start, end int) []string {
+	return append(matches, s[start:end])
+}
+
+// RegexpReplacePiece appends to buf the text of src from last to start,
+// and repl if insert.
+func RegexpReplacePiece(buf, src string, last, start int, repl string,
+	insert bool) string {
+	buf += src[last:start]
+	if insert {
+		buf += repl
+	}
+	return buf
+}
+
 // RegexpIndexResult is FindStringIndex's result for a match from start to
 // end, or none if start is negative.
 func RegexpIndexResult(start, end int) []int {

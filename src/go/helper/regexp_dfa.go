@@ -34,8 +34,8 @@ const (
 
 // nstate is a state of a Thompson automaton: an edge to next on the runes
 // in ranges (lo, hi pairs) if ranges is not empty; epsilon edges eps, in
-// the order of their priority; an assertion (beginning or end of text) that
-// guards eps; or the match.
+// the order of their priority; an assertion (an empty-width operator of
+// regexp/syntax) that guards eps; or the match.
 type nstate struct {
 	ranges []rune
 	next   int
@@ -56,7 +56,7 @@ func (a *nfa) link(from, to int) {
 }
 
 // fragment adds re between two new states and returns them, or false if
-// re has an assertion other than beginning or end of text.
+// it cannot (an empty character class).
 func (a *nfa) fragment(re *syntax.Regexp) (int, int, bool) {
 	in, out := a.state(), a.state()
 	switch re.Op {
@@ -65,11 +65,16 @@ func (a *nfa) fragment(re *syntax.Regexp) (int, int, bool) {
 	case syntax.OpEmptyMatch:
 		a.link(in, out)
 		return in, out, true
-	case syntax.OpBeginText, syntax.OpEndText:
-		a.states[in].assert = syntax.EmptyBeginText
-		if re.Op == syntax.OpEndText {
-			a.states[in].assert = syntax.EmptyEndText
-		}
+	case syntax.OpBeginText, syntax.OpEndText, syntax.OpBeginLine,
+		syntax.OpEndLine, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		a.states[in].assert = map[syntax.Op]syntax.EmptyOp{
+			syntax.OpBeginText:      syntax.EmptyBeginText,
+			syntax.OpEndText:        syntax.EmptyEndText,
+			syntax.OpBeginLine:      syntax.EmptyBeginLine,
+			syntax.OpEndLine:        syntax.EmptyEndLine,
+			syntax.OpWordBoundary:   syntax.EmptyWordBoundary,
+			syntax.OpNoWordBoundary: syntax.EmptyNoWordBoundary,
+		}[re.Op]
 		a.link(in, out)
 		return in, out, true
 	case syntax.OpLiteral:
@@ -177,12 +182,12 @@ func (a *nfa) fragment(re *syntax.Regexp) (int, int, bool) {
 		}
 		return in, out, true
 	}
-	return 0, 0, false // beginning or end of line, word boundaries
+	return 0, 0, false
 }
 
 // reversed is re with its concatenations and literals reversed and the
-// beginning and end of text swapped: its matches are the reversed matches
-// of re.
+// beginnings and ends of text and lines swapped: its matches are the
+// reversed matches of re (word boundaries are symmetric).
 func reversed(re *syntax.Regexp) *syntax.Regexp {
 	r := *re
 	switch re.Op {
@@ -190,6 +195,10 @@ func reversed(re *syntax.Regexp) *syntax.Regexp {
 		r.Op = syntax.OpEndText
 	case syntax.OpEndText:
 		r.Op = syntax.OpBeginText
+	case syntax.OpBeginLine:
+		r.Op = syntax.OpEndLine
+	case syntax.OpEndLine:
+		r.Op = syntax.OpBeginLine
 	case syntax.OpLiteral:
 		r.Rune = slices.Clone(re.Rune)
 		slices.Reverse(r.Rune)
@@ -218,13 +227,56 @@ func foldOrbit(r rune) []rune {
 	return ranges
 }
 
+// The context of a position, for the assertions: the class of the rune
+// before it and of the rune after it.
+const (
+	classBoundary = iota // no rune: the beginning or end of the text
+	classWord            // a word character of \b: [0-9A-Za-z_]
+	classNewline         // '\n'
+	classOther
+	classes
+)
+
+// runeClass is the class of rune r.
+func runeClass(r rune) int {
+	switch {
+	case r == '\n':
+		return classNewline
+	case '0' <= r && r <= '9', 'A' <= r && r <= 'Z', 'a' <= r && r <= 'z',
+		r == '_':
+		return classWord
+	}
+	return classOther
+}
+
+// holds reports whether assertion op holds between runes of the classes
+// before and after.
+func holds(op syntax.EmptyOp, before, after int) bool {
+	switch op {
+	case syntax.EmptyBeginText:
+		return before == classBoundary
+	case syntax.EmptyEndText:
+		return after == classBoundary
+	case syntax.EmptyBeginLine:
+		return before == classBoundary || before == classNewline
+	case syntax.EmptyEndLine:
+		return after == classBoundary || after == classNewline
+	case syntax.EmptyWordBoundary:
+		return (before == classWord) != (after == classWord)
+	case syntax.EmptyNoWordBoundary:
+		return (before == classWord) == (after == classWord)
+	}
+	return true
+}
+
 // closure follows the epsilon edges from the kernel states in the order
-// of their priority, the assertions only where they hold (at the beginning
-// or end of the text). It returns the states with rune edges reached, and
-// whether the match is reached. If ordered, the states reached after the
-// match (of lower priority) are dropped, and the order is kept; otherwise
-// the states are sorted.
-func (a *nfa) closure(kernel []int, begin, end, ordered bool) ([]int, bool) {
+// of their priority, the assertions only where they hold between runes of
+// the classes before and after. It returns the states with rune edges
+// reached, and whether the match is reached. If ordered, the states
+// reached after the match (of lower priority) are dropped, and the order
+// is kept; otherwise the states are sorted.
+func (a *nfa) closure(kernel []int, before, after int, ordered bool) ([]int,
+	bool) {
 	seen := map[int]bool{}
 	var list []int
 	match := false
@@ -235,12 +287,11 @@ func (a *nfa) closure(kernel []int, begin, end, ordered bool) ([]int, bool) {
 		}
 		seen[s] = true
 		st := &a.states[s]
-		switch {
-		case st.match:
+		if st.match {
 			match = true
 			return
-		case st.assert == syntax.EmptyBeginText && !begin,
-			st.assert == syntax.EmptyEndText && !end:
+		}
+		if st.assert != 0 && !holds(st.assert, before, after) {
 			return
 		}
 		if len(st.ranges) > 0 {
@@ -259,23 +310,24 @@ func (a *nfa) closure(kernel []int, begin, end, ordered bool) ([]int, bool) {
 	return list, match
 }
 
-// dfa is a deterministic automaton over runes: state q goes to
-// next[q][k] on the runes from bounds[k] to bounds[k+1]-1 (the last
-// interval ends at unicode.MaxRune). A run starts in initial[0] at a
-// boundary of the text (where the beginning-of-text assertions of a
-// forward automaton, and the end-of-text ones of a reverse automaton,
-// hold), else in initial[1]. here[q] reports a match at the current
-// position, before the boundary; atEnd[q] a match at the boundary.
+// dfa is a deterministic automaton over runes. A state is the kernel of
+// the threads (before the closure, which needs the next rune for the
+// assertions) and the class of the previous rune. On a rune in the
+// interval from bounds[k] to bounds[k+1]-1 (the last interval ends at
+// unicode.MaxRune), state q goes to next[q][k], and matched[q][k] reports
+// a match at the position before the rune. atEnd[q][c] reports a match at
+// the position where the run stops, if the rune after it (in the run's
+// direction) has class c (classBoundary at the end of the text). A run
+// starts in initial[c], c being the class of the rune before the start.
 type dfa struct {
-	bounds    []rune
-	next      [][]int
-	here      []bool
-	atEnd     []bool
-	initial   [2]int
-	absorbing bool // the first state that matches here accepts forever
+	bounds  []rune
+	next    [][]int
+	matched [][]bool
+	atEnd   [][classes]bool
+	initial [classes]int
 }
 
-// pattern parses pattern as regexp.Compile does.
+// parsePattern parses pattern as regexp.Compile does.
 func parsePattern(pattern string) (*syntax.Regexp, bool) {
 	re, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
@@ -285,8 +337,7 @@ func parsePattern(pattern string) (*syntax.Regexp, bool) {
 }
 
 // searchDFA returns the automaton of the strings that contain a match of
-// pattern (regexp.MatchString), if the pattern has no assertions other than
-// the beginning and end of text and the automaton is within the bounds.
+// pattern (regexp.MatchString), if it is within the bounds.
 func searchDFA(pattern string) (*dfa, bool) {
 	re, ok := parsePattern(pattern)
 	if !ok {
@@ -296,7 +347,7 @@ func searchDFA(pattern string) (*dfa, bool) {
 	if !ok {
 		return nil, false
 	}
-	return a.determinise([]int{start}, nil, false, true)
+	return a.determinise(start, false, true)
 }
 
 // findDFAs returns the forward automaton whose last match position is
@@ -312,7 +363,7 @@ func findDFAs(pattern string) (*dfa, *dfa, bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	forward, ok := a.determinise([]int{start}, nil, true, false)
+	forward, ok := a.determinise(start, true, false)
 	if !ok {
 		return nil, nil, false
 	}
@@ -320,7 +371,7 @@ func findDFAs(pattern string) (*dfa, *dfa, bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	backward, ok := r.determinise([]int{rstart}, []int{rstart}, false, false)
+	backward, ok := r.determinise(rstart, false, false)
 	return forward, backward, ok
 }
 
@@ -346,13 +397,40 @@ func buildNFA(re *syntax.Regexp, unanchored bool) (*nfa, int, bool) {
 	return a, start, true
 }
 
-// determinise builds the automaton from the kernel of a run starting at a
-// boundary, and, if inner is not nil, of one starting elsewhere. With
-// ordered, states are ordered sets (leftmost-first priorities); with
-// absorbing, the first match accepts the rest of the text.
-func (a *nfa) determinise(boundary, inner []int, ordered, absorbing bool) (
-	*dfa, bool) {
+// determinise builds the automaton of runs from start. With ordered,
+// threads are ordered (leftmost-first priorities); with absorbing, the
+// first match accepts the rest of the text (a state of no threads that
+// matches everywhere).
+func (a *nfa) determinise(start int, ordered, absorbing bool) (*dfa, bool) {
+	// The classes the assertions distinguish: a class stands for all that
+	// they do not distinguish from it (fewer states and intervals).
+	var line, word bool
+	for _, st := range a.states {
+		switch st.assert {
+		case syntax.EmptyBeginLine, syntax.EmptyEndLine:
+			line = true
+		case syntax.EmptyWordBoundary, syntax.EmptyNoWordBoundary:
+			word = true
+		}
+	}
+	norm := func(c int) int {
+		switch {
+		case c == classWord && !word, c == classNewline && !line:
+			return classOther
+		}
+		return c
+	}
+	// Intervals: the edges' ranges, and the classes of runes.
 	cuts := map[rune]bool{0: true}
+	if line {
+		cuts['\n'], cuts['\n'+1] = true, true
+	}
+	if word {
+		for _, c := range []rune{'0', '9' + 1, 'A', 'Z' + 1, '_', '_' + 1, 'a',
+			'z' + 1} {
+			cuts[c] = true
+		}
+	}
 	for _, st := range a.states {
 		for i := 0; i+1 < len(st.ranges); i += 2 {
 			cuts[st.ranges[i]] = true
@@ -361,55 +439,70 @@ func (a *nfa) determinise(boundary, inner []int, ordered, absorbing bool) (
 			}
 		}
 	}
-	d := &dfa{absorbing: absorbing}
+	d := &dfa{}
 	for c := range cuts {
 		d.bounds = append(d.bounds, c)
 	}
 	slices.Sort(d.bounds)
-	index := map[string]int{}
-	var lists [][]int
-	// A state: its threads after the closure, whether it matches here, and
-	// at the boundary (a closure that also passes the boundary's
-	// assertions).
-	add := func(kernel []int, begin bool) int {
-		list, here := a.closure(kernel, begin, false, ordered)
-		_, atEnd := a.closure(kernel, begin, true, ordered)
-		if absorbing && here {
-			list, atEnd = nil, true
-		}
+	type key struct {
+		kernel string
+		before int
+	}
+	index := map[key]int{}
+	var kernels [][]int
+	var befores []int
+	const accepting = -1 // the kernel of the absorbing state
+	add := func(kernel []int, before int) int {
 		var b strings.Builder
-		for _, s := range list {
+		for _, s := range kernel {
 			b.WriteString(strconv.Itoa(s))
 			b.WriteByte(',')
 		}
-		b.WriteString(strconv.FormatBool(here) + strconv.FormatBool(atEnd))
-		k := b.String()
+		k := key{b.String(), norm(before)}
+		if len(kernel) == 1 && kernel[0] == accepting {
+			k.before = 0
+		}
 		if q, ok := index[k]; ok {
 			return q
 		}
-		index[k] = len(lists)
-		lists = append(lists, list)
-		d.here = append(d.here, here)
-		d.atEnd = append(d.atEnd, atEnd)
-		return len(lists) - 1
+		index[k] = len(kernels)
+		kernels = append(kernels, kernel)
+		befores = append(befores, k.before)
+		return len(kernels) - 1
 	}
-	d.initial[0] = add(boundary, true)
-	d.initial[1] = d.initial[0]
-	if inner != nil {
-		d.initial[1] = add(inner, false)
+	for c := 0; c < classes; c++ {
+		d.initial[c] = add([]int{start}, c)
 	}
-	for q := 0; q < len(lists); q++ {
-		if len(lists) > maxDFAStates {
+	for q := 0; q < len(kernels); q++ {
+		if len(kernels) > maxDFAStates {
 			return nil, false
 		}
+		kernel, before := kernels[q], befores[q]
+		isAccepting := len(kernel) == 1 && kernel[0] == accepting
+		var atEnd [classes]bool
+		for c := 0; c < classes; c++ {
+			atEnd[c] = isAccepting
+			if !isAccepting {
+				_, atEnd[c] = a.closure(kernel, before, norm(c), ordered)
+			}
+		}
+		d.atEnd = append(d.atEnd, atEnd)
 		row := make([]int, len(d.bounds))
+		matched := make([]bool, len(d.bounds))
 		for k, lo := range d.bounds {
-			var targets []int
-			if absorbing && d.here[q] {
-				row[k] = q // accepts forever
+			if isAccepting {
+				row[k], matched[k] = q, true
 				continue
 			}
-			for _, s := range lists[q] {
+			after := norm(runeClass(lo))
+			list, match := a.closure(kernel, before, after, ordered)
+			matched[k] = match
+			if absorbing && match {
+				row[k] = add([]int{accepting}, 0)
+				continue
+			}
+			var targets []int
+			for _, s := range list {
 				ranges := a.states[s].ranges
 				for i := 0; i+1 < len(ranges); i += 2 {
 					if ranges[i] <= lo && lo <= ranges[i+1] {
@@ -418,28 +511,49 @@ func (a *nfa) determinise(boundary, inner []int, ordered, absorbing bool) (
 					}
 				}
 			}
-			row[k] = add(targets, false)
+			if ordered {
+				// The first occurrence has the priority.
+				seen := map[int]bool{}
+				targets = slices.DeleteFunc(targets, func(t int) bool {
+					dup := seen[t]
+					seen[t] = true
+					return dup
+				})
+			} else {
+				slices.Sort(targets)
+				targets = slices.Compact(targets)
+			}
+			row[k] = add(targets, after)
 		}
 		d.next = append(d.next, row)
+		d.matched = append(d.matched, matched)
 	}
 	return d, d.transitions() <= maxDFATransitions
 }
 
-// ranges is, for state q, the transitions as (lo, hi, target) triples of
-// maximal intervals.
-func (d *dfa) ranges(q int) [][3]int {
-	var result [][3]int
+// transition is a maximal interval of runes on which a state goes to the
+// same state with the same match.
+type transition struct {
+	lo, hi  rune
+	target  int
+	matched bool
+}
+
+// ranges is the transitions of state q, by interval.
+func (d *dfa) ranges(q int) []transition {
+	var result []transition
 	for k, lo := range d.bounds {
 		hi := rune(unicode.MaxRune)
 		if k+1 < len(d.bounds) {
 			hi = d.bounds[k+1] - 1
 		}
-		t := d.next[q][k]
-		if n := len(result); n > 0 && result[n-1][2] == t {
-			result[n-1][1] = int(hi)
+		t, m := d.next[q][k], d.matched[q][k]
+		if n := len(result); n > 0 && result[n-1].target == t &&
+			result[n-1].matched == m {
+			result[n-1].hi = hi
 			continue
 		}
-		result = append(result, [3]int{int(lo), int(hi), t})
+		result = append(result, transition{lo, hi, t, m})
 	}
 	return result
 }
@@ -452,20 +566,21 @@ func (d *dfa) transitions() int {
 	return n
 }
 
-// step is the state after q on r.
-func (d *dfa) step(q int, r rune) int {
+// step is the state after q on r, and whether there is a match before r.
+func (d *dfa) step(q int, r rune) (int, bool) {
 	for _, t := range d.ranges(q) {
-		if rune(t[0]) <= r && r <= rune(t[1]) {
-			return t[2]
+		if t.lo <= r && r <= t.hi {
+			return t.target, t.matched
 		}
 	}
 	panic("the intervals cover all runes")
 }
 
 // encodeDFA is the text the converter reads (decimal numbers separated by
-// spaces): the number of states, the two initial states, then for each
-// state whether it matches here and at the boundary (0 or 1), its number
-// of transitions and the transitions as lo hi target.
+// spaces): the number of states, the initial states by class (boundary,
+// word, newline, other), then for each state its atEnd flags by class (0
+// or 1), its number of transitions and the transitions as lo hi target
+// matched.
 func encodeDFA(d *dfa) string {
 	flag := func(b bool) string {
 		if b {
@@ -473,15 +588,19 @@ func encodeDFA(d *dfa) string {
 		}
 		return "0"
 	}
-	fields := []string{strconv.Itoa(len(d.next)), strconv.Itoa(d.initial[0]),
-		strconv.Itoa(d.initial[1])}
+	fields := []string{strconv.Itoa(len(d.next))}
+	for _, q := range d.initial {
+		fields = append(fields, strconv.Itoa(q))
+	}
 	for q := range d.next {
+		for _, e := range d.atEnd[q] {
+			fields = append(fields, flag(e))
+		}
 		rs := d.ranges(q)
-		fields = append(fields, flag(d.here[q]), flag(d.atEnd[q]),
-			strconv.Itoa(len(rs)))
-		for _, r := range rs {
-			fields = append(fields, strconv.Itoa(r[0]), strconv.Itoa(r[1]),
-				strconv.Itoa(r[2]))
+		fields = append(fields, strconv.Itoa(len(rs)))
+		for _, t := range rs {
+			fields = append(fields, strconv.Itoa(int(t.lo)), strconv.Itoa(int(t.hi)),
+				strconv.Itoa(t.target), flag(t.matched))
 		}
 	}
 	return strings.Join(fields, " ")

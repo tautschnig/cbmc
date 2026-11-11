@@ -3431,7 +3431,10 @@ exprt go_convertert::convert_call(const irept &call)
     callee == "cprover/rt.RegexpMatchDFA" ||
     callee == "cprover/rt.RegexpMatchDFAErr" ||
     callee == "cprover/rt.RegexpFindIndexDFA" ||
-    callee == "cprover/rt.RegexpFindStringDFA")
+    callee == "cprover/rt.RegexpFindStringDFA" ||
+    callee == "cprover/rt.RegexpFindAllIndexDFA" ||
+    callee == "cprover/rt.RegexpFindAllStringDFA" ||
+    callee == "cprover/rt.RegexpReplaceAllDFA")
   {
     return convert_regexp_dfa(call);
   }

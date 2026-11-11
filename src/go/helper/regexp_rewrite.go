@@ -9,12 +9,14 @@ import (
 	"go/constant"
 	"go/types"
 	"regexp"
+	"strings"
 )
 
 // regexpRewrite is a call that regexpCall rewrites: the runtime's
 // intrinsic that replaces it, the constant texts it passes first, the
-// index of the subject among the call's arguments, and the variable that
-// is the receiver (if any).
+// index of the first of the call's arguments that it passes then (the
+// subject, and the others that follow it), and the variable that is the
+// receiver (if any).
 type regexpRewrite struct {
 	intrinsic string
 	texts     []string
@@ -24,8 +26,7 @@ type regexpRewrite struct {
 
 // rewriteOf returns how c is rewritten, if it is. With -smt-regexp, only
 // X.MatchString(s) is (as rt.RegexpMatchString); with -regexp-dfa, the
-// methods MatchString, Match, FindStringIndex, FindIndex and FindString of
-// receivers X that are always regexp.MustCompile(P) for a constant P (see
+// methods MatchString, Match and those of findIntrinsics of receivers X that are always regexp.MustCompile(P) for a constant P (see
 // regexpOps), and the functions regexp.MatchString(P, s) and
 // regexp.Match(P, b), if the pattern translates.
 func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
@@ -44,7 +45,7 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 	var pattern string
 	var rw regexpRewrite
 	if isMethod(f) {
-		if len(c.Args) != 1 {
+		if len(c.Args) == 0 {
 			return regexpRewrite{}, false
 		}
 		if pattern, ok = r.receiverPattern(e.info, sel.X); !ok {
@@ -87,21 +88,38 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 		if !method {
 			rw.intrinsic = "RegexpMatchDFAErr"
 		}
-	case method && (f.Name() == "FindStringIndex" || f.Name() == "FindIndex" ||
-		f.Name() == "FindString"):
+	case method && findIntrinsics[f.Name()] != "":
+		if f.Name() == "ReplaceAllString" {
+			// A constant replacement without $ expansions is literal.
+			tv, ok := e.info.Types[c.Args[1]]
+			if !ok || tv.Value == nil || tv.Value.Kind() != constant.String ||
+				strings.Contains(constant.StringVal(tv.Value), "$") {
+				return regexpRewrite{}, false
+			}
+		}
 		forward, backward, ok := findDFAs(pattern)
 		if !ok {
 			return regexpRewrite{}, false
 		}
-		rw.intrinsic = "RegexpFindIndexDFA"
-		if f.Name() == "FindString" {
-			rw.intrinsic = "RegexpFindStringDFA"
-		}
+		rw.intrinsic = findIntrinsics[f.Name()]
 		rw.texts = []string{encodeDFA(forward), encodeDFA(backward)}
 	default:
 		return regexpRewrite{}, false
 	}
 	return rw, true
+}
+
+// findIntrinsics is, by method of *regexp.Regexp, the intrinsic that runs
+// the automata of findDFAs for it.
+var findIntrinsics = map[string]string{
+	"FindStringIndex":         "RegexpFindIndexDFA",
+	"FindIndex":               "RegexpFindIndexDFA",
+	"FindString":              "RegexpFindStringDFA",
+	"FindAllStringIndex":      "RegexpFindAllIndexDFA",
+	"FindAllIndex":            "RegexpFindAllIndexDFA",
+	"FindAllString":           "RegexpFindAllStringDFA",
+	"ReplaceAllLiteralString": "RegexpReplaceAllDFA",
+	"ReplaceAllString":        "RegexpReplaceAllDFA",
 }
 
 // regexpCall rewrites the call c, encoded as out, if rewriteOf says so:
@@ -133,7 +151,7 @@ func (e *encoder) regexpCall(c *ast.CallExpr, out map[string]any) {
 			"_t": e.typ(types.Typ[types.String]), "_cv": fmt.Sprintf("%q", text),
 			"_cvk": "string", "_sb": sb})
 	}
-	out["Args"] = append(args, out["Args"].([]any)[rw.subject])
+	out["Args"] = append(args, out["Args"].([]any)[rw.subject:]...)
 }
 
 // dropUnusedRegexps records the initialisers regexp.MustCompile(P) of the
