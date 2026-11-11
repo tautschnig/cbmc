@@ -432,6 +432,90 @@ size-class tables as arrays, or computing capacities only where they
 are observed); `--go-compiler any` is an over-approximation that cvc5
 handles well but z3 does not.
 
+### 1.9 Options for z3 on growing slices
+
+Section 1.8 left z3 timing out on programs whose slices grow by appends
+of symbolic lengths. These options were measured (z3 5.4.1, cvc5 1.4.2,
+MiniSat; 180 s or 300 s; `ints8` appends nondet-chosen ints to a
+`[]int` and sums them, `join6` is `strings.Join(strings.Split(s, ","),
+";")` on 6 nondet bytes):
+
+Encodings of gc's capacities (exact; runtime/rt_test.go passes for all):
+
+| Program | z3: 16-bit chain (current) | piecewise rounding (C) | RoundUpCapGC specialised (R) | C and R | tables (B) |
+|---|---|---|---|---|---|
+| app6 | 14.7 s | 13.7 s | 15.5 s | 11.4 s | 41 s |
+| app8, ints8, join6, replace8 | > 180 s | > 180 s | > 180 s | > 180 s | > 180 s |
+
+With MiniSat these change times by at most 15%; with cvc5, C turns app6
+and app8 from 6 s and 16 s into time-outs, and B doubles them. None helps
+z3, so the size classes stay as they are.
+
+`--go-compiler any` (any capacity that fits; an over-approximation):
+z3 app6 14.7 s to 1.9 s and app8 to 84 s, but ints8, join6 and replace8
+still time out, and the submatch program goes from 24 s to more than 180
+s. Not a remedy.
+
+z3's preprocessing. On app6's formula, z3 spends 8.5 of its 11 s in
+preprocessing (solve-eqs 2.3 s, propagate-values 2 s, the terms grow from
+12,000 to 77,000) and finds unsat after 545 conflicts. Without solving
+equalities (`smt.solve_eqs=false`) it takes 1.6 s. Over all programs of
+section 1.8 and the ones above (CBMC's whole run, 300 s):
+
+| Program | z3 default | `smt.solve_eqs=false` | portfolio of both |
+|---|---|---|---|
+| DFA, 4 bytes | 10.1 s | 19.5 s | 10.1 s |
+| DFA, 16 arbitrary bytes | 10.8 s | 21.1 s | 10.8 s |
+| `regexp-dfa2` (Find*) | 21.9 s | 88.6 s | 23.1 s |
+| `regexp-dfa3` | 154 s | > 300 s | 160 s |
+| `regexp-dfa4` (submatches) | 24.2 s | > 300 s | 25.4 s |
+| Split of 3 bytes (DFA) | 30.2 s | > 300 s | 32.2 s |
+| concatenation (1.7) | 1.3 s | > 300 s | 1.3 s |
+| range, 16 bytes | 1.8 s | 5.5 s | 1.8 s |
+| strings.Split, 8 bytes | 1.5 s | 4.1 s | 1.5 s |
+| map, search, N = 4 | 9.2 s | 2.7 s | 2.7 s |
+| map, index, N = 8 | > 300 s | 63 s | 64 s |
+| strings.ReplaceAll, 8 bytes | > 300 s | 12.5 s | 12.9 s |
+| app6 | 14.7 s | 2.8 s | 2.9 s |
+| app8 | > 300 s | 4.4 s | 4.5 s |
+| ints8 | > 300 s | 104 s | 119 s |
+| join6 | > 300 s | 149 s | 177 s |
+
+Without solving equalities, z3 is much faster on the unsatisfiable
+formulas of growing slices and much slower on the satisfiable formulas
+of the automata; other z3 options (solve-eqs limits, `smt.relevancy`,
+`smt.auto_config`, the `qfaufbv` tactic, z3's own parallel modes) were no
+better. In `regression/cbmc` under `--z3`, `smt.solve_eqs=false` makes
+z3 answer "unknown" on 3 tests that pass by default
+(Array_operations1/test, Array_operations1/full-slice, memset1). The
+portfolio runs both configurations and takes the first definite answer
+(waiting for the other after an "unknown"):
+
+```bash
+Z=$HOME/z3-5.4.1/bin/z3
+d=$(mktemp -d)
+$Z "$@" > $d/a 2>&1 & a=$!
+$Z smt.solve_eqs=false "$@" > $d/b 2>&1 & b=$!
+wait -n $a $b
+if ! kill -0 $a 2>/dev/null; then w=a; o=$b; ow=b; else w=b; o=$a; ow=a; fi
+case "$(head -1 $d/$w)" in
+  sat|unsat) kill $o 2>/dev/null;;
+  *) wait $o; w=$ow;;
+esac
+wait 2>/dev/null
+cat $d/$w
+rm -rf $d
+```
+
+It reaches the better of the two within 0 to 20% (the two processes
+share the machine), at twice the CPU time. In `regression/cbmc` under
+`--z3` it fails the same 12 tests as z3 alone, in 206 s instead of 238 s.
+
+Remaining: ints8 and join6 take 104 s and 149 s even then. ints8 is
+slow also without growth (preallocated: z3 119 s by default, 17 s
+without solving equalities, cvc5 3.2 s): the appends write at positions
+that depend on the bytes.
+
 ## 2. Maps with an index (`--go-map-index`)
 
 ### 2.1 Problem
