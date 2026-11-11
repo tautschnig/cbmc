@@ -2216,8 +2216,16 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     dest.add(code_frontend_assignt{state, initial});
     const symbol_exprt position = new_temporary(int_type, location, dest);
     dest.add(code_frontend_assignt{position, from});
+    // The loop runs over the bytes (at most length iterations, a number
+    // that goto-symex often knows, unlike the number of runes), and steps
+    // where a rune starts (or, backwards, ends): the subject is read at
+    // the index of the iteration, which goto-symex knows, not at the
+    // position, which depends on the bytes (SMT solvers handle reads at
+    // constant indices much better).
+    const symbol_exprt count = new_temporary(int_type, location, dest);
+    const exprt at = forward ? exprt{count} : exprt{minus_exprt{length, count}};
     code_blockt body;
-    const auto rune_size = decode(position, forward, body);
+    const auto rune_size = decode(at, forward, body);
     if(matched != nullptr)
     {
       body.add(code_ifthenelset{
@@ -2230,9 +2238,6 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       position,
       forward ? exprt{plus_exprt{position, rune_size.second}}
               : exprt{minus_exprt{position, rune_size.second}}});
-    // Every rune has at least one byte: at most length iterations, a number
-    // that goto-symex often knows (unlike the number of runes).
-    const symbol_exprt count = new_temporary(int_type, location, dest);
     code_blockt step;
     step.add(code_frontend_assignt{
       count, plus_exprt{count, from_integer(1, count.type())}});
@@ -2242,8 +2247,10 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       side_effect_expr_statement_expressiont{
         std::move(step), empty_typet{}, location},
       code_ifthenelset{
-        forward ? exprt{binary_relation_exprt{position, ID_lt, limit}}
-                : exprt{binary_relation_exprt{position, ID_gt, limit}},
+        and_exprt{
+          equal_exprt{at, position},
+          forward ? exprt{binary_relation_exprt{position, ID_lt, limit}}
+                  : exprt{binary_relation_exprt{position, ID_gt, limit}}},
         std::move(body)}};
     loop.add_source_location() = location;
     dest.add(std::move(loop));
@@ -2465,8 +2472,10 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       dest.add(code_frontend_assignt{position, pos});
       const auto value = [&](const go_tdfat::actiont &a, std::size_t k)
       { return a.set >> k & 1 ? exprt{position} : exprt{registers[a.src][k]}; };
+      // As in run: over the bytes, stepping where a rune starts.
+      const symbol_exprt count = new_temporary(int_type, location, dest);
       code_blockt body;
-      const auto rune_size = decode(position, true, body);
+      const auto rune_size = decode(count, true, body);
       const exprt &rune = rune_size.first;
       for(std::size_t k = 0; k < dfa.tags; ++k)
       {
@@ -2516,7 +2525,6 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
           ns)});
       body.add(code_frontend_assignt{
         position, plus_exprt{position, rune_size.second}});
-      const symbol_exprt count = new_temporary(int_type, location, dest);
       code_blockt step;
       step.add(code_frontend_assignt{
         count, plus_exprt{count, from_integer(1, count.type())}});
@@ -2525,8 +2533,7 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
         binary_relation_exprt{count, ID_lt, length},
         side_effect_expr_statement_expressiont{
           std::move(step), empty_typet{}, location},
-        code_ifthenelset{
-          binary_relation_exprt{position, ID_lt, length}, std::move(body)}};
+        code_ifthenelset{equal_exprt{count, position}, std::move(body)}};
       loop.add_source_location() = location;
       dest.add(std::move(loop));
       // The match at the end of the text.
