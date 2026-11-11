@@ -35,3 +35,17 @@ List of options.
 running them in CLion versus baseline GDB, and aren't very pretty if you 
 look at them in the alternate view. Set to true if you use CLion, false if
 you use commandline GDB. Defaults to true. 
+
+# z3-portfolio
+
+`z3-portfolio/z3` runs two configurations of z3 in parallel (the default,
+and `smt.solve_eqs=false`) and answers with the first definite result. On
+CBMC's formulas the two complement each other (the second is much faster
+on some unsatisfiable formulas, much slower on some satisfiable ones; see
+`doc/architectural/go-smt-spikes.md`, section 1.9). To use it:
+
+```
+PATH=/path/to/scripts/z3-portfolio:$PATH cbmc --z3 ...
+```
+
+The real z3 is `$Z3_BINARY`, or else the next `z3` on `PATH`.

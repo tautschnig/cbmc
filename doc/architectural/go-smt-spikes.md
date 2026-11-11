@@ -488,8 +488,9 @@ of the automata; other z3 options (solve-eqs limits, `smt.relevancy`,
 better. In `regression/cbmc` under `--z3`, `smt.solve_eqs=false` makes
 z3 answer "unknown" on 3 tests that pass by default
 (Array_operations1/test, Array_operations1/full-slice, memset1). The
-portfolio runs both configurations and takes the first definite answer
-(waiting for the other after an "unknown"):
+portfolio (`scripts/z3-portfolio/z3`; put its directory first on `PATH`
+for `cbmc --z3` to use it) runs both configurations and takes the first
+definite answer (waiting for the other after an "unknown"). Its core:
 
 ```bash
 Z=$HOME/z3-5.4.1/bin/z3

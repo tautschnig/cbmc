@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# A z3 that runs two configurations of the real z3 in parallel and answers
+# with the first definite result (sat or unsat); if that first result is
+# not definite (e.g., unknown), it answers with the other's. Put this
+# directory first on PATH to have cbmc --z3 use it:
+#
+#   PATH=/path/to/scripts/z3-portfolio:$PATH cbmc --z3 ...
+#
+# The configurations are z3's default and z3 without solving equalities
+# in its preprocessing (smt.solve_eqs=false), which complement each other
+# on CBMC's formulas: see doc/architectural/go-smt-spikes.md, section 1.9.
+# The real z3 is $Z3_BINARY, or else the next z3 on PATH after this one.
+
+set -u
+
+self_dir=$(cd "$(dirname "$0")" && pwd)
+z3=${Z3_BINARY:-}
+if [ -z "$z3" ]; then
+  IFS=: read -r -a dirs <<< "$PATH"
+  for dir in "${dirs[@]}"; do
+    [ -n "$dir" ] || continue
+    if [ -x "$dir/z3" ] && [ "$(cd "$dir" && pwd)" != "$self_dir" ]; then
+      z3=$dir/z3
+      break
+    fi
+  done
+fi
+if [ -z "$z3" ]; then
+  echo "z3-portfolio: no z3 found (set Z3_BINARY)" >&2
+  exit 127
+fi
+
+first=
+second=
+out=$(mktemp -d)
+trap 'kill $first $second 2>/dev/null; rm -rf "$out"' EXIT
+trap 'exit 143' TERM INT HUP
+
+"$z3" "$@" > "$out/first" 2>&1 &
+first=$!
+"$z3" smt.solve_eqs=false "$@" > "$out/second" 2>&1 &
+second=$!
+
+wait -n "$first" "$second"
+if kill -0 "$first" 2>/dev/null; then
+  winner=second; other=$first; other_name=first
+else
+  winner=first; other=$second; other_name=second
+fi
+case "$(head -n 1 "$out/$winner")" in
+  sat | unsat) kill "$other" 2>/dev/null ;;
+  *) wait "$other"; winner=$other_name ;;
+esac
+wait 2>/dev/null
+cat "$out/$winner"
