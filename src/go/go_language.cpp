@@ -48,9 +48,6 @@ void go_languaget::set_language_options(
   keep_unreachable = options.get_bool_option("go-keep-unreachable");
   map_index = options.get_bool_option("go-map-index");
   regexp_dfa = options.get_bool_option("go-regexp-dfa");
-  smt_regexp = options.get_bool_option("z3") ||
-               options.get_bool_option("cvc5") ||
-               options.get_bool_option("cvc4");
   nondet_parameters.set(options);
 }
 
@@ -242,8 +239,6 @@ bool go_languaget::load_pending(message_handlert &message_handler)
     arguments.push_back("-no-prune");
   if(regexp_dfa)
     arguments.push_back("-regexp-dfa");
-  else if(smt_regexp)
-    arguments.push_back("-smt-regexp");
   arguments.insert(arguments.end(), paths.begin(), paths.end());
   if(run_helper(arguments, message_handler))
     return true;

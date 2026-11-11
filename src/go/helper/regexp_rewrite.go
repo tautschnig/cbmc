@@ -1,5 +1,5 @@
-// The calls of package regexp that the helper rewrites for flags
-// -smt-regexp (regexp_smt.go) and -regexp-dfa (regexp_dfa.go).
+// The calls of package regexp that the helper rewrites into runs of
+// automata (flag -regexp-dfa; regexp_dfa.go, regexp_tagged.go).
 
 package main
 
@@ -7,10 +7,138 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"regexp"
 	"strings"
 )
+
+// regexpOps records the variables whose value is always
+// regexp.MustCompile(P) for a constant P: those declared with that
+// initialiser that are never assigned and whose address is never taken.
+type regexpOps struct {
+	patterns map[*types.Var]string
+	inits    map[*types.Var]*ast.CallExpr // their initialisers
+	// The initialisers regexp.MustCompile(P) of variables all of whose uses
+	// are rewritten (see dropUnused): the variable is then nil.
+	dropped map[*ast.CallExpr]bool
+}
+
+// mustCompilePattern returns P if x is a call regexp.MustCompile(P) with a
+// constant P that compiles.
+func mustCompilePattern(info *types.Info, x ast.Expr) (string, bool) {
+	c, ok := ast.Unparen(x).(*ast.CallExpr)
+	if !ok || len(c.Args) != 1 || c.Ellipsis.IsValid() {
+		return "", false
+	}
+	sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	f, ok := info.Uses[sel.Sel].(*types.Func)
+	if !ok || f.Pkg() == nil || f.Pkg().Path() != "regexp" ||
+		f.Name() != "MustCompile" {
+		return "", false
+	}
+	tv, ok := info.Types[c.Args[0]]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	p := constant.StringVal(tv.Value)
+	if _, err := regexp.Compile(p); err != nil {
+		return "", false // MustCompile panics, which the model shows
+	}
+	return p, true
+}
+
+// newRegexpOps finds the variables of files (see regexpOps).
+func newRegexpOps(info *types.Info, files []*ast.File) *regexpOps {
+	r := &regexpOps{patterns: map[*types.Var]string{},
+		inits: map[*types.Var]*ast.CallExpr{}, dropped: map[*ast.CallExpr]bool{}}
+	disqualified := map[*types.Var]bool{}
+	define := func(id *ast.Ident, value ast.Expr) {
+		v, ok := info.Defs[id].(*types.Var)
+		if !ok {
+			return
+		}
+		if p, ok := mustCompilePattern(info, value); ok {
+			r.patterns[v] = p
+			r.inits[v] = ast.Unparen(value).(*ast.CallExpr)
+		}
+	}
+	use := func(x ast.Expr) {
+		if id, ok := ast.Unparen(x).(*ast.Ident); ok {
+			if v, ok := info.Uses[id].(*types.Var); ok {
+				disqualified[v] = true
+			}
+		}
+	}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.ValueSpec:
+				if len(n.Names) == len(n.Values) {
+					for i, id := range n.Names {
+						define(id, n.Values[i])
+					}
+				}
+			case *ast.AssignStmt:
+				for i, lhs := range n.Lhs {
+					id, ok := lhs.(*ast.Ident)
+					if ok && n.Tok == token.DEFINE && info.Defs[id] != nil {
+						if len(n.Lhs) == len(n.Rhs) {
+							define(id, n.Rhs[i])
+						}
+						continue
+					}
+					use(lhs)
+				}
+			case *ast.IncDecStmt:
+				use(n.X)
+			case *ast.RangeStmt:
+				if n.Tok == token.ASSIGN {
+					if n.Key != nil {
+						use(n.Key)
+					}
+					if n.Value != nil {
+						use(n.Value)
+					}
+				}
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					use(n.X)
+				}
+			}
+			return true
+		})
+	}
+	for v := range r.patterns {
+		// Exported package-level variables may be assigned elsewhere.
+		if disqualified[v] || (v.Exported() && v.Parent() == v.Pkg().Scope()) {
+			delete(r.patterns, v)
+		}
+	}
+	return r
+}
+
+// receiverPattern returns P if the receiver x always is
+// regexp.MustCompile(P) (see regexpOps).
+func (r *regexpOps) receiverPattern(info *types.Info, x ast.Expr) (string,
+	bool) {
+	if p, ok := mustCompilePattern(info, x); ok {
+		return p, true
+	}
+	id, ok := ast.Unparen(x).(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+	v, ok := info.Uses[id].(*types.Var)
+	if !ok {
+		return "", false
+	}
+	p, ok := r.patterns[v]
+	return p, ok
+}
 
 // regexpRewrite is a call that regexpCall rewrites: the runtime's
 // intrinsic that replaces it, the constant texts it passes first, the
@@ -25,12 +153,12 @@ type regexpRewrite struct {
 	receiver  *types.Var
 }
 
-// rewriteOf returns how c is rewritten, if it is. With -smt-regexp, only
-// X.MatchString(s) is (as rt.RegexpMatchString); with -regexp-dfa, the
-// methods MatchString, Match and those of findIntrinsics and
-// taggedIntrinsics (and ReplaceAllString with $ expansions) of receivers X that are always regexp.MustCompile(P) for a constant P (see
-// regexpOps), and the functions regexp.MatchString(P, s) and
-// regexp.Match(P, b), if the pattern translates.
+// rewriteOf returns how c is rewritten, if it is: the methods
+// MatchString, Match, ReplaceAllString, ReplaceAll and those of
+// findIntrinsics and taggedIntrinsics of receivers X that are always
+// regexp.MustCompile(P) for a constant P (see regexpOps), and the
+// functions regexp.MatchString(P, s) and regexp.Match(P, b), if the
+// pattern has automata within the bounds.
 func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 	r := e.regexps
 	if r == nil || c.Ellipsis.IsValid() || e.inLibraryModel(c.Pos()) {
@@ -71,14 +199,6 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 		rw.subject = 1
 	}
 	method := isMethod(f)
-	if !r.dfa {
-		if !method || f.Name() != "MatchString" {
-			return regexpRewrite{}, false
-		}
-		term, ok := regLanSearch(pattern)
-		rw.intrinsic, rw.texts = "RegexpMatchString", []string{term}
-		return rw, ok
-	}
 	switch {
 	case method && (f.Name() == "MatchString" || f.Name() == "Match"),
 		!method && (f.Name() == "MatchString" || f.Name() == "Match"):

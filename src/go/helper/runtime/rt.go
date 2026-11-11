@@ -286,13 +286,6 @@ func Float32bits(f float32) uint32
 // Float32frombits returns the float32 with representation b.
 func Float32frombits(b uint32) float32
 
-// RegexpMatchString reports whether the code points of s are in the
-// SMT-LIB regular language regLan, a constant: the helper's translation of
-// X.MatchString(s) under SMT back ends (helper/regexp_smt.go). The
-// converter generates the match (go_convertert::convert_regexp_match),
-// using RegexpCodePoints.
-func RegexpMatchString(regLan, s string) bool
-
 // RegexpMatchDFA reports whether the deterministic automaton dfa, a
 // constant (helper/regexp_dfa.go, encodeDFA), accepts the runes of s: the
 // helper's translation of X.MatchString(s) with -regexp-dfa. The converter
@@ -576,26 +569,6 @@ func DecodeLastRune(s string, end int) (rune, int) {
 		return runeError, 1
 	}
 	return r, size
-}
-
-// RegexpCodePoints stores the bytes of s in cps, which are its code points
-// if they are ASCII, and returns their number, or -1 if s has more than
-// len(cps) bytes or a byte that is not ASCII. (Decoding UTF-8 here, as
-// package regexp does, makes the formula several times harder to solve;
-// see doc/architectural/go-smt-spikes.md.)
-func RegexpCodePoints(s string, cps *[64]rune) int {
-	if len(s) > len(cps) {
-		return -1
-	}
-	n := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return -1
-		}
-		cps[n] = rune(s[i])
-		n++
-	}
-	return n
 }
 
 // Operations of the models of sync and sync/atomic, whose calls (as

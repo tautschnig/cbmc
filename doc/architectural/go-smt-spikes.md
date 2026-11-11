@@ -2,6 +2,9 @@
 
 Status: all on `go-frontend`. The map index stays behind
 `--go-map-index`, the automata (section 1.6) behind `--go-regexp-dfa`.
+The SMT-LIB rewrite of sections 1.1 to 1.5 has been removed: the
+automata decide more, faster, under every back end (section 1.10).
+Sections 1.1 to 1.5 describe it as it was.
 
 This document records two spikes that apply ideas of the Python
 front-end (`py`) to Go: matching regular expressions with the SMT-LIB

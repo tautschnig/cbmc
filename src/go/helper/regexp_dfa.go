@@ -1,6 +1,6 @@
 // Matches of regular expressions with constant patterns as deterministic
 // automata over runes (flag -regexp-dfa), for every back end. For the calls
-// that regexpCall rewrites (see regexp_smt.go), the helper builds automata
+// that regexpCall rewrites (see regexp_rewrite.go), the helper builds automata
 // from the pattern and replaces the call by one of the runtime's
 // intrinsics (rt.RegexpMatchDFA and others) with the automata's encoding
 // (see encodeDFA). The converter runs them on the runes of the subject as

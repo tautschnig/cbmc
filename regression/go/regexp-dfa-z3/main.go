@@ -5,8 +5,7 @@ import (
 	"regexp"
 )
 
-// Under --z3, the helper translates the pattern into an SMT-LIB regular
-// expression (src/go/helper/regexp_smt.go): exact for ASCII subjects.
+// The automaton (src/go/helper/regexp_dfa.go) under an SMT back end.
 var re = regexp.MustCompile(`^[a-z]+[0-9]$`)
 
 func main() {

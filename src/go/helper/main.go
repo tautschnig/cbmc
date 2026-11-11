@@ -196,7 +196,7 @@ type encoder struct {
 	selObj      map[*ast.Ident]types.Object // re-resolved selectors and keys
 	selPath     map[*ast.SelectorExpr]selPath
 	loader      *loader
-	regexps     *regexpOps   // for flag -smt-regexp, else nil
+	regexps     *regexpOps   // for flag -regexp-dfa, else nil
 	namedTypes  []types.Type // the types named by typeName,
 	typeNames   []string     // and their names
 	usedNames   map[string]bool
@@ -1454,8 +1454,6 @@ func main() {
 		"keep the functions that the program cannot reach (see prune)")
 	syntaxOnly := flag.Bool("syntax", false,
 		"only check the syntax of the files (no output)")
-	smtRegexp := flag.Bool("smt-regexp", false,
-		"match constant regular expressions in SMT-LIB (see regexp_smt.go)")
 	dfaRegexp := flag.Bool("regexp-dfa", false,
 		"match constant regular expressions as automata (see regexp_dfa.go)")
 	flag.Parse()
@@ -1558,9 +1556,8 @@ func main() {
 		os.Exit(3)
 	}
 	pkg := mainPkg.pkg
-	if *smtRegexp || *dfaRegexp {
+	if *dfaRegexp {
 		enc.regexps = newRegexpOps(info, files)
-		enc.regexps.dfa = *dfaRegexp
 		enc.dropUnusedRegexps(files)
 	}
 

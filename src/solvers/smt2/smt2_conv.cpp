@@ -3452,25 +3452,6 @@ void smt2_convt::convert_expr(const exprt &expr)
       // from_code (chr) and to_code (ord) lower via the GENERIC map above
       // (str.from_code / str.to_code); Direction B typecasts reconcile the
       // Int result at the front-end.
-      // Go regexp matches (go_convertert::convert_regexp_match):
-      // (regLan, n, c_0, ..., c_k) with a constant SMT-LIB RegLan term
-      // regLan and code points c_0 ... c_{n-1}, followed by values that are
-      // not code points (whose str.from_code is the empty string):
-      // membership of the code points in regLan. The front-end only uses
-      // the result if n is in [0, k + 1].
-      if(fn_id == ID_cprover_string_go_regexp_match_func && args.size() >= 2)
-      {
-        PRECONDITION(args[0].is_constant());
-        out << "(str.in_re (str.++";
-        for(std::size_t i = 2; i < args.size(); ++i)
-        {
-          out << " (str.from_code (bv2nat ";
-          convert_expr(args[i]);
-          out << "))";
-        }
-        out << ") " << to_constant_expr(args[0]).get_value() << ")";
-        return;
-      }
       // Wave 2 of Python re support: intercept calls carrying a
       // compile-time-constant pattern and lower to SMT-LIB
       // (str.in_re subject <regex>). If the pattern cannot be

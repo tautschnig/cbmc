@@ -1,6 +1,6 @@
 CORE
 main.go
---z3 --unwind 12
+--z3 --go-regexp-dfa --unwind 12
 ^EXIT=10$
 ^SIGNAL=0$
 ^\[go::main\.main\.assertion\.1\] line \d+ last is a digit: SUCCESS$
@@ -11,5 +11,5 @@ main.go
 --
 ^warning: ignoring
 --
-The helper rewrites re.MatchString(s) into rt.RegexpMatchString, which the
-SMT back end lowers to str.in_re.
+The helper rewrites re.MatchString(s) into rt.RegexpMatchDFA, which the
+converter runs on the runes of s; z3 solves the formula.

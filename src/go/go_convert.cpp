@@ -3456,8 +3456,6 @@ exprt go_convertert::convert_call(const irept &call)
   }
   if(callee == "copy")
     return convert_copy(call);
-  if(callee == "cprover/rt.RegexpMatchString")
-    return convert_regexp_match(call);
   if(
     callee == "cprover/rt.RegexpMatchDFA" ||
     callee == "cprover/rt.RegexpMatchDFAErr" ||
