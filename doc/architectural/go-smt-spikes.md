@@ -197,18 +197,73 @@ With all three (`--unwind 20`, 600 s):
 On these programs the automata are faster than the SMT-LIB strings also
 under z3 and cvc5, and exact for every subject.
 
+Further methods and the cvc5 time-outs:
+
+- Assertions and repeated matches (`fbc8b82dac`). A state of the automata
+  is the kernel of its threads and the class of the previous rune (none,
+  word character, newline, other; only the classes the pattern's
+  assertions distinguish). The closure needs the next rune, so it is
+  computed per transition, which also says whether there is a match
+  before that rune. This covers `(?m)^`, `(?m)$`, `\b` and `\B`. Runs may
+  start anywhere (the initial state depends on the class of the rune
+  before), which `FindAllString`, `FindAllStringIndex`, `FindAllIndex`,
+  `ReplaceAllLiteralString` and `ReplaceAllString` without `$` need; their
+  loops follow regexp's `allMatches` and `replaceAll`.
+- Submatches (`a7aad139cb`, `regexp_tagged.go`): a tagged automaton
+  (Laurikari) for `FindStringSubmatch`, `FindStringSubmatchIndex`,
+  `FindSubmatchIndex`, their `FindAll` variants, and `ReplaceAllString`
+  with `$` expansions (expanded in the helper as `Regexp.Expand` does).
+  Its transitions move registers, two per group, between the threads'
+  slots; the first thread to reach a state gets it, as in regexp's Pike
+  machine. Automata whose registers times transitions exceed 50,000 keep
+  the model.
+- Constant indices (`b242ffd620`): the runs iterate over the byte
+  indices and step where the index is the position, so the subject is
+  read at indices that goto-symex knows. This was most of cvc5's
+  trouble: 16 arbitrary bytes went from more than 600 s to 64 s, the
+  Find* program from 551 s to 80 s.
+- The helper's tests run the converter's algorithms in Go and compare
+  them with package `regexp` (40 patterns for membership, positions,
+  `FindAll` and literal replacement; 16 patterns with groups for
+  submatches and 11 templates), on random subjects with non-ASCII and
+  invalid bytes. Each mutation tried (inverting `\b`, dropping tags or
+  the priority of slots, swapping greedy and non-greedy) makes them
+  fail.
+
+| Program (`--unwind 20`, 600 s) | MiniSat | z3 | cvc5 |
+|---|---|---|---|
+| `^[a-z]+[0-9]$`, 4 bytes | 2.3 s | 9.3 s | 15 s |
+| `^[a-z]+[0-9]$`, 16 arbitrary bytes | 2.4 s | 9.9 s | 64 s |
+| `(?i)^go+(lang)?$\|^gopher`, 6 bytes | 2.5 s | 17 s | 30 s |
+| `regexp-dfa2` (Find*) | 3.1 s | 21 s | 80 s |
+| `regexp-dfa3` (FindAll, ReplaceAll, `--unwind 14`) | 14 s | 134 s | unknown |
+| `regexp-dfa4` (submatches, `--unwind 14`) | 4.8 s | unknown | unknown |
+
+cvc5 and z3:
+
+- The "unknown" results come from string concatenations with symbolic
+  bounds (`ReplaceAll`'s buffer; `g[1]+"="+g[2]` in `regexp-dfa4`),
+  which CBMC encodes with quantified array comprehensions (cvc5: reason
+  "incomplete"; z3: "incomplete (theory array)"). Each assertion of
+  `regexp-dfa4` alone is decided. This is not specific to regular
+  expressions.
+- cvc5's bit-vector solver: on the formula of the 16-byte program,
+  `--bv-solver=bitblast-internal` takes 14 s instead of 57 s, but it was
+  1.5 to 3 times slower on two other formulas of these programs and took
+  38 s instead of more than 300 s on a fourth, so CBMC's invocation of
+  cvc5 stays as it is.
+- A narrower type for the automaton's state made no difference.
+
 Open:
 
 - Whether the automata should be the default for all back ends,
-  replacing the SMT-LIB rewrite. They are exact, and patterns with large
-  automata fall back to the model, so the risk is cost.
-- cvc5's time-outs on 16 arbitrary bytes and on the Find* program.
+  replacing the SMT-LIB rewrite.
+- `ReplaceAllStringFunc` and other calls with function arguments; the
+  byte-slice variants of the methods that return text (`Find`,
+  `FindAll`, `ReplaceAll`).
 - The package initialisation of `regexp` and the packages it imports
-  stays in the formula while the program imports `regexp`.
-- More methods: `ReplaceAllString` (repeated leftmost-first matches),
-  `FindAllString`, submatches (capture positions need more than a DFA:
-  a tagged automaton or the backtracker's semantics), `(?m)` anchors and
-  word boundaries (one rune of look-behind and look-ahead).
+  stays in the formula while the program imports `regexp` (2.5 s for
+  z3 and cvc5).
 
 ## 2. Maps with an index (`--go-map-index`)
 
