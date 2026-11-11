@@ -93,12 +93,15 @@ decision_proceduret::resultt smt2_dect::dec_solve(const exprt &assumption)
     // models of the quantified constraints that define arrays of symbolic
     // size (array comprehensions, emitted without lambdas); without it,
     // satisfiable formulas with them are often reported unknown.
+    // --ite-simp simplifies the nested conditional expressions of the
+    // encodings of program states (merged paths).
     argv = {
       solver_binary_name("cvc5"),
       "--lang",
       "smtlib",
       "--arrays-exp",
       "--mbqi",
+      "--ite-simp",
       temp_file_problem()};
     if(time_limit_seconds > 0)
       argv.insert(
