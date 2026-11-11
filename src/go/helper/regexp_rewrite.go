@@ -21,12 +21,14 @@ type regexpRewrite struct {
 	intrinsic string
 	texts     []string
 	subject   int
+	only      int // if not 0, the number of the call's arguments passed
 	receiver  *types.Var
 }
 
 // rewriteOf returns how c is rewritten, if it is. With -smt-regexp, only
 // X.MatchString(s) is (as rt.RegexpMatchString); with -regexp-dfa, the
-// methods MatchString, Match and those of findIntrinsics of receivers X that are always regexp.MustCompile(P) for a constant P (see
+// methods MatchString, Match and those of findIntrinsics and
+// taggedIntrinsics (and ReplaceAllString with $ expansions) of receivers X that are always regexp.MustCompile(P) for a constant P (see
 // regexpOps), and the functions regexp.MatchString(P, s) and
 // regexp.Match(P, b), if the pattern translates.
 func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
@@ -88,6 +90,23 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 		if !method {
 			rw.intrinsic = "RegexpMatchDFAErr"
 		}
+	case method && taggedIntrinsics[f.Name()] != "" ||
+		method && f.Name() == "ReplaceAllString" && hasExpansion(e.info, c):
+		d, ok := taggedDFA(pattern)
+		if !ok {
+			return regexpRewrite{}, false
+		}
+		rw.intrinsic = taggedIntrinsics[f.Name()]
+		rw.texts = []string{encodeTagged(d)}
+		if f.Name() == "ReplaceAllString" {
+			tv := e.info.Types[c.Args[1]]
+			pieces := templatePieces(regexp.MustCompile(pattern),
+				constant.StringVal(tv.Value))
+			rw.intrinsic = "RegexpReplaceAllTemplateDFA"
+			rw.texts = append(rw.texts, encodeTemplate(pieces))
+			// The template is in the texts; only the source remains.
+			rw.only = 1
+		}
 	case method && findIntrinsics[f.Name()] != "":
 		if f.Name() == "ReplaceAllString" {
 			// A constant replacement without $ expansions is literal.
@@ -122,6 +141,28 @@ var findIntrinsics = map[string]string{
 	"ReplaceAllString":        "RegexpReplaceAllDFA",
 }
 
+// taggedIntrinsics is, by method of *regexp.Regexp, the intrinsic that
+// runs the tagged automaton of taggedDFA for it.
+var taggedIntrinsics = map[string]string{
+	"FindStringSubmatchIndex":    "RegexpSubmatchIndexDFA",
+	"FindSubmatchIndex":          "RegexpSubmatchIndexDFA",
+	"FindStringSubmatch":         "RegexpSubmatchStringDFA",
+	"FindAllStringSubmatchIndex": "RegexpFindAllSubmatchIndexDFA",
+	"FindAllSubmatchIndex":       "RegexpFindAllSubmatchIndexDFA",
+	"FindAllStringSubmatch":      "RegexpFindAllSubmatchStringDFA",
+}
+
+// hasExpansion reports whether the replacement of the call c of
+// ReplaceAllString is a constant with $ expansions.
+func hasExpansion(info *types.Info, c *ast.CallExpr) bool {
+	if len(c.Args) != 2 {
+		return false
+	}
+	tv, ok := info.Types[c.Args[1]]
+	return ok && tv.Value != nil && tv.Value.Kind() == constant.String &&
+		strings.Contains(constant.StringVal(tv.Value), "$")
+}
+
 // regexpCall rewrites the call c, encoded as out, if rewriteOf says so:
 // into a call of the intrinsic with the texts and the subject.
 func (e *encoder) regexpCall(c *ast.CallExpr, out map[string]any) {
@@ -151,7 +192,11 @@ func (e *encoder) regexpCall(c *ast.CallExpr, out map[string]any) {
 			"_t": e.typ(types.Typ[types.String]), "_cv": fmt.Sprintf("%q", text),
 			"_cvk": "string", "_sb": sb})
 	}
-	out["Args"] = append(args, out["Args"].([]any)[rw.subject:]...)
+	rest := out["Args"].([]any)[rw.subject:]
+	if rw.only > 0 {
+		rest = rest[:rw.only]
+	}
+	out["Args"] = append(args, rest...)
 }
 
 // dropUnusedRegexps records the initialisers regexp.MustCompile(P) of the

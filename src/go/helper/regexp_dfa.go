@@ -35,19 +35,22 @@ const (
 // nstate is a state of a Thompson automaton: an edge to next on the runes
 // in ranges (lo, hi pairs) if ranges is not empty; epsilon edges eps, in
 // the order of their priority; an assertion (an empty-width operator of
-// regexp/syntax) that guards eps; or the match.
+// regexp/syntax) that guards eps; or the match. A state of a capture
+// group's start or end records the position in a tag (see
+// regexp_tagged.go).
 type nstate struct {
 	ranges []rune
 	next   int
 	eps    []int
 	assert syntax.EmptyOp
 	match  bool
+	tag    int // the capture position this state records, or -1
 }
 
 type nfa struct{ states []nstate }
 
 func (a *nfa) state() int {
-	a.states = append(a.states, nstate{next: -1})
+	a.states = append(a.states, nstate{next: -1, tag: -1})
 	return len(a.states) - 1
 }
 
@@ -104,6 +107,7 @@ func (a *nfa) fragment(re *syntax.Regexp) (int, int, bool) {
 		i, o, ok := a.fragment(re.Sub[0])
 		a.link(in, i)
 		a.link(o, out)
+		a.states[in].tag, a.states[out].tag = 2*re.Cap, 2*re.Cap+1
 		return in, out, ok
 	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
 		i, o, ok := a.fragment(re.Sub[0])

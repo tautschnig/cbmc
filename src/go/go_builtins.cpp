@@ -1973,6 +1973,109 @@ struct go_dfat
     return result;
   }
 };
+
+/// A tagged automaton of helper/regexp_tagged.go, as encodeTagged encodes
+/// it.
+struct go_tdfat
+{
+  struct actiont
+  {
+    long long src;
+    unsigned long long set;
+  };
+  struct transitiont
+  {
+    mp_integer lo, hi;
+    std::size_t target;
+    actiont matched;
+    std::vector<actiont> slots;
+  };
+  std::size_t tags = 0, width = 0;
+  std::size_t initial[go_dfat::classes];
+  std::vector<actiont> at_end;
+  std::vector<std::vector<transitiont>> transitions;
+
+  explicit go_tdfat(const std::string &text)
+  {
+    std::istringstream in{text};
+    std::size_t states = 0;
+    in >> states >> tags >> width;
+    for(auto &q : initial)
+      in >> q;
+    const auto action = [&in]()
+    {
+      actiont a{};
+      in >> a.src >> a.set;
+      return a;
+    };
+    at_end.resize(states);
+    transitions.resize(states);
+    for(std::size_t q = 0; q < states; ++q)
+    {
+      at_end[q] = action();
+      std::size_t count = 0;
+      in >> count;
+      for(std::size_t k = 0; k < count; ++k)
+      {
+        long long lo, hi;
+        transitiont t;
+        in >> lo >> hi >> t.target;
+        t.lo = lo;
+        t.hi = hi;
+        t.matched = action();
+        std::size_t slots = 0;
+        in >> slots;
+        for(std::size_t j = 0; j < slots; ++j)
+          t.slots.push_back(action());
+        transitions[q].push_back(std::move(t));
+      }
+      INVARIANT(!transitions[q].empty(), "the intervals cover all runes");
+    }
+    INVARIANT(!in.fail(), "the helper encodes the automaton");
+  }
+
+  /// As go_dfat::by_transition.
+  exprt by_transition(
+    const exprt &state,
+    const exprt &rune,
+    const std::function<exprt(const transitiont &)> &value) const
+  {
+    exprt result = nil_exprt{};
+    for(std::size_t q = transitions.size(); q-- > 0;)
+    {
+      const auto &row = transitions[q];
+      exprt chosen = value(row.back());
+      for(std::size_t k = row.size() - 1; k-- > 0;)
+      {
+        chosen = if_exprt{
+          binary_relation_exprt{
+            rune, ID_le, from_integer(row[k].hi, rune.type())},
+          value(row[k]),
+          chosen};
+      }
+      result = result.is_nil()
+                 ? chosen
+                 : exprt{if_exprt{
+                     equal_exprt{state, from_integer(q, state.type())},
+                     chosen,
+                     result}};
+    }
+    return result;
+  }
+
+  exprt start(const exprt &rune_class, const typet &type) const
+  {
+    exprt result = from_integer(initial[go_dfat::classes - 1], type);
+    for(std::size_t c = go_dfat::classes - 1; c-- > 0;)
+    {
+      result = if_exprt{
+        equal_exprt{rune_class, from_integer(c, rune_class.type())},
+        from_integer(initial[c], type),
+        result};
+    }
+    return result;
+  }
+};
 } // namespace
 
 exprt go_convertert::convert_regexp_dfa(const irept &call)
@@ -1989,19 +2092,31 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
   const auto &args = go_list(call, "Args");
   const source_locationt location = location_of(call);
   const typet type = expr_type(call);
-  const std::size_t first = callee == "cprover/rt.RegexpMatchDFA" ||
-                                callee == "cprover/rt.RegexpMatchDFAErr"
-                              ? 1
-                              : 2;
+  const bool tagged =
+    has_prefix(id2string(callee), "cprover/rt.RegexpSubmatch") ||
+    has_prefix(id2string(callee), "cprover/rt.RegexpFindAllSubmatch") ||
+    callee == "cprover/rt.RegexpReplaceAllTemplateDFA";
+  const std::size_t first =
+    callee == "cprover/rt.RegexpMatchDFA" ||
+        callee == "cprover/rt.RegexpMatchDFAErr" ||
+        (tagged && callee != "cprover/rt.RegexpReplaceAllTemplateDFA")
+      ? 1
+      : 2;
   PRECONDITION(args.size() > first);
-  std::vector<go_dfat> automata;
+  std::vector<std::string> texts;
   for(std::size_t i = 0; i < first; ++i)
   {
     PRECONDITION(args[i].get("_cvk") == "string");
     std::string text;
     for(const auto &b : go_list(args[i], "_sb"))
       text += static_cast<char>(std::stoi(b.id_string()));
-    automata.emplace_back(text);
+    texts.push_back(std::move(text));
+  }
+  std::vector<go_dfat> automata;
+  if(!tagged)
+  {
+    for(const auto &text : texts)
+      automata.emplace_back(text);
   }
   exprt::operandst operands;
   for(std::size_t i = first; i < args.size(); ++i)
@@ -2166,6 +2281,390 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       location);
   }
 
+  // The loops over matches: positions increase in every iteration (to
+  // beyond the length at the latest), so length + 1 iterations suffice.
+  const auto loop_over_matches = [&](code_blockt body, const exprt &active)
+  {
+    const symbol_exprt count = new_temporary(int_type, location, prefix);
+    code_blockt step;
+    step.add(code_frontend_assignt{
+      count, plus_exprt{count, from_integer(1, count.type())}});
+    code_fort loop{
+      code_frontend_assignt{count, zero},
+      binary_relation_exprt{count, ID_le, length},
+      side_effect_expr_statement_expressiont{
+        std::move(step), empty_typet{}, location},
+      code_ifthenelset{active, std::move(body)}};
+    loop.add_source_location() = location;
+    prefix.add(std::move(loop));
+  };
+  const auto next_rune_size = [&](const exprt &position, code_blockt &dest)
+  {
+    const symbol_exprt width = new_temporary(int_type, location, dest);
+    dest.add(code_frontend_assignt{width, zero});
+    code_blockt decoded;
+    decoded.add(
+      code_frontend_assignt{width, decode(position, true, decoded).second});
+    dest.add(code_ifthenelset{
+      binary_relation_exprt{position, ID_lt, length}, std::move(decoded)});
+    return width;
+  };
+  // regexp's allMatches, with the match from position pos found by
+  // find(pos, dest) as its start, end and the value deliver(dest) appends
+  // to the result (of type result_type, nil at first).
+  const auto all_matches =
+    [&](
+      const exprt &n_operand,
+      const typet &result_type,
+      const std::function<std::pair<exprt, exprt>(const exprt &, code_blockt &)>
+        &find,
+      const std::function<exprt(const exprt &)> &append)
+  {
+    const exprt n = typecast_exprt::conditional_cast(n_operand, int_type);
+    const symbol_exprt limit = new_temporary(int_type, location, prefix);
+    prefix.add(code_frontend_assignt{
+      limit,
+      if_exprt{
+        binary_relation_exprt{n, ID_lt, zero},
+        plus_exprt{length, constant(1)},
+        n}});
+    const symbol_exprt result = new_temporary(result_type, location, prefix);
+    prefix.add(code_frontend_assignt{
+      result, *zero_initializer(result_type, location, ns)});
+    const symbol_exprt pos = new_temporary(int_type, location, prefix);
+    const symbol_exprt found = new_temporary(int_type, location, prefix);
+    const symbol_exprt previous = new_temporary(int_type, location, prefix);
+    const symbol_exprt done = new_temporary(bool_typet{}, location, prefix);
+    prefix.add(code_frontend_assignt{pos, zero});
+    prefix.add(code_frontend_assignt{found, zero});
+    prefix.add(code_frontend_assignt{previous, constant(-1)});
+    prefix.add(code_frontend_assignt{done, false_exprt{}});
+    code_blockt body;
+    const auto match = find(pos, body);
+    code_blockt matched;
+    const symbol_exprt accept = new_temporary(bool_typet{}, location, matched);
+    matched.add(code_frontend_assignt{accept, true_exprt{}});
+    code_blockt empty;
+    empty.add(code_ifthenelset{
+      equal_exprt{match.first, previous},
+      code_frontend_assignt{accept, false_exprt{}}});
+    const symbol_exprt width = next_rune_size(pos, empty);
+    empty.add(code_frontend_assignt{
+      pos,
+      if_exprt{
+        binary_relation_exprt{pos, ID_lt, length},
+        plus_exprt{pos, width},
+        plus_exprt{length, constant(1)}}});
+    matched.add(code_ifthenelset{
+      equal_exprt{match.second, pos},
+      std::move(empty),
+      code_frontend_assignt{pos, match.second}});
+    matched.add(code_frontend_assignt{previous, match.second});
+    code_blockt deliver;
+    deliver.add(code_frontend_assignt{
+      result, typecast_exprt::conditional_cast(append(result), result_type)});
+    deliver.add(code_frontend_assignt{found, plus_exprt{found, constant(1)}});
+    matched.add(code_ifthenelset{accept, std::move(deliver)});
+    body.add(code_ifthenelset{
+      binary_relation_exprt{match.second, ID_lt, zero},
+      code_frontend_assignt{done, true_exprt{}},
+      std::move(matched)});
+    loop_over_matches(
+      std::move(body),
+      and_exprt{
+        not_exprt{done},
+        binary_relation_exprt{found, ID_lt, limit},
+        binary_relation_exprt{pos, ID_le, length}});
+    return result;
+  };
+  // regexp's replaceAll, with the match from position search found by
+  // find(search, dest) and the replacement appended to the buffer by
+  // replace(buffer, dest).
+  const auto replace_all =
+    [&](
+      const std::function<std::pair<exprt, exprt>(const exprt &, code_blockt &)>
+        &find,
+      const std::function<void(const symbol_exprt &, code_blockt &)> &replace)
+  {
+    const symbol_exprt buffer = new_temporary(string_type, location, prefix);
+    prefix.add(code_frontend_assignt{
+      buffer, *zero_initializer(string_type, location, ns)});
+    const symbol_exprt last = new_temporary(int_type, location, prefix);
+    const symbol_exprt search = new_temporary(int_type, location, prefix);
+    const symbol_exprt done = new_temporary(bool_typet{}, location, prefix);
+    prefix.add(code_frontend_assignt{last, zero});
+    prefix.add(code_frontend_assignt{search, zero});
+    prefix.add(code_frontend_assignt{done, false_exprt{}});
+    code_blockt body;
+    const auto match = find(search, body);
+    code_blockt matched;
+    matched.add(code_frontend_assignt{
+      buffer,
+      runtime_call(
+        "RegexpReplacePiece",
+        {buffer, s, last, match.first, buffer, false_exprt{}},
+        location)});
+    code_blockt insert;
+    replace(buffer, insert);
+    matched.add(code_ifthenelset{
+      or_exprt{
+        binary_relation_exprt{match.second, ID_gt, last},
+        equal_exprt{match.first, zero}},
+      std::move(insert)});
+    matched.add(code_frontend_assignt{last, match.second});
+    const symbol_exprt width = next_rune_size(search, matched);
+    matched.add(code_frontend_assignt{
+      search,
+      if_exprt{
+        binary_relation_exprt{plus_exprt{search, width}, ID_gt, match.second},
+        plus_exprt{search, width},
+        if_exprt{
+          binary_relation_exprt{
+            plus_exprt{search, constant(1)}, ID_gt, match.second},
+          plus_exprt{search, constant(1)},
+          match.second}}});
+    body.add(code_ifthenelset{
+      binary_relation_exprt{match.second, ID_lt, zero},
+      code_frontend_assignt{done, true_exprt{}},
+      std::move(matched)});
+    loop_over_matches(
+      std::move(body),
+      and_exprt{not_exprt{done}, binary_relation_exprt{search, ID_le, length}});
+    return runtime_call(
+      "RegexpReplacePiece",
+      {buffer, s, last, length, buffer, false_exprt{}},
+      location);
+  };
+
+  if(tagged)
+  {
+    const go_tdfat dfa{texts.front()};
+    // A run of the tagged automaton from pos: the registers of the best
+    // (last) match, of which the first is -1 if there is none.
+    const auto tagged_at = [&](const exprt &pos, code_blockt &dest)
+    {
+      std::vector<symbol_exprt> best;
+      for(std::size_t k = 0; k < dfa.tags; ++k)
+      {
+        best.push_back(new_temporary(int_type, location, dest));
+        dest.add(code_frontend_assignt{best.back(), constant(-1)});
+      }
+      std::vector<std::vector<symbol_exprt>> registers(dfa.width);
+      for(auto &slot : registers)
+      {
+        for(std::size_t k = 0; k < dfa.tags; ++k)
+        {
+          slot.push_back(new_temporary(int_type, location, dest));
+          dest.add(code_frontend_assignt{slot.back(), constant(-1)});
+        }
+      }
+      const symbol_exprt state = new_temporary(state_type, location, dest);
+      dest.add(code_frontend_assignt{
+        state, dfa.start(class_at(pos, false, dest), state_type)});
+      const symbol_exprt position = new_temporary(int_type, location, dest);
+      dest.add(code_frontend_assignt{position, pos});
+      const auto value = [&](const go_tdfat::actiont &a, std::size_t k)
+      { return a.set >> k & 1 ? exprt{position} : exprt{registers[a.src][k]}; };
+      code_blockt body;
+      const auto rune_size = decode(position, true, body);
+      const exprt &rune = rune_size.first;
+      for(std::size_t k = 0; k < dfa.tags; ++k)
+      {
+        body.add(code_frontend_assignt{
+          best[k],
+          simplify_expr(
+            dfa.by_transition(
+              state,
+              rune,
+              [&](const go_tdfat::transitiont &t) {
+                return t.matched.src < 0 ? exprt{best[k]} : value(t.matched, k);
+              }),
+            ns)});
+      }
+      std::vector<std::vector<symbol_exprt>> next(dfa.width);
+      for(std::size_t j = 0; j < dfa.width; ++j)
+      {
+        for(std::size_t k = 0; k < dfa.tags; ++k)
+        {
+          next[j].push_back(new_temporary(int_type, location, body));
+          body.add(code_frontend_assignt{
+            next[j].back(),
+            simplify_expr(
+              dfa.by_transition(
+                state,
+                rune,
+                [&](const go_tdfat::transitiont &t) {
+                  return j < t.slots.size() ? value(t.slots[j], k)
+                                            : exprt{constant(-1)};
+                }),
+              ns)});
+        }
+      }
+      for(std::size_t j = 0; j < dfa.width; ++j)
+      {
+        for(std::size_t k = 0; k < dfa.tags; ++k)
+          body.add(code_frontend_assignt{registers[j][k], next[j][k]});
+      }
+      body.add(code_frontend_assignt{
+        state,
+        simplify_expr(
+          dfa.by_transition(
+            state,
+            rune,
+            [&](const go_tdfat::transitiont &t)
+            { return from_integer(t.target, state_type); }),
+          ns)});
+      body.add(code_frontend_assignt{
+        position, plus_exprt{position, rune_size.second}});
+      const symbol_exprt count = new_temporary(int_type, location, dest);
+      code_blockt step;
+      step.add(code_frontend_assignt{
+        count, plus_exprt{count, from_integer(1, count.type())}});
+      code_fort loop{
+        code_frontend_assignt{count, zero},
+        binary_relation_exprt{count, ID_lt, length},
+        side_effect_expr_statement_expressiont{
+          std::move(step), empty_typet{}, location},
+        code_ifthenelset{
+          binary_relation_exprt{position, ID_lt, length}, std::move(body)}};
+      loop.add_source_location() = location;
+      dest.add(std::move(loop));
+      // The match at the end of the text.
+      for(std::size_t q = 0; q < dfa.at_end.size(); ++q)
+      {
+        const auto &a = dfa.at_end[q];
+        if(a.src < 0)
+          continue;
+        code_blockt end;
+        for(std::size_t k = 0; k < dfa.tags; ++k)
+          end.add(code_frontend_assignt{best[k], value(a, k)});
+        dest.add(code_ifthenelset{
+          equal_exprt{state, from_integer(q, state_type)}, std::move(end)});
+      }
+      return best;
+    };
+    // The match's registers as a []int (nil if there is none).
+    const typet int_slice =
+      to_code_type(ns.lookup("go::cprover/rt.RegexpAppendInt").type)
+        .return_type();
+    const auto as_slice =
+      [&](const std::vector<symbol_exprt> &best, code_blockt &dest)
+    {
+      const symbol_exprt a = new_temporary(int_slice, location, dest);
+      dest.add(
+        code_frontend_assignt{a, *zero_initializer(int_slice, location, ns)});
+      code_blockt build;
+      for(const auto &r : best)
+      {
+        build.add(code_frontend_assignt{
+          a, runtime_call("RegexpAppendInt", {a, r}, location)});
+      }
+      dest.add(code_ifthenelset{
+        binary_relation_exprt{best[0], ID_ge, zero}, std::move(build)});
+      return a;
+    };
+
+    if(
+      callee == "cprover/rt.RegexpSubmatchIndexDFA" ||
+      callee == "cprover/rt.RegexpSubmatchStringDFA")
+    {
+      const exprt a = as_slice(tagged_at(zero, prefix), prefix);
+      const exprt result =
+        callee == "cprover/rt.RegexpSubmatchIndexDFA"
+          ? a
+          : runtime_call("RegexpSubmatchStrings", {s, a}, location);
+      return with_prefix(
+        typecast_exprt::conditional_cast(result, type), prefix, location);
+    }
+    if(
+      callee == "cprover/rt.RegexpFindAllSubmatchIndexDFA" ||
+      callee == "cprover/rt.RegexpFindAllSubmatchStringDFA")
+    {
+      PRECONDITION(operands.size() == 2);
+      const bool strings =
+        callee == "cprover/rt.RegexpFindAllSubmatchStringDFA";
+      const irep_idt append_name =
+        strings ? "RegexpAppendStrings" : "RegexpAppendIndices";
+      const typet &result_type =
+        to_code_type(ns.lookup("go::cprover/rt." + id2string(append_name)).type)
+          .return_type();
+      symbol_exprt last_match{irep_idt{}, int_slice};
+      const auto result = all_matches(
+        operands[1],
+        result_type,
+        [&](const exprt &pos, code_blockt &dest)
+        {
+          const auto best = tagged_at(pos, dest);
+          last_match = as_slice(best, dest);
+          return std::make_pair(exprt{best[0]}, exprt{best[1]});
+        },
+        [&](const exprt &result) -> exprt
+        {
+          return strings
+                   ? runtime_call(
+                       "RegexpAppendStrings", {result, s, last_match}, location)
+                   : runtime_call(
+                       "RegexpAppendIndices", {result, last_match}, location);
+        });
+      return with_prefix(
+        typecast_exprt::conditional_cast(result, type), prefix, location);
+    }
+    PRECONDITION(callee == "cprover/rt.RegexpReplaceAllTemplateDFA");
+    // The template's pieces: literal texts and groups.
+    std::istringstream in{texts[1]};
+    std::size_t count = 0;
+    in >> count;
+    std::vector<std::pair<std::string, long long>> pieces;
+    for(std::size_t i = 0; i < count; ++i)
+    {
+      std::string kind, value;
+      in >> kind >> value;
+      if(kind == "G")
+      {
+        pieces.emplace_back("", std::stoll(value));
+        continue;
+      }
+      std::string bytes;
+      for(std::size_t h = 0; value != "-" && h + 1 < value.size(); h += 2)
+        bytes += static_cast<char>(std::stoi(value.substr(h, 2), nullptr, 16));
+      pieces.emplace_back(bytes, -1);
+    }
+    INVARIANT(!in.fail(), "the helper encodes the template");
+    std::vector<symbol_exprt> best;
+    const exprt result = replace_all(
+      [&](const exprt &pos, code_blockt &dest)
+      {
+        best = tagged_at(pos, dest);
+        return std::make_pair(exprt{best[0]}, exprt{best[1]});
+      },
+      [&](const symbol_exprt &buffer, code_blockt &dest)
+      {
+        for(const auto &piece : pieces)
+        {
+          if(piece.second < 0)
+          {
+            const exprt text = string_constant(piece.first, location);
+            dest.add(code_frontend_assignt{
+              buffer,
+              runtime_call(
+                "RegexpAppendGroup",
+                {buffer, text, zero, component(text, "len")},
+                location)});
+            continue;
+          }
+          const std::size_t g = numeric_cast_v<std::size_t>(piece.second);
+          dest.add(code_frontend_assignt{
+            buffer,
+            runtime_call(
+              "RegexpAppendGroup",
+              {buffer, s, best[2 * g], best[2 * g + 1]},
+              location)});
+        }
+      });
+    return with_prefix(
+      typecast_exprt::conditional_cast(result, type), prefix, location);
+  }
+
   // The leftmost-first match from position pos on: where it ends (the last
   // match of the forward automaton), then where it starts (the last match
   // of the reverse automaton, backwards from the end to pos); -1 if none.
@@ -2223,49 +2722,11 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       typecast_exprt::conditional_cast(result, type), prefix, location);
   }
 
-  // The loops over matches: positions increase in every iteration (to
-  // beyond the length at the latest), so length + 1 iterations suffice.
-  const auto loop_over_matches = [&](code_blockt body, const exprt &active)
-  {
-    const symbol_exprt count = new_temporary(int_type, location, prefix);
-    code_blockt step;
-    step.add(code_frontend_assignt{
-      count, plus_exprt{count, from_integer(1, count.type())}});
-    code_fort loop{
-      code_frontend_assignt{count, zero},
-      binary_relation_exprt{count, ID_le, length},
-      side_effect_expr_statement_expressiont{
-        std::move(step), empty_typet{}, location},
-      code_ifthenelset{active, std::move(body)}};
-    loop.add_source_location() = location;
-    prefix.add(std::move(loop));
-  };
-  const auto next_rune_size = [&](const exprt &position, code_blockt &dest)
-  {
-    const symbol_exprt width = new_temporary(int_type, location, dest);
-    dest.add(code_frontend_assignt{width, zero});
-    code_blockt decoded;
-    decoded.add(
-      code_frontend_assignt{width, decode(position, true, decoded).second});
-    dest.add(code_ifthenelset{
-      binary_relation_exprt{position, ID_lt, length}, std::move(decoded)});
-    return width;
-  };
-
   if(
     callee == "cprover/rt.RegexpFindAllIndexDFA" ||
     callee == "cprover/rt.RegexpFindAllStringDFA")
   {
-    // regexp's allMatches.
     PRECONDITION(operands.size() == 2);
-    const exprt n = typecast_exprt::conditional_cast(operands[1], int_type);
-    const symbol_exprt limit = new_temporary(int_type, location, prefix);
-    prefix.add(code_frontend_assignt{
-      limit,
-      if_exprt{
-        binary_relation_exprt{n, ID_lt, zero},
-        plus_exprt{length, constant(1)},
-        n}});
     const bool strings = callee == "cprover/rt.RegexpFindAllStringDFA";
     const typet &result_type =
       to_code_type(ns.lookup(
@@ -2273,63 +2734,27 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
                                : "go::cprover/rt.RegexpAppendIndex")
                      .type)
         .return_type();
-    const symbol_exprt result = new_temporary(result_type, location, prefix);
-    prefix.add(code_frontend_assignt{
-      result, *zero_initializer(result_type, location, ns)});
-    const symbol_exprt pos = new_temporary(int_type, location, prefix);
-    const symbol_exprt found = new_temporary(int_type, location, prefix);
-    const symbol_exprt previous = new_temporary(int_type, location, prefix);
-    const symbol_exprt done = new_temporary(bool_typet{}, location, prefix);
-    prefix.add(code_frontend_assignt{pos, zero});
-    prefix.add(code_frontend_assignt{found, zero});
-    prefix.add(code_frontend_assignt{previous, constant(-1)});
-    prefix.add(code_frontend_assignt{done, false_exprt{}});
-    code_blockt body;
-    const auto match = find_at(pos, body);
-    code_blockt matched;
-    const symbol_exprt accept = new_temporary(bool_typet{}, location, matched);
-    matched.add(code_frontend_assignt{accept, true_exprt{}});
-    code_blockt empty;
-    empty.add(code_ifthenelset{
-      equal_exprt{match.first, previous},
-      code_frontend_assignt{accept, false_exprt{}}});
-    const symbol_exprt width = next_rune_size(pos, empty);
-    empty.add(code_frontend_assignt{
-      pos,
-      if_exprt{
-        binary_relation_exprt{pos, ID_lt, length},
-        plus_exprt{pos, width},
-        plus_exprt{length, constant(1)}}});
-    matched.add(code_ifthenelset{
-      equal_exprt{match.second, pos},
-      std::move(empty),
-      code_frontend_assignt{pos, match.second}});
-    matched.add(code_frontend_assignt{previous, match.second});
-    code_blockt deliver;
-    deliver.add(code_frontend_assignt{
-      result,
-      typecast_exprt::conditional_cast(
-        strings ? runtime_call(
-                    "RegexpAppendString",
-                    {result, s, match.first, match.second},
-                    location)
-                : runtime_call(
-                    "RegexpAppendIndex",
-                    {result, match.first, match.second},
-                    location),
-        result_type)});
-    deliver.add(code_frontend_assignt{found, plus_exprt{found, constant(1)}});
-    matched.add(code_ifthenelset{accept, std::move(deliver)});
-    body.add(code_ifthenelset{
-      binary_relation_exprt{match.second, ID_lt, zero},
-      code_frontend_assignt{done, true_exprt{}},
-      std::move(matched)});
-    loop_over_matches(
-      std::move(body),
-      and_exprt{
-        not_exprt{done},
-        binary_relation_exprt{found, ID_lt, limit},
-        binary_relation_exprt{pos, ID_le, length}});
+    std::pair<symbol_exprt, symbol_exprt> match{
+      symbol_exprt{irep_idt{}, int_type}, symbol_exprt{irep_idt{}, int_type}};
+    const auto result = all_matches(
+      operands[1],
+      result_type,
+      [&](const exprt &pos, code_blockt &dest)
+      {
+        match = find_at(pos, dest);
+        return std::make_pair(exprt{match.first}, exprt{match.second});
+      },
+      [&](const exprt &result) -> exprt
+      {
+        return strings ? runtime_call(
+                           "RegexpAppendString",
+                           {result, s, match.first, match.second},
+                           location)
+                       : runtime_call(
+                           "RegexpAppendIndex",
+                           {result, match.first, match.second},
+                           location);
+      });
     return with_prefix(
       typecast_exprt::conditional_cast(result, type), prefix, location);
   }
@@ -2338,57 +2763,21 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
   PRECONDITION(callee == "cprover/rt.RegexpReplaceAllDFA");
   PRECONDITION(operands.size() == 2);
   const exprt &replacement = operands[1];
-  const symbol_exprt buffer = new_temporary(string_type, location, prefix);
-  prefix.add(code_frontend_assignt{
-    buffer, *zero_initializer(string_type, location, ns)});
-  const symbol_exprt last = new_temporary(int_type, location, prefix);
-  const symbol_exprt search = new_temporary(int_type, location, prefix);
-  const symbol_exprt done = new_temporary(bool_typet{}, location, prefix);
-  prefix.add(code_frontend_assignt{last, zero});
-  prefix.add(code_frontend_assignt{search, zero});
-  prefix.add(code_frontend_assignt{done, false_exprt{}});
-  code_blockt body;
-  const auto match = find_at(search, body);
-  code_blockt matched;
-  matched.add(code_frontend_assignt{
-    buffer,
-    runtime_call(
-      "RegexpReplacePiece",
-      {buffer,
-       s,
-       last,
-       match.first,
-       replacement,
-       or_exprt{
-         binary_relation_exprt{match.second, ID_gt, last},
-         equal_exprt{match.first, zero}}},
-      location)});
-  matched.add(code_frontend_assignt{last, match.second});
-  const symbol_exprt width = next_rune_size(search, matched);
-  matched.add(code_frontend_assignt{
-    search,
-    if_exprt{
-      binary_relation_exprt{plus_exprt{search, width}, ID_gt, match.second},
-      plus_exprt{search, width},
-      if_exprt{
-        binary_relation_exprt{
-          plus_exprt{search, constant(1)}, ID_gt, match.second},
-        plus_exprt{search, constant(1)},
-        match.second}}});
-  body.add(code_ifthenelset{
-    binary_relation_exprt{match.second, ID_lt, zero},
-    code_frontend_assignt{done, true_exprt{}},
-    std::move(matched)});
-  loop_over_matches(
-    std::move(body),
-    and_exprt{not_exprt{done}, binary_relation_exprt{search, ID_le, length}});
+  const exprt result = replace_all(
+    [&](const exprt &pos, code_blockt &dest)
+    {
+      const auto match = find_at(pos, dest);
+      return std::make_pair(exprt{match.first}, exprt{match.second});
+    },
+    [&](const symbol_exprt &buffer, code_blockt &dest)
+    {
+      dest.add(code_frontend_assignt{
+        buffer,
+        runtime_call(
+          "RegexpAppendGroup",
+          {buffer, replacement, zero, component(replacement, "len")},
+          location)});
+    });
   return with_prefix(
-    typecast_exprt::conditional_cast(
-      runtime_call(
-        "RegexpReplacePiece",
-        {buffer, s, last, length, buffer, false_exprt{}},
-        location),
-      type),
-    prefix,
-    location);
+    typecast_exprt::conditional_cast(result, type), prefix, location);
 }

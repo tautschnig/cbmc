@@ -324,6 +324,69 @@ func RegexpFindAllStringDFA(forward, backward, s string, n int) []string
 // ReplaceAllString for a repl without $).
 func RegexpReplaceAllDFA(forward, backward, src, repl string) string
 
+// RegexpSubmatchIndexDFA is FindStringSubmatchIndex(s) (and
+// FindSubmatchIndex), found by the tagged automaton tagged
+// (helper/regexp_tagged.go).
+func RegexpSubmatchIndexDFA(tagged, s string) []int
+
+// RegexpSubmatchStringDFA is FindStringSubmatch(s).
+func RegexpSubmatchStringDFA(tagged, s string) []string
+
+// RegexpFindAllSubmatchIndexDFA is FindAllStringSubmatchIndex(s, n) (and
+// FindAllSubmatchIndex).
+func RegexpFindAllSubmatchIndexDFA(tagged, s string, n int) [][]int
+
+// RegexpFindAllSubmatchStringDFA is FindAllStringSubmatch(s, n).
+func RegexpFindAllSubmatchStringDFA(tagged, s string, n int) [][]string
+
+// RegexpReplaceAllTemplateDFA is ReplaceAllString(src, template) for a
+// constant template with $ expansions, given as its pieces (helper/
+// regexp_tagged.go, encodeTemplate).
+func RegexpReplaceAllTemplateDFA(tagged, pieces, src string) string
+
+// RegexpAppendInt appends v to a.
+func RegexpAppendInt(a []int, v int) []int { return append(a, v) }
+
+// RegexpSubmatchStrings is the texts of the groups of match a of s, ""
+// for those that did not take part, as FindStringSubmatch returns them
+// (nil for no match).
+func RegexpSubmatchStrings(s string, a []int) []string {
+	if a == nil {
+		return nil
+	}
+	// By appending: make with a length that is not constant zeroes an
+	// array of strings with a quantifier under SMT back ends, which z3
+	// cannot decide.
+	var result []string
+	for i := 0; i+1 < len(a); i += 2 {
+		group := ""
+		if a[i] >= 0 {
+			group = s[a[i]:a[i+1]]
+		}
+		result = append(result, group)
+	}
+	return result
+}
+
+// RegexpAppendIndices appends match a to matches.
+func RegexpAppendIndices(matches [][]int, a []int) [][]int {
+	return append(matches, a)
+}
+
+// RegexpAppendStrings appends the texts of match a of s to matches.
+func RegexpAppendStrings(matches [][]string, s string, a []int) [][]string {
+	return append(matches, RegexpSubmatchStrings(s, a))
+}
+
+// RegexpAppendGroup appends to buf the text of s from start to end, if
+// start is not negative.
+func RegexpAppendGroup(buf, s string, start, end int) string {
+	if start < 0 {
+		return buf
+	}
+	return buf + s[start:end]
+}
+
 // RegexpAppendIndex appends the match from start to end to matches.
 func RegexpAppendIndex(matches [][]int, start, end int) [][]int {
 	return append(matches, []int{start, end})
