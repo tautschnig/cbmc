@@ -10,8 +10,11 @@ unbounded array (as `--python-smt-containers` does). Neither is enabled
 by default: the regular-expression rewrite applies only under `--z3`,
 `--cvc5` or `--cvc4`, the map index only with `--go-map-index`.
 
-Solvers: MiniSat (CBMC's default), z3 4.16.0, cvc5 1.2.1. Limits: 16 GiB
-of address space, 600 to 900 s, unless stated otherwise.
+Solvers: MiniSat (CBMC's default), z3 4.16.0, cvc5 1.2.1 in sections 1.1
+to 1.7 and 2, unless stated otherwise; section 1.8 repeats the main
+measurements with the latest releases, z3 5.4.1 and cvc5 1.4.2, which
+later experiments use. Limits: 16 GiB of address space, 600 to 900 s,
+unless stated otherwise.
 
 ## 1. Regular expressions in SMT-LIB
 
@@ -337,6 +340,97 @@ Open:
   cvc5 more than 600 s. The automata's fix (iterate over byte indices,
   step where the index is the position) would apply to the conversion of
   `for range` over strings.
+
+### 1.8 Latest solvers, range loops, and building strings
+
+From here on, the experiments use the latest releases: z3 5.4.1 and
+cvc5 1.4.2 (in `~/z3-5.4.1` and `~/cvc5-1.4.2`; `~/latest-solvers.sh`
+puts them first on `PATH`). With them, and with cvc5 run with `--mbqi`
+and `--ite-simp` (`943848a437`: on 14 formulas of these experiments, a
+range over 16 nondet bytes went from more than 300 s to 0.6 s and Split
+from 49 s to 20 s; one formula got 2 times slower; `regression/cbmc`
+under `--cvc5` unchanged), the main programs of this document take (300
+s limit; the DFA programs use `--go-regexp-dfa`):
+
+| Program | MiniSat | z3 5.4.1 | cvc5 1.4.2 |
+|---|---|---|---|
+| DFA `^[a-z]+[0-9]$`, 4 bytes | 2.4 s | 9.5 s | 15 s |
+| DFA, 16 arbitrary bytes | 2.5 s | 10 s | 29 s |
+| DFA, 16 ASCII bytes | 2.5 s | 9.9 s | 18 s |
+| DFA `(?i)^go+(lang)?$\|^gopher` | 2.6 s | 18 s | 27 s |
+| `regexp-dfa2` (Find*) | 3.2 s | 22 s | 65 s |
+| `regexp-dfa3` (FindAll, ReplaceAll) | 13 s | 132 s | > 300 s |
+| `regexp-dfa4` (submatches) | 4.4 s | 24 s | 174 s |
+| Split of 3 nondet bytes | 8.1 s | 30 s | 113 s |
+| SMT-LIB rewrite, 4 ASCII bytes | (model) 50 s | 24 s | > 300 s |
+| SMT-LIB rewrite, 16 ASCII bytes | n/a | 255 s | > 300 s |
+| map, search, N = 4 | > 300 s | 9.2 s | 4.0 s |
+| map, index, N = 4 | 1.1 s | 0.8 s | 8.6 s |
+| map, index, N = 8 | 8.8 s | > 300 s | > 300 s |
+| map, index, N = 16 | 150 s | > 300 s | > 300 s |
+| strings.Split, 8 bytes | 2.4 s | 1.6 s | 25 s |
+| strings.Count, 8 bytes | 0.7 s | 0.9 s | 0.9 s |
+| strings.ReplaceAll, 8 bytes | 4.6 s | > 300 s | 24 s |
+| range, 8 bytes (after `035390813d`) | 0.2 s | 0.4 s | 0.5 s |
+| range, 16 bytes (after `035390813d`) | 0.3 s | 1.7 s | 1.0 s |
+| concatenation (section 1.7) | 0.8 s | 1.2 s | 1.7 s |
+
+Compared with the older solvers: cvc5 1.4.2 is faster on the regexp
+programs (16 arbitrary bytes 64 s to 29 s) and passes 4 more tests of
+`regression/cbmc`; z3 5.4.1 decides the formulas that 4.16.0 reported
+"unknown" for, but is slower on the map index (N = 8: 41 s with 4.16.0,
+more than 300 s with 5.4.1) and on the search of N = 4 (0.7 s to 9.2 s).
+
+Range loops (`035390813d`). A range over a string that is not a
+constant now runs over the byte indices and executes the body where a
+code point starts (as the automata do). Over 16 nondet bytes: z3 71 s to
+1.6 s, MiniSat 0.71 s to 0.28 s; cvc5 then needs `--ite-simp` (0.9 s).
+Constant strings keep the loop over code points, which needs fewer
+unwindings.
+
+Building strings of symbolic length. The minimal program appends the
+pieces between the commas of N nondet bytes to a byte slice:
+
+```go
+var buf []byte
+start := 0
+for k := 0; k < len(s); k++ {
+	if s[k] == ',' {
+		buf = append(buf, s[start:k]...)
+		buf = append(buf, ';')
+		start = k + 1
+	}
+}
+buf = append(buf, s[start:]...)
+cprover.Assert(len(buf) == len(s), "same length")
+```
+
+| Variant, N = 8 | MiniSat | z3 | cvc5 |
+|---|---|---|---|
+| gc's capacities (default) | 6.2 s | > 120 s | > 120 s |
+| no growth (`make([]byte, 0, 32)`) | 0.9 s | 0.9 s | 1.3 s |
+| `--go-compiler tinygo` | 1.1 s | 1.3 s | 4.1 s |
+| `--go-compiler any` | 3.7 s | 84 s | 2.6 s |
+| gc's capacities, sizeClass on 16 bits (`d7dc400762`) | 5.1 s | > 300 s | 15 s |
+
+(z3 at N = 6: 12 s, 4.16.0: 52 s.) So the part that turns the problem
+into a time-out is the growth of the slice with gc's capacities, not the
+copies of symbolic lengths: the capacity arithmetic alone on symbolic
+lengths takes under 2 s with every solver, but its encoding at each
+append that may grow (a size-class table of 68 comparisons, the growth
+formula, gc's stack-buffer choices) dominates the formula. MiniSat's
+per-step statistics attribute 51% of the clauses to rt.sizeClass,
+nextSliceCap and roundUpSize; with the experiment of making
+GrowCapGC twice the length (keeping the stack-buffer choices), z3 takes
+6.7 s; without the stack-buffer choices (but with GrowCapGC), z3 still
+times out and cvc5 takes 10 s. Removing the definitions of the objects'
+sizes from the formula does not change z3's time. z3 spends its time in
+the 1.5 million clauses of the bit-blasted formula (545 conflicts).
+
+Open: a cheaper exact encoding of gc's capacities for z3 (for example
+size-class tables as arrays, or computing capacities only where they
+are observed); `--go-compiler any` is an over-approximation that cvc5
+handles well but z3 does not.
 
 ## 2. Maps with an index (`--go-map-index`)
 
