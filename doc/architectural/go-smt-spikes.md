@@ -517,6 +517,52 @@ slow also without growth (preallocated: z3 119 s by default, 17 s
 without solving equalities, cvc5 3.2 s): the appends write at positions
 that depend on the bytes.
 
+### 1.10 Should `--go-regexp-dfa` be the default?
+
+Data gathered at `83d22144ad` (z3 5.4.1, cvc5 1.4.2):
+
+- Race oracle (K12 against K11): no verdict changes; the 322 harnesses
+  that are conclusive in both runs take 8,280 s instead of 8,182 s.
+- Corpus (third-party and standard-library packages): the same packages
+  convert, with the same number of sites, with and without
+  `--go-regexp-dfa`.
+- The corpus has 96 distinct regexp call sites, 65 of which match. The
+  automaton replaces 28 of the 65. The rest have a receiver that is not
+  a package variable with a constant pattern (a struct field, parameter
+  or function result: about 17), a variable assigned in `init()` or a
+  pattern built with `fmt.Sprintf` (about 9), a pattern with `\p{L}`
+  that exceeds the automaton bounds (4), or a non-constant `ReplaceAll`
+  replacement (3).
+
+For each of the 34 distinct constant patterns in the corpus, a harness
+matches a string of 4 nondeterministic bytes, then checks that
+`MatchString` agrees with `FindStringIndex`, that the location is in
+range, and asserts that there is no match (`--unwind 64`, MiniSat,
+300 s, 8 GiB):
+
+| result | DFA | model |
+| --- | --- | --- |
+| match found | 18 | 0 |
+| no match of 4 bytes, no other failure | 12 | 9 |
+| time-out | 1 (a large HTML pattern) | 13 |
+| out of memory | 0 | 5 |
+| `MustCompile` panics (`\d`, `\w`, `\S`) | 0 | 3 |
+| unicode tables unsupported (`\p{L}`) | 3 (not rewritten) | 3 |
+| unwinding assertion fails | 0 | 1 |
+
+Runs with the automaton take 3 to 5 s. All 18 matches are real: Go's
+`regexp` matches each counterexample string. Each of the 12 patterns
+without a match needs at least 5 bytes. Where the model is conclusive
+(9 patterns), it agrees with the automaton. Where the model is not, it
+says so: it times out, runs out of memory, or reports a failure
+(`MustCompile` panics, because the model does not support the tables
+behind the Perl classes, or an unsupported unicode table). The model
+found no match in any pattern.
+
+The automaton therefore decides more, faster, and has not given a wrong
+answer. Making it the default changes nothing where a call is not
+rewritten.
+
 ## 2. Maps with an index (`--go-map-index`)
 
 ### 2.1 Problem
