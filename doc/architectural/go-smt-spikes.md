@@ -650,6 +650,43 @@ Results:
   MiniSat takes 108 s and 169 s on them, while z3 as a SAT solver takes
   161 s and 164 s: the change is in MiniSat's order, not in the formula.
 
+### 1.12 Encodings of the runs (after FShell)
+
+FShell (Holzer and Tautschnig) encoded trace automata either as
+instrumented code or directly as a propositional formula, which was up
+to 700 times faster there. Most of that gain came from removing the
+monitor code at every program location. A run here is one step per rune
+in one loop, so the question was which parts of the direct encoding
+help. Measured with MiniSat:
+
+- **Fewest bits for states and groups** (unsigned, ⌈log₂ n⌉ bits rather
+  than 32): within noise everywhere (regexp-dfa3 6% fewer variables, the
+  same clauses). Not kept.
+- **The nondeterministic automaton for membership** (one Boolean per
+  kernel state, each step a disjunction, as formula ϕ of the thesis),
+  kept (`regexp_nfa.go`). On the 34 corpus patterns with `MatchString` on
+  4 and 8 bytes it gives the same times; on 32 bytes the solver takes up
+  to 2.8 times less (p33: 0.82 to 0.29 s). Patterns whose deterministic
+  automaton explodes now fit: `a[ab]{8}$` and `a[ab]{12}$` exceeded 256
+  states, and with 32 bytes they take 3 s (`regexp-nfa1`). `Find`,
+  `ReplaceAll`, `Split` and submatches keep the deterministic automata,
+  which encode leftmost-first priorities.
+- **The group of a rune through a decision diagram** over its 21 bits,
+  with shared nodes for blocks with the same intervals, rather than a
+  comparison with each of about 1,600 bounds for `\p{L}`. Kept. The
+  `\p{L}` harnesses of section 1.10 go from 19–24 s to 5.7–7.1 s; with
+  `MatchString` on 8 bytes, the formula has 40% of the variables and an
+  eighth of the clauses. `regexp-groups1` proves for every code point
+  that the automaton of `\p{Greek}` agrees with `unicode.Greek`.
+- **Automata over bytes** (as RE2), not done. On 32 bytes the run now
+  costs 0.7 s of symex and 0.15 s of solving out of 3 s; decoding the
+  runes is 0.24 s of that. About 2 s are fixed: the helper type-checks
+  the regexp model (141 files) although every call is rewritten, and the
+  converter reads 4.4 MB of JSON. Bytes would save at most about 0.5 s per
+  call, while matching Go's positions on invalid UTF-8 (a U+FFFD of width
+  1 for each byte of a truncated sequence) needs look-ahead in the
+  automaton.
+
 ## 2. Maps with an index (`--go-map-index`)
 
 ### 2.1 Problem
