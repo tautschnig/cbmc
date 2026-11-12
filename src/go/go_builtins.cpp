@@ -27,6 +27,7 @@ Author: Michael Tautschnig
 ///   (helper/runtime/rt.go), converted with the program.
 
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/c_types.h>
 #include <util/config.h>
 #include <util/expr_initializer.h>
@@ -1793,19 +1794,61 @@ struct go_alphabett
     INVARIANT(!intervals.empty(), "the intervals cover all runes");
   }
 
-  /// The group of \p rune (the last interval needs no test).
+  /// The group of \p rune, a code point (at most 0x10FFFF): a decision
+  /// diagram over its 21 bits, from the highest, whose nodes for blocks of
+  /// runes with the same intervals (relative to the block) are shared.
+  /// Classes such as \pL have about 1,600 intervals; comparing the rune
+  /// with each bound costs several times more in symex and in the solver.
   exprt group_of(const exprt &rune, const typet &type) const
   {
-    exprt result = from_integer(intervals.back().group, type);
-    for(std::size_t k = intervals.size() - 1; k-- > 0;)
+    const std::size_t width = 21;
+    const exprt bits = typecast_exprt{rune, unsignedbv_typet{width}};
+    // The last interval extends to the end of the 21 bits.
+    const mp_integer top = power(2, width) - 1;
+    const auto hi = [&](std::size_t k)
+    { return k + 1 == intervals.size() ? top : intervals[k].hi; };
+    std::map<std::string, exprt> shared;
+    // The group in the block of the 2^(bit + 1) runes from base, whose
+    // first interval is at or after first.
+    std::function<exprt(std::size_t, const mp_integer &, std::size_t)> node =
+      [&](std::size_t bit, const mp_integer &base, std::size_t first) -> exprt
     {
-      result = if_exprt{
-        binary_relation_exprt{
-          rune, ID_le, from_integer(intervals[k].hi, rune.type())},
-        from_integer(intervals[k].group, type),
-        result};
-    }
-    return result;
+      const mp_integer end = base + power(2, bit + 1) - 1;
+      std::size_t k = first;
+      while(hi(k) < base)
+        ++k;
+      if(hi(k) >= end)
+        return from_integer(intervals[k].group, type);
+      std::string key = std::to_string(bit) + ":";
+      for(std::size_t j = k; j < intervals.size(); ++j)
+      {
+        key += integer2string(std::max(intervals[j].lo, base) - base) + "," +
+               std::to_string(intervals[j].group) + ";";
+        if(hi(j) >= end)
+          break;
+      }
+      const auto found = shared.find(key);
+      if(found != shared.end())
+        return found->second;
+      // The halves; for bit 0, the two runes.
+      const auto half = [&](const mp_integer &from) -> exprt
+      {
+        if(bit > 0)
+          return node(bit - 1, from, k);
+        std::size_t j = k;
+        while(hi(j) < from)
+          ++j;
+        return from_integer(intervals[j].group, type);
+      };
+      const exprt low = half(base);
+      const exprt high = half(base + power(2, bit));
+      const exprt result =
+        low == high ? low
+                    : exprt{if_exprt{extractbit_exprt{bits, bit}, high, low}};
+      shared.emplace(std::move(key), result);
+      return result;
+    };
+    return node(width - 1, 0, 0);
   }
 
   /// Per state, the value \p value gives for the transition of the state

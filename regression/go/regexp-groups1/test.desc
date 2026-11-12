@@ -1,0 +1,11 @@
+CORE
+main.go
+--unwind 64
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ automaton agrees with the table: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A rune of each range of the table, and of none, through the group lookup.
