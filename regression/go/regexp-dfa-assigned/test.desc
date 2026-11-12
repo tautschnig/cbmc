@@ -1,0 +1,17 @@
+CORE
+main.go
+--unwind 10
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ nil with n == 0: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ a digit: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ no number: FAILURE$
+^\[go::main\.main\.assertion\.4\] line \d+ set if not nil: SUCCESS$
+^\[go::main\.main\.nil-dereference\.3\] line 43 runtime error: invalid memory address or nil pointer dereference: FAILURE$
+^\*\* 2 of \d+ failed
+--
+^warning: ignoring
+--
+The helper rewrites the calls of Digits and lazy, whose receivers the
+converter checks for nil, and replaces the regexp.MustCompile of Digits
+(all of whose uses are rewritten) by new(regexp.Regexp).

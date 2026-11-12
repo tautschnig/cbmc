@@ -13,15 +13,26 @@ import (
 	"strings"
 )
 
-// regexpOps records the variables whose value is always
-// regexp.MustCompile(P) for a constant P: those declared with that
-// initialiser that are never assigned and whose address is never taken.
+// regexpOps records the variables whose value is always nil or
+// regexp.MustCompile(P), for one constant P: those declared with that
+// initialiser or without one, all of whose assignments assign that, and
+// whose address is never taken.
 type regexpOps struct {
 	patterns map[*types.Var]string
-	inits    map[*types.Var]*ast.CallExpr // their initialisers
-	// The initialisers regexp.MustCompile(P) of variables all of whose uses
-	// are rewritten (see dropUnused): the variable is then nil.
+	inits    map[*types.Var][]*ast.CallExpr // the calls they are assigned
+	// The variables that may be nil where they are used: those at package
+	// level (an initialiser may use them before theirs runs, through a
+	// call that go/types does not order by, e.g., of an interface's
+	// method) and those not declared with regexp.MustCompile(P). Their
+	// rewritten calls check them (see regexpCall).
+	guarded map[*types.Var]bool
+	// The calls regexp.MustCompile(P) assigned to variables all of whose
+	// uses are rewritten (see dropUnusedRegexps): the variable is then
+	// new(regexp.Regexp) instead, which is not nil.
 	dropped map[*ast.CallExpr]bool
+	// The left-hand sides of the assignments of those calls, which are not
+	// uses (see dropUnusedRegexps).
+	targets map[*ast.Ident]bool
 }
 
 // mustCompilePattern returns P if x is a call regexp.MustCompile(P) with a
@@ -54,17 +65,22 @@ func mustCompilePattern(info *types.Info, x ast.Expr) (string, bool) {
 // newRegexpOps finds the variables of files (see regexpOps).
 func newRegexpOps(info *types.Info, files []*ast.File) *regexpOps {
 	r := &regexpOps{patterns: map[*types.Var]string{},
-		inits: map[*types.Var]*ast.CallExpr{}, dropped: map[*ast.CallExpr]bool{}}
+		inits: map[*types.Var][]*ast.CallExpr{}, guarded: map[*types.Var]bool{},
+		dropped: map[*ast.CallExpr]bool{}, targets: map[*ast.Ident]bool{}}
 	disqualified := map[*types.Var]bool{}
-	define := func(id *ast.Ident, value ast.Expr) {
-		v, ok := info.Defs[id].(*types.Var)
-		if !ok {
+	declared := map[*types.Var]bool{}    // by a var declaration or :=
+	initialised := map[*types.Var]bool{} // with regexp.MustCompile(P)
+	// assign records that v is assigned value (in its declaration if
+	// define).
+	assign := func(v *types.Var, value ast.Expr, define bool) {
+		p, ok := mustCompilePattern(info, value)
+		if q, seen := r.patterns[v]; !ok || (seen && q != p) {
+			disqualified[v] = true
 			return
 		}
-		if p, ok := mustCompilePattern(info, value); ok {
-			r.patterns[v] = p
-			r.inits[v] = ast.Unparen(value).(*ast.CallExpr)
-		}
+		r.patterns[v] = p
+		r.inits[v] = append(r.inits[v], ast.Unparen(value).(*ast.CallExpr))
+		initialised[v] = initialised[v] || define
 	}
 	use := func(x ast.Expr) {
 		if id, ok := ast.Unparen(x).(*ast.Ident); ok {
@@ -77,21 +93,34 @@ func newRegexpOps(info *types.Info, files []*ast.File) *regexpOps {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.ValueSpec:
-				if len(n.Names) == len(n.Values) {
-					for i, id := range n.Names {
-						define(id, n.Values[i])
+				for i, id := range n.Names {
+					v, ok := info.Defs[id].(*types.Var)
+					if !ok {
+						continue
+					}
+					switch {
+					case len(n.Values) == 0:
+						declared[v] = true // nil, unless assigned
+					case len(n.Values) == len(n.Names):
+						declared[v] = true
+						assign(v, n.Values[i], true)
 					}
 				}
 			case *ast.AssignStmt:
 				for i, lhs := range n.Lhs {
 					id, ok := lhs.(*ast.Ident)
-					if ok && n.Tok == token.DEFINE && info.Defs[id] != nil {
-						if len(n.Lhs) == len(n.Rhs) {
-							define(id, n.Rhs[i])
-						}
+					if !ok || (n.Tok != token.ASSIGN && n.Tok != token.DEFINE) ||
+						len(n.Lhs) != len(n.Rhs) {
+						use(lhs)
 						continue
 					}
-					use(lhs)
+					if v, ok := info.Defs[id].(*types.Var); ok {
+						declared[v] = true
+						assign(v, n.Rhs[i], true)
+					} else if v, ok := info.Uses[id].(*types.Var); ok {
+						assign(v, n.Rhs[i], false)
+						r.targets[id] = true
+					}
 				}
 			case *ast.IncDecStmt:
 				use(n.X)
@@ -113,10 +142,17 @@ func newRegexpOps(info *types.Info, files []*ast.File) *regexpOps {
 		})
 	}
 	for v := range r.patterns {
-		// Exported package-level variables may be assigned elsewhere.
-		if disqualified[v] || (v.Exported() && v.Parent() == v.Pkg().Scope()) {
+		// files are those of all packages from source (see loader.addFile),
+		// which are the only ones that can assign the variables of those
+		// packages: the others (from export data) are of the standard
+		// library. Parameters and results are assigned by calls.
+		packageLevel := v.Parent() == v.Pkg().Scope()
+		if disqualified[v] || !declared[v] {
 			delete(r.patterns, v)
+			delete(r.inits, v)
+			continue
 		}
+		r.guarded[v] = packageLevel || !initialised[v]
 	}
 	return r
 }
@@ -151,6 +187,7 @@ type regexpRewrite struct {
 	subject   int
 	only      int // if not 0, the number of the call's arguments passed
 	receiver  *types.Var
+	guarded   bool // whether the receiver may be nil (see regexpOps)
 }
 
 // rewriteOf returns how c is rewritten, if it is: the methods
@@ -183,6 +220,7 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 		}
 		if id, ok := ast.Unparen(sel.X).(*ast.Ident); ok {
 			rw.receiver, _ = e.info.Uses[id].(*types.Var)
+			rw.guarded = r.guarded[rw.receiver]
 		}
 	} else {
 		if len(c.Args) != 2 {
@@ -329,6 +367,11 @@ func (e *encoder) regexpCall(c *ast.CallExpr, out map[string]any) {
 		return
 	}
 	pos := out["_p"]
+	if rw.guarded {
+		// The converter evaluates the receiver and panics where the method
+		// would for nil (go_convertert::convert_regexp_dfa).
+		out["_recv"] = out["Fun"].(map[string]any)["X"]
+	}
 	out["Fun"] = map[string]any{"_k": "Ident", "_p": pos,
 		"Name": intrinsic.Name(), "_obj": e.objID(intrinsic),
 		"_t": e.typ(intrinsic.Type())}
@@ -349,11 +392,12 @@ func (e *encoder) regexpCall(c *ast.CallExpr, out map[string]any) {
 	out["Args"] = append(args, rest...)
 }
 
-// dropUnusedRegexps records the initialisers regexp.MustCompile(P) of the
-// variables of regexpOps all of whose uses are receivers of rewritten
+// dropUnusedRegexps records the calls regexp.MustCompile(P) assigned to
+// the variables of regexpOps all of whose uses are receivers of rewritten
 // calls (see rewriteOf): with a constant P that compiles, MustCompile has
-// no effect other than its result, so the variable can be nil instead,
-// which saves executing regexp's compiler symbolically.
+// no effect other than its result, so the variable can be another
+// Regexp that is not nil instead, which saves executing regexp's compiler
+// symbolically.
 func (e *encoder) dropUnusedRegexps(files []*ast.File) {
 	r := e.regexps
 	uses := map[*types.Var]int{}
@@ -362,7 +406,7 @@ func (e *encoder) dropUnusedRegexps(files []*ast.File) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.Ident:
-				if v, ok := e.info.Uses[n].(*types.Var); ok {
+				if v, ok := e.info.Uses[n].(*types.Var); ok && !r.targets[n] {
 					uses[v]++
 				}
 			case *ast.CallExpr:
@@ -373,20 +417,31 @@ func (e *encoder) dropUnusedRegexps(files []*ast.File) {
 			return true
 		})
 	}
-	for v, init := range r.inits {
-		if _, ok := r.patterns[v]; ok && uses[v] == rewritten[v] {
-			r.dropped[init] = true
+	for v, calls := range r.inits {
+		if uses[v] == rewritten[v] {
+			for _, c := range calls {
+				r.dropped[c] = true
+			}
 		}
 	}
 }
 
-// droppedRegexp encodes a dropped initialiser (see dropUnusedRegexps) as
-// nil.
+// droppedRegexp encodes a dropped call (see dropUnusedRegexps) as
+// new(regexp.Regexp): rewritten calls whose receiver may be nil check it.
 func (e *encoder) droppedRegexp(c *ast.CallExpr) any {
-	out := map[string]any{"_k": "Ident", "Name": "nil",
-		"_obj": e.objID(types.Universe.Lookup("nil"))}
+	pointer := e.info.Types[c].Type
+	regexpType := pointer.(*types.Pointer).Elem()
+	out := map[string]any{"_k": "CallExpr", "_t": e.typ(pointer),
+		"Fun": map[string]any{"_k": "Ident", "Name": "new",
+			"_obj": e.objID(types.Universe.Lookup("new"))},
+		"Args": []any{map[string]any{"_k": "Ident", "Name": "Regexp",
+			"_obj": e.objID(regexpType.(*types.Named).Obj()),
+			"_t":   e.typ(regexpType), "_tx": true}}}
 	if p := e.fset.Position(c.Pos()); p.IsValid() {
-		out["_p"] = []int{e.fileIdx[p.Filename], p.Line, p.Column}
+		pos := []int{e.fileIdx[p.Filename], p.Line, p.Column}
+		out["_p"] = pos
+		out["Fun"].(map[string]any)["_p"] = pos
+		out["Args"].([]any)[0].(map[string]any)["_p"] = pos
 	}
 	return out
 }

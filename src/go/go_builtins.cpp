@@ -2046,6 +2046,17 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     for(const auto &text : texts)
       automata.emplace_back(text);
   }
+  // A receiver that may be nil (helper/regexp_rewrite.go, regexpOps) is
+  // evaluated before the arguments (Go1.27 §Calls).
+  const irept &receiver_node = go_field(call, "_recv");
+  exprt receiver = nil_exprt{};
+  if(receiver_node.is_not_nil())
+  {
+    receiver = convert_expr(receiver_node);
+    if(receiver.is_nil())
+      return nil_exprt{};
+    PRECONDITION(receiver.type().id() == ID_pointer);
+  }
   exprt::operandst operands;
   for(std::size_t i = first; i < args.size(); ++i)
   {
@@ -2057,8 +2068,34 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     return nil_exprt{};
 
   code_blockt prefix;
+  if(receiver.is_not_nil())
+    receiver = evaluate_once(receiver, location, prefix);
   for(auto &operand : operands)
     operand = evaluate_once(operand, location, prefix);
+  if(receiver.is_not_nil())
+  {
+    // The methods of a nil *regexp.Regexp panic, except that FindAll,
+    // FindAllIndex, FindAllString, FindAllStringIndex and Split return nil
+    // for n == 0, as for any receiver; helper/regexp_rewrite_test.go checks
+    // that against package regexp.
+    exprt not_nil = notequal_exprt{
+      receiver, null_pointer_exprt{to_pointer_type(receiver.type())}};
+    if(
+      callee == "cprover/rt.RegexpFindAllIndexDFA" ||
+      callee == "cprover/rt.RegexpFindAllStringDFA" ||
+      callee == "cprover/rt.RegexpFindAllBytesDFA" ||
+      callee == "cprover/rt.RegexpSplitDFA")
+    {
+      const exprt &n = operands.back();
+      not_nil = or_exprt{not_nil, equal_exprt{n, from_integer(0, n.type())}};
+    }
+    add_panic(
+      prefix,
+      not_nil,
+      "nil-dereference",
+      "runtime error: invalid memory address or nil pointer dereference",
+      location);
+  }
   const exprt &subject = operands.front();
   // A []byte as a string with the same bytes (not copied: the runs only
   // read them).
