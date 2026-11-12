@@ -1550,7 +1550,8 @@ func main() {
 		real: map[string]*types.Package{}, failed: &failed}
 	enc.loader = ld
 	conf.Importer = &helperImporter{fset: fset, sizes: sizes,
-		std: importer.ForCompiler(fset, "gc", nil), loader: ld}
+		std: importer.ForCompiler(fset, "gc",
+			(&exportLookup{files: map[string]string{}}).lookup), loader: ld}
 	mainPkg := ld.check(files[0].Name.Name, append([]*ast.File(nil), files...))
 	if failed {
 		os.Exit(3)
