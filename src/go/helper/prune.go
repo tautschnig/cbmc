@@ -16,10 +16,17 @@ import "strings"
 // cprover/rt (whose functions the front-end calls by name). Methods are
 // reached by name through interfaces (see below), or all of them with
 // keepMethods (when the program calls methods through reflect, which names
-// none). A function is
-// reachable if a reachable declaration or initialiser refers to its object
-// id (in "_obj", "_impl" or a selection's "obj"), which covers calls,
-// function values, and the helper's rewrites (instances, models, Errorf).
+// none). A function is reachable if a reachable declaration or initialiser
+// refers to its object id (in "_obj", "_impl" or a selection's "obj"),
+// which covers calls, function values, and the helper's rewrites
+// (instances, models, Errorf).
+//
+// The initialisers of the variables of other packages than the program's
+// and the runtime's are roots only if their values may have effects (see
+// effectFree) or if something reachable refers to the variables. The
+// others are removed from packages: most are tables of the models (math's,
+// regexp/syntax's), whose initialisation costs symbolic execution, and the
+// variables keep their zero values, which nothing reads.
 func prune(asts []any, packages []any, types []any, mainPkg string,
 	objects map[string]any, keepMethods bool) {
 	funcs := map[string]map[string]any{}
@@ -79,14 +86,6 @@ func prune(asts []any, packages []any, types []any, mainPkg string,
 		}
 		walk(n)
 	}
-	work = append(work, roots...)
-	for _, p := range packages {
-		pkg, _ := p.(map[string]any)
-		inits, _ := pkg["init_order"].([]any)
-		for _, i := range inits {
-			refer(i)
-		}
-	}
 	// A method of an interface that the program refers to (calls, or takes
 	// as a method value) may be called through any interface value whose
 	// dynamic type has a method of that name: all methods of that name are
@@ -94,26 +93,91 @@ func prune(asts []any, packages []any, types []any, mainPkg string,
 	// here (e.g., of a type without a model). A reference to a declared
 	// method is a static call (or value) of that method only.
 	names := map[string]bool{}
-	for len(work) > 0 {
-		id := work[len(work)-1]
-		work = work[:len(work)-1]
-		if reached[id] {
-			continue
-		}
-		reached[id] = true
-		decl, declared := funcs[id]
-		if declared {
-			refer(decl)
-		}
-		if entry, ok := objects[id].(map[string]any); ok && !declared &&
-			entry["kind"] == "func" && entry["method"] == true {
-			name, _ := entry["name"].(string)
-			if !names[name] {
-				names[name] = true
-				work = append(work, methodsByName[name]...)
+	reach := func() {
+		for len(work) > 0 {
+			id := work[len(work)-1]
+			work = work[:len(work)-1]
+			if reached[id] {
+				continue
+			}
+			reached[id] = true
+			decl, declared := funcs[id]
+			if declared {
+				refer(decl)
+			}
+			if entry, ok := objects[id].(map[string]any); ok && !declared &&
+				entry["kind"] == "func" && entry["method"] == true {
+				name, _ := entry["name"].(string)
+				if !names[name] {
+					names[name] = true
+					work = append(work, methodsByName[name]...)
+				}
 			}
 		}
 	}
+
+	// The initialisers: those that are roots now, the others once
+	// something reachable refers to one of their variables.
+	type initialiser struct {
+		init map[string]any
+		lhs  []string
+	}
+	var pending []initialiser
+	work = append(work, roots...)
+	for _, p := range packages {
+		pkg, _ := p.(map[string]any)
+		path, _ := pkg["path"].(string)
+		inits, _ := pkg["init_order"].([]any)
+		for _, i := range inits {
+			init, _ := i.(map[string]any)
+			if path == mainPkg || path == runtimePath ||
+				!effectFree(init["rhs"], objects, types) {
+				refer(init)
+				continue
+			}
+			lhs, _ := init["lhs"].([]string)
+			pending = append(pending, initialiser{init, lhs})
+		}
+	}
+	for {
+		reach()
+		var rest []initialiser
+		for _, i := range pending {
+			used := false
+			for _, l := range i.lhs {
+				used = used || reached[l]
+			}
+			if used {
+				refer(i.init)
+			} else {
+				rest = append(rest, i)
+			}
+		}
+		if len(rest) == len(pending) {
+			break
+		}
+		pending = rest
+	}
+	// The initialisers left, by their first variable.
+	unused := map[string]bool{}
+	for _, i := range pending {
+		unused[i.lhs[0]] = true
+	}
+	for _, p := range packages {
+		pkg, _ := p.(map[string]any)
+		inits, _ := pkg["init_order"].([]any)
+		kept := []any{}
+		for _, i := range inits {
+			init, _ := i.(map[string]any)
+			lhs, _ := init["lhs"].([]string)
+			if len(lhs) > 0 && unused[lhs[0]] {
+				continue
+			}
+			kept = append(kept, i)
+		}
+		pkg["init_order"] = kept
+	}
+
 	for _, a := range asts {
 		file, _ := a.(map[string]any)
 		decls, ok := file["Decls"].([]any)
@@ -133,4 +197,94 @@ func prune(asts []any, packages []any, types []any, mainPkg string,
 		}
 		file["Decls"] = kept
 	}
+}
+
+// effectFree reports whether evaluating the encoded expression n has no
+// effects, not even a panic: constants, composite literals of such
+// (allocated with &), references to variables, functions and types,
+// qualified identifiers, function literals (which are not called),
+// conversions other than to arrays (which panic if the length of a slice
+// differs), and calls of errors.New (whose model allocates the error).
+func effectFree(n any, objects map[string]any, types []any) bool {
+	x, ok := n.(map[string]any)
+	if !ok {
+		return n == nil
+	}
+	if _, constant := x["_cv"]; constant || x["_tx"] == true {
+		return true
+	}
+	all := func(field string) bool {
+		list, _ := x[field].([]any)
+		for _, e := range list {
+			if !effectFree(e, objects, types) {
+				return false
+			}
+		}
+		return true
+	}
+	switch x["_k"] {
+	case "Ident", "FuncLit", "BasicLit":
+		return true
+	case "ParenExpr":
+		return effectFree(x["X"], objects, types)
+	case "KeyValueExpr":
+		return effectFree(x["Key"], objects, types) &&
+			effectFree(x["Value"], objects, types)
+	case "CompositeLit":
+		// Constant tables are encoded as values (_cvals, constantArray).
+		return all("Elts")
+	case "UnaryExpr":
+		lit, _ := x["X"].(map[string]any)
+		return x["Op"] == "&" && lit != nil && lit["_k"] == "CompositeLit" &&
+			effectFree(lit, objects, types)
+	case "CallExpr":
+		args, _ := x["Args"].([]any)
+		fun, _ := x["Fun"].(map[string]any)
+		if fun == nil || len(args) != 1 || x["Ellipsis"] != nil ||
+			!effectFree(args[0], objects, types) {
+			return false
+		}
+		if fun["_tx"] == true {
+			return !arrayType(x["_t"], types, true)
+		}
+		if sel, ok := fun["Sel"].(map[string]any); ok {
+			return sel["_obj"] == "cprover/std/errors.New"
+		}
+		return false
+	case "SelectorExpr":
+		// A qualified identifier (a selection of a field may dereference
+		// nil).
+		pkg, _ := x["X"].(map[string]any)
+		if pkg == nil || pkg["_k"] != "Ident" {
+			return false
+		}
+		id, _ := pkg["_obj"].(string)
+		entry, _ := objects[id].(map[string]any)
+		return entry != nil && entry["kind"] == "package"
+	}
+	return false
+}
+
+// arrayType reports whether the type with index t (of an encoded node's
+// "_t") is an array type, or, with pointer, a pointer to one, or not known.
+func arrayType(t any, types []any, pointer bool) bool {
+	index, ok := t.(int)
+	if f, isFloat := t.(float64); isFloat {
+		index, ok = int(f), true
+	}
+	if !ok || index < 0 || index >= len(types) {
+		return true
+	}
+	entry, _ := types[index].(map[string]any)
+	switch entry["k"] {
+	case "named":
+		return arrayType(entry["under"], types, pointer)
+	case "array":
+		return true
+	case "pointer":
+		return pointer && arrayType(entry["elem"], types, false)
+	case nil:
+		return true
+	}
+	return false
 }
