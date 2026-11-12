@@ -638,6 +638,17 @@ Results:
   The other 31 have the same verdicts and times as before.
 - **Corpus:** the same packages convert, with the same 9,341 and 6,739
   sites.
+- **Race oracle** (K13, at `de834485fd`/`c655d2feeb`; no case uses
+  regexp; the initialisation order and the converter changed): one
+  verdict changes. `TestRaceMapBigKeyDelete` goes from race in 389 s to a
+  time-out at 600 s, and stays one when re-run alone. On the 309
+  harnesses that are conclusive in both runs, the time goes from 6,480 s
+  to 6,693 s, with the big-map cases varying both ways (for example,
+  `TestRaceMapVariable2` drops from 589 to 385 s). In
+  `TestRaceMapBigValAccess1` (121 s to 172 s), the two builds produce
+  CNFs of the same size whose variables are numbered differently.
+  MiniSat takes 108 s and 169 s on them, while z3 as a SAT solver takes
+  161 s and 164 s: the change is in MiniSat's order, not in the formula.
 
 ## 2. Maps with an index (`--go-map-index`)
 
