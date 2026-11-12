@@ -1,8 +1,10 @@
-// Export data of the standard library for the gc importer, found with one
-// `go list -export -deps` per package that the program imports directly
-// (and that an earlier listing did not cover), rather than the importer's
-// own `go list -export` per package: each run of the go command costs
-// about 45 ms, and the regexp model alone needs about 20 packages.
+// Export data of the standard library for the gc importer, found with
+// `go list -export -deps`, rather than the importer's own `go list -export`
+// per package: each run of the go command costs about 45 ms, and the
+// regexp model alone needs about 20 packages. The first run lists the
+// package asked for and the modelled packages (see modelledPackages),
+// whose models import further packages, with their dependencies (about 90
+// packages, in about 60 ms); later runs, those that this did not cover.
 
 package main
 
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"go/build"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,15 +23,28 @@ import (
 // exportLookup maps import paths of the standard library to their export
 // data files, filled by list.
 type exportLookup struct {
-	files map[string]string
+	files  map[string]string
+	listed bool // whether the first run, with the modelled packages, was
 }
 
 // lookup opens the export data of path (see importer.Lookup).
 func (e *exportLookup) lookup(path string) (io.ReadCloser, error) {
 	file, ok := e.files[path]
 	if !ok {
-		if err := e.list(path); err != nil {
-			return nil, err
+		paths := []string{path}
+		if !e.listed {
+			e.listed = true
+			paths = append(paths, modelledPackages()...)
+		}
+		// A modelled package that does not exist for the target makes go
+		// list fail; then only path.
+		if err := e.list(paths...); err != nil {
+			if len(paths) == 1 {
+				return nil, err
+			}
+			if err := e.list(path); err != nil {
+				return nil, err
+			}
 		}
 		file = e.files[path]
 	}
@@ -38,13 +54,15 @@ func (e *exportLookup) lookup(path string) (io.ReadCloser, error) {
 	return os.Open(file)
 }
 
-// list records the export data files of path and of its dependencies, as
-// the gc importer's own lookup runs the go command: in GOROOT, so that no
-// module applies.
-func (e *exportLookup) list(path string) error {
+// list records the export data files of paths and of their dependencies,
+// as the gc importer's own lookup runs the go command: in GOROOT, so that
+// no module applies.
+func (e *exportLookup) list(paths ...string) error {
 	goroot := build.Default.GOROOT
-	cmd := exec.Command(filepath.Join(goroot, "bin", "go"), "list", "-export",
-		"-deps", "-f", "{{.ImportPath}}\t{{.Export}}", path)
+	args := []string{"list", "-export", "-deps", "-f",
+		"{{.ImportPath}}\t{{.Export}}"}
+	cmd := exec.Command(filepath.Join(goroot, "bin", "go"),
+		append(args, paths...)...)
 	cmd.Dir = goroot
 	cmd.Env = append(os.Environ(), "PWD="+goroot, "GOROOT="+goroot)
 	var stderr bytes.Buffer
@@ -61,8 +79,34 @@ func (e *exportLookup) list(path string) error {
 			e.files[p] = file
 		}
 	}
-	if _, ok := e.files[path]; !ok {
-		e.files[path] = "" // not reported: no export data
+	for _, path := range paths {
+		if _, ok := e.files[path]; !ok {
+			e.files[path] = "" // not reported: no export data
+		}
 	}
 	return nil
+}
+
+// modelledPackages is the standard-library packages with models: their
+// source (sourceModels) or a directory of models (modelFS).
+func modelledPackages() []string {
+	seen := map[string]bool{}
+	var paths []string
+	add := func(path string) {
+		if !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	for path := range sourceModels {
+		add(path)
+	}
+	fs.WalkDir(modelFS, "models", func(name string, d fs.DirEntry,
+		err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(name, ".go") {
+			add(strings.TrimPrefix(filepath.Dir(name), "models/"))
+		}
+		return nil
+	})
+	return paths
 }
