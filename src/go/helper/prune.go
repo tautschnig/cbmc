@@ -27,6 +27,10 @@ import "strings"
 // others are removed from packages: most are tables of the models (math's,
 // regexp/syntax's), whose initialisation costs symbolic execution, and the
 // variables keep their zero values, which nothing reads.
+//
+// Last, the values of package-level variable declarations (which the
+// front-end reads from packages instead) and the objects that nothing
+// left refers to are removed (see dropUnreferenced).
 func prune(asts []any, packages []any, types []any, mainPkg string,
 	objects map[string]any, keepMethods bool) {
 	funcs := map[string]map[string]any{}
@@ -196,6 +200,58 @@ func prune(asts []any, packages []any, types []any, mainPkg string,
 			kept = append(kept, d)
 		}
 		file["Decls"] = kept
+	}
+	dropUnreferenced(asts, packages, types, objects)
+}
+
+// dropUnreferenced removes the values of the package-level variable
+// declarations of asts, and the objects that neither asts, packages nor
+// types refer to (in "_obj", "_impl" or "obj"), except those of the
+// runtime package, which the front-end also looks up by name.
+func dropUnreferenced(asts []any, packages []any, types []any,
+	objects map[string]any) {
+	for _, a := range asts {
+		file, _ := a.(map[string]any)
+		decls, _ := file["Decls"].([]any)
+		for _, d := range decls {
+			decl, _ := d.(map[string]any)
+			if decl["_k"] != "GenDecl" || decl["Tok"] != "var" {
+				continue
+			}
+			specs, _ := decl["Specs"].([]any)
+			for _, s := range specs {
+				if spec, ok := s.(map[string]any); ok {
+					delete(spec, "Values")
+				}
+			}
+		}
+	}
+	used := map[string]bool{}
+	var walk func(n any)
+	walk = func(n any) {
+		switch x := n.(type) {
+		case map[string]any:
+			for _, k := range []string{"_obj", "_impl", "obj"} {
+				if id, ok := x[k].(string); ok {
+					used[id] = true
+				}
+			}
+			for _, v := range x {
+				walk(v)
+			}
+		case []any:
+			for _, v := range x {
+				walk(v)
+			}
+		}
+	}
+	walk(asts)
+	walk(packages)
+	walk(types)
+	for id := range objects {
+		if !used[id] && !strings.HasPrefix(id, runtimePath+".") {
+			delete(objects, id)
+		}
 	}
 }
 
