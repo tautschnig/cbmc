@@ -30,9 +30,9 @@ public:
 
   bool parse() override;
 
-  void push(const jsont &x)
+  void push(jsont x)
   {
-    stack.push(x);
+    stack.push(std::move(x));
   }
 
   void pop(jsont &dest)

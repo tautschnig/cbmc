@@ -16,7 +16,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "message.h"
 
 #include <filesystem>
-#include <iosfwd>
+#include <istream>
 #include <limits>
 #include <string>
 #include <vector>
@@ -25,8 +25,6 @@ class parsert
 {
 public:
   std::istream *in;
-
-  std::string this_line, last_line;
 
   std::vector<exprt> stack;
 
@@ -43,19 +41,20 @@ public:
 
   // The following are for the benefit of the scanner
 
+  /// The next character of the input, as in->read(&ch, 1), but from the
+  /// stream's buffer directly: scanners read their input this way, one
+  /// character at a time, and the sentry of read costs more than the read.
   bool read(char &ch)
   {
-    if(!in->read(&ch, 1))
+    if(!in->good())
       return false;
-
-    if(ch=='\n')
+    const auto c = in->rdbuf()->sbumpc();
+    if(c == std::char_traits<char>::eof())
     {
-      last_line.swap(this_line);
-      this_line.clear();
+      in->setstate(std::ios::eofbit | std::ios::failbit);
+      return false;
     }
-    else
-      this_line+=ch;
-
+    ch = std::char_traits<char>::to_char_type(c);
     return true;
   }
 
