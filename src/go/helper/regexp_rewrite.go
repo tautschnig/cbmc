@@ -14,7 +14,8 @@ import (
 )
 
 // regexpOps records the variables whose value is always nil or
-// regexp.MustCompile(P), for one constant P: those declared with that
+// regexp.MustCompile(P), for one pattern P that the helper knows (see
+// knownStrings): those declared with that
 // initialiser or without one, all of whose assignments assign that, and
 // whose address is never taken.
 type regexpOps struct {
@@ -33,11 +34,13 @@ type regexpOps struct {
 	// The left-hand sides of the assignments of those calls, which are not
 	// uses (see dropUnusedRegexps).
 	targets map[*ast.Ident]bool
+	known   *knownStrings
 }
 
 // mustCompilePattern returns P if x is a call regexp.MustCompile(P) with a
-// constant P that compiles.
-func mustCompilePattern(info *types.Info, x ast.Expr) (string, bool) {
+// known P (see knownStrings) that compiles.
+func (r *regexpOps) mustCompilePattern(info *types.Info, x ast.Expr) (string,
+	bool) {
 	c, ok := ast.Unparen(x).(*ast.CallExpr)
 	if !ok || len(c.Args) != 1 || c.Ellipsis.IsValid() {
 		return "", false
@@ -51,11 +54,10 @@ func mustCompilePattern(info *types.Info, x ast.Expr) (string, bool) {
 		f.Name() != "MustCompile" {
 		return "", false
 	}
-	tv, ok := info.Types[c.Args[0]]
-	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+	p, ok := r.known.value(c.Args[0])
+	if !ok {
 		return "", false
 	}
-	p := constant.StringVal(tv.Value)
 	if _, err := regexp.Compile(p); err != nil {
 		return "", false // MustCompile panics, which the model shows
 	}
@@ -66,14 +68,15 @@ func mustCompilePattern(info *types.Info, x ast.Expr) (string, bool) {
 func newRegexpOps(info *types.Info, files []*ast.File) *regexpOps {
 	r := &regexpOps{patterns: map[*types.Var]string{},
 		inits: map[*types.Var][]*ast.CallExpr{}, guarded: map[*types.Var]bool{},
-		dropped: map[*ast.CallExpr]bool{}, targets: map[*ast.Ident]bool{}}
+		dropped: map[*ast.CallExpr]bool{}, targets: map[*ast.Ident]bool{},
+		known: newKnownStrings(info, files)}
 	disqualified := map[*types.Var]bool{}
 	declared := map[*types.Var]bool{}    // by a var declaration or :=
 	initialised := map[*types.Var]bool{} // with regexp.MustCompile(P)
 	// assign records that v is assigned value (in its declaration if
 	// define).
 	assign := func(v *types.Var, value ast.Expr, define bool) {
-		p, ok := mustCompilePattern(info, value)
+		p, ok := r.mustCompilePattern(info, value)
 		if q, seen := r.patterns[v]; !ok || (seen && q != p) {
 			disqualified[v] = true
 			return
@@ -161,7 +164,7 @@ func newRegexpOps(info *types.Info, files []*ast.File) *regexpOps {
 // regexp.MustCompile(P) (see regexpOps).
 func (r *regexpOps) receiverPattern(info *types.Info, x ast.Expr) (string,
 	bool) {
-	if p, ok := mustCompilePattern(info, x); ok {
+	if p, ok := r.mustCompilePattern(info, x); ok {
 		return p, true
 	}
 	id, ok := ast.Unparen(x).(*ast.Ident)
@@ -226,11 +229,9 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 		if len(c.Args) != 2 {
 			return regexpRewrite{}, false
 		}
-		tv, ok := e.info.Types[c.Args[0]]
-		if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		if pattern, ok = r.known.value(c.Args[0]); !ok {
 			return regexpRewrite{}, false
 		}
-		pattern = constant.StringVal(tv.Value)
 		if _, err := regexp.Compile(pattern); err != nil {
 			return regexpRewrite{}, false // the error is the model's
 		}

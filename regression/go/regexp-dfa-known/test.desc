@@ -1,0 +1,14 @@
+CORE
+main.go
+--unwind 10
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ no constraint: FAILURE$
+^\[go::main\.main\.assertion\.2\] line \d+ no anchor: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ v1: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line \d+ no version: SUCCESS$
+^\*\* 1 of \d+ failed
+--
+^warning: ignoring
+--
+The helper rewrites all four calls; e.g. "=1  " matches the constraint.
