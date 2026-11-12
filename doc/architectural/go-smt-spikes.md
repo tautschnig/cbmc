@@ -575,6 +575,70 @@ still nil (fixed in "initialise models before the packages that import
 them"). With the fix, the model verifies 2 of the 3 patterns in 5 to 6 s
 and runs out of memory on the third (`^([-+]?\d*)(\.\d*)?$`).
 
+### 1.11 More calls rewritten
+
+The calls the automata did not replace (section 1.10), and what now
+replaces them:
+
+- **Variables assigned rather than declared with `MustCompile(P)`**, in
+  `init()` or lazily (`sync.Once`): Masterminds/semver, go-humanize. A
+  variable qualifies if it is declared and every assignment assigns
+  `regexp.MustCompile(P)` with the same pattern. Such a variable may be
+  nil where it is used: before `init()`, or in an initialiser that runs
+  first. So may a package-level variable declared with `MustCompile`, if
+  an initialiser uses it through a call that go/types does not order
+  initialisation by (an interface's method). For those receivers, the
+  converter evaluates the receiver before the arguments and panics as
+  the method does on nil. That is always, except that `FindAll`,
+  `FindAllIndex`, `FindAllString`, `FindAllStringIndex` and `Split`
+  return nil for `n == 0` (`regexp_rewrite_test.go` checks this against
+  package regexp). A dropped `MustCompile` becomes `new(regexp.Regexp)`
+  rather than nil. Exported variables now qualify too: the helper sees
+  every package that can assign them.
+- **Patterns built from pieces** (`regexp_known.go`). These are
+  concatenations, conversions, and `fmt.Sprintf` of known strings and
+  `int` constants. A known string is a constant, or a string variable
+  declared with a known initialiser and never assigned otherwise, whose
+  address is never taken. Masterminds/semver's
+  `fmt.Sprintf(..., ops, cvRegex)` with a local `ops` is one, and so is
+  blackfriday's `"..." + urlRe` with a package-level `urlRe`. A
+  package-level variable is known only where its initialisation has
+  happened: in initialisers that refer to it, in `init()`, and in other
+  packages. In other functions it is not known, because an initialiser
+  could call them first.
+- **`ReplaceAll` replacements** that are `[]byte` literals of constants
+  (`[]byte{}` in blackfriday) or known strings.
+- **`\p{L}` classes** exceeded the bound of 4,096 transitions, because
+  each state had about 1,600 intervals. A step now finds the rune's
+  group once (runes on which every state behaves the same), then each
+  state's transition on the group. The transition of most groups is the
+  default, and only the other groups are tested. go-cmp's identifier
+  patterns now have 1,623 to 1,641 (intervals plus exceptions). xpathPart
+  in x/text has 4,308 (tagged). Other patterns have about the same size
+  as before.
+
+Results:
+
+- **Call sites:** 39 of the 69 regexp call sites in the corpus are now
+  rewritten (28 before). The other 30 are:
+  - dynamic receivers: struct fields, parameters, function results;
+    gorilla/mux alone has 13;
+  - methods that the automata do not cover (`String`, `NumSubexp`,
+    `LiteralPrefix`);
+  - a pattern built by iterating over a map (go-humanize);
+  - `strings.Join` of a slice (hashicorp/go-version);
+  - three calls with a known pattern:
+    - semver's `constraintRangeRegex.FindAllStringSubmatch`, whose
+      tagged automaton has size 149,592 (the bound is 50,000);
+    - blackfriday's `htmlTagRe.ReplaceAll`, whose reversed automaton
+      (which finds where a match starts) has more than 256 states;
+    - a replacement in a `[]byte` variable (html/template).
+- **Harnesses of section 1.10:** the three `\p{L}` patterns are now
+  decided in 18 to 24 s (each found match confirmed with Go's regexp).
+  The other 31 have the same verdicts and times as before.
+- **Corpus:** the same packages convert, with the same 9,341 and 6,739
+  sites.
+
 ## 2. Maps with an index (`--go-map-index`)
 
 ### 2.1 Problem
