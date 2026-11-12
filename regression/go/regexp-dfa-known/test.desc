@@ -7,8 +7,11 @@ main.go
 ^\[go::main\.main\.assertion\.2\] line \d+ no anchor: SUCCESS$
 ^\[go::main\.main\.assertion\.3\] line \d+ v1: SUCCESS$
 ^\[go::main\.main\.assertion\.4\] line \d+ no version: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line \d+ empty: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line \d+ template literal: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line \d+ known template: SUCCESS$
 ^\*\* 1 of \d+ failed
 --
 ^warning: ignoring
 --
-The helper rewrites all four calls; e.g. "=1  " matches the constraint.
+The helper rewrites all calls of regexp; e.g. "=1  " matches the constraint.

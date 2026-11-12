@@ -250,9 +250,9 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 			rw.intrinsic = "RegexpMatchDFAErr"
 		}
 	case method && (f.Name() == "ReplaceAllString" || f.Name() == "ReplaceAll"):
-		// regexp expands $ in the replacement: known only if it is constant
-		// (a string constant, or a conversion of one to []byte).
-		template, ok := constantText(e.info, c.Args[1])
+		// regexp expands $ in the replacement: known only if the helper
+		// knows the replacement (see knownText).
+		template, ok := r.knownText(e.info, c.Args[1])
 		if !ok {
 			return regexpRewrite{}, false
 		}
@@ -335,21 +335,46 @@ var taggedIntrinsics = map[string]string{
 	"FindAllSubmatch":            "RegexpFindAllSubmatchBytesDFA",
 }
 
-// constantText is the value of x if it is a string constant or a
-// conversion of one to []byte.
-func constantText(info *types.Info, x ast.Expr) (string, bool) {
-	if c, ok := ast.Unparen(x).(*ast.CallExpr); ok && len(c.Args) == 1 {
+// knownText is the value of x if it is a string that the helper knows
+// (see knownStrings), a conversion of one to []byte, or a []byte literal
+// whose elements are constants (in order, without indices).
+func (r *regexpOps) knownText(info *types.Info, x ast.Expr) (string, bool) {
+	x = ast.Unparen(x)
+	if c, ok := x.(*ast.CallExpr); ok && len(c.Args) == 1 {
 		if tv, ok := info.Types[c.Fun]; ok && tv.IsType() {
 			if _, ok := tv.Type.Underlying().(*types.Slice); ok {
 				x = c.Args[0]
+				if !isStringType(info.Types[x].Type) {
+					return "", false // e.g., []byte(runes)
+				}
 			}
 		}
 	}
-	tv, ok := info.Types[x]
-	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+	lit, ok := x.(*ast.CompositeLit)
+	if !ok {
+		return r.known.value(x)
+	}
+	slice, ok := info.Types[lit].Type.Underlying().(*types.Slice)
+	if !ok {
 		return "", false
 	}
-	return constant.StringVal(tv.Value), true
+	if b, ok := slice.Elem().Underlying().(*types.Basic); !ok ||
+		b.Kind() != types.Uint8 {
+		return "", false
+	}
+	var text []byte
+	for _, elt := range lit.Elts {
+		tv := info.Types[elt]
+		if _, keyed := elt.(*ast.KeyValueExpr); keyed || tv.Value == nil {
+			return "", false
+		}
+		b, exact := constant.Uint64Val(constant.ToInt(tv.Value))
+		if !exact || b > 0xff {
+			return "", false
+		}
+		text = append(text, byte(b))
+	}
+	return string(text), true
 }
 
 // regexpCall rewrites the call c, encoded as out, if rewriteOf says so:
