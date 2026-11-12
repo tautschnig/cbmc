@@ -1009,8 +1009,19 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   of 54 s. Signatures (25,000 entries for `x/text`'s pipeline, 87.5 MB
   of JSON) are still not shared. The helper prunes the functions and
   methods that the program cannot reach (`prune.go`; a method is
-  reachable if reachable code names any method of its name, or all with
-  calls through reflect; `--go-keep-unreachable` keeps them). A program
+  reachable if it is called statically, or if reachable code names a
+  method of an interface (or of a type without a model) of its name, or
+  all with calls through reflect; `--go-keep-unreachable` keeps them),
+  the initialisers of variables of other packages than the program's
+  that nothing reachable reads and whose evaluation has no effects (most
+  are the models' tables), and the objects that nothing left refers to.
+  It finds the standard library's export data with one `go list
+  -export -deps` over the modelled packages rather than one `go list`
+  per imported package (about 45 ms each). A program whose regexp calls
+  are all rewritten took 2.6 s and takes 0.93 s now (helper 0.49 s,
+  2.4 MB of JSON loaded in 0.19 s, 3,400 steps instead of 11,800); the
+  race oracle's 277 fast harnesses (under 30 s) take 1,676 s instead of
+  2,788 s, with the same verdicts. A program
   that imports `strconv` takes 0.8 s (helper 0.35 s, 1.4 MB of JSON
   loaded in 0.15 s, symex 0.2 s), one that calls `reflect.TypeOf` 1.1 s
   (helper 0.5 s, 1.9 MB loaded in 0.17 s, symex 0.3 s, 15,000 steps,
