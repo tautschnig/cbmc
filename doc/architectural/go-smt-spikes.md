@@ -531,8 +531,8 @@ Data gathered at `83d22144ad` (z3 5.4.1, cvc5 1.4.2):
 - Corpus (third-party and standard-library packages): the same packages
   convert, with the same number of sites, with and without
   `--go-regexp-dfa`.
-- The corpus has 96 distinct regexp call sites, 65 of which match. The
-  automaton replaces 28 of the 65. The rest have a receiver that is not
+- The corpus has 96 distinct regexp call sites, 63 of which match
+  (recounted in section 1.11). The automaton replaces 28 of the 63. The rest have a receiver that is not
   a package variable with a constant pattern (a struct field, parameter
   or function result: about 17), a variable assigned in `init()` or a
   pattern built with `fmt.Sprintf` (about 9), a pattern with `\p{L}`
@@ -619,14 +619,14 @@ replaces them:
 
 Results:
 
-- **Call sites:** 39 of the 69 regexp call sites in the corpus are now
-  rewritten (28 before). The other 30 are:
-  - dynamic receivers: struct fields, parameters, function results;
-    gorilla/mux alone has 13;
-  - methods that the automata do not cover (`String`, `NumSubexp`,
-    `LiteralPrefix`);
+- **Call sites:** 39 of the 63 matching calls in the corpus (of `Match`,
+  `Find`, `ReplaceAll` and `Split` methods and functions) are now
+  rewritten (28 before). The other 24 are:
+  - 19 with dynamic receivers: struct fields, parameters, function
+    results (gorilla/mux alone has 9; hashicorp/go-version's
+    lazily built pattern uses `strings.Join` of a slice);
   - a pattern built by iterating over a map (go-humanize);
-  - `strings.Join` of a slice (hashicorp/go-version);
+  - a replacement that a function computes (x/text);
   - three calls with a known pattern:
     - semver's `constraintRangeRegex.FindAllStringSubmatch`, whose
       tagged automaton has size 149,592 (the bound is 50,000);
