@@ -573,9 +573,9 @@ private:
     const typet &type,
     const source_locationt &location);
   exprt convert_append(const irept &call);
-  /// A call of rt.RegexpMatchDFA, RegexpMatchDFAErr, RegexpFindIndexDFA
-  /// or RegexpFindStringDFA, which the helper emits by default
-  /// (helper/regexp_dfa.go).
+  /// A call of one of the runtime's intrinsics for regexp (rt.RegexpMatchNFA,
+  /// RegexpFindIndexDFA and others), which the helper emits by default
+  /// (helper/regexp_rewrite.go).
   exprt convert_regexp_dfa(const irept &call);
   /// Add to \p grow the choice of the capacity of the array that append
   /// allocates for \p length elements of a slice of type \p slice_type

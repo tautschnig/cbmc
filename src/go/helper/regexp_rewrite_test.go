@@ -20,8 +20,8 @@ var nilZeroIntrinsics = map[string]bool{
 // it panics for a nil receiver: always, except for those of
 // nilZeroIntrinsics if n == 0.
 func TestNilReceiver(t *testing.T) {
-	methods := map[string]string{"MatchString": "RegexpMatchDFA",
-		"Match": "RegexpMatchDFA", "ReplaceAllString": "RegexpReplaceAllDFA",
+	methods := map[string]string{"MatchString": "RegexpMatchNFA",
+		"Match": "RegexpMatchNFA", "ReplaceAllString": "RegexpReplaceAllDFA",
 		"ReplaceAll": "RegexpReplaceAllBytesDFA"}
 	for m, intrinsic := range findIntrinsics {
 		methods[m] = intrinsic

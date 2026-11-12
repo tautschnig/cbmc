@@ -1,0 +1,16 @@
+CORE
+main.go
+--unwind 24
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ the 13th rune from the end is a: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ a match: FAILURE$
+^\[go::main\.main\.assertion\.3\] line \d+ match at the end: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line \d+ function form: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line \d+ function form, a match: SUCCESS$
+^\*\* 1 of \d+ failed
+--
+^warning: ignoring
+--
+The helper rewrites both calls into rt.RegexpMatchNFA (and NFAErr), which
+the converter runs with a Boolean per state.

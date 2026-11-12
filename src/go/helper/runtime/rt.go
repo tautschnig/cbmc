@@ -286,16 +286,17 @@ func Float32bits(f float32) uint32
 // Float32frombits returns the float32 with representation b.
 func Float32frombits(b uint32) float32
 
-// RegexpMatchDFA reports whether the deterministic automaton dfa, a
-// constant (helper/regexp_dfa.go, encodeDFA), accepts the runes of s: the
-// helper's translation of X.MatchString(s) with -regexp-dfa. The converter
-// generates the run (go_convertert::convert_regexp_dfa).
-func RegexpMatchDFA(dfa, s string) bool
+// RegexpMatchNFA reports whether the runes of s contain a match of the
+// nondeterministic automaton nfa, a constant (helper/regexp_nfa.go,
+// encodeNFA): the helper's translation of X.MatchString(s) with
+// -regexp-dfa. The converter generates the run
+// (go_convertert::convert_regexp_dfa).
+func RegexpMatchNFA(nfa, s string) bool
 
-// RegexpMatchDFAErr is RegexpMatchDFA with a nil error, for the functions
+// RegexpMatchNFAErr is RegexpMatchNFA with a nil error, for the functions
 // regexp.MatchString and regexp.Match; the subject may also be a []byte
 // (also for the other RegexpMatch and RegexpFind intrinsics).
-func RegexpMatchDFAErr(dfa, s string) (bool, error)
+func RegexpMatchNFAErr(nfa, s string) (bool, error)
 
 // RegexpFindIndexDFA is the leftmost-first match of s as FindStringIndex
 // (and FindIndex) return it, found by the automata forward and backward

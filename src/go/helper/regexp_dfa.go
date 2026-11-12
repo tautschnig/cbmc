@@ -2,14 +2,14 @@
 // automata over runes (flag -regexp-dfa), for every back end. For the calls
 // that regexpCall rewrites (see regexp_rewrite.go), the helper builds automata
 // from the pattern and replaces the call by one of the runtime's
-// intrinsics (rt.RegexpMatchDFA and others) with the automata's encoding
+// intrinsics (rt.RegexpFindIndexDFA and others) with the automata's encoding
 // (see encodeDFA). The converter runs them on the runes of the subject as
 // `for range` decodes them, which are those that package regexp matches
 // (invalid UTF-8 as U+FFFD): exact for all subjects
 // (go_convertert::convert_regexp_dfa).
 //
-// Membership (MatchString, Match) uses the automaton of the strings that
-// contain a match. Positions (FindStringIndex, FindString, FindIndex)
+// Membership (MatchString, Match) runs the nondeterministic automaton
+// instead (regexp_nfa.go). Positions (FindStringIndex, FindString, FindIndex)
 // follow RE2: a forward automaton over ordered sets of threads, whose
 // order is the priority of package regexp's leftmost-first semantics,
 // finds where the match ends; an automaton of the reversed pattern, run
@@ -342,20 +342,6 @@ func parsePattern(pattern string) (*syntax.Regexp, bool) {
 	return re.Simplify(), true
 }
 
-// searchDFA returns the automaton of the strings that contain a match of
-// pattern (regexp.MatchString), if it is within the bounds.
-func searchDFA(pattern string) (*dfa, bool) {
-	re, ok := parsePattern(pattern)
-	if !ok {
-		return nil, false
-	}
-	a, start, ok := buildNFA(re, true)
-	if !ok {
-		return nil, false
-	}
-	return a.determinise(start, false, true)
-}
-
 // findDFAs returns the forward automaton whose last match position is
 // where the leftmost-first match of pattern ends, and the automaton of
 // the reversed pattern, anchored, whose last match position (run
@@ -369,7 +355,7 @@ func findDFAs(pattern string) (*dfa, *dfa, bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	forward, ok := a.determinise(start, true, false)
+	forward, ok := a.determinise(start, true)
 	if !ok {
 		return nil, nil, false
 	}
@@ -377,7 +363,7 @@ func findDFAs(pattern string) (*dfa, *dfa, bool) {
 	if !ok {
 		return nil, nil, false
 	}
-	backward, ok := r.determinise(rstart, false, false)
+	backward, ok := r.determinise(rstart, false)
 	return forward, backward, ok
 }
 
@@ -404,10 +390,8 @@ func buildNFA(re *syntax.Regexp, unanchored bool) (*nfa, int, bool) {
 }
 
 // determinise builds the automaton of runs from start. With ordered,
-// threads are ordered (leftmost-first priorities); with absorbing, the
-// first match accepts the rest of the text (a state of no threads that
-// matches everywhere).
-func (a *nfa) determinise(start int, ordered, absorbing bool) (*dfa, bool) {
+// threads are ordered (leftmost-first priorities).
+func (a *nfa) determinise(start int, ordered bool) (*dfa, bool) {
 	// The classes the assertions distinguish: a class stands for all that
 	// they do not distinguish from it (fewer states and intervals).
 	var line, word bool
@@ -457,7 +441,6 @@ func (a *nfa) determinise(start int, ordered, absorbing bool) (*dfa, bool) {
 	index := map[key]int{}
 	var kernels [][]int
 	var befores []int
-	const accepting = -1 // the kernel of the absorbing state
 	add := func(kernel []int, before int) int {
 		var b strings.Builder
 		for _, s := range kernel {
@@ -465,9 +448,6 @@ func (a *nfa) determinise(start int, ordered, absorbing bool) (*dfa, bool) {
 			b.WriteByte(',')
 		}
 		k := key{b.String(), norm(before)}
-		if len(kernel) == 1 && kernel[0] == accepting {
-			k.before = 0
-		}
 		if q, ok := index[k]; ok {
 			return q
 		}
@@ -484,29 +464,17 @@ func (a *nfa) determinise(start int, ordered, absorbing bool) (*dfa, bool) {
 			return nil, false
 		}
 		kernel, before := kernels[q], befores[q]
-		isAccepting := len(kernel) == 1 && kernel[0] == accepting
 		var atEnd [classes]bool
 		for c := 0; c < classes; c++ {
-			atEnd[c] = isAccepting
-			if !isAccepting {
-				_, atEnd[c] = a.closure(kernel, before, norm(c), ordered)
-			}
+			_, atEnd[c] = a.closure(kernel, before, norm(c), ordered)
 		}
 		d.atEnd = append(d.atEnd, atEnd)
 		row := make([]int, len(d.bounds))
 		matched := make([]bool, len(d.bounds))
 		for k, lo := range d.bounds {
-			if isAccepting {
-				row[k], matched[k] = q, true
-				continue
-			}
 			after := norm(runeClass(lo))
 			list, match := a.closure(kernel, before, after, ordered)
 			matched[k] = match
-			if absorbing && match {
-				row[k] = add([]int{accepting}, 0)
-				continue
-			}
 			var targets []int
 			for _, s := range list {
 				ranges := a.states[s].ranges

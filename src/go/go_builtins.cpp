@@ -2041,6 +2041,64 @@ struct go_tdfat
     return result;
   }
 };
+
+/// A nondeterministic automaton of helper/regexp_nfa.go, as encodeNFA
+/// encodes it.
+struct go_nfat
+{
+  std::size_t kernels = 0;
+  std::size_t variant[go_dfat::classes][go_dfat::classes];
+  go_alphabett alphabet;
+  struct edget
+  {
+    std::size_t next;
+    std::vector<std::size_t> groups;
+  };
+  std::vector<edget> edges;
+  struct closuret
+  {
+    bool match;
+    std::vector<std::size_t> edges;
+  };
+  /// By variant, by kernel.
+  std::vector<std::vector<closuret>> variants;
+
+  explicit go_nfat(const std::string &text)
+  {
+    std::istringstream in{text};
+    std::size_t edge_count = 0, variant_count = 0;
+    in >> kernels >> edge_count >> variant_count;
+    for(auto &row : variant)
+      for(auto &v : row)
+        in >> v;
+    alphabet.read(in);
+    edges.resize(edge_count);
+    for(auto &e : edges)
+    {
+      std::size_t n = 0;
+      in >> e.next >> n;
+      e.groups.resize(n);
+      for(auto &g : e.groups)
+        in >> g;
+    }
+    variants.resize(variant_count);
+    for(auto &rows : variants)
+    {
+      rows.resize(kernels);
+      for(auto &row : rows)
+      {
+        int match = 0;
+        std::size_t n = 0;
+        in >> match >> n;
+        row.match = match != 0;
+        row.edges.resize(n);
+        for(auto &e : row.edges)
+          in >> e;
+      }
+    }
+    INVARIANT(!in.fail(), "the helper encodes the automaton");
+  }
+};
 } // namespace
 
 exprt go_convertert::convert_regexp_dfa(const irept &call)
@@ -2061,9 +2119,10 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     has_prefix(id2string(callee), "cprover/rt.RegexpSubmatch") ||
     has_prefix(id2string(callee), "cprover/rt.RegexpFindAllSubmatch") ||
     has_prefix(id2string(callee), "cprover/rt.RegexpReplaceAllTemplate");
+  const bool membership = callee == "cprover/rt.RegexpMatchNFA" ||
+                          callee == "cprover/rt.RegexpMatchNFAErr";
   const std::size_t first =
-    callee == "cprover/rt.RegexpMatchDFA" ||
-        callee == "cprover/rt.RegexpMatchDFAErr" ||
+    membership ||
         (tagged &&
          !has_prefix(id2string(callee), "cprover/rt.RegexpReplaceAllTemplate"))
       ? 1
@@ -2079,7 +2138,7 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     texts.push_back(std::move(text));
   }
   std::vector<go_dfat> automata;
-  if(!tagged)
+  if(!tagged && !membership)
   {
     for(const auto &text : texts)
       automata.emplace_back(text);
@@ -2264,22 +2323,112 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     return state;
   };
 
-  if(
-    callee == "cprover/rt.RegexpMatchDFA" ||
-    callee == "cprover/rt.RegexpMatchDFAErr")
+  if(membership)
   {
-    PRECONDITION(automata.size() == 1);
-    const go_dfat &dfa = automata.front();
-    const symbol_exprt state = run(
-      dfa,
-      from_integer(dfa.initial[0], state_type),
-      zero,
-      length,
-      true,
-      nullptr,
-      prefix);
-    const exprt matched = dfa.stops(state, from_integer(0, class_type));
-    if(callee == "cprover/rt.RegexpMatchDFA")
+    // The run of the nondeterministic automaton, a Boolean per kernel
+    // (helper/regexp_nfa.go, nfaRun.matchRun): a step is the formula of
+    // the propositional encoding of automata in FShell (Holzer and
+    // Tautschnig), with no determinisation.
+    const go_nfat nfa{texts.front()};
+    std::vector<symbol_exprt> active;
+    for(std::size_t k = 0; k < nfa.kernels; ++k)
+    {
+      active.push_back(new_temporary(bool_typet{}, location, prefix));
+      prefix.add(code_frontend_assignt{
+        active.back(), k == 0 ? exprt{true_exprt{}} : exprt{false_exprt{}}});
+    }
+    const symbol_exprt before = new_temporary(class_type, location, prefix);
+    prefix.add(code_frontend_assignt{before, from_integer(0, class_type)});
+    const symbol_exprt matched = new_temporary(bool_typet{}, location, prefix);
+    prefix.add(code_frontend_assignt{matched, false_exprt{}});
+    // The closure of the active kernels between runes of the classes
+    // before and after: the edges reached, and whether the match is.
+    const auto closure =
+      [&](const exprt &after, code_blockt &dest, std::vector<exprt> &reached)
+    {
+      std::vector<exprt::operandst> to_edge(nfa.edges.size());
+      exprt::operandst to_match;
+      for(std::size_t v = 0; v < nfa.variants.size(); ++v)
+      {
+        exprt::operandst pairs;
+        for(std::size_t b = 0; b < go_dfat::classes; ++b)
+          for(std::size_t a = 0; a < go_dfat::classes; ++a)
+            if(nfa.variant[b][a] == v)
+              pairs.push_back(and_exprt{
+                equal_exprt{before, from_integer(b, class_type)},
+                equal_exprt{after, from_integer(a, class_type)}});
+        exprt in_variant = nfa.variants.size() == 1
+                             ? exprt{true_exprt{}}
+                             : disjunction(std::move(pairs));
+        if(nfa.variants.size() > 1)
+        {
+          const symbol_exprt flag = new_temporary(bool_typet{}, location, dest);
+          dest.add(code_frontend_assignt{flag, simplify_expr(in_variant, ns)});
+          in_variant = flag;
+        }
+        for(std::size_t k = 0; k < nfa.kernels; ++k)
+        {
+          const auto &row = nfa.variants[v][k];
+          const exprt from = nfa.variants.size() == 1
+                               ? exprt{active[k]}
+                               : exprt{and_exprt{in_variant, active[k]}};
+          if(row.match)
+            to_match.push_back(from);
+          for(std::size_t e : row.edges)
+            to_edge[e].push_back(from);
+        }
+      }
+      for(auto &ops : to_edge)
+      {
+        const symbol_exprt r = new_temporary(bool_typet{}, location, dest);
+        dest.add(code_frontend_assignt{r, disjunction(std::move(ops))});
+        reached.push_back(r);
+      }
+      dest.add(code_frontend_assignt{
+        matched, or_exprt{matched, disjunction(std::move(to_match))}});
+    };
+    const symbol_exprt position = new_temporary(int_type, location, prefix);
+    prefix.add(code_frontend_assignt{position, zero});
+    const symbol_exprt count = new_temporary(int_type, location, prefix);
+    code_blockt body;
+    const auto rune_size = decode(count, true, body);
+    const symbol_exprt after = new_temporary(class_type, location, body);
+    body.add(code_frontend_assignt{after, class_of(rune_size.first)});
+    const symbol_exprt group = new_temporary(state_type, location, body);
+    body.add(code_frontend_assignt{
+      group,
+      simplify_expr(nfa.alphabet.group_of(rune_size.first, state_type), ns)});
+    std::vector<exprt> reached;
+    closure(after, body, reached);
+    std::vector<exprt::operandst> to_kernel(nfa.kernels);
+    for(std::size_t e = 0; e < nfa.edges.size(); ++e)
+    {
+      exprt::operandst takes;
+      for(std::size_t g : nfa.edges[e].groups)
+        takes.push_back(equal_exprt{group, from_integer(g, state_type)});
+      to_kernel[nfa.edges[e].next].push_back(
+        and_exprt{reached[e], disjunction(std::move(takes))});
+    }
+    for(std::size_t k = 0; k < nfa.kernels; ++k)
+      body.add(
+        code_frontend_assignt{active[k], disjunction(std::move(to_kernel[k]))});
+    body.add(code_frontend_assignt{before, after});
+    body.add(
+      code_frontend_assignt{position, plus_exprt{position, rune_size.second}});
+    code_blockt step;
+    step.add(code_frontend_assignt{
+      count, plus_exprt{count, from_integer(1, count.type())}});
+    code_fort loop{
+      code_frontend_assignt{count, zero},
+      binary_relation_exprt{count, ID_lt, length},
+      side_effect_expr_statement_expressiont{
+        std::move(step), empty_typet{}, location},
+      code_ifthenelset{equal_exprt{count, position}, std::move(body)}};
+    loop.add_source_location() = location;
+    prefix.add(std::move(loop));
+    std::vector<exprt> at_end;
+    closure(from_integer(0, class_type), prefix, at_end);
+    if(callee == "cprover/rt.RegexpMatchNFA")
     {
       return with_prefix(
         typecast_exprt::conditional_cast(matched, type), prefix, location);

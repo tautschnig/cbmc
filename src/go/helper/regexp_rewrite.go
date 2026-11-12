@@ -241,13 +241,13 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 	switch {
 	case method && (f.Name() == "MatchString" || f.Name() == "Match"),
 		!method && (f.Name() == "MatchString" || f.Name() == "Match"):
-		d, ok := searchDFA(pattern)
+		n, ok := searchNFA(pattern)
 		if !ok {
 			return regexpRewrite{}, false
 		}
-		rw.intrinsic, rw.texts = "RegexpMatchDFA", []string{encodeDFA(d)}
+		rw.intrinsic, rw.texts = "RegexpMatchNFA", []string{encodeNFA(n)}
 		if !method {
-			rw.intrinsic = "RegexpMatchDFAErr"
+			rw.intrinsic = "RegexpMatchNFAErr"
 		}
 	case method && (f.Name() == "ReplaceAllString" || f.Name() == "ReplaceAll"):
 		// regexp expands $ in the replacement: known only if the helper

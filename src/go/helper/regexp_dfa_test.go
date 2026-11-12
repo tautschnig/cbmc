@@ -29,15 +29,6 @@ func classAfter(s string, i int) int {
 	return runeClass(r)
 }
 
-// matchRun is a run of a membership automaton.
-func matchRun(d *dfa, s string) bool {
-	q := d.initial[classBoundary]
-	for _, r := range s {
-		q, _ = d.step(q, r)
-	}
-	return d.atEnd[q][classBoundary]
-}
-
 // findAt is the leftmost-first match of s that starts at pos or later.
 func findAt(forward, backward *dfa, s string, pos int) (int, int) {
 	end := -1
@@ -168,7 +159,7 @@ func TestRegexpDFA(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	for _, p := range dfaPatterns {
 		re := regexp.MustCompile(p)
-		d, ok := searchDFA(p)
+		member, ok := searchNFA(p)
 		forward, backward, ok2 := findDFAs(p)
 		if !ok || !ok2 {
 			t.Errorf("%q: no automata", p)
@@ -176,7 +167,7 @@ func TestRegexpDFA(t *testing.T) {
 		}
 		for n := 0; n < 3000; n++ {
 			s := randomSubject(rng)
-			if got, want := matchRun(d, s), re.MatchString(s); got != want {
+			if got, want := member.matchRun(s), re.MatchString(s); got != want {
 				t.Errorf("%q MatchString(%q): %v, want %v", p, s, got, want)
 				break
 			}
