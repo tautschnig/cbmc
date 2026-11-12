@@ -14,6 +14,7 @@
 package main
 
 import (
+	"fmt"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -23,8 +24,8 @@ import (
 	"unicode/utf8"
 )
 
-// maxTaggedSize bounds the expressions of a tagged automaton's run: the
-// number of registers (slots times tags) times the transitions.
+// maxTaggedSize bounds the expressions of a tagged automaton's run's step
+// (see tdfa.size).
 const maxTaggedSize = 50000
 
 // action is where a slot's (or a match's) registers come from: the
@@ -44,7 +45,8 @@ type tdfa struct {
 	slots   [][][]action // the target's registers
 	atEnd   []action     // the match at the end of the text
 	initial [classes]int
-	width   int // the most slots of a state
+	width   int      // the most slots of a state
+	groups  alphabet // of next, matched and slots (see alphabet)
 }
 
 // thread is a state with rune edges reached by a closure, with the action
@@ -208,51 +210,34 @@ func taggedDFA(pattern string) (*tdfa, bool) {
 		d.matched = append(d.matched, matched)
 		d.slots = append(d.slots, slots)
 	}
-	return d, d.width*d.tags*d.transitions() <= maxTaggedSize
-}
-
-// ttransition is a maximal interval of runes with the same transition.
-type ttransition struct {
-	lo, hi  rune
-	target  int
-	matched action
-	slots   []action
-}
-
-func (d *tdfa) ranges(q int) []ttransition {
-	var result []ttransition
-	for k, lo := range d.bounds {
-		hi := rune(unicode.MaxRune)
-		if k+1 < len(d.bounds) {
-			hi = d.bounds[k+1] - 1
+	d.groups = newAlphabet(d.bounds, func(k int) string {
+		var b strings.Builder
+		for q := range d.next {
+			fmt.Fprint(&b, d.next[q][k], d.matched[q][k], d.slots[q][k], ";")
 		}
-		t := ttransition{lo, hi, d.next[q][k], d.matched[q][k], d.slots[q][k]}
-		if n := len(result); n > 0 && result[n-1].target == t.target &&
-			result[n-1].matched == t.matched &&
-			slices.Equal(result[n-1].slots, t.slots) {
-			result[n-1].hi = hi
-			continue
-		}
-		result = append(result, t)
-	}
-	return result
+		return b.String()
+	})
+	return d, d.size() <= maxTaggedSize
 }
 
-func (d *tdfa) transitions() int {
-	n := 0
-	for q := range d.next {
-		n += len(d.ranges(q))
-	}
-	return n
+// size is that of a step of a run of d: finding the group of the rune,
+// then, for each register (slots times tags), for the match's registers
+// (tags) and for the state, its value by state (see alphabet.exceptions).
+func (d *tdfa) size() int {
+	values := d.width*d.tags + d.tags + 1
+	return len(d.groups.intervals) + values*d.groups.exceptions(len(d.next),
+		func(q, k int) string {
+			return fmt.Sprint(d.next[q][k], d.matched[q][k], d.slots[q][k])
+		})
 }
 
 // encodeTagged is the text the converter reads (decimal numbers separated
 // by spaces): the number of states, of tags and of slots (the most of a
-// state), the initial states by class, then for each state the action of
-// its match at the end of the text (source slot, -1 for none, and tags),
-// its number of transitions and the transitions as lo hi target, the
-// action of the match before the rune, the number of slots of the target
-// and their actions.
+// state), the initial states by class, the alphabet (see alphabet.encode),
+// then for each state the action of its match at the end of the text
+// (source slot, -1 for none, and tags) and its transitions by group as
+// target, the action of the match before the rune, the number of slots of
+// the target and their actions.
 func encodeTagged(d *tdfa) string {
 	fields := []string{strconv.Itoa(len(d.next)), strconv.Itoa(d.tags),
 		strconv.Itoa(d.width)}
@@ -263,16 +248,14 @@ func encodeTagged(d *tdfa) string {
 		fields = append(fields, strconv.Itoa(a.src),
 			strconv.FormatUint(a.set, 10))
 	}
+	fields = d.groups.encode(fields)
 	for q := range d.next {
 		act(d.atEnd[q])
-		rs := d.ranges(q)
-		fields = append(fields, strconv.Itoa(len(rs)))
-		for _, t := range rs {
-			fields = append(fields, strconv.Itoa(int(t.lo)),
-				strconv.Itoa(int(t.hi)), strconv.Itoa(t.target))
-			act(t.matched)
-			fields = append(fields, strconv.Itoa(len(t.slots)))
-			for _, s := range t.slots {
+		for _, k := range d.groups.first {
+			fields = append(fields, strconv.Itoa(d.next[q][k]))
+			act(d.matched[q][k])
+			fields = append(fields, strconv.Itoa(len(d.slots[q][k])))
+			for _, s := range d.slots[q][k] {
 				act(s)
 			}
 		}

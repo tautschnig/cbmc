@@ -30,24 +30,19 @@ func taggedAt(d *tdfa, s string, pos int) []int {
 	q := d.initial[classBefore(s, pos)]
 	for i := pos; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
-		var t ttransition
-		for _, u := range d.ranges(q) {
-			if u.lo <= r && r <= u.hi {
-				t = u
-				break
-			}
-		}
-		if t.matched.src >= 0 {
-			best = apply(t.matched, i)
+		// As the converter finds it: through the group of r.
+		k := d.groups.first[d.groups.groupOf(r)]
+		if m := d.matched[q][k]; m.src >= 0 {
+			best = apply(m, i)
 		}
 		next := make([][]int, d.width)
 		for j := range next {
 			next[j] = slices.Repeat([]int{-1}, d.tags)
 		}
-		for j, a := range t.slots {
+		for j, a := range d.slots[q][k] {
 			next[j] = apply(a, i)
 		}
-		regs, q = next, t.target
+		regs, q = next, d.next[q][k]
 		i += size
 	}
 	if d.atEnd[q].src >= 0 {
@@ -126,7 +121,8 @@ var taggedPatterns = []string{
 	`(a+)(b+)?`, `(a|ab)(c|bcd)(d*)`, `((a)|b)+`, `(a*)+`, `(a*)*b`,
 	`(?P<x>a)(?P<y>b?)`, `(a)|(b)`, `x(a*?)(a*)`, `(\b\w+)\s(\w+)`,
 	`(?m)^(\w+)$`, `(a)(b)?(c)?`, `()`, `(a{1,2})(a{1,2}?)`, `(é|\xff)+`,
-	`^(a?)*$`, `(.)(.)`,
+	`^(a?)*$`, `(.)(.)`, `(\pL+)(?:\[@(\pL+)='([\w-]+)'\])?`,
+	`([_\p{L}][_\p{L}\p{N}]*)$`,
 }
 
 var templates = []string{`[$1|$2]`, `$0$0`, `${1}x`, `$1x`, `$$`, `$`,

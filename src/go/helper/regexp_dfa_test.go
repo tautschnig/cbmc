@@ -144,11 +144,15 @@ var dfaPatterns = []string{
 	`a*?b`, `(a+)(b+)?`, `(^|x)a`, `a($|b)`, `[ab]{1,3}?a`, `b*$`,
 	`(?U)a+`, `(a|b)*?b`, `ab|a`, `a|ab`, `\bab`, `a\b`, `\Ba`, `\b`,
 	`(?m)^a`, `(?m)a$`, `(?m)^$`, `(?m)^\w+$`, `\w+\b`, `\B`, `(?m)$`,
+	// Classes of many intervals (see alphabet), as in go-cmp.
+	`^(\p{L}|_)(\p{L}|\p{N}|_)*$`, `[_\p{L}][_\p{L}\p{N}]*$`,
+	`^[_\p{L}][_\p{L}\p{N}]*(\.[_\p{L}][_\p{L}\p{N}]*)*$`, `\p{Greek}\PL`,
 }
 
 var dfaAlphabet = []string{"a", "b", "c", "d", "k", "K", "\u212a", "z",
 	"y", "0", "9", "\n", "é", "\xe9", "\xc3", "\xff", "\xf0\x9f\x98", "g",
-	"o", "l", "n", "x", "ab", " ", "_"}
+	"o", "l", "n", "x", "ab", " ", "_", ".", "\u03bb", "\u0661", "\u4e2d",
+	"\U0001d400", "\u00aa", "\u02c1", "[", "@", "'", "=", "]", "-"}
 
 func randomSubject(rng *rand.Rand) string {
 	s := ""

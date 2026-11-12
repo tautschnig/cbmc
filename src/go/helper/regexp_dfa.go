@@ -27,9 +27,10 @@ import (
 )
 
 // Bounds of the automata the helper emits; larger ones keep the model.
+// The size of an automaton is that of its run's step (see dfa.size).
 const (
-	maxDFAStates      = 256
-	maxDFATransitions = 4096
+	maxDFAStates = 256
+	maxDFASize   = 4096
 )
 
 // nstate is a state of a Thompson automaton: an edge to next on the runes
@@ -329,6 +330,7 @@ type dfa struct {
 	matched [][]bool
 	atEnd   [][classes]bool
 	initial [classes]int
+	groups  alphabet // of next and matched (see alphabet)
 }
 
 // parsePattern parses pattern as regexp.Compile does.
@@ -532,59 +534,133 @@ func (a *nfa) determinise(start int, ordered, absorbing bool) (*dfa, bool) {
 		d.next = append(d.next, row)
 		d.matched = append(d.matched, matched)
 	}
-	return d, d.transitions() <= maxDFATransitions
+	d.groups = d.alphabet()
+	return d, d.size() <= maxDFASize
 }
 
-// transition is a maximal interval of runes on which a state goes to the
-// same state with the same match.
-type transition struct {
-	lo, hi  rune
-	target  int
-	matched bool
+// alphabet is a partition of the runes into groups on which every state
+// of an automaton has the same transition: the maximal intervals of runes
+// of the same group, and for each group the index of one of its bounds.
+// A run's step finds the group of the rune once, and then each state's
+// transition on the group (rather than each state's on the rune, where
+// classes such as \pL have many intervals).
+type alphabet struct {
+	intervals []symbolRange
+	first     []int
 }
 
-// ranges is the transitions of state q, by interval.
-func (d *dfa) ranges(q int) []transition {
-	var result []transition
-	for k, lo := range d.bounds {
-		hi := rune(unicode.MaxRune)
-		if k+1 < len(d.bounds) {
-			hi = d.bounds[k+1] - 1
+// symbolRange is a maximal interval of runes of one group.
+type symbolRange struct {
+	lo, hi rune
+	group  int
+}
+
+// newAlphabet is the alphabet of the bounds, where the transitions of the
+// intervals of bounds k are the same if keys gives the same text for k.
+func newAlphabet(bounds []rune, key func(k int) string) alphabet {
+	var a alphabet
+	groups := map[string]int{}
+	for k, lo := range bounds {
+		text := key(k)
+		g, ok := groups[text]
+		if !ok {
+			g = len(a.first)
+			groups[text] = g
+			a.first = append(a.first, k)
 		}
-		t, m := d.next[q][k], d.matched[q][k]
-		if n := len(result); n > 0 && result[n-1].target == t &&
-			result[n-1].matched == m {
-			result[n-1].hi = hi
+		hi := rune(unicode.MaxRune)
+		if k+1 < len(bounds) {
+			hi = bounds[k+1] - 1
+		}
+		if n := len(a.intervals); n > 0 && a.intervals[n-1].group == g {
+			a.intervals[n-1].hi = hi
 			continue
 		}
-		result = append(result, transition{lo, hi, t, m})
+		a.intervals = append(a.intervals, symbolRange{lo, hi, g})
 	}
-	return result
+	return a
 }
 
-func (d *dfa) transitions() int {
+// groupOf is the group of r.
+func (a alphabet) groupOf(r rune) int {
+	i, _ := slices.BinarySearchFunc(a.intervals, r,
+		func(s symbolRange, r rune) int {
+			switch {
+			case s.hi < r:
+				return -1
+			case s.lo > r:
+				return 1
+			}
+			return 0
+		})
+	return a.intervals[i].group
+}
+
+// encode appends the alphabet's text to fields: the number of groups and
+// of intervals, then the intervals as lo hi group.
+func (a alphabet) encode(fields []string) []string {
+	fields = append(fields, strconv.Itoa(len(a.first)),
+		strconv.Itoa(len(a.intervals)))
+	for _, s := range a.intervals {
+		fields = append(fields, strconv.Itoa(int(s.lo)), strconv.Itoa(int(s.hi)),
+			strconv.Itoa(s.group))
+	}
+	return fields
+}
+
+// alphabet is the alphabet of d.
+func (d *dfa) alphabet() alphabet {
+	return newAlphabet(d.bounds, func(k int) string {
+		var b strings.Builder
+		for q := range d.next {
+			b.WriteString(strconv.Itoa(d.next[q][k]))
+			b.WriteString(strconv.FormatBool(d.matched[q][k]))
+			b.WriteByte(';')
+		}
+		return b.String()
+	})
+}
+
+// exceptions is the number of groups on which the transition of each
+// state is not its most common one, the size of a choice of a value by
+// state and group (go_alphabett::by_transition), at most, if the same
+// texts of key give the same value.
+func (a alphabet) exceptions(states int, key func(q, k int) string) int {
 	n := 0
-	for q := range d.next {
-		n += len(d.ranges(q))
+	for q := 0; q < states; q++ {
+		count := map[string]int{}
+		common := 0
+		for _, k := range a.first {
+			text := key(q, k)
+			count[text]++
+			common = max(common, count[text])
+		}
+		n += len(a.first) - common
 	}
 	return n
 }
 
-// step is the state after q on r, and whether there is a match before r.
+// size is that of a step of a run of d: finding the group of the rune,
+// then the state's next state and whether there is a match.
+func (d *dfa) size() int {
+	return len(d.groups.intervals) + 2*d.groups.exceptions(len(d.next),
+		func(q, k int) string {
+			return strconv.Itoa(d.next[q][k]) + strconv.FormatBool(d.matched[q][k])
+		})
+}
+
+// step is the state after q on r, and whether there is a match before r,
+// as the converter finds them (through the group of r).
 func (d *dfa) step(q int, r rune) (int, bool) {
-	for _, t := range d.ranges(q) {
-		if t.lo <= r && r <= t.hi {
-			return t.target, t.matched
-		}
-	}
-	panic("the intervals cover all runes")
+	k := d.groups.first[d.groups.groupOf(r)]
+	return d.next[q][k], d.matched[q][k]
 }
 
 // encodeDFA is the text the converter reads (decimal numbers separated by
 // spaces): the number of states, the initial states by class (boundary,
-// word, newline, other), then for each state its atEnd flags by class (0
-// or 1), its number of transitions and the transitions as lo hi target
-// matched.
+// word, newline, other), the alphabet (see alphabet.encode), then for each
+// state its atEnd flags by class (0 or 1) and its transitions by group as
+// target matched.
 func encodeDFA(d *dfa) string {
 	flag := func(b bool) string {
 		if b {
@@ -596,15 +672,14 @@ func encodeDFA(d *dfa) string {
 	for _, q := range d.initial {
 		fields = append(fields, strconv.Itoa(q))
 	}
+	fields = d.groups.encode(fields)
 	for q := range d.next {
 		for _, e := range d.atEnd[q] {
 			fields = append(fields, flag(e))
 		}
-		rs := d.ranges(q)
-		fields = append(fields, strconv.Itoa(len(rs)))
-		for _, t := range rs {
-			fields = append(fields, strconv.Itoa(int(t.lo)), strconv.Itoa(int(t.hi)),
-				strconv.Itoa(t.target), flag(t.matched))
+		for _, k := range d.groups.first {
+			fields = append(fields, strconv.Itoa(d.next[q][k]),
+				flag(d.matched[q][k]))
 		}
 	}
 	return strings.Join(fields, " ")

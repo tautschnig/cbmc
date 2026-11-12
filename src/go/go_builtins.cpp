@@ -48,6 +48,7 @@ Author: Michael Tautschnig
 #include <array>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <sstream>
 
 /// The type of lengths, capacities and indices: int.
@@ -1764,73 +1765,82 @@ exprt go_convertert::convert_string_conversion(
 
 namespace
 {
-/// An automaton of helper/regexp_dfa.go, as encodeDFA encodes it. Rune
-/// classes: 0 no rune (a boundary of the text), 1 word character, 2
-/// newline, 3 other.
-struct go_dfat
+/// The groups of runes of an automaton of helper/regexp_dfa.go (alphabet),
+/// on which every state has the same transition, as alphabet.encode
+/// encodes them: a step finds the group of the rune once, then each
+/// state's transition on the group.
+struct go_alphabett
 {
-  static constexpr std::size_t classes = 4;
-  struct transitiont
+  struct intervalt
   {
     mp_integer lo, hi;
-    std::size_t target;
-    bool matched;
+    std::size_t group;
   };
-  std::size_t initial[classes];
-  std::vector<std::array<bool, classes>> at_end;
-  std::vector<std::vector<transitiont>> transitions;
+  std::size_t groups = 0;
+  std::vector<intervalt> intervals;
 
-  explicit go_dfat(const std::string &text)
+  void read(std::istream &in)
   {
-    std::istringstream in{text};
-    std::size_t states = 0;
-    in >> states;
-    for(auto &q : initial)
-      in >> q;
-    at_end.resize(states);
-    transitions.resize(states);
-    for(std::size_t q = 0; q < states; ++q)
+    std::size_t count = 0;
+    in >> groups >> count;
+    for(std::size_t k = 0; k < count; ++k)
     {
-      for(auto &flag : at_end[q])
-      {
-        int f = 0;
-        in >> f;
-        flag = f != 0;
-      }
-      std::size_t count = 0;
-      in >> count;
-      for(std::size_t k = 0; k < count; ++k)
-      {
-        long long lo, hi;
-        std::size_t target;
-        int matched;
-        in >> lo >> hi >> target >> matched;
-        transitions[q].push_back({lo, hi, target, matched != 0});
-      }
-      INVARIANT(!transitions[q].empty(), "the intervals cover all runes");
+      long long lo, hi;
+      std::size_t group;
+      in >> lo >> hi >> group;
+      intervals.push_back({lo, hi, group});
     }
-    INVARIANT(!in.fail(), "the helper encodes the automaton");
+    INVARIANT(!intervals.empty(), "the intervals cover all runes");
   }
 
-  /// Per state, per interval of the rune (the last needs no test), the
-  /// value \p value gives for a transition.
+  /// The group of \p rune (the last interval needs no test).
+  exprt group_of(const exprt &rune, const typet &type) const
+  {
+    exprt result = from_integer(intervals.back().group, type);
+    for(std::size_t k = intervals.size() - 1; k-- > 0;)
+    {
+      result = if_exprt{
+        binary_relation_exprt{
+          rune, ID_le, from_integer(intervals[k].hi, rune.type())},
+        from_integer(intervals[k].group, type),
+        result};
+    }
+    return result;
+  }
+
+  /// Per state, the value \p value gives for the transition of the state
+  /// on the group: the value of most groups, except for the others.
+  template <typename transitiont>
   exprt by_transition(
+    const std::vector<std::vector<transitiont>> &transitions,
     const exprt &state,
-    const exprt &rune,
+    const exprt &group,
     const std::function<exprt(const transitiont &)> &value) const
   {
     exprt result = nil_exprt{};
     for(std::size_t q = transitions.size(); q-- > 0;)
     {
       const auto &row = transitions[q];
-      exprt chosen = value(row.back());
-      for(std::size_t k = row.size() - 1; k-- > 0;)
+      std::vector<exprt> values;
+      std::map<exprt, std::size_t> count;
+      for(const auto &t : row)
       {
+        values.push_back(value(t));
+        ++count[values.back()];
+      }
+      const exprt *common = &values.front();
+      for(const auto &v : values)
+      {
+        if(count[v] > count[*common])
+          common = &v;
+      }
+      exprt chosen = *common;
+      for(std::size_t g = row.size(); g-- > 0;)
+      {
+        if(values[g] == *common)
+          continue;
         chosen = if_exprt{
-          binary_relation_exprt{
-            rune, ID_le, from_integer(row[k].hi, rune.type())},
-          value(row[k]),
-          chosen};
+          equal_exprt{group, from_integer(g, group.type())}, values[g], chosen};
       }
       result = result.is_nil()
                  ? chosen
@@ -1841,23 +1851,73 @@ struct go_dfat
     }
     return result;
   }
+};
 
-  /// The state after \p state on \p rune.
-  exprt next(const exprt &state, const exprt &rune) const
+/// An automaton of helper/regexp_dfa.go, as encodeDFA encodes it. Rune
+/// classes: 0 no rune (a boundary of the text), 1 word character, 2
+/// newline, 3 other.
+struct go_dfat
+{
+  static constexpr std::size_t classes = 4;
+  struct transitiont
   {
-    return by_transition(
+    std::size_t target;
+    bool matched;
+  };
+  std::size_t initial[classes];
+  go_alphabett alphabet;
+  std::vector<std::array<bool, classes>> at_end;
+  /// By state, by group.
+  std::vector<std::vector<transitiont>> transitions;
+
+  explicit go_dfat(const std::string &text)
+  {
+    std::istringstream in{text};
+    std::size_t states = 0;
+    in >> states;
+    for(auto &q : initial)
+      in >> q;
+    alphabet.read(in);
+    at_end.resize(states);
+    transitions.resize(states);
+    for(std::size_t q = 0; q < states; ++q)
+    {
+      for(auto &flag : at_end[q])
+      {
+        int f = 0;
+        in >> f;
+        flag = f != 0;
+      }
+      for(std::size_t g = 0; g < alphabet.groups; ++g)
+      {
+        std::size_t target;
+        int matched;
+        in >> target >> matched;
+        transitions[q].push_back({target, matched != 0});
+      }
+    }
+    INVARIANT(!in.fail(), "the helper encodes the automaton");
+  }
+
+  /// The state after \p state on a rune of group \p group (see
+  /// go_alphabett::group_of).
+  exprt next(const exprt &state, const exprt &group) const
+  {
+    return alphabet.by_transition<transitiont>(
+      transitions,
       state,
-      rune,
+      group,
       [&](const transitiont &t)
       { return from_integer(t.target, state.type()); });
   }
 
-  /// Whether there is a match before \p rune in \p state.
-  exprt matched(const exprt &state, const exprt &rune) const
+  /// Whether there is a match before a rune of group \p group in \p state.
+  exprt matched(const exprt &state, const exprt &group) const
   {
-    return by_transition(
+    return alphabet.by_transition<transitiont>(
+      transitions,
       state,
-      rune,
+      group,
       [](const transitiont &t)
       { return exprt{t.matched ? exprt{true_exprt{}} : false_exprt{}}; });
   }
@@ -1912,14 +1972,15 @@ struct go_tdfat
   };
   struct transitiont
   {
-    mp_integer lo, hi;
     std::size_t target;
     actiont matched;
     std::vector<actiont> slots;
   };
   std::size_t tags = 0, width = 0;
   std::size_t initial[go_dfat::classes];
+  go_alphabett alphabet;
   std::vector<actiont> at_end;
+  /// By state, by group.
   std::vector<std::vector<transitiont>> transitions;
 
   explicit go_tdfat(const std::string &text)
@@ -1935,20 +1996,16 @@ struct go_tdfat
       in >> a.src >> a.set;
       return a;
     };
+    alphabet.read(in);
     at_end.resize(states);
     transitions.resize(states);
     for(std::size_t q = 0; q < states; ++q)
     {
       at_end[q] = action();
-      std::size_t count = 0;
-      in >> count;
-      for(std::size_t k = 0; k < count; ++k)
+      for(std::size_t g = 0; g < alphabet.groups; ++g)
       {
-        long long lo, hi;
         transitiont t;
-        in >> lo >> hi >> t.target;
-        t.lo = lo;
-        t.hi = hi;
+        in >> t.target;
         t.matched = action();
         std::size_t slots = 0;
         in >> slots;
@@ -1956,38 +2013,19 @@ struct go_tdfat
           t.slots.push_back(action());
         transitions[q].push_back(std::move(t));
       }
-      INVARIANT(!transitions[q].empty(), "the intervals cover all runes");
     }
     INVARIANT(!in.fail(), "the helper encodes the automaton");
   }
 
-  /// As go_dfat::by_transition.
+  /// Per state, the value \p value gives for its transition on a rune of
+  /// group \p group (see go_alphabett::by_transition).
   exprt by_transition(
     const exprt &state,
-    const exprt &rune,
+    const exprt &group,
     const std::function<exprt(const transitiont &)> &value) const
   {
-    exprt result = nil_exprt{};
-    for(std::size_t q = transitions.size(); q-- > 0;)
-    {
-      const auto &row = transitions[q];
-      exprt chosen = value(row.back());
-      for(std::size_t k = row.size() - 1; k-- > 0;)
-      {
-        chosen = if_exprt{
-          binary_relation_exprt{
-            rune, ID_le, from_integer(row[k].hi, rune.type())},
-          value(row[k]),
-          chosen};
-      }
-      result = result.is_nil()
-                 ? chosen
-                 : exprt{if_exprt{
-                     equal_exprt{state, from_integer(q, state.type())},
-                     chosen,
-                     result}};
-    }
-    return result;
+    return alphabet.by_transition<transitiont>(
+      transitions, state, group, value);
   }
 
   exprt start(const exprt &rune_class, const typet &type) const
@@ -2191,14 +2229,18 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     const exprt at = forward ? exprt{count} : exprt{minus_exprt{length, count}};
     code_blockt body;
     const auto rune_size = decode(at, forward, body);
+    const symbol_exprt group = new_temporary(state_type, location, body);
+    body.add(code_frontend_assignt{
+      group,
+      simplify_expr(dfa.alphabet.group_of(rune_size.first, state_type), ns)});
     if(matched != nullptr)
     {
       body.add(code_ifthenelset{
-        simplify_expr(dfa.matched(state, rune_size.first), ns),
+        simplify_expr(dfa.matched(state, group), ns),
         code_frontend_assignt{*matched, position}});
     }
-    body.add(code_frontend_assignt{
-      state, simplify_expr(dfa.next(state, rune_size.first), ns)});
+    body.add(
+      code_frontend_assignt{state, simplify_expr(dfa.next(state, group), ns)});
     body.add(code_frontend_assignt{
       position,
       forward ? exprt{plus_exprt{position, rune_size.second}}
@@ -2451,7 +2493,10 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       const symbol_exprt count = new_temporary(int_type, location, dest);
       code_blockt body;
       const auto rune_size = decode(count, true, body);
-      const exprt &rune = rune_size.first;
+      const symbol_exprt group = new_temporary(state_type, location, body);
+      body.add(code_frontend_assignt{
+        group,
+        simplify_expr(dfa.alphabet.group_of(rune_size.first, state_type), ns)});
       for(std::size_t k = 0; k < dfa.tags; ++k)
       {
         body.add(code_frontend_assignt{
@@ -2459,7 +2504,7 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
           simplify_expr(
             dfa.by_transition(
               state,
-              rune,
+              group,
               [&](const go_tdfat::transitiont &t) {
                 return t.matched.src < 0 ? exprt{best[k]} : value(t.matched, k);
               }),
@@ -2476,7 +2521,7 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
             simplify_expr(
               dfa.by_transition(
                 state,
-                rune,
+                group,
                 [&](const go_tdfat::transitiont &t) {
                   return j < t.slots.size() ? value(t.slots[j], k)
                                             : exprt{constant(-1)};
@@ -2494,7 +2539,7 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
         simplify_expr(
           dfa.by_transition(
             state,
-            rune,
+            group,
             [&](const go_tdfat::transitiont &t)
             { return from_integer(t.target, state_type); }),
           ns)});
