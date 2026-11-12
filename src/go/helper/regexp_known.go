@@ -181,13 +181,12 @@ func (k *knownStrings) valueAt(x ast.Expr, pos token.Pos) (string, bool) {
 		if !ok || k.active[v] {
 			return "", false
 		}
-		if v.Parent() == v.Pkg().Scope() {
-			if !k.knownAt(v, pos) {
-				return "", false
-			}
-			// The initialiser runs at its own position.
-			pos = init.Pos()
+		if v.Parent() == v.Pkg().Scope() && !k.knownAt(v, pos) {
+			return "", false
 		}
+		// The initialiser runs at its own position (a local variable's
+		// where it is declared, before pos in its scope).
+		pos = init.Pos()
 		if s, ok := k.values[v]; ok {
 			return s, true
 		}

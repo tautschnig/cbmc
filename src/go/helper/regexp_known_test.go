@@ -55,6 +55,13 @@ func plain() {
 	want(early, "") // may run during initialisation
 	local := "l"
 	want(local+c, "lc")
+	fromEarly := early
+	want(fromEarly, "")
+}
+
+func init() {
+	fromEarly := early
+	func() { want(fromEarly, "e") }()
 }
 
 func want(x, value string) string { return x }
@@ -92,7 +99,7 @@ func want(x, value string) string { return x }
 		checked++
 		return true
 	})
-	if checked != 15 {
-		t.Errorf("checked %d calls, want 15", checked)
+	if checked != 17 {
+		t.Errorf("checked %d calls, want 17", checked)
 	}
 }
