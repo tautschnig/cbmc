@@ -14,8 +14,9 @@ import "strings"
 // them are reported even where unreachable), the init functions, the
 // initialisers of package variables (packages), and the runtime package
 // cprover/rt (whose functions the front-end calls by name). Methods are
-// reached by name (see below), or all of them with keepMethods (when the
-// program calls methods through reflect, which names none). A function is
+// reached by name through interfaces (see below), or all of them with
+// keepMethods (when the program calls methods through reflect, which names
+// none). A function is
 // reachable if a reachable declaration or initialiser refers to its object
 // id (in "_obj", "_impl" or a selection's "obj"), which covers calls,
 // function values, and the helper's rewrites (instances, models, Errorf).
@@ -86,10 +87,12 @@ func prune(asts []any, packages []any, types []any, mainPkg string,
 			refer(i)
 		}
 	}
-	// A method that the program refers to (in particular, a method of an
-	// interface that it calls) may be called through any interface value
-	// whose dynamic type has a method of that name: all methods of that
-	// name are reachable.
+	// A method of an interface that the program refers to (calls, or takes
+	// as a method value) may be called through any interface value whose
+	// dynamic type has a method of that name: all methods of that name are
+	// reachable. So are they for any other method without a declaration
+	// here (e.g., of a type without a model). A reference to a declared
+	// method is a static call (or value) of that method only.
 	names := map[string]bool{}
 	for len(work) > 0 {
 		id := work[len(work)-1]
@@ -98,10 +101,11 @@ func prune(asts []any, packages []any, types []any, mainPkg string,
 			continue
 		}
 		reached[id] = true
-		if decl, ok := funcs[id]; ok {
+		decl, declared := funcs[id]
+		if declared {
 			refer(decl)
 		}
-		if entry, ok := objects[id].(map[string]any); ok &&
+		if entry, ok := objects[id].(map[string]any); ok && !declared &&
 			entry["kind"] == "func" && entry["method"] == true {
 			name, _ := entry["name"].(string)
 			if !names[name] {
