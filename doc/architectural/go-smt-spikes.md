@@ -631,7 +631,8 @@ Results:
     - semver's `constraintRangeRegex.FindAllStringSubmatch`, whose
       tagged automaton has size 149,592 (the bound is 50,000);
     - blackfriday's `htmlTagRe.ReplaceAll`, whose reversed automaton
-      (which finds where a match starts) has more than 256 states;
+      (which finds where a match starts) has more than 256 states (now
+      rewritten, section 1.13);
     - a replacement in a `[]byte` variable (html/template).
 - **Harnesses of section 1.10:** the three `\p{L}` patterns are now
   decided in 18 to 24 s (each found match confirmed with Go's regexp).
@@ -686,6 +687,62 @@ help. Measured with MiniSat:
   call, while matching Go's positions on invalid UTF-8 (a U+FFFD of width
   1 for each byte of a truncated sequence) needs look-ahead in the
   automaton.
+
+### 1.13 The start of a match, semver, and z3's arrays
+
+**The start of a match through the nondeterministic automaton**
+(`79a6981969`). `Find`, `FindAll`, `ReplaceAll` and `Split` find where a
+match starts by running the reversed pattern's deterministic automaton
+backwards from its end. If that automaton exceeds the bounds, the
+backward run now uses the reversed pattern's nondeterministic automaton
+(the membership encoding of section 1.12; the start is the leftmost
+position at which some run accepts). blackfriday's `htmlTagRe`, which
+exceeded 256 states, is rewritten: `regexp-nfa2` takes 1 s, against a
+VERIFICATION ERROR after 70 s with the model. The helper's tests check
+the backward runs against package regexp (`findAtNFA`,
+`lastMatchBackward`).
+
+**semver's `constraintRangeRegex`** (83 states, 42 tags, 9 groups) stays
+on the model. With the bound on tagged automata raised from 50,000 to
+200,000 it is rewritten, but symex takes 101 s for 430,560 steps, and
+MiniSat runs out of memory at 16 GiB.
+
+**z3 and arrays.** CBMC now runs z3 with `rewriter.blast_select_store=
+true` (`fb8f21463b`), which rewrites a read of a written array into an
+if-then-else over the write's index:
+
+| Program | z3 before | z3 with the option |
+|---|---|---|
+| map, index, N = 6 | 26 s | 0.4 s |
+| map, index, N = 8 | > 300 s | 5 s |
+| ints8, preallocated (CBMC's whole run) | 157 to 168 s | 12.2 s |
+| map, index, N = 16; ints8; join6 | > 900 s | > 900 s |
+
+`regression/cbmc` under `--z3` passes either way (240 s and 241 s).
+
+**A z3 regression.** On the map index with N = 6, z3 4.16.0 to 5.3.1 take
+3.9 to 4.5 s, 5.3.2 takes 47 s, 5.4.0 71 s and 5.4.1 31 s (8.7 s with
+`smt.solve_eqs=false`). Bisection finds z3 commit `310a6668c` ("Fix
+macro-induced solve-eqs performance regression (#11235)", which makes
+solve-eqs skip variables defined by macros): 4.3 s at its parent,
+40.5 s with it. A report with the formula is drafted, not filed.
+
+### 1.14 Writes at symbolic positions
+
+ints8 (section 1.9) without growth (`ints8pre`: 8,110 steps, 1.3 million
+variables, 3.9 million clauses) takes 15 s with MiniSat, 12 s with z3
+and 3.5 s with cvc5. What costs is the branch that grows the slice even
+where it cannot be taken: it copies the old elements with
+`__CPROVER_array_copy` into an object of symbolic size, which the array
+theory relates element by element. Replacing that branch by
+`assume(false)` (not sound) gives 782 steps instead of 7,760 and 0.14 s.
+A C program that grows an array with `memcpy` in the same way takes 73 s
+with MiniSat, and z3 and cvc5 time out at 600 s. Tried and not kept:
+storing the appended values one by one instead of the copy (no change),
+allocations of constant size when growing (slower), the copy as an
+`array_comprehension` (type mismatch in the converter, not pursued),
+and CBMC's array options (`--arrays-uf-always`, `--arrays-uf-never`,
+`--refine-arrays`, `--no-array-field-sensitivity`; no real gain).
 
 ## 2. Maps with an index (`--go-map-index`)
 
