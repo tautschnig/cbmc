@@ -662,3 +662,46 @@ from `BigKeyInsert` (error to timeout) and
 `TestNoRaceMutexPureHappensBefore` (timeout to unwind, after 306 s); the
 310 harnesses with the same conclusive verdict took 7,245 s instead of
 23,086 s; all 341 took 18,905 s instead of 35,832 s.
+
+## 15. Observations that do not synchronise
+
+`len(c)` of a channel, a `select`'s default case and a failing `TryLock`
+observe another goroutine's state without a happens-before edge, so
+what a goroutine does after them races with what the other goroutine
+did before the change it observed. The adjacency check cannot see such
+races: the observation returns the current state, which orders the
+goroutine's later accesses after the change. Section 9 turns this into a
+failing "data race check incomplete" property.
+
+Experiment (tag `exp/go-race-observe-any`, switch `GO_RACE_OBSERVE`
+under `--go-race-check`): observations whose results do not depend on
+the state they observe. `len(c)` is any value in [0, `cap(c)`], the
+default case may be chosen although a case can proceed, and the
+`TryLock`s may fail although the lock is free; the incomplete property
+is not needed then. Results:
+
+| | Without (run K15) | With (run K15B) |
+|---|---|---|
+| `TestNoRaceChanCloseLen` | incomplete | no race |
+| `TestRaceChanRecvLen`, `TestRaceChanSendLen` | incomplete | race |
+| `TestRaceChanSendSend` | incomplete, 29 s | race, 17 s |
+| the other 337 harnesses | | same verdicts |
+| 308 harnesses conclusive in both | 4,920 s | 4,871 s |
+
+(`TestNoRaceProducerConsumerUnbuffered` stays incomplete: its cause is
+the unknown value sets of pointers crossing an unbuffered channel.)
+
+The oracle has no program whose own operations determine what it
+observes, but such programs get wrong results with the switch:
+
+- `c <- 1` followed by `len(c) == 1` in the same goroutine, a `select`
+  on an empty buffered channel whose send case must be taken, and
+  `TryLock` of a mutex that no other goroutine uses: each such assertion
+  fails with the switch, and holds without it (and in every real run).
+- A false race: `c <- 1; if len(c) == 0 { x = 2 }` in main while
+  another goroutine writes `x` reports a race on `x`; `go run -race` and
+  the check without the switch report none.
+
+So the switch over-approximates for every property, race properties
+included: a race it reports may be spurious, while one it does not
+report is not one.
