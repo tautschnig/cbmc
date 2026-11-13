@@ -46,7 +46,9 @@ var replaced = map[string]bool{"sync": true, "sync/atomic": true,
 // signatures of other standard-library packages (reflect.Value in
 // encoding/gob, ...), which must be the same types. The encoding then maps
 // the real package's functions, methods and types to the model's of the
-// same names (see model, modelMethod and replacementType).
+// same names (see model, modelMethod and replacementType), if their types
+// are identical; the others have no model. Unlike a model of functions
+// alone, such a model declares types of its own layout (os.File).
 var checkedAgainstReal = map[string]bool{"reflect": true}
 
 // loadReplacement loads the model that replaces standard-library package
@@ -390,6 +392,11 @@ func (l *loader) replacementFunc(f *types.Func) *types.Func {
 		return nil
 	}
 	mf, _ := sp.pkg.Scope().Lookup(f.Name()).(*types.Func)
+	// Generic functions are compared by their instances (see genericModel).
+	if mf == nil || f.Signature().TypeParams().Len() == 0 &&
+		!l.enc.identical(mf.Type(), f.Type()) {
+		return nil
+	}
 	return mf
 }
 
@@ -404,6 +411,8 @@ func (e *encoder) realType(t types.Type) types.Type {
 	if e.loader == nil {
 		return t
 	}
+	// Aliases (os.PathError for io/fs.PathError) stand for their types.
+	t = types.Unalias(t)
 	// Types composed of model types are composed of the real ones, so that
 	// they are identical to the program's.
 	switch x := t.(type) {
@@ -570,6 +579,9 @@ func (l *loader) modelMethod(f *types.Func) *types.Func {
 	if mf == nil || mf.Pkg() != tn.Pkg() {
 		return nil
 	}
+	if replaced[path] && !l.enc.identical(mf.Signature(), f.Signature()) {
+		return nil
+	}
 	return mf
 }
 
@@ -581,13 +593,19 @@ func (l *loader) modelVar(v *types.Var) *types.Var {
 		return nil
 	}
 	m := l.models[v.Pkg().Path()]
+	if checkedAgainstReal[v.Pkg().Path()] {
+		if sp := l.byPath[v.Pkg().Path()]; sp != nil && sp.pkg != v.Pkg() {
+			m = sp.pkg
+		}
+	}
 	if m == nil {
 		return nil
 	}
 	mv, _ := m.Scope().Lookup(v.Name()).(*types.Var)
 	// The type of a source model's variable mentions the model's own types,
-	// which stand for the real ones (see realType).
-	if mv == nil || !types.Identical(l.enc.realType(mv.Type()), v.Type()) {
+	// which stand for the real ones (see realType), and that of a replaced
+	// package's those that the real ones stand for (see identical).
+	if mv == nil || !l.enc.identical(l.enc.realType(mv.Type()), v.Type()) {
 		return nil
 	}
 	return mv

@@ -236,6 +236,7 @@ private:
   bool uses_recover = false;
 
   bool is_converted_package(const irep_idt &package) const;
+  bool is_converted_object(const irept &object) const;
   /// The paths of the packages converted from source.
   std::set<irep_idt> converted_packages;
   /// The source location of \p node, attributed to the current function.

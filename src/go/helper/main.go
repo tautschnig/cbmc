@@ -687,6 +687,15 @@ func (e *encoder) objectEntry(o types.Object) map[string]any {
 	if o.Pkg() != nil {
 		entry["pkg"] = o.Pkg().Path()
 		entry["package_level"] = o.Parent() == o.Pkg().Scope()
+		// An object of the real package of a model in checkedAgainstReal
+		// that the model does not declare (with an identical type): the
+		// model's package is converted, but this object has no model.
+		if e.loader != nil && checkedAgainstReal[o.Pkg().Path()] {
+			if sp := e.loader.byPath[o.Pkg().Path()]; sp != nil &&
+				sp.pkg != o.Pkg() {
+				entry["unmodelled"] = true
+			}
+		}
 	}
 	switch x := o.(type) {
 	case *types.Var:

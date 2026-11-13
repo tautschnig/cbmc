@@ -58,6 +58,17 @@ bool go_convertert::is_converted_package(const irep_idt &package) const
   return converted_packages.count(package) != 0;
 }
 
+/// True if \p object (an entry of the objects table) is declared by the
+/// converted code: in a converted package (see is_converted_package), and
+/// not an object of the real package of a model that is converted in its
+/// place, which the model does not declare ("unmodelled", for example
+/// syscall.Kill).
+bool go_convertert::is_converted_object(const irept &object) const
+{
+  return is_converted_package(object.get("pkg")) &&
+         !object.get_bool("unmodelled");
+}
+
 /// \p expr with location \p location.
 static exprt at_location(exprt expr, const source_locationt &location)
 {
@@ -601,7 +612,7 @@ exprt go_convertert::variable(const irept &ident)
     {
       if(use_of_unsupported_declaration(object_id, go_location(ident)))
         return nil_exprt{};
-      if(!is_converted_package(object.get("pkg")))
+      if(!is_converted_object(object))
         unsupported(
           ident, "function values from package " + object.get_string("pkg"));
       return nil_exprt{};
@@ -637,7 +648,7 @@ exprt go_convertert::variable(const irept &ident)
   {
     // A variable of this package whose declaration failed has already been
     // reported; only report variables of other packages.
-    if(!is_converted_package(object.get("pkg")) || !error_found)
+    if(!is_converted_object(object) || !error_found)
       unsupported(
         ident,
         "variable '" + ident.get_string("Name") + "' of package " +
@@ -1049,7 +1060,7 @@ bool go_convertert::is_unmodelled_method(const irep_idt &method_object) const
   if(symbol_table.has_symbol(symbol_id(method_object)))
     return false;
   const irept &object = parse_tree.object(method_object);
-  if(object.get("kind") != "func" || is_converted_package(object.get("pkg")))
+  if(object.get("kind") != "func" || is_converted_object(object))
     return false;
   const irept &receiver =
     parse_tree.type_entry(object.get("type")).find("recv");
@@ -3499,7 +3510,7 @@ exprt go_convertert::convert_call(const irept &call)
     unsupported(call, "built-in function " + id2string(callee));
     return nil_exprt{};
   }
-  if(object.get("kind") == "func" && !is_converted_package(object.get("pkg")))
+  if(object.get("kind") == "func" && !is_converted_object(object))
     return unmodelled_call(call, callee);
 
   // Go1.27 §Calls: "In a function call, the function value and arguments
