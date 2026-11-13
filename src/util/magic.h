@@ -9,6 +9,9 @@
 
 const std::size_t CNF_DUMP_BLOCK_SIZE = 4096;
 const std::size_t MAX_FLATTENED_ARRAY_SIZE=1000;
+/// Arrays of constant size wider than this many bits use the array theory
+/// with `--arrays-uf auto`.
+const std::size_t MAX_FLATTENED_ARRAY_WIDTH = 16384;
 const std::size_t STRING_REFINEMENT_MAX_CHAR_WIDTH = 16;
 // Limit the size of strings in traces to 64M chars to avoid memout
 const std::size_t MAX_CONCRETE_STRING_SIZE = 1 << 26;

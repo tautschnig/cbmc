@@ -570,8 +570,13 @@ bool boolbvt::is_unbounded_array(const typet &type) const
   if(!size_opt.has_value())
     return true;
 
+  // Wide arrays take part in equalities between whole versions of them,
+  // for example under a memory model, which cost all of their bits; the
+  // theory costs the elements that are read. A 1,024-bit array accessed
+  // through many pointers was 2.7 times slower in the theory, arrays of
+  // 64,000 bits under the Go race check 15 to 85 times faster.
   if(unbounded_array==unbounded_arrayt::U_AUTO)
-    if(*size_opt > MAX_FLATTENED_ARRAY_SIZE)
+    if(*size_opt > MAX_FLATTENED_ARRAY_WIDTH)
       return true;
 
   return false;

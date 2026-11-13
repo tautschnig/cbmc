@@ -1,0 +1,23 @@
+CORE
+main.c
+
+^\[main\.assertion\.1\] line \d+ union bytes: SUCCESS$
+^\[main\.assertion\.2\] line \d+ union byte 3: FAILURE$
+^\[main\.assertion\.3\] line \d+ memcpy from member: SUCCESS$
+^\[main\.assertion\.4\] line \d+ struct copy: SUCCESS$
+^\[main\.assertion\.5\] line \d+ copy unchanged: SUCCESS$
+^\[main\.assertion\.6\] line \d+ updated: FAILURE$
+^\[main\.assertion\.7\] line \d+ nested row: SUCCESS$
+^\[main\.assertion\.8\] line \d+ into member: SUCCESS$
+^\[main\.assertion\.9\] line \d+ into member, negated: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The arrays of 520 ints and of 2100 chars are wider than 16384 bits, so the
+SAT back end represents the symbols among them in its array theory, while
+the members of the struct and the union keep their bits: the theory reads
+their elements from those bits. The results must equal those of
+--arrays-uf-never.
