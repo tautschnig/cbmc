@@ -4,10 +4,13 @@
 // Changes for CBMC's Go front-end: models of a few functions.
 
 // Package runtime models functions of the standard library's runtime
-// (go1.27) that affect scheduling only. Every interleaving of goroutines
-// is explored anyway, so yielding, the number of processors and garbage
-// collection change nothing that a program observes, except the results
-// of GOMAXPROCS, which are arbitrary.
+// (go1.27). Programs are type-checked against the real package (see the
+// helper's models.go); calls of the functions declared nowhere here are
+// reported. Every interleaving of goroutines is explored anyway, so
+// yielding, the number of processors and garbage collection change
+// nothing that a program observes, except the results of GOMAXPROCS,
+// which are arbitrary. The stack (frames.go) is not modelled: callers and
+// frames are arbitrary.
 package runtime
 
 import "cprover"

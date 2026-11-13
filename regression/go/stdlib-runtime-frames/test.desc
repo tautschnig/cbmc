@@ -1,0 +1,17 @@
+CORE
+main.go
+
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.caller\.assertion\.1\] line 14 count: SUCCESS$
+^\[go::main\.main\.assertion\.1\] line 22 arbitrary name: FAILURE$
+^\[go::main\.main\.assertion\.2\] line 23 processors: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 24 goroutines: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 29 nil function: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unsupported.*: FAILURE$
+--
+Package runtime's Callers, CallersFrames, FuncForPC, NumCPU and
+NumGoroutine.
