@@ -489,6 +489,7 @@ func ReadDir(name string) ([]DirEntry, error) {
 // A successful call returns err == nil, not err == EOF.
 func ReadFile(name string) ([]byte, error) {
 	data := nondet[[]byte]()
+	assume(len(data) <= maxText)
 	if fails() {
 		return data, pathError("read", name)
 	}

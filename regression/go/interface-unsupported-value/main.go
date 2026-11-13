@@ -5,11 +5,11 @@ package main
 
 import (
 	"cprover"
-	"os"
+	"crypto/rand"
 )
 
 func order() any {
-	var o any = os.Interrupt
+	var o any = rand.Reader
 	return o
 }
 
