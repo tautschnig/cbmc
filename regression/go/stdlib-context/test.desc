@@ -1,0 +1,19 @@
+CORE
+main.go
+--unwind 6 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 16 value: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 17 no value: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 18 not yet cancelled: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 22 cancelled: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 23 cause: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line 24 should fail: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+deadlock!: FAILURE$
+--
+Package context from its source, without internal/reflectlite.

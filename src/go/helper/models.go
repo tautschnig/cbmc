@@ -173,7 +173,8 @@ var sourceModels = map[string]struct {
 	"log/internal": {},
 	// flag: the command line of the program, which is arbitrary (see
 	// package os's model).
-	"flag": {overrides: true},
+	"flag":    {overrides: true},
+	"context": {overrides: true},
 	// Executing templates works, but symbolic execution of the parser
 	// and of reflection makes even small templates slow (16 s for
 	// "hi {{.}}!"; minutes for a few actions).
