@@ -6,10 +6,10 @@ package main
 
 import (
 	"cprover"
-	"net"
+	"mime"
 )
 
-func upper(s string) string { return net.JoinHostPort(s, "") }
+func upper(s string) string { return mime.TypeByExtension(s) }
 
 func twice(n int) int { return 2 * n }
 

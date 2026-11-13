@@ -8,7 +8,7 @@ main.go
 ^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
-net\.JoinHostPort
+mime\.TypeByExtension
 lib\.Home
 lib\.Disc\.Env
 --

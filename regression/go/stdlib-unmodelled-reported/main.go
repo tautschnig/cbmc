@@ -1,6 +1,6 @@
 // A standard-library function without a model is reported, not ignored.
 package main
 
-import "net"
+import "mime"
 
-func main() { _ = net.JoinHostPort("x", "") }
+func main() { _ = mime.TypeByExtension("x") }

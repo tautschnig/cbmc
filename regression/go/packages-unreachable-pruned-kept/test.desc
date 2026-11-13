@@ -3,7 +3,7 @@ main.go
 --go-keep-unreachable
 ^EXIT=0$
 ^SIGNAL=0$
-Go front-end: a call of net\.JoinHostPort \(package net, which has no model\) is not supported yet$
+Go front-end: a call of mime\.TypeByExtension \(package mime, which has no model\) is not supported yet$
 ^\[go::main\.main\.assertion\.1\] line 13 twice: SUCCESS$
 ^\[go::main\.main\.assertion\.2\] line 15 method through an interface: SUCCESS$
 ^VERIFICATION SUCCESSFUL$

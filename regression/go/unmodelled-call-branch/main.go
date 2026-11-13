@@ -5,12 +5,12 @@ package main
 
 import (
 	"cprover"
-	"net"
+	"mime"
 )
 
 func label(n int) string {
 	if n > 1000 {
-		return net.JoinHostPort("large", "")
+		return mime.TypeByExtension("large")
 	}
 	return "small"
 }

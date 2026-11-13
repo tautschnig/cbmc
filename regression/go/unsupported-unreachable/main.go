@@ -4,10 +4,10 @@ package main
 
 import (
 	"cprover"
-	"net"
+	"mime"
 )
 
-func upper(s string) string { return net.JoinHostPort(s, "") }
+func upper(s string) string { return mime.TypeByExtension(s) }
 
 func main() {
 	n := cprover.Nondet[int]()

@@ -6,15 +6,15 @@ package main
 
 import (
 	"fmt"
-	"go/token"
+	"text/scanner"
 )
 
 func direct() {
-	var p token.Position
+	var p scanner.Position
 	_ = p.IsValid()
 }
 
 func main() {
-	var s fmt.Stringer = token.Position{}
+	var s fmt.Stringer = scanner.Position{}
 	_ = s.String()
 }

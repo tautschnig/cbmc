@@ -1,0 +1,19 @@
+CORE
+main.go
+--unwind 20 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 11 v4: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 12 string: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 14 cidr: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 16 split: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 17 join: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line 19 missing port: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line 20 should fail: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+--
+net's IP addresses from its source (ip.go), the rest of net unmodelled.
