@@ -179,6 +179,16 @@ var sourceModels = map[string]struct {
 	"context":   {overrides: true},
 	"net/netip": {},
 	"net/url":   {},
+	// Plain Go.
+	"container/heap":  {},
+	"container/list":  {},
+	"container/ring":  {},
+	"encoding/base32": {overrides: true},
+	"encoding/csv":    {},
+	"go/token":        {overrides: true},
+	"hash/adler32":    {},
+	"io/ioutil":       {},
+	"text/tabwriter":  {},
 	// Executing templates works, but symbolic execution of the parser
 	// and of reflection makes even small templates slow (16 s for
 	// "hi {{.}}!"; minutes for a few actions).

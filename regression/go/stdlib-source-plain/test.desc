@@ -1,0 +1,22 @@
+CORE
+main.go
+--unwind 30 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 36 keyword: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 40 list: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 43 heap: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 45 ring: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 46 base32: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line 49 csv: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line 50 token: SUCCESS$
+^\[go::main\.main\.assertion\.8\] line 51 exported: SUCCESS$
+^\[go::main\.main\.assertion\.9\] line 52 adler32: SUCCESS$
+^\[go::main\.main\.assertion\.10\] line 57 should fail: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+--
+Plain-Go standard-library packages from source.
