@@ -40,8 +40,14 @@ bvt boolbvt::convert_let(const let_exprt &expr)
 
   for(auto &value : values)
   {
-    if(!bv_width.get_width_opt(value.type()).has_value())
+    if(
+      !bv_width.get_width_opt(value.type()).has_value() ||
+      (unbounded_array == unbounded_arrayt::U_AUTO &&
+       is_unbounded_array(value.type())))
+    {
+      // the array theory represents the bound symbol, see below
       converted_values.emplace_back();
+    }
     else
       converted_values.push_back(convert_bv(value));
   }

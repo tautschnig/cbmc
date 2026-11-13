@@ -267,6 +267,19 @@ protected:
 
   // unbounded arrays
   bool is_unbounded_array(const typet &type) const override;
+  bool is_bit_level_array(const exprt &expr) const override;
+  void convert_bit_level_array(const exprt &expr) override
+  {
+    convert_bv(expr);
+  }
+
+  /// True for the expressions that the array theory represents without
+  /// bits of their own: symbols and the arrays built from other arrays.
+  bool is_array_theory_term(const exprt &expr) const;
+
+  /// The bits of an array of constant size that the array theory
+  /// represents: the bits of each of its elements, read through the theory.
+  bvt convert_array_by_elements(const exprt &expr);
 
   // quantifier instantiations
   class quantifiert

@@ -34,8 +34,13 @@ bvt boolbvt::convert_index(const index_exprt &expr)
 
     // see if the array size is constant
 
-    if(is_unbounded_array(array_type))
+    if(is_unbounded_array(array_type) && !is_bit_level_array(array))
     {
+      // the theory's arrays of constant size have no bits of their own
+      const auto literal_width = unbounded_array == unbounded_arrayt::U_AUTO
+                                   ? std::optional<std::size_t>{}
+                                   : bv_width.get_width_opt(array_type);
+
       // use array decision procedure
 
       if(has_byte_operator(expr))
@@ -50,11 +55,10 @@ bvt boolbvt::convert_index(const index_exprt &expr)
         if(
           final_array.id() == ID_symbol || final_array.id() == ID_nondet_symbol)
         {
-          const auto &array_width_opt = bv_width.get_width_opt(array_type);
           (void)map.get_literals(
             final_array.get(ID_identifier),
             array_type,
-            array_width_opt.value_or(0));
+            literal_width.value_or(0));
         }
 
         // make sure we have the index in the cache
@@ -70,9 +74,8 @@ bvt boolbvt::convert_index(const index_exprt &expr)
         // record type if array is a symbol
         if(array.id() == ID_symbol || array.id() == ID_nondet_symbol)
         {
-          const auto &array_width_opt = bv_width.get_width_opt(array_type);
           (void)map.get_literals(
-            array.get(ID_identifier), array_type, array_width_opt.value_or(0));
+            array.get(ID_identifier), array_type, literal_width.value_or(0));
         }
 
         // make sure we have the index in the cache

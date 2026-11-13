@@ -21,8 +21,11 @@ literalt boolbvt::convert_equality(const equal_exprt &expr)
     irep_pretty_diagnosticst{expr.lhs()},
     irep_pretty_diagnosticst{expr.rhs()});
 
-  // see if it is an unbounded array
-  if(is_unbounded_array(expr.lhs().type()))
+  // see if it is an unbounded array; compare the bits if either side has
+  // them already
+  if(
+    is_unbounded_array(expr.lhs().type()) && !is_bit_level_array(expr.lhs()) &&
+    !is_bit_level_array(expr.rhs()))
   {
     // flatten byte_update/byte_extract operators if needed
 

@@ -148,6 +148,13 @@ void arrayst::collect_arrays(const exprt &a)
 {
   const array_typet &array_type = to_array_type(a.type());
 
+  // its elements are read from its bits, see boolbvt::convert_index
+  if(is_bit_level_array(a))
+  {
+    convert_bit_level_array(a);
+    return;
+  }
+
   if(a.id()==ID_with)
   {
     const with_exprt &with_expr=to_with_expr(a);
@@ -667,6 +674,10 @@ void arrayst::add_array_constraints(
   const index_sett &index_set,
   const exprt &expr)
 {
+  // its elements are read from its bits, see boolbvt::convert_index
+  if(is_bit_level_array(expr))
+    return;
+
   if(expr.id()==ID_with)
     return add_array_constraints_with(index_set, to_with_expr(expr));
   else if(expr.id()==ID_update)

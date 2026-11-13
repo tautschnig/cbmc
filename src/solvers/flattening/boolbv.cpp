@@ -111,6 +111,14 @@ bvt boolbvt::convert_bitvector(const exprt &expr)
   if(expr.is_boolean())
     return {convert(expr)};
 
+  if(
+    unbounded_array == unbounded_arrayt::U_AUTO &&
+    is_unbounded_array(expr.type()) && is_array_theory_term(expr) &&
+    bv_width.get_width_opt(expr.type()).has_value())
+  {
+    return convert_array_by_elements(expr);
+  }
+
   if(expr.id()==ID_index)
     return convert_index(to_index_expr(expr));
   else if(expr.id()==ID_constraint_select_one)
@@ -534,7 +542,15 @@ void boolbvt::set_to(const exprt &expr, bool value)
   {
     // As prop_conv_solvert::set_to would do, but remember that the
     // equality holds in every model (see add_array_Ackermann_constraints).
-    const literalt l = convert(expr);
+    // An equality that holds in every model need not compare the bits of
+    // a side that has them: the theory relates each element that is read.
+    const bool lhs_bits = is_bit_level_array(equal_expr->lhs());
+    const bool rhs_bits = is_bit_level_array(equal_expr->rhs());
+    const bool theory_and_bits =
+      lhs_bits != rhs_bits &&
+      !has_byte_operator(lhs_bits ? equal_expr->rhs() : equal_expr->lhs());
+    const literalt l =
+      theory_and_bits ? record_array_equality(*equal_expr) : convert(expr);
     prop.l_set_to_true(l);
     true_array_equalities.insert(l);
     return;
@@ -559,6 +575,51 @@ bool boolbvt::is_unbounded_array(const typet &type) const
       return true;
 
   return false;
+}
+
+bool boolbvt::is_bit_level_array(const exprt &expr) const
+{
+  if(
+    unbounded_array != unbounded_arrayt::U_AUTO ||
+    expr.type().id() != ID_array ||
+    !bv_width.get_width_opt(expr.type()).has_value())
+  {
+    return false;
+  }
+
+  // The array theory represents symbols and the arrays built from other
+  // arrays, and it has constraints for constants. Any other expression,
+  // such as a member of a struct, has bits only.
+  const irep_idt &id = expr.id();
+  return !is_array_theory_term(expr) && !expr.is_constant() && id != ID_array &&
+         id != ID_array_of && id != ID_string_constant;
+}
+
+bool boolbvt::is_array_theory_term(const exprt &expr) const
+{
+  const irep_idt &id = expr.id();
+  return id == ID_symbol || id == ID_nondet_symbol || id == ID_with ||
+         id == ID_update || id == ID_if || id == ID_typecast ||
+         id == ID_index || id == ID_let || id == ID_array_comprehension ||
+         id == ID_byte_update_little_endian || id == ID_byte_update_big_endian;
+}
+
+bvt boolbvt::convert_array_by_elements(const exprt &expr)
+{
+  const array_typet &array_type = to_array_type(expr.type());
+  const mp_integer size =
+    numeric_cast_v<mp_integer>(to_constant_expr(array_type.size()));
+
+  bvt bv;
+  bv.reserve(boolbv_width(array_type));
+  for(mp_integer i = 0; i < size; ++i)
+  {
+    const bvt &element =
+      convert_bv(index_exprt{expr, from_integer(i, array_type.index_type())});
+    bv.insert(bv.end(), element.begin(), element.end());
+  }
+
+  return bv;
 }
 
 binding_exprt::variablest boolbvt::fresh_binding(const binding_exprt &binding)

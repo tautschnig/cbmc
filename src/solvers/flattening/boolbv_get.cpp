@@ -108,8 +108,15 @@ exprt boolbvt::bv_get_rec(const exprt &expr, const bvt &bv, std::size_t offset)
     {
       const auto &array_type = to_array_type(type);
 
-      if(is_unbounded_array(type))
+      const auto array_width = bv_width.get_width_opt(type);
+      if(
+        is_unbounded_array(type) &&
+        (unbounded_array != unbounded_arrayt::U_AUTO ||
+         !array_width.has_value() || bv.size() < offset + *array_width))
+      {
+        // the array theory has the value, unless the array has bits
         return bv_get_unbounded_array(expr);
+      }
 
       const typet &subtype = array_type.element_type();
       const auto &sub_width_opt = bv_width.get_width_opt(subtype);

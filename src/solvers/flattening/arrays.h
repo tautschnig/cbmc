@@ -185,6 +185,21 @@ protected:
 
   virtual bool is_unbounded_array(const typet &type) const=0;
     // (maybe this function should be partially moved here from boolbv)
+
+  /// True if \p expr has an array type that \ref is_unbounded_array accepts
+  /// but keeps its bits, for example as a member of a struct: its elements
+  /// are then read from those bits rather than constrained by this theory.
+  virtual bool is_bit_level_array(const exprt &) const
+  {
+    return false;
+  }
+
+  /// Convert the bits of \p expr, for which \ref is_bit_level_array holds,
+  /// before the constraints of this theory are added: converting them may
+  /// record further indices of arrays this theory represents.
+  virtual void convert_bit_level_array(const exprt &)
+  {
+  }
 };
 
 #endif // CPROVER_SOLVERS_FLATTENING_ARRAYS_H
