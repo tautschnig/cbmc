@@ -171,6 +171,9 @@ var sourceModels = map[string]struct {
 	// The standard logger writes to a model of os.Stderr (models/log).
 	"log":          {overrides: true},
 	"log/internal": {},
+	// flag: the command line of the program, which is arbitrary (see
+	// package os's model).
+	"flag": {overrides: true},
 	// Executing templates works, but symbolic execution of the parser
 	// and of reflection makes even small templates slow (16 s for
 	// "hi {{.}}!"; minutes for a few actions).

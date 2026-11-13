@@ -25,3 +25,18 @@ func GOMAXPROCS(n int) int {
 	cprover.Assume(prev >= 1)
 	return prev
 }
+
+// Caller reports file and line number information about function
+// invocations on the calling goroutine's stack, which is not modelled:
+// arbitrary values, or ok false (as when the information is not
+// available).
+func Caller(skip int) (pc uintptr, file string, line int, ok bool) {
+	if !cprover.Nondet[bool]() {
+		return 0, "", 0, false
+	}
+	file = cprover.Nondet[string]()
+	cprover.Assume(len(file) <= 1<<32)
+	line = cprover.Nondet[int]()
+	cprover.Assume(line >= 0)
+	return cprover.Nondet[uintptr](), file, line, true
+}
