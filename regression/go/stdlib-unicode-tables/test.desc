@@ -1,0 +1,16 @@
+CORE
+main.go
+--unwind 12 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 13 greek above latin-1: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 15 alpha: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 16 not space: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 17 should fail: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+--
+unicode is a source model: Is, In and the tables are the real ones.

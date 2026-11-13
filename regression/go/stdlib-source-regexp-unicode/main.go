@@ -1,6 +1,7 @@
-// Package regexp: classes of Unicode categories and scripts (\p{...}) need
-// the tables of package unicode, which are not modelled; parsing them
-// fails a property where it is reached.
+// Package regexp's model (--go-no-regexp-dfa): classes of Unicode
+// categories and scripts (\p{...}) look their tables up in unicode's maps
+// of all categories and scripts, which needs a deep unwinding (the
+// automata of the default rewrite instead build the class at conversion).
 package main
 
 import (

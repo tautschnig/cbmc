@@ -124,6 +124,7 @@ var sourceModels = map[string]struct {
 	"bytes":   {},
 	// Decoding and encoding use the runtime's (cprover/rt).
 	"unicode/utf8": {overrides: true},
+	"unicode":      {overrides: true},
 	"io":           {},
 	// The pure Go arithmetic (as without assembly).
 	"math/big": {tags: []string{"math_big_pure_go"}},

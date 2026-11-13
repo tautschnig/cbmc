@@ -1,13 +1,14 @@
 CORE
 main.go
---go-no-regexp-dfa --unwind 10
+--go-no-regexp-dfa --unwind 10 --unwinding-assertions
 ^EXIT=10$
 ^SIGNAL=0$
-^\[go::main\.main\.assertion\.1\] line 13 classes without tables work: SUCCESS$
-^\[go::cprover/std/regexp/syntax\.unicodeTable\.unsupported\.1\] line \d+ Go front-end: variable 'Cn' of package unicode is not supported yet: FAILURE$
-^\*\* 1 of \d+ failed
+^\[go::main\.main\.assertion\.1\] line 14 classes without tables work: SUCCESS$
+^\[go::cprover/std/regexp/syntax\.unicodeTable\.unwind\.\d+\] line \d+ unwinding assertion loop \d+: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
+unsupported.*: FAILURE$
 --
-regexp: \p{...} classes are reported where they are parsed
+regexp: \p{...} classes use unicode's tables (unicode is a source model),
+whose lookup needs more than 10 iterations

@@ -167,6 +167,22 @@ func prune(asts []any, packages []any, types []any, mainPkg string,
 	for _, i := range pending {
 		unused[i.lhs[0]] = true
 	}
+	// The variables that kept initialisers assign.
+	assigned := map[string]bool{}
+	for _, p := range packages {
+		pkg, _ := p.(map[string]any)
+		inits, _ := pkg["init_order"].([]any)
+		for _, i := range inits {
+			init, _ := i.(map[string]any)
+			lhs, _ := init["lhs"].([]string)
+			if len(lhs) > 0 && unused[lhs[0]] {
+				continue
+			}
+			for _, l := range lhs {
+				assigned[l] = true
+			}
+		}
+	}
 	for _, p := range packages {
 		pkg, _ := p.(map[string]any)
 		inits, _ := pkg["init_order"].([]any)
@@ -197,11 +213,46 @@ func prune(asts []any, packages []any, types []any, mainPkg string,
 					continue
 				}
 			}
+			if decl["_k"] == "GenDecl" && decl["Tok"] == "var" &&
+				!dropUnusedVars(decl, reached, assigned, mainPkg) {
+				continue
+			}
 			kept = append(kept, d)
 		}
 		file["Decls"] = kept
 	}
 	dropUnreferenced(asts, packages, types, objects)
+}
+
+// dropUnusedVars removes from the package-level variable declaration decl
+// the specifications whose variables nothing reachable refers to and no
+// kept initialiser assigns (their initialisers have been removed, see
+// prune), in packages other than the program's and the runtime's: they
+// would only be zero-initialised (unicode's hundreds of tables). It
+// reports whether any specification is left.
+func dropUnusedVars(decl map[string]any, reached, assigned map[string]bool,
+	mainPkg string) bool {
+	specs, _ := decl["Specs"].([]any)
+	kept := []any{}
+	for _, s := range specs {
+		spec, _ := s.(map[string]any)
+		names, _ := spec["Names"].([]any)
+		used := len(names) == 0
+		for _, n := range names {
+			name, _ := n.(map[string]any)
+			id, _ := name["_obj"].(string)
+			if id == "" || reached[id] || assigned[id] ||
+				strings.HasPrefix(id, mainPkg+".") ||
+				strings.HasPrefix(id, runtimePath+".") {
+				used = true
+			}
+		}
+		if used {
+			kept = append(kept, s)
+		}
+	}
+	decl["Specs"] = kept
+	return len(kept) > 0
 }
 
 // dropUnreferenced removes the values of the package-level variable
