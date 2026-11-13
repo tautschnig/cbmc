@@ -9,6 +9,7 @@
 package sync
 
 import (
+	"cprover"
 	"cprover/rt"
 )
 
@@ -32,11 +33,14 @@ func (rw *RWMutex) TryRLock() bool {
 	_ = *rw
 	rt.AtomicBegin()
 	ok := !rw.writer
+	if ok && rt.ObserveAny() {
+		ok = cprover.Nondet[bool]()
+	}
 	if ok {
 		rw.readers++
 	}
 	rt.AtomicEnd()
-	if !ok {
+	if !ok && !rt.ObserveAny() {
 		// A failing TryRLock does not synchronise with what it observes.
 		rt.RaceObserve(rw)
 	}
@@ -68,11 +72,14 @@ func (rw *RWMutex) TryLock() bool {
 	_ = *rw
 	rt.AtomicBegin()
 	ok := !rw.writer && rw.readers == 0
+	if ok && rt.ObserveAny() {
+		ok = cprover.Nondet[bool]()
+	}
 	if ok {
 		rw.writer = true
 	}
 	rt.AtomicEnd()
-	if !ok {
+	if !ok && !rt.ObserveAny() {
 		// A failing TryLock does not synchronise with what it observes.
 		rt.RaceObserve(rw)
 	}

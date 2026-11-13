@@ -287,6 +287,16 @@ properties that may be checked after it are reported as UNKNOWN. Properties
 \fBdata race check incomplete\fR and \fBshadow memory does not resolve
 the accessed object\fR fail where the check cannot tell
 .TP
+\fB\-\-go\-race\-observations\fR
+with \fB\-\-go\-race\-check\fR (which it implies): observations that do not
+synchronise (\fBlen\fR of a channel, a select's default case, a failing
+\fBTryLock\fR) have results independent of the state they observe: any
+length, the default case although a case can proceed, failure although the
+lock is free. This finds the races that such observations order, where
+\fB\-\-go\-race\-check\fR alone reports \fBdata race check incomplete\fR,
+but over-approximates: assertions and races that depend on what the
+goroutine itself did before the observation may be reported spuriously
+.TP
 \fB\-\-go\-map\-index\fR
 (experimental) find the entries of maps with integer or boolean keys
 through an array indexed by the key, rather than a search

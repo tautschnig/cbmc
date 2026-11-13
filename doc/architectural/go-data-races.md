@@ -705,3 +705,10 @@ observes, but such programs get wrong results with the switch:
 So the switch over-approximates for every property, race properties
 included: a race it reports may be spurious, while one it does not
 report is not one.
+
+Decision: the switch is now the option `--go-race-observations` (which
+implies `--go-race-check`), documented as possibly reporting spurious
+failures and races; `--go-race-check` alone keeps the incomplete
+property. Tests: `regression/go/race-observations1` (the race that only
+the option finds) and `race-observations2` (assertions that hold in every
+run and fail with the option).

@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-race-observations --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\$lit1\.data-race\.\d+\] line 13 data race \(write\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+data race check incomplete.*: FAILURE$
+--
+--go-race-observations (which implies --go-race-check) finds the race.

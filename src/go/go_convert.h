@@ -88,6 +88,10 @@ struct go_convert_optionst
   /// then accesses that are not plain loads and stores are marked
   /// (race_marker).
   bool race_check = false;
+  /// With race_check, whether observations that do not synchronise (len of
+  /// a channel, a select's default case, a failing TryLock) have results
+  /// independent of the state they observe (--go-race-observations).
+  bool race_observations = false;
 };
 
 /// Converts one Go package.
@@ -134,6 +138,9 @@ private:
   const std::string entry_function;
   const bool deadlock_check;
   const bool race_check;
+  /// See go_convert_optionst::race_observations: then observations are not
+  /// checked as incomplete (go_race_check.cpp).
+  const bool race_observe_any;
   messaget log;
   namespacet ns;
   go_type_convertert type_converter;

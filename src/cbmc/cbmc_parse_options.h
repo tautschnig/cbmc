@@ -93,7 +93,7 @@ class optionst;
   "(python-missing-return-check)" \
   "(python-check-iter-none)" \
   "(python-strict)" \
-  "(go-compiler):(go-no-deadlock-check)(go-keep-unreachable)(go-race-check)" \
+  "(go-compiler):(go-no-deadlock-check)(go-keep-unreachable)(go-race-check)(go-race-observations)" \
   "(go-map-index)(go-no-regexp-dfa)" \
   "(claim):(show-claims)(floatbv)(all-claims)(all-properties)" // legacy, and will eventually disappear // NOLINT(whitespace/line_length)
 // clang-format on

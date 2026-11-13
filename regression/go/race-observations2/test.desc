@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-race-check
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 14 own send counted: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 22 empty buffer is not full: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 24 free mutex: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-race-check alone, observations return the observed state.

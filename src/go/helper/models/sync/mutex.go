@@ -13,6 +13,7 @@
 package sync
 
 import (
+	"cprover"
 	"cprover/rt"
 )
 
@@ -41,9 +42,14 @@ func (m *Mutex) TryLock() bool {
 	_ = *m
 	rt.AtomicBegin()
 	ok := !m.locked
-	m.locked = true
+	if ok && rt.ObserveAny() {
+		ok = cprover.Nondet[bool]()
+	}
+	if ok {
+		m.locked = true
+	}
 	rt.AtomicEnd()
-	if !ok {
+	if !ok && !rt.ObserveAny() {
 		// A failing TryLock does not synchronise with the Lock it observes.
 		rt.RaceObserve(&m.locked)
 	}

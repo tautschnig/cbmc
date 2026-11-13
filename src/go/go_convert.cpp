@@ -41,6 +41,7 @@ go_convertert::go_convertert(
     entry_function(options.entry_function),
     deadlock_check(options.deadlock_check),
     race_check(options.race_check),
+    race_observe_any(options.race_check && options.race_observations),
     log(message_handler),
     ns(symbol_table),
     type_converter(parse_tree, symbol_table)
@@ -3490,6 +3491,12 @@ exprt go_convertert::convert_call(const irept &call)
     callee == "cprover/rt.RegexpReplaceAllFuncDFA")
   {
     return convert_regexp_dfa(call);
+  }
+
+  if(callee == "cprover/rt.ObserveAny")
+  {
+    // See race_observe_any.
+    return race_observe_any ? exprt{true_exprt{}} : exprt{false_exprt{}};
   }
 
   if(callee == "cprover.Nondet")

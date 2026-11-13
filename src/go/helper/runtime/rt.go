@@ -596,6 +596,12 @@ func RaceWrite(p any) {}
 // of that state.
 func RaceObserve(p any) {}
 
+// ObserveAny reports whether observations that do not synchronise have
+// results independent of the state they observe (--go-race-observations;
+// the converter replaces the call): then a TryLock may fail although the
+// lock is free.
+func ObserveAny() bool { return false }
+
 // AtomicBeginWhen starts an atomic section once cond holds, as
 // AtomicBegin: the goroutine blocks until then (only the executions in
 // which cond holds continue), and if all goroutines block forever, the

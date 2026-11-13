@@ -294,6 +294,11 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-keep-unreachable", true);
   if(cmdline.isset("go-race-check"))
     options.set_option("go-race-check", true);
+  if(cmdline.isset("go-race-observations"))
+  {
+    options.set_option("go-race-check", true);
+    options.set_option("go-race-observations", true);
+  }
   if(cmdline.isset("go-map-index"))
     options.set_option("go-map-index", true);
   if(cmdline.isset("go-no-regexp-dfa"))
@@ -1316,6 +1321,11 @@ void cbmc_parse_optionst::help()
     " constructs)\n"
     " {y--go-race-check} \t report data races (Go memory model): a property"
     " per access that fails if the access may race with another one\n"
+    " {y--go-race-observations} \t with {y--go-race-check} (implied):"
+    " observations that do not synchronise (len of a channel, a select's"
+    " default case, a failing TryLock) have results independent of the"
+    " state they observe, which finds the races they order but may report"
+    " spurious failures and races\n"
     " {y--go-map-index} \t (experimental) find the entries of maps with"
     " integer or boolean keys through an array indexed by the key, rather"
     " than a search\n"

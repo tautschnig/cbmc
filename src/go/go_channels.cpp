@@ -534,6 +534,27 @@ exprt go_convertert::chan_len(
   code_blockt prefix;
   const exprt c = evaluate_once(chan, location, prefix);
   const exprt cap = field(c, "cap");
+  if(!is_cap && race_observe_any)
+  {
+    // Any length the buffer can have, whatever its state now.
+    const exprt c_nonnull =
+      notequal_exprt{c, null_pointer_exprt{to_pointer_type(c.type())}};
+    const symbol_exprt any = new_temporary(cap.type(), location, prefix);
+    prefix.add(code_frontend_assignt{
+      any, side_effect_expr_nondett{cap.type(), location}});
+    prefix.add(code_assumet{or_exprt{
+      not_exprt{c_nonnull},
+      and_exprt{
+        binary_relation_exprt{any, ID_ge, int_constant(0, cap)},
+        binary_relation_exprt{any, ID_le, cap}}}});
+    return with_prefix(
+      if_exprt{
+        equal_exprt{c, null_pointer_exprt{to_pointer_type(c.type())}},
+        from_integer(0, type),
+        typecast_exprt::conditional_cast(any, type)},
+      prefix,
+      location);
+  }
   if(!is_cap)
   {
     // The length observes the channel's state without synchronising
@@ -761,8 +782,14 @@ void go_convertert::convert_select(
     for(std::size_t i = 0; i < cases.size(); ++i)
       if(cases[i].chan.is_nil())
         default_index = i;
+    // With race_observe_any, the default case may be chosen even if a
+    // case can proceed: its choice does not depend on the channels' state.
+    exprt take_case = disjunction(ready);
+    if(race_observe_any)
+      take_case =
+        and_exprt{take_case, side_effect_expr_nondett{bool_typet{}, location}};
     scope.add(code_ifthenelset{
-      disjunction(ready),
+      take_case,
       code_assumet{disjunction(ready_choice)},
       code_frontend_assignt{choice, index(default_index)}});
   }
@@ -813,10 +840,11 @@ void go_convertert::convert_select(
     if(c.chan.is_nil())
     {
       // The default case observes that no communication can proceed,
-      // without synchronising with the operations that made it so.
+      // without synchronising with the operations that made it so (unless
+      // race_observe_any made its choice independent of them).
       for(const caset &other : cases)
       {
-        if(other.chan.is_nil())
+        if(other.chan.is_nil() || race_observe_any)
           continue;
         code_blockt observe;
         race_marker(
