@@ -40,7 +40,7 @@ const modelPrefix = "cprover/std/"
 // functions alone (see model) cannot reach.
 var replaced = map[string]bool{"sync": true, "sync/atomic": true,
 	"reflect": true, "os": true, "syscall": true, "internal/godebug": true,
-	"unique": true, "runtime": true, "net": true}
+	"unique": true, "runtime": true, "net": true, "net/http": true}
 
 // Replaced packages that the program is type-checked against the real
 // package of (from export data) nevertheless: their types occur in the
@@ -52,7 +52,7 @@ var replaced = map[string]bool{"sync": true, "sync/atomic": true,
 // alone, such a model declares types of its own layout (os.File).
 var checkedAgainstReal = map[string]bool{"reflect": true, "os": true,
 	"syscall": true, "internal/godebug": true, "unique": true,
-	"runtime": true, "net": true}
+	"runtime": true, "net": true, "net/http": true}
 
 // loadReplacement loads the model that replaces standard-library package
 // path (see replaced).

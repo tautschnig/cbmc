@@ -1,0 +1,18 @@
+CORE
+main.go
+--unwind 45 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 25 canonical: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 26 values: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 28 deleted: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 29 status: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 32 error: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line 33 should fail: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+--
+net/http's Header, from its source (header.go, status.go, Error).
