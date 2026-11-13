@@ -1,0 +1,24 @@
+CORE
+main.go
+--unwind 50 --unwindset go::cprover/std/internal/strconv.ParseUint.0:4
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 12 parsed: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 13 scheme: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 14 host: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 15 port: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 16 path: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line 17 fragment: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line 18 user: SUCCESS$
+^\[go::main\.main\.assertion\.8\] line 19 string: SUCCESS$
+^\[go::main\.main\.assertion\.9\] line 20 escape: SUCCESS$
+^\[go::main\.main\.assertion\.10\] line 23 query: SUCCESS$
+^\[go::main\.main\.assertion\.11\] line 24 limit may be exceeded: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unsupported.*: FAILURE$
+--
+Package net/url from its source. The limit on query parameters of
+GODEBUG=urlmaxqueryparams is parsed from an arbitrary text, whose
+parsing is not unwound fully (no unwinding assertions).

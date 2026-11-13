@@ -39,7 +39,8 @@ const modelPrefix = "cprover/std/"
 // operate on state the real types keep in internal fields, which models of
 // functions alone (see model) cannot reach.
 var replaced = map[string]bool{"sync": true, "sync/atomic": true,
-	"reflect": true, "os": true, "syscall": true}
+	"reflect": true, "os": true, "syscall": true, "internal/godebug": true,
+	"unique": true}
 
 // Replaced packages that the program is type-checked against the real
 // package of (from export data) nevertheless: their types occur in the
@@ -50,7 +51,7 @@ var replaced = map[string]bool{"sync": true, "sync/atomic": true,
 // are identical; the others have no model. Unlike a model of functions
 // alone, such a model declares types of its own layout (os.File).
 var checkedAgainstReal = map[string]bool{"reflect": true, "os": true,
-	"syscall": true}
+	"syscall": true, "internal/godebug": true, "unique": true}
 
 // loadReplacement loads the model that replaces standard-library package
 // path (see replaced).
@@ -173,8 +174,10 @@ var sourceModels = map[string]struct {
 	"log/internal": {},
 	// flag: the command line of the program, which is arbitrary (see
 	// package os's model).
-	"flag":    {overrides: true},
-	"context": {overrides: true},
+	"flag":      {overrides: true},
+	"context":   {overrides: true},
+	"net/netip": {},
+	"net/url":   {},
 	// Executing templates works, but symbolic execution of the parser
 	// and of reflection makes even small templates slow (16 s for
 	// "hi {{.}}!"; minutes for a few actions).
@@ -572,14 +575,25 @@ func (l *loader) modelMethod(f *types.Func) *types.Func {
 		recv = p.Elem()
 	}
 	n, ok := recv.(*types.Named)
-	if !ok || n.TypeParams().Len() > 0 {
+	if !ok {
 		return nil
 	}
 	tn, _ := model.Scope().Lookup(n.Obj().Name()).(*types.TypeName)
 	if tn == nil {
 		return nil
 	}
-	m, _, _ := types.LookupFieldOrMethod(tn.Type(), true, tn.Pkg(), f.Name())
+	typ := tn.Type()
+	if n.TypeParams().Len() > 0 {
+		// A method of an instance of a generic type of a replaced package
+		// is the method of the model's instance (see replacementType).
+		if !replaced[path] || n.TypeArgs().Len() == 0 {
+			return nil
+		}
+		if typ = l.enc.replacementType(n); typ == nil {
+			return nil
+		}
+	}
+	m, _, _ := types.LookupFieldOrMethod(typ, true, tn.Pkg(), f.Name())
 	mf, _ := m.(*types.Func)
 	if mf == nil || mf.Pkg() != tn.Pkg() {
 		return nil
