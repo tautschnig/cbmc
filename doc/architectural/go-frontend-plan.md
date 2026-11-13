@@ -519,6 +519,31 @@ Supported so far:
   sections) and `rt.Fatal` (property class `fatal`, for gc's fatal
   errors such as "sync: unlock of unlocked mutex", which `recover`
   cannot stop); blocking operations assume that they can proceed.
+- **The environment** (`os`, `syscall`, `runtime`, `internal/godebug`,
+  `unique`, `net`'s addresses) is modelled by replaced packages that,
+  as `reflect`'s, programs are type-checked against the real packages
+  of: a real function, method or variable stands for the model's of the
+  same name if their types are identical, and the real package's
+  objects the model leaves out are reported as before ("unmodelled"
+  objects in the helper's table). `os`: file and file-system operations
+  succeed or fail arbitrarily, with errors of an arbitrary errno and the
+  results the documentation promises; contents and attributes are
+  arbitrary; environment variables are arbitrary until read or changed,
+  and consistent afterwards; `Args` has at least one element; `Exit`
+  ends the program (assume false), without running deferred functions.
+  `syscall` declares only `Errno`'s methods, so that `os.IsNotExist`
+  and `errors.Is` work. `runtime`'s stack is not modelled (`Callers`,
+  `CallersFrames`, `FuncForPC`, `Caller` arbitrary). A `GODEBUG`
+  setting's value is arbitrary at each reading. `unique.Make`
+  canonicalises through a map. `net` is its `ip.go` plus
+  `SplitHostPort`/`JoinHostPort`. Source models also cover `flag`,
+  `context` (without `internal/reflectlite`), `net/url`, `net/netip`,
+  `net/textproto`, `log/slog`, `image`, `image/color`, `crypto` (the
+  hash registry), `hash/crc32`, `hash/adler32`, `container/*`,
+  `encoding/base32`, `encoding/csv`, `go/token`, `io/ioutil` and
+  `text/tabwriter`, with overrides where their initialisation loops
+  (crc32's IEEE table, go/token's keywords, textproto's common headers,
+  base32's alphabet) or a sort was too costly (`flag`'s `sortFlags`).
 - `reflect` is replaced by its model (`models/reflect`, with
   `go_reflect.cpp`). Unlike `sync`, programs are type-checked against
   the real package (from export data), as other standard-library
@@ -944,9 +969,19 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   (598), `bufio` (410), `runtime` (290), `go/token`, `log`, `image`,
   `regexp`, `net`, `net/http`, `path/filepath`, `encoding/asn1`. Several
   are plain Go and are source models now (`bufio`, `path/filepath`,
-  `regexp`, `log`, `text/template`, `math/rand`); `os` and `syscall`
-  need models of the environment (files, arguments, environment
-  variables).
+  `regexp`, `log`, `text/template`, `math/rand`); `os`, `syscall`,
+  `runtime`, `net`'s addresses and `net/http`'s `Header` have models of
+  the environment, and `flag`, `context`, `net/url`, `log/slog`,
+  `go/token`, `image`, `encoding/csv` and others are source models (see
+  section 5). With them (run cov4, before net, log/slog and net/http's
+  models; against the build before, both with
+  pruning), the distinct sites in the corpus packages' own files drop
+  from 1,676 to 1,254 (third-party) and from 579 to 201 (standard-library
+  copies), with the same packages converting. Of the 1,455 left,
+  `go/types` has 1,034 (tools that analyse Go code); then `net/http`
+  (62, requests and servers), `go/constant`, `go/ast`, `unicode` (23,
+  `Is`/`In` with the Unicode tables, which are not modelled),
+  `encoding/gob` and `os/exec`.
 - **Models track one Go release.** Source models are the GOROOT source
   of the toolchain, but the function models, the overrides and the
   copied tables (`unicode`'s `properties` and `asciiFold`, the
