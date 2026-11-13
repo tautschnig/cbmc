@@ -527,7 +527,7 @@ Section 13 left three harnesses failing. Measuring where their variables
 and time go, rather than the size of their expressions, found four
 independent causes. Each was tried behind an environment switch (local
 tag `exp/go-race-large-values`, commit `3ee4f040c2`). The fixes for
-causes 1 and 2 are now committed; see the status at the end of this
+causes 1, 2 and 4 are now committed; see the status at the end of this
 section.
 
 **Cause 1: writes that nothing reads are memory-model events.** Every
@@ -627,7 +627,34 @@ Linearizing nested arrays of constant size (an index `a[i][j]` as
   fixes, bytes changed only the two insertion harnesses
   (`BigKeyInsert`: timeout at 1,200 s to a race in 1,092 s;
   `BigValInsert`: error to timeout).
-- Cause 4 is a project of its own.
+- Cause 4 is fixed by `05551c420c` and `5182a8a177`: `--arrays-uf auto`
+  (the default) puts arrays of constant size wider than 16,384 bits in
+  the array theory. The invariant failures of `ARRAYS_AUTO` came from
+  such arrays inside bit vectors (members of structs, byte extracts);
+  these now keep their bits, and the theory reads their elements from
+  them. Every test of `regression/cbmc`, `cbmc-cpp`, `cbmc-library`,
+  `cbmc-concurrency` and `cbmc-shadow-memory` gives the same result on
+  every property with and without `--arrays-uf-never`
+  (`regression/cbmc/arrays-uf-auto1`). A threshold of 1,000 bits made
+  `address_space_size_limit3` (a 1,024-bit array accessed through many
+  pointers) 2.7 times slower.
+
+Run AUTO4, the whole oracle with `5182a8a177` (8 GB, 600 s, `--unwind
+4`), against run K14 (the build before): the same verdicts, except
+`BigKeyDelete` (timeout to a race in 37 s) and `BigKeyInsert` (timeout to
+out of memory, also with 24 GB); `BigKeyAccess1` and `2` take 35 s
+instead of 542 s, `BigValAccess1` and `2` 2 to 3 s instead of 170 s; the
+309 harnesses with the same conclusive verdict took 4,138 s instead of
+5,564 s; all 341 took 15,259 s instead of 17,772 s.
+
+Before cause 4 was fixed, `BigKeyDelete` (14,041 steps, 1.84 million
+variables) spent 510 s in MiniSat; the memory model's constraints were
+6.0 of the 6.4 million characters of the formula, 5.5 million of them on
+shadow memory, and the race check's atomic sections around the map
+header's flags gave 625 to 900 read-from choices each. CaDiCaL instead
+of MiniSat (24 oracle harnesses) was no better: `BigKeyAccess1` and `2`
+timed out instead of taking 542 s, and `TestNoRaceHeapReallocation` and
+`TestRaceWaitGroupReuse` ran out of memory.
 
 Run K10, the whole oracle with `bce725921a` (8 GB, 600 s), against run
 K9 (the build before these fixes, same limits): no verdict changed apart
