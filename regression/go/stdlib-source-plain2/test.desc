@@ -1,0 +1,20 @@
+CORE
+main.go
+--unwind 45 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 17 crc32: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 18 hash size: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 19 not registered: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 23 pixel: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 24 trim: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line 27 header: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line 28 should fail: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+--
+crc32's IEEE table and textproto's common headers are literals in
+overrides.

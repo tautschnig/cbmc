@@ -180,15 +180,23 @@ var sourceModels = map[string]struct {
 	"net/netip": {},
 	"net/url":   {},
 	// Plain Go.
-	"container/heap":  {},
-	"container/list":  {},
-	"container/ring":  {},
-	"encoding/base32": {overrides: true},
-	"encoding/csv":    {},
-	"go/token":        {overrides: true},
-	"hash/adler32":    {},
-	"io/ioutil":       {},
-	"text/tabwriter":  {},
+	"container/heap":           {},
+	"container/list":           {},
+	"container/ring":           {},
+	"encoding/base32":          {overrides: true},
+	"encoding/csv":             {},
+	"go/token":                 {overrides: true},
+	"hash/adler32":             {},
+	"io/ioutil":                {},
+	"text/tabwriter":           {},
+	"crypto":                   {},
+	"image":                    {},
+	"image/color":              {},
+	"log/slog/internal/buffer": {},
+	"net/http/internal/ascii":  {},
+	"net/textproto":            {overrides: true},
+	// The portable implementation (without assembly); see models/hash/crc32.
+	"hash/crc32": {goarch: "mips64", overrides: true},
 	// Executing templates works, but symbolic execution of the parser
 	// and of reflection makes even small templates slow (16 s for
 	// "hi {{.}}!"; minutes for a few actions).
