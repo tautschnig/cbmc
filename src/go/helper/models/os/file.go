@@ -38,9 +38,9 @@ type File struct {
 // Stdin, Stdout, and Stderr are open Files pointing to the standard input,
 // standard output, and standard error file descriptors.
 var (
-	Stdin  = NewFile(0, "/dev/stdin")
-	Stdout = NewFile(1, "/dev/stdout")
-	Stderr = NewFile(2, "/dev/stderr")
+	Stdin  = &File{name: "/dev/stdin", fd: 0}
+	Stdout = &File{name: "/dev/stdout", fd: 1}
+	Stderr = &File{name: "/dev/stderr", fd: 2}
 )
 
 // NewFile returns a new [File] with the given file descriptor and name.

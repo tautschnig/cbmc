@@ -2,7 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file of the Go distribution.
 // Changes for CBMC's Go front-end: IEEETable is a constant table, and the
-// IEEE checksum uses it.
+// IEEE checksum uses it; the Castagnoli table is initialised through a
+// sync.Once.
 
 // Package crc32 overrides the IEEE table of the standard library's
 // hash/crc32 (go1.27), whose portable source is the model otherwise:
@@ -11,6 +12,8 @@
 // every importer; and the IEEE checksum updates with it rather than with
 // the slicing-by-8 tables, which give the same checksums.
 package crc32
+
+import "sync"
 
 // IEEETable is the table for the [IEEE] polynomial.
 var IEEETable = &Table{
@@ -67,3 +70,19 @@ var updateIEEE = func(crc uint32, p []byte) uint32 {
 }
 
 var ieeeInitOnce = func() {}
+
+// castagnoliInitOnce initialises the Castagnoli table on first use, with
+// the simple algorithm (the same checksums as slicing-by-8), through a
+// sync.Once rather than sync.OnceFunc, which every importer would build
+// at initialisation.
+var castagnoliOnce sync.Once
+
+var castagnoliInitOnce = func() {
+	castagnoliOnce.Do(func() {
+		castagnoliTable = simpleMakeTable(Castagnoli)
+		updateCastagnoli = func(crc uint32, p []byte) uint32 {
+			return simpleUpdate(crc, castagnoliTable, p)
+		}
+		haveCastagnoli.Store(true)
+	})
+}

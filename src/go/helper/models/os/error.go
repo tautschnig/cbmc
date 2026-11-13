@@ -20,7 +20,6 @@
 package os
 
 import (
-	"errors"
 	"io/fs"
 	"syscall"
 )
@@ -36,7 +35,7 @@ var (
 	ErrNotExist   = fs.ErrNotExist   // "file does not exist"
 	ErrClosed     = fs.ErrClosed     // "file already closed"
 
-	ErrNoDeadline             = errors.New("file type does not support deadline")
+	ErrNoDeadline       error = errorString("file type does not support deadline")
 	ErrDeadlineExceeded error = &deadlineExceededError{}
 )
 
@@ -49,7 +48,7 @@ func (e *deadlineExceededError) Timeout() bool   { return true }
 func (e *deadlineExceededError) Temporary() bool { return true }
 
 // ErrProcessDone indicates a [Process] has finished.
-var ErrProcessDone = errors.New("os: process already finished")
+var ErrProcessDone error = errorString("os: process already finished")
 
 type timeout interface {
 	Timeout() bool
