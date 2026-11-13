@@ -107,31 +107,60 @@ func state(t *Timer) *timerState { return (*timerState)(unsafe.Pointer(t)) }
 func newTimer(when, period int64, f func(any, uintptr, int64), arg any, cp unsafe.Pointer) *Timer {
 	st := &timerState{f: f, arg: arg, when: when, period: period, active: true}
 	st.t.initTimer = true
-	go fire(st, 0)
+	spawn(st, 0, period)
 	return &st.t
 }
 
-// fire runs the timer function of st at its time, unless the timer is
-// stopped or reset (to a new sequence number) before.
-func fire(st *timerState, seq uintptr) {
+// spawn starts the goroutine that fires st with sequence number seq and
+// period, st.period of seq, which only a reset (with a new sequence
+// number) changes. A one-shot timer's goroutine has no loop: in the
+// spawning goroutine, period is usually a constant (0 for AfterFunc and
+// NewTimer), while in the new goroutine symbolic execution does not know
+// it, and would unwind the loop (spawning one of AfterFunc's goroutines
+// in each iteration).
+func spawn(st *timerState, seq uintptr, period int64) {
+	if period <= 0 {
+		go fireOnce(st, seq)
+	} else {
+		go fire(st, seq, period)
+	}
+}
+
+// fireOnce runs the function of the one-shot timer st at its time, unless
+// the timer is stopped or reset (to a new sequence number) before.
+func fireOnce(st *timerState, seq uintptr) {
+	rt.AtomicBegin()
+	ok := st.active && st.seq == seq
+	when := st.when
+	if ok {
+		st.active = false
+	}
+	rt.AtomicEnd()
+	if !ok {
+		return
+	}
+	advance(when)
+	st.f(st.arg, seq, 0)
+}
+
+// fire runs the function of the periodic timer st at its times, until the
+// timer is stopped or reset (to a new sequence number).
+func fire(st *timerState, seq uintptr, period int64) {
 	for {
 		rt.AtomicBegin()
 		ok := st.active && st.seq == seq
 		when := st.when
-		if ok && st.period <= 0 {
-			st.active = false
-		}
 		rt.AtomicEnd()
 		if !ok {
 			return
 		}
 		advance(when)
 		st.f(st.arg, seq, 0)
-		if st.period <= 0 {
-			return
-		}
 		rt.AtomicBegin()
-		st.when += st.period
+		// A reset meanwhile set its own time.
+		if st.seq == seq {
+			st.when += period
+		}
 		rt.AtomicEnd()
 	}
 }
@@ -155,7 +184,7 @@ func resetTimer(t *Timer, when, period int64) bool {
 	st.seq++
 	seq := st.seq
 	rt.AtomicEnd()
-	go fire(st, seq)
+	spawn(st, seq, period)
 	return was
 }
 

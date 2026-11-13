@@ -1,0 +1,18 @@
+THOROUGH
+main.go
+--unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 15 ticks in order: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 16 two periods: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 19 should fail: a period apart: FAILURE$
+^\[go::main\.main\.assertion\.4\] line 26 fired twice: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unsupported.*: FAILURE$
+--
+Periodic and one-shot timers of the time model: a one-shot timer's
+goroutine has no loop; a periodic one's runs until the ticker is stopped
+(without unwinding assertions: a ticker's loop has no bound). Takes about
+230 s.

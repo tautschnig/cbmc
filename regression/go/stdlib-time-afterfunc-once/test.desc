@@ -1,0 +1,11 @@
+CORE
+main.go
+--unwind 4 --unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 16 fired twice: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+AfterFunc's timer goroutine fires once, without a loop to unwind.
