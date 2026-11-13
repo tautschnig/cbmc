@@ -193,6 +193,9 @@ var sourceModels = map[string]struct {
 	"image":                    {},
 	"image/color":              {},
 	"log/slog/internal/buffer": {},
+	"log/slog":                 {},
+	"log/slog/internal":        {},
+	"internal/goexperiment":    {},
 	"net/http/internal/ascii":  {},
 	"net/textproto":            {overrides: true},
 	// The portable implementation (without assembly); see models/hash/crc32.

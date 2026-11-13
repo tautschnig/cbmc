@@ -1,0 +1,14 @@
+CORE
+main.go
+--unwind 30 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 20 text: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 21 should fail: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+--
+log/slog from its source.
