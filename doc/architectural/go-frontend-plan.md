@@ -536,7 +536,10 @@ Supported so far:
   `CallersFrames`, `FuncForPC`, `Caller` arbitrary). A `GODEBUG`
   setting's value is arbitrary at each reading. `unique.Make`
   canonicalises through a map. `net` is its `ip.go` plus
-  `SplitHostPort`/`JoinHostPort`. Source models also cover `flag`,
+  `SplitHostPort`/`JoinHostPort`. `os/exec` does not run commands: a
+  command fails to start or exits with an arbitrary status (`os`'s
+  `Process` and `ProcessState`), writes arbitrary output and reads any
+  number of chunks of its input, within `Wait`. Source models also cover `flag`,
   `context` (without `internal/reflectlite`), `net/url`, `net/netip`,
   `net/textproto`, `log/slog`, `image`, `image/color`, `crypto` (the
   hash registry), `hash/crc32`, `hash/adler32`, `container/*`,
