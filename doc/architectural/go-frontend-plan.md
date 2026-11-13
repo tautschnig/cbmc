@@ -1072,6 +1072,34 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   `time.ParseDuration`, `strings`' searches. Users have to tune
   `--unwind`; models could avoid loops where CBMC has the operation
   (e.g., floating-point square root).
+- **Goroutines.** Measured at `--unwind 6` (time; steps), with the
+  timer fix of `93eb57dde2`:
+
+  | Program | Default | `--go-no-deadlock-check` | `--refine-concurrency` |
+  |---|---|---|---|
+  | `context.WithTimeout`, wait for `Done` | 16.6 s; 32,692 | 7.5 s; 22,654 | 30.2 s |
+  | `WithCancel`, a goroutine waits for `Done` | 5.6 s; 12,995 | 2.7 s; 8,452 | 10.1 s |
+  | a mutex shared by two goroutines | 0.9 s; 2,381 | 0.4 s; 1,061 | 0.7 s |
+  | a `Ticker`, two ticks | 396 s; 23,505 | 385 s | 717 s |
+
+  Before the fix, the first program took 186 s (257,000 steps): the
+  timer goroutine's loop was unwound for a one-shot timer, and each
+  iteration spawned a goroutine. What remains:
+  - The deadlock check doubles the time: every operation that may block
+    reads and writes the shared counters `$parked`, `$live` and
+    `$confirmed` (see `park` in `go_channels.cpp`), and the memory
+    model's from-read constraints are cubic in the accesses of each
+    shared object (reads times writes times writes). A cheaper encoding
+    (for example per-goroutine flags, which no two goroutines write) is
+    not designed yet.
+  - The from-read constraints on the mutexes of the models (in
+    `context`, the `cancelCtx`'s mutex had 45 reads and 52 writes before
+    the fix). `--refine-concurrency`, which adds them lazily, was slower
+    on all these programs after the fix (2x on the old `WithTimeout`
+    before it).
+  - The `Ticker` program spends its time proving that the second tick is
+    not before the first (the first SAT call takes 3.8 s), not in the
+    encoding of its goroutines.
 
 ### 7.3 CBMC changes to upstream
 
