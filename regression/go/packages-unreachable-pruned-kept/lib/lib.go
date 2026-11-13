@@ -3,13 +3,13 @@
 // construct the front-end does not support.
 package lib
 
-import "os"
+import "net"
 
 // Twice returns 2*x.
 func Twice(x int) int { return 2 * x }
 
 // Home is not reached by the program.
-func Home() string { return os.Getenv("HOME") }
+func Home() string { return net.JoinHostPort("HOME", "") }
 
 // Disc is a disc of radius R.
 type Disc struct{ R int }
@@ -18,4 +18,4 @@ type Disc struct{ R int }
 func (d Disc) Area() int { return 3 * d.R * d.R }
 
 // Env is not reached by the program.
-func (d Disc) Env() string { return os.Getenv("DISC") }
+func (d Disc) Env() string { return net.JoinHostPort("DISC", "") }

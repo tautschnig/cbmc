@@ -1,0 +1,27 @@
+CORE
+main.go
+--unwind 16 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 17 no file on error: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 19 path error: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 20 may not exist: FAILURE$
+^\[go::main\.main\.assertion\.4\] line 23 name: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 26 count: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line 27 error only without data: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line 28 progress or error: SUCCESS$
+^\[go::main\.main\.assertion\.8\] line 29 end of file: SUCCESS$
+^\[go::main\.main\.assertion\.9\] line 30 contents arbitrary: FAILURE$
+^\[go::main\.main\.assertion\.10\] line 33 written: SUCCESS$
+^\[go::main\.main\.assertion\.11\] line 37 closed twice: SUCCESS$
+^\[go::main\.main\.assertion\.12\] line 39 write after close: SUCCESS$
+^\[go::main\.main\.assertion\.13\] line 43 nil file: SUCCESS$
+^\[go::main\.main\.assertion\.14\] line 47 base name: SUCCESS$
+^\[go::main\.main\.assertion\.15\] line 48 size: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+--
+Package os's files: arbitrary results of operations, closed files stay closed.

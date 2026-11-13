@@ -6,8 +6,7 @@
 // Package filepath overrides the variable lstat of the standard library's
 // path/filepath (go1.27), whose source is the model otherwise: a function
 // that calls os.Lstat rather than its function value, so that the
-// package's initialisation does not need package os, which has no model;
-// calls of os.Lstat are reported where they are reached.
+// package's initialisation does not refer to package os's functions.
 package filepath
 
 import (

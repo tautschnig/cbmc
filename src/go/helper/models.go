@@ -39,7 +39,7 @@ const modelPrefix = "cprover/std/"
 // operate on state the real types keep in internal fields, which models of
 // functions alone (see model) cannot reach.
 var replaced = map[string]bool{"sync": true, "sync/atomic": true,
-	"reflect": true}
+	"reflect": true, "os": true, "syscall": true}
 
 // Replaced packages that the program is type-checked against the real
 // package of (from export data) nevertheless: their types occur in the
@@ -49,7 +49,8 @@ var replaced = map[string]bool{"sync": true, "sync/atomic": true,
 // same names (see model, modelMethod and replacementType), if their types
 // are identical; the others have no model. Unlike a model of functions
 // alone, such a model declares types of its own layout (os.File).
-var checkedAgainstReal = map[string]bool{"reflect": true}
+var checkedAgainstReal = map[string]bool{"reflect": true, "os": true,
+	"syscall": true}
 
 // loadReplacement loads the model that replaces standard-library package
 // path (see replaced).

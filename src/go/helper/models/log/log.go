@@ -7,9 +7,8 @@
 
 // Package log overrides the standard logger of the standard library's log
 // (go1.27), whose source is the model otherwise: it writes to stderr
-// rather than os.Stderr (package os has no model), so that the package's
-// initialisation does not need package os. The Fatal functions call
-// os.Exit, and are reported where they are reached.
+// rather than os.Stderr, so that the package's initialisation does not
+// need package os.
 package log
 
 import (

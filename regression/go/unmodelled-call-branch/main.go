@@ -5,12 +5,12 @@ package main
 
 import (
 	"cprover"
-	"os"
+	"net"
 )
 
 func label(n int) string {
 	if n > 1000 {
-		return os.Getenv("large")
+		return net.JoinHostPort("large", "")
 	}
 	return "small"
 }

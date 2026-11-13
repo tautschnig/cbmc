@@ -4,10 +4,10 @@ package main
 
 import (
 	"cprover"
-	"os"
+	"net"
 )
 
-func upper(s string) string { return os.Getenv(s) }
+func upper(s string) string { return net.JoinHostPort(s, "") }
 
 func main() {
 	n := cprover.Nondet[int]()

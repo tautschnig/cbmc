@@ -8,7 +8,7 @@ main.go
 ^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
-os\.Getenv
+net\.JoinHostPort
 lib\.Home
 lib\.Disc\.Env
 --

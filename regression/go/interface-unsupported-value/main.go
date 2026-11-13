@@ -5,12 +5,11 @@ package main
 
 import (
 	"cprover"
-	"io"
 	"os"
 )
 
-func order() io.Writer {
-	var o io.Writer = os.Stdout
+func order() any {
+	var o any = os.Interrupt
 	return o
 }
 

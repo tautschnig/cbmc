@@ -1,0 +1,14 @@
+CORE
+main.go
+
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\$lit1\.assertion\.1\] line 15 goroutine before exit: FAILURE$
+^\[go::main\.main\.assertion\.1\] line 23 only without arguments: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 24 program name arbitrary: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+deferred: FAILURE$
+--
+Package os's Exit, and the arguments (at least one) of the program.

@@ -1,0 +1,23 @@
+CORE
+main.go
+--unwind 8 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 12 unset is empty: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 14 read twice: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 15 may be anything: FAILURE$
+^\[go::main\.main\.assertion\.4\] line 17 set: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 18 read back: SUCCESS$
+^\[go::main\.main\.assertion\.6\] line 19 invalid name: SUCCESS$
+^\[go::main\.main\.assertion\.7\] line 20 unset: SUCCESS$
+^\[go::main\.main\.assertion\.8\] line 22 gone: SUCCESS$
+^\[go::main\.main\.assertion\.9\] line 26 cleared: SUCCESS$
+^\[go::main\.main\.assertion\.10\] line 27 expand: SUCCESS$
+^\[go::main\.main\.assertion\.11\] line 28 default temporary directory: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unwinding assertion.*: FAILURE$
+unsupported.*: FAILURE$
+--
+Package os's environment: arbitrary until read or changed, then consistent.

@@ -6,10 +6,10 @@ package main
 
 import (
 	"cprover"
-	"os"
+	"net"
 )
 
-func upper(s string) string { return os.Getenv(s) }
+func upper(s string) string { return net.JoinHostPort(s, "") }
 
 func twice(n int) int { return 2 * n }
 

@@ -1,6 +1,6 @@
 // A standard-library function without a model is reported, not ignored.
 package main
 
-import "os"
+import "net"
 
-func main() { _ = os.Getenv("x") }
+func main() { _ = net.JoinHostPort("x", "") }
