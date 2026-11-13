@@ -2181,10 +2181,18 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     texts.push_back(std::move(text));
   }
   std::vector<go_dfat> automata;
+  // A backward automaton too large to determinise is a nondeterministic
+  // one (helper/regexp_dfa.go, findTexts).
+  std::optional<go_nfat> backward_nfa;
   if(!tagged && !membership)
   {
     for(const auto &text : texts)
-      automata.emplace_back(text);
+    {
+      if(has_prefix(text, "nfa "))
+        backward_nfa.emplace(text.substr(4));
+      else
+        automata.emplace_back(text);
+    }
   }
   // A receiver that may be nil (helper/regexp_rewrite.go, regexpOps) is
   // evaluated before the arguments (Go1.27 §Calls).
@@ -2366,28 +2374,41 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
     return state;
   };
 
-  if(membership)
+  // A run of the nondeterministic automaton nfa, a Boolean per kernel
+  // (helper/regexp_nfa.go, nfaRun.run): a step is the formula of the
+  // propositional encoding of automata in FShell (Holzer and Tautschnig),
+  // with no determinisation. From position from, forward to limit (the
+  // length) or backward to limit; before is the class of the rune before
+  // the first (in the run's direction), last the class after the last.
+  // At each position with a match (before each rune, and at the end),
+  // on_match adds code to its block with the condition and the position.
+  const auto nfa_run =
+    [&](
+      const go_nfat &nfa,
+      const exprt &before_class,
+      const exprt &from,
+      const exprt &limit,
+      bool forward,
+      const exprt &last_class,
+      const std::function<void(const exprt &, const exprt &, code_blockt &)>
+        &on_match,
+      code_blockt &dest)
   {
-    // The run of the nondeterministic automaton, a Boolean per kernel
-    // (helper/regexp_nfa.go, nfaRun.matchRun): a step is the formula of
-    // the propositional encoding of automata in FShell (Holzer and
-    // Tautschnig), with no determinisation.
-    const go_nfat nfa{texts.front()};
     std::vector<symbol_exprt> active;
     for(std::size_t k = 0; k < nfa.kernels; ++k)
     {
-      active.push_back(new_temporary(bool_typet{}, location, prefix));
-      prefix.add(code_frontend_assignt{
+      active.push_back(new_temporary(bool_typet{}, location, dest));
+      dest.add(code_frontend_assignt{
         active.back(), k == 0 ? exprt{true_exprt{}} : exprt{false_exprt{}}});
     }
-    const symbol_exprt before = new_temporary(class_type, location, prefix);
-    prefix.add(code_frontend_assignt{before, from_integer(0, class_type)});
-    const symbol_exprt matched = new_temporary(bool_typet{}, location, prefix);
-    prefix.add(code_frontend_assignt{matched, false_exprt{}});
+    const symbol_exprt before = new_temporary(class_type, location, dest);
+    dest.add(code_frontend_assignt{before, before_class});
+    const symbol_exprt position = new_temporary(int_type, location, dest);
+    dest.add(code_frontend_assignt{position, from});
     // The closure of the active kernels between runes of the classes
     // before and after: the edges reached, and whether the match is.
     const auto closure =
-      [&](const exprt &after, code_blockt &dest, std::vector<exprt> &reached)
+      [&](const exprt &after, code_blockt &block, std::vector<exprt> &reached)
     {
       std::vector<exprt::operandst> to_edge(nfa.edges.size());
       exprt::operandst to_match;
@@ -2405,36 +2426,37 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
                              : disjunction(std::move(pairs));
         if(nfa.variants.size() > 1)
         {
-          const symbol_exprt flag = new_temporary(bool_typet{}, location, dest);
-          dest.add(code_frontend_assignt{flag, simplify_expr(in_variant, ns)});
+          const symbol_exprt flag =
+            new_temporary(bool_typet{}, location, block);
+          block.add(code_frontend_assignt{flag, simplify_expr(in_variant, ns)});
           in_variant = flag;
         }
         for(std::size_t k = 0; k < nfa.kernels; ++k)
         {
           const auto &row = nfa.variants[v][k];
-          const exprt from = nfa.variants.size() == 1
-                               ? exprt{active[k]}
-                               : exprt{and_exprt{in_variant, active[k]}};
+          const exprt kernel = nfa.variants.size() == 1
+                                 ? exprt{active[k]}
+                                 : exprt{and_exprt{in_variant, active[k]}};
           if(row.match)
-            to_match.push_back(from);
+            to_match.push_back(kernel);
           for(std::size_t e : row.edges)
-            to_edge[e].push_back(from);
+            to_edge[e].push_back(kernel);
         }
       }
       for(auto &ops : to_edge)
       {
-        const symbol_exprt r = new_temporary(bool_typet{}, location, dest);
-        dest.add(code_frontend_assignt{r, disjunction(std::move(ops))});
+        const symbol_exprt r = new_temporary(bool_typet{}, location, block);
+        block.add(code_frontend_assignt{r, disjunction(std::move(ops))});
         reached.push_back(r);
       }
-      dest.add(code_frontend_assignt{
-        matched, or_exprt{matched, disjunction(std::move(to_match))}});
+      on_match(disjunction(std::move(to_match)), position, block);
     };
-    const symbol_exprt position = new_temporary(int_type, location, prefix);
-    prefix.add(code_frontend_assignt{position, zero});
-    const symbol_exprt count = new_temporary(int_type, location, prefix);
+    // As in run: over the bytes, stepping where a rune starts (or,
+    // backwards, ends).
+    const symbol_exprt count = new_temporary(int_type, location, dest);
+    const exprt at = forward ? exprt{count} : exprt{minus_exprt{length, count}};
     code_blockt body;
-    const auto rune_size = decode(count, true, body);
+    const auto rune_size = decode(at, forward, body);
     const symbol_exprt after = new_temporary(class_type, location, body);
     body.add(code_frontend_assignt{after, class_of(rune_size.first)});
     const symbol_exprt group = new_temporary(state_type, location, body);
@@ -2456,8 +2478,10 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       body.add(
         code_frontend_assignt{active[k], disjunction(std::move(to_kernel[k]))});
     body.add(code_frontend_assignt{before, after});
-    body.add(
-      code_frontend_assignt{position, plus_exprt{position, rune_size.second}});
+    body.add(code_frontend_assignt{
+      position,
+      forward ? exprt{plus_exprt{position, rune_size.second}}
+              : exprt{minus_exprt{position, rune_size.second}}});
     code_blockt step;
     step.add(code_frontend_assignt{
       count, plus_exprt{count, from_integer(1, count.type())}});
@@ -2466,11 +2490,34 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       binary_relation_exprt{count, ID_lt, length},
       side_effect_expr_statement_expressiont{
         std::move(step), empty_typet{}, location},
-      code_ifthenelset{equal_exprt{count, position}, std::move(body)}};
+      code_ifthenelset{
+        and_exprt{
+          equal_exprt{at, position},
+          forward ? exprt{binary_relation_exprt{position, ID_lt, limit}}
+                  : exprt{binary_relation_exprt{position, ID_gt, limit}}},
+        std::move(body)}};
     loop.add_source_location() = location;
-    prefix.add(std::move(loop));
+    dest.add(std::move(loop));
     std::vector<exprt> at_end;
-    closure(from_integer(0, class_type), prefix, at_end);
+    closure(last_class, dest, at_end);
+  };
+
+  if(membership)
+  {
+    const go_nfat nfa{texts.front()};
+    const symbol_exprt matched = new_temporary(bool_typet{}, location, prefix);
+    prefix.add(code_frontend_assignt{matched, false_exprt{}});
+    nfa_run(
+      nfa,
+      from_integer(0, class_type),
+      zero,
+      length,
+      true,
+      from_integer(0, class_type),
+      [&](const exprt &match, const exprt &, code_blockt &block) {
+        block.add(code_frontend_assignt{matched, or_exprt{matched, match}});
+      },
+      prefix);
     if(callee == "cprover/rt.RegexpMatchNFA")
     {
       return with_prefix(
@@ -2904,9 +2951,8 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
   // The leftmost-first match from position pos on: where it ends (the last
   // match of the forward automaton), then where it starts (the last match
   // of the reverse automaton, backwards from the end to pos); -1 if none.
-  PRECONDITION(automata.size() == 2);
+  PRECONDITION(automata.size() == (backward_nfa.has_value() ? 1 : 2));
   const go_dfat &forward = automata[0];
-  const go_dfat &backward = automata[1];
   const auto find_at = [&](const exprt &pos, code_blockt &dest)
   {
     const symbol_exprt start = new_temporary(int_type, location, dest);
@@ -2927,17 +2973,38 @@ exprt go_convertert::convert_regexp_dfa(const irept &call)
       code_frontend_assignt{end, length}});
     code_blockt backwards;
     const symbol_exprt after = class_at(end, true, backwards);
-    const symbol_exprt backward_state = run(
-      backward,
-      backward.start(after, state_type),
-      end,
-      pos,
-      false,
-      &start,
-      backwards);
-    backwards.add(code_ifthenelset{
-      backward.stops(backward_state, before),
-      code_frontend_assignt{start, pos}});
+    if(backward_nfa.has_value())
+    {
+      // The last (leftmost) position with a match.
+      nfa_run(
+        *backward_nfa,
+        after,
+        end,
+        pos,
+        false,
+        before,
+        [&](const exprt &match, const exprt &position, code_blockt &block)
+        {
+          block.add(code_ifthenelset{
+            simplify_expr(match, ns), code_frontend_assignt{start, position}});
+        },
+        backwards);
+    }
+    else
+    {
+      const go_dfat &backward = automata[1];
+      const symbol_exprt backward_state = run(
+        backward,
+        backward.start(after, state_type),
+        end,
+        pos,
+        false,
+        &start,
+        backwards);
+      backwards.add(code_ifthenelset{
+        backward.stops(backward_state, before),
+        code_frontend_assignt{start, pos}});
+    }
     dest.add(code_ifthenelset{
       binary_relation_exprt{end, ID_ge, zero}, std::move(backwards)});
     return std::make_pair(start, end);

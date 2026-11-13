@@ -258,7 +258,7 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 		}
 		bytes := f.Name() == "ReplaceAll"
 		if !strings.Contains(template, "$") {
-			forward, backward, ok := findDFAs(pattern)
+			texts, ok := findTexts(pattern)
 			if !ok {
 				return regexpRewrite{}, false
 			}
@@ -266,7 +266,7 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 			if bytes {
 				rw.intrinsic = "RegexpReplaceAllBytesDFA"
 			}
-			rw.texts = []string{encodeDFA(forward), encodeDFA(backward)}
+			rw.texts = texts
 			break
 		}
 		d, ok := taggedDFA(pattern)
@@ -292,12 +292,12 @@ func (e *encoder) rewriteOf(c *ast.CallExpr) (regexpRewrite, bool) {
 		if f.Name() == "Split" && pattern == "" {
 			return regexpRewrite{}, false // Split's special case
 		}
-		forward, backward, ok := findDFAs(pattern)
+		texts, ok := findTexts(pattern)
 		if !ok {
 			return regexpRewrite{}, false
 		}
 		rw.intrinsic = findIntrinsics[f.Name()]
-		rw.texts = []string{encodeDFA(forward), encodeDFA(backward)}
+		rw.texts = texts
 	default:
 		return regexpRewrite{}, false
 	}

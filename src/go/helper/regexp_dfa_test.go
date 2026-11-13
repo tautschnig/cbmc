@@ -31,6 +31,57 @@ func classAfter(s string, i int) int {
 
 // findAt is the leftmost-first match of s that starts at pos or later.
 func findAt(forward, backward *dfa, s string, pos int) (int, int) {
+	end := findEnd(forward, s, pos)
+	if end < 0 {
+		return -1, -1
+	}
+	start := -1
+	q := backward.initial[classAfter(s, end)]
+	for j := end; j > pos; {
+		r, size := utf8.DecodeLastRuneInString(s[:j])
+		next, matched := backward.step(q, r)
+		if matched {
+			start = j
+		}
+		q = next
+		j -= size
+	}
+	if backward.atEnd[q][classBefore(s, pos)] {
+		start = pos
+	}
+	return start, end
+}
+
+// lastMatchBackward is the converter's backward run of n (of reverseNFA)
+// from end down to pos in s: the leftmost position with a match, or -1.
+func (n *nfaRun) lastMatchBackward(s string, pos, end int) int {
+	start := -1
+	j := end
+	n.run(classAfter(s, end), func(yield func(r rune, size int) bool) {
+		for j > pos {
+			r, size := utf8.DecodeLastRuneInString(s[:j])
+			if !yield(r, size) {
+				return
+			}
+			j -= size
+		}
+	}, classBefore(s, pos), func(int) { start = j })
+	return start
+}
+
+// findAtNFA is findAt with the backward run of the nondeterministic
+// automaton of the reversed pattern (reverseNFA).
+func findAtNFA(forward *dfa, backward *nfaRun, s string, pos int) (int, int) {
+	end := findEnd(forward, s, pos)
+	if end < 0 {
+		return -1, -1
+	}
+	return backward.lastMatchBackward(s, pos, end), end
+}
+
+// findEnd is where the leftmost-first match at pos or later ends (the
+// last match of the forward automaton), or -1.
+func findEnd(forward *dfa, s string, pos int) int {
 	end := -1
 	q := forward.initial[classBefore(s, pos)]
 	for i := pos; i < len(s); {
@@ -45,24 +96,7 @@ func findAt(forward, backward *dfa, s string, pos int) (int, int) {
 	if forward.atEnd[q][classBoundary] {
 		end = len(s)
 	}
-	if end < 0 {
-		return -1, -1
-	}
-	start := -1
-	q = backward.initial[classAfter(s, end)]
-	for j := end; j > pos; {
-		r, size := utf8.DecodeLastRuneInString(s[:j])
-		next, matched := backward.step(q, r)
-		if matched {
-			start = j
-		}
-		q = next
-		j -= size
-	}
-	if backward.atEnd[q][classBefore(s, pos)] {
-		start = pos
-	}
-	return start, end
+	return end
 }
 
 // findAll is regexp's allMatches with findAt.
@@ -161,6 +195,8 @@ func TestRegexpDFA(t *testing.T) {
 		re := regexp.MustCompile(p)
 		member, ok := searchNFA(p)
 		forward, backward, ok2 := findDFAs(p)
+		reverse, ok3 := reverseNFA(p)
+		ok2 = ok2 && ok3
 		if !ok || !ok2 {
 			t.Errorf("%q: no automata", p)
 			continue
@@ -177,6 +213,15 @@ func TestRegexpDFA(t *testing.T) {
 			}
 			if want := re.FindStringIndex(s); !slices.Equal(got, want) {
 				t.Errorf("%q FindStringIndex(%q): %v, want %v", p, s, got, want)
+				break
+			}
+			var gotNFA []int
+			if a0, a1 := findAtNFA(forward, reverse, s, 0); a1 >= 0 {
+				gotNFA = []int{a0, a1}
+			}
+			if want := re.FindStringIndex(s); !slices.Equal(gotNFA, want) {
+				t.Errorf("%q FindStringIndex(%q) backward NFA: %v, want %v", p, s,
+					gotNFA, want)
 				break
 			}
 			all, wantAll := findAll(forward, backward, s, -1),

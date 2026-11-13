@@ -1,0 +1,15 @@
+CORE
+main.go
+--unwind 16
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ tag removed: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ with attribute: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line \d+ a tag at the start: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line \d+ no tag: FAILURE$
+^\*\* 1 of \d+ failed
+--
+^warning: ignoring
+--
+ReplaceAll, FindString and FindIndex find the start of a match with the
+backward run of the nondeterministic automaton ("nfa " in the texts).

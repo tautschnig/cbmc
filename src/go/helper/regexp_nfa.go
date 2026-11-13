@@ -59,6 +59,29 @@ func searchNFA(pattern string) (*nfaRun, bool) {
 	if !ok {
 		return nil, false
 	}
+	return newNFARun(a, start)
+}
+
+// reverseNFA returns the run of the automaton of the reversed pattern,
+// anchored, as findDFAs's backward automaton: run backwards from where a
+// match ends, its last match (the leftmost position) is where the
+// leftmost-first match that ends there starts (see the comment of
+// regexp_dfa.go). Leftmost-first priorities do not matter for that, so
+// that the run needs no determinisation.
+func reverseNFA(pattern string) (*nfaRun, bool) {
+	re, ok := parsePattern(pattern)
+	if !ok {
+		return nil, false
+	}
+	a, start, ok := buildNFA(reversed(re), false)
+	if !ok {
+		return nil, false
+	}
+	return newNFARun(a, start)
+}
+
+// newNFARun returns the run of a from start, if it is within the bounds.
+func newNFARun(a *nfa, start int) (*nfaRun, bool) {
 	n := &nfaRun{}
 	kernel := map[int]int{start: 0}
 	kernels := []int{start}
@@ -168,9 +191,26 @@ func (n *nfaRun) size() int {
 // matchRun is the converter's run of n on s (see nfaRun): whether s
 // contains a match.
 func (n *nfaRun) matchRun(s string) bool {
+	matched := false
+	n.run(classBoundary, func(yield func(r rune, size int) bool) {
+		for _, r := range s {
+			if matched || !yield(r, 0) {
+				return
+			}
+		}
+	}, classBoundary, func(int) { matched = true })
+	return matched
+}
+
+// run is the run of n over the runes that runes yields, with before the
+// class of the rune before the first and last the class after the last:
+// match is called at each position with a match (before each rune, and at
+// the end).
+func (n *nfaRun) run(before int,
+	runes func(yield func(r rune, size int) bool), last int,
+	match func(int)) {
 	active := make([]bool, n.kernels)
 	active[0] = true
-	before := classBoundary
 	closure := func(after int) ([]bool, bool) {
 		reached := make([]bool, len(n.edges))
 		match := false
@@ -185,11 +225,11 @@ func (n *nfaRun) matchRun(s string) bool {
 		}
 		return reached, match
 	}
-	for _, r := range s {
+	runes(func(r rune, _ int) bool {
 		after := runeClass(r)
-		reached, match := closure(after)
-		if match {
-			return true
+		reached, matched := closure(after)
+		if matched {
+			match(0)
 		}
 		g := n.groups.groupOf(r)
 		next := make([]bool, n.kernels)
@@ -199,9 +239,11 @@ func (n *nfaRun) matchRun(s string) bool {
 			}
 		}
 		active, before = next, after
+		return true
+	})
+	if _, matched := closure(last); matched {
+		match(0)
 	}
-	_, match := closure(classBoundary)
-	return match
 }
 
 // encodeNFA is the text the converter reads (decimal numbers separated by

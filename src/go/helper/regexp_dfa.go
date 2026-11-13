@@ -367,6 +367,34 @@ func findDFAs(pattern string) (*dfa, *dfa, bool) {
 	return forward, backward, ok
 }
 
+// findTexts returns the encodings of the automata of findDFAs, for the
+// intrinsics of findIntrinsics: the forward automaton, then the backward
+// one, or, if that is beyond the bounds, the run of the nondeterministic
+// automaton of the reversed pattern (reverseNFA), as "nfa " and its
+// encoding.
+func findTexts(pattern string) ([]string, bool) {
+	if forward, backward, ok := findDFAs(pattern); ok {
+		return []string{encodeDFA(forward), encodeDFA(backward)}, true
+	}
+	re, ok := parsePattern(pattern)
+	if !ok {
+		return nil, false
+	}
+	a, start, ok := buildNFA(re, true)
+	if !ok {
+		return nil, false
+	}
+	forward, ok := a.determinise(start, true)
+	if !ok {
+		return nil, false
+	}
+	reverse, ok := reverseNFA(pattern)
+	if !ok {
+		return nil, false
+	}
+	return []string{encodeDFA(forward), "nfa " + encodeNFA(reverse)}, true
+}
+
 // buildNFA returns the automaton of re and its start, preceded, if
 // unanchored, by a loop over all runes of the lowest priority.
 func buildNFA(re *syntax.Regexp, unanchored bool) (*nfa, int, bool) {
