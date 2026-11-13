@@ -973,15 +973,14 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   `runtime`, `net`'s addresses and `net/http`'s `Header` have models of
   the environment, and `flag`, `context`, `net/url`, `log/slog`,
   `go/token`, `image`, `encoding/csv` and others are source models (see
-  section 5). With them (run cov4, before net, log/slog and net/http's
-  models; against the build before, both with
+  section 5). With them (run cov5, against the build before, both with
   pruning), the distinct sites in the corpus packages' own files drop
-  from 1,676 to 1,254 (third-party) and from 579 to 201 (standard-library
-  copies), with the same packages converting. Of the 1,455 left,
-  `go/types` has 1,034 (tools that analyse Go code); then `net/http`
-  (62, requests and servers), `go/constant`, `go/ast`, `unicode` (23,
-  `Is`/`In` with the Unicode tables, which are not modelled),
-  `encoding/gob` and `os/exec`.
+  from 1,676 to 1,249 (third-party) and from 579 to 175 (standard-library
+  copies), with the same packages converting. Of the 1,424 left,
+  `go/types` has 1,034 (tools that analyse Go code); then `go/constant`
+  (54), `go/ast` (43), `net/http` (31, requests and servers), `unicode`
+  (23, `Is`/`In` with the Unicode tables, which are not modelled),
+  `encoding/gob` (16) and `os/exec` (15).
 - **Models track one Go release.** Source models are the GOROOT source
   of the toolchain, but the function models, the overrides and the
   copied tables (`unicode`'s `properties` and `asciiFold`, the
