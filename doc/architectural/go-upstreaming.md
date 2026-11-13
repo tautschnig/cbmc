@@ -70,6 +70,9 @@ Nested arrays and byte operators:
 | `477838724c` | Lower byte operators by element also for one array of constant size | no (`00965f5aa8`) |
 | `f687b9f608` | simplify_byte_update: no update of empty arrays, no long with chains | no |
 | `9b83a2ce0e` | Array theory: add Ackermann constraints only where they are not implied | yes |
+| `05551c420c` | SAT back end: arrays of constant size in the theory next to bit vectors | no (`9b83a2ce0e`) |
+| `5182a8a177` | SAT back end: --arrays-uf auto uses the array theory for wide arrays | no (`05551c420c`) |
+| `fb8f21463b` | SMT2 back end: run z3 with rewriter.blast_select_store=true | yes |
 
 Symex, sequential:
 
