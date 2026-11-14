@@ -539,7 +539,16 @@ Supported so far:
   `SplitHostPort`/`JoinHostPort`. `os/exec` does not run commands: a
   command fails to start or exits with an arbitrary status (`os`'s
   `Process` and `ProcessState`), writes arbitrary output and reads any
-  number of chunks of its input, within `Wait`. Source models also cover `flag`,
+  number of chunks of its input, within `Wait`. `unicode` is a source
+  model: `Is`, `In` and the tables are exact (a program converts only
+  the tables it names), while the category predicates (`IsLetter`, ...)
+  and case mappings stay exact for Latin-1 and arbitrary beyond, as
+  exact ones took 160 to 600 s on small programs. A `GODEBUG` setting
+  is read from the `GODEBUG` variable once the program sets it (as
+  `os.Setenv` does in a real program), and arbitrary before, so a
+  harness pins the settings with `os.Setenv("GODEBUG", "")`. `net/http`
+  also has `Request` (forms; reading multipart bodies is reported) and
+  `ServeMux`'s registration of literal paths. Source models also cover `flag`,
   `context` (without `internal/reflectlite`), `net/url`, `net/netip`,
   `net/textproto`, `log/slog`, `image`, `image/color`, `crypto` (the
   hash registry), `hash/crc32`, `hash/adler32`, `container/*`,
@@ -976,14 +985,14 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   `runtime`, `net`'s addresses and `net/http`'s `Header` have models of
   the environment, and `flag`, `context`, `net/url`, `log/slog`,
   `go/token`, `image`, `encoding/csv` and others are source models (see
-  section 5). With them (run cov5, against the build before, both with
+  section 5). With them (run cov6, against the build before, both with
   pruning), the distinct sites in the corpus packages' own files drop
-  from 1,676 to 1,249 (third-party) and from 579 to 175 (standard-library
-  copies), with the same packages converting. Of the 1,424 left,
+  from 1,676 to 1,207 (third-party) and from 579 to 156 (standard-library
+  copies), with the same packages converting. Of the 1,363 left,
   `go/types` has 1,034 (tools that analyse Go code); then `go/constant`
-  (54), `go/ast` (43), `net/http` (31, requests and servers), `unicode`
-  (23, `Is`/`In` with the Unicode tables, which are not modelled),
-  `encoding/gob` (16) and `os/exec` (15).
+  (54), functions without bodies (52, mostly `golang.org/x/sys/unix`'s
+  system calls), `go/ast` (43), `encoding/gob` (16), `runtime/pprof`
+  (11), `internal/cpu` (10) and `net/http` (9, clients and servers).
 - **Models track one Go release.** Source models are the GOROOT source
   of the toolchain, but the function models, the overrides and the
   copied tables (`unicode`'s `properties` and `asciiFold`, the
