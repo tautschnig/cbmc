@@ -1101,9 +1101,8 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
     reads and writes the shared counters `$parked`, `$live` and
     `$confirmed` (see `park` in `go_channels.cpp`), and the memory
     model's from-read constraints are cubic in the accesses of each
-    shared object (reads times writes times writes). A cheaper encoding
-    (for example per-goroutine flags, which no two goroutines write) is
-    not designed yet.
+    shared object (reads times writes times writes). Options measured
+    below (*The encoding of the deadlock check*).
   - The from-read constraints on the mutexes of the models (in
     `context`, the `cancelCtx`'s mutex had 45 reads and 52 writes before
     the fix). `--refine-concurrency`, which adds them lazily, was slower
@@ -1112,6 +1111,49 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   - The `Ticker` program spends its time proving that the second tick is
     not before the first (the first SAT call takes 3.8 s), not in the
     encoding of its goroutines.
+- **The encoding of the deadlock check.** At an operation that may block,
+  a goroutine may park (`park`): in one atomic section it assumes that
+  it cannot proceed and increments `$parked`; in a second one it assumes
+  `$parked == $live` (everyone parked) and still cannot proceed,
+  increments `$confirmed` and asserts `$confirmed != $live`; then it
+  stops. Variants (tag `exp/go-deadlock-encodings`, switches `DL_SITES`
+  and `DL_DIAG`; times in seconds; the oracle harnesses with
+  `--go-race-check --unwind 4`, the others `--unwind 6`):
+
+  | Program | Default | Counters per `go` statement | No first condition | No counters (unsound) | Stopping only (unsound) | No check |
+  |---|---|---|---|---|---|---|
+  | `WithTimeout` | 16.6 | 27.1 | 14.1 | 9.9 | 8.5 | 7.5 |
+  | `WithCancel`, waiting goroutine | 6.2 | 7.0 | 5.7 | | 2.4 | 2.7 |
+  | mutex of two goroutines | 0.9 | 1.0 | 0.8 | | | 0.4 |
+  | `TestNoRaceSelectMutex` | 57 | | | 36 | 24 | 22 |
+  | `TestRaceCond` | 179 | | | 157 | 31 | 36 |
+  | `TestRaceWaitGroupAsMutex` | 32 | | | 25 | 14 | 15 |
+
+  - A goroutine that only stops (the choice and `assume(false)`) costs
+    nothing: everything the check adds is in the counters and in
+    re-evaluating the conditions while the other goroutines still run.
+  - Counters per `go` statement (a thread-local site, so that each
+    counter has fewer writers) are slower: the sums read all of them.
+  - Checking deadlock properties alone (`--property`) and the others
+    without the check takes as long together as one run with both
+    (9.2 s and 8.0 s against 16.6 s).
+  - Without the first condition (a goroutine may stop although it could
+    proceed: equivalently, it is delayed until the end) it is 8 to 15%
+    faster, and still finds exactly the deadlocks, since the second
+    atomic section checks the condition once all have stopped; not
+    kept, as the gain is small and a select's announcement of a waiting
+    receiver then also happens where the select could proceed.
+  - Proposed instead: a check of the final state in goto-symex. A
+    goroutine at a blocking operation may just stop, and records its
+    condition (an intrinsic); after all threads, symex evaluates the
+    recorded conditions with reads ordered after every event of every
+    thread (in the memory model, a last pseudo-thread), and the property
+    is that not every goroutine that has not ended, main included, has
+    stopped at an operation whose condition is false at the end. No
+    counters and no conditions re-evaluated while goroutines run; the
+    reads at the end have only the last writes to choose from. This is a
+    change to goto-symex and the memory model (also usable for C
+    programs' deadlocks on pthread mutexes), not designed in detail yet.
 
 ### 7.3 CBMC changes to upstream
 
