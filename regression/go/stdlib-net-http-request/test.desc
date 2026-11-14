@@ -1,0 +1,18 @@
+CORE
+main.go
+--unwind 40
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 36 request: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 39 handler: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 44 missing name: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 48 post form: SUCCESS$
+^\[go::main\.main\.assertion\.5\] line 55 not reached: SUCCESS$
+^\[go::main\.main\$lit1\.assertion\.1\] line 52 second registration panics: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+unsupported.*: FAILURE$
+--
+net/http's Request (from request.go) and ServeMux's registration of literal
+paths.

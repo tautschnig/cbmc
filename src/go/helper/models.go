@@ -201,6 +201,9 @@ var sourceModels = map[string]struct {
 	"internal/goexperiment":    {},
 	"net/http/internal/ascii":  {},
 	"net/textproto":            {overrides: true},
+	// Media types only (TypeByExtension reads the system's tables).
+	"mime": {files: []string{"grammar.go", "mediatype.go",
+		"encodedword.go"}},
 	// The portable implementation (without assembly); see models/hash/crc32.
 	"hash/crc32": {goarch: "mips64", overrides: true},
 	// Executing templates works, but symbolic execution of the parser
