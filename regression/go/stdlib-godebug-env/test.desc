@@ -1,0 +1,15 @@
+CORE
+main.go
+--unwind 12 --unwindset go::cprover/std/internal/strconv.ParseUint.0:4
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 14 may exceed an arbitrary limit: FAILURE$
+^\[go::main\.main\.assertion\.2\] line 18 default limit: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 22 limit of one parameter: SUCCESS$
+^\[go::main\.main\.assertion\.4\] line 24 one parameter: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+unsupported.*: FAILURE$
+--
+internal/godebug's model reads GODEBUG once the program has set it.

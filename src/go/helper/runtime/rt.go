@@ -608,6 +608,15 @@ func ObserveAny() bool { return false }
 // deadlock is reported.
 func AtomicBeginWhen(cond bool) {}
 
+// GodebugKnown reports whether the program has set, unset or cleared the
+// environment variable GODEBUG (package syscall's model), and Godebug is
+// its value then ("" if unset). Otherwise GODEBUG has an arbitrary value
+// (see internal/godebug's model). Both are accessed in atomic sections.
+var (
+	GodebugKnown bool
+	Godebug      string
+)
+
 // Fatal reports a fatal error with constant message msg and stops the
 // program, as the runtime's fatal errors (which deferred functions cannot
 // recover from) do: a failing property of class "fatal".

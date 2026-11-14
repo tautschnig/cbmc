@@ -8,8 +8,6 @@ package os
 
 import (
 	"cprover"
-	"strings"
-	"sync"
 	"syscall"
 )
 
@@ -27,41 +25,6 @@ func text() string {
 	s := nondet[string]()
 	assume(len(s) <= maxText)
 	return s
-}
-
-// The environment variables that the program has read or changed: a
-// variable maps to its value, or to nil if it is unset. The others have
-// arbitrary values, unless the program cleared the environment.
-var (
-	envLock    sync.Mutex
-	envKnown   map[string]*string
-	envCleared bool
-)
-
-// lookupEnv is LookupEnv with envLock held.
-func lookupEnv(key string) (string, bool) {
-	if v, ok := envKnown[key]; ok {
-		if v == nil {
-			return "", false
-		}
-		return *v, true
-	}
-	if envCleared {
-		return "", false
-	}
-	if envKnown == nil {
-		envKnown = map[string]*string{}
-	}
-	var v *string
-	if nondet[bool]() {
-		s := text()
-		v = &s
-	}
-	envKnown[key] = v
-	if v == nil {
-		return "", false
-	}
-	return *v, true
 }
 
 // Expand replaces ${var} or $var in the string based on the mapping function.
@@ -152,7 +115,7 @@ func getShellName(s string) (string, int) {
 // It returns the value, which will be empty if the variable is not present.
 // To distinguish between an empty value and an unset value, use [LookupEnv].
 func Getenv(key string) string {
-	v, _ := LookupEnv(key)
+	v, _ := syscall.Getenv(key)
 	return v
 }
 
@@ -162,49 +125,31 @@ func Getenv(key string) string {
 // Otherwise the returned value will be empty and the boolean will
 // be false.
 func LookupEnv(key string) (string, bool) {
-	envLock.Lock()
-	defer envLock.Unlock()
-	return lookupEnv(key)
+	return syscall.Getenv(key)
 }
 
 // Setenv sets the value of the environment variable named by the key.
 // It returns an error, if any.
 func Setenv(key, value string) error {
-	if len(key) == 0 || strings.IndexByte(key, '=') >= 0 ||
-		strings.IndexByte(key, 0) >= 0 || strings.IndexByte(value, 0) >= 0 {
-		return NewSyscallError("setenv", syscall.EINVAL)
+	err := syscall.Setenv(key, value)
+	if err != nil {
+		return NewSyscallError("setenv", err)
 	}
-	envLock.Lock()
-	defer envLock.Unlock()
-	if envKnown == nil {
-		envKnown = map[string]*string{}
-	}
-	envKnown[key] = &value
 	return nil
 }
 
 // Unsetenv unsets a single environment variable.
 func Unsetenv(key string) error {
-	envLock.Lock()
-	defer envLock.Unlock()
-	if envKnown == nil {
-		envKnown = map[string]*string{}
-	}
-	envKnown[key] = nil
-	return nil
+	return syscall.Unsetenv(key)
 }
 
 // Clearenv deletes all environment variables.
 func Clearenv() {
-	envLock.Lock()
-	defer envLock.Unlock()
-	envKnown = nil
-	envCleared = true
+	syscall.Clearenv()
 }
 
 // Environ returns a copy of strings representing the environment,
-// in the form "key=value": arbitrary strings, which need not agree with
-// the variables that the program reads.
+// in the form "key=value".
 func Environ() []string {
-	return nondet[[]string]()
+	return syscall.Environ()
 }
