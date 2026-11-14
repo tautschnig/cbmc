@@ -712,3 +712,11 @@ failures and races; `--go-race-check` alone keeps the incomplete
 property. Tests: `regression/go/race-observations1` (the race that only
 the option finds) and `race-observations2` (assertions that hold in every
 run and fail with the option).
+
+Run K16 (build `06c265d3c2`: the one-shot timer fix `93eb57dde2`, the
+models of `os/exec`, `unicode`, `net/http`'s requests and `GODEBUG`, and
+the phi-assignment fix `ba052d6d5b`), against K15: the same verdicts,
+except `sync.TestRaceAfterFunc3`, which finds its race in 78 s instead of
+timing out; `TestNoRaceAfterFunc3` and `TestNoRaceAfterFunc2` take 4 s and
+3 s instead of 42 s and 25 s; the 308 harnesses with the same conclusive
+verdict take 4,775 s instead of 4,920 s.
