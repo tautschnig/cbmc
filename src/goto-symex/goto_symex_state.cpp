@@ -92,7 +92,16 @@ renamedt<ssa_exprt, L2> goto_symex_statet::assignment(
   // the type might need renaming
   rename<L2>(lhs.type(), l1_identifier, ns);
   if(rhs_is_simplified)
-    simplify_expr_with_value_sett{value_set, language_mode, ns}.simplify(lhs);
+  {
+    // Simplifying with the value set may rewrite an array size that the
+    // type of rhs has unsimplified (as a phi assignment's operands have,
+    // see merge_names): then keep the type that rhs has.
+    ssa_exprt simplified = lhs;
+    simplify_expr_with_value_sett{value_set, language_mode, ns}.simplify(
+      simplified);
+    if(lhs.type() != rhs.type() || simplified.type() == rhs.type())
+      lhs = std::move(simplified);
+  }
   lhs.update_type();
   if(run_validation_checks)
   {
