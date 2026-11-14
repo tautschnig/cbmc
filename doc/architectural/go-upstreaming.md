@@ -82,6 +82,7 @@ Symex, sequential:
 | `f53a9159ef` | goto-symex: assignments of values of size zero have no effect | yes |
 | `d78f0368f3` | goto-symex: check for zero-size assignments only of aggregates | no (`f53a9159ef`) |
 | `3cf1097930` | goto-symex: do not divide arrays of const-qualified elements | yes |
+| `ba052d6d5b` | goto-symex: keep the rhs's type when simplifying an assignment's lhs | yes (test is Go; needs a C one) |
 | `1145274d0a` | symex: keep static const structs whole, decided by the symbol table | no (`3cf1097930`) |
 | `fccebfd96b` | symex: propagate constant updates of constant arrays | no |
 | `1eabfac88a` | goto-symex: typed dereferences for front-ends | no |
