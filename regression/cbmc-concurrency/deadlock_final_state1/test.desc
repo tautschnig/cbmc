@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+
+^\[[a-z_]+\.assertion\.1\] line \d+ deadlock: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Lock-order inversion: both threads block on the lock the other holds, as
+found by evaluating the conditions of __CPROVER_blocked_until in the final
+state.

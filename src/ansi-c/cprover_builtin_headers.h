@@ -40,6 +40,8 @@ void __CPROVER_cover(__CPROVER_bool condition);
 void __CPROVER_atomic_begin(void);
 void __CPROVER_atomic_end(void);
 void __CPROVER_fence(const char *kind, ...);
+void __CPROVER_blocked_until(__CPROVER_bool condition);
+__CPROVER_bool __CPROVER_deadlocked(void);
 
 // contract-related functions
 __CPROVER_bool __CPROVER_is_freeable(const void *mem);

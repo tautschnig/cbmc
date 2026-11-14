@@ -1,0 +1,17 @@
+CORE pthread
+main.c
+--trace
+^\[lock\.assertion\.1\] line \d+ deadlock: FAILURE$
+^State \d+ file main\.c function lock line 17 thread 1$
+^  m2=1 .*$
+^State \d+ file main\.c function lock line 17 thread 0$
+^  m1=1 .*$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The trace of a deadlock includes the steps of all threads up to where they
+block: the value of __CPROVER_deadlocked is read in the final state, and
+thus the assertion follows all other events.

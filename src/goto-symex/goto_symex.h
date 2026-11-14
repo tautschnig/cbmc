@@ -329,6 +329,24 @@ protected:
   /// Symbolically execute an ATOMIC_END instruction
   /// \param state: Symbolic execution state for current instruction
   virtual void symex_atomic_end(statet &state);
+  /// Symbolically execute a call of `__CPROVER_blocked_until(cond)`: the
+  /// thread stops here (without assuming anything), and is blocked at the
+  /// end of the execution if \p cond, evaluated in the final state (after
+  /// all events of all threads), is false.
+  /// \param state: Symbolic execution state for current instruction
+  /// \param arguments: the (uncleaned) arguments of the call
+  void symex_blocked_until(statet &state, const exprt::operandst &arguments);
+  /// Symbolically execute `lhs = __CPROVER_deadlocked()`: \p lhs is assigned
+  /// a symbol that add_deadlock_constraint constrains.
+  /// \param state: Symbolic execution state for current instruction
+  /// \param lhs: the (uncleaned) left-hand side of the call
+  void symex_deadlocked(statet &state, const exprt &lhs);
+  /// Once all threads have been executed, constrain the value of
+  /// `__CPROVER_deadlocked()`: the main thread is blocked (see
+  /// symex_blocked_until), and every other thread that was spawned has
+  /// terminated or is blocked.
+  /// \param state: Symbolic execution state after the last thread
+  void add_deadlock_constraint(statet &state);
   /// Symbolically execute a DECL instruction
   /// \param state: Symbolic execution state for current instruction
   virtual void symex_decl(statet &state);

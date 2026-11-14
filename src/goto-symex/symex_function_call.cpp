@@ -197,6 +197,21 @@ void goto_symext::symex_function_call_symbol(
   const symbol_exprt &function,
   const exprt::operandst &arguments)
 {
+  const irep_idt &called = function.identifier();
+  if(called == CPROVER_PREFIX "blocked_until")
+  {
+    // the argument is evaluated in the final state
+    target.location(state.guard.as_expr(), state.source);
+    symex_blocked_until(state, arguments);
+    return;
+  }
+  else if(called == CPROVER_PREFIX "deadlocked")
+  {
+    target.location(state.guard.as_expr(), state.source);
+    symex_deadlocked(state, lhs);
+    return;
+  }
+
   exprt cleaned_lhs;
 
   if(lhs.is_nil())

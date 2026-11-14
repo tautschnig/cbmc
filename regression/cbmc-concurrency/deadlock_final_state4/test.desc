@@ -1,0 +1,11 @@
+CORE pthread
+main.c
+
+^\[[a-z_]+\.assertion\.1\] line \d+ deadlock: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The flag is reset before the waiter observes it: it stays blocked.

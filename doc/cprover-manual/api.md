@@ -347,3 +347,46 @@ C++ front-end.
 Asynchronous threads are created by preceding an instruction with a
 label with the prefix **\_\_CPROVER\_ASYNC\_**.
 
+
+### \_\_CPROVER\_blocked\_until, \_\_CPROVER\_deadlocked
+
+```C
+void __CPROVER_blocked_until(__CPROVER_bool condition);
+__CPROVER_bool __CPROVER_deadlocked(void);
+```
+
+These functions check for global deadlocks: executions in which the main
+thread waits forever, and every other thread that was created has
+terminated or waits forever, too.
+
+A thread that calls **\_\_CPROVER\_blocked\_until** stops there. It is
+*blocked* if **condition** is false in the final state of the execution,
+i.e., after all steps of all threads. (The condition is evaluated in the
+final state, not when the thread stops: a thread that is not scheduled
+while its condition holds need not proceed.) Stopping is not an
+assumption: assertions in other threads are still checked.
+
+**\_\_CPROVER\_deadlocked** returns true if, in the final state, the main
+thread is blocked, and every other thread that was created has terminated
+or is blocked. A thread that is neither, e.g., because it is still running
+when the loop unwinding bound is reached, is not deadlocked.
+
+A blocking operation that is to be checked for deadlocks can thus stop
+nondeterministically before it waits:
+
+```C
+void lock(int *m)
+{
+  if(nondet_bool())
+  {
+    __CPROVER_assert(!__CPROVER_deadlocked(), "deadlock");
+    __CPROVER_blocked_until(*m == 0);
+  }
+  __CPROVER_atomic_begin();
+  __CPROVER_assume(*m == 0);
+  *m = 1;
+  __CPROVER_atomic_end();
+}
+```
+
+**\_\_CPROVER\_deadlocked** must not be used in an atomic section.

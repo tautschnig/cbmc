@@ -26,6 +26,7 @@ operator()(symex_target_equationt &equation, message_handlert &message_handler)
   read_from(equation);
   write_serialization_external(equation);
   program_order(equation);
+  final_state_order(equation, AX_SC_PER_LOCATION | AX_PROPAGATION);
 #ifndef CPROVER_MEMORY_MODEL_SUP_CLOCK
   if(!lazy_from_read)
     from_read(equation);

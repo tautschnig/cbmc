@@ -1,0 +1,13 @@
+CORE
+main.c
+
+^\[lock\.assertion\.1\] line \d+ deadlock: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A single thread blocks on a lock that it holds: __CPROVER_blocked_until
+stops the thread without an assumption, which in a single-threaded program
+would make the execution infeasible.

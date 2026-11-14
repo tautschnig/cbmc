@@ -113,7 +113,26 @@ protected:
   symbol_exprt clock(event_it e, axiomt axiom);
 
   /// Initialize the __clock_type__ so that it can be used to number events
+  /// (and, if there are final atomic sections, the final clock)
   void build_clock_type();
+
+  /// The atomic sections that evaluate a condition in the final state (see
+  /// symex_target_equationt::final_atomic_sections)
+  std::set<unsigned> final_atomic_sections;
+
+  /// Whether \p e is an event of a final atomic section
+  bool is_final(event_it e) const
+  {
+    return e->atomic_section_id != 0 &&
+           final_atomic_sections.count(e->atomic_section_id) != 0;
+  }
+
+  /// Order the events of final atomic sections after all other events: a
+  /// final clock (one per axiom in \p axioms) is greater than the clock of
+  /// each other event, and less than the clock of each final event.
+  /// \param equation: target equation to be constrained
+  /// \param axioms: the clocks that `before` compares
+  void final_state_order(symex_target_equationt &equation, unsigned axioms);
 
   /// Simplify and add a constraint to equation
   /// \param equation: target equation to be constrained with the \p cond

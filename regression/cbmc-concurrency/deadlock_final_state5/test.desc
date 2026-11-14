@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--mm tso
+^\[[a-z_]+\.assertion\.1\] line \d+ deadlock: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+As deadlock_final_state1, with TSO: the final state follows all buffered
+writes.

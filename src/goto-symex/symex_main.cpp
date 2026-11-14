@@ -379,6 +379,8 @@ symbol_tablet goto_symext::symex_with_state(
       return state.symbol_table;
   }
 
+  add_deadlock_constraint(state);
+
   // Clients may need to construct a namespace with both the names in
   // the original goto-program and the names generated during symbolic
   // execution, so return the names generated through symbolic execution
@@ -771,7 +773,13 @@ void goto_symext::execute_next_instruction(
   case END_THREAD:
     // behaves like assume(0);
     if(state.reachable)
+    {
+      // the thread has terminated (see add_deadlock_constraint)
+      exprt &ended = state.threads[state.source.thread_nr].ended;
+      ended = ended.is_false() ? state.guard.as_expr()
+                               : or_exprt{ended, state.guard.as_expr()};
       state.reachable = false;
+    }
     symex_transition(state);
     break;
 

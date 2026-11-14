@@ -12,10 +12,6 @@ Author: Daniel Kroening, kroening@kroening.com
 #ifndef CPROVER_GOTO_SYMEX_SYMEX_TARGET_EQUATION_H
 #define CPROVER_GOTO_SYMEX_SYMEX_TARGET_EQUATION_H
 
-#include <algorithm>
-#include <iosfwd>
-#include <list>
-
 #include <util/invariant.h>
 #include <util/merge_irep.h>
 #include <util/message.h>
@@ -23,6 +19,11 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "ssa_step.h"
 #include "symex_target.h"
+
+#include <algorithm>
+#include <iosfwd>
+#include <list>
+#include <set>
 
 class decision_proceduret;
 class namespacet;
@@ -249,6 +250,11 @@ public:
 
   typedef std::list<SSA_stept> SSA_stepst;
   SSA_stepst SSA_steps;
+
+  /// The atomic sections that evaluate a condition in the final state (see
+  /// __CPROVER_blocked_until): the memory model orders their events after
+  /// all other events.
+  std::set<unsigned> final_atomic_sections;
 
   SSA_stepst::iterator get_SSA_step(std::size_t s)
   {

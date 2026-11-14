@@ -89,6 +89,8 @@ void partial_order_concurrencyt::build_event_lists(
       read_addresses.insert(remove_level_2(step.ssa_lhs).get_identifier());
   }
 
+  final_atomic_sections = equation.final_atomic_sections;
+
   // a per-thread counter
   std::map<unsigned, unsigned> counter;
   std::size_t unread_writes = 0;
@@ -184,8 +186,43 @@ void partial_order_concurrencyt::build_clock_type()
 {
   PRECONDITION(!numbering.empty());
 
-  std::size_t width = address_bits(numbering.size());
+  // the final clock is one more value
+  std::size_t width =
+    address_bits(numbering.size() + (final_atomic_sections.empty() ? 0 : 1));
   clock_type = unsignedbv_typet(width);
+}
+
+void partial_order_concurrencyt::final_state_order(
+  symex_target_equationt &equation,
+  unsigned axioms)
+{
+  if(final_atomic_sections.empty())
+    return;
+
+  const axiomt axiom_bits[] = {
+    AX_SC_PER_LOCATION, AX_NO_THINAIR, AX_OBSERVATION, AX_PROPAGATION};
+
+  for(const axiomt ax : axiom_bits)
+  {
+    if((axioms & ax) == 0)
+      continue;
+
+    const symbol_exprt final_clock{
+      "final$clk$" + std::to_string(ax), clock_type};
+
+    for(const auto &event_number : numbering)
+    {
+      const event_it e = event_number.first;
+      // An event that does not happen may have any clock: no need for its
+      // guard.
+      add_constraint(
+        equation,
+        is_final(e) ? binary_relation_exprt{final_clock, ID_lt, clock(e, ax)}
+                    : binary_relation_exprt{clock(e, ax), ID_lt, final_clock},
+        "final-state",
+        e->source);
+    }
+  }
 }
 
 exprt partial_order_concurrencyt::before(

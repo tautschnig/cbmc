@@ -31,6 +31,7 @@ operator()(symex_target_equationt &equation, message_handlert &message_handler)
   read_from(equation);
   write_serialization_external(equation);
   program_order(equation);
+  final_state_order(equation, AX_PROPAGATION);
   if(!lazy_from_read)
     from_read(equation);
 }
@@ -70,6 +71,12 @@ void memory_model_sct::build_per_thread_map(
 
     // a write that is no event (see build_event_lists)
     if(e_it->is_shared_write() && numbering.find(e_it) == numbering.end())
+      continue;
+
+    // The events of final atomic sections follow all others (see
+    // final_state_order). They are the last events on their path, but not
+    // in program order, which relates events on any path.
+    if(is_final(e_it))
       continue;
 
     dest[e_it->source.thread_nr].push_back(e_it);
