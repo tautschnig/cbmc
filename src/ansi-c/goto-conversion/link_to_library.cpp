@@ -171,6 +171,22 @@ void link_to_library(
       break;
   }
 
+  // Functions without a body that only library functions call (e.g.,
+  // built-ins such as __CPROVER_deadlocked) have no entry yet: give them
+  // one, as goto conversion does for those that the program calls.
+  for(const auto &id : compute_called_functions(goto_model.goto_functions))
+  {
+    const symbolt *symbol = goto_model.symbol_table.lookup(id);
+    if(
+      symbol != nullptr && symbol->type.id() == ID_code &&
+      goto_model.goto_functions.function_map.find(id) ==
+        goto_model.goto_functions.function_map.end())
+    {
+      goto_model.goto_functions.function_map[id].set_parameter_identifiers(
+        to_code_type(symbol->type));
+    }
+  }
+
   if(need_reinit && goto_model.can_produce_function(INITIALIZE_FUNCTION))
     recreate_initialize_function(goto_model, message_handler);
 
