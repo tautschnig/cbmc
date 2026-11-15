@@ -26,7 +26,6 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "shadow_memory_state.h"
 
 #include <functional>
-#include <set>
 
 class incremental_dirtyt;
 class symex_target_equationt;
@@ -216,9 +215,9 @@ public:
   std::vector<threadt> threads;
 
   /// The (per-thread) names of the symbol that calls of
-  /// __CPROVER_deadlocked returned: symex constrains their value once all
-  /// threads have been executed.
-  std::set<exprt> deadlocked_symbols;
+  /// __CPROVER_deadlocked returned, with the source of (one of) these calls:
+  /// symex constrains their value once all threads have been executed.
+  std::map<exprt, symex_targett::sourcet> deadlocked_symbols;
 
   /// Saves the state of \p thread's locals (see threadt::initial_level2).
   void save_thread_locals(threadt &thread) const;

@@ -1,0 +1,13 @@
+CORE
+main.c
+
+^\[lock\.assertion\.1\] line \d+ deadlock: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A single thread that releases the lock before taking it again does not
+block. The constraint on the value of __CPROVER_deadlocked follows the last
+assertion: (simple) slicing must keep it, and what it depends on.

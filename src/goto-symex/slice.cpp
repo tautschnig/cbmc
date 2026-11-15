@@ -115,6 +115,11 @@ void symex_slicet::slice(SSA_stept &SSA_step)
     break;
 
   case goto_trace_stept::typet::CONSTRAINT:
+    // A constraint holds globally (e.g., that of __CPROVER_deadlocked): as
+    // an assumption. The memory model adds its constraints after slicing.
+    get_symbols(SSA_step.cond_expr);
+    break;
+
   case goto_trace_stept::typet::SHARED_READ:
   case goto_trace_stept::typet::SHARED_WRITE:
   case goto_trace_stept::typet::ATOMIC_BEGIN:
@@ -279,7 +284,8 @@ void slice(
 
 void simple_slice(symex_target_equationt &equation)
 {
-  // just find the last assertion
+  // just find the last assertion (or constraint, which constrains the
+  // value that an assertion may depend on, see __CPROVER_deadlocked)
   symex_target_equationt::SSA_stepst::iterator
     last_assertion=equation.SSA_steps.end();
 
@@ -287,7 +293,7 @@ void simple_slice(symex_target_equationt &equation)
       it=equation.SSA_steps.begin();
       it!=equation.SSA_steps.end();
       it++)
-    if(it->is_assert())
+    if(it->is_assert() || it->is_constraint())
       last_assertion=it;
 
   // slice away anything after it

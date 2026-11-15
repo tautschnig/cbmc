@@ -116,7 +116,7 @@ void goto_symext::symex_deadlocked(statet &state, const exprt &lhs)
   target.final_atomic_sections.insert(state.atomic_section_id);
   const exprt deadlocked = state.rename(deadlocked_symbol(state), ns).get();
   // with threads, a fresh name (whose value the shared read constrains)
-  state.deadlocked_symbols.insert(deadlocked);
+  state.deadlocked_symbols.emplace(deadlocked, state.source);
 
   // Assign within the atomic section: renaming the value again outside it
   // would read the shared symbol again.
@@ -153,9 +153,11 @@ void goto_symext::add_deadlock_constraint(statet &state)
   exprt deadlocked = conjunction(conjuncts);
   do_simplify(deadlocked, state.value_set);
 
-  for(const exprt &symbol : state.deadlocked_symbols)
+  for(const auto &symbol_and_source : state.deadlocked_symbols)
   {
     target.constraint(
-      equal_exprt{symbol, deadlocked}, "deadlocked", state.source);
+      equal_exprt{symbol_and_source.first, deadlocked},
+      "deadlocked",
+      symbol_and_source.second);
   }
 }

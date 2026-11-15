@@ -20,13 +20,14 @@ Author: Daniel Kroening, kroening@kroening.com
 class exprt;
 class symex_target_equationt;
 
-// slice an equation with respect to the assertions contained therein
+// slice an equation with respect to the assertions (and constraints)
+// contained therein
 void slice(symex_target_equationt &equation);
 
 /// Undo whatever has been done by `slice`
 void revert_slice(symex_target_equationt &);
 
-// this simply slices away anything after the last assertion
+// this simply slices away anything after the last assertion (or constraint)
 void simple_slice(symex_target_equationt &equation);
 
 // Slice the symex trace with respect to a list of given expressions
