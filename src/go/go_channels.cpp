@@ -212,6 +212,14 @@ exprt go_convertert::make_chan(
   dest.add(code_frontend_assignt{
     field(chan, "buf"),
     allocate_elements(element, elements, true, location, dest)});
+  if(components.has_component("race"))
+  {
+    const typet ghost = to_pointer_type(field(chan, "race").type()).base_type();
+    dest.add(code_frontend_assignt{
+      field(chan, "race"),
+      typecast_exprt::conditional_cast(
+        allocation(ghost, location), field(chan, "race").type())});
+  }
   return std::move(chan);
 }
 
@@ -330,6 +338,23 @@ void go_convertert::chan_send_finish(
     location);
 }
 
+void go_convertert::chan_race_marker(
+  const exprt &chan,
+  bool write,
+  const source_locationt &location,
+  code_blockt &dest)
+{
+  const struct_typet &header =
+    to_struct_type(to_pointer_type(chan.type()).base_type());
+  if(!data_race_check || !header.has_component("race"))
+    return;
+  race_marker(
+    write ? "go::$race_write" : "go::$race_read",
+    field(chan, "race"),
+    location,
+    dest);
+}
+
 void go_convertert::chan_send(
   const exprt &chan,
   const exprt &value,
@@ -342,6 +367,8 @@ void go_convertert::chan_send(
     notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}};
   block_until(not_nil, may_park, location, dest);
   dest.add(atomic_end(location));
+  // gc's race detector: a send reads the channel (runtime/chan.go)
+  chan_race_marker(chan, false, location, dest);
   const symbol_exprt failed = new_temporary(bool_typet{}, location, dest);
   const symbol_exprt ticket =
     new_temporary(field(chan, "sent").type(), location, dest);
@@ -504,6 +531,8 @@ void go_convertert::close_channel(
     "close of nil channel",
     location);
   const symbol_exprt was = new_temporary(bool_typet{}, location, dest);
+  // gc's race detector: a close writes the channel (runtime/chan.go)
+  chan_race_marker(chan, true, location, dest);
   dest.add(atomic_begin(location));
   dest.add(code_frontend_assignt{was, as_bool(field(chan, "closed"))});
   dest.add(code_frontend_assignt{

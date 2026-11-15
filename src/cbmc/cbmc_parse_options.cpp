@@ -1146,6 +1146,8 @@ bool cbmc_parse_optionst::process_goto_program(
   // Go data races (opt-in, see doc/architectural/go-data-races.md)
   if(options.get_bool_option("go-race-check"))
     go_race_check(goto_model, log.get_message_handler());
+  else if(options.get_bool_option("data-race-check"))
+    go_mark_model_accesses(goto_model);
 
   // add failed symbols
   // needs to be done before pointer analysis

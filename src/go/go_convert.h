@@ -92,6 +92,9 @@ struct go_convert_optionst
   /// a channel, a select's default case, a failing TryLock) have results
   /// independent of the state they observe (--go-race-observations).
   bool race_observations = false;
+  /// Whether the memory model checks for data races (--data-race-check):
+  /// race_marker then emits goto-symex's annotations of plain accesses.
+  bool data_race_check = false;
 };
 
 /// Converts one Go package.
@@ -141,6 +144,8 @@ private:
   /// See go_convert_optionst::race_observations: then observations are not
   /// checked as incomplete (go_race_check.cpp).
   const bool race_observe_any;
+  /// See go_convert_optionst::data_race_check.
+  const bool data_race_check;
   messaget log;
   namespacet ns;
   go_type_convertert type_converter;
@@ -915,6 +920,13 @@ private:
     bool is_cap,
     const typet &type,
     const source_locationt &location);
+  /// With --data-race-check: the annotation of an access of channel
+  /// \p chan (a read, or with \p write a write), at its location `race`.
+  void chan_race_marker(
+    const exprt &chan,
+    bool write,
+    const source_locationt &location,
+    code_blockt &dest);
   /// A call of the generated function \p id (go::$race_read,
   /// go::$race_write or go::$race_observe, with empty bodies) with
   /// \p pointer: an access of *pointer for the data-race check

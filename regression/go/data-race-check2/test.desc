@@ -1,0 +1,13 @@
+CORE
+main.go
+--data-race-check --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.data-race\.\d+\] line 11 data race on .*: FAILURE$
+^\[go::main\.main\$lit1\.data-race\.\d+\] line 9 data race on .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The annotations of the channel operations (__CPROVER_race_read and
+__CPROVER_race_write of a location of the channel's own) race.

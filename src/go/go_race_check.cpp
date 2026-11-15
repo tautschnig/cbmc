@@ -1255,3 +1255,29 @@ void go_race_check(goto_modelt &goto_model, message_handlert &message_handler)
   log.status() << "Go data-race check: instrumented " << instrumented
                << " instructions" << messaget::eom;
 }
+
+void go_mark_model_accesses(goto_modelt &goto_model)
+{
+  for(auto &f : goto_model.goto_functions.function_map)
+  {
+    if(mode_of(f.first) != modet::MODEL)
+      continue;
+    for(auto &instruction : f.second.body.instructions)
+    {
+      if(
+        instruction.is_function_call() &&
+        instruction.call_function().id() == ID_symbol)
+      {
+        const irep_idt &callee =
+          to_symbol_expr(instruction.call_function()).get_identifier();
+        if(
+          callee == CPROVER_PREFIX "race_read" || callee == CPROVER_PREFIX
+                                                    "race_write")
+        {
+          continue;
+        }
+      }
+      instruction.source_location_nonconst().set(ID_C_no_data_race, true);
+    }
+  }
+}

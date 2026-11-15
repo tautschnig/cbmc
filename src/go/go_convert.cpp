@@ -42,6 +42,7 @@ go_convertert::go_convertert(
     deadlock_check(options.deadlock_check),
     race_check(options.race_check),
     race_observe_any(options.race_check && options.race_observations),
+    data_race_check(options.data_race_check && !options.race_check),
     log(message_handler),
     ns(symbol_table),
     type_converter(parse_tree, symbol_table)
@@ -4749,6 +4750,33 @@ void go_convertert::race_marker(
   const source_locationt &location,
   code_blockt &dest)
 {
+  if(data_race_check && id != "go::$race_observe")
+  {
+    // goto-symex's annotations: a plain access of *pointer
+    const irep_idt builtin = id == "go::$race_write"
+                               ? CPROVER_PREFIX "race_write"
+                               : CPROVER_PREFIX "race_read";
+    const code_typet type{
+      {code_typet::parametert{pointer_type(empty_typet{})}}, empty_typet{}};
+    if(!symbol_table.has_symbol(builtin))
+    {
+      symbolt symbol{builtin, type, ID_C};
+      symbol.base_name = builtin;
+      symbol.pretty_name = builtin;
+      symbol_table.add(symbol);
+    }
+    // (goto conversion takes the call's location from the callee)
+    symbol_exprt callee{builtin, type};
+    callee.add_source_location() = location;
+    code_expressiont call{side_effect_expr_function_callt{
+      std::move(callee),
+      {typecast_exprt::conditional_cast(pointer, pointer_type(empty_typet{}))},
+      empty_typet{},
+      location}};
+    call.add_source_location() = location;
+    dest.add(std::move(call));
+    return;
+  }
   if(!race_check)
     return;
   const pointer_typet parameter = pointer_type(empty_typet{});

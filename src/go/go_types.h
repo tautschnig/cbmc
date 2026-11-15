@@ -173,6 +173,9 @@ public:
   /// Whether map_type gives maps with integer or boolean keys an index: a
   /// header component `pos *[inf]int` with the position of each key in
   /// keys plus one, 0 for absent keys (--go-map-index, go_maps.cpp).
+  /// Whether channel headers have the location of the annotations of the
+  /// data-race check of the memory model (--data-race-check).
+  static bool race_ghost;
   static bool map_index;
   /// Channels: pointers to a header on the heap (go_channels.cpp).
   static pointer_typet chan_type(const typet &element);

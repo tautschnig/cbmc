@@ -491,12 +491,25 @@ pointer_typet go_type_convertert::chan_type(const typet &element)
   components.emplace_back("waiting", int_type);
   components.emplace_back(
     "buf", pointer_typet{element, config.ansi_c.pointer_width});
+  // With --data-race-check: a location of its own, which only the
+  // annotations of the operations that gc's race detector takes as accesses
+  // of the channel access (see chan_race_marker; the operations read the
+  // whole header).
+  if(race_ghost)
+  {
+    components.emplace_back(
+      "race", pointer_typet{c_bool_typet{8}, config.ansi_c.pointer_width});
+  }
   struct_typet header{std::move(components)};
   header.set(ID_C_go_chan, true);
+  // The runtime's: accesses of it are atomic (for the data-race check of
+  // goto-symex's memory model; the channel operations synchronise).
+  header.set(ID_C_atomic, true);
   return pointer_typet{std::move(header), config.ansi_c.pointer_width};
 }
 
 bool go_type_convertert::map_index = false;
+bool go_type_convertert::race_ghost = false;
 
 pointer_typet go_type_convertert::map_type(const typet &key, const typet &value)
 {

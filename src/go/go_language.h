@@ -94,6 +94,7 @@ protected:
   /// Whether deadlocks are reported (not with --go-no-deadlock-check).
   bool deadlock_check = true;
   bool race_check = false;
+  bool data_race_check = false;
   /// Whether observations that do not synchronise have arbitrary results
   /// (--go-race-observations).
   bool race_observations = false;
