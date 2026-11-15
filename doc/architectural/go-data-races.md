@@ -732,3 +732,78 @@ of 4,853 s (`sync.TestRaceCond` 208 s to 78 s, `select.TestRaceSelect1`
 118 s to 47 s, `sync.TestRaceAfterFunc3` 78 s to 24 s); none is more than
 20 s slower. Totals: race 209, norace 104, TIMEOUT 12, UNWIND 7,
 INCOMPLETE 6, ERROR 3.
+
+## 16. The check in the memory model (`--data-race-check`)
+
+Status: spike, committed (`46ad19bdbe`, `388f8c6a32`, `dd9a25c2d6`,
+`e51cdae5c9`); `--go-race-check` stays the default way to check Go
+programs until the gaps below are closed.
+
+**Encoding.** The memory model orders all events of the equation by
+clocks. For each event, a fresh symbol holds the clock of the last
+synchronising event of its thread before it (the thread's spawn for its
+first events) and of the first one after it; synchronising events are the
+accesses in atomic sections (not the ones symex adds around assignments
+of several fields), accesses of objects of atomic type (`_Atomic`, Go's
+channel headers) and spawns. Two conflicting accesses of distinct threads,
+at least one plain, race if each one's interval begins before the other's
+ends: then no chain of program order and synchronising events orders
+them, which is GoMem's (and C11's) happens-before, given that every
+synchronisation of the models is an order of synchronising events. A
+property per site of a plain access fails if the access races with any
+other. Nothing is instrumented, there are no flags and no shadow memory:
+the formula gains the bounds (linear in the events) and a few clock
+comparisons per pair of conflicting accesses, and keeps the writes that no
+read observes as events.
+
+**Accesses that happen.** Symex records with each shared read and write
+an access condition: the conditions of enclosing conditional expressions
+(a dereference with several objects), of the evaluated operands of `&&`
+and `||`, and the equality of a symbolic index with an element's index;
+the value that an update keeps (`a WITH [i:=e]`, a guarded assignment,
+the fields an assignment does not change) is no access. Reads whose values
+are not used (`_ = x`) are recorded. Without these, about 60 harnesses had
+false or missed races.
+
+**Go.** Channel headers are atomic; the instructions of the models of
+`sync` and `sync/atomic` are no accesses outside their atomic sections
+(as for `--go-race-check`); `rt.RaceRead`/`RaceWrite` become
+`__CPROVER_race_read`/`_write`, plain accesses also of atomic objects;
+close writes and send reads a location of the channel's own, as gc's
+race detector (`runtime/chan.go`). The C library's `pthread_join`, thread
+exit and unlocks are atomic sections.
+
+**Results** (run MM5 against K17, `--unwind 4`, 8 GB, 600 s, 6 jobs): the
+313 harnesses with the same conclusive verdict take 829 s instead of
+5,312 s (6.4 times faster); the whole oracle 4,283 s instead of 13,972 s.
+Verdicts: race 213 (K17: 209), norace 110 (104), TIMEOUT 3 (12),
+INCOMPLETE 0 (6), UNWIND 13 (7), ERROR 2 (3). No false race. Missed:
+`TestRaceChanSendSend` (K17: incomplete, an observation) and
+`TestRaceRangeFuncIterator` (also K17). Seven harnesses that timed out
+finish (four races, three without); six that K17 found incomplete or
+timed out on fail an unwinding assertion instead (`--unwind 4` is too
+small for them). Per harness (`--unwind 4`): `TestRaceCond` 72 s to 2 s,
+`TestNoRaceCond` 31 s to 1 s, `TestNoRaceSelectMutex` 49 s to 7 s, and
+`TestRaceWaitGroupAsMutex` 22 s to 3 s; with `--go-race-check`, 80 to 85%
+of the shared events of these were the flags in shadow memory.
+
+**Gaps.** Observations that do not synchronise (`len` of a channel, a
+select's default case, a failing `TryLock`: `--go-race-observations`) are
+not modelled; maps are accessed by their entries and header fields rather
+than as a whole (gc's "concurrent map read and map write"), which the
+oracle does not distinguish; only `--mm sc`; `mop.TestRaceNestedArrayCopy`
+runs out of memory (8 GB) in the solver; the trace of a race is the trace
+of the execution, without marking the two accesses.
+
+**diffblue/cbmc#7483** ("Partial-order concurrency: permit data races",
+unmerged, 2023) also puts the check in the memory model, differently: it
+drops the write-serialisation constraints between writes of which one is
+not atomic (a data race has no semantics), and a race would be two
+conflicting events with equal clocks; its assertions were disabled. Equal
+clocks can be assigned to two events only if no chain of constraints
+orders them, including those of plain accesses (an execution that reads a
+plain flag orders what follows), so it is adjacency in an SC execution
+rather than happens-before. It contributed the atomic sections of
+`pthread_join` and thread exit. The check here keeps CBMC's semantics of
+racy programs, and needs the access conditions above, which #7483 does
+not address.

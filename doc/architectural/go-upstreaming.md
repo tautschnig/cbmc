@@ -70,6 +70,16 @@ use is `6c2cac9fc4`):
 | `b286ffcc91` | Deadlock check: final atomic sections, and stopping a single thread | no (`ee9dbc5e15`; the repeated symex of `1e52ed0256`) |
 | `9724be4db4` | Add --deadlock-check: global deadlocks in the C library's pthread models | no (`ee9dbc5e15`, `dd2d56e4da`) |
 
+Data-race check in the memory model (`--data-race-check`, C regression
+tests `regression/cbmc-concurrency/data_race*`; the Go front-end's use is
+`dd9a25c2d6`; see `go-data-races.md`, section 16):
+
+| Commit | Subject | Alone |
+|---|---|---|
+| `46ad19bdbe` | C library: pthread_join and thread exit synchronise, unlocks are atomic | no (the `--deadlock-check` hunks of `9724be4db4` in pthread_join) |
+| `388f8c6a32` | Add --data-race-check: data races in the memory model | no (`ee9dbc5e15`, and the event lists of `f486378358`) |
+| `e51cdae5c9` | Data-race check: fields that an assignment does not change are no writes | no (`388f8c6a32`) |
+
 Nested arrays and byte operators:
 
 | Commit | Subject | Alone |
