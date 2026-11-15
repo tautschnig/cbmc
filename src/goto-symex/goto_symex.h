@@ -332,7 +332,9 @@ protected:
   /// Symbolically execute a call of `__CPROVER_blocked_until(cond)`: the
   /// thread stops here (without assuming anything), and is blocked at the
   /// end of the execution if \p cond, evaluated in the final state (after
-  /// all events of all threads), is false.
+  /// all events of all threads), is false. In an atomic section (which must
+  /// not have written shared objects), the whole section is evaluated in
+  /// the final state.
   /// \param state: Symbolic execution state for current instruction
   /// \param arguments: the (uncleaned) arguments of the call
   void symex_blocked_until(statet &state, const exprt::operandst &arguments);

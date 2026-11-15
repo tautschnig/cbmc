@@ -364,7 +364,11 @@ A thread that calls **\_\_CPROVER\_blocked\_until** stops there. It is
 i.e., after all steps of all threads. (The condition is evaluated in the
 final state, not when the thread stops: a thread that is not scheduled
 while its condition holds need not proceed.) Stopping is not an
-assumption: assertions in other threads are still checked.
+assumption: the other threads continue, and their assertions are still
+checked. If **\_\_CPROVER\_blocked\_until** is called in an atomic
+section, which must not have written shared objects, the whole section is
+evaluated in the final state; this way, the condition can be computed by
+several statements.
 
 **\_\_CPROVER\_deadlocked** returns true if, in the final state, the main
 thread is blocked, and every other thread that was created has terminated

@@ -8,6 +8,6 @@ main.c
 --
 ^warning: ignoring
 --
-A single thread blocks on a lock that it holds: __CPROVER_blocked_until
+A single thread blocks on a lock that it holds. __CPROVER_blocked_until
 stops the thread without an assumption, which in a single-threaded program
 would make the execution infeasible.

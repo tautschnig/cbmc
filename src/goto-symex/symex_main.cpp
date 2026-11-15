@@ -525,6 +525,7 @@ symbol_tablet goto_symext::symex_from_entry_point_of(
     // Start afresh, with the same names.
     previous = result;
     target.SSA_steps.clear();
+    target.final_atomic_sections.clear();
     path_storage.reset_indices();
     atomic_section_counter = 0;
     path_segment_vccs = 0;

@@ -62,13 +62,19 @@ void goto_symext::symex_blocked_until(
     return;
   }
 
-  // The events of an atomic section that is open are not final.
-  if(state.atomic_section_id != 0)
-    symex_atomic_end(state);
-
   // Evaluate the condition in a final atomic section: its reads of shared
-  // objects are ordered after all non-final events.
-  symex_atomic_begin(state);
+  // objects are ordered after all non-final events. In an atomic section,
+  // that section is final, so that what it computes for the condition
+  // (e.g., temporaries of a condition with side effects) is, too.
+  if(state.atomic_section_id == 0)
+    symex_atomic_begin(state);
+  else if(!state.written_in_atomic_section.empty())
+  {
+    throw incorrect_goto_program_exceptiont(
+      "__CPROVER_blocked_until in an atomic section that writes shared "
+      "objects",
+      state.source.pc->source_location());
+  }
   target.final_atomic_sections.insert(state.atomic_section_id);
 
   exprt condition = clean_expr(arguments.front(), state, false);
@@ -85,10 +91,15 @@ void goto_symext::symex_blocked_until(
     thread_blocked = or_exprt{std::move(thread_blocked), std::move(blocked)};
 
   symex_atomic_end(state);
-
-  // The thread stops here. This is not an assumption: the execution in
-  // which the thread does not stop here need not be the one in which the
-  // condition holds (the thread may have been waiting).
+  // The thread stops here. This is no assumption (which would make the
+  // execution infeasible with a single thread): the path's guard is false,
+  // and a single thread's guard when it returns from a function excludes
+  // the path (see pop_frame), so that the guards with which a thread stops
+  // exclude each other.
+  exprt &stopped = state.call_stack().top().stopped;
+  stopped = stopped.is_false()
+              ? state.guard.as_expr()
+              : or_exprt{std::move(stopped), state.guard.as_expr()};
   state.guard.add(false_exprt{});
   state.reachable = false;
 

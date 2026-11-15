@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+
+^\[lock\.assertion\.1\] line \d+ deadlock: SUCCESS$
+^\[thread\.assertion\.1\] line \d+ spawned after the lock was taken: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The main thread stops in lock while it is the only thread: nothing happens
+after, and symex, which restores the guard when a single thread returns
+from a function, must not continue on the path on which it stopped (with a
+thread that would not see the lock taken).

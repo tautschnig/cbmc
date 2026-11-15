@@ -1,0 +1,14 @@
+CORE
+main.c
+
+^\[main\.assertion\.1\] line \d+ first lock: SUCCESS$
+^\[main\.assertion\.2\] line \d+ second lock: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Only the second lock is a deadlock. The guards with which the thread stops
+must exclude each other: the first assertion must not fail because the
+thread stops at the second lock, too, in the same execution.

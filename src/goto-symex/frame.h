@@ -34,6 +34,11 @@ struct framet
   symex_targett::sourcet calling_location;
   std::vector<irep_idt> parameter_names;
   guardt guard_at_function_start;
+  /// The disjunction of the guards of the paths that stopped (see
+  /// __CPROVER_blocked_until) in this function or the functions it called:
+  /// pop_frame restores a single thread's guard to guard_at_function_start
+  /// without them.
+  exprt stopped = false_exprt{};
   goto_programt::const_targett end_of_function;
   exprt call_lhs = nil_exprt();                // cleaned, but not renamed
   std::optional<symbol_exprt> return_value_symbol; // not renamed

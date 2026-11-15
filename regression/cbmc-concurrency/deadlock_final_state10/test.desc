@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+
+^\[wait_for_flag\.assertion\.1\] line \d+ deadlock: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+In an atomic section, __CPROVER_blocked_until makes the whole section final:
+the value that the condition depends on is read in the final state, after
+the setter, rather than when the waiter stops.

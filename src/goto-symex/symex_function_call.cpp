@@ -427,9 +427,14 @@ static void pop_frame(
   // If we're doing path exploration then we do tail-duplication, and we
   // actually *are* in a more-restricted context than we were when the
   // function began.
+  // Paths that stopped without an assumption (__CPROVER_blocked_until) do
+  // not continue, though.
+  const exprt stopped = frame.stopped;
   if(state.threads.size() == 1 && !doing_path_exploration)
   {
     state.guard = frame.guard_at_function_start;
+    if(!stopped.is_false())
+      state.guard.add(not_exprt{stopped});
   }
 
   for(const irep_idt &l1_o_id : frame.local_objects)
@@ -446,6 +451,14 @@ static void pop_frame(
   }
 
   state.call_stack().pop();
+
+  if(!stopped.is_false() && !state.call_stack().empty())
+  {
+    exprt &caller_stopped = state.call_stack().top().stopped;
+    caller_stopped = caller_stopped.is_false()
+                       ? stopped
+                       : or_exprt{std::move(caller_stopped), stopped};
+  }
 }
 
 /// do function call by inlining
