@@ -68,6 +68,7 @@ use is `6c2cac9fc4`):
 | `ee9dbc5e15` | Check for global deadlocks in the final state | no (the thread state of `aca770bf24`, the event lists of `f486378358`) |
 | `982349e89e` | Deadlock check: keep its constraint when slicing | no (`ee9dbc5e15`) |
 | `b286ffcc91` | Deadlock check: final atomic sections, and stopping a single thread | no (`ee9dbc5e15`; the repeated symex of `1e52ed0256`) |
+| `9724be4db4` | Add --deadlock-check: global deadlocks in the C library's pthread models | no (`ee9dbc5e15`, `dd2d56e4da`) |
 
 Nested arrays and byte operators:
 
@@ -81,7 +82,7 @@ Nested arrays and byte operators:
 | `f687b9f608` | simplify_byte_update: no update of empty arrays, no long with chains | no |
 | `9b83a2ce0e` | Array theory: add Ackermann constraints only where they are not implied | yes |
 | `05551c420c` | SAT back end: arrays of constant size in the theory next to bit vectors | no (`9b83a2ce0e`) |
-| `5182a8a177` | SAT back end: --arrays-uf auto uses the array theory for wide arrays | no (`05551c420c`) |
+| `5182a8a177` | SAT back end: --arrays-uf auto uses the array theory for wide arrays | no (`05551c420c`); decided: `auto` stays CBMC's default, which changes upstream's behaviour (arrays of constant size wider than 16,384 bits go to the array theory) |
 | `fb8f21463b` | SMT2 back end: run z3 with rewriter.blast_select_store=true | yes |
 
 Symex, sequential:
@@ -97,6 +98,7 @@ Symex, sequential:
 | `fccebfd96b` | symex: propagate constant updates of constant arrays | no |
 | `1eabfac88a` | goto-symex: typed dereferences for front-ends | no |
 | `a5c20206d3` | Linking: skip renaming passes when there is nothing to rename | yes |
+| `dd2d56e4da` | Library linking: an entry for each bodyless function that is called | yes (fixes `regression/cbmc-library/mmap` with `--validate-goto-model`) |
 
 Symex, threads (a series: the shared-value summary of `1e52ed0256` and
 what builds on it):
