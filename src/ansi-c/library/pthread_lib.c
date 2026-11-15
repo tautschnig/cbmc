@@ -333,7 +333,10 @@ void pthread_exit(void *value_ptr)
       __CPROVER_thread_key_dtors[i](key);
   }
 #endif
+  // synchronises with pthread_join
+  __CPROVER_atomic_begin();
   __CPROVER_threads_exited[__CPROVER_thread_id]=1;
+  __CPROVER_atomic_end();
   __CPROVER_assume(0);
 #ifdef LIBRARY_CHECK
   __builtin_unreachable();
@@ -386,7 +389,10 @@ __CPROVER_HIDE:;
     __CPROVER_atomic_end();
   }
 #endif
+  // synchronises with the thread's end
+  __CPROVER_atomic_begin();
   __CPROVER_assume(__CPROVER_threads_exited[(unsigned long)thread]);
+  __CPROVER_atomic_end();
 
   return 0;
 }
@@ -440,7 +446,10 @@ __CPROVER_HIDE:;
     __CPROVER_atomic_end();
   }
 #  endif
+  // synchronises with the thread's end
+  __CPROVER_atomic_begin();
   __CPROVER_assume(__CPROVER_threads_exited[(unsigned long)thread]);
+  __CPROVER_atomic_end();
 
   return 0;
 }
@@ -579,7 +588,9 @@ int pthread_rwlock_unlock(pthread_rwlock_t *lock)
   __CPROVER_assert(*((signed char *)lock)==1,
     "must hold lock upon unlock");
   // TODO: unlocks all held locks at once
+  __CPROVER_atomic_begin();
   *((signed char *)lock)=0;
+  __CPROVER_atomic_end();
   return 0; // we never fail
 }
 
@@ -679,7 +690,10 @@ __CPROVER_HIDE:;
       __CPROVER_thread_key_dtors[i](key);
   }
 #endif
+  // synchronises with pthread_join
+  __CPROVER_atomic_begin();
   __CPROVER_threads_exited[this_thread_id] = 1;
+  __CPROVER_atomic_end();
 }
 
 /* FUNCTION: pthread_create */
@@ -883,7 +897,9 @@ int pthread_spin_unlock(pthread_spinlock_t *lock)
   // The fence must be before the unlock.
   __CPROVER_fence("WWfence", "RRfence", "RWfence", "WRfence",
                   "WWcumul", "RRcumul", "RWcumul", "WRcumul");
+  __CPROVER_atomic_begin();
   *((unsigned *)lock) = 0;
+  __CPROVER_atomic_end();
   return 0;
 }
 #endif
