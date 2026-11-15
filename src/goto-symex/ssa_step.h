@@ -168,6 +168,13 @@ public:
   // for SHARED_READ/SHARED_WRITE and ATOMIC_BEGIN/ATOMIC_END
   unsigned atomic_section_id = 0;
 
+  /// For a shared read or write: in addition to the guard, the condition
+  /// under which the step accesses ssa_lhs (see symex_targett::shared_read).
+  exprt access_condition = true_exprt{};
+  /// For a shared read or write: whether the access is plain even if it is
+  /// of an atomic object (see __CPROVER_race_read).
+  bool plain_access = false;
+
   // for slicing
   bool ignore = false;
 

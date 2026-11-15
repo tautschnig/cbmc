@@ -11,6 +11,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "goto_symex_state.h"
 
+#include <util/arith_tools.h>
 #include <util/as_const.h>
 #include <util/base_exceptions.h> // IWYU pragma: keep
 #include <util/byte_operators.h>
@@ -278,9 +279,87 @@ goto_symex_statet::rename(exprt expr, const namespacet &ns)
   {
     rename<level>(expr.type(), irep_idt(), ns);
 
-    // do this recursively
-    Forall_operands(it, expr)
-      *it = rename<level>(std::move(*it), ns).get();
+    if(level == L2 && expr.id() == ID_if)
+    {
+      // each case is accessed under its condition (see access_context)
+      if_exprt &if_expr = to_if_expr(expr);
+      if_expr.cond() = rename<level>(std::move(if_expr.cond()), ns).get();
+      access_context.push_back(if_expr.cond());
+      if_expr.true_case() =
+        rename<level>(std::move(if_expr.true_case()), ns).get();
+      access_context.back() = boolean_negate(if_expr.cond());
+      if_expr.false_case() =
+        rename<level>(std::move(if_expr.false_case()), ns).get();
+      access_context.pop_back();
+    }
+    else if(
+      level == L2 && !update_target.empty() &&
+      (expr.id() == ID_with || expr.id() == ID_update ||
+       expr.id() == ID_byte_update_little_endian ||
+       expr.id() == ID_byte_update_big_endian) &&
+      (is_ssa_expr(expr.operands().front())
+         ? to_ssa_expr(expr.operands().front()).get_l1_object_identifier() ==
+             update_target
+         : expr.operands().front().id() == ID_symbol &&
+             rename_ssa<L1>(ssa_exprt{expr.operands().front()}, ns)
+                 .get()
+                 .get_l1_object_identifier() == update_target))
+    {
+      // the value that the update keeps (see update_target)
+      access_context.push_back(false_exprt{});
+      expr.operands().front() =
+        rename<level>(std::move(expr.operands().front()), ns).get();
+      // also its fields, which field sensitivity reads (as below)
+      expr.operands().front() = field_sensitivity.apply(
+        ns, *this, std::move(expr.operands().front()), false);
+      access_context.pop_back();
+      for(std::size_t i = 1; i < expr.operands().size(); ++i)
+      {
+        expr.operands()[i] =
+          rename<level>(std::move(expr.operands()[i]), ns).get();
+      }
+    }
+    else if(
+      level == L2 && expr.id() == ID_index &&
+      to_index_expr(expr).array().id() == ID_array &&
+      !to_index_expr(expr).index().is_constant())
+    {
+      // `{a[0], a[1], ...}[i]` (an expanded array, see field_sensitivityt):
+      // element k is accessed if i = k (see access_context)
+      index_exprt &index = to_index_expr(expr);
+      index.index() = rename<level>(std::move(index.index()), ns).get();
+      exprt::operandst &elements = index.array().operands();
+      for(std::size_t k = 0; k < elements.size(); ++k)
+      {
+        access_context.push_back(
+          equal_exprt{index.index(), from_integer(k, index.index().type())});
+        elements[k] = rename<level>(std::move(elements[k]), ns).get();
+        access_context.pop_back();
+      }
+      rename<level>(index.array().type(), irep_idt(), ns);
+    }
+    else if(
+      level == L2 && (expr.id() == ID_and || expr.id() == ID_or) &&
+      expr.operands().size() >= 2)
+    {
+      // short-circuit evaluation: an operand is accessed if the ones before
+      // it do not decide the result (see access_context)
+      const bool is_and = expr.id() == ID_and;
+      std::size_t pushed = 0;
+      for(auto &op : expr.operands())
+      {
+        op = rename<level>(std::move(op), ns).get();
+        access_context.push_back(is_and ? op : boolean_negate(op));
+        ++pushed;
+      }
+      access_context.resize(access_context.size() - pushed);
+    }
+    else
+    {
+      // do this recursively
+      Forall_operands(it, expr)
+        *it = rename<level>(std::move(*it), ns).get();
+    }
 
     const exprt &c_expr = as_const(expr);
 
@@ -450,6 +529,10 @@ bool goto_symex_statet::l2_thread_read_encoding(
   // see whether we are within an atomic section
   if(atomic_section_id!=0)
   {
+    note_atomic_access(read_access_in_atomic_section, ssa_l1);
+    if(plain_access)
+      plain_in_atomic_section.insert(ssa_l1);
+
     guardt write_guard{false_exprt{}, guard_manager};
 
     const auto a_s_writes = written_in_atomic_section.find(ssa_l1);
@@ -555,7 +638,13 @@ bool goto_symex_statet::l2_thread_read_encoding(
   // and record that
   INVARIANT_STRUCTURED(
     symex_target!=nullptr, nullptr_exceptiont, "symex_target is null");
-  symex_target->shared_read(guard_as_expr, expr, atomic_section_id, source);
+  symex_target->shared_read(
+    guard_as_expr,
+    expr,
+    atomic_section_id,
+    source,
+    access_condition(),
+    plain_access);
 
   return true;
 }
@@ -599,6 +688,9 @@ bool goto_symex_statet::l2_thread_write_encoding(
   case write_is_shared_resultt::IN_ATOMIC_SECTION:
   {
     written_in_atomic_section[remove_level_2(expr)].push_back(guard);
+    note_atomic_access(write_access_in_atomic_section, remove_level_2(expr));
+    if(plain_access)
+      plain_in_atomic_section.insert(remove_level_2(expr));
     return false;
   }
   case write_is_shared_resultt::SHARED:
@@ -610,7 +702,9 @@ bool goto_symex_statet::l2_thread_write_encoding(
     guard.as_expr(),
     expr,
     atomic_section_id,
-    source);
+    source,
+    access_condition(),
+    plain_access);
 
   // do we have threads?
   return threads.size() > 1;

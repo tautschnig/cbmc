@@ -315,6 +315,13 @@ void postprocess_equation(
                       options.get_bool_option("refine-concurrency");
     if(lazy)
       memory_model->set_lazy_from_read();
+    if(options.get_bool_option("data-race-check"))
+    {
+      const std::string mm = options.get_option("mm");
+      if(!mm.empty() && mm != "sc")
+        throw "--data-race-check requires the memory model sc";
+      memory_model->set_data_race_check();
+    }
     (*memory_model)(equation, ui_message_handler);
     if(lazy)
       *lazy_memory_model = std::move(memory_model);

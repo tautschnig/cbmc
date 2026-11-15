@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check
+^\[thread\.data-race\.\d+\] line 7 data race on x: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+__CPROVER_race_write is a plain write of the object without changing it,
+which races with the atomic read of another thread.

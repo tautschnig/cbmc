@@ -31,7 +31,9 @@ void symex_target_equationt::shared_read(
   const exprt &guard,
   const ssa_exprt &ssa_object,
   unsigned atomic_section_id,
-  const sourcet &source)
+  const sourcet &source,
+  const exprt &access_condition,
+  bool plain_access)
 {
   SSA_steps.emplace_back(source, goto_trace_stept::typet::SHARED_READ);
   SSA_stept &SSA_step=SSA_steps.back();
@@ -39,6 +41,8 @@ void symex_target_equationt::shared_read(
   SSA_step.guard=guard;
   SSA_step.ssa_lhs=ssa_object;
   SSA_step.atomic_section_id=atomic_section_id;
+  SSA_step.access_condition = access_condition;
+  SSA_step.plain_access = plain_access;
 
   merge_ireps(SSA_step);
 }
@@ -47,7 +51,9 @@ void symex_target_equationt::shared_write(
   const exprt &guard,
   const ssa_exprt &ssa_object,
   unsigned atomic_section_id,
-  const sourcet &source)
+  const sourcet &source,
+  const exprt &access_condition,
+  bool plain_access)
 {
   SSA_steps.emplace_back(source, goto_trace_stept::typet::SHARED_WRITE);
   SSA_stept &SSA_step=SSA_steps.back();
@@ -55,6 +61,8 @@ void symex_target_equationt::shared_write(
   SSA_step.guard=guard;
   SSA_step.ssa_lhs=ssa_object;
   SSA_step.atomic_section_id=atomic_section_id;
+  SSA_step.access_condition = access_condition;
+  SSA_step.plain_access = plain_access;
 
   merge_ireps(SSA_step);
 }

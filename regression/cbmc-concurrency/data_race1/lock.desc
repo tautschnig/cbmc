@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check -DLOCK
+^\[main\.data-race\.\d+\] line 27 data race on x: SUCCESS$
+^\[thread\.data-race\.\d+\] line 11 data race on x: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The mutex orders the accesses: no race.

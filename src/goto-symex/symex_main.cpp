@@ -50,6 +50,7 @@ symex_configt::symex_configt(const optionst &options)
     complexity_limits_active(
       options.get_signed_int_option("symex-complexity-limit") > 0),
     cache_dereferences{options.get_bool_option("symex-cache-dereferences")},
+    data_race_check{options.get_bool_option("data-race-check")},
     smt2_strings_without_refinement(
       options.get_bool_option("smt2") &&
       !options.get_bool_option("refine-strings"))
@@ -526,6 +527,7 @@ symbol_tablet goto_symext::symex_from_entry_point_of(
     previous = result;
     target.SSA_steps.clear();
     target.final_atomic_sections.clear();
+    target.internal_atomic_sections.clear();
     path_storage.reset_indices();
     atomic_section_counter = 0;
     path_segment_vccs = 0;

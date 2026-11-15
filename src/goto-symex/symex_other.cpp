@@ -87,7 +87,16 @@ void goto_symext::symex_other(
 
   if(statement==ID_expression)
   {
-    // ignore
+    // A read whose value is not used is still an access (for the data-race
+    // check of the memory model); else ignore.
+    if(
+      symex_config.data_race_check && state.threads.size() > 1 &&
+      code.operands().size() == 1)
+    {
+      exprt read = clean_expr(code.op0(), state, false);
+      const exprt renamed = state.rename(std::move(read), ns).get();
+      (void)renamed;
+    }
   }
   else if(statement==ID_cpp_delete ||
           statement=="cpp_delete[]")

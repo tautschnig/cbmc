@@ -443,6 +443,11 @@ add the from\-read constraints of the memory model of concurrent programs
 lazily: solve without them, add those that the solver's model violates, and
 solve again, until the model satisfies all of them or no model exists
 .TP
+\fB\-\-data\-race\-check\fR
+report data races of concurrent programs: a property per access that fails
+if it may be concurrent with a conflicting access of another thread (atomic
+sections synchronise)
+.TP
 \fB\-\-malloc\-may\-fail\fR
 allow malloc calls to return a null pointer
 .TP

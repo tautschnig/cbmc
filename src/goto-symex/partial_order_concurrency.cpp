@@ -101,7 +101,7 @@ void partial_order_concurrencyt::build_event_lists(
       e_it++)
   {
     if(
-      e_it->is_shared_write() &&
+      !keep_unread_writes && e_it->is_shared_write() &&
       read_addresses.find(address(e_it)) == read_addresses.end())
     {
       ++unread_writes;

@@ -26,6 +26,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "shadow_memory_state.h"
 
 #include <functional>
+#include <unordered_set>
 
 class incremental_dirtyt;
 class symex_target_equationt;
@@ -181,6 +182,22 @@ public:
   std::unordered_map<ssa_exprt, a_s_r_entryt, irep_hash> read_in_atomic_section;
   std::unordered_map<ssa_exprt, a_s_w_entryt, irep_hash>
     written_in_atomic_section;
+  /// For the objects read (written) in the atomic section: the disjunction,
+  /// over the reads (writes), of the guard and the access condition (see
+  /// access_context), which symex_atomic_end records.
+  std::unordered_map<ssa_exprt, exprt, irep_hash> read_access_in_atomic_section;
+  std::unordered_map<ssa_exprt, exprt, irep_hash>
+    write_access_in_atomic_section;
+  /// Add the current guard and access condition to \p accesses for \p l1.
+  void note_atomic_access(
+    std::unordered_map<ssa_exprt, exprt, irep_hash> &accesses,
+    const ssa_exprt &l1) const
+  {
+    exprt access = and_exprt{guard.as_expr(), access_condition()};
+    auto entry = accesses.emplace(l1, access);
+    if(!entry.second)
+      entry.first->second = or_exprt{entry.first->second, std::move(access)};
+  }
 
   struct threadt
   {
@@ -213,6 +230,35 @@ public:
   };
 
   std::vector<threadt> threads;
+
+  /// The conditions under which the expression that is being renamed (or
+  /// the field that is being assigned) is accessed, in addition to the
+  /// guard: the conditions of enclosing conditional expressions (e.g., of
+  /// dereferences whose value sets have several objects), and the equality
+  /// of a symbolic index with the element's index. Shared reads and writes
+  /// record their conjunction (symex_targett::shared_read).
+  std::vector<exprt> access_context;
+  /// A symbolic index of the array that field sensitivity is about to
+  /// expand into its elements (see field_sensitivityt::get_fields), or nil.
+  exprt pending_array_index = nil_exprt{};
+
+  /// While renaming the rhs of an assignment: the L1 identifier of the
+  /// lhs, whose value an update (`lhs WITH [i:=e]`) keeps where it does not
+  /// change it: renaming that operand is no access (see access_context).
+  irep_idt update_target;
+
+  /// Whether the accesses are plain even if they are of atomic objects
+  /// (__CPROVER_race_read, __CPROVER_race_write).
+  bool plain_access = false;
+  /// The objects accessed with plain_access in the atomic section.
+  std::unordered_set<ssa_exprt, irep_hash> plain_in_atomic_section;
+
+  /// The conjunction of access_context.
+  exprt access_condition() const
+  {
+    return access_context.empty() ? exprt{true_exprt{}}
+                                  : conjunction(access_context);
+  }
 
   /// The (per-thread) names of the symbol that calls of
   /// __CPROVER_deadlocked returned, with the source of (one of) these calls:

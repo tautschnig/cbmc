@@ -187,7 +187,10 @@ void goto_symext::symex_assign(
                                      state.atomic_section_id == 0;
 
     if(need_atomic_section)
+    {
       symex_atomic_begin(state);
+      target.internal_atomic_sections.insert(state.atomic_section_id);
+    }
 
     exprt::operandst lhs_if_then_else_conditions;
     symex_assignt{

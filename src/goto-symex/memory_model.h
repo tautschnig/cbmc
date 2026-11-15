@@ -41,8 +41,28 @@ public:
     return 0;
   }
 
+  /// Add a property per access site (of a plain, i.e., non-synchronising,
+  /// access) that fails if the access may race with an access of another
+  /// thread (see data_races).
+  void set_data_race_check()
+  {
+    data_race_check = true;
+    keep_unread_writes = true;
+  }
+
 protected:
   bool lazy_from_read = false;
+  bool data_race_check = false;
+
+  /// The data-race properties (see set_data_race_check). Two conflicting
+  /// accesses (of the same object, by distinct threads, at least one a
+  /// write and at least one plain) race if they are unordered by
+  /// happens-before: program order and the order of synchronising events
+  /// (those of atomic sections and spawns). That is: some execution has a
+  /// point in time after the last synchronising event that precedes each
+  /// of them in its thread (for a synchronising access, the access itself;
+  /// for a thread's first events, its spawn), and before the next one.
+  void data_races(symex_target_equationt &equation);
 
   /// In-thread program order
   /// \param e1: preceding event

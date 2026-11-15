@@ -61,6 +61,11 @@ struct symex_configt final
   ///   Used in goto_symext::dereference_rec
   bool cache_dereferences;
 
+  /// Whether the memory model checks for data races (--data-race-check):
+  /// symex then also records the reads of expressions whose values are not
+  /// used.
+  bool data_race_check;
+
   /// \brief True when the formula goes to an SMT2 back-end with the string
   /// refinement disabled: string-intrinsic operands can then be materialised
   /// for the SMT string theory without conflicting with refinement-associated

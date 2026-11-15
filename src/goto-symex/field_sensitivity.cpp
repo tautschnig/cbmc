@@ -231,7 +231,22 @@ exprt field_sensitivityt::apply(
   exprt expr,
   bool write) const
 {
-  if(expr.id() != ID_address_of)
+  if(
+    !write && expr.id() == ID_index && is_ssa_expr(to_index_expr(expr).array()))
+  {
+    // Expand the array here, so that an element is accessed only if the
+    // index is its own (see goto_symex_statet::access_context); a constant
+    // index selects the element below.
+    index_exprt &index = to_index_expr(expr);
+    index.index() = apply(ns, state, std::move(index.index()), write);
+    if(!index.index().is_constant())
+    {
+      state.pending_array_index = index.index();
+      index.array() = get_fields(ns, state, to_ssa_expr(index.array()), true);
+      state.pending_array_index.make_nil();
+    }
+  }
+  else if(expr.id() != ID_address_of)
   {
     Forall_operands(it, expr)
       *it = apply(ns, state, std::move(*it), write);
@@ -356,9 +371,12 @@ exprt field_sensitivityt::apply(
         }
         else if(!write)
         {
-          // Expand the array and return `{array[0]; array[1]; ...}[index]`
+          // Expand the array and return `{array[0]; array[1]; ...}[index]`;
+          // element i is accessed if index = i (see access_context)
+          state.pending_array_index = index.index();
           exprt expanded_array =
             get_fields(ns, state, to_ssa_expr(index.array()), true);
+          state.pending_array_index.make_nil();
           return index_exprt{std::move(expanded_array), index.index()};
         }
       }
@@ -438,6 +456,9 @@ exprt field_sensitivityt::get_fields(
     elements.reserve(array_size);
 
     const exprt &array = ssa_expr.get_original_expr();
+    // the symbolic index of the access that expands the array, if any
+    const exprt access_index = state.pending_array_index;
+    state.pending_array_index.make_nil();
 
     for(std::size_t i = 0; i < array_size; ++i)
     {
@@ -446,6 +467,11 @@ exprt field_sensitivityt::get_fields(
       bool was_l2 = !tmp.get_level_2().empty();
       tmp.remove_level_2();
       tmp.set_expression(index);
+      if(access_index.is_not_nil())
+      {
+        state.access_context.push_back(
+          equal_exprt{access_index, from_integer(i, access_index.type())});
+      }
       exprt element = get_fields(ns, state, tmp, disjoined_fields_only);
       if(was_l2)
       {
@@ -453,6 +479,8 @@ exprt field_sensitivityt::get_fields(
       }
       else
         elements.emplace_back(std::move(element));
+      if(access_index.is_not_nil())
+        state.access_context.pop_back();
     }
 
     if(disjoined_fields_only)
@@ -580,6 +608,8 @@ void field_sensitivityt::field_assignments_rec(
         if(m.has_value())
           member_offset_bytes = *offset + *m;
       }
+      // the rhs is renamed already: reads of its fields are no accesses
+      state.access_context.push_back(false_exprt{});
       const exprt member_rhs = apply(
         ns,
         state,
@@ -588,6 +618,7 @@ void field_sensitivityt::field_assignments_rec(
           state.value_set,
           ns),
         false);
+      state.access_context.pop_back();
 
       const exprt &member_lhs = *fs_it;
       if(
@@ -633,6 +664,8 @@ void field_sensitivityt::field_assignments_rec(
     exprt::operandst::const_iterator fs_it = lhs_fs.operands().begin();
     for(const auto &comp : components)
     {
+      // the rhs is renamed already: reads of its fields are no accesses
+      state.access_context.push_back(false_exprt{});
       const exprt member_rhs = apply(
         ns,
         state,
@@ -642,6 +675,7 @@ void field_sensitivityt::field_assignments_rec(
           state.value_set,
           ns),
         false);
+      state.access_context.pop_back();
 
       const exprt &member_lhs = *fs_it;
       if(
@@ -682,12 +716,35 @@ void field_sensitivityt::field_assignments_rec(
       return;
 
     const auto element_size = pointer_offset_size(type->element_type(), ns);
+    // An update of an array at symbolic indices writes element i only if
+    // one of them is i (see access_context).
+    exprt::operandst updated_indices;
+    for(const exprt *update = &ssa_rhs; update->id() == ID_with;
+        update = &to_with_expr(*update).old())
+    {
+      const with_exprt &with = to_with_expr(*update);
+      if(with.operands().size() != 3)
+      {
+        updated_indices.clear();
+        break;
+      }
+      updated_indices.push_back(with.where());
+    }
     exprt::operandst::const_iterator fs_it = lhs_fs.operands().begin();
     for(std::size_t i = 0; i < array_size; ++i)
     {
       std::optional<mp_integer> element_offset;
       if(offset.has_value() && element_size.has_value())
         element_offset = *offset + *element_size * i;
+      if(!updated_indices.empty())
+      {
+        exprt::operandst equal;
+        for(const exprt &where : updated_indices)
+          equal.push_back(equal_exprt{where, from_integer(i, where.type())});
+        state.access_context.push_back(disjunction(equal));
+      }
+      // the rhs is renamed already: reads of its fields are no accesses
+      state.access_context.push_back(false_exprt{});
       const exprt index_rhs = apply(
         ns,
         state,
@@ -696,6 +753,7 @@ void field_sensitivityt::field_assignments_rec(
           state.value_set,
           ns),
         false);
+      state.access_context.pop_back();
 
       const exprt &index_lhs = *fs_it;
       if(
@@ -722,6 +780,8 @@ void field_sensitivityt::field_assignments_rec(
         allow_pointer_unsoundness,
         updated_bytes,
         element_offset);
+      if(!updated_indices.empty())
+        state.access_context.pop_back();
       ++fs_it;
     }
   }

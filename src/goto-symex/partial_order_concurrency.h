@@ -116,6 +116,10 @@ protected:
   /// (and, if there are final atomic sections, the final clock)
   void build_clock_type();
 
+  /// Whether shared writes that no read observes are events, too (see
+  /// build_event_lists): a data race between two writes needs them.
+  bool keep_unread_writes = false;
+
   /// The atomic sections that evaluate a condition in the final state (see
   /// symex_target_equationt::final_atomic_sections)
   std::set<unsigned> final_atomic_sections;

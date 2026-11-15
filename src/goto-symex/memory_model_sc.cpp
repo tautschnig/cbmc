@@ -32,6 +32,8 @@ operator()(symex_target_equationt &equation, message_handlert &message_handler)
   write_serialization_external(equation);
   program_order(equation);
   final_state_order(equation, AX_PROPAGATION);
+  if(data_race_check)
+    data_races(equation);
   if(!lazy_from_read)
     from_read(equation);
 }

@@ -1,0 +1,16 @@
+CORE pthread
+main.c
+--data-race-check
+^\[main\.data-race\.\d+\] line 19 data race on a\[\[0\]\]: SUCCESS$
+^\[main\.data-race\.\d+\] line 20 data race on a\[\[[12]\]\]: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[.*\] line 19 .*: FAILURE$
+--
+Elements of an array at symbolic indices: the thread writes a[1] or a[2]
+(field sensitivity writes every element, with the old value where the
+index differs), which races with main's read of a[k], not with its write
+of a[0].

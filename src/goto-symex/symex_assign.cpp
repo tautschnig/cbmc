@@ -226,6 +226,21 @@ void symex_assignt::assign_non_struct_symbol(
   const exprt &rhs,
   const exprt::operandst &guard)
 {
+  // The assignment (its shared writes) happens under the guard (see
+  // goto_symex_statet::access_context).
+  if(!guard.empty())
+    state.access_context.push_back(conjunction(guard));
+
+  // The parts of the rhs that are the lhs itself (the value of what an
+  // update does not change) are not accessed (see access_context).
+  state.update_target = lhs.get_l1_object_identifier();
+
+  // an assignment of the lhs to itself keeps its value
+  const bool keeps_value =
+    is_ssa_expr(rhs) && to_ssa_expr(rhs).get_l1_object_identifier() ==
+                          lhs.get_l1_object_identifier();
+  if(keeps_value)
+    state.access_context.push_back(false_exprt{});
   exprt l2_rhs =
     state
       .rename(
@@ -235,6 +250,9 @@ void symex_assignt::assign_non_struct_symbol(
           : static_cast<exprt>(if_exprt{conjunction(guard), rhs, lhs}),
         ns)
       .get();
+  state.update_target.clear();
+  if(keeps_value)
+    state.access_context.pop_back();
 
   assignmentt assignment{lhs, full_lhs, l2_rhs};
 
@@ -295,6 +313,9 @@ void symex_assignt::assign_non_struct_symbol(
       symex_config.allow_pointer_unsoundness,
       updated_bytes(l1_lhs, assignment.rhs, ns));
   }
+
+  if(!guard.empty())
+    state.access_context.pop_back();
 }
 
 void symex_assignt::assign_symbol(

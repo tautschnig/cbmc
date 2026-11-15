@@ -199,7 +199,7 @@ void run_property_decider(
   "(unwind-max):"                                                              \
   "(ignore-properties-before-unwind-min)"                                      \
   "(symex-cache-dereferences)"                                                 \
-  "(refine-concurrency)" OPT_UNWINDSET
+  "(refine-concurrency)(data-race-check)" OPT_UNWINDSET
 
 #define HELP_BMC                                                               \
   " {y--paths} [strategy] \t explore paths one at a time\n"                    \
@@ -247,6 +247,9 @@ void run_property_decider(
   " {y--symex-cache-dereferences} \t enable caching of repeated "              \
   "dereferences\n"                                                             \
   " {y--refine-concurrency} \t add the from-read constraints of concurrent "   \
-  "programs lazily, as counterexamples violate them\n"
+  "programs lazily, as counterexamples violate them\n"                         \
+  " {y--data-race-check} \t report data races of concurrent programs: a "      \
+  "property per access that fails if it may be concurrent with a "             \
+  "conflicting access of another thread (atomic sections synchronise)\n"
 
 #endif // CPROVER_GOTO_CHECKER_BMC_UTIL_H

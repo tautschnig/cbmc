@@ -211,6 +211,14 @@ void goto_symext::symex_function_call_symbol(
     symex_deadlocked(state, lhs);
     return;
   }
+  else if(
+    called == CPROVER_PREFIX "race_read" || called == CPROVER_PREFIX
+                                              "race_write")
+  {
+    target.location(state.guard.as_expr(), state.source);
+    symex_race_access(state, arguments, called == CPROVER_PREFIX "race_write");
+    return;
+  }
 
   exprt cleaned_lhs;
 

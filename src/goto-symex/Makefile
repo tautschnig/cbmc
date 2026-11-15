@@ -28,6 +28,7 @@ SRC = auto_objects.cpp \
       symex_builtin_functions.cpp \
       symex_catch.cpp \
       symex_clean_expr.cpp \
+      symex_data_race.cpp \
       symex_dead.cpp \
       symex_deadlock.cpp \
       symex_decl.cpp \

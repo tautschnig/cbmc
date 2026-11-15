@@ -84,11 +84,19 @@ public:
   /// \param atomic_section_id: ID of the atomic section in which this read
   ///  takes place (if any)
   /// \param source: Pointer to location in the input GOTO program of this read
+  /// \p access_condition: in addition to \p guard, the condition under
+  /// which the step accesses \p ssa_object (e.g., that of a dereference
+  /// whose value set has several objects, or of an array element at a
+  /// symbolic index); the data-race check of the memory model uses it.
+  /// \p plain_access: the access is plain even if it is of an atomic object
+  /// (see __CPROVER_race_read).
   virtual void shared_read(
     const exprt &guard,
     const ssa_exprt &ssa_object,
     unsigned atomic_section_id,
-    const sourcet &source) = 0;
+    const sourcet &source,
+    const exprt &access_condition = true_exprt{},
+    bool plain_access = false) = 0;
 
   /// Write to a shared variable \p ssa_object: we effectively assign a value
   /// from this thread to be visible by other threads.
@@ -101,7 +109,9 @@ public:
     const exprt &guard,
     const ssa_exprt &ssa_object,
     unsigned atomic_section_id,
-    const sourcet &source) = 0;
+    const sourcet &source,
+    const exprt &access_condition = true_exprt{},
+    bool plain_access = false) = 0;
 
   /// Write to a local variable. The `cond_expr` is _lhs==rhs_.
   /// \param guard: Precondition for this read event

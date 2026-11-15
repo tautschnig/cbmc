@@ -401,3 +401,26 @@ With the option `--deadlock-check`, the C library's blocking functions
 "deadlock: all threads are blocked" in each. Other waiting functions of
 the library (e.g., `pthread_cond_wait`, `sem_wait`) do not block in its
 model, and thus never take part in a deadlock.
+
+### \_\_CPROVER\_race\_read, \_\_CPROVER\_race\_write
+
+```C
+void __CPROVER_race_read(const void *p);
+void __CPROVER_race_write(const void *p);
+```
+
+With `--data-race-check`, CBMC reports data races: a property per access
+fails if the access may race with a conflicting access of another thread
+(of the same object, at least one of them a write), that is, if no chain of
+program order and synchronising accesses orders them. Accesses in atomic
+sections (**\_\_CPROVER\_atomic\_begin**, the C library's models of
+mutexes, `pthread_create` and `pthread_join`), and accesses of objects of
+`_Atomic` type, synchronise; they race with plain accesses only. The check
+uses the memory model of `--mm sc` and needs no instrumentation.
+
+**\_\_CPROVER\_race\_read** and **\_\_CPROVER\_race\_write** are plain
+accesses of the object that **p** points to, which do not change it, also
+if the object is atomic: they annotate models of synchronising operations
+that are to race with other accesses (as gc's race detector takes the close
+of a Go channel as a write of the channel). Without `--data-race-check`,
+they do nothing.

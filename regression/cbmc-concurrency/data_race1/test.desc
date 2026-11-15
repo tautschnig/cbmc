@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check
+^\[main\.data-race\.\d+\] line 21 data race on x: SUCCESS$
+^\[main\.data-race\.\d+\] line 27 data race on x: FAILURE$
+^\[main\.data-race\.\d+\] line 33 data race on x: SUCCESS$
+^\[thread\.data-race\.\d+\] line 11 data race on x: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A write and a read that nothing orders race. pthread_create orders the
+write before it, and pthread_join the read after it.

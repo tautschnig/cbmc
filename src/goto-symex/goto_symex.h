@@ -349,6 +349,14 @@ protected:
   /// terminated or is blocked.
   /// \param state: Symbolic execution state after the last thread
   void add_deadlock_constraint(statet &state);
+  /// Symbolically execute `__CPROVER_race_read(p)` (\p write: false) or
+  /// `__CPROVER_race_write(p)`: with the data-race check, a plain read (or
+  /// an atomic re-assignment) of the object that \p arguments point to,
+  /// even if it is atomic; nothing otherwise.
+  void symex_race_access(
+    statet &state,
+    const exprt::operandst &arguments,
+    bool write);
   /// Symbolically execute a DECL instruction
   /// \param state: Symbolic execution state for current instruction
   virtual void symex_decl(statet &state);

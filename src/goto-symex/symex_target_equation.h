@@ -46,14 +46,18 @@ public:
     const exprt &guard,
     const ssa_exprt &ssa_object,
     unsigned atomic_section_id,
-    const sourcet &source);
+    const sourcet &source,
+    const exprt &access_condition = true_exprt{},
+    bool plain_access = false);
 
   /// \copydoc symex_targett::shared_write()
   virtual void shared_write(
     const exprt &guard,
     const ssa_exprt &ssa_object,
     unsigned atomic_section_id,
-    const sourcet &source);
+    const sourcet &source,
+    const exprt &access_condition = true_exprt{},
+    bool plain_access = false);
 
   /// \copydoc symex_targett::assignment()
   virtual void assignment(
@@ -255,6 +259,11 @@ public:
   /// __CPROVER_blocked_until): the memory model orders their events after
   /// all other events.
   std::set<unsigned> final_atomic_sections;
+
+  /// The atomic sections that symex adds itself (around assignments that
+  /// read and write several fields): they do not synchronise (see the
+  /// data-race check of the memory model).
+  std::set<unsigned> internal_atomic_sections;
 
   SSA_stepst::iterator get_SSA_step(std::size_t s)
   {

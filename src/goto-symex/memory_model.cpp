@@ -11,7 +11,13 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 
 #include "memory_model.h"
 
+#include <util/arith_tools.h>
+#include <util/cprover_prefix.h>
+#include <util/namespace.h>
 #include <util/std_expr.h>
+#include <util/symbol.h>
+
+#include <tuple>
 
 memory_model_baset::memory_model_baset(const namespacet &_ns)
   : partial_order_concurrencyt(_ns), var_cnt(0)
@@ -109,4 +115,242 @@ symbol_exprt memory_model_baset::register_read_from_choice_symbol(
   }
 
   return s;
+}
+
+/// Whether accesses of the object \p address are no accesses of the
+/// program's (CBMC's and front-ends' own state).
+static bool is_internal_object(const irep_idt &address)
+{
+  const std::string &name = id2string(address);
+  return name.rfind(CPROVER_PREFIX, 0) == 0 || name.rfind("symex::", 0) == 0 ||
+         name.rfind("go::$", 0) == 0;
+}
+
+void memory_model_baset::data_races(symex_target_equationt &equation)
+{
+  // A bound of the interval of an event in its thread: whether there is a
+  // synchronising event (has), and its clock.
+  struct boundt
+  {
+    exprt has;
+    exprt clock;
+  };
+
+  // whether the object (or an enclosing one) is of an atomic type
+  const auto is_atomic_object = [this](event_it e)
+  {
+    // Comments such as the qualifier may differ between equal types in the
+    // equation (which shares them): the symbol's own type has it.
+    const symbolt *symbol;
+    if(
+      !ns.lookup(to_ssa_expr(e->ssa_lhs).get_object_name(), symbol) &&
+      symbol->type.get_bool(ID_C_atomic))
+    {
+      return true;
+    }
+    for(const exprt *object = &to_ssa_expr(e->ssa_lhs).get_original_expr();;
+        object = &object->operands().front())
+    {
+      const typet &type = object->type().id() == ID_struct_tag
+                            ? static_cast<const typet &>(ns.follow_tag(
+                                to_struct_tag_type(object->type())))
+                            : object->type();
+      if(type.get_bool(ID_C_atomic) || object->type().get_bool(ID_C_atomic))
+        return true;
+      if(object->id() != ID_member && object->id() != ID_index)
+        return false;
+    }
+  };
+  const auto is_sync = [&equation, &is_atomic_object](event_it e)
+  {
+    if(e->is_spawn())
+      return true;
+    if(e->plain_access)
+      return false;
+    return (e->atomic_section_id != 0 &&
+            equation.internal_atomic_sections.count(e->atomic_section_id) ==
+              0) ||
+           is_atomic_object(e);
+  };
+  // initial values are no accesses
+  const auto is_init = [](event_it e)
+  { return !e->is_spawn() && e->ssa_lhs.get_level_2().empty(); };
+
+  // The events of each thread in program order, and the spawn of each
+  // thread (the nth spawn spawns thread n).
+  per_thread_mapt per_thread;
+  std::map<unsigned, event_it> spawn_of;
+  unsigned spawns = 0;
+  for(auto e = equation.SSA_steps.begin(); e != equation.SSA_steps.end(); ++e)
+  {
+    if(e->is_spawn())
+      spawn_of.emplace(++spawns, e);
+    if(numbering.find(e) == numbering.end() || is_final(e) || is_init(e))
+      continue;
+    // Accesses that the front-end does not count (e.g., the models' own
+    // state outside their atomic sections, see ID_C_no_data_race).
+    if(
+      !e->is_spawn() && !e->plain_access &&
+      e->source.pc->source_location().get_bool(ID_C_no_data_race) &&
+      (e->atomic_section_id == 0 ||
+       equation.internal_atomic_sections.count(e->atomic_section_id) != 0))
+    {
+      continue;
+    }
+    per_thread[e->source.thread_nr].push_back(e);
+  }
+
+  const exprt zero = from_integer(0, clock_type);
+  std::size_t bound_cnt = 0;
+  // A fresh symbol equal to \p value: the bounds of consecutive events
+  // share them, so that the formula stays linear in the events.
+  const auto fresh = [&](const exprt &value, const typet &type, event_it e)
+  {
+    if(value.is_constant() || value.id() == ID_symbol)
+      return value;
+    symbol_exprt symbol{"race$bound$" + std::to_string(++bound_cnt), type};
+    add_constraint(equation, equal_exprt{symbol, value}, "race", e->source);
+    return exprt{symbol};
+  };
+
+  std::map<event_it, boundt> previous, next;
+  for(const auto &thread : per_thread)
+  {
+    const event_listt &events = thread.second;
+
+    boundt bound{false_exprt{}, zero};
+    const auto spawn = spawn_of.find(thread.first);
+    if(thread.first != 0 && spawn != spawn_of.end())
+      bound = {true_exprt{}, clock(spawn->second, AX_PROPAGATION)};
+    for(const event_it &e : events)
+    {
+      if(is_sync(e))
+      {
+        const exprt c = clock(e, AX_PROPAGATION);
+        previous[e] = {true_exprt{}, c};
+        bound = {
+          fresh(or_exprt{e->guard, bound.has}, bool_typet{}, e),
+          fresh(if_exprt{e->guard, c, bound.clock}, clock_type, e)};
+      }
+      else
+        previous[e] = bound;
+    }
+
+    bound = {false_exprt{}, zero};
+    for(auto it = events.rbegin(); it != events.rend(); ++it)
+    {
+      const event_it &e = *it;
+      if(is_sync(e))
+      {
+        const exprt c = clock(e, AX_PROPAGATION);
+        next[e] = {true_exprt{}, c};
+        bound = {
+          fresh(or_exprt{e->guard, bound.has}, bool_typet{}, e),
+          fresh(if_exprt{e->guard, c, bound.clock}, clock_type, e)};
+      }
+      else
+        next[e] = bound;
+    }
+  }
+
+  // b may be scheduled within the interval of a (strictly after the bound
+  // before a, if any, and before the bound after b, if any)
+  const auto precedes = [](const boundt &before, const boundt &after)
+  {
+    return or_exprt{
+      not_exprt{before.has},
+      not_exprt{after.has},
+      binary_relation_exprt{before.clock, ID_lt, after.clock}};
+  };
+
+  // the races of each plain access, by site
+  struct sitet
+  {
+    event_it access;
+    irep_idt object;
+    exprt::operandst races;
+  };
+  std::map<std::tuple<irep_idt, unsigned, irep_idt>, sitet> sites;
+
+  for(const auto &a_rec : address_map)
+  {
+    if(is_internal_object(a_rec.first))
+      continue;
+    // the objects of invalid dereferences, which other properties report
+    const event_listt &any =
+      a_rec.second.reads.empty() ? a_rec.second.writes : a_rec.second.reads;
+    if(!any.empty())
+    {
+      const symbolt *object;
+      if(
+        !ns.lookup(
+          to_ssa_expr(any.front()->ssa_lhs).get_object_name(), object) &&
+        object->type.get_bool(ID_C_is_failed_symbol))
+      {
+        continue;
+      }
+    }
+
+    event_listt events;
+    for(const auto &list : {a_rec.second.reads, a_rec.second.writes})
+    {
+      for(const event_it &e : list)
+      {
+        if(previous.find(e) != previous.end())
+          events.push_back(e);
+      }
+    }
+
+    for(std::size_t i = 0; i < events.size(); ++i)
+    {
+      for(std::size_t j = i + 1; j < events.size(); ++j)
+      {
+        const event_it a = events[i], b = events[j];
+        if(
+          a->source.thread_nr == b->source.thread_nr ||
+          (!a->is_shared_write() && !b->is_shared_write()) ||
+          (is_sync(a) && is_sync(b)))
+        {
+          continue;
+        }
+
+        const exprt race = conjunction(
+          {a->guard,
+           a->access_condition,
+           b->guard,
+           b->access_condition,
+           precedes(previous[a], next[b]),
+           precedes(previous[b], next[a])});
+        for(const event_it &e : {a, b})
+        {
+          if(is_sync(e))
+            continue;
+          auto &site = sites
+                         .emplace(
+                           std::make_tuple(
+                             e->source.function_id,
+                             e->source.pc->location_number,
+                             a_rec.first),
+                           sitet{e, a_rec.first, {}})
+                         .first->second;
+          site.races.push_back(race);
+        }
+      }
+    }
+  }
+
+  std::map<irep_idt, std::size_t> per_function;
+  for(auto &site : sites)
+  {
+    const event_it e = site.second.access;
+    const irep_idt &function = e->source.function_id;
+    const std::string object = id2string(site.second.object);
+    equation.assertion(
+      true_exprt{},
+      not_exprt{disjunction(site.second.races)},
+      id2string(function) + ".data-race." +
+        std::to_string(++per_function[function]),
+      "data race on " + object,
+      e->source);
+  }
 }
