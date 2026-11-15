@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--deadlock-check
+^\[pthread_join\.assertion\.\d+\] line \d+ deadlock: all threads are blocked: FAILURE$
+^\[pthread_rwlock_wrlock\.assertion\.\d+\] line \d+ deadlock: all threads are blocked: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[pthread_spin_lock\.assertion\.\d+\] line \d+ deadlock: .*: FAILURE$
+--
+The thread waits for a write lock while main holds a read lock and waits
+to join it: a deadlock at pthread_rwlock_wrlock and pthread_join, not at
+pthread_spin_lock, which the thread can take.

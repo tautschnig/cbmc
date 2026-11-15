@@ -597,6 +597,11 @@ From version \fB6.0\fR onwards, \fBcbmc\fR, \fBgoto-analyzer\fR and some other t
 apply some checks to the program by default (called the "standard checks"), with the
 aim to provide a better user experience for a non-expert user of the tool. These checks are:
 .TP
+\fB\-\-deadlock\-check\fR
+report global deadlocks: the main thread and every other thread that has
+not terminated wait forever in the library's blocking functions
+(pthread_mutex_lock, pthread_join, ...)
+.TP
 \fB\-\-pointer\-check\fR
 enable pointer checks
 .TP

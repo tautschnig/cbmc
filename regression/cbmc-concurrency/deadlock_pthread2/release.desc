@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--deadlock-check -DRELEASE
+^\[pthread_join\.assertion\.\d+\] line \d+ deadlock: all threads are blocked: SUCCESS$
+^\[pthread_rwlock_wrlock\.assertion\.\d+\] line \d+ deadlock: all threads are blocked: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Main releases the read lock before it joins the thread: no deadlock.

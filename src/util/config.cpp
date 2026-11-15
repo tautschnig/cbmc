@@ -1285,6 +1285,9 @@ bool configt::set(const cmdlinet &cmdline)
   {
     ansi_c.malloc_may_fail = true;
   }
+  if(cmdline.isset("deadlock-check"))
+    ansi_c.deadlock_check = true;
+
   if(cmdline.isset("no-malloc-may-fail"))
   {
     ansi_c.malloc_may_fail = false;

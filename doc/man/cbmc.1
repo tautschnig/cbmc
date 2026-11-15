@@ -462,6 +462,11 @@ enable debug assertions in the cprover contracts library
 use simplified invalid pointer model in the cprover contracts library
 (faster, unsound)
 .TP
+\fB\-\-deadlock\-check\fR
+report global deadlocks: the main thread and every other thread that has
+not terminated wait forever in the library's blocking functions
+(pthread_mutex_lock, pthread_join, ...)
+.TP
 \fB\-\-reachability\-slice\fR
 remove instructions that cannot appear on a trace
 from entry point to a property

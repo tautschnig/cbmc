@@ -713,6 +713,11 @@ enable debug assertions in the cprover contracts library
 use simplified invalid pointer model in the cprover contracts library
 (faster, unsound)
 .TP
+\fB\-\-deadlock\-check\fR
+report global deadlocks: the main thread and every other thread that has
+not terminated wait forever in the library's blocking functions
+(pthread_mutex_lock, pthread_join, ...)
+.TP
 \fB\-\-model\-argc\-argv\fR \fIn\fR
 Create up to \fIn\fR non-deterministic C strings as entries to \fIargv\fR and
 set \fIargc\fR accordingly. In absence of such modelling, \fIargv\fR is left

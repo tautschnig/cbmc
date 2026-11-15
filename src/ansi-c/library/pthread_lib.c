@@ -109,6 +109,10 @@ typedef signed char __CPROVER_mutex_t;
 #endif
 #endif
 
+#ifdef __CPROVER_DEADLOCK_CHECK
+__CPROVER_bool __VERIFIER_nondet___CPROVER_bool(void);
+#endif
+
 int pthread_mutex_lock(pthread_mutex_t *mutex)
 {
   __CPROVER_HIDE:;
@@ -129,6 +133,17 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
   __CPROVER_assert(*((__CPROVER_mutex_t *)mutex)!=-1,
     "mutex not initialised or destroyed");
   #else
+#  ifdef __CPROVER_DEADLOCK_CHECK
+  // may wait forever here (see __CPROVER_blocked_until)
+  if(__VERIFIER_nondet___CPROVER_bool())
+  {
+    __CPROVER_assert(
+      !__CPROVER_deadlocked(), "deadlock: all threads are blocked");
+    __CPROVER_atomic_begin();
+    __CPROVER_blocked_until(!*((__CPROVER_mutex_t *)mutex));
+    __CPROVER_atomic_end();
+  }
+#  endif
   __CPROVER_atomic_begin();
   __CPROVER_assume(!*((__CPROVER_mutex_t *)mutex));
   *((__CPROVER_mutex_t *)mutex)=1;
@@ -136,7 +151,7 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
 
   __CPROVER_fence("WWfence", "RRfence", "RWfence", "WRfence",
                   "WWcumul", "RRcumul", "RWcumul", "WRcumul");
-  #endif
+#endif
 
   return 0; // we never fail
 }
@@ -343,6 +358,10 @@ __CPROVER_thread_local unsigned long __CPROVER_thread_id = 0;
 #endif
 unsigned long __CPROVER_next_thread_id;
 
+#ifdef __CPROVER_DEADLOCK_CHECK
+__CPROVER_bool __VERIFIER_nondet___CPROVER_bool(void);
+#endif
+
 int pthread_join(pthread_t thread, void **value_ptr)
 {
 __CPROVER_HIDE:;
@@ -356,6 +375,17 @@ __CPROVER_HIDE:;
   if((unsigned long)thread>__CPROVER_next_thread_id) return ESRCH;
   if((unsigned long)thread==__CPROVER_thread_id) return EDEADLK;
   if(value_ptr!=0) (void)**(char**)value_ptr;
+#ifdef __CPROVER_DEADLOCK_CHECK
+  // may wait forever here (see __CPROVER_blocked_until)
+  if(__VERIFIER_nondet___CPROVER_bool())
+  {
+    __CPROVER_assert(
+      !__CPROVER_deadlocked(), "deadlock: all threads are blocked");
+    __CPROVER_atomic_begin();
+    __CPROVER_blocked_until(__CPROVER_threads_exited[(unsigned long)thread]);
+    __CPROVER_atomic_end();
+  }
+#endif
   __CPROVER_assume(__CPROVER_threads_exited[(unsigned long)thread]);
 
   return 0;
@@ -382,6 +412,10 @@ __CPROVER_thread_local unsigned long __CPROVER_thread_id = 0;
 unsigned long __CPROVER_next_thread_id;
 #  endif
 
+#  ifdef __CPROVER_DEADLOCK_CHECK
+__CPROVER_bool __VERIFIER_nondet___CPROVER_bool(void);
+#  endif
+
 int _pthread_join(pthread_t thread, void **value_ptr)
 {
 __CPROVER_HIDE:;
@@ -395,6 +429,17 @@ __CPROVER_HIDE:;
   if((unsigned long)thread>__CPROVER_next_thread_id) return ESRCH;
   if((unsigned long)thread==__CPROVER_thread_id) return EDEADLK;
   if(value_ptr!=0) (void)**(char**)value_ptr;
+#  ifdef __CPROVER_DEADLOCK_CHECK
+  // may wait forever here (see __CPROVER_blocked_until)
+  if(__VERIFIER_nondet___CPROVER_bool())
+  {
+    __CPROVER_assert(
+      !__CPROVER_deadlocked(), "deadlock: all threads are blocked");
+    __CPROVER_atomic_begin();
+    __CPROVER_blocked_until(__CPROVER_threads_exited[(unsigned long)thread]);
+    __CPROVER_atomic_end();
+  }
+#  endif
   __CPROVER_assume(__CPROVER_threads_exited[(unsigned long)thread]);
 
   return 0;
@@ -460,9 +505,24 @@ int pthread_rwlock_init(
 #define __CPROVER_PTHREAD_H_INCLUDED
 #endif
 
+#ifdef __CPROVER_DEADLOCK_CHECK
+__CPROVER_bool __VERIFIER_nondet___CPROVER_bool(void);
+#endif
+
 int pthread_rwlock_rdlock(pthread_rwlock_t *lock)
 {
   __CPROVER_HIDE:;
+#ifdef __CPROVER_DEADLOCK_CHECK
+  // may wait forever here (see __CPROVER_blocked_until)
+  if(__VERIFIER_nondet___CPROVER_bool())
+  {
+    __CPROVER_assert(
+      !__CPROVER_deadlocked(), "deadlock: all threads are blocked");
+    __CPROVER_atomic_begin();
+    __CPROVER_blocked_until(!*((signed char *)lock));
+    __CPROVER_atomic_end();
+  }
+#endif
   __CPROVER_atomic_begin();
   __CPROVER_assert(*((signed char *)lock)!=-1,
     "lock not initialised or destroyed");
@@ -530,9 +590,24 @@ int pthread_rwlock_unlock(pthread_rwlock_t *lock)
 #define __CPROVER_PTHREAD_H_INCLUDED
 #endif
 
+#ifdef __CPROVER_DEADLOCK_CHECK
+__CPROVER_bool __VERIFIER_nondet___CPROVER_bool(void);
+#endif
+
 int pthread_rwlock_wrlock(pthread_rwlock_t *lock)
 {
   __CPROVER_HIDE:;
+#ifdef __CPROVER_DEADLOCK_CHECK
+  // may wait forever here (see __CPROVER_blocked_until)
+  if(__VERIFIER_nondet___CPROVER_bool())
+  {
+    __CPROVER_assert(
+      !__CPROVER_deadlocked(), "deadlock: all threads are blocked");
+    __CPROVER_atomic_begin();
+    __CPROVER_blocked_until(!*((signed char *)lock));
+    __CPROVER_atomic_end();
+  }
+#endif
   __CPROVER_atomic_begin();
   __CPROVER_assert(*((signed char *)lock)!=-1,
     "lock not initialised or destroyed");
@@ -763,9 +838,24 @@ int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex)
 
 // no pthread_spinlock_t on the Mac
 #ifndef __APPLE__
+#  ifdef __CPROVER_DEADLOCK_CHECK
+__CPROVER_bool __VERIFIER_nondet___CPROVER_bool(void);
+#  endif
+
 int pthread_spin_lock(pthread_spinlock_t *lock)
 {
   __CPROVER_HIDE:;
+#  ifdef __CPROVER_DEADLOCK_CHECK
+  // may wait forever here (see __CPROVER_blocked_until)
+  if(__VERIFIER_nondet___CPROVER_bool())
+  {
+    __CPROVER_assert(
+      !__CPROVER_deadlocked(), "deadlock: all threads are blocked");
+    __CPROVER_atomic_begin();
+    __CPROVER_blocked_until(!*((unsigned *)lock));
+    __CPROVER_atomic_end();
+  }
+#  endif
   __CPROVER_atomic_begin();
   __CPROVER_assume(!*((unsigned *)lock));
   (*((unsigned *)lock))=1;

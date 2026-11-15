@@ -394,3 +394,10 @@ void lock(int *m)
 ```
 
 **\_\_CPROVER\_deadlocked** must not be used in an atomic section.
+
+With the option `--deadlock-check`, the C library's blocking functions
+(`pthread_mutex_lock`, `pthread_rwlock_rdlock`, `pthread_rwlock_wrlock`,
+`pthread_spin_lock` and `pthread_join`) stop this way, with a property
+"deadlock: all threads are blocked" in each. Other waiting functions of
+the library (e.g., `pthread_cond_wait`, `sem_wait`) do not block in its
+model, and thus never take part in a deadlock.

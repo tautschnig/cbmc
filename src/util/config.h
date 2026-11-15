@@ -80,7 +80,8 @@ class symbol_table_baset;
   "(no-malloc-may-fail)"                                                       \
   "(string-abstraction)"                                                       \
   "(dfcc-debug-lib)"                                                           \
-  "(dfcc-simple-invalid-pointer-model)"
+  "(dfcc-simple-invalid-pointer-model)"                                        \
+  "(deadlock-check)"
 
 #define HELP_CONFIG_LIBRARY                                                    \
   " {y--malloc-may-fail} \t allow malloc calls to return a null pointer\n"     \
@@ -92,7 +93,10 @@ class symbol_table_baset;
   " {y--dfcc-debug-lib} \t enable debug assertions in the cprover contracts "  \
   "library\n"                                                                  \
   " {y--dfcc-simple-invalid-pointer-model} \t use simplified invalid pointer " \
-  "model in the cprover contracts library (faster, unsound)\n"
+  "model in the cprover contracts library (faster, unsound)\n"                 \
+  " {y--deadlock-check} \t report global deadlocks: the main thread and "      \
+  "every other thread that has not terminated wait forever in the library's "  \
+  "blocking functions (pthread_mutex_lock, pthread_join, ...)\n"
 
 #define OPT_CONFIG_JAVA "(classpath)(cp)(main-class)"
 
@@ -338,6 +342,10 @@ public:
 
     /// use simplified invalid pointer model in cprover_contracts library
     bool simple_invalid_pointer_model = false;
+
+    /// report global deadlocks in the library's blocking functions
+    /// (__CPROVER_blocked_until, __CPROVER_deadlocked)
+    bool deadlock_check = false;
 
     enum malloc_failure_modet
     {

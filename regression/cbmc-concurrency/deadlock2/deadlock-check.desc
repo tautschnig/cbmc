@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--no-standard-checks --deadlock-check
+^\[pthread_mutex_lock\.assertion\.\d+\] line \d+ deadlock: all threads are blocked: SUCCESS$
+^\[pthread_join\.assertion\.\d+\] line \d+ deadlock: all threads are blocked: SUCCESS$
+^\[main\.assertion\.1\] .*: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --deadlock-check: the threads unlock the mutex, so that neither they
+nor main wait forever.

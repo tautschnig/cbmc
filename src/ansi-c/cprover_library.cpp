@@ -45,6 +45,9 @@ static std::string get_cprover_library_text(
   if(config.ansi_c.string_abstraction)
     library_text << "#define " CPROVER_PREFIX "STRING_ABSTRACTION\n";
 
+  if(config.ansi_c.deadlock_check)
+    library_text << "#define " CPROVER_PREFIX "DEADLOCK_CHECK\n";
+
   if(config.ansi_c.dfcc_debug_lib)
     library_text << "#define " CPROVER_PREFIX "DFCC_DEBUG_LIB\n";
 
