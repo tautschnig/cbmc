@@ -59,6 +59,16 @@ Memory model:
 | `4c9e24a2ad` | Memory model: add from-read constraints without simplifying them | yes |
 | `35f9c48588` | Add --refine-concurrency: from-read constraints added lazily | no |
 
+Deadlock check of the final state (with C regression tests in
+`regression/cbmc-concurrency/deadlock_final_state*`; the Go front-end's
+use is `6c2cac9fc4`):
+
+| Commit | Subject | Alone |
+|---|---|---|
+| `ee9dbc5e15` | Check for global deadlocks in the final state | no (the thread state of `aca770bf24`, the event lists of `f486378358`) |
+| `982349e89e` | Deadlock check: keep its constraint when slicing | no (`ee9dbc5e15`) |
+| `b286ffcc91` | Deadlock check: final atomic sections, and stopping a single thread | no (`ee9dbc5e15`; the repeated symex of `1e52ed0256`) |
+
 Nested arrays and byte operators:
 
 | Commit | Subject | Alone |

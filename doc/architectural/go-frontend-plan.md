@@ -600,19 +600,23 @@ Supported so far:
   - deadlock!"; `--go-no-deadlock-check` disables them). At each
   blocking operation (channel operations, `select` without `default`,
   and the models' `rt.AtomicBeginWhen` for `Mutex`, `RWMutex` and
-  `WaitGroup`), a goroutine that cannot proceed may instead park
-  (nondeterministically) and never continue: it counts itself in
-  `go::$parked`; once all live goroutines (`go::$live`, counting main,
-  which stays live after returning, so that the program then ends rather
-  than deadlocks) have parked, no goroutine changes the state any more,
-  and each confirms that it still cannot proceed; when all have
-  confirmed, an assertion at the blocking operation fails. A parked
-  `select` waits as a receiver on its unbuffered channels, so that a
-  sender sees it, and the operations of a committed `select` case do not
-  park. The parking has atomic sections of its own, before the
-  operation's: goto-symex's atomic sections must not span branches that
-  leave and re-enter them. The check costs about 2.5 to 4 times the
-  verification time of the channel and sync tests.
+  `WaitGroup`), a goroutine may instead park (nondeterministically) and
+  never continue: it calls goto-symex's `__CPROVER_blocked_until` with
+  the operation's condition, after an assertion of
+  `!__CPROVER_deadlocked()` (see `park` in `go_channels.cpp`). The
+  program is deadlocked if main is blocked and every other goroutine has
+  ended or is blocked, where a parked goroutine is blocked if its
+  condition is false in the final state, after the events of all
+  goroutines (the memory model orders the reads of the conditions after
+  all other events). A goroutine still running at the unwinding bound is
+  not blocked, and main returning ends the program. A parked `select`
+  first announces that it waits as a receiver on its unbuffered
+  channels, so that a sender sees it, and the operations of a committed
+  `select` case do not park. The parking has atomic sections of its own,
+  before the operation's: goto-symex's atomic sections must not span
+  branches that leave and re-enter them. The check costs about 1.2 to 2.8
+  times the verification time of the channel, sync and context programs
+  (§7.2).
 - Run-time panics, emitted by the converter (`goto_check_c` skips non-C
   modes) as a jump to the end of the function after recording the panic
   (see below). They cover
@@ -1037,8 +1041,9 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   value arrays and of the work of `$interface_equal`, which dispatches
   over all dynamic types. The panic state is already thread-local. The
   timer test (`stdlib-time-timers`, THOROUGH) takes 200 s, and the
-  deadlock check multiplies solver time by 3 to 5 in the concurrency
-  tests (§5).
+  deadlock check multiplies the time by 1.2 to 2.8 in the concurrency
+  tests (by 3 to 5 with the earlier encoding with counters, see *The
+  encoding of the deadlock check* below).
 - **The fixed cost of source models**: every program converts all of
   the source models it imports transitively (`strings` alone: 2.4 MB of
   JSON, 1.5 s; `math/big`: 11 MB, 11 s, after sharing the entries of
@@ -1097,12 +1102,12 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   Before the fix, the first program took 186 s (257,000 steps): the
   timer goroutine's loop was unwound for a one-shot timer, and each
   iteration spawned a goroutine. What remains:
-  - The deadlock check doubles the time: every operation that may block
-    reads and writes the shared counters `$parked`, `$live` and
-    `$confirmed` (see `park` in `go_channels.cpp`), and the memory
-    model's from-read constraints are cubic in the accesses of each
-    shared object (reads times writes times writes). Options measured
-    below (*The encoding of the deadlock check*).
+  - The deadlock check doubled the time while every operation that may
+    block read and wrote shared counters (the memory model's from-read
+    constraints are cubic in the accesses of each shared object: reads
+    times writes times writes); the check of the final state that
+    replaced them costs 20 to 30% on these programs (*The encoding of
+    the deadlock check* below).
   - The from-read constraints on the mutexes of the models (in
     `context`, the `cancelCtx`'s mutex had 45 reads and 52 writes before
     the fix). `--refine-concurrency`, which adds them lazily, was slower
@@ -1111,14 +1116,14 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   - The `Ticker` program spends its time proving that the second tick is
     not before the first (the first SAT call takes 3.8 s), not in the
     encoding of its goroutines.
-- **The encoding of the deadlock check.** At an operation that may block,
-  a goroutine may park (`park`): in one atomic section it assumes that
-  it cannot proceed and increments `$parked`; in a second one it assumes
-  `$parked == $live` (everyone parked) and still cannot proceed,
-  increments `$confirmed` and asserts `$confirmed != $live`; then it
-  stops. Variants (tag `exp/go-deadlock-encodings`, switches `DL_SITES`
-  and `DL_DIAG`; times in seconds; the oracle harnesses with
-  `--go-race-check --unwind 4`, the others `--unwind 6`):
+- **The encoding of the deadlock check.** It was (until `6c2cac9fc4`):
+  at an operation that may block, a goroutine may park: in one atomic
+  section it assumes that it cannot proceed and increments `$parked`; in
+  a second one it assumes `$parked == $live` (everyone parked) and still
+  cannot proceed, increments `$confirmed` and asserts `$confirmed !=
+  $live`; then it stops. Variants (tag `exp/go-deadlock-encodings`,
+  switches `DL_SITES` and `DL_DIAG`; times in seconds; the oracle
+  harnesses with `--go-race-check --unwind 4`, the others `--unwind 6`):
 
   | Program | Default | Counters per `go` statement | No first condition | No counters (unsound) | Stopping only (unsound) | No check |
   |---|---|---|---|---|---|---|
@@ -1140,20 +1145,51 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   - Without the first condition (a goroutine may stop although it could
     proceed: equivalently, it is delayed until the end) it is 8 to 15%
     faster, and still finds exactly the deadlocks, since the second
-    atomic section checks the condition once all have stopped; not
-    kept, as the gain is small and a select's announcement of a waiting
-    receiver then also happens where the select could proceed.
-  - Proposed instead: a check of the final state in goto-symex. A
-    goroutine at a blocking operation may just stop, and records its
-    condition (an intrinsic); after all threads, symex evaluates the
-    recorded conditions with reads ordered after every event of every
-    thread (in the memory model, a last pseudo-thread), and the property
-    is that not every goroutine that has not ended, main included, has
-    stopped at an operation whose condition is false at the end. No
-    counters and no conditions re-evaluated while goroutines run; the
-    reads at the end have only the last writes to choose from. This is a
-    change to goto-symex and the memory model (also usable for C
-    programs' deadlocks on pthread mutexes), not designed in detail yet.
+    atomic section checks the condition once all have stopped.
+
+  Now (`6c2cac9fc4`) the check is one of the final state, in goto-symex
+  and the memory model (`ee9dbc5e15`, `982349e89e`, `b286ffcc91`; also
+  for C programs, `regression/cbmc-concurrency/deadlock_final_state*`,
+  and the CPROVER manual's API reference):
+  - `__CPROVER_blocked_until(cond)` stops the thread (without an
+    assumption) and records the path's guard and `!cond`, evaluated in a
+    *final* atomic section (in an atomic section, that section becomes
+    final, so that a condition computed by several statements, such as
+    Go's nil checks, is computed in the final state);
+  - `__CPROVER_deadlocked()` reads its value in a final atomic section,
+    too (so that the assertion that follows comes after all other steps
+    in a trace); once all threads are executed, symex constrains it to:
+    main blocked, and every other spawned thread ended (at
+    `END_THREAD`) or blocked;
+  - the memory model orders the events of final atomic sections after
+    all others with one more clock (each other event's clock is below
+    it, each final event's above), and leaves them out of program order;
+  - symex excludes the guards of stopped paths from a single thread's
+    guard that it restores when the thread returns from a function, and
+    stopping is not an assumption, so that the guards with which a
+    thread stops exclude each other (the property at one blocking
+    operation fails only for a deadlock there); slicing keeps the
+    constraint and what it depends on.
+
+  Measured sequentially (seconds; the tag `exp/go-deadlock-final-state`
+  has both encodings, `GO_DL_COUNTERS=1` selecting the counters):
+
+  | Program | Counters | Final state | No check |
+  |---|---|---|---|
+  | `WithTimeout` | 15.1 | 10.2 | 8.3 |
+  | `WithCancel`, waiting goroutine | 5.5 | 3.3 | 2.6 |
+  | `TestNoRaceSelectMutex` | 50 | 54 | 19 |
+  | `TestRaceCond` | 178 | 65 | 38 |
+  | `TestRaceWaitGroupAsMutex` | 32 | 21 | 17 |
+
+  `regression/go` takes 299 s instead of 350 s (`channels-unbuffered`
+  11 s to 3 s, `sync-mutex-waitgroup` 13 s to 5 s,
+  `stdlib-context-timeout` 35 s to 16 s), with the same results. The
+  race oracle (run K17, `go-data-races.md`) has the same verdicts as
+  K16, and five harnesses that timed out finish. `TestNoRaceSelectMutex`
+  is the exception: its selects still announce themselves in an atomic
+  section of their own, and their final conditions read the channels'
+  state, which many writes change.
 
 ### 7.3 CBMC changes to upstream
 
@@ -1175,6 +1211,9 @@ use `MapOf`, `ArrayOf` or `ChanOf`, which find the program's types.
   a previous run that keep their names when their types differ (no C
   regression test reproduces it; the Go test `sync-map-concurrent`
   does); a new thread starts outside any atomic section.
+- goto-symex and the memory model: a check for global deadlocks in the
+  final state (`__CPROVER_blocked_until`, `__CPROVER_deadlocked`, with C
+  regression tests in `regression/cbmc-concurrency`), see §7.2.
 - Linking: skip the renaming passes over the whole program when nothing
   is renamed (455 s to 27 s for a large Go program; benefits C too).
 - Array theory (Ackermann constraints) and the profiler's timeout.

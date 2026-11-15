@@ -720,3 +720,15 @@ except `sync.TestRaceAfterFunc3`, which finds its race in 78 s instead of
 timing out; `TestNoRaceAfterFunc3` and `TestNoRaceAfterFunc2` take 4 s and
 3 s instead of 42 s and 25 s; the 308 harnesses with the same conclusive
 verdict take 4,775 s instead of 4,920 s.
+
+Run K17 (the deadlock check of the final state, `6c2cac9fc4` and the
+goto-symex changes before it), against K16: the same verdicts, except
+five harnesses that timed out: `mop.TestNoRaceHeapReallocation`,
+`rwmutex.TestNoRaceRWMutexMultipleReaders`, `sync.TestNoRaceAfterFunc1`
+and `waitgroup.TestNoRaceWaitGroupMultipleWait3` find no race in 330 to
+370 s, and `chan.TestNoRaceCloseHappensBeforeRead` is incomplete (227 s).
+The 309 harnesses with the same conclusive verdict take 3,938 s instead
+of 4,853 s (`sync.TestRaceCond` 208 s to 78 s, `select.TestRaceSelect1`
+118 s to 47 s, `sync.TestRaceAfterFunc3` 78 s to 24 s); none is more than
+20 s slower. Totals: race 209, norace 104, TIMEOUT 12, UNWIND 7,
+INCOMPLETE 6, ERROR 3.
