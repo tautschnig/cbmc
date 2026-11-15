@@ -562,10 +562,22 @@ void field_sensitivityt::field_assignments_rec(
   if(is_ssa_expr(lhs_fs))
   {
     const ssa_exprt &l1_lhs = to_ssa_expr(lhs_fs);
+    // A field that keeps its value (e.g., outside an update of other
+    // elements) is not accessed (see goto_symex_statet::access_context).
+    const bool keeps_value =
+      is_ssa_expr(ssa_rhs) &&
+      to_ssa_expr(ssa_rhs).get_l1_object_identifier() ==
+        l1_lhs.get_l1_object_identifier() &&
+      remove_level_2(to_ssa_expr(ssa_rhs)).get_identifier() ==
+        l1_lhs.get_identifier();
+    if(keeps_value)
+      state.access_context.push_back(false_exprt{});
     const ssa_exprt ssa_lhs =
       state
         .assignment(l1_lhs, ssa_rhs, ns, true, true, allow_pointer_unsoundness)
         .get();
+    if(keeps_value)
+      state.access_context.pop_back();
 
     // do the assignment
     target.assignment(
@@ -730,6 +742,24 @@ void field_sensitivityt::field_assignments_rec(
       }
       updated_indices.push_back(with.where());
     }
+    // A byte update (possibly under a guard) writes element i only if their
+    // bytes overlap.
+    const exprt *byte_update = &ssa_rhs;
+    if(byte_update->id() == ID_if)
+      byte_update = &to_if_expr(*byte_update).true_case();
+    std::optional<exprt> update_offset, update_size;
+    if(
+      byte_update->id() == ID_byte_update_little_endian ||
+      byte_update->id() == ID_byte_update_big_endian)
+    {
+      const byte_update_exprt &bu = to_byte_update_expr(*byte_update);
+      update_size = size_of_expr(bu.value().type(), ns);
+      if(update_size.has_value())
+        update_offset = bu.offset();
+    }
+    const bool has_access_condition =
+      !updated_indices.empty() ||
+      (update_offset.has_value() && element_size.has_value());
     exprt::operandst::const_iterator fs_it = lhs_fs.operands().begin();
     for(std::size_t i = 0; i < array_size; ++i)
     {
@@ -742,6 +772,20 @@ void field_sensitivityt::field_assignments_rec(
         for(const exprt &where : updated_indices)
           equal.push_back(equal_exprt{where, from_integer(i, where.type())});
         state.access_context.push_back(disjunction(equal));
+      }
+      else if(has_access_condition)
+      {
+        const typet &t = update_offset->type();
+        const exprt begin = from_integer(*element_size * i, t);
+        const exprt end = from_integer(*element_size * (i + 1), t);
+        state.access_context.push_back(and_exprt{
+          binary_relation_exprt{
+            begin,
+            ID_lt,
+            plus_exprt{
+              *update_offset,
+              typecast_exprt::conditional_cast(*update_size, t)}},
+          binary_relation_exprt{*update_offset, ID_lt, end}});
       }
       // the rhs is renamed already: reads of its fields are no accesses
       state.access_context.push_back(false_exprt{});
@@ -780,7 +824,7 @@ void field_sensitivityt::field_assignments_rec(
         allow_pointer_unsoundness,
         updated_bytes,
         element_offset);
-      if(!updated_indices.empty())
+      if(has_access_condition)
         state.access_context.pop_back();
       ++fs_it;
     }
