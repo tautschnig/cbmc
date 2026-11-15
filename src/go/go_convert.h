@@ -874,19 +874,20 @@ private:
     code_blockt &dest,
     bool may_park = true);
   /// Begin an atomic section in which \p ready holds: block until it does
-  /// (assume it). If \p may_park, a goroutine that would block may instead
-  /// park: if all live goroutines park, and each still cannot proceed in the
-  /// state they leave, the program is deadlocked, which a property of class
-  /// "deadlock" reports (Go's runtime: `all goroutines are asleep -
-  /// deadlock!`).
+  /// (assume it). If \p may_park, a goroutine may instead park (stop): if
+  /// main and every other goroutine that has not ended park, and none can
+  /// proceed in the final state, the program is deadlocked, which a
+  /// property of class "deadlock" reports (Go's runtime: `all goroutines
+  /// are asleep - deadlock!`).
   void block_until(
     const exprt &ready,
     bool may_park,
     const source_locationt &location,
     code_blockt &dest);
-  /// The parking of block_until, without beginning the atomic section: if
-  /// \p condition does not hold, possibly park, with \p announce in the
-  /// atomic section of the parking (to show that the goroutine waits).
+  /// The parking of block_until, without beginning the atomic section:
+  /// possibly park, blocked unless \p condition holds in the final state;
+  /// \p announce (to show that the goroutine waits) is executed first, in
+  /// an atomic section in which \p condition does not hold.
   void park(
     const std::function<exprt()> &condition,
     const code_blockt &announce,
@@ -900,12 +901,6 @@ private:
     bool may_park,
     const source_locationt &location,
     code_blockt &dest);
-  /// The variables of park: go::$live (goroutines that have started and
-  /// not finished, including main, which stays live), go::$parked and
-  /// go::$confirmed.
-  symbol_exprt deadlock_variable(const std::string &name);
-  /// Code that updates them when a goroutine ends.
-  void goroutine_end(const source_locationt &location, code_blockt &dest);
   exprt convert_receive(const irept &expr);
   void convert_send(const irept &stmt, code_blockt &dest);
   void convert_close(const irept &call, code_blockt &dest);

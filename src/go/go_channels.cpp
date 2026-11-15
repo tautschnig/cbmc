@@ -24,6 +24,7 @@ Author: Michael Tautschnig
 #include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/config.h>
+#include <util/cprover_prefix.h>
 #include <util/expr_initializer.h>
 #include <util/pointer_expr.h>
 #include <util/std_code.h>
@@ -72,25 +73,6 @@ static dereference_exprt buffer_at(const exprt &chan, const exprt &index)
     typecast_exprt::conditional_cast(index, c_index_type())}};
 }
 
-symbol_exprt go_convertert::deadlock_variable(const std::string &name)
-{
-  const irep_idt id = "go::$" + name;
-  const signedbv_typet type{config.go.int_width};
-  if(!symbol_table.has_symbol(id))
-  {
-    symbolt symbol{id, type, "go"};
-    symbol.base_name = "$" + name;
-    symbol.pretty_name = symbol.base_name;
-    symbol.is_static_lifetime = true;
-    symbol.is_lvalue = true;
-    symbol.module = parse_tree.package;
-    // main is live from the start.
-    symbol.value = from_integer(name == "live" ? 1 : 0, type);
-    symbol_table.add(symbol);
-  }
-  return symbol_exprt{id, type};
-}
-
 void go_convertert::block_until(
   const exprt &ready,
   bool may_park,
@@ -107,17 +89,32 @@ void go_convertert::block_until(
   code_blockt &dest)
 {
   // Go's runtime reports `fatal error: all goroutines are asleep -
-  // deadlock!` when all goroutines are blocked. A goroutine that would
-  // block may instead park (see park), and never continue, so that only
-  // the executions in which it is blocked forever are affected; otherwise
-  // it blocks as before, by assuming in the atomic section that it can
-  // proceed. The parking has atomic sections of its own, before the
-  // operation's: goto-symex's atomic sections must not span branches that
-  // leave and re-enter them.
+  // deadlock!` when all goroutines are blocked. A goroutine may instead
+  // park (see park), and never continue; otherwise it blocks as before, by
+  // assuming in the atomic section that it can proceed. The parking has
+  // atomic sections of its own, before the operation's: goto-symex's
+  // atomic sections must not span branches that leave and re-enter them.
   if(may_park && deadlock_check)
     park(condition, code_blockt{}, location, dest);
   dest.add(atomic_begin(location));
   dest.add(code_assumet{condition()});
+}
+
+/// The symbol of goto-symex's built-in function \p name (see
+/// cprover_builtin_headers.h), added to \p symbol_table if needed.
+static symbol_exprt builtin_function(
+  const irep_idt &name,
+  const code_typet &type,
+  symbol_table_baset &symbol_table)
+{
+  if(!symbol_table.has_symbol(name))
+  {
+    symbolt symbol{name, type, ID_C};
+    symbol.base_name = name;
+    symbol.pretty_name = name;
+    symbol_table.add(symbol);
+  }
+  return symbol_exprt{name, type};
 }
 
 void go_convertert::park(
@@ -126,52 +123,52 @@ void go_convertert::park(
   const source_locationt &location,
   code_blockt &dest)
 {
-  // A goroutine that parks counts itself in $parked. Once all live
-  // goroutines have parked ($parked = $live), no goroutine changes the
-  // state any more; each then confirms that it still cannot proceed, and
-  // when all have confirmed, the program is deadlocked. main stays live
-  // after it returns, without parking, so that the program then ends
-  // rather than deadlocks.
-  const symbol_exprt live = deadlock_variable("live");
-  const symbol_exprt parked = deadlock_variable("parked");
-  const symbol_exprt confirmed = deadlock_variable("confirmed");
-  const exprt one = from_integer(1, live.type());
-
+  // The goroutine stops here, and is blocked if the condition is false
+  // in the final state, after all goroutines (goto-symex's
+  // __CPROVER_blocked_until); the program is deadlocked if main is
+  // blocked and every other goroutine has ended or is blocked
+  // (__CPROVER_deadlocked), which the property at each blocking operation
+  // reports. A select first announces that it waits (as a receiver), in an
+  // atomic section in which it cannot proceed, so that senders see it.
   code_blockt park;
-  park.add(atomic_begin(location));
-  park.add(code_assumet{not_exprt{condition()}});
-  for(const auto &statement : announce.statements())
-    park.add(statement);
-  park.add(code_frontend_assignt{parked, plus_exprt{parked, one}});
-  park.add(atomic_end(location));
-  park.add(atomic_begin(location));
-  park.add(
-    code_assumet{and_exprt{equal_exprt{parked, live}, not_exprt{condition()}}});
-  park.add(code_frontend_assignt{confirmed, plus_exprt{confirmed, one}});
+  if(!announce.statements().empty())
+  {
+    park.add(atomic_begin(location));
+    park.add(code_assumet{not_exprt{condition()}});
+    for(const auto &statement : announce.statements())
+      park.add(statement);
+    park.add(atomic_end(location));
+  }
+  const symbol_exprt deadlocked_function = builtin_function(
+    CPROVER_PREFIX "deadlocked", code_typet{{}, bool_typet{}}, symbol_table);
+  const symbol_exprt deadlocked = new_temporary(bool_typet{}, location, park);
+  code_frontend_assignt query{
+    deadlocked,
+    side_effect_expr_function_callt{
+      deadlocked_function, {}, bool_typet{}, location}};
+  query.add_source_location() = location;
+  park.add(std::move(query));
   source_locationt property = location;
   property.set_property_class("deadlock");
   property.set_comment("all goroutines are asleep - deadlock!");
-  code_assertt deadlock{notequal_exprt{confirmed, live}};
+  code_assertt deadlock{not_exprt{deadlocked}};
   deadlock.add_source_location() = property;
   park.add(std::move(deadlock));
+  const symbol_exprt blocked_until_function = builtin_function(
+    CPROVER_PREFIX "blocked_until",
+    code_typet{{code_typet::parametert{bool_typet{}}}, empty_typet{}},
+    symbol_table);
+  // In an atomic section, which the call makes final, so that the
+  // condition's temporaries (e.g., of its nil checks) are computed in the
+  // final state, too.
+  park.add(atomic_begin(location));
+  code_expressiont blocked{side_effect_expr_function_callt{
+    blocked_until_function, {condition()}, empty_typet{}, location}};
+  blocked.add_source_location() = location;
+  park.add(std::move(blocked));
   park.add(atomic_end(location));
-  park.add(code_assumet{false_exprt{}});
   dest.add(code_ifthenelset{
     side_effect_expr_nondett{bool_typet{}, location}, std::move(park)});
-}
-
-void go_convertert::goroutine_end(
-  const source_locationt &location,
-  code_blockt &dest)
-{
-  // A goroutine that ends is no longer live (see park).
-  if(!deadlock_check)
-    return;
-  const symbol_exprt live = deadlock_variable("live");
-  dest.add(atomic_begin(location));
-  dest.add(code_frontend_assignt{
-    live, minus_exprt{live, from_integer(1, live.type())}});
-  dest.add(atomic_end(location));
 }
 
 exprt go_convertert::make_chan(

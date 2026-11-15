@@ -119,8 +119,7 @@ static bool is_shared_symbol(const namespacet &ns, const symbol_exprt &symbol)
 {
   const irep_idt &id = symbol.get_identifier();
   const std::string name = id2string(id);
-  // The front-end's own state (panics, deadlock detection, ...) and the
-  // flags themselves.
+  // The front-end's own state (panics, ...) and the flags themselves.
   if(name.rfind("go::$", 0) == 0 || name.rfind("__CPROVER", 0) == 0)
     return false;
   const symbolt *s;
@@ -1130,6 +1129,14 @@ void go_race_check(goto_modelt &goto_model, message_handlert &message_handler)
         a.size_symbol = size_symbol.symbol_expr();
         a.size_value = size;
         accesses.push_back(a);
+      }
+      else if(
+        callee == CPROVER_PREFIX "blocked_until" || callee == CPROVER_PREFIX
+                                                      "deadlocked")
+      {
+        // The deadlock check (park in go_channels.cpp) evaluates its
+        // condition in the final state, after all accesses.
+        continue;
       }
       else if(!checked)
         continue;

@@ -7,5 +7,8 @@ main.go
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
+^\[go::main\.main\.deadlock\.[12]\] .*: FAILURE$
 --
-A deadlock of main alone.
+A deadlock of main alone, at the wait for a receiver (the third blocking
+operation of the send), not at the nil check or the deposit of the value,
+where main can proceed.

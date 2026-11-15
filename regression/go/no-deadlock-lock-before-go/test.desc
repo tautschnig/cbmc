@@ -1,0 +1,13 @@
+CORE
+main.go
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Main parks (stops) in Lock while it is the only goroutine; symex restores a
+single thread's guard when it returns from a function, which must exclude
+the path on which it stopped (else Unlock found the mutex unlocked: the
+goroutine did not see the Lock's write).
