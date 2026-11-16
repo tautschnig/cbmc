@@ -409,10 +409,12 @@ void __CPROVER_race_read(const void *p);
 void __CPROVER_race_write(const void *p);
 ```
 
-With `--data-race-check`, CBMC reports data races: a property per access
-fails if the access may race with a conflicting access of another thread
-(of the same object, at least one of them a write), that is, if no chain of
-program order and synchronising accesses orders them. Accesses in atomic
+With `--data-race-check`, CBMC reports data races: a property per pair of
+access sites (of the same object, by different threads, at least one a
+write) fails if no chain of program order and synchronising accesses
+orders them. A data race is fatal: the properties that may be checked
+after it are UNKNOWN (a racy read may observe a value that no write
+wrote). Accesses in atomic
 sections (**\_\_CPROVER\_atomic\_begin**, the C library's models of
 mutexes, `pthread_create` and `pthread_join`), and accesses of objects of
 `_Atomic` type, synchronise; they race with plain accesses only. The check
@@ -424,3 +426,16 @@ if the object is atomic: they annotate models of synchronising operations
 that are to race with other accesses (as gc's race detector takes the close
 of a Go channel as a write of the channel). Without `--data-race-check`,
 they do nothing.
+
+### \_\_CPROVER\_atomic\_observe
+
+```C
+void __CPROVER_atomic_observe(__CPROVER_bool condition);
+```
+
+In an atomic section, with `--data-race-check`: if **condition** holds,
+the section only observes the state it reads and does not synchronise
+(as a failing try-lock, which does not order the accesses of its thread
+after the critical section of the lock's holder). Its accesses then do
+not synchronise, but still race with plain accesses only. Without
+`--data-race-check`, or outside an atomic section, it does nothing.

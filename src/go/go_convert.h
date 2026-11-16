@@ -84,7 +84,9 @@ struct go_convert_optionst
   std::string entry_function;
   /// Whether deadlocks are reported (not with --go-no-deadlock-check).
   bool deadlock_check = true;
-  /// Whether the data-race check (--go-race-check) instruments the program:
+  /// Whether the data-race check instruments the program
+  /// (--go-race-check-shadow-memory; with --go-race-check, the memory model
+  /// checks for races, see data_race_check):
   /// then accesses that are not plain loads and stores are marked
   /// (race_marker).
   bool race_check = false;
@@ -945,9 +947,10 @@ private:
     code_blockt &dest);
   /// A call of the generated function \p id (go::$race_read,
   /// go::$race_write or go::$race_observe, with empty bodies) with
-  /// \p pointer: an access of *pointer for the data-race check
-  /// (go_race_check.cpp), and no effect otherwise; nothing without
-  /// --go-race-check.
+  /// \p pointer: an access of *pointer for the instrumentation of
+  /// go_race_check.cpp (--go-race-check-shadow-memory), or goto-symex's
+  /// annotation of a plain access with --data-race-check (which
+  /// --go-race-check implies); nothing without either.
   void race_marker(
     const irep_idt &id,
     const exprt &pointer,

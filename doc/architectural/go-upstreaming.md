@@ -79,6 +79,13 @@ tests `regression/cbmc-concurrency/data_race*`; the Go front-end's use is
 | `46ad19bdbe` | C library: pthread_join and thread exit synchronise, unlocks are atomic | no (the `--deadlock-check` hunks of `9724be4db4` in pthread_join) |
 | `388f8c6a32` | Add --data-race-check: data races in the memory model | no (`ee9dbc5e15`, and the event lists of `f486378358`) |
 | `e51cdae5c9` | Data-race check: fields that an assignment does not change are no writes | no (`388f8c6a32`) |
+| `80f9d48e30` | Symex: access only the array elements that a byte extract overlaps | no (the access contexts of `388f8c6a32`) |
+| `ce9e639b74` | Data-race check: observations, one property per pair, located sites | no (`388f8c6a32`) |
+| `92b1a92479` | Make data races found by the memory model fatal | no (`7f13c73974`; the tests of `ce9e639b74`) |
+| `2511dcd19c` | Data-race check: an observing access still races with a plain one | no (`ce9e639b74`) |
+
+The Go front-end's use of these is `d1af672391`, and `9d64406da7` makes
+`--go-race-check` use the memory model's check.
 
 Nested arrays and byte operators:
 

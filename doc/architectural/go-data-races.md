@@ -1,8 +1,10 @@
 # Data-race detection for the Go front-end: design
 
 Status: implemented, opt-in (`--go-race-check`). Sections 1 to 7 are the
-original design; sections 8 to 12 record the implementation and its
-evaluation against Go's runtime/race tests.
+original design; sections 8 to 15 record the implementation with shadow
+memory and its evaluation against Go's runtime/race tests; section 16 the
+check in the memory model, which `--go-race-check` uses since
+`9d64406da7` (the instrumentation is `--go-race-check-shadow-memory`).
 
 ## 1. What must be reported
 
@@ -735,9 +737,11 @@ INCOMPLETE 6, ERROR 3.
 
 ## 16. The check in the memory model (`--data-race-check`)
 
-Status: spike, committed (`46ad19bdbe`, `388f8c6a32`, `dd9a25c2d6`,
-`e51cdae5c9`); `--go-race-check` stays the default way to check Go
-programs until the gaps below are closed.
+Status: committed (`46ad19bdbe`, `388f8c6a32`, `dd9a25c2d6`,
+`e51cdae5c9`, then `80f9d48e30`, `ce9e639b74`, `92b1a92479`,
+`2511dcd19c`, `d1af672391`, `9d64406da7` for the gaps below); `--go-race-check` uses it
+since `9d64406da7`, and the instrumentation of sections 1 to 15 remains
+as `--go-race-check-shadow-memory`.
 
 **Encoding.** The memory model orders all events of the equation by
 clocks. For each event, a fresh symbol holds the clock of the last
@@ -750,8 +754,8 @@ at least one plain, race if each one's interval begins before the other's
 ends: then no chain of program order and synchronising events orders
 them, which is GoMem's (and C11's) happens-before, given that every
 synchronisation of the models is an order of synchronising events. A
-property per site of a plain access fails if the access races with any
-other. Nothing is instrumented, there are no flags and no shadow memory:
+property per pair of sites fails if the two accesses may race, and names
+the other access ("data race on x with the write in f line 7"). Nothing is instrumented, there are no flags and no shadow memory:
 the formula gains the bounds (linear in the events) and a few clock
 comparisons per pair of conflicting accesses, and keeps the writes that no
 read observes as events.
@@ -787,12 +791,54 @@ small for them). Per harness (`--unwind 4`): `TestRaceCond` 72 s to 2 s,
 `TestRaceWaitGroupAsMutex` 22 s to 3 s; with `--go-race-check`, 80 to 85%
 of the shared events of these were the flags in shadow memory.
 
-**Gaps.** Observations that do not synchronise (`len` of a channel, a
-select's default case, a failing `TryLock`: `--go-race-observations`) are
-not modelled; maps are accessed by their entries and header fields rather
-than as a whole (gc's "concurrent map read and map write"), which the
-oracle does not distinguish; only `--mm sc`; `mop.TestRaceNestedArrayCopy`
-runs out of memory (8 GB) in the solver; the trace of a race is the trace
+**Gaps of the spike, and how they were closed.**
+
+* Observations that do not synchronise (`len` of a channel, a select's
+  default case, a failing `TryLock`; section 15). The builtin
+  `__CPROVER_atomic_observe(cond)` marks the enclosing atomic section as
+  observing when `cond` holds: its events then synchronise under `¬cond`
+  only. They race with plain accesses, but never count as the plain side
+  of a pair (else the lock word of a failing `TryLock` would race with
+  the holder's unlock). `len(ch)` reads the channel in an
+  atomic section of its own that always observes; the default case of a
+  select observes when chosen; the `sync` models call
+  `rt.AtomicObserve(!ok)` in `TryLock`, `TryRLock` and `RWMutex.TryLock`.
+* Maps as a whole (gc's "concurrent map read and map write"): the map
+  header has a ghost byte that lookups, range and `len(m)` read, and
+  inserts, deletes and clear write, as for channels.
+* The partner of a race: one property per pair of sites names it. One
+  property per site with a step per partner does not work: a step whose
+  condition is constant true makes the property PASS, and ignored steps
+  break the selection of the trace.
+* Accesses without a location (of the models) are reported at the last
+  located instruction of their thread.
+* Races are fatal (section 11): `fatal_assertions` treats a refuted
+  data-race property of the memory model as a fatal location, and the
+  memory model's properties that PASS at instructions reached from one
+  become UNKNOWN.
+* A `byte_extract` from an array (Go's `copy` and sub-slices) accessed all
+  elements; field sensitivity and renaming now add to element i's access
+  context that its bytes overlap the extracted ones
+  (`regression/go/race-copy-range1`).
+
+**Results after closing the gaps** (run MM6, otherwise as MM5): no false
+race. Against MM5, three verdicts change, all to the expected race:
+`TestRaceChanSendSend`, `TestRaceChanRecvLen` and `TestRaceChanSendLen`
+(the last two failed an unwinding assertion before); the 338 others take
+4,336 s instead of 4,279 s. Against K17 (the instrumentation), the same
+verdict on 323 harnesses; of the other 18, MM6 decides 12 correctly that
+K17 did not (timeout or incomplete), and neither decides 6. The 321
+harnesses with the same verdict and no timeout take 990 s instead of
+6,142 s; the whole oracle 4,341 s instead of 13,972 s. Verdicts: race 216
+(K17: 209), norace 109 (104), TIMEOUT 3 (12), INCOMPLETE 0 (6), UNWIND 11
+(7), ERROR 2 (3). Run MM7, after `2511dcd19c`, gives the same verdicts on
+all 341 harnesses (968 s for the 321).
+
+**Remaining gaps.** `TestRaceRangeFuncIterator` is missed (also by K17);
+`TestRaceNestedArrayCopy` and `TestRaceMapBigKeyInsert` run out of memory
+(8 GB) in the solver, with or without a race check (large values, section
+13); only `--mm sc`; objects are named as symex names them
+(`symex_dynamic::dynamic_object$1..len`); the trace of a race is the trace
 of the execution, without marking the two accesses.
 
 **diffblue/cbmc#7483** ("Partial-order concurrency: permit data races",
