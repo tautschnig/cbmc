@@ -204,6 +204,29 @@ symbol_exprt go_convertert::map_find(
   return found;
 }
 
+void go_convertert::map_race_marker(
+  const exprt &map,
+  bool write,
+  const source_locationt &location,
+  code_blockt &dest)
+{
+  const struct_typet &header =
+    to_struct_type(to_pointer_type(map.type()).base_type());
+  if(!data_race_check || !header.has_component("race"))
+    return;
+  // gc's race detector (runtime/map.go): lookups read, assignments and
+  // deletions write the map
+  code_blockt marker;
+  race_marker(
+    write ? "go::$race_write" : "go::$race_read",
+    field(map, "race"),
+    location,
+    marker);
+  dest.add(code_ifthenelset{
+    notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
+    std::move(marker)});
+}
+
 exprt go_convertert::convert_map_lookup(const irept &expr, bool comma_ok)
 {
   // Go1.27 §Index_expressions: "if the map contains an entry with key x,
@@ -220,6 +243,7 @@ exprt go_convertert::convert_map_lookup(const irept &expr, bool comma_ok)
     return nil_exprt{};
   map = evaluate_once(map, location, block);
   key = evaluate_once(assign_cast(key, key_type(map.type())), location, block);
+  map_race_marker(map, false, location, block);
   const symbol_exprt found = map_find(map, key, expr, block);
   const typet element = value_type(map.type());
   const binary_relation_exprt present{
@@ -257,6 +281,7 @@ void go_convertert::map_insert(
     "nil-map",
     "assignment to entry in nil map",
     location);
+  map_race_marker(map, true, location, dest);
   const symbol_exprt found = map_find(map, key, where, dest);
   const typet k = key_type(map.type());
   const typet v = value_type(map.type());
@@ -325,6 +350,16 @@ exprt go_convertert::make_map(
   if(has_index(type))
     dest.add(
       code_frontend_assignt{field(map, "pos"), new_index(type, location)});
+  const struct_typet &header =
+    to_struct_type(to_pointer_type(type).base_type());
+  if(header.has_component("race"))
+  {
+    const typet ghost = to_pointer_type(field(map, "race").type()).base_type();
+    dest.add(code_frontend_assignt{
+      field(map, "race"),
+      typecast_exprt::conditional_cast(
+        allocation(ghost, location), field(map, "race").type())});
+  }
   return map;
 }
 
@@ -403,11 +438,16 @@ void go_convertert::delete_entry(
   code_blockt &dest)
 {
   // gc's mapdelete writes the map also when there is no such entry.
-  code_blockt write;
-  race_marker("go::$race_write", map, location_of(where), write);
-  dest.add(code_ifthenelset{
-    notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
-    std::move(write)});
+  if(data_race_check)
+    map_race_marker(map, true, location_of(where), dest);
+  else
+  {
+    code_blockt write;
+    race_marker("go::$race_write", map, location_of(where), write);
+    dest.add(code_ifthenelset{
+      notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
+      std::move(write)});
+  }
   const symbol_exprt found = map_find(map, key, where, dest);
   remove_entry(map, key, found, location_of(where), dest);
 }
@@ -457,6 +497,7 @@ void go_convertert::clear_map(
 {
   // "clear(m) map[K]T deletes all entries, resulting in an empty map
   // (len(m) == 0)": no entries, and an empty index.
+  map_race_marker(map, true, location, dest);
   code_blockt empty;
   empty.add(
     code_frontend_assignt{field(map, "len"), from_integer(0, int_type())});
@@ -499,6 +540,7 @@ void go_convertert::convert_map_range(
   code_blockt scope;
   const symbol_exprt map = new_temporary(map_value.type(), location, scope);
   scope.add(code_frontend_assignt{map, map_value});
+  map_race_marker(map, false, location, scope);
   const typet k = key_type(map.type());
   const null_pointer_exprt nil{to_pointer_type(map.type())};
 

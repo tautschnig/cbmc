@@ -596,6 +596,12 @@ func RaceWrite(p any) {}
 // of that state.
 func RaceObserve(p any) {}
 
+// AtomicObserve, in an atomic section: if cond holds, the section only
+// observes the state it reads and does not synchronise (a failing
+// TryLock), for the data-race check of the memory model
+// (--data-race-check; the converter replaces the call).
+func AtomicObserve(cond bool) {}
+
 // ObserveAny reports whether observations that do not synchronise have
 // results independent of the state they observe (--go-race-observations;
 // the converter replaces the call): then a TryLock may fail although the

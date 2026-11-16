@@ -39,6 +39,8 @@ func (rw *RWMutex) TryRLock() bool {
 	if ok {
 		rw.readers++
 	}
+	// A failing TryLock does not synchronise with what it observes.
+	rt.AtomicObserve(!ok)
 	rt.AtomicEnd()
 	if !ok && !rt.ObserveAny() {
 		// A failing TryRLock does not synchronise with what it observes.
@@ -78,6 +80,8 @@ func (rw *RWMutex) TryLock() bool {
 	if ok {
 		rw.writer = true
 	}
+	// A failing TryLock does not synchronise with what it observes.
+	rt.AtomicObserve(!ok)
 	rt.AtomicEnd()
 	if !ok && !rt.ObserveAny() {
 		// A failing TryLock does not synchronise with what it observes.

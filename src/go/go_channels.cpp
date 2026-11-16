@@ -581,6 +581,29 @@ exprt go_convertert::chan_len(
       prefix,
       location);
   }
+  if(!is_cap && data_race_check)
+  {
+    // The length observes the channel's state without synchronising
+    // (Go1.27 §Channel_types; the memory model has no edge for it).
+    const symbol_exprt length = new_temporary(type, location, prefix);
+    prefix.add(code_frontend_assignt{length, from_integer(0, type)});
+    code_blockt observe;
+    observe.add(atomic_begin(location));
+    observe.add(code_frontend_assignt{
+      length,
+      typecast_exprt::conditional_cast(
+        if_exprt{
+          binary_relation_exprt{cap, ID_gt, int_constant(0, cap)},
+          field(c, "count"),
+          int_constant(0, cap)},
+        type)});
+    atomic_observe(true_exprt{}, location, observe);
+    observe.add(atomic_end(location));
+    prefix.add(code_ifthenelset{
+      notequal_exprt{c, null_pointer_exprt{to_pointer_type(c.type())}},
+      std::move(observe)});
+    return with_prefix(length, prefix, location);
+  }
   if(!is_cap)
   {
     // The length observes the channel's state without synchronising
@@ -818,6 +841,9 @@ void go_convertert::convert_select(
       take_case,
       code_assumet{disjunction(ready_choice)},
       code_frontend_assignt{choice, index(default_index)}});
+    // The default case observes that no case can proceed, without
+    // synchronising with the operations that made it so.
+    atomic_observe(equal_exprt{choice, index(default_index)}, location, scope);
   }
   else
   {

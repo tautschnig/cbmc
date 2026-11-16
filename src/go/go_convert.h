@@ -920,6 +920,22 @@ private:
     bool is_cap,
     const typet &type,
     const source_locationt &location);
+  /// With --data-race-check, in an atomic section: if \p cond holds, the
+  /// section only observes the state it reads and does not synchronise
+  /// (goto-symex's __CPROVER_atomic_observe; GoMem has no edge for
+  /// observations such as len of a channel or a select's default case).
+  void atomic_observe(
+    const exprt &cond,
+    const source_locationt &location,
+    code_blockt &dest);
+  /// With --data-race-check: the annotation of an access of map \p map as a
+  /// whole (a read, or with \p write a write), at its location `race`, if
+  /// the map is not nil.
+  void map_race_marker(
+    const exprt &map,
+    bool write,
+    const source_locationt &location,
+    code_blockt &dest);
   /// With --data-race-check: the annotation of an access of channel
   /// \p chan (a read, or with \p write a write), at its location `race`.
   void chan_race_marker(

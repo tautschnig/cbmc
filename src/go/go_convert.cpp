@@ -3020,6 +3020,16 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover/rt.AtomicObserve")
+  {
+    // See atomic_observe.
+    const exprt cond = convert_expr(args.front());
+    if(cond.is_nil())
+      return true;
+    atomic_observe(as_condition(cond), location, dest);
+    return true;
+  }
+
   if(callee == "cprover/rt.AtomicBegin" || callee == "cprover/rt.AtomicEnd")
   {
     const bool begin = callee == "cprover/rt.AtomicBegin";
@@ -4623,6 +4633,7 @@ exprt go_convertert::convert_len(const irept &call)
     const exprt map = evaluate_once(value, location, prefix);
     const struct_typet &header =
       to_struct_type(to_pointer_type(map.type()).base_type());
+    map_race_marker(map, false, location, prefix);
     return with_prefix(
       if_exprt{
         equal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
@@ -4790,6 +4801,31 @@ void go_convertert::race_marker(
     {typecast_exprt::conditional_cast(pointer, parameter)},
     empty_typet{},
     location}});
+}
+
+void go_convertert::atomic_observe(
+  const exprt &cond,
+  const source_locationt &location,
+  code_blockt &dest)
+{
+  if(!data_race_check)
+    return;
+  const irep_idt builtin = CPROVER_PREFIX "atomic_observe";
+  const code_typet type{{code_typet::parametert{bool_typet{}}}, empty_typet{}};
+  if(!symbol_table.has_symbol(builtin))
+  {
+    symbolt symbol{builtin, type, ID_C};
+    symbol.base_name = builtin;
+    symbol.pretty_name = builtin;
+    symbol_table.add(symbol);
+  }
+  // (goto conversion takes the call's location from the callee)
+  symbol_exprt callee{builtin, type};
+  callee.add_source_location() = location;
+  code_expressiont call{side_effect_expr_function_callt{
+    std::move(callee), {cond}, empty_typet{}, location}};
+  call.add_source_location() = location;
+  dest.add(std::move(call));
 }
 
 void go_convertert::race_range_marker(

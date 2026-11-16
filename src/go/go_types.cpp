@@ -533,6 +533,15 @@ pointer_typet go_type_convertert::map_type(const typet &key, const typet &value)
         array_typet{int_type, infinity_exprt{c_index_type()}},
         config.ansi_c.pointer_width});
   }
+  // With --data-race-check: a location of its own, which only the
+  // annotations of the map operations access (gc's race detector takes
+  // each operation as an access of the map as a whole, see
+  // map_race_marker).
+  if(race_ghost)
+  {
+    components.emplace_back(
+      "race", pointer_typet{c_bool_typet{8}, config.ansi_c.pointer_width});
+  }
   struct_typet header{std::move(components)};
   header.set(ID_C_go_map, true);
   return pointer_typet{std::move(header), config.ansi_c.pointer_width};

@@ -48,6 +48,8 @@ func (m *Mutex) TryLock() bool {
 	if ok {
 		m.locked = true
 	}
+	// A failing TryLock does not synchronise with what it observes.
+	rt.AtomicObserve(!ok)
 	rt.AtomicEnd()
 	if !ok && !rt.ObserveAny() {
 		// A failing TryLock does not synchronise with the Lock it observes.
