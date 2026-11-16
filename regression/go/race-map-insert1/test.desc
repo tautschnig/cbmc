@@ -3,8 +3,8 @@ main.go
 --go-race-check --unwind 4
 ^EXIT=10$
 ^SIGNAL=0$
-^\[go::main\.main\.data-race\.\d+\] line 11 data race \(write\): FAILURE$
-^\[go::main\.main\$lit1\.data-race\.\d+\] line 8 data race \(read\): FAILURE$
+^\[go::main\.main\.data-race\.\d+\] line 11 data race on .*: FAILURE$
+^\[go::main\.main\$lit1\.data-race\.\d+\] line 8 data race on .*: FAILURE$
 ^VERIFICATION FAILED$
 --
 Repeating symbolic execution

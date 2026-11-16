@@ -3,11 +3,12 @@ main.go
 --go-race-check --unwind 3
 ^EXIT=10$
 ^SIGNAL=0$
-data race check incomplete: an observation that does not synchronise .*: FAILURE$
+^\[go::main\.main\$lit1\.data-race\.\d+\] line 13 data race on .* with the write in go::main\.main line 19: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
-data race \((read|write)\): FAILURE$
+line 16 data race
 --
-Without --go-race-observations, the observation's order hides the race,
-and the check says so.
+The memory model's check takes len(c) as an observation that does not
+synchronise (__CPROVER_atomic_observe), and finds the race; it is no
+access of the channel itself.

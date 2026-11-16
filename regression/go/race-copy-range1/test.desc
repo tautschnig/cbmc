@@ -3,7 +3,7 @@ main.go
 --go-race-check --unwind 3 --unwinding-assertions
 ^EXIT=10$
 ^SIGNAL=0$
-^\[go::main\.main\$lit2\.data-race\.\d+\] line 19 data race \(write\): FAILURE$
+^\[go::main\.main\$lit2\.data-race\.\d+\] line 19 data race on .*: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^\[go::main\.main\$lit1\.data-race\.\d+\] .*: FAILURE$

@@ -1,0 +1,14 @@
+CORE
+main.go
+--go-race-check-shadow-memory --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+data race check incomplete: an observation that does not synchronise .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+data race \((read|write)\): FAILURE$
+--
+Without --go-race-observations, the observation's order hides the race,
+and the check says so.
+(--go-race-check-shadow-memory)

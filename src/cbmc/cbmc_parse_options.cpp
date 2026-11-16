@@ -292,7 +292,11 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-no-deadlock-check", true);
   if(cmdline.isset("go-keep-unreachable"))
     options.set_option("go-keep-unreachable", true);
+  // The data-race check of the memory model (--data-race-check), or the
+  // instrumentation with shadow memory (option go-race-check).
   if(cmdline.isset("go-race-check"))
+    options.set_option("data-race-check", true);
+  if(cmdline.isset("go-race-check-shadow-memory"))
     options.set_option("go-race-check", true);
   if(cmdline.isset("go-race-observations"))
   {
@@ -1324,8 +1328,13 @@ void cbmc_parse_optionst::help()
     " packages that the program cannot reach (e.g., to survey unsupported"
     " constructs)\n"
     " {y--go-race-check} \t report data races (Go memory model): a property"
-    " per access that fails if the access may race with another one\n"
-    " {y--go-race-observations} \t with {y--go-race-check} (implied):"
+    " per pair of accesses that fails if they may race (the same as"
+    " {y--data-race-check})\n"
+    " {y--go-race-check-shadow-memory} \t report data races by"
+    " instrumenting the program with shadow memory (slower): a property per"
+    " access\n"
+    " {y--go-race-observations} \t with {y--go-race-check-shadow-memory}"
+    " (implied):"
     " observations that do not synchronise (len of a channel, a select's"
     " default case, a failing TryLock) have results independent of the"
     " state they observe, which finds the races they order but may report"
