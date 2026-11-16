@@ -1,14 +1,14 @@
 CORE pthread
 main.c
 --data-race-check
-^\[main\.data-race\.\d+\] line 18 data race on b: FAILURE$
-^\[thread\.data-race\.\d+\] line 9 data race on b: FAILURE$
+^\[main\.data-race\.\d+\] line 18 data race on b with .*: FAILURE$
+^\[thread\.data-race\.\d+\] line 9 data race on b with .*: FAILURE$
 ^EXIT=10$
 ^SIGNAL=0$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
-data race on a:
+data race on a with
 --
 Accesses of _Atomic objects synchronise (C11): no race on a (and no
 property for its accesses, which are not plain), a race on b.

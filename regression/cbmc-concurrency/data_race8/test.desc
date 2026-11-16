@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check
+^\[main\.data-race\.\d+\] line 29 data race on x with .*: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Without __CPROVER_atomic_observe, the failing try-lock's atomic section
+synchronises with the thread's lock: no race on x.

@@ -68,3 +68,27 @@ void goto_symext::symex_race_access(
 
   symex_transition(state);
 }
+
+void goto_symext::symex_atomic_observe(
+  statet &state,
+  const exprt::operandst &arguments)
+{
+  if(
+    !state.reachable || arguments.size() != 1 ||
+    !symex_config.data_race_check || state.atomic_section_id == 0)
+  {
+    symex_transition(state);
+    return;
+  }
+
+  exprt condition = clean_expr(arguments.front(), state, false);
+  exprt observes = and_exprt{
+    state.guard.as_expr(), state.rename(std::move(condition), ns).get()};
+  do_simplify(observes, state.value_set);
+  auto entry =
+    target.observing_atomic_sections.emplace(state.atomic_section_id, observes);
+  if(!entry.second)
+    entry.first->second = or_exprt{entry.first->second, std::move(observes)};
+
+  symex_transition(state);
+}

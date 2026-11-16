@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check -DREAD
+^\[main\.data-race\.\d+\] line 21 data race on a\[\[[12]\]\] with .*: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[main\.data-race\.\d+\] line 21 data race on a\[\[[03]\]\] .*: FAILURE$
+--
+main's read of a[k] races with the thread's write of the same element
+(a[1] or a[2]), not with the other elements.

@@ -3,12 +3,12 @@ main.go
 --data-race-check --unwind 3
 ^EXIT=10$
 ^SIGNAL=0$
-^\[go::main\.main\.data-race\.\d+\] line 20 data race on .*: FAILURE$
-^\[go::main\.main\$lit1\.data-race\.\d+\] line 13 data race on .*: FAILURE$
+^\[go::main\.main\.data-race\.\d+\] line 20 data race on .* with .*: FAILURE$
+^\[go::main\.main\$lit1\.data-race\.\d+\] line 13 data race on .* with .*: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
-line (15|22|17|25) data race on .*: FAILURE$
+line (15|22|17|25) data race on .* with .*: FAILURE$
 --
 The race on x is found; the mutex and the channel synchronise. The read
 `_ = x` is an access although its value is not used.

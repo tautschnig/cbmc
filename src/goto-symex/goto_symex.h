@@ -357,6 +357,11 @@ protected:
     statet &state,
     const exprt::operandst &arguments,
     bool write);
+  /// Symbolically execute `__CPROVER_atomic_observe(cond)` in an atomic
+  /// section: if \p arguments' cond holds, the section only observes the
+  /// state it reads, and does not synchronise (for the data-race check;
+  /// e.g., a failing try-lock, or the default case of a Go select).
+  void symex_atomic_observe(statet &state, const exprt::operandst &arguments);
   /// Symbolically execute a DECL instruction
   /// \param state: Symbolic execution state for current instruction
   virtual void symex_decl(statet &state);

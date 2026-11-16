@@ -23,6 +23,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <algorithm>
 #include <iosfwd>
 #include <list>
+#include <map>
 #include <set>
 
 class decision_proceduret;
@@ -264,6 +265,11 @@ public:
   /// read and write several fields): they do not synchronise (see the
   /// data-race check of the memory model).
   std::set<unsigned> internal_atomic_sections;
+
+  /// The atomic sections that only observe (and do not synchronise) under a
+  /// condition (see __CPROVER_atomic_observe): the data-race check of the
+  /// memory model.
+  std::map<unsigned, exprt> observing_atomic_sections;
 
   SSA_stepst::iterator get_SSA_step(std::size_t s)
   {

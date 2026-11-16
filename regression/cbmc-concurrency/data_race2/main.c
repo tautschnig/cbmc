@@ -17,5 +17,9 @@ int main()
   pthread_t t;
   pthread_create(&t, 0, thread, (void *)(long)k);
   a[0] = 2;
+#ifdef READ
   return a[k];
+#else
+  return 0;
+#endif
 }

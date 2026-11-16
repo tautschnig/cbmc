@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check -DOBSERVE
+^\[main\.data-race\.\d+\] line 29 data race on x with .*: FAILURE$
+^\[thread\.data-race\.\d+\] line 8 data race on x with .*: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A failing try-lock only observes the lock (__CPROVER_atomic_observe): it
+does not synchronise, so x races.

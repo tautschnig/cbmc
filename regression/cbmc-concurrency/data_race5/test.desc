@@ -1,14 +1,14 @@
 CORE pthread
 main.c
 --data-race-check
-^\[main\.data-race\.\d+\] line 23 data race on flag: FAILURE$
-^\[main\.data-race\.\d+\] line 24 data race on x: FAILURE$
+^\[main\.data-race\.\d+\] line 23 data race on flag with .*: FAILURE$
+^\[main\.data-race\.\d+\] line 24 data race on x with .*: FAILURE$
 ^EXIT=10$
 ^SIGNAL=0$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
-^.*data race on counter: FAILURE$
+^.*data race on counter with .*: FAILURE$
 --
 Atomic sections synchronise (no race on counter); plain accesses do not,
 even if they order the threads in every interleaving that reads the flag

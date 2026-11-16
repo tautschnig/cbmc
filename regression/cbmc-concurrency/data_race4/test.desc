@@ -1,8 +1,8 @@
 CORE pthread
 main.c
 --data-race-check
-^\[main\.data-race\.\d+\] line 16 data race on w: FAILURE$
-^\[thread\.data-race\.\d+\] line 7 data race on w: FAILURE$
+^\[main\.data-race\.\d+\] line 16 data race on w with .*: FAILURE$
+^\[thread\.data-race\.\d+\] line 7 data race on w with .*: FAILURE$
 ^EXIT=10$
 ^SIGNAL=0$
 ^VERIFICATION FAILED$

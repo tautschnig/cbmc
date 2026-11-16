@@ -44,6 +44,7 @@ void __CPROVER_blocked_until(__CPROVER_bool condition);
 __CPROVER_bool __CPROVER_deadlocked(void);
 void __CPROVER_race_read(const void *);
 void __CPROVER_race_write(const void *);
+void __CPROVER_atomic_observe(__CPROVER_bool);
 
 // contract-related functions
 __CPROVER_bool __CPROVER_is_freeable(const void *mem);

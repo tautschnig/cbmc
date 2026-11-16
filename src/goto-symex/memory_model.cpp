@@ -13,11 +13,14 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 
 #include <util/arith_tools.h>
 #include <util/cprover_prefix.h>
+#include <util/expr_util.h>
 #include <util/namespace.h>
 #include <util/std_expr.h>
 #include <util/symbol.h>
 
+#include <set>
 #include <tuple>
+#include <vector>
 
 memory_model_baset::memory_model_baset(const namespacet &_ns)
   : partial_order_concurrencyt(_ns), var_cnt(0)
@@ -161,16 +164,34 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
         return false;
     }
   };
-  const auto is_sync = [&equation, &is_atomic_object](event_it e)
+  // whether the event is part of an atomic section of the program (not
+  // one internal to symex)
+  const auto in_section = [&equation](event_it e)
+  {
+    return e->atomic_section_id != 0 &&
+           equation.internal_atomic_sections.count(e->atomic_section_id) == 0;
+  };
+  // When the event synchronises: always (true), never (false: a plain
+  // access), or unless its atomic section only observes (see
+  // __CPROVER_atomic_observe).
+  const auto sync_condition =
+    [&equation, &is_atomic_object, &in_section](event_it e)
   {
     if(e->is_spawn())
-      return true;
+      return exprt{true_exprt{}};
     if(e->plain_access)
-      return false;
-    return (e->atomic_section_id != 0 &&
-            equation.internal_atomic_sections.count(e->atomic_section_id) ==
-              0) ||
-           is_atomic_object(e);
+      return exprt{false_exprt{}};
+    if(!in_section(e) && !is_atomic_object(e))
+      return exprt{false_exprt{}};
+    const auto observes =
+      equation.observing_atomic_sections.find(e->atomic_section_id);
+    if(
+      e->atomic_section_id != 0 &&
+      observes != equation.observing_atomic_sections.end())
+    {
+      return boolean_negate(observes->second);
+    }
+    return exprt{true_exprt{}};
   };
   // initial values are no accesses
   const auto is_init = [](event_it e)
@@ -192,8 +213,7 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
     if(
       !e->is_spawn() && !e->plain_access &&
       e->source.pc->source_location().get_bool(ID_C_no_data_race) &&
-      (e->atomic_section_id == 0 ||
-       equation.internal_atomic_sections.count(e->atomic_section_id) != 0))
+      !in_section(e))
     {
       continue;
     }
@@ -213,45 +233,82 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
     return exprt{symbol};
   };
 
+  std::map<event_it, exprt> sync;
+  std::set<event_it> plain;
   std::map<event_it, boundt> previous, next;
   for(const auto &thread : per_thread)
   {
     const event_listt &events = thread.second;
+    for(const event_it &e : events)
+    {
+      sync[e] = sync_condition(e);
+      // a plain access (not one of an observation, which is no access)
+      if(
+        !e->is_spawn() &&
+        (e->plain_access || (!in_section(e) && !is_atomic_object(e))))
+      {
+        plain.insert(e);
+      }
+    }
+
+    // The bound of event e, and the bound after it (\p bound before it).
+    const auto step = [&](const event_it &e, boundt &bound, boundt &own)
+    {
+      const exprt &sc = sync[e];
+      if(sc.is_false())
+      {
+        own = bound;
+        return;
+      }
+      const exprt c = clock(e, AX_PROPAGATION);
+      own = sc.is_true()
+              ? boundt{true_exprt{}, c}
+              : boundt{
+                  fresh(or_exprt{sc, bound.has}, bool_typet{}, e),
+                  fresh(if_exprt{sc, c, bound.clock}, clock_type, e)};
+      const exprt happens = conjunction({e->guard, e->access_condition, sc});
+      bound = {
+        fresh(or_exprt{happens, bound.has}, bool_typet{}, e),
+        fresh(if_exprt{happens, c, bound.clock}, clock_type, e)};
+    };
 
     boundt bound{false_exprt{}, zero};
     const auto spawn = spawn_of.find(thread.first);
     if(thread.first != 0 && spawn != spawn_of.end())
       bound = {true_exprt{}, clock(spawn->second, AX_PROPAGATION)};
     for(const event_it &e : events)
-    {
-      if(is_sync(e))
-      {
-        const exprt c = clock(e, AX_PROPAGATION);
-        previous[e] = {true_exprt{}, c};
-        bound = {
-          fresh(or_exprt{e->guard, bound.has}, bool_typet{}, e),
-          fresh(if_exprt{e->guard, c, bound.clock}, clock_type, e)};
-      }
-      else
-        previous[e] = bound;
-    }
+      step(e, bound, previous[e]);
 
     bound = {false_exprt{}, zero};
     for(auto it = events.rbegin(); it != events.rend(); ++it)
+      step(*it, bound, next[*it]);
+  }
+
+  // Accesses of instructions without a location (e.g., of code that a
+  // front-end generates) are reported at the last location of their thread
+  // before them.
+  std::map<event_it, symex_targett::sourcet> located;
+  {
+    std::map<unsigned, symex_targett::sourcet> last;
+    for(auto it = equation.SSA_steps.begin(); it != equation.SSA_steps.end();
+        ++it)
     {
-      const event_it &e = *it;
-      if(is_sync(e))
+      const unsigned thread = it->source.thread_nr;
+      if(!it->source.pc->source_location().get_line().empty())
+        last.insert_or_assign(thread, it->source);
+      else if(previous.find(it) != previous.end())
       {
-        const exprt c = clock(e, AX_PROPAGATION);
-        next[e] = {true_exprt{}, c};
-        bound = {
-          fresh(or_exprt{e->guard, bound.has}, bool_typet{}, e),
-          fresh(if_exprt{e->guard, c, bound.clock}, clock_type, e)};
+        const auto l = last.find(thread);
+        if(l != last.end())
+          located.emplace(it, l->second);
       }
-      else
-        next[e] = bound;
     }
   }
+  const auto source_of = [&located](event_it e)
+  {
+    const auto l = located.find(e);
+    return l == located.end() ? e->source : l->second;
+  };
 
   // b may be scheduled within the interval of a (strictly after the bound
   // before a, if any, and before the bound after b, if any)
@@ -263,14 +320,16 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
       binary_relation_exprt{before.clock, ID_lt, after.clock}};
   };
 
-  // the races of each plain access, by site
+  // the races of each plain access with each other access, by their sites
   struct sitet
   {
     event_it access;
+    event_it other;
     irep_idt object;
     exprt::operandst races;
   };
-  std::map<std::tuple<irep_idt, unsigned, irep_idt>, sitet> sites;
+  std::map<std::tuple<irep_idt, unsigned, irep_idt, irep_idt, unsigned>, sitet>
+    sites;
 
   for(const auto &a_rec : address_map)
   {
@@ -306,10 +365,14 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
       for(std::size_t j = i + 1; j < events.size(); ++j)
       {
         const event_it a = events[i], b = events[j];
+        // at least one plain access; a (possibly) synchronising one races
+        // only if it synchronises (an observation is no access)
+        const bool plain_a = plain.count(a) != 0;
+        const bool plain_b = plain.count(b) != 0;
         if(
           a->source.thread_nr == b->source.thread_nr ||
           (!a->is_shared_write() && !b->is_shared_write()) ||
-          (is_sync(a) && is_sync(b)))
+          (!plain_a && !plain_b))
         {
           continue;
         }
@@ -317,21 +380,28 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
         const exprt race = conjunction(
           {a->guard,
            a->access_condition,
+           plain_a ? exprt{true_exprt{}} : sync[a],
            b->guard,
            b->access_condition,
+           plain_b ? exprt{true_exprt{}} : sync[b],
            precedes(previous[a], next[b]),
            precedes(previous[b], next[a])});
         for(const event_it &e : {a, b})
         {
-          if(is_sync(e))
+          if(plain.count(e) == 0)
             continue;
+          const event_it other = e == a ? b : a;
+          const symex_targett::sourcet &at = source_of(e);
+          const symex_targett::sourcet &with = source_of(other);
           auto &site = sites
                          .emplace(
                            std::make_tuple(
-                             e->source.function_id,
-                             e->source.pc->location_number,
-                             a_rec.first),
-                           sitet{e, a_rec.first, {}})
+                             at.function_id,
+                             at.pc->location_number,
+                             a_rec.first,
+                             with.function_id,
+                             with.pc->location_number),
+                           sitet{e, other, a_rec.first, {}})
                          .first->second;
           site.races.push_back(race);
         }
@@ -339,18 +409,26 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
     }
   }
 
+  // A property per pair of sites: the access and the one it races with.
   std::map<irep_idt, std::size_t> per_function;
   for(auto &site : sites)
   {
     const event_it e = site.second.access;
-    const irep_idt &function = e->source.function_id;
-    const std::string object = id2string(site.second.object);
+    const event_it other = site.second.other;
+    const symex_targett::sourcet source = source_of(e);
+    const irep_idt &function = source.function_id;
+    const source_locationt &where = source_of(other).pc->source_location();
+    std::string with = std::string{"the "} +
+                       (other->is_shared_write() ? "write" : "read") + " in " +
+                       id2string(source_of(other).function_id);
+    if(!where.get_line().empty())
+      with += " line " + id2string(where.get_line());
     equation.assertion(
       true_exprt{},
       not_exprt{disjunction(site.second.races)},
       id2string(function) + ".data-race." +
         std::to_string(++per_function[function]),
-      "data race on " + object,
-      e->source);
+      "data race on " + id2string(site.second.object) + " with " + with,
+      source);
   }
 }
