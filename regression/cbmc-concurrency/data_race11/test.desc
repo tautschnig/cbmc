@@ -1,0 +1,16 @@
+CORE pthread
+main.c
+--data-race-check
+^\[main\.data-race\.\d+\] line 35 data race on a.* with .* in writer line 27: FAILURE$
+^\[writer\.data-race\.\d+\] line 27 data race on a.* with the write in main line 35: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A copy of a 2 MB nested array ([2][2]...[2], 14 levels) races with a write
+of one element. With nested arrays of up to 16,384 bits as bit vectors, the
+equalities between versions of a cost all their bits, and the SAT solver ran
+out of memory (8 GB); with those of more than 1,024 bits in the array theory
+it takes less than a second.

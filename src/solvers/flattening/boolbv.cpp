@@ -575,9 +575,24 @@ bool boolbvt::is_unbounded_array(const typet &type) const
   // theory costs the elements that are read. A 1,024-bit array accessed
   // through many pointers was 2.7 times slower in the theory, arrays of
   // 64,000 bits under the Go race check 15 to 85 times faster.
+  //
+  // A nested array of bits costs all of them in each equality between its
+  // versions, and the theory adds such an equality for every element of
+  // an enclosing array that is read: a copy of a 16 MB [2][2]...[2] array
+  // (20 levels) ran out of memory (8 GB) when nested arrays of up to
+  // 16,384 bits were bits, and took 17 s with up to 1,024 bits; a loop over
+  // 8x8 int matrices did not change.
   if(unbounded_array==unbounded_arrayt::U_AUTO)
+  {
     if(*size_opt > MAX_FLATTENED_ARRAY_WIDTH)
       return true;
+    if(
+      to_array_type(type).element_type().id() == ID_array &&
+      *size_opt > MAX_FLATTENED_NESTED_ARRAY_WIDTH)
+    {
+      return true;
+    }
+  }
 
   return false;
 }
