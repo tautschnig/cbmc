@@ -246,6 +246,23 @@ exprt field_sensitivityt::apply(
       state.pending_array_index.make_nil();
     }
   }
+  else if(
+    !write &&
+    (expr.id() == ID_byte_extract_little_endian ||
+     expr.id() == ID_byte_extract_big_endian) &&
+    is_ssa_expr(to_byte_extract_expr(expr).op()) &&
+    to_byte_extract_expr(expr).op().type().id() == ID_array)
+  {
+    // Expand the array here, so that an element is accessed only if its
+    // bytes overlap the extracted ones (see access_context).
+    byte_extract_exprt &be = to_byte_extract_expr(expr);
+    be.offset() = apply(ns, state, std::move(be.offset()), write);
+    const auto size = size_of_expr(be.type(), ns);
+    if(size.has_value())
+      state.pending_byte_range = std::make_pair(be.offset(), *size);
+    be.op() = get_fields(ns, state, to_ssa_expr(be.op()), true);
+    state.pending_byte_range.reset();
+  }
   else if(expr.id() != ID_address_of)
   {
     Forall_operands(it, expr)
@@ -456,9 +473,13 @@ exprt field_sensitivityt::get_fields(
     elements.reserve(array_size);
 
     const exprt &array = ssa_expr.get_original_expr();
-    // the symbolic index of the access that expands the array, if any
+    // the symbolic index of the access that expands the array, if any, or
+    // the bytes that it extracts
     const exprt access_index = state.pending_array_index;
     state.pending_array_index.make_nil();
+    const auto access_bytes = state.pending_byte_range;
+    state.pending_byte_range.reset();
+    const auto element_bytes = pointer_offset_size(type.element_type(), ns);
 
     for(std::size_t i = 0; i < array_size; ++i)
     {
@@ -467,10 +488,27 @@ exprt field_sensitivityt::get_fields(
       bool was_l2 = !tmp.get_level_2().empty();
       tmp.remove_level_2();
       tmp.set_expression(index);
+      const bool in_context =
+        access_index.is_not_nil() ||
+        (access_bytes.has_value() && element_bytes.has_value());
       if(access_index.is_not_nil())
       {
         state.access_context.push_back(
           equal_exprt{access_index, from_integer(i, access_index.type())});
+      }
+      else if(in_context)
+      {
+        const exprt &offset = access_bytes->first;
+        const typet &t = offset.type();
+        state.access_context.push_back(and_exprt{
+          binary_relation_exprt{
+            from_integer(*element_bytes * i, t),
+            ID_lt,
+            plus_exprt{
+              offset,
+              typecast_exprt::conditional_cast(access_bytes->second, t)}},
+          binary_relation_exprt{
+            offset, ID_lt, from_integer(*element_bytes * (i + 1), t)}});
       }
       exprt element = get_fields(ns, state, tmp, disjoined_fields_only);
       if(was_l2)
@@ -479,7 +517,7 @@ exprt field_sensitivityt::get_fields(
       }
       else
         elements.emplace_back(std::move(element));
-      if(access_index.is_not_nil())
+      if(in_context)
         state.access_context.pop_back();
     }
 

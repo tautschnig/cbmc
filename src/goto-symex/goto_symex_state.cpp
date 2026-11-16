@@ -20,6 +20,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/expr_iterator.h>
 #include <util/expr_util.h>
 #include <util/invariant.h>
+#include <util/pointer_offset_size.h>
 #include <util/std_expr.h>
 
 #include <analyses/dirty.h>
@@ -337,6 +338,39 @@ goto_symex_statet::rename(exprt expr, const namespacet &ns)
         access_context.pop_back();
       }
       rename<level>(index.array().type(), irep_idt(), ns);
+    }
+    else if(
+      level == L2 &&
+      (expr.id() == ID_byte_extract_little_endian ||
+       expr.id() == ID_byte_extract_big_endian) &&
+      to_byte_extract_expr(expr).op().id() == ID_array &&
+      pointer_offset_size(
+        to_array_type(to_byte_extract_expr(expr).op().type()).element_type(),
+        ns)
+        .has_value() &&
+      size_of_expr(expr.type(), ns).has_value())
+    {
+      // a byte extract from an expanded array (see field_sensitivityt):
+      // element k is accessed if its bytes overlap (see access_context)
+      byte_extract_exprt &be = to_byte_extract_expr(expr);
+      be.offset() = rename<level>(std::move(be.offset()), ns).get();
+      const mp_integer element =
+        *pointer_offset_size(to_array_type(be.op().type()).element_type(), ns);
+      const exprt size = typecast_exprt::conditional_cast(
+        *size_of_expr(expr.type(), ns), be.offset().type());
+      exprt::operandst &elements = be.op().operands();
+      for(std::size_t k = 0; k < elements.size(); ++k)
+      {
+        const typet &t = be.offset().type();
+        access_context.push_back(and_exprt{
+          binary_relation_exprt{
+            from_integer(element * k, t), ID_lt, plus_exprt{be.offset(), size}},
+          binary_relation_exprt{
+            be.offset(), ID_lt, from_integer(element * (k + 1), t)}});
+        elements[k] = rename<level>(std::move(elements[k]), ns).get();
+        access_context.pop_back();
+      }
+      rename<level>(be.op().type(), irep_idt(), ns);
     }
     else if(
       level == L2 && (expr.id() == ID_and || expr.id() == ID_or) &&

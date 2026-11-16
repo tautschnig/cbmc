@@ -241,6 +241,10 @@ public:
   /// A symbolic index of the array that field sensitivity is about to
   /// expand into its elements (see field_sensitivityt::get_fields), or nil.
   exprt pending_array_index = nil_exprt{};
+  /// The offset and size (in bytes) of a byte extract from the array that
+  /// field sensitivity is about to expand (see field_sensitivityt), if any:
+  /// element i is accessed if its bytes overlap.
+  std::optional<std::pair<exprt, exprt>> pending_byte_range;
 
   /// While renaming the rhs of an assignment: the L1 identifier of the
   /// lhs, whose value an update (`lhs WITH [i:=e]`) keeps where it does not
