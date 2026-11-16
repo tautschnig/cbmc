@@ -3,7 +3,7 @@ main.c
 --data-race-check
 ^\[main\.data-race\.\d+\] line 21 data race on x with .*: SUCCESS$
 ^\[main\.data-race\.\d+\] line 27 data race on x with .*: FAILURE$
-^\[main\.data-race\.\d+\] line 33 data race on x with .*: SUCCESS$
+^\[main\.data-race\.\d+\] line 33 data race on x with .*: UNKNOWN$
 ^\[thread\.data-race\.\d+\] line 11 data race on x with .*: FAILURE$
 ^EXIT=10$
 ^SIGNAL=0$
@@ -13,4 +13,5 @@ main.c
 ^\[.*\] line (21|33) data race .*: FAILURE$
 --
 A write and a read that nothing orders race. pthread_create orders the
-write before it, and pthread_join the read after it.
+write before it; the read after pthread_join may be checked after the race,
+which is fatal (UNKNOWN; lock.desc shows that the join orders it).

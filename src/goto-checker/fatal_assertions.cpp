@@ -184,6 +184,15 @@ reachable_fixpoint(const loc_sett &locs, const goto_functionst &goto_functions)
 /// other threads. Any such code is reachable from some START_THREAD
 /// instruction, because at least two threads exist at that point. We then
 /// also start from every START_THREAD instruction.
+/// Whether \p property is an assertion of the goto program (rather than,
+/// e.g., a property that the memory model adds at an access).
+static bool is_goto_assertion(const propertiest::value_type &property)
+{
+  return property.second.pc->is_assert() &&
+         property.second.pc->source_location().get_property_id() ==
+           property.first;
+}
+
 void propagate_fatal_to_proven(
   propertiest &properties,
   const goto_functionst &goto_functions)
@@ -192,6 +201,20 @@ void propagate_fatal_to_proven(
   // from there is a 'fatal loc'.
   loc_sett fatal_locs;
   loc_sett thread_starts;
+
+  // The instructions of the refuted data-race properties of the memory
+  // model, which are not assertions of the program.
+  std::unordered_set<const goto_programt::instructiont *> fatal_accesses;
+  for(const auto &property : properties)
+  {
+    if(
+      property.second.status == property_statust::FAIL &&
+      !is_goto_assertion(property) &&
+      id2string(property.first).find(".data-race.") != std::string::npos)
+    {
+      fatal_accesses.insert(&*property.second.pc);
+    }
+  }
 
   for(auto function_it = goto_functions.function_map.begin();
       function_it != goto_functions.function_map.end();
@@ -216,6 +239,12 @@ void propagate_fatal_to_proven(
       }
       else if(target->is_start_thread())
         thread_starts.emplace(function_it, target);
+
+      // Properties that the memory model adds at the instruction of an
+      // access (--data-race-check): a data race is fatal, too (a racy read
+      // may observe a value that no write wrote).
+      if(fatal_accesses.find(&*target) != fatal_accesses.end())
+        fatal_locs.emplace(function_it, target);
     }
   }
 
@@ -225,7 +254,21 @@ void propagate_fatal_to_proven(
   // Saturate fixpoint.
   auto fixpoint = reachable_fixpoint(fatal_locs, goto_functions);
 
-  // Now mark PASS assertions as UNKNOWN.
+  // Now mark PASS assertions as UNKNOWN, and the properties of the memory
+  // model at the instructions reached.
+  std::unordered_set<const goto_programt::instructiont *> reached;
+  for(const auto &loc : fixpoint)
+    reached.insert(&*loc.target);
+  for(auto &property : properties)
+  {
+    if(
+      !is_goto_assertion(property) &&
+      property.second.status == property_statust::PASS &&
+      reached.count(&*property.second.pc) != 0)
+    {
+      property.second.status = property_statust::UNKNOWN;
+    }
+  }
   for(auto &loc : fixpoint)
   {
     if(loc.target->is_assert())
