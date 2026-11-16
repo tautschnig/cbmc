@@ -242,7 +242,8 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
     for(const event_it &e : events)
     {
       sync[e] = sync_condition(e);
-      // a plain access (not one of an observation, which is no access)
+      // a plain access (not one in an atomic section, also not one that
+      // only observes)
       if(
         !e->is_spawn() &&
         (e->plain_access || (!in_section(e) && !is_atomic_object(e))))
@@ -365,8 +366,8 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
       for(std::size_t j = i + 1; j < events.size(); ++j)
       {
         const event_it a = events[i], b = events[j];
-        // at least one plain access; a (possibly) synchronising one races
-        // only if it synchronises (an observation is no access)
+        // at least one plain access (an access in an atomic section, also
+        // one that only observes, races with a plain one)
         const bool plain_a = plain.count(a) != 0;
         const bool plain_b = plain.count(b) != 0;
         if(
@@ -380,10 +381,8 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
         const exprt race = conjunction(
           {a->guard,
            a->access_condition,
-           plain_a ? exprt{true_exprt{}} : sync[a],
            b->guard,
            b->access_condition,
-           plain_b ? exprt{true_exprt{}} : sync[b],
            precedes(previous[a], next[b]),
            precedes(previous[b], next[a])});
         for(const event_it &e : {a, b})

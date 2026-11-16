@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check
+^\[thread\.data-race\.\d+\] line 7 data race on x with the read in main line \d+: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+An atomic section that only observes (__CPROVER_atomic_observe) does not
+synchronise, and its read still races with a plain write.
