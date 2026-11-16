@@ -43,6 +43,16 @@ bvt boolbvt::convert_index(const index_exprt &expr)
 
       // use array decision procedure
 
+      // An element of an array literal at a constant index is the operand:
+      // it needs no variables or constraints of the array theory (the
+      // constraints of the literal at that index then are trivial).
+      if(array.id() == ID_array)
+      {
+        const auto i = numeric_cast<std::size_t>(index);
+        if(i.has_value() && *i < array.operands().size())
+          return convert_bv(array.operands()[*i]);
+      }
+
       if(has_byte_operator(expr))
       {
         const index_exprt final_expr =
