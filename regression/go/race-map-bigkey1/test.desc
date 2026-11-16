@@ -1,0 +1,15 @@
+CORE
+main.go
+--go-race-check --unwind 4
+^\[go::main\.main\.data-race\.\d+\] line 14 data race on .* with the read in go::main\.main\$lit1 line 11: FAILURE$
+^\[go::main\.main\$lit1\.data-race\.\d+\] line 11 data race on .* with the write in go::main\.main line 14: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The insert copies the key, a 19,200-bit array of pointers that the array
+theory represents, into the map's keys, an array of such keys: the
+constraints of the keys at the map's length were added to every key, and the
+solver ran out of memory (8 GB).
