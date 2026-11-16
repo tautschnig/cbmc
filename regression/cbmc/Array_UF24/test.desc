@@ -1,0 +1,15 @@
+CORE
+main.c
+
+^\[main\.assertion\.1\] line 9 the element written: SUCCESS$
+^\[main\.assertion\.2\] line 10 another element: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The array theory represents the rows of a[n][m] as arrays of their own. The
+Ackermann constraints of a (i = j implies a[i] = a[j]) are equalities between
+rows, which need constraints between the rows' elements: without them, the
+element written was not the element read.

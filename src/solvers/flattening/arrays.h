@@ -129,6 +129,9 @@ protected:
 
   bool lazy_arrays;
   bool incremental_cache;
+  /// Whether add_array_constraints adds the constraints again, after
+  /// converting them added indices or arrays.
+  bool repeated_round = false;
   bool get_array_constraints;
   std::list<lazy_constraintt> lazy_array_constraints;
   void add_array_constraint(const lazy_constraintt &lazy, bool refine = true);
@@ -154,6 +157,7 @@ protected:
 
   // adds all the constraints eagerly
   void add_array_constraints();
+  void add_array_constraints_once();
   void add_array_Ackermann_constraints();
   std::vector<bool> arrays_needing_Ackermann_constraints();
   void add_array_constraints_equality(

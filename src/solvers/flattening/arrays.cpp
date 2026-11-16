@@ -250,9 +250,13 @@ void arrayst::collect_arrays(const exprt &a)
   }
   else if(a.id()==ID_index)
   {
-    // nested unbounded arrays
+    // Nested unbounded arrays: the element a = b[i] is an array of its own
+    // class, a read of b at i, which the constraints of b at i relate to
+    // other arrays by equalities between elements. Joining the class of b
+    // would mix the indices of b with those of its elements (of another
+    // type), and add constraints for both at all of them.
     const auto &array_op = to_index_expr(a).array();
-    arrays.make_union(a, array_op);
+    record_array_index(to_index_expr(a));
     collect_arrays(array_op);
   }
   else if(a.id() == ID_array_comprehension)
@@ -276,8 +280,9 @@ void arrayst::add_array_constraint(const lazy_constraintt &lazy, bool refine)
 {
   if(lazy_arrays && refine)
   {
-    // lazily add the constraint
-    if(incremental_cache)
+    // lazily add the constraint (once, also when the constraints are added
+    // again, see add_array_constraints)
+    if(incremental_cache || repeated_round)
     {
       if(expr_map.find(lazy.lazy) == expr_map.end())
       {
@@ -305,6 +310,36 @@ void arrayst::add_array_constraints()
   // reduce initial index map
   update_index_map(true);
 
+  // Converting the constraints of an array whose elements are arrays adds
+  // equalities between those elements, and indices and arrays to their
+  // classes, which need constraints of their own: repeat until converting
+  // adds nothing (the nesting depth bounds the rounds).
+  const auto state = [this]()
+  {
+    std::size_t indices = 0;
+    for(const auto &entry : index_map)
+    {
+      if(arrays.find_number(entry.first) == entry.first)
+        indices += entry.second.size();
+    }
+    return std::make_tuple(arrays.size(), array_equalities.size(), indices);
+  };
+  auto before = state();
+  repeated_round = false;
+  while(true)
+  {
+    add_array_constraints_once();
+    update_index_map(true);
+    const auto after = state();
+    if(after == before)
+      break;
+    before = after;
+    repeated_round = true;
+  }
+}
+
+void arrayst::add_array_constraints_once()
+{
   // add constraints for if, with, array_of, lambda
   std::set<std::size_t> roots_to_process, updated_roots;
   for(std::size_t i=0; i<arrays.size(); i++)
