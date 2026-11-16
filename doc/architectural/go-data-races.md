@@ -739,7 +739,9 @@ INCOMPLETE 6, ERROR 3.
 
 Status: committed (`46ad19bdbe`, `388f8c6a32`, `dd9a25c2d6`,
 `e51cdae5c9`, then `80f9d48e30`, `ce9e639b74`, `92b1a92479`,
-`2511dcd19c`, `d1af672391`, `9d64406da7` for the gaps below); `--go-race-check` uses it
+`2511dcd19c`, `d1af672391`, `9d64406da7` for the gaps below, and
+`004eb4fb75`, `30acb7dead`, `215a1d4a18`, `2436e981e0` for those after
+MM7); `--go-race-check` uses it
 since `9d64406da7`, and the instrumentation of sections 1 to 15 remains
 as `--go-race-check-shadow-memory`.
 
@@ -834,12 +836,55 @@ harnesses with the same verdict and no timeout take 990 s instead of
 (7), ERROR 2 (3). Run MM7, after `2511dcd19c`, gives the same verdicts on
 all 341 harnesses (968 s for the 321).
 
-**Remaining gaps.** `TestRaceRangeFuncIterator` is missed (also by K17);
-`TestRaceNestedArrayCopy` and `TestRaceMapBigKeyInsert` run out of memory
-(8 GB) in the solver, with or without a race check (large values, section
-13); only `--mm sc`; objects are named as symex names them
-(`symex_dynamic::dynamic_object$1..len`); the trace of a race is the trace
-of the execution, without marking the two accesses.
+**Remaining gaps after MM7, and what became of them.**
+
+* `TestRaceRangeFuncIterator` was no miss. Like `TestNoRaceRangeFuncIterator`,
+  it calls `t.Skip` first (Go issue #72925), so nothing runs and no race
+  is the right verdict; the oracle takes its expectation from the name.
+  Without the `t.Skip`, CBMC reports races in both, and so does
+  `go test -race` (go1.27.3): the loop body of a range-over-func loop is
+  called from two goroutines at once, which Go's maintainers consider
+  racy by design.
+* `TestRaceMapBigKeyInsert` ran out of memory (8 GB) in the conversion,
+  with or without a race check. The array theory joined an element b[i]
+  of a nested array to the class of b, so the map's length, an index of
+  the keys array, became an index of every `[1000]*int` key, with
+  constraints at it for each literal of 1,000 pointers among the keys. An
+  element is now a read of b at i in a class of its own (`004eb4fb75`).
+  This also fixes a false failure of upstream's array theory: the
+  Ackermann constraints of a nested array are equalities between
+  elements, added last, which never got constraints of their own
+  (`regression/cbmc/Array_UF24`); the constraints are now added again
+  until converting them adds nothing. With `30acb7dead` (an element of
+  an array literal at a constant index is its operand), the harness finds
+  its race in 31 s.
+* `TestRaceNestedArrayCopy` ran out of memory as nested arrays of up to
+  16,384 bits were bit vectors, whose equalities cost all their bits for
+  every element read of an enclosing array. With nested arrays of more
+  than 1,024 bits in the theory (`215a1d4a18`), it finds its race in 19 s
+  (a 2 MB copy in C: `regression/cbmc-concurrency/data_race11`).
+* `--mm sc` only: no gap. Data races are defined by the language's
+  memory model, and without relaxed atomics a program has a race if and
+  only if one of its sequentially consistent executions has one (Boehm
+  and Adve, PLDI 2008, which the Go memory model follows). CBMC now says
+  so when `--data-race-check` comes with `--mm tso` or `pso`
+  (`2436e981e0`).
+
+Run MM9 (the build of `de2113f42c`, otherwise as MM5): no false race;
+against MM7, `TestRaceMapBigKeyInsert` and `TestRaceNestedArrayCopy`
+change from error to race, and the 336 others with the same verdict take
+2,437 s instead of 2,380 s (2%: `TestNoRaceWaitGroupReuse2` 432 s to
+456 s). Verdicts: race 218, norace 109, TIMEOUT 3, UNWIND 11, ERROR 0.
+Against K17 (the instrumentation), the 320 harnesses with the same
+verdict and no timeout take 940 s instead of 6,113 s.
+
+**Still open.** `TestRaceMapBigValInsert` (a map of structs with a
+`[1000]*int` member) times out: its formula has 16 million variables and
+49 million clauses, and MiniSat's preprocessing takes most of the 600 s
+(backward subsumption); with `--no-sat-preprocessor` it finds the race in
+58 s. Objects are named as symex names them
+(`symex_dynamic::dynamic_object$1..len`), and the trace of a race is the
+trace of the execution, without marking the two accesses.
 
 **diffblue/cbmc#7483** ("Partial-order concurrency: permit data races",
 unmerged, 2023) also puts the check in the memory model, differently: it

@@ -83,6 +83,7 @@ tests `regression/cbmc-concurrency/data_race*`; the Go front-end's use is
 | `ce9e639b74` | Data-race check: observations, one property per pair, located sites | no (`388f8c6a32`) |
 | `92b1a92479` | Make data races found by the memory model fatal | no (`7f13c73974`; the tests of `ce9e639b74`) |
 | `2511dcd19c` | Data-race check: an observing access still races with a plain one | no (`ce9e639b74`) |
+| `2436e981e0` | Data-race check: say why it needs no weaker memory model | no (`388f8c6a32`) |
 
 The Go front-end's use of these is `d1af672391`, and `9d64406da7` makes
 `--go-race-check` use the memory model's check.
@@ -101,6 +102,9 @@ Nested arrays and byte operators:
 | `05551c420c` | SAT back end: arrays of constant size in the theory next to bit vectors | no (`9b83a2ce0e`) |
 | `5182a8a177` | SAT back end: --arrays-uf auto uses the array theory for wide arrays | no (`05551c420c`); decided: `auto` stays CBMC's default, which changes upstream's behaviour (arrays of constant size wider than 16,384 bits go to the array theory) |
 | `fb8f21463b` | SMT2 back end: run z3 with rewriter.blast_select_store=true | yes |
+| `004eb4fb75` | Array theory: nested arrays get constraints of their own | yes (fixes a false failure of upstream, `regression/cbmc/Array_UF24`) |
+| `30acb7dead` | Array theory: an element of an array literal at a constant index is its operand | yes |
+| `215a1d4a18` | --arrays-uf auto: nested arrays of more than 1,024 bits use the array theory | no (`5182a8a177`) |
 
 Symex, sequential:
 
