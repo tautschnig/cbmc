@@ -317,9 +317,20 @@ void postprocess_equation(
       memory_model->set_lazy_from_read();
     if(options.get_bool_option("data-race-check"))
     {
+      // Data races are defined by the language's memory model (C11, Go):
+      // without relaxed atomics, a program has a race if and only if one
+      // of its sequentially consistent executions has one (Boehm and Adve,
+      // PLDI 2008, which the Go memory model follows). The weaker models
+      // of --mm describe reorderings of hardware, which do not change
+      // whether the program has a race.
       const std::string mm = options.get_option("mm");
       if(!mm.empty() && mm != "sc")
-        throw "--data-race-check requires the memory model sc";
+      {
+        throw "--data-race-check checks the sequentially consistent "
+              "executions (--mm sc), whose races are those of the program; "
+              "check other properties under --mm " +
+          mm + " separately";
+      }
       memory_model->set_data_race_check();
     }
     (*memory_model)(equation, ui_message_handler);

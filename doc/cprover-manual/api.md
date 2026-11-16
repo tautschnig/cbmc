@@ -418,7 +418,9 @@ wrote). Accesses in atomic
 sections (**\_\_CPROVER\_atomic\_begin**, the C library's models of
 mutexes, `pthread_create` and `pthread_join`), and accesses of objects of
 `_Atomic` type, synchronise; they race with plain accesses only. The check
-uses the memory model of `--mm sc` and needs no instrumentation.
+uses the memory model of `--mm sc` and needs no instrumentation. It
+rejects `--mm tso` and `--mm pso`: a program has a data race if and only
+if one of its sequentially consistent executions has one.
 
 **\_\_CPROVER\_race\_read** and **\_\_CPROVER\_race\_write** are plain
 accesses of the object that **p** points to, which do not change it, also

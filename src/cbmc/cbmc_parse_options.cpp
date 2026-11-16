@@ -622,6 +622,18 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("refine-concurrency", true);
   if(cmdline.isset("data-race-check"))
     options.set_option("data-race-check", true);
+  if(
+    options.get_bool_option("data-race-check") &&
+    !options.get_option("mm").empty() && options.get_option("mm") != "sc")
+  {
+    // see postprocess_equation: the races of the sequentially consistent
+    // executions are those of the program
+    log.error() << "--data-race-check checks the sequentially consistent "
+                   "executions (--mm sc), whose races are those of the "
+                   "program; check other properties under --mm "
+                << options.get_option("mm") << " separately" << messaget::eom;
+    exit(CPROVER_EXIT_USAGE_ERROR);
+  }
 
   if(cmdline.isset("refine-strings"))
   {
