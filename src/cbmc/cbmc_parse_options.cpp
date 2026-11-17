@@ -300,8 +300,9 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
   // the harness is the program (for Go: go::$main).
   if(
     cmdline.isset(FLAG_DFCC) || cmdline.isset(FLAG_ENFORCE_CONTRACT) ||
-    cmdline.isset(FLAG_REPLACE_CALL))
+    cmdline.isset(FLAG_REPLACE_CALL) || cmdline.isset(FLAG_LOOP_CONTRACTS))
   {
+    options.set_option(FLAG_LOOP_CONTRACTS, cmdline.isset(FLAG_LOOP_CONTRACTS));
     options.set_option(FLAG_DFCC, cmdline.get_value(FLAG_DFCC));
     options.set_option(
       FLAG_ENFORCE_CONTRACT, cmdline.get_values(FLAG_ENFORCE_CONTRACT));
@@ -1188,7 +1189,7 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
                        : std::optional<irep_idt>{to_enforce.front()},
     false,
     std::set<irep_idt>{replace.begin(), replace.end()},
-    loop_contract_configt{},
+    loop_contract_configt{options.get_bool_option(FLAG_LOOP_CONTRACTS)},
     {},
     log.get_message_handler());
   return false;

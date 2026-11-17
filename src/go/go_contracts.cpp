@@ -282,3 +282,58 @@ void go_convertert::convert_havoc_globals()
   declare_generated(symbol_table, "go::$havoc_globals", {}, empty_typet{});
   symbol_table.get_writeable_ref("go::$havoc_globals").value = std::move(body);
 }
+
+irept go_convertert::convert_loop_contract(
+  const irept &body_node,
+  exprt::operandst &invariants,
+  exprt::operandst &decreases)
+{
+  const auto &statements = go_list(body_node, "List");
+  std::size_t clauses = 0;
+  while(clauses < statements.size() &&
+        (is_contract_clause(statements[clauses], "Invariant") ||
+         is_contract_clause(statements[clauses], "Decreases")))
+  {
+    ++clauses;
+  }
+  if(clauses == 0)
+    return body_node;
+
+  for(std::size_t i = 0; i < clauses; ++i)
+  {
+    const irept &call = go_field(statements[i], "X");
+    const bool is_invariant = is_contract_clause(statements[i], "Invariant");
+    std::vector<exprt> obligations;
+    state.contract_obligations = &obligations;
+    exprt value = convert_expr(go_list(call, "Args").front());
+    state.contract_obligations = nullptr;
+    if(value.is_nil())
+      continue;
+    if(has_subexpr(value, ID_side_effect))
+    {
+      unsupported(call, "a loop contract clause with side effects");
+      continue;
+    }
+    if(is_invariant)
+    {
+      // As for the clauses of function contracts: an invariant whose
+      // evaluation would panic does not hold.
+      obligations.push_back(as_condition(value));
+      invariants.push_back(conjunction(obligations));
+    }
+    else
+    {
+      if(!obligations.empty())
+      {
+        unsupported(call, "a measure of cprover.Decreases that may panic");
+        continue;
+      }
+      decreases.push_back(value);
+    }
+  }
+
+  irept rest = body_node;
+  auto &list = rest.add("List").get_sub();
+  list.erase(list.begin(), list.begin() + clauses);
+  return rest;
+}

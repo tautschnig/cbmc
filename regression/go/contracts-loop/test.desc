@@ -1,0 +1,16 @@
+CORE
+main.go
+--enforce-contract go::main.count --apply-loop-contracts
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.count\.loop_invariant_step\.\d+\] .*: SUCCESS$
+^\[go::main\.count\.loop_decreases\.\d+\] .*: SUCCESS$
+^\[go::main\.count\.postcondition\.\d+\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+cprover.Invariant and cprover.Decreases at the start of the body of a for
+loop are its loop contract (DFCC's loop invariants and measures): with
+--apply-loop-contracts, the contract of count holds for every n, without
+unwinding the loop.

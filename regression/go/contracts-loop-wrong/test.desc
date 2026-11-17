@@ -1,0 +1,11 @@
+CORE
+main.go
+--enforce-contract go::main.count --apply-loop-contracts
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.count\.loop_invariant_base\.\d+\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+c == i+1 does not hold on entry to the loop.

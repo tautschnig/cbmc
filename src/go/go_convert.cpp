@@ -2155,13 +2155,26 @@ void go_convertert::convert_for(
     "$for" + std::to_string(state.label_counter++) + "$";
   state.jump_targets.push_back(
     {label_object, true, prefix + "break", prefix + "continue"});
-  code_blockt body = convert_block(go_field(stmt, "Body"));
+  exprt::operandst invariants, decreases;
+  const irept body_node =
+    convert_loop_contract(go_field(stmt, "Body"), invariants, decreases);
+  code_blockt body = convert_block(body_node);
   state.jump_targets.pop_back();
   if(dropped(cond))
     return;
   if(!label_object.empty())
     body.add(code_labelt{prefix + "continue", code_skipt{}});
   code_fort loop{code_skipt{}, cond, iter, std::move(body)};
+  if(!invariants.empty())
+  {
+    static_cast<exprt &>(loop.add(ID_C_spec_loop_invariant)).operands() =
+      std::move(invariants);
+  }
+  if(!decreases.empty())
+  {
+    static_cast<exprt &>(loop.add(ID_C_spec_decreases)).operands() =
+      std::move(decreases);
+  }
   loop.add_source_location() = location_of(stmt);
   scope.add(std::move(loop));
   if(!label_object.empty())
@@ -3123,6 +3136,16 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     code_assumet stop{false_exprt{}};
     stop.add_source_location() = location;
     dest.add(std::move(stop));
+    return true;
+  }
+
+  if(callee == "cprover.Invariant" || callee == "cprover.Decreases")
+  {
+    unsupported(
+      call,
+      id2string(callee) +
+        " other than in the first statements of the body of a for loop "
+        "with a condition (not of a range loop)");
     return true;
   }
 

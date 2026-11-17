@@ -362,6 +362,15 @@ private:
     const irept &signature,
     const irept &body_node);
   symbol_exprt object_upto_function();
+  /// The loop contract of a for loop whose body \p body_node starts with
+  /// calls of cprover.Invariant and cprover.Decreases: their conditions
+  /// (\p invariants, with the obligations of their evaluation, see
+  /// convert_contract) and measures (\p decreases).
+  /// \return \p body_node without those calls
+  irept convert_loop_contract(
+    const irept &body_node,
+    exprt::operandst &invariants,
+    exprt::operandst &decreases);
   /// Whether \p stmt is a call of function \p name of package cprover.
   bool is_contract_clause(const irept &stmt, const char *name);
   /// Collect the variables in \p body that must live on the heap: those

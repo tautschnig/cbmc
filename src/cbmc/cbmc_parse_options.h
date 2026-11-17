@@ -98,6 +98,7 @@ class optionst;
   "(go-compiler):(go-no-deadlock-check)(go-keep-unreachable)(go-race-check)" \
   "(go-map-index)(go-no-regexp-dfa)" \
   OPT_DFCC "(" FLAG_ENFORCE_CONTRACT "):(" FLAG_REPLACE_CALL "):" \
+  "(" FLAG_LOOP_CONTRACTS ")" \
   "(claim):(show-claims)(floatbv)(all-claims)(all-properties)" // legacy, and will eventually disappear // NOLINT(whitespace/line_length)
 // clang-format on
 

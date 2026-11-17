@@ -60,3 +60,15 @@ func Old[T any](x T) T {
 // points to; for a slice, its elements. When run with the Go toolchain, it
 // has no effect.
 func Assigns(targets ...any) {}
+
+// Invariant states, as one of the first statements of the body of a for
+// loop with a condition, an invariant of the loop: it holds before the
+// condition is evaluated, on entry and after each iteration. CBMC checks
+// and uses it with --apply-loop-contracts. When run with the Go
+// toolchain, it has no effect.
+func Invariant(cond bool) {}
+
+// Decreases states, with Invariant, a measure of the loop, which each
+// iteration decreases: the loop terminates. When run with the Go
+// toolchain, it has no effect.
+func Decreases(measure int) {}
