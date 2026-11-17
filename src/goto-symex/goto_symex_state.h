@@ -111,6 +111,17 @@ public:
 
   [[nodiscard]] exprt l2_rename_rvalues(exprt lvalue, const namespacet &ns);
 
+  /// The type, renamed to L2, of the array of a member of the elements of
+  /// \p array (an SSA symbol of L1, see field_sensitivityt), whose L1
+  /// identifier is \p member_array: that of \p array (as renaming caches
+  /// it, see l1_types) with elements \p element_type, which renaming the
+  /// member's array then gives, too.
+  [[nodiscard]] typet member_array_type(
+    const ssa_exprt &array,
+    const irep_idt &member_array,
+    const typet &element_type,
+    const namespacet &ns);
+
   /// \return lhs renamed to level 2
   [[nodiscard]] renamedt<ssa_exprt, L2> assignment(
     ssa_exprt lhs,    // L0/L1

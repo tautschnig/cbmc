@@ -278,6 +278,16 @@ goto_symex_statet::rename(exprt expr, const namespacet &ns)
   }
   else
   {
+    // a member of an element of an array divided by member reads only that
+    // member's array (see field_sensitivityt)
+    if(level == L2 && expr.id() == ID_member)
+    {
+      if(
+        auto element =
+          field_sensitivity.member_of_element(ns, *this, expr, false))
+        return rename<level>(std::move(*element), ns);
+    }
+
     rename<level>(expr.type(), irep_idt(), ns);
 
     if(level == L2 && expr.id() == ID_if)
@@ -462,6 +472,20 @@ goto_symex_statet::rename(exprt expr, const namespacet &ns)
 // caller in this file:
 template renamedt<exprt, L1_WITH_CONSTANT_PROPAGATION>
 goto_symex_statet::rename(exprt expr, const namespacet &ns);
+
+typet goto_symex_statet::member_array_type(
+  const ssa_exprt &array,
+  const irep_idt &member_array,
+  const typet &element_type,
+  const namespacet &ns)
+{
+  typet array_type = array.type();
+  rename<L2>(array_type, array.get_l1_object_identifier(), ns);
+  typet result = array_typet{element_type, to_array_type(array_type).size()};
+  // (an entry is used only if the type needs renaming)
+  l1_types[member_array] = result;
+  return result;
+}
 
 exprt goto_symex_statet::l2_rename_rvalues(exprt lvalue, const namespacet &ns)
 {

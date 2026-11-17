@@ -1565,6 +1565,11 @@ std::string expr2ct::convert_member(
     dest+='.';
   }
 
+  // the array of a member of all elements of an array of structs, as
+  // goto-symex names the arrays of members (see field_sensitivityt)
+  if(compound.type().id() == ID_array)
+    return dest + id2string(src.get_component_name());
+
   if(
     compound.type().id() != ID_struct && compound.type().id() != ID_union &&
     compound.type().id() != ID_struct_tag &&

@@ -1,0 +1,19 @@
+CORE
+main.c
+--validate-ssa-equation
+^\[main\.assertion\.1\] line 25 written element: SUCCESS$
+^\[main\.assertion\.2\] line 26 other elements keep theirs: SUCCESS$
+^\[main\.assertion\.3\] line 27 fails: j may be i: FAILURE$
+^\[main\.assertion\.4\] line 31 copy of an element: SUCCESS$
+^\[main\.assertion\.5\] line 33 element written whole: SUCCESS$
+^\[main\.assertion\.6\] line 38 member through a pointer: SUCCESS$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Field sensitivity divides the array of structs of symbolic size by member:
+each member has an array of its own, so the array of pointers of 64,000 bits
+costs only the elements read. Without, the SAT solver ran out of memory
+(8 GB) on the element equalities.

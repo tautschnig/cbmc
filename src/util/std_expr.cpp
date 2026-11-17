@@ -333,6 +333,38 @@ void member_exprt::validate(
 
   const auto &member_expr = to_member_expr(expr);
 
+  // A member of an array of structs is the array of that member of all its
+  // elements: goto-symex names the SSA symbols of such arrays that field
+  // sensitivity divides by member with it (see field_sensitivityt), and
+  // these expressions occur only as the original expressions of those.
+  if(
+    const auto array_type =
+      type_try_dynamic_cast<array_typet>(member_expr.compound().type()))
+  {
+    const typet &element_type = array_type->element_type();
+    const struct_typet *struct_type =
+      element_type.id() == ID_struct_tag
+        ? &ns.follow_tag(to_struct_tag_type(element_type))
+        : type_try_dynamic_cast<struct_typet>(element_type);
+    DATA_CHECK(
+      vm,
+      struct_type != nullptr,
+      "member of an array must address an array of structs");
+    const auto &component =
+      struct_type->get_component(member_expr.get_component_name());
+    DATA_CHECK(
+      vm,
+      component.is_not_nil(),
+      "member component '" + id2string(member_expr.get_component_name()) +
+        "' must exist on the addressed array's elements");
+    // (of the component's type, up to the renaming of array sizes in it)
+    DATA_CHECK(
+      vm,
+      member_expr.type().id() == ID_array,
+      "member of an array of structs must be the array of that component");
+    return;
+  }
+
   const typet &compound_type = member_expr.compound().type();
   const auto *struct_union_type =
     (compound_type.id() == ID_struct_tag || compound_type.id() == ID_union_tag)

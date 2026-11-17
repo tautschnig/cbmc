@@ -11,8 +11,10 @@ Author: Michael Tautschnig
 
 #include <util/mp_arith.h>
 #include <util/ssa_expr.h>
+#include <util/std_types.h>
 
 #include <limits>
+#include <optional>
 #include <unordered_map>
 
 class byte_extract_exprt;
@@ -134,6 +136,19 @@ inline field_sensitive_ssa_exprt &to_field_sensitive_ssa_expr(exprt &expr)
 /// `array[[0]] = other_array[[0]]`;
 /// `array[[1]] = other_array[[1]]`; etc.
 /// See \ref field_sensitivityt::field_assignments.
+///
+/// ### Arrays of structs
+/// An array of structs that is not divided into its elements (its size is
+/// not constant, or it is too large) is divided by member instead: each
+/// member `m` of the struct has an array of its own, the SSA symbol
+/// `array..m`, whose element `i` is member `m` of element `i` of the array.
+/// `array[i].m` is replaced by `array..m[i]`, the array in an rvalue by
+/// `[{array..m1[j], array..m2[j], …} | j]`, and an assignment to the array
+/// by an assignment to each member's array. A wide member (such as an array
+/// of pointers) then costs only the elements that are read rather than all
+/// its bits for each element, and accesses of different members are
+/// accesses of different objects.
+/// See \ref field_sensitivityt::is_divided_by_member.
 class field_sensitivityt
 {
 public:
@@ -232,6 +247,25 @@ public:
     const ssa_exprt &expr,
     bool disjoined_fields_only) const;
 
+  /// Whether an array of \p type is divided by member: its elements are
+  /// structs, and it is not divided into its elements (its size is not
+  /// constant, or too large). Each member of the struct then has an array
+  /// of its own, the array of that member of all elements, whose SSA
+  /// symbol is named `array..member` (see \ref field_sensitivityt).
+  [[nodiscard]] bool
+  is_divided_by_member(const namespacet &ns, const typet &type) const;
+
+  /// If \p expr is a member of an element of an array that is divided by
+  /// member (`array[i].m1.m2`, see \ref is_divided_by_member), the element
+  /// of the array of that member: `array..m1..m2[i]`, where the symbol of
+  /// that array is renamed to L2 if \p rename_to_l2 holds. Otherwise
+  /// nothing.
+  [[nodiscard]] std::optional<exprt> member_of_element(
+    const namespacet &ns,
+    goto_symex_statet &state,
+    const exprt &expr,
+    bool rename_to_l2) const;
+
 private:
   const std::size_t max_field_sensitivity_array_size;
 
@@ -286,6 +320,33 @@ private:
     goto_symex_statet &state,
     const byte_extract_exprt &expr,
     bool write) const;
+
+  /// The arrays of the members of \p array (an array divided by member, see
+  /// \ref is_divided_by_member), as a field_sensitive_ssa_exprt whose
+  /// operands are those of get_fields (with \p disjoined_fields_only) for
+  /// each member's array, or recursively the same for those that are
+  /// divided by member; renamed to L2 if \p array is or \p rename_to_l2.
+  [[nodiscard]] exprt get_member_arrays(
+    const namespacet &ns,
+    goto_symex_statet &state,
+    const ssa_exprt &array,
+    bool disjoined_fields_only,
+    bool rename_to_l2 = false) const;
+
+  /// The value of \p array, an array divided by member, at \p index, given
+  /// the arrays of its members \p member_arrays (see get_member_arrays).
+  [[nodiscard]] exprt element_of_member_arrays(
+    const namespacet &ns,
+    const exprt &member_arrays,
+    const exprt &index) const;
+
+  /// The array of member \p component of the elements of \p value, an array
+  /// that is divided by member.
+  [[nodiscard]] exprt member_array_of(
+    const namespacet &ns,
+    goto_symex_statet &state,
+    const exprt &value,
+    const struct_typet::componentt &component) const;
 };
 
 #endif // CPROVER_GOTO_SYMEX_FIELD_SENSITIVITY_H

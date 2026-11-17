@@ -291,14 +291,20 @@ void symex_assignt::assign_non_struct_symbol(
       ? symex_targett::assignment_typet::HIDDEN
       : assignment_type;
 
-  target.assignment(
-    conjunction(state.guard.as_expr(), conjunction(guard)),
-    l2_lhs,
-    l2_full_lhs,
-    get_original_name(l2_full_lhs),
-    assignment.rhs,
-    state.source,
-    current_assignment_type);
+  // An array divided by member has no value of its own, but only that of
+  // each member's array (see field_sensitivityt): its elements, as whole
+  // structs, would cost all their bits in the formula.
+  if(!state.field_sensitivity.is_divided_by_member(ns, l2_lhs.type()))
+  {
+    target.assignment(
+      conjunction(state.guard.as_expr(), conjunction(guard)),
+      l2_lhs,
+      l2_full_lhs,
+      get_original_name(l2_full_lhs),
+      assignment.rhs,
+      state.source,
+      current_assignment_type);
+  }
 
   const ssa_exprt &l1_lhs = assignment.lhs;
   if(state.field_sensitivity.is_divisible(ns, l1_lhs, false))

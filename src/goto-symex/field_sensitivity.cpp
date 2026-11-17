@@ -11,6 +11,7 @@ Author: Michael Tautschnig
 #include <util/arith_tools.h>
 #include <util/byte_operators.h>
 #include <util/c_types.h>
+#include <util/expr_util.h>
 #include <util/pointer_offset_size.h>
 
 #include "goto_symex_state.h"
@@ -89,6 +90,482 @@ bool field_sensitivityt::is_divisible_array(
 {
   return size >= 0 && size <= max_field_sensitivity_array_size &&
          size * fields_of(ns, element_type) <= max_divided_fields();
+}
+
+/// The struct type of the elements of \p type, if it is an array of structs.
+static const struct_typet *
+element_struct_type(const namespacet &ns, const typet &type)
+{
+  if(type.id() != ID_array)
+    return nullptr;
+  const typet &element_type = to_array_type(type).element_type();
+  if(element_type.id() == ID_struct_tag)
+    return &ns.follow_tag(to_struct_tag_type(element_type));
+  return type_try_dynamic_cast<struct_typet>(element_type);
+}
+
+/// The variable that array comprehensions of field sensitivity bind, of
+/// \p type: a symbol of symex's symbol table, so that renaming treats it as
+/// any other (local, unassigned) variable.
+static symbol_exprt bound_index(
+  const namespacet &ns,
+  goto_symex_statet &state,
+  const typet &type,
+  const irep_idt &mode)
+{
+  const auto width = pointer_offset_bits(type, ns);
+  const irep_idt identifier = "field_sensitivity::index$" + type.id_string() +
+                              (width.has_value() ? integer2string(*width) : "");
+  const symbolt *existing;
+  if(!ns.lookup(identifier, existing))
+    return existing->symbol_expr();
+  symbolt symbol{identifier, type, mode};
+  symbol.base_name = "index";
+  symbol.pretty_name = "index";
+  symbol.is_thread_local = true;
+  symbol.is_file_local = true;
+  symbol.is_auxiliary = true;
+  symbol.is_lvalue = true;
+  state.symbol_table.insert(symbol);
+  return symbol.symbol_expr();
+}
+
+/// The SSA symbol of the array of member \p component of the elements of
+/// \p array (an SSA symbol without L2 index, whose levels it keeps).
+/// \p expr (the original expression of an SSA symbol: a symbol, or members
+/// and elements of one) with the types of the symbol table.
+static exprt canonical_original_expr(const namespacet &ns, const exprt &expr)
+{
+  if(expr.id() == ID_symbol)
+  {
+    const symbolt *symbol;
+    if(ns.lookup(to_symbol_expr(expr).get_identifier(), symbol))
+      return expr;
+    return symbol_exprt{symbol->name, symbol->type};
+  }
+  else if(expr.id() == ID_member)
+  {
+    exprt result = expr;
+    to_member_expr(result).compound() =
+      canonical_original_expr(ns, to_member_expr(expr).compound());
+    const typet &compound_type = to_member_expr(result).compound().type();
+    const irep_idt &name = to_member_expr(expr).get_component_name();
+    if(compound_type.id() == ID_array)
+    {
+      // the array of a member of an array of structs
+      const struct_typet *struct_type = element_struct_type(ns, compound_type);
+      if(struct_type != nullptr && struct_type->has_component(name))
+      {
+        result.type() = array_typet{
+          struct_type->get_component(name).type(),
+          to_array_type(compound_type).size()};
+      }
+    }
+    else if(
+      compound_type.id() == ID_struct_tag || compound_type.id() == ID_struct)
+    {
+      const struct_typet &struct_type =
+        compound_type.id() == ID_struct_tag
+          ? ns.follow_tag(to_struct_tag_type(compound_type))
+          : to_struct_type(compound_type);
+      if(struct_type.has_component(name))
+        result.type() = struct_type.get_component(name).type();
+    }
+    return result;
+  }
+  else if(expr.id() == ID_index)
+  {
+    exprt result = expr;
+    to_index_expr(result).array() =
+      canonical_original_expr(ns, to_index_expr(expr).array());
+    const typet &array_type = to_index_expr(result).array().type();
+    if(array_type.id() == ID_array)
+      result.type() = to_array_type(array_type).element_type();
+    return result;
+  }
+  return expr;
+}
+
+static ssa_exprt member_array(
+  const namespacet &ns,
+  goto_symex_statet &state,
+  const ssa_exprt &array,
+  const struct_typet::componentt &component)
+{
+  // The original expression is part of the symbol: build it from the types
+  // of the symbol table, which renaming does not change, so that all
+  // symbols of this array are equal (renaming sets their type).
+  const exprt compound = canonical_original_expr(ns, array.get_original_expr());
+  ssa_exprt result = array;
+  // (built as such: the constructor of member_exprt takes structs and unions
+  // only, see member_exprt::validate)
+  exprt member{
+    ID_member,
+    array_typet{component.type(), to_array_type(compound.type()).size()},
+    {compound}};
+  member.set(ID_component_name, component.get_name());
+  result.set_expression(std::move(member));
+  // the type of the symbol is that of array, renamed as array is
+  result.type() = state.member_array_type(
+    array, result.get_l1_object_identifier(), component.type(), ns);
+  result.update_type();
+  return result;
+}
+
+bool field_sensitivityt::is_divided_by_member(
+  const namespacet &ns,
+  const typet &type) const
+{
+  if(max_field_sensitivity_array_size == 0)
+    return false;
+  const struct_typet *struct_type = element_struct_type(ns, type);
+  if(struct_type == nullptr || struct_type->components().empty())
+    return false;
+  const array_typet &array_type = to_array_type(type);
+  return !array_type.size().is_constant() ||
+         !is_divisible_array(
+           ns,
+           numeric_cast_v<mp_integer>(to_constant_expr(array_type.size())),
+           array_type.element_type());
+}
+
+/// The element `array[i]` of an array divided by member of which \p expr
+/// is a member (possibly of a member), with `array` an SSA symbol without
+/// L2 index, together with the components that \p expr selects (outermost
+/// last) and whether `array` had an L2 index; nothing if \p expr is not
+/// such a member.
+static std::optional<std::tuple<ssa_exprt, exprt, std::vector<irep_idt>, bool>>
+member_of_element_rec(
+  const field_sensitivityt &field_sensitivity,
+  const namespacet &ns,
+  const exprt &expr)
+{
+  if(expr.id() != ID_member)
+    return {};
+  const member_exprt &member = to_member_expr(expr);
+  const exprt &compound = member.compound();
+  if(compound.id() == ID_index)
+  {
+    const index_exprt &index = to_index_expr(compound);
+    const exprt &array = index.array();
+    if(
+      (!is_ssa_expr(array) && array.id() != ID_symbol) ||
+      !field_sensitivity.is_divided_by_member(ns, array.type()))
+    {
+      return {};
+    }
+    ssa_exprt ssa = is_ssa_expr(array) ? to_ssa_expr(array) : ssa_exprt{array};
+    if(is_undivided_constant(ns, ssa))
+      return {};
+    const bool was_l2 = !ssa.get_level_2().empty();
+    ssa.remove_level_2();
+    return std::make_tuple(
+      std::move(ssa),
+      index.index(),
+      std::vector<irep_idt>{member.get_component_name()},
+      was_l2);
+  }
+  auto inner = member_of_element_rec(field_sensitivity, ns, compound);
+  if(inner.has_value())
+    std::get<2>(*inner).push_back(member.get_component_name());
+  return inner;
+}
+
+std::optional<exprt> field_sensitivityt::member_of_element(
+  const namespacet &ns,
+  goto_symex_statet &state,
+  const exprt &expr,
+  bool rename_to_l2) const
+{
+  auto element = member_of_element_rec(*this, ns, expr);
+  if(!element.has_value())
+    return {};
+  // (of L1, whose identifier its members' arrays need, see member_array)
+  ssa_exprt array = state.rename_ssa<L1>(std::get<0>(*element), ns).get();
+  const std::vector<irep_idt> &components = std::get<2>(*element);
+  // the arrays of members (of members) as long as they are divided by member
+  auto it = components.begin();
+  for(; it != components.end() && is_divided_by_member(ns, array.type()); ++it)
+  {
+    const auto &component =
+      element_struct_type(ns, array.type())->get_component(*it);
+    if(component.is_nil())
+      return {};
+    array = member_array(ns, state, array, component);
+  }
+  if(it == components.begin())
+    return {};
+  exprt result = index_exprt{
+    rename_to_l2 && std::get<3>(*element) ? state.rename(exprt{array}, ns).get()
+                                          : exprt{array},
+    std::get<1>(*element)};
+  // the remaining members, of an element that is not divided by member
+  for(; it != components.end(); ++it)
+  {
+    const typet &type = result.type();
+    const struct_union_typet &struct_type =
+      type.id() == ID_struct_tag ? static_cast<const struct_union_typet &>(
+                                     ns.follow_tag(to_struct_tag_type(type)))
+                                 : to_struct_union_type(type);
+    const auto &component = struct_type.get_component(*it);
+    result = member_exprt{std::move(result), *it, component.type()};
+  }
+  return result;
+}
+
+exprt field_sensitivityt::get_member_arrays(
+  const namespacet &ns,
+  goto_symex_statet &state,
+  const ssa_exprt &array,
+  bool disjoined_fields_only,
+  bool rename_to_l2) const
+{
+  // the access that expands the array concerns it, not its members' arrays
+  state.pending_array_index.make_nil();
+  state.pending_byte_range.reset();
+
+  ssa_exprt l1_array = array;
+  rename_to_l2 = rename_to_l2 || !l1_array.get_level_2().empty();
+  l1_array.remove_level_2();
+
+  exprt::operandst member_arrays;
+  for(const auto &component :
+      element_struct_type(ns, array.type())->components())
+  {
+    const ssa_exprt member = member_array(ns, state, l1_array, component);
+    if(is_divided_by_member(ns, member.type()))
+    {
+      member_arrays.push_back(get_member_arrays(
+        ns, state, member, disjoined_fields_only, rename_to_l2));
+    }
+    else
+    {
+      exprt field = get_fields(ns, state, member, disjoined_fields_only);
+      member_arrays.push_back(
+        rename_to_l2 ? state.rename(std::move(field), ns).get()
+                     : std::move(field));
+    }
+  }
+  return field_sensitive_ssa_exprt{array, std::move(member_arrays)};
+}
+
+exprt field_sensitivityt::element_of_member_arrays(
+  const namespacet &ns,
+  const exprt &member_arrays,
+  const exprt &index) const
+{
+  if(
+    member_arrays.id() != ID_field_sensitive_ssa ||
+    !is_divided_by_member(ns, member_arrays.type()))
+  {
+    return index_exprt{member_arrays, index};
+  }
+  const typet &element_type =
+    to_array_type(member_arrays.type()).element_type();
+  exprt::operandst members;
+  members.reserve(member_arrays.operands().size());
+  for(const exprt &member_array : member_arrays.operands())
+    members.push_back(element_of_member_arrays(ns, member_array, index));
+  return struct_exprt{std::move(members), element_type};
+}
+
+/// The offset, in the array of member \p component of an array of
+/// \p element_type, of the element at byte \p offset of that array, if
+/// \p offset is a multiple of the element size (a constant, or a product
+/// with it).
+static std::optional<exprt> member_array_offset(
+  const namespacet &ns,
+  const exprt &offset,
+  const typet &element_type,
+  const struct_typet::componentt &component)
+{
+  const auto element_size = pointer_offset_size(element_type, ns);
+  const auto member_size = pointer_offset_size(component.type(), ns);
+  if(
+    !element_size.has_value() || !member_size.has_value() || *element_size == 0)
+    return {};
+  const typet &type = offset.type();
+  exprt element;
+  if(const auto constant = numeric_cast<mp_integer>(offset))
+  {
+    if(*constant % *element_size != 0)
+      return {};
+    element = from_integer(*constant / *element_size, type);
+  }
+  else if(offset.id() == ID_mult && offset.operands().size() == 2)
+  {
+    const exprt &op0 = to_mult_expr(offset).op0();
+    const exprt &op1 = to_mult_expr(offset).op1();
+    if(numeric_cast<mp_integer>(op0) == *element_size)
+      element = op1;
+    else if(numeric_cast<mp_integer>(op1) == *element_size)
+      element = op0;
+    else
+      return {};
+  }
+  else
+    return {};
+  return exprt{mult_exprt{element, from_integer(*member_size, type)}};
+}
+
+exprt field_sensitivityt::member_array_of(
+  const namespacet &ns,
+  goto_symex_statet &state,
+  const exprt &value,
+  const struct_typet::componentt &component) const
+{
+  const array_typet &type = to_array_type(value.type());
+  const array_typet member_type{component.type(), type.size()};
+  const value_sett &value_set = state.value_set;
+  const auto member_of = [&](const exprt &element)
+  {
+    return simplify_opt(
+      member_exprt{element, component.get_name(), component.type()},
+      value_set,
+      ns);
+  };
+
+  if(is_ssa_expr(value) && is_divided_by_member(ns, value.type()))
+  {
+    // the member's array, in its latest version if value is renamed
+    ssa_exprt array = to_ssa_expr(value);
+    const bool was_l2 = !array.get_level_2().empty();
+    array.remove_level_2();
+    const ssa_exprt member = member_array(ns, state, array, component);
+    return was_l2 ? state.rename(exprt{member}, ns).get() : exprt{member};
+  }
+  else if(value.id() == ID_with && value.operands().size() % 2 == 1)
+  {
+    const with_exprt &with = to_with_expr(value);
+    exprt result = member_array_of(ns, state, with.old(), component);
+    for(std::size_t i = 1; i < value.operands().size(); i += 2)
+    {
+      exprt new_value = member_of(value.operands()[i + 1]);
+      // an update that keeps the value of this member is none
+      if(
+        new_value.id() == ID_index &&
+        to_index_expr(new_value).array() == result &&
+        to_index_expr(new_value).index() == value.operands()[i])
+      {
+        continue;
+      }
+      result = with_exprt{
+        std::move(result), value.operands()[i], std::move(new_value)};
+    }
+    return result;
+  }
+  else if(value.id() == ID_if)
+  {
+    const if_exprt &if_expr = to_if_expr(value);
+    exprt true_case =
+      member_array_of(ns, state, if_expr.true_case(), component);
+    exprt false_case =
+      member_array_of(ns, state, if_expr.false_case(), component);
+    if(true_case == false_case)
+      return true_case;
+    return if_exprt{
+      if_expr.cond(), std::move(true_case), std::move(false_case)};
+  }
+  else if(value.id() == ID_array_of)
+  {
+    return array_of_exprt{
+      member_of(to_array_of_expr(value).what()), member_type};
+  }
+  else if(value.id() == ID_array)
+  {
+    exprt::operandst elements;
+    elements.reserve(value.operands().size());
+    for(const exprt &element : value.operands())
+      elements.push_back(member_of(element));
+    return array_exprt{std::move(elements), member_type};
+  }
+  else if(value.id() == ID_array_comprehension)
+  {
+    const array_comprehension_exprt &comprehension =
+      to_array_comprehension_expr(value);
+    exprt body = member_of(comprehension.body());
+    // [a[j] | j] is a
+    if(
+      body.id() == ID_index &&
+      to_index_expr(body).index() == comprehension.arg() &&
+      to_index_expr(body).array().type() == member_type &&
+      !has_subexpr(
+        to_index_expr(body).array(),
+        [&comprehension](const exprt &e) { return e == comprehension.arg(); }))
+    {
+      return to_index_expr(body).array();
+    }
+    // [e | j] where e does not depend on j is array_of(e)
+    if(!has_subexpr(
+         body,
+         [&comprehension](const exprt &e) { return e == comprehension.arg(); }))
+    {
+      return array_of_exprt{std::move(body), member_type};
+    }
+    return array_comprehension_exprt{
+      comprehension.arg(), std::move(body), member_type};
+  }
+  else if(value.id() == ID_nondet_symbol)
+  {
+    return nondet_symbol_exprt{
+      id2string(to_nondet_symbol_expr(value).get_identifier()) + ".." +
+        id2string(component.get_name()),
+      member_type};
+  }
+  else if(
+    (value.id() == ID_byte_update_little_endian ||
+     value.id() == ID_byte_update_big_endian) &&
+    to_byte_update_expr(value).value().type().id() == ID_array &&
+    to_array_type(to_byte_update_expr(value).value().type()).element_type() ==
+      type.element_type())
+  {
+    // an update of whole elements by elements: the same of the members'
+    // arrays
+    const byte_update_exprt &update = to_byte_update_expr(value);
+    if(
+      auto offset = member_array_offset(
+        ns, update.offset(), type.element_type(), component))
+    {
+      return byte_update_exprt{
+        update.id(),
+        member_array_of(ns, state, update.op(), component),
+        *offset,
+        member_array_of(ns, state, update.value(), component),
+        update.get_bits_per_byte()};
+    }
+  }
+  else if(
+    (value.id() == ID_byte_extract_little_endian ||
+     value.id() == ID_byte_extract_big_endian) &&
+    to_byte_extract_expr(value).op().type().id() == ID_array &&
+    to_array_type(to_byte_extract_expr(value).op().type()).element_type() ==
+      type.element_type())
+  {
+    // whole elements of an array of the same elements: the same of the
+    // members' arrays
+    const byte_extract_exprt &extract = to_byte_extract_expr(value);
+    if(
+      auto offset = member_array_offset(
+        ns, extract.offset(), type.element_type(), component))
+    {
+      return byte_extract_exprt{
+        extract.id(),
+        member_array_of(ns, state, extract.op(), component),
+        *offset,
+        extract.get_bits_per_byte(),
+        member_type};
+    }
+  }
+
+  // any other value: the member of each element (value is renamed already,
+  // and so the bound variable is)
+  const symbol_exprt index = to_symbol_expr(
+    state
+      .rename(
+        exprt{bound_index(ns, state, type.index_type(), language_mode)}, ns)
+      .get());
+  return array_comprehension_exprt{
+    index, member_of(index_exprt{value, index}), member_type};
 }
 
 exprt field_sensitivityt::apply(
@@ -231,7 +708,32 @@ exprt field_sensitivityt::apply(
   exprt expr,
   bool write) const
 {
+  // a member of an element of an array divided by member is an element of
+  // that member's array, which is the only one accessed
+  if(expr.id() == ID_member)
+  {
+    if(auto element = member_of_element(ns, state, expr, true))
+      return apply(ns, state, std::move(*element), write);
+  }
+
   if(
+    !write && expr.id() == ID_index &&
+    is_ssa_expr(to_index_expr(expr).array()) &&
+    is_divided_by_member(ns, to_index_expr(expr).array().type()) &&
+    !is_undivided_constant(ns, to_ssa_expr(to_index_expr(expr).array())))
+  {
+    // an element of an array divided by member: the struct of the elements
+    // of its members' arrays (the array itself has no value of its own)
+    index_exprt &index = to_index_expr(expr);
+    index.index() = apply(ns, state, std::move(index.index()), write);
+    exprt member_arrays =
+      get_member_arrays(ns, state, to_ssa_expr(index.array()), true);
+    return simplify_opt(
+      element_of_member_arrays(ns, member_arrays, index.index()),
+      state.value_set,
+      ns);
+  }
+  else if(
     !write && expr.id() == ID_index && is_ssa_expr(to_index_expr(expr).array()))
   {
     // Expand the array here, so that an element is accessed only if the
@@ -455,6 +957,22 @@ exprt field_sensitivityt::get_fields(
     else
       return field_sensitive_ssa_exprt{ssa_expr, std::move(fields)};
   }
+  else if(is_divided_by_member(ns, ssa_expr.type()))
+  {
+    exprt member_arrays =
+      get_member_arrays(ns, state, ssa_expr, disjoined_fields_only);
+    if(!disjoined_fields_only)
+      return member_arrays;
+    // the array: at each index, the struct of its members' arrays there
+    const array_typet &type = to_array_type(ssa_expr.type());
+    // (renamed to L2 as the members' arrays are, if they are)
+    symbol_exprt index =
+      bound_index(ns, state, type.index_type(), language_mode);
+    if(!ssa_expr.get_level_2().empty())
+      index = to_symbol_expr(state.rename(exprt{index}, ns).get());
+    exprt element = element_of_member_arrays(ns, member_arrays, index);
+    return array_comprehension_exprt{index, std::move(element), type};
+  }
 #ifdef ENABLE_ARRAY_FIELD_SENSITIVITY
   else if(
     ssa_expr.type().id() == ID_array &&
@@ -633,6 +1151,35 @@ void field_sensitivityt::field_assignments_rec(
     {
       state.propagation.erase_if_exists(l1_lhs.identifier());
       state.value_set.erase_symbol(l1_lhs, ns);
+    }
+  }
+  else if(
+    lhs_fs.id() == ID_field_sensitive_ssa &&
+    is_divided_by_member(ns, lhs_fs.type()))
+  {
+    // an array divided by member: assign each member's array (which have
+    // no assignment of their own if they are divided by member, too)
+    const struct_typet &struct_type = *element_struct_type(ns, lhs_fs.type());
+    PRECONDITION(lhs_fs.operands().size() == struct_type.components().size());
+    exprt::operandst::const_iterator fs_it = lhs_fs.operands().begin();
+    for(const auto &component : struct_type.components())
+    {
+      // the rhs is renamed already: reads of its fields are no accesses
+      state.access_context.push_back(false_exprt{});
+      const exprt member_rhs =
+        apply(ns, state, member_array_of(ns, state, ssa_rhs, component), false);
+      state.access_context.pop_back();
+
+      field_assignments_rec(
+        ns,
+        state,
+        *fs_it,
+        member_rhs,
+        target,
+        allow_pointer_unsoundness,
+        updated_bytes,
+        std::nullopt);
+      ++fs_it;
     }
   }
   else if(
@@ -917,6 +1464,9 @@ bool field_sensitivityt::is_divisible(
     return false;
 
   if(expr.type().id() == ID_struct || expr.type().id() == ID_struct_tag)
+    return true;
+
+  if(is_divided_by_member(ns, expr.type()))
     return true;
 
 #ifdef ENABLE_ARRAY_FIELD_SENSITIVITY
