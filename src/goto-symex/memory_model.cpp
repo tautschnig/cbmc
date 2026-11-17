@@ -15,6 +15,7 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 #include <util/cprover_prefix.h>
 #include <util/expr_util.h>
 #include <util/namespace.h>
+#include <util/simplify_expr.h>
 #include <util/std_expr.h>
 #include <util/symbol.h>
 
@@ -101,20 +102,23 @@ symbol_exprt memory_model_baset::register_read_from_choice_symbol(
 
   bool is_rfi = w->source.thread_nr == r->source.thread_nr;
   // Uses only the write's guard as precondition, read's guard
-  // follows from rf_some
-  add_constraint(
-    equation,
+  // follows from rf_some. The guard is simplified already (by symex), and
+  // simplifying it again for each read of the write, as add_constraint
+  // would, dominated the memory model for goroutines with long guards:
+  // only the equality is simplified.
+  exprt equality = equal_exprt{r->ssa_lhs, w->ssa_lhs};
+  simplify(equality, ns);
+  equation.constraint(
     // We rely on the fact that there is at least
     // one write event that has guard 'true'.
-    implies_exprt{s, and_exprt{w->guard, equal_exprt{r->ssa_lhs, w->ssa_lhs}}},
+    implies_exprt{s, and_exprt{w->guard, std::move(equality)}},
     is_rfi ? "rfi" : "rf",
     r->source);
 
   if(!is_rfi)
   {
     // if r reads from w, then w must have happened before r
-    add_constraint(
-      equation, implies_exprt{s, before(w, r)}, "rf-order", r->source);
+    equation.constraint(implies_exprt{s, before(w, r)}, "rf-order", r->source);
   }
 
   return s;
