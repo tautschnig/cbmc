@@ -18,6 +18,7 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 
 #include <algorithm>
 #include <iterator>
+#include <vector>
 
 void memory_model_sct::
 operator()(symex_target_equationt &equation, message_handlert &message_handler)
@@ -406,7 +407,9 @@ memory_model_sct::refine_from_read(decision_proceduret &decision_procedure)
   // The constraints of from_read are, for each read r that reads from a
   // write x (rf), and each other write y to the address, ordered after x
   // (ws): r happens before y (fr). Add those that the model violates.
-  std::size_t added = 0;
+  // Read all values first and only then add constraints: some solvers (such
+  // as CaDiCaL) do not provide a model once clauses were added.
+  std::vector<exprt> violated;
   for(const auto &choice : choice_symbols)
   {
     const event_it r = choice.first.first;
@@ -439,10 +442,11 @@ memory_model_sct::refine_from_read(decision_proceduret &decision_procedure)
         auto constraint =
           implication({r->guard, y->guard, ws, choice.second}, fr))
       {
-        decision_procedure.set_to_true(*constraint);
-        ++added;
+        violated.push_back(std::move(*constraint));
       }
     }
   }
-  return added;
+  for(const exprt &constraint : violated)
+    decision_procedure.set_to_true(constraint);
+  return violated.size();
 }

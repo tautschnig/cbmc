@@ -1,0 +1,16 @@
+CORE
+main.c
+--refine-concurrency --sat-solver cadical --verbosity 9
+^EXIT=10$
+^SIGNAL=0$
+Solving with CaDiCaL|The specified solver, 'cadical', is not available. The default solver will be used instead.
+^Refinement 1: added \d+ constraints violated by the model$
+^\[main\.assertion\.1\] line \d+ coherent: SUCCESS$
+^\[main\.assertion\.2\] line \d+ both writes may be seen: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+fatal error
+--
+The refinement reads the model of the solver before it adds constraints:
+CaDiCaL provides no model once clauses were added.
