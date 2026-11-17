@@ -1,0 +1,14 @@
+CORE
+main.go
+
+^EXIT=6$
+^SIGNAL=0$
+main.go:3:\d+: the Gobra clause "pure" of a function is not supported yet$
+main.go:9:\d+: "forall" in a specification expression is not supported yet$
+main.go:11:\d+: this Gobra annotation \(other than a function's or a loop's specification\) is not supported yet$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+Gobra's annotations without a meaning for CBMC yet are errors, never
+dropped silently.

@@ -1513,11 +1513,19 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		f, err := parser.ParseFile(fset, abs, nil, parser.SkipObjectResolution)
+		f, err := parser.ParseFile(fset, abs, nil,
+			parser.SkipObjectResolution|parser.ParseComments)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			failed = true
 			continue
+		}
+		// Specifications in Gobra's syntax (gobra.go).
+		if !*syntaxOnly {
+			for _, err := range desugarGobra(fset, f) {
+				fmt.Fprintln(os.Stderr, err)
+				failed = true
+			}
 		}
 		enc.fileIdx[abs] = len(names)
 		names = append(names, abs)

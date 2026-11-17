@@ -1,0 +1,16 @@
+CORE
+main.go
+--enforce-contract go::main.add
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.add\.postcondition\.1\] line 7 .*: SUCCESS$
+^\[go::main\.add\.postcondition\.2\] line 8 .*: FAILURE$
+^\[go::main\.add\.assigns\.\d+\] line 10 Check that total is assignable: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Specifications in Gobra's syntax (//@ requires, ensures, old, ==>, and
+acc(&x) as an assigns target) are rewritten by cbmc-go-helper into the
+calls of package cprover (gobra.go). total is arbitrary on entry, so that
+total + n may wrap: n > 0 ==> total > old(total) does not hold.
