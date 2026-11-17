@@ -99,6 +99,32 @@ complete encoding (`regression/cbmc-concurrency`, Go oracle harnesses):
 it must never find a cycle there. Decides: the validator is correct
 and fast enough to run once per refinement.
 
+*Result (branch `yogar-spikes`, `memory_model_eog.cpp`).* The graph has
+a node per executed event (one per atomic section, whose events share a
+clock), edges for program order, spawns (the nth spawn of the equation
+spawns thread n), final atomic sections (after all other events) and the
+model's read-from choices; rules 2 and 3 add derived orders until a
+fixpoint, with a reachability matrix recomputed per round. YOGAR's
+graph check is incomplete by design (deciding whether read-from choices
+have an interleaving is NP-complete); "not sure" falls back to an exact
+check (A2).
+
+* Models of the complete encoding (with `--refine-concurrency` and the
+  from-read constraints kept): never a cycle, in 50 tests of
+  `regression/cbmc-concurrency` and 10 Go harnesses and C tasks.
+* Models without the scheduling constraint: a cycle in 65 of the first
+  models of 85 tests; of the other 20, 19 are tests whose property fails
+  (the model may be real), and one, `data_race2`, a race that the
+  unconstrained clocks of the race check make trivial (A4). Every one of
+  the 834 models checked on 9 Go harnesses and 4 C tasks had a cycle.
+* Cost: at most 0.53 s per graph (5,411 nodes, `TestNoRaceDeferAtomicStore`),
+  mostly under 0.02 s; at most two rounds of derivation.
+
+Still to show (A2): that each cycle is real, by the exact check. A
+validator that reported cycles too readily would also prune feasible
+executions; the complete encoding's models never having one is evidence,
+not proof.
+
 **A2. Reachability without the scheduling constraint (L).** Behind an
 option, encode only `rf` and value equalities; refine with kernel
 reasons from A1. Properties: assertions only (no race, no deadlock
@@ -240,6 +266,21 @@ elements (pointer, length, capacity), objects of locals that escape
 in `src/go/helper/models` and `rt`). Go has no `free`: `frees` is
 always empty. Decides: the assigns targets Go needs and their DFCC
 encoding.
+
+*Result, in part (`80452a73e5`, `2b0228ea74`).* Two soundness gaps of
+B1.1 are closed. A clause whose evaluation would panic does not hold:
+in a clause, the conditions of run-time panics (nil dereference, index,
+division, ...) are obligations conjoined with it, guarded by the left
+operand of `&&` and `||`, and taken on entry inside `cprover.Old`
+(DFCC's `old` takes only symbols, members, indices and dereferences, so
+`Old` moves inside comparisons). With `--enforce-contract`, the package
+variables of the program become arbitrary after package initialisation
+(`go::$havoc_globals`), so a contract that holds only for their initial
+values fails (`regression/go/contracts-globals`). Variables with
+references keep their values, with a warning: `cprover.Nondet` builds
+values of such types with new, unshared objects, which would not cover
+all states either. Not yet done: assigns targets of slices, maps and
+channels, and the state of the models of the standard library.
 
 **B1.4 Loop contracts (S).** Invariants, assigns and decreases on Go
 loops (`for`, `range`, range-over-func), against DFCC's loop normal
