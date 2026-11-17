@@ -1,0 +1,12 @@
+CORE
+main.go
+--replace-call-with-contract go::main.get
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.get\.precondition\.1\] line 6 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+*p > 0 with p nil would panic: the precondition does not hold, rather than
+reading an arbitrary value.

@@ -201,6 +201,9 @@ private:
     /// In the clauses of a contract, the named results: (components of)
     /// the return value.
     std::map<irep_idt, exprt> contract_results;
+    /// In a contract clause, the conditions without which its evaluation
+    /// would panic (see add_panic); nullptr elsewhere.
+    std::vector<exprt> *contract_obligations = nullptr;
     std::size_t tmp_counter = 0;
     std::size_t label_counter = 0;
     std::size_t literal_counter = 0;

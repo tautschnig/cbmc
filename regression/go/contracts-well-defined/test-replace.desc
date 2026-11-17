@@ -1,0 +1,16 @@
+CORE
+main.go
+--replace-call-with-contract go::main.get --replace-call-with-contract go::main.incr
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ get: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ get zero: FAILURE$
+^\[go::main\.main\.assertion\.3\] line \d+ incremented: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[go::main\.(get|incr)\.precondition\.\d+\] .*: FAILURE$
+--
+With the contracts in place of the calls: the obligations of the clauses
+(p != nil where they dereference p, also on entry for cprover.Old) hold,
+and no precondition fails.

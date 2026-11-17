@@ -1,0 +1,17 @@
+CORE
+main.go
+--enforce-contract go::main.incr
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.incr\.postcondition\.\d+\] .*: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ get zero: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+is not supported yet
+^\[go::main\.incr\.[a-z_-]+\.\d+\] .*: FAILURE$
+--
+A dereference in a clause makes it well-defined only where the pointer is
+not nil (p == nil || *p > 0 is defined for every p; the obligations of
+cprover.Old(*p) are of the values on entry). The contract holds; only the
+assertion that get always returns 0 fails.

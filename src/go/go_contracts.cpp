@@ -92,7 +92,18 @@ irept go_convertert::convert_contract(
       // Assigns(p, q, ...): the function may write *p, *q, ...
       for(const auto &argument : go_list(call, "Args"))
       {
+        std::vector<exprt> obligations;
+        state.contract_obligations = &obligations;
         exprt pointer = convert_expr(argument);
+        state.contract_obligations = nullptr;
+        if(!obligations.empty())
+        {
+          unsupported(
+            argument,
+            "an argument of cprover.Assigns whose evaluation may panic");
+          failed = true;
+          continue;
+        }
         if(pointer.is_nil())
         {
           failed = true;
@@ -119,7 +130,10 @@ irept go_convertert::convert_contract(
     }
     const bool is_requires = is_contract_clause(statements[i], "Requires");
     state.in_postcondition = !is_requires;
+    std::vector<exprt> obligations;
+    state.contract_obligations = &obligations;
     exprt condition = convert_expr(go_list(call, "Args").front());
+    state.contract_obligations = nullptr;
     state.in_postcondition = false;
     if(condition.is_nil())
     {
@@ -128,10 +142,7 @@ irept go_convertert::convert_contract(
     }
     if(has_subexpr(condition, ID_side_effect))
     {
-      unsupported(
-        call,
-        "a contract clause with side effects (such as a dereference, which "
-        "may panic)");
+      unsupported(call, "a contract clause with side effects (such as a call)");
       failed = true;
       continue;
     }
@@ -149,7 +160,11 @@ irept go_convertert::convert_contract(
       failed = true;
       continue;
     }
-    condition = as_condition(condition);
+    // A clause whose evaluation would panic (such as *p == 1 with p nil)
+    // does not hold: assumed, it implies its obligations; asserted, they
+    // are checked.
+    obligations.push_back(as_condition(condition));
+    condition = conjunction(obligations);
     lambda_exprt lambda{variables, condition};
     lambda.add_source_location() = location_of(call);
     (is_requires ? contract_type.c_requires() : contract_type.c_ensures())

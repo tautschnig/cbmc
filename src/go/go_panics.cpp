@@ -154,6 +154,13 @@ void go_convertert::add_panic(
   const std::string &comment,
   const source_locationt &location)
 {
+  // In a contract clause, the condition is an obligation of the clause
+  // (see convert_contract), not a check.
+  if(state.contract_obligations != nullptr)
+  {
+    state.contract_obligations->push_back(condition);
+    return;
+  }
   code_blockt panic;
   raise_panic(
     panic,

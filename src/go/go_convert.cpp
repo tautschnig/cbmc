@@ -47,6 +47,8 @@ go_convertert::go_convertert(
 {
 }
 
+static exprt old_value(const exprt &expr);
+
 /// Id of the expression standing for the untyped nil until its context
 /// determines the type (see go_convertert::convert_expr).
 static const irep_idt ID_go_nil = "go_nil";
@@ -3525,9 +3527,18 @@ exprt go_convertert::convert_call(const irept &call)
       unsupported(call, "cprover.Old other than in cprover.Ensures");
       return nil_exprt{};
     }
+    const std::size_t obligations_before =
+      state.contract_obligations ? state.contract_obligations->size() : 0;
     exprt value = convert_expr(go_list(call, "Args").front());
     if(value.is_nil())
       return nil_exprt{};
+    // The obligations of x, too, are of the values on entry.
+    if(state.contract_obligations != nullptr)
+    {
+      auto &obligations = *state.contract_obligations;
+      for(std::size_t i = obligations_before; i < obligations.size(); ++i)
+        obligations[i] = old_value(obligations[i]);
+    }
     const typet type = value.type();
     return unary_exprt{ID_old, std::move(value), type};
   }
@@ -3654,6 +3665,25 @@ exprt go_convertert::evaluate_once(
   assign.add_source_location() = location;
   dest.add(std::move(assign));
   return std::move(tmp);
+}
+
+/// \p expr evaluated on entry to the function: each of its largest
+/// subexpressions that DFCC can record (`__CPROVER_old` of a symbol, member,
+/// index or dereference) in cprover.Old.
+static exprt old_value(const exprt &expr)
+{
+  if(expr.is_constant())
+    return expr;
+  if(
+    expr.id() == ID_symbol || expr.id() == ID_member || expr.id() == ID_index ||
+    expr.id() == ID_dereference)
+  {
+    return unary_exprt{ID_old, expr, expr.type()};
+  }
+  exprt result = expr;
+  for(auto &operand : result.operands())
+    operand = old_value(operand);
+  return result;
 }
 
 exprt go_convertert::with_prefix(
@@ -4225,12 +4255,24 @@ exprt go_convertert::convert_binary(const irept &expr)
   const source_locationt &location = location_of(expr);
 
   exprt x = convert_expr(x_node);
+  const std::size_t obligations_of_x =
+    state.contract_obligations ? state.contract_obligations->size() : 0;
   exprt y = convert_expr(y_node);
   if(x.is_nil() || y.is_nil())
     return nil_exprt{};
 
   // Go1.27 §Logical_operators: "&&" and "||" evaluate the right operand
-  // conditionally; goto_convert preserves this for side effects.
+  // conditionally; goto_convert preserves this for side effects, and the
+  // obligations of the right operand of a contract clause hold only if it
+  // is evaluated.
+  if((op == "&&" || op == "||") && state.contract_obligations != nullptr)
+  {
+    const exprt evaluated =
+      op == "&&" ? as_condition(x) : boolean_negate(as_condition(x));
+    auto &obligations = *state.contract_obligations;
+    for(std::size_t i = obligations_of_x; i < obligations.size(); ++i)
+      obligations[i] = implies_exprt{evaluated, obligations[i]};
+  }
   if(op == "&&")
     return and_exprt{as_condition(x), as_condition(y)};
   if(op == "||")
