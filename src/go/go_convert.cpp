@@ -40,9 +40,7 @@ go_convertert::go_convertert(
     nondet_parameters(options.nondet),
     entry_function(options.entry_function),
     deadlock_check(options.deadlock_check),
-    race_check(options.race_check),
-    race_observe_any(options.race_check && options.race_observations),
-    data_race_check(options.data_race_check && !options.race_check),
+    data_race_check(options.data_race_check),
     log(message_handler),
     ns(symbol_table),
     type_converter(parse_tree, symbol_table)
@@ -3043,9 +3041,7 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
-  if(
-    callee == "cprover/rt.RaceRead" || callee == "cprover/rt.RaceWrite" ||
-    callee == "cprover/rt.RaceObserve")
+  if(callee == "cprover/rt.RaceRead" || callee == "cprover/rt.RaceWrite")
   {
     exprt pointer = convert_expr(args.front());
     if(pointer.is_nil())
@@ -3057,13 +3053,7 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
         "rt." + id2string(callee).substr(11) + " of a non-pointer");
       return true;
     }
-    race_marker(
-      callee == "cprover/rt.RaceWrite"  ? "go::$race_write"
-      : callee == "cprover/rt.RaceRead" ? "go::$race_read"
-                                        : "go::$race_observe",
-      pointer,
-      location,
-      dest);
+    race_marker(callee == "cprover/rt.RaceWrite", pointer, location, dest);
     return true;
   }
 
@@ -3502,12 +3492,6 @@ exprt go_convertert::convert_call(const irept &call)
     callee == "cprover/rt.RegexpReplaceAllFuncDFA")
   {
     return convert_regexp_dfa(call);
-  }
-
-  if(callee == "cprover/rt.ObserveAny")
-  {
-    // See race_observe_any.
-    return race_observe_any ? exprt{true_exprt{}} : exprt{false_exprt{}};
   }
 
   if(callee == "cprover.Nondet")
@@ -4756,51 +4740,35 @@ exprt go_convertert::convert_expr_value(const irept &expr)
 }
 
 void go_convertert::race_marker(
-  const irep_idt &id,
+  bool write,
   const exprt &pointer,
   const source_locationt &location,
   code_blockt &dest)
 {
-  if(data_race_check && id != "go::$race_observe")
-  {
-    // goto-symex's annotations: a plain access of *pointer
-    const irep_idt builtin = id == "go::$race_write"
-                               ? CPROVER_PREFIX "race_write"
-                               : CPROVER_PREFIX "race_read";
-    const code_typet type{
-      {code_typet::parametert{pointer_type(empty_typet{})}}, empty_typet{}};
-    if(!symbol_table.has_symbol(builtin))
-    {
-      symbolt symbol{builtin, type, ID_C};
-      symbol.base_name = builtin;
-      symbol.pretty_name = builtin;
-      symbol_table.add(symbol);
-    }
-    // (goto conversion takes the call's location from the callee)
-    symbol_exprt callee{builtin, type};
-    callee.add_source_location() = location;
-    code_expressiont call{side_effect_expr_function_callt{
-      std::move(callee),
-      {typecast_exprt::conditional_cast(pointer, pointer_type(empty_typet{}))},
-      empty_typet{},
-      location}};
-    call.add_source_location() = location;
-    dest.add(std::move(call));
+  if(!data_race_check)
     return;
-  }
-  if(!race_check)
-    return;
-  const pointer_typet parameter = pointer_type(empty_typet{});
-  if(!symbol_table.has_symbol(id))
+  // goto-symex's annotations: a plain access of *pointer
+  const irep_idt builtin =
+    write ? CPROVER_PREFIX "race_write" : CPROVER_PREFIX "race_read";
+  const code_typet type{
+    {code_typet::parametert{pointer_type(empty_typet{})}}, empty_typet{}};
+  if(!symbol_table.has_symbol(builtin))
   {
-    declare_generated(symbol_table, id, {parameter}, empty_typet{});
-    symbol_table.get_writeable_ref(id).value = code_blockt{};
+    symbolt symbol{builtin, type, ID_C};
+    symbol.base_name = builtin;
+    symbol.pretty_name = builtin;
+    symbol_table.add(symbol);
   }
-  dest.add(code_expressiont{side_effect_expr_function_callt{
-    ns.lookup(id).symbol_expr(),
-    {typecast_exprt::conditional_cast(pointer, parameter)},
+  // (goto conversion takes the call's location from the callee)
+  symbol_exprt callee{builtin, type};
+  callee.add_source_location() = location;
+  code_expressiont call{side_effect_expr_function_callt{
+    std::move(callee),
+    {typecast_exprt::conditional_cast(pointer, pointer_type(empty_typet{}))},
     empty_typet{},
-    location}});
+    location}};
+  call.add_source_location() = location;
+  dest.add(std::move(call));
 }
 
 void go_convertert::atomic_observe(
@@ -4826,28 +4794,4 @@ void go_convertert::atomic_observe(
     std::move(callee), {cond}, empty_typet{}, location}};
   call.add_source_location() = location;
   dest.add(std::move(call));
-}
-
-void go_convertert::race_range_marker(
-  const irep_idt &id,
-  const exprt &pointer,
-  const exprt &size,
-  const source_locationt &location,
-  code_blockt &dest)
-{
-  if(!race_check)
-    return;
-  const pointer_typet parameter = pointer_type(empty_typet{});
-  if(!symbol_table.has_symbol(id))
-  {
-    declare_generated(
-      symbol_table, id, {parameter, size_type()}, empty_typet{});
-    symbol_table.get_writeable_ref(id).value = code_blockt{};
-  }
-  dest.add(code_expressiont{side_effect_expr_function_callt{
-    ns.lookup(id).symbol_expr(),
-    {typecast_exprt::conditional_cast(pointer, parameter),
-     typecast_exprt::conditional_cast(size, size_type())},
-    empty_typet{},
-    location}});
 }

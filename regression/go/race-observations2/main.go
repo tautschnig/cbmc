@@ -1,6 +1,6 @@
-// What --go-race-observations gives up: observations whose results the
-// goroutine's own operations determine have arbitrary results too, so
-// assertions that hold in every run fail with it.
+// Observations whose results the goroutine's own operations determine
+// return the observed state with the race check, too: assertions that
+// hold in every run hold.
 package main
 
 import (

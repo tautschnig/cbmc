@@ -583,30 +583,18 @@ func AtomicBegin() {}
 // AtomicEnd ends the atomic section that AtomicBegin started.
 func AtomicEnd() {}
 
-// RaceRead and RaceWrite are an access (a read or a write) of the variable
-// that p points to for the data-race check (--go-race-check), as the race
-// package's Read and Write annotate one under gc's -race; otherwise they
-// do nothing.
+// RaceRead and RaceWrite are a plain access (a read or a write) of the
+// variable that p points to for the data-race check (--go-race-check), as
+// the race package's Read and Write annotate one under gc's -race;
+// otherwise they do nothing (the converter replaces the calls).
 func RaceRead(p any)  {}
 func RaceWrite(p any) {}
-
-// RaceObserve is an observation of the state that p points to which does
-// not synchronise (TryLock failing): the data-race check reports that the
-// races it orders are not detected, if it can be concurrent with a change
-// of that state.
-func RaceObserve(p any) {}
 
 // AtomicObserve, in an atomic section: if cond holds, the section only
 // observes the state it reads and does not synchronise (a failing
 // TryLock), for the data-race check of the memory model
 // (--data-race-check; the converter replaces the call).
 func AtomicObserve(cond bool) {}
-
-// ObserveAny reports whether observations that do not synchronise have
-// results independent of the state they observe (--go-race-observations;
-// the converter replaces the call): then a TryLock may fail although the
-// lock is free.
-func ObserveAny() bool { return false }
 
 // AtomicBeginWhen starts an atomic section once cond holds, as
 // AtomicBegin: the goroutine blocks until then (only the executions in

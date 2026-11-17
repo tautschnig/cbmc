@@ -160,13 +160,10 @@ symbol_exprt go_convertert::map_find(
   dest.add(code_frontend_assignt{found, from_integer(-1, int_type())});
   if(has_index(map.type()))
   {
-    // As the search below: the header is read once (here pos), and the
-    // index through a marked snapshot, whose reads the data-race check
-    // ignores.
+    // As the search below: the header is read once (here pos).
     code_blockt lookup;
-    typet pos_type = field(map, "pos").type();
-    pos_type.set(ID_C_go_map_entries, true);
-    const symbol_exprt pos = new_temporary(pos_type, location, lookup);
+    const symbol_exprt pos =
+      new_temporary(field(map, "pos").type(), location, lookup);
     lookup.add(code_frontend_assignt{pos, field(map, "pos")});
     lookup.add(code_frontend_assignt{
       found,
@@ -180,13 +177,9 @@ symbol_exprt go_convertert::map_find(
   }
   code_blockt search;
   // The search reads the header once, then the entries through a snapshot
-  // of the keys pointer whose type is marked: the data-race check
-  // (go_race_check.cpp) takes the header reads as the operation's access
-  // of the map, as gc does, and ignores the reads of entries, which would
-  // otherwise be instrumented in every unwinding of the search.
-  typet keys_type = field(map, "keys").type();
-  keys_type.set(ID_C_go_map_entries, true);
-  const symbol_exprt keys = new_temporary(keys_type, location, search);
+  // of the keys pointer.
+  const symbol_exprt keys =
+    new_temporary(field(map, "keys").type(), location, search);
   search.add(code_frontend_assignt{keys, field(map, "keys")});
   const symbol_exprt count = new_temporary(int_type(), location, search);
   search.add(code_frontend_assignt{count, field(map, "len")});
@@ -217,11 +210,7 @@ void go_convertert::map_race_marker(
   // gc's race detector (runtime/map.go): lookups read, assignments and
   // deletions write the map
   code_blockt marker;
-  race_marker(
-    write ? "go::$race_write" : "go::$race_read",
-    field(map, "race"),
-    location,
-    marker);
+  race_marker(write, field(map, "race"), location, marker);
   dest.add(code_ifthenelset{
     notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
     std::move(marker)});
@@ -303,10 +292,8 @@ void go_convertert::map_insert(
     allocate_elements(k, capacity, false, location, grow), location, grow);
   const exprt vals = evaluate_once(
     allocate_elements(v, capacity, false, location, grow), location, grow);
-  copy_elements(
-    keys, field(map, "keys"), field(map, "len"), location, grow, false);
-  copy_elements(
-    vals, field(map, "vals"), field(map, "len"), location, grow, false);
+  copy_elements(keys, field(map, "keys"), field(map, "len"), location, grow);
+  copy_elements(vals, field(map, "vals"), field(map, "len"), location, grow);
   grow.add(code_frontend_assignt{field(map, "keys"), keys});
   grow.add(code_frontend_assignt{field(map, "vals"), vals});
   grow.add(code_frontend_assignt{field(map, "cap"), capacity});
@@ -438,16 +425,7 @@ void go_convertert::delete_entry(
   code_blockt &dest)
 {
   // gc's mapdelete writes the map also when there is no such entry.
-  if(data_race_check)
-    map_race_marker(map, true, location_of(where), dest);
-  else
-  {
-    code_blockt write;
-    race_marker("go::$race_write", map, location_of(where), write);
-    dest.add(code_ifthenelset{
-      notequal_exprt{map, null_pointer_exprt{to_pointer_type(map.type())}},
-      std::move(write)});
-  }
+  map_race_marker(map, true, location_of(where), dest);
   const symbol_exprt found = map_find(map, key, where, dest);
   remove_entry(map, key, found, location_of(where), dest);
 }
@@ -572,8 +550,7 @@ void go_convertert::convert_map_range(
     field(map, "keys"),
     contains_reference(k, ns) ? field(map, "len") : field(map, "cap"),
     location,
-    snapshot,
-    false);
+    snapshot);
   snapshot.add(code_frontend_assignt{
     visited,
     allocate_elements(

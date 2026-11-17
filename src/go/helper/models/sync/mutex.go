@@ -12,10 +12,7 @@
 // reported.
 package sync
 
-import (
-	"cprover"
-	"cprover/rt"
-)
+import "cprover/rt"
 
 // A Locker represents an object that can be locked and unlocked.
 type Locker interface {
@@ -42,19 +39,12 @@ func (m *Mutex) TryLock() bool {
 	_ = *m
 	rt.AtomicBegin()
 	ok := !m.locked
-	if ok && rt.ObserveAny() {
-		ok = cprover.Nondet[bool]()
-	}
 	if ok {
 		m.locked = true
 	}
 	// A failing TryLock does not synchronise with what it observes.
 	rt.AtomicObserve(!ok)
 	rt.AtomicEnd()
-	if !ok && !rt.ObserveAny() {
-		// A failing TryLock does not synchronise with the Lock it observes.
-		rt.RaceObserve(&m.locked)
-	}
 	return ok
 }
 

@@ -35,8 +35,6 @@ class symbol_table_baset;
 #define ID_C_go_slice "#go_slice"
 /// Name of the comment marking the header struct of maps.
 #define ID_C_go_map "#go_map"
-/// On the type of a snapshot of a map's keys pointer in a search (go_maps.cpp).
-#define ID_C_go_map_entries "#go_map_entries"
 /// Name of the comment marking the struct that represents a complex number.
 #define ID_C_go_complex "#go_complex"
 /// Name of the comment marking the struct that represents interface values.
@@ -46,10 +44,6 @@ class symbol_table_baset;
 #define ID_C_go_tid "#go_tid"
 /// Name of the comment marking the header struct of channels.
 #define ID_C_go_chan "#go_chan"
-/// On a bulk operation (__CPROVER_array_copy, __CPROVER_array_replace) whose
-/// accesses range markers (go::$race_read_range, go::$race_write_range)
-/// describe for the data-race check.
-#define ID_C_go_race_ranges "#go_race_ranges"
 /// Name of the comment marking the code types of variadic functions.
 #define ID_C_go_variadic "#go_variadic"
 

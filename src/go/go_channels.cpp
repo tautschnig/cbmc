@@ -348,11 +348,7 @@ void go_convertert::chan_race_marker(
     to_struct_type(to_pointer_type(chan.type()).base_type());
   if(!data_race_check || !header.has_component("race"))
     return;
-  race_marker(
-    write ? "go::$race_write" : "go::$race_read",
-    field(chan, "race"),
-    location,
-    dest);
+  race_marker(write, field(chan, "race"), location, dest);
 }
 
 void go_convertert::chan_send(
@@ -560,27 +556,6 @@ exprt go_convertert::chan_len(
   code_blockt prefix;
   const exprt c = evaluate_once(chan, location, prefix);
   const exprt cap = field(c, "cap");
-  if(!is_cap && race_observe_any)
-  {
-    // Any length the buffer can have, whatever its state now.
-    const exprt c_nonnull =
-      notequal_exprt{c, null_pointer_exprt{to_pointer_type(c.type())}};
-    const symbol_exprt any = new_temporary(cap.type(), location, prefix);
-    prefix.add(code_frontend_assignt{
-      any, side_effect_expr_nondett{cap.type(), location}});
-    prefix.add(code_assumet{or_exprt{
-      not_exprt{c_nonnull},
-      and_exprt{
-        binary_relation_exprt{any, ID_ge, int_constant(0, cap)},
-        binary_relation_exprt{any, ID_le, cap}}}});
-    return with_prefix(
-      if_exprt{
-        equal_exprt{c, null_pointer_exprt{to_pointer_type(c.type())}},
-        from_integer(0, type),
-        typecast_exprt::conditional_cast(any, type)},
-      prefix,
-      location);
-  }
   if(!is_cap && data_race_check)
   {
     // The length observes the channel's state without synchronising
@@ -603,20 +578,6 @@ exprt go_convertert::chan_len(
       notequal_exprt{c, null_pointer_exprt{to_pointer_type(c.type())}},
       std::move(observe)});
     return with_prefix(length, prefix, location);
-  }
-  if(!is_cap)
-  {
-    // The length observes the channel's state without synchronising
-    // (Go1.27 §Channel_types; the memory model has no edge for it).
-    code_blockt observe;
-    race_marker(
-      "go::$race_observe",
-      address_of_exprt{field(c, "count")},
-      location,
-      observe);
-    prefix.add(code_ifthenelset{
-      notequal_exprt{c, null_pointer_exprt{to_pointer_type(c.type())}},
-      std::move(observe)});
   }
   const exprt value =
     is_cap ? exprt{cap}
@@ -831,14 +792,8 @@ void go_convertert::convert_select(
     for(std::size_t i = 0; i < cases.size(); ++i)
       if(cases[i].chan.is_nil())
         default_index = i;
-    // With race_observe_any, the default case may be chosen even if a
-    // case can proceed: its choice does not depend on the channels' state.
-    exprt take_case = disjunction(ready);
-    if(race_observe_any)
-      take_case =
-        and_exprt{take_case, side_effect_expr_nondett{bool_typet{}, location}};
     scope.add(code_ifthenelset{
-      take_case,
+      disjunction(ready),
       code_assumet{disjunction(ready_choice)},
       code_frontend_assignt{choice, index(default_index)}});
     // The default case observes that no case can proceed, without
@@ -889,28 +844,7 @@ void go_convertert::convert_select(
   {
     const caset &c = cases[i];
     code_blockt clause;
-    if(c.chan.is_nil())
-    {
-      // The default case observes that no communication can proceed,
-      // without synchronising with the operations that made it so (unless
-      // race_observe_any made its choice independent of them).
-      for(const caset &other : cases)
-      {
-        if(other.chan.is_nil() || race_observe_any)
-          continue;
-        code_blockt observe;
-        race_marker(
-          "go::$race_observe",
-          address_of_exprt{field(other.chan, "count")},
-          location,
-          observe);
-        clause.add(code_ifthenelset{
-          notequal_exprt{
-            other.chan, null_pointer_exprt{to_pointer_type(other.chan.type())}},
-          std::move(observe)});
-      }
-    }
-    else
+    if(!c.chan.is_nil())
     {
       code_blockt blocking;
       if(c.is_send)

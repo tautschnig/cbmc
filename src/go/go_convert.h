@@ -84,18 +84,9 @@ struct go_convert_optionst
   std::string entry_function;
   /// Whether deadlocks are reported (not with --go-no-deadlock-check).
   bool deadlock_check = true;
-  /// Whether the data-race check instruments the program
-  /// (--go-race-check-shadow-memory; with --go-race-check, the memory model
-  /// checks for races, see data_race_check):
-  /// then accesses that are not plain loads and stores are marked
-  /// (race_marker).
-  bool race_check = false;
-  /// With race_check, whether observations that do not synchronise (len of
-  /// a channel, a select's default case, a failing TryLock) have results
-  /// independent of the state they observe (--go-race-observations).
-  bool race_observations = false;
-  /// Whether the memory model checks for data races (--data-race-check):
-  /// race_marker then emits goto-symex's annotations of plain accesses.
+  /// Whether the memory model checks for data races (--data-race-check,
+  /// which --go-race-check implies): race_marker then emits goto-symex's
+  /// annotations of plain accesses.
   bool data_race_check = false;
 };
 
@@ -142,10 +133,6 @@ private:
   const object_factory_parameterst nondet_parameters;
   const std::string entry_function;
   const bool deadlock_check;
-  const bool race_check;
-  /// See go_convert_optionst::race_observations: then observations are not
-  /// checked as incomplete (go_race_check.cpp).
-  const bool race_observe_any;
   /// See go_convert_optionst::data_race_check.
   const bool data_race_check;
   messaget log;
@@ -503,16 +490,12 @@ private:
   exprt string_constant(const std::string &bytes, const source_locationt &);
   /// Code copying \p count elements from \p source to \p dest (pointers
   /// to elements; the ranges may overlap), appended to \p dest_code.
-  /// With \p race_ranges, the data-race check sees accesses of the copied
-  /// elements (range markers); without, of the whole objects (as for the
-  /// entries of maps, which are accesses of the map's header).
   void copy_elements(
     const exprt &dest,
     const exprt &source,
     const exprt &count,
     const source_locationt &location,
-    code_blockt &dest_code,
-    bool race_ranges = true);
+    code_blockt &dest_code);
   /// A new array of \p count elements of type \p element, zeroed if
   /// \p zero; the result points to its first element.
   exprt allocate_elements(
@@ -945,23 +928,12 @@ private:
     bool write,
     const source_locationt &location,
     code_blockt &dest);
-  /// A call of the generated function \p id (go::$race_read,
-  /// go::$race_write or go::$race_observe, with empty bodies) with
-  /// \p pointer: an access of *pointer for the instrumentation of
-  /// go_race_check.cpp (--go-race-check-shadow-memory), or goto-symex's
-  /// annotation of a plain access with --data-race-check (which
-  /// --go-race-check implies); nothing without either.
+  /// With --data-race-check: goto-symex's annotation of a plain access of
+  /// *pointer (__CPROVER_race_read, or with \p write __CPROVER_race_write);
+  /// nothing otherwise.
   void race_marker(
-    const irep_idt &id,
+    bool write,
     const exprt &pointer,
-    const source_locationt &location,
-    code_blockt &dest);
-  /// As race_marker, for an access of the \p size bytes at \p pointer
-  /// (go::$race_read_range or go::$race_write_range).
-  void race_range_marker(
-    const irep_idt &id,
-    const exprt &pointer,
-    const exprt &size,
     const source_locationt &location,
     code_blockt &dest);
   void convert_chan_range(

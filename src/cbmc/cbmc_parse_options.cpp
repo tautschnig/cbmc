@@ -35,7 +35,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <ansi-c/goto-conversion/link_to_library.h>
 #include <assembler/remove_asm.h>
 #include <cpp/cprover_library.h>
-#include <go/go_race_check.h>
+#include <go/go_model_accesses.h>
 #include <goto-checker/all_properties_verifier.h>
 #include <goto-checker/all_properties_verifier_with_fault_localization.h>
 #include <goto-checker/all_properties_verifier_with_trace_storage.h>
@@ -292,17 +292,9 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-no-deadlock-check", true);
   if(cmdline.isset("go-keep-unreachable"))
     options.set_option("go-keep-unreachable", true);
-  // The data-race check of the memory model (--data-race-check), or the
-  // instrumentation with shadow memory (option go-race-check).
+  // the data-race check of the memory model (--data-race-check)
   if(cmdline.isset("go-race-check"))
     options.set_option("data-race-check", true);
-  if(cmdline.isset("go-race-check-shadow-memory"))
-    options.set_option("go-race-check", true);
-  if(cmdline.isset("go-race-observations"))
-  {
-    options.set_option("go-race-check", true);
-    options.set_option("go-race-observations", true);
-  }
   if(cmdline.isset("go-map-index"))
     options.set_option("go-map-index", true);
   if(cmdline.isset("go-no-regexp-dfa"))
@@ -1159,10 +1151,9 @@ bool cbmc_parse_optionst::process_goto_program(
     nondet_static(goto_model);
   }
 
-  // Go data races (opt-in, see doc/architectural/go-data-races.md)
-  if(options.get_bool_option("go-race-check"))
-    go_race_check(goto_model, log.get_message_handler());
-  else if(options.get_bool_option("data-race-check"))
+  // the accesses of Go's models of sync and sync/atomic for the data-race
+  // check of the memory model (see doc/architectural/go-data-races.md)
+  if(options.get_bool_option("data-race-check"))
     go_mark_model_accesses(goto_model);
 
   // add failed symbols
@@ -1342,15 +1333,6 @@ void cbmc_parse_optionst::help()
     " {y--go-race-check} \t report data races (Go memory model): a property"
     " per pair of accesses that fails if they may race (the same as"
     " {y--data-race-check})\n"
-    " {y--go-race-check-shadow-memory} \t report data races by"
-    " instrumenting the program with shadow memory (slower): a property per"
-    " access\n"
-    " {y--go-race-observations} \t with {y--go-race-check-shadow-memory}"
-    " (implied):"
-    " observations that do not synchronise (len of a channel, a select's"
-    " default case, a failing TryLock) have results independent of the"
-    " state they observe, which finds the races they order but may report"
-    " spurious failures and races\n"
     " {y--go-map-index} \t (experimental) find the entries of maps with"
     " integer or boolean keys through an array indexed by the key, rather"
     " than a search\n"

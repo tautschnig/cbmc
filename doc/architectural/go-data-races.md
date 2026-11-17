@@ -4,7 +4,11 @@ Status: implemented, opt-in (`--go-race-check`). Sections 1 to 7 are the
 original design; sections 8 to 15 record the implementation with shadow
 memory and its evaluation against Go's runtime/race tests; section 16 the
 check in the memory model, which `--go-race-check` uses since
-`9d64406da7` (the instrumentation is `--go-race-check-shadow-memory`).
+`9d64406da7`. The instrumentation with shadow memory
+(`--go-race-check-shadow-memory`, `--go-race-observations`,
+`src/go/go_race_check.cpp`) was removed after run MM10: the memory
+model's check found every race it found, faster; sections 1 to 15 remain
+as the record of its design and measurements.
 
 ## 1. What must be reported
 
@@ -742,8 +746,8 @@ Status: committed (`46ad19bdbe`, `388f8c6a32`, `dd9a25c2d6`,
 `2511dcd19c`, `d1af672391`, `9d64406da7` for the gaps below, and
 `004eb4fb75`, `30acb7dead`, `215a1d4a18`, `2436e981e0` for those after
 MM7, `c964569fec` for arrays of structs); `--go-race-check` uses it
-since `9d64406da7`, and the instrumentation of sections 1 to 15 remains
-as `--go-race-check-shadow-memory`.
+since `9d64406da7`, and the instrumentation of sections 1 to 15 was
+removed after MM10.
 
 **Encoding.** The memory model orders all events of the equation by
 clocks. For each event, a fresh symbol holds the clock of the last

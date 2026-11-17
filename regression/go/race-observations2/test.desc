@@ -10,4 +10,5 @@ main.go
 --
 ^warning: ignoring
 --
-With --go-race-check alone, observations return the observed state.
+With --go-race-check, observations return the observed state (they only do
+not synchronise).

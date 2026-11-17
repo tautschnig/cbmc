@@ -93,11 +93,9 @@ protected:
   std::string go_compiler;
   /// Whether deadlocks are reported (not with --go-no-deadlock-check).
   bool deadlock_check = true;
-  bool race_check = false;
+  /// Whether the memory model checks for data races (--data-race-check,
+  /// which --go-race-check implies).
   bool data_race_check = false;
-  /// Whether observations that do not synchronise have arbitrary results
-  /// (--go-race-observations).
-  bool race_observations = false;
   /// Whether the helper keeps the functions of imported packages that the
   /// program cannot reach (--go-keep-unreachable; it prunes them otherwise).
   bool keep_unreachable = false;
