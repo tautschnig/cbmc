@@ -1,0 +1,16 @@
+CORE
+main.go
+--go-race-check --unwind 4
+^\[go::main\.main\.data-race\.\d+\] line 16 data race on .*\.\.y with the read in go::main\.main\$lit1 line 13: FAILURE$
+^\[go::main\.main\$lit1\.data-race\.\d+\] line 13 data race on .*\.\.y with the write in go::main\.main line 16: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A map of structs with a [1000]*int member races between an insert and a
+write of the member. Field sensitivity divides the map's array of values by
+member, so the array theory represents the [1000]*int members; as whole
+structs, each element cost 64,064 bits, and the formula had 16 million
+variables.

@@ -1,0 +1,14 @@
+CORE
+main.go
+--go-race-check --unwind 4
+^\[go::main\.main\.data-race\.\d+\] line 19 data race on .*\.\.x with the write in go::main\.main\$lit1 line 16: FAILURE$
+^\[go::main\.main\$lit1\.data-race\.\d+\] line 16 data race on .*\.\.x with the (read|write) in go::main\.main line 19: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+line 20 data race
+--
+The goroutines write the same member of an element of a slice of symbolic
+length (field sensitivity divides it by member), and the read of the other
+member does not race.

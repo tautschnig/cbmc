@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-race-check --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+data race .*: FAILURE$
+--
+The goroutines write different members of the same element of a slice of
+symbolic length, which field sensitivity divides by member: different
+memory locations (GoMem), no race.
