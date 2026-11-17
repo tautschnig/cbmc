@@ -19,6 +19,9 @@ Author: Michael Tautschnig
 
 #include "goto_symex_can_forward_propagate.h"
 
+#include <algorithm>
+#include <unordered_set>
+
 /// Try to evaluate a simple pointer comparison.
 /// \param operation: ID_equal or ID_not_equal
 /// \param symbol_expr: The symbol expression in the condition
@@ -162,9 +165,12 @@ simplify_expr_with_value_sett::simplify_inequality_pointer_object(
   PRECONDITION(expr.id() == ID_equal || expr.id() == ID_notequal);
   PRECONDITION(expr.is_boolean());
 
+  // (hash sets: ordering the objects compares them, types included, which
+  // dominated symbolic execution when value sets are large)
+  using objectst = std::unordered_set<exprt, irep_hash>;
   auto collect_objects = [this](const exprt &pointer)
   {
-    std::set<exprt> objects;
+    objectst objects;
     if(auto address_of = expr_try_dynamic_cast<address_of_exprt>(pointer))
     {
       objects.insert(
@@ -209,14 +215,16 @@ simplify_expr_with_value_sett::simplify_inequality_pointer_object(
                                  : changed(static_cast<exprt>(false_exprt{}));
   }
 
-  std::list<exprt> intersection;
-  std::set_intersection(
-    lhs_objects.begin(),
-    lhs_objects.end(),
-    rhs_objects.begin(),
-    rhs_objects.end(),
-    std::back_inserter(intersection));
-  if(!lhs_objects.empty() && !rhs_objects.empty() && intersection.empty())
+  const objectst &smaller =
+    lhs_objects.size() <= rhs_objects.size() ? lhs_objects : rhs_objects;
+  const objectst &larger =
+    lhs_objects.size() <= rhs_objects.size() ? rhs_objects : lhs_objects;
+  if(
+    !smaller.empty() &&
+    std::none_of(
+      smaller.begin(),
+      smaller.end(),
+      [&larger](const exprt &object) { return larger.count(object) != 0; }))
   {
     // all pointed-to objects on the left-hand side are different from any of
     // the pointed-to objects on the right-hand side
