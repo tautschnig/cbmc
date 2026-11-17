@@ -318,8 +318,11 @@ bool go_languaget::generate_support_functions(
 
   // Go1.27 §Program_execution: "Program execution begins by initializing
   // the program and then invoking the function main in package main."
+  // The program (go::$main), called by __CPROVER__start after the
+  // initialisation of static-lifetime variables: the harness of CBMC's
+  // contracts (--enforce-contract, --replace-call-with-contract), as it
+  // has no parameters.
   code_blockt body;
-  body.add(call(symbol_table.lookup_ref(INITIALIZE_FUNCTION), {}));
   body.add(call(*init, {}));
 
   // With --function, call that function with arbitrary arguments instead
@@ -357,9 +360,23 @@ bool go_languaget::generate_support_functions(
   if(const symbolt *check = symbol_table.lookup("go::$check_panics"))
     body.add(call(*check, {}));
 
+  const irep_idt main_id = "go::$main";
+  if(!symbol_table.has_symbol(main_id))
+  {
+    symbolt program{main_id, code_typet{{}, empty_typet{}}, "go"};
+    program.base_name = "$main";
+    program.pretty_name = "$main";
+    program.module = package;
+    symbol_table.add(program);
+  }
+  symbol_table.get_writeable_ref(main_id).value = std::move(body);
+
+  code_blockt start_body;
+  start_body.add(call(symbol_table.lookup_ref(INITIALIZE_FUNCTION), {}));
+  start_body.add(call(symbol_table.lookup_ref(main_id), {}));
   symbolt start{start_id, code_typet{{}, empty_typet{}}, "go"};
   start.base_name = start_id;
-  start.value = std::move(body);
+  start.value = std::move(start_body);
   symbol_table.add(start);
   return false;
 }
