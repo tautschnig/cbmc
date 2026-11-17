@@ -1,0 +1,13 @@
+CORE
+main.go
+
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 9 Gobra assertion y > x: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 10 Gobra assertion y > 2 ==> x > 1: SUCCESS$
+^\[go::main\.main\.assertion\.3\] line 12 Gobra assertion z == 2\*x: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+//@ assert e before a statement is an assertion (cprover.Assert).

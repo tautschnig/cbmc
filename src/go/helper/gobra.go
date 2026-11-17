@@ -254,6 +254,45 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.BlockStmt:
+			// //@ assert e before a statement: cprover.Assert(e, ...)
+			var list []ast.Stmt
+			for _, stmt := range x.List {
+				for _, group := range cmap[stmt] {
+					if !isGobraComment(group) || group.End() > stmt.Pos() {
+						continue
+					}
+					clauses := gobraClauses(fset, group)
+					asserts := len(clauses) > 0
+					for _, c := range clauses {
+						asserts = asserts && c.keyword == "assert"
+					}
+					if !asserts {
+						continue
+					}
+					used[group] = true
+					for _, c := range clauses {
+						text, err := gobraExpr(c.text, cprover())
+						var e ast.Expr
+						if err == nil {
+							e, err = parseAt(fset, text, c.pos)
+						}
+						if err != nil {
+							errs = append(errs, fmt.Errorf("%s: %v", c.pos, err))
+							continue
+						}
+						call := cproverCall(cprover(), "Assert", e, c.at)
+						call.(*ast.ExprStmt).X.(*ast.CallExpr).Args = append(
+							call.(*ast.ExprStmt).X.(*ast.CallExpr).Args,
+							&ast.BasicLit{ValuePos: c.at, Kind: token.STRING,
+								Value: fmt.Sprintf("%q", "Gobra assertion "+
+									strings.TrimSpace(c.text))})
+						list = append(list, call)
+					}
+				}
+				list = append(list, stmt)
+			}
+			x.List = list
 		case *ast.FuncDecl:
 			if x.Doc == nil || !isGobraComment(x.Doc) {
 				return true
@@ -298,9 +337,13 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 		if used[group] || !isGobraComment(group) {
 			continue
 		}
-		errs = append(errs, fmt.Errorf("%s: this Gobra annotation (other "+
-			"than a function's or a loop's specification) is not supported "+
-			"yet", fset.Position(group.Pos())))
+		keyword := ""
+		if clauses := gobraClauses(fset, group); len(clauses) > 0 {
+			keyword = clauses[0].keyword
+		}
+		errs = append(errs, fmt.Errorf("%s: the Gobra annotation %q (other "+
+			"than a function's or a loop's specification, or an assertion) "+
+			"is not supported yet", fset.Position(group.Pos()), keyword))
 	}
 	if addedImport {
 		spec := &ast.ImportSpec{Path: &ast.BasicLit{Kind: token.STRING,
