@@ -7,6 +7,7 @@ SRC = auto_objects.cpp \
       goto_symex_state.cpp \
       memory_model.cpp \
       memory_model_pso.cpp \
+      memory_model_eog.cpp \
       memory_model_sc.cpp \
       memory_model_tso.cpp \
       partial_order_concurrency.cpp \

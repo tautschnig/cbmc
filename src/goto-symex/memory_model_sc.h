@@ -16,6 +16,7 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 
 #include <set>
 #include <tuple>
+#include <vector>
 
 class memory_model_sct:public memory_model_baset
 {
@@ -30,7 +31,31 @@ public:
   std::size_t
   refine_from_read(decision_proceduret &decision_procedure) override;
 
+  /// The result of check_event_order_graph.
+  struct eog_checkt
+  {
+    /// whether orders derived from the graph form a cycle: no
+    /// interleaving has the read-from choices of the model
+    bool infeasible = false;
+    std::size_t nodes = 0;
+    std::size_t edges = 0;
+    std::size_t derived = 0;
+    std::size_t rounds = 0;
+    double seconds = 0;
+  };
+
+  /// Build the event order graph of the model of \p decision_procedure
+  /// (whose last result was satisfiable): the executed events, ordered by
+  /// program order (with spawns and final atomic sections) and the
+  /// read-from choices of the model; derive orders until a fixpoint (see
+  /// memory_model_eog.cpp).
+  eog_checkt check_event_order_graph(decision_proceduret &decision_procedure);
+
 protected:
+  /// The spawn events of the equation, in its order: the nth spawns thread
+  /// n (see thread_spawn).
+  std::vector<event_it> spawns;
+
   /// The from-read constraints added by refine_from_read: (read, the write
   /// it reads from, the other write).
   std::set<std::tuple<event_it, event_it, event_it>> refined_from_read;

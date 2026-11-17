@@ -17,6 +17,8 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 #include <solvers/decision_procedure.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <iostream>
 #include <iterator>
 #include <vector>
 
@@ -28,14 +30,28 @@ operator()(symex_target_equationt &equation, message_handlert &message_handler)
 
   build_event_lists(equation, message_handler);
   build_clock_type();
+  for(auto e = equation.SSA_steps.begin(); e != equation.SSA_steps.end(); ++e)
+  {
+    if(e->is_spawn())
+      spawns.push_back(e);
+  }
 
   read_from(equation);
+  if(getenv("A1_DROP") != nullptr)
+  {
+    if(data_race_check)
+      data_races(equation);
+    return;
+  }
   write_serialization_external(equation);
   program_order(equation);
   final_state_order(equation, AX_PROPAGATION);
   if(data_race_check)
     data_races(equation);
-  if(!lazy_from_read)
+  // Spike A1: A1_EAGER_FR keeps the from-read constraints with
+  // --refine-concurrency (so that each model is one of the complete
+  // encoding), A1_DROP leaves out the scheduling constraint.
+  if(!lazy_from_read || getenv("A1_EAGER_FR") != nullptr)
     from_read(equation);
 }
 
@@ -385,6 +401,15 @@ void memory_model_sct::from_read(symex_target_equationt &equation)
 std::size_t
 memory_model_sct::refine_from_read(decision_proceduret &decision_procedure)
 {
+  if(getenv("A1_EOG") != nullptr)
+  {
+    const eog_checkt eog = check_event_order_graph(decision_procedure);
+    std::cerr << "A1 EOG " << (eog.infeasible ? "infeasible" : "not-sure")
+              << " nodes " << eog.nodes << " edges " << eog.edges << " derived "
+              << eog.derived << " rounds " << eog.rounds << " seconds "
+              << eog.seconds << '\n';
+  }
+
   // The value of a Boolean expression in the model; an expression that is
   // not (or not entirely) in the formula may hold.
   const auto value = [&](const exprt &expr) -> std::optional<bool>

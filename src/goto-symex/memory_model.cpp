@@ -19,6 +19,7 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 #include <util/std_expr.h>
 #include <util/symbol.h>
 
+#include <cstdlib>
 #include <set>
 #include <tuple>
 #include <vector>
@@ -115,7 +116,7 @@ symbol_exprt memory_model_baset::register_read_from_choice_symbol(
     is_rfi ? "rfi" : "rf",
     r->source);
 
-  if(!is_rfi)
+  if(!is_rfi && getenv("A1_DROP") == nullptr)
   {
     // if r reads from w, then w must have happened before r
     equation.constraint(implies_exprt{s, before(w, r)}, "rf-order", r->source);
