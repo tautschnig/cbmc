@@ -18,10 +18,12 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/unicode.h>
 #include <util/version.h>
 
+#include <goto-programs/ensure_one_backedge_per_target.h>
 #include <goto-programs/initialize_goto_model.h>
 #include <goto-programs/loop_ids.h>
 #include <goto-programs/process_goto_program.h>
 #include <goto-programs/read_goto_binary.h>
+#include <goto-programs/remove_function_pointers.h>
 #include <goto-programs/remove_skip.h>
 #include <goto-programs/set_properties.h>
 #include <goto-programs/show_goto_functions.h>
@@ -49,6 +51,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-checker/single_path_symex_only_checker.h>
 #include <goto-checker/stop_on_fail_verifier.h>
 #include <goto-checker/stop_on_fail_verifier_with_fault_localization.h>
+#include <goto-instrument/contracts/dynamic-frames/dfcc_is_cprover_symbol.h>
 #include <goto-instrument/cover.h>
 #include <goto-instrument/full_slicer.h>
 #include <goto-instrument/nondet_static.h>
@@ -292,6 +295,20 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-no-deadlock-check", true);
   if(cmdline.isset("go-keep-unreachable"))
     options.set_option("go-keep-unreachable", true);
+  // CBMC's contracts (DFCC), as goto-instrument's --dfcc, for programs
+  // that goto-instrument cannot read, such as Go programs. Without --dfcc,
+  // the harness is the program (for Go: go::$main).
+  if(
+    cmdline.isset(FLAG_DFCC) || cmdline.isset(FLAG_ENFORCE_CONTRACT) ||
+    cmdline.isset(FLAG_REPLACE_CALL))
+  {
+    options.set_option(FLAG_DFCC, cmdline.get_value(FLAG_DFCC));
+    options.set_option(
+      FLAG_ENFORCE_CONTRACT, cmdline.get_values(FLAG_ENFORCE_CONTRACT));
+    options.set_option(
+      FLAG_REPLACE_CALL, cmdline.get_values(FLAG_REPLACE_CALL));
+  }
+
   // the data-race check of the memory model (--data-race-check)
   if(cmdline.isset("go-race-check"))
     options.set_option("data-race-check", true);
@@ -1111,6 +1128,72 @@ void cbmc_parse_optionst::preprocessing(const optionst &options)
     log.error() << "PREPROCESSING ERROR" << messaget::eom;
 }
 
+/// CBMC's contracts (DFCC, as goto-instrument's --dfcc): check the contract
+/// of the function of --enforce-contract, and replace the calls of those of
+/// --replace-call-with-contract by their contracts.
+/// \return true on error
+static bool
+apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
+{
+  irep_idt harness = options.get_option(FLAG_DFCC);
+  if(goto_model.symbol_table.has_symbol("go::$main"))
+  {
+    // The harness of a Go program is the program (go::$main, which
+    // __CPROVER__start calls after the initialisation of static-lifetime
+    // variables).
+    if(harness.empty())
+      harness = "go::$main";
+    // It starts in the initial state of the program: DFCC must not make
+    // Go's static-lifetime variables (including the state of the runtime
+    // and of the models of the standard library) arbitrary.
+    for(auto it = goto_model.symbol_table.begin();
+        it != goto_model.symbol_table.end();
+        ++it)
+    {
+      if(it->second.mode == "go" && it->second.is_static_lifetime)
+      {
+        it.get_writeable_symbol().value.set(
+          ID_C_no_nondet_initialization, true);
+      }
+    }
+    // The panic state of the goroutine is the runtime's: the implicit
+    // clauses of each contract (no panic on entry or on return) cover it.
+    for(const char *ghost :
+        {"go::$panicking",
+         "go::$panic_value",
+         "go::$panic_site",
+         "go::$defer_token"})
+    {
+      dfcc_add_ghost_static_symbol(ghost);
+    }
+  }
+  if(harness.empty())
+  {
+    log.error() << "--" FLAG_DFCC " is required for this program"
+                << messaget::eom;
+    return true;
+  }
+
+  // as goto-instrument does before dfcc
+  remove_function_pointers(log.get_message_handler(), goto_model, false);
+  ensure_one_backedge_per_target(goto_model);
+
+  const auto &to_enforce = options.get_list_option(FLAG_ENFORCE_CONTRACT);
+  const auto &replace = options.get_list_option(FLAG_REPLACE_CALL);
+  dfcc(
+    options,
+    goto_model,
+    harness,
+    to_enforce.empty() ? std::optional<irep_idt>{}
+                       : std::optional<irep_idt>{to_enforce.front()},
+    false,
+    std::set<irep_idt>{replace.begin(), replace.end()},
+    loop_contract_configt{},
+    {},
+    log.get_message_handler());
+  return false;
+}
+
 bool cbmc_parse_optionst::process_goto_program(
   goto_modelt &goto_model,
   const optionst &options,
@@ -1136,6 +1219,9 @@ bool cbmc_parse_optionst::process_goto_program(
     link_to_library(
       goto_model, log.get_message_handler(), cprover_c_library_factory);
   }
+
+  if(options.is_set(FLAG_DFCC) && apply_contracts(goto_model, options, log))
+    return true;
 
   // Common removal of types and complex constructs
   if(::process_goto_program(goto_model, options, log))

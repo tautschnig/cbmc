@@ -23,6 +23,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <ansi-c/ansi_c_language.h>
 #include <ansi-c/goto-conversion/goto_check_c.h>
 #include <goto-checker/bmc_util.h>
+#include <goto-instrument/contracts/contracts.h>
+#include <goto-instrument/contracts/dynamic-frames/dfcc.h>
 #include <goto-instrument/cover.h>
 #include <json/json_interface.h>
 #include <langapi/language.h>
@@ -95,6 +97,7 @@ class optionst;
   "(python-strict)" \
   "(go-compiler):(go-no-deadlock-check)(go-keep-unreachable)(go-race-check)" \
   "(go-map-index)(go-no-regexp-dfa)" \
+  OPT_DFCC "(" FLAG_ENFORCE_CONTRACT "):(" FLAG_REPLACE_CALL "):" \
   "(claim):(show-claims)(floatbv)(all-claims)(all-properties)" // legacy, and will eventually disappear // NOLINT(whitespace/line_length)
 // clang-format on
 
