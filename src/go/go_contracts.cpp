@@ -197,3 +197,36 @@ irept go_convertert::convert_contract(
   list.erase(list.begin(), list.begin() + clauses);
   return rest;
 }
+
+void go_convertert::convert_havoc_globals()
+{
+  state = function_statet{};
+  state.function_id = "go::$havoc_globals";
+  code_blockt body;
+  for(const irep_idt &id : program_package_vars)
+  {
+    const symbolt &symbol = ns.lookup(id);
+    // An arbitrary value of a type with references is one of a shape (see
+    // nondet_value: new objects, not shared), not any value: such
+    // variables keep their values, which the check then covers only.
+    if(contains_reference(symbol.type, ns, false))
+    {
+      log.warning().source_location = symbol.location;
+      log.warning() << "Go front-end: --enforce-contract checks the contract "
+                       "only with the value after initialisation of "
+                    << symbol.display_name()
+                    << ", which has references (pointers, slices, maps, ...)"
+                    << messaget::eom;
+      continue;
+    }
+    const exprt value = nondet_value(symbol.type, symbol.location, body);
+    if(dropped(value))
+      continue;
+    code_frontend_assignt assign{symbol.symbol_expr(), value};
+    assign.add_source_location() = symbol.location;
+    body.add(std::move(assign));
+  }
+  end_generated_function(body, empty_typet{});
+  declare_generated(symbol_table, "go::$havoc_globals", {}, empty_typet{});
+  symbol_table.get_writeable_ref("go::$havoc_globals").value = std::move(body);
+}

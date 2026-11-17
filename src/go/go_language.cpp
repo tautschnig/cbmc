@@ -45,6 +45,7 @@ void go_languaget::set_language_options(
   go_compiler = options.get_option("go-compiler");
   deadlock_check = !options.get_bool_option("go-no-deadlock-check");
   data_race_check = options.get_bool_option("data-race-check");
+  enforce_contract = !options.get_list_option("enforce-contract").empty();
   keep_unreachable = options.get_bool_option("go-keep-unreachable");
   map_index = options.get_bool_option("go-map-index");
   regexp_dfa = !options.get_bool_option("go-no-regexp-dfa");
@@ -271,6 +272,7 @@ bool go_languaget::typecheck(
   options.entry_function = function_entry_point;
   options.deadlock_check = deadlock_check;
   options.data_race_check = data_race_check;
+  options.enforce_contract = enforce_contract;
   go_type_convertert::map_index = map_index;
   go_type_convertert::race_ghost = data_race_check;
   return go_convertert{symbol_table, parse_tree, options, message_handler}();
@@ -324,6 +326,8 @@ bool go_languaget::generate_support_functions(
   // has no parameters.
   code_blockt body;
   body.add(call(*init, {}));
+  if(const symbolt *havoc = symbol_table.lookup("go::$havoc_globals"))
+    body.add(call(*havoc, {}));
 
   // With --function, call that function with arbitrary arguments instead
   // of main.main.

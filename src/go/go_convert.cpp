@@ -41,6 +41,7 @@ go_convertert::go_convertert(
     entry_function(options.entry_function),
     deadlock_check(options.deadlock_check),
     data_race_check(options.data_race_check),
+    enforce_contract(options.enforce_contract),
     log(message_handler),
     ns(symbol_table),
     type_converter(parse_tree, symbol_table)
@@ -369,6 +370,8 @@ void go_convertert::declare_package_var(
   CHECK_RETURN(zero.has_value());
   symbol.value = *zero;
   add_symbol(symbol);
+  if(!has_prefix(object.get_string("pkg"), "cprover"))
+    program_package_vars.push_back(symbol_id(object_id));
 }
 
 void go_convertert::unsupported_declaration(
@@ -1412,6 +1415,8 @@ bool go_convertert::operator()()
     convert_package_init(package, init_functions[package.path]);
   convert_program_init();
   convert_entry();
+  if(enforce_contract)
+    convert_havoc_globals();
   finish_nondet_interfaces();
   finish_reflect();
   finish_errors_as();

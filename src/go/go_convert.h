@@ -88,6 +88,10 @@ struct go_convert_optionst
   /// which --go-race-check implies): race_marker then emits goto-symex's
   /// annotations of plain accesses.
   bool data_race_check = false;
+  /// Whether a contract is checked (--enforce-contract): the package
+  /// variables are then made arbitrary after initialisation (see
+  /// convert_havoc_globals).
+  bool enforce_contract = false;
 };
 
 /// Converts one Go package.
@@ -135,6 +139,14 @@ private:
   const bool deadlock_check;
   /// See go_convert_optionst::data_race_check.
   const bool data_race_check;
+  const bool enforce_contract;
+  /// The package variables of the program's packages (not of the models or
+  /// of the runtime), in declaration order.
+  std::vector<irep_idt> program_package_vars;
+  /// With --enforce-contract, go::$havoc_globals: make the package
+  /// variables arbitrary, after package initialisation (go::$main calls
+  /// it), so that the contract is checked whatever their values.
+  void convert_havoc_globals();
   messaget log;
   namespacet ns;
   go_type_convertert type_converter;

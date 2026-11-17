@@ -1,0 +1,14 @@
+CORE
+main.go
+--enforce-contract go::main.add
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.add\.postcondition\.1\] line 9 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --enforce-contract, package variables (without references) are
+arbitrary after package initialisation: the contract must hold whatever
+their values, as calls replaced by the contract may happen in any state.
+total == n holds only if total was 0.

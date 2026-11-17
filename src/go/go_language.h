@@ -96,6 +96,7 @@ protected:
   /// Whether the memory model checks for data races (--data-race-check,
   /// which --go-race-check implies).
   bool data_race_check = false;
+  bool enforce_contract = false;
   /// Whether the helper keeps the functions of imported packages that the
   /// program cannot reach (--go-keep-unreachable; it prunes them otherwise).
   bool keep_unreachable = false;
