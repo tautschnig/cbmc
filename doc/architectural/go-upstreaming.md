@@ -105,6 +105,7 @@ Nested arrays and byte operators:
 | `004eb4fb75` | Array theory: nested arrays get constraints of their own | yes (fixes a false failure of upstream, `regression/cbmc/Array_UF24`) |
 | `30acb7dead` | Array theory: an element of an array literal at a constant index is its operand | yes |
 | `215a1d4a18` | --arrays-uf auto: nested arrays of more than 1,024 bits use the array theory | no (`5182a8a177`) |
+| `c964569fec` | goto-symex: divide arrays of structs by member | no (the field-sensitivity changes of this branch: `34ce0a3bf3`, `388f8c6a32`, `80f9d48e30`) |
 
 Symex, sequential:
 

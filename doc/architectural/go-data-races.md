@@ -741,7 +741,7 @@ Status: committed (`46ad19bdbe`, `388f8c6a32`, `dd9a25c2d6`,
 `e51cdae5c9`, then `80f9d48e30`, `ce9e639b74`, `92b1a92479`,
 `2511dcd19c`, `d1af672391`, `9d64406da7` for the gaps below, and
 `004eb4fb75`, `30acb7dead`, `215a1d4a18`, `2436e981e0` for those after
-MM7); `--go-race-check` uses it
+MM7, `c964569fec` for arrays of structs); `--go-race-check` uses it
 since `9d64406da7`, and the instrumentation of sections 1 to 15 remains
 as `--go-race-check-shadow-memory`.
 
@@ -878,13 +878,34 @@ change from error to race, and the 336 others with the same verdict take
 Against K17 (the instrumentation), the 320 harnesses with the same
 verdict and no timeout take 940 s instead of 6,113 s.
 
-**Still open.** `TestRaceMapBigValInsert` (a map of structs with a
-`[1000]*int` member) times out: its formula has 16 million variables and
-49 million clauses, and MiniSat's preprocessing takes most of the 600 s
-(backward subsumption); with `--no-sat-preprocessor` it finds the race in
-58 s. Objects are named as symex names them
+**Arrays of structs.** `TestRaceMapBigValInsert` (a map of structs with a
+`[1000]*int` member) timed out after MM9: its formula had 16 million
+variables and 49 million clauses. The map's values are an array of
+structs of symbolic size, which field sensitivity left whole, so the
+array theory's elements were whole structs, as bit vectors: each element
+that an equality or update relates cost its 64,064 bits (about 250 such
+elements). Field sensitivity now divides such an array by member
+(`c964569fec`): each member has an array of its own (`array..m`, element
+i being member m of element i), `array[i].m` is `array..m[i]`, and an
+assignment to the array assigns each member's array, including the byte
+updates of whole elements that `copy` and `append` make. The
+`[1000]*int` members are then a nested array that the theory represents,
+and the harness has 224,000 variables and finds its race in 1 s. As Go's
+memory locations are struct fields, accesses of different members are of
+different objects (`regression/go/race-struct-members1`, `2`).
+
+Run MM10 (`b0b679ac25`'s build, otherwise as MM5): no false race; against
+MM9, `TestRaceMapBigValInsert` changes from timeout to race (2 s), and the
+338 others with the same verdict take 2,579 s instead of 2,487 s (the
+largest differences, up to 24 s on `TestNoRaceSelect5`, are noise: the
+formulas are the same, and a rerun took 247 s on both builds). Verdicts:
+race 219, norace 109, TIMEOUT 2, UNWIND 11, ERROR 0.
+
+**Still open.** Objects are named as symex names them
 (`symex_dynamic::dynamic_object$1..len`), and the trace of a race is the
-trace of the execution, without marking the two accesses.
+trace of the execution, without marking the two accesses. A `memcpy` of a
+whole array of such structs in C goes through a byte array, which costs
+all its bytes (before as after).
 
 **diffblue/cbmc#7483** ("Partial-order concurrency: permit data races",
 unmerged, 2023) also puts the check in the memory model, differently: it
