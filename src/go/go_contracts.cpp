@@ -117,14 +117,23 @@ irept go_convertert::convert_contract(
         state.contract_obligations = &obligations;
         exprt pointer = convert_expr(argument);
         state.contract_obligations = nullptr;
-        if(!obligations.empty())
+        // A target whose evaluation would panic (such as &p.f with p nil)
+        // is none: the target is conditional on the obligations.
+        const auto add_target = [&](exprt target)
         {
-          unsupported(
-            argument,
-            "an argument of cprover.Assigns whose evaluation may panic");
-          failed = true;
-          continue;
-        }
+          if(!obligations.empty())
+          {
+            exprt targets{ID_expression_list};
+            targets.add_to_operands(std::move(target));
+            exprt group{ID_conditional_target_group, empty_typet{}};
+            group.add_to_operands(conjunction(obligations));
+            group.add_to_operands(std::move(targets));
+            target = std::move(group);
+          }
+          lambda_exprt lambda{variables, std::move(target)};
+          lambda.add_source_location() = location_of(argument);
+          contract_type.c_assigns().push_back(std::move(lambda));
+        };
         if(pointer.is_nil())
         {
           failed = true;
@@ -150,14 +159,11 @@ irept go_convertert::convert_contract(
             typecast_exprt{length, size_type()},
             typecast_exprt::conditional_cast(*element_size, size_type())};
           const symbol_exprt object_upto = object_upto_function();
-          side_effect_expr_function_callt target{
+          add_target(side_effect_expr_function_callt{
             object_upto,
             {typecast_exprt{data, pointer_type(empty_typet{})}, size},
             empty_typet{},
-            location_of(argument)};
-          lambda_exprt lambda{variables, std::move(target)};
-          lambda.add_source_location() = location_of(argument);
-          contract_type.c_assigns().push_back(std::move(lambda));
+            location_of(argument)});
           continue;
         }
         if(pointer.type().id() != ID_pointer)
@@ -174,9 +180,7 @@ irept go_convertert::convert_contract(
           failed = true;
           continue;
         }
-        lambda_exprt lambda{variables, dereference_exprt{pointer}};
-        lambda.add_source_location() = location_of(argument);
-        contract_type.c_assigns().push_back(std::move(lambda));
+        add_target(dereference_exprt{pointer});
       }
       continue;
     }

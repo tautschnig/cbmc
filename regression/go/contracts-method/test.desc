@@ -1,0 +1,14 @@
+CORE
+main.go
+--replace-call-with-contract go::main.counter.inc
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.counter\.inc\.precondition\.\d+\] .*: SUCCESS$
+^\[go::main\.main\.assertion\.1\] line \d+ two: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A method's contract replaces its calls, also those through an interface
+(go::$method dispatchers call the method). cprover.Assigns(&c.n) is
+conditional on c != nil, without which &c.n would panic.

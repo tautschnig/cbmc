@@ -1,0 +1,13 @@
+CORE
+main.go
+--enforce-contract go::main.counter.inc
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.counter\.inc\.postcondition\.\d+\] .*: SUCCESS$
+^\[go::main\.counter\.inc\.assigns\.\d+\] .*: SUCCESS$
+^\[go::main\.counter\.inc\.single_top_level_call\.1\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+DFCC checks a contract at a single call: the harness (main) calls inc twice.
