@@ -84,7 +84,13 @@ The SV-COMP measurements use `--64`: with `--32`, the C library's
 headers, `bits/wordsize.h`), so `pthread_create` has no body and no
 thread runs. This also holds for the earlier comparisons of all 802
 tasks (all ILP32), whose 176 `pthread` tasks are therefore not
-meaningful.
+meaningful. With `gcc-multilib` installed, a new baseline of these 176
+tasks (current build, 6 GiB, 120 s, `--unwind 6`): 57 successful, 21
+failed, 60 timeouts, 38 out of memory. Of the 20 results that differ
+from the expected verdict, the misses are bugs beyond the unwinding
+bound, and the false alarms are properties the runner should ignore
+(assertions of the C library's models, such as "must hold lock upon
+unlock", or `reach_error` in a no-overflow task).
 
 **A1. EOG validator, offline (M).** After a SAT result, build the EOG
 from the model (guards and chosen `rf` literals) and derive orders with
