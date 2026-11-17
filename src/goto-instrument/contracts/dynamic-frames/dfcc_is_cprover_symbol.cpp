@@ -148,11 +148,23 @@ bool dfcc_is_cprover_function_symbol(const irep_idt &id)
          has_prefix(str, "__VERIFIER") || has_prefix(str, "nondet");
 }
 
+static std::unordered_set<irep_idt> &ghost_static_symbols()
+{
+  static std::unordered_set<irep_idt> symbols;
+  return symbols;
+}
+
+void dfcc_add_ghost_static_symbol(const irep_idt &id)
+{
+  ghost_static_symbols().insert(id);
+}
+
 bool dfcc_is_cprover_static_symbol(const irep_idt &id)
 {
   std::unordered_set<irep_idt> static_symbols;
   init_static_symbols(static_symbols);
   return static_symbols.find(id) != static_symbols.end() ||
+         ghost_static_symbols().count(id) != 0 ||
          // auto objects from pointer derefs
          has_suffix(id2string(id), "$object") ||
          // going_to variables converted from goto statements
