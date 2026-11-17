@@ -1,0 +1,12 @@
+CORE
+main.go
+--enforce-contract go::main.locked
+^EXIT=6$
+^SIGNAL=0$
+the contract of go::main\.locked is not supported: it may start a thread or synchronise
+--
+^warning: ignoring
+--
+DFCC's write sets are those of the calling thread: contracts of functions
+that start goroutines or synchronise (here, sync.Mutex) are rejected (spike
+B1.6).

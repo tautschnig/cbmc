@@ -1181,6 +1181,55 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
 
   const auto &to_enforce = options.get_list_option(FLAG_ENFORCE_CONTRACT);
   const auto &replace = options.get_list_option(FLAG_REPLACE_CALL);
+
+  // DFCC's write sets are those of the calling thread: the writes of
+  // threads that a function starts, and the effects of synchronisation
+  // (atomic sections: Go's channels, sync and sync/atomic), are not in
+  // them. Contracts are for sequential code only.
+  const auto concurrent = [&goto_model](const irep_idt &root)
+  {
+    std::set<irep_idt> seen{root};
+    std::vector<irep_idt> todo{root};
+    while(!todo.empty())
+    {
+      const irep_idt f = todo.back();
+      todo.pop_back();
+      const auto it = goto_model.goto_functions.function_map.find(f);
+      if(it == goto_model.goto_functions.function_map.end())
+        continue;
+      for(const auto &instruction : it->second.body.instructions)
+      {
+        if(instruction.is_start_thread() || instruction.is_atomic_begin())
+          return std::optional<irep_idt>{f};
+        if(
+          instruction.is_function_call() &&
+          instruction.call_function().id() == ID_symbol)
+        {
+          const irep_idt &callee =
+            to_symbol_expr(instruction.call_function()).identifier();
+          if(seen.insert(callee).second)
+            todo.push_back(callee);
+        }
+      }
+    }
+    return std::optional<irep_idt>{};
+  };
+  std::vector<std::string> with_contracts{to_enforce.begin(), to_enforce.end()};
+  with_contracts.insert(with_contracts.end(), replace.begin(), replace.end());
+  for(const std::string &entry : with_contracts)
+  {
+    // function[/contract]
+    const irep_idt function = entry.substr(0, entry.find('/'));
+    if(const auto where = concurrent(function))
+    {
+      log.error() << "the contract of " << function
+                  << " is not supported: it may start a thread or "
+                     "synchronise (in "
+                  << *where << ")" << messaget::eom;
+      return true;
+    }
+  }
+
   dfcc(
     options,
     goto_model,
