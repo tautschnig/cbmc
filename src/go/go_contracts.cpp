@@ -1,0 +1,184 @@
+/*******************************************************************\
+
+Module: Go front-end: function contracts
+
+Author: Kiro
+
+\*******************************************************************/
+
+/// \file
+/// Function contracts for CBMC's contracts (DFCC): calls of
+/// cprover.Requires and cprover.Ensures as the first statements of a
+/// function become the clauses of the contract symbol `contract::<f>`
+/// that `--enforce-contract` and `--replace-call-with-contract` use.
+
+#include <util/c_types.h>
+#include <util/cprover_prefix.h>
+#include <util/expr_util.h>
+#include <util/mathematical_expr.h>
+#include <util/pointer_expr.h>
+#include <util/std_expr.h>
+#include <util/symbol_table_base.h>
+
+#include "go_convert.h"
+#include "go_parse_tree.h"
+
+/// Whether \p stmt is a call of the cprover function \p name.
+bool go_convertert::is_contract_clause(const irept &stmt, const char *name)
+{
+  if(stmt.id() != "ExprStmt")
+    return false;
+  const irept &call = go_field(stmt, "X");
+  return call.id() == "CallExpr" &&
+         callee_object(call) == std::string{"cprover."} + name;
+}
+
+irept go_convertert::convert_contract(
+  const irep_idt &function,
+  const code_typet &code_type,
+  const irept &signature,
+  const irept &body_node)
+{
+  const auto &statements = go_list(body_node, "List");
+  std::size_t clauses = 0;
+  while(clauses < statements.size() &&
+        (is_contract_clause(statements[clauses], "Requires") ||
+         is_contract_clause(statements[clauses], "Ensures") ||
+         is_contract_clause(statements[clauses], "Assigns")))
+  {
+    ++clauses;
+  }
+  if(clauses == 0)
+    return body_node;
+
+  // The variables of the clauses: the return value (as in the C front-end,
+  // __CPROVER_return_value), then the parameters.
+  binding_exprt::variablest variables;
+  const typet &return_type = code_type.return_type();
+  if(return_type.id() != ID_empty)
+    variables.emplace_back(CPROVER_PREFIX "return_value", return_type);
+  for(const auto &parameter : code_type.parameters())
+    variables.emplace_back(parameter.get_identifier(), parameter.type());
+
+  // Named results denote (the components of) the return value.
+  const auto &results = go_list(signature, "results");
+  for(std::size_t i = 0; i < results.size(); ++i)
+  {
+    const irep_idt &object = results[i].get("obj");
+    if(object.empty() || return_type.id() == ID_empty)
+      continue;
+    const symbol_exprt &value = variables.front();
+    if(results.size() == 1)
+      state.contract_results[object] = value;
+    else
+    {
+      const struct_typet &tuple = to_struct_type(
+        return_type.id() == ID_struct_tag
+          ? ns.follow_tag(to_struct_tag_type(return_type))
+          : return_type);
+      state.contract_results[object] =
+        member_exprt{value, tuple.components()[i]};
+    }
+  }
+
+  code_with_contract_typet contract_type{
+    code_type.parameters(), code_type.return_type()};
+  bool failed = false;
+  for(std::size_t i = 0; i < clauses; ++i)
+  {
+    const irept &call = go_field(statements[i], "X");
+    if(is_contract_clause(statements[i], "Assigns"))
+    {
+      // Assigns(p, q, ...): the function may write *p, *q, ...
+      for(const auto &argument : go_list(call, "Args"))
+      {
+        exprt pointer = convert_expr(argument);
+        if(pointer.is_nil())
+        {
+          failed = true;
+          continue;
+        }
+        if(pointer.type().id() != ID_pointer)
+        {
+          unsupported(
+            argument, "an argument of cprover.Assigns that is not a pointer");
+          failed = true;
+          continue;
+        }
+        if(has_subexpr(pointer, ID_side_effect))
+        {
+          unsupported(argument, "a contract clause with side effects");
+          failed = true;
+          continue;
+        }
+        lambda_exprt lambda{variables, dereference_exprt{pointer}};
+        lambda.add_source_location() = location_of(argument);
+        contract_type.c_assigns().push_back(std::move(lambda));
+      }
+      continue;
+    }
+    const bool is_requires = is_contract_clause(statements[i], "Requires");
+    state.in_postcondition = !is_requires;
+    exprt condition = convert_expr(go_list(call, "Args").front());
+    state.in_postcondition = false;
+    if(condition.is_nil())
+    {
+      failed = true;
+      continue;
+    }
+    if(has_subexpr(condition, ID_side_effect))
+    {
+      unsupported(
+        call,
+        "a contract clause with side effects (such as a dereference, which "
+        "may panic)");
+      failed = true;
+      continue;
+    }
+    if(
+      is_requires && has_subexpr(
+                       condition,
+                       [](const exprt &e)
+                       {
+                         return e.id() == ID_symbol &&
+                                to_symbol_expr(e).get_identifier() ==
+                                  CPROVER_PREFIX "return_value";
+                       }))
+    {
+      unsupported(call, "a result in cprover.Requires");
+      failed = true;
+      continue;
+    }
+    condition = as_condition(condition);
+    lambda_exprt lambda{variables, condition};
+    lambda.add_source_location() = location_of(call);
+    (is_requires ? contract_type.c_requires() : contract_type.c_ensures())
+      .push_back(std::move(lambda));
+  }
+  state.contract_results.clear();
+
+  if(!failed)
+  {
+    // Go1.27 §Handling_panics: a function with a contract is entered
+    // without a panic in progress and must not end with one.
+    lambda_exprt no_panic{variables, not_exprt{panicking()}};
+    no_panic.add_source_location() = location_of(body_node);
+    contract_type.c_requires().push_back(no_panic);
+    contract_type.c_ensures().push_back(no_panic);
+
+    const symbolt &function_symbol = ns.lookup(function);
+    symbolt contract{
+      "contract::" + id2string(function), contract_type, function_symbol.mode};
+    contract.base_name = function_symbol.base_name;
+    contract.pretty_name = function_symbol.pretty_name;
+    contract.is_property = true;
+    contract.module = function_symbol.module;
+    contract.location = function_symbol.location;
+    symbol_table.insert(std::move(contract));
+  }
+
+  irept rest = body_node;
+  auto &list = rest.add("List").get_sub();
+  list.erase(list.begin(), list.begin() + clauses);
+  return rest;
+}

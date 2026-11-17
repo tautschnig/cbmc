@@ -1,0 +1,14 @@
+CORE
+main.go
+--enforce-contract go::main.divmod
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.divmod\.postcondition\.\d+\] .*: SUCCESS$
+^\[go::main\.main\.assertion\.1\] line \d+ rem: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+cprover.Requires and cprover.Ensures at the start of a function are its
+contract (go_contracts.cpp), checked with --enforce-contract; the program
+(go::$main) is the harness. Named results denote the return value.

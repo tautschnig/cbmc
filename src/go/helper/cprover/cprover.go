@@ -29,3 +29,33 @@ func Nondet[T any]() T {
 	var zero T
 	return zero
 }
+
+// Requires states a precondition of the function whose body starts with
+// it (with other calls of Requires and Ensures): CBMC checks it at calls
+// (with --replace-call-with-contract) and assumes it when it checks the
+// function (with --enforce-contract). It must be side-effect free. When
+// run with the Go toolchain, a false cond panics.
+func Requires(cond bool) {
+	if !cond {
+		panic("precondition violated")
+	}
+}
+
+// Ensures states a postcondition of the function whose body starts with
+// it: CBMC checks it when the function returns (with --enforce-contract)
+// and assumes it at calls (with --replace-call-with-contract). Named
+// results denote the values returned; Old(x) the value of x on entry.
+// When run with the Go toolchain, it has no effect.
+func Ensures(cond bool) {}
+
+// Old is, in the argument of Ensures, the value of x on entry to the
+// function. When run with the Go toolchain, it returns x.
+func Old[T any](x T) T {
+	return x
+}
+
+// Assigns states, in the first statements of a function (with Requires
+// and Ensures), the objects that the function may write besides its own
+// variables and the objects it allocates: those that the pointers point
+// to. When run with the Go toolchain, it has no effect.
+func Assigns(pointers ...any) {}

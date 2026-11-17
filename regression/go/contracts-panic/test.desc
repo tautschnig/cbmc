@@ -1,0 +1,13 @@
+CORE
+main.go
+--enforce-contract go::main.div
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.div\.postcondition\.\d+\] line 5 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A function with a contract must not end with a panic: each contract has the
+implicit postcondition that no panic is in progress (here, a division by
+zero).

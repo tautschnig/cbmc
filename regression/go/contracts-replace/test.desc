@@ -1,0 +1,14 @@
+CORE
+main.go
+--replace-call-with-contract go::main.divmod --replace-call-with-contract go::main.bump
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.divmod\.precondition\.\d+\] .*: SUCCESS$
+^\[go::main\.main\.assertion\.1\] line \d+ rem: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ bumped: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The calls are replaced by the contracts: bump's postcondition, with
+cprover.Old, and its assigns clause (a package variable) give counter == 3.

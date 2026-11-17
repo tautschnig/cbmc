@@ -1,0 +1,12 @@
+CORE
+main.go
+--enforce-contract go::main.set
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.set\.assigns\.\d+\] line 8 Check that \*p is assignable: SUCCESS$
+^\[go::main\.set\.assigns\.\d+\] line 9 Check that \*q is assignable: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+cprover.Assigns(p) lets the function write *p, not *q.

@@ -632,6 +632,9 @@ exprt go_convertert::variable(const irept &ident)
         "' as a value");
     return nil_exprt{};
   }
+  const auto result_value = state.contract_results.find(object_id);
+  if(result_value != state.contract_results.end())
+    return result_value->second;
   const auto heap = state.heap_pointers.find(object_id);
   if(heap != state.heap_pointers.end())
   {
@@ -1111,6 +1114,14 @@ void go_convertert::convert_function(
   code_blockt body;
   const irept &signature = parse_tree.type_entry(signature_index);
 
+  // Only functions declared at package level have contracts. The clauses
+  // are converted before parameters move to the heap, so that they denote
+  // the values of the parameters.
+  const irept statements_node =
+    captured.empty() && !state.range_body && !prologue
+      ? convert_contract(function, code_type, signature, body_node)
+      : body_node;
+
   // Function literals reach the variables they capture through their
   // environment, the first parameter (see convert_func_lit).
   if(!captured.empty())
@@ -1177,7 +1188,7 @@ void go_convertert::convert_function(
   code_blockt statements;
   if(prologue)
     prologue(statements);
-  code_blockt converted = convert_block(body_node);
+  code_blockt converted = convert_block(statements_node);
   for(auto &statement : converted.statements())
     statements.add(std::move(statement));
   if(state.range_body)
@@ -3108,6 +3119,18 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(
+    callee == "cprover.Requires" || callee == "cprover.Ensures" ||
+    callee == "cprover.Assigns")
+  {
+    unsupported(
+      call,
+      id2string(callee) +
+        " other than in the first statements of a function declared at "
+        "package level");
+    return true;
+  }
+
   if(callee == "cprover.Assume")
   {
     exprt cond = convert_expr(args[0]);
@@ -3492,6 +3515,21 @@ exprt go_convertert::convert_call(const irept &call)
     callee == "cprover/rt.RegexpReplaceAllFuncDFA")
   {
     return convert_regexp_dfa(call);
+  }
+
+  if(callee == "cprover.Old")
+  {
+    // Old(x) is the value of x on entry (a contract's postcondition).
+    if(!state.in_postcondition)
+    {
+      unsupported(call, "cprover.Old other than in cprover.Ensures");
+      return nil_exprt{};
+    }
+    exprt value = convert_expr(go_list(call, "Args").front());
+    if(value.is_nil())
+      return nil_exprt{};
+    const typet type = value.type();
+    return unary_exprt{ID_old, std::move(value), type};
   }
 
   if(callee == "cprover.Nondet")

@@ -1,0 +1,12 @@
+CORE
+main.go
+
+^EXIT=10$
+^SIGNAL=0$
+cprover\.Ensures other than in the first statements of a function declared at package level is not supported yet
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Clauses after other statements are not part of the contract; they are
+reported, not dropped.

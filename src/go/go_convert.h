@@ -195,6 +195,12 @@ private:
     /// For each heap variable (and each variable a function literal
     /// captures), the pointer to it.
     std::map<irep_idt, exprt> heap_pointers;
+    /// Whether the expression being converted is a postcondition (the
+    /// argument of cprover.Ensures), in which cprover.Old may occur.
+    bool in_postcondition = false;
+    /// In the clauses of a contract, the named results: (components of)
+    /// the return value.
+    std::map<irep_idt, exprt> contract_results;
     std::size_t tmp_counter = 0;
     std::size_t label_counter = 0;
     std::size_t literal_counter = 0;
@@ -330,6 +336,18 @@ private:
     const std::vector<typet> *captured_types = nullptr,
     std::shared_ptr<range_bodyt> range_body = nullptr,
     const std::function<void(code_blockt &)> &prologue = {});
+  /// The contract of \p function (of type \p code_type and Go signature
+  /// \p signature): its body \p body_node starts with calls of
+  /// cprover.Requires and cprover.Ensures, which become the symbol
+  /// `contract::<function>` (see go_contracts.cpp).
+  /// \return \p body_node without those calls
+  irept convert_contract(
+    const irep_idt &function,
+    const code_typet &code_type,
+    const irept &signature,
+    const irept &body_node);
+  /// Whether \p stmt is a call of function \p name of package cprover.
+  bool is_contract_clause(const irept &stmt, const char *name);
   /// Collect the variables in \p body that must live on the heap: those
   /// whose address is taken and those captured by a function literal.
   void scan_heap_variables(const irept &body);
