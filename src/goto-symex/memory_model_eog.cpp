@@ -13,8 +13,12 @@ Author: Kiro
 /// model executes, its edges program order and the read-from choices of
 /// the model. Orders derived with three rules (transitivity, and that no
 /// write of a variable comes between a write and a read that reads from
-/// it) that form a cycle show that no interleaving has these choices.
+/// it) that form a cycle show that no interleaving has these choices. Each
+/// edge records its reason, literals of the formula (guards of events and
+/// read-from choices) under which it holds in every execution; the reason
+/// of a cycle is the union of those of its edges.
 
+#include <util/format_expr.h>
 #include <util/simplify_expr.h>
 
 #include <solvers/decision_procedure.h>
@@ -24,10 +28,15 @@ Author: Kiro
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <queue>
+#include <set>
 
 namespace
 {
-/// A directed graph with the reachability relation of its edges.
+/// A directed graph whose edges have reasons (indices), with the
+/// reachability relation of its edges.
 class order_grapht
 {
 public:
@@ -41,10 +50,26 @@ public:
     return successors.size();
   }
 
-  void add_edge(std::size_t from, std::size_t to)
+  void add_edge(
+    std::size_t from,
+    std::size_t to,
+    std::size_t reason,
+    std::size_t weight)
   {
-    successors[from].push_back(to);
+    successors[from].push_back({to, reason, weight});
     ++edges;
+  }
+
+  /// The nodes on cycles.
+  std::vector<std::size_t> on_cycles() const
+  {
+    std::vector<std::size_t> result;
+    for(std::size_t n = 0; n < size(); ++n)
+    {
+      if(reaches(n, n))
+        result.push_back(n);
+    }
+    return result;
   }
 
   /// Recompute reach from the edges (a search from each node).
@@ -55,7 +80,9 @@ public:
     {
       auto &row = reach[start];
       std::fill(row.begin(), row.end(), 0);
-      stack.assign(successors[start].begin(), successors[start].end());
+      stack.clear();
+      for(const auto &edge : successors[start])
+        stack.push_back(edge.to);
       while(!stack.empty())
       {
         const std::size_t n = stack.back();
@@ -63,10 +90,10 @@ public:
         if(test(row, n))
           continue;
         set(row, n);
-        for(const std::size_t s : successors[n])
+        for(const auto &edge : successors[n])
         {
-          if(!test(row, s))
-            stack.push_back(s);
+          if(!test(row, edge.to))
+            stack.push_back(edge.to);
         }
       }
     }
@@ -78,20 +105,62 @@ public:
     return test(reach[from], to);
   }
 
-  bool has_cycle() const
+  /// The reasons of the edges of a path of one edge or more from \p from to
+  /// \p to, which must exist: one of least weight.
+  std::vector<std::size_t> path(std::size_t from, std::size_t to) const
   {
-    for(std::size_t n = 0; n < size(); ++n)
+    // Dijkstra, from the successors of from
+    std::vector<std::size_t> distance(size(), SIZE_MAX);
+    std::vector<std::pair<std::size_t, std::size_t>> parent(
+      size(), {SIZE_MAX, SIZE_MAX});                    // (node, edge index)
+    using entryt = std::pair<std::size_t, std::size_t>; // (distance, node)
+    std::priority_queue<entryt, std::vector<entryt>, std::greater<entryt>>
+      queue;
+    const auto relax = [&](std::size_t n, std::size_t base)
     {
-      if(reaches(n, n))
-        return true;
+      for(std::size_t i = 0; i < successors[n].size(); ++i)
+      {
+        const auto &edge = successors[n][i];
+        const std::size_t d = base + edge.weight;
+        if(d < distance[edge.to])
+        {
+          distance[edge.to] = d;
+          parent[edge.to] = {n, i};
+          queue.emplace(d, edge.to);
+        }
+      }
+    };
+    relax(from, 0);
+    while(!queue.empty())
+    {
+      const auto [d, n] = queue.top();
+      queue.pop();
+      if(d > distance[n])
+        continue;
+      if(n == to)
+        break;
+      relax(n, d);
     }
-    return false;
+    PRECONDITION(parent[to].first != SIZE_MAX);
+    std::vector<std::size_t> reasons;
+    std::size_t n = to;
+    do
+    {
+      const auto &p = parent[n];
+      reasons.push_back(successors[p.first][p.second].reason);
+      n = p.first;
+    } while(n != from);
+    return reasons;
   }
 
   std::size_t edges = 0;
 
 private:
-  std::vector<std::vector<std::size_t>> successors;
+  struct edget
+  {
+    std::size_t to, reason, weight;
+  };
+  std::vector<std::vector<edget>> successors;
   std::vector<std::vector<uint64_t>> reach;
 
   static std::size_t words(std::size_t n)
@@ -164,17 +233,47 @@ memory_model_sct::eog_checkt memory_model_sct::check_event_order_graph(
     }
   }
   const std::size_t final_node = nodes++;
+  if(getenv("A2_DUMP") != nullptr)
+  {
+    for(const auto &entry : node_of)
+      std::cerr << "node " << entry.second << " thread "
+                << entry.first->source.thread_nr << " #"
+                << numbering[entry.first] << " "
+                << (entry.first->is_shared_read()    ? "R "
+                    : entry.first->is_shared_write() ? "W "
+                                                     : "S ")
+                << format(entry.first->ssa_lhs) << '\n';
+  }
   order_grapht graph{nodes};
 
-  // program order
+  // The reasons of the edges: the literals under which they hold; for an
+  // edge of program order, its events (a path of such edges in a thread
+  // holds if its first and last events are executed).
+  struct reasont
+  {
+    std::vector<exprt> literals;
+    std::optional<std::pair<event_it, event_it>> program_order;
+  };
+  std::vector<reasont> reasons;
+  const auto reason = [&reasons](std::vector<exprt> literals)
+  {
+    reasons.push_back({std::move(literals), {}});
+    return reasons.size() - 1;
+  };
+  const auto po_reason = [&reasons](event_it a, event_it b)
+  {
+    reasons.push_back({{}, std::make_pair(a, b)});
+    return reasons.size() - 1;
+  };
+
+  // program order: two executed events of a thread
   for(const auto &thread : per_thread)
   {
     for(std::size_t i = 1; i < thread.second.size(); ++i)
     {
-      const std::size_t a = node_of[thread.second[i - 1]];
-      const std::size_t b = node_of[thread.second[i]];
-      if(a != b)
-        graph.add_edge(a, b);
+      const event_it a = thread.second[i - 1], b = thread.second[i];
+      if(node_of[a] != node_of[b])
+        graph.add_edge(node_of[a], node_of[b], po_reason(a, b), 2);
     }
   }
   // spawns: the nth spawn of the equation spawns thread n
@@ -186,29 +285,46 @@ memory_model_sct::eog_checkt memory_model_sct::check_event_order_graph(
       spawn != node_of.end() && thread != per_thread.end() &&
       !thread->second.empty())
     {
-      graph.add_edge(spawn->second, node_of[thread->second.front()]);
+      const event_it first = thread->second.front();
+      graph.add_edge(
+        spawn->second,
+        node_of[first],
+        reason({spawns[n]->guard, first->guard}),
+        2);
     }
   }
   // final atomic sections
   for(const auto &entry : node_of)
   {
+    const std::size_t why = reason({entry.first->guard});
     if(is_final(entry.first))
-      graph.add_edge(final_node, entry.second);
+      graph.add_edge(final_node, entry.second, why, 1);
     else
-      graph.add_edge(entry.second, final_node);
+      graph.add_edge(entry.second, final_node, why, 1);
   }
 
-  // read-from
-  std::vector<std::pair<event_it, event_it>> read_from; // (write, read)
+  // read-from: (write, read, the reason (the choice and the read's guard))
+  struct rft
+  {
+    event_it w, r;
+    std::size_t why;
+  };
+  std::vector<rft> read_from;
   for(const auto &choice : choice_symbols)
   {
     const event_it r = choice.first.first;
     const event_it w = choice.first.second;
     if(node_of.count(r) == 0 || !holds(choice.second))
       continue;
-    read_from.emplace_back(w, r);
-    if(node_of.count(w) != 0 && node_of[w] != node_of[r])
-      graph.add_edge(node_of[w], node_of[r]);
+    // the choice implies the write's guard
+    if(node_of.count(w) == 0)
+      continue;
+    if(getenv("A2_DUMP") != nullptr)
+      std::cerr << "rf " << node_of[w] << " -> " << node_of[r] << '\n';
+    const std::size_t why = reason({choice.second, r->guard});
+    read_from.push_back({w, r, why});
+    if(node_of[w] != node_of[r])
+      graph.add_edge(node_of[w], node_of[r], why, 2);
   }
 
   // the executed writes of each address
@@ -222,62 +338,146 @@ memory_model_sct::eog_checkt memory_model_sct::check_event_order_graph(
     }
   }
 
+  // Whether a precedes b, and why.
   const auto precedes = [&](event_it a, event_it b)
   {
     const std::size_t na = node_of[a], nb = node_of[b];
     return na == nb ? numbering[a] < numbering[b] : graph.reaches(na, nb);
   };
+  const auto why_precedes = [&](event_it a, event_it b)
+  {
+    const std::size_t na = node_of[a], nb = node_of[b];
+    if(na == nb)
+      return std::vector<std::size_t>{po_reason(a, b)};
+    return graph.path(na, nb);
+  };
+  // the literals of the reasons \p whys (of the edges of a path, in either
+  // order), and \p more: of consecutive edges of program order in a
+  // thread, only the guards of the first and the last event
+  const auto literals =
+    [&](const std::vector<std::size_t> &whys, std::vector<exprt> more)
+  {
+    std::optional<std::pair<event_it, event_it>> run;
+    const auto end_run = [&]()
+    {
+      if(run.has_value())
+      {
+        more.push_back(run->first->guard);
+        more.push_back(run->second->guard);
+        run.reset();
+      }
+    };
+    for(const std::size_t why : whys)
+    {
+      const reasont &r = reasons[why];
+      if(r.program_order.has_value())
+      {
+        const event_it a = r.program_order->first;
+        const event_it b = r.program_order->second;
+        if(
+          run.has_value() &&
+          run->first->source.thread_nr == a->source.thread_nr)
+        {
+          if(numbering[a] < numbering[run->first])
+            run->first = a;
+          if(numbering[b] > numbering[run->second])
+            run->second = b;
+        }
+        else
+        {
+          end_run();
+          run = std::make_pair(a, b);
+        }
+        continue;
+      }
+      end_run();
+      more.insert(more.end(), r.literals.begin(), r.literals.end());
+    }
+    end_run();
+    return more;
+  };
 
   // Derived orders (rules 2 and 3), until a fixpoint or a cycle.
-  bool infeasible = false;
-  for(bool changed = true; changed && !infeasible;)
+  std::optional<std::vector<exprt>> cycle;
+  std::vector<std::vector<exprt>> cycles;
+  for(bool changed = true; changed && !cycle.has_value();)
   {
     graph.close();
     ++result.rounds;
-    if(graph.has_cycle())
+    const auto on_cycles = graph.on_cycles();
+    if(!on_cycles.empty())
     {
-      infeasible = true;
+      // A cycle through each of (up to 64 of) the nodes on cycles: each
+      // gives a refinement.
+      const std::size_t step = std::max<std::size_t>(1, on_cycles.size() / 64);
+      for(std::size_t i = 0; i < on_cycles.size(); i += step)
+        cycles.push_back(literals(graph.path(on_cycles[i], on_cycles[i]), {}));
+      cycle = cycles.front();
       break;
     }
     changed = false;
-    const auto order = [&](event_it a, event_it b)
+    // b must precede a, for the reasons \p why
+    const auto order = [&](event_it b, event_it a, std::vector<exprt> why)
     {
-      // a must precede b
       if(node_of[a] == node_of[b])
       {
-        if(numbering[a] >= numbering[b])
-          infeasible = true;
+        // in an atomic section: in program order, or a contradiction
+        if(numbering[b] >= numbering[a])
+        {
+          cycle = literals({}, why);
+          cycles.push_back(*cycle);
+        }
         return;
       }
-      graph.add_edge(node_of[a], node_of[b]);
+      const std::size_t weight = why.size();
+      graph.add_edge(node_of[b], node_of[a], reason(std::move(why)), weight);
       ++result.derived;
       changed = true;
     };
     for(const auto &rf : read_from)
     {
-      const event_it w = rf.first, r = rf.second;
-      if(node_of.count(w) == 0)
-        continue;
-      for(const event_it other : writes[address(w)])
+      for(const event_it other : writes[address(rf.w)])
       {
-        if(other == w)
+        if(other == rf.w)
           continue;
         // rule 2: a write that precedes the read precedes the write it
         // reads from
-        if(precedes(other, r) && !precedes(other, w))
-          order(other, w);
+        if(precedes(other, rf.r) && !precedes(other, rf.w))
+        {
+          auto whys = why_precedes(other, rf.r);
+          whys.push_back(rf.why);
+          order(other, rf.w, literals(whys, {other->guard}));
+        }
         // rule 3: a write that follows the write read from follows the read
-        if(!infeasible && precedes(w, other) && !precedes(r, other))
-          order(r, other);
-        if(infeasible)
+        if(
+          !cycle.has_value() && precedes(rf.w, other) && !precedes(rf.r, other))
+        {
+          auto whys = why_precedes(rf.w, other);
+          whys.push_back(rf.why);
+          order(rf.r, other, literals(whys, {other->guard}));
+        }
+        if(cycle.has_value())
           break;
       }
-      if(infeasible)
+      if(cycle.has_value())
         break;
     }
   }
 
-  result.infeasible = infeasible;
+  result.infeasible = cycle.has_value();
+  std::set<std::set<exprt>> distinct;
+  for(const auto &literals_of_cycle : cycles)
+  {
+    // without duplicates, and without true
+    std::set<exprt> unique;
+    for(const exprt &literal : literals_of_cycle)
+    {
+      if(!literal.is_true())
+        unique.insert(literal);
+    }
+    if(!unique.empty() && distinct.insert(unique).second)
+      result.reasons.emplace_back(unique.begin(), unique.end());
+  }
   result.nodes = nodes;
   result.edges = graph.edges;
   result.seconds =

@@ -311,10 +311,14 @@ void postprocess_equation(
   {
     std::unique_ptr<memory_model_baset> memory_model =
       get_memory_model(options, ns);
-    const bool lazy = lazy_memory_model != nullptr &&
-                      options.get_bool_option("refine-concurrency");
+    const bool scheduling = options.get_bool_option("refine-scheduling");
+    const bool lazy =
+      lazy_memory_model != nullptr &&
+      (options.get_bool_option("refine-concurrency") || scheduling);
     if(lazy)
       memory_model->set_lazy_from_read();
+    if(lazy && scheduling)
+      memory_model->set_lazy_scheduling();
     if(options.get_bool_option("data-race-check"))
     {
       // Data races are defined by the language's memory model (C11, Go):

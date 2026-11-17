@@ -199,7 +199,7 @@ void run_property_decider(
   "(unwind-max):"                                                              \
   "(ignore-properties-before-unwind-min)"                                      \
   "(symex-cache-dereferences)"                                                 \
-  "(refine-concurrency)(data-race-check)" OPT_UNWINDSET
+  "(refine-concurrency)(refine-scheduling)(data-race-check)" OPT_UNWINDSET
 
 #define HELP_BMC                                                               \
   " {y--paths} [strategy] \t explore paths one at a time\n"                    \
@@ -248,6 +248,9 @@ void run_property_decider(
   "dereferences\n"                                                             \
   " {y--refine-concurrency} \t add the from-read constraints of concurrent "   \
   "programs lazily, as counterexamples violate them\n"                         \
+  " {y--refine-scheduling} \t (experimental) leave out the scheduling "        \
+  "constraint of concurrent programs; exclude counterexamples whose event "    \
+  "order graph has a cycle\n"                                                  \
   " {y--data-race-check} \t report data races of concurrent programs: a "      \
   "property per access that fails if it may be concurrent with a "             \
   "conflicting access of another thread (atomic sections synchronise)\n"

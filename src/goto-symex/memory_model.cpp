@@ -119,7 +119,8 @@ symbol_exprt memory_model_baset::register_read_from_choice_symbol(
   if(!is_rfi && getenv("A1_DROP") == nullptr)
   {
     // if r reads from w, then w must have happened before r
-    equation.constraint(implies_exprt{s, before(w, r)}, "rf-order", r->source);
+    (deferred ? *deferred : equation)
+      .constraint(implies_exprt{s, before(w, r)}, "rf-order", r->source);
   }
 
   return s;

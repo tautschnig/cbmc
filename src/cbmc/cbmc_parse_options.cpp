@@ -636,6 +636,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
 
   if(cmdline.isset("refine-concurrency"))
     options.set_option("refine-concurrency", true);
+  if(cmdline.isset("refine-scheduling"))
+    options.set_option("refine-scheduling", true);
   if(cmdline.isset("data-race-check"))
     options.set_option("data-race-check", true);
   if(

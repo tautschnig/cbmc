@@ -40,7 +40,8 @@ multi_path_symex_checkert::multi_path_symex_checkert(
 
   // Concurrency constraints may be added after solving (see
   // run_property_decider).
-  lazy_from_read = options.get_bool_option("refine-concurrency");
+  lazy_from_read = options.get_bool_option("refine-concurrency") ||
+                   options.get_bool_option("refine-scheduling");
 }
 
 incremental_goto_checkert::resultt multi_path_symex_checkert::

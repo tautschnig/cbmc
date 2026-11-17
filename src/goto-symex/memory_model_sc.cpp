@@ -11,6 +11,8 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 
 #include "memory_model_sc.h"
 
+#include <util/expr_util.h>
+#include <util/format_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
 
@@ -36,7 +38,30 @@ operator()(symex_target_equationt &equation, message_handlert &message_handler)
       spawns.push_back(e);
   }
 
+  if(lazy_scheduling)
+  {
+    if(data_race_check)
+    {
+      throw "the data-race check needs the scheduling constraint: it does "
+            "not work with --refine-scheduling yet";
+    }
+    deferred = std::make_unique<symex_target_equationt>(message_handler);
+    program_equation = &equation;
+  }
   read_from(equation);
+  if(lazy_scheduling)
+  {
+    write_serialization_external(*deferred);
+    program_order(*deferred);
+    final_state_order(*deferred, AX_PROPAGATION);
+    from_read(*deferred);
+    std::size_t constraints = 0;
+    for(const auto &step : deferred->SSA_steps)
+      constraints += step.is_constraint();
+    log.statistics() << "Scheduling constraint deferred: " << constraints
+                     << " constraints" << messaget::eom;
+    return;
+  }
   if(getenv("A1_DROP") != nullptr)
   {
     if(data_race_check)
@@ -104,15 +129,15 @@ void memory_model_sct::build_per_thread_map(
 
 void memory_model_sct::thread_spawn(
   symex_target_equationt &equation,
+  const symex_target_equationt &source,
   const per_thread_mapt &per_thread_map)
 {
   // thread spawn: the spawn precedes the first
   // instruction of the new thread in program order
 
   unsigned next_thread_id=0;
-  for(eventst::const_iterator
-      e_it=equation.SSA_steps.begin();
-      e_it!=equation.SSA_steps.end();
+  for(eventst::const_iterator e_it = source.SSA_steps.begin();
+      e_it != source.SSA_steps.end();
       e_it++)
   {
     if(e_it->is_spawn())
@@ -188,10 +213,14 @@ void memory_model_sct::thread_spawn(
 void memory_model_sct::program_order(
   symex_target_equationt &equation)
 {
+  // the events are those of the program's equation, also when the
+  // constraints go to the deferred one
+  const symex_target_equationt &source =
+    program_equation != nullptr ? *program_equation : equation;
   per_thread_mapt per_thread_map;
-  build_per_thread_map(equation, per_thread_map);
+  build_per_thread_map(source, per_thread_map);
 
-  thread_spawn(equation, per_thread_map);
+  thread_spawn(equation, source, per_thread_map);
 
   // iterate over threads
 
@@ -399,8 +428,66 @@ void memory_model_sct::from_read(symex_target_equationt &equation)
 }
 
 std::size_t
+memory_model_sct::refine_scheduling(decision_proceduret &decision_procedure)
+{
+  if(scheduling_added)
+    return 0;
+  const eog_checkt eog = getenv("A2_FALLBACK") != nullptr
+                           ? eog_checkt{}
+                           : check_event_order_graph(decision_procedure);
+  std::size_t added = 0;
+  for(const auto &reason : eog.reasons)
+  {
+    exprt clause = boolean_negate(conjunction(reason));
+    if(!scheduling_clauses.insert(clause).second)
+      continue;
+    if(getenv("A2_TRACE_LITERALS") != nullptr)
+    {
+      std::cerr << "A2 clause of " << reason.size() << " literals\n";
+      for(const auto &literal : reason)
+        std::cerr << "  " << format(literal) << '\n';
+    }
+    decision_procedure.set_to_true(clause);
+    ++added;
+  }
+  if(added != 0)
+  {
+    ++scheduling_refinements;
+    if(getenv("A2_TRACE") != nullptr)
+    {
+      std::cerr << "A2 refinement " << scheduling_refinements << " clauses "
+                << added << " nodes " << eog.nodes << " seconds " << eog.seconds
+                << '\n';
+    }
+    return added;
+  }
+  // The graph does not show that the model is infeasible: decide exactly,
+  // with the scheduling constraint.
+  if(getenv("A2_TRACE") != nullptr)
+  {
+    std::cerr << "A2 adding the scheduling constraint after "
+              << scheduling_refinements << " refinements\n";
+  }
+  for(const auto &step : deferred->SSA_steps)
+  {
+    if(step.is_constraint())
+    {
+      if(getenv("A2_DUMP") != nullptr)
+        std::cerr << "deferred " << step.comment << ": "
+                  << format(step.cond_expr) << '\n';
+      decision_procedure.set_to_true(step.cond_expr);
+      ++added;
+    }
+  }
+  scheduling_added = true;
+  return added;
+}
+
+std::size_t
 memory_model_sct::refine_from_read(decision_proceduret &decision_procedure)
 {
+  if(lazy_scheduling)
+    return refine_scheduling(decision_procedure);
   if(getenv("A1_EOG") != nullptr)
   {
     const eog_checkt eog = check_event_order_graph(decision_procedure);

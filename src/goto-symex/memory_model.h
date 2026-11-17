@@ -14,6 +14,8 @@ Author: Michael Tautschnig, michael.tautschnig@cs.ox.ac.uk
 
 #include "partial_order_concurrency.h"
 
+#include <memory>
+
 class decision_proceduret;
 
 class memory_model_baset : public partial_order_concurrencyt
@@ -29,6 +31,17 @@ public:
   void set_lazy_from_read()
   {
     lazy_from_read = true;
+  }
+
+  /// Do not add the scheduling constraint (program order, write
+  /// serialisation, from-read, the order of read-from and of final
+  /// atomic sections) to the equation (operator()): refine_from_read
+  /// checks the event order graph of each model and excludes the models
+  /// whose graph has a cycle (see memory_model_eog.cpp), and adds the
+  /// scheduling constraint if it cannot tell.
+  void set_lazy_scheduling()
+  {
+    lazy_scheduling = true;
   }
 
   /// With set_lazy_from_read, add to \p decision_procedure, whose last
@@ -52,6 +65,10 @@ public:
 
 protected:
   bool lazy_from_read = false;
+  bool lazy_scheduling = false;
+  /// With lazy_scheduling, the equation that holds the scheduling
+  /// constraint until refine_from_read adds it to the decision procedure.
+  std::unique_ptr<symex_target_equationt> deferred;
   bool data_race_check = false;
 
   /// The data-race properties (see set_data_race_check). Two conflicting

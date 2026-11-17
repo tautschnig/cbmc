@@ -42,6 +42,10 @@ public:
     std::size_t derived = 0;
     std::size_t rounds = 0;
     double seconds = 0;
+    /// if infeasible: literals of the formula (guards and read-from
+    /// choices) that are true in the model and that no execution makes
+    /// all true
+    std::vector<exprt::operandst> reasons;
   };
 
   /// Build the event order graph of the model of \p decision_procedure
@@ -52,6 +56,15 @@ public:
   eog_checkt check_event_order_graph(decision_proceduret &decision_procedure);
 
 protected:
+  /// With lazy_scheduling: exclude the model of \p decision_procedure if
+  /// its event order graph has a cycle, else add the scheduling constraint.
+  std::size_t refine_scheduling(decision_proceduret &decision_procedure);
+  /// whether refine_scheduling has added the scheduling constraint
+  bool scheduling_added = false;
+  /// the clauses refine_scheduling has added
+  std::set<exprt> scheduling_clauses;
+  std::size_t scheduling_refinements = 0;
+
   /// The spawn events of the equation, in its order: the nth spawns thread
   /// n (see thread_spawn).
   std::vector<event_it> spawns;
@@ -70,7 +83,11 @@ protected:
     per_thread_mapt &dest) const;
   void thread_spawn(
     symex_target_equationt &equation,
+    const symex_target_equationt &source,
     const per_thread_mapt &per_thread_map);
+  /// With lazy_scheduling, the program's equation, whose events the
+  /// constraints of the deferred equation order.
+  const symex_target_equationt *program_equation = nullptr;
   void program_order(symex_target_equationt &equation);
   void from_read(symex_target_equationt &equation);
   void write_serialization_external(symex_target_equationt &equation);

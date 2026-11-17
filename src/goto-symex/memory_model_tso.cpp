@@ -61,7 +61,7 @@ void memory_model_tsot::program_order(
   per_thread_mapt per_thread_map;
   build_per_thread_map(equation, per_thread_map);
 
-  thread_spawn(equation, per_thread_map);
+  thread_spawn(equation, equation, per_thread_map);
 
   // iterate over threads
 
