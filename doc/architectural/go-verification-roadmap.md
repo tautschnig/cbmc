@@ -13,8 +13,8 @@ parts. Track A also benefits C programs with threads.
 
 ### A.1 Motivation
 
-Profiles of the hard Go harnesses (see `~/bench/prof`, summarised in
-`go-data-races.md`):
+Profiles of the hard Go harnesses of the race oracle (`perf`, and the
+phase times of `--verbosity 9`, with MiniSat and CaDiCaL):
 
 * Cases that are decided spend 90 to 98% of the time in the SAT solver.
 * `TestNoRaceSelect4` and `TestRaceCrawl` run out of memory while the
@@ -40,9 +40,8 @@ Verification", IEEE TSE 46(5), 2020, arXiv 1708.08323) drops the whole schedulin
 solver is checked by building the event order graph (EOG) of program
 order and read-from edges and deriving orders with three rules; a cycle
 makes the model spurious, and the negation of its kernel reason (a few
-guard and read-from literals) is added. The source is public
-(github.com/yinliangze/yogar-cbmc, on CBMC 5.x); check its licence
-before reusing code rather than ideas.
+guard and read-from literals) is added. We implement the method from
+the papers; we do not reuse code of Yogar-CBMC.
 
 Yin et al., "Incremental Verification of Concurrent Programs through
 Refinement Constraint Adaptation" (ISSTA 2025, doi 10.1145/3728976)
@@ -57,6 +56,35 @@ It applies only once A.3 exists.
 constraint kind (`po`, `rf`, `rf-order`, `ws`, `fr`, race, deadlock) on
 the profiled cases. If clocks, `ws` and `fr` are not most of the
 formula, the expected gain of dropping them is small; stop or re-plan.
+
+*Result.* Measured with a build that records, per kind of constraint,
+the variables and clauses the conversion adds (tag
+`exp/a0-formula-share`; the share of a clock goes to the first
+constraint that mentions it). The clauses of the scheduling constraint
+(`po`, `rf-order`, `ws`, `fr`) are 12 to 47% of the formula (median 22%)
+on nine Go harnesses, and 30 to 48% on eight SV-COMP `pthread` tasks;
+the race bounds add 2 to 12%, the final-state reads of the deadlock
+check 2 to 16%. Most of the rest are the value equalities of `rf` (8 to
+59%) and the program. By size alone, the criterion fails.
+
+But the same build, with the scheduling constraint left out
+(`A0_DROP=1`), solves the first abstraction of each Go harness in 0.003
+to 1 s, against 22 to 588 s for the complete formula (`TestNoRaceForInit`
+231 s, `TestNoRaceDeferAtomicStore` 588 s; `TestNoRaceChanWaitGroup` and
+`TestNoRaceWaitGroupConcurrentAdd` time out at 900 s). The hardness is in
+the ordering, not in its size. The models found are spurious, mostly
+through races and deadlocks that the unconstrained clocks make trivial,
+so the cost of a complete refinement loop for the Go checks depends on
+A4 and A5. One C task goes the other way: `triangular-longest-1` takes
+129 s complete and times out without the scheduling constraint.
+Decision: continue with A1.
+
+The SV-COMP measurements use `--64`: with `--32`, the C library's
+`pthread` models fail to preprocess on this host (no 32-bit system
+headers, `bits/wordsize.h`), so `pthread_create` has no body and no
+thread runs. This also holds for the earlier comparisons of all 802
+tasks (all ILP32), whose 176 `pthread` tasks are therefore not
+meaningful.
 
 **A1. EOG validator, offline (M).** After a SAT result, build the EOG
 from the model (guards and chosen `rf` literals) and derive orders with
@@ -141,6 +169,32 @@ Options: register Go in `goto-cc` (so that `goto-cc main.go -o main.gb`
 works), or run DFCC from `cbmc` for Go. Decides: the pipeline every
 later spike uses.
 
+*Result (implemented, commits up to `22ea7cc61d`).* `cbmc` applies
+DFCC itself, after linking the library and before the common
+transformations, given `--dfcc`, `--enforce-contract` or
+`--replace-call-with-contract`. Three changes were needed for Go:
+
+* The harness must be a function without parameters that DFCC's
+  regenerated `__CPROVER__start` can call: the Go front-end now puts the
+  program (package initialisation, the entry function, the check of
+  unrecovered panics) into `go::$main`, the default harness for Go.
+* DFCC makes static-lifetime variables arbitrary (`nondet_static`). For
+  Go that makes the panic state, the runtime and the models arbitrary,
+  and every property of the runtime failed. Go's static variables now
+  keep their initial values. (The exclusion list of `nondet_static` did
+  not work: it compares `file:identifier` with `file:display name`.)
+  Open: this makes `--enforce-contract` cover only the initial values of
+  package variables, which `--replace-call-with-contract` elsewhere does
+  not justify (B1.3).
+* Every function writes the goroutine's panic state (`go::$panicking`
+  and three more), which no assigns clause can name; DFCC now has ghost
+  static symbols (`dfcc_add_ghost_static_symbol`), treated like its own
+  instrumentation variables.
+
+DFCC's output does not pass `--validate-goto-model`, for C programs
+through `goto-instrument` as well (symbol types, module map, functions
+whose address is taken): not specific to Go.
+
 **B1.1 A contract by hand (S).** One Go function with integer
 parameters and one result; add the contract symbol the C front-end
 would produce (built by the front-end from marker calls such as
@@ -150,6 +204,22 @@ caller. Questions: Go's results (several results, named results,
 results set by deferred functions), panics (a panic inside a function
 with a contract violates it, as in Gobra), and DFCC's C library
 symbols in a Go model.
+
+*Result.* Implemented with marker calls (`go_contracts.cpp`):
+`cprover.Requires`, `cprover.Ensures` and `cprover.Assigns(p, ...)` (the
+objects the pointers point to) as the first statements of a function
+declared at package level, and `cprover.Old` in `Ensures`. Named
+results denote the return value (a struct for several results). Each
+contract has the implicit clauses "no panic in progress" on entry and on
+return, so a panic violates the contract. Checked: postconditions with
+several results and `Old`, assigns of a pointer target and of a package
+variable, appends (allocation is allowed), replacement at call sites
+(`regression/go/contracts-*`). Found: a dereference in a clause converts
+to a nil check with a panic, a side effect that clauses must not have;
+such clauses are rejected for now. They need the well-definedness of a
+clause (B1.3): `*p == 1` means `p != nil && *p == 1` in a precondition
+that is assumed, and must be checked to be defined where it is
+asserted, respecting `&&`, `||` and `?:`.
 
 **B1.2 Surface syntax for stage 1 (S).** Marker calls type-check with
 no extra work and also run under `go test`, but `ensures` with `old`
