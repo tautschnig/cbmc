@@ -905,6 +905,42 @@ largest differences, up to 24 s on `TestNoRaceSelect5`, are noise: the
 formulas are the same, and a rerun took 247 s on both builds). Verdicts:
 race 219, norace 109, TIMEOUT 2, UNWIND 11, ERROR 0.
 
+Run MM11, after the removal of the instrumentation with shadow memory
+(`237396a4f1`), gives the same verdict on all 341 harnesses as MM10.
+
+**The 13 undecided harnesses of MM10** (11 fail an unwinding assertion at
+`--unwind 4`, 2 time out), with the build of `df1824e3aa` (8 GB):
+
+| Harness | What needs unwinding | With more |
+|---|---|---|
+| `TestNoRaceForInit` | 10 sends | `--unwind 11`: no race, 217 s |
+| `TestRaceSliceRuneToString` | `string(s)` of 10 runes | `--unwind 11`: race, 5 s |
+| `TestNoRaceWaitGroupConcurrentAdd` | 4 goroutines | `--unwind 5`: timeout (900 s, also with CaDiCaL or `--refine-concurrency`); 362 s without the deadlock check; with `--isolate-properties`, no race in 133 s |
+| `TestNoRaceChanWaitGroup` | 10 goroutines | `--unwind 11`: timeout (1,200 s, also isolated); 200 s without either check |
+| `TestRaceIssue5567`, `TestRaceIssue51618` | `hash/crc32`'s table, 256 x 8 iterations at package initialisation | with these bounds (`--unwindset`): the SAT solver runs out of memory |
+| `TestNoRaceCloseHappensBeforeRead`, `TestNoRaceIssue60934`, `TestNoRaceTinyAlloc`, `TestNoRaceDeferAtomicStore` | 100 iterations of a goroutine and a select; 32 goroutines; 10^6 iterations; 2^11 goroutines by recursion | out of reach of bounded model checking |
+| `TestNoRaceMutexPureHappensBefore` | a spin-wait on a flag under a mutex (`Lock`, then `for !written { Unlock; Sleep; Lock }`), which the spin-wait conversion does not recognise | unbounded |
+| `TestRaceCrawl` | recursive goroutines | symex takes 177 s at `--unwind 3` (204 s before `df1824e3aa`, whose hash sets of pointed-to objects removed the largest cost); timeout |
+| `TestNoRaceSelect4` | a goroutine serving a select loop | `--unwind 2`: no race, 53 s; `--unwind 3`: timeout |
+
+The deadlock and race checks together are what makes the two
+synchronisation harnesses hard; each alone, or isolated properties, is
+much cheaper.
+
+**Effect on C programs** of `004eb4fb75`, `30acb7dead`, `215a1d4a18` and
+`c964569fec` (arrays): 802 SV-COMP tasks (unreach-call, no-overflow and
+valid-memsafety of array-*, heap-manipulation, list-properties, memsafety,
+forester-heap, pthread, pthread-ext and ldv-sets; `--unwind 6`, 120 s,
+6 GB), the build of MM7 against that of MM11. The 785 tasks with the same
+outcome took 792 s and 791 s; 6 changed, all in `array-patterns`
+(`array13` to `array16`, `array21`, `array24`, a two-dimensional VLA): out
+of memory after 24 s before, timeout after 120 s now. Without limits,
+`array13` has 8.9 million variables instead of 18.9 million and is proved
+in 361 s, where the build of MM7 had not finished after 900 s. The
+profiling suite (`scripts/profile_cbmc.py --auto --auto-large
+--auto-concurrency --runs 3`) shows symex times 0 to 3% higher than
+before on 15 of its 16 benchmarks (0.4% lower on the other).
+
 **Still open.** Objects are named as symex names them
 (`symex_dynamic::dynamic_object$1..len`), and the trace of a race is the
 trace of the execution, without marking the two accesses. A `memcpy` of a
