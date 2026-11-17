@@ -12,16 +12,19 @@ Author: Kiro
 /// function become the clauses of the contract symbol `contract::<f>`
 /// that `--enforce-contract` and `--replace-call-with-contract` use.
 
+#include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_util.h>
 #include <util/mathematical_expr.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/std_expr.h>
 #include <util/symbol_table_base.h>
 
 #include "go_convert.h"
 #include "go_parse_tree.h"
+#include "go_types.h"
 
 /// Whether \p stmt is a call of the cprover function \p name.
 bool go_convertert::is_contract_clause(const irept &stmt, const char *name)
@@ -31,6 +34,24 @@ bool go_convertert::is_contract_clause(const irept &stmt, const char *name)
   const irept &call = go_field(stmt, "X");
   return call.id() == "CallExpr" &&
          callee_object(call) == std::string{"cprover."} + name;
+}
+
+/// DFCC's __CPROVER_object_upto(pointer, size), declared if needed.
+symbol_exprt go_convertert::object_upto_function()
+{
+  const irep_idt id = CPROVER_PREFIX "object_upto";
+  code_typet type{
+    {code_typet::parametert{pointer_type(empty_typet{})},
+     code_typet::parametert{size_type()}},
+    empty_typet{}};
+  if(!symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, type, ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, type};
 }
 
 irept go_convertert::convert_contract(
@@ -109,10 +130,41 @@ irept go_convertert::convert_contract(
           failed = true;
           continue;
         }
+        if(is_go_slice(pointer.type()) && !has_subexpr(pointer, ID_side_effect))
+        {
+          // Assigns(s) for a slice s: its elements, s[0] to s[len(s)-1]
+          // (__CPROVER_object_upto of DFCC).
+          const auto &components = to_struct_type(pointer.type()).components();
+          const member_exprt data{pointer, components[0]};
+          const member_exprt length{pointer, components[1]};
+          const auto element_size =
+            size_of_expr(to_pointer_type(data.type()).base_type(), ns);
+          if(!element_size.has_value())
+          {
+            unsupported(
+              argument, "cprover.Assigns of a slice of this element type");
+            failed = true;
+            continue;
+          }
+          const exprt size = mult_exprt{
+            typecast_exprt{length, size_type()},
+            typecast_exprt::conditional_cast(*element_size, size_type())};
+          const symbol_exprt object_upto = object_upto_function();
+          side_effect_expr_function_callt target{
+            object_upto,
+            {typecast_exprt{data, pointer_type(empty_typet{})}, size},
+            empty_typet{},
+            location_of(argument)};
+          lambda_exprt lambda{variables, std::move(target)};
+          lambda.add_source_location() = location_of(argument);
+          contract_type.c_assigns().push_back(std::move(lambda));
+          continue;
+        }
         if(pointer.type().id() != ID_pointer)
         {
           unsupported(
-            argument, "an argument of cprover.Assigns that is not a pointer");
+            argument,
+            "an argument of cprover.Assigns that is not a pointer or a slice");
           failed = true;
           continue;
         }

@@ -56,6 +56,7 @@ func Old[T any](x T) T {
 
 // Assigns states, in the first statements of a function (with Requires
 // and Ensures), the objects that the function may write besides its own
-// variables and the objects it allocates: those that the pointers point
-// to. When run with the Go toolchain, it has no effect.
-func Assigns(pointers ...any) {}
+// variables and the objects it allocates: for a pointer, the object it
+// points to; for a slice, its elements. When run with the Go toolchain, it
+// has no effect.
+func Assigns(targets ...any) {}

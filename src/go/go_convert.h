@@ -361,6 +361,7 @@ private:
     const code_typet &code_type,
     const irept &signature,
     const irept &body_node);
+  symbol_exprt object_upto_function();
   /// Whether \p stmt is a call of function \p name of package cprover.
   bool is_contract_clause(const irept &stmt, const char *name);
   /// Collect the variables in \p body that must live on the heap: those

@@ -1,0 +1,13 @@
+CORE
+main.go
+--enforce-contract go::main.fill --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.fill\.assigns\.\d+\] line 9 Check that .* is assignable: SUCCESS$
+^\[go::main\.fill\.postcondition\.\d+\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+cprover.Assigns(s) of a slice lets the function write s[0] to s[len(s)-1]
+(DFCC's __CPROVER_object_upto).

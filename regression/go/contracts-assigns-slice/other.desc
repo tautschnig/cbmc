@@ -1,0 +1,11 @@
+CORE
+main.go
+--enforce-contract go::main.fillOther --unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.fillOther\.assigns\.\d+\] line 16 Check that .* is assignable: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The elements of t are not in the write set.

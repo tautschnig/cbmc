@@ -1,0 +1,13 @@
+CORE
+main.go
+--replace-call-with-contract go::main.fill --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line \d+ filled: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line \d+ framed: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The call is replaced by the contract: the elements of s become arbitrary
+and the postcondition holds; t is not in the write set.
