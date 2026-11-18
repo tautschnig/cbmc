@@ -84,6 +84,19 @@ protected:
   /// for a thread's first events, its spawn), and before the next one.
   void data_races(symex_target_equationt &equation);
 
+  /// The conflicting pairs of accesses of the data-race check: (a, b, the
+  /// condition under which they race).
+  struct race_pairt
+  {
+    event_it a, b;
+    exprt race;
+  };
+  std::vector<race_pairt> race_pairs;
+  /// The condition under which each event synchronises (see data_races).
+  std::map<event_it, exprt> sync_conditions;
+  /// The spawn of each thread (but the first).
+  std::map<unsigned, event_it> spawn_events;
+
   /// In-thread program order
   /// \param e1: preceding event
   /// \param e2: following event

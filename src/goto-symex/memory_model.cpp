@@ -291,6 +291,12 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
       step(*it, bound, next[*it]);
   }
 
+  if(lazy_scheduling)
+  {
+    sync_conditions = sync;
+    spawn_events = spawn_of;
+  }
+
   // Accesses of instructions without a location (e.g., of code that a
   // front-end generates) are reported at the last location of their thread
   // before them.
@@ -391,6 +397,8 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
            b->access_condition,
            precedes(previous[a], next[b]),
            precedes(previous[b], next[a])});
+        if(lazy_scheduling)
+          race_pairs.push_back({a, b, race});
         for(const event_it &e : {a, b})
         {
           if(plain.count(e) == 0)

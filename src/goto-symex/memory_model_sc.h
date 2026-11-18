@@ -47,6 +47,9 @@ public:
     /// choices) that are true in the model and that no execution makes
     /// all true
     std::vector<exprt::operandst> reasons;
+    /// races of the model, and how many of them the graph does not refute
+    std::size_t races = 0;
+    std::size_t unrefuted_races = 0;
   };
 
   /// Build the event order graph of the model of \p decision_procedure

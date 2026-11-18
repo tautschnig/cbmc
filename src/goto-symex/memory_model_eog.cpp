@@ -464,6 +464,103 @@ memory_model_sct::eog_checkt memory_model_sct::check_event_order_graph(
     }
   }
 
+  // Data races (spike A4): a race of a and b in the model needs the bound
+  // before each (the clock of the last synchronising event of its thread
+  // before it, or of its spawn) to be less than the bound after the other
+  // (of the first synchronising event after it). If the graph orders a
+  // synchronising event after b before (or at) one before a, no execution
+  // with the reasons of that order has the race.
+  if(!cycle.has_value() && !race_pairs.empty())
+  {
+    const auto synchronises = [&](event_it e, bool own)
+    {
+      const auto sc = sync_conditions.find(e);
+      if(sc == sync_conditions.end() || !holds(sc->second))
+        return false;
+      return own || holds(e->access_condition);
+    };
+    // the reasons for e to be a synchronising event of its thread
+    const auto sync_literals = [&](event_it e, bool own)
+    {
+      std::vector<exprt> literals{e->guard, sync_conditions.at(e)};
+      if(!own)
+        literals.push_back(e->access_condition);
+      return literals;
+    };
+    // the last synchronising event before a (or a itself, or a's spawn)
+    const auto before =
+      [&](event_it a) -> std::optional<std::pair<event_it, bool>>
+    {
+      const auto &events = per_thread[a->source.thread_nr];
+      std::optional<std::pair<event_it, bool>> found;
+      for(const event_it e : events)
+      {
+        if(numbering[e] > numbering[a])
+          break;
+        if(synchronises(e, e == a))
+          found = std::make_pair(e, e == a);
+      }
+      if(!found.has_value() && a->source.thread_nr != 0)
+      {
+        const auto spawn = spawn_events.find(a->source.thread_nr);
+        if(spawn != spawn_events.end() && node_of.count(spawn->second) != 0)
+          found = std::make_pair(spawn->second, true);
+      }
+      return found;
+    };
+    // the first synchronising event after b (or b itself)
+    const auto after =
+      [&](event_it b) -> std::optional<std::pair<event_it, bool>>
+    {
+      for(const event_it e : per_thread[b->source.thread_nr])
+      {
+        if(numbering[e] < numbering[b])
+          continue;
+        if(synchronises(e, e == b))
+          return std::make_pair(e, e == b);
+      }
+      return {};
+    };
+    // why next (after b) is at or before previous (before a)
+    const auto refute =
+      [&](event_it a, event_it b) -> std::optional<std::vector<exprt>>
+    {
+      const auto previous = before(a);
+      const auto next = after(b);
+      if(!previous.has_value() || !next.has_value())
+        return {};
+      const std::size_t np = node_of[previous->first];
+      const std::size_t nn = node_of[next->first];
+      std::vector<std::size_t> whys;
+      if(np != nn)
+      {
+        if(!graph.reaches(nn, np))
+          return {};
+        whys = graph.path(nn, np);
+      }
+      auto sync = sync_literals(previous->first, previous->second);
+      for(auto &l : sync_literals(next->first, next->second))
+        sync.push_back(std::move(l));
+      return literals(whys, std::move(sync));
+    };
+    for(const auto &pair : race_pairs)
+    {
+      if(!holds(pair.race))
+        continue;
+      ++result.races;
+      auto why = refute(pair.a, pair.b);
+      if(!why.has_value())
+        why = refute(pair.b, pair.a);
+      if(!why.has_value())
+      {
+        ++result.unrefuted_races;
+        continue;
+      }
+      why->push_back(pair.race);
+      cycles.push_back(std::move(*why));
+    }
+  }
+
   result.infeasible = cycle.has_value();
   std::set<std::set<exprt>> distinct;
   for(const auto &literals_of_cycle : cycles)

@@ -40,11 +40,6 @@ operator()(symex_target_equationt &equation, message_handlert &message_handler)
 
   if(lazy_scheduling)
   {
-    if(data_race_check)
-    {
-      throw "the data-race check needs the scheduling constraint: it does "
-            "not work with --refine-scheduling yet";
-    }
     deferred = std::make_unique<symex_target_equationt>(message_handler);
     program_equation = &equation;
   }
@@ -60,6 +55,11 @@ operator()(symex_target_equationt &equation, message_handlert &message_handler)
       constraints += step.is_constraint();
     log.statistics() << "Scheduling constraint deferred: " << constraints
                      << " constraints" << messaget::eom;
+    // The races' bounds (clocks of synchronising events) stay in the
+    // equation; refine_scheduling refutes the races of a model with its
+    // event order graph.
+    if(data_race_check)
+      data_races(equation);
     return;
   }
   if(getenv("A1_DROP") != nullptr)
@@ -443,9 +443,20 @@ std::size_t memory_model_sct::refine_scheduling(
     getenv("A2_FALLBACK") != nullptr || over_budget || give_up
       ? eog_checkt{}
       : check_event_order_graph(decision_procedure);
+  // Clauses for cycles, or (without one) for the races of the model, if
+  // the graph refutes all of them.
+  if(!eog.infeasible && eog.unrefuted_races != 0)
+  {
+    if(getenv("A2_TRACE") != nullptr)
+      std::cerr << "A4 races " << eog.races << " unrefuted "
+                << eog.unrefuted_races << '\n';
+  }
+  const bool use_reasons = eog.infeasible || eog.unrefuted_races == 0;
   std::size_t added = 0;
   for(const auto &reason : eog.reasons)
   {
+    if(!use_reasons)
+      break;
     exprt clause = boolean_negate(conjunction(reason));
     if(!scheduling_clauses.insert(clause).second)
       continue;
