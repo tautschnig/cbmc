@@ -380,8 +380,9 @@ dynamically dispatched calls.
 `go::pkg.T.m`, also for pointer receivers); calls through interfaces are
 replaced too, as the dispatchers call the method. An assigns target
 whose evaluation would panic (`&c.n` with `c` nil) is a conditional
-target group. Not done: contracts of interface methods and the check of
-behavioural subtyping.
+target group. Contracts of interface methods came with Gobra's syntax
+(B2.5). Not done: behavioural subtyping (an implementation with a
+contract of its own, checked against the interface's).
 
 **B1.6 The concurrency boundary (S).** DFCC's write sets are passed
 along calls; writes of goroutines that a function starts are not in
@@ -445,9 +446,34 @@ and parameters: executed by CBMC; the Go compiler never sees them, as
 they are comments. Ghost types: `seq` and `set` as arrays with a length;
 `mset` and `dict` later or never.
 
+*Result, in part (`08b2a97386`).* Before a statement, `//@ ghost s` is
+the statement `s`, which CBMC executes (ghost variables are ordinary
+variables the Go compiler never sees), and `//@ assume e` is
+`cprover.Assume(e)`. `//@ pure` before a function is an assigns clause
+without targets: DFCC then proves that the function writes only its own
+variables and the objects it allocates. Not done: ghost parameters and
+results, `pure` functions in specifications with Gobra's restrictions
+(a single return expression), ghost types.
+
 **B2.5 Interface specifications (M).** Gobra's interface contracts and
 implementation proofs on top of B1.5; `pred` members of interfaces are
 stage 4 material.
+
+*Result (`8fe3ea0e93`).* The `//@` specification of a method of an
+interface type is the contract of each method that implements it: a
+method of the same name whose receiver type, declared in the same file,
+has all of the interface's methods (a syntactic approximation of
+`types.Implements`, as the rewriting precedes type checking). The
+interface's names of parameters and results are replaced by the
+method's. Since the dispatchers of calls through interfaces call the
+concrete methods, `--enforce-contract go::pkg.T.m` proves that `T`
+implements the specification, and `--replace-call-with-contract` uses
+it at dynamically dispatched calls (`regression/go/gobra-interface`).
+A method with a specification of its own (behavioural subtyping), and
+one that leaves unnamed a parameter or result that the specification
+names, are errors. The corpus measure is unchanged (7 of 18 files): its
+interface specifications use predicates (`pred`, `fold`) or functions
+without body.
 
 ### B.4 Stage 3: concurrency
 
@@ -491,8 +517,14 @@ only in programs that use it); each send checks `inv` of the value. With
 `--go-modular`, a send does not block, and a receive yields an
 arbitrary value that satisfies the invariant (the producer and the
 consumer of `regression/go/chan-invariant` are verified one at a time;
-an odd value sent is reported). Not done: transfer of ownership with
-the value, `close`, ranges over channels and `select` (reported as
+an odd value sent is reported). Transfer of ownership with the value
+(`1c6eee2904`): `cprover.GiveTo(p, ch)` before the send makes the
+channel the owner of `*p` in flight, `TakeFrom(p, ch)` after the receive
+makes the receiver the owner; with `--go-modular`, the object that a
+received pointer points to has an arbitrary owner other than the
+receiver, which the channel's invariant constrains (`OwnedBy(v, ch)`,
+`regression/go/modular-chan-transfer`). Not done: `close`, ranges over
+channels and `select` (reported as
 unsupported with `--go-modular`), unbuffered channels' synchronisation
 (irrelevant without interleavings).
 
@@ -513,8 +545,12 @@ never.
 
 *Result, in part.* With `--go-modular`, `go f(x)` evaluates the function
 and its arguments and does not start the goroutine: `f` is verified on
-its own (the program calls it). Not done: `f`'s precondition at the `go`
-statement, and the transfer of ownership of the arguments.
+its own (the program calls it). Ownership of the arguments passes with
+`cprover.Release(p)` before the `go` statement and `cprover.Acquire(p)`
+in the goroutine (`c3bc01b07e`): in between, the object is in flight
+and no goroutine may access it (`regression/go/ownership-go-argument*`;
+the test found that in-flight objects were accessible to all, fixed in
+`1ee65d9a1d`). Not done: `f`'s precondition at the `go` statement.
 
 **B3.5 Ownership in GOTO (L).** Without separation logic, the
 permissions of B3.1 to B3.4 need a run-time representation: ghost
@@ -546,13 +582,49 @@ the cheaper check; ownership is what modular verification needs.
 Soundness of `--go-modular` needs every object that goroutines share to
 be owned or protected (otherwise its value in a goroutine verified alone
 is the one the program gives it, not what other goroutines may write);
-objects without an owner are not checked yet. Next: in `--go-modular`,
-report accesses of shared objects without an owner, make the objects a
-goroutine allocates its own, ownership predicates for invariants (such
-as `written ==> owned by mu`), and transfer with channel values.
+objects without an owner are not checked yet.
+
+*Result, strict ownership (`c3bc01b07e`).* With `--go-modular`, an
+access of a shared object without an owner fails, and a goroutine owns
+the objects it allocates (`rt.OwnFresh` after each allocation of the
+program and of the models); the bytes of strings, which are immutable,
+are not checked. Invariants can state ownership (`cprover.OwnedBy(p,
+&mu)`, `Owned(p)`), and `cprover.LockTransfers(&mu, &x, ...)` lets
+objects change owners while the mutex is free: after `Lock`, an object
+the goroutine does not own gets an arbitrary owner other than the
+goroutine, which the invariant constrains. A buffer passed from a
+producer to a consumer through a mutex and a `ready` flag
+(`regression/go/modular-handoff`) is verified one function at a time;
+writing the buffer after giving it to the mutex is reported.
+`TestNoRaceMutexPureHappensBefore` is not verified modularly: its
+argument is that the second goroutine only reads `x` after the first
+has written it, which needs a ghost flag that only the first goroutine
+sets. That is a two-state invariant (VCC's claims, or Gobra's
+monotonic ghost state), not an invariant of one state.
 
 **B3.6 Mixing (M).** A program in which some goroutines are verified
 by contracts and the rest by whole-program BMC with the memory model.
+
+*Design only.* Not implemented, because the semantics of the boundary
+are not simple. A goroutine verified by its contract (abstract) and one
+verified with the memory model (concrete) share objects. For the
+concrete side, the abstract goroutine must still write those objects:
+its contract would have to be turned into a concurrent environment,
+that is, a goroutine that, at every point where it could hold the
+mutex, havocs the protected objects subject to the invariant, and that
+sends arbitrary values satisfying the channel invariants. For the
+abstract side, the concrete goroutines must keep the invariants and the
+ownership discipline, which means checking them with `CheckAccess` and
+at each `Unlock` and send, in the whole-program run. The two halves are
+then a rely-guarantee pair: the concrete run guarantees the invariants
+that the abstract goroutines rely on, and the generated environment
+guarantees those that the concrete run relies on. The checks exist
+(B3.1, B3.2, B3.5); what is missing is the environment goroutine and a
+way to choose which goroutines are abstract (such as
+`--go-abstract-goroutine f`). The cost of the concrete half is the
+whole-program cost with ownership (207 s against 1.5 s on
+`TestNoRaceMutexPureHappensBefore`, B3.5), so mixing pays off only
+where the abstract goroutines remove most of the interleavings.
 
 ### B.5 Stage 4: what remains of Gobra
 
