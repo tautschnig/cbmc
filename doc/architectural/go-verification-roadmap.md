@@ -467,32 +467,54 @@ decided per goroutine.
 
 *Result, in part (`c29343d2b2`).* `cprover.LockInvariant(&mu, inv, &x,
 ...)`: inv is checked where it is declared and at each `Unlock`, and
-assumed after each `Lock` (and successful `TryLock`), where the
-protected objects get arbitrary values (`__CPROVER_havoc_object`). The
+assumed after each `Lock` (and successful `TryLock`); with `--go-modular`
+(`3f97268dbc`), the protected objects get arbitrary values there
+(`__CPROVER_havoc_object`). Without it, the goroutines that the program
+runs change them, and havocking them anyway made objects with imprecise
+value sets arbitrary. The
 table of invariants is in package `rt`; package `sync`'s model calls its
 hooks, which programs without lock invariants do not convert. A bank
 account (`regression/go/lock-invariant`) is verified one goroutine
-function at a time; the checks found two overflows in the first version
-of the example. Not done: checking that protected objects are accessed
-only with the mutex held (B3.5), reporting the property at the `Unlock`
-rather than in `rt`, and `TestNoRaceMutexPureHappensBefore`, which is
-not a lock invariant over `x` (x is not accessed under the lock) but a
-transfer of ownership of `x` through `written`: it needs B3.5.
+function at a time; the checks found two overflows and an off-by-one in
+the example's first versions. The protected objects are owned by the
+mutex (B3.5). Not done: reporting the property at the `Unlock` rather
+than in `rt`.
 
 **B3.2 Channel invariants (M).** Send asserts the invariant of the
 value and gives up the permissions to what it points to; receive
 assumes and takes them. Buffered and unbuffered channels, `close`,
 `select`.
 
+*Result, in part (`58550fc72a`).* `cprover.ChanInvariant(ch, inv)` sets
+a ghost field of the channel's header (a function value `func(T) bool`,
+only in programs that use it); each send checks `inv` of the value. With
+`--go-modular`, a send does not block, and a receive yields an
+arbitrary value that satisfies the invariant (the producer and the
+consumer of `regression/go/chan-invariant` are verified one at a time;
+an odd value sent is reported). Not done: transfer of ownership with
+the value, `close`, ranges over channels and `select` (reported as
+unsupported with `--go-modular`), unbuffered channels' synchronisation
+(irrelevant without interleavings).
+
 **B3.3 `sync.WaitGroup` and `sync/atomic` (M).** Atomic variables with
 two-state invariants (VCC): each atomic update must preserve the
 invariant, and every goroutine may assume it after havocking the
 variable.
 
+*Result, in part.* With `--go-modular`, `WaitGroup.Wait` returns (the
+goroutines that call `Done` are verified on their own). Not done: what
+`Wait` lets the waiting goroutine assume (a contract of the goroutines,
+or ownership given back), and `sync/atomic` with two-state invariants.
+
 **B3.4 Goroutines (M).** `go f(x)` asserts `f`'s precondition and gives
 up its permissions; the goroutine body is checked against `f`'s
 contract; permissions come back through a channel, a `WaitGroup`, or
 never.
+
+*Result, in part.* With `--go-modular`, `go f(x)` evaluates the function
+and its arguments and does not start the goroutine: `f` is verified on
+its own (the program calls it). Not done: `f`'s precondition at the `go`
+statement, and the transfer of ownership of the arguments.
 
 **B3.5 Ownership in GOTO (L).** Without separation logic, the
 permissions of B3.1 to B3.4 need a run-time representation: ghost
@@ -500,6 +522,34 @@ ownership state per object (CBMC's shadow memory, `src/goto-symex/
 shadow_memory.*`, can hold it), asserted at each access. Decides: the
 permission model (exclusive, shared read, protected by a lock or
 transferred by a channel) and its cost.
+
+*Result (`3f97268dbc`).* `cprover.Own(p)`, `Share(p)`, `Give(p, &mu)`,
+`Take(p, &mu)`, and the objects of `LockInvariant` (owned by the mutex).
+Before each instruction of the program that accesses memory other
+goroutines may access, `go_ownership.cpp` inserts `rt.CheckAccess`,
+which checks that the goroutine owns the object, or holds the mutex that
+owns it. Shadow memory did not work: goto-symex's fields are at most 8
+bits, too few for an owner, so the owners are per object in a ghost
+array (`go::$owners`, indexed by `pointer_object`). Its updates are in
+atomic sections that only observe (`AtomicObserve(true)`), as concurrent
+updates of the one array would otherwise overwrite each other, without
+synchronising. A goroutine's identity is the address of an object it
+allocates; the mutexes it holds are thread-local state of package `rt`.
+`TestNoRaceMutexPureHappensBefore`, annotated with ownership of `x`
+passed from one goroutine through `written` to the other (Own, Give,
+Take), shows no ownership violation; without the Take, the access of the
+second goroutine is reported. As expected, it is slow: 207 s, against
+1.5 s for the program without annotations (3.1 s with `--go-race-check`)
+at `--unwind 3`. In the whole program, the memory model's race check is
+the cheaper check; ownership is what modular verification needs.
+
+Soundness of `--go-modular` needs every object that goroutines share to
+be owned or protected (otherwise its value in a goroutine verified alone
+is the one the program gives it, not what other goroutines may write);
+objects without an owner are not checked yet. Next: in `--go-modular`,
+report accesses of shared objects without an owner, make the objects a
+goroutine allocates its own, ownership predicates for invariants (such
+as `written ==> owned by mu`), and transfer with channel values.
 
 **B3.6 Mixing (M).** A program in which some goroutines are verified
 by contracts and the rest by whole-program BMC with the memory model.
