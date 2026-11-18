@@ -988,10 +988,10 @@ func LockAcquired(m unsafe.Pointer) {
 			havocIf(d[3])
 			if Modular() {
 				t := &lockInvariants[i].transfers
-				havocOwnerIf(t[0])
-				havocOwnerIf(t[1])
-				havocOwnerIf(t[2])
-				havocOwnerIf(t[3])
+				HavocOwner(t[0])
+				HavocOwner(t[1])
+				HavocOwner(t[2])
+				HavocOwner(t[3])
 			}
 			Assume(lockInvariants[i].inv())
 		}
@@ -1082,7 +1082,10 @@ func LockTransfers(m unsafe.Pointer, t0, t1, t2, t3 unsafe.Pointer) {
 // NondetOwner is an arbitrary owner (the converter replaces the call).
 func NondetOwner() uintptr { return 0 }
 
-func havocOwnerIf(p unsafe.Pointer) {
+// HavocOwner: with --go-modular, an object that the goroutine does not own
+// gets an arbitrary owner other than the goroutine (also for the objects
+// of values received; the converter calls it there).
+func HavocOwner(p unsafe.Pointer) {
 	if p != nil && GetOwner(p) != self() {
 		o := NondetOwner()
 		Assume(o != 0 && o != self())
@@ -1117,6 +1120,21 @@ func Give(p, m unsafe.Pointer) {
 	Assert(GetOwner(p) == self(),
 		"cprover.Give of an object that the goroutine does not own")
 	setOwner(p, uintptr(m)+1)
+}
+
+// GiveTo: the channel ch owns the object, which the goroutine owned and
+// sends (with a value that refers to it); TakeFrom: the goroutine, which
+// received it, takes it from ch.
+func GiveTo(p, ch unsafe.Pointer) {
+	Assert(GetOwner(p) == self(),
+		"cprover.GiveTo of an object that the goroutine does not own")
+	setOwner(p, uintptr(ch)+1)
+}
+
+func TakeFrom(p, ch unsafe.Pointer) {
+	Assert(GetOwner(p) == uintptr(ch)+1,
+		"cprover.TakeFrom of an object that the channel does not own")
+	setOwner(p, self())
 }
 
 // Release: the object is in flight (owner 1, as given to the nil mutex),
@@ -1177,7 +1195,8 @@ func CheckAccess(p unsafe.Pointer) {
 		Assert(o == self(), "access of an object that another goroutine owns")
 	} else {
 		Assert(holds(o-1),
-			"access of an object that a mutex the goroutine does not hold owns")
+			"access of an object that a channel, or a mutex the goroutine does "+
+				"not hold, owns")
 	}
 }
 

@@ -118,3 +118,12 @@ func Acquire(p any)                       {}
 func OwnedBy(p, m any) bool               { return true }
 func Owned(p any) bool                    { return true }
 func LockTransfers(m any, objects ...any) {}
+
+// GiveTo(p, ch): the channel ch owns *p, which the goroutine owned (and
+// sends, with a value that refers to it); TakeFrom(p, ch): the goroutine,
+// which received the value, takes *p from ch. With an invariant of ch
+// such as cprover.OwnedBy(v, ch), a goroutine verified alone
+// (--go-modular) receives values whose objects ch owns. When run with the
+// Go toolchain, they have no effect.
+func GiveTo(p, ch any)   {}
+func TakeFrom(p, ch any) {}

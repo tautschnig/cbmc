@@ -3,7 +3,7 @@ main.go
 --go-modular --unwind 5
 ^EXIT=10$
 ^SIGNAL=0$
-^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that a mutex the goroutine does not hold owns: FAILURE$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that a channel, or a mutex the goroutine does not hold, owns: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring

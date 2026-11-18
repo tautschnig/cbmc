@@ -3287,7 +3287,8 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
   if(
     callee == "cprover.Own" || callee == "cprover.Share" ||
     callee == "cprover.Give" || callee == "cprover.Take" ||
-    callee == "cprover.Release" || callee == "cprover.Acquire")
+    callee == "cprover.Release" || callee == "cprover.Acquire" ||
+    callee == "cprover.GiveTo" || callee == "cprover.TakeFrom")
   {
     // rt.Own and so on (see rt.go)
     exprt::operandst arguments;
@@ -3964,7 +3965,9 @@ bool go_convertert::uses_ownership() const
        "cprover.Release",
        "cprover.Acquire",
        "cprover.OwnedBy",
-       "cprover.Owned"})
+       "cprover.Owned",
+       "cprover.GiveTo",
+       "cprover.TakeFrom"})
   {
     if(parse_tree.object(f).is_not_nil())
       return true;

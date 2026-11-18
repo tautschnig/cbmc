@@ -1,0 +1,14 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^\[go::cprover/rt\.TakeFrom\.concurrency\.1\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A job passes from the producer to the consumer with the value sent: the
+channel owns it in flight (cprover.GiveTo, TakeFrom), which the channel's
+invariant states (cprover.OwnedBy). With --go-modular, the consumer
+receives an arbitrary job that the channel owns.

@@ -502,6 +502,14 @@ exprt go_convertert::convert_receive(const irept &expr)
       return nil_exprt{};
     block.add(code_frontend_assignt{value, any});
     block.add(code_frontend_assignt{ok, true_exprt{}});
+    // The object a received pointer points to may have any owner but the
+    // goroutine (the sender may have given it to the channel).
+    if(element.id() == ID_pointer && uses_ownership())
+    {
+      block.add(code_ifthenelset{
+        notequal_exprt{value, null_pointer_exprt{to_pointer_type(element)}},
+        code_expressiont{runtime_call("HavocOwner", {value}, location)}});
+    }
     if(go_type_convertert::chan_invariants)
       block.add(code_assumet{chan_invariant_holds(chan, value, location)});
   }
