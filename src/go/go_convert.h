@@ -367,6 +367,12 @@ private:
     const irept &signature,
     const irept &body_node);
   symbol_exprt object_upto_function();
+  /// Whether \p value satisfies the invariant of channel \p chan (true if
+  /// it has none, see cprover.ChanInvariant).
+  exprt chan_invariant_holds(
+    const exprt &chan,
+    const exprt &value,
+    const source_locationt &location);
   /// Whether the program uses ownership (cprover.Own, Share, Give, Take,
   /// LockInvariant; see rt.go and go_ownership.cpp).
   bool uses_ownership() const;

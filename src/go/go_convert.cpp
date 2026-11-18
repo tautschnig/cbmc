@@ -3181,6 +3181,28 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover.ChanInvariant")
+  {
+    // ch.$inv = inv: the values sent on ch satisfy inv (checked at each
+    // send; assumed at each receive with --go-modular)
+    exprt chan = convert_expr(args[0]);
+    exprt inv = convert_expr(args[1]);
+    if(chan.is_nil() || inv.is_nil())
+      return true;
+    check_not_nil(chan, dest);
+    const member_exprt target{
+      dereference_exprt{chan},
+      "$inv",
+      to_struct_type(to_pointer_type(chan.type()).base_type())
+        .get_component("$inv")
+        .type()};
+    code_frontend_assignt assign{
+      target, typecast_exprt::conditional_cast(inv, target.type())};
+    assign.add_source_location() = location;
+    dest.add(std::move(assign));
+    return true;
+  }
+
   if(callee == "cprover.LockInvariant")
   {
     // rt.LockInvariant(m, inv, d0, ..., d3), see cprover.go
@@ -3678,6 +3700,13 @@ exprt go_convertert::convert_call(const irept &call)
     callee == "cprover/rt.RegexpReplaceAllFuncDFA")
   {
     return convert_regexp_dfa(call);
+  }
+
+  if(callee == "cprover/rt.Modular")
+  {
+    // whether the goroutines are verified one at a time (--go-modular)
+    return typecast_exprt::conditional_cast(
+      make_boolean_expr(modular), expr_type(call));
   }
 
   if(callee == "cprover/rt.GetOwner")

@@ -277,6 +277,8 @@ bool go_languaget::typecheck(
   options.modular = modular;
   go_type_convertert::map_index = map_index;
   go_type_convertert::race_ghost = data_race_check;
+  go_type_convertert::chan_invariants =
+    parse_tree.object("cprover.ChanInvariant").is_not_nil();
   return go_convertert{symbol_table, parse_tree, options, message_handler}();
 }
 

@@ -500,6 +500,15 @@ pointer_typet go_type_convertert::chan_type(const typet &element)
     components.emplace_back(
       "race", pointer_typet{c_bool_typet{8}, config.ansi_c.pointer_width});
   }
+  // With cprover.ChanInvariant: the invariant of the values sent, a
+  // function value of type func(T) bool (nil if none).
+  if(chan_invariants)
+  {
+    components.emplace_back(
+      "$inv",
+      func_value(
+        code_typet{{code_typet::parametert{element}}, c_bool_typet{8}}));
+  }
   struct_typet header{std::move(components)};
   header.set(ID_C_go_chan, true);
   // The runtime's: accesses of it are atomic (for the data-race check of
@@ -510,6 +519,7 @@ pointer_typet go_type_convertert::chan_type(const typet &element)
 
 bool go_type_convertert::map_index = false;
 bool go_type_convertert::race_ghost = false;
+bool go_type_convertert::chan_invariants = false;
 
 pointer_typet go_type_convertert::map_type(const typet &key, const typet &value)
 {

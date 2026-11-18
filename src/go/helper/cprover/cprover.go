@@ -96,3 +96,10 @@ func Own(p any)     {}
 func Share(p any)   {}
 func Give(p, m any) {}
 func Take(p, m any) {}
+
+// ChanInvariant declares the invariant inv (a func(T) bool) of the values
+// sent on the channel ch (a chan T): CBMC checks it at each send, and,
+// with --go-modular (where the other goroutines do not run), a receive
+// yields an arbitrary value that satisfies it. When run with the Go
+// toolchain, it has no effect.
+func ChanInvariant(ch any, inv any) {}

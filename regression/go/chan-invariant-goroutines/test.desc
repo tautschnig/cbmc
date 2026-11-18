@@ -1,0 +1,11 @@
+CORE
+main.go
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.producer\.concurrency\.1\] line 7 the value sent satisfies the invariant of the channel: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Without --go-modular, the goroutines run, and the sends are checked.

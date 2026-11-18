@@ -839,6 +839,10 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
   const exprt env = evaluate_once(function.operands()[1], location, prefix);
   for(auto &statement : prefix.statements())
     dest.add(std::move(statement));
+  // --go-modular: the goroutine is verified on its own (its function
+  // called by the program); here it does not run.
+  if(modular)
+    return;
   code_blockt thread;
   const auto assign = [&](const exprt &lhs, const exprt &rhs)
   {

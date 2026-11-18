@@ -1101,3 +1101,7 @@ func CheckAccess(p unsafe.Pointer) {
 			"access of an object that a mutex the goroutine does not hold owns")
 	}
 }
+
+// Modular reports whether the goroutines are verified one at a time
+// (--go-modular; the converter replaces the call).
+func Modular() bool { return false }

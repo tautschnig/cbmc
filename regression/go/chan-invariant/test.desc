@@ -1,0 +1,15 @@
+CORE
+main.go
+--go-modular --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.producer\.concurrency\.1\] line 7 the value sent satisfies the invariant of the channel: SUCCESS$
+^\[go::main\.consumer\.assertion\.1\] line 13 even: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+cprover.ChanInvariant: each send checks the invariant; with --go-modular,
+the producer's and the consumer's functions are verified one at a time:
+the send does not block, and the receive yields any value that satisfies
+the invariant (spike B3.2).

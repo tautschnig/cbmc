@@ -170,6 +170,9 @@ public:
   /// Whether channel headers have the location of the annotations of the
   /// data-race check of the memory model (--data-race-check).
   static bool race_ghost;
+  /// Whether channel headers have the ghost field $inv (the program uses
+  /// cprover.ChanInvariant).
+  static bool chan_invariants;
   static bool map_index;
   /// Channels: pointers to a header on the heap (go_channels.cpp).
   static pointer_typet chan_type(const typet &element);

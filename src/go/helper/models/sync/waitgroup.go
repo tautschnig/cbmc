@@ -50,6 +50,11 @@ func (wg *WaitGroup) Done() {
 // Wait blocks until the WaitGroup counter is zero.
 func (wg *WaitGroup) Wait() {
 	_ = *wg
+	// With --go-modular, the other goroutines, which would call Done, are
+	// verified on their own: Wait returns.
+	if rt.Modular() {
+		return
+	}
 	rt.AtomicBegin()
 	first := wg.n > 0 && wg.waiters == 0
 	if wg.n > 0 {

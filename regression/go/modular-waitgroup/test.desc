@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] .* positive: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+deadlock.*FAILURE
+--
+With --go-modular, go statements do not start the goroutine (its function
+is verified on its own) and Wait returns.

@@ -1,0 +1,11 @@
+CORE
+main.go
+--go-modular --unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.producer\.concurrency\.1\] line 7 the value sent satisfies the invariant of the channel: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The producer sends odd values.

@@ -458,6 +458,25 @@ void go_convertert::chan_recv(
   dest.add(atomic_end(location));
 }
 
+exprt go_convertert::chan_invariant_holds(
+  const exprt &chan,
+  const exprt &value,
+  const source_locationt &location)
+{
+  // ch.$inv == nil || ch.$inv(value)
+  const member_exprt inv = field(chan, "$inv");
+  const auto &components = to_struct_type(inv.type()).components();
+  const member_exprt code{inv, components[0]};
+  const member_exprt env{inv, components[1]};
+  const code_typet &code_type =
+    to_code_type(to_pointer_type(code.type()).base_type());
+  side_effect_expr_function_callt call{
+    dereference_exprt{code}, {env, value}, code_type.return_type(), location};
+  return or_exprt{
+    equal_exprt{code, null_pointer_exprt{to_pointer_type(code.type())}},
+    as_condition(call)};
+}
+
 exprt go_convertert::convert_receive(const irept &expr)
 {
   const source_locationt location = location_of(expr);
@@ -470,7 +489,24 @@ exprt go_convertert::convert_receive(const irept &expr)
   symbol_exprt value = new_temporary(element, location, block);
   value.add_source_location() = location;
   const symbol_exprt ok = new_temporary(bool_typet{}, location, block);
-  chan_recv(chan, value, ok, location, block);
+  if(modular)
+  {
+    // --go-modular: the other goroutines do not run; the value is one any
+    // of them may have sent (that satisfies the channel's invariant). They
+    // do not close channels (close is not supported with --go-modular). A
+    // nil channel blocks forever.
+    block.add(code_assumet{
+      notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}}});
+    const exprt any = nondet_value(element, location, block);
+    if(dropped(any))
+      return nil_exprt{};
+    block.add(code_frontend_assignt{value, any});
+    block.add(code_frontend_assignt{ok, true_exprt{}});
+    if(go_type_convertert::chan_invariants)
+      block.add(code_assumet{chan_invariant_holds(chan, value, location)});
+  }
+  else
+    chan_recv(chan, value, ok, location, block);
   // x, ok = <-ch "yields an additional untyped boolean result reporting
   // whether the communication succeeded."
   if(type_converter.underlying(expr.get("_t")).get("k") == "tuple")
@@ -501,6 +537,26 @@ void go_convertert::convert_send(const irept &stmt, code_blockt &dest)
   chan = evaluate_once(chan, location, dest);
   const typet element = to_pointer_type(field(chan, "buf").type()).base_type();
   value = evaluate_once(assign_cast(value, element), location, dest);
+  if(go_type_convertert::chan_invariants)
+  {
+    source_locationt property = location;
+    property.set_property_class("concurrency");
+    property.set_comment(
+      "the value sent satisfies the invariant of the channel");
+    code_assertt check{or_exprt{
+      equal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}},
+      chan_invariant_holds(chan, value, location)}};
+    check.add_source_location() = property;
+    dest.add(std::move(check));
+  }
+  if(modular)
+  {
+    // --go-modular: a receiver of another goroutine takes the value (the
+    // send does not block, but on a nil channel).
+    dest.add(code_assumet{
+      notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}}});
+    return;
+  }
   chan_send(chan, value, location, dest);
 }
 
@@ -510,6 +566,8 @@ void go_convertert::convert_close(const irept &call, code_blockt &dest)
   exprt chan = convert_expr(go_list(call, "Args").front());
   if(dropped(chan))
     return;
+  if(modular)
+    return unsupported(call, "close with --go-modular");
   close_channel(evaluate_once(chan, location, dest), location, dest);
 }
 
@@ -600,6 +658,8 @@ void go_convertert::convert_chan_range(
   code_blockt &dest,
   const irep_idt &label_object)
 {
+  if(modular)
+    return unsupported(stmt, "a range over a channel with --go-modular");
   // Go1.27 §For_range: "For channels, the iteration values produced are
   // the successive values sent on the channel until the channel is
   // closed. If the channel is nil, the range expression blocks forever."
@@ -661,6 +721,8 @@ void go_convertert::convert_select(
   code_blockt &dest,
   const irep_idt &label_object)
 {
+  if(modular)
+    return unsupported(stmt, "select with --go-modular");
   // Go1.27 §Select_statements: "For all the cases in the statement, the
   // channel operands of receive operations and the channel and
   // right-hand-side expressions of send statements are evaluated exactly
