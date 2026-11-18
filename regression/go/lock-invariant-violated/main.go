@@ -11,7 +11,7 @@ var balance int // protected by mu: balance >= 0
 func deposit(n int) {
 	cprover.Assume(n >= 0 && n < 1000)
 	mu.Lock()
-	if balance <= 1000000-n {
+	if balance < 1000000-n {
 		balance += n
 	}
 	mu.Unlock()

@@ -76,9 +76,23 @@ func Decreases(measure int) {}
 // LockInvariant declares that the mutex m (a *sync.Mutex) protects the
 // objects that the pointers protected point to (at most 4), with the
 // invariant inv: CBMC checks that inv holds now and at each m.Unlock(), and
-// assumes it after each m.Lock(), where the protected objects get
-// arbitrary values (other goroutines may have changed them while they held
-// m). A goroutine's function can then be verified alone, without the
-// others. It does not check that the protected objects are only accessed
-// with m held. When run with the Go toolchain, it has no effect.
+// assumes it after each m.Lock(). With --go-modular, the protected objects
+// get arbitrary values there (other goroutines may have changed them while
+// they held m): a goroutine's function can then be verified alone, without
+// the others. The protected objects are owned by m (see Own): CBMC checks
+// that they are only accessed with m held. When run with the Go toolchain,
+// it has no effect.
 func LockInvariant(m any, inv func() bool, protected ...any) {}
+
+// Ownership: CBMC checks each access of the program to an object that a
+// goroutine or a mutex owns: the goroutine must own it, or hold the mutex.
+// Own(p): the current goroutine owns *p (it must not be owned by another
+// goroutine or a mutex); Share(p): *p is no longer checked; Give(p, m):
+// the mutex m (a *sync.Mutex) owns *p, which the goroutine owned; Take(p,
+// m): the goroutine, which holds m, takes *p from m. The objects of
+// LockInvariant are owned by their mutex. When run with the Go toolchain,
+// they have no effect.
+func Own(p any)     {}
+func Share(p any)   {}
+func Give(p, m any) {}
+func Take(p, m any) {}

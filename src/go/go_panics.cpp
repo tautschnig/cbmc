@@ -848,6 +848,16 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
   };
   assign(panicking(), false_exprt{});
   assign(panic_site(), from_integer(0, panic_site().type()));
+  // The goroutine's identity and mutexes, for ownership (see rt.go).
+  if(uses_ownership())
+  {
+    for(const char *id :
+        {"go::cprover/rt.ownerSelf", "go::cprover/rt.ownerHeld"})
+    {
+      const symbolt &state = ns.lookup(id);
+      assign(state.symbol_expr(), state.value);
+    }
+  }
   if(uses_recover)
     assign(defer_token(), false_exprt{});
   // add_panic_checks leaves these calls alone: a panic must not unwind the

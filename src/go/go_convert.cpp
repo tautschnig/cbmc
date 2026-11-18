@@ -23,10 +23,12 @@ Author: Michael Tautschnig
 #include <util/pointer_offset_size.h>
 #include <util/prefix.h>
 #include <util/std_code.h>
+#include <util/string_constant.h>
 #include <util/symbol_table_base.h>
 
 #include "go_parse_tree.h"
 
+#include <cstring>
 #include <set>
 
 go_convertert::go_convertert(
@@ -42,6 +44,7 @@ go_convertert::go_convertert(
     deadlock_check(options.deadlock_check),
     data_race_check(options.data_race_check),
     enforce_contract(options.enforce_contract),
+    modular(options.modular),
     log(message_handler),
     ns(symbol_table),
     type_converter(parse_tree, symbol_table)
@@ -369,6 +372,13 @@ void go_convertert::declare_package_var(
   auto zero = zero_initializer(type, symbol.location, ns);
   CHECK_RETURN(zero.has_value());
   symbol.value = *zero;
+  // The state of ownership in package rt is the goroutine's (see rt.go).
+  if(
+    symbol.name == "go::cprover/rt.ownerSelf" ||
+    symbol.name == "go::cprover/rt.ownerHeld")
+  {
+    symbol.is_thread_local = true;
+  }
   add_symbol(symbol);
   if(!has_prefix(object.get_string("pkg"), "cprover"))
     program_package_vars.push_back(symbol_id(object_id));
@@ -1407,6 +1417,16 @@ bool go_convertert::operator()()
       else
         unsupported(decl, "declaration " + decl.id_string());
     }
+  }
+
+  // The marker of ownership for the instrumentation (go_ownership.cpp).
+  if(uses_ownership() && !symbol_table.has_symbol("go::$ownership"))
+  {
+    symbolt marker{"go::$ownership", bool_typet{}, "go"};
+    marker.base_name = "$ownership";
+    marker.is_static_lifetime = true;
+    marker.value = true_exprt{};
+    symbol_table.add(marker);
   }
 
   for(const irept *decl : functions)
@@ -3196,15 +3216,60 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
   if(
     (callee == "cprover/rt.LockAcquired" ||
      callee == "cprover/rt.LockReleased") &&
-    parse_tree.object("cprover.LockInvariant").is_nil())
+    !uses_ownership())
   {
     // Without lock invariants, the hooks of package sync's model have
     // nothing to do (and would read the shared table of the invariants).
     return true;
   }
 
+  if(
+    callee == "cprover.Own" || callee == "cprover.Share" ||
+    callee == "cprover.Give" || callee == "cprover.Take")
+  {
+    // rt.Own and so on (see rt.go)
+    exprt::operandst arguments;
+    for(const auto &arg : args)
+    {
+      exprt pointer = convert_expr(arg);
+      if(pointer.is_nil())
+        return true;
+      if(pointer.type().id() != ID_pointer)
+      {
+        unsupported(
+          arg,
+          "an argument of " + id2string(callee) + " that is not a pointer");
+        return true;
+      }
+      arguments.push_back(std::move(pointer));
+    }
+    const std::string name = id2string(callee).substr(strlen("cprover."));
+    dest.add(expression_statement(
+      runtime_call(name, std::move(arguments), location), location));
+    return true;
+  }
+
+  if(callee == "cprover/rt.SetOwner")
+  {
+    // go::$owners[pointer_object(p)] = o
+    exprt pointer = convert_expr(args[0]);
+    exprt owner = convert_expr(args[1]);
+    if(pointer.is_nil() || owner.is_nil())
+      return true;
+    const exprt entry = owner_of(pointer, owner.type());
+    code_frontend_assignt assign{
+      entry, typecast_exprt::conditional_cast(owner, entry.type())};
+    assign.add_source_location() = location;
+    dest.add(std::move(assign));
+    return true;
+  }
+
   if(callee == "cprover/rt.HavocObject")
   {
+    // Only in modular verification: otherwise the other goroutines, which
+    // the program runs, change the objects.
+    if(!modular)
+      return true;
     exprt pointer = convert_expr(args.front());
     if(pointer.is_nil())
       return true;
@@ -3221,7 +3286,7 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
       return true;
     const std::string text = args[1].get_string("_cv");
     source_locationt loc = location;
-    loc.set_property_class("lock-invariant");
+    loc.set_property_class("concurrency");
     loc.set_comment(text.size() >= 2 ? text.substr(1, text.size() - 2) : text);
     code_assertt check{as_condition(cond)};
     check.add_source_location() = loc;
@@ -3615,6 +3680,15 @@ exprt go_convertert::convert_call(const irept &call)
     return convert_regexp_dfa(call);
   }
 
+  if(callee == "cprover/rt.GetOwner")
+  {
+    // go::$owners[pointer_object(p)]
+    exprt pointer = convert_expr(go_list(call, "Args").front());
+    if(pointer.is_nil())
+      return nil_exprt{};
+    return owner_of(pointer, expr_type(call));
+  }
+
   if(callee == "cprover.Old")
   {
     // Old(x) is the value of x on entry (a contract's postcondition).
@@ -3780,6 +3854,42 @@ static exprt old_value(const exprt &expr)
   for(auto &operand : result.operands())
     operand = old_value(operand);
   return result;
+}
+
+bool go_convertert::uses_ownership() const
+{
+  for(const char *f :
+      {"cprover.LockInvariant",
+       "cprover.Own",
+       "cprover.Share",
+       "cprover.Give",
+       "cprover.Take"})
+  {
+    if(parse_tree.object(f).is_not_nil())
+      return true;
+  }
+  return false;
+}
+
+exprt go_convertert::owner_of(const exprt &pointer, const typet &type)
+{
+  // The owners of the objects, by object (not by byte): goto-symex's shadow
+  // memory has fields of at most 8 bits, too few for an owner.
+  const irep_idt id = "go::$owners";
+  const array_typet array_type{type, infinity_exprt{size_type()}};
+  if(!symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, array_type, "go"};
+    symbol.base_name = "$owners";
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.value = array_of_exprt{from_integer(0, type), array_type};
+    symbol_table.add(symbol);
+  }
+  return index_exprt{
+    symbol_exprt{id, array_type},
+    typecast_exprt::conditional_cast(
+      pointer_object_exprt{pointer, size_type()}, c_index_type())};
 }
 
 exprt go_convertert::with_prefix(

@@ -1,0 +1,13 @@
+CORE
+main.go
+--unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+\.concurrency\.\d+\] .*: FAILURE$
+--
+cprover.Own and cprover.Give: the goroutine owns x, writes it, and gives it
+to the mutex; every access of the program is checked against the owner
+(go_ownership.cpp, slow: rt.CheckAccess at each access of shared memory).

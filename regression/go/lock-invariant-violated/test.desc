@@ -1,9 +1,9 @@
 CORE
 main.go
-
+--go-modular
 ^EXIT=10$
 ^SIGNAL=0$
-^\[go::cprover/rt\.LockReleased\.lock-invariant\.1\] .* the lock invariant holds at Unlock: FAILURE$
+^\[go::cprover/rt\.LockReleased\.concurrency\.\d+\] .* the lock invariant holds at Unlock: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring

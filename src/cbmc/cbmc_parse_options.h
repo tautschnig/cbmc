@@ -96,7 +96,7 @@ class optionst;
   "(python-check-iter-none)" \
   "(python-strict)" \
   "(go-compiler):(go-no-deadlock-check)(go-keep-unreachable)(go-race-check)" \
-  "(go-map-index)(go-no-regexp-dfa)" \
+  "(go-map-index)(go-no-regexp-dfa)(go-modular)" \
   OPT_DFCC "(" FLAG_ENFORCE_CONTRACT "):(" FLAG_REPLACE_CALL "):" \
   "(" FLAG_LOOP_CONTRACTS ")" \
   "(claim):(show-claims)(floatbv)(all-claims)(all-properties)" // legacy, and will eventually disappear // NOLINT(whitespace/line_length)

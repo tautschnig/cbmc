@@ -92,6 +92,10 @@ struct go_convert_optionst
   /// variables are then made arbitrary after initialisation (see
   /// convert_havoc_globals).
   bool enforce_contract = false;
+  /// Whether goroutines are verified one at a time (--go-modular): the
+  /// state that other goroutines share is arbitrary where they may have
+  /// changed it (after Lock, for the objects of lock invariants).
+  bool modular = false;
 };
 
 /// Converts one Go package.
@@ -140,6 +144,7 @@ private:
   /// See go_convert_optionst::data_race_check.
   const bool data_race_check;
   const bool enforce_contract;
+  const bool modular;
   /// The package variables of the program's packages (not of the models or
   /// of the runtime), in declaration order.
   std::vector<irep_idt> program_package_vars;
@@ -362,6 +367,12 @@ private:
     const irept &signature,
     const irept &body_node);
   symbol_exprt object_upto_function();
+  /// Whether the program uses ownership (cprover.Own, Share, Give, Take,
+  /// LockInvariant; see rt.go and go_ownership.cpp).
+  bool uses_ownership() const;
+  /// The owner (of type \p type) of the object that \p pointer points to:
+  /// an entry of the ghost array go::$owners.
+  exprt owner_of(const exprt &pointer, const typet &type);
   /// The loop contract of a for loop whose body \p body_node starts with
   /// calls of cprover.Invariant and cprover.Decreases: their conditions
   /// (\p invariants, with the obligations of their evaluation, see

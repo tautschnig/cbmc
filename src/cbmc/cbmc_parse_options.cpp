@@ -38,6 +38,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <assembler/remove_asm.h>
 #include <cpp/cprover_library.h>
 #include <go/go_model_accesses.h>
+#include <go/go_ownership.h>
 #include <goto-checker/all_properties_verifier.h>
 #include <goto-checker/all_properties_verifier_with_fault_localization.h>
 #include <goto-checker/all_properties_verifier_with_trace_storage.h>
@@ -313,6 +314,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
   // the data-race check of the memory model (--data-race-check)
   if(cmdline.isset("go-race-check"))
     options.set_option("data-race-check", true);
+  if(cmdline.isset("go-modular"))
+    options.set_option("go-modular", true);
   if(cmdline.isset("go-map-index"))
     options.set_option("go-map-index", true);
   if(cmdline.isset("go-no-regexp-dfa"))
@@ -1292,6 +1295,9 @@ bool cbmc_parse_optionst::process_goto_program(
   if(options.get_bool_option("data-race-check"))
     go_mark_model_accesses(goto_model);
 
+  // the checks of ownership of Go programs that use it (go_ownership.cpp)
+  go_ownership(goto_model);
+
   // add failed symbols
   // needs to be done before pointer analysis
   add_failed_symbols(goto_model.symbol_table);
@@ -1469,6 +1475,10 @@ void cbmc_parse_optionst::help()
     " {y--go-race-check} \t report data races (Go memory model): a property"
     " per pair of accesses that fails if they may race (the same as"
     " {y--data-race-check})\n"
+    " {y--go-modular} \t verify the goroutines one at a time: the program "
+    "calls their functions (not with go statements), and what other "
+    "goroutines may change is arbitrary (after Lock, for the objects of "
+    "cprover.LockInvariant)\n"
     " {y--go-map-index} \t (experimental) find the entries of maps with"
     " integer or boolean keys through an array indexed by the key, rather"
     " than a search\n"

@@ -1,0 +1,12 @@
+CORE
+main.go
+--unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that another goroutine owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The second goroutine writes x (holding the mutex) before the first one,
+which owns x, gives it to the mutex.

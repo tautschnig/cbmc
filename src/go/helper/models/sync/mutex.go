@@ -34,8 +34,10 @@ func (m *Mutex) Lock() {
 	_ = *m // a nil m panics outside the atomic section
 	rt.AtomicBeginWhen(!m.locked)
 	m.locked = true
-	rt.LockAcquired(unsafe.Pointer(m))
 	rt.AtomicEnd()
+	// after the atomic section, which must not write shared objects (it
+	// blocks): the goroutine holds m
+	rt.LockAcquired(unsafe.Pointer(m))
 }
 
 // TryLock tries to lock m and reports whether it succeeded.
