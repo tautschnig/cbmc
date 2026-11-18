@@ -1,0 +1,13 @@
+CORE
+main.go
+--unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^\[go::cprover/rt\.Acquire\.concurrency\.1\] .*: SUCCESS$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* another goroutine owns: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+main gives the job to the goroutine it starts with the argument:
+cprover.Release before the go statement, cprover.Acquire in the goroutine.

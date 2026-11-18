@@ -1,0 +1,14 @@
+CORE
+main.go
+--unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* another goroutine owns: FAILURE$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* a channel, or a mutex the goroutine does not hold, owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+main writes the job after releasing it: before the worker acquires it
+(the object is in flight, owner 1, which no goroutine may access) and
+after (the worker owns it).

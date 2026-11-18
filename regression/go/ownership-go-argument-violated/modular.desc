@@ -1,0 +1,12 @@
+CORE
+main.go
+--unwind 3 --go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* a channel, or a mutex the goroutine does not hold, owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, the worker does not run, and the access of the
+released job by main is reported.

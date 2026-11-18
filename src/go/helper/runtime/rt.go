@@ -1043,8 +1043,10 @@ func self() uintptr {
 }
 
 func holds(m uintptr) bool {
-	return ownerHeld[0] == m || ownerHeld[1] == m || ownerHeld[2] == m ||
-		ownerHeld[3] == m
+	// 0 marks a free entry (and the owner 1, an object in flight, is not
+	// owned by a mutex that a goroutine could hold)
+	return m != 0 && (ownerHeld[0] == m || ownerHeld[1] == m ||
+		ownerHeld[2] == m || ownerHeld[3] == m)
 }
 
 // setOwner sets the owner of the object of p, atomically (the owners are
