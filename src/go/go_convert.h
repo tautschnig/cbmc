@@ -152,6 +152,27 @@ private:
   /// variables arbitrary, after package initialisation (go::$main calls
   /// it), so that the contract is checked whatever their values.
   void convert_havoc_globals();
+  /// With --go-modular, the functions that check, at a go statement, the
+  /// precondition of the goroutine's function (see convert_go), and the
+  /// goroutines' functions (thunks) they are for.
+  struct go_preconditiont
+  {
+    irep_idt checker, thunk, function;
+  };
+  std::vector<go_preconditiont> go_preconditions;
+  /// Gives the functions of go_preconditions their bodies, after the
+  /// conversion of the functions (and so of their contracts): the thunk's
+  /// code, with the call of the function value (of a function with a
+  /// contract) replaced by a call of a function that asserts the
+  /// contract's preconditions.
+  void finish_go_preconditions();
+  /// The function \p checker, of the type \p code of the function value
+  /// of \p function (the environment first): it asserts the
+  /// preconditions of \p function's contract.
+  void convert_precondition_checker(
+    const irep_idt &function,
+    const irep_idt &checker,
+    const code_typet &code);
   messaget log;
   namespacet ns;
   go_type_convertert type_converter;

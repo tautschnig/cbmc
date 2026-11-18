@@ -1446,6 +1446,7 @@ bool go_convertert::operator()()
   convert_entry();
   if(enforce_contract)
     convert_havoc_globals();
+  finish_go_preconditions();
   finish_nondet_interfaces();
   finish_reflect();
   finish_errors_as();

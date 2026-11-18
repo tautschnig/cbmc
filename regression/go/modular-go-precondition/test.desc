@@ -1,0 +1,14 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.worker\$requires\.goroutine-precondition\.1\] line 8 precondition of worker, the function of a goroutine \(--go-modular\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, a go statement does not start the goroutine, whose
+function is verified on its own, against its contract: the go statement
+checks the precondition with the arguments. worker(slot, 3) may get a
+slot out of range.

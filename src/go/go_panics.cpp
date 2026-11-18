@@ -840,9 +840,31 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
   for(auto &statement : prefix.statements())
     dest.add(std::move(statement));
   // --go-modular: the goroutine is verified on its own (its function
-  // called by the program); here it does not run.
+  // called by the program); here it does not run, but the precondition of
+  // its function (if it has a contract) is checked, with the arguments.
   if(modular)
+  {
+    const irep_idt requires_id = id2string(thunk_id) + "$requires";
+    declare_generated(
+      symbol_table,
+      requires_id,
+      {go_type_convertert::env_pointer_type()},
+      empty_typet{});
+    // (functions declared at package level only: method values hold their
+    // receiver in their environment)
+    const bool function_declaration =
+      object.get("kind") == "func" && !object.get_bool("method");
+    go_preconditions.push_back(
+      {requires_id,
+       thunk_id,
+       function_declaration ? symbol_id(callee) : irep_idt{}});
+    side_effect_expr_function_callt requires_call{
+      ns.lookup(requires_id).symbol_expr(), {env}, empty_typet{}, location};
+    code_expressiont statement{std::move(requires_call)};
+    statement.add_source_location() = location;
+    dest.add(std::move(statement));
     return;
+  }
   code_blockt thread;
   const auto assign = [&](const exprt &lhs, const exprt &rhs)
   {

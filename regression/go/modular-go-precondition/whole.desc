@@ -1,0 +1,13 @@
+CORE
+main.go
+
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.worker\.index-out-of-range\.1\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+\$requires
+--
+Without --go-modular, the goroutines run (and the contract is not
+checked at the go statements): the index is out of range.

@@ -15,6 +15,8 @@ Author: Kiro
 #include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/cprover_prefix.h>
+#include <util/expr_initializer.h>
+#include <util/expr_iterator.h>
 #include <util/expr_util.h>
 #include <util/mathematical_expr.h>
 #include <util/pointer_expr.h>
@@ -340,4 +342,102 @@ irept go_convertert::convert_loop_contract(
   auto &list = rest.add("List").get_sub();
   list.erase(list.begin(), list.begin() + clauses);
   return rest;
+}
+
+void go_convertert::finish_go_preconditions()
+{
+  for(const auto &entry : go_preconditions)
+  {
+    code_blockt result;
+    const irep_idt contract = "contract::" + id2string(entry.function);
+    if(!entry.function.empty() && symbol_table.has_symbol(contract))
+    {
+      // The thunk calls the function value that the go statement saved.
+      codet body = to_code(ns.lookup(entry.thunk).value);
+      const exprt *call = nullptr;
+      for(auto it = body.depth_cbegin(); it != body.depth_cend(); ++it)
+      {
+        if(
+          call == nullptr && it->id() == ID_side_effect &&
+          to_side_effect_expr(*it).get_statement() == ID_function_call)
+        {
+          call = &*it;
+        }
+      }
+      if(call != nullptr)
+      {
+        const exprt function =
+          to_side_effect_expr_function_call(*call).function();
+        const irep_idt checker = id2string(entry.function) + "$requires";
+        if(!symbol_table.has_symbol(checker))
+        {
+          convert_precondition_checker(
+            entry.function, checker, to_code_type(function.type()));
+        }
+        // The thunk, calling the checker instead of the function value.
+        const symbol_exprt replacement = ns.lookup(checker).symbol_expr();
+        const std::vector<exprt> from =
+          parameter_symbols(ns.lookup(entry.thunk));
+        const std::vector<exprt> to =
+          parameter_symbols(ns.lookup(entry.checker));
+        for(auto it = body.depth_begin(); it != body.depth_end(); ++it)
+        {
+          if(*it == function)
+            it.mutate() = replacement;
+          else if(*it == from[0])
+            it.mutate() = to[0];
+        }
+        result.add(std::move(body));
+      }
+    }
+    state = function_statet{};
+    state.function_id = entry.checker;
+    end_generated_function(result, empty_typet{});
+    symbol_table.get_writeable_ref(entry.checker).value = std::move(result);
+  }
+}
+
+void go_convertert::convert_precondition_checker(
+  const irep_idt &function,
+  const irep_idt &checker,
+  const code_typet &code)
+{
+  std::vector<typet> parameters;
+  for(const auto &p : code.parameters())
+    parameters.push_back(p.type());
+  declare_generated(symbol_table, checker, parameters, code.return_type());
+  const std::vector<exprt> params = parameter_symbols(ns.lookup(checker));
+  const auto &contract = to_code_with_contract_type(
+    ns.lookup("contract::" + id2string(function)).type);
+  const symbolt &function_symbol = ns.lookup(function);
+  code_blockt body;
+  for(const auto &clause : contract.c_requires())
+  {
+    const auto &lambda = to_lambda_expr(clause);
+    // the function's parameters: the checker's, but the environment
+    exprt::operandst arguments{params.begin() + 1, params.end()};
+    if(lambda.variables().size() == arguments.size() + 1)
+    {
+      // the return value, which preconditions do not mention
+      arguments.insert(
+        arguments.begin(),
+        *zero_initializer(
+          lambda.variables().front().type(), source_locationt{}, ns));
+    }
+    source_locationt location = clause.source_location();
+    // (not ID_precondition, whose assertions instrument_preconditions
+    // moves to the calls)
+    location.set_property_class("goroutine-precondition");
+    location.set_function(checker);
+    location.set_comment(
+      "precondition of " + id2string(function_symbol.display_name()) +
+      ", the function of a goroutine (--go-modular)");
+    code_assertt assertion{lambda.application(arguments)};
+    assertion.add_source_location() = location;
+    body.add(std::move(assertion));
+  }
+  state = function_statet{};
+  state.function_id = checker;
+  end_generated_function(body, code.return_type());
+  symbol_table.get_writeable_ref(checker).value = std::move(body);
 }
