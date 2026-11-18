@@ -493,7 +493,16 @@ void run_property_decider(
     if(limited != nullptr)
       set_limit();
     if(added == 0)
+    {
+      // Nothing to add (the scheduling constraint is there already): a
+      // solver that gave up solves again, without a limit.
+      if(give_up)
+      {
+        dec_result = property_decider.solve();
+        continue;
+      }
       break;
+    }
     ++refinements;
     log.statistics() << "Refinement " << refinements << ": added " << added
                      << " constraints violated by the model" << messaget::eom;
