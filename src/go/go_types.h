@@ -29,6 +29,9 @@ class symbol_table_baset;
 
 /// Name of the comment marking the struct that represents a function value.
 #define ID_C_go_func_value "#go_func_value"
+/// Name of the comment marking an access of the runtime's objects (such as
+/// a channel's header), which go_ownership.cpp does not check.
+#define ID_C_go_runtime_access "#go_runtime_access"
 /// Name of the comment marking the struct that represents a string.
 #define ID_C_go_string "#go_string"
 /// Name of the comment marking the struct that represents a slice.

@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that another goroutine owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, a go statement runs the goroutine in a branch of its
+own, with an identity of its own: b, which main allocated and still
+writes, is not the goroutine's.

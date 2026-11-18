@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that another goroutine owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The goroutine of a function literal writes a variable it captures,
+which main owns.

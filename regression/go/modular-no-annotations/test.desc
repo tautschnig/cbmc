@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of a shared object without an owner \(--go-modular\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, accesses are checked also in programs without
+ownership annotations: the goroutine writes a package variable that
+main reads.

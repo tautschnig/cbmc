@@ -574,15 +574,23 @@ symbol_exprt go_convertert::new_heap_variable(
   const typet &type,
   const exprt &value,
   const source_locationt &location,
-  code_blockt &dest)
+  code_blockt &dest,
+  bool runtime)
 {
   symbol_exprt pointer = new_temporary(
     pointer_typet{type, config.ansi_c.pointer_width}, location, dest);
-  code_frontend_assignt allocate{pointer, allocation(type, location)};
+  exprt new_object = allocation(type, location);
+  dereference_exprt object{pointer};
+  if(runtime)
+  {
+    new_object.set(ID_C_go_runtime_access, true);
+    object.set(ID_C_go_runtime_access, true);
+  }
+  code_frontend_assignt allocate{pointer, std::move(new_object)};
   allocate.add_source_location() = location;
   dest.add(std::move(allocate));
   code_frontend_assignt initialise{
-    dereference_exprt{pointer},
+    std::move(object),
     value.is_nil() ? *zero_initializer(type, location, ns)
                    : assign_cast(value, type)};
   initialise.add_source_location() = location;
@@ -825,6 +833,98 @@ range_body_variables(const irept &stmt, const go_parse_treet &parse_tree)
     }
   }
   return captured;
+}
+
+/// The variable at the root of the lvalue \p node (x in x, x.f and x[i] for
+/// an array x, not p in p.f or p[i] for a pointer p), or nullptr.
+static const irept *
+lvalue_root(const irept &node, const go_type_convertert &type_converter)
+{
+  const irept *root = &node;
+  while(true)
+  {
+    if(root->id() == "ParenExpr")
+      root = &go_field(*root, "X");
+    else if(
+      root->id() == "SelectorExpr" && !root->find("_sel").is_nil() &&
+      !root->find("_sel").get_bool("indirect"))
+      root = &go_field(*root, "X");
+    else if(
+      root->id() == "IndexExpr" &&
+      type_converter.underlying(go_field(*root, "X").get("_t")).get("k") ==
+        "array")
+      root = &go_field(*root, "X");
+    else
+      break;
+  }
+  return root->id() == "Ident" ? root : nullptr;
+}
+
+/// Adds to \p assigned the variables that \p node assigns after their
+/// declaration, or whose address it takes; but the assignments of the
+/// post statements of for loops to the loop's variables, which are those
+/// of the next iteration (Go1.27 §For_clause).
+static void scan_assigned(
+  const irept &node,
+  const go_type_convertert &type_converter,
+  std::set<irep_idt> &assigned,
+  const std::set<irep_idt> &excluded = {})
+{
+  const auto add = [&](const irept &lvalue, bool definitions)
+  {
+    const irept *root = lvalue_root(lvalue, type_converter);
+    if(
+      root != nullptr && !(definitions && root->get_bool("_def")) &&
+      excluded.count(root->get("_obj")) == 0)
+    {
+      assigned.insert(root->get("_obj"));
+    }
+  };
+  if(node.id() == "AssignStmt")
+  {
+    for(const auto &lhs : go_list(node, "Lhs"))
+      add(lhs, true);
+  }
+  else if(node.id() == "IncDecStmt")
+    add(go_field(node, "X"), false);
+  else if(node.id() == "RangeStmt" && node.get("Tok") == "=")
+  {
+    for(const char *k : {"Key", "Value"})
+    {
+      if(go_field(node, k).is_not_nil())
+        add(go_field(node, k), false);
+    }
+  }
+  else if(node.id() == "UnaryExpr" && node.get("Op") == "&")
+    add(go_field(node, "X"), false);
+  else if(node.id() == "ForStmt" && go_field(node, "Init").is_not_nil())
+  {
+    std::set<irep_idt> loop_variables = excluded;
+    const irept &init = go_field(node, "Init");
+    if(init.id() == "AssignStmt")
+    {
+      for(const auto &name : go_list(init, "Lhs"))
+      {
+        if(name.get_bool("_def"))
+          loop_variables.insert(name.get("_obj"));
+      }
+    }
+    for(const auto &named : node.get_named_sub())
+    {
+      scan_assigned(
+        named.second,
+        type_converter,
+        assigned,
+        named.first == "Post" ? loop_variables : excluded);
+    }
+    for(const auto &sub : node.get_sub())
+      scan_assigned(sub, type_converter, assigned, excluded);
+    return;
+  }
+  for(const auto &sub : node.get_sub())
+    scan_assigned(sub, type_converter, assigned, excluded);
+  for(const auto &named : node.get_named_sub())
+    scan_assigned(named.second, type_converter, assigned, excluded);
 }
 
 void go_convertert::scan_heap_variables(const irept &node)
@@ -1125,6 +1225,8 @@ void go_convertert::convert_function(
   const code_typet &code_type = to_code_type(ns.lookup(function).type);
   state.return_type = code_type.return_type();
   scan_heap_variables(body_node);
+  if(modular)
+    scan_assigned(body_node, type_converter, state.assigned_objects);
 
   code_blockt body;
   const irept &signature = parse_tree.type_entry(signature_index);
@@ -1157,8 +1259,9 @@ void go_convertert::convert_function(
     const exprt env_param{symbol_exprt{
       code_type.parameters().front().get_identifier(),
       code_type.parameters().front().type()}};
-    const dereference_exprt env{typecast_exprt{
+    dereference_exprt env{typecast_exprt{
       env_param, pointer_typet{env_type, config.ansi_c.pointer_width}}};
+    env.set(ID_C_go_runtime_access, true); // (see convert_func_lit)
     for(std::size_t i = 0; i < captured.size(); ++i)
       state.heap_pointers[captured[i]] =
         member_exprt{env, env_type.components()[i]};
@@ -1312,6 +1415,24 @@ void go_convertert::convert_program_init()
   state = function_statet{};
   state.function_id = program_init_id();
   code_blockt body;
+  // The hooks that go_ownership.cpp calls, so that they are converted
+  // (with nil, they do nothing): functions are only converted if called.
+  if(uses_ownership())
+  {
+    const source_locationt location;
+    const exprt nil = null_pointer_exprt{pointer_type(empty_typet{})};
+    body.add(expression_statement(
+      runtime_call(
+        "CheckAccess",
+        {nil,
+         from_integer(0, size_type()),
+         false_exprt{},
+         from_integer(0, signedbv_typet{64})},
+        location),
+      location));
+    body.add(expression_statement(
+      runtime_call("OwnFresh", {nil}, location), location));
+  }
   for(const auto &package : parse_tree.packages)
   {
     const symbolt &init = ns.lookup(package_init_id(package.path));
@@ -4211,6 +4332,12 @@ int go_convertert::lock_invariant_region(const irept &argument)
 
 bool go_convertert::uses_ownership() const
 {
+  // With --go-modular, the other goroutines do not run: the accesses of
+  // shared objects must be checked, whether or not the program declares
+  // owners (a goroutine that writes a package variable that another
+  // reads is reported, not verified).
+  if(modular)
+    return true;
   for(const char *f :
       {"cprover.LockInvariant",
        "cprover.LockTransfers",
@@ -4251,6 +4378,14 @@ exprt go_convertert::owner_of(const exprt &pointer, const typet &type)
     symbol_exprt{id, array_type},
     typecast_exprt::conditional_cast(
       pointer_object_exprt{pointer, size_type()}, c_index_type())};
+}
+
+codet go_convertert::immutable(
+  const exprt &pointer,
+  const source_locationt &location)
+{
+  return expression_statement(
+    runtime_call("Immutable", {pointer}, location), location);
 }
 
 exprt go_convertert::region_owner_of(
@@ -4469,8 +4604,23 @@ exprt go_convertert::convert_func_lit(const irept &lit)
   }
   code_blockt prefix;
   const struct_typet env_type = environment_type(captured, types);
+  // With --go-modular: the variables that nothing assigns after their
+  // declaration are immutable (their goroutines read them without
+  // synchronisation), and so is the environment.
+  if(modular)
+  {
+    for(std::size_t i = 0; i < captured.size(); ++i)
+    {
+      if(state.assigned_objects.count(captured[i]) == 0)
+        prefix.add(immutable(pointers[i], location));
+    }
+  }
   const symbol_exprt env = new_heap_variable(
-    env_type, struct_exprt{std::move(pointers), env_type}, location, prefix);
+    env_type,
+    struct_exprt{std::move(pointers), env_type},
+    location,
+    prefix,
+    true);
   struct_exprt result{
     {code, typecast_exprt{env, components[1].type()}}, value_type};
   prefix.add(expression_statement(std::move(result), location));

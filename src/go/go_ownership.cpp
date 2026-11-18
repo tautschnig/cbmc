@@ -279,11 +279,28 @@ static bool is_shared_symbol(const namespacet &ns, const symbol_exprt &symbol)
 }
 
 /// Whether \p expr is an lvalue in memory that other goroutines may
-/// access.
+/// access (not the converter's accesses of the runtime's objects, such as
+/// a channel's header: ID_C_go_runtime_access).
 static bool is_shared_lvalue(const namespacet &ns, const exprt &expr)
 {
+  if(expr.get_bool(ID_C_go_runtime_access))
+    return false;
   if(expr.id() == ID_dereference)
+  {
+    // The copy that an interface value holds (go_convertert::box), which
+    // is immutable: *(T *)i.data.
+    const exprt *pointer = &to_dereference_expr(expr).pointer();
+    while(pointer->id() == ID_typecast)
+      pointer = &to_typecast_expr(*pointer).op();
+    if(
+      pointer->id() == ID_member &&
+      to_member_expr(*pointer).get_component_name() == "data" &&
+      is_go_interface(to_member_expr(*pointer).compound().type()))
+    {
+      return false;
+    }
     return true;
+  }
   if(expr.id() == ID_symbol)
     return is_shared_symbol(ns, to_symbol_expr(expr));
   if(expr.id() == ID_member)
@@ -520,7 +537,8 @@ void go_ownership(goto_modelt &goto_model)
           rhs = &to_typecast_expr(*rhs).op();
         if(
           rhs->id() != ID_side_effect ||
-          to_side_effect_expr(*rhs).get_statement() != ID_allocate)
+          to_side_effect_expr(*rhs).get_statement() != ID_allocate ||
+          rhs->get_bool(ID_C_go_runtime_access))
         {
           continue;
         }

@@ -158,6 +158,9 @@ private:
   struct go_preconditiont
   {
     irep_idt checker, thunk, function;
+    /// whether function is a method (whose method value's environment
+    /// holds the receiver)
+    bool method;
   };
   std::vector<go_preconditiont> go_preconditions;
   /// Gives the functions of go_preconditions their bodies, after the
@@ -172,7 +175,8 @@ private:
   void convert_precondition_checker(
     const irep_idt &function,
     const irep_idt &checker,
-    const code_typet &code);
+    const code_typet &code,
+    bool method);
   messaget log;
   namespacet ns;
   go_type_convertert type_converter;
@@ -230,6 +234,10 @@ private:
     /// Local variables that live on the heap because their address is
     /// taken or a function literal captures them (see scan_heap_variables).
     std::set<irep_idt> heap_objects;
+    /// The local variables that the function (and the function literals
+    /// in it) assign after their declaration, or whose address it takes
+    /// (with --go-modular, the others are immutable once captured).
+    std::set<irep_idt> assigned_objects;
     /// For each heap variable (and each variable a function literal
     /// captures), the pointer to it.
     std::map<irep_idt, exprt> heap_pointers;
@@ -407,6 +415,9 @@ private:
   /// The owner (of type \p type) of the object that \p pointer points to:
   /// an entry of the ghost array go::$owners.
   exprt owner_of(const exprt &pointer, const typet &type);
+  /// The call of rt.Immutable(pointer) (with --go-modular: the object, if
+  /// the goroutine owns it, is frozen).
+  codet immutable(const exprt &pointer, const source_locationt &location);
   /// The owner (of type \p type) of region \p region of the object that
   /// \p pointer points to: an entry of the ghost array go::$region_owners.
   exprt
@@ -430,11 +441,15 @@ private:
   /// appended to \p dest, and the result points to it.
   /// An allocation of a new variable of type \p type (uninitialised).
   exprt allocation(const typet &type, const source_locationt &location);
+  /// If \p runtime, the object is the runtime's (an immutable copy, an
+  /// environment): its accesses are not checked (ID_C_go_runtime_access),
+  /// and it has no owner.
   symbol_exprt new_heap_variable(
     const typet &type,
     const exprt &value,
     const source_locationt &location,
-    code_blockt &dest);
+    code_blockt &dest,
+    bool runtime = false);
   /// The function value referring to declared function \p function,
   /// through an adapter that takes (and ignores) an environment.
   exprt function_value(const symbolt &function, const source_locationt &);

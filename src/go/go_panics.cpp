@@ -669,7 +669,11 @@ exprt go_convertert::saved_call(
   }
   const struct_typet env_type{std::move(components)};
   const symbol_exprt env = new_heap_variable(
-    env_type, struct_exprt{std::move(values), env_type}, location, prefix);
+    env_type,
+    struct_exprt{std::move(values), env_type},
+    location,
+    prefix,
+    true);
 
   declare_generated(
     symbol_table,
@@ -683,8 +687,9 @@ exprt go_convertert::saved_call(
     state = function_statet{};
     state.function_id = thunk_id;
     code_blockt body;
-    const dereference_exprt saved{typecast_exprt{
+    dereference_exprt saved{typecast_exprt{
       env_param, pointer_typet{env_type, config.ansi_c.pointer_width}}};
+    saved.set(ID_C_go_runtime_access, true);
     const member_exprt saved_function{saved, env_type.components()[0]};
     const auto &function_components =
       to_struct_type(go_follow(ns, saved_function.type())).components();
@@ -759,7 +764,11 @@ exprt go_convertert::saved_builtin_call(
     components.emplace_back("a" + std::to_string(i), values[i].type());
   const struct_typet env_type{std::move(components)};
   const symbol_exprt env = new_heap_variable(
-    env_type, struct_exprt{std::move(values), env_type}, location, prefix);
+    env_type,
+    struct_exprt{std::move(values), env_type},
+    location,
+    prefix,
+    true);
 
   declare_generated(
     symbol_table,
@@ -773,8 +782,9 @@ exprt go_convertert::saved_builtin_call(
     state = function_statet{};
     state.function_id = thunk_id;
     code_blockt body;
-    const dereference_exprt saved{typecast_exprt{
+    dereference_exprt saved{typecast_exprt{
       env_param, pointer_typet{env_type, config.ansi_c.pointer_width}}};
+    saved.set(ID_C_go_runtime_access, true);
     for(const auto &c : env_type.components())
     {
       state.saved_arguments.push_back(
@@ -839,9 +849,11 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
   const exprt env = evaluate_once(function.operands()[1], location, prefix);
   for(auto &statement : prefix.statements())
     dest.add(std::move(statement));
-  // --go-modular: the goroutine is verified on its own (its function
-  // called by the program); here it does not run, but the precondition of
-  // its function (if it has a contract) is checked, with the arguments.
+  // --go-modular: the precondition of the goroutine's function (if it has
+  // a contract) is checked with the arguments, and the goroutine runs on
+  // its own, in a branch of its own that ends with it (a fork): with an
+  // identity of its own, and other goroutines are what the modular models
+  // of synchronisation make arbitrary. The program continues without it.
   if(modular)
   {
     const irep_idt requires_id = id2string(thunk_id) + "$requires";
@@ -850,20 +862,18 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
       requires_id,
       {go_type_convertert::env_pointer_type()},
       empty_typet{});
-    // (functions declared at package level only: method values hold their
-    // receiver in their environment)
-    const bool function_declaration =
-      object.get("kind") == "func" && !object.get_bool("method");
+    // (declared functions and methods: not function values)
+    const bool declared = object.get("kind") == "func";
     go_preconditions.push_back(
       {requires_id,
        thunk_id,
-       function_declaration ? symbol_id(callee) : irep_idt{}});
+       declared ? symbol_id(callee) : irep_idt{},
+       object.get_bool("method")});
     side_effect_expr_function_callt requires_call{
       ns.lookup(requires_id).symbol_expr(), {env}, empty_typet{}, location};
     code_expressiont statement{std::move(requires_call)};
     statement.add_source_location() = location;
     dest.add(std::move(statement));
-    return;
   }
   code_blockt thread;
   const auto assign = [&](const exprt &lhs, const exprt &rhs)
@@ -902,6 +912,15 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
     check.symbol_expr(), {}, empty_typet{}, location};
   check_call.set(ID_C_go_no_unwind, true);
   thread.add(code_expressiont{std::move(check_call)});
+  if(modular)
+  {
+    code_assumet end{false_exprt{}};
+    end.add_source_location() = location;
+    thread.add(std::move(end));
+    dest.add(code_ifthenelset{
+      side_effect_expr_nondett{bool_typet{}, location}, std::move(thread)});
+    return;
+  }
   code_labelt start{CPROVER_PREFIX "ASYNC_1", std::move(thread)};
   start.add_source_location() = location;
   dest.add(std::move(start));

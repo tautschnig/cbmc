@@ -1181,6 +1181,18 @@ func HavocOwner(p unsafe.Pointer) {
 	}
 }
 
+// HavocReceived: with --go-modular, the object of a pointer received from
+// a channel (the converter's arbitrary value, which the goroutine
+// allocated) has an arbitrary owner other than the goroutine: the sender
+// may have kept it, or given it to the channel.
+func HavocReceived(p unsafe.Pointer) {
+	if p != nil {
+		o := NondetOwner()
+		Assume(o != 0 && o != self() && o != ownerSplit)
+		setOwner(p, o)
+	}
+}
+
 func havocIf(p unsafe.Pointer, size uintptr, havoc func(unsafe.Pointer)) {
 	if p == nil {
 		return
@@ -1273,6 +1285,16 @@ func Owned(p unsafe.Pointer) bool { return ownerAt(p) == self() }
 func OwnFresh(p unsafe.Pointer) {
 	if p != nil && Modular() {
 		SetOwner(p, self())
+	}
+}
+
+// Immutable: with --go-modular, the object, if the goroutine owns it, is
+// frozen (the converter calls it for the environments of closures and of
+// go statements, and the variables they capture that nothing assigns
+// after their declaration).
+func Immutable(p unsafe.Pointer) {
+	if p != nil && Modular() && GetOwner(p) == self() {
+		SetOwner(p, ownerFrozen)
 	}
 }
 

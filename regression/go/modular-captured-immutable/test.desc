@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A captured variable that nothing assigns after its declaration is
+immutable, and so are the environments of closures and go statements:
+the goroutine reads k without synchronisation.

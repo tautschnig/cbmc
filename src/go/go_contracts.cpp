@@ -14,6 +14,7 @@ Author: Kiro
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
+#include <util/config.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_initializer.h>
 #include <util/expr_iterator.h>
@@ -372,7 +373,10 @@ void go_convertert::finish_go_preconditions()
         if(!symbol_table.has_symbol(checker))
         {
           convert_precondition_checker(
-            entry.function, checker, to_code_type(function.type()));
+            entry.function,
+            checker,
+            to_code_type(function.type()),
+            entry.method);
         }
         // The thunk, calling the checker instead of the function value.
         const symbol_exprt replacement = ns.lookup(checker).symbol_expr();
@@ -400,7 +404,8 @@ void go_convertert::finish_go_preconditions()
 void go_convertert::convert_precondition_checker(
   const irep_idt &function,
   const irep_idt &checker,
-  const code_typet &code)
+  const code_typet &code,
+  bool method)
 {
   std::vector<typet> parameters;
   for(const auto &p : code.parameters())
@@ -414,8 +419,18 @@ void go_convertert::convert_precondition_checker(
   for(const auto &clause : contract.c_requires())
   {
     const auto &lambda = to_lambda_expr(clause);
-    // the function's parameters: the checker's, but the environment
+    // the function's parameters: the checker's, but the environment, which
+    // holds the receiver of a method (convert_method_value)
     exprt::operandst arguments{params.begin() + 1, params.end()};
+    if(method)
+    {
+      const typet &receiver_type =
+        to_code_type(ns.lookup(function).type).parameters().front().type();
+      dereference_exprt receiver{typecast_exprt{
+        params[0], pointer_typet{receiver_type, config.ansi_c.pointer_width}}};
+      receiver.set(ID_C_go_runtime_access, true);
+      arguments.insert(arguments.begin(), std::move(receiver));
+    }
     if(lambda.variables().size() == arguments.size() + 1)
     {
       // the return value, which preconditions do not mention

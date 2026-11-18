@@ -106,8 +106,9 @@ exprt go_convertert::box(const exprt &value, const source_locationt &location)
   dynamic_types.emplace(tid, boxed.type());
   const struct_typet type = go_type_convertert::interface_type();
   code_blockt block;
+  // (immutable: go_ownership.cpp does not check the accesses of the copy)
   const symbol_exprt copy =
-    new_heap_variable(boxed.type(), boxed, location, block);
+    new_heap_variable(boxed.type(), boxed, location, block, true);
   const auto &components = type.components();
   return with_prefix(
     struct_exprt{
@@ -409,8 +410,9 @@ exprt go_convertert::method_adapter(
     declare_generated(symbol_table, id, parameters, value_code.return_type());
     const symbolt &adapter = ns.lookup(id);
     const std::vector<exprt> params = parameter_symbols(adapter);
-    const exprt receiver = dereference_exprt{typecast_exprt{
+    exprt receiver = dereference_exprt{typecast_exprt{
       params[0], pointer_typet{receiver_type, config.ansi_c.pointer_width}}};
+    receiver.set(ID_C_go_runtime_access, true); // (see convert_method_value)
     exprt::operandst arguments{params.begin() + 1, params.end()};
     exprt call = call_method(
       receiver, method_object, signature_index, arguments, location);
@@ -531,8 +533,9 @@ exprt go_convertert::convert_method_value(const irept &selector)
       unsupported(selector, "method " + id2string(method_object));
     return nil_exprt{};
   }
+  // (the saved receiver is immutable: go_ownership.cpp does not check it)
   const symbol_exprt env =
-    new_heap_variable(receiver.type(), receiver, location, prefix);
+    new_heap_variable(receiver.type(), receiver, location, prefix, true);
   const irep_idt id = id2string(symbol_id(method_object)) + "$bound" +
                       std::to_string(go_type_id(receiver.type()));
   const exprt adapter = method_adapter(

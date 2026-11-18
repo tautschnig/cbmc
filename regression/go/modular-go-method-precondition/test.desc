@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.pool\.run\$requires\.goroutine-precondition\.1\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The precondition of a method that a go statement calls is checked with
+the receiver and the arguments.

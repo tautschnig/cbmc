@@ -463,8 +463,10 @@ exprt go_convertert::chan_invariant_holds(
   const exprt &value,
   const source_locationt &location)
 {
-  // ch.$inv == nil || ch.$inv(value)
-  const member_exprt inv = field(chan, "$inv");
+  // ch.$inv == nil || ch.$inv(value); the header is the channel's, not the
+  // program's: go_ownership.cpp does not check the read.
+  member_exprt inv = field(chan, "$inv");
+  inv.set(ID_C_go_runtime_access, true);
   const auto &components = to_struct_type(inv.type()).components();
   const member_exprt code{inv, components[0]};
   const member_exprt env{inv, components[1]};
@@ -508,7 +510,16 @@ exprt go_convertert::convert_receive(const irept &expr)
     {
       block.add(code_ifthenelset{
         notequal_exprt{value, null_pointer_exprt{to_pointer_type(element)}},
-        code_expressiont{runtime_call("HavocOwner", {value}, location)}});
+        code_expressiont{runtime_call("HavocReceived", {value}, location)}});
+    }
+    else if(is_go_slice(element) && uses_ownership())
+    {
+      // and the array of a received slice
+      const auto &components = to_struct_type(element).components();
+      const member_exprt data{value, components[0]};
+      block.add(code_ifthenelset{
+        notequal_exprt{data, null_pointer_exprt{to_pointer_type(data.type())}},
+        code_expressiont{runtime_call("HavocReceived", {data}, location)}});
     }
     if(go_type_convertert::chan_invariants)
       block.add(code_assumet{chan_invariant_holds(chan, value, location)});
