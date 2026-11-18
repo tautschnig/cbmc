@@ -49,7 +49,10 @@ public:
   /// violates (each at most once).
   /// \return the number of constraints added: if none, the model satisfies
   ///   all of them, as if operator() had added them.
-  virtual std::size_t refine_from_read(decision_proceduret &decision_procedure)
+  /// \param give_up: with set_lazy_scheduling, the solver gave up on the
+  ///   abstraction (a resource limit): add the scheduling constraint.
+  virtual std::size_t
+  refine_from_read(decision_proceduret &decision_procedure, bool give_up)
   {
     return 0;
   }

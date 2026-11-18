@@ -116,7 +116,7 @@ bool goto_symex_property_decidert::solve_goals_individually(
   propertiest &properties,
   std::unordered_set<irep_idt> &updated_properties,
   messaget &log,
-  const std::function<std::size_t()> &refine)
+  const std::function<std::size_t(bool)> &refine)
 {
   stack_decision_proceduret &dp = solver->decision_procedure();
   // The goal of the previous call was satisfiable: its assumption stayed in
@@ -141,7 +141,7 @@ bool goto_symex_property_decidert::solve_goals_individually(
       // outside the goal's context (constraints added in it would be
       // conditional on the goal), from the model, which popping keeps.
       dp.pop();
-      const std::size_t added = refine();
+      const std::size_t added = refine(false);
       dp.push({goal_pair.second.condition});
       if(added == 0)
         break;

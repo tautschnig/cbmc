@@ -638,6 +638,12 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("refine-concurrency", true);
   if(cmdline.isset("refine-scheduling"))
     options.set_option("refine-scheduling", true);
+  if(cmdline.isset("refine-scheduling-time-limit"))
+  {
+    options.set_option(
+      "refine-scheduling-time-limit",
+      cmdline.get_value("refine-scheduling-time-limit"));
+  }
   if(cmdline.isset("data-race-check"))
     options.set_option("data-race-check", true);
   if(

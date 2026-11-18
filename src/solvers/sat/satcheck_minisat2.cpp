@@ -291,6 +291,16 @@ propt::resultt satcheck_minisat2_baset<T>::do_prop_solve(const bvt &assumptions)
     }
 
     log.status() << "SAT checker: timed out or other error" << messaget::eom;
+#ifndef _WIN32
+    if(time_limit_seconds != 0 && solver->okay())
+    {
+      // Interrupted by the time limit: the solver may be used again (with
+      // a new limit, or without one), but has no model.
+      solver->clearInterrupt();
+      status = statust::INIT;
+      return resultt::P_ERROR;
+    }
+#endif
     status = statust::ERROR;
     return resultt::P_ERROR;
   }

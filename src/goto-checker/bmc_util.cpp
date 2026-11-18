@@ -405,7 +405,7 @@ void run_property_decider(
   ui_message_handlert &ui_message_handler,
   std::chrono::duration<double> solver_runtime,
   bool set_pass,
-  const std::function<std::size_t()> &refine)
+  const std::function<std::size_t(bool)> &refine)
 {
   auto solver_start = std::chrono::steady_clock::now();
 
@@ -452,11 +452,46 @@ void run_property_decider(
 
   auto const sat_solver_start = std::chrono::steady_clock::now();
 
+  // With --refine-scheduling-time-limit, the solves of the abstraction
+  // (until the scheduling constraint is added) have a time limit in total;
+  // when it is used up, the scheduling constraint is added.
+  const auto limit = std::chrono::duration<double>(
+    property_decider.get_options().get_unsigned_int_option(
+      "refine-scheduling-time-limit"));
+  auto *limited = limit.count() > 0 && refine
+                    ? dynamic_cast<solver_resource_limitst *>(
+                        &property_decider.get_decision_procedure())
+                    : nullptr;
+  const auto set_limit = [&]()
+  {
+    const std::chrono::duration<double> left =
+      limit - (std::chrono::steady_clock::now() - sat_solver_start);
+    limited->set_time_limit_seconds(
+      static_cast<uint32_t>(std::max(1.0, left.count())));
+  };
+  if(limited != nullptr)
+    set_limit();
+  else if(limit.count() > 0 && refine)
+    log.warning() << "the decision procedure has no time limit"
+                  << messaget::eom;
   decision_proceduret::resultt dec_result = property_decider.solve();
   std::size_t refinements = 0;
-  while(dec_result == decision_proceduret::resultt::D_SATISFIABLE && refine)
+  while(refine && (dec_result == decision_proceduret::resultt::D_SATISFIABLE ||
+                   (limited != nullptr &&
+                    dec_result == decision_proceduret::resultt::D_ERROR)))
   {
-    const std::size_t added = refine();
+    const bool give_up =
+      limited != nullptr &&
+      (dec_result == decision_proceduret::resultt::D_ERROR ||
+       std::chrono::steady_clock::now() - sat_solver_start >= limit);
+    if(give_up)
+    {
+      limited->set_time_limit_seconds(0);
+      limited = nullptr;
+    }
+    const std::size_t added = refine(give_up);
+    if(limited != nullptr)
+      set_limit();
     if(added == 0)
       break;
     ++refinements;

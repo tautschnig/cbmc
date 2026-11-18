@@ -62,7 +62,7 @@ public:
     propertiest &properties,
     std::unordered_set<irep_idt> &updated_properties,
     messaget &log,
-    const std::function<std::size_t()> &refine);
+    const std::function<std::size_t(bool)> &refine);
 
   const optionst &get_options() const
   {

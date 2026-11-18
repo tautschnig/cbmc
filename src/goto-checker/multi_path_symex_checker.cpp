@@ -109,13 +109,13 @@ void multi_path_symex_checkert::run_property_decider(
   propertiest &properties,
   std::chrono::duration<double> solver_runtime)
 {
-  std::function<std::size_t()> refine;
+  std::function<std::size_t(bool)> refine;
   if(lazy_memory_model)
   {
-    refine = [this]()
+    refine = [this](bool give_up)
     {
       return lazy_memory_model->refine_from_read(
-        property_decider.get_decision_procedure());
+        property_decider.get_decision_procedure(), give_up);
     };
   }
   ::run_property_decider(

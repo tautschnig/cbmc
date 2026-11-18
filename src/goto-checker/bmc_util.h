@@ -172,7 +172,7 @@ void run_property_decider(
   ui_message_handlert &ui_message_handler,
   std::chrono::duration<double> solver_runtime,
   bool set_pass = true,
-  const std::function<std::size_t()> &refine = {});
+  const std::function<std::size_t(bool)> &refine = {});
 
 #define OPT_BMC                                                                \
   "(program-only)"                                                             \
@@ -199,7 +199,8 @@ void run_property_decider(
   "(unwind-max):"                                                              \
   "(ignore-properties-before-unwind-min)"                                      \
   "(symex-cache-dereferences)"                                                 \
-  "(refine-concurrency)(refine-scheduling)(data-race-check)" OPT_UNWINDSET
+  "(refine-concurrency)(refine-scheduling)(refine-scheduling-time-limit):"     \
+  "(data-race-check)" OPT_UNWINDSET
 
 #define HELP_BMC                                                               \
   " {y--paths} [strategy] \t explore paths one at a time\n"                    \

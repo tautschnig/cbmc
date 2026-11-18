@@ -427,8 +427,9 @@ void memory_model_sct::from_read(symex_target_equationt &equation)
   }
 }
 
-std::size_t
-memory_model_sct::refine_scheduling(decision_proceduret &decision_procedure)
+std::size_t memory_model_sct::refine_scheduling(
+  decision_proceduret &decision_procedure,
+  bool give_up)
 {
   if(scheduling_added)
     return 0;
@@ -438,9 +439,10 @@ memory_model_sct::refine_scheduling(decision_proceduret &decision_procedure)
   const bool over_budget =
     budget != nullptr &&
     scheduling_refinements >= std::strtoul(budget, nullptr, 10);
-  const eog_checkt eog = getenv("A2_FALLBACK") != nullptr || over_budget
-                           ? eog_checkt{}
-                           : check_event_order_graph(decision_procedure);
+  const eog_checkt eog =
+    getenv("A2_FALLBACK") != nullptr || over_budget || give_up
+      ? eog_checkt{}
+      : check_event_order_graph(decision_procedure);
   std::size_t added = 0;
   for(const auto &reason : eog.reasons)
   {
@@ -489,11 +491,12 @@ memory_model_sct::refine_scheduling(decision_proceduret &decision_procedure)
   return added;
 }
 
-std::size_t
-memory_model_sct::refine_from_read(decision_proceduret &decision_procedure)
+std::size_t memory_model_sct::refine_from_read(
+  decision_proceduret &decision_procedure,
+  bool give_up)
 {
   if(lazy_scheduling)
-    return refine_scheduling(decision_procedure);
+    return refine_scheduling(decision_procedure, give_up);
   if(getenv("A1_EOG") != nullptr)
   {
     const eog_checkt eog = check_event_order_graph(decision_procedure);

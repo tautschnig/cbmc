@@ -28,8 +28,9 @@ public:
 
   virtual void operator()(symex_target_equationt &equation, message_handlert &);
 
-  std::size_t
-  refine_from_read(decision_proceduret &decision_procedure) override;
+  std::size_t refine_from_read(
+    decision_proceduret &decision_procedure,
+    bool give_up) override;
 
   /// The result of check_event_order_graph.
   struct eog_checkt
@@ -58,7 +59,8 @@ public:
 protected:
   /// With lazy_scheduling: exclude the model of \p decision_procedure if
   /// its event order graph has a cycle, else add the scheduling constraint.
-  std::size_t refine_scheduling(decision_proceduret &decision_procedure);
+  std::size_t
+  refine_scheduling(decision_proceduret &decision_procedure, bool give_up);
   /// whether refine_scheduling has added the scheduling constraint
   bool scheduling_added = false;
   /// the clauses refine_scheduling has added
