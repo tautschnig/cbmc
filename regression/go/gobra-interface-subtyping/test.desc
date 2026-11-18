@@ -1,0 +1,19 @@
+CORE
+main.go
+--function cbmc_twice_adder_add --enforce-contract go::main.cbmc_twice_adder_add --replace-call-with-contract go::main.twice.add
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.twice\.add\.precondition\.\d+\] .*: SUCCESS$
+^\[go::main\.cbmc_twice_adder_add\.postcondition\.\d+\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A method with a specification of its own that implements a specified
+interface method keeps its specification; cbmc-go-helper adds the
+function cbmc_<type>_<interface>_<method> of a receiver and the
+arguments, with the interface's specification, which calls the method.
+Checking that function's contract (with --function, as nothing calls it)
+with the method's contract in place of the call proves behavioural
+subtyping: the interface's precondition implies the method's, and the
+method's postcondition the interface's.

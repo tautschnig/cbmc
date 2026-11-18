@@ -1,0 +1,13 @@
+CORE
+main.go
+--function cbmc_zero_adder_add --enforce-contract go::main.cbmc_zero_adder_add --replace-call-with-contract go::main.zero.add
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.zero\.add\.precondition\.\d+\] .*: SUCCESS$
+^\[go::main\.cbmc_zero_adder_add\.postcondition\.1\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+zero.add ensures s >= 0 only, which does not imply the interface's
+s >= k.

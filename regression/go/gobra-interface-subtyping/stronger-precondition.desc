@@ -1,0 +1,12 @@
+CORE
+main.go
+--function cbmc_big_adder_add --enforce-contract go::main.cbmc_big_adder_add --replace-call-with-contract go::main.big.add
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.big\.add\.precondition\.1\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+big.add requires n >= 10, which the interface's precondition does not
+imply.

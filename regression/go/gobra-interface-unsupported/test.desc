@@ -3,12 +3,10 @@ main.go
 
 ^EXIT=6$
 ^SIGNAL=0$
-main.go:11:\d+: a method with a specification of its own that implements one of an interface \(behavioural subtyping\) is not supported yet$
-main.go:15:\d+: the method implements a specified method of an interface, but names its parameters or results not as the specification needs$
+main.go:10:\d+: the method implements a specified method of an interface, but names its parameters or results not as the specification needs$
 ^CONVERSION ERROR$
 --
 ^warning: ignoring
 --
-A method implementing a specified interface method must not have its own
-specification, and must name the parameters and results the
-specification uses.
+A method implementing a specified interface method must name the
+parameters and results that the specification uses.

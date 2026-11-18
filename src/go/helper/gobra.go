@@ -277,6 +277,7 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 	}
 	specs := interfaceSpecs(fset, f, used)
 	methodSets := receiverMethods(f)
+	var proofs []*ast.FuncDecl
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.BlockStmt:
@@ -339,27 +340,28 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 			x.List = list
 		case *ast.FuncDecl:
 			// The specification of an interface's method, for the methods
-			// of the types (of this file) that implement it (by name).
-			var inherited []ast.Stmt
+			// of the types (of this file) that implement it (by name). A
+			// method with a specification of its own keeps it, and a
+			// wrapper with the interface's specification that calls it
+			// checks behavioural subtyping (see implementationProof).
 			if x.Recv != nil && x.Body != nil {
+				own := x.Doc != nil && isGobraComment(x.Doc)
+				var inherited []ast.Stmt
 				for _, spec := range specs {
 					stmts, err := spec.instance(fset, x, methodSets, cprover)
 					if err != nil {
 						errs = append(errs, err)
 					}
-					inherited = append(inherited, stmts...)
+					if own && len(stmts) > 0 {
+						proofs = append(proofs, implementationProof(x, spec, stmts))
+					} else {
+						inherited = append(inherited, stmts...)
+					}
 				}
-			}
-			if len(inherited) > 0 && x.Doc != nil && isGobraComment(x.Doc) {
-				errs = append(errs, fmt.Errorf("%s: a method with a "+
-					"specification of its own that implements one of an "+
-					"interface (behavioural subtyping) is not supported yet",
-					fset.Position(x.Pos())))
-				return true
-			}
-			if len(inherited) > 0 {
-				prepend(x.Body, inherited)
-				return true
+				if len(inherited) > 0 {
+					prepend(x.Body, inherited)
+					return true
+				}
 			}
 			if x.Doc == nil || !isGobraComment(x.Doc) {
 				return true
@@ -399,6 +401,9 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 		}
 		return true
 	})
+	for _, proof := range proofs {
+		f.Decls = append(f.Decls, proof)
+	}
 	// Other //@ lines (ghost code, predicates, ...) have no meaning yet.
 	for _, group := range f.Comments {
 		if used[group] || !isGobraComment(group) {
@@ -425,6 +430,7 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 
 // The specification of a method of an interface.
 type interfaceSpec struct {
+	iface           string
 	methods         map[string]bool // of the interface
 	method          string
 	params, results []string
@@ -457,7 +463,8 @@ func interfaceSpecs(fset *token.FileSet, f *ast.File,
 			continue
 		}
 		for _, s := range gen.Specs {
-			iface, ok := s.(*ast.TypeSpec).Type.(*ast.InterfaceType)
+			typeSpec := s.(*ast.TypeSpec)
+			iface, ok := typeSpec.Type.(*ast.InterfaceType)
 			if !ok {
 				continue
 			}
@@ -473,7 +480,8 @@ func interfaceSpecs(fset *token.FileSet, f *ast.File,
 				}
 				used[m.Doc] = true
 				ft := m.Type.(*ast.FuncType)
-				specs = append(specs, interfaceSpec{methods, m.Names[0].Name,
+				specs = append(specs, interfaceSpec{typeSpec.Name.Name, methods,
+					m.Names[0].Name,
 					names(ft.Params), names(ft.Results),
 					gobraClauses(fset, m.Doc)})
 			}
@@ -579,4 +587,70 @@ func (spec interfaceSpec) instance(fset *token.FileSet, fn *ast.FuncDecl,
 		})
 	}
 	return stmts, nil
+}
+
+// implementationProof is the function cbmc_<T>_<I>_<m>, of fn's receiver
+// (of type T) and parameters, with the specification spec (stmts) of
+// method m of interface I, which calls fn (m): --enforce-contract of it
+// (with --function, as nothing calls it), with
+// --replace-call-with-contract of fn, proves that fn's own specification
+// implies I's (behavioural subtyping): I's precondition implies fn's, and
+// fn's postcondition I's.
+func implementationProof(fn *ast.FuncDecl, spec interfaceSpec,
+	stmts []ast.Stmt) *ast.FuncDecl {
+	recv := *fn.Recv.List[0]
+	name := "cbmcReceiver"
+	if len(recv.Names) > 0 && recv.Names[0].Name != "_" {
+		name = recv.Names[0].Name
+	}
+	recv.Names = []*ast.Ident{ast.NewIdent(name)}
+	var args []ast.Expr
+	variadic := false
+	if fn.Type.Params != nil {
+		for _, field := range fn.Type.Params.List {
+			for _, n := range field.Names {
+				args = append(args, ast.NewIdent(n.Name))
+			}
+			_, variadic = field.Type.(*ast.Ellipsis)
+		}
+	}
+	call := &ast.CallExpr{Fun: &ast.SelectorExpr{
+		X: ast.NewIdent(name), Sel: ast.NewIdent(fn.Name.Name)},
+		Args: args}
+	if variadic {
+		call.Ellipsis = fn.Type.Params.Closing - 1
+	}
+	var last ast.Stmt = &ast.ExprStmt{X: call}
+	if fn.Type.Results != nil && len(fn.Type.Results.List) > 0 {
+		last = &ast.ReturnStmt{Results: []ast.Expr{call}}
+	}
+	params := copyFields(fn.Type.Params)
+	if params == nil {
+		params = &ast.FieldList{}
+	}
+	params.List = append([]*ast.Field{&recv}, params.List...)
+	return &ast.FuncDecl{
+		Name: ast.NewIdent("cbmc_" + receiverName(fn) + "_" + spec.iface + "_" +
+			spec.method),
+		Type: &ast.FuncType{Params: params, Results: copyFields(fn.Type.Results)},
+		Body: &ast.BlockStmt{List: append(stmts, last)},
+	}
+}
+
+// copyFields copies list, with new identifiers of the fields (which
+// go/types defines; the types are shared).
+func copyFields(list *ast.FieldList) *ast.FieldList {
+	if list == nil {
+		return nil
+	}
+	result := &ast.FieldList{}
+	for _, field := range list.List {
+		c := *field
+		c.Names = nil
+		for _, n := range field.Names {
+			c.Names = append(c.Names, ast.NewIdent(n.Name))
+		}
+		result.List = append(result.List, &c)
+	}
+	return result
 }
