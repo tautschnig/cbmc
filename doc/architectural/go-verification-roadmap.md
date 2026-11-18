@@ -171,6 +171,20 @@ thread interleaves with: either one EOG node, or extra rules. Decides:
 a semantics, with tests where each construct alone makes a model
 spurious.
 
+*Time budget.* `--refine-scheduling-time-limit N` bounds the total time
+of the solves of the abstraction; then the scheduling constraint is
+added (MiniSat can now be used again after a time-out). With 2 s:
+`triangular-1` is decided (29 to 49 s, against 5 s with the complete
+formula from the start: the solver continues with what it learnt from
+the abstraction), `queue_ok_longer` in 6.8 s (257 s complete),
+`fib_safe-6` in 10.8 s (13.9 s). On the 176 `pthread` tasks (each run
+with 8 others in parallel, 2 s): 3 more decided, 1 fewer, 29
+out-of-memory become timeouts; of 68 decided both ways, 15 faster and
+21 slower (560 s against 425 s in total). (That run had 30 spurious
+errors, from a solver that gave up after the scheduling constraint was
+added for other properties; fixed since, it then solves again without a
+limit.)
+
 **A4. Data races as a graph property (L).** The race check must not
 need clocks. With rf choices fixed, happens-before is determined: it is
 program order plus the read-from edges between synchronising events.
@@ -182,12 +196,34 @@ that this decides the same races as the interval definition of the
 current check. Success criterion: the oracle (341 harnesses) gives
 exactly the verdicts of MM12, and `regression/go` passes.
 
+*Result (`ec5adedf63`).* The race bounds (clocks of synchronising
+events) stay in the equation; a race of a model is refuted if the graph
+orders the first synchronising event after one access at or before the
+last one before the other (or its spawn): the clause excludes the race
+under the reasons of that order and of both events synchronising
+(their guards, synchronisation and access conditions). Order of the
+clocks in any execution of the complete encoding follows from the
+derived orders, so the clause holds in every execution. A race that the
+graph does not refute gets the scheduling constraint. Results: the 127
+tests of `regression/cbmc-concurrency` and the 281 of `regression/go`
+pass under `--refine-scheduling`; the race oracle (341 harnesses, with
+`--refine-scheduling-time-limit 30`) has exactly the verdicts of MM12, in
+4,845 s against 3,987 s (one harness faster by more than 20%, 44
+slower). The races are refuted one model at a time; with many race
+properties, the complete encoding is cheaper.
+
 **A5. Deadlocks and final-state reads (M).** `__CPROVER_deadlocked`
 and `__CPROVER_blocked_until` read values after all goroutines: the
 last write of each object. Without `ws`, "last" is not encoded; a
 final-state read becomes a read whose write must not be followed by
 another, which refinement can check like `fr`. Decides: whether
 deadlock-checked Go harnesses work under A2's abstraction.
+
+*Result.* Nothing more was needed: final atomic sections are a node
+after all others, so rule 3 orders a final read before every write after
+the one it reads, which no execution allows; the deadlock tests of both
+suites pass, and the Go harnesses (which all check deadlocks) have the
+verdicts above.
 
 **A6. Reusing kernel sources (M).** Store kernel sources (ISSTA 2025)
 between runs. The open question, not answered by the paper, is event
@@ -196,6 +232,17 @@ of each enclosing loop) is a candidate. Two uses: successive versions of
 a program, and harnesses that share code (all Go tests share the models
 of `sync` and of channels). A reused clause is sound only if all its
 events exist with the same identity; check this, do not assume it.
+
+*Result, an upper bound.* `A6_SAVE` writes the clauses of a run,
+`A6_LOAD` adds them before the first refinement of a later run. With the
+same program (whose symbols are then the same), the second run takes:
+`TestNoRaceWaitGroupConcurrentAdd` (no race check) 14 s against 133 s
+(42,303 clauses loaded), `TestNoRaceCloseHappensBeforeRead` 15 s against
+46 s, `TestNoRaceMutexPureHappensBefore` 42 s against 235 s,
+`queue_ok_longer` 47 s against 82 s. Reuse across versions or harnesses
+needs an identity of events that does not depend on the formula's
+symbols (source location, spawn site, iteration of each enclosing
+loop), which the ISSTA 2025 paper does not give; not done.
 
 ### A.3 Exit criteria
 
@@ -417,6 +464,20 @@ assertion at each access to a protected location, replace the
 whole-program race check for those locations. Test: a harness that the
 memory model cannot decide (such as `TestNoRaceMutexPureHappensBefore`)
 decided per goroutine.
+
+*Result, in part (`c29343d2b2`).* `cprover.LockInvariant(&mu, inv, &x,
+...)`: inv is checked where it is declared and at each `Unlock`, and
+assumed after each `Lock` (and successful `TryLock`), where the
+protected objects get arbitrary values (`__CPROVER_havoc_object`). The
+table of invariants is in package `rt`; package `sync`'s model calls its
+hooks, which programs without lock invariants do not convert. A bank
+account (`regression/go/lock-invariant`) is verified one goroutine
+function at a time; the checks found two overflows in the first version
+of the example. Not done: checking that protected objects are accessed
+only with the mutex held (B3.5), reporting the property at the `Unlock`
+rather than in `rt`, and `TestNoRaceMutexPureHappensBefore`, which is
+not a lock invariant over `x` (x is not accessed under the lock) but a
+transfer of ownership of `x` through `written`: it needs B3.5.
 
 **B3.2 Channel invariants (M).** Send asserts the invariant of the
 value and gives up the permissions to what it points to; receive
