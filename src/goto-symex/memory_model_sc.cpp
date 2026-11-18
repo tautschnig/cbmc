@@ -432,7 +432,13 @@ memory_model_sct::refine_scheduling(decision_proceduret &decision_procedure)
 {
   if(scheduling_added)
     return 0;
-  const eog_checkt eog = getenv("A2_FALLBACK") != nullptr
+  // Spike A2: A2_BUDGET bounds the number of refinements, after which the
+  // scheduling constraint is added.
+  static const char *budget = getenv("A2_BUDGET");
+  const bool over_budget =
+    budget != nullptr &&
+    scheduling_refinements >= std::strtoul(budget, nullptr, 10);
+  const eog_checkt eog = getenv("A2_FALLBACK") != nullptr || over_budget
                            ? eog_checkt{}
                            : check_event_order_graph(decision_procedure);
   std::size_t added = 0;
