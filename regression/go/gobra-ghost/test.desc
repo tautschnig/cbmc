@@ -1,0 +1,13 @@
+CORE
+main.go
+--enforce-contract go::main.add
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] .* Gobra assertion x == old\+1: SUCCESS$
+^\[go::main\.add\.postcondition\.\d+\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+//@ assume and //@ ghost (a statement CBMC executes) before a statement;
+//@ pure is an assigns clause without targets.

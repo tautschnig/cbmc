@@ -141,6 +141,22 @@ func parseAt(fset *token.FileSet, text string, pos token.Position) (ast.Expr, er
 	return parser.ParseExprFrom(fset, pos.Filename, src, 0)
 }
 
+// parseStmtAt parses the Go statements text at position pos.
+func parseStmtAt(fset *token.FileSet, text string, pos token.Position) ([]ast.Stmt, error) {
+	const prefix = "package p\nfunc _() {\n"
+	lines := pos.Line - 3
+	if lines < 0 {
+		lines = 0
+	}
+	src := prefix + strings.Repeat("\n", lines) +
+		strings.Repeat(" ", pos.Column-1) + text + "\n}\n"
+	f, err := parser.ParseFile(fset, pos.Filename, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	return f.Decls[0].(*ast.FuncDecl).Body.List, nil
+}
+
 // cproverCall is the statement name(arg) of package cprover (as imported
 // by the file as pkg).
 func cproverCall(pkg, name string, arg ast.Expr, pos token.Pos) ast.Stmt {
@@ -170,6 +186,13 @@ func gobraStatements(fset *token.FileSet, clauses []gobraClause, pkg string,
 			names = []string{"Invariant"}
 		case loop && c.keyword == "decreases":
 			names = []string{"Decreases"}
+		case !loop && c.keyword == "pure" && strings.TrimSpace(c.text) == "":
+			// A pure function writes no state (but its own variables and
+			// objects it allocates): an assigns clause without targets.
+			call := cproverCall(pkg, "Assigns", nil, c.at)
+			call.(*ast.ExprStmt).X.(*ast.CallExpr).Args = nil
+			stmts = append(stmts, call)
+			continue
 		default:
 			where := "a function"
 			if loop {
@@ -265,14 +288,33 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 					clauses := gobraClauses(fset, group)
 					asserts := len(clauses) > 0
 					for _, c := range clauses {
-						asserts = asserts && c.keyword == "assert"
+						asserts = asserts && (c.keyword == "assert" ||
+							c.keyword == "assume" || c.keyword == "ghost")
 					}
 					if !asserts {
 						continue
 					}
 					used[group] = true
 					for _, c := range clauses {
+						if c.keyword == "ghost" {
+							// ghost code: a statement that CBMC executes
+							ghost, err := parseStmtAt(fset, c.text, c.pos)
+							if err != nil {
+								errs = append(errs, fmt.Errorf("%s: %v", c.pos, err))
+								continue
+							}
+							list = append(list, ghost...)
+							continue
+						}
 						text, err := gobraExpr(c.text, cprover())
+						if err == nil && c.keyword == "assume" {
+							var e ast.Expr
+							e, err = parseAt(fset, text, c.pos)
+							if err == nil {
+								list = append(list, cproverCall(cprover(), "Assume", e, c.at))
+								continue
+							}
+						}
 						var e ast.Expr
 						if err == nil {
 							e, err = parseAt(fset, text, c.pos)
@@ -342,8 +384,9 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 			keyword = clauses[0].keyword
 		}
 		errs = append(errs, fmt.Errorf("%s: the Gobra annotation %q (other "+
-			"than a function's or a loop's specification, or an assertion) "+
-			"is not supported yet", fset.Position(group.Pos()), keyword))
+			"than a function's or a loop's specification, or an assertion, "+
+			"assumption or ghost statement before a statement) is not "+
+			"supported yet", fset.Position(group.Pos()), keyword))
 	}
 	if addedImport {
 		spec := &ast.ImportSpec{Path: &ast.BasicLit{Kind: token.STRING,

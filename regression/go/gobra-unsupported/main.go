@@ -1,6 +1,6 @@
 package main
 
-//@ pure
+//@ trusted
 //@ ensures res == x
 func id(x int) (res int) {
 	return x
@@ -8,7 +8,7 @@ func id(x int) (res int) {
 
 //@ requires forall i int :: 0 <= i && i < len(s) ==> s[i] > 0
 func first(s []int) int {
-	//@ ghost y := 1
+	//@ fold P(s)
 	return s[0]
 }
 

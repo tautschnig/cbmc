@@ -1,0 +1,11 @@
+CORE
+main.go
+--enforce-contract go::main.counted
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.counted\.assigns\.\d+\] .* Check that calls is assignable: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A pure function must not write package variables.
