@@ -9,17 +9,28 @@ Author: Kiro
 /// \file
 /// Ownership (see go_ownership.h and the comments of rt.go): before each
 /// instruction of the program that accesses memory that other goroutines
-/// may access (package variables, locals whose address is taken, and
-/// anything through a pointer), rt.CheckAccess(&x) checks the owner of the
-/// object of each such access x, in the ghost array go::$owners (indexed
-/// by object: goto-symex's shadow memory has fields of at most 8 bits, too
-/// few for an owner). As for the data-race check with shadow memory that
+/// may access (package variables that functions other than the package
+/// initialisers write, locals whose address is taken, and anything through
+/// a pointer), rt.CheckAccess(&x, size, write, region) checks the owner of
+/// the object of each such access x, in the ghost array go::$owners
+/// (indexed by object: goto-symex's shadow memory has fields of at most 8
+/// bits, too few for an owner). The fields that lock invariants protect
+/// (go::$regions, from the converter) have owners of their own: the
+/// region of an access is decided here, from its type and the offsets of
+/// its fields, statically where its object's type is known, or by the
+/// offset of a pointer to a part of such an object (such as a pointer to a
+/// protected field). As for the data-race check with shadow memory that
 /// this front-end had before (go-data-races.md, sections 1 to 15), every
 /// access becomes a read of ghost memory, which is slow.
 
 #include "go_ownership.h"
 
+#include <util/arith_tools.h>
+#include <util/c_types.h>
+#include <util/cprover_prefix.h>
+#include <util/expr_util.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
@@ -48,6 +59,199 @@ static void find_address_taken(const exprt &expr)
     });
 }
 
+/// A field that a lock invariant protects (go::$regions): bytes lo to hi
+/// of objects of type object, numbered (see rt.CheckAccess).
+struct regiont
+{
+  typet object;
+  mp_integer lo, hi;
+  int number;
+};
+
+static std::vector<regiont> regions;
+
+static const int region_none = -1, region_span = -2;
+
+static const typet &follow(const namespacet &ns, const typet &type)
+{
+  if(type.id() == ID_struct_tag)
+    return ns.follow_tag(to_struct_tag_type(type));
+  return type;
+}
+
+/// The region of an access of bytes lo to hi of an object of type
+/// \p object: 0 if it accesses no region (the rest of the object).
+static int
+classify(const typet &object, const mp_integer &lo, const mp_integer &hi)
+{
+  int result = 0;
+  for(const auto &r : regions)
+  {
+    if(r.object != object || hi <= r.lo || r.hi <= lo)
+      continue;
+    if(r.lo <= lo && hi <= r.hi)
+      return r.number;
+    result = region_span;
+  }
+  return result;
+}
+
+/// Adds to \p positions the offsets at which \p type occurs in \p within,
+/// at \p offset (through structs and arrays, at most 64).
+static void positions_of(
+  const namespacet &ns,
+  const typet &type,
+  const typet &within,
+  const mp_integer &offset,
+  std::vector<mp_integer> &positions)
+{
+  if(positions.size() > 64)
+    return;
+  if(within == type)
+  {
+    positions.push_back(offset);
+    return;
+  }
+  const typet &w = follow(ns, within);
+  if(w.id() == ID_struct)
+  {
+    for(const auto &c : to_struct_type(w).components())
+    {
+      const auto o = member_offset(to_struct_type(w), c.get_name(), ns);
+      if(o.has_value())
+        positions_of(ns, type, c.type(), offset + *o, positions);
+    }
+  }
+  else if(w.id() == ID_array)
+  {
+    const auto &array = to_array_type(w);
+    const auto n = numeric_cast<mp_integer>(array.size());
+    const auto size = pointer_offset_size(array.element_type(), ns);
+    if(!n.has_value() || !size.has_value())
+      return;
+    for(mp_integer i = 0; i < *n && positions.size() <= 64; ++i)
+      positions_of(
+        ns, type, array.element_type(), offset + i * *size, positions);
+  }
+}
+
+/// The object at the root of \p lvalue (a dereference or a symbol), and the
+/// bytes of it that \p lvalue accesses (an over-approximation for indices
+/// that are not constant), or nullptr.
+static const exprt *access_range(
+  const namespacet &ns,
+  const exprt &lvalue,
+  mp_integer &lo,
+  mp_integer &hi)
+{
+  const auto size = pointer_offset_size(lvalue.type(), ns);
+  if(lvalue.id() == ID_dereference || lvalue.id() == ID_symbol)
+  {
+    if(!size.has_value())
+      return nullptr;
+    lo = 0;
+    hi = *size;
+    return &lvalue;
+  }
+  if(lvalue.id() == ID_member)
+  {
+    const auto &member = to_member_expr(lvalue);
+    const exprt *root = access_range(ns, member.compound(), lo, hi);
+    const typet &compound = follow(ns, member.compound().type());
+    if(root == nullptr || compound.id() != ID_struct || !size.has_value())
+      return nullptr;
+    const auto o =
+      member_offset(to_struct_type(compound), member.get_component_name(), ns);
+    if(!o.has_value())
+      return nullptr;
+    lo += *o;
+    hi = lo + *size;
+    return root;
+  }
+  if(lvalue.id() == ID_index)
+  {
+    const auto &index = to_index_expr(lvalue);
+    const exprt *root = access_range(ns, index.array(), lo, hi);
+    const auto i = numeric_cast<mp_integer>(index.index());
+    if(root == nullptr || !size.has_value())
+      return nullptr;
+    if(i.has_value())
+    {
+      lo += *i * *size;
+      hi = lo + *size;
+    }
+    return root;
+  }
+  return nullptr;
+}
+
+/// The region (an expression, see rt.CheckAccess) of the access
+/// \p lvalue if its object is split.
+static exprt
+region_of(const namespacet &ns, const exprt &lvalue, const typet &type)
+{
+  if(regions.empty())
+    return from_integer(region_none, type);
+  mp_integer lo, hi;
+  const exprt *root = access_range(ns, lvalue, lo, hi);
+  if(root == nullptr)
+    return from_integer(region_span, type);
+  const typet &root_type = root->type();
+  for(const auto &r : regions)
+  {
+    if(r.object == root_type)
+      return from_integer(classify(root_type, lo, hi), type);
+  }
+  // Through a pointer to a part of a split object (such as a field): by the
+  // offset of the root in its object.
+  exprt result = from_integer(region_none, type);
+  std::vector<regiont> objects;
+  for(const auto &r : regions)
+  {
+    bool seen = false;
+    for(const auto &o : objects)
+      seen = seen || o.object == r.object;
+    if(seen)
+      continue;
+    objects.push_back(r);
+    std::vector<mp_integer> positions;
+    positions_of(ns, root_type, r.object, 0, positions);
+    if(positions.size() > 64)
+      return from_integer(region_span, type);
+    for(const auto &q : positions)
+    {
+      result = if_exprt{
+        equal_exprt{
+          pointer_offset_exprt{address_of_exprt{*root}, signed_size_type()},
+          from_integer(q, signed_size_type())},
+        from_integer(classify(r.object, q + lo, q + hi), type),
+        result};
+    }
+  }
+  return result;
+}
+
+/// The package variables that functions other than the package
+/// initialisers write.
+static std::unordered_set<irep_idt> written_after_init;
+
+static void find_written(const exprt &lhs)
+{
+  const exprt *object = &lhs;
+  while(object->id() == ID_member || object->id() == ID_index)
+    object = &object->operands().front();
+  if(object->id() == ID_symbol)
+    written_after_init.insert(to_symbol_expr(*object).get_identifier());
+}
+
+/// Whether \p function initialises a package (or the program's statics).
+static bool is_initialiser(const irep_idt &function)
+{
+  const std::string id = id2string(function);
+  return id == "go::$init" || id == CPROVER_PREFIX "initialize" ||
+         (id.size() >= 6 && id.compare(id.size() - 6, 6, ".$init") == 0);
+}
+
 /// Whether \p symbol may be accessed by more than one goroutine.
 static bool is_shared_symbol(const namespacet &ns, const symbol_exprt &symbol)
 {
@@ -66,7 +270,12 @@ static bool is_shared_symbol(const namespacet &ns, const symbol_exprt &symbol)
     return false;
   if(address_taken.count(id) != 0)
     return true;
-  return s->is_static_lifetime && !s->is_thread_local;
+  // A package variable that only the initialisers write (such as
+  // var ErrX = errors.New(...)) is immutable after initialisation, which
+  // runs before the goroutines of the program (but those that the
+  // initialisers start).
+  return s->is_static_lifetime && !s->is_thread_local &&
+         written_after_init.count(id) != 0;
 }
 
 /// Whether \p expr is an lvalue in memory that other goroutines may
@@ -84,15 +293,25 @@ static bool is_shared_lvalue(const namespacet &ns, const exprt &expr)
   return false;
 }
 
-static void
-collect(const namespacet &ns, const exprt &expr, std::vector<exprt> &dest);
+/// An access: the lvalue, and whether it is written.
+struct accesst
+{
+  exprt lvalue;
+  bool write;
+};
+
+static void collect(
+  const namespacet &ns,
+  const exprt &expr,
+  std::vector<accesst> &dest,
+  bool write = false);
 
 /// The reads that evaluating the lvalue \p lvalue makes (of pointers and
 /// indices), not of lvalue itself.
 static void reads_within_lvalue(
   const namespacet &ns,
   const exprt &lvalue,
-  std::vector<exprt> &dest)
+  std::vector<accesst> &dest)
 {
   if(lvalue.id() == ID_member)
     reads_within_lvalue(ns, to_member_expr(lvalue).compound(), dest);
@@ -111,9 +330,12 @@ static void reads_within_lvalue(
 }
 
 /// The objects that evaluating \p expr accesses and that other goroutines
-/// may access.
-static void
-collect(const namespacet &ns, const exprt &expr, std::vector<exprt> &dest)
+/// may access (\p expr itself is written if \p write is true).
+static void collect(
+  const namespacet &ns,
+  const exprt &expr,
+  std::vector<accesst> &dest,
+  bool write)
 {
   if(expr.id() == ID_address_of)
   {
@@ -142,7 +364,7 @@ collect(const namespacet &ns, const exprt &expr, std::vector<exprt> &dest)
       is_shared_lvalue(ns, expr) && expr.type().id() != ID_code &&
       expr.type().id() != ID_empty)
     {
-      dest.push_back(expr);
+      dest.push_back({expr, write});
     }
     reads_within_lvalue(ns, expr, dest);
     return;
@@ -175,15 +397,44 @@ void go_ownership(goto_modelt &goto_model)
   const namespacet ns{goto_model.symbol_table};
 
   address_taken.clear();
+  written_after_init.clear();
+  regions.clear();
+  if(goto_model.symbol_table.has_symbol("go::$regions"))
+  {
+    int number = 0;
+    for(const auto &op : ns.lookup("go::$regions").value.operands())
+    {
+      regions.push_back(
+        {op.type(),
+         string2integer(op.get_string("lo")),
+         string2integer(op.get_string("hi")),
+         ++number});
+    }
+  }
   for(const auto &f : goto_model.goto_functions.function_map)
   {
+    const bool initialiser = is_initialiser(f.first);
     for(const auto &instruction : f.second.body.instructions)
+    {
       instruction.apply([](const exprt &e) { find_address_taken(e); });
+      if(initialiser)
+        continue;
+      if(instruction.is_assign())
+        find_written(instruction.assign_lhs());
+      else if(
+        instruction.is_function_call() && instruction.call_lhs().is_not_nil())
+      {
+        find_written(instruction.call_lhs());
+      }
+    }
   }
 
   const symbolt &check = ns.lookup("go::cprover/rt.CheckAccess");
   const typet &void_pointer =
     to_code_type(check.type).parameters().front().type();
+  const typet &size_type = to_code_type(check.type).parameters()[1].type();
+  const typet &write_type = to_code_type(check.type).parameters()[2].type();
+  const typet &region_type = to_code_type(check.type).parameters()[3].type();
   for(auto &f : goto_model.goto_functions.function_map)
   {
     const symbolt *function;
@@ -205,16 +456,16 @@ void go_ownership(goto_modelt &goto_model)
       {
         continue;
       }
-      std::vector<exprt> accesses;
+      std::vector<accesst> accesses;
       if(it->is_assign())
       {
-        collect(ns, it->assign_lhs(), accesses);
+        collect(ns, it->assign_lhs(), accesses, true);
         collect(ns, it->assign_rhs(), accesses);
       }
       else if(it->is_function_call())
       {
         if(it->call_lhs().is_not_nil())
-          collect(ns, it->call_lhs(), accesses);
+          collect(ns, it->call_lhs(), accesses, true);
         for(const auto &argument : it->call_arguments())
           collect(ns, argument, accesses);
       }
@@ -223,12 +474,19 @@ void go_ownership(goto_modelt &goto_model)
       else if(it->is_set_return_value())
         collect(ns, it->return_value(), accesses);
       // Before the instruction, also for jumps to it.
-      for(const exprt &access : accesses)
+      for(const accesst &access : accesses)
       {
+        auto size = size_of_expr(access.lvalue.type(), ns);
+        if(!size.has_value())
+          continue;
         code_function_callt call{
           check.symbol_expr(),
           {typecast_exprt::conditional_cast(
-            address_of_exprt{access}, void_pointer)}};
+             address_of_exprt{access.lvalue}, void_pointer),
+           typecast_exprt::conditional_cast(*size, size_type),
+           typecast_exprt::conditional_cast(
+             make_boolean_expr(access.write), write_type),
+           region_of(ns, access.lvalue, region_type)}};
         goto_programt::instructiont instruction =
           goto_programt::make_function_call(call, it->source_location());
         body.insert_before_swap(it, instruction);

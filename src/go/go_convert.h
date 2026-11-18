@@ -376,9 +376,20 @@ private:
   /// Whether the program uses ownership (cprover.Own, Share, Give, Take,
   /// LockInvariant; see rt.go and go_ownership.cpp).
   bool uses_ownership() const;
+  /// The region number (see rt.CheckAccess) of the protected object
+  /// \p argument of cprover.LockInvariant if it is a field &x.f (of a
+  /// struct, possibly through embedded or nested fields), else -1. The
+  /// regions are recorded in the symbol go::$regions, for
+  /// go_ownership.cpp: the struct type, the field's offset range, and the
+  /// field's type.
+  int lock_invariant_region(const irept &argument);
   /// The owner (of type \p type) of the object that \p pointer points to:
   /// an entry of the ghost array go::$owners.
   exprt owner_of(const exprt &pointer, const typet &type);
+  /// The owner (of type \p type) of region \p region of the object that
+  /// \p pointer points to: an entry of the ghost array go::$region_owners.
+  exprt
+  region_owner_of(const exprt &pointer, const exprt &region, const typet &type);
   /// The loop contract of a for loop whose body \p body_node starts with
   /// calls of cprover.Invariant and cprover.Decreases: their conditions
   /// (\p invariants, with the obligations of their evaluation, see

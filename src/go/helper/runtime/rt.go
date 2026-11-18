@@ -921,16 +921,31 @@ func Unsupported(what string) { panic(what) }
 func Assume(cond bool)             {}
 func Assert(cond bool, msg string) {}
 
-// HavocObject gives the object that p points to an arbitrary value (the
-// converter replaces the call).
-func HavocObject(p unsafe.Pointer) {}
+// HavocObject gives the object that p points to an arbitrary value, and
+// HavocSlice the size bytes from p (only with --go-modular; the converter
+// replaces the calls).
+func HavocObject(p unsafe.Pointer)              {}
+func HavocSlice(p unsafe.Pointer, size uintptr) {}
+
+// Offset is p's offset in its object, and ObjectSize the size of the
+// object (the converter replaces the calls).
+func Offset(p unsafe.Pointer) uintptr     { return 0 }
+func ObjectSize(p unsafe.Pointer) uintptr { return 0 }
+func whole(p unsafe.Pointer, size uintptr) bool {
+	return Offset(p) == 0 && size == ObjectSize(p)
+}
 
 // Lock invariants (cprover.LockInvariant): a mutex, its invariant, and
-// the objects it protects.
+// the objects (or parts of objects: data[i] has size[i] bytes) it
+// protects.
 type lockInvariant struct {
 	m    unsafe.Pointer
 	inv  func() bool
 	data [4]unsafe.Pointer
+	size [4]uintptr
+	// for each object, if not nil, a function that gives it an arbitrary
+	// value of its type (else, its bytes get arbitrary values)
+	havoc [4]func(unsafe.Pointer)
 	// the objects whose owner other goroutines may change while they hold
 	// m (LockTransfers)
 	transfers [4]unsafe.Pointer
@@ -946,24 +961,51 @@ var (
 // each Unlock (both checked), and after each Lock (assumed; with
 // --go-modular, with arbitrary values of the protected objects, which
 // other goroutines may have changed while they held m: HavocObject does
-// nothing otherwise).
-func LockInvariant(m unsafe.Pointer, inv func() bool, d0, d1, d2, d3 unsafe.Pointer) {
+// nothing otherwise). s0 to s3 are the sizes of *d0 to *d3. A field (such
+// as &x.f) protects that part of its object only, a region: r0 to r3 are
+// the regions' numbers (see CheckAccess), which the converter determines,
+// or -1 for whole objects. h0 to h3, if not nil, give *d0 to *d3
+// arbitrary values of their types (the converter generates them, with
+// --go-modular, for types without references), which is cheaper than
+// arbitrary bytes.
+func LockInvariant(m unsafe.Pointer, inv func() bool,
+	d0, d1, d2, d3 unsafe.Pointer, s0, s1, s2, s3 uintptr,
+	h0, h1, h2, h3 func(unsafe.Pointer), r0, r1, r2, r3 int) {
 	if lockInvariantCount == len(lockInvariants) {
 		Unsupported("more than 4 lock invariants")
 	}
 	// The declaring goroutine evaluates inv as if it held m.
-	setOwnerIf(d0, self())
-	setOwnerIf(d1, self())
-	setOwnerIf(d2, self())
-	setOwnerIf(d3, self())
+	protect(d0, r0, self())
+	protect(d1, r1, self())
+	protect(d2, r2, self())
+	protect(d3, r3, self())
 	Assert(inv(), "the lock invariant holds where it is declared")
-	setOwnerIf(d0, uintptr(m)+1)
-	setOwnerIf(d1, uintptr(m)+1)
-	setOwnerIf(d2, uintptr(m)+1)
-	setOwnerIf(d3, uintptr(m)+1)
+	protect(d0, r0, uintptr(m)+1)
+	protect(d1, r1, uintptr(m)+1)
+	protect(d2, r2, uintptr(m)+1)
+	protect(d3, r3, uintptr(m)+1)
 	lockInvariants[lockInvariantCount] = lockInvariant{m, inv,
-		[4]unsafe.Pointer{d0, d1, d2, d3}, [4]unsafe.Pointer{}}
+		[4]unsafe.Pointer{d0, d1, d2, d3}, [4]uintptr{s0, s1, s2, s3},
+		[4]func(unsafe.Pointer){h0, h1, h2, h3}, [4]unsafe.Pointer{}}
 	lockInvariantCount++
+}
+
+// protect gives the object of p (if region r is negative), or else region
+// r of it, the owner o.
+func protect(p unsafe.Pointer, r int, o uintptr) {
+	if p == nil {
+		return
+	}
+	if r < 0 {
+		setOwner(p, o)
+		return
+	}
+	if GetOwner(p) != ownerSplit {
+		// the rest of the object keeps its owner
+		SetRegionOwner(p, 0, GetOwner(p))
+		SetOwner(p, ownerSplit)
+	}
+	SetRegionOwner(p, r, o)
 }
 
 // LockAcquired, in the atomic section of Lock: the goroutine holds m, and
@@ -982,10 +1024,12 @@ func LockAcquired(m unsafe.Pointer) {
 	for i := 0; i < lockInvariantCount; i++ {
 		if lockInvariants[i].m == m {
 			d := &lockInvariants[i].data
-			havocIf(d[0])
-			havocIf(d[1])
-			havocIf(d[2])
-			havocIf(d[3])
+			s := &lockInvariants[i].size
+			h := &lockInvariants[i].havoc
+			havocIf(d[0], s[0], h[0])
+			havocIf(d[1], s[1], h[1])
+			havocIf(d[2], s[2], h[2])
+			havocIf(d[3], s[3], h[3])
 			if Modular() {
 				t := &lockInvariants[i].transfers
 				HavocOwner(t[0])
@@ -1021,11 +1065,37 @@ func LockReleased(m unsafe.Pointer) {
 // Ownership (cprover.Own, Share, Give, Take, and the objects of lock
 // invariants), per object in a ghost array (GetOwner, SetOwner: the
 // converter replaces the calls): 0 if the object is not checked, the
-// identity of a goroutine (even) that owns it, or the address of a mutex
-// plus one (odd) that protects it. Each access of the program to an
-// object is checked (CheckAccess, which go_ownership.cpp inserts).
+// identity of a goroutine (even, an address with offset 0) that owns it,
+// the address of a mutex or channel plus one (odd) that owns it,
+// ownerInFlight, ownerFrozen (no goroutine writes it), or ownerSplit:
+// parts of the object (regions, such as the fields that a lock invariant
+// protects) have owners of their own, and so has the rest of the object
+// (see GetRegionOwner). Each access of the program to an object is
+// checked (CheckAccess, which go_ownership.cpp inserts).
 func GetOwner(p unsafe.Pointer) uintptr    { return 0 }
 func SetOwner(p unsafe.Pointer, o uintptr) {}
+
+const (
+	ownerInFlight = 1 // released (cprover.Release), as given to mutex nil
+	ownerSplit    = 2
+	ownerFrozen   = 4 // cprover.Freeze
+)
+
+// The owners of the regions of split objects, per object in a ghost array
+// (GetRegionOwner, SetRegionOwner: the converter replaces the calls):
+// region 0 is the rest of the object, and regions 1 to 7 are the fields
+// that lock invariants protect, numbered by the converter.
+func GetRegionOwner(p unsafe.Pointer, r int) uintptr    { return 0 }
+func SetRegionOwner(p unsafe.Pointer, r int, o uintptr) {}
+
+// ownerAt is the owner of the object of p (of the rest of it, if split).
+func ownerAt(p unsafe.Pointer) uintptr {
+	o := GetOwner(p)
+	if o == ownerSplit {
+		return GetRegionOwner(p, 0)
+	}
+	return o
+}
 
 // The identity of the goroutine (the address of an object it allocates)
 // and the mutexes it holds: thread-local (the front-end declares them so,
@@ -1049,16 +1119,32 @@ func holds(m uintptr) bool {
 		ownerHeld[2] == m || ownerHeld[3] == m)
 }
 
-// setOwner sets the owner of the object of p, atomically (the owners are
-// one array, which concurrent updates would otherwise overwrite) and
-// without synchronising: the section only observes.
+// setOwner sets the owner of the object of p (of the rest of it, if it is
+// split), atomically (the owners are one array, which concurrent updates
+// would otherwise overwrite) and without synchronising: the section only
+// observes.
 func setOwner(p unsafe.Pointer, o uintptr) {
-	CheckAccess(nil) // converted, for go_ownership.cpp, which calls them
+	CheckAccess(nil, 0, false, 0) // converted, for go_ownership.cpp
 	OwnFresh(nil)
-	AtomicBegin()
-	AtomicObserve(true)
-	SetOwner(p, o)
-	AtomicEnd()
+	// With --go-modular, no other goroutine runs (and setOwner may be
+	// called in atomic sections, which do not nest: from a lock invariant,
+	// of LockReleased).
+	if Modular() {
+		setOwnerNow(p, o)
+	} else {
+		AtomicBegin()
+		AtomicObserve(true)
+		setOwnerNow(p, o)
+		AtomicEnd()
+	}
+}
+
+func setOwnerNow(p unsafe.Pointer, o uintptr) {
+	if GetOwner(p) == ownerSplit {
+		SetRegionOwner(p, 0, o)
+	} else {
+		SetOwner(p, o)
+	}
 }
 
 func setOwnerIf(p unsafe.Pointer, o uintptr) {
@@ -1088,22 +1174,29 @@ func NondetOwner() uintptr { return 0 }
 // gets an arbitrary owner other than the goroutine (also for the objects
 // of values received; the converter calls it there).
 func HavocOwner(p unsafe.Pointer) {
-	if p != nil && GetOwner(p) != self() {
+	if p != nil && ownerAt(p) != self() {
 		o := NondetOwner()
-		Assume(o != 0 && o != self())
+		Assume(o != 0 && o != self() && o != ownerSplit)
 		setOwner(p, o)
 	}
 }
 
-func havocIf(p unsafe.Pointer) {
-	if p != nil {
+func havocIf(p unsafe.Pointer, size uintptr, havoc func(unsafe.Pointer)) {
+	if p == nil {
+		return
+	}
+	if havoc != nil {
+		havoc(p)
+	} else if whole(p, size) {
 		HavocObject(p)
+	} else {
+		HavocSlice(p, size)
 	}
 }
 
 // Own: the goroutine owns the object that p points to.
 func Own(p unsafe.Pointer) {
-	o := GetOwner(p)
+	o := ownerAt(p)
 	Assert(o == 0 || o == self(),
 		"cprover.Own of an object that another goroutine or a mutex owns")
 	setOwner(p, self())
@@ -1111,15 +1204,24 @@ func Own(p unsafe.Pointer) {
 
 // Share: the object is no longer checked.
 func Share(p unsafe.Pointer) {
-	Assert(GetOwner(p) == self(),
+	Assert(ownerAt(p) == self(),
 		"cprover.Share of an object that the goroutine does not own")
 	setOwner(p, 0)
+}
+
+// Freeze: the object, which the goroutine owns, is immutable from now on:
+// every goroutine may read it, none write it (such as the configuration
+// of a structure that goroutines share after its construction).
+func Freeze(p unsafe.Pointer) {
+	Assert(ownerAt(p) == self(),
+		"cprover.Freeze of an object that the goroutine does not own")
+	setOwner(p, ownerFrozen)
 }
 
 // Give: the mutex m owns the object (only goroutines that hold m access
 // it).
 func Give(p, m unsafe.Pointer) {
-	Assert(GetOwner(p) == self(),
+	Assert(ownerAt(p) == self(),
 		"cprover.Give of an object that the goroutine does not own")
 	setOwner(p, uintptr(m)+1)
 }
@@ -1128,79 +1230,97 @@ func Give(p, m unsafe.Pointer) {
 // sends (with a value that refers to it); TakeFrom: the goroutine, which
 // received it, takes it from ch.
 func GiveTo(p, ch unsafe.Pointer) {
-	Assert(GetOwner(p) == self(),
+	Assert(ownerAt(p) == self(),
 		"cprover.GiveTo of an object that the goroutine does not own")
 	setOwner(p, uintptr(ch)+1)
 }
 
 func TakeFrom(p, ch unsafe.Pointer) {
-	Assert(GetOwner(p) == uintptr(ch)+1,
+	Assert(ownerAt(p) == uintptr(ch)+1,
 		"cprover.TakeFrom of an object that the channel does not own")
 	setOwner(p, self())
 }
 
-// Release: the object is in flight (owner 1, as given to the nil mutex),
-// for the goroutine that Acquires it (such as one the goroutine starts).
+// Release: the object is in flight, for the goroutine that Acquires it
+// (such as one the goroutine starts).
 func Release(p unsafe.Pointer) {
-	Assert(GetOwner(p) == self(),
+	Assert(ownerAt(p) == self(),
 		"cprover.Release of an object that the goroutine does not own")
-	setOwner(p, 1)
+	setOwner(p, ownerInFlight)
 }
 
 // Acquire: the goroutine owns the object in flight.
 func Acquire(p unsafe.Pointer) {
-	Assert(GetOwner(p) == 1,
+	Assert(ownerAt(p) == ownerInFlight,
 		"cprover.Acquire of an object that is not released")
 	setOwner(p, self())
 }
 
 // OwnedBy reports whether the mutex m owns the object (for invariants).
 func OwnedBy(p, m unsafe.Pointer) bool {
-	CheckAccess(nil) // converted, for go_ownership.cpp, which calls them
+	CheckAccess(nil, 0, false, 0) // converted, for go_ownership.cpp
 	OwnFresh(nil)
-	return GetOwner(p) == uintptr(m)+1
+	return ownerAt(p) == uintptr(m)+1
 }
 
 // Owned reports whether the goroutine owns the object.
-func Owned(p unsafe.Pointer) bool { return GetOwner(p) == self() }
+func Owned(p unsafe.Pointer) bool { return ownerAt(p) == self() }
 
 // OwnFresh: with --go-modular, the goroutine owns the objects it
-// allocates (go_ownership.cpp calls it after each allocation).
+// allocates (go_ownership.cpp calls it after each allocation; also in
+// atomic sections, which do not nest: a fresh object is not split, and
+// with --go-modular, no other goroutine runs).
 func OwnFresh(p unsafe.Pointer) {
 	if p != nil && Modular() {
-		setOwner(p, self())
+		SetOwner(p, self())
 	}
 }
 
 // Take: the goroutine, which holds m, takes the object from m.
 func Take(p, m unsafe.Pointer) {
-	Assert(GetOwner(p) == uintptr(m)+1 && holds(uintptr(m)),
+	Assert(ownerAt(p) == uintptr(m)+1 && holds(uintptr(m)),
 		"cprover.Take of an object that a mutex the goroutine holds does "+
 			"not own")
 	setOwner(p, self())
 }
 
-// CheckAccess checks an access of the program to the object p points to.
-func CheckAccess(p unsafe.Pointer) {
+// CheckAccess checks an access of the program to the size bytes that p
+// points to (a write if write is true). r, which the converter determines
+// from the types of the access (see go_ownership.cpp), is the region of
+// the access if p's object is split: the rest of the object (0), a field
+// that a lock invariant protects (1 to 7), regionSpan for an access that
+// overlaps a region without being contained in it, or regionNone if the
+// object cannot be split.
+func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 	if p == nil {
 		return
 	}
 	o := GetOwner(p)
-	if o == 0 {
-		// With --go-modular, the value of a shared object that nobody owns
-		// would be the one of the program, not what other goroutines write.
-		Assert(!Modular(),
-			"access of a shared object without an owner (--go-modular)")
-		return
+	split := o == ownerSplit
+	if split && r >= 0 {
+		o = GetRegionOwner(p, r)
 	}
-	if o&1 == 0 {
-		Assert(o == self(), "access of an object that another goroutine owns")
-	} else {
-		Assert(holds(o-1),
-			"access of an object that a channel, or a mutex the goroutine does "+
-				"not hold, owns")
-	}
+	// With --go-modular, the value of a shared object that nobody owns
+	// would be the one of the program, not what other goroutines write.
+	Assert(o != 0 || !Modular(),
+		"access of a shared object without an owner (--go-modular)")
+	Assert(o == 0 || o&1 != 0 || o == ownerFrozen || o == ownerSplit ||
+		o == self(), "access of an object that another goroutine owns")
+	Assert(o&1 == 0 || holds(o-1),
+		"access of an object that a channel, or a mutex the goroutine does "+
+			"not hold, owns")
+	Assert(o != ownerFrozen || !write,
+		"write of a frozen object (cprover.Freeze)")
+	Assert(!split || r != regionSpan,
+		"access of parts of an object with different owners")
+	Assert(!split || r != regionNone, "access of an object with parts "+
+		"that have owners of their own, through a pointer of another type")
 }
+
+const (
+	regionNone = -1
+	regionSpan = -2
+)
 
 // Modular reports whether the goroutines are verified one at a time
 // (--go-modular; the converter replaces the call).

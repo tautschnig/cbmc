@@ -1,0 +1,18 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of a shared object without an owner \(--go-modular\): SUCCESS$
+^\[go::cprover/rt\.LockReleased\.concurrency\.\d+\] .* the lock invariant holds at Unlock: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The mutex of a struct protects two of its fields (&l.inFlight and
+&l.stats, regions of the object), and the rest of the object is
+immutable (cprover.Freeze). stats.count accesses the guarded field
+through a pointer to it. With --go-modular, after each Lock, inFlight is
+arbitrary within the invariant, so that acquire and release are verified
+for any history of other goroutines. errFull, which only the package's
+initialisation writes, is immutable and needs no owner.

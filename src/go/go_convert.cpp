@@ -3237,8 +3237,83 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
       }
       arguments.push_back(std::move(value));
     }
+    // the sizes of the protected objects (of their parts, for fields)
+    exprt::operandst sizes;
+    for(std::size_t i = 2; i < arguments.size(); ++i)
+    {
+      auto size =
+        size_of_expr(to_pointer_type(arguments[i].type()).base_type(), ns);
+      if(!size.has_value())
+      {
+        unsupported(
+          all[i], "an argument of cprover.LockInvariant without a size");
+        return true;
+      }
+      sizes.push_back(typecast_exprt::conditional_cast(*size, size_type()));
+    }
     while(arguments.size() < 6)
+    {
       arguments.push_back(null_pointer_exprt{pointer_type(empty_typet{})});
+      sizes.push_back(from_integer(0, size_type()));
+    }
+    for(auto &size : sizes)
+      arguments.push_back(std::move(size));
+    // the functions that give the objects arbitrary values of their types
+    const code_typet &rt_type =
+      to_code_type(ns.lookup("go::cprover/rt.LockInvariant").type);
+    for(std::size_t i = 2; i < 6; ++i)
+    {
+      const typet &func_type = rt_type.parameters()[i + 8].type();
+      const typet &object = i < all.size()
+                              ? to_pointer_type(arguments[i].type()).base_type()
+                              : typet{ID_nil};
+      if(object.is_nil() || !modular || contains_reference(object, ns, false))
+      {
+        arguments.push_back(*zero_initializer(func_type, location, ns));
+        continue;
+      }
+      const auto &components = to_struct_type(func_type).components();
+      const code_typet &code =
+        to_code_type(to_pointer_type(components[0].type()).base_type());
+      const irep_idt id =
+        "go::$havoc_object" + std::to_string(go_type_id(object));
+      if(!symbol_table.has_symbol(id))
+      {
+        declare_generated(
+          symbol_table,
+          id,
+          {code.parameters()[0].type(), code.parameters()[1].type()},
+          empty_typet{});
+        const std::vector<exprt> params = parameter_symbols(ns.lookup(id));
+        function_statet outer = std::move(state);
+        state = function_statet{};
+        state.function_id = id;
+        code_blockt body;
+        const exprt value = nondet_value(object, location, body);
+        code_frontend_assignt assign{
+          dereference_exprt{typecast_exprt{
+            params[1], pointer_typet{object, config.ansi_c.pointer_width}}},
+          value};
+        assign.add_source_location() = location;
+        body.add(std::move(assign));
+        end_generated_function(body, empty_typet{});
+        symbol_table.get_writeable_ref(id).value = std::move(body);
+        state = std::move(outer);
+      }
+      const symbolt &function = ns.lookup(id);
+      exprt::operandst value{
+        typecast_exprt::conditional_cast(
+          address_of_exprt{function.symbol_expr()}, components[0].type()),
+        null_pointer_exprt{to_pointer_type(components[1].type())}};
+      arguments.push_back(struct_exprt{std::move(value), func_type});
+    }
+    // the regions (fields) of the objects
+    for(std::size_t i = 2; i < 6; ++i)
+    {
+      arguments.push_back(from_integer(
+        i < all.size() ? lock_invariant_region(all[i]) : -1,
+        signedbv_typet{64}));
+    }
     dest.add(expression_statement(
       runtime_call("LockInvariant", std::move(arguments), location), location));
     return true;
@@ -3286,9 +3361,10 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
 
   if(
     callee == "cprover.Own" || callee == "cprover.Share" ||
-    callee == "cprover.Give" || callee == "cprover.Take" ||
-    callee == "cprover.Release" || callee == "cprover.Acquire" ||
-    callee == "cprover.GiveTo" || callee == "cprover.TakeFrom")
+    callee == "cprover.Freeze" || callee == "cprover.Give" ||
+    callee == "cprover.Take" || callee == "cprover.Release" ||
+    callee == "cprover.Acquire" || callee == "cprover.GiveTo" ||
+    callee == "cprover.TakeFrom")
   {
     // rt.Own and so on (see rt.go)
     exprt::operandst arguments;
@@ -3312,9 +3388,29 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover/rt.SetRegionOwner")
+  {
+    // go::$region_owners[pointer_object(p)][r] = o (see GetRegionOwner)
+    if(!uses_ownership())
+      return true;
+    exprt pointer = convert_expr(args[0]);
+    exprt region = convert_expr(args[1]);
+    exprt owner = convert_expr(args[2]);
+    if(pointer.is_nil() || region.is_nil() || owner.is_nil())
+      return true;
+    const exprt entry = region_owner_of(pointer, region, owner.type());
+    code_frontend_assignt assign{
+      entry, typecast_exprt::conditional_cast(owner, entry.type())};
+    assign.add_source_location() = location;
+    dest.add(std::move(assign));
+    return true;
+  }
+
   if(callee == "cprover/rt.SetOwner")
   {
-    // go::$owners[pointer_object(p)] = o
+    // go::$owners[pointer_object(p)] = o (see GetRegionOwner)
+    if(!uses_ownership())
+      return true;
     exprt pointer = convert_expr(args[0]);
     exprt owner = convert_expr(args[1]);
     if(pointer.is_nil() || owner.is_nil())
@@ -3324,6 +3420,36 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
       entry, typecast_exprt::conditional_cast(owner, entry.type())};
     assign.add_source_location() = location;
     dest.add(std::move(assign));
+    return true;
+  }
+
+  if(callee == "cprover/rt.HavocSlice")
+  {
+    // The size bytes from p get arbitrary values (as __CPROVER_havoc_slice,
+    // without its w_ok check), only in modular verification (as
+    // HavocObject).
+    if(!modular)
+      return true;
+    exprt pointer = convert_expr(args[0]);
+    exprt size = convert_expr(args[1]);
+    if(pointer.is_nil() || size.is_nil())
+      return true;
+    const typet void_pointer = pointer_type(empty_typet{});
+    const symbol_exprt contents = new_temporary(
+      array_typet{
+        unsigned_char_type(),
+        typecast_exprt::conditional_cast(size, size_type())},
+      location,
+      dest);
+    codet replace{
+      ID_array_replace,
+      {typecast_exprt::conditional_cast(pointer, void_pointer),
+       typecast_exprt::conditional_cast(
+         address_of_exprt{
+           index_exprt{contents, from_integer(0, c_index_type())}},
+         void_pointer)}};
+    replace.add_source_location() = location;
+    dest.add(std::move(replace));
     return true;
   }
 
@@ -3777,9 +3903,46 @@ exprt go_convertert::convert_call(const irept &call)
       make_boolean_expr(modular), expr_type(call));
   }
 
+  if(callee == "cprover/rt.GetRegionOwner")
+  {
+    // go::$region_owners[pointer_object(p)][r] (not even declared in
+    // programs without ownership, whose package rt converts the function
+    // without calling it: the array would slow down the SMT solvers)
+    if(!uses_ownership())
+      return from_integer(0, expr_type(call));
+    const auto &call_args = go_list(call, "Args");
+    exprt pointer = convert_expr(call_args[0]);
+    exprt region = convert_expr(call_args[1]);
+    if(pointer.is_nil() || region.is_nil())
+      return nil_exprt{};
+    return region_owner_of(pointer, region, expr_type(call));
+  }
+
+  if(callee == "cprover/rt.Offset" || callee == "cprover/rt.ObjectSize")
+  {
+    // pointer_offset(p), object_size(p)
+    exprt::operandst pointers;
+    for(const auto &arg : go_list(call, "Args"))
+    {
+      pointers.push_back(convert_expr(arg));
+      if(pointers.back().is_nil())
+        return nil_exprt{};
+    }
+    const typet type = expr_type(call);
+    if(callee == "cprover/rt.Offset")
+    {
+      return typecast_exprt::conditional_cast(
+        pointer_offset_exprt{pointers[0], signed_size_type()}, type);
+    }
+    return typecast_exprt::conditional_cast(
+      object_size_exprt{pointers[0], size_type()}, type);
+  }
+
   if(callee == "cprover/rt.GetOwner")
   {
-    // go::$owners[pointer_object(p)]
+    // go::$owners[pointer_object(p)] (see GetRegionOwner)
+    if(!uses_ownership())
+      return from_integer(0, expr_type(call));
     exprt pointer = convert_expr(go_list(call, "Args").front());
     if(pointer.is_nil())
       return nil_exprt{};
@@ -3953,6 +4116,98 @@ static exprt old_value(const exprt &expr)
   return result;
 }
 
+int go_convertert::lock_invariant_region(const irept &argument)
+{
+  const irept *node = &argument;
+  while(node->id() == "ParenExpr")
+    node = &go_field(*node, "X");
+  if(node->id() != "UnaryExpr" || node->get("Op") != "&")
+    return -1;
+  node = &go_field(*node, "X");
+  // The selectors of fields down to the object: a variable, or what a
+  // pointer points to (p in p.f, and in embedded fields that are
+  // pointers).
+  std::vector<const irept *> selectors;
+  while(true)
+  {
+    while(node->id() == "ParenExpr")
+      node = &go_field(*node, "X");
+    const irept &selection = node->find("_sel");
+    if(
+      node->id() != "SelectorExpr" || selection.is_nil() ||
+      selection.get("kind") != "field")
+    {
+      break;
+    }
+    selectors.push_back(node);
+    if(expr_type(go_field(*node, "X")).id() == ID_pointer)
+      break;
+    node = &go_field(*node, "X");
+  }
+  if(selectors.empty())
+    return -1;
+  // The offset of the field in the object, through the paths of the
+  // selectors (which may pass embedded pointers: the object is then the
+  // last one's).
+  typet type = expr_type(go_field(*selectors.back(), "X"));
+  if(type.id() == ID_pointer)
+    type = to_pointer_type(type).base_type();
+  typet object = type;
+  mp_integer offset = 0;
+  for(auto it = selectors.rbegin(); it != selectors.rend(); ++it)
+  {
+    for(const auto &step : go_list((*it)->find("_sel"), "path"))
+    {
+      if(type.id() == ID_pointer)
+      {
+        type = to_pointer_type(type).base_type();
+        object = type;
+        offset = 0;
+      }
+      const struct_typet &s = to_struct_type(go_follow(ns, type));
+      const auto &component = s.components()[std::stoul(step.id_string())];
+      const auto field_offset = member_offset(s, component.get_name(), ns);
+      if(!field_offset.has_value())
+        return -1;
+      offset += *field_offset;
+      type = component.type();
+    }
+  }
+  const auto size = pointer_offset_size(type, ns);
+  if(!size.has_value())
+    return -1;
+  const irep_idt id = "go::$regions";
+  if(!symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, empty_typet{}, "go"};
+    symbol.base_name = "$regions";
+    symbol.value = exprt{ID_type};
+    symbol_table.add(symbol);
+  }
+  exprt &regions = symbol_table.get_writeable_ref(id).value;
+  for(std::size_t i = 0; i < regions.operands().size(); ++i)
+  {
+    const exprt &r = regions.operands()[i];
+    if(
+      r.type() == object && r.get("lo") == integer2string(offset) &&
+      r.get("hi") == integer2string(offset + *size))
+    {
+      return static_cast<int>(i) + 1;
+    }
+  }
+  if(regions.operands().size() == 7)
+  {
+    unsupported(argument, "more than 7 fields in lock invariants");
+    return -1;
+  }
+  exprt region{ID_nil, object};
+  region.set("lo", integer2string(offset));
+  region.set("hi", integer2string(offset + *size));
+  region.add("field_type") = type;
+  regions.add_to_operands(std::move(region));
+  return static_cast<int>(regions.operands().size());
+}
+
 bool go_convertert::uses_ownership() const
 {
   for(const char *f :
@@ -3960,6 +4215,7 @@ bool go_convertert::uses_ownership() const
        "cprover.LockTransfers",
        "cprover.Own",
        "cprover.Share",
+       "cprover.Freeze",
        "cprover.Give",
        "cprover.Take",
        "cprover.Release",
@@ -3994,6 +4250,33 @@ exprt go_convertert::owner_of(const exprt &pointer, const typet &type)
     symbol_exprt{id, array_type},
     typecast_exprt::conditional_cast(
       pointer_object_exprt{pointer, size_type()}, c_index_type())};
+}
+
+exprt go_convertert::region_owner_of(
+  const exprt &pointer,
+  const exprt &region,
+  const typet &type)
+{
+  // The owners of the regions of split objects (see rt.go): 8 per object.
+  const irep_idt id = "go::$region_owners";
+  const array_typet row{type, from_integer(8, size_type())};
+  const array_typet array_type{row, infinity_exprt{size_type()}};
+  if(!symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, array_type, "go"};
+    symbol.base_name = "$region_owners";
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.value =
+      array_of_exprt{array_of_exprt{from_integer(0, type), row}, array_type};
+    symbol_table.add(symbol);
+  }
+  return index_exprt{
+    index_exprt{
+      symbol_exprt{id, array_type},
+      typecast_exprt::conditional_cast(
+        pointer_object_exprt{pointer, size_type()}, c_index_type())},
+    typecast_exprt::conditional_cast(region, c_index_type())};
 }
 
 exprt go_convertert::with_prefix(

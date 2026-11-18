@@ -1,0 +1,17 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.LockReleased\.concurrency\.\d+\] .* the lock invariant holds at Unlock: FAILURE$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that a channel, or a mutex the goroutine does not hold, owns: FAILURE$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* write of a frozen object \(cprover\.Freeze\): FAILURE$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of parts of an object with different owners: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+release may make inFlight negative (after Lock, inFlight is any value
+within the invariant, 0 included); busy reads the guarded inFlight
+without the mutex, and note writes the guarded stats (through a pointer
+to the field, in stats.count); resize writes the frozen configuration.

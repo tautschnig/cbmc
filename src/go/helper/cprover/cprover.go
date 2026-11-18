@@ -80,8 +80,9 @@ func Decreases(measure int) {}
 // get arbitrary values there (other goroutines may have changed them while
 // they held m): a goroutine's function can then be verified alone, without
 // the others. The protected objects are owned by m (see Own): CBMC checks
-// that they are only accessed with m held. When run with the Go toolchain,
-// it has no effect.
+// that they are only accessed with m held. A field written &x.f in the
+// call protects only that part of x's object (the rest keeps its owner:
+// see Freeze). When run with the Go toolchain, it has no effect.
 func LockInvariant(m any, inv func() bool, protected ...any) {}
 
 // Ownership: CBMC checks each access of the program to an object that a
@@ -96,6 +97,13 @@ func Own(p any)     {}
 func Share(p any)   {}
 func Give(p, m any) {}
 func Take(p, m any) {}
+
+// Freeze(p): *p, which the goroutine owns, is immutable from now on:
+// every goroutine may read it, and a write is reported. For an object
+// with fields that a lock invariant protects, the rest of the object
+// (such as a configuration, and the mutex itself). When run with the Go
+// toolchain, it has no effect.
+func Freeze(p any) {}
 
 // ChanInvariant declares the invariant inv (a func(T) bool) of the values
 // sent on the channel ch (a chan T): CBMC checks it at each send, and,
