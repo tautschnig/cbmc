@@ -133,6 +133,37 @@ current encoding and against YOGAR's published refinement counts.
 Decides: whether refinement counts stay small (YOGAR: mostly fewer than
 80) for CBMC's encoding of threads.
 
+*Result (branch `yogar-spikes`, `--refine-scheduling`).* The scheduling
+constraint goes to a deferred equation; each model's graph is checked,
+and a cycle adds a clause per node on a cycle (up to 64): the negation
+of the guards and read-from choices its edges need (paths of least
+weight, a run of program order in a thread reduced to its first and last
+event). If the graph shows no cycle, the deferred constraint is added and
+the rest is exact. Atomic sections (one node), spawns and final atomic
+sections are in the graph (part of A3). Sound: all 113 tests of
+`regression/cbmc-concurrency` without the data-race check pass, also
+when the deferred constraint is added at once; no verdict differs on the
+176 SV-COMP `pthread` tasks.
+
+Speed is mixed. On the `pthread` tasks (120 s, 6 GiB): 3 more tasks
+decided (`queue_ok_longer`, 257 s before), 20 fewer (the `fib` and
+`triangular` families), 16 out-of-memory become timeouts; of 58 decided
+both ways, 17 faster and 22 slower. For `triangular-1`, the first solve
+of the abstraction alone does not end in 120 s, against 5 s for the
+complete formula: without the order of events, the values of the
+program are much less constrained. The refinements do not converge on
+`fib_safe-6` (1,374 rounds in 300 s; Yin et al. report 394 s for
+Yogar-CBMC on it). Bounding the rounds before the deferred constraint is
+added (`A2_BUDGET`) recovers `fib_safe-6` (11.5 s with 100 rounds,
+against 13.9 s) and `queue_ok_longer` (79 s with 20), but not
+`triangular-1`. Go harnesses without the race check (600 s):
+`TestNoRaceWaitGroupConcurrentAdd` is decided in 145 s (a timeout
+before); five others are slower, up to 4.6 times (`TestNoRaceDeferAtomicStore`).
+
+Next: a time budget for the solves of the abstraction (not only a
+number of rounds), and the race and deadlock checks (A4, A5), which the
+Go harnesses need.
+
 **A3. Synchronisation in the EOG (M).** Map CBMC's atomic sections,
 spawn and join, `_Atomic` objects and Go channel headers to EOG edges or
 derivation rules. An atomic section is a block of events that no other
@@ -286,16 +317,35 @@ channels, and the state of the models of the standard library.
 loops (`for`, `range`, range-over-func), against DFCC's loop normal
 form check.
 
+*Result (`48916e1f34`).* `cprover.Invariant` and `cprover.Decreases`
+as the first statements of the body of a `for` loop with a condition
+are its loop contract; `cbmc --apply-loop-contracts` checks and uses it.
+`count(n)` (`c == n` after `n` iterations) is proved for every `n`,
+without unwinding. Range loops (their variables are bound in the body)
+are not supported yet.
+
 **B1.5 Methods and interfaces (M).** Contracts on methods; for an
 interface method, a contract on the interface and a check that each
 implementation satisfies it (behavioural subtyping), used at
 dynamically dispatched calls.
+
+*Result, in part (`f102c6ed42`).* Methods have contracts (named
+`go::pkg.T.m`, also for pointer receivers); calls through interfaces are
+replaced too, as the dispatchers call the method. An assigns target
+whose evaluation would panic (`&c.n` with `c` nil) is a conditional
+target group. Not done: contracts of interface methods and the check of
+behavioural subtyping.
 
 **B1.6 The concurrency boundary (S).** DFCC's write sets are passed
 along calls; writes of goroutines that a function starts are not in
 them. Until stage 3, reject contracts on functions that (transitively)
 start goroutines or use channels, `sync` or `sync/atomic`, and do not
 replace calls to such functions. Test that each case is rejected.
+
+*Result (`727dbb037e`).* cbmc rejects `--enforce-contract` and
+`--replace-call-with-contract` of a function that reaches a thread start
+or an atomic section (Go's channels, `sync`, `sync/atomic`), naming the
+function where it does.
 
 ### B.3 Stage 2: Gobra's syntax, with the semantics of stage 1
 
@@ -324,6 +374,23 @@ assigns check then proves that the function does not write it).
 Separation (`acc(x) && acc(y)` implies `x != y`) is dropped on both
 sides: not assumed when checking the function, not asserted where its
 contract replaces a call. Argue soundness in the document.
+
+*Result of B2.0, B2.1 and B2.3 (`3b26a3cbbc`, `9ba8002c3f`).*
+`cbmc-go-helper` parses comments and rewrites Gobra's specifications into
+the calls of package `cprover` before type checking, so that go/types
+resolves and checks them and the C++ side is unchanged (`gobra.go`):
+`//@ requires`, `ensures`, `preserves` before a function, `//@ invariant`
+and `decreases` before a loop, `//@ assert` before a statement; `==>` and
+`old(e)` in expressions; a top-level `acc(e)` of a precondition with the
+full permission is an assigns target, a fraction none, and permissions
+in postconditions are dropped (given back). Everything else is an error
+naming the annotation. Gobra's own tests have 32 Go files (the other
+1,248 are `.gobra` files, not Go); of the 18 with `//@` annotations that
+parse, the reasons for rejection are, by number of files: `decreases` of
+a function (10), `fold` (9), `pkgInvariant` (7), `unfold` (5), functions
+without body (3), `pure`, `ghost`, `dup` (2 each), and single files with
+`forall`, `pred`, `assume`, `import` and others
+(`TestGobraCorpus`, with `GOBRA_CORPUS` set).
 
 **B2.4 Pure functions and ghost code (M).** `pure` functions: Go
 functions checked to have no side effects. Ghost variables, statements
