@@ -381,8 +381,8 @@ dynamically dispatched calls.
 replaced too, as the dispatchers call the method. An assigns target
 whose evaluation would panic (`&c.n` with `c` nil) is a conditional
 target group. Contracts of interface methods came with Gobra's syntax
-(B2.5). Not done: behavioural subtyping (an implementation with a
-contract of its own, checked against the interface's).
+(B2.5), and so did the check of behavioural subtyping (`aca81a2b0c`,
+see B2.5).
 
 **B1.6 The concurrency boundary (S).** DFCC's write sets are passed
 along calls; writes of goroutines that a function starts are not in
@@ -469,9 +469,15 @@ method's. Since the dispatchers of calls through interfaces call the
 concrete methods, `--enforce-contract go::pkg.T.m` proves that `T`
 implements the specification, and `--replace-call-with-contract` uses
 it at dynamically dispatched calls (`regression/go/gobra-interface`).
-A method with a specification of its own (behavioural subtyping), and
-one that leaves unnamed a parameter or result that the specification
-names, are errors. The corpus measure is unchanged (7 of 18 files): its
+A method that leaves unnamed a parameter or result that the
+specification names is an error. A method with a specification of its
+own keeps it (`aca81a2b0c`): the helper adds the function
+`cbmc_<T>_<I>_<m>(receiver, arguments...)` with the interface's
+specification, which calls the method, and `--function` and
+`--enforce-contract` of it with `--replace-call-with-contract` of the
+method prove behavioural subtyping (the interface's precondition implies
+the method's, the method's postcondition the interface's;
+`regression/go/gobra-interface-subtyping`). The corpus measure is unchanged (7 of 18 files): its
 interface specifications use predicates (`pred`, `fold`) or functions
 without body.
 
@@ -550,7 +556,12 @@ its own (the program calls it). Ownership of the arguments passes with
 in the goroutine (`c3bc01b07e`): in between, the object is in flight
 and no goroutine may access it (`regression/go/ownership-go-argument*`;
 the test found that in-flight objects were accessible to all, fixed in
-`1ee65d9a1d`). Not done: `f`'s precondition at the `go` statement.
+`1ee65d9a1d`). The `go` statement checks `f`'s precondition with the
+arguments (`c2de5886f5`: a generated function evaluates the saved
+arguments as the goroutine would and asserts the contract's
+preconditions; `regression/go/modular-go-precondition`). Not done: the
+precondition of methods, function values and closures (skipped without
+a warning).
 
 **B3.5 Ownership in GOTO (L).** Without separation logic, the
 permissions of B3.1 to B3.4 need a run-time representation: ghost
@@ -601,6 +612,55 @@ argument is that the second goroutine only reads `x` after the first
 has written it, which needs a ghost flag that only the first goroutine
 sets. That is a two-state invariant (VCC's claims, or Gobra's
 monotonic ghost state), not an invariant of one state.
+
+*Evaluation on real code: sony/gobreaker (`3cbdb7cd6e`).* The circuit
+breaker (380 lines, `sync.Mutex`, `time`, `defer`/`recover`, function
+fields) was verified with `--go-modular`: one function, `Protect`,
+declares the lock invariant `state` in range and, when half-open,
+`counts.Requests <= maxRequests`, protecting the fields `state`,
+`generation`, `counts` and `expiry`, and freezes the rest (the
+configuration). The harness calls `Execute` once. It needed three
+extensions, all general: a field written `&x.f` in `LockInvariant`
+protects only that part of the object (a region; the regions are
+numbered by the converter and each access's region is decided
+statically from its type and fields, or from the offset of a pointer
+to a part, as in `Counts.onRequest`); `cprover.Freeze(p)` makes an
+object immutable (all goroutines read it, writes are reported); package
+variables that only the initialisers write (`var ErrOpenState =
+errors.New(...)`) are not checked. The first version looked the
+regions up at run time and took 260 s (26 M variables); with the static
+classification, and arbitrary values of their types (rather than
+arbitrary bytes) for protected fields without references, 20.5 s
+(2.8 M variables, 1 GB). Two seeded bugs were
+found in 20 s each: a read of `counts` without the mutex, and admitting
+one request too many when half-open (`>` for `>=` in `beforeRequest`),
+which breaks the invariant at `Unlock`. For comparison, the whole
+program without annotations takes 113 s with 2 goroutines that call
+`Execute` and does not finish in 1,700 s with 3; the whole program with
+the ownership checks runs out of 16 GB with 2. The second seeded bug
+needs at least 3 goroutines in the whole program (one to trip the
+breaker, two to be admitted when half-open). The test
+`regression/go/modular-guarded-fields` is a reduced form.
+
+*Soundness review (2026-11-18).* A review of `--go-modular` found 22
+small programs that it verifies although their concurrent executions
+fail (the review and the programs are local, not committed). The
+causes, most severe first: (1) the checks are only inserted if the
+program calls an ownership primitive; (2) all functions run with one
+goroutine identity, so a `go` statement takes nothing away from its
+parent, and closures started by `go` are never verified (also global
+slices and maps from initialisers, a struct's fields outside the lock
+invariant without `Freeze`, `WaitGroup.Wait`); (3) `copy`, `clear`,
+the models (such as `sort.Ints`, `reflect`) and `sync/atomic` are not
+checked; (4) `TryLock` never fails, `len(ch)` is 0, `Cond.Wait` never
+returns; (5) two instances of a struct in one allocation share their
+region owners; (6) invariants that read unprotected state, or channel
+invariants declared after a buffered send, make the assumptions
+vacuous or unestablished; (7) only received pointers, not slices or
+objects reachable from them, get an arbitrary owner; (8) goroutine
+preconditions of methods and closures are skipped, and goroutines
+started by package initialisers are not considered. Until they are
+fixed, `--go-modular` is a bug finder, not a proof.
 
 **B3.6 Mixing (M).** A program in which some goroutines are verified
 by contracts and the rest by whole-program BMC with the memory model.
