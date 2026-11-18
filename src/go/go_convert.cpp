@@ -1427,6 +1427,15 @@ bool go_convertert::operator()()
     marker.is_static_lifetime = true;
     marker.value = true_exprt{};
     symbol_table.add(marker);
+    // With --go-modular: the checks are strict (go_ownership.cpp, rt.go).
+    if(modular)
+    {
+      symbolt strict{"go::$modular", bool_typet{}, "go"};
+      strict.base_name = "$modular";
+      strict.is_static_lifetime = true;
+      strict.value = true_exprt{};
+      symbol_table.add(strict);
+    }
   }
 
   for(const irept *decl : functions)
@@ -3245,9 +3254,40 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover.LockTransfers")
+  {
+    // rt.LockTransfers(m, t0, ..., t3)
+    const auto &all = go_list(call, "Args");
+    if(all.size() > 5)
+    {
+      unsupported(call, "cprover.LockTransfers with more than 4 objects");
+      return true;
+    }
+    exprt::operandst arguments;
+    for(const auto &arg : all)
+    {
+      exprt pointer = convert_expr(arg);
+      if(pointer.is_nil())
+        return true;
+      if(pointer.type().id() != ID_pointer)
+      {
+        unsupported(
+          arg, "an argument of cprover.LockTransfers that is not a pointer");
+        return true;
+      }
+      arguments.push_back(std::move(pointer));
+    }
+    while(arguments.size() < 5)
+      arguments.push_back(null_pointer_exprt{pointer_type(empty_typet{})});
+    dest.add(expression_statement(
+      runtime_call("LockTransfers", std::move(arguments), location), location));
+    return true;
+  }
+
   if(
     callee == "cprover.Own" || callee == "cprover.Share" ||
-    callee == "cprover.Give" || callee == "cprover.Take")
+    callee == "cprover.Give" || callee == "cprover.Take" ||
+    callee == "cprover.Release" || callee == "cprover.Acquire")
   {
     // rt.Own and so on (see rt.go)
     exprt::operandst arguments;
@@ -3702,6 +3742,33 @@ exprt go_convertert::convert_call(const irept &call)
     return convert_regexp_dfa(call);
   }
 
+  if(callee == "cprover.OwnedBy" || callee == "cprover.Owned")
+  {
+    // rt.OwnedBy(p, m), rt.Owned(p)
+    exprt::operandst arguments;
+    for(const auto &arg : go_list(call, "Args"))
+    {
+      exprt pointer = convert_expr(arg);
+      if(pointer.is_nil())
+        return nil_exprt{};
+      if(pointer.type().id() != ID_pointer)
+      {
+        unsupported(
+          arg,
+          "an argument of " + id2string(callee) + " that is not a pointer");
+        return nil_exprt{};
+      }
+      arguments.push_back(std::move(pointer));
+    }
+    return runtime_call(
+      id2string(callee).substr(strlen("cprover.")),
+      std::move(arguments),
+      location);
+  }
+
+  if(callee == "cprover/rt.NondetOwner")
+    return side_effect_expr_nondett{expr_type(call), location};
+
   if(callee == "cprover/rt.Modular")
   {
     // whether the goroutines are verified one at a time (--go-modular)
@@ -3889,10 +3956,15 @@ bool go_convertert::uses_ownership() const
 {
   for(const char *f :
       {"cprover.LockInvariant",
+       "cprover.LockTransfers",
        "cprover.Own",
        "cprover.Share",
        "cprover.Give",
-       "cprover.Take"})
+       "cprover.Take",
+       "cprover.Release",
+       "cprover.Acquire",
+       "cprover.OwnedBy",
+       "cprover.Owned"})
   {
     if(parse_tree.object(f).is_not_nil())
       return true;

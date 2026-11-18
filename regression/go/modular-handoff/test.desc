@@ -1,0 +1,16 @@
+CORE
+main.go
+--go-modular --unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.1\] .* access of a shared object without an owner \(--go-modular\): SUCCESS$
+^\[go::cprover/rt\.Take\.concurrency\.1\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A buffer passes from the producer to the consumer through a mutex: the
+invariant says that the mutex owns the buffer while ready
+(cprover.OwnedBy). With --go-modular, each function is verified alone:
+after Lock, ready and buf are arbitrary (they satisfy the invariant), and
+objects the goroutine allocates are its own.

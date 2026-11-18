@@ -25,6 +25,8 @@ Author: Kiro
 
 #include <goto-programs/goto_model.h>
 
+#include "go_types.h"
+
 #include <unordered_set>
 #include <vector>
 
@@ -122,6 +124,20 @@ collect(const namespacet &ns, const exprt &expr, std::vector<exprt> &dest)
                       expr.id() == ID_index || expr.id() == ID_dereference;
   if(lvalue)
   {
+    // The bytes of strings, which are immutable, are no shared state.
+    if(expr.id() == ID_dereference)
+    {
+      const exprt *pointer = &to_dereference_expr(expr).pointer();
+      while(pointer->id() == ID_typecast || pointer->id() == ID_plus)
+        pointer = &pointer->operands().front();
+      if(
+        pointer->id() == ID_member &&
+        is_go_string(to_member_expr(*pointer).compound().type()))
+      {
+        reads_within_lvalue(ns, expr, dest);
+        return;
+      }
+    }
     if(
       is_shared_lvalue(ns, expr) && expr.type().id() != ID_code &&
       expr.type().id() != ID_empty)
@@ -217,6 +233,44 @@ void go_ownership(goto_modelt &goto_model)
           goto_programt::make_function_call(call, it->source_location());
         body.insert_before_swap(it, instruction);
         ++it;
+      }
+    }
+  }
+  // With --go-modular, a goroutine owns the objects it allocates (in the
+  // program and in the models, not in the runtime, whose rt.self
+  // allocates the goroutine's identity).
+  if(goto_model.symbol_table.has_symbol("go::$modular"))
+  {
+    const symbolt &own_fresh = ns.lookup("go::cprover/rt.OwnFresh");
+    for(auto &f : goto_model.goto_functions.function_map)
+    {
+      const std::string id = id2string(f.first);
+      if(
+        id.rfind("go::", 0) != 0 || id.rfind("go::cprover/rt.", 0) == 0 ||
+        id.rfind("go::$", 0) == 0)
+      {
+        continue;
+      }
+      goto_programt &body = f.second.body;
+      for(auto it = body.instructions.begin(); it != body.instructions.end();
+          ++it)
+      {
+        if(!it->is_assign())
+          continue;
+        const exprt *rhs = &it->assign_rhs();
+        while(rhs->id() == ID_typecast)
+          rhs = &to_typecast_expr(*rhs).op();
+        if(
+          rhs->id() != ID_side_effect ||
+          to_side_effect_expr(*rhs).get_statement() != ID_allocate)
+        {
+          continue;
+        }
+        code_function_callt call{
+          own_fresh.symbol_expr(),
+          {typecast_exprt::conditional_cast(it->assign_lhs(), void_pointer)}};
+        it = body.insert_after(
+          it, goto_programt::make_function_call(call, it->source_location()));
       }
     }
   }

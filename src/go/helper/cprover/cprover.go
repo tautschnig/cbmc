@@ -103,3 +103,18 @@ func Take(p, m any) {}
 // yields an arbitrary value that satisfies it. When run with the Go
 // toolchain, it has no effect.
 func ChanInvariant(ch any, inv any) {}
+
+// Release(p): *p, which the goroutine owns, is in flight (for example to
+// a goroutine it starts); Acquire(p): the goroutine owns *p, in flight.
+// OwnedBy(p, m) and Owned(p), for invariants: whether the mutex m, or the
+// goroutine, owns *p. LockTransfers(m, p, ...): other goroutines, while
+// they hold m, may change the owners of *p, ... (with --go-modular, after
+// m.Lock(), an object the goroutine does not own has an arbitrary owner
+// other than the goroutine). When run with the Go toolchain, Release,
+// Acquire and LockTransfers have no effect, and OwnedBy and Owned report
+// true.
+func Release(p any)                       {}
+func Acquire(p any)                       {}
+func OwnedBy(p, m any) bool               { return true }
+func Owned(p any) bool                    { return true }
+func LockTransfers(m any, objects ...any) {}
