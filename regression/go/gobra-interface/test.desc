@@ -1,0 +1,15 @@
+CORE
+main.go
+--replace-call-with-contract go::main.twice.add
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.twice\.add\.precondition\.\d+\] .*: SUCCESS$
+^\[go::main\.main\.assertion\.1\] line \d+ inherited postcondition: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The Gobra specification of an interface's method is that of the methods
+implementing it (types of the same file with all the interface's methods),
+with the interface's names of parameters and results replaced by the
+method's (n and s for twice.add).

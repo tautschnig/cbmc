@@ -1,0 +1,11 @@
+CORE
+main.go
+--enforce-contract go::main.other.add
+^EXIT=6$
+^SIGNAL=0$
+^Function 'go::main\.other\.add' does not have a contract\.
+--
+^warning: ignoring
+--
+other has no name method, so does not implement adder: its add does not
+inherit the interface's specification.

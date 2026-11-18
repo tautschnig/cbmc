@@ -1,0 +1,11 @@
+CORE
+main.go
+--enforce-contract go::main.minus.add
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.minus\.add\.postcondition\.1\] line 7 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+minus.add does not satisfy the interface's postcondition r >= k.

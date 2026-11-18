@@ -275,6 +275,8 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 	prepend := func(body *ast.BlockStmt, stmts []ast.Stmt) {
 		body.List = append(stmts, body.List...)
 	}
+	specs := interfaceSpecs(fset, f, used)
+	methodSets := receiverMethods(f)
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.BlockStmt:
@@ -336,6 +338,29 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 			}
 			x.List = list
 		case *ast.FuncDecl:
+			// The specification of an interface's method, for the methods
+			// of the types (of this file) that implement it (by name).
+			var inherited []ast.Stmt
+			if x.Recv != nil && x.Body != nil {
+				for _, spec := range specs {
+					stmts, err := spec.instance(fset, x, methodSets, cprover)
+					if err != nil {
+						errs = append(errs, err)
+					}
+					inherited = append(inherited, stmts...)
+				}
+			}
+			if len(inherited) > 0 && x.Doc != nil && isGobraComment(x.Doc) {
+				errs = append(errs, fmt.Errorf("%s: a method with a "+
+					"specification of its own that implements one of an "+
+					"interface (behavioural subtyping) is not supported yet",
+					fset.Position(x.Pos())))
+				return true
+			}
+			if len(inherited) > 0 {
+				prepend(x.Body, inherited)
+				return true
+			}
 			if x.Doc == nil || !isGobraComment(x.Doc) {
 				return true
 			}
@@ -396,4 +421,162 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 			Specs: []ast.Spec{spec}}}, f.Decls...)
 	}
 	return errs
+}
+
+// The specification of a method of an interface.
+type interfaceSpec struct {
+	methods         map[string]bool // of the interface
+	method          string
+	params, results []string
+	clauses         []gobraClause
+}
+
+// interfaceSpecs returns the specifications of the methods of the
+// interfaces of file f (marking their comments used).
+func interfaceSpecs(fset *token.FileSet, f *ast.File,
+	used map[*ast.CommentGroup]bool) []interfaceSpec {
+	var specs []interfaceSpec
+	names := func(list *ast.FieldList) []string {
+		var result []string
+		if list == nil {
+			return result
+		}
+		for _, field := range list.List {
+			if len(field.Names) == 0 {
+				result = append(result, "")
+			}
+			for _, n := range field.Names {
+				result = append(result, n.Name)
+			}
+		}
+		return result
+	}
+	for _, decl := range f.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, s := range gen.Specs {
+			iface, ok := s.(*ast.TypeSpec).Type.(*ast.InterfaceType)
+			if !ok {
+				continue
+			}
+			methods := map[string]bool{}
+			for _, m := range iface.Methods.List {
+				for _, n := range m.Names {
+					methods[n.Name] = true
+				}
+			}
+			for _, m := range iface.Methods.List {
+				if len(m.Names) != 1 || m.Doc == nil || !isGobraComment(m.Doc) {
+					continue
+				}
+				used[m.Doc] = true
+				ft := m.Type.(*ast.FuncType)
+				specs = append(specs, interfaceSpec{methods, m.Names[0].Name,
+					names(ft.Params), names(ft.Results),
+					gobraClauses(fset, m.Doc)})
+			}
+		}
+	}
+	return specs
+}
+
+// receiverMethods returns, for each receiver type of the methods of file
+// f, the names of its methods.
+func receiverMethods(f *ast.File) map[string]map[string]bool {
+	result := map[string]map[string]bool{}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || len(fn.Recv.List) != 1 {
+			continue
+		}
+		name := receiverName(fn)
+		if result[name] == nil {
+			result[name] = map[string]bool{}
+		}
+		result[name][fn.Name.Name] = true
+	}
+	return result
+}
+
+func receiverName(fn *ast.FuncDecl) string {
+	t := fn.Recv.List[0].Type
+	if star, ok := t.(*ast.StarExpr); ok {
+		t = star.X
+	}
+	if id, ok := t.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+// instance returns the specification for method fn, if its receiver type
+// has all methods of the interface (with the interface's names of
+// parameters and results replaced by fn's).
+func (spec interfaceSpec) instance(fset *token.FileSet, fn *ast.FuncDecl,
+	methodSets map[string]map[string]bool,
+	cprover func() string) ([]ast.Stmt, error) {
+	if fn.Name.Name != spec.method {
+		return nil, nil
+	}
+	set := methodSets[receiverName(fn)]
+	for m := range spec.methods {
+		if !set[m] {
+			return nil, nil
+		}
+	}
+	rename := map[string]string{}
+	add := func(from []string, list *ast.FieldList) bool {
+		var to []string
+		if list != nil {
+			for _, field := range list.List {
+				if len(field.Names) == 0 {
+					to = append(to, "")
+				}
+				for _, n := range field.Names {
+					to = append(to, n.Name)
+				}
+			}
+		}
+		if len(to) != len(from) {
+			return false
+		}
+		for i := range from {
+			if from[i] != "" {
+				if to[i] == "" || to[i] == "_" {
+					return false
+				}
+				rename[from[i]] = to[i]
+			}
+		}
+		return true
+	}
+	if !add(spec.params, fn.Type.Params) || !add(spec.results, fn.Type.Results) {
+		return nil, fmt.Errorf("%s: the method implements a specified method "+
+			"of an interface, but names its parameters or results not as the "+
+			"specification needs", fset.Position(fn.Pos()))
+	}
+	stmts, err := gobraStatements(fset, spec.clauses, cprover(), false)
+	if err != nil {
+		return nil, err
+	}
+	for _, stmt := range stmts {
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				ast.Inspect(sel.X, func(m ast.Node) bool {
+					if id, ok := m.(*ast.Ident); ok && rename[id.Name] != "" {
+						id.Name = rename[id.Name]
+					}
+					return true
+				})
+				return false
+			}
+			if id, ok := n.(*ast.Ident); ok && rename[id.Name] != "" {
+				id.Name = rename[id.Name]
+			}
+			return true
+		})
+	}
+	return stmts, nil
 }
