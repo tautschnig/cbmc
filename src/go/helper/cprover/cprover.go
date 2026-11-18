@@ -72,3 +72,13 @@ func Invariant(cond bool) {}
 // iteration decreases: the loop terminates. When run with the Go
 // toolchain, it has no effect.
 func Decreases(measure int) {}
+
+// LockInvariant declares that the mutex m (a *sync.Mutex) protects the
+// objects that the pointers protected point to (at most 4), with the
+// invariant inv: CBMC checks that inv holds now and at each m.Unlock(), and
+// assumes it after each m.Lock(), where the protected objects get
+// arbitrary values (other goroutines may have changed them while they held
+// m). A goroutine's function can then be verified alone, without the
+// others. It does not check that the protected objects are only accessed
+// with m held. When run with the Go toolchain, it has no effect.
+func LockInvariant(m any, inv func() bool, protected ...any) {}

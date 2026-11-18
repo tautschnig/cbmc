@@ -3161,7 +3161,75 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
-  if(callee == "cprover.Assume")
+  if(callee == "cprover.LockInvariant")
+  {
+    // rt.LockInvariant(m, inv, d0, ..., d3), see cprover.go
+    const auto &all = go_list(call, "Args");
+    if(all.size() > 6)
+    {
+      unsupported(call, "cprover.LockInvariant with more than 4 objects");
+      return true;
+    }
+    exprt::operandst arguments;
+    for(const auto &arg : all)
+    {
+      exprt value = convert_expr(arg);
+      if(value.is_nil())
+        return true;
+      if(&arg != &all[1] && value.type().id() != ID_pointer)
+      {
+        unsupported(
+          arg,
+          "an argument of cprover.LockInvariant that is "
+          "not a pointer");
+        return true;
+      }
+      arguments.push_back(std::move(value));
+    }
+    while(arguments.size() < 6)
+      arguments.push_back(null_pointer_exprt{pointer_type(empty_typet{})});
+    dest.add(expression_statement(
+      runtime_call("LockInvariant", std::move(arguments), location), location));
+    return true;
+  }
+
+  if(
+    (callee == "cprover/rt.LockAcquired" ||
+     callee == "cprover/rt.LockReleased") &&
+    parse_tree.object("cprover.LockInvariant").is_nil())
+  {
+    // Without lock invariants, the hooks of package sync's model have
+    // nothing to do (and would read the shared table of the invariants).
+    return true;
+  }
+
+  if(callee == "cprover/rt.HavocObject")
+  {
+    exprt pointer = convert_expr(args.front());
+    if(pointer.is_nil())
+      return true;
+    codet havoc{ID_havoc_object, {std::move(pointer)}};
+    havoc.add_source_location() = location;
+    dest.add(std::move(havoc));
+    return true;
+  }
+
+  if(callee == "cprover/rt.Assert")
+  {
+    exprt cond = convert_expr(args[0]);
+    if(cond.is_nil())
+      return true;
+    const std::string text = args[1].get_string("_cv");
+    source_locationt loc = location;
+    loc.set_property_class("lock-invariant");
+    loc.set_comment(text.size() >= 2 ? text.substr(1, text.size() - 2) : text);
+    code_assertt check{as_condition(cond)};
+    check.add_source_location() = loc;
+    dest.add(std::move(check));
+    return true;
+  }
+
+  if(callee == "cprover.Assume" || callee == "cprover/rt.Assume")
   {
     exprt cond = convert_expr(args[0]);
     if(cond.is_nil())

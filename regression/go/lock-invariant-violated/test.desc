@@ -1,0 +1,11 @@
+CORE
+main.go
+
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.LockReleased\.lock-invariant\.1\] .* the lock invariant holds at Unlock: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+withdraw makes balance negative: the invariant does not hold at Unlock.

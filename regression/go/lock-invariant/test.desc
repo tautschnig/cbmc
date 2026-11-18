@@ -1,0 +1,15 @@
+CORE
+main.go
+
+^EXIT=0$
+^SIGNAL=0$
+^\[go::cprover/rt\.LockInvariant\.lock-invariant\.1\] .*: SUCCESS$
+^\[go::cprover/rt\.LockReleased\.lock-invariant\.1\] .* the lock invariant holds at Unlock: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+cprover.LockInvariant(&mu, inv, &balance): inv holds at each Unlock
+(checked) and after each Lock (assumed, with balance arbitrary). Each
+goroutine's function is verified alone (main calls one of them, without a
+go statement): no interleavings (spike B3.1).

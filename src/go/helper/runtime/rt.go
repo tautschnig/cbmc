@@ -9,6 +9,8 @@
 // program that uses them needs a loop bound at least the string length.
 package rt
 
+import "unsafe"
+
 // StringEqual reports whether a and b are equal (Go1.27
 // §Comparison_operators: "Two string values are compared lexically
 // byte-wise.").
@@ -912,3 +914,65 @@ func sizeClass(size uintptr) uintptr {
 // a model does not support: a failing property (of class "unsupported",
 // as for calls of functions without a model), after which the path stops.
 func Unsupported(what string) { panic(what) }
+
+// Assume restricts the executions to those in which cond holds, and
+// Assert checks that cond holds (with the constant message msg): the
+// converter replaces the calls, as those of package cprover.
+func Assume(cond bool)             {}
+func Assert(cond bool, msg string) {}
+
+// HavocObject gives the object that p points to an arbitrary value (the
+// converter replaces the call).
+func HavocObject(p unsafe.Pointer) {}
+
+// Lock invariants (cprover.LockInvariant): a mutex, its invariant, and
+// the objects it protects.
+type lockInvariant struct {
+	m    unsafe.Pointer
+	inv  func() bool
+	data [4]unsafe.Pointer
+}
+
+var (
+	lockInvariants     [4]lockInvariant
+	lockInvariantCount int
+)
+
+// LockInvariant declares that the mutex m protects the objects that d0 to
+// d3 (if not nil) point to, with invariant inv: it holds now and at each
+// Unlock (both checked), and after each Lock (assumed, with arbitrary
+// values of the protected objects, which other goroutines may have
+// changed while they held m).
+func LockInvariant(m unsafe.Pointer, inv func() bool, d0, d1, d2, d3 unsafe.Pointer) {
+	if lockInvariantCount == len(lockInvariants) {
+		Unsupported("more than 4 lock invariants")
+	}
+	Assert(inv(), "the lock invariant holds where it is declared")
+	lockInvariants[lockInvariantCount] = lockInvariant{m, inv,
+		[4]unsafe.Pointer{d0, d1, d2, d3}}
+	lockInvariantCount++
+}
+
+// LockAcquired, in the atomic section of Lock: the protected objects have
+// arbitrary values that satisfy the invariant.
+func LockAcquired(m unsafe.Pointer) {
+	for i := 0; i < lockInvariantCount; i++ {
+		if lockInvariants[i].m == m {
+			for j := 0; j < len(lockInvariants[i].data); j++ {
+				if lockInvariants[i].data[j] != nil {
+					HavocObject(lockInvariants[i].data[j])
+				}
+			}
+			Assume(lockInvariants[i].inv())
+		}
+	}
+}
+
+// LockReleased, in the atomic section of Unlock: the invariant holds.
+func LockReleased(m unsafe.Pointer) {
+	for i := 0; i < lockInvariantCount; i++ {
+		if lockInvariants[i].m == m {
+			Assert(lockInvariants[i].inv(), "the lock invariant holds at Unlock")
+		}
+	}
+}
