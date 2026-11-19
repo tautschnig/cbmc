@@ -233,17 +233,7 @@ memory_model_sct::eog_checkt memory_model_sct::check_event_order_graph(
     }
   }
   const std::size_t final_node = nodes++;
-  if(getenv("A2_DUMP") != nullptr)
-  {
-    for(const auto &entry : node_of)
-      std::cerr << "node " << entry.second << " thread "
-                << entry.first->source.thread_nr << " #"
-                << numbering[entry.first] << " "
-                << (entry.first->is_shared_read()    ? "R "
-                    : entry.first->is_shared_write() ? "W "
-                                                     : "S ")
-                << format(entry.first->ssa_lhs) << '\n';
-  }
+
   order_grapht graph{nodes};
 
   // The reasons of the edges: the literals under which they hold; for an
@@ -319,8 +309,6 @@ memory_model_sct::eog_checkt memory_model_sct::check_event_order_graph(
     // the choice implies the write's guard
     if(node_of.count(w) == 0)
       continue;
-    if(getenv("A2_DUMP") != nullptr)
-      std::cerr << "rf " << node_of[w] << " -> " << node_of[r] << '\n';
     const std::size_t why = reason({choice.second, r->guard});
     read_from.push_back({w, r, why});
     if(node_of[w] != node_of[r])

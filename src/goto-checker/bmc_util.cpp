@@ -311,7 +311,19 @@ void postprocess_equation(
   {
     std::unique_ptr<memory_model_baset> memory_model =
       get_memory_model(options, ns);
-    const bool scheduling = options.get_bool_option("refine-scheduling");
+    // The event order graph of --refine-scheduling has the program order
+    // of sequential consistency; the weaker models of --mm relax it, and
+    // keep the complete encoding.
+    const std::string model = options.get_option("mm");
+    bool scheduling = options.get_bool_option("refine-scheduling");
+    if(scheduling && !model.empty() && model != "sc")
+    {
+      messaget log{ui_message_handler};
+      log.warning() << "--refine-scheduling applies to --mm sc only: the "
+                    << "scheduling constraint of --mm " << model
+                    << " is added at once" << messaget::eom;
+      scheduling = false;
+    }
     const bool lazy =
       lazy_memory_model != nullptr &&
       (options.get_bool_option("refine-concurrency") || scheduling);

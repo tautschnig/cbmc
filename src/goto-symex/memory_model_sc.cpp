@@ -28,6 +28,7 @@ void memory_model_sct::
 operator()(symex_target_equationt &equation, message_handlert &message_handler)
 {
   messaget log{message_handler};
+  refine_message_handler = &message_handler;
   log.statistics() << "Adding SC constraints" << messaget::eom;
 
   build_event_lists(equation, message_handler);
@@ -62,21 +63,12 @@ operator()(symex_target_equationt &equation, message_handlert &message_handler)
       data_races(equation);
     return;
   }
-  if(getenv("A1_DROP") != nullptr)
-  {
-    if(data_race_check)
-      data_races(equation);
-    return;
-  }
   write_serialization_external(equation);
   program_order(equation);
   final_state_order(equation, AX_PROPAGATION);
   if(data_race_check)
     data_races(equation);
-  // Spike A1: A1_EAGER_FR keeps the from-read constraints with
-  // --refine-concurrency (so that each model is one of the complete
-  // encoding), A1_DROP leaves out the scheduling constraint.
-  if(!lazy_from_read || getenv("A1_EAGER_FR") != nullptr)
+  if(!lazy_from_read)
     from_read(equation);
 }
 
@@ -433,23 +425,15 @@ std::size_t memory_model_sct::refine_scheduling(
 {
   if(scheduling_added)
     return 0;
-  // Spike A2: A2_BUDGET bounds the number of refinements, after which the
-  // scheduling constraint is added.
-  static const char *budget = getenv("A2_BUDGET");
-  const bool over_budget =
-    budget != nullptr &&
-    scheduling_refinements >= std::strtoul(budget, nullptr, 10);
+  messaget log{*refine_message_handler};
   const eog_checkt eog =
-    getenv("A2_FALLBACK") != nullptr || over_budget || give_up
-      ? eog_checkt{}
-      : check_event_order_graph(decision_procedure);
+    give_up ? eog_checkt{} : check_event_order_graph(decision_procedure);
   // Clauses for cycles, or (without one) for the races of the model, if
   // the graph refutes all of them.
   if(!eog.infeasible && eog.unrefuted_races != 0)
   {
-    if(getenv("A2_TRACE") != nullptr)
-      std::cerr << "A4 races " << eog.races << " unrefuted "
-                << eog.unrefuted_races << '\n';
+    log.debug() << "Scheduling refinement: " << eog.races << " races, "
+                << eog.unrefuted_races << " not refuted" << messaget::eom;
   }
   const bool use_reasons = eog.infeasible || eog.unrefuted_races == 0;
   std::size_t added = 0;
@@ -460,40 +444,27 @@ std::size_t memory_model_sct::refine_scheduling(
     exprt clause = boolean_negate(conjunction(reason));
     if(!scheduling_clauses.insert(clause).second)
       continue;
-    if(getenv("A2_TRACE_LITERALS") != nullptr)
-    {
-      std::cerr << "A2 clause of " << reason.size() << " literals\n";
-      for(const auto &literal : reason)
-        std::cerr << "  " << format(literal) << '\n';
-    }
+    log.debug() << "Scheduling refinement clause of " << reason.size()
+                << " literals" << messaget::eom;
     decision_procedure.set_to_true(clause);
     ++added;
   }
   if(added != 0)
   {
     ++scheduling_refinements;
-    if(getenv("A2_TRACE") != nullptr)
-    {
-      std::cerr << "A2 refinement " << scheduling_refinements << " clauses "
-                << added << " nodes " << eog.nodes << " seconds " << eog.seconds
-                << '\n';
-    }
+    log.debug() << "Scheduling refinement " << scheduling_refinements << ": "
+                << added << " clauses, " << eog.nodes << " nodes, "
+                << eog.seconds << " s" << messaget::eom;
     return added;
   }
   // The graph does not show that the model is infeasible: decide exactly,
   // with the scheduling constraint.
-  if(getenv("A2_TRACE") != nullptr)
-  {
-    std::cerr << "A2 adding the scheduling constraint after "
-              << scheduling_refinements << " refinements\n";
-  }
+  log.statistics() << "Scheduling constraint added after "
+                   << scheduling_refinements << " refinements" << messaget::eom;
   for(const auto &step : deferred->SSA_steps)
   {
     if(step.is_constraint())
     {
-      if(getenv("A2_DUMP") != nullptr)
-        std::cerr << "deferred " << step.comment << ": "
-                  << format(step.cond_expr) << '\n';
       decision_procedure.set_to_true(step.cond_expr);
       ++added;
     }
@@ -508,14 +479,6 @@ std::size_t memory_model_sct::refine_from_read(
 {
   if(lazy_scheduling)
     return refine_scheduling(decision_procedure, give_up);
-  if(getenv("A1_EOG") != nullptr)
-  {
-    const eog_checkt eog = check_event_order_graph(decision_procedure);
-    std::cerr << "A1 EOG " << (eog.infeasible ? "infeasible" : "not-sure")
-              << " nodes " << eog.nodes << " edges " << eog.edges << " derived "
-              << eog.derived << " rounds " << eog.rounds << " seconds "
-              << eog.seconds << '\n';
-  }
 
   // The value of a Boolean expression in the model; an expression that is
   // not (or not entirely) in the formula may hold.

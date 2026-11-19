@@ -69,6 +69,9 @@ protected:
   /// the clauses refine_scheduling has added
   std::set<exprt> scheduling_clauses;
   std::size_t scheduling_refinements = 0;
+  /// The message handler of operator(), for the statistics of the
+  /// refinements.
+  message_handlert *refine_message_handler = nullptr;
 
   /// The spawn events of the equation, in its order: the nth spawns thread
   /// n (see thread_spawn).
