@@ -1561,6 +1561,93 @@ func checkExclusive(o uintptr, write bool) {
 			"the goroutine does not own")
 }
 
+// The elements of slices that goroutines write and give back to the
+// goroutine that waits for them (WaitGroup.Wait): with --go-modular, an
+// element given to a goroutine (GiveElement, before the go statement) is
+// in flight until it takes it (TakeElement), and its own again, with an
+// arbitrary value, after Wait of the WaitGroup (WaitReturned).
+type elementTransfer struct {
+	wg   unsafe.Pointer
+	p    unsafe.Pointer
+	size uintptr
+}
+
+var (
+	elementTransfers     [8]elementTransfer
+	elementTransferCount int
+)
+
+// GiveElement: the goroutine gives the size bytes from p (an element),
+// which it owns, to the goroutine it starts, until Wait of wg.
+func GiveElement(p unsafe.Pointer, size uintptr, wg unsafe.Pointer) {
+	if p == nil || !Modular() {
+		return
+	}
+	o := GetOwner(p)
+	if q := PartOwner(p); q != 0 {
+		o = q
+	}
+	Assert(o == self(), "an element given to a goroutine that the goroutine "+
+		"does not own")
+	if elementTransferCount == len(elementTransfers) {
+		Unsupported("more than 8 elements given to goroutines")
+	}
+	switch size {
+	case 1, 2, 4, 8, 16, 24, 32, 48, 64:
+	default:
+		Unsupported("elements given to goroutines of a size other than " +
+			"1, 2, 4, 8, 16, 24, 32, 48 or 64 bytes")
+	}
+	elementTransfers[elementTransferCount] = elementTransfer{wg, p, size}
+	elementTransferCount++
+	SetSplit(p)
+	SetPartOwner(p, size, ownerInFlight)
+}
+
+// TakeElement: the goroutine, which starts, takes the element.
+func TakeElement(p unsafe.Pointer, size uintptr) {
+	if p == nil || !Modular() {
+		return
+	}
+	Assert(PartOwner(p) == ownerInFlight,
+		"an element taken by a goroutine that is not given to it")
+	SetPartOwner(p, size, self())
+}
+
+// WaitReturned, after WaitGroup.Wait: the elements given with wg are the
+// goroutine's again, with the values that the goroutines wrote.
+func WaitReturned(wg unsafe.Pointer) {
+	for i := 0; i < elementTransferCount; i++ {
+		e := &elementTransfers[i]
+		if e.wg == wg && e.p != nil {
+			HavocSlice(e.p, e.size)
+			// (the size is not a constant here, after the paths that record
+			// the elements merge: SetPartOwner needs one, see GiveElement)
+			switch e.size {
+			case 1:
+				SetPartOwner(e.p, 1, 0)
+			case 2:
+				SetPartOwner(e.p, 2, 0)
+			case 4:
+				SetPartOwner(e.p, 4, 0)
+			case 8:
+				SetPartOwner(e.p, 8, 0)
+			case 16:
+				SetPartOwner(e.p, 16, 0)
+			case 24:
+				SetPartOwner(e.p, 24, 0)
+			case 32:
+				SetPartOwner(e.p, 32, 0)
+			case 48:
+				SetPartOwner(e.p, 48, 0)
+			case 64:
+				SetPartOwner(e.p, 64, 0)
+			}
+			e.p = nil
+		}
+	}
+}
+
 // Publish: with --go-modular, the object that p points to, which the
 // goroutine stores in an atomic.Pointer, is frozen (other goroutines that
 // load it read it, and none writes it); Published: the object of a
@@ -1605,18 +1692,22 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 	o := GetOwner(p)
 	split := o == ownerSplit
 	if Modular() {
-		// (r is a constant at each call: symbolic execution keeps one case)
-		// The owner of the part (a field that a lock invariant protects) at
-		// p, if the access is in a region: none if the lock invariants
-		// protect the field of other objects of its type only. Region 0
-		// (outside the regions of the type) has no parts.
+		// The owner of the part at p (a field that a lock invariant
+		// protects, an element given to a goroutine), if the object has
+		// parts: per byte, so that the region r is not needed but to
+		// report accesses across regions. An access whose first and last
+		// bytes have different owners is across parts.
 		split = false
-		if r > 0 {
-			if q := PartOwner(p); q != 0 {
+		if r > 0 || Split(p) {
+			q := PartOwner(p)
+			if size > 1 && q != PartOwner(unsafe.Add(p, size-1)) {
+				split = true
+				r = regionSpan
+			} else if q != 0 {
 				o = q
+			} else if r == regionSpan {
+				split = Split(p)
 			}
-		} else if r < 0 {
-			split = Split(p)
 		}
 	} else if split && r >= 0 {
 		o = GetRegionOwner(p, r)
@@ -1640,10 +1731,11 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 	Assert(o != ownerAtomic, "access other than with sync/atomic of a "+
 		"variable that goroutines access atomically (cprover.Atomic)")
 	held := o&1 == 0 || holdsOwner(o)
-	Assert(held || readHoldsOwner(o),
+	readHeld := !held && readHoldsOwner(o)
+	Assert(held || readHeld,
 		"access of an object that a channel, or a mutex the goroutine does "+
 			"not hold, owns")
-	Assert(held || !write, "write of an object that a sync.RWMutex "+
+	Assert(!readHeld || !write, "write of an object that a sync.RWMutex "+
 		"protects, with its read lock only (RLock)")
 	Assert(o != ownerFrozen || !write,
 		"write of a frozen object (cprover.Freeze)")

@@ -34,6 +34,11 @@
 // (Houdini, goto-checker/houdini_symex_checker.h). CBMC_GO_INFER_DROP
 // names a file of candidates to leave out.
 //
+// The results of goroutines: an element s[i] of a slice or array that a
+// goroutine started with a function literal writes, if it calls wg.Done(),
+// is given to it (cprover.GiveElement before the go statement, and
+// cprover.TakeElement when it starts), and back after wg.Wait().
+//
 // The variables accessed atomically: a package-level variable, a field
 // x.f of a struct type of the program, or a local variable, whose address
 // a function of sync/atomic takes (atomic.AddInt64(&x.f, 1)), is
@@ -531,6 +536,17 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 					return true
 				})
 			}
+			// the elements of slices that the goroutine writes and gives
+			// back with a WaitGroup
+			if lit, ok := call.Fun.(*ast.FuncLit); ok && len(lit.Body.List) > 0 {
+				for _, el := range in.elementResults(call, lit) {
+					edit.Before = append(edit.Before, el.give)
+					result.Edits = append(result.Edits, inferEdit{
+						File:   edit.File,
+						Offset: fset.Position(lit.Body.List[0].Pos()).Offset,
+						Before: []string{el.take}})
+				}
+			}
 			if len(edit.Calls) > 0 || len(edit.Before) > 0 {
 				result.Edits = append(result.Edits, edit)
 			}
@@ -540,6 +556,126 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 	result.Edits = append(result.Edits, in.channels()...)
 	result.Edits = mergeEdits(result.Edits)
 	return result, warnings
+}
+
+// isWaitGroup reports whether t is sync.WaitGroup or a pointer to it.
+func isWaitGroup(t types.Type) bool {
+	n := derefNamed(t)
+	if n == nil || n.Obj().Pkg() == nil {
+		return false
+	}
+	path := n.Obj().Pkg().Path()
+	return n.Obj().Name() == "WaitGroup" &&
+		(path == "sync" || path == modelPrefix+"sync")
+}
+
+// An element that a goroutine writes and gives back: the statements of
+// the go statement (give) and of the goroutine (take).
+type elementResult struct{ give, take string }
+
+// elementResults finds the elements s[i] that the function literal lit of
+// the go statement's call writes, for a slice or array s and an index i
+// that the goroutine gets (a captured variable, a parameter of lit, or a
+// constant), if lit calls wg.Done() for a WaitGroup wg.
+func (in *inferrer) elementResults(call *ast.CallExpr, lit *ast.FuncLit) []elementResult {
+	inLit := func(o types.Object) bool {
+		return o.Pos() >= lit.Pos() && o.Pos() < lit.End()
+	}
+	// the parameters of lit, and the arguments of the call (in the parent)
+	params := map[types.Object]ast.Expr{}
+	k := 0
+	for _, field := range lit.Type.Params.List {
+		for _, name := range field.Names {
+			if k < len(call.Args) {
+				params[in.info.Defs[name]] = call.Args[k]
+			}
+			k++
+		}
+	}
+	// the expression of the parent for e (in lit), if it has one
+	outer := func(e ast.Expr) (string, bool) {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.BasicLit:
+			return x.Value, true
+		case *ast.Ident:
+			o := in.info.Uses[x]
+			if a, ok := params[o]; ok && pure(a) {
+				return render(in.fset, a), true
+			}
+			if v, ok := o.(*types.Var); ok && !inLit(v) {
+				return x.Name, true
+			}
+		}
+		return "", false
+	}
+	var wg string
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := c.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Done" {
+			return true
+		}
+		tv, ok := in.info.Types[sel.X]
+		if !ok || !isWaitGroup(tv.Type) {
+			return true
+		}
+		if w, ok := outer(sel.X); ok && wg == "" {
+			if _, isPtr := tv.Type.(*types.Pointer); isPtr {
+				wg = w
+			} else {
+				wg = "&" + w
+			}
+		}
+		return true
+	})
+	if wg == "" {
+		return nil
+	}
+	var results []elementResult
+	seen := map[string]bool{}
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		a, ok := n.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for _, lhs := range a.Lhs {
+			ix, ok := ast.Unparen(lhs).(*ast.IndexExpr)
+			if !ok {
+				continue
+			}
+			id, ok := ast.Unparen(ix.X).(*ast.Ident)
+			if !ok {
+				continue
+			}
+			v, ok := in.info.Uses[id].(*types.Var)
+			if !ok || inLit(v) {
+				continue
+			}
+			switch v.Type().Underlying().(type) {
+			case *types.Slice, *types.Array:
+			default:
+				continue
+			}
+			index, ok := outer(ix.Index)
+			if !ok {
+				continue
+			}
+			inner := render(in.fset, ix.Index)
+			key := id.Name + "[" + inner + "]"
+			if seen[key] || len(results) == 4 {
+				continue
+			}
+			seen[key] = true
+			results = append(results, elementResult{
+				give: fmt.Sprintf("cprover.GiveElement(&%s[%s], %s)", id.Name, index, wg),
+				take: fmt.Sprintf("cprover.TakeElement(&%s[%s])", id.Name, inner)})
+		}
+		return true
+	})
+	return results
 }
 
 // source is the generated source of package pkg.

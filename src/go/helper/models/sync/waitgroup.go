@@ -13,6 +13,7 @@ package sync
 
 import (
 	"cprover/rt"
+	"unsafe"
 )
 
 // A WaitGroup waits for a collection of goroutines or tasks to finish.
@@ -51,8 +52,10 @@ func (wg *WaitGroup) Done() {
 func (wg *WaitGroup) Wait() {
 	_ = *wg
 	// With --go-modular, the other goroutines, which would call Done, are
-	// verified on their own: Wait returns.
+	// verified on their own: Wait returns, with the elements that they
+	// wrote (rt.GiveElement).
 	if rt.Modular() {
+		rt.WaitReturned(unsafe.Pointer(wg))
 		return
 	}
 	rt.AtomicBegin()

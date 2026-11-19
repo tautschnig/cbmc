@@ -671,7 +671,8 @@ void go_ownership(goto_modelt &goto_model)
     // The parts of objects (the fields that lock invariants protect) have
     // owners per byte, and the objects with parts a mark (rt.SetPartOwner):
     // two more fields, only if there are parts.
-    const bool parts = !regions.empty();
+    const bool parts =
+      !regions.empty() || goto_model.symbol_table.has_symbol("go::$parts");
     if(!parts)
       remove_part_fields(goto_model);
     goto_programt body;

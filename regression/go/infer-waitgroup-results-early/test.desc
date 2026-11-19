@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that a channel, or a mutex the goroutine does not hold, owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-infer, main may not read an element that it gave to a
+goroutine before wg.Wait().

@@ -129,6 +129,15 @@ func Freeze(p any) {}
 // with the Go toolchain, it has no effect.
 func Atomic(p any) {}
 
+// GiveElement(&s[i], &wg): the goroutine gives the element s[i], which it
+// owns, to the goroutine that it starts next, which takes it with
+// TakeElement(&s[i]) and calls wg.Done when it is done; after wg.Wait(),
+// the element is the goroutine's again, with the value that the other
+// goroutine wrote (with --go-modular: an arbitrary value). When run with
+// the Go toolchain, they have no effect.
+func GiveElement(p any, wg any) {}
+func TakeElement(p any)         {}
+
 // ChanInvariant declares the invariant inv (a func(T) bool) of the values
 // sent on the channel ch (a chan T): CBMC checks it at each send, and,
 // with --go-modular (where the other goroutines do not run), a receive

@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-infer, the element results[i] that a goroutine writes before
+wg.Done() is given to it at the go statement (cprover.GiveElement), and
+back to main, with the value written, after wg.Wait().

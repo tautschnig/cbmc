@@ -3526,6 +3526,49 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover.GiveElement" || callee == "cprover.TakeElement")
+  {
+    // rt.GiveElement(p, size, wg), rt.TakeElement(p, size): parts of their
+    // objects, owned per byte (go_ownership.cpp declares the fields)
+    exprt pointer = convert_expr(args.front());
+    if(pointer.is_nil())
+      return true;
+    const auto size =
+      pointer.type().id() == ID_pointer
+        ? size_of_expr(to_pointer_type(pointer.type()).base_type(), ns)
+        : std::optional<exprt>{};
+    if(!size.has_value())
+    {
+      unsupported(
+        args.front(),
+        "an argument of " + id2string(callee) +
+          " that is not a pointer with a size");
+      return true;
+    }
+    exprt::operandst arguments{
+      pointer, typecast_exprt::conditional_cast(*size, size_type())};
+    if(callee == "cprover.GiveElement")
+    {
+      exprt wg = convert_expr(args[1]);
+      if(wg.is_nil())
+        return true;
+      arguments.push_back(std::move(wg));
+    }
+    if(!symbol_table.has_symbol("go::$parts"))
+    {
+      symbolt symbol{"go::$parts", empty_typet{}, "go"};
+      symbol.base_name = "$parts";
+      symbol_table.add(symbol);
+    }
+    dest.add(expression_statement(
+      runtime_call(
+        id2string(callee).substr(strlen("cprover.")),
+        std::move(arguments),
+        location),
+      location));
+    return true;
+  }
+
   if(callee == "cprover.Atomic")
   {
     // rt.Atomic(p, size, region): a variable, or a field (a part, as for
@@ -4636,6 +4679,8 @@ bool go_convertert::uses_ownership() const
        "cprover.Share",
        "cprover.Freeze",
        "cprover.Atomic",
+       "cprover.GiveElement",
+       "cprover.TakeElement",
        "cprover.Give",
        "cprover.Take",
        "cprover.Release",
