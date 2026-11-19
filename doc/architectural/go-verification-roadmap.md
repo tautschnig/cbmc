@@ -686,6 +686,95 @@ whole-program cost with ownership (207 s against 1.5 s on
 `TestNoRaceMutexPureHappensBefore`, B3.5), so mixing pays off only
 where the abstract goroutines remove most of the interleavings.
 
+**B3.7 Modular verification without annotations (spike).** Users would
+not know which annotations modular verification needs, and would read
+the failures that a missing one causes as false positives. Most
+annotations restate how a Go program synchronises, which a static
+analysis can find; the rest are races (true positives) or invariants.
+
+*Result, part 1: a fork per go statement (`cd28ecd19b`).* With
+`--go-modular`, a go statement runs its goroutine in a branch of its own
+that ends with it, with a fresh identity and no mutex held; the program
+continues without it. The goroutine is verified where the program
+starts it, with what the program passes, so harnesses that call
+goroutine functions are no longer needed, and closures are verified
+too. The checks are on with `--go-modular` whether or not the program
+has ownership annotations. Captured variables that nothing assigns
+after their declaration are immutable, the runtime's own objects
+(environments of closures, go statements and method values, the copies
+in interface values) are not checked, received pointers and slices get
+an arbitrary owner, and methods' preconditions are checked at go
+statements. Of the review's 22 unsound programs, 7 are now reported
+(P1, P2, P2b, P9, P16, P18, and P13b as a deadlock), and 3 more when
+their goroutines are started by go statements rather than called by
+the harness (P4, P5, P12); 12 remain (atomics, `TryLock`, `len(ch)`,
+`copy` and models, region collision, channel-invariant redefinition,
+nested received objects, vacuous invariants, initialisers' goroutines).
+
+*Result, part 2: inference (`--go-infer`, `46e3dc2249`;
+cbmc-go-helper's `infer.go`).* The helper analyses the
+type-checked user packages, writes the annotations as Go source, and
+runs again on the program with them, as if the user had written them:
+
+- Which fields a mutex protects: a lockset analysis (Lock adds `x.mu`,
+  Unlock removes it, a deferred Unlock keeps it to the end, branches
+  intersect, methods get the locks held at all their calls; accesses of
+  an object under construction, until its variable reaches a go
+  statement or a send, do not count). A field written, and accessed
+  with `x.mu` held, is protected by it; the other fields are frozen when
+  the object is published. Package-level mutexes protect package-level
+  variables in the same way (a generated `init`).
+- Publication: a generated `CbmcPublish<T>(p *T)` (the lock invariant
+  with the protected fields, then `Freeze`) is called before each go
+  statement that passes an object of `T` (argument, receiver, or
+  captured variable).
+- The lock invariant (Houdini): candidates are the range of the
+  constants of an enumeration-typed protected field, the program's
+  comparisons between fields of one object (as `<=` and `>=`), and
+  these under each constant of the enumeration (`p.state != C || a <=
+  b`). Each is asserted on its own (`cprover.LockInvariantCheck`) at
+  publication and at each `Unlock`, and assumed together after each
+  `Lock`; `scripts/go_infer_houdini.sh` reruns without those that failed
+  until none fails.
+- Channels of pointers: a send of a variable that the sender does not
+  use afterwards is a transfer (`GiveTo` before the send, `TakeFrom`
+  after a receive into a variable); if all sends of the element type
+  are, `make` declares `cprover.ChanInvariant(ch, v != nil &&
+  cprover.OwnedBy(v, ch))` (`v != nil` alone if the values are
+  allocated where their variables are declared).
+
+On sony/gobreaker without annotations (the harness starts one
+goroutine that calls `Execute`, with requests that fail or not), the
+inference finds the same protected fields as the hand-written
+annotations (`state`, `generation`, `counts`, `expiry`), freezes the
+configuration, and Houdini reaches its fixed point in 2 rounds (58 s
+and 56 s, against 20.5 s with the annotations) with the hand-written
+invariant (`state` in range, half-open `==> counts.Requests <=
+maxRequests`) and three of its consequences. With two goroutines a
+round takes 239 s (6.5 GB): the ghost array of owners, with about 600
+updates and 600 reads whose indices goto-symex cannot resolve, gives
+17.6 M variables. Of the two seeded bugs, the read of `counts` without
+the mutex is reported; admitting one request too many when half-open is
+not, as Houdini drops the invariant that the buggy code breaks: without
+a specification, the only sign is that the inferred invariant is
+weaker than the correct program's.
+
+Small programs (`regression/go/infer-*`): a counter whose methods lock
+its mutex verifies, and a goroutine that reads the field without the
+mutex is reported; the same for a package-level mutex and variable; a
+producer that hands a pointer over a channel verifies, and one that
+writes it after the send is reported; a pool with a configuration
+verifies after one Houdini round. Not inferred yet: results that
+goroutines write into the elements of a slice and the parent reads
+after `WaitGroup.Wait` (reported as a race), mutexes not reached as
+`x.mu` from a variable, `sync.RWMutex`, local variables protected by a
+local mutex, more than 4 fields per mutex, transfers through slices,
+maps and structs, and reads whose results are unused (`_ = c.n` is not
+converted, so not checked). Next: the cost of the owners (an owner per
+object in shadow memory needs few bits: on a path there are only the
+main goroutine and the forks on it), the remaining review findings, the
+WaitGroup pattern, and Houdini inside cbmc.
+
 ### B.5 Stage 4: what remains of Gobra
 
 With B2.2's corpus, list what is still rejected and why. Expected:
