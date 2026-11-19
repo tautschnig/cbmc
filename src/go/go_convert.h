@@ -1112,6 +1112,13 @@ private:
   /// that other goroutines made) as ID_C_go_received, and its assignments
   /// as accesses of the runtime.
   void mark_received(code_blockt &code);
+  /// The function value (of type \p func_type, a func(unsafe.Pointer))
+  /// that gives an element of type \p element given to a goroutine back
+  /// (see rt.GiveElement): an arbitrary value, and its part's owner 0.
+  exprt element_back_function(
+    const typet &element,
+    const typet &func_type,
+    const source_locationt &location);
   /// Whether nondet_value supports \p type (no function values, channels,
   /// interfaces or unsafe.Pointer at any depth).
   bool has_typed_nondet_value(const typet &type);

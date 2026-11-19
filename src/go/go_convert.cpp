@@ -3553,6 +3553,13 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
       if(wg.is_nil())
         return true;
       arguments.push_back(std::move(wg));
+      // the function that gives the element back (at Wait)
+      const code_typet &rt_type =
+        to_code_type(ns.lookup("go::cprover/rt.GiveElement").type);
+      arguments.push_back(element_back_function(
+        to_pointer_type(pointer.type()).base_type(),
+        rt_type.parameters()[3].type(),
+        location));
     }
     if(!symbol_table.has_symbol("go::$parts"))
     {
@@ -4621,6 +4628,75 @@ irep_idt go_convertert::receiver_type_name(const irept &receiver)
   if(type->get("k") != "named")
     return irep_idt{};
   return parse_tree.object(type->get("obj")).get("name");
+}
+
+exprt go_convertert::element_back_function(
+  const typet &element,
+  const typet &func_type,
+  const source_locationt &location)
+{
+  // func(p unsafe.Pointer): *p gets an arbitrary value of its type (what
+  // the goroutine wrote; arbitrary bytes if the type has none), and its
+  // bytes are the object's rest's again (part owner 0)
+  const auto &components = to_struct_type(func_type).components();
+  const code_typet &code =
+    to_code_type(to_pointer_type(components[0].type()).base_type());
+  const irep_idt id = "go::$element_back" + std::to_string(go_type_id(element));
+  if(!symbol_table.has_symbol(id))
+  {
+    declare_generated(
+      symbol_table,
+      id,
+      {code.parameters()[0].type(), code.parameters()[1].type()},
+      empty_typet{});
+    const std::vector<exprt> params = parameter_symbols(ns.lookup(id));
+    function_statet outer = std::move(state);
+    state = function_statet{};
+    state.function_id = id;
+    code_blockt body;
+    const pointer_typet element_pointer{element, config.ansi_c.pointer_width};
+    if(has_typed_nondet_value(element))
+    {
+      const exprt value = nondet_value(element, location, body);
+      if(contains_reference(element, ns, false))
+        mark_received(body);
+      exprt target =
+        dereference_exprt{typecast_exprt{params[1], element_pointer}};
+      target.set(ID_C_go_runtime_access, true);
+      code_frontend_assignt assign{target, value};
+      assign.add_source_location() = location;
+      body.add(std::move(assign));
+    }
+    else
+    {
+      body.add(expression_statement(
+        runtime_call(
+          "HavocSlice",
+          {params[1],
+           typecast_exprt::conditional_cast(
+             *size_of_expr(element, ns), size_type())},
+          location),
+        location));
+    }
+    const array_typet bytes{
+      unsigned_char_type(),
+      typecast_exprt::conditional_cast(
+        *size_of_expr(element, ns), size_type())};
+    body.add(set_shadow_owner(
+      typecast_exprt{params[1], pointer_type(bytes)},
+      from_integer(0, signedbv_typet{32}),
+      location,
+      "part"));
+    end_generated_function(body, empty_typet{});
+    symbol_table.get_writeable_ref(id).value = std::move(body);
+    state = std::move(outer);
+  }
+  const symbolt &function = ns.lookup(id);
+  return struct_exprt{
+    {typecast_exprt::conditional_cast(
+       address_of_exprt{function.symbol_expr()}, components[0].type()),
+     null_pointer_exprt{to_pointer_type(components[1].type())}},
+    func_type};
 }
 
 bool go_convertert::has_typed_nondet_value(const typet &type)

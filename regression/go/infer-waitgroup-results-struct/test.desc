@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-infer, elements of any size and type (here a struct with a
+string) are given to goroutines and back after wg.Wait(), with an
+arbitrary value of their type.

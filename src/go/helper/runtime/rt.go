@@ -1578,19 +1578,22 @@ func checkExclusive(o uintptr, write bool) {
 type elementTransfer struct {
 	wg   unsafe.Pointer
 	p    unsafe.Pointer
-	size uintptr
+	back func(unsafe.Pointer)
 }
 
 var (
-	elementTransfers     [8]elementTransfer
+	elementTransfers     [16]elementTransfer
 	elementTransferCount int
 	// whether elements were given (constant without GiveElement)
 	elementParts bool
 )
 
 // GiveElement: the goroutine gives the size bytes from p (an element),
-// which it owns, to the goroutine it starts, until Wait of wg.
-func GiveElement(p unsafe.Pointer, size uintptr, wg unsafe.Pointer) {
+// which it owns, to the goroutine it starts, until Wait of wg, when back
+// (which the converter generates for the element's type) gives it back
+// with an arbitrary value of its type.
+func GiveElement(p unsafe.Pointer, size uintptr, wg unsafe.Pointer,
+	back func(unsafe.Pointer)) {
 	if p == nil || !Modular() {
 		return
 	}
@@ -1601,16 +1604,10 @@ func GiveElement(p unsafe.Pointer, size uintptr, wg unsafe.Pointer) {
 	Assert(o == self(), "an element given to a goroutine that the goroutine "+
 		"does not own")
 	if elementTransferCount == len(elementTransfers) {
-		Unsupported("more than 8 elements given to goroutines")
-	}
-	switch size {
-	case 1, 2, 4, 8, 16, 24, 32, 48, 64:
-	default:
-		Unsupported("elements given to goroutines of a size other than " +
-			"1, 2, 4, 8, 16, 24, 32, 48 or 64 bytes")
+		Unsupported("more than 16 elements given to goroutines on a path")
 	}
 	elementParts = true
-	elementTransfers[elementTransferCount] = elementTransfer{wg, p, size}
+	elementTransfers[elementTransferCount] = elementTransfer{wg, p, back}
 	elementTransferCount++
 	SetSplit(p)
 	SetPartOwner(p, size, ownerInFlight)
@@ -1629,32 +1626,33 @@ func TakeElement(p unsafe.Pointer, size uintptr) {
 // WaitReturned, after WaitGroup.Wait: the elements given with wg are the
 // goroutine's again, with the values that the goroutines wrote.
 func WaitReturned(wg unsafe.Pointer) {
-	for i := 0; i < elementTransferCount; i++ {
+	if elementTransferCount == 0 {
+		return
+	}
+	// (unrolled: a loop would need the program's unwinding bound)
+	returnElement(0, wg)
+	returnElement(1, wg)
+	returnElement(2, wg)
+	returnElement(3, wg)
+	returnElement(4, wg)
+	returnElement(5, wg)
+	returnElement(6, wg)
+	returnElement(7, wg)
+	returnElement(8, wg)
+	returnElement(9, wg)
+	returnElement(10, wg)
+	returnElement(11, wg)
+	returnElement(12, wg)
+	returnElement(13, wg)
+	returnElement(14, wg)
+	returnElement(15, wg)
+}
+
+func returnElement(i int, wg unsafe.Pointer) {
+	if i < elementTransferCount {
 		e := &elementTransfers[i]
 		if e.wg == wg && e.p != nil {
-			HavocSlice(e.p, e.size)
-			// (the size is not a constant here, after the paths that record
-			// the elements merge: SetPartOwner needs one, see GiveElement)
-			switch e.size {
-			case 1:
-				SetPartOwner(e.p, 1, 0)
-			case 2:
-				SetPartOwner(e.p, 2, 0)
-			case 4:
-				SetPartOwner(e.p, 4, 0)
-			case 8:
-				SetPartOwner(e.p, 8, 0)
-			case 16:
-				SetPartOwner(e.p, 16, 0)
-			case 24:
-				SetPartOwner(e.p, 24, 0)
-			case 32:
-				SetPartOwner(e.p, 32, 0)
-			case 48:
-				SetPartOwner(e.p, 48, 0)
-			case 64:
-				SetPartOwner(e.p, 64, 0)
-			}
+			e.back(e.p)
 			e.p = nil
 		}
 	}
