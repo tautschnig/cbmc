@@ -816,6 +816,18 @@ fix the collision of regions of two structs in one allocation (review
 P8), and allow owners of slice elements (B3.10). Risk: `set_field` over
 objects of symbolic size, which the former shadow-memory race check
 could not always resolve.
+Result (`42e0ccfb98`): per-byte owners for the protected fields only. A
+spike confirmed the risk: `set_field` over an object of symbolic size
+fails an invariant of the flattening (`boolbv_width`), while constant
+sizes work, also with symbolic offsets. So the owner of an object stays
+at its first byte, and a protected field gets its owner over its own
+bytes (a field "part", of constant size) plus a mark "split" at the
+object's first byte. This fixes P8 and removes the limit of 9 bytes;
+owners of slice elements (B3.10) would still need symbolic sizes. The
+two fields first doubled the cost of symbolic execution on gobreaker:
+each `symex_assignt` copied the shadow memory with its registry of all
+shadowed objects (`28300454a4` passes a pointer instead). Now a round
+takes 26 s with one goroutine and 72 s with two, as before.
 
 **B3.9 Channel operations with `--go-modular` (M, new; done,
 `a235efc048`).** Not one of
@@ -860,16 +872,30 @@ unsound (B3.7). By effort, with the counts where they apply:
 | P13 `Cond.Wait` | (done, `292530f91b`) as `Unlock` then `Lock` | S | |
 | P15 `ChanInvariant` again, or after sends | (done, `0f82ff3ed1`) assert none is declared, and nothing was sent | S | |
 | P30 goroutines of initialisers | (done, `fd99cb62a5`) no exemption of package variables if initialisers start goroutines | S | |
-| P8 regions of two structs in one allocation | per-byte owners (B3.8) | M | |
-| P23, P24 objects reachable from received values | arbitrary owners for all that the arbitrary value allocates | M | |
+| P8 regions of two structs in one allocation | (done, `42e0ccfb98`) per-byte owners (B3.8) | M | |
+| P23, P24 objects reachable from received values | (done, `321df0fb40`) arbitrary owners for all that the arbitrary value allocates | M | |
 | P27 invariants that read unprotected state | check the reads of invariants against protected or frozen objects | M | |
 | `sync.RWMutex` (new) | lock invariants and inference with shared read access | M | 27 / 32 |
 
 Result of the S fixes: the reproducers P6, P10, P11, P13, P13b, P14,
 P15 and P30 now fail verification as they should. `copy` checks the
 bytes read and written as one access each (`rt.CheckAccess`); `clear`
-remains. Still unsound: P8, P11b, P23, P24, P25 and P27, and programs
-that use `clear` or `RWMutex`.
+remains. Still unsound: P11b, P25 and P27, and programs that use
+`clear` or `RWMutex` (P8, P23 and P24 are fixed, see the table).
+
+**Atomics (step 4).** Typed atomics (`atomic.Int64`, `Bool`, ...) and
+the functions on integers are about equally common: 17 and 18 files of
+the module cache, 108 and 75 of the standard library (`Pointer[T]`: 2 /
+31, functions on `unsafe.Pointer`: 3 / 11, `Value`: 2 / 5). The models
+are not instrumented, so atomic operations are not ownership checks.
+Typed atomics are only accessed through their methods: with
+`--go-modular`, each method can give the value an arbitrary value first
+(what other goroutines stored), without annotations. The functions work
+on ordinary variables, which the program may also access non-atomically
+(such as an initialisation before the goroutines start): soundness
+needs an owner "atomic" for those variables or fields (a part, as for
+lock invariants), from an annotation or from the inference.
+
 
 **B3.12 Houdini in cbmc (M).** A round on gobreaker is 0.4 s of the
 helper, 14.5 s of symbolic execution, 2.6 s of conversion to SAT and
