@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, LoadPointer of a variable of cprover.Atomic yields a
+pointer to a frozen object of a type that the program stores (here
+*config, only allocations, and main stores before the goroutines: not nil).

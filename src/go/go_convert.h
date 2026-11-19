@@ -1122,6 +1122,14 @@ private:
   std::set<std::size_t> atomic_value_types;
   /// (of those, the pointer types of values that may be nil)
   std::set<std::size_t> atomic_value_may_be_nil;
+  /// The pointer types (ids) that the program converts to unsafe.Pointer to
+  /// store them atomically, whether it may store nil, and whether it
+  /// stores unsafe.Pointers of unknown origin.
+  std::set<std::size_t> atomic_pointer_types;
+  bool atomic_pointer_may_be_nil = false;
+  bool atomic_pointer_unknown = false;
+  /// The body of go::$atomic_pointer_shared (rt.SharedPointer).
+  void finish_atomic_pointers();
   /// Whether \p node (of the AST) is &T{...} or new(T).
   bool is_allocation(const irept &node);
   /// The variables (objects) that only allocations are assigned to, and

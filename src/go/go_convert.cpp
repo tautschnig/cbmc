@@ -4154,6 +4154,80 @@ exprt go_convertert::convert_call(const irept &call)
     }
   }
 
+  if(modular && !object.get_bool("method"))
+  {
+    // The unsafe.Pointers that the program stores in variables with the
+    // functions of sync/atomic: the types of the pointers converted (see
+    // finish_atomic_values).
+    const std::string pkg = object.get_string("pkg");
+    const std::string name = object.get_string("name");
+    const auto &args = go_list(call, "Args");
+    const std::size_t stored = name == "StorePointer"            ? 1
+                               : name == "SwapPointer"           ? 1
+                               : name == "CompareAndSwapPointer" ? 2
+                                                                 : 0;
+    if(
+      (pkg == "sync/atomic" || pkg == "cprover/std/sync/atomic") &&
+      stored != 0 && stored < args.size() && in_program_code())
+    {
+      const irept *arg = &args[stored];
+      while(arg->id() == "ParenExpr")
+        arg = &go_field(*arg, "X");
+      if(arg->id() == "Ident" && arg->get("Name") == "nil")
+        atomic_pointer_may_be_nil = true;
+      else if(
+        arg->id() == "CallExpr" && go_field(*arg, "Fun").get_bool("_tx") &&
+        go_list(*arg, "Args").size() == 1 &&
+        type_converter.underlying(go_list(*arg, "Args").front().get("_t"))
+            .get("k") == "pointer")
+      {
+        const irept &origin = go_list(*arg, "Args").front();
+        atomic_pointer_types.insert(type_converter.type_id(origin.get("_t")));
+        if(
+          !is_allocation(origin) &&
+          !(origin.id() == "Ident" &&
+            allocation_variables().count(origin.get("_obj")) != 0))
+        {
+          atomic_pointer_may_be_nil = true;
+        }
+      }
+      else
+        atomic_pointer_unknown = true;
+    }
+  }
+
+  if(callee == "cprover/rt.SharedPointer")
+  {
+    // (see finish_atomic_values)
+    const irep_idt id = "go::$atomic_pointer_shared";
+    if(!symbol_table.has_symbol(id))
+      declare_generated(symbol_table, id, {}, expr_type(call));
+    const symbolt &function = ns.lookup(id);
+    return side_effect_expr_function_callt{
+      function.symbol_expr(),
+      {},
+      to_code_type(function.type).return_type(),
+      location};
+  }
+
+  if(callee == "cprover/rt.SharedPointerKnown")
+  {
+    // whether the origins of all unsafe.Pointers stored atomically are
+    // known (constant after the conversion of the program: a symbol that
+    // finish_atomic_values sets)
+    const irep_idt id = "go::$atomic_pointer_known";
+    if(!symbol_table.has_symbol(id))
+    {
+      symbolt symbol{id, bool_typet{}, "go"};
+      symbol.base_name = "$atomic_pointer_known";
+      symbol.is_static_lifetime = true;
+      symbol.is_lvalue = true;
+      symbol.value = true_exprt{};
+      symbol_table.add(symbol);
+    }
+    return typecast_exprt{symbol_exprt{id, bool_typet{}}, expr_type(call)};
+  }
+
   if(callee == "cprover/rt.SharedValue")
   {
     // (see finish_atomic_values)
@@ -4683,6 +4757,64 @@ irep_idt go_convertert::receiver_type_name(const irept &receiver)
   return parse_tree.object(type->get("obj")).get("name");
 }
 
+void go_convertert::finish_atomic_pointers()
+{
+  // go::$atomic_pointer_shared: nil, or a pointer (as an unsafe.Pointer)
+  // to an arbitrary object of a type that the program stores atomically
+  // (frozen, whose objects others own), not nil if it stores allocations
+  // only
+  if(symbol_table.has_symbol("go::$atomic_pointer_known"))
+  {
+    symbol_table.get_writeable_ref("go::$atomic_pointer_known").value =
+      make_boolean_expr(!atomic_pointer_unknown);
+  }
+  const irep_idt id = "go::$atomic_pointer_shared";
+  if(!symbol_table.has_symbol(id))
+    return;
+  const symbolt &function = ns.lookup(id);
+  const typet result_type = to_code_type(function.type).return_type();
+  function_statet outer = std::move(state);
+  state = function_statet{};
+  state.function_id = id;
+  code_blockt body;
+  const source_locationt location = function.location;
+  for(const std::size_t candidate : atomic_pointer_types)
+  {
+    const typet type = type_converter(type_converter.type_index(candidate));
+    std::set<irep_idt> visited;
+    if(
+      type.id() != ID_pointer || !nondet_supported(type, visited) ||
+      is_go_map(type))
+    {
+      continue;
+    }
+    code_blockt choice;
+    const exprt value = nondet_value(type, location, choice, 1);
+    if(dropped(value))
+      continue;
+    mark_received(choice);
+    if(!atomic_pointer_may_be_nil)
+    {
+      choice.add(code_assumet{
+        notequal_exprt{value, null_pointer_exprt{to_pointer_type(type)}}});
+    }
+    choice.add(expression_statement(
+      runtime_call("Published", {value}, location), location));
+    choice.add(code_frontend_returnt{
+      typecast_exprt::conditional_cast(value, result_type)});
+    body.add(code_ifthenelset{
+      side_effect_expr_nondett{bool_typet{}, location}, std::move(choice)});
+  }
+  // (nil only if the program may store nil)
+  if(!atomic_pointer_may_be_nil && !atomic_pointer_types.empty())
+    body.add(code_assumet{false_exprt{}});
+  body.add(
+    code_frontend_returnt{null_pointer_exprt{to_pointer_type(result_type)}});
+  end_generated_function(body, result_type);
+  symbol_table.get_writeable_ref(id).value = std::move(body);
+  state = std::move(outer);
+}
+
 bool go_convertert::is_allocation(const irept &node)
 {
   const irept *e = &node;
@@ -4788,6 +4920,7 @@ void go_convertert::finish_atomic_values()
     symbol_table.get_writeable_ref(publish_id).value = std::move(body);
     state = std::move(outer);
   }
+  finish_atomic_pointers();
   const irep_idt id = "go::$atomic_value_shared";
   if(!symbol_table.has_symbol(id))
     return;

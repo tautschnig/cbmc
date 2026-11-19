@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* write of a frozen object \(cprover\.Freeze\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, an object loaded with LoadPointer is published:
+writing it is reported.

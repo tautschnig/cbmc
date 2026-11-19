@@ -563,6 +563,7 @@ func storeUintptr(addr *uintptr, val uintptr) {
 // *addr value.
 func SwapPointer(addr *unsafe.Pointer, new unsafe.Pointer) (old unsafe.Pointer) {
 	rt.AtomicPointerAccess(unsafe.Pointer(addr), true)
+	rt.PublishPointer(unsafe.Pointer(addr), new)
 	return swapPointer(addr, new)
 }
 
@@ -579,7 +580,11 @@ func swapPointer(addr *unsafe.Pointer, new unsafe.Pointer) (old unsafe.Pointer) 
 // unsafe.Pointer value.
 func CompareAndSwapPointer(addr *unsafe.Pointer, old, new unsafe.Pointer) (swapped bool) {
 	rt.AtomicPointerAccess(unsafe.Pointer(addr), true)
-	return compareAndSwapPointer(addr, old, new)
+	swapped = compareAndSwapPointer(addr, old, new)
+	if swapped {
+		rt.PublishPointer(unsafe.Pointer(addr), new)
+	}
+	return
 }
 
 func compareAndSwapPointer(addr *unsafe.Pointer, old, new unsafe.Pointer) (swapped bool) {
@@ -610,6 +615,7 @@ func loadPointer(addr *unsafe.Pointer) (val unsafe.Pointer) {
 // StorePointer atomically stores val into *addr.
 func StorePointer(addr *unsafe.Pointer, val unsafe.Pointer) {
 	rt.AtomicPointerAccess(unsafe.Pointer(addr), true)
+	rt.PublishPointer(unsafe.Pointer(addr), val)
 	storePointer(addr, val)
 }
 

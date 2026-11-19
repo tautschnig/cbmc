@@ -1587,11 +1587,41 @@ func AtomicPointerAccess(p unsafe.Pointer, write bool) {
 		o = q
 	}
 	if o == ownerAtomic {
-		Unsupported("the functions of sync/atomic on unsafe.Pointer " +
-			"variables of cprover.Atomic with --go-modular")
+		if !SharedPointerKnown() {
+			Unsupported("the functions of sync/atomic on unsafe.Pointer " +
+				"variables of cprover.Atomic, with values of unknown types, " +
+				"with --go-modular")
+		}
+		// (still nil if no goroutine may have stored yet)
+		if *(*unsafe.Pointer)(p) != nil || NondetBool() {
+			*(*unsafe.Pointer)(p) = SharedPointer()
+		}
+		return
 	}
 	checkExclusive(o, write)
 }
+
+// PublishPointer: with --go-modular, an unsafe.Pointer that a function of
+// sync/atomic stores (to a variable of cprover.Atomic) is published.
+func PublishPointer(addr unsafe.Pointer, v unsafe.Pointer) {
+	if v == nil || addr == nil || !Modular() {
+		return
+	}
+	o := GetOwner(addr)
+	if q := PartOwner(addr); q != 0 {
+		o = q
+	}
+	if o == ownerAtomic {
+		Publish(v)
+	}
+}
+
+// SharedPointer: an arbitrary unsafe.Pointer that other goroutines stored
+// atomically: nil, or a pointer to a frozen object of a type that the
+// program stores; SharedPointerKnown: whether the types of all of them are
+// known (the converter replaces the calls).
+func SharedPointer() unsafe.Pointer { return nil }
+func SharedPointerKnown() bool      { return true }
 
 func checkExclusive(o uintptr, write bool) {
 	Assert(o == self() || o&1 != 0 && holdsOwner(o) ||

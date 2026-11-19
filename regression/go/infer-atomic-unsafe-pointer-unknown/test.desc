@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.AtomicPointerAccess\.unsupported\.\d+\] .*values of unknown types.*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, an unsafe.Pointer variable stored atomically has an
+origin type that the converter does not know: unsupported.
