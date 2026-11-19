@@ -990,6 +990,112 @@ largest restriction on real programs. (3) Per-byte owners, then P8 and
 P23/P24. (4) Atomics, copies and models, `RWMutex`. (5) B3.12.
 (6) B3.10, and P27.
 
+## D. Plan after stage 3b (2026-11)
+
+Decisions: Track A comes onto the working branch behind its option (A6,
+the reuse of clauses across versions and harnesses, is not needed); the
+leftovers of Track B are completed; the modular approach is ported to C
+with pthreads, as much of it as possible as GOTO-level passes that all
+front-ends share; Houdini becomes a general tool of cbmc. The broader
+evaluation that C makes possible (SV-COMP's concurrency tasks, real C
+code) then drives the work.
+
+**D.1 Atomic functions on `unsafe.Pointer` (S).** `LoadPointer`,
+`StorePointer`, `SwapPointer` and `CompareAndSwapPointer` on a variable of
+`cprover.Atomic` are unsupported, as an arbitrary `unsafe.Pointer` may
+point to an object of any type. As for `atomic.Value`: the converter
+records the types of the pointers that the program converts to
+`unsafe.Pointer` to store them (`unsafe.Pointer(p)` with `p` of type
+`*T`); an arbitrary value is nil or a pointer to a frozen object of one
+of those types, whose objects others own; a stored pointer is published.
+A stored `unsafe.Pointer` whose origin type is unknown (a variable of
+type `unsafe.Pointer`) stays unsupported.
+
+**D.2 Track A on the working branch (M).**
+1. Bring the spikes A1 to A5 (`932d980cb8` to `8aa3f5ffc5`) onto the
+   working branch behind `--refine-scheduling` (and
+   `--refine-scheduling-time-limit`); not A6 (`A6_SAVE`, `A6_LOAD`), and
+   not the environment variable `A2_BUDGET` (the time limit replaced it).
+2. Tests: the concurrency tests with `--refine-scheduling` as a test tag
+   or a second test description, so that the mode stays tested.
+3. Exit criteria, on the working branch as it is now: (a)
+   `regression/cbmc-concurrency` and `regression/go` pass with
+   `--refine-scheduling`; (b) the race oracle (341 harnesses,
+   `~/go-scratch/race/oracle/run2.sh`) has the verdicts of the default
+   encoding (results `MM14`); (c) the 802 SV-COMP tasks (`run_sv.py`):
+   the same verdicts; the option changes nothing for tasks without
+   threads, which a sample shows, and the 176 `pthread` tasks are
+   compared one by one. Then speed. The default changes only if the
+   verdicts are the same and the time is not worse in total.
+
+**D.3 The leftovers of Track B.**
+
+| Item | Work |
+|---|---|
+| B1.3 | `--enforce-contract` with package variables: havoc them on entry (they are part of the frame) instead of keeping their initial values, with `assigns` naming them |
+| B2.4 | ghost parameters and results, `pure` functions in specifications (one return expression), ghost types |
+| B3.1 | report a lock invariant that fails at `Unlock` at the `Unlock` of the program (the property's location), not inside `rt` |
+| B3.3 | two-state invariants of atomic variables (`cprover.AtomicInvariant(&v, func(old, new T) bool)`): each atomic write asserts it, each read assumes what any sequence of such writes allows (its transitive closure from the initial value, for monotonic counters and flags) |
+| B3.4 | goroutine preconditions for function values and method values (`go f(x)` with `f` a variable): the contract of the dynamic callee, by function-pointer dispatch |
+| B3.6 | mixing: the environment goroutine of an abstract goroutine (havoc of its protected objects at points where it may hold the mutex, sends of values that satisfy the invariants), `--go-abstract-goroutine f` |
+| B.5 | Gobra: the constructs of the corpus still rejected, each supported, approximated soundly or rejected with a reason |
+
+**D.4 Modular verification of C with pthreads (L).** The parts of the
+Go implementation that are GOTO-level in substance become passes of
+`goto-instrument` (or of `cbmc`) that a front-end configures:
+1. *Ownership instrumentation* (from `go_ownership.cpp`): a check before
+   each access of shared memory, with the hooks that are language
+   specific as flags on the GOTO program (which functions are the
+   program's, which accesses are the runtime's, which allocations are
+   received). Owners in shadow memory, parts per byte, the framing of
+   invariants: in a C runtime library (`src/ansi-c/library`), from
+   `rt.go`.
+2. *Fork at thread creation*: with the modular mode, `pthread_create`
+   runs the thread's function in a branch of its own, with a fresh
+   identity, ending in `assume(false)`; `pthread_join` gives back what
+   was given to the thread (as `WaitGroup.Wait` does).
+3. *Lock invariants for `pthread_mutex_t`*: `__CPROVER_lock_invariant`,
+   with the hooks of `pthread_mutex_lock` and `pthread_mutex_unlock` in
+   the library's models; read-write locks; condition variables as in Go.
+4. *Inference at GOTO level*: the lockset analysis, the candidate
+   invariants and the transfers, on the GOTO program instead of Go's
+   AST, so that Go and C (and later front-ends) share them; the helper's
+   AST inference then moves to the GOTO pass where it can.
+5. *Evaluation*: SV-COMP's `pthread*` and `ConcurrencySafety` tasks
+   with the modular mode against whole-program BMC (verdicts and time);
+   then real C code with threads.
+Unions and pointer arithmetic: the owners are per object and per byte,
+which does not depend on types; casts between pointer types are the
+regions' only weakness (reported, as in Go).
+
+**D.5 Houdini as a tool of cbmc (M).** `houdini_symex_checkert` is
+generic but for two names.
+* H0: a builtin `__CPROVER_houdini_candidate("c")` (a static Boolean
+  per candidate) and `--houdini`, independent of `--go-infer`; the Go
+  front-end uses the builtin; C regression tests.
+* H1: candidate loop invariants for DFCC's loop contracts: a pass that
+  proposes, per loop, comparisons of the loop's variables with each
+  other and with constants of the loop, bounds of indices, and
+  non-nullness, as clauses `!candidate || c`; DFCC turns them into the
+  base case and the step; `--houdini` keeps the largest inductive set.
+  Compare with `goto-synthesizer` on its tests and on SV-COMP loops, and
+  use Houdini as its first stage.
+* H2: candidate function contracts (pre- and postconditions of the same
+  kinds) with DFCC's enforce and replace: classic Houdini.
+* H3: k-induction: the kept candidates strengthen the step.
+* H4: candidate lock invariants and thread-modular invariants of
+  globals for C (with D.4).
+* H5: assumption analysis: which assumptions a proof needs, and which
+  make it vacuous.
+* Limits to state with the results: only conjunctions of the given
+  candidates; without induction (contracts, k-induction), invariants
+  hold up to the unwinding bound only; external SMT2 solvers support
+  only one flat push (the current single push per round).
+
+**D.6 Order.** D.1; D.2; H0; D.3; D.4 with H4; H1, H2, H3, H5; then the
+broad evaluation (D.4 step 5, H1's comparison), whose findings go back
+into the passes.
+
 ## C. Order
 
 Tracks A and B are independent. In B, B1.0 and B1.1 come first; B2.0
