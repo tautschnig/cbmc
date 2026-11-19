@@ -786,6 +786,93 @@ permissions over slices (possibly as ranges of assigns), `outline`
 blocks, closure specifications, termination measures beyond
 `decreases`. For each: support, approximate soundly, or reject.
 
+### B.6 Stage 3b: after B3.7 (viability spikes, 2026-11)
+
+Four follow-ups of B3.7 were spiked to decide whether and in which
+order to do them. The prevalence of the constructs they concern was
+counted (syntactically, without tests and testdata) in the 3,882 Go
+files of the local module cache (github.com, golang.org/x) and the
+5,015 of the standard library; the counts below are files, modules /
+standard library.
+
+**B3.8 Owners in shadow memory (done, `61202da0ac`).** The ghost array
+of owners was the cost of B3.7. With `--go-modular`, an owner is now an
+8-bit field of shadow memory at the object's first byte; goroutines are
+numbered (on a path there are only the main goroutine and the forks on
+it), and mutexes and channels that own objects are entries of a table.
+Two goto-symex bugs had to be fixed first: `get_field` gave candidate
+objects' values of different types (`06ea4c0e14`), and
+`__CPROVER_blocked_until` counted the writes of a path that had left
+the atomic section (`e1bfacbbb9`; a panic in `sync.Mutex.Lock` does).
+Excluding shadow memory from the writes of atomic sections, the other
+fix tried, broke `regression/cbmc-shadow-memory/object-of-later-thread`,
+as threads share shadow memory. Result: a Houdini round on gobreaker
+takes 26 s instead of 57 s with one goroutine and 68 s instead of 239 s
+with two, with the same results; symbolic execution is now the larger
+part (14.5 s of 26 s). Follow-up, *per-byte owners* (M): the owner of
+each byte rather than of each object, set over the object's bytes,
+would replace regions (and their limit of objects of at least 9 bytes),
+fix the collision of regions of two structs in one allocation (review
+P8), and allow owners of slice elements (B3.10). Risk: `set_field` over
+objects of symbolic size, which the former shadow-memory race check
+could not always resolve.
+
+**B3.9 Channel operations with `--go-modular` (M, new).** Not one of
+the four, but the counts make it the largest gap: `select` (80 / 66
+files) and `close` (54 / 52), and ranges over channels, are rejected
+with `--go-modular`. Design: a modular `select` makes each case ready
+or not (sends do not block; a receive yields a value that satisfies the
+invariant, or, if the channel may be closed, the zero value and false);
+`close` marks the channel closed for the goroutine, and receives of a
+channel that another goroutine may close may see it closed; a range
+over a channel is a loop of such receives.
+
+**B3.10 Results of goroutines collected after `WaitGroup.Wait` (M,
+after per-byte owners).** Rare in the programs counted: goroutines that
+write elements of a slice and call `Done` are in 7 / 5 files (of 129 /
+125 with go closures), more common in tests. Design: the go statement
+hands element `s[i]` (the bytes of an element, which needs per-byte
+owners) to the goroutine, and `Wait` gives the elements back to the
+parent with arbitrary values (what the goroutines wrote). The
+inference recognises `s[i] = ...` in a closure that calls `wg.Done()`
+for a `wg` that the parent waits for. Low priority.
+
+**B3.11 The remaining findings of the review.** Twelve programs remain
+unsound (B3.7). By effort, with the counts where they apply:
+
+| Finding | Fix | Effort | Files |
+|---|---|---|---|
+| P6 `sync/atomic` | reject with `--go-modular`; then loads arbitrary, read-modify-write atomic | S, then M | 40 / 171 |
+| P11 `copy`, `clear` | check `ARRAY_COPY`/`ARRAY_REPLACE` (whole ranges) | S | 290 / 438 (copy) |
+| P11b, P25 models, `reflect` | check the objects that pointer and slice arguments reach at calls of models, as writes | M | |
+| P14 `len(ch)` | arbitrary in `[0, cap(ch)]` | S | |
+| P10 `TryLock` | fails nondeterministically | S | 1 / 4 |
+| P13 `Cond.Wait` | as `Unlock` then `Lock` | S | |
+| P15 `ChanInvariant` again, or after sends | assert none is declared, and the buffer is empty | S | |
+| P30 goroutines of initialisers | no exemption of package variables if initialisers start goroutines | S | |
+| P8 regions of two structs in one allocation | per-byte owners (B3.8) | M | |
+| P23, P24 objects reachable from received values | arbitrary owners for all that the arbitrary value allocates | M | |
+| P27 invariants that read unprotected state | check the reads of invariants against protected or frozen objects | M | |
+| `sync.RWMutex` (new) | lock invariants and inference with shared read access | M | 27 / 32 |
+
+**B3.12 Houdini in cbmc (M).** A round on gobreaker is 0.4 s of the
+helper, 14.5 s of symbolic execution, 2.6 s of conversion to SAT and
+6 s of the solver; it took 2 rounds on gobreaker and 1 to 3 on the small
+programs. Rounds after the first could reuse the formula: each
+candidate assumed after `Lock` as `!on_i || c_i` with a ghost Boolean
+`on_i`, and the solver run again under the assumptions `on_i` of the
+candidates kept. `goto_symex_property_decider` already solves each
+property under assumptions (`push`), so the loop is a variant of the
+multi-property checker. Gain: rounds after the first in about 6 s
+instead of 25 s, and no external script.
+
+**Order.** (1) The small soundness fixes of B3.11 (S), including the
+rejection of `sync/atomic`: a day, and modular verification no longer
+verifies the programs of the review that it gets wrong. (2) B3.9, the
+largest restriction on real programs. (3) Per-byte owners, then P8 and
+P23/P24. (4) Atomics, copies and models, `RWMutex`. (5) B3.12.
+(6) B3.10, and P27.
+
 ## C. Order
 
 Tracks A and B are independent. In B, B1.0 and B1.1 come first; B2.0
