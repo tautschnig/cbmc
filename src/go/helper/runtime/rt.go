@@ -1526,6 +1526,27 @@ func Atomic(p unsafe.Pointer, size uintptr, r int) {
 	protect(p, size, r, ownerAtomic)
 }
 
+// AtomicDone: the variable that p points to, of Atomic, is the
+// goroutine's again: the goroutines that accessed it are done (with
+// --go-modular, it has the value that they stored).
+func AtomicDone(p unsafe.Pointer, size uintptr, r int) {
+	if p == nil {
+		return
+	}
+	o := ownerAt(p)
+	if Modular() && r > 0 {
+		if q := PartOwner(p); q != 0 {
+			o = q
+		}
+	}
+	Assert(o == ownerAtomic || o == self(),
+		"cprover.AtomicDone of a variable that is not cprover.Atomic")
+	if o == ownerAtomic {
+		HavocSlice(p, size)
+	}
+	protect(p, size, r, self())
+}
+
 // AtomicAccess: with --go-modular, a function of sync/atomic accesses the
 // size bytes that p points to (a write if write is true). On a variable
 // of cprover.Atomic, they have the value that other goroutines may have

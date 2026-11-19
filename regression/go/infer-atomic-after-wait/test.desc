@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-infer, a variable that only goroutines waited for by wg.Wait()
+access atomically is main's again after Wait (cprover.AtomicDone): its
+plain read there is not reported.

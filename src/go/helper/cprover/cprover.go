@@ -129,6 +129,11 @@ func Freeze(p any) {}
 // with the Go toolchain, it has no effect.
 func Atomic(p any) {}
 
+// AtomicDone(p): the goroutines that accessed *p (of Atomic) are done (it
+// waited for them): *p is the goroutine's again, with the value that they
+// stored. When run with the Go toolchain, it has no effect.
+func AtomicDone(p any) {}
+
 // GiveElement(&s[i], &wg): the goroutine gives the element s[i], which it
 // owns, to the goroutine that it starts next, which takes it with
 // TakeElement(&s[i]) and calls wg.Done when it is done; after wg.Wait(),

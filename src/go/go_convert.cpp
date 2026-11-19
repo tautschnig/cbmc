@@ -3576,10 +3576,10 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
-  if(callee == "cprover.Atomic")
+  if(callee == "cprover.Atomic" || callee == "cprover.AtomicDone")
   {
     // rt.Atomic(p, size, region): a variable, or a field (a part, as for
-    // the lock invariants)
+    // the lock invariants); rt.AtomicDone(p, size, region)
     exprt pointer = convert_expr(args.front());
     if(pointer.is_nil())
       return true;
@@ -3591,12 +3591,13 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     {
       unsupported(
         args.front(),
-        "an argument of cprover.Atomic that is not a pointer with a size");
+        "an argument of " + id2string(callee) +
+          " that is not a pointer with a size");
       return true;
     }
     dest.add(expression_statement(
       runtime_call(
-        "Atomic",
+        id2string(callee).substr(strlen("cprover.")),
         {pointer,
          typecast_exprt::conditional_cast(*size, size_type()),
          from_integer(lock_invariant_region(args.front()), signedbv_typet{64})},
@@ -4755,6 +4756,7 @@ bool go_convertert::uses_ownership() const
        "cprover.Share",
        "cprover.Freeze",
        "cprover.Atomic",
+       "cprover.AtomicDone",
        "cprover.GiveElement",
        "cprover.TakeElement",
        "cprover.Give",

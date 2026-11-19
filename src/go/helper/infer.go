@@ -186,6 +186,8 @@ type inferrer struct {
 	atomicGlobals map[*types.Var]bool
 	atomicFields  map[*types.Named][]*types.Var
 	atomicLocals  map[*types.Var]bool
+	// the positions of the calls of sync/atomic on each variable
+	atomicSites map[*types.Var][]token.Pos
 }
 
 // isAtomicFunc reports whether fn is a function of sync/atomic (not a
@@ -204,6 +206,7 @@ func (in *inferrer) atomics() {
 	in.atomicGlobals = map[*types.Var]bool{}
 	in.atomicFields = map[*types.Named][]*types.Var{}
 	in.atomicLocals = map[*types.Var]bool{}
+	in.atomicSites = map[*types.Var][]token.Pos{}
 	seenField := map[*types.Var]bool{}
 	for _, f := range in.files {
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -234,6 +237,7 @@ func (in *inferrer) atomics() {
 				if !ok {
 					return true
 				}
+				in.atomicSites[v] = append(in.atomicSites[v], call.Pos())
 				if isGlobal(v) {
 					in.atomicGlobals[v] = true
 				} else {
@@ -554,6 +558,7 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 		})
 	}
 	result.Edits = append(result.Edits, in.channels()...)
+	result.Edits = append(result.Edits, in.atomicsDone()...)
 	result.Edits = mergeEdits(result.Edits)
 	return result, warnings
 }
@@ -676,6 +681,123 @@ func (in *inferrer) elementResults(call *ast.CallExpr, lit *ast.FuncLit) []eleme
 		return true
 	})
 	return results
+}
+
+// atomicsDone: after wg.Wait(), a variable whose calls of sync/atomic are
+// all in function literals of go statements before it (in the same
+// function) that end with wg.Done() (deferred, or their last statement)
+// is the goroutine's again (cprover.AtomicDone): those goroutines are done.
+func (in *inferrer) atomicsDone() []inferEdit {
+	var edits []inferEdit
+	for _, f := range in.files {
+		file := in.fset.Position(f.Pos()).Filename
+		// the function bodies (declarations and literals)
+		var bodies []*ast.BlockStmt
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncDecl:
+				if x.Body != nil {
+					bodies = append(bodies, x.Body)
+				}
+			case *ast.FuncLit:
+				bodies = append(bodies, x.Body)
+			}
+			return true
+		})
+		for _, body := range bodies {
+			ast.Inspect(body, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.FuncLit); ok && lit.Body != body {
+					return false // (its own body is visited on its own)
+				}
+				stmt, ok := n.(*ast.ExprStmt)
+				if !ok {
+					return true
+				}
+				wg := in.waitGroupCall(stmt.X, "Wait")
+				if wg == nil {
+					return true
+				}
+				// the literals of go statements before the Wait that end
+				// with wg.Done()
+				var done []*ast.FuncLit
+				ast.Inspect(body, func(m ast.Node) bool {
+					g, ok := m.(*ast.GoStmt)
+					if !ok || g.Pos() >= stmt.Pos() {
+						return true
+					}
+					if lit, ok := g.Call.Fun.(*ast.FuncLit); ok && in.endsWithDone(lit, wg) {
+						done = append(done, lit)
+					}
+					return true
+				})
+				var after []string
+				var vars []*types.Var
+				for v := range in.atomicSites {
+					vars = append(vars, v)
+				}
+				sort.Slice(vars, func(i, j int) bool { return vars[i].Pos() < vars[j].Pos() })
+				for _, v := range vars {
+					if !in.atomicGlobals[v] && !in.atomicLocals[v] {
+						continue
+					}
+					all := true
+					for _, site := range in.atomicSites[v] {
+						inside := false
+						for _, lit := range done {
+							inside = inside || site >= lit.Pos() && site < lit.End()
+						}
+						all = all && inside
+					}
+					if all && len(done) > 0 {
+						after = append(after, "cprover.AtomicDone(&"+v.Name()+")")
+					}
+				}
+				if len(after) > 0 {
+					edits = append(edits, inferEdit{File: file,
+						Offset: in.fset.Position(stmt.Pos()).Offset, After: after})
+				}
+				return true
+			})
+		}
+	}
+	return edits
+}
+
+// waitGroupCall returns the WaitGroup variable of e if it is wg.<name>().
+func (in *inferrer) waitGroupCall(e ast.Expr, name string) types.Object {
+	c, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	sel, ok := c.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name {
+		return nil
+	}
+	id, ok := ast.Unparen(sel.X).(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	v := in.info.Uses[id]
+	if v == nil || !isWaitGroup(v.Type()) {
+		return nil
+	}
+	return v
+}
+
+// endsWithDone reports whether lit defers wg.Done() or calls it last.
+func (in *inferrer) endsWithDone(lit *ast.FuncLit, wg types.Object) bool {
+	list := lit.Body.List
+	for _, s := range list {
+		if d, ok := s.(*ast.DeferStmt); ok && in.waitGroupCall(d.Call, "Done") == wg {
+			return true
+		}
+	}
+	if len(list) > 0 {
+		if e, ok := list[len(list)-1].(*ast.ExprStmt); ok {
+			return in.waitGroupCall(e.X, "Done") == wg
+		}
+	}
+	return false
 }
 
 // source is the generated source of package pkg.
