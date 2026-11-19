@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+send on closed channel: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, a send may panic when a different function closes
+channels of the same element type.

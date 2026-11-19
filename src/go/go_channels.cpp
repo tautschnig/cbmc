@@ -493,36 +493,13 @@ exprt go_convertert::convert_receive(const irept &expr)
   const symbol_exprt ok = new_temporary(bool_typet{}, location, block);
   if(modular)
   {
-    // --go-modular: the other goroutines do not run; the value is one any
-    // of them may have sent (that satisfies the channel's invariant). They
-    // do not close channels (close is not supported with --go-modular). A
-    // nil channel blocks forever.
-    block.add(code_assumet{
-      notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}}});
-    const exprt any = nondet_value(element, location, block);
-    if(dropped(any))
-      return nil_exprt{};
-    block.add(code_frontend_assignt{value, any});
-    block.add(code_frontend_assignt{ok, true_exprt{}});
-    // The object a received pointer points to may have any owner but the
-    // goroutine (the sender may have given it to the channel).
-    if(element.id() == ID_pointer && uses_ownership())
-    {
-      block.add(code_ifthenelset{
-        notequal_exprt{value, null_pointer_exprt{to_pointer_type(element)}},
-        code_expressiont{runtime_call("HavocReceived", {value}, location)}});
-    }
-    else if(is_go_slice(element) && uses_ownership())
-    {
-      // and the array of a received slice
-      const auto &components = to_struct_type(element).components();
-      const member_exprt data{value, components[0]};
-      block.add(code_ifthenelset{
-        notequal_exprt{data, null_pointer_exprt{to_pointer_type(data.type())}},
-        code_expressiont{runtime_call("HavocReceived", {data}, location)}});
-    }
-    if(go_type_convertert::chan_invariants)
-      block.add(code_assumet{chan_invariant_holds(chan, value, location)});
+    modular_recv(
+      chan,
+      value,
+      ok,
+      channel_closers.count(channel_element(go_field(expr, "X"))) != 0,
+      location,
+      block);
   }
   else
     chan_recv(chan, value, ok, location, block);
@@ -556,35 +533,174 @@ void go_convertert::convert_send(const irept &stmt, code_blockt &dest)
   chan = evaluate_once(chan, location, dest);
   const typet element = to_pointer_type(field(chan, "buf").type()).base_type();
   value = evaluate_once(assign_cast(value, element), location, dest);
-  if(go_type_convertert::chan_invariants)
-  {
-    source_locationt property = location;
-    property.set_property_class("concurrency");
-    property.set_comment(
-      "the value sent satisfies the invariant of the channel");
-    code_assertt check{or_exprt{
-      equal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}},
-      chan_invariant_holds(chan, value, location)}};
-    check.add_source_location() = property;
-    dest.add(std::move(check));
-    // (ChanInvariant must come before the first send)
-    member_exprt sent = field(chan, "$sent");
-    sent.set(ID_C_go_runtime_access, true);
-    code_frontend_assignt mark{sent, from_integer(1, sent.type())};
-    mark.add_source_location() = location;
-    dest.add(code_ifthenelset{
-      notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}},
-      std::move(mark)});
-  }
+  check_send_invariant(chan, value, location, dest);
   if(modular)
   {
-    // --go-modular: a receiver of another goroutine takes the value (the
-    // send does not block, but on a nil channel).
-    dest.add(code_assumet{
-      notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}}});
+    modular_send(chan, sends_after_closes.count(&stmt) != 0, location, dest);
     return;
   }
   chan_send(chan, value, location, dest);
+}
+
+void go_convertert::check_send_invariant(
+  const exprt &chan,
+  const exprt &value,
+  const source_locationt &location,
+  code_blockt &dest)
+{
+  if(!go_type_convertert::chan_invariants)
+    return;
+  source_locationt property = location;
+  property.set_property_class("concurrency");
+  property.set_comment("the value sent satisfies the invariant of the channel");
+  code_assertt check{or_exprt{
+    equal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}},
+    chan_invariant_holds(chan, value, location)}};
+  check.add_source_location() = property;
+  dest.add(std::move(check));
+  // (ChanInvariant must come before the first send)
+  member_exprt sent = field(chan, "$sent");
+  sent.set(ID_C_go_runtime_access, true);
+  code_frontend_assignt mark{sent, from_integer(1, sent.type())};
+  mark.add_source_location() = location;
+  dest.add(code_ifthenelset{
+    notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}},
+    std::move(mark)});
+}
+
+void go_convertert::modular_send(
+  const exprt &chan,
+  bool may_panic,
+  const source_locationt &location,
+  code_blockt &dest)
+{
+  // A receiver of another goroutine takes the value (the send does not
+  // block, but on a nil channel). It panics on a channel that the
+  // goroutine closed, or that another goroutine may have closed.
+  dest.add(code_assumet{
+    notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}}});
+  member_exprt closed{
+    dereference_exprt{chan},
+    "closed",
+    to_struct_type(to_pointer_type(chan.type()).base_type())
+      .get_component("closed")
+      .type()};
+  closed.set(ID_C_go_runtime_access, true);
+  exprt open = not_exprt{as_bool(closed)};
+  if(may_panic)
+  {
+    const symbol_exprt other = new_temporary(bool_typet{}, location, dest);
+    dest.add(code_frontend_assignt{
+      other, side_effect_expr_nondett{bool_typet{}, location}});
+    open = and_exprt{open, not_exprt{other}};
+  }
+  add_panic(dest, open, "closed-channel", "send on closed channel", location);
+}
+
+void go_convertert::modular_recv(
+  const exprt &chan,
+  const exprt &value,
+  const exprt &ok,
+  bool may_be_closed,
+  const source_locationt &location,
+  code_blockt &block)
+{
+  // The other goroutines do not run; the value is one any of them may have
+  // sent (that satisfies the channel's invariant), or, if one of them may
+  // close the channel, the zero value. A nil channel blocks forever.
+  block.add(code_assumet{
+    notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}}});
+  const typet &element = value.type();
+  code_blockt sent;
+  const exprt any = nondet_value(element, location, sent);
+  if(dropped(any))
+    return;
+  sent.add(code_frontend_assignt{value, any});
+  sent.add(code_frontend_assignt{ok, true_exprt{}});
+  // The object a received pointer points to may have any owner but the
+  // goroutine (the sender may have given it to the channel).
+  if(element.id() == ID_pointer && uses_ownership())
+  {
+    sent.add(code_ifthenelset{
+      notequal_exprt{value, null_pointer_exprt{to_pointer_type(element)}},
+      code_expressiont{runtime_call("HavocReceived", {value}, location)}});
+  }
+  else if(is_go_slice(element) && uses_ownership())
+  {
+    // and the array of a received slice
+    const auto &components = to_struct_type(element).components();
+    const member_exprt data{value, components[0]};
+    sent.add(code_ifthenelset{
+      notequal_exprt{data, null_pointer_exprt{to_pointer_type(data.type())}},
+      code_expressiont{runtime_call("HavocReceived", {data}, location)}});
+  }
+  if(go_type_convertert::chan_invariants)
+    sent.add(code_assumet{chan_invariant_holds(chan, value, location)});
+  if(!may_be_closed)
+  {
+    for(auto &statement : sent.statements())
+      block.add(std::move(statement));
+    return;
+  }
+  code_blockt closed;
+  closed.add(
+    code_frontend_assignt{value, *zero_initializer(element, location, ns)});
+  closed.add(code_frontend_assignt{ok, false_exprt{}});
+  block.add(code_ifthenelset{
+    side_effect_expr_nondett{bool_typet{}, location},
+    std::move(sent),
+    std::move(closed)});
+}
+
+irep_idt go_convertert::channel_element(const irept &chan)
+{
+  return type_converter.underlying(chan.get("_t")).get("elem");
+}
+
+void go_convertert::scan_channel_closes()
+{
+  // The functions (innermost FuncDecl or FuncLit) of the closes and of the
+  // sends of each element type.
+  std::map<irep_idt, std::vector<std::pair<const irept *, const irept *>>>
+    sends;
+  std::function<void(const irept &, const irept *)> scan =
+    [&](const irept &node, const irept *function)
+  {
+    if(node.id() == "FuncDecl" || node.id() == "FuncLit")
+      function = &node;
+    if(
+      node.id() == "CallExpr" && callee_object(node) == "close" &&
+      go_list(node, "Args").size() == 1)
+    {
+      channel_closers[channel_element(go_list(node, "Args").front())].insert(
+        function);
+    }
+    if(node.id() == "SendStmt")
+    {
+      sends[channel_element(go_field(node, "Chan"))].emplace_back(
+        &node, function);
+    }
+    for(const auto &sub : node.get_sub())
+      scan(sub, function);
+    for(const auto &named : node.get_named_sub())
+      scan(named.second, function);
+  };
+  for(const auto &file : parse_tree.asts)
+    scan(file, nullptr);
+  for(const auto &element : sends)
+  {
+    const auto closers = channel_closers.find(element.first);
+    if(closers == channel_closers.end())
+      continue;
+    for(const auto &send : element.second)
+    {
+      for(const irept *closer : closers->second)
+      {
+        if(closer != send.second)
+          sends_after_closes.insert(send.first);
+      }
+    }
+  }
 }
 
 void go_convertert::convert_close(const irept &call, code_blockt &dest)
@@ -593,8 +709,8 @@ void go_convertert::convert_close(const irept &call, code_blockt &dest)
   exprt chan = convert_expr(go_list(call, "Args").front());
   if(dropped(chan))
     return;
-  if(modular)
-    return unsupported(call, "close with --go-modular");
+  // (with --go-modular too: the goroutine's view of the channel; other
+  // goroutines' receives may see it closed, see modular_recv)
   close_channel(evaluate_once(chan, location, dest), location, dest);
 }
 
@@ -703,8 +819,6 @@ void go_convertert::convert_chan_range(
   code_blockt &dest,
   const irep_idt &label_object)
 {
-  if(modular)
-    return unsupported(stmt, "a range over a channel with --go-modular");
   // Go1.27 §For_range: "For channels, the iteration values produced are
   // the successive values sent on the channel until the channel is
   // closed. If the channel is nil, the range expression blocks forever."
@@ -720,7 +834,18 @@ void go_convertert::convert_chan_range(
   symbol_exprt value = new_temporary(element, location, body);
   value.add_source_location() = location;
   const symbol_exprt ok = new_temporary(bool_typet{}, location, body);
-  chan_recv(chan, value, ok, location, body);
+  if(modular)
+  {
+    modular_recv(
+      chan,
+      value,
+      ok,
+      channel_closers.count(channel_element(go_field(stmt, "X"))) != 0,
+      location,
+      body);
+  }
+  else
+    chan_recv(chan, value, ok, location, body);
   body.add(code_ifthenelset{not_exprt{ok}, code_gotot{prefix + "break"}});
   const irept &key = go_field(stmt, "Key");
   if(key.is_not_nil() && !(key.id() == "Ident" && key.get("Name") == "_"))
@@ -767,7 +892,7 @@ void go_convertert::convert_select(
   const irep_idt &label_object)
 {
   if(modular)
-    return unsupported(stmt, "select with --go-modular");
+    return convert_select_modular(stmt, dest, label_object);
   // Go1.27 §Select_statements: "For all the cases in the statement, the
   // channel operands of receive operations and the channel and
   // right-hand-side expressions of send statements are evaluated exactly
@@ -1016,6 +1141,162 @@ void go_convertert::convert_select(
     clause.add(code_gotot{prefix + "break"});
     scope.add(
       code_ifthenelset{equal_exprt{choice, index(i)}, std::move(clause)});
+  }
+  state.jump_targets.pop_back();
+  scope.add(code_labelt{prefix + "break", code_skipt{}});
+  dest.add(std::move(scope));
+}
+
+void go_convertert::convert_select_modular(
+  const irept &stmt,
+  code_blockt &dest,
+  const irep_idt &label_object)
+{
+  // With --go-modular, the other goroutines do not run: any case on a
+  // channel that is not nil may proceed (the sends do not block, the
+  // receives yield what modular_recv yields), and so may the default case.
+  const source_locationt location = location_of(stmt);
+  const std::string prefix =
+    "$select" + std::to_string(state.label_counter++) + "$";
+  code_blockt scope;
+  struct caset
+  {
+    const irept *clause;
+    const irept *comm = nullptr;
+    bool is_send = false;
+    exprt chan = nil_exprt{};
+    exprt value = nil_exprt{};
+    exprt ok = nil_exprt{};
+  };
+  std::vector<caset> cases;
+  // "the channel operands of receive operations and the channel and
+  // right-hand-side expressions of send statements are evaluated exactly
+  // once, in source order, upon entering the "select" statement"
+  for(const auto &clause : go_list(go_field(stmt, "Body"), "List"))
+  {
+    caset c{&clause};
+    const irept &comm = go_field(clause, "Comm");
+    if(comm.is_not_nil())
+    {
+      c.comm = &comm;
+      if(comm.id() == "SendStmt")
+      {
+        c.is_send = true;
+        exprt chan = convert_expr(go_field(comm, "Chan"));
+        exprt value = convert_expr(go_field(comm, "Value"));
+        if(dropped(chan) || dropped(value))
+          return;
+        c.chan = evaluate_once(chan, location, scope);
+        const typet element =
+          to_pointer_type(field(c.chan, "buf").type()).base_type();
+        c.value = evaluate_once(assign_cast(value, element), location, scope);
+      }
+      else
+      {
+        const irept *recv = comm.id() == "ExprStmt"
+                              ? &go_field(comm, "X")
+                              : &go_list(comm, "Rhs").front();
+        while(recv->id() == "ParenExpr")
+          recv = &go_field(*recv, "X");
+        exprt chan = convert_expr(go_field(*recv, "X"));
+        if(dropped(chan))
+          return;
+        c.chan = evaluate_once(chan, location, scope);
+        const typet element =
+          to_pointer_type(field(c.chan, "buf").type()).base_type();
+        symbol_exprt value = new_temporary(element, location, scope);
+        value.add_source_location() = location;
+        c.value = value;
+        c.ok = new_temporary(bool_typet{}, location, scope);
+        // (for modular_recv below)
+        c.comm = recv;
+      }
+    }
+    cases.push_back(std::move(c));
+  }
+  const signedbv_typet index_type{32};
+  const symbol_exprt choice = new_temporary(index_type, location, scope);
+  scope.add(code_frontend_assignt{
+    choice, side_effect_expr_nondett{index_type, location}});
+  exprt::operandst allowed;
+  for(std::size_t i = 0; i < cases.size(); ++i)
+  {
+    const exprt is_i = equal_exprt{choice, from_integer(i, index_type)};
+    // "communication on nil channels can never proceed"
+    allowed.push_back(
+      cases[i].chan.is_nil()
+        ? is_i
+        : exprt{and_exprt{
+            is_i,
+            notequal_exprt{
+              cases[i].chan,
+              null_pointer_exprt{to_pointer_type(cases[i].chan.type())}}}});
+  }
+  // (none: a select {} or one of nil channels only blocks forever)
+  scope.add(code_assumet{disjunction(allowed)});
+  state.jump_targets.push_back(
+    {label_object, false, prefix + "break", irep_idt{}});
+  for(std::size_t i = 0; i < cases.size(); ++i)
+  {
+    const caset &c = cases[i];
+    code_blockt clause;
+    if(c.is_send)
+    {
+      check_send_invariant(c.chan, c.value, location, clause);
+      modular_send(
+        c.chan, sends_after_closes.count(c.comm) != 0, location, clause);
+    }
+    else if(!c.chan.is_nil())
+    {
+      modular_recv(
+        c.chan,
+        c.value,
+        c.ok,
+        channel_closers.count(channel_element(go_field(*c.comm, "X"))) != 0,
+        location,
+        clause);
+      const irept &comm = go_field(*c.clause, "Comm");
+      if(comm.id() == "AssignStmt")
+      {
+        const auto &lhs = go_list(comm, "Lhs");
+        const exprt values[] = {c.value, c.ok};
+        for(std::size_t j = 0; j < lhs.size() && j < 2; ++j)
+        {
+          const irept &target_node = lhs[j];
+          if(target_node.id() == "Ident" && target_node.get("Name") == "_")
+            continue;
+          exprt target;
+          if(comm.get("Tok") == ":=")
+          {
+            typet type = convert_type(
+              parse_tree.object(target_node.get("_obj")).get("type"),
+              target_node);
+            if(dropped(type))
+              return;
+            target = declare_local(
+              target_node.get("_obj"), type, location_of(target_node), clause);
+          }
+          else
+          {
+            access_partst parts;
+            target = convert_access(target_node, parts);
+            if(dropped(target))
+              return;
+            for(auto &code : parts.operands.statements())
+              clause.add(std::move(code));
+            for(auto &code : parts.checks.statements())
+              clause.add(std::move(code));
+          }
+          clause.add(code_frontend_assignt{
+            target, assign_cast(values[j], target.type())});
+        }
+      }
+    }
+    for(const auto &statement : go_list(*c.clause, "Body"))
+      convert_statement(statement, clause);
+    clause.add(code_gotot{prefix + "break"});
+    scope.add(code_ifthenelset{
+      equal_exprt{choice, from_integer(i, index_type)}, std::move(clause)});
   }
   state.jump_targets.pop_back();
   scope.add(code_labelt{prefix + "break", code_skipt{}});

@@ -1559,6 +1559,8 @@ bool go_convertert::operator()()
     }
   }
 
+  if(modular)
+    scan_channel_closes();
   for(const irept *decl : functions)
     convert_function_body(*decl);
   for(const auto &package : parse_tree.packages)

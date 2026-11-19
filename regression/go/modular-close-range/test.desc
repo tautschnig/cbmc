@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular --unwind 3 --no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+not supported
+send on closed channel: FAILURE
+--
+With --go-modular, close and range over a channel are supported.  The
+producer sends only before its own close, so no send can panic.

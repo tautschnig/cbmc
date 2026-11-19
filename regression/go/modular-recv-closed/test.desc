@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.receiver\.assertion\.1\] .* a closed channel yields a value: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, a receive sees the channel closed (zero value, false)
+when some function closes channels of that element type.

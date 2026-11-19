@@ -1065,6 +1065,47 @@ private:
     code_blockt &dest,
     const irep_idt &label_object = irep_idt{});
 
+  // Channels with --go-modular (go_channels.cpp)
+  /// The closes of channels in the program, found before the conversion:
+  /// by element type (the index of its Go type), the functions (FuncDecl
+  /// and FuncLit nodes) that close such channels.
+  std::map<irep_idt, std::set<const irept *>> channel_closers;
+  /// The send statements that a goroutine other than theirs may make panic
+  /// (a function other than theirs closes channels of their element type).
+  std::set<const irept *> sends_after_closes;
+  void scan_channel_closes();
+  /// The element type index of the channel expression (AST) \p chan.
+  irep_idt channel_element(const irept &chan);
+  /// A receive from \p chan into \p value and \p ok with --go-modular:
+  /// a value that the invariant allows, or, if a goroutine may close
+  /// channels of the element type, the zero value and false.
+  void modular_recv(
+    const exprt &chan,
+    const exprt &value,
+    const exprt &ok,
+    bool may_be_closed,
+    const source_locationt &location,
+    code_blockt &dest);
+  /// A send with --go-modular: it does not block (but on a nil channel); it
+  /// panics if the goroutine closed the channel, or (if \p may_panic) if
+  /// another goroutine may have.
+  void modular_send(
+    const exprt &chan,
+    bool may_panic,
+    const source_locationt &location,
+    code_blockt &dest);
+  /// The check of the channel invariant of a send, and its mark that a
+  /// value was sent.
+  void check_send_invariant(
+    const exprt &chan,
+    const exprt &value,
+    const source_locationt &location,
+    code_blockt &dest);
+  void convert_select_modular(
+    const irept &stmt,
+    code_blockt &dest,
+    const irep_idt &label_object);
+
   // Panics, deferred calls and recover (go_panics.cpp)
   /// Code starting to panic with interface value \p value (Go1.27
   /// §Handling_panics): it records the value and the panic site and jumps

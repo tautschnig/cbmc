@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+not supported
+--
+With --go-modular, select chooses any case with a non-nil channel or the
+default case.
