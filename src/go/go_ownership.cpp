@@ -19,7 +19,11 @@ Author: Kiro
 /// region of an access is decided here, from its type and the offsets of
 /// its fields, statically where its object's type is known, or by the
 /// offset of a pointer to a part of such an object (such as a pointer to a
-/// protected field). As for the data-race check with shadow memory that
+/// protected field). With --go-modular, the owners are fields of shadow
+/// memory instead: the object's at its first byte, and the protected
+/// fields' at their bytes (of the object, not of all objects of the
+/// allocation, see rt.SetPartOwner). As for the data-race check with
+/// shadow memory that
 /// this front-end had before (go-data-races.md, sections 1 to 15), every
 /// access becomes a read of ghost memory, which is slow.
 
@@ -245,6 +249,60 @@ static void find_written(const exprt &lhs)
     object = &object->operands().front();
   if(object->id() == ID_symbol)
     written_after_init.insert(to_symbol_expr(*object).get_identifier());
+}
+
+/// The shadow-memory field that the call of __CPROVER_get_field or
+/// __CPROVER_set_field \p instruction names, or the empty string.
+static irep_idt shadow_field_of(const goto_programt::instructiont &instruction)
+{
+  if(
+    !instruction.is_function_call() ||
+    instruction.call_function().id() != ID_symbol ||
+    instruction.call_arguments().size() < 2)
+  {
+    return irep_idt{};
+  }
+  const irep_idt &callee =
+    to_symbol_expr(instruction.call_function()).get_identifier();
+  const irep_idt get{CPROVER_PREFIX "get_field"};
+  const irep_idt set{CPROVER_PREFIX "set_field"};
+  if(callee != get && callee != set)
+    return irep_idt{};
+  const exprt *name = &instruction.call_arguments()[1];
+  while(name->id() == ID_typecast)
+    name = &to_typecast_expr(*name).op();
+  if(name->id() == ID_address_of)
+    name = &to_address_of_expr(*name).object();
+  if(name->id() == ID_index)
+    name = &to_index_expr(*name).array();
+  if(name->id() != ID_string_constant)
+    return irep_idt{};
+  return to_string_constant(*name).value();
+}
+
+/// Without parts of objects (no lock invariant protects a field), the
+/// shadow-memory fields "part" and "split" of rt.CheckAccess and the other
+/// functions of the runtime are not declared: their reads are 0, and there
+/// are no writes.
+static void remove_part_fields(goto_modelt &goto_model)
+{
+  for(auto &f : goto_model.goto_functions.function_map)
+  {
+    for(auto &instruction : f.second.body.instructions)
+    {
+      const irep_idt field = shadow_field_of(instruction);
+      if(field != "part" && field != "split")
+        continue;
+      if(instruction.call_lhs().is_nil())
+      {
+        instruction.turn_into_skip();
+        continue;
+      }
+      const exprt lhs = instruction.call_lhs();
+      instruction = goto_programt::make_assignment(
+        lhs, from_integer(0, lhs.type()), instruction.source_location());
+    }
+  }
 }
 
 /// Whether the package initialisers (or functions they call) start
@@ -610,14 +668,25 @@ void go_ownership(goto_modelt &goto_model)
         goto_model.goto_functions.function_map[builtin];
     }
     goto_model.goto_functions.function_map[decl_id];
-    const string_constantt name{"owner"};
+    // The parts of objects (the fields that lock invariants protect) have
+    // owners per byte, and the objects with parts a mark (rt.SetPartOwner):
+    // two more fields, only if there are parts.
+    const bool parts = !regions.empty();
+    if(!parts)
+      remove_part_fields(goto_model);
     goto_programt body;
-    body.add(goto_programt::make_function_call(code_function_callt{
-      symbol_exprt{decl_id, decl_type},
-      {typecast_exprt{
-         address_of_exprt{index_exprt{name, from_integer(0, c_index_type())}},
-         pointer_type(empty_typet{})},
-       from_integer(0, unsigned_char_type())}}));
+    for(const char *field : {"owner", "part", "split"})
+    {
+      if(!parts && std::string{field} != "owner")
+        continue;
+      const string_constantt name{field};
+      body.add(goto_programt::make_function_call(code_function_callt{
+        symbol_exprt{decl_id, decl_type},
+        {typecast_exprt{
+           address_of_exprt{index_exprt{name, from_integer(0, c_index_type())}},
+           pointer_type(empty_typet{})},
+         from_integer(0, unsigned_char_type())}}));
+    }
     body.add(goto_programt::make_end_function());
     const irep_idt fields_id = "go::$owner_fields";
     if(!goto_model.symbol_table.has_symbol(fields_id))

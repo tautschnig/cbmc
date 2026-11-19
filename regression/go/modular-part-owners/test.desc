@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that a channel, or a mutex the goroutine does not hold, owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, the owner of a field that a lock invariant protects
+is that of the field's bytes: s[0].v and s[1].v, in one allocation, have
+different owners (s[0].mu and s[1].mu).

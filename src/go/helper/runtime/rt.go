@@ -994,19 +994,19 @@ func LockInvariant(m unsafe.Pointer, inv func() bool,
 		pendingCheck.m = nil
 	}
 	// The declaring goroutine evaluates inv as if it held m.
-	protect(d0, r0, self())
-	protect(d1, r1, self())
-	protect(d2, r2, self())
-	protect(d3, r3, self())
+	protect(d0, s0, r0, self())
+	protect(d1, s1, r1, self())
+	protect(d2, s2, r2, self())
+	protect(d3, s3, r3, self())
 	if check != nil {
 		check()
 	} else {
 		Assert(inv(), "the lock invariant holds where it is declared")
 	}
-	protect(d0, r0, syncOwner(m))
-	protect(d1, r1, syncOwner(m))
-	protect(d2, r2, syncOwner(m))
-	protect(d3, r3, syncOwner(m))
+	protect(d0, s0, r0, syncOwner(m))
+	protect(d1, s1, r1, syncOwner(m))
+	protect(d2, s2, r2, syncOwner(m))
+	protect(d3, s3, r3, syncOwner(m))
 	lockInvariants[lockInvariantCount] = lockInvariant{m, inv,
 		[4]unsafe.Pointer{d0, d1, d2, d3}, [4]uintptr{s0, s1, s2, s3},
 		[4]func(unsafe.Pointer){h0, h1, h2, h3}, [4]unsafe.Pointer{}, check}
@@ -1014,13 +1014,21 @@ func LockInvariant(m unsafe.Pointer, inv func() bool,
 }
 
 // protect gives the object of p (if region r is negative), or else region
-// r of it, the owner o.
-func protect(p unsafe.Pointer, r int, o uintptr) {
+// r of it (the size bytes from p), the owner o.
+func protect(p unsafe.Pointer, size uintptr, r int, o uintptr) {
 	if p == nil {
 		return
 	}
 	if r < 0 {
 		setOwner(p, o)
+		return
+	}
+	if Modular() {
+		// the owner of the bytes of the field (of this object, not of all
+		// fields of region r in the allocation, such as those of the other
+		// elements of an array)
+		SetSplit(p)
+		SetPartOwner(p, size, o)
 		return
 	}
 	if GetOwner(p) != ownerSplit {
@@ -1115,8 +1123,22 @@ const (
 func GetRegionOwner(p unsafe.Pointer, r int) uintptr    { return 0 }
 func SetRegionOwner(p unsafe.Pointer, r int, o uintptr) {}
 
+// With --go-modular, the owners of the parts are per byte instead (fields
+// of shadow memory; the converter replaces the calls): PartOwner is the
+// owner of the byte that p points to (0 if it is in no part),
+// SetPartOwner sets the owner of the size bytes from p (size a constant).
+// The owner of the object (GetOwner) is that of the rest of it, and Split
+// reports whether the object has parts (SetSplit).
+func PartOwner(p unsafe.Pointer) uintptr                     { return 0 }
+func SetPartOwner(p unsafe.Pointer, size uintptr, o uintptr) {}
+func Split(p unsafe.Pointer) bool                            { return false }
+func SetSplit(p unsafe.Pointer)                              {}
+
 // ownerAt is the owner of the object of p (of the rest of it, if split).
 func ownerAt(p unsafe.Pointer) uintptr {
+	if Modular() {
+		return GetOwner(p)
+	}
 	o := GetOwner(p)
 	if o == ownerSplit {
 		return GetRegionOwner(p, 0)
@@ -1231,7 +1253,7 @@ func setOwner(p unsafe.Pointer, o uintptr) {
 }
 
 func setOwnerNow(p unsafe.Pointer, o uintptr) {
-	if GetOwner(p) == ownerSplit {
+	if !Modular() && GetOwner(p) == ownerSplit {
 		SetRegionOwner(p, 0, o)
 	} else {
 		SetOwner(p, o)
@@ -1412,7 +1434,21 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 	}
 	o := GetOwner(p)
 	split := o == ownerSplit
-	if split && r >= 0 {
+	if Modular() {
+		// (r is a constant at each call: symbolic execution keeps one case)
+		// The owner of the part (a field that a lock invariant protects) at
+		// p, if the access is in a region: none if the lock invariants
+		// protect the field of other objects of its type only. Region 0
+		// (outside the regions of the type) has no parts.
+		split = false
+		if r > 0 {
+			if q := PartOwner(p); q != 0 {
+				o = q
+			}
+		} else if r < 0 {
+			split = Split(p)
+		}
+	} else if split && r >= 0 {
 		o = GetRegionOwner(p, r)
 	}
 	// With --go-modular, the value of a shared object that nobody owns

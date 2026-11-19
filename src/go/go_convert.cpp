@@ -3574,6 +3574,37 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover/rt.SetPartOwner" || callee == "cprover/rt.SetSplit")
+  {
+    // With --go-modular, the owner of the bytes of a part of an object (a
+    // field of shadow memory over the size bytes, a constant, from p), or
+    // the mark at the object's first byte that it has parts.
+    if(!modular || !uses_ownership())
+      return true;
+    exprt pointer = convert_expr(args[0]);
+    if(pointer.is_nil())
+      return true;
+    if(callee == "cprover/rt.SetSplit")
+    {
+      dest.add(set_shadow_owner(
+        shadow_owner_address(pointer, from_integer(0, signed_size_type())),
+        from_integer(1, signedbv_typet{32}),
+        location,
+        "split"));
+      return true;
+    }
+    exprt size = convert_expr(args[1]);
+    exprt owner = convert_expr(args[2]);
+    if(size.is_nil() || owner.is_nil())
+      return true;
+    const array_typet bytes{
+      unsigned_char_type(),
+      typecast_exprt::conditional_cast(size, size_type())};
+    dest.add(set_shadow_owner(
+      typecast_exprt{pointer, pointer_type(bytes)}, owner, location, "part"));
+    return true;
+  }
+
   if(callee == "cprover/rt.SetOwner")
   {
     // go::$owners[pointer_object(p)] = o (see GetRegionOwner)
@@ -4143,6 +4174,34 @@ exprt go_convertert::convert_call(const irept &call)
       object_size_exprt{pointers[0], size_type()}, type);
   }
 
+  if(callee == "cprover/rt.PartOwner" || callee == "cprover/rt.Split")
+  {
+    // (see SetPartOwner)
+    if(!modular || !uses_ownership())
+      return from_integer(0, expr_type(call));
+    exprt pointer = convert_expr(go_list(call, "Args").front());
+    if(pointer.is_nil())
+      return nil_exprt{};
+    if(callee == "cprover/rt.Split")
+    {
+      return typecast_exprt{
+        notequal_exprt{
+          get_shadow_owner(
+            shadow_owner_address(pointer, from_integer(0, signed_size_type())),
+            signedbv_typet{32},
+            location,
+            "split"),
+          from_integer(0, signedbv_typet{32})},
+        expr_type(call)};
+    }
+    return get_shadow_owner(
+      typecast_exprt::conditional_cast(
+        pointer, pointer_type(unsigned_char_type())),
+      expr_type(call),
+      location,
+      "part");
+  }
+
   if(callee == "cprover/rt.GetOwner")
   {
     // go::$owners[pointer_object(p)] (see GetRegionOwner)
@@ -4498,10 +4557,10 @@ static symbol_exprt shadow_builtin(
   return symbol_exprt{name, type};
 }
 
-/// The name of the owner field of shadow memory, as the API takes it.
-static exprt owner_field_name()
+/// The name of field \p name of shadow memory, as the API takes it.
+static exprt shadow_field_name(const irep_idt &name)
 {
-  const string_constantt text{"owner"};
+  const string_constantt text{name};
   return typecast_exprt{
     address_of_exprt{index_exprt{text, from_integer(0, c_index_type())}},
     pointer_type(empty_typet{})};
@@ -4521,27 +4580,29 @@ exprt go_convertert::shadow_owner_address(
 exprt go_convertert::get_shadow_owner(
   const exprt &address,
   const typet &type,
-  const source_locationt &location)
+  const source_locationt &location,
+  const irep_idt &field)
 {
   const symbol_exprt get = shadow_builtin(
     symbol_table, CPROVER_PREFIX "get_field", signedbv_typet{32});
   return typecast_exprt::conditional_cast(
     side_effect_expr_function_callt{
-      get, {address, owner_field_name()}, signedbv_typet{32}, location},
+      get, {address, shadow_field_name(field)}, signedbv_typet{32}, location},
     type);
 }
 
 codet go_convertert::set_shadow_owner(
   const exprt &address,
   const exprt &owner,
-  const source_locationt &location)
+  const source_locationt &location,
+  const irep_idt &field)
 {
   const symbol_exprt set =
     shadow_builtin(symbol_table, CPROVER_PREFIX "set_field", empty_typet{});
   code_expressiont call{side_effect_expr_function_callt{
     set,
     {address,
-     owner_field_name(),
+     shadow_field_name(field),
      typecast_exprt::conditional_cast(owner, signedbv_typet{32})},
     empty_typet{},
     location}};

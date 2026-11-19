@@ -419,17 +419,21 @@ private:
   /// the goroutine owns it, is frozen).
   codet immutable(const exprt &pointer, const source_locationt &location);
   /// With --go-modular, owners are an 8-bit field of shadow memory at the
-  /// object's first byte (and regions' at the next bytes): the address of
+  /// object's first byte (and parts' at their bytes): the address of
   /// the owner of \p pointer's object plus \p offset, a read, a write.
   exprt shadow_owner_address(const exprt &pointer, const exprt &offset);
+  /// (and the other fields of shadow memory: \p field, see
+  /// rt.SetPartOwner)
   exprt get_shadow_owner(
     const exprt &address,
     const typet &type,
-    const source_locationt &location);
+    const source_locationt &location,
+    const irep_idt &field = "owner");
   codet set_shadow_owner(
     const exprt &address,
     const exprt &owner,
-    const source_locationt &location);
+    const source_locationt &location,
+    const irep_idt &field = "owner");
   /// The owner (of type \p type) of region \p region of the object that
   /// \p pointer points to: an entry of the ghost array go::$region_owners.
   exprt

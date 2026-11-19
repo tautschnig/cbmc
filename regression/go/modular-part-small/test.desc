@@ -1,0 +1,11 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, a lock invariant may protect a field of an object
+smaller than 9 bytes (the owners of parts are per byte).
