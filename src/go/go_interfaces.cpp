@@ -391,6 +391,26 @@ exprt go_convertert::convert_method_call(const irept &call)
     }
   }
 
+  // The lock invariants of a mutex, checked at the program's Unlock (see
+  // rt.UnlockCheck), so that a failure is reported there.
+  if(
+    uses_ownership() && in_program_code() &&
+    receiver.type().id() == ID_pointer && is_mutex_unlock(method_object))
+  {
+    source_locationt property = location;
+    property.set_property_class("concurrency");
+    property.set_comment("the lock invariant holds at Unlock");
+    code_assertt check{typecast_exprt::conditional_cast(
+      runtime_call(
+        "UnlockCheck",
+        {typecast_exprt::conditional_cast(
+          receiver, pointer_type(empty_typet{}))},
+        location),
+      bool_typet{})};
+    check.add_source_location() = property;
+    prefix.add(std::move(check));
+  }
+
   // The parameters: those of the method's signature (the selector's type,
   // a method value without receiver).
   const typet signature = type_converter.signature(fun->get("_t"));
@@ -413,6 +433,17 @@ exprt go_convertert::convert_method_call(const irept &call)
   exprt result = call_method(
     receiver, method_object, fun->get("_t"), std::move(arguments), location);
   return with_prefix(std::move(result), prefix, location);
+}
+
+bool go_convertert::is_mutex_unlock(const irep_idt &method_object) const
+{
+  // sync.Mutex.Unlock and sync.RWMutex.Unlock (of the model)
+  const irept &object = parse_tree.object(method_object);
+  if(object.get("name") != "Unlock")
+    return false;
+  const std::string id = id2string(symbol_id(method_object));
+  return id.find("sync.Mutex.Unlock") != std::string::npos ||
+         id.find("sync.RWMutex.Unlock") != std::string::npos;
 }
 
 exprt go_convertert::method_adapter(

@@ -643,6 +643,40 @@ exprt go_convertert::saved_call(
     !(fun.id() == "SelectorExpr" && fun.find("_sel").is_not_nil() &&
       fun.find("_sel").get("kind") != "field");
 
+  // A deferred m.Unlock() of a mutex: its address, to check its lock
+  // invariants at the deferred call (see rt.UnlockCheck).
+  exprt mutex = nil_exprt{};
+  if(
+    fun.id() == "SelectorExpr" && fun.find("_sel").get("kind") == "method" &&
+    uses_ownership() && in_program_code() &&
+    is_mutex_unlock(fun.find("_sel").get("obj")) &&
+    is_read_only(go_field(fun, "X")))
+  {
+    // (the receiver of the method, as convert_method_call computes it)
+    const irept &x = go_field(fun, "X");
+    const irept &selection = fun.find("_sel");
+    access_partst parts;
+    const exprt operand =
+      type_converter.underlying(x.get("_t")).get("k") == "pointer"
+        ? access_operand(x, parts)
+        : convert_access(x, parts);
+    if(operand.is_nil())
+      return nil_exprt{};
+    const exprt receiver = method_receiver(
+      operand,
+      selection.find("path"),
+      selection.get("obj"),
+      location,
+      parts.checks);
+    if(receiver.is_nil() || receiver.type().id() != ID_pointer)
+      return nil_exprt{};
+    mutex = evaluate_once(
+      typecast_exprt::conditional_cast(
+        with_parts(receiver, parts), pointer_type(empty_typet{})),
+      location,
+      prefix);
+  }
+
   exprt function = convert_expr(go_field(call, "Fun"));
   if(function.is_nil())
     return nil_exprt{};
@@ -667,6 +701,12 @@ exprt go_convertert::saved_call(
       "a" + std::to_string(i), code_type.parameters()[i].type());
     values.push_back(arguments[i]);
   }
+  if(mutex.is_not_nil())
+  {
+    components.emplace_back("m", mutex.type());
+    values.push_back(mutex);
+  }
+  const std::size_t saved_arguments = arguments.size() + 1;
   const struct_typet env_type{std::move(components)};
   const symbol_exprt env = new_heap_variable(
     env_type,
@@ -708,8 +748,22 @@ exprt go_convertert::saved_call(
     }
     exprt::operandst call_arguments{
       member_exprt{saved_function, function_components[1]}};
-    for(std::size_t i = 1; i < env_type.components().size(); ++i)
+    for(std::size_t i = 1; i < saved_arguments; ++i)
       call_arguments.push_back(member_exprt{saved, env_type.components()[i]});
+    if(mutex.is_not_nil())
+    {
+      source_locationt property = location;
+      property.set_property_class("concurrency");
+      property.set_comment("the lock invariant holds at Unlock");
+      code_assertt check{typecast_exprt::conditional_cast(
+        runtime_call(
+          "UnlockCheck",
+          {member_exprt{saved, env_type.components().back()}},
+          location),
+        bool_typet{})};
+      check.add_source_location() = property;
+      body.add(std::move(check));
+    }
     // "If the deferred function has any return values, they are discarded
     // when the function completes."
     dereference_exprt callee{code};
@@ -892,7 +946,8 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
          "go::cprover/rt.ownerHeld",
          "go::cprover/rt.ownerReadHeld",
          "go::cprover/rt.invariantOf",
-         "go::cprover/rt.invariantDeclared"})
+         "go::cprover/rt.invariantDeclared",
+         "go::cprover/rt.unlockChecked"})
     {
       const symbolt &state = ns.lookup(id);
       assign(state.symbol_expr(), state.value);

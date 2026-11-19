@@ -1128,11 +1128,39 @@ var (
 	invariantDeclared bool
 )
 
+// UnlockCheck reports whether the invariants of m hold, for the program's
+// call of m.Unlock() (the converter asserts it there, so that a failure is
+// reported at the program's Unlock; runs the checks of LockInvariantCheck
+// instead, whose assertions are the candidates'), and LockReleased of that
+// Unlock does not check them again.
+func UnlockCheck(m unsafe.Pointer) bool {
+	holds := true
+	for i := 0; i < lockInvariantCount; i++ {
+		if lockInvariants[i].m == m && holdsOwner(syncOwner(m)) {
+			invariantOf = syncOwner(m)
+			if lockInvariants[i].check != nil {
+				lockInvariants[i].check()
+			} else if !lockInvariants[i].inv() {
+				holds = false
+			}
+			invariantOf = 0
+		}
+	}
+	unlockChecked = m
+	return holds
+}
+
+// The mutex whose invariants the program's call of Unlock checked
+// (UnlockCheck), thread-local.
+var unlockChecked unsafe.Pointer
+
 // LockReleased, in the atomic section of Unlock: the invariant holds, and
 // the goroutine no longer holds m.
 func LockReleased(m unsafe.Pointer) {
 	for i := 0; i < lockInvariantCount; i++ {
-		if lockInvariants[i].m == m {
+		// (checked already at the program's call of Unlock, see
+		// UnlockCheck)
+		if lockInvariants[i].m == m && unlockChecked != m {
 			invariantOf = syncOwner(m)
 			if lockInvariants[i].check != nil {
 				lockInvariants[i].check()
@@ -1142,6 +1170,7 @@ func LockReleased(m unsafe.Pointer) {
 			invariantOf = 0
 		}
 	}
+	unlockChecked = nil
 	switch uintptr(m) {
 	case ownerHeld[0]:
 		ownerHeld[0] = 0

@@ -1150,6 +1150,8 @@ private:
   /// Whether nondet_value supports \p type (no function values, channels,
   /// interfaces or unsafe.Pointer at any depth).
   bool has_typed_nondet_value(const typet &type);
+  /// Whether \p method_object is Unlock of sync.Mutex or sync.RWMutex.
+  bool is_mutex_unlock(const irep_idt &method_object) const;
   /// The name of the named type of \p receiver (an expression of the AST),
   /// or of the type it points to, or the empty string.
   irep_idt receiver_type_name(const irept &receiver);

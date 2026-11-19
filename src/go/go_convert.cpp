@@ -378,7 +378,8 @@ void go_convertert::declare_package_var(
     symbol.name == "go::cprover/rt.ownerHeld" ||
     symbol.name == "go::cprover/rt.ownerReadHeld" ||
     symbol.name == "go::cprover/rt.invariantOf" ||
-    symbol.name == "go::cprover/rt.invariantDeclared")
+    symbol.name == "go::cprover/rt.invariantDeclared" ||
+    symbol.name == "go::cprover/rt.unlockChecked")
   {
     symbol.is_thread_local = true;
   }
