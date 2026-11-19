@@ -858,6 +858,16 @@ owners) to the goroutine, and `Wait` gives the elements back to the
 parent with arbitrary values (what the goroutines wrote). The
 inference recognises `s[i] = ...` in a closure that calls `wg.Done()`
 for a `wg` that the parent waits for. Low priority.
+Result (`dd82dd5505`): as designed, with `cprover.GiveElement(&s[i],
+&wg)` before the go statement and `cprover.TakeElement(&s[i])` at the
+start of the function literal, which the inference adds; `Wait`
+gives the elements back with arbitrary values. Per-byte owners of
+elements needed constant sizes again: `rt.WaitReturned` sets them by
+cases of 1 to 64 bytes. `rt.CheckAccess` now reads the per-byte owner
+of every object with parts and compares the first and last byte of an
+access; an access over several parts whose ends have one owner and
+whose middle another is not reported (a remaining gap). A plain read of
+an atomic variable after `Wait` is still reported.
 
 **B3.11 The remaining findings of the review.** Twelve programs remain
 unsound (B3.7). By effort, with the counts where they apply:
@@ -874,14 +884,20 @@ unsound (B3.7). By effort, with the counts where they apply:
 | P30 goroutines of initialisers | (done, `fd99cb62a5`) no exemption of package variables if initialisers start goroutines | S | |
 | P8 regions of two structs in one allocation | (done, `42e0ccfb98`) per-byte owners (B3.8) | M | |
 | P23, P24 objects reachable from received values | (done, `321df0fb40`) arbitrary owners for all that the arbitrary value allocates | M | |
-| P27 invariants that read unprotected state | check the reads of invariants against protected or frozen objects | M | |
+| P27 invariants that read unprotected state | (done, `953caba08c`) check the reads of invariants against protected or frozen objects | M | |
 | `sync.RWMutex` (new) | (done, `0f75f3dccd`) lock invariants and inference with shared read access | M | 27 / 32 |
 
 Result of the S fixes: the reproducers P6, P10, P11, P13, P13b, P14,
 P15 and P30 now fail verification as they should. `copy` checks the
 bytes read and written as one access each (`rt.CheckAccess`); `clear`
-remains. Still unsound: P27 (P8, P11b, P23, P24, P25, `clear` and
-`RWMutex` are fixed, see the table and step 4 below).
+remains. All the findings of the table are fixed (P27 in step 6: while a
+lock invariant is evaluated, each read must be of an object that its
+mutex owns or that is frozen, or, where it is declared, the
+goroutine's; protected objects with references get arbitrary values of
+their types after `Lock`, not arbitrary bytes; gobreaker takes 37 s
+instead of 30 s). Known gaps: accesses over several parts (B3.10), and
+frozen data passed to read-only slice parameters of the standard library
+(a false positive, step 4).
 
 **Atomics (step 4).** Typed atomics (`atomic.Int64`, `Bool`, ...) and
 the functions on integers are about equally common: 17 and 18 files of
