@@ -3534,6 +3534,18 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     exprt owner = convert_expr(args[2]);
     if(pointer.is_nil() || region.is_nil() || owner.is_nil())
       return true;
+    if(modular)
+    {
+      dest.add(set_shadow_owner(
+        shadow_owner_address(
+          pointer,
+          plus_exprt{
+            typecast_exprt::conditional_cast(region, signed_size_type()),
+            from_integer(1, signed_size_type())}),
+        owner,
+        location));
+      return true;
+    }
     const exprt entry = region_owner_of(pointer, region, owner.type());
     code_frontend_assignt assign{
       entry, typecast_exprt::conditional_cast(owner, entry.type())};
@@ -3551,6 +3563,14 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     exprt owner = convert_expr(args[1]);
     if(pointer.is_nil() || owner.is_nil())
       return true;
+    if(modular)
+    {
+      dest.add(set_shadow_owner(
+        shadow_owner_address(pointer, from_integer(0, signed_size_type())),
+        owner,
+        location));
+      return true;
+    }
     const exprt entry = owner_of(pointer, owner.type());
     code_frontend_assignt assign{
       entry, typecast_exprt::conditional_cast(owner, entry.type())};
@@ -4051,6 +4071,17 @@ exprt go_convertert::convert_call(const irept &call)
     exprt region = convert_expr(call_args[1]);
     if(pointer.is_nil() || region.is_nil())
       return nil_exprt{};
+    if(modular)
+    {
+      return get_shadow_owner(
+        shadow_owner_address(
+          pointer,
+          plus_exprt{
+            typecast_exprt::conditional_cast(region, signed_size_type()),
+            from_integer(1, signed_size_type())}),
+        expr_type(call),
+        location);
+    }
     return region_owner_of(pointer, region, expr_type(call));
   }
 
@@ -4082,6 +4113,13 @@ exprt go_convertert::convert_call(const irept &call)
     exprt pointer = convert_expr(go_list(call, "Args").front());
     if(pointer.is_nil())
       return nil_exprt{};
+    if(modular)
+    {
+      return get_shadow_owner(
+        shadow_owner_address(pointer, from_integer(0, signed_size_type())),
+        expr_type(call),
+        location);
+    }
     return owner_of(pointer, expr_type(call));
   }
 
@@ -4401,6 +4439,76 @@ codet go_convertert::immutable(
 {
   return expression_statement(
     runtime_call("Immutable", {pointer}, location), location);
+}
+
+/// The shadow memory's builtin \p name, declared if needed (goto-symex
+/// implements it).
+static symbol_exprt shadow_builtin(
+  symbol_table_baset &symbol_table,
+  const irep_idt &name,
+  const typet &return_type)
+{
+  code_typet type{{}, return_type};
+  type.make_ellipsis();
+  if(!symbol_table.has_symbol(name))
+  {
+    symbolt symbol{name, type, ID_C};
+    symbol.base_name = name;
+    symbol.pretty_name = name;
+    symbol_table.add(symbol);
+  }
+  return symbol_exprt{name, type};
+}
+
+/// The name of the owner field of shadow memory, as the API takes it.
+static exprt owner_field_name()
+{
+  const string_constantt text{"owner"};
+  return typecast_exprt{
+    address_of_exprt{index_exprt{text, from_integer(0, c_index_type())}},
+    pointer_type(empty_typet{})};
+}
+
+exprt go_convertert::shadow_owner_address(
+  const exprt &pointer,
+  const exprt &offset)
+{
+  // the object's first byte (plus offset), where the owner is
+  const pointer_typet bytes = pointer_type(unsigned_char_type());
+  const exprt byte = typecast_exprt::conditional_cast(pointer, bytes);
+  return plus_exprt{
+    minus_exprt{byte, pointer_offset_exprt{byte, signed_size_type()}}, offset};
+}
+
+exprt go_convertert::get_shadow_owner(
+  const exprt &address,
+  const typet &type,
+  const source_locationt &location)
+{
+  const symbol_exprt get = shadow_builtin(
+    symbol_table, CPROVER_PREFIX "get_field", signedbv_typet{32});
+  return typecast_exprt::conditional_cast(
+    side_effect_expr_function_callt{
+      get, {address, owner_field_name()}, signedbv_typet{32}, location},
+    type);
+}
+
+codet go_convertert::set_shadow_owner(
+  const exprt &address,
+  const exprt &owner,
+  const source_locationt &location)
+{
+  const symbol_exprt set =
+    shadow_builtin(symbol_table, CPROVER_PREFIX "set_field", empty_typet{});
+  code_expressiont call{side_effect_expr_function_callt{
+    set,
+    {address,
+     owner_field_name(),
+     typecast_exprt::conditional_cast(owner, signedbv_typet{32})},
+    empty_typet{},
+    location}};
+  call.add_source_location() = location;
+  return std::move(call);
 }
 
 exprt go_convertert::region_owner_of(

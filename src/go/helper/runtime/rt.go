@@ -1003,10 +1003,10 @@ func LockInvariant(m unsafe.Pointer, inv func() bool,
 	} else {
 		Assert(inv(), "the lock invariant holds where it is declared")
 	}
-	protect(d0, r0, uintptr(m)+1)
-	protect(d1, r1, uintptr(m)+1)
-	protect(d2, r2, uintptr(m)+1)
-	protect(d3, r3, uintptr(m)+1)
+	protect(d0, r0, syncOwner(m))
+	protect(d1, r1, syncOwner(m))
+	protect(d2, r2, syncOwner(m))
+	protect(d3, r3, syncOwner(m))
 	lockInvariants[lockInvariantCount] = lockInvariant{m, inv,
 		[4]unsafe.Pointer{d0, d1, d2, d3}, [4]uintptr{s0, s1, s2, s3},
 		[4]func(unsafe.Pointer){h0, h1, h2, h3}, [4]unsafe.Pointer{}, check}
@@ -1134,9 +1134,73 @@ var (
 
 func self() uintptr {
 	if ownerSelf == 0 {
-		ownerSelf = uintptr(unsafe.Pointer(new(byte)))
+		if Modular() {
+			// small identities (the owners are 8-bit fields of shadow memory
+			// with --go-modular): the goroutines on a path are the main
+			// goroutine and the forks on it
+			ownerSelf = nextSelf
+			nextSelf += 2
+		} else {
+			ownerSelf = uintptr(unsafe.Pointer(new(byte)))
+		}
 	}
 	return ownerSelf
+}
+
+// The next identity of a goroutine (with --go-modular), and the mutexes
+// and channels that own objects, whose owners are 2*i+33 for entry i
+// (with --go-modular; else their addresses plus one).
+var (
+	nextSelf    uintptr = 16
+	syncObjects [8]unsafe.Pointer
+	syncCount   int
+)
+
+// syncOwner is the owner value of mutex or channel x.
+func syncOwner(x unsafe.Pointer) uintptr {
+	if !Modular() {
+		return uintptr(x) + 1
+	}
+	if 0 < syncCount && syncObjects[0] == x {
+		return 33
+	}
+	if 1 < syncCount && syncObjects[1] == x {
+		return 35
+	}
+	if 2 < syncCount && syncObjects[2] == x {
+		return 37
+	}
+	if 3 < syncCount && syncObjects[3] == x {
+		return 39
+	}
+	if 4 < syncCount && syncObjects[4] == x {
+		return 41
+	}
+	if 5 < syncCount && syncObjects[5] == x {
+		return 43
+	}
+	if 6 < syncCount && syncObjects[6] == x {
+		return 45
+	}
+	if 7 < syncCount && syncObjects[7] == x {
+		return 47
+	}
+	if syncCount == len(syncObjects) {
+		Unsupported("objects owned by more than 8 mutexes and channels")
+	}
+	syncObjects[syncCount] = x
+	syncCount++
+	return uintptr(2*syncCount + 31)
+}
+
+// holdsOwner reports whether the goroutine holds the mutex of owner o
+// (odd).
+func holdsOwner(o uintptr) bool {
+	if !Modular() {
+		return holds(o - 1)
+	}
+	i := int(o-33) / 2
+	return o >= 33 && i < syncCount && holds(uintptr(syncObjects[i]))
 }
 
 func holds(m uintptr) bool {
@@ -1203,7 +1267,7 @@ func NondetOwner() uintptr { return 0 }
 func HavocOwner(p unsafe.Pointer) {
 	if p != nil && ownerAt(p) != self() {
 		o := NondetOwner()
-		Assume(o != 0 && o != self() && o != ownerSplit)
+		Assume(o != 0 && o != self() && o != ownerSplit && (!Modular() || o < 256))
 		setOwner(p, o)
 	}
 }
@@ -1215,7 +1279,7 @@ func HavocOwner(p unsafe.Pointer) {
 func HavocReceived(p unsafe.Pointer) {
 	if p != nil {
 		o := NondetOwner()
-		Assume(o != 0 && o != self() && o != ownerSplit)
+		Assume(o != 0 && o != self() && o != ownerSplit && (!Modular() || o < 256))
 		setOwner(p, o)
 	}
 }
@@ -1262,7 +1326,7 @@ func Freeze(p unsafe.Pointer) {
 func Give(p, m unsafe.Pointer) {
 	Assert(ownerAt(p) == self(),
 		"cprover.Give of an object that the goroutine does not own")
-	setOwner(p, uintptr(m)+1)
+	setOwner(p, syncOwner(m))
 }
 
 // GiveTo: the channel ch owns the object, which the goroutine owned and
@@ -1271,11 +1335,11 @@ func Give(p, m unsafe.Pointer) {
 func GiveTo(p, ch unsafe.Pointer) {
 	Assert(ownerAt(p) == self(),
 		"cprover.GiveTo of an object that the goroutine does not own")
-	setOwner(p, uintptr(ch)+1)
+	setOwner(p, syncOwner(ch))
 }
 
 func TakeFrom(p, ch unsafe.Pointer) {
-	Assert(ownerAt(p) == uintptr(ch)+1,
+	Assert(ownerAt(p) == syncOwner(ch),
 		"cprover.TakeFrom of an object that the channel does not own")
 	setOwner(p, self())
 }
@@ -1299,7 +1363,7 @@ func Acquire(p unsafe.Pointer) {
 func OwnedBy(p, m unsafe.Pointer) bool {
 	CheckAccess(nil, 0, false, 0) // converted, for go_ownership.cpp
 	OwnFresh(nil)
-	return ownerAt(p) == uintptr(m)+1
+	return ownerAt(p) == syncOwner(m)
 }
 
 // Owned reports whether the goroutine owns the object.
@@ -1327,7 +1391,7 @@ func Immutable(p unsafe.Pointer) {
 
 // Take: the goroutine, which holds m, takes the object from m.
 func Take(p, m unsafe.Pointer) {
-	Assert(ownerAt(p) == uintptr(m)+1 && holds(uintptr(m)),
+	Assert(ownerAt(p) == syncOwner(m) && holds(uintptr(m)),
 		"cprover.Take of an object that a mutex the goroutine holds does "+
 			"not own")
 	setOwner(p, self())
@@ -1355,7 +1419,7 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 		"access of a shared object without an owner (--go-modular)")
 	Assert(o == 0 || o&1 != 0 || o == ownerFrozen || o == ownerSplit ||
 		o == self(), "access of an object that another goroutine owns")
-	Assert(o&1 == 0 || holds(o-1),
+	Assert(o&1 == 0 || holdsOwner(o),
 		"access of an object that a channel, or a mutex the goroutine does "+
 			"not hold, owns")
 	Assert(o != ownerFrozen || !write,

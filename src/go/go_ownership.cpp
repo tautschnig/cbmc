@@ -33,6 +33,7 @@ Author: Kiro
 #include <util/pointer_offset_size.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
+#include <util/string_constant.h>
 
 #include <goto-programs/goto_model.h>
 
@@ -520,6 +521,45 @@ void go_ownership(goto_modelt &goto_model)
         ++it;
       }
     }
+  }
+  // With --go-modular, the owners are a field of shadow memory (see
+  // go_convertert::shadow_owner_address), which goto-symex declares from a
+  // call of __CPROVER_field_decl_global in a function that is never called.
+  if(goto_model.symbol_table.has_symbol("go::$modular"))
+  {
+    const irep_idt decl_id = CPROVER_PREFIX "field_decl_global";
+    code_typet decl_type{{}, empty_typet{}};
+    decl_type.make_ellipsis();
+    if(!goto_model.symbol_table.has_symbol(decl_id))
+    {
+      symbolt symbol{decl_id, decl_type, ID_C};
+      symbol.base_name = decl_id;
+      goto_model.symbol_table.add(symbol);
+    }
+    for(const char *builtin :
+        {CPROVER_PREFIX "get_field", CPROVER_PREFIX "set_field"})
+    {
+      if(goto_model.symbol_table.has_symbol(builtin))
+        goto_model.goto_functions.function_map[builtin];
+    }
+    goto_model.goto_functions.function_map[decl_id];
+    const string_constantt name{"owner"};
+    goto_programt body;
+    body.add(goto_programt::make_function_call(code_function_callt{
+      symbol_exprt{decl_id, decl_type},
+      {typecast_exprt{
+         address_of_exprt{index_exprt{name, from_integer(0, c_index_type())}},
+         pointer_type(empty_typet{})},
+       from_integer(0, unsigned_char_type())}}));
+    body.add(goto_programt::make_end_function());
+    const irep_idt fields_id = "go::$owner_fields";
+    if(!goto_model.symbol_table.has_symbol(fields_id))
+    {
+      symbolt symbol{fields_id, code_typet{{}, empty_typet{}}, "go"};
+      symbol.base_name = "$owner_fields";
+      goto_model.symbol_table.add(symbol);
+    }
+    goto_model.goto_functions.function_map[fields_id].body.swap(body);
   }
   // With --go-modular, a goroutine owns the objects it allocates (in the
   // program and in the models, not in the runtime, whose rt.self
