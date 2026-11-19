@@ -617,23 +617,26 @@ void go_convertert::modular_recv(
     return;
   sent.add(code_frontend_assignt{value, any});
   sent.add(code_frontend_assignt{ok, true_exprt{}});
-  // The object a received pointer points to may have any owner but the
-  // goroutine (the sender may have given it to the channel).
-  if(element.id() == ID_pointer && uses_ownership())
-  {
-    sent.add(code_ifthenelset{
-      notequal_exprt{value, null_pointer_exprt{to_pointer_type(element)}},
-      code_expressiont{runtime_call("HavocReceived", {value}, location)}});
-  }
-  else if(is_go_slice(element) && uses_ownership())
-  {
-    // and the array of a received slice
-    const auto &components = to_struct_type(element).components();
-    const member_exprt data{value, components[0]};
-    sent.add(code_ifthenelset{
-      notequal_exprt{data, null_pointer_exprt{to_pointer_type(data.type())}},
-      code_expressiont{runtime_call("HavocReceived", {data}, location)}});
-  }
+  // The objects of the value (which the goroutine allocates here, at any
+  // depth) may have any owner but the goroutine: the sender may have kept
+  // them, or given them to the channel. (Their initialisation here, the
+  // value that the sender made, is no access of the goroutine.)
+  sent.visit_pre(
+    [](exprt &e)
+    {
+      if(
+        e.id() == ID_side_effect &&
+        to_side_effect_expr(e).get_statement() == ID_allocate)
+      {
+        e.set(ID_C_go_received, true);
+      }
+      else if(
+        e.id() == ID_code && to_code(e).get_statement() == ID_assign &&
+        !e.operands().empty())
+      {
+        e.operands().front().set(ID_C_go_runtime_access, true);
+      }
+    });
   if(go_type_convertert::chan_invariants)
     sent.add(code_assumet{chan_invariant_holds(chan, value, location)});
   if(!may_be_closed)

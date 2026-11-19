@@ -703,6 +703,7 @@ void go_ownership(goto_modelt &goto_model)
   if(goto_model.symbol_table.has_symbol("go::$modular"))
   {
     const symbolt &own_fresh = ns.lookup("go::cprover/rt.OwnFresh");
+    const symbolt &havoc_received = ns.lookup("go::cprover/rt.HavocReceived");
     for(auto &f : goto_model.goto_functions.function_map)
     {
       const std::string id = id2string(f.first);
@@ -728,8 +729,10 @@ void go_ownership(goto_modelt &goto_model)
         {
           continue;
         }
+        // (the objects of a received value: another goroutine's)
         code_function_callt call{
-          own_fresh.symbol_expr(),
+          rhs->get_bool(ID_C_go_received) ? havoc_received.symbol_expr()
+                                          : own_fresh.symbol_expr(),
           {typecast_exprt::conditional_cast(it->assign_lhs(), void_pointer)}};
         it = body.insert_after(
           it, goto_programt::make_function_call(call, it->source_location()));

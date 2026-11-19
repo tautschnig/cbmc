@@ -1430,8 +1430,11 @@ void go_convertert::convert_program_init()
          from_integer(0, signedbv_typet{64})},
         location),
       location));
-    body.add(expression_statement(
-      runtime_call("OwnFresh", {nil}, location), location));
+    for(const char *function : {"OwnFresh", "HavocReceived"})
+    {
+      body.add(expression_statement(
+        runtime_call(function, {nil}, location), location));
+    }
   }
   for(const auto &package : parse_tree.packages)
   {

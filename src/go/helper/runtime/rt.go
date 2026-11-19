@@ -1296,10 +1296,11 @@ func HavocOwner(p unsafe.Pointer) {
 	}
 }
 
-// HavocReceived: with --go-modular, the object of a pointer received from
-// a channel (the converter's arbitrary value, which the goroutine
-// allocated) has an arbitrary owner other than the goroutine: the sender
-// may have kept it, or given it to the channel.
+// HavocReceived: with --go-modular, an object of a value received from a
+// channel (the converter's arbitrary value, at any depth, which the
+// goroutine allocated; go_ownership.cpp calls it after the allocation) has
+// an arbitrary owner other than the goroutine: the sender may have kept
+// it, or given it to the channel.
 func HavocReceived(p unsafe.Pointer) {
 	if p != nil {
 		o := NondetOwner()

@@ -32,6 +32,10 @@ class symbol_table_baset;
 /// Name of the comment marking an access of the runtime's objects (such as
 /// a channel's header), which go_ownership.cpp does not check.
 #define ID_C_go_runtime_access "#go_runtime_access"
+/// Name of the comment marking an allocation of a value that a goroutine
+/// receives with --go-modular (the sender made it): go_ownership.cpp gives
+/// it an arbitrary owner other than the goroutine (rt.HavocReceived).
+#define ID_C_go_received "#go_received"
 /// Name of the comment marking the struct that represents a string.
 #define ID_C_go_string "#go_string"
 /// Name of the comment marking the struct that represents a slice.
