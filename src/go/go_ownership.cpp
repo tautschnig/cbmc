@@ -39,6 +39,8 @@ Author: Kiro
 
 #include "go_types.h"
 
+#include <cctype>
+#include <set>
 #include <unordered_set>
 #include <vector>
 
@@ -245,6 +247,10 @@ static void find_written(const exprt &lhs)
     written_after_init.insert(to_symbol_expr(*object).get_identifier());
 }
 
+/// Whether the package initialisers (or functions they call) start
+/// goroutines, which may then read variables that are not initialised yet.
+static bool initialisers_start_goroutines = false;
+
 /// Whether \p function initialises a package (or the program's statics).
 static bool is_initialiser(const irep_idt &function)
 {
@@ -276,7 +282,7 @@ static bool is_shared_symbol(const namespacet &ns, const symbol_exprt &symbol)
   // runs before the goroutines of the program (but those that the
   // initialisers start).
   return s->is_static_lifetime && !s->is_thread_local &&
-         written_after_init.count(id) != 0;
+         (initialisers_start_goroutines || written_after_init.count(id) != 0);
 }
 
 /// Whether \p expr is an lvalue in memory that other goroutines may
@@ -426,6 +432,48 @@ void go_ownership(goto_modelt &goto_model)
 
   address_taken.clear();
   written_after_init.clear();
+  initialisers_start_goroutines = false;
+  {
+    // the functions that the initialisers call, transitively: a go
+    // statement there starts a thread or (with --go-modular) calls a thunk
+    // $go<n>
+    std::vector<irep_idt> todo;
+    std::set<irep_idt> seen;
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      if(is_initialiser(f.first) && seen.insert(f.first).second)
+        todo.push_back(f.first);
+    }
+    while(!todo.empty() && !initialisers_start_goroutines)
+    {
+      const auto it = goto_model.goto_functions.function_map.find(todo.back());
+      todo.pop_back();
+      if(it == goto_model.goto_functions.function_map.end())
+        continue;
+      for(const auto &instruction : it->second.body.instructions)
+      {
+        if(instruction.is_start_thread())
+          initialisers_start_goroutines = true;
+        if(
+          !instruction.is_function_call() ||
+          instruction.call_function().id() != ID_symbol)
+        {
+          continue;
+        }
+        const std::string callee = id2string(
+          to_symbol_expr(instruction.call_function()).get_identifier());
+        const auto go = callee.rfind("$go");
+        if(
+          go != std::string::npos && go + 3 < callee.size() &&
+          isdigit(callee[go + 3]))
+        {
+          initialisers_start_goroutines = true;
+        }
+        if(seen.insert(callee).second)
+          todo.push_back(callee);
+      }
+    }
+  }
   regions.clear();
   if(goto_model.symbol_table.has_symbol("go::$regions"))
   {

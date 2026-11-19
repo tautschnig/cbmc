@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of a shared object without an owner \(--go-modular\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A package initialiser starts a goroutine: package variables that only
+the initialisers write are then not immutable (the goroutine may read
+limit before it is initialised).
