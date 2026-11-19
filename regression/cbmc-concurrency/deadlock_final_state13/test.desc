@@ -1,0 +1,15 @@
+CORE
+main.c
+
+^\[main\.assertion\.1\] line \d+ no error: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+blocked_until in an atomic section that writes shared objects
+--
+The writes of an atomic section that a path makes before leaving it are not
+those of another path that blocks in the section: symbolic execution keeps
+the writes of the section in the state, also once the path that made them
+ended.

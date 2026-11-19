@@ -20,6 +20,7 @@ Author: Michael Tautschnig
 #include <util/c_types.h>
 #include <util/exception_utils.h>
 #include <util/expr_util.h>
+#include <util/simplify_expr.h>
 #include <util/std_expr.h>
 
 #include "goto_symex.h"
@@ -66,9 +67,25 @@ void goto_symext::symex_blocked_until(
   // objects are ordered after all non-final events. In an atomic section,
   // that section is final, so that what it computes for the condition
   // (e.g., temporaries of a condition with side effects) is, too.
+  // (writes on other paths, which left the section before, as a panic
+  // does, are not of this one)
+  const auto writes_here = [&state]()
+  {
+    for(const auto &write : state.written_in_atomic_section)
+    {
+      for(const auto &guard : write.second)
+      {
+        exprt both = and_exprt{guard.as_expr(), state.guard.as_expr()};
+        simplify(both, namespacet{state.symbol_table});
+        if(!both.is_false())
+          return true;
+      }
+    }
+    return false;
+  };
   if(state.atomic_section_id == 0)
     symex_atomic_begin(state);
-  else if(!state.written_in_atomic_section.empty())
+  else if(writes_here())
   {
     throw incorrect_goto_program_exceptiont(
       "__CPROVER_blocked_until in an atomic section that writes shared "
