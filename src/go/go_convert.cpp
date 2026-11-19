@@ -4049,7 +4049,7 @@ exprt go_convertert::convert_call(const irept &call)
       location);
   }
 
-  if(callee == "cprover/rt.NondetOwner")
+  if(callee == "cprover/rt.NondetOwner" || callee == "cprover/rt.NondetBool")
     return side_effect_expr_nondett{expr_type(call), location};
 
   if(callee == "cprover/rt.Modular")

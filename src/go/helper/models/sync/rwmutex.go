@@ -29,7 +29,7 @@ func (rw *RWMutex) RLock() {
 func (rw *RWMutex) TryRLock() bool {
 	_ = *rw
 	rt.AtomicBegin()
-	ok := !rw.writer
+	ok := !rw.writer && !(rt.Modular() && rt.NondetBool())
 	if ok {
 		rw.readers++
 	}
@@ -63,7 +63,7 @@ func (rw *RWMutex) Lock() {
 func (rw *RWMutex) TryLock() bool {
 	_ = *rw
 	rt.AtomicBegin()
-	ok := !rw.writer && rw.readers == 0
+	ok := !rw.writer && rw.readers == 0 && !(rt.Modular() && rt.NondetBool())
 	if ok {
 		rw.writer = true
 	}

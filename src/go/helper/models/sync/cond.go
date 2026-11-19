@@ -41,8 +41,12 @@ func (c *Cond) Wait() {
 	c.wait++
 	rt.AtomicEnd()
 	c.L.Unlock()
-	rt.AtomicBeginWhen(t < c.notify)
-	rt.AtomicEnd()
+	// With --go-modular, other goroutines may signal: Wait returns (after
+	// Unlock and Lock, and so with the lock invariant).
+	if !rt.Modular() {
+		rt.AtomicBeginWhen(t < c.notify)
+		rt.AtomicEnd()
+	}
 	c.L.Lock()
 }
 

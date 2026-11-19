@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-no-deadlock-check --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.consumer\.assertion\.1\] .* reachable after Wait: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, other goroutines may signal: Cond.Wait returns (after
+Unlock and Lock).

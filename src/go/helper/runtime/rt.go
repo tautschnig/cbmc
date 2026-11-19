@@ -1258,8 +1258,10 @@ func LockTransfers(m unsafe.Pointer, t0, t1, t2, t3 unsafe.Pointer) {
 	Unsupported("cprover.LockTransfers of a mutex without a lock invariant")
 }
 
-// NondetOwner is an arbitrary owner (the converter replaces the call).
+// NondetOwner is an arbitrary owner, and NondetBool an arbitrary Boolean
+// (the converter replaces the calls).
 func NondetOwner() uintptr { return 0 }
+func NondetBool() bool     { return false }
 
 // HavocOwner: with --go-modular, an object that the goroutine does not own
 // gets an arbitrary owner other than the goroutine (also for the objects

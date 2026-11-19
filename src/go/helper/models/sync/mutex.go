@@ -44,7 +44,8 @@ func (m *Mutex) Lock() {
 func (m *Mutex) TryLock() bool {
 	_ = *m
 	rt.AtomicBegin()
-	ok := !m.locked
+	// (with --go-modular, another goroutine may hold m)
+	ok := !m.locked && !(rt.Modular() && rt.NondetBool())
 	if ok {
 		m.locked = true
 		rt.LockAcquired(unsafe.Pointer(m))

@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.consumer\.assertion\.1\] .* a producer filled the buffer: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, len(ch) is any number up to the capacity: other
+goroutines send.

@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.worker\.assertion\.1\] .* TryLock failed \(another goroutine holds mu\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, another goroutine may hold the mutex: TryLock may
+fail.

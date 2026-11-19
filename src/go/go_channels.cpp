@@ -633,6 +633,24 @@ exprt go_convertert::chan_len(
   code_blockt prefix;
   const exprt c = evaluate_once(chan, location, prefix);
   const exprt cap = field(c, "cap");
+  if(!is_cap && modular)
+  {
+    // With --go-modular, the other goroutines send and receive: any number
+    // of queued elements up to the capacity.
+    const symbol_exprt length = new_temporary(type, location, prefix);
+    prefix.add(
+      code_frontend_assignt{length, side_effect_expr_nondett{type, location}});
+    const exprt bound = if_exprt{
+      equal_exprt{c, null_pointer_exprt{to_pointer_type(c.type())}},
+      from_integer(0, type),
+      typecast_exprt::conditional_cast(cap, type)};
+    code_assumet range{and_exprt{
+      binary_relation_exprt{length, ID_ge, from_integer(0, type)},
+      binary_relation_exprt{length, ID_le, bound}}};
+    range.add_source_location() = location;
+    prefix.add(std::move(range));
+    return with_prefix(length, prefix, location);
+  }
   if(!is_cap && data_race_check)
   {
     // The length observes the channel's state without synchronising
