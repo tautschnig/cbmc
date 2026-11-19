@@ -1114,6 +1114,7 @@ const (
 	ownerInFlight = 1 // released (cprover.Release), as given to mutex nil
 	ownerSplit    = 2
 	ownerFrozen   = 4 // cprover.Freeze
+	ownerAtomic   = 6 // cprover.Atomic: accessed with sync/atomic only
 )
 
 // The owners of the regions of split objects, per object in a ghost array
@@ -1419,6 +1420,68 @@ func Immutable(p unsafe.Pointer) {
 	}
 }
 
+// Atomic: the variable that p points to (of size bytes; region r of its
+// object, or the whole object if r is negative), which the goroutine owns
+// or nobody owns, is only accessed atomically from now on.
+func Atomic(p unsafe.Pointer, size uintptr, r int) {
+	if p == nil {
+		return
+	}
+	o := ownerAt(p)
+	if Modular() && r > 0 {
+		if q := PartOwner(p); q != 0 {
+			o = q
+		}
+	}
+	Assert(o == 0 || o == self() || o == ownerAtomic,
+		"cprover.Atomic of a variable that another goroutine or a mutex owns")
+	protect(p, size, r, ownerAtomic)
+}
+
+// AtomicAccess: with --go-modular, a function of sync/atomic accesses the
+// size bytes that p points to (a write if write is true). On a variable
+// of cprover.Atomic, they have the value that other goroutines may have
+// stored; one that the goroutine owns (or a mutex it holds) is an
+// ordinary access, as is a read of a frozen one.
+func AtomicAccess(p unsafe.Pointer, size uintptr, write bool) {
+	if p == nil || !Modular() {
+		return
+	}
+	o := GetOwner(p)
+	if q := PartOwner(p); q != 0 {
+		o = q
+	}
+	if o == ownerAtomic {
+		HavocSlice(p, size)
+		return
+	}
+	checkExclusive(o, write)
+}
+
+// AtomicPointerAccess: AtomicAccess for an unsafe.Pointer variable, whose
+// arbitrary values would point to objects of any type.
+func AtomicPointerAccess(p unsafe.Pointer, write bool) {
+	if p == nil || !Modular() {
+		return
+	}
+	o := GetOwner(p)
+	if q := PartOwner(p); q != 0 {
+		o = q
+	}
+	if o == ownerAtomic {
+		Unsupported("the functions of sync/atomic on unsafe.Pointer " +
+			"variables of cprover.Atomic with --go-modular")
+	}
+	checkExclusive(o, write)
+}
+
+func checkExclusive(o uintptr, write bool) {
+	Assert(o == self() || o&1 != 0 && holdsOwner(o) ||
+		o == ownerFrozen && !write,
+		"atomic access of a variable that is not cprover.Atomic and that "+
+			"the goroutine does not own")
+}
+
 // Publish: with --go-modular, the object that p points to, which the
 // goroutine stores in an atomic.Pointer, is frozen (other goroutines that
 // load it read it, and none writes it); Published: the object of a
@@ -1484,7 +1547,10 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 	Assert(o != 0 || !Modular(),
 		"access of a shared object without an owner (--go-modular)")
 	Assert(o == 0 || o&1 != 0 || o == ownerFrozen || o == ownerSplit ||
-		o == self(), "access of an object that another goroutine owns")
+		o == ownerAtomic || o == self(),
+		"access of an object that another goroutine owns")
+	Assert(o != ownerAtomic, "access other than with sync/atomic of a "+
+		"variable that goroutines access atomically (cprover.Atomic)")
 	Assert(o&1 == 0 || holdsOwner(o),
 		"access of an object that a channel, or a mutex the goroutine does "+
 			"not hold, owns")

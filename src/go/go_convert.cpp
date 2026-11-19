@@ -3518,6 +3518,35 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover.Atomic")
+  {
+    // rt.Atomic(p, size, region): a variable, or a field (a part, as for
+    // the lock invariants)
+    exprt pointer = convert_expr(args.front());
+    if(pointer.is_nil())
+      return true;
+    const auto size =
+      pointer.type().id() == ID_pointer
+        ? size_of_expr(to_pointer_type(pointer.type()).base_type(), ns)
+        : std::optional<exprt>{};
+    if(!size.has_value())
+    {
+      unsupported(
+        args.front(),
+        "an argument of cprover.Atomic that is not a pointer with a size");
+      return true;
+    }
+    dest.add(expression_statement(
+      runtime_call(
+        "Atomic",
+        {pointer,
+         typecast_exprt::conditional_cast(*size, size_type()),
+         from_integer(lock_invariant_region(args.front()), signedbv_typet{64})},
+        location),
+      location));
+    return true;
+  }
+
   if(
     callee == "cprover.Own" || callee == "cprover.Share" ||
     callee == "cprover.Freeze" || callee == "cprover.Give" ||
@@ -4023,13 +4052,10 @@ exprt go_convertert::convert_call(const irept &call)
 
   if(modular && id2string(location.get_file()).rfind("cprover/", 0) != 0)
   {
-    // With --go-modular, the functions of sync/atomic on the program's
-    // variables (not those of the models, such as os.File's) would need
-    // the values that other goroutines may write, while the goroutine may
-    // also access the variables otherwise. The methods of the atomic
-    // types give them (they only access their values atomically), but
-    // those of Value (whose arbitrary values would have to have the type
-    // of the values stored).
+    // With --go-modular, an arbitrary value of an atomic.Value would
+    // have to have the type of the values stored. (The other atomic types
+    // and the functions of sync/atomic give the values that other
+    // goroutines may store, see the models and cprover.Atomic.)
     const irept *f = &skip_instantiation(fun);
     const bool is_method =
       f->id() == "SelectorExpr" && f->find("_sel").get("kind") == "method";
@@ -4037,13 +4063,10 @@ exprt go_convertert::convert_call(const irept &call)
       is_method ? parse_tree.object(f->find("_sel").get("obj")).get("pkg")
                 : object.get("pkg");
     if(
-      (pkg == "sync/atomic" || pkg == "cprover/std/sync/atomic") &&
-      (!is_method || receiver_type_name(go_field(*f, "X")) == "Value"))
+      (pkg == "sync/atomic" || pkg == "cprover/std/sync/atomic") && is_method &&
+      receiver_type_name(go_field(*f, "X")) == "Value")
     {
-      unsupported(
-        call,
-        is_method ? "sync/atomic.Value with --go-modular"
-                  : "the functions of sync/atomic with --go-modular");
+      unsupported(call, "sync/atomic.Value with --go-modular");
       return nil_exprt{};
     }
   }
@@ -4533,6 +4556,7 @@ bool go_convertert::uses_ownership() const
        "cprover.Own",
        "cprover.Share",
        "cprover.Freeze",
+       "cprover.Atomic",
        "cprover.Give",
        "cprover.Take",
        "cprover.Release",

@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access other than with sync/atomic of a variable that goroutines access atomically \(cprover\.Atomic\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, an access other than with sync/atomic of a variable
+of cprover.Atomic is reported.

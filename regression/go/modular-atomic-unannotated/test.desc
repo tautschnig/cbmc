@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.checkExclusive\.concurrency\.\d+\] .* atomic access of a variable that is not cprover\.Atomic and that the goroutine does not own: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, the functions of sync/atomic on a variable that is
+not cprover.Atomic (nor the goroutine's) are reported: other goroutines
+may access it otherwise. (--go-infer infers cprover.Atomic.)

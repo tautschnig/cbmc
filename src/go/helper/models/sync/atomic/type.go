@@ -29,23 +29,23 @@ func (x *Bool) shared() {
 // Load atomically loads and returns the value stored in x.
 func (x *Bool) Load() bool {
 	x.shared()
-	return LoadUint32(&x.v) != 0
+	return loadUint32(&x.v) != 0
 }
 
 // Store atomically stores val into x.
-func (x *Bool) Store(val bool) { StoreUint32(&x.v, b32(val)) }
+func (x *Bool) Store(val bool) { storeUint32(&x.v, b32(val)) }
 
 // Swap atomically stores new into x and returns the previous value.
 func (x *Bool) Swap(new bool) (old bool) {
 	x.shared()
-	return SwapUint32(&x.v, b32(new)) != 0
+	return swapUint32(&x.v, b32(new)) != 0
 }
 
 // CompareAndSwap executes the compare-and-swap operation for the boolean
 // value x.
 func (x *Bool) CompareAndSwap(old, new bool) (swapped bool) {
 	x.shared()
-	return CompareAndSwapUint32(&x.v, b32(old), b32(new))
+	return compareAndSwapUint32(&x.v, b32(old), b32(new))
 }
 
 // b32 returns a uint32 0 or 1 representing b.
@@ -138,42 +138,42 @@ func (x *Int32) shared() {
 // Load atomically loads and returns the value stored in x.
 func (x *Int32) Load() int32 {
 	x.shared()
-	return LoadInt32(&x.v)
+	return loadInt32(&x.v)
 }
 
 // Store atomically stores val into x.
-func (x *Int32) Store(val int32) { StoreInt32(&x.v, val) }
+func (x *Int32) Store(val int32) { storeInt32(&x.v, val) }
 
 // Swap atomically stores new into x and returns the previous value.
 func (x *Int32) Swap(new int32) (old int32) {
 	x.shared()
-	return SwapInt32(&x.v, new)
+	return swapInt32(&x.v, new)
 }
 
 // CompareAndSwap executes the compare-and-swap operation for x.
 func (x *Int32) CompareAndSwap(old, new int32) (swapped bool) {
 	x.shared()
-	return CompareAndSwapInt32(&x.v, old, new)
+	return compareAndSwapInt32(&x.v, old, new)
 }
 
 // Add atomically adds delta to x and returns the new value.
 func (x *Int32) Add(delta int32) (new int32) {
 	x.shared()
-	return AddInt32(&x.v, delta)
+	return addInt32(&x.v, delta)
 }
 
 // And atomically performs a bitwise AND operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Int32) And(mask int32) (old int32) {
 	x.shared()
-	return AndInt32(&x.v, mask)
+	return andInt32(&x.v, mask)
 }
 
 // Or atomically performs a bitwise OR operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Int32) Or(mask int32) (old int32) {
 	x.shared()
-	return OrInt32(&x.v, mask)
+	return orInt32(&x.v, mask)
 }
 
 // An Int64 is an atomic int64. The zero value is zero.
@@ -192,42 +192,42 @@ func (x *Int64) shared() {
 // Load atomically loads and returns the value stored in x.
 func (x *Int64) Load() int64 {
 	x.shared()
-	return LoadInt64(&x.v)
+	return loadInt64(&x.v)
 }
 
 // Store atomically stores val into x.
-func (x *Int64) Store(val int64) { StoreInt64(&x.v, val) }
+func (x *Int64) Store(val int64) { storeInt64(&x.v, val) }
 
 // Swap atomically stores new into x and returns the previous value.
 func (x *Int64) Swap(new int64) (old int64) {
 	x.shared()
-	return SwapInt64(&x.v, new)
+	return swapInt64(&x.v, new)
 }
 
 // CompareAndSwap executes the compare-and-swap operation for x.
 func (x *Int64) CompareAndSwap(old, new int64) (swapped bool) {
 	x.shared()
-	return CompareAndSwapInt64(&x.v, old, new)
+	return compareAndSwapInt64(&x.v, old, new)
 }
 
 // Add atomically adds delta to x and returns the new value.
 func (x *Int64) Add(delta int64) (new int64) {
 	x.shared()
-	return AddInt64(&x.v, delta)
+	return addInt64(&x.v, delta)
 }
 
 // And atomically performs a bitwise AND operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Int64) And(mask int64) (old int64) {
 	x.shared()
-	return AndInt64(&x.v, mask)
+	return andInt64(&x.v, mask)
 }
 
 // Or atomically performs a bitwise OR operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Int64) Or(mask int64) (old int64) {
 	x.shared()
-	return OrInt64(&x.v, mask)
+	return orInt64(&x.v, mask)
 }
 
 // An Uint32 is an atomic uint32. The zero value is zero.
@@ -246,42 +246,42 @@ func (x *Uint32) shared() {
 // Load atomically loads and returns the value stored in x.
 func (x *Uint32) Load() uint32 {
 	x.shared()
-	return LoadUint32(&x.v)
+	return loadUint32(&x.v)
 }
 
 // Store atomically stores val into x.
-func (x *Uint32) Store(val uint32) { StoreUint32(&x.v, val) }
+func (x *Uint32) Store(val uint32) { storeUint32(&x.v, val) }
 
 // Swap atomically stores new into x and returns the previous value.
 func (x *Uint32) Swap(new uint32) (old uint32) {
 	x.shared()
-	return SwapUint32(&x.v, new)
+	return swapUint32(&x.v, new)
 }
 
 // CompareAndSwap executes the compare-and-swap operation for x.
 func (x *Uint32) CompareAndSwap(old, new uint32) (swapped bool) {
 	x.shared()
-	return CompareAndSwapUint32(&x.v, old, new)
+	return compareAndSwapUint32(&x.v, old, new)
 }
 
 // Add atomically adds delta to x and returns the new value.
 func (x *Uint32) Add(delta uint32) (new uint32) {
 	x.shared()
-	return AddUint32(&x.v, delta)
+	return addUint32(&x.v, delta)
 }
 
 // And atomically performs a bitwise AND operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Uint32) And(mask uint32) (old uint32) {
 	x.shared()
-	return AndUint32(&x.v, mask)
+	return andUint32(&x.v, mask)
 }
 
 // Or atomically performs a bitwise OR operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Uint32) Or(mask uint32) (old uint32) {
 	x.shared()
-	return OrUint32(&x.v, mask)
+	return orUint32(&x.v, mask)
 }
 
 // An Uint64 is an atomic uint64. The zero value is zero.
@@ -300,42 +300,42 @@ func (x *Uint64) shared() {
 // Load atomically loads and returns the value stored in x.
 func (x *Uint64) Load() uint64 {
 	x.shared()
-	return LoadUint64(&x.v)
+	return loadUint64(&x.v)
 }
 
 // Store atomically stores val into x.
-func (x *Uint64) Store(val uint64) { StoreUint64(&x.v, val) }
+func (x *Uint64) Store(val uint64) { storeUint64(&x.v, val) }
 
 // Swap atomically stores new into x and returns the previous value.
 func (x *Uint64) Swap(new uint64) (old uint64) {
 	x.shared()
-	return SwapUint64(&x.v, new)
+	return swapUint64(&x.v, new)
 }
 
 // CompareAndSwap executes the compare-and-swap operation for x.
 func (x *Uint64) CompareAndSwap(old, new uint64) (swapped bool) {
 	x.shared()
-	return CompareAndSwapUint64(&x.v, old, new)
+	return compareAndSwapUint64(&x.v, old, new)
 }
 
 // Add atomically adds delta to x and returns the new value.
 func (x *Uint64) Add(delta uint64) (new uint64) {
 	x.shared()
-	return AddUint64(&x.v, delta)
+	return addUint64(&x.v, delta)
 }
 
 // And atomically performs a bitwise AND operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Uint64) And(mask uint64) (old uint64) {
 	x.shared()
-	return AndUint64(&x.v, mask)
+	return andUint64(&x.v, mask)
 }
 
 // Or atomically performs a bitwise OR operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Uint64) Or(mask uint64) (old uint64) {
 	x.shared()
-	return OrUint64(&x.v, mask)
+	return orUint64(&x.v, mask)
 }
 
 // An Uintptr is an atomic uintptr. The zero value is zero.
@@ -354,40 +354,40 @@ func (x *Uintptr) shared() {
 // Load atomically loads and returns the value stored in x.
 func (x *Uintptr) Load() uintptr {
 	x.shared()
-	return LoadUintptr(&x.v)
+	return loadUintptr(&x.v)
 }
 
 // Store atomically stores val into x.
-func (x *Uintptr) Store(val uintptr) { StoreUintptr(&x.v, val) }
+func (x *Uintptr) Store(val uintptr) { storeUintptr(&x.v, val) }
 
 // Swap atomically stores new into x and returns the previous value.
 func (x *Uintptr) Swap(new uintptr) (old uintptr) {
 	x.shared()
-	return SwapUintptr(&x.v, new)
+	return swapUintptr(&x.v, new)
 }
 
 // CompareAndSwap executes the compare-and-swap operation for x.
 func (x *Uintptr) CompareAndSwap(old, new uintptr) (swapped bool) {
 	x.shared()
-	return CompareAndSwapUintptr(&x.v, old, new)
+	return compareAndSwapUintptr(&x.v, old, new)
 }
 
 // Add atomically adds delta to x and returns the new value.
 func (x *Uintptr) Add(delta uintptr) (new uintptr) {
 	x.shared()
-	return AddUintptr(&x.v, delta)
+	return addUintptr(&x.v, delta)
 }
 
 // And atomically performs a bitwise AND operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Uintptr) And(mask uintptr) (old uintptr) {
 	x.shared()
-	return AndUintptr(&x.v, mask)
+	return andUintptr(&x.v, mask)
 }
 
 // Or atomically performs a bitwise OR operation on x using the bitmask
 // provided as mask and returns the old value.
 func (x *Uintptr) Or(mask uintptr) (old uintptr) {
 	x.shared()
-	return OrUintptr(&x.v, mask)
+	return orUintptr(&x.v, mask)
 }

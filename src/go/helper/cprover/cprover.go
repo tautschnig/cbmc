@@ -112,6 +112,15 @@ func Take(p, m any) {}
 // toolchain, it has no effect.
 func Freeze(p any) {}
 
+// Atomic(p): *p (a variable, or a field such as &x.f), which the
+// goroutine owns or nobody owns, is accessed with the functions of
+// sync/atomic only from now on: with --go-modular, each of them starts
+// from a value that other goroutines may have stored, and any other
+// access is reported. The functions of sync/atomic on a variable that the
+// goroutine owns (or a mutex it holds) are ordinary accesses. When run
+// with the Go toolchain, it has no effect.
+func Atomic(p any) {}
+
 // ChanInvariant declares the invariant inv (a func(T) bool) of the values
 // sent on the channel ch (a chan T): CBMC checks it at each send, and,
 // with --go-modular (where the other goroutines do not run), a receive

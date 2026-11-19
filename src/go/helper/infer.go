@@ -32,6 +32,13 @@
 // object is published and at each Unlock; CBMC_GO_INFER_DROP names a file
 // of candidates to leave out, those that failed in a previous run, until
 // none fails.
+//
+// The variables accessed atomically: a package-level variable, a field
+// x.f of a struct type of the program, or a local variable, whose address
+// a function of sync/atomic takes (atomic.AddInt64(&x.f, 1)), is
+// cprover.Atomic (in an init function, in the publication function of the
+// struct type, and before the go statements that capture the local
+// variable). The mutexes do not protect them.
 package main
 
 import (
@@ -166,6 +173,93 @@ type inferrer struct {
 	globalHeld   map[*types.Var]map[*types.Var]int
 	globalWrites map[*types.Var]bool
 	globalComps  []*ast.BinaryExpr
+	// the variables that the functions of sync/atomic access: package
+	// level, fields (by struct type, in declaration order), and local
+	atomicGlobals map[*types.Var]bool
+	atomicFields  map[*types.Named][]*types.Var
+	atomicLocals  map[*types.Var]bool
+}
+
+// isAtomicFunc reports whether fn is a function of sync/atomic (not a
+// method of its types).
+func isAtomicFunc(fn *types.Func) bool {
+	if fn == nil || fn.Pkg() == nil || isMethod(fn) {
+		return false
+	}
+	path := fn.Pkg().Path()
+	return path == "sync/atomic" || path == "cprover/std/sync/atomic"
+}
+
+// atomics finds the variables whose address the functions of sync/atomic
+// take.
+func (in *inferrer) atomics() {
+	in.atomicGlobals = map[*types.Var]bool{}
+	in.atomicFields = map[*types.Named][]*types.Var{}
+	in.atomicLocals = map[*types.Var]bool{}
+	seenField := map[*types.Var]bool{}
+	for _, f := range in.files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			var id *ast.Ident
+			switch fun := ast.Unparen(call.Fun).(type) {
+			case *ast.Ident:
+				id = fun
+			case *ast.SelectorExpr:
+				id = fun.Sel
+			}
+			if id == nil {
+				return true
+			}
+			if fn, _ := in.info.Uses[id].(*types.Func); !isAtomicFunc(fn) {
+				return true
+			}
+			addr, ok := ast.Unparen(call.Args[0]).(*ast.UnaryExpr)
+			if !ok || addr.Op != token.AND {
+				return true
+			}
+			switch x := ast.Unparen(addr.X).(type) {
+			case *ast.Ident:
+				v, ok := in.info.Uses[x].(*types.Var)
+				if !ok {
+					return true
+				}
+				if isGlobal(v) {
+					in.atomicGlobals[v] = true
+				} else {
+					in.atomicLocals[v] = true
+				}
+			case *ast.SelectorExpr:
+				s := in.info.Selections[x]
+				if s == nil || s.Kind() != types.FieldVal || len(s.Index()) != 1 {
+					return true
+				}
+				named := derefNamed(s.Recv())
+				field := s.Obj().(*types.Var)
+				if named == nil || named.TypeParams().Len() > 0 || seenField[field] {
+					return true
+				}
+				seenField[field] = true
+				in.atomicFields[named] = append(in.atomicFields[named], field)
+			}
+			return true
+		})
+	}
+	for _, fields := range in.atomicFields {
+		sort.Slice(fields, func(i, j int) bool { return fields[i].Pos() < fields[j].Pos() })
+	}
+}
+
+// isAtomicField reports whether field f of n is accessed atomically.
+func (in *inferrer) isAtomicField(n *types.Named, f *types.Var) bool {
+	for _, a := range in.atomicFields[n] {
+		if a == f {
+			return true
+		}
+	}
+	return false
 }
 
 // isGlobal reports whether v is a package-level variable.
@@ -182,6 +276,7 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 		comparisons: map[*types.Named][]*ast.BinaryExpr{},
 		compVar:     map[*ast.BinaryExpr]types.Object{}, files: files}
 	var warnings []string
+	in.atomics()
 	// The struct types with mutexes, and the methods.
 	for _, f := range files {
 		for _, d := range f.Decls {
@@ -288,11 +383,16 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 			field := st.Field(i)
 			// read-only fields (after construction) are frozen instead
 			if lt.held[field][lt.mutex] > 0 && lt.writes[field] &&
-				!isMutex(field.Type()) {
+				!isMutex(field.Type()) && !in.isAtomicField(n, field) {
 				lt.protected = append(lt.protected, field)
 			}
 		}
 		if len(lt.protected) == 0 {
+			continue
+		}
+		if len(lt.protected)+len(in.atomicFields[n]) > 7 {
+			warnings = append(warnings, fmt.Sprintf("%s: more than 7 fields "+
+				"protected or atomic: not inferred", n.Obj().Name()))
 			continue
 		}
 		if len(lt.protected) > 4 {
@@ -310,7 +410,45 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 		in.publication(buf, lt, drop)
 		published[n] = true
 	}
+	// The struct types with atomic fields only (no protected fields): a
+	// publication function that makes them atomic and freezes the rest.
+	var atomicTypes []*types.Named
+	for n := range in.atomicFields {
+		if !published[n] {
+			atomicTypes = append(atomicTypes, n)
+		}
+	}
+	sort.Slice(atomicTypes, func(i, j int) bool {
+		return atomicTypes[i].Obj().Pos() < atomicTypes[j].Obj().Pos()
+	})
+	for _, n := range atomicTypes {
+		if len(in.atomicFields[n]) > 7 {
+			warnings = append(warnings, fmt.Sprintf("%s: more than 7 atomic "+
+				"fields: not inferred", n.Obj().Name()))
+			continue
+		}
+		name := n.Obj().Name()
+		buf := in.source(sources, n.Obj().Pkg())
+		fmt.Fprintf(buf, "\n// CbmcPublish%s publishes *p (inferred by cbmc-go-helper -infer).\n", name)
+		fmt.Fprintf(buf, "func CbmcPublish%s(p *%s) {\n\tif !cprover.Owned(p) {\n\t\treturn\n\t}\n", name, name)
+		for _, f := range in.atomicFields[n] {
+			fmt.Fprintf(buf, "\tcprover.Atomic(&p.%s)\n", f.Name())
+		}
+		fmt.Fprintf(buf, "\tcprover.Freeze(p)\n}\n")
+		published[n] = true
+	}
 	in.globals(sources, drop)
+	// The package-level variables accessed atomically.
+	var atomicGlobals []*types.Var
+	for v := range in.atomicGlobals {
+		atomicGlobals = append(atomicGlobals, v)
+	}
+	sort.Slice(atomicGlobals, func(i, j int) bool { return atomicGlobals[i].Pos() < atomicGlobals[j].Pos() })
+	for _, v := range atomicGlobals {
+		buf := in.source(sources, v.Pkg())
+		fmt.Fprintf(buf, "\n// %s is accessed atomically (inferred by cbmc-go-helper -infer).\n", v.Name())
+		fmt.Fprintf(buf, "func init() {\n\tcprover.Atomic(&%s)\n}\n", v.Name())
+	}
 	for path, buf := range sources {
 		dir, err := os.MkdirTemp("", "cbmc-infer-")
 		if err != nil {
@@ -330,6 +468,7 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 			}
 			edit := inferEdit{File: fset.Position(f.Pos()).Filename,
 				Offset: fset.Position(g.Pos()).Offset}
+			seenAtomic := map[*types.Var]bool{}
 			add := func(e ast.Expr, t types.Type) {
 				nt := derefNamed(t)
 				if nt == nil || !published[nt] {
@@ -351,9 +490,24 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 					add(sel.X, tv.Type)
 				}
 			}
+			// the local variables accessed atomically that the goroutine
+			// gets (&n, or captured)
+			atomicLocal := func(v *types.Var) {
+				if v != nil && in.atomicLocals[v] && !seenAtomic[v] {
+					seenAtomic[v] = true
+					edit.Before = append(edit.Before,
+						"cprover.Atomic(&"+v.Name()+")")
+				}
+			}
 			for _, a := range call.Args {
 				if tv, ok := info.Types[a]; ok && pure(a) {
 					add(a, tv.Type)
+				}
+				if u, ok := ast.Unparen(a).(*ast.UnaryExpr); ok && u.Op == token.AND {
+					if id, ok := ast.Unparen(u.X).(*ast.Ident); ok {
+						v, _ := info.Uses[id].(*types.Var)
+						atomicLocal(v)
+					}
 				}
 			}
 			if lit, ok := call.Fun.(*ast.FuncLit); ok {
@@ -370,10 +524,11 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 					}
 					seen[v] = true
 					add(ast.NewIdent(id.Name), v.Type())
+					atomicLocal(v)
 					return true
 				})
 			}
-			if len(edit.Calls) > 0 {
+			if len(edit.Calls) > 0 || len(edit.Before) > 0 {
 				result.Edits = append(result.Edits, edit)
 			}
 			return true
@@ -382,6 +537,17 @@ func inferAnnotations(fset *token.FileSet, info *types.Info,
 	result.Edits = append(result.Edits, in.channels()...)
 	result.Edits = mergeEdits(result.Edits)
 	return result, warnings
+}
+
+// source is the generated source of package pkg.
+func (in *inferrer) source(sources map[string]*bytes.Buffer, pkg *types.Package) *bytes.Buffer {
+	buf := sources[pkg.Path()]
+	if buf == nil {
+		buf = &bytes.Buffer{}
+		fmt.Fprintf(buf, "package %s\n\nimport \"cprover\"\n", pkg.Name())
+		sources[pkg.Path()] = buf
+	}
+	return buf
 }
 
 // mergeEdits merges the edits of the same statement.
@@ -1142,7 +1308,7 @@ func (in *inferrer) globals(sources map[string]*bytes.Buffer, drop map[string]bo
 	protected := map[*types.Var][]*types.Var{}
 	var mutexes []*types.Var
 	for v, held := range in.globalHeld {
-		if !in.globalWrites[v] {
+		if !in.globalWrites[v] || in.atomicGlobals[v] {
 			continue
 		}
 		var best *types.Var
@@ -1349,7 +1515,11 @@ func (in *inferrer) publication(buf *bytes.Buffer, lt *lockedType, drop map[stri
 	for _, f := range lt.protected {
 		fmt.Fprintf(buf, ", &p.%s", f.Name())
 	}
-	fmt.Fprintf(buf, ")\n\tcprover.Freeze(p)\n}\n")
+	fmt.Fprintf(buf, ")\n")
+	for _, f := range in.atomicFields[lt.named] {
+		fmt.Fprintf(buf, "\tcprover.Atomic(&p.%s)\n", f.Name())
+	}
+	fmt.Fprintf(buf, "\tcprover.Freeze(p)\n}\n")
 }
 
 // renameVar renders e with variable v as p, if e is a field path of v

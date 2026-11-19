@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.worker\.assertion\.1\] .* only one increment: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+access .*: FAILURE$
+--
+With --go-modular, a variable of cprover.Atomic has, at each function of
+sync/atomic, the value that other goroutines may have stored.
