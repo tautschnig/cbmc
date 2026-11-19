@@ -262,28 +262,47 @@ void go_convertert::convert_havoc_globals()
   state = function_statet{};
   state.function_id = "go::$havoc_globals";
   code_blockt body;
+  // the variables with references assigned so far, by type: a later one
+  // of the same type may refer to the same objects
+  std::map<typet, std::vector<symbol_exprt>> with_references;
   for(const irep_idt &id : program_package_vars)
   {
     const symbolt &symbol = ns.lookup(id);
-    // An arbitrary value of a type with references is one of a shape (see
-    // nondet_value: new objects, not shared), not any value: such
-    // variables keep their values, which the check then covers only.
-    if(contains_reference(symbol.type, ns, false))
+    std::set<irep_idt> visited;
+    if(!nondet_supported(symbol.type, visited))
     {
       log.warning().source_location = symbol.location;
       log.warning() << "Go front-end: --enforce-contract checks the contract "
                        "only with the value after initialisation of "
                     << symbol.display_name()
-                    << ", which has references (pointers, slices, maps, ...)"
+                    << ", of a type without arbitrary values (functions, "
+                       "channels, unsafe.Pointer)"
                     << messaget::eom;
       continue;
     }
+    // An arbitrary value of a type with references is one of a shape (see
+    // nondet_value: new objects), or the value of another variable of the
+    // type: two variables may share objects (not objects reached through
+    // them, which stay distinct).
     const exprt value = nondet_value(symbol.type, symbol.location, body);
     if(dropped(value))
       continue;
     code_frontend_assignt assign{symbol.symbol_expr(), value};
     assign.add_source_location() = symbol.location;
     body.add(std::move(assign));
+    if(contains_reference(symbol.type, ns, false))
+    {
+      auto &same_type = with_references[symbol.type];
+      for(const auto &other : same_type)
+      {
+        code_frontend_assignt alias{symbol.symbol_expr(), other};
+        alias.add_source_location() = symbol.location;
+        body.add(code_ifthenelset{
+          side_effect_expr_nondett{bool_typet{}, symbol.location},
+          std::move(alias)});
+      }
+      same_type.push_back(symbol.symbol_expr());
+    }
   }
   end_generated_function(body, empty_typet{});
   declare_generated(symbol_table, "go::$havoc_globals", {}, empty_typet{});

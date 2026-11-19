@@ -1,0 +1,13 @@
+CORE
+main.go
+--enforce-contract go::main.reset
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.reset\.postcondition\.\d+\] line 15 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --enforce-contract, package variables with references get arbitrary
+values too: current and backup may refer to the same account (as some
+caller may make them), and then reset changes backup's balance.
