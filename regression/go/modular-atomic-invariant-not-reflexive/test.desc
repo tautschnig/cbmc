@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.AtomicInvariant\.concurrency\.\d+\] .* the atomic invariant is reflexive and transitive: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A two-state invariant must be reflexive and transitive (a goroutine may
+see no change, or several).

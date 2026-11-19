@@ -3484,6 +3484,9 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover.AtomicInvariant")
+    return convert_atomic_invariant(call, dest);
+
   if(callee == "cprover.LockInvariantCheck")
   {
     // rt.LockInvariantCheck(m, check)
@@ -4879,6 +4882,182 @@ const std::set<irep_idt> &go_convertert::allocation_variables()
   return allocation_only;
 }
 
+bool go_convertert::convert_atomic_invariant(
+  const irept &call,
+  code_blockt &dest)
+{
+  // rt.AtomicInvariant(p, inv, check, havoc, reflexive): see rt.go. The
+  // variable is *p, or the field v of an atomic type (sync/atomic.Int64
+  // and so on, whose value is its integer, or bool for Bool).
+  const source_locationt location = location_of(call);
+  const auto &args = go_list(call, "Args");
+  exprt pointer = convert_expr(args[0]);
+  exprt inv = convert_expr(args[1]);
+  if(pointer.is_nil() || inv.is_nil())
+    return true;
+  const typet &inv_type = go_follow(ns, inv.type());
+  if(pointer.type().id() != ID_pointer || !is_func_value(inv_type))
+  {
+    unsupported(call, "cprover.AtomicInvariant of a pointer and a function");
+    return true;
+  }
+  const code_typet &inv_code = to_code_type(
+    to_pointer_type(to_struct_type(inv_type).components()[0].type())
+      .base_type());
+  if(inv_code.parameters().size() != 3)
+  {
+    unsupported(call, "cprover.AtomicInvariant of a func(old, new V) bool");
+    return true;
+  }
+  const typet value_type = inv_code.parameters()[1].type();
+  pointer = evaluate_once(pointer, location, dest);
+  // the storage: the variable, or the field v of an atomic type
+  exprt storage = dereference_exprt{pointer};
+  const typet &object =
+    go_follow(ns, to_pointer_type(pointer.type()).base_type());
+  const std::string atomic_type = id2string(receiver_type_name(args[0]));
+  if(
+    (atomic_type == "Bool" || atomic_type == "Int32" ||
+     atomic_type == "Int64" || atomic_type == "Uint32" ||
+     atomic_type == "Uint64" || atomic_type == "Uintptr") &&
+    object.id() == ID_struct && to_struct_type(object).has_component("v"))
+  {
+    storage = member_exprt{storage, to_struct_type(object).get_component("v")};
+  }
+  storage.set(ID_C_go_runtime_access, true);
+  const typet storage_type = storage.type();
+  const exprt address = typecast_exprt::conditional_cast(
+    address_of_exprt{storage}, pointer_type(empty_typet{}));
+  inv = evaluate_once(inv, location, dest);
+
+  // inv(a, b) through its function value
+  const auto call_inv = [&](const exprt &f, const exprt &a, const exprt &b)
+  {
+    const auto &components =
+      to_struct_type(go_follow(ns, f.type())).components();
+    return typecast_exprt::conditional_cast(
+      side_effect_expr_function_callt{
+        dereference_exprt{member_exprt{f, components[0]}},
+        {member_exprt{f, components[1]},
+         typecast_exprt::conditional_cast(a, value_type),
+         typecast_exprt::conditional_cast(b, value_type)},
+        inv_code.return_type(),
+        location},
+      bool_typet{});
+  };
+
+  // reflexive and transitive, for arbitrary values
+  exprt reflexive;
+  {
+    const exprt a =
+      evaluate_once(nondet_value(value_type, location, dest), location, dest);
+    const exprt b =
+      evaluate_once(nondet_value(value_type, location, dest), location, dest);
+    const exprt c =
+      evaluate_once(nondet_value(value_type, location, dest), location, dest);
+    const exprt aa = evaluate_once(call_inv(inv, a, a), location, dest);
+    const exprt ab = evaluate_once(call_inv(inv, a, b), location, dest);
+    const exprt bc = evaluate_once(call_inv(inv, b, c), location, dest);
+    const exprt ac = evaluate_once(call_inv(inv, a, c), location, dest);
+    reflexive = and_exprt{aa, or_exprt{not_exprt{ab}, not_exprt{bc}, ac}};
+  }
+
+  // the generated functions, per storage and value type
+  const code_typet &rt_type =
+    to_code_type(ns.lookup("go::cprover/rt.AtomicInvariant").type);
+  const typet &any_type = rt_type.parameters()[1].type();
+  const std::string suffix = std::to_string(go_type_id(inv.type())) + "$" +
+                             std::to_string(go_type_id(storage_type));
+  const auto generated =
+    [&](
+      const std::string &kind,
+      const typet &func_type,
+      const typet &result,
+      const std::function<void(const std::vector<exprt> &, code_blockt &)>
+        &fill)
+  {
+    const auto &components = to_struct_type(func_type).components();
+    const code_typet &code =
+      to_code_type(to_pointer_type(components[0].type()).base_type());
+    const irep_idt id = "go::$atomic_invariant_" + kind + suffix;
+    if(!symbol_table.has_symbol(id))
+    {
+      std::vector<typet> parameters;
+      for(const auto &p : code.parameters())
+        parameters.push_back(p.type());
+      declare_generated(symbol_table, id, parameters, result);
+      const std::vector<exprt> params = parameter_symbols(ns.lookup(id));
+      function_statet outer = std::move(state);
+      state = function_statet{};
+      state.function_id = id;
+      code_blockt body;
+      fill(params, body);
+      end_generated_function(body, result);
+      symbol_table.get_writeable_ref(id).value = std::move(body);
+      state = std::move(outer);
+    }
+    const symbolt &function = ns.lookup(id);
+    return struct_exprt{
+      {typecast_exprt::conditional_cast(
+         address_of_exprt{function.symbol_expr()}, components[0].type()),
+       null_pointer_exprt{to_pointer_type(components[1].type())}},
+      func_type};
+  };
+  const pointer_typet storage_pointer{
+    storage_type, config.ansi_c.pointer_width};
+  const exprt check = generated(
+    "check",
+    rt_type.parameters()[2].type(),
+    to_code_type(
+      to_pointer_type(
+        to_struct_type(rt_type.parameters()[2].type()).components()[0].type())
+        .base_type())
+      .return_type(),
+    [&](const std::vector<exprt> &params, code_blockt &body)
+    {
+      // params: $env, inv, old, new
+      const exprt f = unbox(params[1], inv.type());
+      exprt old_value =
+        dereference_exprt{typecast_exprt{params[2], storage_pointer}};
+      exprt new_value =
+        dereference_exprt{typecast_exprt{params[3], storage_pointer}};
+      old_value.set(ID_C_go_runtime_access, true);
+      new_value.set(ID_C_go_runtime_access, true);
+      body.add(code_frontend_returnt{typecast_exprt::conditional_cast(
+        call_inv(f, old_value, new_value),
+        to_code_type(ns.lookup(state.function_id).type).return_type())});
+    });
+  const exprt havoc = generated(
+    "havoc",
+    rt_type.parameters()[3].type(),
+    empty_typet{},
+    [&](const std::vector<exprt> &params, code_blockt &body)
+    {
+      // params: $env, inv, p
+      const exprt f = unbox(params[1], inv.type());
+      exprt current =
+        dereference_exprt{typecast_exprt{params[2], storage_pointer}};
+      current.set(ID_C_go_runtime_access, true);
+      const symbol_exprt value = new_temporary(storage_type, location, body);
+      body.add(code_frontend_assignt{
+        value, side_effect_expr_nondett{storage_type, location}});
+      body.add(code_assumet{call_inv(f, current, value)});
+      body.add(code_frontend_assignt{current, value});
+    });
+  dest.add(expression_statement(
+    runtime_call(
+      "AtomicInvariant",
+      {address,
+       typecast_exprt::conditional_cast(box(inv, location), any_type),
+       check,
+       havoc,
+       typecast_exprt::conditional_cast(
+         reflexive, rt_type.parameters()[4].type())},
+      location),
+    location));
+  return true;
+}
+
 void go_convertert::finish_atomic_values()
 {
   // go::$atomic_value_shared: nil, or an arbitrary value (whose objects
@@ -5087,6 +5266,7 @@ bool go_convertert::uses_ownership() const
   for(const char *f :
       {"cprover.LockInvariant",
        "cprover.LockInvariantCheck",
+       "cprover.AtomicInvariant",
        "cprover.LockTransfers",
        "cprover.Own",
        "cprover.Share",

@@ -23,7 +23,15 @@ import (
 // value.
 func SwapInt32(addr *int32, new int32) (old int32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return swapInt32(addr, new)
+	var prev int32
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = swapInt32(addr, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func swapInt32(addr *int32, new int32) (old int32) {
@@ -39,7 +47,15 @@ func swapInt32(addr *int32, new int32) (old int32) {
 // value.
 func CompareAndSwapInt32(addr *int32, old, new int32) (swapped bool) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return compareAndSwapInt32(addr, old, new)
+	var prev int32
+	if rt.Modular() {
+		prev = *addr
+	}
+	swapped = compareAndSwapInt32(addr, old, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func compareAndSwapInt32(addr *int32, old, new int32) (swapped bool) {
@@ -56,7 +72,15 @@ func compareAndSwapInt32(addr *int32, old, new int32) (swapped bool) {
 // AddInt32 atomically adds delta to *addr and returns the new value.
 func AddInt32(addr *int32, delta int32) (new int32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return addInt32(addr, delta)
+	var prev int32
+	if rt.Modular() {
+		prev = *addr
+	}
+	new = addInt32(addr, delta)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func addInt32(addr *int32, delta int32) (new int32) {
@@ -72,7 +96,15 @@ func addInt32(addr *int32, delta int32) (new int32) {
 // bitmask provided as mask and returns the old value.
 func AndInt32(addr *int32, mask int32) (old int32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return andInt32(addr, mask)
+	var prev int32
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = andInt32(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func andInt32(addr *int32, mask int32) (old int32) {
@@ -88,7 +120,15 @@ func andInt32(addr *int32, mask int32) (old int32) {
 // bitmask provided as mask and returns the old value.
 func OrInt32(addr *int32, mask int32) (old int32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return orInt32(addr, mask)
+	var prev int32
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = orInt32(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func orInt32(addr *int32, mask int32) (old int32) {
@@ -117,7 +157,14 @@ func loadInt32(addr *int32) (val int32) {
 // StoreInt32 atomically stores val into *addr.
 func StoreInt32(addr *int32, val int32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
+	var prev int32
+	if rt.Modular() {
+		prev = *addr
+	}
 	storeInt32(addr, val)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
 }
 
 func storeInt32(addr *int32, val int32) {
@@ -131,7 +178,15 @@ func storeInt32(addr *int32, val int32) {
 // value.
 func SwapInt64(addr *int64, new int64) (old int64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return swapInt64(addr, new)
+	var prev int64
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = swapInt64(addr, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func swapInt64(addr *int64, new int64) (old int64) {
@@ -147,7 +202,15 @@ func swapInt64(addr *int64, new int64) (old int64) {
 // value.
 func CompareAndSwapInt64(addr *int64, old, new int64) (swapped bool) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return compareAndSwapInt64(addr, old, new)
+	var prev int64
+	if rt.Modular() {
+		prev = *addr
+	}
+	swapped = compareAndSwapInt64(addr, old, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func compareAndSwapInt64(addr *int64, old, new int64) (swapped bool) {
@@ -164,7 +227,15 @@ func compareAndSwapInt64(addr *int64, old, new int64) (swapped bool) {
 // AddInt64 atomically adds delta to *addr and returns the new value.
 func AddInt64(addr *int64, delta int64) (new int64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return addInt64(addr, delta)
+	var prev int64
+	if rt.Modular() {
+		prev = *addr
+	}
+	new = addInt64(addr, delta)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func addInt64(addr *int64, delta int64) (new int64) {
@@ -180,7 +251,15 @@ func addInt64(addr *int64, delta int64) (new int64) {
 // bitmask provided as mask and returns the old value.
 func AndInt64(addr *int64, mask int64) (old int64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return andInt64(addr, mask)
+	var prev int64
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = andInt64(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func andInt64(addr *int64, mask int64) (old int64) {
@@ -196,7 +275,15 @@ func andInt64(addr *int64, mask int64) (old int64) {
 // bitmask provided as mask and returns the old value.
 func OrInt64(addr *int64, mask int64) (old int64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return orInt64(addr, mask)
+	var prev int64
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = orInt64(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func orInt64(addr *int64, mask int64) (old int64) {
@@ -225,7 +312,14 @@ func loadInt64(addr *int64) (val int64) {
 // StoreInt64 atomically stores val into *addr.
 func StoreInt64(addr *int64, val int64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
+	var prev int64
+	if rt.Modular() {
+		prev = *addr
+	}
 	storeInt64(addr, val)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
 }
 
 func storeInt64(addr *int64, val int64) {
@@ -239,7 +333,15 @@ func storeInt64(addr *int64, val int64) {
 // value.
 func SwapUint32(addr *uint32, new uint32) (old uint32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return swapUint32(addr, new)
+	var prev uint32
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = swapUint32(addr, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func swapUint32(addr *uint32, new uint32) (old uint32) {
@@ -255,7 +357,15 @@ func swapUint32(addr *uint32, new uint32) (old uint32) {
 // value.
 func CompareAndSwapUint32(addr *uint32, old, new uint32) (swapped bool) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return compareAndSwapUint32(addr, old, new)
+	var prev uint32
+	if rt.Modular() {
+		prev = *addr
+	}
+	swapped = compareAndSwapUint32(addr, old, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func compareAndSwapUint32(addr *uint32, old, new uint32) (swapped bool) {
@@ -272,7 +382,15 @@ func compareAndSwapUint32(addr *uint32, old, new uint32) (swapped bool) {
 // AddUint32 atomically adds delta to *addr and returns the new value.
 func AddUint32(addr *uint32, delta uint32) (new uint32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return addUint32(addr, delta)
+	var prev uint32
+	if rt.Modular() {
+		prev = *addr
+	}
+	new = addUint32(addr, delta)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func addUint32(addr *uint32, delta uint32) (new uint32) {
@@ -288,7 +406,15 @@ func addUint32(addr *uint32, delta uint32) (new uint32) {
 // bitmask provided as mask and returns the old value.
 func AndUint32(addr *uint32, mask uint32) (old uint32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return andUint32(addr, mask)
+	var prev uint32
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = andUint32(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func andUint32(addr *uint32, mask uint32) (old uint32) {
@@ -304,7 +430,15 @@ func andUint32(addr *uint32, mask uint32) (old uint32) {
 // bitmask provided as mask and returns the old value.
 func OrUint32(addr *uint32, mask uint32) (old uint32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return orUint32(addr, mask)
+	var prev uint32
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = orUint32(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func orUint32(addr *uint32, mask uint32) (old uint32) {
@@ -333,7 +467,14 @@ func loadUint32(addr *uint32) (val uint32) {
 // StoreUint32 atomically stores val into *addr.
 func StoreUint32(addr *uint32, val uint32) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
+	var prev uint32
+	if rt.Modular() {
+		prev = *addr
+	}
 	storeUint32(addr, val)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
 }
 
 func storeUint32(addr *uint32, val uint32) {
@@ -347,7 +488,15 @@ func storeUint32(addr *uint32, val uint32) {
 // value.
 func SwapUint64(addr *uint64, new uint64) (old uint64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return swapUint64(addr, new)
+	var prev uint64
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = swapUint64(addr, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func swapUint64(addr *uint64, new uint64) (old uint64) {
@@ -363,7 +512,15 @@ func swapUint64(addr *uint64, new uint64) (old uint64) {
 // value.
 func CompareAndSwapUint64(addr *uint64, old, new uint64) (swapped bool) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return compareAndSwapUint64(addr, old, new)
+	var prev uint64
+	if rt.Modular() {
+		prev = *addr
+	}
+	swapped = compareAndSwapUint64(addr, old, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func compareAndSwapUint64(addr *uint64, old, new uint64) (swapped bool) {
@@ -380,7 +537,15 @@ func compareAndSwapUint64(addr *uint64, old, new uint64) (swapped bool) {
 // AddUint64 atomically adds delta to *addr and returns the new value.
 func AddUint64(addr *uint64, delta uint64) (new uint64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return addUint64(addr, delta)
+	var prev uint64
+	if rt.Modular() {
+		prev = *addr
+	}
+	new = addUint64(addr, delta)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func addUint64(addr *uint64, delta uint64) (new uint64) {
@@ -396,7 +561,15 @@ func addUint64(addr *uint64, delta uint64) (new uint64) {
 // bitmask provided as mask and returns the old value.
 func AndUint64(addr *uint64, mask uint64) (old uint64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return andUint64(addr, mask)
+	var prev uint64
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = andUint64(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func andUint64(addr *uint64, mask uint64) (old uint64) {
@@ -412,7 +585,15 @@ func andUint64(addr *uint64, mask uint64) (old uint64) {
 // bitmask provided as mask and returns the old value.
 func OrUint64(addr *uint64, mask uint64) (old uint64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return orUint64(addr, mask)
+	var prev uint64
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = orUint64(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func orUint64(addr *uint64, mask uint64) (old uint64) {
@@ -441,7 +622,14 @@ func loadUint64(addr *uint64) (val uint64) {
 // StoreUint64 atomically stores val into *addr.
 func StoreUint64(addr *uint64, val uint64) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
+	var prev uint64
+	if rt.Modular() {
+		prev = *addr
+	}
 	storeUint64(addr, val)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
 }
 
 func storeUint64(addr *uint64, val uint64) {
@@ -455,7 +643,15 @@ func storeUint64(addr *uint64, val uint64) {
 // value.
 func SwapUintptr(addr *uintptr, new uintptr) (old uintptr) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return swapUintptr(addr, new)
+	var prev uintptr
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = swapUintptr(addr, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func swapUintptr(addr *uintptr, new uintptr) (old uintptr) {
@@ -471,7 +667,15 @@ func swapUintptr(addr *uintptr, new uintptr) (old uintptr) {
 // value.
 func CompareAndSwapUintptr(addr *uintptr, old, new uintptr) (swapped bool) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return compareAndSwapUintptr(addr, old, new)
+	var prev uintptr
+	if rt.Modular() {
+		prev = *addr
+	}
+	swapped = compareAndSwapUintptr(addr, old, new)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func compareAndSwapUintptr(addr *uintptr, old, new uintptr) (swapped bool) {
@@ -488,7 +692,15 @@ func compareAndSwapUintptr(addr *uintptr, old, new uintptr) (swapped bool) {
 // AddUintptr atomically adds delta to *addr and returns the new value.
 func AddUintptr(addr *uintptr, delta uintptr) (new uintptr) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return addUintptr(addr, delta)
+	var prev uintptr
+	if rt.Modular() {
+		prev = *addr
+	}
+	new = addUintptr(addr, delta)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func addUintptr(addr *uintptr, delta uintptr) (new uintptr) {
@@ -504,7 +716,15 @@ func addUintptr(addr *uintptr, delta uintptr) (new uintptr) {
 // bitmask provided as mask and returns the old value.
 func AndUintptr(addr *uintptr, mask uintptr) (old uintptr) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return andUintptr(addr, mask)
+	var prev uintptr
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = andUintptr(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func andUintptr(addr *uintptr, mask uintptr) (old uintptr) {
@@ -520,7 +740,15 @@ func andUintptr(addr *uintptr, mask uintptr) (old uintptr) {
 // bitmask provided as mask and returns the old value.
 func OrUintptr(addr *uintptr, mask uintptr) (old uintptr) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
-	return orUintptr(addr, mask)
+	var prev uintptr
+	if rt.Modular() {
+		prev = *addr
+	}
+	old = orUintptr(addr, mask)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
+	return
 }
 
 func orUintptr(addr *uintptr, mask uintptr) (old uintptr) {
@@ -549,7 +777,14 @@ func loadUintptr(addr *uintptr) (val uintptr) {
 // StoreUintptr atomically stores val into *addr.
 func StoreUintptr(addr *uintptr, val uintptr) {
 	rt.AtomicAccess(unsafe.Pointer(addr), unsafe.Sizeof(*addr), true)
+	var prev uintptr
+	if rt.Modular() {
+		prev = *addr
+	}
 	storeUintptr(addr, val)
+	if rt.Modular() {
+		rt.AtomicWritten(unsafe.Pointer(addr), unsafe.Pointer(&prev))
+	}
 }
 
 func storeUintptr(addr *uintptr, val uintptr) {

@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.AtomicWritten\.concurrency\.\d+\] .* the atomic invariant holds at a write: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Each atomic write checks the variable's two-state invariant: clearing
+the flag violates it.

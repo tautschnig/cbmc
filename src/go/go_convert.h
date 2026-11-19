@@ -1138,6 +1138,9 @@ private:
   std::set<irep_idt> allocation_only;
   bool allocation_variables_scanned = false;
   bool atomic_value_any = false;
+  /// cprover.AtomicInvariant(p, inv): rt.AtomicInvariant with the check
+  /// and havoc functions generated for inv's value type.
+  bool convert_atomic_invariant(const irept &call, code_blockt &dest);
   /// The body of go::$atomic_value_shared (rt.SharedValue).
   void finish_atomic_values();
   /// The function value (of type \p func_type, a func(unsafe.Pointer))

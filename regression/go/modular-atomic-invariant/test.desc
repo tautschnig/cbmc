@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, the two-state invariant of an atomic variable
+(cprover.AtomicInvariant) holds of what other goroutines may store: a
+flag that is set stays set.

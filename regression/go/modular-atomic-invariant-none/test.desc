@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.wait\.assertion\.1\] .* still done: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Without an invariant, each load may see anything that other goroutines
+stored.

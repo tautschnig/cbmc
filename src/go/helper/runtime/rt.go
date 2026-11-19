@@ -1585,6 +1585,87 @@ func AtomicDone(p unsafe.Pointer, size uintptr, r int) {
 	protect(p, size, r, self())
 }
 
+// The two-state invariants of atomic variables (cprover.AtomicInvariant):
+// the variable, the invariant (a func(old, new V) bool), and the
+// functions (that the converter generates for V) that report whether it
+// holds of the values that old and new point to, and that give the
+// variable a value that satisfies it from its current one.
+type atomicInvariant struct {
+	p     unsafe.Pointer
+	inv   any
+	check func(inv any, old, new unsafe.Pointer) bool
+	havoc func(inv any, p unsafe.Pointer)
+}
+
+var (
+	atomicInvariants     [8]atomicInvariant
+	atomicInvariantCount int
+)
+
+// AtomicInvariant registers inv for *p (the converter replaces
+// cprover.AtomicInvariant by it, with the functions for the value type
+// and the result of reflexive, the check that inv is reflexive and
+// transitive).
+func AtomicInvariant(p unsafe.Pointer, inv any,
+	check func(inv any, old, new unsafe.Pointer) bool,
+	havoc func(inv any, p unsafe.Pointer), reflexive bool) {
+	Assert(reflexive, "the atomic invariant is reflexive and transitive")
+	Assert(check(inv, p, p), "the atomic invariant holds where it is declared")
+	if atomicInvariantCount == len(atomicInvariants) {
+		Unsupported("more than 8 atomic invariants")
+	}
+	atomicInvariants[atomicInvariantCount] = atomicInvariant{p, inv, check, havoc}
+	atomicInvariantCount++
+}
+
+// atomicInvariantOf is the index of the invariant of p, or -1
+// (unrolled: a loop would need the program's unwinding bound).
+func atomicInvariantOf(p unsafe.Pointer) int {
+	if atomicInvariantCount == 0 {
+		return -1
+	}
+	a := &atomicInvariants
+	n := atomicInvariantCount
+	switch {
+	case 0 < n && a[0].p == p:
+		return 0
+	case 1 < n && a[1].p == p:
+		return 1
+	case 2 < n && a[2].p == p:
+		return 2
+	case 3 < n && a[3].p == p:
+		return 3
+	case 4 < n && a[4].p == p:
+		return 4
+	case 5 < n && a[5].p == p:
+		return 5
+	case 6 < n && a[6].p == p:
+		return 6
+	case 7 < n && a[7].p == p:
+		return 7
+	}
+	return -1
+}
+
+// AtomicHavoc: the value that other goroutines may have stored in *p (of
+// size bytes): within its invariant, if it has one.
+func AtomicHavoc(p unsafe.Pointer, size uintptr) {
+	if i := atomicInvariantOf(p); i >= 0 {
+		atomicInvariants[i].havoc(atomicInvariants[i].inv, p)
+	} else {
+		HavocSlice(p, size)
+	}
+}
+
+// AtomicWritten: an atomic write of *p, whose value was the one old points
+// to, satisfies its invariant.
+func AtomicWritten(p unsafe.Pointer, old unsafe.Pointer) {
+	if i := atomicInvariantOf(p); i >= 0 {
+		Assert(atomicInvariants[i].check(atomicInvariants[i].inv, old, p),
+			"the atomic invariant holds at a write")
+	}
+}
+
 // AtomicAccess: with --go-modular, a function of sync/atomic accesses the
 // size bytes that p points to (a write if write is true). On a variable
 // of cprover.Atomic, they have the value that other goroutines may have
@@ -1599,7 +1680,7 @@ func AtomicAccess(p unsafe.Pointer, size uintptr, write bool) {
 		o = q
 	}
 	if o == ownerAtomic {
-		HavocSlice(p, size)
+		AtomicHavoc(p, size)
 		return
 	}
 	checkExclusive(o, write)

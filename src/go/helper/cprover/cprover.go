@@ -129,6 +129,17 @@ func Freeze(p any) {}
 // with the Go toolchain, it has no effect.
 func Atomic(p any) {}
 
+// AtomicInvariant(p, inv): the atomic variable *p (accessed with the
+// functions of sync/atomic, or of an atomic type such as atomic.Int64,
+// whose value is then the integer, or bool for atomic.Bool), with inv a
+// func(old, new V) bool for its value type V, changes only as
+// inv(old, new) allows, which must be reflexive and transitive (such as old <= new for
+// a counter that only grows): each atomic write asserts it, and, with
+// --go-modular, a value that other goroutines may have stored satisfies
+// it from the value that the goroutine saw last. When run with the Go
+// toolchain, it has no effect.
+func AtomicInvariant(p any, inv any) {}
+
 // AtomicDone(p): the goroutines that accessed *p (of Atomic) are done (it
 // waited for them): *p is the goroutine's again, with the value that they
 // stored. When run with the Go toolchain, it has no effect.
