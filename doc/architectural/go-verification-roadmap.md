@@ -865,8 +865,8 @@ unsound (B3.7). By effort, with the counts where they apply:
 | Finding | Fix | Effort | Files |
 |---|---|---|---|
 | P6 `sync/atomic` | (done, `31cb52205e`, then step 4) reject with `--go-modular`; then loads arbitrary, read-modify-write atomic | S, then M | 40 / 171 |
-| P11 `copy`, `clear` | (done for `copy`, `cba0446e5a`) check `ARRAY_COPY`/`ARRAY_REPLACE` (whole ranges) | S | 290 / 438 (copy) |
-| P11b, P25 models, `reflect` | check the objects that pointer and slice arguments reach at calls of models, as writes | M | |
+| P11 `copy`, `clear` | (done, `cba0446e5a`; `clear` of a slice is a copy) check `ARRAY_COPY`/`ARRAY_REPLACE` (whole ranges) | S | 290 / 438 (copy) |
+| P11b, P25 models, `reflect` | (done, `e5a0e0a4ec`) check the objects that pointer and slice arguments reach at calls of models, as writes | M | |
 | P14 `len(ch)` | (done, `292530f91b`) arbitrary in `[0, cap(ch)]` | S | |
 | P10 `TryLock` | (done, `292530f91b`) fails nondeterministically | S | 1 / 4 |
 | P13 `Cond.Wait` | (done, `292530f91b`) as `Unlock` then `Lock` | S | |
@@ -875,13 +875,13 @@ unsound (B3.7). By effort, with the counts where they apply:
 | P8 regions of two structs in one allocation | (done, `42e0ccfb98`) per-byte owners (B3.8) | M | |
 | P23, P24 objects reachable from received values | (done, `321df0fb40`) arbitrary owners for all that the arbitrary value allocates | M | |
 | P27 invariants that read unprotected state | check the reads of invariants against protected or frozen objects | M | |
-| `sync.RWMutex` (new) | lock invariants and inference with shared read access | M | 27 / 32 |
+| `sync.RWMutex` (new) | (done, `0f75f3dccd`) lock invariants and inference with shared read access | M | 27 / 32 |
 
 Result of the S fixes: the reproducers P6, P10, P11, P13, P13b, P14,
 P15 and P30 now fail verification as they should. `copy` checks the
 bytes read and written as one access each (`rt.CheckAccess`); `clear`
-remains. Still unsound: P11b, P25 and P27, and programs that use
-`clear` or `RWMutex` (P8, P23 and P24 are fixed, see the table).
+remains. Still unsound: P27 (P8, P11b, P23, P24, P25, `clear` and
+`RWMutex` are fixed, see the table and step 4 below).
 
 **Atomics (step 4).** Typed atomics (`atomic.Int64`, `Bool`, ...) and
 the functions on integers are about equally common: 17 and 18 files of
@@ -911,6 +911,24 @@ statements that capture them or get their address). Remaining: `Value`
 (rejected), the functions on `unsafe.Pointer` variables of
 `cprover.Atomic` (unsupported), and a plain read of an atomic variable
 after `WaitGroup.Wait` is reported (as B3.10).
+
+**The standard library and `RWMutex` (step 4).** Result: at each call
+of the program to a function or method of the standard library (not of
+`sync`), the objects of its pointer and slice arguments and a pointer
+receiver are checked (`e5a0e0a4ec`), as written, or as read when passed
+as interface values (to be formatted), except to `reflect`,
+`encoding/...` and the `Scan` functions. This fixes P11b and P25; a
+frozen object passed to a function that only reads it through a pointer
+or slice parameter (such as `bytes.Equal`) is a false positive. Whether
+code is the program's is now decided by the function's package, as the
+packages converted from their source have files under GOROOT. `clear`
+of a slice was already checked (it is a copy), and of a map through the
+map's field. `RWMutex` (`0f75f3dccd`): `Lock` and `Unlock` are those of
+a `Mutex` for lock invariants and ownership; `RLock` gives read access
+to the protected objects, with the invariant assumed, and a write with
+the read lock only is reported; the inference treats `RLock` as `Lock`.
+A Houdini round on gobreaker takes 30 s instead of 26 s with one
+goroutine (the checks of the calls of the standard library).
 
 
 **B3.12 Houdini in cbmc (M).** A round on gobreaker is 0.4 s of the
