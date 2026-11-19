@@ -936,8 +936,12 @@ std::vector<std::pair<exprt, exprt>> get_shadow_dereference_candidates(
     }
     else
     {
-      // Value is of other (bitvector) type, so aggregate with max
-      value = compute_max_over_bytes(shadow_dereference.value, field_type, ns);
+      // Value is of other (bitvector) type, so aggregate with max (of the
+      // type of lhs, as for bool, so that the values of the candidates
+      // have one type)
+      value = typecast_exprt::conditional_cast(
+        compute_max_over_bytes(shadow_dereference.value, field_type, ns),
+        lhs_type);
     }
 
     const exprt base_cond = get_matched_base_cond(
