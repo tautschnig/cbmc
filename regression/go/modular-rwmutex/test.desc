@@ -1,0 +1,11 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, a lock invariant of a sync.RWMutex holds after RLock
+(readers may read the protected fields) and is checked at Unlock.

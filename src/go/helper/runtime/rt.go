@@ -1052,6 +1052,46 @@ func LockAcquired(m unsafe.Pointer) {
 	case ownerHeld[3]:
 		ownerHeld[3] = uintptr(m)
 	}
+	assumeInvariants(m)
+}
+
+// ReadLockAcquired, after RWMutex.RLock: the goroutine holds m for
+// reading (it may read the objects that m protects, not write them), and
+// they have arbitrary values that satisfy the invariant (which writers
+// check at Unlock; readers do not change them, so RUnlock checks
+// nothing).
+func ReadLockAcquired(m unsafe.Pointer) {
+	switch uintptr(0) {
+	case ownerReadHeld[0]:
+		ownerReadHeld[0] = uintptr(m)
+	case ownerReadHeld[1]:
+		ownerReadHeld[1] = uintptr(m)
+	case ownerReadHeld[2]:
+		ownerReadHeld[2] = uintptr(m)
+	case ownerReadHeld[3]:
+		ownerReadHeld[3] = uintptr(m)
+	}
+	assumeInvariants(m)
+}
+
+// ReadLockReleased, in the atomic section of RUnlock.
+func ReadLockReleased(m unsafe.Pointer) {
+	switch uintptr(m) {
+	case ownerReadHeld[0]:
+		ownerReadHeld[0] = 0
+	case ownerReadHeld[1]:
+		ownerReadHeld[1] = 0
+	case ownerReadHeld[2]:
+		ownerReadHeld[2] = 0
+	case ownerReadHeld[3]:
+		ownerReadHeld[3] = 0
+	}
+}
+
+// assumeInvariants: the objects that m protects have arbitrary values
+// that satisfy its invariants (with --go-modular; else the values that
+// the goroutines wrote, which satisfy them).
+func assumeInvariants(m unsafe.Pointer) {
 	for i := 0; i < lockInvariantCount; i++ {
 		if lockInvariants[i].m == m {
 			d := &lockInvariants[i].data
@@ -1151,8 +1191,9 @@ func ownerAt(p unsafe.Pointer) uintptr {
 // and the mutexes it holds: thread-local (the front-end declares them so,
 // and resets them when a goroutine starts).
 var (
-	ownerSelf uintptr
-	ownerHeld [4]uintptr
+	ownerSelf     uintptr
+	ownerHeld     [4]uintptr
+	ownerReadHeld [4]uintptr // RWMutex.RLock
 )
 
 func self() uintptr {
@@ -1224,6 +1265,27 @@ func holdsOwner(o uintptr) bool {
 	}
 	i := int(o-33) / 2
 	return o >= 33 && i < syncCount && holds(uintptr(syncObjects[i]))
+}
+
+// readHoldsOwner reports whether the goroutine holds the RWMutex of owner
+// o (odd) for reading.
+func readHoldsOwner(o uintptr) bool {
+	// (constant without RLock, so that symbolic execution drops the rest)
+	if ownerReadHeld[0]|ownerReadHeld[1]|ownerReadHeld[2]|ownerReadHeld[3] == 0 {
+		return false
+	}
+	var m uintptr
+	if !Modular() {
+		m = o - 1
+	} else {
+		i := int(o-33) / 2
+		if o < 33 || i >= syncCount {
+			return false
+		}
+		m = uintptr(syncObjects[i])
+	}
+	return m != 0 && (ownerReadHeld[0] == m || ownerReadHeld[1] == m ||
+		ownerReadHeld[2] == m || ownerReadHeld[3] == m)
 }
 
 func holds(m uintptr) bool {
@@ -1551,9 +1613,12 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 		"access of an object that another goroutine owns")
 	Assert(o != ownerAtomic, "access other than with sync/atomic of a "+
 		"variable that goroutines access atomically (cprover.Atomic)")
-	Assert(o&1 == 0 || holdsOwner(o),
+	held := o&1 == 0 || holdsOwner(o)
+	Assert(held || readHoldsOwner(o),
 		"access of an object that a channel, or a mutex the goroutine does "+
 			"not hold, owns")
+	Assert(held || !write, "write of an object that a sync.RWMutex "+
+		"protects, with its read lock only (RLock)")
 	Assert(o != ownerFrozen || !write,
 		"write of a frozen object (cprover.Freeze)")
 	Assert(!split || r != regionSpan,

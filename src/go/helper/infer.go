@@ -13,8 +13,8 @@
 //
 // Which fields a mutex protects (a lockset analysis, as in Eraser or
 // RacerD): a field f of a struct type T with a field mu of type
-// sync.Mutex is protected by mu if an access x.f happens while x.mu is
-// held. The locks held are tracked through the statements of each
+// sync.Mutex (or sync.RWMutex, whose RLock counts as Lock) is protected
+// by mu if an access x.f happens while x.mu is held. The locks held are tracked through the statements of each
 // function (Lock adds x.mu, Unlock removes it, a deferred Unlock keeps it
 // until the function returns, branches intersect), and from the calls of
 // a method to its receiver (the locks held at all of its calls). The
@@ -92,7 +92,7 @@ type inferCall struct {
 // A struct type with a mutex, and what is inferred about it.
 type lockedType struct {
 	named   *types.Named
-	mutexes []*types.Var // its fields of type sync.Mutex
+	mutexes []*types.Var // its fields of type sync.Mutex or sync.RWMutex
 	// accesses of its fields, not during construction: per field, the
 	// number with each mutex held, and whether some access writes
 	held   map[*types.Var]map[*types.Var]int
@@ -108,7 +108,9 @@ func isMutex(t types.Type) bool {
 		return false
 	}
 	path := n.Obj().Pkg().Path()
-	return n.Obj().Name() == "Mutex" && (path == "sync" || path == modelPrefix+"sync")
+	name := n.Obj().Name()
+	return (name == "Mutex" || name == "RWMutex") &&
+		(path == "sync" || path == modelPrefix+"sync")
 }
 
 func derefNamed(t types.Type) *types.Named {
@@ -905,7 +907,11 @@ func (in *inferrer) mutexOp(e ast.Expr) (lockKey, string, bool) {
 		return lockKey{}, "", false
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || (sel.Sel.Name != "Lock" && sel.Sel.Name != "Unlock") {
+	if !ok {
+		return lockKey{}, "", false
+	}
+	op, ok := lockOps[sel.Sel.Name]
+	if !ok {
 		return lockKey{}, "", false
 	}
 	inner, ok := ast.Unparen(sel.X).(*ast.SelectorExpr)
@@ -921,8 +927,14 @@ func (in *inferrer) mutexOp(e ast.Expr) (lockKey, string, bool) {
 	if v == nil || !ok || !isMutex(field.Type()) {
 		return lockKey{}, "", false
 	}
-	return lockKey{v, field}, sel.Sel.Name, true
+	return lockKey{v, field}, op, true
 }
+
+// The operations of mutexes for the lockset analysis: the read lock of a
+// RWMutex protects as its lock (a write with the read lock only is
+// reported by the ownership checks).
+var lockOps = map[string]string{"Lock": "Lock", "Unlock": "Unlock",
+	"RLock": "Lock", "RUnlock": "Unlock"}
 
 // globalMutexOp returns the mutex and the operation of mu.Lock() or
 // mu.Unlock() for a package-level mutex mu.
@@ -932,7 +944,11 @@ func (in *inferrer) globalMutexOp(e ast.Expr) (*types.Var, string, bool) {
 		return nil, "", false
 	}
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || (sel.Sel.Name != "Lock" && sel.Sel.Name != "Unlock") {
+	if !ok {
+		return nil, "", false
+	}
+	op, ok := lockOps[sel.Sel.Name]
+	if !ok {
 		return nil, "", false
 	}
 	x, ok := ast.Unparen(sel.X).(*ast.Ident)
@@ -943,7 +959,7 @@ func (in *inferrer) globalMutexOp(e ast.Expr) (*types.Var, string, bool) {
 	if !ok || !isGlobal(v) || !isMutex(v.Type()) {
 		return nil, "", false
 	}
-	return v, sel.Sel.Name, true
+	return v, op, true
 }
 
 func (in *inferrer) block(list []ast.Stmt, locks lockSet, fs *funcState) lockSet {

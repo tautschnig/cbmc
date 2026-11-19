@@ -888,7 +888,9 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
   if(uses_ownership())
   {
     for(const char *id :
-        {"go::cprover/rt.ownerSelf", "go::cprover/rt.ownerHeld"})
+        {"go::cprover/rt.ownerSelf",
+         "go::cprover/rt.ownerHeld",
+         "go::cprover/rt.ownerReadHeld"})
     {
       const symbolt &state = ns.lookup(id);
       assign(state.symbol_expr(), state.value);

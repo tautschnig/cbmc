@@ -375,7 +375,8 @@ void go_convertert::declare_package_var(
   // The state of ownership in package rt is the goroutine's (see rt.go).
   if(
     symbol.name == "go::cprover/rt.ownerSelf" ||
-    symbol.name == "go::cprover/rt.ownerHeld")
+    symbol.name == "go::cprover/rt.ownerHeld" ||
+    symbol.name == "go::cprover/rt.ownerReadHeld")
   {
     symbol.is_thread_local = true;
   }

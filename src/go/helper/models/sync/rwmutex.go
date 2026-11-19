@@ -4,11 +4,16 @@
 // Changes for CBMC's Go front-end: the state is a writer flag and a reader
 // count that atomic sections update; blocking assumes that the lock is
 // available. A pending writer does not block new readers (which only
-// removes executions in which they wait for it).
+// removes executions in which they wait for it). For lock invariants and
+// ownership, Lock and Unlock are those of a Mutex, and RLock and RUnlock
+// give read access (rt.ReadLockAcquired).
 
 package sync
 
-import "cprover/rt"
+import (
+	"cprover/rt"
+	"unsafe"
+)
 
 // A RWMutex is a reader/writer mutual exclusion lock. The zero value is an
 // unlocked mutex.
@@ -23,6 +28,7 @@ func (rw *RWMutex) RLock() {
 	rt.AtomicBeginWhen(!rw.writer)
 	rw.readers++
 	rt.AtomicEnd()
+	rt.ReadLockAcquired(unsafe.Pointer(rw))
 }
 
 // TryRLock tries to lock rw for reading and reports whether it succeeded.
@@ -32,6 +38,7 @@ func (rw *RWMutex) TryRLock() bool {
 	ok := !rw.writer && !(rt.Modular() && rt.NondetBool())
 	if ok {
 		rw.readers++
+		rt.ReadLockAcquired(unsafe.Pointer(rw))
 	}
 	// A failing TryLock does not synchronise with what it observes.
 	rt.AtomicObserve(!ok)
@@ -47,6 +54,7 @@ func (rw *RWMutex) RUnlock() {
 	if rw.readers <= 0 {
 		rt.Fatal("sync: RUnlock of unlocked RWMutex")
 	}
+	rt.ReadLockReleased(unsafe.Pointer(rw))
 	rw.readers--
 	rt.AtomicEnd()
 }
@@ -57,6 +65,7 @@ func (rw *RWMutex) Lock() {
 	rt.AtomicBeginWhen(!rw.writer && rw.readers == 0)
 	rw.writer = true
 	rt.AtomicEnd()
+	rt.LockAcquired(unsafe.Pointer(rw))
 }
 
 // TryLock tries to lock rw for writing and reports whether it succeeded.
@@ -66,6 +75,7 @@ func (rw *RWMutex) TryLock() bool {
 	ok := !rw.writer && rw.readers == 0 && !(rt.Modular() && rt.NondetBool())
 	if ok {
 		rw.writer = true
+		rt.LockAcquired(unsafe.Pointer(rw))
 	}
 	// A failing TryLock does not synchronise with what it observes.
 	rt.AtomicObserve(!ok)
@@ -81,6 +91,7 @@ func (rw *RWMutex) Unlock() {
 	if !rw.writer {
 		rt.Fatal("sync: Unlock of unlocked RWMutex")
 	}
+	rt.LockReleased(unsafe.Pointer(rw))
 	rw.writer = false
 	rt.AtomicEnd()
 }

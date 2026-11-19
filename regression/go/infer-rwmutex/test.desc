@@ -1,0 +1,11 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-infer, the fields that a sync.RWMutex protects (accessed with
+its lock or its read lock) are inferred.
