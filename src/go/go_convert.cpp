@@ -4483,8 +4483,8 @@ exprt go_convertert::convert_call(const irept &call)
   if(callee == "cprover.Candidate")
   {
     // A static Boolean with an arbitrary value per candidate (see
-    // goto-checker/houdini_symex_checker.h, which finds it by its name and
-    // the candidate by its pretty name).
+    // goto-checker/houdini_symex_checker.h, which finds it by its name
+    // prefix, __CPROVER_candidate$, and the candidate by its pretty name).
     const irept &arg = go_list(call, "Args").front();
     if(arg.get("_cvk") != "string")
     {
@@ -4496,8 +4496,8 @@ exprt go_convertert::convert_call(const irept &call)
     auto entry = candidate_symbols.find(candidate);
     if(entry == candidate_symbols.end())
     {
-      const irep_idt id =
-        "go::$candidate$" + std::to_string(candidate_symbols.size());
+      const irep_idt id = CPROVER_PREFIX "candidate$go" +
+                          std::to_string(candidate_symbols.size());
       symbolt symbol{id, bool_typet{}, "go"};
       symbol.base_name = id;
       symbol.pretty_name = candidate;

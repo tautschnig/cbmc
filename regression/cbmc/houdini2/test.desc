@@ -1,0 +1,11 @@
+CORE
+main.c
+
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] .* candidate invariant: x > 0: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Without --houdini, __CPROVER_candidate is an arbitrary (static) Boolean.

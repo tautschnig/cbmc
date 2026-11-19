@@ -1,0 +1,14 @@
+CORE
+main.c
+--houdini
+^EXIT=0$
+^SIGNAL=0$
+^Houdini: 1 of 2 candidate invariants kept$
+^\[main\.assertion\.\d+\] .* candidate invariant: i <= n: SUCCESS$
+^\[main\.assertion\.\d+\] .* candidate invariant \(dropped, not an invariant\): i == 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+--houdini keeps the candidates (__CPROVER_candidate) that hold together
+and drops the others.

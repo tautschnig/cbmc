@@ -23,8 +23,9 @@ Author: Kiro
 /// `!on || c`, with a Boolean static variable on, and asserted as a
 /// property whose description is `candidate invariant: c` (and whose
 /// condition is `!on || c`). The variables of the candidates are those
-/// whose names start with `go::$candidate$`, whose pretty names are the
-/// candidates. A round solves all properties with each kept candidate's
+/// whose names start with candidate_symbol_prefix (`__CPROVER_candidate$`,
+/// from the builtin `__CPROVER_candidate("c")` of C or cprover.Candidate of
+/// Go), whose pretty names are the candidates. A round solves all properties with each kept candidate's
 /// variable assumed true and each other's false; the candidates whose
 /// properties fail are dropped, until none fails. The properties are then
 /// decided (with their traces) under the kept candidates, and the
@@ -39,6 +40,8 @@ public:
 
   /// The prefix of the descriptions of the candidates' properties.
   static const char *const candidate_prefix;
+  /// The prefix of the names of the candidates' variables.
+  static const char *const candidate_symbol_prefix;
 
 protected:
   void run_property_decider(

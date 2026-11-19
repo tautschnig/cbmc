@@ -319,6 +319,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-modular", true);
   if(cmdline.isset("go-infer"))
     options.set_option("go-infer", true);
+  if(cmdline.isset("houdini"))
+    options.set_option("houdini", true);
   if(cmdline.isset("go-map-index"))
     options.set_option("go-map-index", true);
   if(cmdline.isset("go-no-regexp-dfa"))
@@ -1029,9 +1031,11 @@ int cbmc_parse_optionst::doit()
         std::make_unique<all_properties_verifier_with_fault_localizationt<
           multi_path_symex_checkert>>(options, ui_message_handler, goto_model);
     }
-    else if(options.get_bool_option("go-infer"))
+    else if(
+      options.get_bool_option("houdini") || options.get_bool_option("go-infer"))
     {
-      // the candidate invariants of the inference (Houdini)
+      // the candidate invariants (__CPROVER_candidate) decided by Houdini,
+      // also those of the inference of the Go front-end
       verifier = std::make_unique<
         all_properties_verifier_with_trace_storaget<houdini_symex_checkert>>(
         options, ui_message_handler, goto_model);
@@ -1420,6 +1424,11 @@ void cbmc_parse_optionst::help()
     " report in {uf}\n"
     " {y--property} {uid} \t only check one specific property\n"
     " {y--trace} \t give a counterexample trace for failed properties\n"
+    " {y--houdini} \t keep the largest set of the candidate invariants"
+    " ({y__CPROVER_candidate}) that hold together: each candidate {uc} is"
+    " assumed as {y!__CPROVER_candidate}(\"{uc}\") || {uc} and asserted"
+    " so, with description \"candidate invariant: {uc}\"; the others are"
+    " dropped (Houdini)\n"
     " {y--stop-on-fail} \t stop analysis once a failed property is detected"
     " (implies {y--trace})\n"
     " {y--localize-faults} \t localize faults (experimental)\n"

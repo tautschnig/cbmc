@@ -41,6 +41,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "padding.h"
 #include "type2name.h"
 
+#include <functional>
 #include <sstream>
 
 void c_typecheck_baset::typecheck_expr(exprt &expr)
@@ -2659,6 +2660,49 @@ exprt c_typecheck_baset::do_special_functions(
     }
     typecheck_function_call_arguments(expr);
     return nil_exprt();
+  }
+  else if(identifier == CPROVER_PREFIX "candidate")
+  {
+    // A static Boolean with an arbitrary value per candidate invariant
+    // (its text, a string constant): whether --houdini keeps it (see
+    // goto-checker/houdini_symex_checker.h).
+    if(expr.arguments().size() != 1)
+    {
+      error().source_location = f_op.source_location();
+      error() << CPROVER_PREFIX "candidate expects one operand" << eom;
+      throw 0;
+    }
+    typecheck_function_call_arguments(expr);
+    const exprt *text = &expr.arguments().front();
+    while(text->id() == ID_typecast || text->id() == ID_address_of ||
+          text->id() == ID_index)
+    {
+      text = &text->operands().front();
+    }
+    if(text->id() != ID_string_constant)
+    {
+      error().source_location = f_op.source_location();
+      error() << CPROVER_PREFIX "candidate expects a string constant" << eom;
+      throw 0;
+    }
+    const irep_idt candidate = to_string_constant(*text).value();
+    // (one symbol per candidate: the same text names the same candidate)
+    const irep_idt id =
+      CPROVER_PREFIX "candidate$" +
+      std::to_string(std::hash<std::string>{}(id2string(candidate)));
+    if(!symbol_table.has_symbol(id))
+    {
+      symbolt symbol{id, bool_typet{}, ID_C};
+      symbol.base_name = id;
+      symbol.pretty_name = candidate;
+      symbol.is_static_lifetime = true;
+      symbol.is_lvalue = true;
+      symbol.value = exprt{ID_nondet};
+      symbol.location = source_location;
+      symbol_table.add(symbol);
+    }
+    return typecast_exprt::conditional_cast(
+      symbol_exprt{id, bool_typet{}}, expr.type());
   }
   else if(identifier == CPROVER_PREFIX "is_fresh")
   {

@@ -12,6 +12,7 @@ Author: Kiro
 
 #include "houdini_symex_checker.h"
 
+#include <util/cprover_prefix.h>
 #include <util/namespace.h>
 #include <util/symbol.h>
 #include <util/ui_message.h>
@@ -20,6 +21,8 @@ Author: Kiro
 
 const char *const houdini_symex_checkert::candidate_prefix =
   "candidate invariant: ";
+const char *const houdini_symex_checkert::candidate_symbol_prefix =
+  CPROVER_PREFIX "candidate$";
 
 houdini_symex_checkert::houdini_symex_checkert(
   const optionst &options,
@@ -41,7 +44,7 @@ void houdini_symex_checkert::find_candidates()
 {
   // The (only) assignment of each candidate's variable: its initialisation
   // with a nondeterministic value.
-  const std::string prefix = "go::$candidate$";
+  const std::string prefix = candidate_symbol_prefix;
   stack_decision_proceduret &solver = property_decider.get_decision_procedure();
   for(const auto &step : equation.SSA_steps)
   {
