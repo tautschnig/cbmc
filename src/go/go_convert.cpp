@@ -3451,6 +3451,20 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
+  if(callee == "cprover.LockInvariantCheck")
+  {
+    // rt.LockInvariantCheck(m, check)
+    exprt mutex = convert_expr(args[0]);
+    exprt check = convert_expr(args[1]);
+    if(mutex.is_nil() || check.is_nil())
+      return true;
+    dest.add(expression_statement(
+      runtime_call(
+        "LockInvariantCheck", {std::move(mutex), std::move(check)}, location),
+      location));
+    return true;
+  }
+
   if(callee == "cprover.LockTransfers")
   {
     // rt.LockTransfers(m, t0, ..., t3)
@@ -4340,6 +4354,7 @@ bool go_convertert::uses_ownership() const
     return true;
   for(const char *f :
       {"cprover.LockInvariant",
+       "cprover.LockInvariantCheck",
        "cprover.LockTransfers",
        "cprover.Own",
        "cprover.Share",

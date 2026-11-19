@@ -85,6 +85,13 @@ func Decreases(measure int) {}
 // see Freeze). When run with the Go toolchain, it has no effect.
 func LockInvariant(m any, inv func() bool, protected ...any) {}
 
+// LockInvariantCheck(m, check): the next LockInvariant of m is checked by
+// calling check (which asserts the conjuncts of the invariant one by one,
+// as for the candidates that cbmc-go-helper -infer generates) rather than
+// by asserting the invariant. When run with the Go toolchain, it has no
+// effect.
+func LockInvariantCheck(m any, check func()) {}
+
 // Ownership: CBMC checks each access of the program to an object that a
 // goroutine or a mutex owns: the goroutine must own it, or hold the mutex.
 // Own(p): the current goroutine owns *p (it must not be owned by another

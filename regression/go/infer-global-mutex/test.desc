@@ -1,0 +1,11 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A package-level mutex that protects a package-level variable: the lock
+invariant is declared in a generated init function.

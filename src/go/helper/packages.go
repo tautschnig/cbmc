@@ -42,6 +42,8 @@ type loader struct {
 	models  map[string]*types.Package
 	real    map[string]*types.Package // standard-library packages, by path
 	failed  *bool
+	// the second phase of -infer: the inferred additions, or nil
+	inferred *inferred
 }
 
 // findModule finds the go.mod enclosing dir and reads its module path.
@@ -104,7 +106,21 @@ func (l *loader) loadDir(path, dir string) (*types.Package, error) {
 		if err != nil {
 			return nil, err
 		}
+		if l.inferred != nil {
+			if err := applyInferredEdits(l.fset, f, abs, path, l.inferred); err != nil {
+				return nil, err
+			}
+		}
 		l.addFile(abs, f)
+		files = append(files, f)
+	}
+	// the publication functions inferred for the package (infer.go)
+	if g, ok := l.inferred.generatedFor(path); ok {
+		f, err := parser.ParseFile(l.fset, g.Name, g.Source, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		l.addFile(g.Name, f)
 		files = append(files, f)
 	}
 	return l.check(path, files).pkg, nil

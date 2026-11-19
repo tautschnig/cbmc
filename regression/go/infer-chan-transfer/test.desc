@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The producer does not use the job after sending it: --go-infer infers a
+transfer (cprover.GiveTo before the send, TakeFrom after the receive)
+and the channel invariant v != nil && cprover.OwnedBy(v, ch).

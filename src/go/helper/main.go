@@ -1465,6 +1465,8 @@ func main() {
 		"only check the syntax of the files (no output)")
 	dfaRegexp := flag.Bool("regexp-dfa", false,
 		"match constant regular expressions as automata (see regexp_dfa.go)")
+	infer := flag.Bool("infer", false,
+		"infer the annotations of modular verification (see infer.go)")
 	flag.Parse()
 	if flag.NArg() == 0 {
 		fmt.Fprintln(os.Stderr, "usage: cbmc-go-helper [-goarch ARCH] [-o OUT] FILE.go...")
@@ -1507,6 +1509,7 @@ func main() {
 	var files []*ast.File
 	var names []string
 	failed := false
+	inferredAdditions := loadInferred()
 	for _, name := range flag.Args() {
 		abs, err := filepath.Abs(name)
 		if err != nil {
@@ -1527,9 +1530,31 @@ func main() {
 				failed = true
 			}
 		}
+		if inferredAdditions != nil {
+			if err := applyInferredEdits(fset, f, abs, f.Name.Name,
+				inferredAdditions); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				failed = true
+			}
+		}
 		enc.fileIdx[abs] = len(names)
 		names = append(names, abs)
 		files = append(files, f)
+	}
+	// the publication functions inferred for the program's package
+	if len(files) > 0 {
+		if g, ok := inferredAdditions.generatedFor(files[0].Name.Name); ok {
+			f, err := parser.ParseFile(fset, g.Name, g.Source,
+				parser.SkipObjectResolution|parser.ParseComments)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				failed = true
+			} else {
+				enc.fileIdx[g.Name] = len(names)
+				names = append(names, g.Name)
+				files = append(files, f)
+			}
+		}
 	}
 	if failed {
 		os.Exit(3)
@@ -1564,14 +1589,19 @@ func main() {
 		names: &names, files: &files, modRoot: modRoot, modPath: modPath,
 		srcDir: srcDir, byPath: map[string]*sourcePkg{},
 		loading: map[string]bool{}, models: map[string]*types.Package{},
-		real: map[string]*types.Package{}, failed: &failed}
+		real: map[string]*types.Package{}, failed: &failed,
+		inferred: inferredAdditions}
 	enc.loader = ld
 	conf.Importer = &helperImporter{fset: fset, sizes: sizes,
 		std: importer.ForCompiler(fset, "gc",
 			(&exportLookup{files: map[string]string{}}).lookup), loader: ld}
+	mainFiles := append([]*ast.File(nil), files...)
 	mainPkg := ld.check(files[0].Name.Name, append([]*ast.File(nil), files...))
 	if failed {
 		os.Exit(3)
+	}
+	if *infer && inferredAdditions == nil {
+		runInference(ld, mainFiles, info) // does not return
 	}
 	pkg := mainPkg.pkg
 	if *dfaRegexp {

@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The producer writes the job after sending it: no transfer is inferred,
+and the consumer's write of a job that it does not own is reported.

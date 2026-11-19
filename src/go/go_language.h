@@ -107,6 +107,10 @@ protected:
   /// Whether the helper matches constant regular expressions with
   /// automata (helper/regexp_dfa.go; not with --go-no-regexp-dfa).
   bool regexp_dfa = true;
+  /// Infer the annotations of modular verification (--go-infer: which
+  /// fields mutexes protect, and candidate lock invariants;
+  /// helper/infer.go).
+  bool infer = false;
   /// Bounds of arbitrary values with references (--max-nondet-tree-depth,
   /// --min-null-tree-depth).
   object_factory_parameterst nondet_parameters;

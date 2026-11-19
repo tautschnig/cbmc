@@ -400,6 +400,16 @@ static bool is_program_function(const symbolt &symbol)
   if(id.rfind("go::$", 0) == 0 || id.rfind("go::cprover/", 0) == 0)
     return false;
   const std::string file = id2string(symbol.location.get_file());
+  // nor the publication functions that cbmc-go-helper -infer generates,
+  // whose invariants read only the fields they protect or freeze
+  const std::string generated = "cbmc_inferred.go";
+  if(
+    file.size() >= generated.size() &&
+    file.compare(file.size() - generated.size(), generated.size(), generated) ==
+      0)
+  {
+    return false;
+  }
   return file.rfind("cprover/", 0) != 0;
 }
 

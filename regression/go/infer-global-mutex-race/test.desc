@@ -1,0 +1,11 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* a channel, or a mutex the goroutine does not hold, owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A goroutine writes total without mu.

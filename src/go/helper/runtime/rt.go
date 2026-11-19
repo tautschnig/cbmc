@@ -949,6 +949,20 @@ type lockInvariant struct {
 	// the objects whose owner other goroutines may change while they hold
 	// m (LockTransfers)
 	transfers [4]unsafe.Pointer
+	// if not nil, checks the invariant (LockInvariantCheck)
+	check func()
+}
+
+// The check of the next lock invariant of mutex m (LockInvariantCheck).
+var pendingCheck struct {
+	m     unsafe.Pointer
+	check func()
+}
+
+// LockInvariantCheck: the next LockInvariant of m is checked by check.
+func LockInvariantCheck(m unsafe.Pointer, check func()) {
+	pendingCheck.m = m
+	pendingCheck.check = check
 }
 
 var (
@@ -974,19 +988,28 @@ func LockInvariant(m unsafe.Pointer, inv func() bool,
 	if lockInvariantCount == len(lockInvariants) {
 		Unsupported("more than 4 lock invariants")
 	}
+	var check func()
+	if pendingCheck.m == m {
+		check = pendingCheck.check
+		pendingCheck.m = nil
+	}
 	// The declaring goroutine evaluates inv as if it held m.
 	protect(d0, r0, self())
 	protect(d1, r1, self())
 	protect(d2, r2, self())
 	protect(d3, r3, self())
-	Assert(inv(), "the lock invariant holds where it is declared")
+	if check != nil {
+		check()
+	} else {
+		Assert(inv(), "the lock invariant holds where it is declared")
+	}
 	protect(d0, r0, uintptr(m)+1)
 	protect(d1, r1, uintptr(m)+1)
 	protect(d2, r2, uintptr(m)+1)
 	protect(d3, r3, uintptr(m)+1)
 	lockInvariants[lockInvariantCount] = lockInvariant{m, inv,
 		[4]unsafe.Pointer{d0, d1, d2, d3}, [4]uintptr{s0, s1, s2, s3},
-		[4]func(unsafe.Pointer){h0, h1, h2, h3}, [4]unsafe.Pointer{}}
+		[4]func(unsafe.Pointer){h0, h1, h2, h3}, [4]unsafe.Pointer{}, check}
 	lockInvariantCount++
 }
 
@@ -1047,7 +1070,11 @@ func LockAcquired(m unsafe.Pointer) {
 func LockReleased(m unsafe.Pointer) {
 	for i := 0; i < lockInvariantCount; i++ {
 		if lockInvariants[i].m == m {
-			Assert(lockInvariants[i].inv(), "the lock invariant holds at Unlock")
+			if lockInvariants[i].check != nil {
+				lockInvariants[i].check()
+			} else {
+				Assert(lockInvariants[i].inv(), "the lock invariant holds at Unlock")
+			}
 		}
 	}
 	switch uintptr(m) {

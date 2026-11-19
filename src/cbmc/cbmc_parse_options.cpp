@@ -316,6 +316,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("data-race-check", true);
   if(cmdline.isset("go-modular"))
     options.set_option("go-modular", true);
+  if(cmdline.isset("go-infer"))
+    options.set_option("go-infer", true);
   if(cmdline.isset("go-map-index"))
     options.set_option("go-map-index", true);
   if(cmdline.isset("go-no-regexp-dfa"))
@@ -1479,6 +1481,9 @@ void cbmc_parse_optionst::help()
     "statement runs its goroutine in a branch of its own, and what other "
     "goroutines may change is arbitrary (after Lock, for the objects of "
     "cprover.LockInvariant); accesses of shared objects are checked\n"
+    " {y--go-infer} \t with {y--go-modular}, infer which fields mutexes "
+    "protect, and candidate lock invariants (those that fail are reported "
+    "as \"candidate invariant\")\n"
     " {y--go-map-index} \t (experimental) find the entries of maps with"
     " integer or boolean keys through an array indexed by the key, rather"
     " than a search\n"

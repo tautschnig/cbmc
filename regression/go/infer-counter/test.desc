@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Without annotations: --go-infer infers that c.mu protects c.n (it is
+written with the mutex held), publishes c before the go statements that
+pass it (CbmcPublishcounter, generated), and checks the accesses.
