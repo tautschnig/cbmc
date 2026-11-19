@@ -203,9 +203,7 @@ void go_convertert::copy_elements(
   // The array operations are no instructions that go_ownership.cpp
   // checks: the reads of from and the writes of to are checked here (in
   // the program's code).
-  if(
-    uses_ownership() &&
-    id2string(location.get_file()).rfind("cprover/", 0) != 0)
+  if(uses_ownership() && in_program_code())
   {
     const auto element_size = size_of_expr(element, ns);
     if(element_size.has_value())

@@ -28,6 +28,7 @@ Author: Michael Tautschnig
 #include <util/expr_initializer.h>
 #include <util/expr_util.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/std_code.h>
 #include <util/symbol_table_base.h>
 
@@ -366,6 +367,27 @@ exprt go_convertert::convert_method_call(const irept &call)
     return nil_exprt{};
   code_blockt prefix;
   receiver = evaluate_once(with_parts(receiver, parts), location, prefix);
+  // A method of the standard library on the program's object (such as a
+  // bytes.Buffer field) accesses it (see check_model_arguments).
+  if(
+    uses_ownership() && receiver.type().id() == ID_pointer &&
+    in_program_code() && !model_callee(call).empty())
+  {
+    const auto size =
+      size_of_expr(to_pointer_type(receiver.type()).base_type(), ns);
+    if(size.has_value())
+    {
+      code_expressiont check{runtime_call(
+        "CheckAccess",
+        {receiver,
+         typecast_exprt::conditional_cast(*size, size_type()),
+         true_exprt{},
+         from_integer(-1, signedbv_typet{64})},
+        location)};
+      check.add_source_location() = location;
+      prefix.add(std::move(check));
+    }
+  }
 
   // The parameters: those of the method's signature (the selector's type,
   // a method value without receiver).

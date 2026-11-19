@@ -1,0 +1,11 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, sort.Ints of a protected array with the lock held
+verifies (the check of the call finds the field's part).

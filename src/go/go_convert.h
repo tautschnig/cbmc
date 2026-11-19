@@ -917,6 +917,28 @@ private:
     const code_typet &code_type,
     exprt::operandst &arguments,
     code_blockt &prefix);
+  /// The package of the standard library (without "cprover/std/") of the
+  /// function or method that \p call calls, if its accesses are not
+  /// checked (not of package sync), else the empty string.
+  std::string model_callee(const irept &call);
+  /// Whether the function being converted is the program's (not of the
+  /// standard library, nor of the runtime).
+  bool in_program_code() const;
+  /// The ownership checks of the program's call \p call of a function of
+  /// the standard library: of the objects that its pointer and slice
+  /// arguments \p values refer to (evaluated once here).
+  void check_model_arguments(
+    const irept &call,
+    const code_typet &code_type,
+    std::vector<exprt> &values,
+    code_blockt &prefix);
+  /// The check of the object that \p value (of the AST expression
+  /// \p node) refers to, if it is a pointer or a slice.
+  void check_model_access(
+    const irept &node,
+    exprt &value,
+    bool write,
+    code_blockt &prefix);
   exprt convert_conversion(const irept &call);
   exprt convert_min_max(const irept &call, bool is_min);
   /// \p value, evaluated only if \p condition holds; otherwise the program

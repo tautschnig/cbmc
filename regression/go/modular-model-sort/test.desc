@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of an object that a channel, or a mutex the goroutine does not hold, owns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, a call of a function of the standard library checks
+the objects of its slice arguments as written: sort.Ints of a protected
+array without the lock is reported.

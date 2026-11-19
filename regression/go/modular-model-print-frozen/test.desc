@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, the objects passed as interface values to the
+standard library (fmt.Println) are checked as read: the goroutine may
+print the frozen environment of its go statement. A method of the
+standard library on the goroutine's own strings.Builder is its access.

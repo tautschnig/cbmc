@@ -4050,7 +4050,7 @@ exprt go_convertert::convert_call(const irept &call)
   const irept &object = parse_tree.object(callee);
   const source_locationt &location = location_of(call);
 
-  if(modular && id2string(location.get_file()).rfind("cprover/", 0) != 0)
+  if(modular && in_program_code())
   {
     // With --go-modular, an arbitrary value of an atomic.Value would
     // have to have the type of the values stored. (The other atomic types
@@ -4737,9 +4737,11 @@ bool go_convertert::convert_arguments(
       return true;
     values.push_back(std::move(value));
   }
+  const auto &parameters = code_type.parameters();
   if(values.size() == 1 && is_tuple(values.front().type()))
     values = unpack(values.front(), location_of(call), prefix);
-  const auto &parameters = code_type.parameters();
+  else
+    check_model_arguments(call, code_type, values, prefix);
   if(code_type.get_bool(ID_C_go_variadic) && !call.get_bool("_ellipsis"))
   {
     // Go1.27 §Passing_arguments_to_..._parameters: "If f is invoked with no
@@ -4788,6 +4790,155 @@ bool go_convertert::convert_arguments(
   for(std::size_t i = 0; i < values.size(); ++i)
     arguments.push_back(assign_cast(values[i], parameters[i].type()));
   return false;
+}
+
+/// Whether \p symbol is a function of the standard library (a model,
+/// whose file is under cprover/, or converted from its source, of a
+/// package cprover/std/...) or of the runtime, which go_ownership.cpp does
+/// not instrument (see is_program_function there).
+static bool is_library_function(const symbolt &symbol)
+{
+  return id2string(symbol.name).rfind("go::cprover/", 0) == 0 ||
+         id2string(symbol.location.get_file()).rfind("cprover/", 0) == 0;
+}
+
+/// The package path of the function \p symbol (go::<path>.<name>, with
+/// the prefix cprover/std/ of the packages converted from their source
+/// removed).
+static std::string function_package(const symbolt &symbol)
+{
+  std::string id = id2string(symbol.name).substr(strlen("go::"));
+  const std::string prefix = "cprover/std/";
+  if(id.rfind(prefix, 0) == 0)
+    id = id.substr(prefix.size());
+  const auto slash = id.rfind('/');
+  return id.substr(0, id.find('.', slash == std::string::npos ? 0 : slash));
+}
+
+bool go_convertert::in_program_code() const
+{
+  const symbolt *function = symbol_table.lookup(state.function_id);
+  return function == nullptr
+           ? id2string(state.function_id).rfind("go::cprover/", 0) != 0
+           : !is_library_function(*function);
+}
+
+std::string go_convertert::model_callee(const irept &call)
+{
+  const irept *fun = &skip_instantiation(go_field(call, "Fun"));
+  const irept &selection = fun->find("_sel");
+  const irep_idt object =
+    fun->id() == "SelectorExpr" && selection.get("kind") == "method"
+      ? selection.get("obj")
+      : callee_object(call);
+  if(object.empty())
+    return std::string{};
+  const symbolt *function = symbol_table.lookup(symbol_id(object));
+  if(function == nullptr || !is_library_function(*function))
+    return std::string{};
+  const std::string package = function_package(*function);
+  // The synchronisation of package sync (and sync/atomic) is not an
+  // access of the program's objects.
+  if(package == "sync" || package == "sync/atomic")
+    return std::string{};
+  return package;
+}
+
+void go_convertert::check_model_access(
+  const irept &node,
+  exprt &value,
+  bool write,
+  code_blockt &prefix)
+{
+  const source_locationt location = location_of(node);
+  const irep_idt &kind = type_converter.underlying(node.get("_t")).get("k");
+  if(kind != "pointer" && kind != "slice")
+    return;
+  value = evaluate_once(value, location, prefix);
+  exprt pointer = value;
+  exprt size;
+  exprt present = true_exprt{};
+  if(kind == "pointer" && value.type().id() == ID_pointer)
+  {
+    const auto object_size =
+      size_of_expr(to_pointer_type(value.type()).base_type(), ns);
+    if(!object_size.has_value())
+      return;
+    size = *object_size;
+  }
+  else if(kind == "slice" && is_go_slice(value.type()))
+  {
+    const auto &components = to_struct_type(value.type()).components();
+    pointer = member_exprt{value, components[0]};
+    const auto element_size =
+      size_of_expr(to_pointer_type(components[0].type()).base_type(), ns);
+    if(!element_size.has_value())
+      return;
+    const exprt length = typecast_exprt::conditional_cast(
+      member_exprt{value, components[1]}, size_type());
+    size = mult_exprt{
+      length, typecast_exprt::conditional_cast(*element_size, size_type())};
+    present = binary_relation_exprt{
+      member_exprt{value, components[1]},
+      ID_gt,
+      from_integer(0, components[1].type())};
+  }
+  else
+    return;
+  // (region -1: go_ownership.cpp determines it from the pointer's type, as
+  // for copy)
+  code_expressiont check{runtime_call(
+    "CheckAccess",
+    {pointer,
+     typecast_exprt::conditional_cast(size, size_type()),
+     make_boolean_expr(write),
+     from_integer(-1, signedbv_typet{64})},
+    location)};
+  check.add_source_location() = location;
+  prefix.add(code_ifthenelset{present, std::move(check)});
+}
+
+void go_convertert::check_model_arguments(
+  const irept &call,
+  const code_typet &code_type,
+  std::vector<exprt> &values,
+  code_blockt &prefix)
+{
+  // The models (and the packages converted from their source) are not
+  // instrumented (go_ownership.cpp): at the program's calls of them, the
+  // objects that pointer and slice arguments refer to are checked, as
+  // written; as read only if they are passed as interface values (to be
+  // formatted, compared, ...), but to reflect, encoding and the Scan
+  // functions.
+  if(!uses_ownership() || !in_program_code())
+    return;
+  const std::string package = model_callee(call);
+  if(package.empty())
+    return;
+  const irept *fun = &skip_instantiation(go_field(call, "Fun"));
+  const std::string name = fun->id() == "SelectorExpr"
+                             ? go_field(*fun, "Sel").get_string("Name")
+                             : fun->get_string("Name");
+  const bool writes_interfaces = package == "reflect" ||
+                                 package.rfind("encoding", 0) == 0 ||
+                                 name.find("can") != std::string::npos;
+  const auto &args = go_list(call, "Args");
+  const auto &parameters = code_type.parameters();
+  const bool variadic = code_type.get_bool(ID_C_go_variadic) &&
+                        !call.get_bool("_ellipsis") && !parameters.empty();
+  for(std::size_t i = 0; i < values.size() && i < args.size(); ++i)
+  {
+    if(parameters.empty())
+      break;
+    typet type = parameters[std::min(i, parameters.size() - 1)].type();
+    if(variadic && i + 1 >= parameters.size() && is_go_slice(type))
+    {
+      type = to_pointer_type(to_struct_type(type).components()[0].type())
+               .base_type();
+    }
+    const bool write = writes_interfaces || !is_go_interface(type);
+    check_model_access(args[i], values[i], write, prefix);
+  }
 }
 
 std::vector<exprt> go_convertert::unpack(
