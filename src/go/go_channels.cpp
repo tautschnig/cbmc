@@ -567,6 +567,14 @@ void go_convertert::convert_send(const irept &stmt, code_blockt &dest)
       chan_invariant_holds(chan, value, location)}};
     check.add_source_location() = property;
     dest.add(std::move(check));
+    // (ChanInvariant must come before the first send)
+    member_exprt sent = field(chan, "$sent");
+    sent.set(ID_C_go_runtime_access, true);
+    code_frontend_assignt mark{sent, from_integer(1, sent.type())};
+    mark.add_source_location() = location;
+    dest.add(code_ifthenelset{
+      notequal_exprt{chan, null_pointer_exprt{to_pointer_type(chan.type())}},
+      std::move(mark)});
   }
   if(modular)
   {

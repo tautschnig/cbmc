@@ -508,6 +508,8 @@ pointer_typet go_type_convertert::chan_type(const typet &element)
       "$inv",
       func_value(
         code_typet{{code_typet::parametert{element}}, c_bool_typet{8}}));
+    // whether a value was sent (before the invariant was declared)
+    components.emplace_back("$sent", c_bool_typet{8});
   }
   struct_typet header{std::move(components)};
   header.set(ID_C_go_chan, true);

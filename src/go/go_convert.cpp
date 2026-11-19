@@ -3321,12 +3321,30 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     if(chan.is_nil() || inv.is_nil())
       return true;
     check_not_nil(chan, dest);
-    const member_exprt target{
-      dereference_exprt{chan},
-      "$inv",
-      to_struct_type(to_pointer_type(chan.type()).base_type())
-        .get_component("$inv")
-        .type()};
+    chan = evaluate_once(chan, location, dest);
+    const struct_typet &header =
+      to_struct_type(to_pointer_type(chan.type()).base_type());
+    member_exprt target{
+      dereference_exprt{chan}, "$inv", header.get_component("$inv").type()};
+    target.set(ID_C_go_runtime_access, true);
+    member_exprt sent{
+      dereference_exprt{chan}, "$sent", header.get_component("$sent").type()};
+    sent.set(ID_C_go_runtime_access, true);
+    // Receivers assume the invariant: it must hold of all values sent, and
+    // so be declared once, before any send.
+    const auto &func = to_struct_type(target.type()).components();
+    source_locationt property = location;
+    property.set_property_class("concurrency");
+    property.set_comment(
+      "cprover.ChanInvariant of a channel without an invariant, before any "
+      "send");
+    code_assertt once{and_exprt{
+      equal_exprt{
+        member_exprt{target, func[0]},
+        null_pointer_exprt{to_pointer_type(func[0].type())}},
+      equal_exprt{sent, from_integer(0, sent.type())}}};
+    once.add_source_location() = property;
+    dest.add(std::move(once));
     code_frontend_assignt assign{
       target, typecast_exprt::conditional_cast(inv, target.type())};
     assign.add_source_location() = location;

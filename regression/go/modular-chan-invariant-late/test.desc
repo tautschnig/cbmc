@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.concurrency\.\d+\] .* cprover\.ChanInvariant of a channel without an invariant, before any send: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Receivers assume the channel invariant: it must be declared before the
+first send.
