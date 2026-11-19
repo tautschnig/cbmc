@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular --go-infer --unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of parts of an object with different owners: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A copy of the whole slice before wg.Wait() reads results[1], which a
+goroutine owns, although its first and last elements are main's: every
+byte of an access must have the owner of its first byte.

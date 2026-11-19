@@ -1365,6 +1365,15 @@ func LockTransfers(m unsafe.Pointer, t0, t1, t2, t3 unsafe.Pointer) {
 // value received with --go-modular (the converter replaces the call).
 func Shared[T any]() (v T) { return }
 
+// partOrRest is the owner of a byte whose part has owner q (0 if it is in
+// no part) of an object whose owner (of the rest) is rest.
+func partOrRest(q, rest uintptr) uintptr {
+	if q != 0 {
+		return q
+	}
+	return rest
+}
+
 // NondetOwner is an arbitrary owner, and NondetBool an arbitrary Boolean
 // (the converter replaces the calls).
 func NondetOwner() uintptr { return 0 }
@@ -1575,6 +1584,8 @@ type elementTransfer struct {
 var (
 	elementTransfers     [8]elementTransfer
 	elementTransferCount int
+	// whether elements were given (constant without GiveElement)
+	elementParts bool
 )
 
 // GiveElement: the goroutine gives the size bytes from p (an element),
@@ -1598,6 +1609,7 @@ func GiveElement(p unsafe.Pointer, size uintptr, wg unsafe.Pointer) {
 		Unsupported("elements given to goroutines of a size other than " +
 			"1, 2, 4, 8, 16, 24, 32, 48 or 64 bytes")
 	}
+	elementParts = true
 	elementTransfers[elementTransferCount] = elementTransfer{wg, p, size}
 	elementTransferCount++
 	SetSplit(p)
@@ -1700,13 +1712,21 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 		split = false
 		if r > 0 || Split(p) {
 			q := PartOwner(p)
-			if size > 1 && q != PartOwner(unsafe.Add(p, size-1)) {
-				split = true
-				r = regionSpan
-			} else if q != 0 {
+			// all bytes have the owner of the first: an arbitrary byte of
+			// the access has it (the solver finds one that has not). The
+			// parts of lock invariants are whole fields, which the regions
+			// (r >= 0) place the access in or out of; elements given to
+			// goroutines may be anywhere.
+			if size > 1 && (r < 0 || elementParts) {
+				k := NondetOwner()
+				Assume(k < size)
+				if partOrRest(q, o) != partOrRest(PartOwner(unsafe.Add(p, k)), o) {
+					split = true
+					r = regionSpan
+				}
+			}
+			if q != 0 && !split {
 				o = q
-			} else if r == regionSpan {
-				split = Split(p)
 			}
 		}
 	} else if split && r >= 0 {
