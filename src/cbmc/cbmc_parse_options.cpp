@@ -58,6 +58,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-instrument/full_slicer.h>
 #include <goto-instrument/nondet_static.h>
 #include <goto-instrument/reachability_slicer.h>
+#include <goto-instrument/thread_modular.h>
 #include <goto-symex/path_storage.h>
 #include <langapi/language.h>
 #include <langapi/mode.h>
@@ -319,6 +320,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-modular", true);
   if(cmdline.isset("go-infer"))
     options.set_option("go-infer", true);
+  if(cmdline.isset("thread-modular"))
+    options.set_option("thread-modular", true);
   if(cmdline.isset("go-abstract-goroutine"))
   {
     options.set_option(
@@ -1283,6 +1286,12 @@ bool cbmc_parse_optionst::process_goto_program(
   // adding the library.
   remove_asm(goto_model, log.get_message_handler());
 
+  // lock invariants, and --thread-modular (which call library functions)
+  thread_modular(
+    goto_model,
+    options.get_bool_option("thread-modular"),
+    log.get_message_handler());
+
   // add the library
   log.status() << "Adding CPROVER library (" << config.ansi_c.arch << ")"
                << messaget::eom;
@@ -1544,6 +1553,12 @@ void cbmc_parse_optionst::help()
     HELP_COVER
     " {y--mm} {uMM} \t memory consistency model for concurrent programs"
     " (default: {ysc})\n"
+    " {y--thread-modular} \t verify the threads of pthread_create one at a"
+    " time: each runs in a branch of its own; after pthread_mutex_lock, the"
+    " objects of __CPROVER_lock_invariant(mutex, inv, object, size) have"
+    " arbitrary values that satisfy inv; while threads run, each access of a"
+    " global variable that threads write must be protected by a lock"
+    " invariant whose mutex the thread holds\n"
     HELP_CONFIG_LIBRARY
     HELP_REACHABILITY_SLICER
     " {y--full-slice} \t run full slicer (experimental)\n"

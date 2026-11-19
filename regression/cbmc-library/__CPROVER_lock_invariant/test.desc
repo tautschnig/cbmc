@@ -1,0 +1,12 @@
+CORE
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^\[deposit\.lock-invariant\.1\] line 17 the lock invariant holds at pthread_mutex_unlock: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A lock invariant, checked at each pthread_mutex_unlock of the program and
+assumed after each pthread_mutex_lock, in a whole-program run.

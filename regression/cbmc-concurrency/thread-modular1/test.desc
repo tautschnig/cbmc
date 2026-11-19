@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular
+^EXIT=0$
+^SIGNAL=0$
+^\[deposit\.thread-modular\.2\] line 16 write of balance: a lock invariant protects it, whose mutex the thread holds \(or whose invariant reads it\), while other threads may run: SUCCESS$
+^\[deposit\.lock-invariant\.1\] line 17 the lock invariant holds at pthread_mutex_unlock: SUCCESS$
+^\[main\.assertion\.1\] line 38 assertion balance >= 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Each thread is verified in a branch of its own: after pthread_mutex_lock
+the balance is arbitrary but satisfies the lock invariant, which each
+pthread_mutex_unlock checks; after pthread_join, it satisfies the
+invariant too.

@@ -72,6 +72,11 @@ __CPROVER_bool __CPROVER_r_ok(const void *, ...);
 __CPROVER_bool __CPROVER_w_ok(const void *, ...);
 __CPROVER_bool __CPROVER_rw_ok(const void *, ...);
 
+// shadow memory: polymorphic in the pointer and the value
+void __CPROVER_field_decl_global(const char *, unsigned long long);
+void __CPROVER_set_field(void *, const char *, unsigned long long);
+signed int __CPROVER_get_field(void *, const char *);
+
 #include "../cprover_builtin_headers.h"
 
 #endif // CPROVER_ANSI_C_LIBRARY_CPROVER_H

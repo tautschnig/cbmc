@@ -7,6 +7,9 @@ void __CPROVER_precondition(__CPROVER_bool precondition, const char *description
 void __CPROVER_postcondition(__CPROVER_bool assertion, const char *description);
 void __CPROVER_havoc_object(void *);
 void __CPROVER_havoc_slice(void *, __CPROVER_size_t);
+// mutex protects the size bytes of object (or nothing, if null) with the
+// invariant inv (library/thread_modular.c)
+void __CPROVER_lock_invariant(void *mutex, _Bool (*inv)(void), void *object, __CPROVER_size_t size);
 __CPROVER_bool __CPROVER_same_object(const void *, const void *);
 __CPROVER_bool __CPROVER_is_invalid_pointer(const void *);
 _Bool __CPROVER_is_zero_string(const void *);

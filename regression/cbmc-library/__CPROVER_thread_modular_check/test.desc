@@ -1,0 +1,11 @@
+CORE
+main.c
+--thread-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Each thread verified in a branch of its own (--thread-modular), with the
+lock invariant of the mutex that protects the balance.

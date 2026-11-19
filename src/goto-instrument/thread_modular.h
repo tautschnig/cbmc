@@ -1,0 +1,42 @@
+/*******************************************************************\
+
+Module: Lock invariants and thread-modular verification of programs
+        with POSIX threads
+
+Author: Kiro
+
+\*******************************************************************/
+
+/// \file
+/// Lock invariants (__CPROVER_lock_invariant) and thread-modular
+/// verification (--thread-modular) of programs with POSIX threads, on the
+/// GOTO program before the library is added. See
+/// src/ansi-c/library/thread_modular.c for the runtime, and item D.4 of
+/// doc/architectural/go-verification-roadmap.md for the design, which is
+/// that of the Go front-end's --go-modular.
+
+#ifndef CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_H
+#define CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_H
+
+class goto_modelt;
+class message_handlert;
+
+/// The program's calls of pthread_mutex_lock and pthread_mutex_unlock
+/// assume and check the lock invariants of the mutex, if the program
+/// declares any. With \p modular, the threads are verified one at a time:
+/// each pthread_create runs the thread's function in a branch of its own,
+/// which ends in assume(false); after the program's pthread_mutex_lock,
+/// the objects that the mutex protects have arbitrary values that satisfy
+/// its invariants; while other threads may run, each access of a global
+/// variable that threads write (or of one that they read, for a write) is
+/// checked to be protected by a lock invariant whose mutex the thread
+/// holds; pthread_join gives the variables that threads write arbitrary
+/// values (that satisfy the invariants).
+/// Must run before the library is linked (link_to_library), whose
+/// functions it calls.
+void thread_modular(
+  goto_modelt &goto_model,
+  bool modular,
+  message_handlert &message_handler);
+
+#endif // CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_H
