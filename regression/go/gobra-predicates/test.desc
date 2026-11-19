@@ -1,0 +1,18 @@
+CORE
+main.go
+--unwind 5 --unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.counter\.inc\.assertion\.1\] line 24 Gobra unfold c\.Valid\(\): SUCCESS$
+^\[go::main\.counter\.inc\$lit1\.assertion\.1\] line 25 Gobra fold c\.Valid\(\): SUCCESS$
+^\[go::main\.sum\$lit1\.assertion\.1\] line 32 Gobra termination measure n of sum decreases: SUCCESS$
+^\[go::main::\d+::init\.assertion\.1\] line 3 Gobra package invariant Inv\(\): SUCCESS$
+^\[go::main::\d+::init\.assertion\.1\] line 18 Gobra fold Inv\(\): SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Gobra's predicates (in //@ pred lines and /*@ ... @*/ blocks, also of
+methods) are Go functions of their bodies without the acc conjuncts; fold
+and unfold (also deferred) assert them; package invariants hold after the
+initialisation; a termination measure decreases at the recursive calls.

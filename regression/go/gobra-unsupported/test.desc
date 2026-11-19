@@ -5,7 +5,7 @@ main.go
 ^SIGNAL=0$
 main.go:3:\d+: the Gobra clause "trusted" of a function is not supported yet$
 main.go:9:\d+: "forall" in a specification expression is not supported yet$
-main.go:11:\d+: the Gobra annotation "fold" \(other than a function.s or a loop.s specification, or an assertion, assumption or ghost statement before a statement\) is not supported yet$
+main.go:11:\d+: "P\(s\)" is not an instance of a predicate of this file \(predicates in .gobra files are not read\)$
 ^CONVERSION ERROR$
 --
 ^warning: ignoring

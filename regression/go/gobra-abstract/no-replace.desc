@@ -1,0 +1,12 @@
+CORE
+main.go
+
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.next\.assertion\.1\] line 5 the function next has no body: its calls need --replace-call-with-contract: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Without --replace-call-with-contract, a call of a function without a body
+fails.

@@ -1,0 +1,15 @@
+CORE
+main.go
+--unwind 5
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.counter\.inc\.assertion\.1\] line 15 Gobra unfold c\.Valid\(\): SUCCESS$
+^\[go::main\.counter\.inc\.assertion\.2\] line 17 Gobra fold c\.Valid\(\): FAILURE$
+^\[go::main\.sum\$lit1\.assertion\.1\] line 21 Gobra termination measure 10 - n of sum decreases: FAILURE$
+^\[go::main::\d+::init\.assertion\.1\] line 3 Gobra package invariant Inv\(\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A fold whose predicate does not hold, a termination measure that grows,
+and a package invariant that the initialisation does not establish.

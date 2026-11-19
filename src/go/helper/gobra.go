@@ -188,6 +188,11 @@ func gobraStatements(fset *token.FileSet, clauses []gobraClause, pkg string,
 			names = []string{"Invariant"}
 		case loop && c.keyword == "decreases":
 			names = []string{"Decreases"}
+		case !loop && (c.keyword == "decreases" || c.keyword == "mayInit"):
+			// a function's termination measure: see terminationCheck;
+			// mayInit (may be called during the package's initialisation)
+			// has no meaning without Gobra's permissions
+			continue
 		case !loop && c.keyword == "pure" && strings.TrimSpace(c.text) == "":
 			// A pure function writes no state (but its own variables and
 			// objects it allocates): an assigns clause without targets.
@@ -212,6 +217,11 @@ func gobraStatements(fset *token.FileSet, clauses []gobraClause, pkg string,
 			target, write, isAcc := accTarget(conjunct)
 			if !isAcc {
 				conjuncts = append(conjuncts, conjunct)
+				continue
+			}
+			if strings.HasSuffix(target, ")") {
+				// a predicate instance: the predicate holds
+				conjuncts = append(conjuncts, target)
 				continue
 			}
 			if names[0] == "Requires" && write {
@@ -258,13 +268,28 @@ func isGobraComment(group *ast.CommentGroup) bool {
 // this file); it returns the errors, one per unsupported specification.
 func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 	var errs []error
+	used := map[*ast.CommentGroup]bool{}
+	preds, errs := gobraPredicates(fset, f, used)
+	predNames := map[string]bool{}
+	for _, p := range preds {
+		predNames[p.Name.Name] = true
+	}
 	gobraPureDecls = map[string]*ast.FuncDecl{}
 	for _, d := range f.Decls {
 		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && gobraPure[fn.Name.Name] {
 			gobraPureDecls[fn.Name.Name] = fn
 		}
 	}
-	used := map[*ast.CommentGroup]bool{}
+	gobraPureMethods = map[string]*ast.FuncDecl{}
+	for _, p := range preds {
+		if p.Recv == nil {
+			gobraPureDecls[p.Name.Name] = p
+		} else if _, twice := gobraPureMethods[p.Name.Name]; twice {
+			gobraPureMethods[p.Name.Name] = nil
+		} else {
+			gobraPureMethods[p.Name.Name] = p
+		}
+	}
 	pkg := ""
 	for _, imp := range f.Imports {
 		if imp.Path.Value == `"`+cproverPath+`"` {
@@ -299,7 +324,9 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 				asserts := len(clauses) > 0
 				for _, c := range clauses {
 					asserts = asserts && (c.keyword == "assert" ||
-						c.keyword == "assume" || c.keyword == "ghost")
+						c.keyword == "assume" || c.keyword == "ghost" ||
+						c.keyword == "fold" || c.keyword == "unfold" ||
+						c.keyword == "defer")
 				}
 				if !asserts {
 					return nil
@@ -307,6 +334,15 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 				used[group] = true
 				var list []ast.Stmt
 				for _, c := range clauses {
+					if c.keyword == "fold" || c.keyword == "unfold" ||
+						c.keyword == "defer" {
+						stmts, err := foldStatements(fset, c, cprover(), predNames)
+						if err != nil {
+							errs = append(errs, err)
+						}
+						list = append(list, stmts...)
+						continue
+					}
 					if c.keyword == "ghost" {
 						// ghost code: a statement that CBMC executes
 						ghost, err := parseStmtAt(fset, c.text, c.pos)
@@ -395,17 +431,25 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 				return true
 			}
 			used[x.Doc] = true
-			if x.Body == nil {
-				errs = append(errs, fmt.Errorf("%s: a Gobra specification of "+
-					"a function without a body is not supported yet",
-					fset.Position(x.Pos())))
-				return true
-			}
-			stmts, err := gobraStatements(fset, gobraClauses(fset, x.Doc),
-				cprover(), false)
+			clauses := gobraClauses(fset, x.Doc)
+			stmts, err := gobraStatements(fset, clauses, cprover(), false)
 			if err != nil {
 				errs = append(errs, err)
 				return true
+			}
+			if x.Body == nil {
+				x.Body = abstractBody(x, stmts, cprover())
+				return false
+			}
+			for _, c := range clauses {
+				if c.keyword != "decreases" {
+					continue
+				}
+				check, err := terminationCheck(fset, x, c, cprover())
+				if err != nil {
+					errs = append(errs, err)
+				}
+				stmts = append(stmts, check...)
 			}
 			prepend(x.Body, stmts)
 		case *ast.ForStmt, *ast.RangeStmt:
@@ -431,6 +475,14 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 	})
 	for _, proof := range proofs {
 		f.Decls = append(f.Decls, proof)
+	}
+	for _, p := range preds {
+		f.Decls = append(f.Decls, p)
+	}
+	invariants, invErrs := packageInvariants(fset, f, cprover, used)
+	errs = append(errs, invErrs...)
+	if invariants != nil {
+		f.Decls = append(f.Decls, invariants)
 	}
 	// Other //@ lines (ghost code, predicates, ...) have no meaning yet.
 	for _, group := range f.Comments {
@@ -690,8 +742,10 @@ var (
 	pureFuncRe = regexp.MustCompile(`\bpure\s+(?:ghost\s+)?func\s+(\w+)`)
 )
 
-// The declarations of the pure functions of the file being desugared.
-var gobraPureDecls map[string]*ast.FuncDecl
+// The declarations of the pure functions of the file being desugared,
+// and of its predicates that are methods (by name; nil if two types have
+// one of that name).
+var gobraPureDecls, gobraPureMethods map[string]*ast.FuncDecl
 
 // inlinePure replaces, in the Go expression text, the calls of the pure
 // functions of gobraPureDecls (whose bodies are a single return of an
@@ -699,7 +753,7 @@ var gobraPureDecls map[string]*ast.FuncDecl
 // (to depth 4, for specifications by recursive functions): the contracts
 // of CBMC have no calls.
 func inlinePure(text string, depth int) (string, error) {
-	if len(gobraPureDecls) == 0 {
+	if len(gobraPureDecls) == 0 && len(gobraPureMethods) == 0 {
 		return text, nil
 	}
 	e, err := parser.ParseExpr(text)
@@ -722,11 +776,28 @@ func inlinePure(text string, depth int) (string, error) {
 		if !ok {
 			return true
 		}
-		id, ok := call.Fun.(*ast.Ident)
-		if !ok || gobraPureDecls[id.Name] == nil {
+		var fn *ast.FuncDecl
+		var id *ast.Ident
+		recv := ""
+		switch fun := call.Fun.(type) {
+		case *ast.Ident:
+			id, fn = fun, gobraPureDecls[fun.Name]
+		case *ast.SelectorExpr:
+			m, ok := gobraPureMethods[fun.Sel.Name]
+			if !ok {
+				return true
+			}
+			if m == nil {
+				failure = fmt.Errorf("the predicate %s in a specification is "+
+					"a method of several types", fun.Sel.Name)
+				return false
+			}
+			id, fn = fun.Sel, m
+			recv = "(" + text[fun.X.Pos()-1:fun.X.End()-1] + ")"
+		}
+		if fn == nil {
 			return true
 		}
-		fn := gobraPureDecls[id.Name]
 		var ret *ast.ReturnStmt
 		if fn.Body != nil && len(fn.Body.List) == 1 {
 			ret, _ = fn.Body.List[0].(*ast.ReturnStmt)
@@ -738,6 +809,9 @@ func inlinePure(text string, depth int) (string, error) {
 		}
 		// the body, with the arguments (as text) for the parameters
 		args := map[string]string{}
+		if recv != "" && len(fn.Recv.List[0].Names) == 1 {
+			args[fn.Recv.List[0].Names[0].Name] = recv
+		}
 		k := 0
 		for _, field := range fn.Type.Params.List {
 			for _, name := range field.Names {

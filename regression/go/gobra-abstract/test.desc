@@ -1,0 +1,12 @@
+CORE
+main.go
+--replace-call-with-contract go::main.next
+^EXIT=0$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 9 Gobra assertion r >= 3: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A function without a body (Gobra trusts its specification): its contract
+replaces its calls.
