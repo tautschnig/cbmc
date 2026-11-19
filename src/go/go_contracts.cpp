@@ -347,11 +347,86 @@ irept go_convertert::convert_loop_contract(
 
 void go_convertert::finish_go_preconditions()
 {
+  // The functions with contracts whose function values (their adapters
+  // $value) a go statement may call through a variable.
+  std::vector<irep_idt> with_contract;
+  for(const auto &symbol : symbol_table.symbols)
+  {
+    const std::string name = id2string(symbol.first);
+    const std::string prefix = "contract::";
+    if(name.rfind(prefix, 0) != 0)
+      continue;
+    const irep_idt function = name.substr(prefix.size());
+    if(symbol_table.has_symbol(id2string(function) + "$value"))
+      with_contract.push_back(function);
+  }
+  std::sort(with_contract.begin(), with_contract.end());
   for(const auto &entry : go_preconditions)
   {
     code_blockt result;
     const irep_idt contract = "contract::" + id2string(entry.function);
-    if(!entry.function.empty() && symbol_table.has_symbol(contract))
+    if(entry.function.empty() && !with_contract.empty())
+    {
+      // A function value: the precondition of the function that it is,
+      // if it is one with a contract (the code of its value is the
+      // function's adapter).
+      const codet body = to_code(ns.lookup(entry.thunk).value);
+      const exprt *call = nullptr;
+      for(auto it = body.depth_cbegin(); it != body.depth_cend(); ++it)
+      {
+        if(
+          call == nullptr && it->id() == ID_side_effect &&
+          to_side_effect_expr(*it).get_statement() == ID_function_call)
+        {
+          call = &*it;
+        }
+      }
+      const exprt function =
+        call == nullptr ? nil_exprt{}
+                        : to_side_effect_expr_function_call(*call).function();
+      if(function.id() == ID_dereference)
+      {
+        const exprt &code = to_dereference_expr(function).pointer();
+        const std::vector<exprt> from =
+          parameter_symbols(ns.lookup(entry.thunk));
+        const std::vector<exprt> to =
+          parameter_symbols(ns.lookup(entry.checker));
+        for(const auto &candidate : with_contract)
+        {
+          const symbolt &adapter = ns.lookup(id2string(candidate) + "$value");
+          if(adapter.type != function.type())
+            continue;
+          const irep_idt checker = id2string(candidate) + "$requires";
+          if(!symbol_table.has_symbol(checker))
+          {
+            convert_precondition_checker(
+              candidate, checker, to_code_type(function.type()), false);
+          }
+          const symbol_exprt replacement = ns.lookup(checker).symbol_expr();
+          codet checked = body;
+          for(auto it = checked.depth_begin(); it != checked.depth_end(); ++it)
+          {
+            if(*it == function)
+              it.mutate() = replacement;
+            else if(*it == from[0])
+              it.mutate() = to[0];
+          }
+          exprt is_candidate = equal_exprt{
+            code,
+            typecast_exprt::conditional_cast(
+              address_of_exprt{adapter.symbol_expr()}, code.type())};
+          for(auto it = is_candidate.depth_begin();
+              it != is_candidate.depth_end();
+              ++it)
+          {
+            if(*it == from[0])
+              it.mutate() = to[0];
+          }
+          result.add(code_ifthenelset{is_candidate, std::move(checked)});
+        }
+      }
+    }
+    else if(!entry.function.empty() && symbol_table.has_symbol(contract))
     {
       // The thunk calls the function value that the go statement saved.
       codet body = to_code(ns.lookup(entry.thunk).value);

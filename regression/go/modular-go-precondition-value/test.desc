@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.worker\$requires\.goroutine-precondition\.1\] .* precondition of worker, the function of a goroutine \(--go-modular\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, a go statement that calls a function value checks the
+precondition of the function it is (here worker, with an index that may
+be out of range), if it is one with a contract.

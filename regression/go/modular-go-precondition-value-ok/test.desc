@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.worker\$requires\.goroutine-precondition\.1\] .* precondition of worker, the function of a goroutine \(--go-modular\): SUCCESS$
+--
+^warning: ignoring
+--
+The function value is worker or other: worker's precondition holds for
+the arguments. (results, a package variable without an owner, is
+reported: the test is about the precondition.)
