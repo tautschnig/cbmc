@@ -864,7 +864,7 @@ unsound (B3.7). By effort, with the counts where they apply:
 
 | Finding | Fix | Effort | Files |
 |---|---|---|---|
-| P6 `sync/atomic` | (done, `31cb52205e`) reject with `--go-modular`; then loads arbitrary, read-modify-write atomic | S, then M | 40 / 171 |
+| P6 `sync/atomic` | (done, `31cb52205e`, then step 4) reject with `--go-modular`; then loads arbitrary, read-modify-write atomic | S, then M | 40 / 171 |
 | P11 `copy`, `clear` | (done for `copy`, `cba0446e5a`) check `ARRAY_COPY`/`ARRAY_REPLACE` (whole ranges) | S | 290 / 438 (copy) |
 | P11b, P25 models, `reflect` | check the objects that pointer and slice arguments reach at calls of models, as writes | M | |
 | P14 `len(ch)` | (done, `292530f91b`) arbitrary in `[0, cap(ch)]` | S | |
@@ -895,6 +895,22 @@ on ordinary variables, which the program may also access non-atomically
 (such as an initialisation before the goroutines start): soundness
 needs an owner "atomic" for those variables or fields (a part, as for
 lock invariants), from an annotation or from the inference.
+Result: both, as proposed. The typed atomics (`49da53919c`): each method
+but `Store` starts from `rt.Shared[T]()`, an arbitrary value whose
+objects others own; an object stored in an `atomic.Pointer` is frozen,
+and so is one loaded from it. The functions (`df27e87ae1`, `cprover.Atomic`, owner
+`ownerAtomic`, a part for fields): each function checks its variable
+(`rt.AtomicAccess`): on one of `cprover.Atomic` it starts from arbitrary
+bytes, on one the goroutine owns (or a mutex it holds) it is an ordinary
+access, and anything else is reported; any other access of an atomic
+variable is reported too. `--go-infer` makes the variables whose address
+a function of `sync/atomic` takes atomic: package-level variables (in an
+`init`), fields (in the publication function of the struct type, also
+of types without mutexes), and local variables (before the go
+statements that capture them or get their address). Remaining: `Value`
+(rejected), the functions on `unsafe.Pointer` variables of
+`cprover.Atomic` (unsupported), and a plain read of an atomic variable
+after `WaitGroup.Wait` is reported (as B3.10).
 
 
 **B3.12 Houdini in cbmc (M).** A round on gobreaker is 0.4 s of the
