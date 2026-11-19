@@ -817,7 +817,8 @@ P8), and allow owners of slice elements (B3.10). Risk: `set_field` over
 objects of symbolic size, which the former shadow-memory race check
 could not always resolve.
 
-**B3.9 Channel operations with `--go-modular` (M, new).** Not one of
+**B3.9 Channel operations with `--go-modular` (M, new; done,
+`a235efc048`).** Not one of
 the four, but the counts make it the largest gap: `select` (80 / 66
 files) and `close` (54 / 52), and ranges over channels, are rejected
 with `--go-modular`. Design: a modular `select` makes each case ready
@@ -826,6 +827,15 @@ invariant, or, if the channel may be closed, the zero value and false);
 `close` marks the channel closed for the goroutine, and receives of a
 channel that another goroutine may close may see it closed; a range
 over a channel is a loop of such receives.
+Result: as designed, with "may be closed" decided by element type: a
+receive may see the channel closed if any function closes channels of
+its element type, and a send may panic if a function other than its
+own does. So the common producer that sends and then closes its own
+channel verifies, and a send after another goroutine's close is
+reported. Treating every channel as closable gave false positives in
+that pattern; deciding per channel would need an aliasing analysis.
+Review program P22 (`select`) now converts, and the receive in it
+yields any value.
 
 **B3.10 Results of goroutines collected after `WaitGroup.Wait` (M,
 after per-byte owners).** Rare in the programs counted: goroutines that
@@ -842,18 +852,24 @@ unsound (B3.7). By effort, with the counts where they apply:
 
 | Finding | Fix | Effort | Files |
 |---|---|---|---|
-| P6 `sync/atomic` | reject with `--go-modular`; then loads arbitrary, read-modify-write atomic | S, then M | 40 / 171 |
-| P11 `copy`, `clear` | check `ARRAY_COPY`/`ARRAY_REPLACE` (whole ranges) | S | 290 / 438 (copy) |
+| P6 `sync/atomic` | (done, `31cb52205e`) reject with `--go-modular`; then loads arbitrary, read-modify-write atomic | S, then M | 40 / 171 |
+| P11 `copy`, `clear` | (done for `copy`, `cba0446e5a`) check `ARRAY_COPY`/`ARRAY_REPLACE` (whole ranges) | S | 290 / 438 (copy) |
 | P11b, P25 models, `reflect` | check the objects that pointer and slice arguments reach at calls of models, as writes | M | |
-| P14 `len(ch)` | arbitrary in `[0, cap(ch)]` | S | |
-| P10 `TryLock` | fails nondeterministically | S | 1 / 4 |
-| P13 `Cond.Wait` | as `Unlock` then `Lock` | S | |
-| P15 `ChanInvariant` again, or after sends | assert none is declared, and the buffer is empty | S | |
-| P30 goroutines of initialisers | no exemption of package variables if initialisers start goroutines | S | |
+| P14 `len(ch)` | (done, `292530f91b`) arbitrary in `[0, cap(ch)]` | S | |
+| P10 `TryLock` | (done, `292530f91b`) fails nondeterministically | S | 1 / 4 |
+| P13 `Cond.Wait` | (done, `292530f91b`) as `Unlock` then `Lock` | S | |
+| P15 `ChanInvariant` again, or after sends | (done, `0f82ff3ed1`) assert none is declared, and nothing was sent | S | |
+| P30 goroutines of initialisers | (done, `fd99cb62a5`) no exemption of package variables if initialisers start goroutines | S | |
 | P8 regions of two structs in one allocation | per-byte owners (B3.8) | M | |
 | P23, P24 objects reachable from received values | arbitrary owners for all that the arbitrary value allocates | M | |
 | P27 invariants that read unprotected state | check the reads of invariants against protected or frozen objects | M | |
 | `sync.RWMutex` (new) | lock invariants and inference with shared read access | M | 27 / 32 |
+
+Result of the S fixes: the reproducers P6, P10, P11, P13, P13b, P14,
+P15 and P30 now fail verification as they should. `copy` checks the
+bytes read and written as one access each (`rt.CheckAccess`); `clear`
+remains. Still unsound: P8, P11b, P23, P24, P25 and P27, and programs
+that use `clear` or `RWMutex`.
 
 **B3.12 Houdini in cbmc (M).** A round on gobreaker is 0.4 s of the
 helper, 14.5 s of symbolic execution, 2.6 s of conversion to SAT and
