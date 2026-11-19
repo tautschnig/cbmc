@@ -890,7 +890,9 @@ void go_convertert::convert_go(const irept &stmt, code_blockt &dest)
     for(const char *id :
         {"go::cprover/rt.ownerSelf",
          "go::cprover/rt.ownerHeld",
-         "go::cprover/rt.ownerReadHeld"})
+         "go::cprover/rt.ownerReadHeld",
+         "go::cprover/rt.invariantOf",
+         "go::cprover/rt.invariantDeclared"})
     {
       const symbolt &state = ns.lookup(id);
       assign(state.symbol_expr(), state.value);

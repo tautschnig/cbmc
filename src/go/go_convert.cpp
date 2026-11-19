@@ -376,7 +376,9 @@ void go_convertert::declare_package_var(
   if(
     symbol.name == "go::cprover/rt.ownerSelf" ||
     symbol.name == "go::cprover/rt.ownerHeld" ||
-    symbol.name == "go::cprover/rt.ownerReadHeld")
+    symbol.name == "go::cprover/rt.ownerReadHeld" ||
+    symbol.name == "go::cprover/rt.invariantOf" ||
+    symbol.name == "go::cprover/rt.invariantDeclared")
   {
     symbol.is_thread_local = true;
   }
@@ -3413,7 +3415,10 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
       const typet &object = i < all.size()
                               ? to_pointer_type(arguments[i].type()).base_type()
                               : typet{ID_nil};
-      if(object.is_nil() || !modular || contains_reference(object, ns, false))
+      // (also for objects with references: an arbitrary value whose
+      // objects others made, as a received value, rather than arbitrary
+      // bytes, whose pointers could point to objects of other types)
+      if(object.is_nil() || !modular || !has_typed_nondet_value(object))
       {
         arguments.push_back(*zero_initializer(func_type, location, ns));
         continue;
@@ -3436,6 +3441,8 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
         state.function_id = id;
         code_blockt body;
         const exprt value = nondet_value(object, location, body);
+        if(contains_reference(object, ns, false))
+          mark_received(body);
         code_frontend_assignt assign{
           dereference_exprt{typecast_exprt{
             params[1], pointer_typet{object, config.ansi_c.pointer_width}}},
@@ -4571,6 +4578,46 @@ irep_idt go_convertert::receiver_type_name(const irept &receiver)
   if(type->get("k") != "named")
     return irep_idt{};
   return parse_tree.object(type->get("obj")).get("name");
+}
+
+bool go_convertert::has_typed_nondet_value(const typet &type)
+{
+  // nondet_value rejects function values, channels and unsafe.Pointer, at
+  // any depth (and interfaces are left out here); the struct types seen
+  // stop the recursion of recursive types
+  std::set<irep_idt> seen;
+  std::function<bool(const typet &)> supported = [&](const typet &t)
+  {
+    if(t.id() == ID_struct_tag)
+    {
+      if(!seen.insert(to_struct_tag_type(t).get_identifier()).second)
+        return true;
+    }
+    const typet &followed = go_follow(ns, t);
+    if(
+      is_func_value(followed) || is_go_chan(followed) ||
+      is_go_interface(followed) ||
+      (followed.id() == ID_pointer &&
+       to_pointer_type(followed).base_type().id() == ID_empty))
+    {
+      return false;
+    }
+    if(followed.id() == ID_pointer)
+      return supported(to_pointer_type(followed).base_type());
+    if(followed.id() == ID_struct)
+    {
+      for(const auto &c : to_struct_type(followed).components())
+      {
+        if(!supported(c.type()))
+          return false;
+      }
+      return true;
+    }
+    if(followed.id() == ID_array)
+      return supported(to_array_type(followed).element_type());
+    return true;
+  };
+  return supported(type);
 }
 
 bool go_convertert::uses_ownership() const

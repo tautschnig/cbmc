@@ -1112,6 +1112,9 @@ private:
   /// that other goroutines made) as ID_C_go_received, and its assignments
   /// as accesses of the runtime.
   void mark_received(code_blockt &code);
+  /// Whether nondet_value supports \p type (no function values, channels,
+  /// interfaces or unsafe.Pointer at any depth).
+  bool has_typed_nondet_value(const typet &type);
   /// The name of the named type of \p receiver (an expression of the AST),
   /// or of the type it points to, or the empty string.
   irep_idt receiver_type_name(const irept &receiver);

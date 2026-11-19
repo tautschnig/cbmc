@@ -1,0 +1,14 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* a lock invariant reads an object that its mutex does not protect and that is not frozen: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A lock invariant may only read the objects that its mutex protects, and
+frozen ones: here it reads limit, which main then changes, so that the
+invariant assumed after Lock would be false (and everything after it
+would verify).

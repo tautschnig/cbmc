@@ -993,20 +993,21 @@ func LockInvariant(m unsafe.Pointer, inv func() bool,
 		check = pendingCheck.check
 		pendingCheck.m = nil
 	}
-	// The declaring goroutine evaluates inv as if it held m.
-	protect(d0, s0, r0, self())
-	protect(d1, s1, r1, self())
-	protect(d2, s2, r2, self())
-	protect(d3, s3, r3, self())
+	protect(d0, s0, r0, syncOwner(m))
+	protect(d1, s1, r1, syncOwner(m))
+	protect(d2, s2, r2, syncOwner(m))
+	protect(d3, s3, r3, syncOwner(m))
+	// (where it is declared, also the goroutine's objects, such as those it
+	// freezes afterwards)
+	invariantOf = syncOwner(m)
+	invariantDeclared = true
 	if check != nil {
 		check()
 	} else {
 		Assert(inv(), "the lock invariant holds where it is declared")
 	}
-	protect(d0, s0, r0, syncOwner(m))
-	protect(d1, s1, r1, syncOwner(m))
-	protect(d2, s2, r2, syncOwner(m))
-	protect(d3, s3, r3, syncOwner(m))
+	invariantOf = 0
+	invariantDeclared = false
 	lockInvariants[lockInvariantCount] = lockInvariant{m, inv,
 		[4]unsafe.Pointer{d0, d1, d2, d3}, [4]uintptr{s0, s1, s2, s3},
 		[4]func(unsafe.Pointer){h0, h1, h2, h3}, [4]unsafe.Pointer{}, check}
@@ -1108,21 +1109,37 @@ func assumeInvariants(m unsafe.Pointer) {
 				HavocOwner(t[2])
 				HavocOwner(t[3])
 			}
-			Assume(lockInvariants[i].inv())
+			invariantOf = syncOwner(m)
+			holds := lockInvariants[i].inv()
+			invariantOf = 0
+			Assume(holds)
 		}
 	}
 }
+
+// The owner of the objects that the lock invariant being evaluated may
+// read, or 0: a lock invariant may only read the objects that its mutex
+// protects, and frozen ones, as other state may change while the mutex
+// is not held (see CheckAccess). Thread-local, as ownerSelf, and so is
+// invariantDeclared: whether the invariant is evaluated where it is
+// declared (where it may also read the goroutine's objects).
+var (
+	invariantOf       uintptr
+	invariantDeclared bool
+)
 
 // LockReleased, in the atomic section of Unlock: the invariant holds, and
 // the goroutine no longer holds m.
 func LockReleased(m unsafe.Pointer) {
 	for i := 0; i < lockInvariantCount; i++ {
 		if lockInvariants[i].m == m {
+			invariantOf = syncOwner(m)
 			if lockInvariants[i].check != nil {
 				lockInvariants[i].check()
 			} else {
 				Assert(lockInvariants[i].inv(), "the lock invariant holds at Unlock")
 			}
+			invariantOf = 0
 		}
 	}
 	switch uintptr(m) {
@@ -1603,6 +1620,15 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 		}
 	} else if split && r >= 0 {
 		o = GetRegionOwner(p, r)
+	}
+	// A lock invariant reads only what its mutex protects, and frozen
+	// objects (without --go-modular, also unchecked ones).
+	if invariantOf != 0 {
+		Assert(!write && (o == invariantOf || o == ownerFrozen ||
+			o == 0 && !Modular() || invariantDeclared && o == self()),
+			"a lock invariant reads an object that its mutex does not "+
+				"protect and that is not frozen")
+		return
 	}
 	// With --go-modular, the value of a shared object that nobody owns
 	// would be the one of the program, not what other goroutines write.

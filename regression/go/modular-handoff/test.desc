@@ -3,7 +3,7 @@ main.go
 --go-modular --unwind 5
 ^EXIT=0$
 ^SIGNAL=0$
-^\[go::cprover/rt\.CheckAccess\.concurrency\.1\] .* access of a shared object without an owner \(--go-modular\): SUCCESS$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .* access of a shared object without an owner \(--go-modular\): SUCCESS$
 ^\[go::cprover/rt\.Take\.concurrency\.1\] .*: SUCCESS$
 ^VERIFICATION SUCCESSFUL$
 --
