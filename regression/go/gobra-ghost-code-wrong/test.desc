@@ -1,0 +1,11 @@
+CORE
+main.go
+--enforce-contract go::main.scale
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.scale\.postcondition\.1\] line 15 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The postcondition with the pure function (inlined) does not hold.

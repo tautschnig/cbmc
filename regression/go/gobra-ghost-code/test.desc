@@ -1,0 +1,14 @@
+CORE
+main.go
+--enforce-contract go::main.scale
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Gobra's ghost code (in /*@ ... @*/ and after //@ ghost) is Go code for
+CBMC: a ghost parameter and its argument, a ghost variable that a ghost
+statement updates, and a pure function, which the specifications call
+(inlined: a single return of an expression). An assertion at the end of
+a block.

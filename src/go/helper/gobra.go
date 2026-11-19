@@ -15,7 +15,9 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
+	"regexp"
 	"strings"
 )
 
@@ -224,6 +226,9 @@ func gobraStatements(fset *token.FileSet, clauses []gobraClause, pkg string,
 			continue
 		}
 		text, err := gobraExpr(strings.Join(conjuncts, "&&"), pkg)
+		if err == nil {
+			text, err = inlinePure(text, 4)
+		}
 		if err != nil {
 			return nil, fail("%v", err)
 		}
@@ -253,6 +258,12 @@ func isGobraComment(group *ast.CommentGroup) bool {
 // this file); it returns the errors, one per unsupported specification.
 func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 	var errs []error
+	gobraPureDecls = map[string]*ast.FuncDecl{}
+	for _, d := range f.Decls {
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && gobraPure[fn.Name.Name] {
+			gobraPureDecls[fn.Name.Name] = fn
+		}
+	}
 	used := map[*ast.CommentGroup]bool{}
 	pkg := ""
 	for _, imp := range f.Imports {
@@ -281,61 +292,78 @@ func desugarGobra(fset *token.FileSet, f *ast.File) []error {
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.BlockStmt:
-			// //@ assert e before a statement: cprover.Assert(e, ...)
+			// //@ assert e before a statement (or at the end of the block):
+			// cprover.Assert(e, ...)
+			convert := func(group *ast.CommentGroup) []ast.Stmt {
+				clauses := gobraClauses(fset, group)
+				asserts := len(clauses) > 0
+				for _, c := range clauses {
+					asserts = asserts && (c.keyword == "assert" ||
+						c.keyword == "assume" || c.keyword == "ghost")
+				}
+				if !asserts {
+					return nil
+				}
+				used[group] = true
+				var list []ast.Stmt
+				for _, c := range clauses {
+					if c.keyword == "ghost" {
+						// ghost code: a statement that CBMC executes
+						ghost, err := parseStmtAt(fset, c.text, c.pos)
+						if err != nil {
+							errs = append(errs, fmt.Errorf("%s: %v", c.pos, err))
+							continue
+						}
+						list = append(list, ghost...)
+						continue
+					}
+					text, err := gobraExpr(c.text, cprover())
+					if err == nil && c.keyword == "assume" {
+						var e ast.Expr
+						e, err = parseAt(fset, text, c.pos)
+						if err == nil {
+							list = append(list, cproverCall(cprover(), "Assume", e, c.at))
+							continue
+						}
+					}
+					var e ast.Expr
+					if err == nil {
+						e, err = parseAt(fset, text, c.pos)
+					}
+					if err != nil {
+						errs = append(errs, fmt.Errorf("%s: %v", c.pos, err))
+						continue
+					}
+					call := cproverCall(cprover(), "Assert", e, c.at)
+					call.(*ast.ExprStmt).X.(*ast.CallExpr).Args = append(
+						call.(*ast.ExprStmt).X.(*ast.CallExpr).Args,
+						&ast.BasicLit{ValuePos: c.at, Kind: token.STRING,
+							Value: fmt.Sprintf("%q", "Gobra assertion "+
+								strings.TrimSpace(c.text))})
+					list = append(list, call)
+				}
+				return list
+			}
 			var list []ast.Stmt
 			for _, stmt := range x.List {
 				for _, group := range cmap[stmt] {
 					if !isGobraComment(group) || group.End() > stmt.Pos() {
 						continue
 					}
-					clauses := gobraClauses(fset, group)
-					asserts := len(clauses) > 0
-					for _, c := range clauses {
-						asserts = asserts && (c.keyword == "assert" ||
-							c.keyword == "assume" || c.keyword == "ghost")
-					}
-					if !asserts {
-						continue
-					}
-					used[group] = true
-					for _, c := range clauses {
-						if c.keyword == "ghost" {
-							// ghost code: a statement that CBMC executes
-							ghost, err := parseStmtAt(fset, c.text, c.pos)
-							if err != nil {
-								errs = append(errs, fmt.Errorf("%s: %v", c.pos, err))
-								continue
-							}
-							list = append(list, ghost...)
-							continue
-						}
-						text, err := gobraExpr(c.text, cprover())
-						if err == nil && c.keyword == "assume" {
-							var e ast.Expr
-							e, err = parseAt(fset, text, c.pos)
-							if err == nil {
-								list = append(list, cproverCall(cprover(), "Assume", e, c.at))
-								continue
-							}
-						}
-						var e ast.Expr
-						if err == nil {
-							e, err = parseAt(fset, text, c.pos)
-						}
-						if err != nil {
-							errs = append(errs, fmt.Errorf("%s: %v", c.pos, err))
-							continue
-						}
-						call := cproverCall(cprover(), "Assert", e, c.at)
-						call.(*ast.ExprStmt).X.(*ast.CallExpr).Args = append(
-							call.(*ast.ExprStmt).X.(*ast.CallExpr).Args,
-							&ast.BasicLit{ValuePos: c.at, Kind: token.STRING,
-								Value: fmt.Sprintf("%q", "Gobra assertion "+
-									strings.TrimSpace(c.text))})
-						list = append(list, call)
-					}
+					list = append(list, convert(group)...)
 				}
 				list = append(list, stmt)
+			}
+			// after the last statement
+			after := x.Lbrace
+			if len(x.List) > 0 {
+				after = x.List[len(x.List)-1].End()
+			}
+			for _, group := range f.Comments {
+				if !used[group] && isGobraComment(group) &&
+					group.Pos() > after && group.End() < x.Rbrace {
+					list = append(list, convert(group)...)
+				}
 			}
 			x.List = list
 		case *ast.FuncDecl:
@@ -653,4 +681,252 @@ func copyFields(list *ast.FieldList) *ast.FieldList {
 		result.List = append(result.List, &c)
 	}
 	return result
+}
+
+// The functions that Gobra's ghost code declares pure (by name; see
+// gobraUncomment), which specifications may call (see inlinePure).
+var (
+	gobraPure  = map[string]bool{}
+	pureFuncRe = regexp.MustCompile(`\bpure\s+(?:ghost\s+)?func\s+(\w+)`)
+)
+
+// The declarations of the pure functions of the file being desugared.
+var gobraPureDecls map[string]*ast.FuncDecl
+
+// inlinePure replaces, in the Go expression text, the calls of the pure
+// functions of gobraPureDecls (whose bodies are a single return of an
+// expression) by that expression, with the arguments for the parameters
+// (to depth 4, for specifications by recursive functions): the contracts
+// of CBMC have no calls.
+func inlinePure(text string, depth int) (string, error) {
+	if len(gobraPureDecls) == 0 {
+		return text, nil
+	}
+	e, err := parser.ParseExpr(text)
+	if err != nil {
+		return text, nil // (reported where it is parsed)
+	}
+	print := func(n ast.Node) string {
+		var b strings.Builder
+		printer.Fprint(&b, token.NewFileSet(), n)
+		return b.String()
+	}
+	type replacement struct {
+		from, to int
+		text     string
+	}
+	var replacements []replacement
+	var failure error
+	ast.Inspect(e, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		id, ok := call.Fun.(*ast.Ident)
+		if !ok || gobraPureDecls[id.Name] == nil {
+			return true
+		}
+		fn := gobraPureDecls[id.Name]
+		var ret *ast.ReturnStmt
+		if fn.Body != nil && len(fn.Body.List) == 1 {
+			ret, _ = fn.Body.List[0].(*ast.ReturnStmt)
+		}
+		if ret == nil || len(ret.Results) != 1 {
+			failure = fmt.Errorf("the pure function %s in a specification is "+
+				"not a single return of an expression", id.Name)
+			return false
+		}
+		// the body, with the arguments (as text) for the parameters
+		args := map[string]string{}
+		k := 0
+		for _, field := range fn.Type.Params.List {
+			for _, name := range field.Names {
+				if k < len(call.Args) {
+					a := call.Args[k]
+					args[name.Name] = "(" + text[a.Pos()-1:a.End()-1] + ")"
+				}
+				k++
+			}
+		}
+		body := print(ret.Results[0])
+		be, err := parser.ParseExpr(body)
+		if err != nil {
+			failure = err
+			return false
+		}
+		var parts []replacement
+		ast.Inspect(be, func(m ast.Node) bool {
+			if sel, ok := m.(*ast.SelectorExpr); ok {
+				ast.Inspect(sel.X, func(x ast.Node) bool {
+					if id, ok := x.(*ast.Ident); ok && args[id.Name] != "" {
+						parts = append(parts, replacement{int(id.Pos()) - 1,
+							int(id.End()) - 1, args[id.Name]})
+					}
+					return true
+				})
+				return false
+			}
+			if id, ok := m.(*ast.Ident); ok && args[id.Name] != "" {
+				parts = append(parts, replacement{int(id.Pos()) - 1,
+					int(id.End()) - 1, args[id.Name]})
+			}
+			return true
+		})
+		var b strings.Builder
+		last := 0
+		for _, p := range parts {
+			b.WriteString(body[last:p.from])
+			b.WriteString(p.text)
+			last = p.to
+		}
+		b.WriteString(body[last:])
+		replacements = append(replacements, replacement{int(call.Pos()) - 1,
+			int(call.End()) - 1, "(" + b.String() + ")"})
+		return false
+	})
+	if failure != nil {
+		return "", failure
+	}
+	if len(replacements) == 0 {
+		return text, nil
+	}
+	if depth == 0 {
+		return "", fmt.Errorf("pure functions in a specification calling " +
+			"pure functions more than 4 deep")
+	}
+	var b strings.Builder
+	last := 0
+	for _, r := range replacements {
+		b.WriteString(text[last:r.from])
+		b.WriteString(r.text)
+		last = r.to
+	}
+	b.WriteString(text[last:])
+	return inlinePure(b.String(), depth-1)
+}
+
+// gobraUncomment turns the ghost code of Gobra in src into Go code, in
+// place (each removed character becomes a space, so that positions do not
+// change): the markers of /*@ ... @*/ (ghost parameters, results and
+// arguments within a line, which start with a comma, and blocks of ghost
+// declarations over several lines), the keyword ghost, the lines pure,
+// ghost and decreases ... of declarations in such blocks, and //@ ghost
+// before Go code; /*@@@*/ (Gobra's marker of variables whose address is
+// taken) is a comment. A block with constructs that only Gobra has
+// (predicates, quantifiers, permissions, implications) stays a comment.
+// For ghost code, CBMC's semantics is Go's: it executes it.
+func gobraUncomment(src []byte) []byte {
+	out := append([]byte(nil), src...)
+	blank := func(from, to int) {
+		for i := from; i < to; i++ {
+			if out[i] != '\n' {
+				out[i] = ' '
+			}
+		}
+	}
+	gobraOnly := []string{"pred ", "forall ", "exists ", "==>", "acc(",
+		"perm(", "fold ", "unfold", "domain", "seq[", "set[", "dict["}
+	for i := 0; i+3 <= len(out); i++ {
+		// skip strings and line comments
+		switch {
+		case out[i] == '"' || out[i] == '`':
+			q := out[i]
+			for i++; i < len(out) && out[i] != q; i++ {
+				if q == '"' && out[i] == '\\' {
+					i++
+				}
+			}
+			continue
+		case out[i] == '/' && out[i+1] == '/':
+			start := i
+			for i < len(out) && out[i] != '\n' {
+				i++
+			}
+			// //@ ghost <Go code>: the code
+			line := string(out[start:i])
+			rest := strings.TrimLeft(strings.TrimPrefix(line, "//"), " \t")
+			if strings.HasPrefix(rest, "@") {
+				rest = strings.TrimLeft(rest[1:], " \t")
+				if strings.HasPrefix(rest, "ghost ") {
+					code := rest[len("ghost "):]
+					only := false
+					for _, s := range gobraOnly {
+						only = only || strings.Contains(code, s)
+					}
+					if !only {
+						blank(start, i-len(code))
+					}
+				}
+			}
+			continue
+		case out[i] == '/' && out[i+1] == '*' && out[i+2] != '@':
+			end := strings.Index(string(out[i+2:]), "*/")
+			if end < 0 {
+				return out
+			}
+			i += end + 3
+			continue
+		}
+		if !(out[i] == '/' && out[i+1] == '*' && out[i+2] == '@') {
+			continue
+		}
+		rel := strings.Index(string(out[i+3:]), "@*/")
+		if rel < 0 {
+			return out
+		}
+		start, end := i, i+3+rel+3 // of the comment
+		content := string(out[start+3 : end-3])
+		if strings.TrimSpace(content) == "@" || strings.TrimSpace(content) == "" {
+			// /*@@@*/: a marker, a comment
+			i = end - 1
+			continue
+		}
+		only := false
+		for _, s := range gobraOnly {
+			only = only || strings.Contains(content, s)
+		}
+		// within a line, only ghost parameters, results and arguments
+		// (", ghost y int", ", y"), not names of closures (func /*@ g @*/)
+		inline := !strings.Contains(content, "\n")
+		if only || inline && !strings.HasPrefix(strings.TrimSpace(content), ",") {
+			i = end - 1
+			continue
+		}
+		blank(start, start+3)
+		blank(end-3, end)
+		for _, m := range pureFuncRe.FindAllStringSubmatch(content, -1) {
+			gobraPure[m[1]] = true
+		}
+		// the keyword ghost, and the lines of modifiers of declarations
+		body := start + 3
+		for j := body; j < end-3; {
+			k := j
+			for k < end-3 && out[k] != '\n' {
+				k++
+			}
+			line := strings.TrimSpace(string(out[j:k]))
+			if line == "ghost" || line == "pure" || line == "decreases" ||
+				strings.HasPrefix(line, "decreases ") {
+				blank(j, k)
+			}
+			j = k + 1
+		}
+		text := string(out[body : end-3])
+		for _, kw := range []string{"ghost ", "pure "} {
+			for off := 0; ; {
+				p := strings.Index(text[off:], kw)
+				if p < 0 {
+					break
+				}
+				p += off
+				if p == 0 || !isIdentByte(text[p-1]) {
+					blank(body+p, body+p+len(kw)-1)
+				}
+				off = p + len(kw)
+			}
+			text = string(out[body : end-3])
+		}
+		i = end - 1
+	}
+	return out
 }

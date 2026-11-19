@@ -64,6 +64,7 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"flag"
@@ -1516,7 +1517,18 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		f, err := parser.ParseFile(fset, abs, nil,
+		// (Gobra's ghost code in /*@ ... @*/ comments is Go code for CBMC,
+		// see gobraUncomment)
+		src, err := os.ReadFile(abs)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			failed = true
+			continue
+		}
+		if !*syntaxOnly && bytes.Contains(src, []byte("/*@")) {
+			src = gobraUncomment(src)
+		}
+		f, err := parser.ParseFile(fset, abs, src,
 			parser.SkipObjectResolution|parser.ParseComments)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

@@ -28,7 +28,11 @@ func TestGobraCorpus(t *testing.T) {
 		}
 		files++
 		fset := token.NewFileSet()
-		f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, gobraUncomment(src), parser.ParseComments)
 		if err != nil {
 			unparsed++
 			return nil
