@@ -17,6 +17,7 @@ Author: Michael Tautschnig
 #include "go_convert.h"
 #include "go_parse_tree.h"
 
+#include <list>
 #include <optional>
 
 /// Go front-end: parsing and type checking by `cbmc-go-helper` (go/parser
@@ -111,6 +112,9 @@ protected:
   /// fields mutexes protect, and candidate lock invariants;
   /// helper/infer.go).
   bool infer = false;
+  /// The functions whose goroutines an environment replaces
+  /// (--go-abstract-goroutine, helper/environment.go).
+  std::list<std::string> abstract_goroutines;
   /// Bounds of arbitrary values with references (--max-nondet-tree-depth,
   /// --min-null-tree-depth).
   object_factory_parameterst nondet_parameters;

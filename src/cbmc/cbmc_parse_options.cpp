@@ -319,6 +319,11 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-modular", true);
   if(cmdline.isset("go-infer"))
     options.set_option("go-infer", true);
+  if(cmdline.isset("go-abstract-goroutine"))
+  {
+    options.set_option(
+      "go-abstract-goroutine", cmdline.get_values("go-abstract-goroutine"));
+  }
   if(cmdline.isset("houdini"))
     options.set_option("houdini", true);
   if(cmdline.isset("go-map-index"))
@@ -1509,6 +1514,14 @@ void cbmc_parse_optionst::help()
     " {y--go-infer} \t with {y--go-modular}, infer which fields mutexes "
     "protect, and candidate lock invariants, of which cbmc keeps those that "
     "hold together (Houdini; the others are reported as dropped)\n"
+    " {y--go-abstract-goroutine} {uf} \t (without {y--go-modular}) the"
+    " goroutines of go statements that call function {uf} (of the program's"
+    " package) are not run, but an environment: once, it may lock a"
+    " mutex of a cprover.LockInvariant, give the protected objects"
+    " arbitrary values that satisfy the invariant, and unlock it; it"
+    " asserts {uf}'s preconditions, and calls Done on its *sync.WaitGroup"
+    " parameters (for verifying {uf} by its contract, with"
+    " {y--go-modular})\n"
     " {y--go-map-index} \t (experimental) find the entries of maps with"
     " integer or boolean keys through an array indexed by the key, rather"
     " than a search\n"

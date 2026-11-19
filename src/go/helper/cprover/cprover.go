@@ -145,6 +145,12 @@ func AtomicInvariant(p any, inv any) {}
 // stored. When run with the Go toolchain, it has no effect.
 func AtomicDone(p any) {}
 
+// Environment is the body of the environment of an abstract goroutine
+// (--go-abstract-goroutine, which generates the calls): it acts as any
+// goroutine that keeps the lock invariants. When run with the Go
+// toolchain, it has no effect.
+func Environment() {}
+
 // GiveElement(&s[i], &wg): the goroutine gives the element s[i], which it
 // owns, to the goroutine that it starts next, which takes it with
 // TakeElement(&s[i]) and calls wg.Done when it is done; after wg.Wait(),

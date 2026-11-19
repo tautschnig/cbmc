@@ -927,6 +927,11 @@ func Assert(cond bool, msg string) {}
 func HavocObject(p unsafe.Pointer)              {}
 func HavocSlice(p unsafe.Pointer, size uintptr) {}
 
+// HavocObjectNow and HavocSliceNow are HavocObject and HavocSlice also
+// without --go-modular (for Environment).
+func HavocObjectNow(p unsafe.Pointer)              {}
+func HavocSliceNow(p unsafe.Pointer, size uintptr) {}
+
 // Offset is p's offset in its object, and ObjectSize the size of the
 // object (the converter replaces the calls).
 func Offset(p unsafe.Pointer) uintptr     { return 0 }
@@ -1098,11 +1103,11 @@ func assumeInvariants(m unsafe.Pointer) {
 			d := &lockInvariants[i].data
 			s := &lockInvariants[i].size
 			h := &lockInvariants[i].havoc
-			havocIf(d[0], s[0], h[0])
-			havocIf(d[1], s[1], h[1])
-			havocIf(d[2], s[2], h[2])
-			havocIf(d[3], s[3], h[3])
 			if Modular() {
+				havocIf(d[0], s[0], h[0])
+				havocIf(d[1], s[1], h[1])
+				havocIf(d[2], s[2], h[2])
+				havocIf(d[3], s[3], h[3])
 				t := &lockInvariants[i].transfers
 				HavocOwner(t[0])
 				HavocOwner(t[1])
@@ -1438,6 +1443,88 @@ func HavocReceived(p unsafe.Pointer) {
 		o := NondetOwner()
 		Assume(o != 0 && o != self() && o != ownerSplit && (!Modular() || o < 256))
 		setOwner(p, o)
+	}
+}
+
+// The state of a sync.Mutex and of a sync.RWMutex, whose layouts start
+// alike (see their models): locked (writer), and the number of readers
+// (always 0 for a Mutex).
+type mutexState struct {
+	locked  bool
+	readers int
+}
+
+// Environment is the environment of an abstract goroutine (see
+// helper/environment.go): it may lock the mutex of one of the lock
+// invariants (as a writer), give the objects that the mutex protects
+// arbitrary values that satisfy its invariants, and unlock it. Once only:
+// each step costs as much as a goroutine's critical section in the
+// whole-program encoding of concurrency (a test with one step: 86 s, with
+// three: more than 300 s), so that the environment changes the objects
+// between two critical sections of the other goroutines, not between each
+// pair.
+func Environment() {
+	environmentStep()
+}
+
+func environmentStep() {
+	if lockInvariantCount == 0 || !NondetBool() {
+		return
+	}
+	m := lockInvariants[0].m
+	if lockInvariantCount > 1 && NondetBool() {
+		m = lockInvariants[1].m
+	}
+	if lockInvariantCount > 2 && NondetBool() {
+		m = lockInvariants[2].m
+	}
+	if lockInvariantCount > 3 && NondetBool() {
+		m = lockInvariants[3].m
+	}
+	state := (*mutexState)(m)
+	AtomicBeginWhen(!state.locked && state.readers == 0)
+	state.locked = true
+	AtomicEnd()
+	LockAcquired(m)
+	environmentHavoc(m, 0)
+	environmentHavoc(m, 1)
+	environmentHavoc(m, 2)
+	environmentHavoc(m, 3)
+	AtomicBegin()
+	LockReleased(m)
+	state.locked = false
+	AtomicEnd()
+}
+
+// environmentHavoc: if lock invariant i is of m, its objects get
+// arbitrary values that satisfy it.
+func environmentHavoc(m unsafe.Pointer, i int) {
+	if i >= lockInvariantCount || lockInvariants[i].m != m {
+		return
+	}
+	d := &lockInvariants[i].data
+	s := &lockInvariants[i].size
+	h := &lockInvariants[i].havoc
+	havocNow(d[0], s[0], h[0])
+	havocNow(d[1], s[1], h[1])
+	havocNow(d[2], s[2], h[2])
+	havocNow(d[3], s[3], h[3])
+	invariantOf = syncOwner(m)
+	holds := lockInvariants[i].inv()
+	invariantOf = 0
+	Assume(holds)
+}
+
+func havocNow(p unsafe.Pointer, size uintptr, havoc func(unsafe.Pointer)) {
+	if p == nil {
+		return
+	}
+	if havoc != nil {
+		havoc(p)
+	} else if whole(p, size) {
+		HavocObjectNow(p)
+	} else {
+		HavocSliceNow(p, size)
 	}
 }
 

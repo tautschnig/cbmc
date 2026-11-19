@@ -1,0 +1,13 @@
+THOROUGH
+main.go
+--go-abstract-goroutine deposit
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.cbmcEnvironment_deposit\.assertion\.1\] line 14 the precondition of the abstract goroutine deposit: FAILURE$
+^\[go::main\.main\.assertion\.1\] line 28 the balance is not negative: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The go statement of an abstract goroutine must establish the function's
+precondition. (About 60 s.)

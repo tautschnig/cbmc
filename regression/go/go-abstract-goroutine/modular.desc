@@ -1,0 +1,15 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] line 28 the balance is not negative: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 29 the other goroutine changes the balance: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[go::main\.deposit\..*: FAILURE$
+^\[go::cprover/rt\..*: FAILURE$
+--
+The other half of the rely-guarantee pair: deposit (and main) verified one
+goroutine at a time.

@@ -51,6 +51,7 @@ void go_languaget::set_language_options(
   map_index = options.get_bool_option("go-map-index");
   regexp_dfa = !options.get_bool_option("go-no-regexp-dfa");
   infer = options.get_bool_option("go-infer");
+  abstract_goroutines = options.get_list_option("go-abstract-goroutine");
   nondet_parameters.set(options);
 }
 
@@ -244,6 +245,11 @@ bool go_languaget::load_pending(message_handlert &message_handler)
     arguments.push_back("-regexp-dfa");
   if(infer)
     arguments.push_back("-infer");
+  for(const auto &function : abstract_goroutines)
+  {
+    arguments.push_back("-abstract-goroutine");
+    arguments.push_back(function);
+  }
   arguments.insert(arguments.end(), paths.begin(), paths.end());
   if(run_helper(arguments, message_handler))
     return true;

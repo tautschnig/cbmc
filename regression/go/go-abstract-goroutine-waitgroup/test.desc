@@ -1,0 +1,14 @@
+THOROUGH
+main.go
+--go-abstract-goroutine deposit
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.cbmcEnvironment_deposit\.assertion\.1\] line 14 the precondition of the abstract goroutine deposit: SUCCESS$
+^\[go::main\.main\.assertion\.1\] line 31 the balance is not negative: SUCCESS$
+^\[go::main\.main\.assertion\.2\] line 35 the abstract goroutine changes the balance: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The environment calls Done on the *sync.WaitGroup parameters of the
+abstract goroutine's function, so that Wait returns. (About 260 s.)

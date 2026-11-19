@@ -3420,7 +3420,13 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
       // (also for objects with references: an arbitrary value whose
       // objects others made, as a received value, rather than arbitrary
       // bytes, whose pointers could point to objects of other types)
-      if(object.is_nil() || !modular || !has_typed_nondet_value(object))
+      // (also for the environments of abstract goroutines,
+      // rt.Environment)
+      const bool environment =
+        parse_tree.object("cprover.Environment").is_not_nil();
+      if(
+        object.is_nil() || !(modular || environment) ||
+        !has_typed_nondet_value(object))
       {
         arguments.push_back(*zero_initializer(func_type, location, ns));
         continue;
@@ -3486,6 +3492,14 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
 
   if(callee == "cprover.AtomicInvariant")
     return convert_atomic_invariant(call, dest);
+
+  if(callee == "cprover.Environment")
+  {
+    // the environment of an abstract goroutine (helper/environment.go)
+    dest.add(expression_statement(
+      runtime_call("Environment", {}, location), location));
+    return true;
+  }
 
   if(callee == "cprover.LockInvariantCheck")
   {
@@ -3726,12 +3740,12 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
-  if(callee == "cprover/rt.HavocSlice")
+  if(callee == "cprover/rt.HavocSlice" || callee == "cprover/rt.HavocSliceNow")
   {
     // The size bytes from p get arbitrary values (as __CPROVER_havoc_slice,
     // without its w_ok check), only in modular verification (as
-    // HavocObject).
-    if(!modular)
+    // HavocObject; HavocSliceNow always).
+    if(!modular && callee == "cprover/rt.HavocSlice")
       return true;
     exprt pointer = convert_expr(args[0]);
     exprt size = convert_expr(args[1]);
@@ -3756,11 +3770,13 @@ bool go_convertert::convert_intrinsic_call(const irept &call, code_blockt &dest)
     return true;
   }
 
-  if(callee == "cprover/rt.HavocObject")
+  if(
+    callee == "cprover/rt.HavocObject" || callee == "cprover/rt.HavocObjectNow")
   {
     // Only in modular verification: otherwise the other goroutines, which
-    // the program runs, change the objects.
-    if(!modular)
+    // the program runs, change the objects (HavocObjectNow: always, for
+    // rt.Environment).
+    if(!modular && callee == "cprover/rt.HavocObject")
       return true;
     exprt pointer = convert_expr(args.front());
     if(pointer.is_nil())
@@ -5262,6 +5278,9 @@ bool go_convertert::uses_ownership() const
   // owners (a goroutine that writes a package variable that another
   // reads is reported, not verified).
   if(modular)
+    return true;
+  // (the environment of an abstract goroutine keeps the lock invariants)
+  if(parse_tree.object("cprover.Environment").is_not_nil())
     return true;
   for(const char *f :
       {"cprover.LockInvariant",

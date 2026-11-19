@@ -26,6 +26,8 @@ type Locker interface {
 // A Mutex is a mutual exclusion lock. The zero value is an unlocked mutex.
 type Mutex struct {
 	locked bool
+	// always 0: the layout of RWMutex's state (see rt.Environment)
+	readers int
 }
 
 // Lock locks m. If the lock is already in use, the calling goroutine blocks

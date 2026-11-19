@@ -1466,6 +1466,10 @@ func main() {
 		"only check the syntax of the files (no output)")
 	dfaRegexp := flag.Bool("regexp-dfa", false,
 		"match constant regular expressions as automata (see regexp_dfa.go)")
+	var abstract stringList
+	flag.Var(&abstract, "abstract-goroutine", "the go statements that call "+
+		"this function of the program's package start an environment "+
+		"instead (see environment.go); may be given several times")
 	infer := flag.Bool("infer", false,
 		"infer the annotations of modular verification (see infer.go)")
 	flag.Parse()
@@ -1566,6 +1570,16 @@ func main() {
 				names = append(names, g.Name)
 				files = append(files, f)
 			}
+		}
+	}
+	if len(abstract) > 0 && !failed {
+		errs, warnings := abstractGoroutines(fset, files, abstract)
+		for _, w := range warnings {
+			fmt.Fprintln(os.Stderr, "warning:", w)
+		}
+		for _, err := range errs {
+			fmt.Fprintln(os.Stderr, err)
+			failed = true
 		}
 	}
 	if failed {
