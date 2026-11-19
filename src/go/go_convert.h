@@ -1083,6 +1083,13 @@ private:
   /// A receive from \p chan into \p value and \p ok with --go-modular:
   /// a value that the invariant allows, or, if a goroutine may close
   /// channels of the element type, the zero value and false.
+  /// Marks the allocations of \p code (which builds an arbitrary value
+  /// that other goroutines made) as ID_C_go_received, and its assignments
+  /// as accesses of the runtime.
+  void mark_received(code_blockt &code);
+  /// The name of the named type of \p receiver (an expression of the AST),
+  /// or of the type it points to, or the empty string.
+  irep_idt receiver_type_name(const irept &receiver);
   void modular_recv(
     const exprt &chan,
     const exprt &value,

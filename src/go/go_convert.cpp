@@ -4023,18 +4023,27 @@ exprt go_convertert::convert_call(const irept &call)
 
   if(modular && id2string(location.get_file()).rfind("cprover/", 0) != 0)
   {
-    // With --go-modular, atomic variables of the program (not of the
-    // models, such as os.File's) would need values that other
-    // goroutines may write (two-state invariants, B3.3), which the models
-    // of sync/atomic do not give.
+    // With --go-modular, the functions of sync/atomic on the program's
+    // variables (not those of the models, such as os.File's) would need
+    // the values that other goroutines may write, while the goroutine may
+    // also access the variables otherwise. The methods of the atomic
+    // types give them (they only access their values atomically), but
+    // those of Value (whose arbitrary values would have to have the type
+    // of the values stored).
     const irept *f = &skip_instantiation(fun);
+    const bool is_method =
+      f->id() == "SelectorExpr" && f->find("_sel").get("kind") == "method";
     const irep_idt &pkg =
-      f->id() == "SelectorExpr" && f->find("_sel").get("kind") == "method"
-        ? parse_tree.object(f->find("_sel").get("obj")).get("pkg")
-        : object.get("pkg");
-    if(pkg == "sync/atomic" || pkg == "cprover/std/sync/atomic")
+      is_method ? parse_tree.object(f->find("_sel").get("obj")).get("pkg")
+                : object.get("pkg");
+    if(
+      (pkg == "sync/atomic" || pkg == "cprover/std/sync/atomic") &&
+      (!is_method || receiver_type_name(go_field(*f, "X")) == "Value"))
     {
-      unsupported(call, "sync/atomic with --go-modular");
+      unsupported(
+        call,
+        is_method ? "sync/atomic.Value with --go-modular"
+                  : "the functions of sync/atomic with --go-modular");
       return nil_exprt{};
     }
   }
@@ -4245,6 +4254,22 @@ exprt go_convertert::convert_call(const irept &call)
     }
     const typet type = value.type();
     return unary_exprt{ID_old, std::move(value), type};
+  }
+
+  if(id2string(callee).rfind("cprover/rt.Shared[", 0) == 0)
+  {
+    // Shared[T]() is an arbitrary value of T that other goroutines made
+    // (with --go-modular: as a received value, see mark_received). (The
+    // helper names the instances of the generic function.)
+    typet type = expr_type(call);
+    if(type.is_nil())
+      return nil_exprt{};
+    code_blockt prefix;
+    exprt value = nondet_value(type, location, prefix);
+    if(value.is_nil())
+      return nil_exprt{};
+    mark_received(prefix);
+    return with_prefix(std::move(value), prefix, location);
   }
 
   if(callee == "cprover.Nondet")
@@ -4480,6 +4505,17 @@ int go_convertert::lock_invariant_region(const irept &argument)
   region.add("field_type") = type;
   regions.add_to_operands(std::move(region));
   return static_cast<int>(regions.operands().size());
+}
+
+irep_idt go_convertert::receiver_type_name(const irept &receiver)
+{
+  // the receiver's type, or the type it points to
+  const irept *type = &parse_tree.type_entry(receiver.get("_t"));
+  if(type->get("k") == "pointer")
+    type = &parse_tree.type_entry(type->get("elem"));
+  if(type->get("k") != "named")
+    return irep_idt{};
+  return parse_tree.object(type->get("obj")).get("name");
 }
 
 bool go_convertert::uses_ownership() const

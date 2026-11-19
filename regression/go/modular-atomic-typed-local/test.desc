@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.worker\.assertion\.2\] .* nobody else changed it: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --go-modular, each Load of an atomic value may see what other
+goroutines stored since the goroutine's last operation.

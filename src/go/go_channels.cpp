@@ -617,26 +617,7 @@ void go_convertert::modular_recv(
     return;
   sent.add(code_frontend_assignt{value, any});
   sent.add(code_frontend_assignt{ok, true_exprt{}});
-  // The objects of the value (which the goroutine allocates here, at any
-  // depth) may have any owner but the goroutine: the sender may have kept
-  // them, or given them to the channel. (Their initialisation here, the
-  // value that the sender made, is no access of the goroutine.)
-  sent.visit_pre(
-    [](exprt &e)
-    {
-      if(
-        e.id() == ID_side_effect &&
-        to_side_effect_expr(e).get_statement() == ID_allocate)
-      {
-        e.set(ID_C_go_received, true);
-      }
-      else if(
-        e.id() == ID_code && to_code(e).get_statement() == ID_assign &&
-        !e.operands().empty())
-      {
-        e.operands().front().set(ID_C_go_runtime_access, true);
-      }
-    });
+  mark_received(sent);
   if(go_type_convertert::chan_invariants)
     sent.add(code_assumet{chan_invariant_holds(chan, value, location)});
   if(!may_be_closed)
@@ -653,6 +634,30 @@ void go_convertert::modular_recv(
     side_effect_expr_nondett{bool_typet{}, location},
     std::move(sent),
     std::move(closed)});
+}
+
+void go_convertert::mark_received(code_blockt &code)
+{
+  // The objects of the value (which the goroutine allocates in code, at
+  // any depth) may have any owner but the goroutine: the sender may have
+  // kept them, or given them to the channel. (Their initialisation here,
+  // the value that the sender made, is no access of the goroutine.)
+  code.visit_pre(
+    [](exprt &e)
+    {
+      if(
+        e.id() == ID_side_effect &&
+        to_side_effect_expr(e).get_statement() == ID_allocate)
+      {
+        e.set(ID_C_go_received, true);
+      }
+      else if(
+        e.id() == ID_code && to_code(e).get_statement() == ID_assign &&
+        !e.operands().empty())
+      {
+        e.operands().front().set(ID_C_go_runtime_access, true);
+      }
+    });
 }
 
 irep_idt go_convertert::channel_element(const irept &chan)

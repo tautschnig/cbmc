@@ -1280,6 +1280,11 @@ func LockTransfers(m unsafe.Pointer, t0, t1, t2, t3 unsafe.Pointer) {
 	Unsupported("cprover.LockTransfers of a mutex without a lock invariant")
 }
 
+// Shared is an arbitrary value of type T that other goroutines made: its
+// objects have arbitrary owners other than the goroutine, as those of a
+// value received with --go-modular (the converter replaces the call).
+func Shared[T any]() (v T) { return }
+
 // NondetOwner is an arbitrary owner, and NondetBool an arbitrary Boolean
 // (the converter replaces the calls).
 func NondetOwner() uintptr { return 0 }
@@ -1411,6 +1416,28 @@ func OwnFresh(p unsafe.Pointer) {
 func Immutable(p unsafe.Pointer) {
 	if p != nil && Modular() && GetOwner(p) == self() {
 		SetOwner(p, ownerFrozen)
+	}
+}
+
+// Publish: with --go-modular, the object that p points to, which the
+// goroutine stores in an atomic.Pointer, is frozen (other goroutines that
+// load it read it, and none writes it); Published: the object of a
+// pointer that the goroutine loads from one is (see atomic.Pointer). Only
+// that object: the objects it points to keep their owners (for a loading
+// goroutine, arbitrary owners other than itself).
+func Publish(p unsafe.Pointer) {
+	if p == nil || !Modular() {
+		return
+	}
+	o := ownerAt(p)
+	Assert(o == self() || o == ownerFrozen,
+		"atomic.Pointer store of an object that the goroutine does not own")
+	setOwner(p, ownerFrozen)
+}
+
+func Published(p unsafe.Pointer) {
+	if p != nil && Modular() {
+		setOwner(p, ownerFrozen)
 	}
 }
 

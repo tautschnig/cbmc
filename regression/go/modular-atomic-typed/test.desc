@@ -1,0 +1,15 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.worker\.assertion\.1\] .* positive after an increment: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+access of an object.*: FAILURE$
+not supported yet: FAILURE$
+--
+With --go-modular, the methods of the atomic types are supported, and
+each starts from a value that other goroutines may have stored: Add may
+overflow, as hits may hold any value.

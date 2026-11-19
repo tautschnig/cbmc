@@ -1,0 +1,11 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, an object stored in an atomic.Pointer is frozen:
+goroutines that load it may read it.
