@@ -3967,6 +3967,24 @@ exprt go_convertert::convert_call(const irept &call)
   const irept &object = parse_tree.object(callee);
   const source_locationt &location = location_of(call);
 
+  if(modular && id2string(location.get_file()).rfind("cprover/", 0) != 0)
+  {
+    // With --go-modular, atomic variables of the program (not of the
+    // models, such as os.File's) would need values that other
+    // goroutines may write (two-state invariants, B3.3), which the models
+    // of sync/atomic do not give.
+    const irept *f = &skip_instantiation(fun);
+    const irep_idt &pkg =
+      f->id() == "SelectorExpr" && f->find("_sel").get("kind") == "method"
+        ? parse_tree.object(f->find("_sel").get("obj")).get("pkg")
+        : object.get("pkg");
+    if(pkg == "sync/atomic" || pkg == "cprover/std/sync/atomic")
+    {
+      unsupported(call, "sync/atomic with --go-modular");
+      return nil_exprt{};
+    }
+  }
+
   {
     // Method calls (also of the predeclared error interface's Error).
     const irept *method = &skip_instantiation(fun);
