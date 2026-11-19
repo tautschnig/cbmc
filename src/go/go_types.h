@@ -36,6 +36,17 @@ class symbol_table_baset;
 /// receives with --go-modular (the sender made it): go_ownership.cpp gives
 /// it an arbitrary owner other than the goroutine (rt.HavocReceived).
 #define ID_C_go_received "#go_received"
+/// Names of the comments of the write argument of rt.CheckAccess at a call
+/// of the standard library: the function called and the parameter's index
+/// (go_ownership.cpp makes the check a read if the function cannot write
+/// through the parameter).
+#define ID_C_go_model_function "#go_model_function"
+#define ID_C_go_model_parameter "#go_model_parameter"
+/// The write argument \p write of rt.CheckAccess, marked so.
+exprt mark_model_write(
+  exprt write,
+  const irep_idt &function,
+  std::size_t parameter);
 /// Name of the comment marking the struct that represents a string.
 #define ID_C_go_string "#go_string"
 /// Name of the comment marking the struct that represents a slice.

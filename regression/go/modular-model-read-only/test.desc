@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, a slice passed to a function of the standard library
+that cannot write through the parameter (bytes.Equal, by an analysis of
+its GOTO program) is checked as read: the goroutine may pass frozen data.

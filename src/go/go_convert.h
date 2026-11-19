@@ -934,11 +934,16 @@ private:
     code_blockt &prefix);
   /// The check of the object that \p value (of the AST expression
   /// \p node) refers to, if it is a pointer or a slice.
+  /// \p function and \p parameter: the function called, and the index of
+  /// the parameter of the value (for go_ownership.cpp, see
+  /// may_write_through there), if known.
   void check_model_access(
     const irept &node,
     exprt &value,
     bool write,
-    code_blockt &prefix);
+    code_blockt &prefix,
+    const irep_idt &function = irep_idt{},
+    std::size_t parameter = 0);
   exprt convert_conversion(const irept &call);
   exprt convert_min_max(const irept &call, bool is_min);
   /// \p value, evaluated only if \p condition holds; otherwise the program

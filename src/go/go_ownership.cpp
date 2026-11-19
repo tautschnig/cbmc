@@ -478,6 +478,204 @@ static bool is_program_function(const symbolt &symbol)
   return file.rfind("cprover/", 0) != 0;
 }
 
+/// Whether values of \p type may hold pointers.
+static bool has_pointers(const namespacet &ns, const typet &type)
+{
+  if(type.id() == ID_pointer)
+    return true;
+  if(type.id() == ID_struct_tag)
+    return has_pointers(ns, ns.follow_tag(to_struct_tag_type(type)));
+  if(type.id() == ID_union_tag)
+    return has_pointers(ns, ns.follow_tag(to_union_tag_type(type)));
+  if(type.id() == ID_struct || type.id() == ID_union)
+  {
+    for(const auto &c : to_struct_union_type(type).components())
+    {
+      if(has_pointers(ns, c.type()))
+        return true;
+    }
+    return false;
+  }
+  if(type.id() == ID_array)
+    return has_pointers(ns, to_array_type(type).element_type());
+  return false;
+}
+
+/// Whether \p expr may yield a pointer derived from a symbol of
+/// \p symbols (not through values without pointers, such as a slice's
+/// length).
+static bool carries(
+  const namespacet &ns,
+  const exprt &expr,
+  const std::set<irep_idt> &symbols)
+{
+  if(!has_pointers(ns, expr.type()) && expr.type().id() != ID_code)
+    return false;
+  if(expr.id() == ID_symbol)
+    return symbols.count(to_symbol_expr(expr).get_identifier()) != 0;
+  for(const auto &op : expr.operands())
+  {
+    if(carries(ns, op, symbols))
+      return true;
+  }
+  return false;
+}
+
+/// Whether a subexpression of \p expr carries such a pointer.
+static bool mentions(
+  const namespacet &ns,
+  const exprt &expr,
+  const std::set<irep_idt> &symbols)
+{
+  bool found = false;
+  expr.visit_pre(
+    [&](const exprt &e)
+    {
+      if(!found && carries(ns, e, symbols))
+        found = true;
+    });
+  return found;
+}
+
+/// Whether \p expr (an lvalue) writes through a pointer that has a symbol
+/// of \p symbols.
+static bool writes_through(
+  const namespacet &ns,
+  const exprt &lvalue,
+  const std::set<irep_idt> &symbols)
+{
+  bool found = false;
+  lvalue.visit_pre(
+    [&](const exprt &e)
+    {
+      if(
+        e.id() == ID_dereference &&
+        carries(ns, to_dereference_expr(e).pointer(), symbols))
+      {
+        found = true;
+      }
+    });
+  return found;
+}
+
+/// The local variable at the root of \p lvalue, or nullptr if it is not
+/// one (a dereference, a static variable).
+static const symbol_exprt *local_root(const namespacet &ns, const exprt &lvalue)
+{
+  const exprt *root = &lvalue;
+  while(root->id() == ID_member || root->id() == ID_index ||
+        root->id() == ID_typecast)
+  {
+    root = &root->operands().front();
+  }
+  const symbolt *symbol;
+  if(
+    root->id() != ID_symbol ||
+    ns.lookup(to_symbol_expr(*root).get_identifier(), symbol) ||
+    symbol->is_static_lifetime)
+  {
+    return nullptr;
+  }
+  return &to_symbol_expr(*root);
+}
+
+/// Whether the function \p function may write the objects that its
+/// parameter \p index points to (or, for a slice, whose array it refers
+/// to): flow-insensitively, the values derived from the parameter are
+/// those of the locals that are assigned from them (also call results
+/// with them as arguments); a write through one of them, storing one in
+/// memory other than a local, passing one to a function that may write
+/// through it (or that is called through a pointer, or has no body), and
+/// other instructions with one, may write. Recursion is assumed to write.
+static bool may_write_through(
+  const goto_modelt &goto_model,
+  const irep_idt &function,
+  std::size_t index,
+  std::map<std::pair<irep_idt, std::size_t>, bool> &cache)
+{
+  const auto key = std::make_pair(function, index);
+  const auto cached = cache.find(key);
+  if(cached != cache.end())
+    return cached->second;
+  cache[key] = true; // (while it is analysed: recursion writes)
+  const auto f = goto_model.goto_functions.function_map.find(function);
+  if(
+    f == goto_model.goto_functions.function_map.end() ||
+    !f->second.body_available() ||
+    index >= f->second.parameter_identifiers.size())
+  {
+    return true;
+  }
+  const namespacet ns{goto_model.symbol_table};
+  std::set<irep_idt> derived{f->second.parameter_identifiers[index]};
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(const auto &instruction : f->second.body.instructions)
+    {
+      if(instruction.is_assign())
+      {
+        const exprt &lhs = instruction.assign_lhs();
+        if(writes_through(ns, lhs, derived))
+          return true;
+        if(!carries(ns, instruction.assign_rhs(), derived))
+          continue;
+        const symbol_exprt *root = local_root(ns, lhs);
+        if(root == nullptr)
+          return true; // stored in memory
+        changed |= derived.insert(root->get_identifier()).second;
+      }
+      else if(instruction.is_function_call())
+      {
+        const exprt &lhs = instruction.call_lhs();
+        if(lhs.is_not_nil() && writes_through(ns, lhs, derived))
+          return true;
+        bool passed = false;
+        const auto &arguments = instruction.call_arguments();
+        for(std::size_t i = 0; i < arguments.size(); ++i)
+        {
+          if(!carries(ns, arguments[i], derived))
+            continue;
+          passed = true;
+          const exprt &callee = instruction.call_function();
+          if(callee.id() != ID_symbol)
+            return true;
+          const irep_idt &id = to_symbol_expr(callee).get_identifier();
+          if(id == CPROVER_PREFIX "get_field")
+            continue;
+          if(may_write_through(goto_model, id, i, cache))
+            return true;
+        }
+        if(passed && lhs.is_not_nil())
+        {
+          const symbol_exprt *root = local_root(ns, lhs);
+          if(root == nullptr)
+            return true;
+          changed |= derived.insert(root->get_identifier()).second;
+        }
+      }
+      else if(
+        instruction.is_other() && mentions(ns, instruction.code(), derived))
+      {
+        // the array operations write their first operand only
+        const codet &code = instruction.code();
+        const irep_idt &statement = code.get_statement();
+        const bool array_operation = statement == ID_array_copy ||
+                                     statement == ID_array_replace ||
+                                     statement == ID_array_set;
+        if(
+          !array_operation || code.operands().empty() ||
+          carries(ns, code.op0(), derived))
+        {
+          return true;
+        }
+      }
+    }
+  }
+  cache[key] = false;
+  return false;
+}
+
 void go_ownership(goto_modelt &goto_model)
 {
   if(
@@ -569,6 +767,7 @@ void go_ownership(goto_modelt &goto_model)
   const typet &size_type = to_code_type(check.type).parameters()[1].type();
   const typet &write_type = to_code_type(check.type).parameters()[2].type();
   const typet &region_type = to_code_type(check.type).parameters()[3].type();
+  std::map<std::pair<irep_idt, std::size_t>, bool> write_through;
   for(auto &f : goto_model.goto_functions.function_map)
   {
     const symbolt *function;
@@ -590,13 +789,31 @@ void go_ownership(goto_modelt &goto_model)
       {
         continue;
       }
-      // The checks of the array operations of copy (go_builtins.cpp), whose
-      // region is that of the first element copied.
+      // The checks of the array operations of copy (go_builtins.cpp), and
+      // of the arguments of the standard library's functions, whose region
+      // is that of the first element; the latter are reads if the function
+      // cannot write through the parameter.
       if(
         it->is_function_call() && it->call_function() == check.symbol_expr() &&
         it->call_arguments().size() == 4 &&
         it->call_arguments()[3] == from_integer(-1, region_type))
       {
+        const exprt *write = &it->call_arguments()[2];
+        while(write->id() == ID_typecast &&
+              write->get(ID_C_go_model_function).empty())
+          write = &to_typecast_expr(*write).op();
+        const irep_idt &callee = write->get(ID_C_go_model_function);
+        if(
+          !callee.empty() &&
+          !may_write_through(
+            goto_model,
+            callee,
+            std::stoul(id2string(write->get(ID_C_go_model_parameter))),
+            write_through))
+        {
+          it->call_arguments()[2] =
+            typecast_exprt::conditional_cast(false_exprt{}, write_type);
+        }
         const exprt *pointer = &it->call_arguments()[0];
         while(pointer->id() == ID_typecast)
           pointer = &to_typecast_expr(*pointer).op();

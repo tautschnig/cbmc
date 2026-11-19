@@ -5188,7 +5188,9 @@ void go_convertert::check_model_access(
   const irept &node,
   exprt &value,
   bool write,
-  code_blockt &prefix)
+  code_blockt &prefix,
+  const irep_idt &function,
+  std::size_t parameter)
 {
   const source_locationt location = location_of(node);
   const irep_idt &kind = type_converter.underlying(node.get("_t")).get("k");
@@ -5226,16 +5228,30 @@ void go_convertert::check_model_access(
   else
     return;
   // (region -1: go_ownership.cpp determines it from the pointer's type, as
-  // for copy)
+  // for copy, and makes a write a read if the function cannot write
+  // through the parameter: see mark_model_write)
   code_expressiont check{runtime_call(
     "CheckAccess",
     {pointer,
      typecast_exprt::conditional_cast(size, size_type()),
-     make_boolean_expr(write),
+     mark_model_write(make_boolean_expr(write), function, parameter),
      from_integer(-1, signedbv_typet{64})},
     location)};
   check.add_source_location() = location;
   prefix.add(code_ifthenelset{present, std::move(check)});
+}
+
+exprt mark_model_write(
+  exprt write,
+  const irep_idt &function,
+  std::size_t parameter)
+{
+  if(write.is_true() && !function.empty())
+  {
+    write.set(ID_C_go_model_function, function);
+    write.set(ID_C_go_model_parameter, std::to_string(parameter));
+  }
+  return write;
 }
 
 void go_convertert::check_model_arguments(
@@ -5266,6 +5282,15 @@ void go_convertert::check_model_arguments(
   const auto &parameters = code_type.parameters();
   const bool variadic = code_type.get_bool(ID_C_go_variadic) &&
                         !call.get_bool("_ellipsis") && !parameters.empty();
+  // the function called and the index of its first argument's parameter
+  // (a method's receiver is its first parameter)
+  const irept &selection = fun->find("_sel");
+  const bool is_method =
+    fun->id() == "SelectorExpr" && selection.get("kind") == "method";
+  const irep_idt object =
+    is_method ? selection.get("obj") : callee_object(call);
+  const irep_idt function = object.empty() ? irep_idt{} : symbol_id(object);
+  const std::size_t first = is_method ? 1 : 0;
   for(std::size_t i = 0; i < values.size() && i < args.size(); ++i)
   {
     if(parameters.empty())
@@ -5277,7 +5302,14 @@ void go_convertert::check_model_arguments(
                .base_type();
     }
     const bool write = writes_interfaces || !is_go_interface(type);
-    check_model_access(args[i], values[i], write, prefix);
+    const bool element = variadic && i + 1 >= parameters.size();
+    check_model_access(
+      args[i],
+      values[i],
+      write,
+      prefix,
+      element ? irep_idt{} : function,
+      first + i);
   }
 }
 

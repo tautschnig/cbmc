@@ -377,11 +377,13 @@ exprt go_convertert::convert_method_call(const irept &call)
       size_of_expr(to_pointer_type(receiver.type()).base_type(), ns);
     if(size.has_value())
     {
+      // (a read if the method cannot write through its receiver, see
+      // check_model_access)
       code_expressiont check{runtime_call(
         "CheckAccess",
         {receiver,
          typecast_exprt::conditional_cast(*size, size_type()),
-         true_exprt{},
+         mark_model_write(true_exprt{}, symbol_id(method_object), 0),
          from_integer(-1, signedbv_typet{64})},
         location)};
       check.add_source_location() = location;
