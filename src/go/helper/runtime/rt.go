@@ -1737,8 +1737,10 @@ func CheckAccess(p unsafe.Pointer, size uintptr, write bool, r int) {
 		// parts: per byte, so that the region r is not needed but to
 		// report accesses across regions. An access whose first and last
 		// bytes have different owners is across parts.
+		// (region 0, outside the regions of the type, has parts only if
+		// elements were given to goroutines)
 		split = false
-		if r > 0 || Split(p) {
+		if r > 0 || (r < 0 || elementParts) && Split(p) {
 			q := PartOwner(p)
 			// all bytes have the owner of the first: an arbitrary byte of
 			// the access has it (the solver finds one that has not). The
