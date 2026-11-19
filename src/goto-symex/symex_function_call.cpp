@@ -131,7 +131,7 @@ void goto_symext::parameter_assignments(
 
       exprt::operandst lhs_conditions;
       symex_assignt{
-        shadow_memory,
+        &shadow_memory,
         state,
         assignment_type,
         ns,

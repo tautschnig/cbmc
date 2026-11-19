@@ -27,8 +27,10 @@ struct symex_configt;
 class symex_assignt
 {
 public:
+  /// \param shadow_memory: the shadow memory that assignments to static
+  ///   objects initialise (none if null)
   symex_assignt(
-    std::optional<shadow_memoryt> shadow_memory,
+    shadow_memoryt *shadow_memory,
     goto_symex_statet &state,
     symex_targett::assignment_typet assignment_type,
     const namespacet &ns,
@@ -62,7 +64,9 @@ public:
     exprt::operandst &guard);
 
 private:
-  std::optional<shadow_memoryt> shadow_memory;
+  // (not a copy: its registry of shadowed objects must include those that
+  // the assignments register)
+  shadow_memoryt *shadow_memory;
   goto_symex_statet &state;
   symex_targett::assignment_typet assignment_type;
   const namespacet &ns;

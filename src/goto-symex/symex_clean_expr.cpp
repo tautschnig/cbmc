@@ -182,7 +182,7 @@ void goto_symext::lift_let(statet &state, const let_exprt &let_expr)
 
   exprt::operandst value_assignment_guard;
   symex_assignt{
-    shadow_memory,
+    &shadow_memory,
     state,
     symex_targett::assignment_typet::HIDDEN,
     ns,

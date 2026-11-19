@@ -68,7 +68,7 @@ void symex_assignt::assign_rec(
     assign_symbol(to_ssa_expr(lhs), full_lhs, rhs, guard);
 
     // Allocate shadow memory
-    if(shadow_memory.has_value())
+    if(shadow_memory != nullptr)
     {
       bool is_string_constant_init = is_string_constant_initialization(rhs);
       if(is_string_constant_init)

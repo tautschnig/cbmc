@@ -139,7 +139,7 @@ void goto_symext::symex_assign(
       assignment_type = symex_targett::assignment_typet::HIDDEN;
 
     symex_assignt symex_assign{
-      shadow_memory,
+      &shadow_memory,
       state,
       assignment_type,
       ns,
@@ -194,7 +194,7 @@ void goto_symext::symex_assign(
 
     exprt::operandst lhs_if_then_else_conditions;
     symex_assignt{
-      shadow_memory,
+      &shadow_memory,
       state,
       assignment_type,
       ns,

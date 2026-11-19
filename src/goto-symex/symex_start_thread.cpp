@@ -106,7 +106,7 @@ void goto_symext::symex_start_thread(statet &state)
     exprt::operandst lhs_conditions;
     state.record_events.push(false);
     symex_assignt{
-      shadow_memory,
+      &shadow_memory,
       state,
       symex_targett::assignment_typet::HIDDEN,
       ns,
@@ -158,7 +158,7 @@ void goto_symext::symex_start_thread(statet &state)
 
     exprt::operandst lhs_conditions;
     symex_assignt{
-      shadow_memory,
+      &shadow_memory,
       state,
       symex_targett::assignment_typet::HIDDEN,
       ns,
