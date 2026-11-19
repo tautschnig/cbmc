@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, atomic.Value.Load yields nil or a value of a type
+stored in Values (here *config), whose object a goroutine published
+(frozen): reading it is no race.

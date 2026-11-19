@@ -1576,6 +1576,7 @@ bool go_convertert::operator()()
   if(enforce_contract)
     convert_havoc_globals();
   finish_go_preconditions();
+  finish_atomic_values();
   finish_nondet_interfaces();
   finish_reflect();
   finish_errors_as();
@@ -4109,12 +4110,11 @@ exprt go_convertert::convert_call(const irept &call)
   const irept &object = parse_tree.object(callee);
   const source_locationt &location = location_of(call);
 
-  if(modular && in_program_code())
+  if(modular)
   {
-    // With --go-modular, an arbitrary value of an atomic.Value would
-    // have to have the type of the values stored. (The other atomic types
-    // and the functions of sync/atomic give the values that other
-    // goroutines may store, see the models and cprover.Atomic.)
+    // With --go-modular, an arbitrary value of an atomic.Value (what
+    // other goroutines stored, rt.SharedValue) has one of the types of the
+    // values that the program stores in Values.
     const irept *f = &skip_instantiation(fun);
     const bool is_method =
       f->id() == "SelectorExpr" && f->find("_sel").get("kind") == "method";
@@ -4125,9 +4125,60 @@ exprt go_convertert::convert_call(const irept &call)
       (pkg == "sync/atomic" || pkg == "cprover/std/sync/atomic") && is_method &&
       receiver_type_name(go_field(*f, "X")) == "Value")
     {
-      unsupported(call, "sync/atomic.Value with --go-modular");
-      return nil_exprt{};
+      const std::string name = go_field(*f, "Sel").get_string("Name");
+      const auto &args = go_list(call, "Args");
+      const std::size_t stored = name == "CompareAndSwap" ? 1 : 0;
+      if(
+        (name == "Store" || name == "Swap" || name == "CompareAndSwap") &&
+        stored < args.size())
+      {
+        const irep_idt &index = args[stored].get("_t");
+        if(type_converter.underlying(index).get("k") == "interface")
+          atomic_value_any = true;
+        else
+        {
+          const std::size_t tid = type_converter.type_id(index);
+          atomic_value_types.insert(tid);
+          // a pointer that may be nil: not &T{...} or new(T)
+          const irept *arg = &args[stored];
+          while(arg->id() == "ParenExpr")
+            arg = &go_field(*arg, "X");
+          const bool allocation =
+            (arg->id() == "UnaryExpr" && arg->get("Op") == "&") ||
+            (arg->id() == "CallExpr" && callee_object(*arg) == "new");
+          if(!allocation)
+            atomic_value_may_be_nil.insert(tid);
+        }
+      }
     }
+  }
+
+  if(callee == "cprover/rt.SharedValue")
+  {
+    // (see finish_atomic_values)
+    const irep_idt id = "go::$atomic_value_shared";
+    if(!symbol_table.has_symbol(id))
+      declare_generated(symbol_table, id, {}, expr_type(call));
+    const symbolt &function = ns.lookup(id);
+    return side_effect_expr_function_callt{
+      function.symbol_expr(),
+      {},
+      to_code_type(function.type).return_type(),
+      location};
+  }
+
+  if(callee == "cprover/rt.PublishValue")
+  {
+    // (see finish_atomic_values)
+    exprt value = convert_expr(go_list(call, "Args").front());
+    if(value.is_nil())
+      return nil_exprt{};
+    const irep_idt id = "go::$atomic_value_publish";
+    if(!symbol_table.has_symbol(id))
+      declare_generated(symbol_table, id, {value.type()}, empty_typet{});
+    const symbolt &function = ns.lookup(id);
+    return side_effect_expr_function_callt{
+      function.symbol_expr(), {value}, empty_typet{}, location};
   }
 
   {
@@ -4629,6 +4680,93 @@ irep_idt go_convertert::receiver_type_name(const irept &receiver)
   if(type->get("k") != "named")
     return irep_idt{};
   return parse_tree.object(type->get("obj")).get("name");
+}
+
+void go_convertert::finish_atomic_values()
+{
+  // go::$atomic_value_shared: nil, or an arbitrary value (whose objects
+  // others made) of a type that the program stores in Values (of any type
+  // converted to an interface if it stores interface values); for a
+  // pointer, its object is published (frozen, as for atomic.Pointer).
+  // go::$atomic_value_publish(v): if v holds a pointer, rt.Publish of it.
+  std::set<std::size_t> candidates = atomic_value_types;
+  if(atomic_value_any)
+  {
+    for(const auto &t : dynamic_types)
+      candidates.insert(t.first);
+  }
+  const irep_idt publish_id = "go::$atomic_value_publish";
+  if(symbol_table.has_symbol(publish_id))
+  {
+    const symbolt &publish = ns.lookup(publish_id);
+    const std::vector<exprt> params = parameter_symbols(publish);
+    const struct_typet::componentt tid_component =
+      go_type_convertert::interface_type().components()[0];
+    function_statet outer = std::move(state);
+    state = function_statet{};
+    state.function_id = publish_id;
+    code_blockt body;
+    for(const std::size_t candidate : candidates)
+    {
+      const typet type = type_converter(type_converter.type_index(candidate));
+      if(type.id() != ID_pointer || is_go_map(type) || is_go_chan(type))
+        continue;
+      const exprt pointer = unbox(params[0], type);
+      body.add(code_ifthenelset{
+        equal_exprt{
+          member_exprt{params[0], tid_component},
+          from_integer(candidate, tid_component.type())},
+        expression_statement(
+          runtime_call("Publish", {pointer}, publish.location),
+          publish.location)});
+    }
+    end_generated_function(body, empty_typet{});
+    symbol_table.get_writeable_ref(publish_id).value = std::move(body);
+    state = std::move(outer);
+  }
+  const irep_idt id = "go::$atomic_value_shared";
+  if(!symbol_table.has_symbol(id))
+    return;
+  const symbolt &function = ns.lookup(id);
+  const typet iface_type = to_code_type(function.type).return_type();
+  function_statet outer = std::move(state);
+  state = function_statet{};
+  state.function_id = id;
+  code_blockt body;
+  const source_locationt location = function.location;
+  for(const std::size_t candidate : candidates)
+  {
+    const typet type = type_converter(type_converter.type_index(candidate));
+    std::set<irep_idt> visited;
+    if(type.is_nil() || !nondet_supported(type, visited))
+      continue;
+    code_blockt choice;
+    const exprt value = nondet_value(type, location, choice, 1);
+    if(dropped(value))
+      continue;
+    mark_received(choice);
+    if(
+      type.id() == ID_pointer && !is_go_map(type) && !is_go_chan(type) &&
+      !is_func_value(type))
+    {
+      // (not nil if the program stores only allocations of the type)
+      if(atomic_value_may_be_nil.count(candidate) == 0 && !atomic_value_any)
+      {
+        choice.add(code_assumet{
+          notequal_exprt{value, null_pointer_exprt{to_pointer_type(type)}}});
+      }
+      choice.add(expression_statement(
+        runtime_call("Published", {value}, location), location));
+    }
+    choice.add(code_frontend_returnt{
+      typecast_exprt::conditional_cast(box(value, location), iface_type)});
+    body.add(code_ifthenelset{
+      side_effect_expr_nondett{bool_typet{}, location}, std::move(choice)});
+  }
+  body.add(code_frontend_returnt{*zero_initializer(iface_type, location, ns)});
+  end_generated_function(body, iface_type);
+  symbol_table.get_writeable_ref(id).value = std::move(body);
+  state = std::move(outer);
 }
 
 exprt go_convertert::element_back_function(

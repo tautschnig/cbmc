@@ -1365,6 +1365,15 @@ func LockTransfers(m unsafe.Pointer, t0, t1, t2, t3 unsafe.Pointer) {
 // value received with --go-modular (the converter replaces the call).
 func Shared[T any]() (v T) { return }
 
+// SharedValue is an arbitrary value of an atomic.Value that other
+// goroutines stored: nil, or a value of a type that the program stores in
+// Values (the converter replaces the call).
+func SharedValue() any { return nil }
+
+// PublishValue: Publish of the object that v holds a pointer to, if it
+// does, for atomic.Value.Store (the converter replaces the call).
+func PublishValue(v any) {}
+
 // partOrRest is the owner of a byte whose part has owner q (0 if it is in
 // no part) of an object whose owner (of the rest) is rest.
 func partOrRest(q, rest uintptr) uintptr {

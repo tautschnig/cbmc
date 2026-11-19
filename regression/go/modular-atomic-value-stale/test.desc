@@ -1,0 +1,13 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::main\.main\.assertion\.1\] .* the goroutine's own store: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+type assertion.*FAILURE$
+--
+With --go-modular, Load of an atomic.Value yields what other goroutines
+may have stored (of the type stored, so the type assertion holds).

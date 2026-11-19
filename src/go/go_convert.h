@@ -1112,6 +1112,14 @@ private:
   /// that other goroutines made) as ID_C_go_received, and its assignments
   /// as accesses of the runtime.
   void mark_received(code_blockt &code);
+  /// The types of the values that the program stores in atomic.Values
+  /// (by type id), and whether it stores interface values.
+  std::set<std::size_t> atomic_value_types;
+  /// (of those, the pointer types of values that may be nil)
+  std::set<std::size_t> atomic_value_may_be_nil;
+  bool atomic_value_any = false;
+  /// The body of go::$atomic_value_shared (rt.SharedValue).
+  void finish_atomic_values();
   /// The function value (of type \p func_type, a func(unsafe.Pointer))
   /// that gives an element of type \p element given to a goroutine back
   /// (see rt.GiveElement): an arbitrary value, and its part's owner 0.

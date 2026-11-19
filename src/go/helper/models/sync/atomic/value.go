@@ -3,7 +3,9 @@
 // license that can be found in the LICENSE file of the Go distribution.
 // Changes for CBMC's Go front-end: the value is an interface value that
 // atomic sections update, and rt.SameType compares dynamic types. The
-// comparison and the swap of CompareAndSwap are one atomic step.
+// comparison and the swap of CompareAndSwap are one atomic step. With
+// --go-modular, each operation but Store starts from what other
+// goroutines may have stored (rt.SharedValue).
 
 package atomic
 
@@ -16,9 +18,24 @@ type Value struct {
 	v any
 }
 
+// shared: with --go-modular, v has a value that other goroutines may have
+// stored (of the type of the values stored, if any).
+func (v *Value) shared() {
+	if rt.Modular() {
+		_ = *v
+		if v.v != nil || rt.NondetBool() {
+			s := rt.SharedValue()
+			if v.v == nil || s != nil && rt.SameType(v.v, s) {
+				v.v = s
+			}
+		}
+	}
+}
+
 // Load returns the value set by the most recent Store.
 // It returns nil if there has been no call to Store for this Value.
 func (v *Value) Load() (val any) {
+	v.shared()
 	_ = *v // a nil v panics outside the atomic section
 	rt.AtomicBegin()
 	val = v.v
@@ -34,6 +51,9 @@ func (v *Value) Store(val any) {
 		panic("sync/atomic: store of nil value into Value")
 	}
 	_ = *v
+	if rt.Modular() {
+		rt.PublishValue(val)
+	}
 	rt.AtomicBegin()
 	ok := v.v == nil || rt.SameType(v.v, val)
 	if ok {
@@ -51,6 +71,7 @@ func (v *Value) Store(val any) {
 // All calls to Swap for a given Value must use values of the same concrete
 // type. Swap of an inconsistent type panics, as does Swap(nil).
 func (v *Value) Swap(new any) (old any) {
+	v.shared()
 	if new == nil {
 		panic("sync/atomic: swap of nil value into Value")
 	}
@@ -74,6 +95,7 @@ func (v *Value) Swap(new any) (old any) {
 // concrete type. CompareAndSwap of an inconsistent type panics, as does
 // CompareAndSwap(old, nil).
 func (v *Value) CompareAndSwap(old, new any) (swapped bool) {
+	v.shared()
 	if new == nil {
 		panic("sync/atomic: compare and swap of nil value into Value")
 	}
