@@ -865,9 +865,9 @@ gives the elements back with arbitrary values. Per-byte owners of
 elements needed constant sizes again: `rt.WaitReturned` sets them by
 cases of 1 to 64 bytes. `rt.CheckAccess` now reads the per-byte owner
 of every object with parts and compares the first and last byte of an
-access; an access over several parts whose ends have one owner and
-whose middle another is not reported (a remaining gap). A plain read of
-an atomic variable after `Wait` is still reported.
+access (since `868c1f80c1`, every byte), and a plain read of an atomic
+variable after `Wait` is fine with `cprover.AtomicDone` (see the known
+gaps below).
 
 **B3.11 The remaining findings of the review.** Twelve programs remain
 unsound (B3.7). By effort, with the counts where they apply:
@@ -895,9 +895,19 @@ lock invariant is evaluated, each read must be of an object that its
 mutex owns or that is frozen, or, where it is declared, the
 goroutine's; protected objects with references get arbitrary values of
 their types after `Lock`, not arbitrary bytes; gobreaker takes 37 s
-instead of 30 s). Known gaps: accesses over several parts (B3.10), and
-frozen data passed to read-only slice parameters of the standard library
-(a false positive, step 4).
+instead of 30 s). The known gaps that followed are fixed too, see
+"The known gaps" below.
+
+**The known gaps (fixed).**
+
+| Gap | Fix |
+|---|---|
+| an access over several parts whose ends have one owner, the middle another (missed) | every byte of an access has the owner of its first: an arbitrary byte is compared (a nondeterministic offset, also for symbolic sizes), where parts may be anywhere (`868c1f80c1`) |
+| frozen data passed to read-only slice parameters of the standard library (false positive) | `may_write_through` decides on the GOTO program whether a function may write through a parameter; if not, its argument's check is a read (`f7cedc9878`) |
+| a plain read of an atomic variable after `Wait` (false positive) | `cprover.AtomicDone`, which the inference adds after `wg.Wait()` for variables accessed atomically only in the goroutines it waits for (`fe36d3dcc5`) |
+| `atomic.Value` rejected | values of the types the program stores, published pointers, not nil if only allocations are stored (`c4e2e62813`, `09cc47d657`) |
+| elements given to goroutines: 1 to 64 bytes, 8 per path | any type, with a generated function that gives it back with a typed arbitrary value; 16 per path (`a315995913`) |
+| cost (gobreaker 26 s to 38 s) | profiled: the typed values of protected objects after `Lock` cost 3.5 s, the framing of invariants 2 s, the checks of the calls of the standard library nothing measurable; the mark of parts is read only where parts may be (`e6a57749f4`): 36 s |
 
 **Atomics (step 4).** Typed atomics (`atomic.Int64`, `Bool`, ...) and
 the functions on integers are about equally common: 17 and 18 files of
@@ -923,10 +933,10 @@ variable is reported too. `--go-infer` makes the variables whose address
 a function of `sync/atomic` takes atomic: package-level variables (in an
 `init`), fields (in the publication function of the struct type, also
 of types without mutexes), and local variables (before the go
-statements that capture them or get their address). Remaining: `Value`
-(rejected), the functions on `unsafe.Pointer` variables of
-`cprover.Atomic` (unsupported), and a plain read of an atomic variable
-after `WaitGroup.Wait` is reported (as B3.10).
+statements that capture them or get their address). Remaining: the
+functions on `unsafe.Pointer` variables of `cprover.Atomic`
+(unsupported); `Value` and reads after `WaitGroup.Wait` are supported
+since (see the known gaps above).
 
 **The standard library and `RWMutex` (step 4).** Result: at each call
 of the program to a function or method of the standard library (not of
@@ -935,7 +945,8 @@ receiver are checked (`e5a0e0a4ec`), as written, or as read when passed
 as interface values (to be formatted), except to `reflect`,
 `encoding/...` and the `Scan` functions. This fixes P11b and P25; a
 frozen object passed to a function that only reads it through a pointer
-or slice parameter (such as `bytes.Equal`) is a false positive. Whether
+or slice parameter (such as `bytes.Equal`) was a false positive, fixed
+by an analysis of the parameters (see the known gaps). Whether
 code is the program's is now decided by the function's package, as the
 packages converted from their source have files under GOROOT. `clear`
 of a slice was already checked (it is a copy), and of a map through the
