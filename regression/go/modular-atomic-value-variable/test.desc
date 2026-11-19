@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-modular, a pointer loaded from an atomic.Value is not nil if
+the program stores only allocations of its type, also through variables
+that only allocations are assigned to.

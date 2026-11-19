@@ -1122,6 +1122,13 @@ private:
   std::set<std::size_t> atomic_value_types;
   /// (of those, the pointer types of values that may be nil)
   std::set<std::size_t> atomic_value_may_be_nil;
+  /// Whether \p node (of the AST) is &T{...} or new(T).
+  bool is_allocation(const irept &node);
+  /// The variables (objects) that only allocations are assigned to, and
+  /// whose address is not taken (scanned once).
+  const std::set<irep_idt> &allocation_variables();
+  std::set<irep_idt> allocation_only;
+  bool allocation_variables_scanned = false;
   bool atomic_value_any = false;
   /// The body of go::$atomic_value_shared (rt.SharedValue).
   void finish_atomic_values();

@@ -4144,8 +4144,9 @@ exprt go_convertert::convert_call(const irept &call)
           while(arg->id() == "ParenExpr")
             arg = &go_field(*arg, "X");
           const bool allocation =
-            (arg->id() == "UnaryExpr" && arg->get("Op") == "&") ||
-            (arg->id() == "CallExpr" && callee_object(*arg) == "new");
+            is_allocation(*arg) ||
+            (arg->id() == "Ident" &&
+             allocation_variables().count(arg->get("_obj")) != 0);
           if(!allocation)
             atomic_value_may_be_nil.insert(tid);
         }
@@ -4680,6 +4681,69 @@ irep_idt go_convertert::receiver_type_name(const irept &receiver)
   if(type->get("k") != "named")
     return irep_idt{};
   return parse_tree.object(type->get("obj")).get("name");
+}
+
+bool go_convertert::is_allocation(const irept &node)
+{
+  const irept *e = &node;
+  while(e->id() == "ParenExpr")
+    e = &go_field(*e, "X");
+  return (e->id() == "UnaryExpr" && e->get("Op") == "&" &&
+          go_field(*e, "X").id() == "CompositeLit") ||
+         (e->id() == "CallExpr" && callee_object(*e) == "new");
+}
+
+const std::set<irep_idt> &go_convertert::allocation_variables()
+{
+  // The variables that every assignment (and declaration) gives an
+  // allocation, and whose address the program does not take: they are
+  // never nil.
+  if(allocation_variables_scanned)
+    return allocation_only;
+  allocation_variables_scanned = true;
+  std::set<irep_idt> allocated, other;
+  const auto assigned = [&](const irept &target, const irept *value)
+  {
+    if(target.id() != "Ident" || target.get("_obj").empty())
+      return;
+    if(value != nullptr && is_allocation(*value))
+      allocated.insert(target.get("_obj"));
+    else
+      other.insert(target.get("_obj"));
+  };
+  std::function<void(const irept &)> scan = [&](const irept &node)
+  {
+    if(node.id() == "AssignStmt" || node.id() == "ValueSpec")
+    {
+      const bool spec = node.id() == "ValueSpec";
+      const auto &targets = go_list(node, spec ? "Names" : "Lhs");
+      const auto &values = go_list(node, spec ? "Values" : "Rhs");
+      for(std::size_t i = 0; i < targets.size(); ++i)
+      {
+        assigned(
+          targets[i], values.size() == targets.size() ? &values[i] : nullptr);
+      }
+    }
+    else if(node.id() == "RangeStmt")
+    {
+      assigned(go_field(node, "Key"), nullptr);
+      assigned(go_field(node, "Value"), nullptr);
+    }
+    else if(node.id() == "UnaryExpr" && node.get("Op") == "&")
+      assigned(go_field(node, "X"), nullptr);
+    for(const auto &sub : node.get_sub())
+      scan(sub);
+    for(const auto &named : node.get_named_sub())
+      scan(named.second);
+  };
+  for(const auto &file : parse_tree.asts)
+    scan(file);
+  for(const auto &id : allocated)
+  {
+    if(other.count(id) == 0)
+      allocation_only.insert(id);
+  }
+  return allocation_only;
 }
 
 void go_convertert::finish_atomic_values()
