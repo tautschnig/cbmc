@@ -734,8 +734,8 @@ runs again on the program with them, as if the user had written them:
   these under each constant of the enumeration (`p.state != C || a <=
   b`). Each is asserted on its own (`cprover.LockInvariantCheck`) at
   publication and at each `Unlock`, and assumed together after each
-  `Lock`; `scripts/go_infer_houdini.sh` reruns without those that failed
-  until none fails.
+  `Lock`; Houdini drops those that fail until none fails (first with
+  the script `scripts/go_infer_houdini.sh`, now inside cbmc, see B3.12).
 - Channels of pointers: a send of a variable that the sender does not
   use afterwards is a transfer (`GiveTo` before the send, `TakeFrom`
   after a receive into a variable); if all sends of the element type
@@ -941,6 +941,20 @@ candidates kept. `goto_symex_property_decider` already solves each
 property under assumptions (`push`), so the loop is a variant of the
 multi-property checker. Gain: rounds after the first in about 6 s
 instead of 25 s, and no external script.
+Result (`d8b1309c0f`): `houdini_symex_checkert` (goto-checker), which cbmc uses
+with `--go-infer`. The helper guards each candidate's assertion and
+assumption with `cprover.Candidate(c)`, a static Boolean with an
+arbitrary value per candidate. After symbolic execution and conversion
+(once), a round solves the properties under the assumptions that the
+kept candidates' Booleans are true and the dropped ones' false (the
+goals' disjunction is an assumption too, so that rounds do not add
+constraints); the candidates whose assertions fail are dropped, until
+none fails. The properties are then decided, with their traces, under
+the kept candidates; those of the dropped ones hold vacuously and are
+reported as dropped. On gobreaker the run (2 rounds, then the final
+decision) takes 30 s instead of 2 runs of 30 s with one goroutine, and
+80 s instead of 2 runs of 72 s with two, with the same 5 invariants
+kept; the seeded race is reported. The script is removed.
 
 **Order.** (1) The small soundness fixes of B3.11 (S), including the
 rejection of `sync/atomic`: a day, and modular verification no longer
