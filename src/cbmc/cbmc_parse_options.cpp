@@ -44,6 +44,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-checker/all_properties_verifier_with_trace_storage.h>
 #include <goto-checker/bmc_util.h>
 #include <goto-checker/cover_goals_verifier_with_trace_storage.h>
+#include <goto-checker/houdini_symex_checker.h>
 #include <goto-checker/multi_path_symex_checker.h>
 #include <goto-checker/multi_path_symex_only_checker.h>
 #include <goto-checker/properties.h>
@@ -1020,6 +1021,13 @@ int cbmc_parse_optionst::doit()
         std::make_unique<all_properties_verifier_with_fault_localizationt<
           multi_path_symex_checkert>>(options, ui_message_handler, goto_model);
     }
+    else if(options.get_bool_option("go-infer"))
+    {
+      // the candidate invariants of the inference (Houdini)
+      verifier = std::make_unique<
+        all_properties_verifier_with_trace_storaget<houdini_symex_checkert>>(
+        options, ui_message_handler, goto_model);
+    }
     else
     {
       verifier = std::make_unique<
@@ -1482,8 +1490,8 @@ void cbmc_parse_optionst::help()
     "goroutines may change is arbitrary (after Lock, for the objects of "
     "cprover.LockInvariant); accesses of shared objects are checked\n"
     " {y--go-infer} \t with {y--go-modular}, infer which fields mutexes "
-    "protect, and candidate lock invariants (those that fail are reported "
-    "as \"candidate invariant\")\n"
+    "protect, and candidate lock invariants, of which cbmc keeps those that "
+    "hold together (Houdini; the others are reported as dropped)\n"
     " {y--go-map-index} \t (experimental) find the entries of maps with"
     " integer or boolean keys through an array indexed by the key, rather"
     " than a search\n"

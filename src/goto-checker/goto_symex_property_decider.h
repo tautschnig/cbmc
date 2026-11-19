@@ -69,6 +69,22 @@ public:
     return options;
   }
 
+  /// The goal variable of property \p property_id (see convert_goals).
+  exprt goal_condition(const irep_idt &property_id) const
+  {
+    return goal_map.at(id2string(property_id)).condition;
+  }
+
+  /// The IDs of the properties that have goals (those that the equation
+  /// does not decide).
+  std::vector<irep_idt> goal_property_ids() const
+  {
+    std::vector<irep_idt> ids;
+    for(const auto &goal_pair : goal_map)
+      ids.push_back(goal_pair.first);
+    return ids;
+  }
+
   /// Returns the solver instance
   stack_decision_proceduret &get_decision_procedure() const;
 

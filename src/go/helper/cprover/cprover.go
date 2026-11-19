@@ -15,6 +15,14 @@ func Assert(cond bool, description string) {
 	}
 }
 
+// Candidate(c) reports whether the candidate invariant c (a constant
+// string), which an assumption and an assertion of the program guard as
+// !Candidate(c) || ..., is kept: CBMC decides which candidates hold
+// together (Houdini), and drops the others. The annotations that
+// cbmc-go-helper -infer generates use it. When run with the Go toolchain,
+// it reports true.
+func Candidate(c string) bool { return true }
+
 // Assume restricts verification to executions in which cond holds. When run
 // with the Go toolchain, a false cond panics.
 func Assume(cond bool) {

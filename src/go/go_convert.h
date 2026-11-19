@@ -1091,6 +1091,9 @@ private:
     code_blockt &dest,
     const irep_idt &label_object = irep_idt{});
 
+  /// The static Booleans of cprover.Candidate, by candidate.
+  std::map<std::string, irep_idt> candidate_symbols;
+
   // Channels with --go-modular (go_channels.cpp)
   /// The closes of channels in the program, found before the conversion:
   /// by element type (the index of its Go type), the functions (FuncDecl

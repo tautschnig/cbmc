@@ -29,9 +29,10 @@
 // comparisons of the program between fields of the same object (as
 // a <= b and a >= b), also under each value of such an enumeration
 // (p.state != C || a <= b). Each candidate is asserted on its own when the
-// object is published and at each Unlock; CBMC_GO_INFER_DROP names a file
-// of candidates to leave out, those that failed in a previous run, until
-// none fails.
+// object is published and at each Unlock, and assumed in the invariant,
+// both guarded by cprover.Candidate(c): cbmc decides which candidates hold
+// (Houdini, goto-checker/houdini_symex_checker.h). CBMC_GO_INFER_DROP
+// names a file of candidates to leave out.
 //
 // The variables accessed atomically: a package-level variable, a field
 // x.f of a struct type of the program, or a local variable, whose address
@@ -1377,11 +1378,12 @@ func (in *inferrer) globals(sources map[string]*bytes.Buffer, drop map[string]bo
 		fmt.Fprintf(buf, "\n// The lock invariant of %s (inferred by cbmc-go-helper -infer).\n", mu.Name())
 		fmt.Fprintf(buf, "func init() {\n\tcprover.LockInvariantCheck(&%s, func() {\n", mu.Name())
 		for _, c := range candidates {
-			fmt.Fprintf(buf, "\t\tcprover.Assert(%s, %q)\n", c, "candidate invariant: "+c)
+			fmt.Fprintf(buf, "\t\tcprover.Assert(!cprover.Candidate(%q) || (%s), %q)\n",
+				c, c, "candidate invariant: "+c)
 		}
 		fmt.Fprintf(buf, "\t})\n\tcprover.LockInvariant(&%s, func() bool {\n\t\treturn true", mu.Name())
 		for _, c := range candidates {
-			fmt.Fprintf(buf, " &&\n\t\t\t(%s)", c)
+			fmt.Fprintf(buf, " &&\n\t\t\t(!cprover.Candidate(%q) || (%s))", c, c)
 		}
 		fmt.Fprintf(buf, "\n\t}")
 		for _, v := range vars {
@@ -1520,12 +1522,13 @@ func (in *inferrer) publication(buf *bytes.Buffer, lt *lockedType, drop map[stri
 	fmt.Fprintf(buf, "func CbmcPublish%s(p *%s) {\n\tif !cprover.Owned(p) {\n\t\treturn\n\t}\n", name, name)
 	fmt.Fprintf(buf, "\tcprover.LockInvariantCheck(&p.%s, func() {\n%s", lt.mutex.Name(), locals())
 	for _, c := range candidates {
-		fmt.Fprintf(buf, "\t\tcprover.Assert(%s, %q)\n", withLocals(c), "candidate invariant: "+c)
+		fmt.Fprintf(buf, "\t\tcprover.Assert(!cprover.Candidate(%q) || (%s), %q)\n",
+			c, withLocals(c), "candidate invariant: "+c)
 	}
 	fmt.Fprintf(buf, "\t})\n\tcprover.LockInvariant(&p.%s, func() bool {\n%s\t\treturn true",
 		lt.mutex.Name(), locals())
 	for _, c := range candidates {
-		fmt.Fprintf(buf, " &&\n\t\t\t(%s)", withLocals(c))
+		fmt.Fprintf(buf, " &&\n\t\t\t(!cprover.Candidate(%q) || (%s))", c, withLocals(c))
 	}
 	fmt.Fprintf(buf, "\n\t}")
 	for _, f := range lt.protected {

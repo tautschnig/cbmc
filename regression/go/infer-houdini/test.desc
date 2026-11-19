@@ -1,0 +1,16 @@
+CORE
+main.go
+--go-modular --go-infer
+^EXIT=0$
+^SIGNAL=0$
+^Houdini: 2 of 4 candidate invariants kept$
+^\[.*\] .* candidate invariant: p\.lo <= p\.hi: SUCCESS$
+^\[.*\] .* candidate invariant \(dropped, not an invariant\): p\.lo >= p\.hi: SUCCESS$
+^\[go::main\.window\.width\.assertion\.1\] .* the window is not empty: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+With --go-infer, cbmc decides which candidate lock invariants hold
+together (Houdini): lo >= hi does not (widen breaks it) and is dropped;
+lo <= hi is kept, and gives the assertion of width.

@@ -1,0 +1,72 @@
+/*******************************************************************\
+
+Module: Goto Checker using Multi-Path Symbolic Execution and Houdini
+
+Author: Kiro
+
+\*******************************************************************/
+
+/// \file
+/// Goto Checker using Multi-Path Symbolic Execution, with the candidate
+/// invariants of a front-end decided by Houdini
+
+#ifndef CPROVER_GOTO_CHECKER_HOUDINI_SYMEX_CHECKER_H
+#define CPROVER_GOTO_CHECKER_HOUDINI_SYMEX_CHECKER_H
+
+#include "multi_path_symex_checker.h"
+
+#include <map>
+
+/// Performs a multi-path symbolic execution, then decides which candidate
+/// invariants hold (Houdini: Flanagan and Leino, FME 2001), with one
+/// formula: each candidate c is assumed where a front-end assumes it as
+/// `!on || c`, with a Boolean static variable on, and asserted as a
+/// property whose description is `candidate invariant: c` (and whose
+/// condition is `!on || c`). The variables of the candidates are those
+/// whose names start with `go::$candidate$`, whose pretty names are the
+/// candidates. A round solves all properties with each kept candidate's
+/// variable assumed true and each other's false; the candidates whose
+/// properties fail are dropped, until none fails. The properties are then
+/// decided (with their traces) under the kept candidates, and the
+/// properties of the dropped ones are reported as such.
+class houdini_symex_checkert : public multi_path_symex_checkert
+{
+public:
+  houdini_symex_checkert(
+    const optionst &options,
+    ui_message_handlert &ui_message_handler,
+    abstract_goto_modelt &goto_model);
+
+  /// The prefix of the descriptions of the candidates' properties.
+  static const char *const candidate_prefix;
+
+protected:
+  void run_property_decider(
+    incremental_goto_checkert::resultt &result,
+    propertiest &properties,
+    std::chrono::duration<double> solver_runtime) override;
+
+  /// The variables of the candidates (their literals) by candidate.
+  std::map<std::string, exprt> candidates;
+  /// Whether each candidate is kept.
+  std::map<std::string, bool> kept;
+  bool houdini_done = false;
+  /// Whether the assumptions of a satisfiable solve are pushed (for its
+  /// trace, until the next call).
+  bool pushed = false;
+
+  /// The candidates' variables in the equation.
+  void find_candidates();
+  /// The Houdini rounds, until no kept candidate fails.
+  void houdini(propertiest &properties);
+  /// Solves the properties to check under the current candidates: \return
+  /// the result; if satisfiable, the contexts stay pushed (see pushed).
+  decision_proceduret::resultt solve_once(
+    propertiest &properties,
+    std::unordered_set<irep_idt> &updated_properties);
+  void pop_if_pushed();
+  /// The candidate of property \p info, or the empty string.
+  static std::string candidate_of(const property_infot &info);
+};
+
+#endif // CPROVER_GOTO_CHECKER_HOUDINI_SYMEX_CHECKER_H

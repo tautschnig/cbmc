@@ -4296,6 +4296,37 @@ exprt go_convertert::convert_call(const irept &call)
     return with_prefix(std::move(value), prefix, location);
   }
 
+  if(callee == "cprover.Candidate")
+  {
+    // A static Boolean with an arbitrary value per candidate (see
+    // goto-checker/houdini_symex_checker.h, which finds it by its name and
+    // the candidate by its pretty name).
+    const irept &arg = go_list(call, "Args").front();
+    if(arg.get("_cvk") != "string")
+    {
+      unsupported(call, "cprover.Candidate of a string that is not constant");
+      return nil_exprt{};
+    }
+    const std::string text = arg.get_string("_cv");
+    const std::string candidate = text.substr(1, text.size() - 2);
+    auto entry = candidate_symbols.find(candidate);
+    if(entry == candidate_symbols.end())
+    {
+      const irep_idt id =
+        "go::$candidate$" + std::to_string(candidate_symbols.size());
+      symbolt symbol{id, bool_typet{}, "go"};
+      symbol.base_name = id;
+      symbol.pretty_name = candidate;
+      symbol.is_static_lifetime = true;
+      symbol.is_lvalue = true;
+      symbol.value = side_effect_expr_nondett{bool_typet{}, location};
+      symbol_table.add(symbol);
+      entry = candidate_symbols.emplace(candidate, id).first;
+    }
+    return typecast_exprt{
+      symbol_exprt{entry->second, bool_typet{}}, expr_type(call)};
+  }
+
   if(callee == "cprover.Nondet")
   {
     // Nondet[T]() yields an arbitrary value of T.
