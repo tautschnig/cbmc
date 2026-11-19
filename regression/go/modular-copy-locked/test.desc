@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+copy into a protected array with the lock held, and from a string: the
+array operations of copy are checked, with the region of the first
+element copied.

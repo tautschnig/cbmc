@@ -200,6 +200,42 @@ void go_convertert::copy_elements(
   // element type are lowered element by element (lower_byte_operators.cpp),
   // so the pointers keep what they point to.
 
+  // The array operations are no instructions that go_ownership.cpp
+  // checks: the reads of from and the writes of to are checked here (in
+  // the program's code).
+  if(
+    uses_ownership() &&
+    id2string(location.get_file()).rfind("cprover/", 0) != 0)
+  {
+    const auto element_size = size_of_expr(element, ns);
+    if(element_size.has_value())
+    {
+      const exprt bytes = mult_exprt{
+        typecast_exprt::conditional_cast(count, size_type()),
+        typecast_exprt::conditional_cast(*element_size, size_type())};
+      // (not the bytes of strings, which are immutable)
+      const exprt *origin = &source;
+      while(origin->id() == ID_typecast)
+        origin = &to_typecast_expr(*origin).op();
+      const bool from_string =
+        origin->id() == ID_member &&
+        is_go_string(to_member_expr(*origin).compound().type());
+      for(const bool write : {false, true})
+      {
+        if(!write && from_string)
+          continue;
+        copy.add(expression_statement(
+          runtime_call(
+            "CheckAccess",
+            {write ? to : from,
+             bytes,
+             make_boolean_expr(write),
+             from_integer(-1, signedbv_typet{64})},
+            location),
+          location));
+      }
+    }
+  }
   codet array_copy{ID_array_copy, {buffer, from}};
   array_copy.add_source_location() = location;
   copy.add(std::move(array_copy));

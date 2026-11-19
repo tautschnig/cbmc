@@ -532,6 +532,25 @@ void go_ownership(goto_modelt &goto_model)
       {
         continue;
       }
+      // The checks of the array operations of copy (go_builtins.cpp), whose
+      // region is that of the first element copied.
+      if(
+        it->is_function_call() && it->call_function() == check.symbol_expr() &&
+        it->call_arguments().size() == 4 &&
+        it->call_arguments()[3] == from_integer(-1, region_type))
+      {
+        const exprt *pointer = &it->call_arguments()[0];
+        while(pointer->id() == ID_typecast)
+          pointer = &to_typecast_expr(*pointer).op();
+        if(
+          pointer->type().id() == ID_pointer &&
+          to_pointer_type(pointer->type()).base_type().id() != ID_empty)
+        {
+          it->call_arguments()[3] =
+            region_of(ns, dereference_exprt{*pointer}, region_type);
+        }
+        continue;
+      }
       std::vector<accesst> accesses;
       if(it->is_assign())
       {

@@ -1,0 +1,12 @@
+CORE
+main.go
+--go-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[go::cprover/rt\.CheckAccess\.concurrency\.\d+\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+copy writes the protected array without the lock: the array operations
+of copy are checked as accesses.
