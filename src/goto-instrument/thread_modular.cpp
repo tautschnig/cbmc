@@ -114,6 +114,25 @@ const irep_idt heap_target = "$heap";
 const irep_idt local_target = "$local";
 const irep_idt unknown_target = "$unknown";
 
+/// The key of a field of a struct variable, as a location that a lock
+/// invariant protects (apart from the variable's other fields), or as a
+/// mutex: "<variable>@<field>". The key of a whole variable is its
+/// identifier.
+irep_idt field_key(const irep_idt &variable, const irep_idt &field)
+{
+  return id2string(variable) + "@" + id2string(field);
+}
+
+/// The variable and the field (or empty) of \p key.
+std::pair<irep_idt, irep_idt> split_key(const irep_idt &key)
+{
+  const std::string &k = id2string(key);
+  const auto at = k.rfind('@');
+  if(at == std::string::npos)
+    return {key, irep_idt{}};
+  return {k.substr(0, at), k.substr(at + 1)};
+}
+
 /// An access of a global variable (or of unknown_target or heap_target:
 /// through a pointer to objects that are not global variables).
 struct accesst
@@ -207,6 +226,12 @@ private:
   bool atomic_used = false;
 
   std::optional<irep_idt> mutex_of(const exprt &argument) const;
+  /// The lvalue of \p key (see field_key), and its name.
+  exprt key_lvalue(const irep_idt &key) const;
+  std::string key_name(const irep_idt &key) const;
+  /// The key of the location that \p access accesses: the field's, for an
+  /// access of a field of a struct variable.
+  irep_idt key_of(const accesst &access) const;
   std::map<irep_idt, std::set<irep_idt>> access_locksets();
   /// The mutexes held at each instruction of the threads' functions (by
   /// location number), from access_locksets.
@@ -1464,13 +1489,56 @@ std::optional<irep_idt> thread_modulart::mutex_of(const exprt &argument) const
   if(e->id() != ID_address_of)
     return {};
   const exprt &object = to_address_of_expr(*e).object();
-  if(object.id() != ID_symbol)
+  // (a mutex that is a field of a struct variable)
+  const exprt &root =
+    object.id() == ID_member ? to_member_expr(object).struct_op() : object;
+  if(root.id() != ID_symbol)
     return {};
-  const irep_idt &id = to_symbol_expr(object).identifier();
+  const irep_idt &id = to_symbol_expr(root).identifier();
   const symbolt *symbol = goto_model.symbol_table.lookup(id);
   if(symbol == nullptr || !symbol->is_static_lifetime)
     return {};
+  if(object.id() == ID_member)
+    return field_key(id, to_member_expr(object).get_component_name());
   return id;
+}
+
+exprt thread_modulart::key_lvalue(const irep_idt &key) const
+{
+  const auto [variable, field] = split_key(key);
+  const symbol_exprt symbol = ns.lookup(variable).symbol_expr();
+  if(field.empty())
+    return symbol;
+  const struct_typet &type = ns.follow_tag(to_struct_tag_type(symbol.type()));
+  return member_exprt{symbol, field, type.get_component(field).type()};
+}
+
+std::string thread_modulart::key_name(const irep_idt &key) const
+{
+  if(key == atomic_mutex)
+    return "the atomic sections";
+  const auto [variable, field] = split_key(key);
+  const std::string name = id2string(ns.lookup(variable).base_name);
+  return field.empty() ? name : name + "." + id2string(field);
+}
+
+irep_idt thread_modulart::key_of(const accesst &access) const
+{
+  const exprt &address = access.address;
+  if(address.id() != ID_address_of)
+    return access.variable;
+  const exprt &object = to_address_of_expr(address).object();
+  if(
+    object.id() != ID_member ||
+    to_member_expr(object).struct_op().id() != ID_symbol ||
+    to_symbol_expr(to_member_expr(object).struct_op()).identifier() !=
+      access.variable ||
+    to_member_expr(object).struct_op().type().id() != ID_struct_tag)
+  {
+    return access.variable;
+  }
+  return field_key(
+    access.variable, to_member_expr(object).get_component_name());
 }
 
 /// For each variable that threads share, the mutexes that the threads
@@ -1537,9 +1605,10 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
           bool through_pointer = false;
           for(const auto &access : accesses(*it, through_pointer))
           {
-            meet(result[access.variable], held);
+            const irep_idt key = key_of(access);
+            meet(result[key], held);
             if(access.write)
-              meet(written[access.variable], held);
+              meet(written[key], held);
           }
         }
         const irep_idt callee = called_function(*it);
@@ -1594,6 +1663,23 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
         e = call.second;
         changed = true;
       }
+    }
+  }
+  // (a variable that the threads access whole is a location whole: its
+  // fields' accesses count as its own)
+  for(auto *map : {&written, &result})
+  {
+    for(auto it = map->begin(); it != map->end();)
+    {
+      const irep_idt variable = split_key(it->first).first;
+      if(variable == it->first || result.count(variable) == 0)
+      {
+        ++it;
+        continue;
+      }
+      if(it->second.has_value())
+        meet((*map)[variable], *it->second);
+      it = map->erase(it);
     }
   }
   std::map<irep_idt, lockst> locksets;
@@ -1740,10 +1826,12 @@ void thread_modulart::add_candidates(
     std::function<bool(const exprt &)> matches;
   };
   std::vector<leaft> leaves;
-  for(const auto &id : variables)
+  for(const auto &key : variables)
   {
+    // (a variable, or one field of it)
+    const auto [id, only_field] = split_key(key);
     const symbolt &symbol = ns.lookup(id);
-    if(is_integer(symbol.type))
+    if(only_field.empty() && is_integer(symbol.type))
     {
       std::optional<mp_integer> initial;
       if(symbol.value.is_nil())
@@ -1768,8 +1856,12 @@ void thread_modulart::add_candidates(
     for(std::size_t k = 0; k < components.size(); ++k)
     {
       const auto &component = components[k];
-      if(!is_integer(component.type()) || component.get_is_padding())
+      if(
+        !is_integer(component.type()) || component.get_is_padding() ||
+        (!only_field.empty() && component.get_name() != only_field))
+      {
         continue;
+      }
       std::optional<mp_integer> initial;
       if(symbol.value.is_nil())
         initial = 0;
@@ -1888,34 +1980,41 @@ void thread_modulart::add_candidates(
   add_condition_candidates(mutex, variables, add);
 }
 
-/// Whether \p expr is a condition over the variables in \p variables only
-/// (with constants, and arithmetic, relational and Boolean operators), and
-/// names one of them.
+/// Whether \p expr is a condition over the locations in \p keys only (see
+/// field_key; with constants, and arithmetic, relational and Boolean
+/// operators); \p names: whether it names one.
 static bool
-is_condition_over(const exprt &expr, const std::set<irep_idt> &variables)
+is_condition_over(const exprt &e, const std::set<irep_idt> &keys, bool &names)
 {
-  bool ok = true;
-  bool names_one = false;
-  expr.visit_pre(
-    [&](const exprt &e)
-    {
-      const irep_idt &id = e.id();
-      if(id == ID_symbol)
-      {
-        names_one = true;
-        ok = ok && variables.count(to_symbol_expr(e).identifier()) != 0;
-      }
-      else if(
-        !e.is_constant() && id != ID_typecast && id != ID_not && id != ID_and &&
-        id != ID_or && id != ID_implies && id != ID_equal &&
-        id != ID_notequal && id != ID_lt && id != ID_le && id != ID_gt &&
-        id != ID_ge && id != ID_plus && id != ID_minus && id != ID_mult &&
-        id != ID_unary_minus && id != ID_member && id != ID_if)
-      {
-        ok = false;
-      }
-    });
-  return ok && names_one;
+  const irep_idt &id = e.id();
+  if(id == ID_symbol)
+  {
+    names = true;
+    return keys.count(to_symbol_expr(e).identifier()) != 0;
+  }
+  if(id == ID_member && to_member_expr(e).struct_op().id() == ID_symbol)
+  {
+    names = true;
+    const irep_idt &variable =
+      to_symbol_expr(to_member_expr(e).struct_op()).identifier();
+    return keys.count(variable) != 0 ||
+           keys.count(
+             field_key(variable, to_member_expr(e).get_component_name())) != 0;
+  }
+  if(
+    !e.is_constant() && id != ID_typecast && id != ID_not && id != ID_and &&
+    id != ID_or && id != ID_implies && id != ID_equal && id != ID_notequal &&
+    id != ID_lt && id != ID_le && id != ID_gt && id != ID_ge && id != ID_plus &&
+    id != ID_minus && id != ID_mult && id != ID_unary_minus && id != ID_if)
+  {
+    return false;
+  }
+  for(const auto &op : e.operands())
+  {
+    if(!is_condition_over(op, keys, names))
+      return false;
+  }
+  return true;
 }
 
 void thread_modulart::add_condition_candidates(
@@ -1935,7 +2034,8 @@ void thread_modulart::add_condition_candidates(
   {
     if(count >= limit || condition.type().id() != ID_bool)
       return;
-    if(!is_condition_over(condition, protected_variables))
+    bool names = false;
+    if(!is_condition_over(condition, protected_variables, names) || !names)
       return;
     for(exprt c :
         {simplify_expr(condition, ns), simplify_expr(not_exprt{condition}, ns)})
@@ -1983,33 +2083,43 @@ void thread_modulart::infer_invariants()
   }
   const auto locksets = access_locksets();
   std::map<irep_idt, std::vector<irep_idt>> protects;
-  for(const auto &id : shared)
+  // (per location: a variable, or a field of a struct variable whose
+  // fields the threads access apart)
+  std::set<irep_idt> seen;
+  for(const auto &entry : locksets)
   {
-    if(!is_global(id))
+    const irep_idt &key = entry.first;
+    const irep_idt variable = split_key(key).first;
+    if(shared.count(variable) == 0 || !is_global(variable))
       continue;
-    const auto found = locksets.find(id);
-    if(found == locksets.end() || found->second.empty())
+    seen.insert(variable);
+    if(entry.second.empty())
     {
       log.warning() << "--thread-modular-infer: no mutex protects "
-                    << ns.lookup(id).base_name << " at all its accesses"
-                    << messaget::eom;
+                    << key_name(key) << " at all its accesses" << messaget::eom;
       continue;
     }
     // (a mutex rather than the atomic sections)
-    irep_idt mutex = *found->second.begin();
-    for(const auto &m : found->second)
+    irep_idt mutex = *entry.second.begin();
+    for(const auto &m : entry.second)
     {
       if(m != atomic_mutex)
         mutex = m;
     }
-    protected_by[id] = mutex;
-    protects[mutex].push_back(id);
-    log.status() << "--thread-modular-infer: "
-                 << (mutex == atomic_mutex
-                       ? std::string{"the atomic sections"}
-                       : id2string(ns.lookup(mutex).base_name))
-                 << " protect" << (mutex == atomic_mutex ? "" : "s") << " "
-                 << ns.lookup(id).base_name << messaget::eom;
+    protected_by[key] = mutex;
+    protects[mutex].push_back(key);
+    log.status() << "--thread-modular-infer: " << key_name(mutex) << " protect"
+                 << (mutex == atomic_mutex ? "" : "s") << " " << key_name(key)
+                 << messaget::eom;
+  }
+  for(const auto &id : shared)
+  {
+    if(is_global(id) && seen.count(id) == 0)
+    {
+      log.warning() << "--thread-modular-infer: no mutex protects "
+                    << ns.lookup(id).base_name << " at all its accesses"
+                    << messaget::eom;
+    }
   }
   if(
     protects.count(atomic_mutex) != 0 &&
@@ -2107,9 +2217,8 @@ void thread_modulart::declare_invariants()
   for(const auto &entry : candidates)
   {
     const irep_idt &mutex = entry.first;
-    const std::string name = mutex == atomic_mutex
-                               ? std::string{"atomic"}
-                               : id2string(ns.lookup(mutex).base_name);
+    const std::string name =
+      mutex == atomic_mutex ? std::string{"atomic"} : key_name(mutex);
     const irep_idt id = CPROVER_PREFIX "thread_modular_invariant$" + name;
     exprt::operandst conjuncts;
     for(const auto &candidate : entry.second)
@@ -2143,9 +2252,9 @@ void thread_modulart::declare_invariants()
   std::set<irep_idt> declared;
   for(const auto &entry : protected_by)
   {
-    symbol_exprt mutex = ns.lookup(entry.second).symbol_expr();
+    exprt mutex = key_lvalue(entry.second);
     mutex.add_source_location() = location;
-    symbol_exprt variable = ns.lookup(entry.first).symbol_expr();
+    exprt variable = key_lvalue(entry.first);
     variable.add_source_location() = location;
     const auto size = size_of_expr(variable.type(), ns);
     if(!size.has_value())
@@ -2164,10 +2273,17 @@ void thread_modulart::declare_invariants()
     // function of the variable's own, rather than the runtime's havoc of
     // the region: the writes of a loop's step, for its write set, and the
     // trace see the variable)
-    const auto two_state = monotonic.find(entry.first);
-    static const std::vector<monotonict> none;
-    const std::vector<monotonict> &candidates =
-      two_state == monotonic.end() ? none : two_state->second;
+    // (of a field: those of the field)
+    const auto two_state = monotonic.find(split_key(entry.first).first);
+    std::vector<monotonict> candidates;
+    if(two_state != monotonic.end())
+    {
+      for(const auto &candidate : two_state->second)
+      {
+        if(variable.id() == ID_symbol || candidate.leaf == variable)
+          candidates.push_back(candidate);
+      }
+    }
     const code_typet havoc_type{{}, empty_typet{}};
     const irep_idt havoc_id =
       CPROVER_PREFIX "thread_modular_havoc$" + id2string(entry.first);

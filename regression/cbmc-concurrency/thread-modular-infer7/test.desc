@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: c\.m protects c\.n$
+^--thread-modular-infer: h protects c\.hits$
+^\[thr\.assertion\.1\] line 17 assertion c\.n >= 0 && c\.n <= 100: SUCCESS$
+^\[thr\.assertion\.2\] line 22 assertion c\.hits <= 5: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+no mutex protects
+--
+Protection is inferred per field of a struct variable whose fields the
+threads access apart: a mutex that is a field of the struct (c.m)
+protects c.n, another mutex protects c.hits, and each has its own lock
+invariant.
