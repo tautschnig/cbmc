@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2 --houdini-vacuity
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: 1 single accesses of variables that atomic sections access are atomic$
+^--thread-modular-infer: the atomic sections protect seed$
+^\[thr\.assertion\.1\] line 28 assertion seed != 0: SUCCESS$
+^Houdini vacuity: 0 of \d+ properties unreachable because of the kept candidates, 0 unreachable anyway$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+A plain store of a variable that atomic sections access elsewhere is a
+single access, hence atomic: it becomes an atomic section of its own, so
+that the atomic sections protect seed (SV-COMP's pthread-ext/08_rand_cas).
+"seed never becomes 0", checked at the compare-and-swap through its
+pointer, proves the assertion.

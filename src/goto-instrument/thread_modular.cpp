@@ -286,6 +286,13 @@ private:
   /// the variable, which serves as the mutex.
   std::map<irep_idt, std::pair<lock_operationt, irep_idt>> emulated_locks;
   void find_emulated_locks();
+  /// An instruction with a single access of a shared variable (one load
+  /// or one store) is atomic: for the variables that the program accesses
+  /// in atomic sections too, such instructions outside atomic sections
+  /// become atomic sections of their own (so that the atomic sections
+  /// protect, say, a seed that a compare-and-swap writes and a constructor
+  /// stores).
+  void add_implicit_atomic_sections();
   /// The lvalue of \p key (see field_key), and its name.
   exprt key_lvalue(const irep_idt &key) const;
   std::string key_name(const irep_idt &key) const;
@@ -2851,6 +2858,140 @@ void thread_modulart::assert_monotonic(
   }
 }
 
+void thread_modulart::add_implicit_atomic_sections()
+{
+  auto &functions = goto_model.goto_functions.function_map;
+  // the functions that atomic sections call, and the variables that
+  // atomic sections access
+  std::set<irep_idt> in_atomic;
+  std::set<irep_idt> atomic_variables;
+  std::vector<irep_idt> work;
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    int depth = 0;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(instruction.is_atomic_begin())
+        ++depth;
+      else if(instruction.is_atomic_end())
+        --depth;
+      else if(depth > 0)
+      {
+        bool through_pointer = false;
+        for(const auto &access : accesses(instruction, through_pointer))
+          atomic_variables.insert(access.variable);
+        const irep_idt callee = called_function(instruction);
+        if(!callee.empty() && in_atomic.insert(callee).second)
+          work.push_back(callee);
+      }
+    }
+  }
+  while(!work.empty())
+  {
+    const irep_idt id = work.back();
+    work.pop_back();
+    const auto f = functions.find(id);
+    if(f == functions.end())
+      continue;
+    for(const auto &instruction : f->second.body.instructions)
+    {
+      bool through_pointer = false;
+      for(const auto &access : accesses(instruction, through_pointer))
+        atomic_variables.insert(access.variable);
+      const irep_idt callee = called_function(instruction);
+      if(!callee.empty() && in_atomic.insert(callee).second)
+        work.push_back(callee);
+    }
+  }
+  std::size_t count = 0;
+  for(auto &f : functions)
+  {
+    if(
+      !is_program_function(f.first) || !f.second.body_available() ||
+      in_atomic.count(f.first) != 0 || emulated_locks.count(f.first) != 0)
+    {
+      continue;
+    }
+    goto_programt &body = f.second.body;
+    int depth = 0;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(it->is_atomic_begin())
+      {
+        ++depth;
+        continue;
+      }
+      if(it->is_atomic_end())
+      {
+        --depth;
+        continue;
+      }
+      if(
+        depth != 0 || !(it->is_assign() || it->is_assert() || it->is_assume() ||
+                        it->is_goto()))
+      {
+        continue;
+      }
+      if(it->is_goto() && it->condition().is_constant())
+        continue;
+      bool through_pointer = false;
+      const auto found = accesses(*it, through_pointer);
+      if(through_pointer || found.size() != 1)
+        continue;
+      const accesst &access = found.front();
+      if(
+        access.via_pointer || !is_global(access.variable) ||
+        atomic_variables.count(access.variable) == 0 ||
+        (thread_writes.count(access.variable) == 0 &&
+         thread_reads.count(access.variable) == 0))
+      {
+        continue;
+      }
+      const source_locationt location = it->source_location();
+      if(it->is_goto())
+      {
+        // (the condition, read atomically, then the jump)
+        const symbolt &value = get_fresh_aux_symbol(
+          bool_typet{},
+          id2string(f.first),
+          "atomic_condition",
+          location,
+          ID_C,
+          goto_model.symbol_table);
+        goto_programt read;
+        read.add(goto_programt::make_decl(value.symbol_expr(), location));
+        read.add(goto_programt::make_atomic_begin(location));
+        read.add(goto_programt::make_assignment(
+          value.symbol_expr(), it->condition(), location));
+        read.add(goto_programt::make_atomic_end(location));
+        it->condition_nonconst() = value.symbol_expr();
+        const std::size_t n = read.instructions.size();
+        body.insert_before_swap(it, read);
+        std::advance(it, n);
+      }
+      else
+      {
+        goto_programt begin;
+        begin.add(goto_programt::make_atomic_begin(location));
+        body.insert_before_swap(it, begin);
+        ++it;
+        it = body.insert_after(it, goto_programt::make_atomic_end(location));
+      }
+      ++count;
+    }
+  }
+  if(count != 0)
+  {
+    log.status() << "--thread-modular-infer: " << count
+                 << " single accesses of variables that atomic sections "
+                    "access are atomic"
+                 << messaget::eom;
+  }
+}
+
 void thread_modulart::find_emulated_locks()
 {
   const auto &functions = goto_model.goto_functions.function_map;
@@ -3336,6 +3477,11 @@ void thread_modulart::operator()(bool modular, bool infer)
     }
     compute_points_to();
     find_thread_accesses();
+    if(infer)
+    {
+      add_implicit_atomic_sections();
+      goto_model.goto_functions.update();
+    }
     find_private_variables();
     if(infer)
       infer_invariants();
