@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[wrong\.thread-modular\.1\] line 43 write of stats\.misses: .*: FAILURE$
+^\[hit\.thread-modular\.2\] line 26 write of stats\.hits: .*: SUCCESS$
+^\[miss\.thread-modular\.2\] line 35 write of stats\.misses: .*: SUCCESS$
+^VERIFICATION FAILED$
+--
+^\[(hit|miss)\..*: FAILURE$
+--
+Two fields of one struct, protected by different mutexes: each access of
+a field is checked against the lock invariant of the field (its region).

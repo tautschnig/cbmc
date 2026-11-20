@@ -28,6 +28,8 @@ Author: Kiro
 
 #include <goto-programs/goto_model.h>
 
+#include <langapi/language_util.h>
+
 #include <functional>
 #include <map>
 #include <set>
@@ -119,6 +121,9 @@ struct accesst
   bool write;
   /// Whether through a pointer (or by a library function).
   bool via_pointer = false;
+  /// For an access of a field of a struct variable: the field's address
+  /// (a lock invariant may protect it apart from the rest).
+  exprt address = nil_exprt{};
 };
 
 class thread_modulart
@@ -256,6 +261,18 @@ void thread_modulart::collect_reads(
       dest.push_back({id, false});
     return;
   }
+  if(
+    expr.id() == ID_member &&
+    to_member_expr(expr).struct_op().id() == ID_symbol &&
+    is_global(to_symbol_expr(to_member_expr(expr).struct_op()).identifier()))
+  {
+    dest.push_back(
+      {to_symbol_expr(to_member_expr(expr).struct_op()).identifier(),
+       false,
+       false,
+       address_of_exprt{expr}});
+    return;
+  }
   if(expr.id() == ID_dereference)
   {
     for(const auto &target :
@@ -306,6 +323,21 @@ void thread_modulart::collect_lvalue(
     const irep_idt &id = to_symbol_expr(lvalue).identifier();
     if(write && is_global(id))
       dest.push_back({id, true});
+    return;
+  }
+  if(
+    lvalue.id() == ID_member &&
+    to_member_expr(lvalue).struct_op().id() == ID_symbol &&
+    is_global(to_symbol_expr(to_member_expr(lvalue).struct_op()).identifier()))
+  {
+    if(write && accessed)
+    {
+      dest.push_back(
+        {to_symbol_expr(to_member_expr(lvalue).struct_op()).identifier(),
+         true,
+         false,
+         address_of_exprt{lvalue}});
+    }
     return;
   }
   if(lvalue.id() == ID_member)
@@ -1199,14 +1231,32 @@ void thread_modulart::check_accesses(
     bool through_pointer = false;
     std::vector<accesst> found = accesses(*it, through_pointer);
     // per variable: whether it is written
-    std::map<irep_idt, bool> checked;
+    // per variable (and field): whether it is written
+    struct checkt
+    {
+      irep_idt first;
+      bool second;
+      exprt address;
+    };
+    std::vector<checkt> checked;
     for(const auto &access : found)
     {
       const bool shared =
         thread_writes.count(access.variable) != 0 ||
         (access.write && thread_reads.count(access.variable) != 0);
-      if(shared)
-        checked[access.variable] |= access.write;
+      if(!shared)
+        continue;
+      bool merged = false;
+      for(auto &c : checked)
+      {
+        if(c.first == access.variable && c.address == access.address)
+        {
+          c.second |= access.write;
+          merged = true;
+        }
+      }
+      if(!merged)
+        checked.push_back({access.variable, access.write, access.address});
     }
     if(checked.empty())
       continue;
@@ -1268,14 +1318,20 @@ void thread_modulart::check_accesses(
         code_function_callt{
           allowed.symbol_expr(),
           check,
-          {typecast_exprt{address_of_exprt{variable}, void_pointer},
+          {typecast_exprt{
+             entry.address.is_nil() ? exprt{address_of_exprt{variable}}
+                                    : entry.address,
+             void_pointer},
            from_integer(entry.second ? 1 : 0, c_bool_type())}},
         it->source_location()));
       source_locationt property = it->source_location();
       property.set_property_class("thread-modular");
       property.set_comment(
         std::string{entry.second ? "write" : "read"} + " of " +
-        id2string(symbol.base_name) +
+        (entry.address.is_nil()
+           ? id2string(symbol.base_name)
+           : from_expr(
+               ns, function_id, to_address_of_expr(entry.address).object())) +
         ": a lock invariant protects it, whose mutex the thread holds (or "
         "whose invariant reads it), while other threads may run");
       before.add(goto_programt::make_assertion(
