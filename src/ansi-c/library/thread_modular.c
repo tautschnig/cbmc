@@ -15,6 +15,9 @@ struct __CPROVER_lock_invariantt
   _Bool (*inv)(void);
   void *object;
   __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
 };
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
@@ -40,6 +43,7 @@ __CPROVER_HIDE:;
   entry->inv = inv;
   entry->object = object;
   entry->size = size;
+  entry->havoc = 0;
   __CPROVER_lock_invariant_count++;
   if(object)
   {
@@ -64,6 +68,9 @@ struct __CPROVER_lock_invariantt
   _Bool (*inv)(void);
   void *object;
   __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
 };
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
@@ -80,7 +87,9 @@ __CPROVER_HIDE:;
   if(entry->mutex != mutex)
     return;
   // other threads may have changed the object while they held the mutex
-  if(modular && entry->object)
+  if(modular && entry->havoc)
+    entry->havoc();
+  else if(modular && entry->object)
     __CPROVER_havoc_slice(entry->object, entry->size);
   __CPROVER_lock_invariant_evaluating = 1;
   _Bool holds = entry->inv();
@@ -123,6 +132,9 @@ struct __CPROVER_lock_invariantt
   _Bool (*inv)(void);
   void *object;
   __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
 };
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
@@ -225,6 +237,9 @@ struct __CPROVER_lock_invariantt
   _Bool (*inv)(void);
   void *object;
   __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
 };
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
@@ -238,7 +253,9 @@ __CPROVER_HIDE:;
   if(i >= __CPROVER_lock_invariant_count)
     return;
   struct __CPROVER_lock_invariantt *entry = &__CPROVER_lock_invariants[i];
-  if(entry->object)
+  if(entry->havoc)
+    entry->havoc();
+  else if(entry->object)
     __CPROVER_havoc_slice(entry->object, entry->size);
   __CPROVER_lock_invariant_evaluating = 1;
   _Bool holds = entry->inv();
@@ -271,6 +288,9 @@ struct __CPROVER_lock_invariantt
   _Bool (*inv)(void);
   void *object;
   __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
 };
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
@@ -278,11 +298,15 @@ __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 __CPROVER_thread_local void *__CPROVER_locks_held[4];
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+signed char __CPROVER_thread_modular_atomic_section;
 
 // Whether an access of an object that threads share is allowed (with
 // --thread-modular; the caller asserts it): while other threads may run, a
 // lock invariant must protect it, and the thread must hold its mutex (or
-// evaluate its invariant, which only reads).
+// evaluate its invariant, which only reads). A read without the mutex
+// sees an arbitrary value, as others may write the object meanwhile (one
+// that satisfies the invariant if the mutex is the atomic sections', whose
+// changes others see whole).
 _Bool __CPROVER_thread_modular_check(void *p, _Bool write)
 {
 __CPROVER_HIDE:;
@@ -295,9 +319,29 @@ __CPROVER_HIDE:;
     return 0;
   if(__CPROVER_lock_invariant_evaluating)
     return !write;
-  void *mutex = __CPROVER_lock_invariants[owner - 1].mutex;
-  return __CPROVER_locks_held[0] == mutex || __CPROVER_locks_held[1] == mutex ||
-         __CPROVER_locks_held[2] == mutex || __CPROVER_locks_held[3] == mutex;
+  struct __CPROVER_lock_invariantt *entry =
+    &__CPROVER_lock_invariants[owner - 1];
+  void *mutex = entry->mutex;
+  if(
+    __CPROVER_locks_held[0] == mutex || __CPROVER_locks_held[1] == mutex ||
+    __CPROVER_locks_held[2] == mutex || __CPROVER_locks_held[3] == mutex)
+  {
+    return 1;
+  }
+  if(write)
+    return 0;
+  if(entry->havoc)
+    entry->havoc();
+  else
+    __CPROVER_havoc_slice(entry->object, entry->size);
+  if(mutex == &__CPROVER_thread_modular_atomic_section)
+  {
+    __CPROVER_lock_invariant_evaluating = 1;
+    _Bool holds = entry->inv();
+    __CPROVER_lock_invariant_evaluating = 0;
+    __CPROVER_assume(holds);
+  }
+  return 1;
 }
 
 /* FUNCTION: __CPROVER_thread_modular_untracked */
@@ -325,6 +369,9 @@ struct __CPROVER_lock_invariantt
   _Bool (*inv)(void);
   void *object;
   __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
 };
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
@@ -360,4 +407,44 @@ __CPROVER_HIDE:;
   return __CPROVER_lock_invariant_holds(0) &&
          __CPROVER_lock_invariant_holds(1) &&
          __CPROVER_lock_invariant_holds(2) && __CPROVER_lock_invariant_holds(3);
+}
+
+/* FUNCTION: __CPROVER_lock_invariant_havoc */
+
+#ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
+#  define __CPROVER_LOCK_INVARIANTS_DEFINED
+struct __CPROVER_lock_invariantt
+{
+  void *mutex;
+  _Bool (*inv)(void);
+  void *object;
+  __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
+};
+#endif
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+int __CPROVER_lock_invariant_count;
+
+static void
+__CPROVER_lock_invariant_set_havoc(int i, void *object, void (*havoc)(void))
+{
+__CPROVER_HIDE:;
+  if(
+    i < __CPROVER_lock_invariant_count &&
+    __CPROVER_lock_invariants[i].object == object)
+  {
+    __CPROVER_lock_invariants[i].havoc = havoc;
+  }
+}
+
+// The lock invariants of object give it arbitrary values by havoc.
+void __CPROVER_lock_invariant_havoc(void *object, void (*havoc)(void))
+{
+__CPROVER_HIDE:;
+  __CPROVER_lock_invariant_set_havoc(0, object, havoc);
+  __CPROVER_lock_invariant_set_havoc(1, object, havoc);
+  __CPROVER_lock_invariant_set_havoc(2, object, havoc);
+  __CPROVER_lock_invariant_set_havoc(3, object, havoc);
 }

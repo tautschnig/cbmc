@@ -1,0 +1,11 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The inferred lock invariant of balance havocs it with the function that
+keeps its two-state candidates.

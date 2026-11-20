@@ -76,6 +76,8 @@ struct accesst
 {
   irep_idt variable;
   bool write;
+  /// Whether through a pointer (or by a library function).
+  bool via_pointer = false;
 };
 
 class thread_modulart
@@ -117,6 +119,24 @@ private:
     exprt condition;
   };
   std::map<irep_idt, std::vector<candidatet>> candidates;
+  /// Two-state candidates of the protected variables (by variable): an
+  /// integer (or field) that never decreases, or never increases, which
+  /// each write while threads may run asserts and each havoc (after Lock,
+  /// a read without the mutex, a join) assumes, from the value the thread
+  /// saw last (as Go's cprover.AtomicInvariant).
+  struct monotonict
+  {
+    std::string text;
+    symbol_exprt on;
+    exprt leaf;
+    irep_idt relation; // ID_ge: never decreases, ID_le: never increases
+  };
+  std::map<irep_idt, std::vector<monotonict>> monotonic;
+  /// The variables that the program writes through pointers (or library
+  /// functions), whose writes the two-state candidates cannot see.
+  std::set<irep_idt> written_through_pointers;
+  symbol_exprt candidate_symbol(const irep_idt &mutex, const std::string &text);
+  void assert_monotonic(const irep_idt &function_id, goto_programt &body);
   /// The variable whose address stands for the atomic sections.
   const irep_idt atomic_mutex = CPROVER_PREFIX "thread_modular_atomic_section";
   bool atomic_used = false;
@@ -193,7 +213,7 @@ void thread_modulart::collect_reads(
         pointer_targets(to_dereference_expr(expr).pointer()))
     {
       if(target != local_target)
-        dest.push_back({target, false});
+        dest.push_back({target, false, true});
     }
     collect_reads(to_dereference_expr(expr).pointer(), dest);
     return;
@@ -275,7 +295,7 @@ void thread_modulart::collect_lvalue(
           pointer_targets(to_dereference_expr(lvalue).pointer()))
       {
         if(target != local_target)
-          dest.push_back({target, write});
+          dest.push_back({target, write, true});
       }
     }
     std::vector<accesst> reads;
@@ -339,7 +359,7 @@ std::vector<accesst> thread_modulart::accesses(
         for(const auto &access : found)
         {
           if(access.write)
-            result.push_back(access);
+            result.push_back({access.variable, true, true});
         }
       }
     }
@@ -738,14 +758,17 @@ void thread_modulart::find_thread_accesses()
 {
   for(const auto &f : goto_model.goto_functions.function_map)
   {
-    if(thread_functions.count(f.first) != 0 || !is_program_function(f.first))
+    if(!is_program_function(f.first))
       continue;
+    const bool in_thread = thread_functions.count(f.first) != 0;
     for(const auto &instruction : f.second.body.instructions)
     {
       bool through_pointer = false;
       for(const auto &access : accesses(instruction, through_pointer))
       {
-        if(access.write)
+        if(access.write && access.via_pointer)
+          written_through_pointers.insert(access.variable);
+        if(access.write && !in_thread)
           other_writes.insert(access.variable);
       }
     }
@@ -1206,11 +1229,14 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
     into = std::move(result);
     return changed;
   };
-  std::map<irep_idt, std::optional<lockst>> result;
+  // (of all accesses, and of the writes: a read without the mutex sees an
+  // arbitrary value, see __CPROVER_thread_modular_check)
+  std::map<irep_idt, std::optional<lockst>> result, written;
   for(bool changed = true; changed;)
   {
     changed = false;
     result.clear();
+    written.clear();
     std::map<irep_idt, std::optional<lockst>> calls;
     for(const auto &f : goto_model.goto_functions.function_map)
     {
@@ -1235,7 +1261,11 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
         {
           bool through_pointer = false;
           for(const auto &access : accesses(*it, through_pointer))
+          {
             meet(result[access.variable], held);
+            if(access.write)
+              meet(written[access.variable], held);
+          }
         }
         const irep_idt callee = called_function(*it);
         // (the calls of the threads: other functions' run before the
@@ -1290,7 +1320,10 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
   std::map<irep_idt, lockst> locksets;
   for(auto &entry_of : result)
   {
-    if(entry_of.second.has_value())
+    const auto w = written.find(entry_of.first);
+    if(w != written.end() && w->second.has_value())
+      locksets[entry_of.first] = *w->second;
+    else if(entry_of.second.has_value())
       locksets[entry_of.first] = *entry_of.second;
   }
   return locksets;
@@ -1351,6 +1384,28 @@ static std::set<mp_integer> constants_of(
   return result;
 }
 
+/// The variable of the candidate \p text (of \p mutex), which Houdini
+/// decides.
+symbol_exprt thread_modulart::candidate_symbol(
+  const irep_idt &mutex,
+  const std::string &text)
+{
+  const irep_idt id =
+    CPROVER_PREFIX "candidate$tm" +
+    std::to_string(std::hash<std::string>{}(id2string(mutex) + ": " + text));
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, bool_typet{}, ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = text;
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.value = exprt{ID_nondet};
+    goto_model.symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, bool_typet{}};
+}
+
 /// The candidate invariants of \p mutex, about the variables it protects:
 /// comparisons with their initial values, with 0, with the constants the
 /// program compares them with, and with each other.
@@ -1364,21 +1419,7 @@ void thread_modulart::add_candidates(
   {
     if(!texts.insert(text).second)
       return;
-    const irep_idt id =
-      CPROVER_PREFIX "candidate$tm" +
-      std::to_string(std::hash<std::string>{}(id2string(mutex) + ": " + text));
-    if(!goto_model.symbol_table.has_symbol(id))
-    {
-      symbolt symbol{id, bool_typet{}, ID_C};
-      symbol.base_name = id;
-      symbol.pretty_name = text;
-      symbol.is_static_lifetime = true;
-      symbol.is_lvalue = true;
-      symbol.value = exprt{ID_nondet};
-      goto_model.symbol_table.add(symbol);
-    }
-    dest.push_back(
-      {text, symbol_exprt{id, bool_typet{}}, std::move(condition)});
+    dest.push_back({text, candidate_symbol(mutex, text), std::move(condition)});
   };
   auto is_integer = [](const typet &type)
   {
@@ -1388,6 +1429,7 @@ void thread_modulart::add_candidates(
   // the integer variables, and the integer fields of struct variables
   struct leaft
   {
+    irep_idt variable;
     exprt expr;
     std::string name;
     std::optional<mp_integer> initial;
@@ -1406,7 +1448,8 @@ void thread_modulart::add_candidates(
         initial = numeric_cast<mp_integer>(to_constant_expr(symbol.value));
       const irep_idt name = symbol.name;
       leaves.push_back(
-        {symbol.symbol_expr(),
+        {id,
+         symbol.symbol_expr(),
          id2string(symbol.base_name),
          initial,
          [name](const exprt &e) {
@@ -1436,7 +1479,8 @@ void thread_modulart::add_candidates(
       const irep_idt field = component.get_name();
       const typet struct_type = symbol.type;
       leaves.push_back(
-        {member_exprt{symbol.symbol_expr(), component},
+        {id,
+         member_exprt{symbol.symbol_expr(), component},
          id2string(symbol.base_name) + "." + id2string(field),
          initial,
          [field, struct_type](const exprt &e)
@@ -1473,6 +1517,16 @@ void thread_modulart::add_candidates(
     }
     if(x.type().id() == ID_signedbv)
       compare(ID_ge, 0);
+    if(ordered && written_through_pointers.count(leaves[i].variable) == 0)
+    {
+      for(const irep_idt &relation : {ID_ge, ID_le})
+      {
+        const std::string text =
+          name + (relation == ID_ge ? " never decreases" : " never increases");
+        monotonic[leaves[i].variable].push_back(
+          {text, candidate_symbol(mutex, text), x, relation});
+      }
+    }
     if(ordered)
     {
       for(const auto &c :
@@ -1645,8 +1699,151 @@ void thread_modulart::declare_invariants()
       location));
     if(declared.insert(entry.second).second)
       assert_candidates(entry.second, location, declarations);
+    // the havoc of the variable that keeps its two-state candidates
+    const auto two_state = monotonic.find(entry.first);
+    if(two_state == monotonic.end())
+      continue;
+    const code_typet havoc_type{{}, empty_typet{}};
+    const irep_idt havoc_id =
+      CPROVER_PREFIX "thread_modular_havoc$" + id2string(entry.first);
+    symbolt havoc_symbol{havoc_id, havoc_type, ID_C};
+    havoc_symbol.base_name = havoc_id;
+    havoc_symbol.pretty_name = havoc_id;
+    havoc_symbol.location = location;
+    goto_model.symbol_table.insert(havoc_symbol);
+    goto_functiont &havoc = goto_model.goto_functions.function_map[havoc_id];
+    havoc.body.clear();
+    std::vector<symbol_exprt> old;
+    for(const auto &candidate : two_state->second)
+    {
+      const symbolt &o = get_fresh_aux_symbol(
+        candidate.leaf.type(),
+        id2string(havoc_id),
+        "old",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      old.push_back(o.symbol_expr());
+      havoc.body.add(goto_programt::make_decl(o.symbol_expr(), location));
+      havoc.body.add(goto_programt::make_assignment(
+        o.symbol_expr(), candidate.leaf, location));
+    }
+    havoc.body.add(goto_programt::make_assignment(
+      variable, side_effect_expr_nondett{variable.type(), location}, location));
+    for(std::size_t k = 0; k < old.size(); ++k)
+    {
+      const auto &candidate = two_state->second[k];
+      havoc.body.add(goto_programt::make_assumption(
+        or_exprt{
+          not_exprt{candidate.on},
+          binary_relation_exprt{candidate.leaf, candidate.relation, old[k]}},
+        location));
+    }
+    for(const auto &o : old)
+      havoc.body.add(goto_programt::make_dead(o, location));
+    havoc.body.add(goto_programt::make_end_function(location));
+    havoc.set_parameter_identifiers(havoc_type);
+    havoc.body.update();
+    symbol_exprt havoc_expr{havoc_id, havoc_type};
+    havoc_expr.add_source_location() = location;
+    declarations.add(goto_programt::make_function_call(
+      code_function_callt{
+        runtime_function(
+          "lock_invariant_havoc",
+          empty_typet{},
+          {code_typet::parametert{void_pointer},
+           code_typet::parametert{pointer_type(havoc_type)}},
+          location),
+        {typecast_exprt{address_of_exprt{variable}, void_pointer},
+         address_of_exprt{havoc_expr}}},
+      location));
   }
   body.insert_before_swap(body.instructions.begin(), declarations);
+}
+
+/// Before each write of a variable with two-state candidates: the
+/// candidates hold for the old and the new value, while other threads may
+/// run (before, no other thread has seen the old value).
+void thread_modulart::assert_monotonic(
+  const irep_idt &function_id,
+  goto_programt &body)
+{
+  if(monotonic.empty())
+    return;
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    if(!it->is_assign())
+      continue;
+    const exprt &lhs = it->assign_lhs();
+    const exprt *root = &lhs;
+    while(root->id() == ID_member)
+      root = &to_member_expr(*root).struct_op();
+    if(root->id() != ID_symbol)
+      continue;
+    const auto found = monotonic.find(to_symbol_expr(*root).identifier());
+    if(found == monotonic.end())
+      continue;
+    const source_locationt location = it->source_location();
+    goto_programt before;
+    std::optional<symbol_exprt> alone;
+    for(const auto &candidate : found->second)
+    {
+      // (a write of the whole struct, or of the field)
+      exprt old_value, new_value;
+      if(candidate.leaf == lhs)
+      {
+        old_value = lhs;
+        new_value = it->assign_rhs();
+      }
+      else if(
+        lhs.id() == ID_symbol && candidate.leaf.id() == ID_member &&
+        to_member_expr(candidate.leaf).struct_op() == lhs)
+      {
+        old_value = candidate.leaf;
+        new_value = member_exprt{
+          it->assign_rhs(),
+          to_member_expr(candidate.leaf).get_component_name(),
+          candidate.leaf.type()};
+      }
+      else
+        continue;
+      if(!alone.has_value())
+      {
+        const symbolt &a = get_fresh_aux_symbol(
+          c_bool_type(),
+          id2string(function_id),
+          "no_other_thread",
+          location,
+          ID_C,
+          goto_model.symbol_table);
+        alone = a.symbol_expr();
+        before.add(goto_programt::make_decl(*alone, location));
+        before.add(goto_programt::make_function_call(
+          code_function_callt{
+            *alone,
+            runtime_function(
+              "thread_modular_untracked", c_bool_type(), {}, location),
+            {}},
+          location));
+      }
+      source_locationt property = location;
+      property.set_property_class("candidate");
+      property.set_comment("candidate invariant: " + candidate.text);
+      before.add(goto_programt::make_assertion(
+        disjunction(
+          {not_exprt{candidate.on},
+           typecast_exprt{*alone, bool_typet{}},
+           binary_relation_exprt{new_value, candidate.relation, old_value}}),
+        property));
+    }
+    if(alone.has_value())
+      before.add(goto_programt::make_dead(*alone, location));
+    const std::size_t n = before.instructions.size();
+    if(n == 0)
+      continue;
+    body.insert_before_swap(it, before);
+    std::advance(it, n);
+  }
 }
 
 void thread_modulart::operator()(bool modular, bool infer)
@@ -1679,6 +1876,8 @@ void thread_modulart::operator()(bool modular, bool infer)
     if(!is_program_function(f.first) || !f.second.body_available())
       continue;
     goto_programt &body = f.second.body;
+    if(infer)
+      assert_monotonic(f.first, body);
     if(modular)
       check_accesses(f.first, body);
     if(invariants || modular)

@@ -3,7 +3,7 @@ main.c
 --thread-modular
 ^EXIT=10$
 ^SIGNAL=0$
-^\[main\.thread-modular\.1\] line 27 read of balance: .*: FAILURE$
+^\[main\.thread-modular\.1\] line 27 read of balance: .*: SUCCESS$
 ^\[withdraw\.lock-invariant\.1\] line 17 the lock invariant holds at pthread_mutex_unlock: FAILURE$
 ^\[withdraw\.thread-modular\.2\] line 18 write of counter: .*: FAILURE$
 ^\[main\.assertion\.1\] line 29 assertion counter == 1: FAILURE$
@@ -11,7 +11,7 @@ main.c
 --
 ^warning: ignoring
 --
-A read of a protected variable without its mutex while the thread runs, an
-unlock that breaks the invariant, and a write of a variable that no lock
-invariant protects. After pthread_join, what the thread writes is
+A read of a protected variable without its mutex while the thread runs
+(allowed: it sees an arbitrary value), an unlock that breaks the
+invariant, and a write of a variable that no lock invariant protects. After pthread_join, what the thread writes is
 arbitrary.

@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=0$
+^SIGNAL=0$
+^\[increment\.candidate\.\d+\] line 17 candidate invariant: value never decreases: SUCCESS$
+^\[increment\.candidate\.\d+\] line 17 candidate invariant \(dropped, not an invariant\): value never increases: SUCCESS$
+^\[increment\.assertion\.1\] line 20 assertion value > v: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A read without the mutex sees an arbitrary value, but one that keeps the
+two-state candidate that Houdini keeps (value never decreases), from the
+value the thread wrote.
