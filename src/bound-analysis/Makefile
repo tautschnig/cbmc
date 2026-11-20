@@ -1,4 +1,5 @@
-SRC = bound_expr.cpp \
+SRC = bound_algorithm.cpp \
+      bound_expr.cpp \
       dcp.cpp \
       dcp_parser.cpp \
       dcp_paths.cpp \
