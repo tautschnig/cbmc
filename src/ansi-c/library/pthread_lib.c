@@ -585,7 +585,9 @@ int pthread_rwlock_trywrlock(pthread_rwlock_t *lock)
 int pthread_rwlock_unlock(pthread_rwlock_t *lock)
 {
   __CPROVER_HIDE:;
-  __CPROVER_assert(*((signed char *)lock)==1,
+  // (1: held for reading, 2: for writing, see pthread_rwlock_rdlock and
+  // pthread_rwlock_wrlock)
+  __CPROVER_assert(*((signed char *)lock)==1 || *((signed char *)lock)==2,
     "must hold lock upon unlock");
   // TODO: unlocks all held locks at once
   __CPROVER_atomic_begin();

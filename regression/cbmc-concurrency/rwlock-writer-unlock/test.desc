@@ -1,0 +1,11 @@
+CORE
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^\[pthread_rwlock_unlock\.assertion\.1\] .* must hold lock upon unlock: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A writer (state 2 of the model) unlocks a read-write lock that it holds.
