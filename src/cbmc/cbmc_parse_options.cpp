@@ -1257,6 +1257,7 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
     }
   }
   // The state of the runtime of --thread-modular (library/thread_modular.c)
+  // and of the threads of the pthread model (pthread_lib.c)
   // is the thread's bookkeeping, not the program's: its writes are not
   // checked against the write sets (and not havocked by loop contracts:
   // the runtime keeps it, for each iteration, as the mutexes are locked
@@ -1271,6 +1272,7 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
        CPROVER_PREFIX "thread_modular_children",
        CPROVER_PREFIX "thread_modular_atomic_section",
        CPROVER_PREFIX "next_thread_id",
+       CPROVER_PREFIX "threads_exited",
        CPROVER_PREFIX "thread_id"})
   {
     if(goto_model.symbol_table.has_symbol(ghost))

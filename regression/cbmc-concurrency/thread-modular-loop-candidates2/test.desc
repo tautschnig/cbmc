@@ -1,0 +1,13 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^\[main.assertion.1\] line \d+ assertion x == 0 \|\| x == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+no definite size
+^warning: ignoring
+--
+The pthread model's record of exited threads is its own state: DFCC does
+not check (or havoc) it as the program's.
