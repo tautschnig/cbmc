@@ -215,6 +215,12 @@ private:
   void infer_invariants();
   void
   add_candidates(const irep_idt &mutex, const std::vector<irep_idt> &variables);
+  /// The candidates of \p mutex from the program's conditions over the
+  /// \p variables it protects (with \p add, as add_candidates).
+  void add_condition_candidates(
+    const irep_idt &mutex,
+    const std::vector<irep_idt> &variables,
+    const std::function<void(const std::string &, exprt)> &add);
   void declare_invariants();
   void assert_candidates(
     const irep_idt &mutex,
@@ -1876,6 +1882,90 @@ void thread_modulart::add_candidates(
       {
         add(name + " <= " + other, binary_relation_exprt{x, ID_le, y});
         add(name + " >= " + other, binary_relation_exprt{x, ID_ge, y});
+      }
+    }
+  }
+  add_condition_candidates(mutex, variables, add);
+}
+
+/// Whether \p expr is a condition over the variables in \p variables only
+/// (with constants, and arithmetic, relational and Boolean operators), and
+/// names one of them.
+static bool
+is_condition_over(const exprt &expr, const std::set<irep_idt> &variables)
+{
+  bool ok = true;
+  bool names_one = false;
+  expr.visit_pre(
+    [&](const exprt &e)
+    {
+      const irep_idt &id = e.id();
+      if(id == ID_symbol)
+      {
+        names_one = true;
+        ok = ok && variables.count(to_symbol_expr(e).identifier()) != 0;
+      }
+      else if(
+        !e.is_constant() && id != ID_typecast && id != ID_not && id != ID_and &&
+        id != ID_or && id != ID_implies && id != ID_equal &&
+        id != ID_notequal && id != ID_lt && id != ID_le && id != ID_gt &&
+        id != ID_ge && id != ID_plus && id != ID_minus && id != ID_mult &&
+        id != ID_unary_minus && id != ID_member && id != ID_if)
+      {
+        ok = false;
+      }
+    });
+  return ok && names_one;
+}
+
+void thread_modulart::add_condition_candidates(
+  const irep_idt &mutex,
+  const std::vector<irep_idt> &variables,
+  const std::function<void(const std::string &, exprt)> &add)
+{
+  // The conditions of the program's branches, assertions and assumptions,
+  // and the Boolean values it assigns, over the variables that the mutex
+  // protects only: each, and its negation, may hold where the mutex is
+  // free (as the condition of an assertion under the mutex must).
+  const std::set<irep_idt> protected_variables{
+    variables.begin(), variables.end()};
+  std::size_t count = 0;
+  const std::size_t limit = 16;
+  auto consider = [&](const exprt &condition)
+  {
+    if(count >= limit || condition.type().id() != ID_bool)
+      return;
+    if(!is_condition_over(condition, protected_variables))
+      return;
+    for(exprt c :
+        {simplify_expr(condition, ns), simplify_expr(not_exprt{condition}, ns)})
+    {
+      if(c.is_constant() || count >= limit)
+        continue;
+      // (as the other candidates write it: x != y)
+      if(c.id() == ID_not && to_not_expr(c).op().id() == ID_equal)
+      {
+        const equal_exprt &e = to_equal_expr(to_not_expr(c).op());
+        c = notequal_exprt{e.lhs(), e.rhs()};
+      }
+      add(from_expr(ns, irep_idt{}, c), c);
+      ++count;
+    }
+  };
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(instruction.has_condition())
+        consider(instruction.condition());
+      if(instruction.is_assign())
+      {
+        const exprt &rhs = instruction.assign_rhs();
+        const exprt &value =
+          rhs.id() == ID_typecast ? to_typecast_expr(rhs).op() : rhs;
+        consider(value);
       }
     }
   }

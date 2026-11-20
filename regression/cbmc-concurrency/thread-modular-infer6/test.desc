@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.candidate\.\d+\] line \d+ candidate invariant: l == FALSE \|\| s != FALSE: SUCCESS$
+^\[thr\.assertion\.1\] line 15 assertion !l \|\| s: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+The program's conditions over the variables that a mutex (here the
+atomic sections) protects, and their negations, are candidates of its
+invariant: the assertion's !l || s is the invariant, with the two-state
+candidate that s, once 1, stays 1 (SV-COMP's pthread-ext/46_monabsex2_vs).
