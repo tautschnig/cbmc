@@ -1,6 +1,10 @@
 SRC = bound_expr.cpp \
       dcp.cpp \
       dcp_parser.cpp \
+      dcp_paths.cpp \
+      dcp_renaming.cpp \
+      local_bounds.cpp \
+      reset_graph.cpp \
       # Empty last line
 
 INCLUDES= -I ..
