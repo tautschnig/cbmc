@@ -1,4 +1,6 @@
 SRC = bound_expr.cpp \
+      dcp.cpp \
+      dcp_parser.cpp \
       # Empty last line
 
 INCLUDES= -I ..

@@ -55,6 +55,8 @@ SRC += analyses/ai/ai.cpp \
        ansi-c/c_typecheck_base.cpp \
        big-int/big-int.cpp \
        bound-analysis/bound_expr.cpp \
+       bound-analysis/dcp_parser.cpp \
+       bound-analysis/dcp_test_utils.cpp \
        compound_block_locations.cpp \
        empty_namespace_test.cpp \
        get_goto_model_from_c_test.cpp \
