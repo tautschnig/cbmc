@@ -104,6 +104,11 @@ init_function_symbols(std::unordered_set<irep_idt> &function_symbols)
     function_symbols.insert(CPROVER_PREFIX "freeable");
     function_symbols.insert(CPROVER_PREFIX "havoc_object");
     function_symbols.insert(CPROVER_PREFIX "havoc_slice");
+    // shadow memory
+    function_symbols.insert(CPROVER_PREFIX "field_decl_global");
+    function_symbols.insert(CPROVER_PREFIX "field_decl_local");
+    function_symbols.insert(CPROVER_PREFIX "get_field");
+    function_symbols.insert(CPROVER_PREFIX "set_field");
     function_symbols.insert(CPROVER_PREFIX "initialize");
     function_symbols.insert(CPROVER_PREFIX "is_freeable");
     function_symbols.insert(CPROVER_PREFIX "is_fresh");
