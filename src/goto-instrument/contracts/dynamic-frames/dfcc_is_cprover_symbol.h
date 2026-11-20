@@ -16,7 +16,7 @@ Date: March 2023
 #include <util/irep.h>
 
 /// Returns `true` iff id is one of the known CPROVER functions or starts with
-/// `__VERIFIER` or `nondet`.
+/// `__VERIFIER` (but not `__VERIFIER_atomic_`) or `nondet`.
 bool dfcc_is_cprover_function_symbol(const irep_idt &id);
 
 /// Returns `true` iff the symbol is one of the known CPROVER static

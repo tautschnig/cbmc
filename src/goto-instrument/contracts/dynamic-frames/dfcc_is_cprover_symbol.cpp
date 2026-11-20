@@ -149,8 +149,11 @@ bool dfcc_is_cprover_function_symbol(const irep_idt &id)
   init_function_symbols(function_symbols);
   std::string str = id2string(id);
   return function_symbols.find(id) != function_symbols.end() ||
-         // nondet functions
-         has_prefix(str, "__VERIFIER") || has_prefix(str, "nondet");
+         // nondet functions (SV-COMP's __VERIFIER_atomic_ functions are the
+         // program's: their bodies, run atomically, are its code)
+         (has_prefix(str, "__VERIFIER") &&
+          !has_prefix(str, "__VERIFIER_atomic_")) ||
+         has_prefix(str, "nondet");
 }
 
 static std::unordered_set<irep_idt> &ghost_static_symbols()

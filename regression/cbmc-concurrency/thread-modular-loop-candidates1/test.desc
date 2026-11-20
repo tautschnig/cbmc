@@ -1,0 +1,13 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+not enough arguments
+^warning: ignoring
+--
+SV-COMP's __VERIFIER_atomic_ functions are the program's: DFCC instruments
+them (and passes the write set to the thread-modular runtime's functions
+that they call), as all the program's functions.
