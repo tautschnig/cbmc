@@ -1370,7 +1370,17 @@ so this needs the Go front-end to emit the same hooks).
    shadow-memory builtins ...`); it now runs, but the base-case
    assertions of the candidates of the threads' loops lose their
    descriptions, so Houdini does not see them as candidates and they
-   fail (to investigate next). Still to do: candidates from relations in
+   fail. Now Houdini recognises a candidate's assertion by its
+   condition (`c8a8f1b976`), and the runtime's state is DFCC ghost state
+   (`853e82a0b2`). On `31_simple_loop5_vs` with `--unwinding-assertions`
+   the combination runs but proves nothing yet: one write-set check
+   remains (the runtime writes `held[i]` through a pointer parameter),
+   and Houdini keeps 3 of 247 candidates, dropping also the lock
+   invariant `a != b` that proves the task without loop contracts, as
+   the loop step havocs `a`, `b` and `c` (the loop's write set) before
+   the lock. Next: the loop's havoc of protected objects must keep their
+   lock invariants (the step assumes them when the thread does not hold
+   the mutex), and the write set of the runtime's pointer parameters. Still to do: candidates from relations in
    branch conditions beyond constants (`triangular`, `stateful`, `sync01`
    need relational or disjunctive ones).
 5. Lock-free algorithms, VCC-style (Cohen et al., TPHOLs 2009, CAV 2010):
