@@ -2,7 +2,8 @@
 // threads (cbmc --thread-modular; src/goto-instrument/thread_modular.cpp
 // inserts the calls of these functions). The design is that of the Go
 // front-end's --go-modular (doc/architectural/go-verification-roadmap.md,
-// item D.4).
+// item D.4). At most 8 lock invariants (objects) and 8 held mutexes per
+// thread.
 
 /* FUNCTION: __CPROVER_lock_invariant */
 
@@ -19,11 +20,18 @@ struct __CPROVER_lock_invariantt
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
 };
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
 #endif
-struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
-
+// the mutexes that the thread holds, and those it holds for reading
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+signed char __CPROVER_thread_modular_atomic_section;
 void __CPROVER_lock_invariant(
   void *mutex,
   _Bool (*inv)(void),
@@ -31,12 +39,12 @@ void __CPROVER_lock_invariant(
   __CPROVER_size_t size)
 {
 __CPROVER_HIDE:;
-  // the owner of an object (at its first byte): 0, or 1 + the number of
-  // the lock invariant that protects it
+  // the owner of a protected region (at its first byte): 0, or 1 + the
+  // number of the lock invariant that protects it
   __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
   __CPROVER_assert(
-    __CPROVER_lock_invariant_count < 4, "at most 4 lock invariants");
-  __CPROVER_assume(__CPROVER_lock_invariant_count < 4);
+    __CPROVER_lock_invariant_count < 8, "at most 8 lock invariants");
+  __CPROVER_assume(__CPROVER_lock_invariant_count < 8);
   struct __CPROVER_lock_invariantt *entry =
     &__CPROVER_lock_invariants[__CPROVER_lock_invariant_count];
   entry->mutex = mutex;
@@ -46,12 +54,8 @@ __CPROVER_HIDE:;
   entry->havoc = 0;
   __CPROVER_lock_invariant_count++;
   if(object)
-  {
     __CPROVER_set_field(
-      (char *)object - __CPROVER_POINTER_OFFSET(object),
-      "lock-owner",
-      __CPROVER_lock_invariant_count);
-  }
+      (char *)object, "lock-owner", __CPROVER_lock_invariant_count);
   __CPROVER_lock_invariant_evaluating = 1;
   _Bool holds = inv();
   __CPROVER_lock_invariant_evaluating = 0;
@@ -62,6 +66,7 @@ __CPROVER_HIDE:;
 
 #ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
 #  define __CPROVER_LOCK_INVARIANTS_DEFINED
+// A mutex, its invariant, and the object it protects (or none).
 struct __CPROVER_lock_invariantt
 {
   void *mutex;
@@ -72,12 +77,18 @@ struct __CPROVER_lock_invariantt
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
 };
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
 #endif
-struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
-__CPROVER_thread_local void *__CPROVER_locks_held[4];
-
+// the mutexes that the thread holds, and those it holds for reading
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+signed char __CPROVER_thread_modular_atomic_section;
 static void __CPROVER_lock_havoc(void *mutex, int i)
 {
 __CPROVER_HIDE:;
@@ -107,44 +118,44 @@ __CPROVER_HIDE:;
   __CPROVER_assume(holds);
 }
 
-// After the program's pthread_mutex_lock(mutex): the thread holds it, and
-// the invariants of mutex hold (with modular, for arbitrary values of the
-// objects it protects).
-void __CPROVER_lock_acquired(void *mutex, _Bool modular)
+static void __CPROVER_lock_hold(void **held, void *mutex)
 {
 __CPROVER_HIDE:;
-  if(!__CPROVER_locks_held[0])
-    __CPROVER_locks_held[0] = mutex;
-  else if(!__CPROVER_locks_held[1])
-    __CPROVER_locks_held[1] = mutex;
-  else if(!__CPROVER_locks_held[2])
-    __CPROVER_locks_held[2] = mutex;
-  else
-  {
-    __CPROVER_assert(
-      !__CPROVER_locks_held[3], "a thread holds at most 4 mutexes");
-    __CPROVER_locks_held[3] = mutex;
+#define __CPROVER_TM_HOLD(i)                                                   \
+  if(!held[i])                                                                 \
+  {                                                                            \
+    held[i] = mutex;                                                           \
+    return;                                                                    \
   }
-  // (unrolled, as the loops of the program are bounded by --unwind; all
-  // objects of the mutex get their values before any invariant is
-  // assumed, as an invariant may read several of them)
+  __CPROVER_TM_EACH(__CPROVER_TM_HOLD)
+  __CPROVER_assert(0, "a thread holds at most 8 mutexes");
+  __CPROVER_assume(0);
+}
+
+// After the program's pthread_mutex_lock(mutex) (or the acquisition of a
+// read-write lock, for reading if read): the thread holds it, and the
+// invariants of mutex hold (with modular, for arbitrary values of the
+// objects it protects, all of which get them before any invariant is
+// assumed, as an invariant may read several).
+void __CPROVER_lock_acquired(void *mutex, _Bool modular, _Bool read)
+{
+__CPROVER_HIDE:;
+  __CPROVER_lock_hold(
+    read ? __CPROVER_locks_read_held : __CPROVER_locks_held, mutex);
+#define __CPROVER_TM_HAVOC(i) __CPROVER_lock_havoc(mutex, i);
+#define __CPROVER_TM_ASSUME(i) __CPROVER_lock_assume(mutex, i);
   if(modular)
   {
-    __CPROVER_lock_havoc(mutex, 0);
-    __CPROVER_lock_havoc(mutex, 1);
-    __CPROVER_lock_havoc(mutex, 2);
-    __CPROVER_lock_havoc(mutex, 3);
+    __CPROVER_TM_EACH(__CPROVER_TM_HAVOC)
   }
-  __CPROVER_lock_assume(mutex, 0);
-  __CPROVER_lock_assume(mutex, 1);
-  __CPROVER_lock_assume(mutex, 2);
-  __CPROVER_lock_assume(mutex, 3);
+  __CPROVER_TM_EACH(__CPROVER_TM_ASSUME)
 }
 
 /* FUNCTION: __CPROVER_lock_release_check */
 
 #ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
 #  define __CPROVER_LOCK_INVARIANTS_DEFINED
+// A mutex, its invariant, and the object it protects (or none).
 struct __CPROVER_lock_invariantt
 {
   void *mutex;
@@ -155,12 +166,18 @@ struct __CPROVER_lock_invariantt
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
 };
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
 #endif
-struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
-__CPROVER_thread_local void *__CPROVER_locks_held[4];
-
+// the mutexes that the thread holds, and those it holds for reading
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+signed char __CPROVER_thread_modular_atomic_section;
 static _Bool __CPROVER_lock_holds(void *mutex, int i)
 {
 __CPROVER_HIDE:;
@@ -176,34 +193,54 @@ __CPROVER_HIDE:;
   return holds;
 }
 
-// Before the program's pthread_mutex_unlock(mutex): whether the
-// invariants of mutex hold (the caller asserts it); the thread then no
-// longer holds mutex.
+// Before the program's release of mutex (pthread_mutex_unlock, the unlock
+// of a read-write lock, pthread_cond_wait): whether the invariants of
+// mutex hold (the caller asserts it); the thread then no longer holds
+// mutex.
 _Bool __CPROVER_lock_release_check(void *mutex)
 {
 __CPROVER_HIDE:;
-  _Bool holds =
-    __CPROVER_lock_holds(mutex, 0) && __CPROVER_lock_holds(mutex, 1) &&
-    __CPROVER_lock_holds(mutex, 2) && __CPROVER_lock_holds(mutex, 3);
-  if(__CPROVER_locks_held[0] == mutex)
-    __CPROVER_locks_held[0] = 0;
-  else if(__CPROVER_locks_held[1] == mutex)
-    __CPROVER_locks_held[1] = 0;
-  else if(__CPROVER_locks_held[2] == mutex)
-    __CPROVER_locks_held[2] = 0;
-  else if(__CPROVER_locks_held[3] == mutex)
-    __CPROVER_locks_held[3] = 0;
+  _Bool holds = 1;
+#define __CPROVER_TM_HOLDS(i) holds = holds && __CPROVER_lock_holds(mutex, i);
+  __CPROVER_TM_EACH(__CPROVER_TM_HOLDS)
+#define __CPROVER_TM_RELEASE(i)                                                \
+  if(__CPROVER_locks_held[i] == mutex)                                         \
+    __CPROVER_locks_held[i] = 0;                                               \
+  else if(__CPROVER_locks_read_held[i] == mutex)                               \
+    __CPROVER_locks_read_held[i] = 0;
+  __CPROVER_TM_EACH(__CPROVER_TM_RELEASE)
   return holds;
 }
 
 /* FUNCTION: __CPROVER_thread_modular_fork */
 
-__CPROVER_thread_local unsigned long __CPROVER_thread_id = 0;
-unsigned long __CPROVER_next_thread_id;
+#ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
+#  define __CPROVER_LOCK_INVARIANTS_DEFINED
+// A mutex, its invariant, and the object it protects (or none).
+struct __CPROVER_lock_invariantt
+{
+  void *mutex;
+  _Bool (*inv)(void);
+  void *object;
+  __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
+};
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+#endif
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
+int __CPROVER_lock_invariant_count;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
-__CPROVER_thread_local void *__CPROVER_locks_held[4];
+// the mutexes that the thread holds, and those it holds for reading
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+signed char __CPROVER_thread_modular_atomic_section;
+__CPROVER_thread_local unsigned long __CPROVER_thread_id = 0;
+unsigned long __CPROVER_next_thread_id;
 
 // At the start of the branch of a thread that pthread_create starts (with
 // --thread-modular): a fresh identity, and the initial thread-local state.
@@ -214,10 +251,10 @@ __CPROVER_HIDE:;
   __CPROVER_thread_id = ++__CPROVER_next_thread_id;
   __CPROVER_atomic_end();
   __CPROVER_lock_invariant_evaluating = 0;
-  __CPROVER_locks_held[0] = 0;
-  __CPROVER_locks_held[1] = 0;
-  __CPROVER_locks_held[2] = 0;
-  __CPROVER_locks_held[3] = 0;
+#define __CPROVER_TM_FREE(i)                                                   \
+  __CPROVER_locks_held[i] = 0;                                                 \
+  __CPROVER_locks_read_held[i] = 0;
+  __CPROVER_TM_EACH(__CPROVER_TM_FREE)
   __CPROVER_thread_modular_child = 1;
   __CPROVER_thread_modular_children = 0;
 }
@@ -250,6 +287,7 @@ __CPROVER_HIDE:;
 
 #ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
 #  define __CPROVER_LOCK_INVARIANTS_DEFINED
+// A mutex, its invariant, and the object it protects (or none).
 struct __CPROVER_lock_invariantt
 {
   void *mutex;
@@ -260,12 +298,18 @@ struct __CPROVER_lock_invariantt
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
 };
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
 #endif
-struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
+// the mutexes that the thread holds, and those it holds for reading
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
-
+signed char __CPROVER_thread_modular_atomic_section;
 static void __CPROVER_join_havoc(int i)
 {
 __CPROVER_HIDE:;
@@ -291,22 +335,18 @@ __CPROVER_HIDE:;
 }
 
 // pthread_join (with --thread-modular): the thread has ended, after it
-// changed the protected objects (keeping the invariants). The objects
-// that threads write without protection the caller havocs.
+// changed the protected objects (keeping the invariants; all objects get
+// their values first). The objects that threads write without protection
+// the caller havocs.
 int __CPROVER_thread_modular_join(void)
 {
 __CPROVER_HIDE:;
   if(__CPROVER_thread_modular_children > 0)
     __CPROVER_thread_modular_children--;
-  // (all objects first: an invariant may read several)
-  __CPROVER_join_havoc(0);
-  __CPROVER_join_havoc(1);
-  __CPROVER_join_havoc(2);
-  __CPROVER_join_havoc(3);
-  __CPROVER_join_assume(0);
-  __CPROVER_join_assume(1);
-  __CPROVER_join_assume(2);
-  __CPROVER_join_assume(3);
+#define __CPROVER_TM_JOIN_HAVOC(i) __CPROVER_join_havoc(i);
+#define __CPROVER_TM_JOIN_ASSUME(i) __CPROVER_join_assume(i);
+  __CPROVER_TM_EACH(__CPROVER_TM_JOIN_HAVOC)
+  __CPROVER_TM_EACH(__CPROVER_TM_JOIN_ASSUME)
   return 0;
 }
 
@@ -314,6 +354,7 @@ __CPROVER_HIDE:;
 
 #ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
 #  define __CPROVER_LOCK_INVARIANTS_DEFINED
+// A mutex, its invariant, and the object it protects (or none).
 struct __CPROVER_lock_invariantt
 {
   void *mutex;
@@ -324,15 +365,18 @@ struct __CPROVER_lock_invariantt
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
 };
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
 #endif
-struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
+int __CPROVER_lock_invariant_count;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
-__CPROVER_thread_local void *__CPROVER_locks_held[4];
+// the mutexes that the thread holds, and those it holds for reading
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
 signed char __CPROVER_thread_modular_atomic_section;
-int __CPROVER_lock_invariant_count;
-
 static void __CPROVER_thread_modular_read_havoc(void *mutex, int i)
 {
 __CPROVER_HIDE:;
@@ -361,12 +405,13 @@ __CPROVER_HIDE:;
   __CPROVER_assume(holds);
 }
 
-// Whether an access of an object that threads share is allowed (with
-// --thread-modular; the caller asserts it): while other threads may run, a
-// lock invariant must protect it, and the thread must hold its mutex (or
-// evaluate its invariant, which only reads). A read without the mutex
-// sees an arbitrary value, as others may write the object meanwhile (one
-// that satisfies the invariant if the mutex is the atomic sections', whose
+// Whether an access of a protected region (at p, its first byte) that
+// threads share is allowed (with --thread-modular; the caller asserts
+// it): while other threads may run, a lock invariant must protect it, and
+// the thread must hold its mutex (for writing, to write), or evaluate its
+// invariant (which only reads). A read without the mutex sees an
+// arbitrary value, as others may write the object meanwhile (one that
+// satisfies the invariants if the mutex is the atomic sections', whose
 // changes others see whole).
 _Bool __CPROVER_thread_modular_check(void *p, _Bool write)
 {
@@ -374,23 +419,29 @@ __CPROVER_HIDE:;
   if(!__CPROVER_thread_modular_child && __CPROVER_thread_modular_children == 0)
     return 1;
   __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
-  unsigned char owner =
-    __CPROVER_get_field((char *)p - __CPROVER_POINTER_OFFSET(p), "lock-owner");
+  // (a region at p, such as a field, else the whole object)
+  unsigned char owner = __CPROVER_get_field((char *)p, "lock-owner");
+  if(owner == 0)
+  {
+    owner = __CPROVER_get_field(
+      (char *)p - __CPROVER_POINTER_OFFSET(p), "lock-owner");
+  }
   if(owner == 0)
     return 0;
   if(__CPROVER_lock_invariant_evaluating)
     return !write;
-  if(owner > __CPROVER_lock_invariant_count || owner > 4)
+  if(owner > __CPROVER_lock_invariant_count || owner > 8)
     return 0;
   struct __CPROVER_lock_invariantt *entry =
     &__CPROVER_lock_invariants[owner - 1];
   void *mutex = entry->mutex;
-  if(
-    __CPROVER_locks_held[0] == mutex || __CPROVER_locks_held[1] == mutex ||
-    __CPROVER_locks_held[2] == mutex || __CPROVER_locks_held[3] == mutex)
-  {
+  _Bool held = 0, read_held = 0;
+#define __CPROVER_TM_HELD(i)                                                   \
+  held = held || __CPROVER_locks_held[i] == mutex;                             \
+  read_held = read_held || __CPROVER_locks_read_held[i] == mutex;
+  __CPROVER_TM_EACH(__CPROVER_TM_HELD)
+  if(held || (read_held && !write))
     return 1;
-  }
   if(write)
     return 0;
   if(mutex != &__CPROVER_thread_modular_atomic_section)
@@ -403,14 +454,12 @@ __CPROVER_HIDE:;
   }
   // (the atomic sections' changes are whole: all their objects get values
   // that satisfy their invariants together)
-  __CPROVER_thread_modular_read_havoc(mutex, 0);
-  __CPROVER_thread_modular_read_havoc(mutex, 1);
-  __CPROVER_thread_modular_read_havoc(mutex, 2);
-  __CPROVER_thread_modular_read_havoc(mutex, 3);
-  __CPROVER_thread_modular_read_assume(mutex, 0);
-  __CPROVER_thread_modular_read_assume(mutex, 1);
-  __CPROVER_thread_modular_read_assume(mutex, 2);
-  __CPROVER_thread_modular_read_assume(mutex, 3);
+#define __CPROVER_TM_READ_HAVOC(i)                                             \
+  __CPROVER_thread_modular_read_havoc(mutex, i);
+#define __CPROVER_TM_READ_ASSUME(i)                                            \
+  __CPROVER_thread_modular_read_assume(mutex, i);
+  __CPROVER_TM_EACH(__CPROVER_TM_READ_HAVOC)
+  __CPROVER_TM_EACH(__CPROVER_TM_READ_ASSUME)
   return 1;
 }
 
@@ -433,6 +482,7 @@ __CPROVER_HIDE:;
 
 #ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
 #  define __CPROVER_LOCK_INVARIANTS_DEFINED
+// A mutex, its invariant, and the object it protects (or none).
 struct __CPROVER_lock_invariantt
 {
   void *mutex;
@@ -443,12 +493,18 @@ struct __CPROVER_lock_invariantt
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
 };
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
 #endif
-struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
-__CPROVER_thread_local void *__CPROVER_locks_held[4];
-
+// the mutexes that the thread holds, and those it holds for reading
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+signed char __CPROVER_thread_modular_atomic_section;
 static _Bool __CPROVER_lock_invariant_holds(int i)
 {
 __CPROVER_HIDE:;
@@ -456,12 +512,11 @@ __CPROVER_HIDE:;
     return 1;
   void *mutex = __CPROVER_lock_invariants[i].mutex;
   // (the thread may break the invariants of the mutexes it holds)
-  if(
-    __CPROVER_locks_held[0] == mutex || __CPROVER_locks_held[1] == mutex ||
-    __CPROVER_locks_held[2] == mutex || __CPROVER_locks_held[3] == mutex)
-  {
+  _Bool held = 0;
+#define __CPROVER_TM_HELD_BY(j) held = held || __CPROVER_locks_held[j] == mutex;
+  __CPROVER_TM_EACH(__CPROVER_TM_HELD_BY)
+  if(held)
     return 1;
-  }
   __CPROVER_lock_invariant_evaluating = 1;
   _Bool holds = __CPROVER_lock_invariants[i].inv();
   __CPROVER_lock_invariant_evaluating = 0;
@@ -474,15 +529,18 @@ __CPROVER_HIDE:;
 _Bool __CPROVER_lock_invariants_hold(void)
 {
 __CPROVER_HIDE:;
-  return __CPROVER_lock_invariant_holds(0) &&
-         __CPROVER_lock_invariant_holds(1) &&
-         __CPROVER_lock_invariant_holds(2) && __CPROVER_lock_invariant_holds(3);
+  _Bool holds = 1;
+#define __CPROVER_TM_ALL_HOLD(i)                                               \
+  holds = holds && __CPROVER_lock_invariant_holds(i);
+  __CPROVER_TM_EACH(__CPROVER_TM_ALL_HOLD)
+  return holds;
 }
 
 /* FUNCTION: __CPROVER_lock_invariant_havoc */
 
 #ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
 #  define __CPROVER_LOCK_INVARIANTS_DEFINED
+// A mutex, its invariant, and the object it protects (or none).
 struct __CPROVER_lock_invariantt
 {
   void *mutex;
@@ -493,10 +551,18 @@ struct __CPROVER_lock_invariantt
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
 };
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
 #endif
-struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
-
+__CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
+// the mutexes that the thread holds, and those it holds for reading
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+signed char __CPROVER_thread_modular_atomic_section;
 static void
 __CPROVER_lock_invariant_set_havoc(int i, void *object, void (*havoc)(void))
 {
@@ -513,8 +579,7 @@ __CPROVER_HIDE:;
 void __CPROVER_lock_invariant_havoc(void *object, void (*havoc)(void))
 {
 __CPROVER_HIDE:;
-  __CPROVER_lock_invariant_set_havoc(0, object, havoc);
-  __CPROVER_lock_invariant_set_havoc(1, object, havoc);
-  __CPROVER_lock_invariant_set_havoc(2, object, havoc);
-  __CPROVER_lock_invariant_set_havoc(3, object, havoc);
+#define __CPROVER_TM_SET_HAVOC(i)                                              \
+  __CPROVER_lock_invariant_set_havoc(i, object, havoc);
+  __CPROVER_TM_EACH(__CPROVER_TM_SET_HAVOC)
 }

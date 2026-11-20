@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular --unwind 3 --no-unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[bad_reader\.thread-modular\.1\] line 41 write of config: .*: FAILURE$
+^\[reader\.assertion\.1\] line 33 assertion config <= 10: SUCCESS$
+^\[consumer\.assertion\.1\] line 64 assertion items <= limit: SUCCESS$
+^\[producer\.lock-invariant\.1\] line 53 .*: SUCCESS$
+^VERIFICATION FAILED$
+--
+^\[(writer|reader|producer|consumer)\..*: FAILURE$
+--
+Read-write locks (a write under the lock for reading fails), a mutex
+acquired by pthread_mutex_trylock (only if it succeeds), and
+pthread_cond_wait, which releases the mutex (checking its invariant) and
+acquires it again (the protected objects then have arbitrary values that
+satisfy it).

@@ -64,6 +64,47 @@ irep_idt start_routine(const exprt &start)
   return {};
 }
 
+/// What a call of \p callee does with its lock (POSIX threads).
+enum class lock_operationt
+{
+  NONE,
+  ACQUIRE,
+  ACQUIRE_READ,
+  TRY_ACQUIRE,
+  TRY_ACQUIRE_READ,
+  RELEASE,
+  WAIT // pthread_cond_wait: releases its mutex (argument 1), acquires it
+};
+
+lock_operationt lock_operation(const irep_idt &callee)
+{
+  if(
+    callee == "pthread_mutex_lock" || callee == "pthread_rwlock_wrlock" ||
+    callee == "pthread_spin_lock")
+  {
+    return lock_operationt::ACQUIRE;
+  }
+  if(callee == "pthread_rwlock_rdlock")
+    return lock_operationt::ACQUIRE_READ;
+  if(
+    callee == "pthread_mutex_trylock" || callee == "pthread_rwlock_trywrlock" ||
+    callee == "pthread_spin_trylock")
+  {
+    return lock_operationt::TRY_ACQUIRE;
+  }
+  if(callee == "pthread_rwlock_tryrdlock")
+    return lock_operationt::TRY_ACQUIRE_READ;
+  if(
+    callee == "pthread_mutex_unlock" || callee == "pthread_rwlock_unlock" ||
+    callee == "pthread_spin_unlock")
+  {
+    return lock_operationt::RELEASE;
+  }
+  if(callee == "pthread_cond_wait" || callee == "pthread_cond_timedwait")
+    return lock_operationt::WAIT;
+  return lock_operationt::NONE;
+}
+
 /// The targets of pointers other than global variables: the heap, the
 /// thread's own variables, and unknown objects.
 const irep_idt heap_target = "$heap";
@@ -181,6 +222,14 @@ private:
     const source_locationt &location);
   void
   hook_locks(const irep_idt &function_id, goto_programt &body, bool modular);
+  goto_programt::targett after_acquisition(
+    const irep_idt &function_id,
+    goto_programt &body,
+    goto_programt::targett it,
+    const exprt &mutex,
+    bool modular,
+    bool read,
+    bool attempt);
   void fork_threads(const irep_idt &function_id, goto_programt &body);
   void check_accesses(const irep_idt &function_id, goto_programt &body);
 };
@@ -829,16 +878,24 @@ void thread_modulart::hook_locks(
     const irep_idt callee = called_function(*it);
     exprt mutex;
     std::optional<irep_idt> mutex_id;
-    bool lock = false, unlock = false;
+    bool lock = false, unlock = false, read = false, attempt = false,
+         wait = false;
+    const lock_operationt operation = lock_operation(callee);
+    const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
     if(
-      (callee == "pthread_mutex_lock" || callee == "pthread_mutex_unlock") &&
-      it->call_arguments().size() == 1)
+      operation != lock_operationt::NONE &&
+      it->call_arguments().size() > argument)
     {
-      mutex =
-        typecast_exprt::conditional_cast(it->call_arguments()[0], void_pointer);
-      mutex_id = mutex_of(it->call_arguments()[0]);
-      lock = callee == "pthread_mutex_lock";
-      unlock = !lock;
+      mutex = typecast_exprt::conditional_cast(
+        it->call_arguments()[argument], void_pointer);
+      mutex_id = mutex_of(it->call_arguments()[argument]);
+      read = operation == lock_operationt::ACQUIRE_READ ||
+             operation == lock_operationt::TRY_ACQUIRE_READ;
+      attempt = operation == lock_operationt::TRY_ACQUIRE ||
+                operation == lock_operationt::TRY_ACQUIRE_READ;
+      wait = operation == lock_operationt::WAIT;
+      lock = operation != lock_operationt::RELEASE && !wait;
+      unlock = operation == lock_operationt::RELEASE || wait;
     }
     else if(atomic_used && it->is_atomic_begin() && atomic++ == 0)
     {
@@ -859,19 +916,9 @@ void thread_modulart::hook_locks(
     }
     if(lock)
     {
-      // after it: the invariants hold
-      const symbol_exprt acquired = runtime_function(
-        "lock_acquired",
-        empty_typet{},
-        {code_typet::parametert{void_pointer},
-         code_typet::parametert{c_bool_type()}},
-        location);
-      it = body.insert_after(
-        it,
-        goto_programt::make_function_call(
-          code_function_callt{
-            acquired, {mutex, from_integer(modular ? 1 : 0, c_bool_type())}},
-          location));
+      // after it (if it succeeded): the invariants hold
+      it =
+        after_acquisition(function_id, body, it, mutex, modular, read, attempt);
       continue;
     }
     if(!unlock)
@@ -908,7 +955,68 @@ void thread_modulart::hook_locks(
     const std::size_t n = before.instructions.size();
     body.insert_before_swap(it, before);
     std::advance(it, n);
+    if(wait)
+      it =
+        after_acquisition(function_id, body, it, mutex, modular, false, false);
   }
+}
+
+/// After the acquisition of \p mutex by the call at \p it (if \p attempt,
+/// only if the call returns 0): lock_acquired; \return the last instruction
+/// inserted.
+goto_programt::targett thread_modulart::after_acquisition(
+  const irep_idt &function_id,
+  goto_programt &body,
+  goto_programt::targett it,
+  const exprt &mutex,
+  bool modular,
+  bool read,
+  bool attempt)
+{
+  const typet void_pointer = pointer_type(empty_typet{});
+  const source_locationt location = it->source_location();
+  const symbol_exprt acquired = runtime_function(
+    "lock_acquired",
+    empty_typet{},
+    {code_typet::parametert{void_pointer},
+     code_typet::parametert{c_bool_type()},
+     code_typet::parametert{c_bool_type()}},
+    location);
+  goto_programt after;
+  goto_programt::targett skip;
+  if(attempt)
+  {
+    // (the result, in a variable of its own if the program ignores it)
+    if(it->call_lhs().is_nil())
+    {
+      const typet &result_type =
+        to_code_type(it->call_function().type()).return_type();
+      const symbolt &result = get_fresh_aux_symbol(
+        result_type,
+        id2string(function_id),
+        "lock_result",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      it->call_lhs() = result.symbol_expr();
+    }
+    after.add(goto_programt::make_incomplete_goto(
+      notequal_exprt{it->call_lhs(), from_integer(0, it->call_lhs().type())},
+      location));
+  }
+  after.add(goto_programt::make_function_call(
+    code_function_callt{
+      acquired,
+      {mutex,
+       from_integer(modular ? 1 : 0, c_bool_type()),
+       from_integer(read ? 1 : 0, c_bool_type())}},
+    location));
+  skip = after.add(goto_programt::make_skip(location));
+  if(attempt)
+    after.instructions.front().complete_goto(skip);
+  const auto next = std::next(it);
+  body.destructive_insert(next, after);
+  return std::prev(next);
 }
 
 void thread_modulart::fork_threads(
@@ -1272,13 +1380,17 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
         // threads or are checked as they run)
         if(in_thread && !callee.empty() && is_program_function(callee))
           meet(calls[callee], held);
+        const lock_operationt operation = lock_operation(callee);
         if(
-          (callee == "pthread_mutex_lock" ||
-           callee == "pthread_mutex_unlock") &&
-          it->call_arguments().size() == 1)
+          (operation == lock_operationt::ACQUIRE ||
+           operation == lock_operationt::ACQUIRE_READ ||
+           operation == lock_operationt::RELEASE) &&
+          !it->call_arguments().empty())
         {
+          // (an attempt may fail: not held; a reader may not write, which
+          // the checks report)
           const auto m = mutex_of(it->call_arguments()[0]);
-          if(m.has_value() && callee == "pthread_mutex_lock")
+          if(m.has_value() && operation != lock_operationt::RELEASE)
             held.insert(*m);
           else if(m.has_value())
             held.erase(*m);
