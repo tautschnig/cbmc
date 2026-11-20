@@ -1462,7 +1462,8 @@ so this needs the Go front-end to emit the same hooks).
    - Knowledge of the other threads' progress after `pthread_join`
      (`stateful01-2`, `sync01`, `triangular-*`, `fib_safe-*`;
      `stack-1`, `stack_longer-2`, `stack_longest-2`, where the pushing
-     thread's loop counter bounds the stack's top): the
+     thread's loop counter bounds the stack's top, and which need array
+     invariants too): the
      final values follow from how many times each thread ran its
      critical sections, which lock invariants over the shared data
      alone cannot say. This needs ghost state of the threads' locations
@@ -1490,6 +1491,53 @@ so this needs the Go front-end to emit the same hooks).
    two-state invariants of shared objects checked at every atomic step,
    admissibility, and ghost state of the threads' locations (inferred as
    candidates); after 3 and 4, before or with 6.
+
+   Progress (2026-11). The two-state candidates are VCC's two-state
+   invariants of single objects, checked at every write (also through
+   pointers now, `316bd35211`) and assumed by every havoc; a thread's
+   knowledge is admissible when it is stable under these havocs (as
+   "value > v" after its own swap under "value never decreases").
+   Added:
+   - Ghost progress state (`c6afa752e5`): for threads that main starts
+     once, a counter of each constant increment that only such a
+     thread runs (Owicki-Gries auxiliary variables); lock-invariant
+     candidates x == c + k1*count1 + ...; only the counter's thread
+     changes it; candidates of the counters' values at the thread's
+     end, assumed by pthread_join. H1's loops in the thread may relate
+     their variables to its counters.
+   - Lock-invariant candidates of a mutex held at a loop's head as
+     candidates of the loop's own (`4c792bf2e9`; waiting loops of
+     condition variables), and H1's split of every candidate clause.
+   - Guarded two-state candidates, "x never decreases while y is c"
+     with "y never becomes c" (`a5529e3df3`).
+   - Locks that the program implements itself (atomic functions
+     assume(m == 0); m = 1 and the release; `a8b8ae2617`).
+   - Single loads and stores of variables that atomic sections access
+     are atomic sections of their own (`0d5b8b2d33`), and H1's
+     candidates x != c (`5877951e1e`).
+   - A soundness fix found on the way (`ec68b04d4d`): the inferred
+     invariants were assumed at locks while main still ran alone (and
+     had written the objects without the mutex): a contradiction made
+     the rest of the program unreachable (vacuous results). They now
+     hold from the first pthread_create on, and a lock neither havocs
+     nor assumes while no other thread runs.
+
+   Result (SV-COMP thread tasks, same configuration as item 4's): 21
+   correct-true (15 before), 25 correct-false, 0 wrong, 28 false
+   alarms, 2 timeouts. New proofs: `stateful01-2`, `sync01` (its
+   consumer's wait loop never runs, which --houdini-vacuity reports),
+   `02_inc_cas`, `03_incdec`, `04_incdec_cas`, `08_rand_cas`; none
+   vacuous otherwise; unsafe variants made by hand (no decrement flag,
+   other increments) fail. Not done: `triangular-*` and `fib_safe-*`
+   (non-constant updates i = j + 1, i += j: the counters do not
+   apply), `stack-1` and its variants (the progress counters and
+   top <= count hold; the popped value needs an invariant of the
+   array's elements, item 7), the ticket lock
+   (`48_ticket_lock_low_contention_vs`: mutual exclusion from tickets
+   needs ghost ownership of the lock) and `43_NetBSD_sysmon_power_sliced`
+   (its emulated mutex, now recognised, is asserted held by its owner
+   after the release by others: lock ownership as ghost state),
+   `butterfly` (counting with atomic_int).
 6. Real C code with threads: the evaluation that reorders what is left.
 7. Later: array invariants (quantified), designed anew: goto-synthesizer
    is a baseline to compare with and a source of tests, not a basis;
