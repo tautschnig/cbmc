@@ -3,9 +3,9 @@ main.c
 --houdini --houdini-vacuity
 ^EXIT=0$
 ^SIGNAL=0$
-^property main\.assertion\.2 \(assertion 0\) holds vacuously: the kept candidates make it unreachable$
+^property main\.assertion\.2 \(assertion x != 0\) holds vacuously: the kept candidates make it unreachable$
 ^Houdini vacuity: 1 of 2 properties unreachable because of the kept candidates, 0 unreachable anyway$
-^\[main\.assertion\.2\] line 15 assertion 0 \(vacuous: unreachable under the kept candidates\): SUCCESS$
+^\[main\.assertion\.2\] line 15 assertion x != 0 \(vacuous: unreachable under the kept candidates\): SUCCESS$
 ^\[main\.reachability\.2\] line 16 reachability of main\.assertion\.3 \(reached\): SUCCESS$
 ^VERIFICATION SUCCESSFUL$
 --

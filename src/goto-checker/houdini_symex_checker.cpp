@@ -14,8 +14,8 @@ Author: Kiro
 
 #include <util/cprover_prefix.h>
 #include <util/message.h>
-#include <util/simplify_expr.h>
 #include <util/namespace.h>
+#include <util/simplify_expr.h>
 #include <util/symbol.h>
 #include <util/ui_message.h>
 
@@ -338,8 +338,7 @@ void houdini_symex_checkert::decide_reachability(propertiest &properties)
       description.find(" (") == std::string::npos)
     {
       property.second.description = description + " (not reached)";
-      const auto original =
-        properties.find(description.substr(prefix.size()));
+      const auto original = properties.find(description.substr(prefix.size()));
       if(original != properties.end())
       {
         log.warning() << "property " << original->first << " ("
@@ -394,8 +393,7 @@ void houdini_symex_checkert::decide_reachability(propertiest &properties)
     {
       log.warning() << "property " << entry.second << " ("
                     << property->second.description
-                    << ") holds vacuously: it is unreachable"
-                    << messaget::eom;
+                    << ") holds vacuously: it is unreachable" << messaget::eom;
       property->second.description =
         id2string(property->second.description) + " (unreachable)";
     }
