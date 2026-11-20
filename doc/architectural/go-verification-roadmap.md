@@ -1280,18 +1280,34 @@ per function; neither is done. The likely contracts print as
 k iterations (or goto-instrument's `--k-induction` with the candidates
 assumed at each of the k steps).
 
-**H5** (assumption analysis). Not done, with a finding. An
-implementation that checked, after Houdini, whether the kept
-candidates' assumptions leave any execution (and which properties they
-make unreachable) gave answers that contradict direct reachability
-tests: on `thread-modular-infer1` it reported that `balance >= 0`
-excludes all executions, while an `assert(0)` at the end of `main` fails
-under the same kept candidate. Symex adds each assertion's condition to
-the guard of what follows, and slices the equation by the properties,
-so "the formula with the kept candidates is unsatisfiable" is not "no
-execution": the check must be a goal of its own (a reachability
-property at the point, as `--cover` does), added before symex. It was
-reverted rather than kept as a report that can mislead.
+**H5** (assumption analysis; `7cd708e8e5`, `bd16586663`).
+`--houdini-vacuity`: before the properties are labelled, each assertion
+of the program's functions (not of candidates, the library or a
+runtime, and not an assertion of false such as an error label's) gets a
+reachability goal; Houdini decides them under the kept candidates, then
+the unreached ones without candidates. Reported: properties that hold
+because the kept candidates make them unreachable, with a minimal set
+of the candidates responsible; and those that symex reaches on no path
+(for example after a loop that the unwinding cuts). A first attempt
+tested the satisfiability of the whole formula instead, which is not a
+test of executions: CBMC folds the assumptions before each assertion
+into that assertion's goal, so the formula without goals says nothing.
+
+Findings on the modular SV-COMP proofs: (1) a soundness bug, fixed
+(`aa956779c4`): after Lock the runtimes (C and Go) havocked each
+protected object and assumed the invariant in turn, so an invariant over
+several objects was assumed with the old values of those not yet
+havocked; `03_incdec` and `04_incdec_cas` (3 properties) were "proved"
+because the candidate `value == inc_flag` then cut off the decrementing
+thread. They are now false alarms; the modular unreach-call proofs are
+18 (portfolio 28). (2) Bounded vacuity: in `queue_ok*` the code after a
+thread's 20-iteration loop is cut by `--unwind 6`, so the candidate
+`queue.head == queue.tail` holds; whole-program BMC at the same bound
+has the same weakness. With `--unwinding-assertions`, no thread task is
+proved by either mode (the tasks' loops are unbounded: `while(1)
+pthread_create`): the modular proofs are proofs up to the bound, like
+BMC's. Unbounded ones need the threads' loops to get invariants (H1's
+candidates in the thread-modular pass): a next step.
 
 **The broad evaluation, so far.** SV-COMP's 176 thread tasks (modular,
 and modular then whole program), its 626 tasks without threads (H1),
