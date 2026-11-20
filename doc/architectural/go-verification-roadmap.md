@@ -1339,7 +1339,22 @@ so this needs the Go front-end to emit the same hooks).
 3. Ownership for C: owners of heap objects at allocation and protection
    that changes over time (initialised by one thread, protected by a
    mutex later; memory handed out by index), as Go's owners and
-   transfers.
+   transfers. Owners of heap objects done (`b08e9108c7`): the thread
+   that allocates an object owns it (owner 128 + its number in shadow
+   memory); accesses through pointers to the heap check the owner (or a
+   lock invariant). No change on SV-COMP's thread tasks (as expected:
+   one task had heap accesses). Left, the larger half: protection that
+   changes over time. Its two forms in the false alarms need more than
+   owners: (a) parts of an array handed out by index under a mutex
+   (`25_stack*`, `26_stack_cas*`: `memory[idx]` after `idx = next++`
+   under `m`), which needs owners per part (as Go's per-byte parts) and
+   the transfer at the protected counter; (b) objects published through
+   protected pointers (lists, stacks of nodes), which after Lock are
+   values other threads changed: a C heap has no typed arbitrary value
+   to give them, so this needs a bounded heap model of the objects
+   reachable from protected locations (as Go's received values with
+   arbitrary owners, through the object factory). Both after item 4,
+   unless real code (item 6) shows them first.
 4. One generator of candidates from the program's branch conditions,
    shared by the passes (thread-modular invariants, no-overflow bounds,
    H1's loops), and loop invariants for the threads' own loops in the
