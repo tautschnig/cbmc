@@ -583,3 +583,56 @@ __CPROVER_HIDE:;
   __CPROVER_lock_invariant_set_havoc(i, object, havoc);
   __CPROVER_TM_EACH(__CPROVER_TM_SET_HAVOC)
 }
+
+/* FUNCTION: __CPROVER_thread_modular_own */
+
+__CPROVER_thread_local unsigned long __CPROVER_thread_id;
+
+// After an allocation of the program (with --thread-modular): the thread
+// owns the object (its owner, 128 + the thread's number, is at its first
+// byte).
+void __CPROVER_thread_modular_own(void *p)
+{
+__CPROVER_HIDE:;
+  if(!p)
+    return;
+  __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
+  __CPROVER_assert(
+    __CPROVER_thread_id < 127,
+    "at most 127 threads own objects (--thread-modular)");
+  __CPROVER_set_field(
+    (char *)p - __CPROVER_POINTER_OFFSET(p),
+    "lock-owner",
+    128 + __CPROVER_thread_id);
+}
+
+/* FUNCTION: __CPROVER_thread_modular_check_pointer */
+
+__CPROVER_thread_local unsigned long __CPROVER_thread_id;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+_Bool __CPROVER_thread_modular_check(void *p, _Bool write);
+
+// Whether an access through the pointer p, to a heap object (or, if
+// maybe_global, to an object that the analysis does not know) is allowed
+// (with --thread-modular; the caller asserts it): while other threads may
+// run, the thread must own the object (it allocated it), or a lock
+// invariant protect it (see __CPROVER_thread_modular_check); a variable of
+// the thread (not on the heap, if not maybe_global) is its own.
+_Bool __CPROVER_thread_modular_check_pointer(
+  void *p,
+  _Bool write,
+  _Bool maybe_global)
+{
+__CPROVER_HIDE:;
+  if(!__CPROVER_thread_modular_child && __CPROVER_thread_modular_children == 0)
+    return 1;
+  __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
+  unsigned char owner =
+    __CPROVER_get_field((char *)p - __CPROVER_POINTER_OFFSET(p), "lock-owner");
+  if(owner >= 128)
+    return owner == 128 + __CPROVER_thread_id;
+  if(owner != 0)
+    return __CPROVER_thread_modular_check(p, write);
+  return !maybe_global && !__CPROVER_DYNAMIC_OBJECT(p);
+}

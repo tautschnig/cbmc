@@ -237,6 +237,7 @@ private:
     bool attempt);
   void fork_threads(const irep_idt &function_id, goto_programt &body);
   void check_accesses(const irep_idt &function_id, goto_programt &body);
+  void own_allocations(goto_programt &body);
 };
 
 bool thread_modulart::is_global(const irep_idt &id) const
@@ -278,7 +279,10 @@ void thread_modulart::collect_reads(
     for(const auto &target :
         pointer_targets(to_dereference_expr(expr).pointer()))
     {
-      if(target != local_target)
+      if(target == heap_target || target == unknown_target)
+        dest.push_back(
+          {target, false, true, to_dereference_expr(expr).pointer()});
+      else if(target != local_target)
         dest.push_back({target, false, true});
     }
     collect_reads(to_dereference_expr(expr).pointer(), dest);
@@ -375,7 +379,12 @@ void thread_modulart::collect_lvalue(
       for(const auto &target :
           pointer_targets(to_dereference_expr(lvalue).pointer()))
       {
-        if(target != local_target)
+        if(target == heap_target || target == unknown_target)
+        {
+          dest.push_back(
+            {target, write, true, to_dereference_expr(lvalue).pointer()});
+        }
+        else if(target != local_target)
           dest.push_back({target, write, true});
       }
     }
@@ -1221,6 +1230,34 @@ void thread_modulart::fork_threads(
   }
 }
 
+/// After each allocation of the program (malloc, calloc, realloc): the
+/// thread owns the new object.
+void thread_modulart::own_allocations(goto_programt &body)
+{
+  const typet void_pointer = pointer_type(empty_typet{});
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    const irep_idt callee = called_function(*it);
+    if(
+      (callee != "malloc" && callee != "calloc" && callee != "realloc") ||
+      it->call_lhs().is_nil())
+    {
+      continue;
+    }
+    it = body.insert_after(
+      it,
+      goto_programt::make_function_call(
+        code_function_callt{
+          runtime_function(
+            "thread_modular_own",
+            empty_typet{},
+            {code_typet::parametert{void_pointer}},
+            it->source_location()),
+          {typecast_exprt::conditional_cast(it->call_lhs(), void_pointer)}},
+        it->source_location()));
+  }
+}
+
 void thread_modulart::check_accesses(
   const irep_idt &function_id,
   goto_programt &body)
@@ -1269,6 +1306,49 @@ void thread_modulart::check_accesses(
     goto_programt before;
     for(const auto &entry : checked)
     {
+      if(!is_global(entry.first) && entry.address.is_not_nil())
+      {
+        // through a pointer to a heap object (or unknown): its owner (the
+        // thread that allocated it) or a lock invariant's
+        const symbol_exprt check_pointer = runtime_function(
+          "thread_modular_check_pointer",
+          c_bool_type(),
+          {code_typet::parametert{void_pointer},
+           code_typet::parametert{c_bool_type()},
+           code_typet::parametert{c_bool_type()}},
+          it->source_location());
+        const symbolt &allowed = get_fresh_aux_symbol(
+          c_bool_type(),
+          id2string(function_id),
+          "access_allowed",
+          it->source_location(),
+          ID_C,
+          goto_model.symbol_table);
+        before.add(goto_programt::make_decl(
+          allowed.symbol_expr(), it->source_location()));
+        before.add(goto_programt::make_function_call(
+          code_function_callt{
+            allowed.symbol_expr(),
+            check_pointer,
+            {typecast_exprt::conditional_cast(entry.address, void_pointer),
+             from_integer(entry.second ? 1 : 0, c_bool_type()),
+             from_integer(
+               entry.first == unknown_target ? 1 : 0, c_bool_type())}},
+          it->source_location()));
+        source_locationt property = it->source_location();
+        property.set_property_class("thread-modular");
+        property.set_comment(
+          std::string{entry.second ? "write" : "read"} + " of *" +
+          from_expr(ns, function_id, entry.address) +
+          ": the thread owns the object (it allocated it), or a lock "
+          "invariant protects it, whose mutex the thread holds, while other "
+          "threads may run");
+        before.add(goto_programt::make_assertion(
+          typecast_exprt{allowed.symbol_expr(), bool_typet{}}, property));
+        before.add(goto_programt::make_dead(
+          allowed.symbol_expr(), it->source_location()));
+        continue;
+      }
       if(!is_global(entry.first))
       {
         // through a pointer to an object that is not a global variable:
@@ -2047,7 +2127,10 @@ void thread_modulart::operator()(bool modular, bool infer)
     if(infer)
       assert_monotonic(f.first, body);
     if(modular)
+    {
+      own_allocations(body);
       check_accesses(f.first, body);
+    }
     if(invariants || modular)
       hook_locks(f.first, body, modular);
     if(modular)
