@@ -247,6 +247,8 @@ void loop_candidatest::add(
         continue; // (not representable)
       candidates.push_back(binary_relation_exprt{v, ID_ge, value});
       candidates.push_back(binary_relation_exprt{v, ID_le, value});
+      // (such as a seed that is never 0, whatever its sign)
+      candidates.push_back(notequal_exprt{v, value});
     }
     for(std::size_t j = i + 1; j < integers.size(); ++j)
     {

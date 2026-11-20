@@ -1,0 +1,10 @@
+CORE
+main.c
+--loop-invariant-candidates --unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 15 assertion seed != 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+--
+H1's candidates compare variables with constants by x != c too.
