@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2 --houdini-vacuity
+^EXIT=0$
+^SIGNAL=0$
+^\[check\.assertion\.1\] line 28 assertion a != b: SUCCESS$
+^\[check\.reachability\.\d+\] line 28 reachability of check\.assertion\.1 \(reached\): SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+^warning: ignoring
+--
+The threads' loops have their lock invariants as candidate clauses of
+their invariants: with --unwinding-assertions, the result holds for all
+unwindings. DFCC's checks of the loops have no source location: their
+reachability goals (--houdini-vacuity) keep their own, which
+label_properties would otherwise replace (and the goals fail).

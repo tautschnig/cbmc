@@ -468,6 +468,12 @@ void add_houdini_reachability_goals(goto_modelt &goto_model)
       if(simplify_expr(it->condition(), ns).is_false())
         continue;
       source_locationt location = it->source_location();
+      // (label_properties replaces a nil location, and its class with it)
+      if(location.is_nil())
+      {
+        location = source_locationt{};
+        location.set_function(f.first);
+      }
       location.set_property_class("reachability");
       location.set_comment(houdini_reachability_prefix);
       goto_programt::instructiont goal =
