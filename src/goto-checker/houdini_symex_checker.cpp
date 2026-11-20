@@ -14,6 +14,7 @@ Author: Kiro
 
 #include <util/cprover_prefix.h>
 #include <util/message.h>
+#include <util/simplify_expr.h>
 #include <util/namespace.h>
 #include <util/symbol.h>
 #include <util/ui_message.h>
@@ -337,6 +338,15 @@ void houdini_symex_checkert::decide_reachability(propertiest &properties)
       description.find(" (") == std::string::npos)
     {
       property.second.description = description + " (not reached)";
+      const auto original =
+        properties.find(description.substr(prefix.size()));
+      if(original != properties.end())
+      {
+        log.warning() << "property " << original->first << " ("
+                      << original->second.description
+                      << ") holds vacuously: symex reaches it on no path"
+                      << messaget::eom;
+      }
     }
   }
   for(const auto &entry : goal_of)
@@ -382,6 +392,10 @@ void houdini_symex_checkert::decide_reachability(propertiest &properties)
     }
     else
     {
+      log.warning() << "property " << entry.second << " ("
+                    << property->second.description
+                    << ") holds vacuously: it is unreachable"
+                    << messaget::eom;
       property->second.description =
         id2string(property->second.description) + " (unreachable)";
     }
@@ -409,6 +423,7 @@ is_program_function(const goto_modelt &goto_model, const irep_idt &function_id)
 
 void add_houdini_reachability_goals(goto_modelt &goto_model)
 {
+  const namespacet ns{goto_model.symbol_table};
   const std::string candidate = houdini_symex_checkert::candidate_prefix;
   for(auto &f : goto_model.goto_functions.function_map)
   {
@@ -423,6 +438,10 @@ void add_houdini_reachability_goals(goto_modelt &goto_model)
       const std::string comment =
         id2string(it->source_location().get_comment());
       if(comment.rfind(candidate, 0) == 0)
+        continue;
+      // (an assertion of false, such as an error label's, holds only where
+      // it is not reached: its unreachability is its proof)
+      if(simplify_expr(it->condition(), ns).is_false())
         continue;
       source_locationt location = it->source_location();
       location.set_property_class("reachability");
