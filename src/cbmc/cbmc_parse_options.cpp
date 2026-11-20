@@ -322,6 +322,11 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-infer", true);
   if(cmdline.isset("thread-modular"))
     options.set_option("thread-modular", true);
+  if(cmdline.isset("thread-modular-infer"))
+  {
+    options.set_option("thread-modular-infer", true);
+    options.set_option("houdini", true);
+  }
   if(cmdline.isset("go-abstract-goroutine"))
   {
     options.set_option(
@@ -1290,6 +1295,7 @@ bool cbmc_parse_optionst::process_goto_program(
   thread_modular(
     goto_model,
     options.get_bool_option("thread-modular"),
+    options.get_bool_option("thread-modular-infer"),
     log.get_message_handler());
 
   // add the library
@@ -1559,6 +1565,10 @@ void cbmc_parse_optionst::help()
     " arbitrary values that satisfy inv; while threads run, each access of a"
     " global variable that threads write must be protected by a lock"
     " invariant whose mutex the thread holds\n"
+    " {y--thread-modular-infer} \t {y--thread-modular} with the lock"
+    " invariants inferred: each shared global variable is protected by the"
+    " mutex held at all its accesses, with the candidate invariants that hold"
+    " together (Houdini)\n"
     HELP_CONFIG_LIBRARY
     HELP_REACHABILITY_SLICER
     " {y--full-slice} \t run full slicer (experimental)\n"

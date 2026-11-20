@@ -299,3 +299,65 @@ __CPROVER_HIDE:;
   return __CPROVER_locks_held[0] == mutex || __CPROVER_locks_held[1] == mutex ||
          __CPROVER_locks_held[2] == mutex || __CPROVER_locks_held[3] == mutex;
 }
+
+/* FUNCTION: __CPROVER_thread_modular_untracked */
+
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+
+// Whether an access through a pointer to an object that is not a global
+// variable is allowed (with --thread-modular, which does not track such
+// objects): only while no other thread runs.
+_Bool __CPROVER_thread_modular_untracked(void)
+{
+__CPROVER_HIDE:;
+  return !__CPROVER_thread_modular_child &&
+         __CPROVER_thread_modular_children == 0;
+}
+
+/* FUNCTION: __CPROVER_lock_invariants_hold */
+
+#ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
+#  define __CPROVER_LOCK_INVARIANTS_DEFINED
+struct __CPROVER_lock_invariantt
+{
+  void *mutex;
+  _Bool (*inv)(void);
+  void *object;
+  __CPROVER_size_t size;
+};
+#endif
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[4];
+int __CPROVER_lock_invariant_count;
+__CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
+__CPROVER_thread_local void *__CPROVER_locks_held[4];
+
+static _Bool __CPROVER_lock_invariant_holds(int i)
+{
+__CPROVER_HIDE:;
+  if(i >= __CPROVER_lock_invariant_count)
+    return 1;
+  void *mutex = __CPROVER_lock_invariants[i].mutex;
+  // (the thread may break the invariants of the mutexes it holds)
+  if(
+    __CPROVER_locks_held[0] == mutex || __CPROVER_locks_held[1] == mutex ||
+    __CPROVER_locks_held[2] == mutex || __CPROVER_locks_held[3] == mutex)
+  {
+    return 1;
+  }
+  __CPROVER_lock_invariant_evaluating = 1;
+  _Bool holds = __CPROVER_lock_invariants[i].inv();
+  __CPROVER_lock_invariant_evaluating = 0;
+  return holds;
+}
+
+// Whether the invariants of the mutexes that the thread does not hold
+// hold (with --thread-modular, the caller asserts it where a thread
+// starts: the thread assumes them when it locks the mutexes).
+_Bool __CPROVER_lock_invariants_hold(void)
+{
+__CPROVER_HIDE:;
+  return __CPROVER_lock_invariant_holds(0) &&
+         __CPROVER_lock_invariant_holds(1) &&
+         __CPROVER_lock_invariant_holds(2) && __CPROVER_lock_invariant_holds(3);
+}

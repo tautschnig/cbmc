@@ -19,12 +19,16 @@ Author: Kiro
 #include <util/expr_initializer.h>
 #include <util/fresh_symbol.h>
 #include <util/message.h>
+#include <util/mp_arith.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/prefix.h>
 #include <util/std_code.h>
+#include <util/std_expr.h>
 
 #include <goto-programs/goto_model.h>
 
+#include <functional>
 #include <map>
 #include <set>
 
@@ -60,7 +64,14 @@ irep_idt start_routine(const exprt &start)
   return {};
 }
 
-/// An access of a global variable.
+/// The targets of pointers other than global variables: the heap, the
+/// thread's own variables, and unknown objects.
+const irep_idt heap_target = "$heap";
+const irep_idt local_target = "$local";
+const irep_idt unknown_target = "$unknown";
+
+/// An access of a global variable (or of unknown_target or heap_target:
+/// through a pointer to objects that are not global variables).
 struct accesst
 {
   irep_idt variable;
@@ -75,7 +86,7 @@ public:
   {
   }
 
-  void operator()(bool modular);
+  void operator()(bool modular, bool infer);
 
 private:
   goto_modelt &goto_model;
@@ -88,8 +99,38 @@ private:
   std::set<irep_idt> thread_functions;
   /// The global variables that threads write, and those they read.
   std::set<irep_idt> thread_writes, thread_reads;
+  /// The global variables that the other functions (main) write.
+  std::set<irep_idt> other_writes;
   /// Whether threads write through pointers (which is not checked).
   bool writes_through_pointers = false;
+  /// The start routines of the threads.
+  std::set<irep_idt> starts;
+
+  /// Inference (--thread-modular-infer): the mutex (a global variable, or
+  /// atomic_mutex for atomic sections) that protects each variable that
+  /// threads share, and the candidate invariants of each mutex.
+  std::map<irep_idt, irep_idt> protected_by;
+  struct candidatet
+  {
+    std::string text;
+    symbol_exprt on;
+    exprt condition;
+  };
+  std::map<irep_idt, std::vector<candidatet>> candidates;
+  /// The variable whose address stands for the atomic sections.
+  const irep_idt atomic_mutex = CPROVER_PREFIX "thread_modular_atomic_section";
+  bool atomic_used = false;
+
+  std::optional<irep_idt> mutex_of(const exprt &argument) const;
+  std::map<irep_idt, std::set<irep_idt>> access_locksets();
+  void infer_invariants();
+  void
+  add_candidates(const irep_idt &mutex, const std::vector<irep_idt> &variables);
+  void declare_invariants();
+  void assert_candidates(
+    const irep_idt &mutex,
+    const source_locationt &location,
+    goto_programt &dest) const;
 
   bool is_global(const irep_idt &id) const;
   void collect_reads(const exprt &expr, std::vector<accesst> &dest) const;
@@ -97,12 +138,21 @@ private:
     const exprt &lvalue,
     bool write,
     std::vector<accesst> &dest,
-    bool &through_pointer) const;
+    bool &through_pointer,
+    bool accessed = true) const;
+
+  /// A flow- and field-insensitive analysis of what the program's
+  /// pointer variables (and functions' results) may point to: global
+  /// variables, heap, the thread's own variables (local) or unknown.
+  std::map<irep_idt, std::set<irep_idt>> points_to;
+  std::set<irep_idt> pointer_targets(const exprt &pointer) const;
+  void compute_points_to();
   std::vector<accesst> accesses(
     const goto_programt::instructiont &instruction,
     bool &through_pointer) const;
   void find_thread_functions();
   void find_thread_accesses();
+  void find_private_variables();
 
   symbol_exprt runtime_function(
     const std::string &name,
@@ -111,7 +161,7 @@ private:
     const source_locationt &location);
   void
   hook_locks(const irep_idt &function_id, goto_programt &body, bool modular);
-  void fork_threads(goto_programt &body);
+  void fork_threads(const irep_idt &function_id, goto_programt &body);
   void check_accesses(const irep_idt &function_id, goto_programt &body);
 };
 
@@ -137,12 +187,27 @@ void thread_modulart::collect_reads(
       dest.push_back({id, false});
     return;
   }
+  if(expr.id() == ID_dereference)
+  {
+    for(const auto &target :
+        pointer_targets(to_dereference_expr(expr).pointer()))
+    {
+      if(target != local_target)
+        dest.push_back({target, false});
+    }
+    collect_reads(to_dereference_expr(expr).pointer(), dest);
+    return;
+  }
   if(expr.id() == ID_address_of)
   {
     bool through_pointer = false;
     std::vector<accesst> ignored;
     collect_lvalue(
-      to_address_of_expr(expr).object(), false, ignored, through_pointer);
+      to_address_of_expr(expr).object(),
+      false,
+      ignored,
+      through_pointer,
+      false);
     // (the reads within the lvalue, such as of indices, are reads)
     for(const auto &access : ignored)
     {
@@ -164,7 +229,8 @@ void thread_modulart::collect_lvalue(
   const exprt &lvalue,
   bool write,
   std::vector<accesst> &dest,
-  bool &through_pointer) const
+  bool &through_pointer,
+  bool accessed) const
 {
   if(lvalue.id() == ID_symbol)
   {
@@ -176,7 +242,11 @@ void thread_modulart::collect_lvalue(
   if(lvalue.id() == ID_member)
   {
     collect_lvalue(
-      to_member_expr(lvalue).struct_op(), write, dest, through_pointer);
+      to_member_expr(lvalue).struct_op(),
+      write,
+      dest,
+      through_pointer,
+      accessed);
     return;
   }
   if(lvalue.id() == ID_index)
@@ -186,17 +256,28 @@ void thread_modulart::collect_lvalue(
     collect_reads(index.index(), reads);
     for(const auto &read : reads)
       dest.push_back({read.variable, !write});
-    collect_lvalue(index.array(), write, dest, through_pointer);
+    collect_lvalue(index.array(), write, dest, through_pointer, accessed);
     return;
   }
   if(lvalue.id() == ID_typecast)
   {
-    collect_lvalue(to_typecast_expr(lvalue).op(), write, dest, through_pointer);
+    collect_lvalue(
+      to_typecast_expr(lvalue).op(), write, dest, through_pointer, accessed);
     return;
   }
   if(lvalue.id() == ID_dereference)
   {
     through_pointer = true;
+    // the objects it may access
+    if(accessed)
+    {
+      for(const auto &target :
+          pointer_targets(to_dereference_expr(lvalue).pointer()))
+      {
+        if(target != local_target)
+          dest.push_back({target, write});
+      }
+    }
     std::vector<accesst> reads;
     collect_reads(to_dereference_expr(lvalue).pointer(), reads);
     for(const auto &read : reads)
@@ -273,6 +354,314 @@ std::vector<accesst> thread_modulart::accesses(
   return result;
 }
 
+/// The objects that \p pointer may point to (see points_to).
+std::set<irep_idt> thread_modulart::pointer_targets(const exprt &pointer) const
+{
+  const exprt *e = &pointer;
+  while(e->id() == ID_typecast)
+    e = &to_typecast_expr(*e).op();
+  if(e->id() == ID_address_of)
+  {
+    // the root of the object
+    const exprt *object = &to_address_of_expr(*e).object();
+    while(object->id() == ID_member || object->id() == ID_index ||
+          object->id() == ID_typecast)
+    {
+      object = &object->operands().front();
+    }
+    if(object->id() == ID_dereference)
+      return pointer_targets(to_dereference_expr(*object).pointer());
+    if(object->id() == ID_symbol)
+    {
+      const irep_idt &id = to_symbol_expr(*object).identifier();
+      if(is_global(id))
+        return {id};
+      const symbolt *symbol = goto_model.symbol_table.lookup(id);
+      if(symbol != nullptr && symbol->type.id() == ID_code)
+        return {};
+      if(has_prefix(id2string(id), CPROVER_PREFIX))
+        return {};
+      return {local_target};
+    }
+    if(object->id() == ID_string_constant || object->id() == ID_array)
+      return {};
+    return {unknown_target};
+  }
+  if(e->id() == ID_symbol)
+  {
+    const auto found = points_to.find(to_symbol_expr(*e).identifier());
+    if(found != points_to.end())
+      return found->second;
+    return {};
+  }
+  if(e->id() == ID_member || e->id() == ID_index)
+  {
+    // a pointer in a variable of a struct or array type
+    const exprt *root = e;
+    while(root->id() == ID_member || root->id() == ID_index ||
+          root->id() == ID_typecast)
+    {
+      root = &root->operands().front();
+    }
+    if(root->id() == ID_symbol)
+    {
+      const auto found = points_to.find(to_symbol_expr(*root).identifier());
+      if(found != points_to.end())
+        return found->second;
+      return {};
+    }
+    return {unknown_target};
+  }
+  if(e->id() == ID_plus || e->id() == ID_minus)
+  {
+    for(const auto &op : e->operands())
+    {
+      if(op.type().id() == ID_pointer)
+        return pointer_targets(op);
+    }
+    return {unknown_target};
+  }
+  if(e->id() == ID_if)
+  {
+    std::set<irep_idt> result = pointer_targets(to_if_expr(*e).true_case());
+    const auto other = pointer_targets(to_if_expr(*e).false_case());
+    result.insert(other.begin(), other.end());
+    return result;
+  }
+  if(e->is_constant())
+    return {};
+  return {unknown_target};
+}
+
+void thread_modulart::compute_points_to()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  // the root variable of an lvalue (none under a dereference)
+  auto root = [](const exprt &lvalue) -> irep_idt
+  {
+    const exprt *e = &lvalue;
+    while(e->id() == ID_member || e->id() == ID_index || e->id() == ID_typecast)
+    {
+      e = &e->operands().front();
+    }
+    if(e->id() == ID_symbol)
+      return to_symbol_expr(*e).identifier();
+    return {};
+  };
+  auto has_pointer = [](const typet &type)
+  {
+    return type.id() == ID_pointer || type.id() == ID_struct_tag ||
+           type.id() == ID_union_tag || type.id() == ID_struct ||
+           type.id() == ID_union || type.id() == ID_array;
+  };
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    auto add = [&](const irep_idt &id, const std::set<irep_idt> &targets)
+    {
+      if(id.empty())
+        return;
+      auto &into = points_to[id];
+      for(const auto &t : targets)
+        changed |= into.insert(t).second;
+    };
+    auto pass_arguments =
+      [&](
+        const irep_idt &callee, const exprt::operandst &arguments, bool escapes)
+    {
+      const auto f = functions.find(callee);
+      if(f == functions.end())
+        return;
+      const auto &parameters = f->second.parameter_identifiers;
+      for(std::size_t i = 0; i < parameters.size() && i < arguments.size(); ++i)
+      {
+        auto targets = pointer_targets(arguments[i]);
+        // (the variables of the creating thread, which the new thread
+        // shares)
+        if(escapes && targets.erase(local_target) != 0)
+          targets.insert(unknown_target);
+        add(parameters[i], targets);
+      }
+    };
+    for(const auto &f : functions)
+    {
+      if(!is_program_function(f.first))
+        continue;
+      for(const auto &instruction : f.second.body.instructions)
+      {
+        if(instruction.is_assign())
+        {
+          if(has_pointer(instruction.assign_lhs().type()))
+          {
+            const irep_idt lhs = root(instruction.assign_lhs());
+            add(lhs, pointer_targets(instruction.assign_rhs()));
+          }
+        }
+        else if(instruction.is_set_return_value())
+          add(
+            "$return$" + id2string(f.first),
+            pointer_targets(instruction.return_value()));
+        else if(instruction.is_function_call())
+        {
+          const irep_idt callee = called_function(instruction);
+          const auto &args = instruction.call_arguments();
+          if(callee == "pthread_create" && args.size() == 4)
+          {
+            const irep_idt start = start_routine(args[2]);
+            const exprt::operandst start_args{args[3]};
+            if(!start.empty())
+              pass_arguments(start, start_args, true);
+            else
+            {
+              for(const auto &id : address_taken)
+                pass_arguments(id, start_args, true);
+            }
+          }
+          else if(!callee.empty())
+            pass_arguments(callee, args, false);
+          else
+          {
+            for(const auto &id : address_taken)
+              pass_arguments(id, args, false);
+          }
+          const exprt &lhs = instruction.call_lhs();
+          if(lhs.is_nil() || !has_pointer(lhs.type()))
+            continue;
+          const auto body = functions.find(callee);
+          if(
+            callee == "malloc" || callee == "calloc" || callee == "realloc" ||
+            callee == "alloca" || callee == CPROVER_PREFIX "allocate")
+          {
+            add(root(lhs), {heap_target});
+          }
+          else if(
+            !callee.empty() && body != functions.end() &&
+            body->second.body_available())
+          {
+            const auto found = points_to.find("$return$" + id2string(callee));
+            if(found != points_to.end())
+              add(root(lhs), std::set<irep_idt>{found->second});
+          }
+          else
+            add(root(lhs), {unknown_target});
+        }
+      }
+    }
+  }
+}
+
+/// Whether \p target is within a loop of \p body (between a backward
+/// goto and its target).
+static bool
+in_loop(const goto_programt &body, goto_programt::const_targett target)
+{
+  for(const auto &instruction : body.instructions)
+  {
+    if(
+      instruction.is_backwards_goto() &&
+      instruction.get_target()->location_number <= target->location_number &&
+      target->location_number <= instruction.location_number)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// The variables that only one thread accesses, which main starts once
+/// (outside loops), and that no other function accesses: they are the
+/// thread's own, and not checked (removed from thread_writes and
+/// thread_reads).
+void thread_modulart::find_private_variables()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  std::map<irep_idt, int> sites;
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    const goto_programt &body = f.second.body;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(
+        called_function(*it) != "pthread_create" ||
+        it->call_arguments().size() != 4)
+      {
+        continue;
+      }
+      const irep_idt start = start_routine(it->call_arguments()[2]);
+      if(start.empty())
+        return;
+      sites[start] += f.first == "main" && !in_loop(body, it) ? 1 : 2;
+    }
+  }
+  // the functions that each thread may run
+  std::map<irep_idt, std::set<irep_idt>> runs;
+  for(const auto &site : sites)
+  {
+    std::vector<irep_idt> work{site.first};
+    auto &reached = runs[site.first];
+    while(!work.empty())
+    {
+      const irep_idt id = work.back();
+      work.pop_back();
+      if(!reached.insert(id).second)
+        continue;
+      const auto f = functions.find(id);
+      if(f == functions.end())
+        continue;
+      for(const auto &instruction : f->second.body.instructions)
+      {
+        if(!instruction.is_function_call())
+          continue;
+        const irep_idt callee = called_function(instruction);
+        if(callee.empty())
+          return; // (an indirect call: any function)
+        work.push_back(callee);
+      }
+    }
+  }
+  std::map<irep_idt, std::set<irep_idt>> users;
+  std::set<irep_idt> others;
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      bool through_pointer = false;
+      for(const auto &access : accesses(instruction, through_pointer))
+      {
+        if(thread_functions.count(f.first) == 0)
+        {
+          others.insert(access.variable);
+          continue;
+        }
+        for(const auto &run : runs)
+        {
+          if(run.second.count(f.first) != 0)
+            users[access.variable].insert(run.first);
+        }
+      }
+    }
+  }
+  for(const auto &user : users)
+  {
+    if(
+      !is_global(user.first) || others.count(user.first) != 0 ||
+      user.second.size() != 1 || sites[*user.second.begin()] != 1)
+    {
+      continue;
+    }
+    thread_writes.erase(user.first);
+    thread_reads.erase(user.first);
+    log.status() << "--thread-modular: only the thread of "
+                 << ns.lookup(*user.second.begin()).base_name << " accesses "
+                 << ns.lookup(user.first).base_name << messaget::eom;
+  }
+}
+
 void thread_modulart::find_thread_functions()
 {
   std::vector<irep_idt> work;
@@ -303,7 +692,10 @@ void thread_modulart::find_thread_functions()
       if(start.empty())
         indirect = true;
       else
+      {
         work.push_back(start);
+        starts.insert(start);
+      }
     }
   }
   auto add_indirect = [&]()
@@ -312,7 +704,10 @@ void thread_modulart::find_thread_functions()
       work.push_back(id);
   };
   if(indirect)
+  {
     add_indirect();
+    starts.insert(address_taken.begin(), address_taken.end());
+  }
   bool added_indirect = indirect;
   while(!work.empty())
   {
@@ -341,6 +736,20 @@ void thread_modulart::find_thread_functions()
 
 void thread_modulart::find_thread_accesses()
 {
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(thread_functions.count(f.first) != 0 || !is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      bool through_pointer = false;
+      for(const auto &access : accesses(instruction, through_pointer))
+      {
+        if(access.write)
+          other_writes.insert(access.variable);
+      }
+    }
+  }
   for(const auto &id : thread_functions)
   {
     const auto f = goto_model.goto_functions.function_map.find(id);
@@ -390,19 +799,42 @@ void thread_modulart::hook_locks(
   bool modular)
 {
   const typet void_pointer = pointer_type(empty_typet{});
+  int atomic = 0;
   for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
   {
-    const irep_idt callee = called_function(*it);
-    if(
-      (callee != "pthread_mutex_lock" && callee != "pthread_mutex_unlock") ||
-      it->call_arguments().size() != 1)
-    {
-      continue;
-    }
     const source_locationt location = it->source_location();
-    const exprt mutex =
-      typecast_exprt::conditional_cast(it->call_arguments()[0], void_pointer);
-    if(callee == "pthread_mutex_lock")
+    const irep_idt callee = called_function(*it);
+    exprt mutex;
+    std::optional<irep_idt> mutex_id;
+    bool lock = false, unlock = false;
+    if(
+      (callee == "pthread_mutex_lock" || callee == "pthread_mutex_unlock") &&
+      it->call_arguments().size() == 1)
+    {
+      mutex =
+        typecast_exprt::conditional_cast(it->call_arguments()[0], void_pointer);
+      mutex_id = mutex_of(it->call_arguments()[0]);
+      lock = callee == "pthread_mutex_lock";
+      unlock = !lock;
+    }
+    else if(atomic_used && it->is_atomic_begin() && atomic++ == 0)
+    {
+      // (the atomic sections, as a mutex of their own)
+      symbol_exprt section = ns.lookup(atomic_mutex).symbol_expr();
+      section.add_source_location() = location;
+      mutex = typecast_exprt{address_of_exprt{section}, void_pointer};
+      mutex_id = atomic_mutex;
+      lock = true;
+    }
+    else if(atomic_used && it->is_atomic_end() && --atomic == 0)
+    {
+      symbol_exprt section = ns.lookup(atomic_mutex).symbol_expr();
+      section.add_source_location() = location;
+      mutex = typecast_exprt{address_of_exprt{section}, void_pointer};
+      mutex_id = atomic_mutex;
+      unlock = true;
+    }
+    if(lock)
     {
       // after it: the invariants hold
       const symbol_exprt acquired = runtime_function(
@@ -419,8 +851,13 @@ void thread_modulart::hook_locks(
           location));
       continue;
     }
+    if(!unlock)
+      continue;
     // before pthread_mutex_unlock: the invariants hold (asserted here, at
-    // the program's call)
+    // the program's call), and the candidates (Houdini)
+    goto_programt before;
+    if(mutex_id.has_value())
+      assert_candidates(*mutex_id, location, before);
     const symbol_exprt check = runtime_function(
       "lock_release_check",
       c_bool_type(),
@@ -433,13 +870,15 @@ void thread_modulart::hook_locks(
       location,
       ID_C,
       goto_model.symbol_table);
-    goto_programt before;
     before.add(goto_programt::make_decl(holds.symbol_expr(), location));
     before.add(goto_programt::make_function_call(
       code_function_callt{holds.symbol_expr(), check, {mutex}}, location));
     source_locationt property = location;
     property.set_property_class("lock-invariant");
-    property.set_comment("the lock invariant holds at pthread_mutex_unlock");
+    property.set_comment(
+      mutex_id == atomic_mutex
+        ? "the lock invariant of the atomic sections holds at their end"
+        : "the lock invariant holds at pthread_mutex_unlock");
     before.add(goto_programt::make_assertion(
       typecast_exprt{holds.symbol_expr(), bool_typet{}}, property));
     before.add(goto_programt::make_dead(holds.symbol_expr(), location));
@@ -449,7 +888,9 @@ void thread_modulart::hook_locks(
   }
 }
 
-void thread_modulart::fork_threads(goto_programt &body)
+void thread_modulart::fork_threads(
+  const irep_idt &function_id,
+  goto_programt &body)
 {
   const typet void_pointer = pointer_type(empty_typet{});
   for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
@@ -471,6 +912,8 @@ void thread_modulart::fork_threads(goto_programt &body)
       goto_programt before;
       for(const auto &id : thread_writes)
       {
+        if(!is_global(id))
+          continue;
         const symbolt &symbol = ns.lookup(id);
         if(symbol.type.get_bool(ID_C_constant))
           continue;
@@ -512,6 +955,34 @@ void thread_modulart::fork_threads(goto_programt &body)
     if(callee != "pthread_create" || it->call_arguments().size() != 4)
       continue;
     const exprt::operandst args = it->call_arguments();
+    // the invariants hold where the thread starts (the creating thread
+    // may have changed the objects without holding their mutexes before)
+    goto_programt prologue;
+    for(const auto &entry : candidates)
+      assert_candidates(entry.first, location, prologue);
+    {
+      const symbolt &holds = get_fresh_aux_symbol(
+        c_bool_type(),
+        id2string(function_id),
+        "lock_invariants_hold",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      prologue.add(goto_programt::make_decl(holds.symbol_expr(), location));
+      prologue.add(goto_programt::make_function_call(
+        code_function_callt{
+          holds.symbol_expr(),
+          runtime_function("lock_invariants_hold", c_bool_type(), {}, location),
+          {}},
+        location));
+      source_locationt property = location;
+      property.set_property_class("lock-invariant");
+      property.set_comment(
+        "the lock invariants hold where pthread_create starts a thread");
+      prologue.add(goto_programt::make_assertion(
+        typecast_exprt{holds.symbol_expr(), bool_typet{}}, property));
+      prologue.add(goto_programt::make_dead(holds.symbol_expr(), location));
+    }
     // the thread, in a branch of its own:
     //   if(nondet) { fork(); <thread-locals>; start(arg); assume(false); }
     goto_programt thread;
@@ -582,6 +1053,7 @@ void thread_modulart::fork_threads(goto_programt &body)
     // (it is the branch now)
     auto parent = std::next(it, n);
     it->complete_goto(parent);
+    body.insert_before_swap(it, prologue);
     it = parent;
   }
 }
@@ -591,15 +1063,8 @@ void thread_modulart::check_accesses(
   goto_programt &body)
 {
   const typet void_pointer = pointer_type(empty_typet{});
-  int atomic = 0;
   for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
   {
-    if(it->is_atomic_begin())
-      ++atomic;
-    else if(it->is_atomic_end())
-      --atomic;
-    if(atomic > 0)
-      continue;
     bool through_pointer = false;
     std::vector<accesst> found = accesses(*it, through_pointer);
     // per variable: whether it is written
@@ -623,6 +1088,39 @@ void thread_modulart::check_accesses(
     goto_programt before;
     for(const auto &entry : checked)
     {
+      if(!is_global(entry.first))
+      {
+        // through a pointer to an object that is not a global variable:
+        // not tracked, so not while other threads may run
+        const symbol_exprt untracked = runtime_function(
+          "thread_modular_untracked", c_bool_type(), {}, it->source_location());
+        const symbolt &allowed = get_fresh_aux_symbol(
+          c_bool_type(),
+          id2string(function_id),
+          "access_allowed",
+          it->source_location(),
+          ID_C,
+          goto_model.symbol_table);
+        before.add(goto_programt::make_decl(
+          allowed.symbol_expr(), it->source_location()));
+        before.add(goto_programt::make_function_call(
+          code_function_callt{allowed.symbol_expr(), untracked, {}},
+          it->source_location()));
+        source_locationt property = it->source_location();
+        property.set_property_class("thread-modular");
+        property.set_comment(
+          std::string{entry.second ? "write" : "read"} +
+          " through a pointer to an object that is not a global variable "
+          "(" +
+          (entry.first == heap_target ? "on the heap" : "unknown") +
+          "), which --thread-modular does not track, while other threads "
+          "may run");
+        before.add(goto_programt::make_assertion(
+          typecast_exprt{allowed.symbol_expr(), bool_typet{}}, property));
+        before.add(goto_programt::make_dead(
+          allowed.symbol_expr(), it->source_location()));
+        continue;
+      }
       const symbolt &symbol = ns.lookup(entry.first);
       symbol_exprt variable = symbol.symbol_expr();
       variable.add_source_location() = it->source_location();
@@ -660,7 +1158,498 @@ void thread_modulart::check_accesses(
   }
 }
 
-void thread_modulart::operator()(bool modular)
+/// The mutex (a global variable) that \p argument (of
+/// pthread_mutex_lock) points to, if it is constant.
+std::optional<irep_idt> thread_modulart::mutex_of(const exprt &argument) const
+{
+  const exprt *e = &argument;
+  while(e->id() == ID_typecast)
+    e = &to_typecast_expr(*e).op();
+  if(e->id() != ID_address_of)
+    return {};
+  const exprt &object = to_address_of_expr(*e).object();
+  if(object.id() != ID_symbol)
+    return {};
+  const irep_idt &id = to_symbol_expr(object).identifier();
+  const symbolt *symbol = goto_model.symbol_table.lookup(id);
+  if(symbol == nullptr || !symbol->is_static_lifetime)
+    return {};
+  return id;
+}
+
+/// For each variable that threads share, the mutexes that the threads
+/// hold at all their accesses of it (a must-lockset analysis, with the
+/// atomic sections as atomic_mutex; context-insensitive: a function's
+/// locks on entry are those held at all its calls).
+std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
+{
+  using lockst = std::set<irep_idt>;
+  std::map<irep_idt, std::optional<lockst>> entry;
+  std::set<irep_idt> roots{starts};
+  roots.insert(address_taken.begin(), address_taken.end());
+  for(const auto &id : roots)
+    entry[id] = lockst{};
+  auto meet = [](std::optional<lockst> &into, const lockst &held)
+  {
+    if(!into.has_value())
+    {
+      into = held;
+      return true;
+    }
+    lockst result;
+    for(const auto &m : *into)
+    {
+      if(held.count(m) != 0)
+        result.insert(m);
+    }
+    const bool changed = result != *into;
+    into = std::move(result);
+    return changed;
+  };
+  std::map<irep_idt, std::optional<lockst>> result;
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    result.clear();
+    std::map<irep_idt, std::optional<lockst>> calls;
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      const auto e = entry.find(f.first);
+      if(
+        !is_program_function(f.first) || !f.second.body_available() ||
+        e == entry.end() || !e->second.has_value())
+      {
+        continue;
+      }
+      const goto_programt &body = f.second.body;
+      const bool in_thread = thread_functions.count(f.first) != 0;
+      std::map<unsigned, lockst> in;
+      std::vector<goto_programt::const_targett> work{body.instructions.begin()};
+      in[body.instructions.begin()->location_number] = *e->second;
+      while(!work.empty())
+      {
+        const auto it = work.back();
+        work.pop_back();
+        lockst held = in[it->location_number];
+        if(in_thread)
+        {
+          bool through_pointer = false;
+          for(const auto &access : accesses(*it, through_pointer))
+            meet(result[access.variable], held);
+        }
+        const irep_idt callee = called_function(*it);
+        // (the calls of the threads: other functions' run before the
+        // threads or are checked as they run)
+        if(in_thread && !callee.empty() && is_program_function(callee))
+          meet(calls[callee], held);
+        if(
+          (callee == "pthread_mutex_lock" ||
+           callee == "pthread_mutex_unlock") &&
+          it->call_arguments().size() == 1)
+        {
+          const auto m = mutex_of(it->call_arguments()[0]);
+          if(m.has_value() && callee == "pthread_mutex_lock")
+            held.insert(*m);
+          else if(m.has_value())
+            held.erase(*m);
+        }
+        else if(it->is_atomic_begin())
+          held.insert(atomic_mutex);
+        else if(it->is_atomic_end())
+          held.erase(atomic_mutex);
+        for(const auto &next : body.get_successors(it))
+        {
+          const auto found = in.find(next->location_number);
+          if(found == in.end())
+          {
+            in[next->location_number] = held;
+            work.push_back(next);
+            continue;
+          }
+          std::optional<lockst> merged{found->second};
+          if(meet(merged, held))
+          {
+            found->second = *merged;
+            work.push_back(next);
+          }
+        }
+      }
+    }
+    for(auto &call : calls)
+    {
+      if(roots.count(call.first) != 0 || !call.second.has_value())
+        continue;
+      auto &e = entry[call.first];
+      if(!e.has_value() || *e != *call.second)
+      {
+        e = call.second;
+        changed = true;
+      }
+    }
+  }
+  std::map<irep_idt, lockst> locksets;
+  for(auto &entry_of : result)
+  {
+    if(entry_of.second.has_value())
+      locksets[entry_of.first] = *entry_of.second;
+  }
+  return locksets;
+}
+
+/// The constants that the program compares the lvalues that \p matches
+/// with, or assigns them.
+static std::set<mp_integer> constants_of(
+  const goto_functionst &functions,
+  const std::function<bool(const exprt &)> &matches)
+{
+  std::set<mp_integer> result;
+  auto strip = [](const exprt &e) -> const exprt &
+  {
+    const exprt *p = &e;
+    while(p->id() == ID_typecast)
+      p = &to_typecast_expr(*p).op();
+    return *p;
+  };
+  auto is_variable = [&](const exprt &e) { return matches(strip(e)); };
+  auto add = [&](const exprt &e)
+  {
+    const exprt &c = strip(e);
+    if(c.is_constant())
+    {
+      const auto value = numeric_cast<mp_integer>(to_constant_expr(c));
+      if(value.has_value() && result.size() < 4)
+        result.insert(*value);
+    }
+  };
+  for(const auto &f : functions.function_map)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      auto visit = [&](const exprt &e)
+      {
+        if(
+          (e.id() == ID_lt || e.id() == ID_le || e.id() == ID_gt ||
+           e.id() == ID_ge || e.id() == ID_equal || e.id() == ID_notequal) &&
+          e.operands().size() == 2)
+        {
+          if(is_variable(e.operands()[0]))
+            add(e.operands()[1]);
+          else if(is_variable(e.operands()[1]))
+            add(e.operands()[0]);
+        }
+      };
+      if(instruction.is_assign() && is_variable(instruction.assign_lhs()))
+        add(instruction.assign_rhs());
+      for(const auto &op : instruction.code().operands())
+        op.visit_pre(visit);
+      if(instruction.has_condition())
+        instruction.condition().visit_pre(visit);
+    }
+  }
+  return result;
+}
+
+/// The candidate invariants of \p mutex, about the variables it protects:
+/// comparisons with their initial values, with 0, with the constants the
+/// program compares them with, and with each other.
+void thread_modulart::add_candidates(
+  const irep_idt &mutex,
+  const std::vector<irep_idt> &variables)
+{
+  auto &dest = candidates[mutex];
+  std::set<std::string> texts;
+  auto add = [&](const std::string &text, exprt condition)
+  {
+    if(!texts.insert(text).second)
+      return;
+    const irep_idt id =
+      CPROVER_PREFIX "candidate$tm" +
+      std::to_string(std::hash<std::string>{}(id2string(mutex) + ": " + text));
+    if(!goto_model.symbol_table.has_symbol(id))
+    {
+      symbolt symbol{id, bool_typet{}, ID_C};
+      symbol.base_name = id;
+      symbol.pretty_name = text;
+      symbol.is_static_lifetime = true;
+      symbol.is_lvalue = true;
+      symbol.value = exprt{ID_nondet};
+      goto_model.symbol_table.add(symbol);
+    }
+    dest.push_back(
+      {text, symbol_exprt{id, bool_typet{}}, std::move(condition)});
+  };
+  auto is_integer = [](const typet &type)
+  {
+    return type.id() == ID_signedbv || type.id() == ID_unsignedbv ||
+           type.id() == ID_c_bool || type.id() == ID_bool;
+  };
+  // the integer variables, and the integer fields of struct variables
+  struct leaft
+  {
+    exprt expr;
+    std::string name;
+    std::optional<mp_integer> initial;
+    std::function<bool(const exprt &)> matches;
+  };
+  std::vector<leaft> leaves;
+  for(const auto &id : variables)
+  {
+    const symbolt &symbol = ns.lookup(id);
+    if(is_integer(symbol.type))
+    {
+      std::optional<mp_integer> initial;
+      if(symbol.value.is_nil())
+        initial = 0;
+      else if(symbol.value.is_constant())
+        initial = numeric_cast<mp_integer>(to_constant_expr(symbol.value));
+      const irep_idt name = symbol.name;
+      leaves.push_back(
+        {symbol.symbol_expr(),
+         id2string(symbol.base_name),
+         initial,
+         [name](const exprt &e) {
+           return e.id() == ID_symbol && to_symbol_expr(e).identifier() == name;
+         }});
+      continue;
+    }
+    if(symbol.type.id() != ID_struct_tag)
+      continue;
+    const struct_typet &type = ns.follow_tag(to_struct_tag_type(symbol.type));
+    const auto &components = type.components();
+    for(std::size_t k = 0; k < components.size(); ++k)
+    {
+      const auto &component = components[k];
+      if(!is_integer(component.type()) || component.get_is_padding())
+        continue;
+      std::optional<mp_integer> initial;
+      if(symbol.value.is_nil())
+        initial = 0;
+      else if(
+        symbol.value.id() == ID_struct && k < symbol.value.operands().size() &&
+        symbol.value.operands()[k].is_constant())
+      {
+        initial = numeric_cast<mp_integer>(
+          to_constant_expr(symbol.value.operands()[k]));
+      }
+      const irep_idt field = component.get_name();
+      const typet struct_type = symbol.type;
+      leaves.push_back(
+        {member_exprt{symbol.symbol_expr(), component},
+         id2string(symbol.base_name) + "." + id2string(field),
+         initial,
+         [field, struct_type](const exprt &e)
+         {
+           return e.id() == ID_member &&
+                  to_member_expr(e).get_component_name() == field &&
+                  to_member_expr(e).struct_op().type() == struct_type;
+         }});
+    }
+  }
+  for(std::size_t i = 0; i < leaves.size(); ++i)
+  {
+    const exprt &x = leaves[i].expr;
+    const std::string &name = leaves[i].name;
+    auto compare = [&](const irep_idt &op, const mp_integer &c)
+    {
+      const std::string text = name +
+                               (op == ID_equal ? " == "
+                                : op == ID_ge  ? " >= "
+                                               : " <= ") +
+                               integer2string(c);
+      add(text, binary_relation_exprt{x, op, from_integer(c, x.type())});
+    };
+    const bool ordered =
+      x.type().id() == ID_signedbv || x.type().id() == ID_unsignedbv;
+    if(leaves[i].initial.has_value())
+    {
+      compare(ID_equal, *leaves[i].initial);
+      if(ordered)
+      {
+        compare(ID_ge, *leaves[i].initial);
+        compare(ID_le, *leaves[i].initial);
+      }
+    }
+    if(x.type().id() == ID_signedbv)
+      compare(ID_ge, 0);
+    if(ordered)
+    {
+      for(const auto &c :
+          constants_of(goto_model.goto_functions, leaves[i].matches))
+      {
+        compare(ID_ge, c);
+        compare(ID_le, c);
+      }
+    }
+    for(std::size_t j = i + 1; j < leaves.size(); ++j)
+    {
+      const exprt &y = leaves[j].expr;
+      if(y.type() != x.type())
+        continue;
+      const std::string &other = leaves[j].name;
+      add(name + " == " + other, equal_exprt{x, y});
+      if(ordered)
+      {
+        add(name + " <= " + other, binary_relation_exprt{x, ID_le, y});
+        add(name + " >= " + other, binary_relation_exprt{x, ID_ge, y});
+      }
+    }
+  }
+}
+
+/// Which mutex protects each variable that threads share (one that the
+/// threads hold at all its accesses), and its candidate invariants.
+void thread_modulart::infer_invariants()
+{
+  std::set<irep_idt> shared{thread_writes};
+  for(const auto &id : thread_reads)
+  {
+    if(other_writes.count(id) != 0)
+      shared.insert(id);
+  }
+  const auto locksets = access_locksets();
+  std::map<irep_idt, std::vector<irep_idt>> protects;
+  for(const auto &id : shared)
+  {
+    if(!is_global(id))
+      continue;
+    const auto found = locksets.find(id);
+    if(found == locksets.end() || found->second.empty())
+    {
+      log.warning() << "--thread-modular-infer: no mutex protects "
+                    << ns.lookup(id).base_name << " at all its accesses"
+                    << messaget::eom;
+      continue;
+    }
+    // (a mutex rather than the atomic sections)
+    irep_idt mutex = *found->second.begin();
+    for(const auto &m : found->second)
+    {
+      if(m != atomic_mutex)
+        mutex = m;
+    }
+    protected_by[id] = mutex;
+    protects[mutex].push_back(id);
+    log.status() << "--thread-modular-infer: "
+                 << (mutex == atomic_mutex
+                       ? std::string{"the atomic sections"}
+                       : id2string(ns.lookup(mutex).base_name))
+                 << " protect" << (mutex == atomic_mutex ? "" : "s") << " "
+                 << ns.lookup(id).base_name << messaget::eom;
+  }
+  if(
+    protects.count(atomic_mutex) != 0 &&
+    !goto_model.symbol_table.has_symbol(atomic_mutex))
+  {
+    atomic_used = true;
+    symbolt symbol{atomic_mutex, signed_char_type(), ID_C};
+    symbol.base_name = atomic_mutex;
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    goto_model.symbol_table.add(symbol);
+  }
+  for(const auto &entry : protects)
+    add_candidates(entry.first, entry.second);
+}
+
+/// The assertions of the candidates of \p mutex.
+void thread_modulart::assert_candidates(
+  const irep_idt &mutex,
+  const source_locationt &location,
+  goto_programt &dest) const
+{
+  const auto found = candidates.find(mutex);
+  if(found == candidates.end())
+    return;
+  for(const auto &candidate : found->second)
+  {
+    source_locationt property = location;
+    property.set_property_class("candidate");
+    property.set_comment("candidate invariant: " + candidate.text);
+    dest.add(goto_programt::make_assertion(
+      or_exprt{not_exprt{candidate.on}, candidate.condition}, property));
+  }
+}
+
+/// The lock invariants inferred, declared at the start of main: of each
+/// mutex, the conjunction of its candidates (each guarded by its
+/// variable, which Houdini decides).
+void thread_modulart::declare_invariants()
+{
+  auto main = goto_model.goto_functions.function_map.find("main");
+  if(
+    main == goto_model.goto_functions.function_map.end() ||
+    !main->second.body_available() || protected_by.empty())
+  {
+    return;
+  }
+  goto_programt &body = main->second.body;
+  const source_locationt location = body.instructions.front().source_location();
+  const typet void_pointer = pointer_type(empty_typet{});
+  const code_typet inv_type{{}, c_bool_type()};
+  std::map<irep_idt, symbol_exprt> functions;
+  for(const auto &entry : candidates)
+  {
+    const irep_idt &mutex = entry.first;
+    const std::string name = mutex == atomic_mutex
+                               ? std::string{"atomic"}
+                               : id2string(ns.lookup(mutex).base_name);
+    const irep_idt id = CPROVER_PREFIX "thread_modular_invariant$" + name;
+    exprt::operandst conjuncts;
+    for(const auto &candidate : entry.second)
+      conjuncts.push_back(
+        or_exprt{not_exprt{candidate.on}, candidate.condition});
+    symbolt symbol{id, inv_type, ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.location = location;
+    goto_model.symbol_table.insert(symbol);
+    goto_functiont &function = goto_model.goto_functions.function_map[id];
+    function.body.clear();
+    function.body.add(goto_programt::make_set_return_value(
+      typecast_exprt{conjunction(conjuncts), c_bool_type()}, location));
+    function.body.add(goto_programt::make_end_function(location));
+    function.set_parameter_identifiers(inv_type);
+    function.body.update();
+    symbol_exprt function_expr{id, inv_type};
+    function_expr.add_source_location() = location;
+    functions.emplace(mutex, function_expr);
+  }
+  const symbol_exprt declare = runtime_function(
+    "lock_invariant",
+    empty_typet{},
+    {code_typet::parametert{void_pointer},
+     code_typet::parametert{pointer_type(inv_type)},
+     code_typet::parametert{void_pointer},
+     code_typet::parametert{size_type()}},
+    location);
+  goto_programt declarations;
+  std::set<irep_idt> declared;
+  for(const auto &entry : protected_by)
+  {
+    symbol_exprt mutex = ns.lookup(entry.second).symbol_expr();
+    mutex.add_source_location() = location;
+    symbol_exprt variable = ns.lookup(entry.first).symbol_expr();
+    variable.add_source_location() = location;
+    const auto size = size_of_expr(variable.type(), ns);
+    if(!size.has_value())
+      continue;
+    declarations.add(goto_programt::make_function_call(
+      code_function_callt{
+        declare,
+        {typecast_exprt{address_of_exprt{mutex}, void_pointer},
+         address_of_exprt{functions.at(entry.second)},
+         typecast_exprt{address_of_exprt{variable}, void_pointer},
+         typecast_exprt::conditional_cast(*size, size_type())}},
+      location));
+    if(declared.insert(entry.second).second)
+      assert_candidates(entry.second, location, declarations);
+  }
+  body.insert_before_swap(body.instructions.begin(), declarations);
+}
+
+void thread_modulart::operator()(bool modular, bool infer)
 {
   bool invariants = false;
   for(const auto &f : goto_model.goto_functions.function_map)
@@ -673,18 +1662,18 @@ void thread_modulart::operator()(bool modular)
   }
   if(!invariants && !modular)
     return;
+  goto_model.goto_functions.update();
   if(modular)
   {
     find_thread_functions();
+    compute_points_to();
     find_thread_accesses();
-    if(writes_through_pointers)
-    {
-      log.warning() << "--thread-modular: the threads write through "
-                       "pointers, which is not checked: only the accesses of "
-                       "global variables are"
-                    << messaget::eom;
-    }
+    find_private_variables();
+    if(infer)
+      infer_invariants();
   }
+  if(infer)
+    declare_invariants();
   for(auto &f : goto_model.goto_functions.function_map)
   {
     if(!is_program_function(f.first) || !f.second.body_available())
@@ -695,7 +1684,7 @@ void thread_modulart::operator()(bool modular)
     if(invariants || modular)
       hook_locks(f.first, body, modular);
     if(modular)
-      fork_threads(body);
+      fork_threads(f.first, body);
     body.update();
   }
 }
@@ -704,7 +1693,8 @@ void thread_modulart::operator()(bool modular)
 void thread_modular(
   goto_modelt &goto_model,
   bool modular,
+  bool infer,
   message_handlert &message_handler)
 {
-  thread_modulart{goto_model, message_handler}(modular);
+  thread_modulart{goto_model, message_handler}(modular || infer, infer);
 }

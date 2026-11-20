@@ -34,9 +34,17 @@ class message_handlert;
 /// values (that satisfy the invariants).
 /// Must run before the library is linked (link_to_library), whose
 /// functions it calls.
+/// With \p infer (which implies \p modular), the mutex that protects each
+/// global variable that threads share is the one held at all its accesses
+/// (a lockset analysis; the atomic sections count as a mutex), and its
+/// lock invariant is declared at the start of main, as the conjunction of
+/// candidates (comparisons of the variables with their initial values,
+/// with constants and with each other), which Houdini (--houdini)
+/// decides.
 void thread_modular(
   goto_modelt &goto_model,
   bool modular,
+  bool infer,
   message_handlert &message_handler);
 
 #endif // CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_H

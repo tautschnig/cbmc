@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular: only the thread of worker accesses steps$
+^--thread-modular-infer: m protects counter$
+^\[worker\.candidate\.\d+\] line 26 candidate invariant: counter\.count <= counter\.limit: SUCCESS$
+^\[main\.assertion\.1\] line 37 assertion counter\.count <= 3: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A struct that a function changes through a pointer: the candidates of its
+fields include their relations; a variable that only one thread accesses
+is its own.

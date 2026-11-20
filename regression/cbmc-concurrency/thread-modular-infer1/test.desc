@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: m protects balance$
+^Houdini: 1 of 7 candidate invariants kept$
+^\[deposit\.candidate\.\d+\] line 12 candidate invariant: balance >= 0: SUCCESS$
+^\[main\.assertion\.1\] line 32 assertion balance >= 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Without annotations: the mutex held at all accesses of balance protects
+it, and Houdini keeps the candidate invariant balance >= 0 (balance <= 1000
+is not one: a deposit may exceed it).
