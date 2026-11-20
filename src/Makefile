@@ -2,6 +2,7 @@ DIRS = analyses \
        ansi-c \
        assembler \
        big-int \
+       bound-analysis \
        cbmc \
        cpp \
        cprover \
@@ -31,7 +32,8 @@ DIRS = analyses \
        xmllang \
        # Empty last line
 
-all: cbmc.dir \
+all: bound-analysis.dir \
+     cbmc.dir \
      cprover.dir \
      crangler.dir \
      goto-analyzer.dir \

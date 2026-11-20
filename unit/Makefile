@@ -54,6 +54,7 @@ SRC += analyses/ai/ai.cpp \
        ansi-c/type2name.cpp \
        ansi-c/c_typecheck_base.cpp \
        big-int/big-int.cpp \
+       bound-analysis/bound_expr.cpp \
        compound_block_locations.cpp \
        empty_namespace_test.cpp \
        get_goto_model_from_c_test.cpp \
@@ -291,6 +292,7 @@ CPROVER_LIBS =../src/ansi-c/ansi-c$(LIBEXT) \
               ../src/json/json$(LIBEXT) \
               ../src/json-symtab-language/json-symtab-language$(LIBEXT) \
               ../src/linking/linking$(LIBEXT) \
+              ../src/bound-analysis/bound-analysis$(LIBEXT) \
               ../src/util/util$(LIBEXT) \
               ../src/big-int/big-int$(LIBEXT) \
               ../src/goto-checker/goto-checker$(LIBEXT) \

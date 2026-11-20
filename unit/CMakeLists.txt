@@ -84,6 +84,7 @@ target_link_libraries(
         unit
         testing-utils
         ansi-c
+        bound-analysis
         solvers
         goto-cc-lib
         goto-checker

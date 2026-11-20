@@ -231,6 +231,7 @@ cprover_default_properties(
     ansi-c
     assembler
     big-int
+    bound-analysis
     cbmc
     cbmc-lib
     cpp
