@@ -276,7 +276,20 @@ void loop_candidatest::add(
     }
   }
   if(candidates.empty())
+  {
+    // The loop gets the invariant true, as when Houdini drops all its
+    // candidates: DFCC replaces it by its step, with the write set it
+    // infers, rather than leaving it to the unwinding.
+    const bool has_invariant =
+      latch->condition().find(ID_C_spec_loop_invariant).is_not_nil();
+    if(!has_invariant)
+    {
+      exprt invariant{irep_idt{}};
+      invariant.add_to_operands(true_exprt{});
+      latch->condition_nonconst().add(ID_C_spec_loop_invariant).swap(invariant);
+    }
     return;
+  }
 
   exprt invariant{irep_idt{}};
   const std::string loop_name =

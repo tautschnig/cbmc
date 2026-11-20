@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[check\.assertion\.1\] line 20 assertion flag: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+unwinding assertion loop \d+: FAILURE
+^warning: ignoring
+--
+A loop for which --loop-invariant-candidates has no candidate (the thread's
+loop names no variable) has the invariant true: DFCC replaces it by its
+step, as when Houdini drops all its candidates, and the result holds for
+all unwindings.
