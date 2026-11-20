@@ -1378,9 +1378,13 @@ so this needs the Go front-end to emit the same hooks).
    and Houdini keeps 3 of 247 candidates, dropping also the lock
    invariant `a != b` that proves the task without loop contracts, as
    the loop step havocs `a`, `b` and `c` (the loop's write set) before
-   the lock. Next: the loop's havoc of protected objects must keep their
-   lock invariants (the step assumes them when the thread does not hold
-   the mutex), and the write set of the runtime's pointer parameters. Still to do: candidates from relations in
+   the lock. Both addressed in the commit after: the loops get the
+   lock invariants of the mutexes not held at their heads as (candidate)
+   clauses of their invariants, and the runtime writes no ghost state
+   through pointers. Houdini still drops `a != b` on that task, for a
+   reason not found yet (to look at with a trace of the first round's
+   failing property: main's loop that starts threads, whose write set
+   includes what the started thread writes, is the suspect). Still to do: candidates from relations in
    branch conditions beyond constants (`triangular`, `stateful`, `sync01`
    need relational or disjunctive ones).
 5. Lock-free algorithms, VCC-style (Cohen et al., TPHOLs 2009, CAV 2010):
