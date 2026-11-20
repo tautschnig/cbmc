@@ -78,6 +78,7 @@ SRC = accelerate/accelerate.cpp \
       insert_final_assert_false.cpp \
       interrupt.cpp \
       k_induction.cpp \
+      loop_invariant_candidates.cpp \
       loop_utils.cpp \
       mmio.cpp \
       model_argc_argv.cpp \

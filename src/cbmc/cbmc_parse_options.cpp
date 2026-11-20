@@ -56,6 +56,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-instrument/contracts/dynamic-frames/dfcc_is_cprover_symbol.h>
 #include <goto-instrument/cover.h>
 #include <goto-instrument/full_slicer.h>
+#include <goto-instrument/loop_invariant_candidates.h>
 #include <goto-instrument/nondet_static.h>
 #include <goto-instrument/reachability_slicer.h>
 #include <goto-instrument/thread_modular.h>
@@ -301,12 +302,27 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
   // CBMC's contracts (DFCC), as goto-instrument's --dfcc, for programs
   // that goto-instrument cannot read, such as Go programs. Without --dfcc,
   // the harness is the program (for Go: go::$main).
+  // --loop-invariant-candidates: the loop contracts are candidates that
+  // Houdini decides (loop_invariant_candidates.h)
+  const bool loop_candidates = cmdline.isset("loop-invariant-candidates");
   if(
     cmdline.isset(FLAG_DFCC) || cmdline.isset(FLAG_ENFORCE_CONTRACT) ||
-    cmdline.isset(FLAG_REPLACE_CALL) || cmdline.isset(FLAG_LOOP_CONTRACTS))
+    cmdline.isset(FLAG_REPLACE_CALL) || cmdline.isset(FLAG_LOOP_CONTRACTS) ||
+    loop_candidates)
   {
-    options.set_option(FLAG_LOOP_CONTRACTS, cmdline.isset(FLAG_LOOP_CONTRACTS));
-    options.set_option(FLAG_DFCC, cmdline.get_value(FLAG_DFCC));
+    options.set_option(
+      FLAG_LOOP_CONTRACTS,
+      cmdline.isset(FLAG_LOOP_CONTRACTS) || loop_candidates);
+    options.set_option(
+      FLAG_DFCC,
+      cmdline.isset(FLAG_DFCC) || !loop_candidates
+        ? cmdline.get_value(FLAG_DFCC)
+        : config.main.value_or("main"));
+    if(loop_candidates)
+    {
+      options.set_option("loop-invariant-candidates", true);
+      options.set_option("houdini", true);
+    }
     options.set_option(
       FLAG_ENFORCE_CONTRACT, cmdline.get_values(FLAG_ENFORCE_CONTRACT));
     options.set_option(
@@ -1315,8 +1331,12 @@ bool cbmc_parse_optionst::process_goto_program(
       goto_model, log.get_message_handler(), cprover_c_library_factory);
   }
 
+  if(options.get_bool_option("loop-invariant-candidates"))
+    add_loop_invariant_candidates(goto_model, log.get_message_handler());
   if(options.is_set(FLAG_DFCC) && apply_contracts(goto_model, options, log))
     return true;
+  if(options.get_bool_option("loop-invariant-candidates"))
+    label_loop_invariant_candidates(goto_model);
 
   // Common removal of types and complex constructs
   if(::process_goto_program(goto_model, options, log))
@@ -1565,6 +1585,12 @@ void cbmc_parse_optionst::help()
     " arbitrary values that satisfy inv; while threads run, each access of a"
     " global variable that threads write must be protected by a lock"
     " invariant whose mutex the thread holds\n"
+    " {y--loop-invariant-candidates} \t give each loop without an invariant"
+    " candidate invariants (comparisons of its integer variables with each"
+    " other, with its constants and with their values on entry; its"
+    " pointers stay in their objects), of which Houdini keeps those that"
+    " are inductive together (DFCC's loop contracts, harness {ymain} unless"
+    " {y--dfcc} is given)\n"
     " {y--thread-modular-infer} \t {y--thread-modular} with the lock"
     " invariants inferred: each shared global variable is protected by the"
     " mutex held at all its accesses, with the candidate invariants that hold"

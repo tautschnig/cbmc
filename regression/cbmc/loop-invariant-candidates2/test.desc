@@ -1,0 +1,14 @@
+CORE
+main.c
+--pointer-check --no-malloc-may-fail --no-standard-checks --loop-invariant-candidates
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.candidate\.\d+\] line 13 candidate invariant: main\.1: __CPROVER_POINTER_OBJECT\(i\) == __CPROVER_POINTER_OBJECT\(end\): SUCCESS$
+^\[main\.candidate\.\d+\] line 13 candidate invariant: main\.1: __CPROVER_POINTER_OFFSET\(i\) <= __CPROVER_POINTER_OFFSET\(end\): SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+\[main\.pointer_dereference\.\d+\] .*: FAILURE$
+--
+A loop over a pointer (goto-synthesizer's loop_contracts_synthesis_08): the
+candidates of pointers (same object, order of offsets) prove the accesses.

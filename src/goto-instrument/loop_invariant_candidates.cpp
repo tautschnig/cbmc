@@ -1,0 +1,447 @@
+/*******************************************************************\
+
+Module: Candidate loop invariants for Houdini
+
+Author: Kiro
+
+\*******************************************************************/
+
+/// \file
+/// Candidate loop invariants for Houdini (see loop_invariant_candidates.h).
+
+#include "loop_invariant_candidates.h"
+
+#include <util/arith_tools.h>
+#include <util/c_types.h>
+#include <util/cprover_prefix.h>
+#include <util/message.h>
+#include <util/mp_arith.h>
+#include <util/pointer_expr.h>
+#include <util/pointer_predicates.h>
+#include <util/prefix.h>
+#include <util/std_expr.h>
+
+#include <goto-programs/goto_model.h>
+
+#include <ansi-c/c_expr.h>
+#include <langapi/language_util.h>
+
+#include <algorithm>
+#include <map>
+#include <set>
+
+/// The prefix of the names of the candidates' variables (that of
+/// houdini_symex_checkert::candidate_symbol_prefix) and of their
+/// properties' descriptions.
+static const char candidate_prefix[] = CPROVER_PREFIX "candidate$loop";
+static const char property_prefix[] = "candidate invariant: ";
+
+static bool is_integer(const typet &type)
+{
+  return type.id() == ID_signedbv || type.id() == ID_unsignedbv;
+}
+
+/// Whether \p function_id is a function of the program (not of the
+/// library or of CPROVER).
+static bool
+is_program_function(const goto_modelt &goto_model, const irep_idt &function_id)
+{
+  if(has_prefix(id2string(function_id), CPROVER_PREFIX))
+    return false;
+  const symbolt *symbol = goto_model.symbol_table.lookup(function_id);
+  return symbol != nullptr &&
+         !has_prefix(id2string(symbol->location.get_file()), "<builtin");
+}
+
+/// The root variable of an lvalue (none under a dereference).
+static const symbol_exprt *root_of(const exprt &lvalue)
+{
+  const exprt *e = &lvalue;
+  while(e->id() == ID_member || e->id() == ID_index || e->id() == ID_typecast)
+    e = &e->operands().front();
+  return e->id() == ID_symbol ? &to_symbol_expr(*e) : nullptr;
+}
+
+namespace
+{
+class loop_candidatest
+{
+public:
+  loop_candidatest(goto_modelt &goto_model, message_handlert &message_handler)
+    : goto_model(goto_model), ns(goto_model.symbol_table), log(message_handler)
+  {
+  }
+
+  void operator()();
+
+private:
+  goto_modelt &goto_model;
+  const namespacet ns;
+  messaget log;
+  std::size_t total = 0;
+
+  void add(
+    const irep_idt &function_id,
+    goto_programt &body,
+    goto_programt::targett head,
+    goto_programt::targett latch,
+    std::size_t loop_number);
+};
+
+void loop_candidatest::add(
+  const irep_idt &function_id,
+  goto_programt &body,
+  goto_programt::targett head,
+  goto_programt::targett latch,
+  std::size_t loop_number)
+{
+  // the variables in scope at the head (declared before it, not in the
+  // loop), and those of the loop
+  std::set<irep_idt> declared_before, declared_in_loop;
+  bool in_loop = false;
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    if(it == head)
+      in_loop = true;
+    if(it->is_decl())
+    {
+      (in_loop ? declared_in_loop : declared_before)
+        .insert(it->decl_symbol().identifier());
+    }
+    if(it == latch)
+      break;
+  }
+  auto in_scope = [&](const symbol_exprt &symbol)
+  {
+    const irep_idt &id = symbol.identifier();
+    if(has_prefix(id2string(id), CPROVER_PREFIX))
+      return false;
+    if(declared_in_loop.count(id) != 0)
+      return false;
+    const symbolt *s = goto_model.symbol_table.lookup(id);
+    if(s == nullptr || s->is_type || s->type.id() == ID_code)
+      return false;
+    // (no temporaries of the front-end or of other passes)
+    if(id2string(s->base_name).find('$') != std::string::npos)
+      return false;
+    return s->is_static_lifetime || s->is_parameter ||
+           declared_before.count(id) != 0;
+  };
+
+  std::map<irep_idt, symbol_exprt> assigned, used;
+  std::set<mp_integer> constants{0};
+  auto add_constants = [&](const exprt &expr)
+  {
+    expr.visit_pre(
+      [&](const exprt &e)
+      {
+        if(e.is_constant() && is_integer(e.type()) && constants.size() < 6)
+        {
+          const auto value = numeric_cast<mp_integer>(to_constant_expr(e));
+          if(value.has_value())
+            constants.insert(*value);
+        }
+      });
+  };
+  auto add_used = [&](const exprt &expr)
+  {
+    expr.visit_pre(
+      [&](const exprt &e)
+      {
+        if(
+          e.id() == ID_symbol &&
+          (is_integer(e.type()) || e.type().id() == ID_pointer) &&
+          in_scope(to_symbol_expr(e)))
+        {
+          used.emplace(to_symbol_expr(e).identifier(), to_symbol_expr(e));
+        }
+      });
+  };
+  for(auto it = head;; ++it)
+  {
+    if(
+      it->is_assign() ||
+      (it->is_function_call() && it->call_lhs().is_not_nil()))
+    {
+      const exprt &lhs = it->is_assign() ? it->assign_lhs() : it->call_lhs();
+      const symbol_exprt *root = root_of(lhs);
+      if(root != nullptr && lhs.id() == ID_symbol && in_scope(*root))
+        assigned.emplace(root->identifier(), *root);
+      if(lhs.id() != ID_symbol)
+        add_used(lhs);
+    }
+    if(it->is_assign())
+    {
+      add_constants(it->assign_rhs());
+      add_used(it->assign_rhs());
+    }
+    if(it->is_function_call())
+    {
+      for(const auto &arg : it->call_arguments())
+        add_used(arg);
+    }
+    if(it->has_condition())
+    {
+      add_constants(it->condition());
+      add_used(it->condition());
+    }
+    if(it == latch)
+      break;
+  }
+
+  std::vector<symbol_exprt> integers, pointers;
+  std::set<irep_idt> seen;
+  for(const auto &map : {assigned, used})
+  {
+    for(const auto &entry : map)
+    {
+      if(!seen.insert(entry.first).second)
+        continue;
+      if(is_integer(entry.second.type()) && integers.size() < 10)
+        integers.push_back(entry.second);
+      else if(entry.second.type().id() == ID_pointer && pointers.size() < 4)
+        pointers.push_back(entry.second);
+    }
+  }
+
+  // a comparison of integers (of a common type if theirs differ)
+  auto compare = [](exprt a, const irep_idt &relation, exprt b) -> exprt
+  {
+    if(a.type() != b.type())
+    {
+      const std::size_t width = std::max(
+        to_bitvector_type(a.type()).get_width(),
+        to_bitvector_type(b.type()).get_width());
+      const signedbv_typet common{width + 1};
+      a = typecast_exprt{a, common};
+      b = typecast_exprt{b, common};
+    }
+    return binary_relation_exprt{std::move(a), relation, std::move(b)};
+  };
+  const std::vector<irep_idt> orders{ID_le, ID_ge, ID_lt, ID_gt};
+  std::vector<exprt> candidates;
+  for(std::size_t i = 0; i < integers.size(); ++i)
+  {
+    const symbol_exprt &v = integers[i];
+    for(const auto &c : constants)
+    {
+      const constant_exprt value = from_integer(c, v.type());
+      if(numeric_cast<mp_integer>(value) != c)
+        continue; // (not representable)
+      candidates.push_back(binary_relation_exprt{v, ID_ge, value});
+      candidates.push_back(binary_relation_exprt{v, ID_le, value});
+    }
+    for(std::size_t j = i + 1; j < integers.size(); ++j)
+    {
+      for(const irep_idt &relation : orders)
+        candidates.push_back(compare(v, relation, integers[j]));
+    }
+    if(assigned.count(v.identifier()) != 0)
+    {
+      const history_exprt entry{v, ID_loop_entry};
+      candidates.push_back(binary_relation_exprt{v, ID_ge, entry});
+      candidates.push_back(binary_relation_exprt{v, ID_le, entry});
+    }
+    // bounds of indices
+    for(const auto &p : pointers)
+    {
+      const object_size_exprt size{p, size_type()};
+      candidates.push_back(compare(v, ID_lt, size));
+      candidates.push_back(compare(v, ID_le, size));
+    }
+  }
+  for(std::size_t i = 0; i < pointers.size(); ++i)
+  {
+    const symbol_exprt &p = pointers[i];
+    const pointer_offset_exprt offset{p, signed_size_type()};
+    const object_size_exprt size{p, size_type()};
+    candidates.push_back(
+      binary_relation_exprt{offset, ID_ge, from_integer(0, offset.type())});
+    candidates.push_back(compare(offset, ID_le, size));
+    candidates.push_back(compare(offset, ID_lt, size));
+    if(assigned.count(p.identifier()) != 0)
+    {
+      const history_exprt entry{p, ID_loop_entry};
+      candidates.push_back(same_object(p, entry));
+      candidates.push_back(binary_relation_exprt{
+        offset, ID_ge, pointer_offset_exprt{entry, signed_size_type()}});
+    }
+    for(std::size_t j = i + 1; j < pointers.size(); ++j)
+    {
+      const symbol_exprt &q = pointers[j];
+      candidates.push_back(same_object(p, q));
+      const pointer_offset_exprt other{q, signed_size_type()};
+      for(const irep_idt &relation : orders)
+        candidates.push_back(binary_relation_exprt{offset, relation, other});
+    }
+  }
+  if(candidates.empty())
+    return;
+
+  exprt invariant{irep_idt{}};
+  const std::string loop_name =
+    id2string(function_id) + "." + std::to_string(loop_number);
+  for(const auto &candidate : candidates)
+  {
+    const std::string text =
+      loop_name + ": " + from_expr(ns, function_id, candidate);
+    const irep_idt id =
+      candidate_prefix + std::to_string(std::hash<std::string>{}(text));
+    if(!goto_model.symbol_table.has_symbol(id))
+    {
+      symbolt symbol{id, bool_typet{}, ID_C};
+      symbol.base_name = id;
+      symbol.pretty_name = text;
+      symbol.is_static_lifetime = true;
+      symbol.is_lvalue = true;
+      symbol.value = exprt{ID_nondet};
+      goto_model.symbol_table.add(symbol);
+    }
+    invariant.add_to_operands(
+      or_exprt{not_exprt{symbol_exprt{id, bool_typet{}}}, candidate});
+  }
+  total += candidates.size();
+  latch->condition_nonconst().add(ID_C_spec_loop_invariant).swap(invariant);
+}
+
+void loop_candidatest::operator()()
+{
+  for(auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!f.second.body_available() || !is_program_function(goto_model, f.first))
+      continue;
+    goto_programt &body = f.second.body;
+    std::size_t loop_number = 0;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(!it->is_backwards_goto())
+        continue;
+      ++loop_number;
+      if(it->condition().find(ID_C_spec_loop_invariant).is_not_nil())
+        continue;
+      add(f.first, body, it->get_target(), it, loop_number);
+    }
+  }
+  log.status() << "Loop invariant candidates: " << total << messaget::eom;
+}
+
+/// The candidate's text of \p conjunct (`!on || c`), or empty.
+std::string candidate_of(const namespacet &ns, const exprt &conjunct)
+{
+  if(conjunct.id() != ID_or || conjunct.operands().size() != 2)
+    return {};
+  const exprt &guard = conjunct.operands()[0];
+  if(guard.id() != ID_not || to_not_expr(guard).op().id() != ID_symbol)
+    return {};
+  const irep_idt &id = to_symbol_expr(to_not_expr(guard).op()).identifier();
+  if(!has_prefix(id2string(id), candidate_prefix))
+    return {};
+  return id2string(ns.lookup(id).pretty_name);
+}
+} // namespace
+
+void add_loop_invariant_candidates(
+  goto_modelt &goto_model,
+  message_handlert &message_handler)
+{
+  loop_candidatest{goto_model, message_handler}();
+}
+
+void label_loop_invariant_candidates(goto_modelt &goto_model)
+{
+  const namespacet ns{goto_model.symbol_table};
+  for(auto &f : goto_model.goto_functions.function_map)
+  {
+    goto_programt &body = f.second.body;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(!it->is_assert())
+        continue;
+      const irep_idt property_class =
+        it->source_location().get_property_class();
+      if(
+        property_class != "loop_invariant_base" &&
+        property_class != "loop_invariant_step")
+      {
+        continue;
+      }
+      exprt::operandst conjuncts;
+      if(
+        property_class == "loop_invariant_base" &&
+        it->condition().id() == ID_symbol)
+      {
+        // assert(init) of `init := invariant` on entry: the candidates'
+        // values there, in variables of their own
+        const irep_idt init = to_symbol_expr(it->condition()).identifier();
+        for(auto def = body.instructions.begin(); def != it; ++def)
+        {
+          if(
+            !def->is_assign() || def->assign_lhs().id() != ID_symbol ||
+            to_symbol_expr(def->assign_lhs()).identifier() != init)
+          {
+            continue;
+          }
+          const exprt value = def->assign_rhs();
+          exprt::operandst parts;
+          if(value.id() == ID_and)
+            parts = value.operands();
+          else
+            parts.push_back(value);
+          goto_programt saves;
+          for(const auto &part : parts)
+          {
+            if(candidate_of(ns, part).empty())
+              continue;
+            symbolt saved{
+              id2string(init) + "$candidate" + std::to_string(conjuncts.size()),
+              bool_typet{},
+              ID_C};
+            saved.base_name = saved.name;
+            saved.is_static_lifetime = true;
+            saved.is_lvalue = true;
+            goto_model.symbol_table.insert(saved);
+            saves.add(goto_programt::make_assignment(
+              saved.symbol_expr(), part, def->source_location()));
+            // (asserted as the candidate's conjunct)
+            conjuncts.push_back(
+              or_exprt{part.operands()[0], saved.symbol_expr()});
+          }
+          body.insert_before_swap(def, saves);
+          break;
+        }
+        if(conjuncts.empty())
+          continue;
+      }
+      else if(it->condition().id() == ID_and)
+        conjuncts = it->condition().operands();
+      else
+        conjuncts.push_back(it->condition());
+      exprt::operandst others;
+      goto_programt split;
+      for(const auto &conjunct : conjuncts)
+      {
+        const std::string text = candidate_of(ns, conjunct);
+        if(text.empty())
+        {
+          others.push_back(conjunct);
+          continue;
+        }
+        source_locationt location = it->source_location();
+        location.set_property_class("candidate");
+        location.set_comment(property_prefix + text);
+        split.add(goto_programt::make_assertion(conjunct, location));
+      }
+      if(split.instructions.empty())
+        continue;
+      // (the base case's assertion of all of the invariant stays)
+      if(property_class == "loop_invariant_step")
+        it->condition_nonconst() = conjunction(others);
+      const std::size_t n = split.instructions.size();
+      body.insert_before_swap(it, split);
+      std::advance(it, n);
+    }
+    body.update();
+  }
+}
