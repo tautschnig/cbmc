@@ -1211,6 +1211,97 @@ guards of the threads' code (H1's generator, shared); validation of
 modular counterexamples by a whole-program run restricted to the trace's
 interleaving; then the comparison with whole-program BMC again.
 
+**D.4, the findings acted on** (`c5cbdef809`). A closer look at the 29
+false alarms changed the order: only one task (`singleton_with-uninit-
+problems`) had an access through a heap pointer; most were lock-free
+reads (a value read without the mutex, then compare-and-swap) and
+monotonic counters. So, instead of heap owners first: a read of a
+protected object without its mutex is allowed and sees an arbitrary
+value (one that satisfies the invariant for the atomic sections, whose
+changes are whole); the protecting mutex is the one held at all
+*writes*; and each inferred integer variable or field gets the two-state
+candidates "never decreases" and "never increases" (as Go's
+`cprover.AtomicInvariant`), asserted at each write while threads run and
+assumed by each havoc (after Lock, a read without the mutex, a join),
+from the value the thread saw last. Result: 5 more tasks proved
+(`01b_inc`, `09_fmaxsym-zero`, `11_fmaxsymopt-zero`, 7 properties); the
+26 remaining unreach-call false alarms are 14 with unprotected accesses
+(lock-free algorithms such as `butterfly`, stacks whose memory is
+handed out by index, a variable initialised under one mutex and then
+protected by another, read-write locks, which are not hooked yet) and 12
+with invariants that the candidates cannot express. The one task with
+accesses through heap pointers also has unprotected ones, so heap owners
+wait.
+
+Validation of counterexamples, as a portfolio: modular first; a SUCCESS
+is the verdict (a proof up to the unwinding of the threads' own loops),
+a FAILURE is decided by the whole-program run. On the 76 unreach-call
+tasks: 30 correct proofs instead of the whole program's 21, the same 8
+wrong (the `fib_unsafe-*` unwinding) and 1 false alarm, and less time
+in total (4006 s instead of 4448 s); no-overflow 26 instead of 23,
+memory safety 8 instead of 5. Restricting the whole-program run to the
+modular trace's interleaving would make the confirmation cheaper; not
+done.
+
+**H1** (`510fd02275`). `--loop-invariant-candidates`: each loop without
+an invariant gets a DFCC loop contract of candidates (comparisons of its
+integer variables with each other, of a common type, with 0 and its
+constants, with their values on entry; bounds of indices by object
+sizes; for pointers: offsets within the object, the object on entry,
+the same object and the order of offsets as other pointers); after DFCC
+the assertions of the base case and the step are split per candidate,
+and Houdini decides. On goto-synthesizer's tests: 11 of 13 as expected
+(goto-synthesizer: 13; `array_uf` and `loop_contracts_synthesis_05`
+need array invariants and assigns clauses), at about the same time
+(0.2 to 0.6 s each). On SV-COMP's 626 tasks without threads, as proofs
+for all loop iterations, the candidates prove almost nothing: 1
+unreach-call task, 4 memory-safety and 1 no-overflow, against BMC's
+bounded 250, 35 and 111 (BMC's results at unwinding 6 are not proofs:
+42, 10 and 6 of them are wrong). The array tasks need quantified
+invariants (`forall i < k: a[i] == ...`) and the overflow tasks bounds
+relative to loop counters, which the templates do not have. The
+comparison says where H1 helps: loops over buffers and pointers
+(goto-synthesizer's domain), not array algorithms. Using Houdini as
+goto-synthesizer's first stage (its CEGIS then only adds what Houdini
+cannot) is the obvious next step; not done.
+
+**H2** (`084556b1ee`). `--function-contract-candidates`: likely
+contracts, decided by Houdini over the bounded executions of the whole
+program (preconditions asserted at the calls, postconditions at the
+returns). DFCC's enforce and replace check one function per run, so the
+mutual (modular) Houdini over all functions in one formula needs a
+change in DFCC (several functions enforced in one harness), or a loop
+of runs with `--enforce-contract` and `--replace-call-with-contract`
+per function; neither is done. The likely contracts print as
+`candidate invariant: f requires c` / `f ensures c`.
+
+**H3** (k-induction with the kept candidates). Not done. H1 is
+1-induction (DFCC's base case and step); k > 1 needs a DFCC step case of
+k iterations (or goto-instrument's `--k-induction` with the candidates
+assumed at each of the k steps).
+
+**H5** (assumption analysis). Not done, with a finding. An
+implementation that checked, after Houdini, whether the kept
+candidates' assumptions leave any execution (and which properties they
+make unreachable) gave answers that contradict direct reachability
+tests: on `thread-modular-infer1` it reported that `balance >= 0`
+excludes all executions, while an `assert(0)` at the end of `main` fails
+under the same kept candidate. Symex adds each assertion's condition to
+the guard of what follows, and slices the equation by the properties,
+so "the formula with the kept candidates is unsatisfiable" is not "no
+execution": the check must be a goal of its own (a reachability
+property at the point, as `--cover` does), added before symex. It was
+reverted rather than kept as a report that can mislead.
+
+**The broad evaluation, so far.** SV-COMP's 176 thread tasks (modular,
+and modular then whole program), its 626 tasks without threads (H1),
+goto-synthesizer's tests (H1), the Go suite and the race oracle (D.2).
+Not yet: real C code with threads (the next candidates are small
+servers and libraries with pthreads and mutex-protected state, where
+the lockset inference matters most), the Go benchmarks with H1 and H2,
+and Go programs through the C-level pass (Go's runtime is not pthreads,
+so this needs the Go front-end to emit the same hooks).
+
 ## C. Order
 
 Tracks A and B are independent. In B, B1.0 and B1.1 come first; B2.0
