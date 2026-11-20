@@ -1,0 +1,11 @@
+CORE
+main.c
+--counter steps --sizes 1-5 --no-inputs
+^EXIT=0$
+^SIGNAL=0$
+^n=5: max steps = 31 \(unwind 7, .*\)$
+^growth: O\(n\^2\)
+--
+lower bound
+--
+strcat in a loop: the strcat model loops over the destination string first.
