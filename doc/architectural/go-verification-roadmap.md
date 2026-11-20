@@ -1381,12 +1381,62 @@ so this needs the Go front-end to emit the same hooks).
    the lock. Both addressed in the commit after: the loops get the
    lock invariants of the mutexes not held at their heads as (candidate)
    clauses of their invariants, and the runtime writes no ghost state
-   through pointers. Houdini still drops `a != b` on that task, for a
-   reason not found yet (to look at with a trace of the first round's
-   failing property: main's loop that starts threads, whose write set
-   includes what the started thread writes, is the suspect). Still to do: candidates from relations in
-   branch conditions beyond constants (`triangular`, `stateful`, `sync01`
-   need relational or disjunctive ones).
+   through pointers. Houdini still dropped `a != b` on that task. The
+   cause (found with the trace of the first round's failing property;
+   Houdini now lists, at verbosity 10, the property that drops each
+   candidate, `cf9d98ca23`): without `--dfcc`, the DFCC harness of
+   `--loop-invariant-candidates` is `main`, and DFCC, as for a proof
+   harness, made all static-lifetime variables arbitrary, so every
+   candidate that holds initially failed at the start of `main`. The
+   program's entry now starts in its initial state (`60121d68e3`; this
+   also affected H1 on sequential programs). Further fixes that the
+   benchmark runs found: DFCC stopped on `pthread_exit`'s write of
+   `__CPROVER_threads_exited` (no definite size; now ghost state,
+   `290d62dc97`; the `triangular` tasks); DFCC did not instrument
+   SV-COMP's `__VERIFIER_atomic_` functions (taken for CPROVER
+   functions), whose calls to the runtime then lacked the write set and
+   crashed the SAT encoding (`d629dcf5a0`; `02_inc_cas`, and the
+   timeouts of the `26_stack_cas` tasks); `--houdini-vacuity`'s goals
+   before DFCC's checks (which have no source location) lost their
+   class (`9227acfa4a`); DFCC's inferred loop write sets dropped the
+   globals that only callees write (`d92aa08f05`); the lock hooks
+   havocked variables without two-state candidates through their
+   region (`__CPROVER_havoc_slice`), which DFCC's inference cannot see
+   and which crashed the construction of traces; each protected
+   variable now has its own havoc function (`6ca737a6a0`); and loops
+   without candidates had no contract, so DFCC left them to the
+   unwinding: they now have the invariant true (`3896231b19`). With the
+   last change every loop of the program is replaced by its step, so
+   the results do not depend on `--unwinding-assertions` (the runs with
+   and without it give the same results).
+
+   Result, SV-COMP thread tasks (unreach-call, `--thread-modular-infer
+   --loop-invariant-candidates --unwinding-assertions`, unwind 6, 76
+   tasks): 13 correct-true, proofs for all unwindings (0 before); 26
+   correct-false; 0 wrong (the `fib_unsafe` tasks, wrong before as their
+   bounded runs were vacuous, now fail); 36 false alarms; 1 timeout
+   (`reorder_2`, expected false); no crashes, no out-of-memory (4
+   before, `queue_longer` and `stack_longer`). Proved: `01b_inc`,
+   `09_fmaxsym*`, `11_fmaxsymopt*`, `14_spin2003`, `18_read_write_lock`,
+   `29_conditionals_vs`, `31_simple_loop5_vs`, `35_double_lock_p3_vs`,
+   `43_NetBSD_sysmon_power_sliced-pthread`, `45_monabsex1_vs`,
+   `48_ticket_lock_low_contention_vs-pthread`; none vacuous by
+   `--houdini-vacuity` (what it reports unreachable are DFCC's own
+   checks of loop copies that symex does not reach, and one loop exit of
+   `11_fmaxsymopt*` that the kept candidates rule out). For comparison,
+   the latest modular run without loop contracts (`d4d`, bounded) had 19
+   correct-true up to the unwinding and 6 wrong. Of its 19, not proved
+   now: `fib_safe-*` (6; the invariant relates `i`, `j` and the number
+   of steps, beyond the candidates), `queue_ok`, `queue_ok_longest` (the
+   queue's indices are struct fields, and the element arrays need
+   quantified invariants: items 7 and per-field inference). Still to
+   do: candidates from relations in branch conditions beyond constants
+   (`triangular`, `stateful`, `sync01` need relational or disjunctive
+   ones); `02_inc_cas` needs "value only increases" with the thread's
+   local `v` below it (item 5). Known issue: in
+   `43_NetBSD_sysmon_power_sliced` (the variant with its own lock
+   emulation), DFCC's check that a loop step was unwound fails, beside
+   the false alarms of its emulated mutex.
 5. Lock-free algorithms, VCC-style (Cohen et al., TPHOLs 2009, CAV 2010):
    two-state invariants of shared objects checked at every atomic step,
    admissibility, and ghost state of the threads' locations (inferred as
