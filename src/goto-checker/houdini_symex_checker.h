@@ -16,6 +16,9 @@ Author: Kiro
 #include "multi_path_symex_checker.h"
 
 #include <map>
+#include <set>
+
+class goto_modelt;
 
 /// Performs a multi-path symbolic execution, then decides which candidate
 /// invariants hold (Houdini: Flanagan and Leino, FME 2001), with one
@@ -70,6 +73,33 @@ protected:
   void pop_if_pushed();
   /// The candidate of property \p info, or the empty string.
   static std::string candidate_of(const property_infot &info);
+
+  /// Decides the properties (run_property_decider, before the
+  /// reachability goals are hidden).
+  void decide_properties(
+    incremental_goto_checkert::resultt &result,
+    propertiest &properties,
+    std::chrono::duration<double> solver_runtime);
+  /// With --houdini-vacuity: which properties the kept candidates make
+  /// unreachable (see add_houdini_reachability_goals).
+  void decide_reachability(propertiest &properties);
 };
+
+/// The prefix of the descriptions of the reachability goals.
+extern const char *const houdini_reachability_prefix;
+
+/// For --houdini-vacuity (H5 of doc/architectural/go-verification-
+/// roadmap.md), before the properties are labelled: before each assertion
+/// of the program's functions (not of candidates, the library or the
+/// runtime), a reachability goal: an assertion of false, of property class
+/// `reachability`, which fails where the assertion is reached. Houdini
+/// decides them under the kept candidates, then without candidates: a
+/// property whose goal holds under the kept candidates, but not without
+/// them, holds vacuously because of the candidates.
+void add_houdini_reachability_goals(goto_modelt &goto_model);
+
+/// After the properties are labelled: each reachability goal names the
+/// property it is for (`reachability of <id>`).
+void name_houdini_reachability_goals(goto_modelt &goto_model);
 
 #endif // CPROVER_GOTO_CHECKER_HOUDINI_SYMEX_CHECKER_H

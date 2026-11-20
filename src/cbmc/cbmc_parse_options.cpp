@@ -356,6 +356,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
   }
   if(cmdline.isset("houdini"))
     options.set_option("houdini", true);
+  if(cmdline.isset("houdini-vacuity"))
+    options.set_option("houdini-vacuity", true);
   if(cmdline.isset("go-map-index"))
     options.set_option("go-map-index", true);
   if(cmdline.isset("go-no-regexp-dfa"))
@@ -1393,7 +1395,11 @@ bool cbmc_parse_optionst::process_goto_program(
   // before using the argument of the "property" option.
   // Do not re-label after using the property slicer because
   // this would cause the property identifiers to change.
+  if(options.get_bool_option("houdini-vacuity"))
+    add_houdini_reachability_goals(goto_model);
   label_properties(goto_model);
+  if(options.get_bool_option("houdini-vacuity"))
+    name_houdini_reachability_goals(goto_model);
 
   // reachability slice?
   if(options.get_bool_option("reachability-slice-fb"))
@@ -1595,6 +1601,9 @@ void cbmc_parse_optionst::help()
     " arbitrary values that satisfy inv; while threads run, each access of a"
     " global variable that threads write must be protected by a lock"
     " invariant whose mutex the thread holds\n"
+    " {y--houdini-vacuity} \t with Houdini, report the properties that hold"
+    " only because the kept candidates make them unreachable (a"
+    " reachability goal per assertion of the program)\n"
     " {y--function-contract-candidates} \t candidate pre- and"
     " postconditions of the program's functions (comparisons of integer"
     " parameters and results with 0, the function's constants and each"
