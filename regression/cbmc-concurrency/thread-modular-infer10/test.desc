@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2 --houdini-vacuity
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.candidate\.\d+\] line \d+ candidate invariant: value never decreases while dec_flag is FALSE: SUCCESS$
+^\[thr\.candidate\.\d+\] line \d+ candidate invariant: dec_flag never becomes 0: SUCCESS$
+^\[thr\.assertion\.1\] line 27 assertion dec_flag \|\| value > v: SUCCESS$
+^Houdini vacuity: 0 of \d+ properties unreachable because of the kept candidates, 0 unreachable anyway$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+A guarded two-state candidate (SV-COMP's pthread-ext/03_incdec): each
+write of value while dec_flag is 0 does not decrease it, and dec_flag,
+once set, stays set; so a thread that finds dec_flag still 0 knows that
+value did not decrease meanwhile.

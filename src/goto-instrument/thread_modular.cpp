@@ -222,6 +222,8 @@ private:
   /// "joined": whether pthread_join gave back its thread) of \p start.
   symbol_exprt progress_ghost(const std::string &kind, const irep_idt &start);
   const countert *counter_of(const irep_idt &id) const;
+  /// Whether the program assigns \p id only constants.
+  bool assigns_constants_only(const irep_idt &id) const;
 
   /// Two-state candidates of the protected variables (by variable): an
   /// integer (or field) that never decreases, or never increases, which
@@ -237,9 +239,23 @@ private:
                        // ID_equal: only becomes value, ID_notequal: never
                        // becomes value (unless it is value)
     exprt value = nil_exprt{};
+    /// Of a guarded candidate ("x never decreases while y is c": each
+    /// write of x while y is c keeps the order): the variable y, the value
+    /// c, and the candidate "y never becomes c" that its havocs need (once
+    /// y is not c, it stays so; so if y is c after other threads ran, it
+    /// was c all the while).
+    exprt guard = nil_exprt{};
+    exprt guard_value = nil_exprt{};
+    exprt guard_on = nil_exprt{};
     /// The candidate for the new and the old value.
     exprt condition(const exprt &new_value, const exprt &old_value) const
     {
+      if(guard.is_not_nil())
+      {
+        return or_exprt{
+          notequal_exprt{guard, guard_value},
+          binary_relation_exprt{new_value, relation, old_value}};
+      }
       if(relation == ID_equal)
       {
         return or_exprt{
@@ -2127,6 +2143,54 @@ void thread_modulart::add_candidates(
       }
     }
   }
+  // (guarded two-state candidates: "x never decreases while y is c", for
+  // the variables y that the program only assigns constants, such as
+  // flags that a thread sets before it decreases x)
+  std::size_t guarded = 0;
+  for(const auto &y : leaves)
+  {
+    if(
+      y.expr.id() != ID_symbol || counter_of(y.variable) != nullptr ||
+      !assigns_constants_only(y.variable))
+    {
+      continue;
+    }
+    const auto y_candidates = monotonic.find(y.variable);
+    if(y_candidates == monotonic.end())
+      continue;
+    for(const auto &never : y_candidates->second)
+    {
+      if(never.relation != ID_notequal || never.leaf != y.expr)
+        continue;
+      for(const auto &x : leaves)
+      {
+        if(
+          x.variable == y.variable ||
+          (x.expr.type().id() != ID_signedbv &&
+           x.expr.type().id() != ID_unsignedbv) ||
+          written_through_pointers.count(x.variable) != 0 ||
+          counter_of(x.variable) != nullptr || guarded >= 16)
+        {
+          continue;
+        }
+        const std::string c = from_expr(ns, irep_idt{}, never.value);
+        for(const irep_idt &relation : {ID_ge, ID_le})
+        {
+          const std::string text =
+            x.name +
+            (relation == ID_ge ? " never decreases" : " never increases") +
+            " while " + y.name + " is " + c;
+          monotonict candidate{
+            text, candidate_symbol(mutex, text), x.expr, relation};
+          candidate.guard = y.expr;
+          candidate.guard_value = never.value;
+          candidate.guard_on = never.on;
+          monotonic[x.variable].push_back(candidate);
+          ++guarded;
+        }
+      }
+    }
+  }
   // (the threads' progress: x == c + k1*count1 + ..., for the counters of
   // the increments of x, see add_progress_counters)
   for(const auto &key : variables)
@@ -2546,16 +2610,67 @@ void thread_modulart::declare_invariants()
       havoc.body.add(goto_programt::make_assignment(
         o.symbol_expr(), candidate.leaf, location));
     }
+    // (the guards of guarded candidates get the values that the other
+    // threads may have given them too, keeping their own candidates)
+    std::map<exprt, symbol_exprt> old_guards;
+    for(const auto &candidate : candidates)
+    {
+      if(candidate.guard.is_nil() || old_guards.count(candidate.guard) != 0)
+        continue;
+      const symbolt &o = get_fresh_aux_symbol(
+        candidate.guard.type(),
+        id2string(havoc_id),
+        "old_guard",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      old_guards.emplace(candidate.guard, o.symbol_expr());
+      havoc.body.add(goto_programt::make_decl(o.symbol_expr(), location));
+      havoc.body.add(goto_programt::make_assignment(
+        o.symbol_expr(), candidate.guard, location));
+      havoc.body.add(goto_programt::make_assignment(
+        candidate.guard,
+        side_effect_expr_nondett{candidate.guard.type(), location},
+        location));
+      const auto guard_candidates =
+        monotonic.find(to_symbol_expr(candidate.guard).identifier());
+      for(const auto &g : guard_candidates->second)
+      {
+        if(g.leaf != candidate.guard || g.guard.is_not_nil())
+          continue;
+        havoc.body.add(goto_programt::make_assumption(
+          or_exprt{not_exprt{g.on}, g.condition(g.leaf, o.symbol_expr())},
+          location));
+      }
+    }
     havoc.body.add(goto_programt::make_assignment(
       variable, side_effect_expr_nondett{variable.type(), location}, location));
     for(std::size_t k = 0; k < old.size(); ++k)
     {
       const auto &candidate = candidates[k];
+      if(candidate.guard.is_not_nil())
+      {
+        // (if y is c now, it was c all the while: x kept the order)
+        const symbol_exprt &old_guard = old_guards.at(candidate.guard);
+        havoc.body.add(goto_programt::make_assumption(
+          disjunction(
+            {not_exprt{candidate.on},
+             not_exprt{candidate.guard_on},
+             notequal_exprt{candidate.guard, candidate.guard_value},
+             and_exprt{
+               equal_exprt{old_guard, candidate.guard_value},
+               binary_relation_exprt{
+                 candidate.leaf, candidate.relation, old[k]}}}),
+          location));
+        continue;
+      }
       havoc.body.add(goto_programt::make_assumption(
         or_exprt{
           not_exprt{candidate.on}, candidate.condition(candidate.leaf, old[k])},
         location));
     }
+    for(const auto &o : old_guards)
+      havoc.body.add(goto_programt::make_dead(o.second, location));
     for(const auto &o : old)
       havoc.body.add(goto_programt::make_dead(o, location));
     const auto end = havoc.body.add(goto_programt::make_end_function(location));
@@ -2740,6 +2855,26 @@ thread_modulart::counter_of(const irep_idt &id) const
       return &counter;
   }
   return nullptr;
+}
+
+bool thread_modulart::assigns_constants_only(const irep_idt &id) const
+{
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(
+        instruction.is_assign() && instruction.assign_lhs().id() == ID_symbol &&
+        to_symbol_expr(instruction.assign_lhs()).identifier() == id &&
+        !simplify_expr(instruction.assign_rhs(), ns).is_constant())
+      {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /// The constant k of \p rhs == lhs + k (or lhs - k), if it is one.
