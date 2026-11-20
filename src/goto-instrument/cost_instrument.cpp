@@ -20,6 +20,7 @@ Author: Michael Tautschnig
 #include <util/message.h>
 #include <util/pointer_expr.h>
 #include <util/prefix.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/string_utils.h>
@@ -28,7 +29,10 @@ Author: Michael Tautschnig
 
 #include <linking/static_lifetime_init.h>
 
+#include "cost_library_summaries.h"
+
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -115,6 +119,10 @@ protected:
   std::map<irep_idt, mp_integer> bounds;
   /// Symbol identifiers of the per-loop counters that were created.
   std::set<irep_idt> loop_counters;
+  /// The helper function implementing library_cost_shapet::STRING_LENGTHS,
+  /// created on first use.
+  std::optional<symbol_exprt> string_length_function;
+
   /// Create (or re-use a declaration of) a counter with static lifetime.
   /// \param identifier: symbol name of the counter
   /// \return the counter
@@ -165,6 +173,11 @@ protected:
   /// \return \p value cast to the counter type
   exprt to_counter_type(const exprt &value) const;
 
+  /// \param value: expression of counter type
+  /// \return the number of bits needed to represent \p value, i.e.,
+  ///   `floor(log2(value)) + 1`, or zero if \p value is zero
+  exprt bit_width(const exprt &value) const;
+
   /// Instrument one function.
   /// \param function_id: name of the function
   /// \param goto_function: the function to instrument
@@ -189,6 +202,25 @@ protected:
     goto_programt &dest,
     const exprt &pointer,
     const source_locationt &source_location) const;
+
+  /// Append the cost of a call to a library function as described by
+  /// \p summary.
+  /// \param dest: program to append to
+  /// \param function_id: name of the called function
+  /// \param summary: the cost summary of the called function
+  /// \param arguments: the call arguments
+  /// \param source_location: location of the call
+  void add_library_cost(
+    goto_programt &dest,
+    const irep_idt &function_id,
+    const library_cost_summaryt &summary,
+    const exprt::operandst &arguments,
+    const source_locationt &source_location);
+
+  /// \return the helper function `__CPROVER_cost_string_length(char *s)`,
+  ///   which adds `strlen(s) + 1` (limited to the bounds of the object that
+  ///   `s` points to) to the steps counter
+  const symbol_exprt &get_string_length_function();
 
   /// \param function_id: name of a function
   /// \return true if calls to \p function_id are known to have constant
@@ -375,6 +407,13 @@ void cost_instrumentert::add_conditional_increment(
       dest, counter, if_exprt{condition, sum, counter}, source_location);
 }
 
+exprt cost_instrumentert::bit_width(const exprt &value) const
+{
+  return minus_exprt{
+    from_integer(counter_type.get_width(), counter_type),
+    count_leading_zeros_exprt{value, true, counter_type}};
+}
+
 void cost_instrumentert::add_allocation(
   goto_programt &dest,
   const side_effect_exprt &allocate,
@@ -382,6 +421,9 @@ void cost_instrumentert::add_allocation(
 {
   PRECONDITION(allocate.operands().size() == 2);
   const exprt &size = allocate.operands()[0];
+  const exprt zero = simplify_expr(
+    typecast_exprt::conditional_cast(allocate.operands()[1], bool_typet{}),
+    namespacet{goto_model.symbol_table});
 
   add_increment(dest, allocated_bytes, size, source_location);
   add_increment(dest, live_bytes, size, source_location);
@@ -393,6 +435,13 @@ void cost_instrumentert::add_allocation(
       live_bytes,
       peak_live_bytes},
     source_location);
+
+  // Zero-initialisation (calloc) takes time linear in the size.
+  if(zero.is_false())
+    return;
+  const exprt amount =
+    zero.is_true() ? size : if_exprt{zero, size, from_integer(0, size.type())};
+  add_increment(dest, steps, amount, source_location);
 }
 
 void cost_instrumentert::add_deallocation(
@@ -416,6 +465,175 @@ void cost_instrumentert::add_deallocation(
     source_location);
 }
 
+void cost_instrumentert::add_library_cost(
+  goto_programt &dest,
+  const irep_idt &function_id,
+  const library_cost_summaryt &summary,
+  const exprt::operandst &arguments,
+  const source_locationt &source_location)
+{
+  for(const auto index : summary.arguments)
+  {
+    if(index >= arguments.size())
+    {
+      log.warning() << "call to " << function_id << " with " << arguments.size()
+                    << " argument(s) does not match its cost summary, "
+                       "counting it as a call of unknown cost"
+                    << messaget::eom;
+      add_conditional_increment(
+        dest, unknown_calls, true_exprt{}, source_location);
+      return;
+    }
+  }
+
+  switch(summary.shape)
+  {
+  case library_cost_shapet::LINEAR:
+    add_increment(
+      dest, steps, arguments[summary.arguments[0]], source_location);
+    break;
+
+  case library_cost_shapet::N_LOG_N:
+  {
+    const exprt n = to_counter_type(arguments[summary.arguments[0]]);
+    const exprt width = bit_width(n);
+    add_increment(
+      dest,
+      steps,
+      if_exprt{
+        mult_overflow_exprt{n, width},
+        counter_type.largest_expr(),
+        mult_exprt{n, width}},
+      source_location);
+    break;
+  }
+
+  case library_cost_shapet::LOGARITHMIC:
+    add_increment(
+      dest,
+      steps,
+      bit_width(to_counter_type(arguments[summary.arguments[0]])),
+      source_location);
+    break;
+
+  case library_cost_shapet::REALLOC_COPY:
+  {
+    const exprt &pointer = arguments[summary.arguments[0]];
+    const exprt old_size =
+      to_counter_type(object_size_exprt{pointer, size_type()});
+    const exprt new_size = to_counter_type(arguments[summary.arguments[1]]);
+    add_increment(
+      dest,
+      steps,
+      if_exprt{
+        equal_exprt{
+          pointer, null_pointer_exprt{to_pointer_type(pointer.type())}},
+        from_integer(0, counter_type),
+        if_exprt{
+          binary_relation_exprt{old_size, ID_lt, new_size},
+          old_size,
+          new_size}},
+      source_location);
+    break;
+  }
+
+  case library_cost_shapet::STRING_LENGTHS:
+  {
+    const symbol_exprt &function = get_string_length_function();
+    const typet &parameter_type =
+      to_code_type(function.type()).parameters().front().type();
+    for(const auto index : summary.arguments)
+    {
+      dest.add(goto_programt::make_function_call(
+        code_function_callt{
+          function,
+          {typecast_exprt::conditional_cast(arguments[index], parameter_type)}},
+        source_location));
+    }
+    break;
+  }
+  }
+}
+
+const symbol_exprt &cost_instrumentert::get_string_length_function()
+{
+  if(string_length_function.has_value())
+    return *string_length_function;
+
+  const irep_idt function_id = COST_PREFIX "string_length";
+  symbol_table_baset &symbol_table = goto_model.symbol_table;
+  source_locationt source_location;
+  source_location.set_function(function_id);
+  source_location = ghost_location(source_location);
+
+  const pointer_typet parameter_type = pointer_type(char_type());
+  const irep_idt parameter_id = id2string(function_id) + "::s";
+  symbolt parameter_symbol{parameter_id, parameter_type, ID_C};
+  parameter_symbol.base_name = "s";
+  parameter_symbol.is_parameter = true;
+  parameter_symbol.is_lvalue = true;
+  parameter_symbol.is_state_var = true;
+  parameter_symbol.is_thread_local = true;
+  parameter_symbol.is_file_local = true;
+  symbol_table.insert(parameter_symbol);
+
+  const irep_idt index_id = id2string(function_id) + "::i";
+  symbolt index_symbol{index_id, size_type(), ID_C};
+  index_symbol.base_name = "i";
+  index_symbol.is_lvalue = true;
+  index_symbol.is_state_var = true;
+  index_symbol.is_thread_local = true;
+  index_symbol.is_file_local = true;
+  symbol_table.insert(index_symbol);
+
+  code_typet::parametert parameter{parameter_type};
+  parameter.set_identifier(parameter_id);
+  parameter.set_base_name("s");
+  code_typet function_type{{parameter}, empty_typet{}};
+
+  symbolt function_symbol{function_id, function_type, ID_C};
+  function_symbol.base_name = function_id;
+  function_symbol.pretty_name = function_id;
+  function_symbol.set_compiled();
+  symbol_table.insert(function_symbol);
+
+  // i = 0;
+  // while(POINTER_OFFSET(s) + i < OBJECT_SIZE(s) && s[i] != 0) ++i;
+  // steps += i + 1;
+  const symbol_exprt s = parameter_symbol.symbol_expr();
+  const symbol_exprt i = index_symbol.symbol_expr();
+  goto_programt body;
+  body.add(goto_programt::make_decl(i, source_location));
+  body.add(goto_programt::make_assignment(
+    i, from_integer(0, i.type()), source_location));
+  const exprt in_bounds = binary_relation_exprt{
+    plus_exprt{
+      typecast_exprt{pointer_offset_exprt{s, signed_size_type()}, i.type()}, i},
+    ID_lt,
+    object_size_exprt{s, i.type()}};
+  const exprt not_zero = notequal_exprt{
+    dereference_exprt{plus_exprt{s, i}}, from_integer(0, char_type())};
+  auto loop_head = body.add(goto_programt::make_incomplete_goto(
+    not_exprt{and_exprt{in_bounds, not_zero}}, source_location));
+  body.add(goto_programt::make_assignment(
+    i, plus_exprt{i, from_integer(1, i.type())}, source_location));
+  body.add(goto_programt::make_goto(loop_head, source_location));
+  auto loop_exit = body.add(goto_programt::make_skip(source_location));
+  loop_head->complete_goto(loop_exit);
+  add_increment(
+    body, steps, plus_exprt{i, from_integer(1, i.type())}, source_location);
+  body.add(goto_programt::make_dead(i, source_location));
+  body.add(goto_programt::make_end_function(source_location));
+
+  goto_functiont &goto_function =
+    goto_model.goto_functions.function_map[function_id];
+  goto_function.set_parameter_identifiers(function_type);
+  goto_function.body.swap(body);
+
+  string_length_function = function_symbol.symbol_expr();
+  return *string_length_function;
+}
+
 bool cost_instrumentert::is_constant_cost_without_body(
   const irep_idt &function_id)
 {
@@ -429,8 +647,13 @@ void cost_instrumentert::instrument_function(
   const irep_idt &function_id,
   goto_functiont &goto_function)
 {
-  // Steps are not counted in CPROVER internal functions.
-  const bool count_steps = !has_prefix(id2string(function_id), CPROVER_PREFIX);
+  const library_cost_summaryt *own_summary =
+    find_library_cost_summary(function_id);
+  // Steps are not counted in CPROVER internal functions and in models whose
+  // cost is replaced by a summary at the call site.
+  const bool count_steps =
+    !has_prefix(id2string(function_id), CPROVER_PREFIX) &&
+    (own_summary == nullptr || !own_summary->replaces_body_cost);
   // __builtin_alloca uses __CPROVER_allocate, but stack memory is not heap
   // memory.
   const bool count_heap = function_id != "__builtin_alloca";
@@ -478,6 +701,8 @@ void cost_instrumentert::instrument_function(
       {
         const irep_idt &callee =
           to_symbol_expr(it->call_function()).get_identifier();
+        const library_cost_summaryt *summary =
+          find_library_cost_summary(callee);
         const auto callee_function = function_map.find(callee);
 
         if(callee == CPROVER_PREFIX "deallocate")
@@ -485,6 +710,11 @@ void cost_instrumentert::instrument_function(
           if(count_heap && !it->call_arguments().empty())
             add_deallocation(
               before, it->call_arguments().front(), source_location);
+        }
+        else if(summary != nullptr)
+        {
+          add_library_cost(
+            before, callee, *summary, it->call_arguments(), source_location);
         }
         else if(
           (callee_function == function_map.end() ||
@@ -533,8 +763,8 @@ void cost_instrumentert::operator()()
   // Loop and target numbers are used below.
   goto_model.goto_functions.update();
 
-  // Collect the function identifiers first: instrumentation must not see
-  // functions that it adds.
+  // Collect the function identifiers first: instrumentation may add the
+  // string-length helper function, which must not be instrumented.
   std::vector<irep_idt> function_ids;
   for(const auto &entry : goto_model.goto_functions.function_map)
   {

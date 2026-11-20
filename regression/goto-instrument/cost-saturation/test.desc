@@ -1,0 +1,13 @@
+CORE
+main.c
+--cost-instrument _ --unsigned-overflow-check --conversion-check
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] .* saturated: SUCCESS$
+^\[main\.assertion\.2\] .* still saturated: SUCCESS$
+^\[main\.no-body\.qsort\] .*: FAILURE$
+^\*\* 1 of \d+ failed
+--
+--
+Counter updates saturate at the maximum value instead of wrapping around, and
+do not cause overflow failures.

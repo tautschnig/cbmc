@@ -50,6 +50,7 @@ SRC = accelerate/accelerate.cpp \
       contracts/inlining_decorator.cpp \
       concurrency.cpp \
       cost_instrument.cpp \
+      cost_library_summaries.cpp \
       count_eloc.cpp \
       cover.cpp \
       cover_basic_blocks.cpp \

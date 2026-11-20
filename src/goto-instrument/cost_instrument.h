@@ -14,7 +14,9 @@ Author: Michael Tautschnig
 /// `unsigned long long` (64 bits), all initialised to zero:
 ///
 /// - `__CPROVER_cost_steps`: incremented by one at each taken loop back-edge
-///   and at each function entry (configurable).
+///   and at each function entry (configurable), and by the cost summary of
+///   library functions at their call sites (see cost_library_summaries.h);
+///   allocations requesting zero-initialised memory (calloc) add their size.
 /// - `__CPROVER_cost_allocated_bytes`: total number of bytes requested by
 ///   `__CPROVER_allocate`, which all heap allocation models (malloc, calloc,
 ///   realloc, operator new, ...) use.
@@ -22,8 +24,8 @@ Author: Michael Tautschnig
 ///   `__CPROVER_deallocate` (called by the free and delete models).
 /// - `__CPROVER_cost_peak_live_bytes`: the maximum of the live bytes.
 /// - `__CPROVER_cost_unknown_calls`: number of calls to functions that have
-///   no body. A non-zero value means that the cost of the execution is
-///   unknown.
+///   no body and no cost summary. A non-zero value means that the cost of the
+///   execution is unknown.
 /// - With per-loop counters enabled, `__CPROVER_cost_loop_F_N` counts the
 ///   taken back-edges of loop N of function F (loop numbers as shown by
 ///   `--show-loops`).

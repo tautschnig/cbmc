@@ -254,12 +254,14 @@ add floating\-point data race checks
 .TP
 \fB\-\-cost\-instrument\fR
 add ghost counters of type \fBunsigned long long\fR that track the resources
-consumed by an execution: \fB__CPROVER_cost_steps\fR (taken loop back-edges
-and function entries), \fB__CPROVER_cost_allocated_bytes\fR,
+consumed by an execution: \fB__CPROVER_cost_steps\fR (taken loop back-edges,
+function entries, and the cost summaries of library functions such as
+\fBmemcpy\fR, \fBqsort\fR or \fBstrstr\fR whose model cost differs from their
+real cost), \fB__CPROVER_cost_allocated_bytes\fR,
 \fB__CPROVER_cost_live_bytes\fR and \fB__CPROVER_cost_peak_live_bytes\fR
 (updated by heap allocations and deallocations), and
-\fB__CPROVER_cost_unknown_calls\fR (calls of functions that have no body; a
-non-zero value means that the cost is unknown).
+\fB__CPROVER_cost_unknown_calls\fR (calls of functions that have neither a
+body nor a cost summary; a non-zero value means that the cost is unknown).
 Adds the models of the C library first. Programs may declare the counters
 as \fBextern unsigned long long\fR to use them in assertions.
 .TP
