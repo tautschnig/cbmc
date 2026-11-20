@@ -21,6 +21,15 @@ Author: Remi Delmas, delmasrd@amazon.com
 #include "dfcc_loop_nesting_graph.h"
 #include "dfcc_root_object.h"
 
+/// What a function (with its callees) writes: whether only variables
+/// that it names (not through pointers), and the program's static-lifetime
+/// variables among them.
+struct write_summaryt
+{
+  bool ok = false;
+  std::set<irep_idt> writes;
+};
+
 /// Builds a call expression `object_whole(expr)`
 static exprt
 make_object_whole_call_expr(const exprt &expr, const namespacet &ns)
@@ -223,7 +232,6 @@ static assignst dfcc_infer_loop_assigns_for_loop(
   // infer
   assignst assigns;
   infer_loop_assigns(local_may_alias, loop.instructions, assigns);
-
   // compute locals
   std::unordered_set<irep_idt> loop_locals =
     gen_loop_locals_set(irep_idt(), goto_function, loop, message_handler, ns);
@@ -298,6 +306,171 @@ static void remove_dead_object_assignment(goto_functiont &goto_function)
   }
 }
 
+/// The summary of \p function_id (in \p cache): whether it (with its
+/// callees) writes only variables that it names (not through pointers),
+/// and the static-lifetime variables of the program among them.
+static const write_summaryt &summarise(
+  const irep_idt &function_id,
+  const goto_functionst &goto_functions,
+  const namespacet &ns,
+  std::map<irep_idt, write_summaryt> &cache)
+{
+  const auto found = cache.find(function_id);
+  if(found != cache.end())
+    return found->second;
+  // (not ok while it is computed: recursion)
+  write_summaryt &summary = cache[function_id];
+  write_summaryt result{true, {}};
+  const auto function = goto_functions.function_map.find(function_id);
+  if(
+    function == goto_functions.function_map.end() ||
+    !function->second.body_available())
+  {
+    // (as before: a call of a function without a body assigns its lhs)
+    summary = result;
+    return summary;
+  }
+  const auto &body = function->second.body;
+  const std::string prefix = id2string(function_id) + "::";
+  auto is_local = [&](const irep_idt &id) { return id.starts_with(prefix); };
+  auto is_program_static = [&](const irep_idt &id)
+  {
+    const symbolt *symbol = ns.get_symbol_table().lookup(id);
+    return symbol != nullptr && symbol->is_static_lifetime &&
+           symbol->type.id() != ID_code && !id.starts_with(CPROVER_PREFIX) &&
+           !dfcc_is_cprover_static_symbol(id);
+  };
+  // The pointers that may point to the caller's objects or the program's
+  // static-lifetime variables: the parameters of pointer type, the
+  // addresses of such variables, and the locals assigned them (and the
+  // results of calls). Writes through other pointers (such as those read
+  // from CPROVER's own tables) are writes that the inlined body would not
+  // show either: local alias analysis cannot resolve them.
+  std::set<irep_idt> parameters{
+    function->second.parameter_identifiers.begin(),
+    function->second.parameter_identifiers.end()};
+  std::set<irep_idt> tainted;
+  auto has_provenance = [&](const exprt &expr)
+  {
+    bool result = false;
+    expr.visit_pre(
+      [&](const exprt &e)
+      {
+        if(e.id() == ID_symbol)
+        {
+          const irep_idt &id = to_symbol_expr(e).identifier();
+          result = result || tainted.count(id) != 0 ||
+                   (parameters.count(id) != 0 && e.type().id() == ID_pointer);
+        }
+        else if(e.id() == ID_address_of)
+        {
+          const exprt *object = &to_address_of_expr(e).object();
+          while(object->id() == ID_member || object->id() == ID_index)
+            object = &object->operands().front();
+          result =
+            result || (object->id() == ID_symbol &&
+                       is_program_static(to_symbol_expr(*object).identifier()));
+        }
+      });
+    return result;
+  };
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(const auto &instruction : body.instructions)
+    {
+      const exprt *lhs = nullptr;
+      bool from_call = false;
+      if(instruction.is_assign())
+        lhs = &instruction.assign_lhs();
+      else if(instruction.is_function_call())
+      {
+        lhs = &instruction.call_lhs();
+        from_call = true;
+      }
+      if(
+        lhs == nullptr || lhs->id() != ID_symbol ||
+        !is_local(to_symbol_expr(*lhs).identifier()) ||
+        tainted.count(to_symbol_expr(*lhs).identifier()) != 0)
+      {
+        continue;
+      }
+      if(
+        (from_call && lhs->type().id() == ID_pointer) ||
+        (!from_call && has_provenance(instruction.assign_rhs())))
+      {
+        tainted.insert(to_symbol_expr(*lhs).identifier());
+        changed = true;
+      }
+    }
+  }
+  auto write = [&](const exprt &lhs)
+  {
+    if(lhs.is_nil())
+      return;
+    const exprt *root = &lhs;
+    while(root->id() == ID_member || root->id() == ID_index ||
+          root->id() == ID_typecast)
+    {
+      root = &root->operands().front();
+    }
+    if(root->id() == ID_dereference)
+    {
+      if(has_provenance(to_dereference_expr(*root).pointer()))
+        result.ok = false;
+      return;
+    }
+    if(root->id() != ID_symbol)
+    {
+      result.ok = false;
+      return;
+    }
+    const irep_idt &id = to_symbol_expr(*root).identifier();
+    if(is_program_static(id))
+      result.writes.insert(id);
+  };
+  for(const auto &instruction : body.instructions)
+  {
+    if(!result.ok)
+      break;
+    if(instruction.is_assign())
+      write(instruction.assign_lhs());
+    else if(instruction.is_function_call())
+    {
+      write(instruction.call_lhs());
+      if(instruction.call_function().id() != ID_symbol)
+      {
+        result.ok = false;
+        continue;
+      }
+      const write_summaryt &callee = summarise(
+        to_symbol_expr(instruction.call_function()).identifier(),
+        goto_functions,
+        ns,
+        cache);
+      result.ok = result.ok && callee.ok;
+      result.writes.insert(callee.writes.begin(), callee.writes.end());
+    }
+    else if(instruction.is_other())
+    {
+      // (array_replace, havoc_object, ...: writes through their pointer
+      // operands)
+      const irep_idt &statement = instruction.get_other().get_statement();
+      if(
+        statement != ID_fence && statement != ID_printf &&
+        statement != ID_output)
+      {
+        for(const auto &op : instruction.get_other().operands())
+          result.ok = result.ok && !has_provenance(op);
+      }
+    }
+    else if(instruction.is_start_thread() || instruction.is_throw())
+      result.ok = false;
+  }
+  cache[function_id] = result;
+  return cache[function_id];
+}
+
 void dfcc_infer_loop_assigns_for_function(
   std::map<std::size_t, assignst> &inferred_loop_assigns_map,
   goto_functionst &goto_functions,
@@ -337,6 +510,56 @@ void dfcc_infer_loop_assigns_for_function(
   // We avoid inlining `malloc` and `free` whose variables are not assigns.
   auto malloc_body = goto_functions.function_map.extract(irep_idt("malloc"));
   auto free_body = goto_functions.function_map.extract(irep_idt("free"));
+
+  // Nor, whole, the functions that write only variables they name (with
+  // their callees; writes through pointers that local alias analysis could
+  // not resolve after inlining aside): inlining them at each call site can
+  // make the copy, and its dominator analysis, large.
+  std::map<irep_idt, write_summaryt> summaries;
+  // (their bodies, for the time of the inlining, are stubs that assign
+  // the variables they write, and their results, arbitrary values)
+  std::map<irep_idt, goto_programt> summarised_bodies;
+  {
+    std::vector<irep_idt> summarised;
+    for(const auto &entry : goto_functions.function_map)
+    {
+      if(
+        entry.second.body_available() &&
+        summarise(entry.first, goto_functions, ns, summaries).ok)
+      {
+        summarised.push_back(entry.first);
+      }
+    }
+    for(const auto &id : summarised)
+    {
+      for(const auto &v : summaries.at(id).writes)
+        candidate_targets.insert(v);
+      goto_functiont &f = goto_functions.function_map.at(id);
+      goto_programt stub;
+      const source_locationt location =
+        f.body.instructions.empty()
+          ? source_locationt{}
+          : f.body.instructions.front().source_location();
+      for(const auto &v : summaries.at(id).writes)
+      {
+        const symbol_exprt variable = ns.lookup(v).symbol_expr();
+        stub.add(goto_programt::make_assignment(
+          variable,
+          side_effect_expr_nondett{variable.type(), location},
+          location));
+      }
+      const typet &return_type = to_code_type(ns.lookup(id).type).return_type();
+      if(return_type.id() != ID_empty)
+      {
+        stub.add(goto_programt::make_set_return_value(
+          side_effect_expr_nondett{return_type, location}, location));
+      }
+      stub.add(goto_programt::make_end_function(location));
+      stub.update();
+      f.body.swap(stub);
+      summarised_bodies[id].swap(stub);
+    }
+  }
 
   // Inline all function calls in goto_function_copy; this is best-effort
   // inlining, we can safely ignore warnings here.
@@ -393,4 +616,6 @@ void dfcc_infer_loop_assigns_for_function(
   // Restore the function boyd of `malloc` and `free`.
   goto_functions.function_map.insert(std::move(malloc_body));
   goto_functions.function_map.insert(std::move(free_body));
+  for(auto &entry : summarised_bodies)
+    goto_functions.function_map.at(entry.first).body.swap(entry.second);
 }
