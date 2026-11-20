@@ -23,6 +23,7 @@ Author: Kiro
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
 #include <util/prefix.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
@@ -176,7 +177,8 @@ private:
     symbol_exprt on;
     exprt leaf;
     irep_idt relation; // ID_ge: never decreases, ID_le: never increases,
-                       // ID_equal: only becomes value
+                       // ID_equal: only becomes value, ID_notequal: never
+                       // becomes value (unless it is value)
     exprt value = nil_exprt{};
     /// The candidate for the new and the old value.
     exprt condition(const exprt &new_value, const exprt &old_value) const
@@ -185,6 +187,11 @@ private:
       {
         return or_exprt{
           equal_exprt{new_value, old_value}, equal_exprt{new_value, value}};
+      }
+      if(relation == ID_notequal)
+      {
+        return or_exprt{
+          equal_exprt{old_value, value}, notequal_exprt{new_value, value}};
       }
       return binary_relation_exprt{new_value, relation, old_value};
     }
@@ -1599,7 +1606,8 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
 /// with, or assigns them.
 static std::set<mp_integer> constants_of(
   const goto_functionst &functions,
-  const std::function<bool(const exprt &)> &matches)
+  const std::function<bool(const exprt &)> &matches,
+  const namespacet &ns)
 {
   std::set<mp_integer> result;
   // the locals assigned to the variable, whose constants count too
@@ -1614,7 +1622,9 @@ static std::set<mp_integer> constants_of(
   auto is_variable = [&](const exprt &e) { return matches(strip(e)); };
   auto add = [&](const exprt &e)
   {
-    const exprt &c = strip(e);
+    // (such as s || 1, which is 1)
+    const exprt simplified = simplify_expr(e, ns);
+    const exprt &c = strip(simplified);
     if(c.is_constant())
     {
       const auto value = numeric_cast<mp_integer>(to_constant_expr(c));
@@ -1817,11 +1827,12 @@ void thread_modulart::add_candidates(
     }
     // (each write writes c: the variable only becomes c)
     if(
-      ordered && written_through_pointers.count(leaves[i].variable) == 0 &&
+      (ordered || x.type().id() == ID_c_bool) &&
+      written_through_pointers.count(leaves[i].variable) == 0 &&
       leaves[i].expr.id() == ID_symbol)
     {
       for(const auto &c :
-          constants_of(goto_model.goto_functions, leaves[i].matches))
+          constants_of(goto_model.goto_functions, leaves[i].matches, ns))
       {
         const std::string text = name + " only becomes " + integer2string(c);
         monotonic[leaves[i].variable].push_back(
@@ -1830,15 +1841,27 @@ void thread_modulart::add_candidates(
            x,
            ID_equal,
            from_integer(c, x.type())});
+        // (each write keeps x or writes another value than c: once x is
+        // not c, it is never c again; a read without the mutex sees that)
+        const std::string never = name + " never becomes " + integer2string(c);
+        monotonic[leaves[i].variable].push_back(
+          {never,
+           candidate_symbol(mutex, never),
+           x,
+           ID_notequal,
+           from_integer(c, x.type())});
       }
     }
     if(ordered)
     {
       for(const auto &c :
-          constants_of(goto_model.goto_functions, leaves[i].matches))
+          constants_of(goto_model.goto_functions, leaves[i].matches, ns))
       {
         compare(ID_ge, c);
         compare(ID_le, c);
+        add(
+          name + " != " + integer2string(c),
+          notequal_exprt{x, from_integer(c, x.type())});
       }
     }
     for(std::size_t j = i + 1; j < leaves.size(); ++j)

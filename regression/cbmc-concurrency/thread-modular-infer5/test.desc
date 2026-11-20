@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.candidate\.\d+\] line \d+ candidate invariant: seed never becomes 0: SUCCESS$
+^\[thr\.assertion\.1\] line 17 assertion seed != 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+A read of a variable without its mutex sees an arbitrary value: one that
+the two-state candidates of the variable constrain, here "seed never
+becomes 0" (each write keeps seed, or writes another value than 0), with
+the constant 0 that the program compares the value with (SV-COMP's
+pthread-ext/39_rand_lock_p0_vs).
