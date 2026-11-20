@@ -319,6 +319,10 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
       cmdline.isset(FLAG_DFCC) || !loop_candidates
         ? cmdline.get_value(FLAG_DFCC)
         : config.main.value_or("main"));
+    // (the harness is the program's entry: it starts in the program's
+    // initial state)
+    options.set_option(
+      "dfcc-harness-is-entry", !cmdline.isset(FLAG_DFCC) && loop_candidates);
     if(loop_candidates)
     {
       options.set_option("loop-invariant-candidates", true);
@@ -1228,6 +1232,28 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
          "go::$defer_token"})
     {
       dfcc_add_ghost_static_symbol(ghost);
+    }
+  }
+  else if(options.get_bool_option("dfcc-harness-is-entry"))
+  {
+    // The harness is the program's entry (--loop-invariant-candidates
+    // without --dfcc): as for Go, it starts in the program's initial
+    // state, which DFCC must not make arbitrary. (Variables whose
+    // initial value is already nondeterministic stay so: on them, the flag
+    // would mean no initialisation at all.)
+    for(auto it = goto_model.symbol_table.begin();
+        it != goto_model.symbol_table.end();
+        ++it)
+    {
+      const symbolt &symbol = it->second;
+      if(
+        symbol.is_static_lifetime && !symbol.is_type &&
+        symbol.value.id() != ID_nondet &&
+        !(symbol.value.is_nil() && symbol.is_extern))
+      {
+        it.get_writeable_symbol().value.set(
+          ID_C_no_nondet_initialization, true);
+      }
     }
   }
   // The state of the runtime of --thread-modular (library/thread_modular.c)

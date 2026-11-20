@@ -1,0 +1,11 @@
+CORE
+main.c
+--loop-invariant-candidates
+^\[main.assertion.1\] .* assertion x == 10: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+With x arbitrary on entry (as DFCC makes static-lifetime variables for a
+proof harness), the loop may not run and the assertion fails.
