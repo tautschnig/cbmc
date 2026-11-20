@@ -1,0 +1,18 @@
+CORE
+main.c
+--function-contract-candidates --unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^Houdini: 12 of 43 candidate invariants kept$
+^\[clamp\.candidate\.\d+\] line \d+ candidate invariant: clamp ensures __CPROVER_return_value >= lo: SUCCESS$
+^\[clamp\.candidate\.\d+\] line \d+ candidate invariant: clamp ensures __CPROVER_return_value <= hi: SUCCESS$
+^\[main\.candidate\.\d+\] line \d+ candidate invariant: find requires a != \(\(signed int \*\)NULL\): SUCCESS$
+^\[find\.candidate\.\d+\] line \d+ candidate invariant: find ensures __CPROVER_return_value != \(\(signed int \*\)NULL\): SUCCESS$
+^\[main\.candidate\.\d+\] line \d+ candidate invariant \(dropped, not an invariant\): clamp requires x >= lo: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Likely contracts: the candidate pre- and postconditions that hold together
+in the bounded executions of the program (the preconditions at the calls,
+the postconditions at the returns).

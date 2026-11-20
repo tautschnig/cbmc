@@ -56,6 +56,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-instrument/contracts/dynamic-frames/dfcc_is_cprover_symbol.h>
 #include <goto-instrument/cover.h>
 #include <goto-instrument/full_slicer.h>
+#include <goto-instrument/function_contract_candidates.h>
 #include <goto-instrument/loop_invariant_candidates.h>
 #include <goto-instrument/nondet_static.h>
 #include <goto-instrument/reachability_slicer.h>
@@ -338,6 +339,11 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("go-infer", true);
   if(cmdline.isset("thread-modular"))
     options.set_option("thread-modular", true);
+  if(cmdline.isset("function-contract-candidates"))
+  {
+    options.set_option("function-contract-candidates", true);
+    options.set_option("houdini", true);
+  }
   if(cmdline.isset("thread-modular-infer"))
   {
     options.set_option("thread-modular-infer", true);
@@ -1307,6 +1313,10 @@ bool cbmc_parse_optionst::process_goto_program(
   // adding the library.
   remove_asm(goto_model, log.get_message_handler());
 
+  // likely contracts (H2), of the program's functions only
+  if(options.get_bool_option("function-contract-candidates"))
+    add_function_contract_candidates(goto_model, log.get_message_handler());
+
   // lock invariants, and --thread-modular (which call library functions)
   thread_modular(
     goto_model,
@@ -1585,6 +1595,12 @@ void cbmc_parse_optionst::help()
     " arbitrary values that satisfy inv; while threads run, each access of a"
     " global variable that threads write must be protected by a lock"
     " invariant whose mutex the thread holds\n"
+    " {y--function-contract-candidates} \t candidate pre- and"
+    " postconditions of the program's functions (comparisons of integer"
+    " parameters and results with 0, the function's constants and each"
+    " other; pointers not null), asserted at calls and returns, of which"
+    " Houdini keeps those that hold together in the bounded executions:"
+    " likely contracts, for {y--enforce-contract} to check\n"
     " {y--loop-invariant-candidates} \t give each loop without an invariant"
     " candidate invariants (comparisons of its integer variables with each"
     " other, with its constants and with their values on entry; its"
