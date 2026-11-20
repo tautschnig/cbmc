@@ -1,0 +1,12 @@
+CORE
+main.c
+--loop-invariant-candidates --unwinding-assertions
+^\[set\.assigns\.1\] line 5 Check that g is assignable: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+DFCC infers the write set of a loop from the loop with its callees
+inlined, but kept only the targets that the function names: a global that
+only a callee writes was missing, and the callee's write failed the check.

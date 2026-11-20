@@ -7,6 +7,7 @@ Author: Remi Delmas, delmasrd@amazon.com
 \*******************************************************************/
 #include "dfcc_infer_loop_assigns.h"
 
+#include <util/cprover_prefix.h>
 #include <util/find_symbols.h>
 #include <util/pointer_expr.h>
 
@@ -16,6 +17,7 @@ Author: Remi Delmas, delmasrd@amazon.com
 #include <analyses/local_may_alias.h>
 #include <goto-instrument/contracts/utils.h>
 
+#include "dfcc_is_cprover_symbol.h"
 #include "dfcc_loop_nesting_graph.h"
 #include "dfcc_root_object.h"
 
@@ -306,7 +308,7 @@ void dfcc_infer_loop_assigns_for_function(
   messaget log(message_handler);
 
   // Collect all candidate targets---identifiers visible in `goto_function`.
-  const auto candidate_targets = find_symbol_identifiers(goto_function.body);
+  auto candidate_targets = find_symbol_identifiers(goto_function.body);
 
   // We infer loop assigns based on the copy of `goto_function`.
   goto_functiont goto_function_copy;
@@ -343,6 +345,21 @@ void dfcc_infer_loop_assigns_for_function(
     goto_functions, goto_function_copy.body, ns, null_message_handler);
   // Update the body to make sure all goto correctly jump to valid targets.
   goto_function_copy.body.update();
+
+  // The program's static-lifetime variables that the inlined callees
+  // write are visible to the function too, even where it does not name
+  // them (CPROVER's own state, which DFCC does not track, excepted).
+  for(const auto &id : find_symbol_identifiers(goto_function_copy.body))
+  {
+    const symbolt *symbol = ns.get_symbol_table().lookup(id);
+    if(
+      symbol != nullptr && symbol->is_static_lifetime && !symbol->is_type &&
+      symbol->type.id() != ID_code && !id.starts_with(CPROVER_PREFIX) &&
+      !dfcc_is_cprover_static_symbol(id))
+    {
+      candidate_targets.insert(id);
+    }
+  }
   // Build the loop graph after inlining.
   const auto inlined_loop_nesting_graph =
     build_loop_nesting_graph(goto_function_copy.body);
