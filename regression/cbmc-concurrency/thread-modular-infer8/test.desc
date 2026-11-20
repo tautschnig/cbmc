@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[__VERIFIER_atomic_CAS\.candidate\.\d+\] line 14 candidate invariant: value never decreases: SUCCESS$
+^\[thr\.assertion\.1\] line 36 assertion value > v: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+A lock-free increment by compare-and-swap (SV-COMP's
+pthread-ext/02_inc_cas): the two-state candidate "value never decreases"
+is checked at the write *v = u through the pointer to value, and, after
+the thread's own successful swap, proves value > v.

@@ -144,6 +144,8 @@ struct accesst
   /// For an access of a field of a struct variable: the field's address
   /// (a lock invariant may protect it apart from the rest).
   exprt address = nil_exprt{};
+  /// Whether by a library function (through the pointers it gets).
+  bool library = false;
 };
 
 class thread_modulart
@@ -503,7 +505,7 @@ std::vector<accesst> thread_modulart::accesses(
         for(const auto &access : found)
         {
           if(access.write)
-            result.push_back({access.variable, true, true});
+            result.push_back({access.variable, true, true, nil_exprt{}, true});
         }
       }
     }
@@ -910,7 +912,14 @@ void thread_modulart::find_thread_accesses()
       bool through_pointer = false;
       for(const auto &access : accesses(instruction, through_pointer))
       {
-        if(access.write && access.via_pointer)
+        // (a write *p = e of the whole variable: the two-state candidates
+        // are checked there too, see assert_monotonic)
+        const bool whole_through_pointer =
+          !access.library && instruction.is_assign() &&
+          instruction.assign_lhs().id() == ID_dereference &&
+          is_global(access.variable) &&
+          instruction.assign_lhs().type() == ns.lookup(access.variable).type;
+        if(access.write && access.via_pointer && !whole_through_pointer)
           written_through_pointers.insert(access.variable);
         if(access.write && !in_thread)
           other_writes.insert(access.variable);
@@ -2354,68 +2363,103 @@ void thread_modulart::assert_monotonic(
   {
     if(!it->is_assign())
       continue;
-    const exprt &lhs = it->assign_lhs();
-    const exprt *root = &lhs;
+    // the variables written: the lhs's, or, for a write *p = e, each
+    // variable that p may point to (if p points to it)
+    struct writtent
+    {
+      const std::vector<monotonict> *candidates;
+      exprt lhs;
+      exprt guard;
+    };
+    std::vector<writtent> written;
+    const exprt &assigned = it->assign_lhs();
+    const exprt *root = &assigned;
     while(root->id() == ID_member)
       root = &to_member_expr(*root).struct_op();
-    if(root->id() != ID_symbol)
-      continue;
-    const auto found = monotonic.find(to_symbol_expr(*root).identifier());
-    if(found == monotonic.end())
+    if(root->id() == ID_symbol)
+    {
+      const auto found = monotonic.find(to_symbol_expr(*root).identifier());
+      if(found != monotonic.end())
+        written.push_back({&found->second, assigned, true_exprt{}});
+    }
+    else if(assigned.id() == ID_dereference)
+    {
+      const exprt &pointer = to_dereference_expr(assigned).pointer();
+      for(const auto &target : pointer_targets(pointer))
+      {
+        const auto found = monotonic.find(target);
+        if(found == monotonic.end())
+          continue;
+        const symbol_exprt variable = ns.lookup(target).symbol_expr();
+        if(variable.type() != assigned.type())
+          continue;
+        written.push_back(
+          {&found->second,
+           variable,
+           equal_exprt{
+             typecast_exprt::conditional_cast(
+               pointer, pointer_type(variable.type())),
+             address_of_exprt{variable}}});
+      }
+    }
+    if(written.empty())
       continue;
     const source_locationt location = it->source_location();
     goto_programt before;
     std::optional<symbol_exprt> alone;
-    for(const auto &candidate : found->second)
-    {
-      // (a write of the whole struct, or of the field)
-      exprt old_value, new_value;
-      if(candidate.leaf == lhs)
+    for(const auto &w : written)
+      for(const auto &candidate : *w.candidates)
       {
-        old_value = lhs;
-        new_value = it->assign_rhs();
+        const exprt &lhs = w.lhs;
+        // (a write of the whole struct, or of the field)
+        exprt old_value, new_value;
+        if(candidate.leaf == lhs)
+        {
+          old_value = lhs;
+          new_value = it->assign_rhs();
+        }
+        else if(
+          lhs.id() == ID_symbol && candidate.leaf.id() == ID_member &&
+          to_member_expr(candidate.leaf).struct_op() == lhs)
+        {
+          old_value = candidate.leaf;
+          new_value = member_exprt{
+            it->assign_rhs(),
+            to_member_expr(candidate.leaf).get_component_name(),
+            candidate.leaf.type()};
+        }
+        else
+          continue;
+        if(!alone.has_value())
+        {
+          const symbolt &a = get_fresh_aux_symbol(
+            c_bool_type(),
+            id2string(function_id),
+            "no_other_thread",
+            location,
+            ID_C,
+            goto_model.symbol_table);
+          alone = a.symbol_expr();
+          before.add(goto_programt::make_decl(*alone, location));
+          before.add(goto_programt::make_function_call(
+            code_function_callt{
+              *alone,
+              runtime_function(
+                "thread_modular_untracked", c_bool_type(), {}, location),
+              {}},
+            location));
+        }
+        source_locationt property = location;
+        property.set_property_class("candidate");
+        property.set_comment("candidate invariant: " + candidate.text);
+        before.add(goto_programt::make_assertion(
+          disjunction(
+            {not_exprt{candidate.on},
+             typecast_exprt{*alone, bool_typet{}},
+             not_exprt{w.guard},
+             candidate.condition(new_value, old_value)}),
+          property));
       }
-      else if(
-        lhs.id() == ID_symbol && candidate.leaf.id() == ID_member &&
-        to_member_expr(candidate.leaf).struct_op() == lhs)
-      {
-        old_value = candidate.leaf;
-        new_value = member_exprt{
-          it->assign_rhs(),
-          to_member_expr(candidate.leaf).get_component_name(),
-          candidate.leaf.type()};
-      }
-      else
-        continue;
-      if(!alone.has_value())
-      {
-        const symbolt &a = get_fresh_aux_symbol(
-          c_bool_type(),
-          id2string(function_id),
-          "no_other_thread",
-          location,
-          ID_C,
-          goto_model.symbol_table);
-        alone = a.symbol_expr();
-        before.add(goto_programt::make_decl(*alone, location));
-        before.add(goto_programt::make_function_call(
-          code_function_callt{
-            *alone,
-            runtime_function(
-              "thread_modular_untracked", c_bool_type(), {}, location),
-            {}},
-          location));
-      }
-      source_locationt property = location;
-      property.set_property_class("candidate");
-      property.set_comment("candidate invariant: " + candidate.text);
-      before.add(goto_programt::make_assertion(
-        disjunction(
-          {not_exprt{candidate.on},
-           typecast_exprt{*alone, bool_typet{}},
-           candidate.condition(new_value, old_value)}),
-        property));
-    }
     if(alone.has_value())
       before.add(goto_programt::make_dead(*alone, location));
     const std::size_t n = before.instructions.size();
