@@ -1325,7 +1325,17 @@ so this needs the Go front-end to emit the same hooks).
 2. The small gaps of `--thread-modular`: hooks of `pthread_rwlock_*`,
    `pthread_mutex_trylock`, condition variables and barriers; larger
    tables (lock invariants, held mutexes); protection per field rather
-   than per object.
+   than per object. Done (`b6bd38aae6`, `7ffbebdba3`, `c415b37c31`):
+   read-write locks (a write under the lock for reading fails), the try
+   variants (acquired if they return 0), spin locks, `pthread_cond_wait`
+   (releases and acquires); barriers need no hook (they protect nothing);
+   8 lock invariants and 8 held mutexes per thread; a lock invariant
+   protects the region at its pointer, and accesses of a field are
+   checked at the field's region. Also a fix of CBMC's model of
+   `pthread_rwlock_unlock`, which failed for every writer. SV-COMP: 2
+   more properties proved (`18_read_write_lock`), one timeout more
+   (`43_NetBSD_sysmon_power_sliced`, a false alarm before: the larger
+   tables cost). Left: inference per field (it infers per variable).
 3. Ownership for C: owners of heap objects at allocation and protection
    that changes over time (initialised by one thread, protected by a
    mutex later; memory handed out by index), as Go's owners and
