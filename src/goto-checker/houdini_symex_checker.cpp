@@ -154,12 +154,17 @@ void houdini_symex_checkert::houdini(propertiest &properties)
       const std::string candidate = candidate_of(property.second);
       const auto entry = kept.find(candidate);
       if(
-        property.second.status == property_statust::FAIL &&
-        entry != kept.end() && entry->second)
+        property.second.status != property_statust::FAIL || entry == kept.end())
+      {
+        continue;
+      }
+      if(entry->second)
       {
         entry->second = false;
         ++dropped;
       }
+      log.debug() << "Houdini round " << round << ": " << property.first
+                  << " fails, dropping " << candidate << messaget::eom;
     }
     log.status() << "Houdini round " << round << ": " << dropped
                  << " candidate invariants dropped" << messaget::eom;
