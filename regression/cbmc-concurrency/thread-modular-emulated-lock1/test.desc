@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular: __VERIFIER_atomic_acquire acquires the lock lock$
+^--thread-modular: __VERIFIER_atomic_release releases the lock lock$
+^--thread-modular-infer: lock protects x$
+^\[thr\.assertion\.1\] line 29 assertion x >= 1 && x <= 10: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+A lock that the program implements itself (atomically: assume(lock == 0);
+lock = 1, and the release) serves as a mutex: it protects x, whose lock
+invariant 0 <= x <= 10 proves the assertion.

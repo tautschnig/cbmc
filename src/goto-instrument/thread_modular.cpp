@@ -280,6 +280,12 @@ private:
   bool atomic_used = false;
 
   std::optional<irep_idt> mutex_of(const exprt &argument) const;
+  /// Locks that the program implements itself (SV-COMP's
+  /// __VERIFIER_atomic_acquire: atomically, assume(m == 0); m = 1; and
+  /// the release: assume(m == 1); m = 0): by function, the operation and
+  /// the variable, which serves as the mutex.
+  std::map<irep_idt, std::pair<lock_operationt, irep_idt>> emulated_locks;
+  void find_emulated_locks();
   /// The lvalue of \p key (see field_key), and its name.
   exprt key_lvalue(const irep_idt &key) const;
   std::string key_name(const irep_idt &key) const;
@@ -1056,7 +1062,17 @@ void thread_modulart::hook_locks(
          wait = false;
     const lock_operationt operation = lock_operation(callee);
     const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
-    if(
+    const auto emulated = emulated_locks.find(callee);
+    if(emulated != emulated_locks.end())
+    {
+      symbol_exprt variable = ns.lookup(emulated->second.second).symbol_expr();
+      variable.add_source_location() = location;
+      mutex = typecast_exprt{address_of_exprt{variable}, void_pointer};
+      mutex_id = emulated->second.second;
+      lock = emulated->second.first == lock_operationt::ACQUIRE;
+      unlock = !lock;
+    }
+    else if(
       operation != lock_operationt::NONE &&
       it->call_arguments().size() > argument)
     {
@@ -1777,7 +1793,15 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
         if(in_thread && !callee.empty() && is_program_function(callee))
           meet(calls[callee], held);
         const lock_operationt operation = lock_operation(callee);
-        if(
+        const auto emulated = emulated_locks.find(callee);
+        if(emulated != emulated_locks.end())
+        {
+          if(emulated->second.first == lock_operationt::ACQUIRE)
+            held.insert(emulated->second.second);
+          else
+            held.erase(emulated->second.second);
+        }
+        else if(
           (operation == lock_operationt::ACQUIRE ||
            operation == lock_operationt::ACQUIRE_READ ||
            operation == lock_operationt::RELEASE) &&
@@ -2827,6 +2851,133 @@ void thread_modulart::assert_monotonic(
   }
 }
 
+void thread_modulart::find_emulated_locks()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  // (a function that aborts unless its argument holds:
+  // assume_abort_if_not)
+  auto is_assume = [&](const irep_idt &id)
+  {
+    const auto f = functions.find(id);
+    if(f == functions.end() || !f->second.body_available())
+      return false;
+    for(const auto &instruction : f->second.body.instructions)
+    {
+      if(
+        instruction.is_function_call() &&
+        called_function(instruction) != "abort")
+      {
+        return false;
+      }
+      if(instruction.is_assign() || instruction.is_atomic_begin())
+        return false;
+    }
+    return true;
+  };
+  auto strip = [](const exprt &e) -> const exprt &
+  {
+    const exprt *p = &e;
+    while(p->id() == ID_typecast)
+      p = &to_typecast_expr(*p).op();
+    return *p;
+  };
+  std::map<irep_idt, std::pair<lock_operationt, irep_idt>> releases;
+  std::set<irep_idt> acquired;
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first) || !f.second.body_available())
+      continue;
+    std::vector<const goto_programt::instructiont *> steps;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(
+        instruction.is_decl() || instruction.is_dead() ||
+        instruction.is_skip() || instruction.is_location() ||
+        instruction.is_end_function())
+      {
+        continue;
+      }
+      steps.push_back(&instruction);
+    }
+    // ATOMIC_BEGIN, [assume(v == a)], v = k, ATOMIC_END
+    if(
+      steps.size() < 3 || steps.size() > 4 ||
+      !steps.front()->is_atomic_begin() || !steps.back()->is_atomic_end())
+    {
+      continue;
+    }
+    const auto &write = *steps[steps.size() - 2];
+    if(
+      !write.is_assign() || write.assign_lhs().id() != ID_symbol ||
+      !is_global(to_symbol_expr(write.assign_lhs()).identifier()))
+    {
+      continue;
+    }
+    const exprt &k = strip(write.assign_rhs());
+    if(!k.is_constant())
+      continue;
+    const irep_idt v = to_symbol_expr(write.assign_lhs()).identifier();
+    std::optional<exprt> condition;
+    if(steps.size() == 4)
+    {
+      const auto &check = *steps[1];
+      if(check.is_assume())
+        condition = check.condition();
+      else if(
+        check.is_function_call() && check.call_arguments().size() == 1 &&
+        is_assume(called_function(check)))
+      {
+        condition = check.call_arguments()[0];
+      }
+      else
+        continue;
+    }
+    std::optional<exprt> a;
+    if(condition.has_value())
+    {
+      const exprt &c = strip(*condition);
+      if(c.id() != ID_equal)
+        continue;
+      const exprt &l = strip(to_equal_expr(c).lhs());
+      const exprt &r = strip(to_equal_expr(c).rhs());
+      if(
+        l.id() == ID_symbol && to_symbol_expr(l).identifier() == v &&
+        r.is_constant())
+      {
+        a = r;
+      }
+      else if(
+        r.id() == ID_symbol && to_symbol_expr(r).identifier() == v &&
+        l.is_constant())
+      {
+        a = l;
+      }
+      else
+        continue;
+    }
+    if(a.has_value() && a->is_zero() && !k.is_zero())
+    {
+      emulated_locks[f.first] = {lock_operationt::ACQUIRE, v};
+      acquired.insert(v);
+    }
+    else if(k.is_zero() && (!a.has_value() || !a->is_zero()))
+      releases[f.first] = {lock_operationt::RELEASE, v};
+  }
+  for(const auto &release : releases)
+  {
+    if(acquired.count(release.second.second) != 0)
+      emulated_locks.insert(release);
+  }
+  for(const auto &lock : emulated_locks)
+  {
+    log.status() << "--thread-modular: " << lock.first << " "
+                 << (lock.second.first == lock_operationt::ACQUIRE ? "acquires"
+                                                                   : "releases")
+                 << " the lock " << ns.lookup(lock.second.second).base_name
+                 << messaget::eom;
+  }
+}
+
 symbol_exprt
 thread_modulart::progress_ghost(const std::string &kind, const irep_idt &start)
 {
@@ -3176,6 +3327,7 @@ void thread_modulart::operator()(bool modular, bool infer)
   goto_model.goto_functions.update();
   if(modular)
   {
+    find_emulated_locks();
     find_thread_functions();
     if(infer)
     {
