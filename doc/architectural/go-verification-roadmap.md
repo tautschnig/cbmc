@@ -1360,7 +1360,19 @@ so this needs the Go front-end to emit the same hooks).
    H1's loops), and loop invariants for the threads' own loops in the
    thread-modular pass (H1's candidates there): without them, the
    modular results are proofs up to the unwinding only (no thread task is
-   proved with `--unwinding-assertions`).
+   proved with `--unwinding-assertions`). Progress: candidates `x != y`, the two-state
+   "x only becomes c" (each write keeps x or writes the constant c), and
+   constants that reach x through locals (`40f3537c83`): 2 more tasks
+   proved (`31_simple_loop5_vs`, `45_monabsex1_vs`, not vacuous). The
+   threads' loop invariants: `--thread-modular-infer` with
+   `--loop-invariant-candidates` first failed in DFCC, which
+   instrumented the shadow-memory builtins (fixed, `DFCC: the
+   shadow-memory builtins ...`); it now runs, but the base-case
+   assertions of the candidates of the threads' loops lose their
+   descriptions, so Houdini does not see them as candidates and they
+   fail (to investigate next). Still to do: candidates from relations in
+   branch conditions beyond constants (`triangular`, `stateful`, `sync01`
+   need relational or disjunctive ones).
 5. Lock-free algorithms, VCC-style (Cohen et al., TPHOLs 2009, CAV 2010):
    two-state invariants of shared objects checked at every atomic step,
    admissibility, and ghost state of the threads' locations (inferred as
