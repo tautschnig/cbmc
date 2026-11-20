@@ -4,7 +4,7 @@ main.c
 ^EXIT=0$
 ^SIGNAL=0$
 ^--thread-modular-infer: m protects balance$
-^Houdini: 1 of 7 candidate invariants kept$
+^Houdini: 1 of 9 candidate invariants kept$
 ^\[deposit\.candidate\.\d+\] line 12 candidate invariant: balance >= 0: SUCCESS$
 ^\[main\.assertion\.1\] line 32 assertion balance >= 0: SUCCESS$
 ^VERIFICATION SUCCESSFUL$
