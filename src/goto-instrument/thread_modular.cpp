@@ -2387,20 +2387,36 @@ void thread_modulart::add_loop_lock_invariants()
     // such as where the function holds the mutex)
     if(!is_program_function(f.first) || !f.second.body_available())
       continue;
+    std::size_t loop_number = 0;
     for(auto &instruction : f.second.body.instructions)
     {
       if(!instruction.is_backwards_goto())
         continue;
+      ++loop_number;
       const auto held = held_at.find(instruction.get_target()->location_number);
       exprt::operandst clauses;
       for(const auto &entry : candidates)
       {
-        if(held != held_at.end() && held->second.count(entry.first) != 0)
-          continue;
+        // (of a mutex that the loop holds at its head: the thread may
+        // break the invariant there, so the clauses are candidates of the
+        // loop's own, such as where it waits for a condition variable)
+        const bool is_held =
+          held != held_at.end() && held->second.count(entry.first) != 0;
         for(const auto &candidate : entry.second)
         {
-          clauses.push_back(
-            or_exprt{not_exprt{candidate.on}, candidate.condition});
+          if(!is_held)
+          {
+            clauses.push_back(
+              or_exprt{not_exprt{candidate.on}, candidate.condition});
+            continue;
+          }
+          // (a text of its own: Houdini knows candidates by their texts)
+          const std::string text =
+            id2string(f.first) + "." + std::to_string(loop_number) + ", " +
+            key_name(entry.first) + " held: " + candidate.text;
+          clauses.push_back(or_exprt{
+            not_exprt{candidate_symbol("loop$" + id2string(f.first), text)},
+            candidate.condition});
         }
       }
       if(clauses.empty())

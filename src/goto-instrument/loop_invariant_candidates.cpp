@@ -392,7 +392,8 @@ std::string candidate_of(const namespacet &ns, const exprt &conjunct)
   if(guard.id() != ID_not || to_not_expr(guard).op().id() != ID_symbol)
     return {};
   const irep_idt &id = to_symbol_expr(to_not_expr(guard).op()).identifier();
-  if(!has_prefix(id2string(id), candidate_prefix))
+  // (H1's, or of other passes, such as --thread-modular-infer's clauses)
+  if(!has_prefix(id2string(id), CPROVER_PREFIX "candidate$"))
     return {};
   return id2string(ns.lookup(id).pretty_name);
 }

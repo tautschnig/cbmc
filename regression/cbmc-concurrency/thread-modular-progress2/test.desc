@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[producer\.candidate\.\d+\] line \d+ candidate invariant: producer\.1, m held: num == 1 \+ 1\*count\$producer\$1 \+ -1\*count\$consumer\$2: SUCCESS$
+^\[main\.assertion\.1\] line 41 assertion num == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+A loop that holds the mutex at its head (waiting for a condition
+variable) has the mutex's lock-invariant candidates as candidates of its
+own invariant, with texts of their own (Houdini knows candidates by their
+texts); H1 splits the base case of each such clause, as of its own
+candidates (SV-COMP's pthread/sync01).
