@@ -1230,6 +1230,26 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
       dfcc_add_ghost_static_symbol(ghost);
     }
   }
+  // The state of the runtime of --thread-modular (library/thread_modular.c)
+  // is the thread's bookkeeping, not the program's: its writes are not
+  // checked against the write sets (and not havocked by loop contracts:
+  // the runtime keeps it, for each iteration, as the mutexes are locked
+  // and released).
+  for(const char *ghost :
+      {CPROVER_PREFIX "lock_invariant_evaluating",
+       CPROVER_PREFIX "locks_held",
+       CPROVER_PREFIX "locks_read_held",
+       CPROVER_PREFIX "lock_invariants",
+       CPROVER_PREFIX "lock_invariant_count",
+       CPROVER_PREFIX "thread_modular_child",
+       CPROVER_PREFIX "thread_modular_children",
+       CPROVER_PREFIX "thread_modular_atomic_section",
+       CPROVER_PREFIX "next_thread_id",
+       CPROVER_PREFIX "thread_id"})
+  {
+    if(goto_model.symbol_table.has_symbol(ghost))
+      dfcc_add_ghost_static_symbol(ghost);
+  }
   if(harness.empty())
   {
     log.error() << "--" FLAG_DFCC " is required for this program"
