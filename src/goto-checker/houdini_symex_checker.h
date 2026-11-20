@@ -72,7 +72,7 @@ protected:
     std::unordered_set<irep_idt> &updated_properties);
   void pop_if_pushed();
   /// The candidate of property \p info, or the empty string.
-  static std::string candidate_of(const property_infot &info);
+  std::string candidate_of(const property_infot &info) const;
 
   /// Decides the properties (run_property_decider, before the
   /// reachability goals are hidden).

@@ -38,12 +38,33 @@ houdini_symex_checkert::houdini_symex_checkert(
 {
 }
 
-std::string houdini_symex_checkert::candidate_of(const property_infot &info)
+std::string
+houdini_symex_checkert::candidate_of(const property_infot &info) const
 {
   const std::string &description = id2string(info.description);
   const std::string prefix = candidate_prefix;
-  return description.rfind(prefix, 0) == 0 ? description.substr(prefix.size())
-                                           : std::string{};
+  if(description.rfind(prefix, 0) == 0)
+    return description.substr(prefix.size());
+  // An assertion !on || c whose description a later pass did not keep:
+  // the candidate is that of its variable on.
+  const exprt &condition = info.pc->condition();
+  if(
+    condition.id() != ID_or || condition.operands().size() != 2 ||
+    condition.operands()[0].id() != ID_not ||
+    to_not_expr(condition.operands()[0]).op().id() != ID_symbol)
+  {
+    return {};
+  }
+  const irep_idt &id =
+    to_symbol_expr(to_not_expr(condition.operands()[0]).op()).identifier();
+  const symbolt *symbol;
+  if(
+    id2string(id).rfind(candidate_symbol_prefix, 0) != 0 ||
+    ns.lookup(id, symbol))
+  {
+    return {};
+  }
+  return id2string(symbol->pretty_name);
 }
 
 void houdini_symex_checkert::find_candidates()
