@@ -1096,6 +1096,121 @@ generic but for two names.
 broad evaluation (D.4 step 5, H1's comparison), whose findings go back
 into the passes.
 
+### D. Results (2026-11)
+
+**D.1** (`75d479936c`). Done as planned: the converter records the types
+of the pointers stored through `unsafe.Pointer(p)`; an arbitrary value is
+nil or a frozen object of one of them; a stored value of unknown origin
+is reported as unsupported.
+
+**D.2** (`7e708c9803` to `73741fc4b9`, cleanup `f8dcaea5da`). A1 to A5 are
+on the working branch behind `--refine-scheduling` and
+`--refine-scheduling-time-limit`, without the experiment switches; with
+`--mm tso` or `pso` the option warns and adds the scheduling constraint at
+once. The test profile `cbmc-concurrency-refine-scheduling` runs the
+concurrency tests with it. Exit criteria:
+* (a) `regression/cbmc-concurrency` passes with the option. Of
+  `regression/go`, run with the snapshot binary of D.2, the 16 failures
+  are all tests that were added or changed after the snapshot (B1.3 to
+  B3.6); with the current build, all of `regression/go` passes with it.
+* (c) SV-COMP, 802 tasks, 120 s and 6 GiB each: no verdict contradicts
+  the default's. 22 outcomes differ, each between a verdict, a timeout and
+  a memory-out. For the 176 thread tasks, 58 correct verdicts become 59,
+  and the total time goes from 11040 s to 11691 s (+6 %):
+  `queue_ok_longer` (3 properties) goes from a timeout to 7 s, while
+  `triangular-longest-1` (no-overflow, 46 s) and `39_rand_lock_p0_vs`
+  (116 s) time out, and `26_stack_cas*` (15 properties) time out instead
+  of running out of memory. Of the other 626 tasks, only
+  `array3_pattern*` differ (110 s and 115 s against the 120 s limit:
+  timing noise; the option changes nothing without threads). On Go's
+  `go-abstract-goroutine` test the option takes 431 s against 105 s.
+* (b) The race oracle (341 harnesses, `run-mm6.sh`): the same outcomes
+  as the default and as `MM14` (219 races, 109 without, 11 unwinding
+  failures, 2 timeouts), in 5659 s against 4404 s (+28 %).
+* Decision: the default stays the same, as the total time is worse
+  (+6 % on SV-COMP's thread tasks, +28 % on the oracle). The
+  option stays to be worked on: its losses are tasks where the
+  refinement loop does not converge before the time limit.
+
+**H0** (`1f4c547af5`). `__CPROVER_candidate("c")` and `--houdini` for all
+front-ends; the Go front-end uses the same candidate variables.
+
+**D.3.** B3.1 (`0504c40105`): a lock invariant that fails at `Unlock` is
+reported at the program's `Unlock` (also a deferred one). B3.4
+(`1eec2a1631`): goroutine preconditions of function values, by dispatch
+on the function pointer. B1.3 (`c9866ae3aa`): with `--enforce-contract`,
+package variables with references are arbitrary, with possible aliasing.
+B3.3 (`ec32f1163e`): `cprover.AtomicInvariant(p, func(old, new T) bool)`,
+checked for reflexivity, transitivity and at each write, assumed at each
+read. B2.4 (`8ea9bb2772`): Gobra's ghost code, ghost parameters and pure
+functions (inlined in specifications). B.5 (`e60d8c34c2`): predicates
+(of `//@ pred` lines and `/*@ ... @*/` blocks, also methods), `fold` and
+`unfold` (assertions of the instance), `pkgInvariant` (asserted by an
+`init`), termination measures (checked at direct recursive calls) and
+functions without a body (their calls need
+`--replace-call-with-contract`); the Gobra corpus accepts 12 of 32 files
+(was 7), most of the rest need predicates of `.gobra` files, which are
+not read. B3.6 (`705cfd729b`): `--go-abstract-goroutine f` replaces the
+goroutines of `f` by an environment that may lock a mutex of a lock
+invariant once and give its objects arbitrary values that satisfy it,
+asserts `f`'s preconditions and calls `Done` on its `*sync.WaitGroup`
+parameters; one step only, as three cost more than 300 s instead of 86 s
+on the test. It does not use `f`'s channels (a warning says so).
+
+**D.4** (`8eaf94e929`, `ee5bee6511`). A pass on the GOTO program before
+the library is linked (`goto-instrument/thread_modular.cpp`) with a
+runtime in the C library (`library/thread_modular.c`):
+`__CPROVER_lock_invariant(mutex, inv, object, size)`; `--thread-modular`
+(each `pthread_create` runs the thread in a branch of its own, the
+protected objects are arbitrary after `pthread_mutex_lock`, the
+invariants are asserted at the program's `pthread_mutex_unlock` and at
+each `pthread_create`, accesses of shared globals while other threads may
+run must be protected by a held mutex, `pthread_join` havocs what threads
+write); `--thread-modular-infer` (with Houdini; H4) infers which mutex
+protects each shared global (a must-lockset analysis, atomic sections as
+a mutex of their own) and candidate invariants (comparisons of integer
+variables and struct fields with their initial values, 0, the program's
+constants and each other). A flow-insensitive points-to analysis maps
+accesses through pointers to globals; other accesses through pointers
+are allowed only while no other thread runs; a variable that only one
+thread, started once, accesses is its own.
+
+The design is Go's; the code is new and language-neutral where Go's is
+not: owners are per object in shadow memory, the shared variables come
+from the GOTO program (which functions the threads run), and the lockset
+analysis is on GOTO. What Go has that this does not yet: owners of heap
+objects (Go's `OwnFresh` at allocation), give-back at join, channels.
+
+SV-COMP's `pthread` and `pthread-ext` (176 tasks, unwind 6, 120 s, 6 GiB),
+`--thread-modular-infer` against whole-program BMC:
+
+| Property | Whole program: correct (true/false), wrong, alarms, out | Modular: correct, wrong, alarms, out | Time |
+|---|---|---|---|
+| unreach-call (76) | 21/7, 8, 1, 39 | 17/19, 6, 29, 5 | 4448 s / 462 s |
+| no-overflow (58) | 23/0, 0, 7, 28 | 5/0, 0, 48, 5 | 3302 s / 424 s |
+| valid-memsafety (42) | 5/2, 1, 4, 30 | 5/4, 0, 28, 5 | 3289 s / 435 s |
+
+The wrong verdicts are the same in both: `fib_unsafe-*` with an unwinding
+bound (6) that cuts `main`'s loop (12 iterations) before the assertion;
+with `--unwind 13` both find the bug. The modular mode proves 8 tasks
+that the whole program cannot in the time (`03_incdec`, `04_incdec_cas`,
+`14_spin2003`, `35_double_lock_p3_vs`, `43_NetBSD_sysmon_power_sliced`,
+`48_ticket_lock_low_contention_vs`), and is about ten times faster in
+total. Of the 19 failures on expected-false tasks, 18 reach the error
+label; modular counterexamples are not validated against the whole
+program yet. Of the 29 unreach-call false alarms, 16 come from
+unprotected or untracked accesses (stacks on the heap through pointers,
+compare-and-swap on arrays) and 13 from invariants that the candidates
+cannot express (`triangular`, `stateful`, `monabsex`, `sync01`). The
+no-overflow alarms are counters that the havoc leaves unbounded, which
+needs bounds that the candidates do not have.
+
+Next for D.4, by these numbers: owners of heap objects (as Go's
+`OwnFresh`), which removes most untracked accesses; candidates from the
+guards of the threads' code (H1's generator, shared); validation of
+modular counterexamples by a whole-program run restricted to the trace's
+interleaving; then the comparison with whole-program BMC again.
+
 ## C. Order
 
 Tracks A and B are independent. In B, B1.0 and B1.1 come first; B2.0
