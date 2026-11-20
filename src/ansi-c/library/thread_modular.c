@@ -162,11 +162,19 @@ __CPROVER_HIDE:;
     __CPROVER_lock_hold(mutex);
 #define __CPROVER_TM_HAVOC(i) __CPROVER_lock_havoc(mutex, i);
 #define __CPROVER_TM_ASSUME(i) __CPROVER_lock_assume(mutex, i);
-  if(modular)
+  // (with --thread-modular, while no other thread runs, none changed the
+  // objects: they keep the thread's values, which need not satisfy the
+  // invariants, as the thread may have written them without the mutex)
+  const _Bool others =
+    __CPROVER_thread_modular_child || __CPROVER_thread_modular_children != 0;
+  if(modular && others)
   {
     __CPROVER_TM_EACH(__CPROVER_TM_HAVOC)
   }
-  __CPROVER_TM_EACH(__CPROVER_TM_ASSUME)
+  if(!modular || others)
+  {
+    __CPROVER_TM_EACH(__CPROVER_TM_ASSUME)
+  }
 }
 
 /* FUNCTION: __CPROVER_lock_release_check */

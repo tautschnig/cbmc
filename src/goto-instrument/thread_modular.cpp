@@ -249,10 +249,15 @@ private:
     const std::vector<irep_idt> &variables,
     const std::function<void(const std::string &, exprt)> &add);
   void declare_invariants();
+  /// Whether a thread was started (the inferred invariants hold from the
+  /// first pthread_create on: before, the program's thread alone may
+  /// break them, as while it initialises the objects).
+  symbol_exprt started_flag();
   void assert_candidates(
     const irep_idt &mutex,
     const source_locationt &location,
-    goto_programt &dest) const;
+    goto_programt &dest,
+    bool once_started = false);
 
   bool is_global(const irep_idt &id) const;
   void collect_reads(const exprt &expr, std::vector<accesst> &dest) const;
@@ -1031,7 +1036,7 @@ void thread_modulart::hook_locks(
     // the program's call), and the candidates (Houdini)
     goto_programt before;
     if(mutex_id.has_value())
-      assert_candidates(*mutex_id, location, before);
+      assert_candidates(*mutex_id, location, before, true);
     const symbol_exprt check = runtime_function(
       "lock_release_check",
       c_bool_type(),
@@ -1218,6 +1223,8 @@ void thread_modulart::fork_threads(
         typecast_exprt{holds.symbol_expr(), bool_typet{}}, property));
       prologue.add(goto_programt::make_dead(holds.symbol_expr(), location));
     }
+    prologue.add(goto_programt::make_assignment(
+      started_flag(), from_integer(1, c_bool_type()), location));
     // the thread, in a branch of its own:
     //   if(nondet) { fork(); <thread-locals>; start(arg); assume(false); }
     goto_programt thread;
@@ -2149,7 +2156,8 @@ void thread_modulart::infer_invariants()
 void thread_modulart::assert_candidates(
   const irep_idt &mutex,
   const source_locationt &location,
-  goto_programt &dest) const
+  goto_programt &dest,
+  bool once_started)
 {
   const auto found = candidates.find(mutex);
   if(found == candidates.end())
@@ -2159,9 +2167,30 @@ void thread_modulart::assert_candidates(
     source_locationt property = location;
     property.set_property_class("candidate");
     property.set_comment("candidate invariant: " + candidate.text);
-    dest.add(goto_programt::make_assertion(
-      or_exprt{not_exprt{candidate.on}, candidate.condition}, property));
+    exprt::operandst disjuncts{not_exprt{candidate.on}, candidate.condition};
+    if(once_started)
+    {
+      disjuncts.push_back(
+        not_exprt{typecast_exprt{started_flag(), bool_typet{}}});
+    }
+    dest.add(goto_programt::make_assertion(disjunction(disjuncts), property));
   }
+}
+
+symbol_exprt thread_modulart::started_flag()
+{
+  const irep_idt id = CPROVER_PREFIX "thread_modular_started";
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, c_bool_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.value = from_integer(0, c_bool_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, c_bool_type()};
 }
 
 /// The loops of the program get, as clauses of their loop
@@ -2240,8 +2269,14 @@ void thread_modulart::declare_invariants()
     goto_model.symbol_table.insert(symbol);
     goto_functiont &function = goto_model.goto_functions.function_map[id];
     function.body.clear();
+    // (from the first pthread_create on)
     function.body.add(goto_programt::make_set_return_value(
-      typecast_exprt{conjunction(conjuncts), c_bool_type()}, location));
+      typecast_exprt{
+        or_exprt{
+          not_exprt{typecast_exprt{started_flag(), bool_typet{}}},
+          conjunction(conjuncts)},
+        c_bool_type()},
+      location));
     function.body.add(goto_programt::make_end_function(location));
     function.set_parameter_identifiers(inv_type);
     function.body.update();
@@ -2258,7 +2293,6 @@ void thread_modulart::declare_invariants()
      code_typet::parametert{size_type()}},
     location);
   goto_programt declarations;
-  std::set<irep_idt> declared;
   for(const auto &entry : protected_by)
   {
     exprt mutex = key_lvalue(entry.second);
@@ -2276,8 +2310,6 @@ void thread_modulart::declare_invariants()
          typecast_exprt{address_of_exprt{variable}, void_pointer},
          typecast_exprt::conditional_cast(*size, size_type())}},
       location));
-    if(declared.insert(entry.second).second)
-      assert_candidates(entry.second, location, declarations);
     // the havoc of the variable, which keeps its two-state candidates (a
     // function of the variable's own, rather than the runtime's havoc of
     // the region: the writes of a loop's step, for its write set, and the

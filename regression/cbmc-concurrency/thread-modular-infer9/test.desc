@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2 --houdini-vacuity
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.assertion\.1\] line 10 assertion x >= 1: SUCCESS$
+^Houdini vacuity: 0 of \d+ properties unreachable because of the kept candidates, 0 unreachable anyway$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+The inferred lock invariants hold from the first pthread_create on: x is
+0 at the start of main, where they are declared, and main's own writes
+(without and with m) before it starts a thread need not keep them. While
+no other thread runs, pthread_mutex_lock neither havocs the objects nor
+assumes the invariants: before, it assumed "x == 0" and "x only becomes
+2" from main's x = 1, a contradiction that made the rest of the program
+unreachable, so that the result was vacuous.
