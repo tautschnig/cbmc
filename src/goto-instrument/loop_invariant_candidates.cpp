@@ -34,6 +34,9 @@ Author: Kiro
 /// houdini_symex_checkert::candidate_symbol_prefix) and of their
 /// properties' descriptions.
 static const char candidate_prefix[] = CPROVER_PREFIX "candidate$loop";
+/// The progress counters of thread_modular.cpp (thread_modular$count$
+/// <start routine>$<number>).
+static const std::string progress_counter_prefix = "thread_modular$count$";
 static const char property_prefix[] = "candidate invariant: ";
 
 static bool is_integer(const typet &type)
@@ -121,14 +124,28 @@ void loop_candidatest::add(
     const symbolt *s = goto_model.symbol_table.lookup(id);
     if(s == nullptr || s->is_type || s->type.id() == ID_code)
       return false;
-    // (no temporaries of the front-end or of other passes)
-    if(id2string(s->base_name).find('$') != std::string::npos)
+    // (no temporaries of the front-end or of other passes, but the
+    // progress counters of --thread-modular-infer)
+    if(
+      id2string(s->base_name).find('$') != std::string::npos &&
+      !has_prefix(id2string(id), progress_counter_prefix))
+    {
       return false;
+    }
     return s->is_static_lifetime || s->is_parameter ||
            declared_before.count(id) != 0;
   };
 
   std::map<irep_idt, symbol_exprt> assigned, used;
+  // (the progress counters of the thread whose start routine this is: a
+  // loop of the thread relates them to its own variables)
+  const std::string own_counters =
+    progress_counter_prefix + id2string(function_id) + "$";
+  for(const auto &entry : goto_model.symbol_table.symbols)
+  {
+    if(has_prefix(id2string(entry.first), own_counters))
+      used.emplace(entry.first, entry.second.symbol_expr());
+  }
   std::set<mp_integer> constants{0};
   auto add_constants = [&](const exprt &expr)
   {

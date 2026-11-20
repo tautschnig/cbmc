@@ -1,0 +1,19 @@
+CORE
+main.c
+--thread-modular-infer --houdini-vacuity
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: 2 progress counters of 2 threads started once$
+^\[main\.candidate\.\d+\] line \d+ candidate invariant: data == 10 \+ 1\*count\$inc1\$1 \+ 5\*count\$inc5\$2: SUCCESS$
+^\[main\.candidate\.\d+\] line \d+ candidate invariant: at the end of inc1, count\$inc1\$1 == 1: SUCCESS$
+^\[main\.assertion\.1\] line 33 assertion data == 16: SUCCESS$
+^Houdini vacuity: 0 of \d+ properties unreachable because of the kept candidates, 0 unreachable anyway$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+Ghost progress state of the threads that main starts once: a counter of
+each constant increment that only such a thread runs (incremented in the
+same critical section), a lock invariant that relates data to the
+counters, and candidates of the counters' values at each thread's end,
+which pthread_join assumes (SV-COMP's pthread/stateful01-2).

@@ -187,6 +187,42 @@ private:
     exprt condition;
   };
   std::map<irep_idt, std::vector<candidatet>> candidates;
+  /// Ghost progress state (--thread-modular-infer): for each thread that
+  /// the program starts once (a pthread_create in main, outside its loops,
+  /// of a known start routine), a counter of each constant increment
+  /// x = x + k (of a variable or field that threads share) that only this
+  /// thread runs. The counter, a program variable that the increment's
+  /// critical section increments too, lets lock invariants relate x to the
+  /// threads' progress (x == c + k1*count1 + ...); only its thread changes
+  /// it (the other threads' havocs leave it alone, see
+  /// declare_invariants), and once pthread_join gave back its thread, it
+  /// keeps the values that the thread's end candidates give.
+  struct countert
+  {
+    symbol_exprt count;
+    /// The key of the location that it counts the increments of.
+    irep_idt location;
+    mp_integer step;
+    /// The start routine of its thread.
+    irep_idt owner;
+    /// The values it may have at the end of its thread (the constants
+    /// of the thread's conditions, 0 and 1): candidates of its bounds.
+    std::set<mp_integer> values;
+  };
+  std::vector<countert> counters;
+  /// The start routines that the program starts once, and the variables
+  /// (pthread_t) of the threads that pthread_join gives back.
+  std::set<irep_idt> single_starts;
+  std::map<irep_idt, irep_idt> thread_of_handle;
+  /// The candidates of the counters' values at the end of each thread
+  /// (that does not call pthread_exit), which pthread_join assumes.
+  std::map<irep_idt, std::vector<candidatet>> end_candidates;
+  void add_progress_counters();
+  /// The ghost variable \p kind ("is": whether the thread runs \p start;
+  /// "joined": whether pthread_join gave back its thread) of \p start.
+  symbol_exprt progress_ghost(const std::string &kind, const irep_idt &start);
+  const countert *counter_of(const irep_idt &id) const;
+
   /// Two-state candidates of the protected variables (by variable): an
   /// integer (or field) that never decreases, or never increases, which
   /// each write while threads may run asserts and each havoc (after Lock,
@@ -819,9 +855,12 @@ void thread_modulart::find_private_variables()
   }
   for(const auto &user : users)
   {
+    // (a progress counter is shared: the other threads' lock invariants
+    // read it)
     if(
       !is_global(user.first) || others.count(user.first) != 0 ||
-      user.second.size() != 1 || sites[*user.second.begin()] != 1)
+      user.second.size() != 1 || sites[*user.second.begin()] != 1 ||
+      counter_of(user.first) != nullptr)
     {
       continue;
     }
@@ -830,6 +869,16 @@ void thread_modulart::find_private_variables()
     log.status() << "--thread-modular: only the thread of "
                  << ns.lookup(*user.second.begin()).base_name << " accesses "
                  << ns.lookup(user.first).base_name << messaget::eom;
+  }
+  // (the progress counters of a thread's own variables are its own too)
+  for(const auto &counter : counters)
+  {
+    const irep_idt variable = split_key(counter.location).first;
+    if(thread_writes.count(variable) == 0 && thread_reads.count(variable) == 0)
+    {
+      thread_writes.erase(counter.count.identifier());
+      thread_reads.erase(counter.count.identifier());
+    }
   }
 }
 
@@ -1157,10 +1206,23 @@ void thread_modulart::fork_threads(
         const symbolt &symbol = ns.lookup(id);
         if(symbol.type.get_bool(ID_C_constant))
           continue;
+        // (a progress counter of a thread that was given back keeps its
+        // value)
+        const countert *counter = counter_of(id);
+        goto_programt::targett skip;
+        if(counter != nullptr)
+        {
+          skip = before.add(goto_programt::make_incomplete_goto(
+            typecast_exprt{
+              progress_ghost("joined", counter->owner), bool_typet{}},
+            location));
+        }
         before.add(goto_programt::make_assignment(
           symbol.symbol_expr(),
           side_effect_expr_nondett{symbol.type, location},
           location));
+        if(counter != nullptr)
+          skip->complete_goto(before.add(goto_programt::make_skip(location)));
       }
       if(it->call_arguments()[1].is_not_nil())
       {
@@ -1185,11 +1247,47 @@ void thread_modulart::fork_threads(
       }
       const symbol_exprt join = runtime_function(
         "thread_modular_join", signed_int_type(), {}, location);
+      // the thread given back (one that the program starts once): its
+      // progress counters have the values at its end
+      irep_idt joined;
+      {
+        const exprt *handle = &it->call_arguments()[0];
+        while(handle->id() == ID_typecast)
+          handle = &to_typecast_expr(*handle).op();
+        if(handle->id() == ID_symbol)
+        {
+          const auto found =
+            thread_of_handle.find(to_symbol_expr(*handle).identifier());
+          if(found != thread_of_handle.end())
+            joined = found->second;
+        }
+      }
       it->call_function() = join;
       it->call_arguments().clear();
       const std::size_t n = before.instructions.size();
       body.insert_before_swap(it, before);
       std::advance(it, n);
+      if(!joined.empty())
+      {
+        goto_programt after;
+        const auto ends = end_candidates.find(joined);
+        if(ends != end_candidates.end())
+        {
+          for(const auto &candidate : ends->second)
+          {
+            after.add(goto_programt::make_assumption(
+              or_exprt{not_exprt{candidate.on}, candidate.condition},
+              location));
+          }
+        }
+        after.add(goto_programt::make_assignment(
+          progress_ghost("joined", joined),
+          from_integer(1, c_bool_type()),
+          location));
+        const std::size_t m = after.instructions.size();
+        body.destructive_insert(std::next(it), after);
+        std::advance(it, m);
+      }
       continue;
     }
     if(callee != "pthread_create" || it->call_arguments().size() != 4)
@@ -1258,6 +1356,23 @@ void thread_modulart::fork_threads(
         goto_programt::make_assignment(symbol.symbol_expr(), value, location));
     }
     const irep_idt start = start_routine(args[2]);
+    // (the ghost progress state: which thread runs; its counters start at
+    // 0, as it starts once)
+    for(const auto &single : single_starts)
+    {
+      thread.add(goto_programt::make_assignment(
+        progress_ghost("is", single),
+        from_integer(single == start ? 1 : 0, c_bool_type()),
+        location));
+    }
+    for(const auto &counter : counters)
+    {
+      if(counter.owner == start)
+      {
+        thread.add(goto_programt::make_assignment(
+          counter.count, from_integer(0, counter.count.type()), location));
+      }
+    }
     const code_typet start_type{
       {code_typet::parametert{void_pointer}}, void_pointer};
     exprt function;
@@ -1280,6 +1395,19 @@ void thread_modulart::fork_threads(
     }
     thread.add(goto_programt::make_function_call(
       code_function_callt{function, start_args}, location));
+    // (the candidates of the counters' values at the thread's end)
+    const auto ends = end_candidates.find(start);
+    if(ends != end_candidates.end())
+    {
+      for(const auto &candidate : ends->second)
+      {
+        source_locationt property = location;
+        property.set_property_class("candidate");
+        property.set_comment("candidate invariant: " + candidate.text);
+        thread.add(goto_programt::make_assertion(
+          or_exprt{not_exprt{candidate.on}, candidate.condition}, property));
+      }
+    }
     thread.add(goto_programt::make_assumption(false_exprt{}, location));
     // the creating thread
     const symbol_exprt create = runtime_function(
@@ -1929,6 +2057,12 @@ void thread_modulart::add_candidates(
     }
     if(x.type().id() == ID_signedbv)
       compare(ID_ge, 0);
+    // (a progress counter: its bounds)
+    if(const countert *counter = counter_of(leaves[i].variable))
+    {
+      for(const auto &v : counter->values)
+        compare(ID_le, v);
+    }
     if(ordered && written_through_pointers.count(leaves[i].variable) == 0)
     {
       for(const irep_idt &relation : {ID_ge, ID_le})
@@ -1991,6 +2125,52 @@ void thread_modulart::add_candidates(
         add(name + " <= " + other, binary_relation_exprt{x, ID_le, y});
         add(name + " >= " + other, binary_relation_exprt{x, ID_ge, y});
       }
+    }
+  }
+  // (the threads' progress: x == c + k1*count1 + ..., for the counters of
+  // the increments of x, see add_progress_counters)
+  for(const auto &key : variables)
+  {
+    exprt sum = nil_exprt{};
+    std::string text;
+    const exprt x = key_lvalue(key);
+    if(x.type().id() != ID_signedbv && x.type().id() != ID_unsignedbv)
+      continue;
+    // (in unsigned arithmetic of the variable's width: modulo, as the
+    // increments, and with no overflow to check)
+    const unsignedbv_typet modulo{to_bitvector_type(x.type()).get_width()};
+    for(const auto &counter : counters)
+    {
+      if(counter.location != key)
+        continue;
+      const exprt term = mult_exprt{
+        from_integer(counter.step, modulo),
+        typecast_exprt{counter.count, modulo}};
+      sum = sum.is_nil() ? term : exprt{plus_exprt{sum, term}};
+      text += " + " + integer2string(counter.step) + "*" +
+              id2string(counter.count.identifier())
+                .substr(std::string{"thread_modular$"}.size());
+    }
+    if(sum.is_nil())
+      continue;
+    const auto [variable, field] = split_key(key);
+    std::set<mp_integer> values{0};
+    const auto matches = [&x](const exprt &e) { return e == x; };
+    for(const auto &c : constants_of(goto_model.goto_functions, matches, ns))
+      values.insert(c);
+    const symbolt &symbol = ns.lookup(variable);
+    if(field.empty() && symbol.value.is_constant())
+    {
+      const auto v = numeric_cast<mp_integer>(to_constant_expr(symbol.value));
+      if(v.has_value())
+        values.insert(*v);
+    }
+    for(const auto &c : values)
+    {
+      add(
+        key_name(key) + " == " + integer2string(c) + text,
+        equal_exprt{
+          typecast_exprt{x, modulo}, plus_exprt{from_integer(c, modulo), sum}});
     }
   }
   add_condition_candidates(mutex, variables, add);
@@ -2362,7 +2542,21 @@ void thread_modulart::declare_invariants()
     }
     for(const auto &o : old)
       havoc.body.add(goto_programt::make_dead(o, location));
-    havoc.body.add(goto_programt::make_end_function(location));
+    const auto end = havoc.body.add(goto_programt::make_end_function(location));
+    // (a progress counter: only its thread changes it, and not after
+    // pthread_join gave the thread back)
+    if(const countert *counter = counter_of(entry.first))
+    {
+      havoc.body.insert_before(
+        havoc.body.instructions.begin(),
+        goto_programt::make_goto(
+          end,
+          or_exprt{
+            typecast_exprt{progress_ghost("is", counter->owner), bool_typet{}},
+            typecast_exprt{
+              progress_ghost("joined", counter->owner), bool_typet{}}},
+          location));
+    }
     havoc.set_parameter_identifiers(havoc_type);
     havoc.body.update();
     symbol_exprt havoc_expr{havoc_id, havoc_type};
@@ -2502,6 +2696,319 @@ void thread_modulart::assert_monotonic(
   }
 }
 
+symbol_exprt
+thread_modulart::progress_ghost(const std::string &kind, const irep_idt &start)
+{
+  const irep_idt id =
+    CPROVER_PREFIX "thread_modular_" + kind + "$" + id2string(start);
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, c_bool_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.is_thread_local = kind == "is";
+    symbol.value = from_integer(0, c_bool_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, c_bool_type()};
+}
+
+const thread_modulart::countert *
+thread_modulart::counter_of(const irep_idt &id) const
+{
+  for(const auto &counter : counters)
+  {
+    if(counter.count.identifier() == id)
+      return &counter;
+  }
+  return nullptr;
+}
+
+/// The constant k of \p rhs == lhs + k (or lhs - k), if it is one.
+static std::optional<mp_integer>
+constant_step(const exprt &lhs, const exprt &rhs)
+{
+  auto strip = [](const exprt &e) -> const exprt &
+  {
+    const exprt *p = &e;
+    while(p->id() == ID_typecast)
+      p = &to_typecast_expr(*p).op();
+    return *p;
+  };
+  const exprt &value = strip(rhs);
+  if(
+    (value.id() != ID_plus && value.id() != ID_minus) ||
+    value.operands().size() != 2)
+  {
+    return {};
+  }
+  const exprt &a = strip(value.operands()[0]);
+  const exprt &b = strip(value.operands()[1]);
+  const bool minus = value.id() == ID_minus;
+  if(a == lhs && b.is_constant())
+  {
+    const auto k = numeric_cast<mp_integer>(to_constant_expr(b));
+    if(k.has_value())
+      return minus ? -*k : *k;
+  }
+  if(!minus && b == lhs && a.is_constant())
+    return numeric_cast<mp_integer>(to_constant_expr(a));
+  return {};
+}
+
+void thread_modulart::add_progress_counters()
+{
+  auto &functions = goto_model.goto_functions.function_map;
+  const auto main = functions.find("main");
+  if(main == functions.end() || !main->second.body_available())
+    return;
+  // the starts of threads, the direct calls, and the handles
+  std::map<irep_idt, std::size_t> sites;
+  std::map<irep_idt, std::size_t> handle_uses;
+  std::map<irep_idt, irep_idt> handle_of_start;
+  std::set<irep_idt> called;
+  bool indirect = false;
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(!instruction.is_function_call())
+        continue;
+      const irep_idt callee = called_function(instruction);
+      if(callee.empty())
+        indirect = true;
+      called.insert(callee);
+      if(callee != "pthread_create" || instruction.call_arguments().size() != 4)
+        continue;
+      const auto &args = instruction.call_arguments();
+      const irep_idt start = start_routine(args[2]);
+      if(start.empty())
+      {
+        indirect = true;
+        continue;
+      }
+      ++sites[start];
+      if(f.first != "main")
+        ++sites[start]; // (not once)
+      const exprt *handle = &args[0];
+      while(handle->id() == ID_typecast)
+        handle = &to_typecast_expr(*handle).op();
+      if(
+        handle->id() == ID_address_of &&
+        to_address_of_expr(*handle).object().id() == ID_symbol)
+      {
+        const irep_idt h =
+          to_symbol_expr(to_address_of_expr(*handle).object()).identifier();
+        ++handle_uses[h];
+        handle_of_start[start] = h;
+      }
+    }
+  }
+  if(indirect)
+    return;
+  // (in main, outside its loops)
+  const goto_programt &main_body = main->second.body;
+  for(auto it = main_body.instructions.begin();
+      it != main_body.instructions.end();
+      ++it)
+  {
+    if(
+      called_function(*it) != "pthread_create" ||
+      it->call_arguments().size() != 4)
+    {
+      continue;
+    }
+    const irep_idt start = start_routine(it->call_arguments()[2]);
+    bool in_loop = false;
+    for(const auto &latch : main_body.instructions)
+    {
+      if(
+        latch.is_backwards_goto() &&
+        latch.get_target()->location_number <= it->location_number &&
+        it->location_number <= latch.location_number)
+      {
+        in_loop = true;
+      }
+    }
+    if(
+      !in_loop && sites[start] == 1 && called.count(start) == 0 &&
+      start != "main")
+    {
+      single_starts.insert(start);
+    }
+  }
+  if(single_starts.empty())
+    return;
+  for(const auto &start : single_starts)
+  {
+    const auto h = handle_of_start.find(start);
+    if(h != handle_of_start.end() && handle_uses[h->second] == 1)
+      thread_of_handle[h->second] = start;
+  }
+  // the functions that each start routine (and main) reaches
+  auto reach = [&](const irep_idt &root)
+  {
+    std::set<irep_idt> seen{root};
+    std::vector<irep_idt> work{root};
+    while(!work.empty())
+    {
+      const irep_idt id = work.back();
+      work.pop_back();
+      const auto f = functions.find(id);
+      if(f == functions.end())
+        continue;
+      for(const auto &instruction : f->second.body.instructions)
+      {
+        const irep_idt callee = called_function(instruction);
+        if(
+          !callee.empty() && is_program_function(callee) &&
+          seen.insert(callee).second)
+        {
+          work.push_back(callee);
+        }
+      }
+    }
+    return seen;
+  };
+  std::map<irep_idt, std::set<irep_idt>> owners;
+  for(const auto &start : starts)
+  {
+    for(const auto &id : reach(start))
+      owners[id].insert(start);
+  }
+  for(const auto &id : reach("main"))
+    owners[id].insert("main");
+  std::set<irep_idt> exits;
+  for(const auto &start : single_starts)
+  {
+    for(const auto &id : reach(start))
+    {
+      if(id == "pthread_exit")
+        exits.insert(start);
+    }
+  }
+  // the counters
+  std::size_t number = 0;
+  for(auto &f : functions)
+  {
+    const auto o = owners.find(f.first);
+    if(
+      !is_program_function(f.first) || o == owners.end() ||
+      o->second.size() != 1 || single_starts.count(*o->second.begin()) == 0)
+    {
+      continue;
+    }
+    const irep_idt owner = *o->second.begin();
+    goto_programt &body = f.second.body;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(!it->is_assign())
+        continue;
+      const exprt &lhs = it->assign_lhs();
+      irep_idt key;
+      if(lhs.id() == ID_symbol && is_global(to_symbol_expr(lhs).identifier()))
+        key = to_symbol_expr(lhs).identifier();
+      else if(
+        lhs.id() == ID_member &&
+        to_member_expr(lhs).struct_op().id() == ID_symbol &&
+        to_member_expr(lhs).struct_op().type().id() == ID_struct_tag &&
+        is_global(to_symbol_expr(to_member_expr(lhs).struct_op()).identifier()))
+      {
+        key = field_key(
+          to_symbol_expr(to_member_expr(lhs).struct_op()).identifier(),
+          to_member_expr(lhs).get_component_name());
+      }
+      else
+        continue;
+      if(lhs.type().id() != ID_signedbv && lhs.type().id() != ID_unsignedbv)
+        continue;
+      const auto step = constant_step(lhs, it->assign_rhs());
+      if(!step.has_value() || *step == 0)
+        continue;
+      const std::string name =
+        "count$" + id2string(owner) + "$" + std::to_string(++number);
+      symbolt symbol{"thread_modular$" + name, lhs.type(), ID_C};
+      symbol.base_name = name;
+      symbol.pretty_name = name;
+      symbol.is_static_lifetime = true;
+      symbol.is_lvalue = true;
+      symbol.value = from_integer(0, lhs.type());
+      symbol.location = it->source_location();
+      goto_model.symbol_table.add(symbol);
+      const symbol_exprt count = symbol.symbol_expr();
+      // (ghost code: not checked)
+      source_locationt location = it->source_location();
+      for(const char *check :
+          {"signed-overflow-check",
+           "unsigned-overflow-check",
+           "conversion-check",
+           "undefined-shift-check"})
+      {
+        location.add_pragma("disable:" + std::string{check});
+      }
+      body.insert_after(
+        it,
+        goto_programt::make_assignment(
+          count, plus_exprt{count, from_integer(1, count.type())}, location));
+      ++it;
+      counters.push_back({count, key, *step, owner, {}});
+    }
+  }
+  // the counters' values at the ends of their threads
+  for(auto &counter : counters)
+  {
+    std::set<mp_integer> &values = counter.values;
+    values = {0, 1};
+    for(const auto &id : reach(counter.owner))
+    {
+      const auto f = functions.find(id);
+      if(f == functions.end())
+        continue;
+      for(const auto &instruction : f->second.body.instructions)
+      {
+        if(!instruction.has_condition())
+          continue;
+        instruction.condition().visit_pre(
+          [&values](const exprt &e)
+          {
+            if(e.is_constant() && values.size() < 6)
+            {
+              const auto v = numeric_cast<mp_integer>(to_constant_expr(e));
+              if(v.has_value() && *v > 0)
+                values.insert(*v);
+            }
+          });
+      }
+    }
+    if(exits.count(counter.owner) != 0)
+      continue;
+    const irep_idt key = "thread_end$" + id2string(counter.owner);
+    for(const auto &v : values)
+    {
+      const std::string text =
+        "at the end of " + id2string(counter.owner) + ", " +
+        id2string(counter.count.identifier())
+          .substr(std::string{"thread_modular$"}.size()) +
+        " == " + integer2string(v);
+      end_candidates[counter.owner].push_back(
+        {text,
+         candidate_symbol(key, text),
+         equal_exprt{counter.count, from_integer(v, counter.count.type())}});
+    }
+  }
+  if(!counters.empty())
+  {
+    log.status() << "--thread-modular-infer: " << counters.size()
+                 << " progress counters of " << single_starts.size()
+                 << " threads started once" << messaget::eom;
+  }
+}
+
 void thread_modulart::operator()(bool modular, bool infer)
 {
   bool invariants = false;
@@ -2519,6 +3026,11 @@ void thread_modulart::operator()(bool modular, bool infer)
   if(modular)
   {
     find_thread_functions();
+    if(infer)
+    {
+      add_progress_counters();
+      goto_model.goto_functions.update();
+    }
     compute_points_to();
     find_thread_accesses();
     find_private_variables();

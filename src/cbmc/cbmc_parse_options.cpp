@@ -1279,6 +1279,17 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
     if(goto_model.symbol_table.has_symbol(ghost))
       dfcc_add_ghost_static_symbol(ghost);
   }
+  // (and the ghost progress state of the threads, thread_modular.cpp)
+  for(const auto &entry : goto_model.symbol_table.symbols)
+  {
+    const std::string &id = id2string(entry.first);
+    if(
+      id.rfind(CPROVER_PREFIX "thread_modular_is$", 0) == 0 ||
+      id.rfind(CPROVER_PREFIX "thread_modular_joined$", 0) == 0)
+    {
+      dfcc_add_ghost_static_symbol(entry.first);
+    }
+  }
   if(harness.empty())
   {
     log.error() << "--" FLAG_DFCC " is required for this program"
