@@ -1335,7 +1335,8 @@ so this needs the Go front-end to emit the same hooks).
    `pthread_rwlock_unlock`, which failed for every writer. SV-COMP: 2
    more properties proved (`18_read_write_lock`), one timeout more
    (`43_NetBSD_sysmon_power_sliced`, a false alarm before: the larger
-   tables cost). Left: inference per field (it infers per variable).
+   tables cost). Inference per field done later (item 4's notes,
+   `3ad695436e`).
 3. Ownership for C: owners of heap objects at allocation and protection
    that changes over time (initialised by one thread, protected by a
    mutex later; memory handed out by index), as Go's owners and
@@ -1429,14 +1430,62 @@ so this needs the Go front-end to emit the same hooks).
    now: `fib_safe-*` (6; the invariant relates `i`, `j` and the number
    of steps, beyond the candidates), `queue_ok`, `queue_ok_longest` (the
    queue's indices are struct fields, and the element arrays need
-   quantified invariants: items 7 and per-field inference). Still to
-   do: candidates from relations in branch conditions beyond constants
-   (`triangular`, `stateful`, `sync01` need relational or disjunctive
-   ones); `02_inc_cas` needs "value only increases" with the thread's
-   local `v` below it (item 5). Known issue: in
-   `43_NetBSD_sysmon_power_sliced` (the variant with its own lock
-   emulation), DFCC's check that a loop step was unwound fails, beside
-   the false alarms of its emulated mutex.
+   quantified invariants: item 7). `02_inc_cas` needs "value only
+   increases" with the thread's local `v` below it (item 5). Known
+   issue: in `43_NetBSD_sysmon_power_sliced` (the variant with its own
+   lock emulation), DFCC's check that a loop step was unwound fails,
+   beside the false alarms of its emulated mutex.
+
+   Relational and disjunctive candidates (2026-11, after the above):
+   the lock-invariant candidate `x != c` and the two-state candidate "x
+   never becomes c" (each write keeps x or writes another value than c;
+   a read without the mutex sees a value that the two-state candidates
+   constrain), for the constants c of x, and the two-state candidates
+   also for `_Bool` variables (`83c07a80ce`); and the program's
+   conditions (branches, assertions, assumptions, assigned Boolean
+   values) over the locations a mutex protects only, and their
+   negations, as candidates of its invariant, at most 16 per mutex
+   (`6ebe5c07df`). Proved: `39_rand_lock_p0_vs` ("seed never becomes
+   0"), `46_monabsex2_vs` (`!l || s`, with "s never becomes 0"); their
+   `-b` variants (expected false) still fail. The larger candidate sets
+   made `pthread/queue` run out of memory in DFCC's inference of loop
+   write sets, which inlined every callee into a copy of `main`
+   (125000 instructions, 8 GB for the dominator analysis): functions
+   that write only variables they name are now summarised by stubs
+   while inlining (`418b0781aa`; 180 MB, 6 s; the contracts-dfcc suite
+   passes). Result (same configuration as above): 15 correct-true, 25
+   correct-false, 0 wrong, 34 false alarms, 2 timeouts (`reorder_2`,
+   `reorder_5`, both expected false: 360 candidates and six Houdini
+   rounds take 150 s on `reorder_5`).
+
+   What the remaining false alarms need, by kind:
+   - Knowledge of the other threads' progress after `pthread_join`
+     (`stateful01-2`, `sync01`, `triangular-*`, `fib_safe-*`;
+     `stack-1`, `stack_longer-2`, `stack_longest-2`, where the pushing
+     thread's loop counter bounds the stack's top): the
+     final values follow from how many times each thread ran its
+     critical sections, which lock invariants over the shared data
+     alone cannot say. This needs ghost state of the threads' locations
+     (Owicki-Gries auxiliary variables, such as "thread t did its
+     increment"), inferred as candidates and assumed at the join: the
+     same ghost state as item 5's.
+   - Two-state invariants between variables (`03_incdec`: "value never
+     decreases while `dec_flag` is 0"): two-state candidates guarded
+     by another variable's value; item 5.
+   - Protection that changes over time, item 3 (`bigshot_s`,
+     `singleton_with-uninit-problems`: a thread initialises an object
+     before `pthread_join`, others use it after; `25_stack*`,
+     `26_stack_cas*`, `36`/`37_stack_*`: parts of arrays handed out by
+     index).
+   - Lock-free algorithms, item 5 (`02_inc_cas`, `04_incdec_cas`,
+     `08_rand_cas`, `48_ticket_lock_low_contention_vs`, `butterfly`).
+   - Arrays, item 7 (`queue_ok*`).
+   Per-field protection (item 2's leftover) is done (`3ad695436e`): a
+   struct whose fields different mutexes protect, or that holds its own
+   mutex (`struct { pthread_mutex_t m; int n; }`), is protected per
+   field, with a lock invariant, havoc function and candidates per
+   field. No SV-COMP thread task needs it (no change in the results);
+   real code does (item 6).
 5. Lock-free algorithms, VCC-style (Cohen et al., TPHOLs 2009, CAV 2010):
    two-state invariants of shared objects checked at every atomic step,
    admissibility, and ghost state of the threads' locations (inferred as
