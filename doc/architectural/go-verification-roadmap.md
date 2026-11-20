@@ -1318,6 +1318,38 @@ the lockset inference matters most), the Go benchmarks with H1 and H2,
 and Go programs through the C-level pass (Go's runtime is not pthreads,
 so this needs the Go front-end to emit the same hooks).
 
+## E. Next steps (agreed 2026-11)
+
+1. H5, Houdini's vacuity check (done: `7cd708e8e5`, with the soundness fix
+   `aa956779c4` it led to).
+2. The small gaps of `--thread-modular`: hooks of `pthread_rwlock_*`,
+   `pthread_mutex_trylock`, condition variables and barriers; larger
+   tables (lock invariants, held mutexes); protection per field rather
+   than per object.
+3. Ownership for C: owners of heap objects at allocation and protection
+   that changes over time (initialised by one thread, protected by a
+   mutex later; memory handed out by index), as Go's owners and
+   transfers.
+4. One generator of candidates from the program's branch conditions,
+   shared by the passes (thread-modular invariants, no-overflow bounds,
+   H1's loops), and loop invariants for the threads' own loops in the
+   thread-modular pass (H1's candidates there): without them, the
+   modular results are proofs up to the unwinding only (no thread task is
+   proved with `--unwinding-assertions`).
+5. Lock-free algorithms, VCC-style (Cohen et al., TPHOLs 2009, CAV 2010):
+   two-state invariants of shared objects checked at every atomic step,
+   admissibility, and ghost state of the threads' locations (inferred as
+   candidates); after 3 and 4, before or with 6.
+6. Real C code with threads: the evaluation that reorders what is left.
+7. Later: array invariants (quantified), designed anew: goto-synthesizer
+   is a baseline to compare with and a source of tests, not a basis;
+   H2's contracts checked by DFCC (several functions per run, or a run
+   per function); H3.
+8. Low priority: replaying the modular counterexample's interleaving;
+   `--refine-scheduling`'s convergence; the abstract goroutine's
+   environment (one step, no channels); `.gobra` files; Go through the
+   C-level pass.
+
 ## C. Order
 
 Tracks A and B are independent. In B, B1.0 and B1.1 come first; B2.0
