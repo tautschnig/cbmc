@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[check\.assertion\.1\] line 25 assertion b == 0: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[.*overflow.*: FAILURE$
+--
+An invariant that reads two protected objects: after pthread_mutex_lock
+both get arbitrary values before the invariant is assumed (assuming it
+after each object's havoc in turn, with the other's old value, cut off
+the paths with a != 0 and made the assertion hold vacuously). (Symex warns that it ignores a
+dereference: the havoc of the table's objects, through a pointer that may
+point to either.)

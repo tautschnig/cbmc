@@ -1098,12 +1098,15 @@ func ReadLockReleased(m unsafe.Pointer) {
 // that satisfy its invariants (with --go-modular; else the values that
 // the goroutines wrote, which satisfy them).
 func assumeInvariants(m unsafe.Pointer) {
-	for i := 0; i < lockInvariantCount; i++ {
-		if lockInvariants[i].m == m {
-			d := &lockInvariants[i].data
-			s := &lockInvariants[i].size
-			h := &lockInvariants[i].havoc
-			if Modular() {
+	// All objects of m get their values before any invariant of m is
+	// assumed: an invariant may read the objects of another invariant of m
+	// (which m protects too).
+	if Modular() {
+		for i := 0; i < lockInvariantCount; i++ {
+			if lockInvariants[i].m == m {
+				d := &lockInvariants[i].data
+				s := &lockInvariants[i].size
+				h := &lockInvariants[i].havoc
 				havocIf(d[0], s[0], h[0])
 				havocIf(d[1], s[1], h[1])
 				havocIf(d[2], s[2], h[2])
@@ -1114,6 +1117,10 @@ func assumeInvariants(m unsafe.Pointer) {
 				HavocOwner(t[2])
 				HavocOwner(t[3])
 			}
+		}
+	}
+	for i := 0; i < lockInvariantCount; i++ {
+		if lockInvariants[i].m == m {
 			invariantOf = syncOwner(m)
 			holds := lockInvariants[i].inv()
 			invariantOf = 0
@@ -1486,10 +1493,15 @@ func environmentStep() {
 	state.locked = true
 	AtomicEnd()
 	LockAcquired(m)
+	// (all objects first: an invariant may read those of another of m)
 	environmentHavoc(m, 0)
 	environmentHavoc(m, 1)
 	environmentHavoc(m, 2)
 	environmentHavoc(m, 3)
+	environmentAssume(m, 0)
+	environmentAssume(m, 1)
+	environmentAssume(m, 2)
+	environmentAssume(m, 3)
 	AtomicBegin()
 	LockReleased(m)
 	state.locked = false
@@ -1497,7 +1509,7 @@ func environmentStep() {
 }
 
 // environmentHavoc: if lock invariant i is of m, its objects get
-// arbitrary values that satisfy it.
+// arbitrary values (environmentAssume: that satisfy it).
 func environmentHavoc(m unsafe.Pointer, i int) {
 	if i >= lockInvariantCount || lockInvariants[i].m != m {
 		return
@@ -1509,6 +1521,12 @@ func environmentHavoc(m unsafe.Pointer, i int) {
 	havocNow(d[1], s[1], h[1])
 	havocNow(d[2], s[2], h[2])
 	havocNow(d[3], s[3], h[3])
+}
+
+func environmentAssume(m unsafe.Pointer, i int) {
+	if i >= lockInvariantCount || lockInvariants[i].m != m {
+		return
+	}
 	invariantOf = syncOwner(m)
 	holds := lockInvariants[i].inv()
 	invariantOf = 0
