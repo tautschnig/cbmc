@@ -175,7 +175,19 @@ private:
     std::string text;
     symbol_exprt on;
     exprt leaf;
-    irep_idt relation; // ID_ge: never decreases, ID_le: never increases
+    irep_idt relation; // ID_ge: never decreases, ID_le: never increases,
+                       // ID_equal: only becomes value
+    exprt value = nil_exprt{};
+    /// The candidate for the new and the old value.
+    exprt condition(const exprt &new_value, const exprt &old_value) const
+    {
+      if(relation == ID_equal)
+      {
+        return or_exprt{
+          equal_exprt{new_value, old_value}, equal_exprt{new_value, value}};
+      }
+      return binary_relation_exprt{new_value, relation, old_value};
+    }
   };
   std::map<irep_idt, std::vector<monotonict>> monotonic;
   /// The variables that the program writes through pointers (or library
@@ -1584,6 +1596,8 @@ static std::set<mp_integer> constants_of(
   const std::function<bool(const exprt &)> &matches)
 {
   std::set<mp_integer> result;
+  // the locals assigned to the variable, whose constants count too
+  std::set<irep_idt> sources;
   auto strip = [](const exprt &e) -> const exprt &
   {
     const exprt *p = &e;
@@ -1622,11 +1636,31 @@ static std::set<mp_integer> constants_of(
         }
       };
       if(instruction.is_assign() && is_variable(instruction.assign_lhs()))
+      {
         add(instruction.assign_rhs());
+        // (x = l: the constants assigned to the local l)
+        const exprt &rhs = strip(instruction.assign_rhs());
+        if(rhs.id() == ID_symbol)
+          sources.insert(to_symbol_expr(rhs).identifier());
+      }
       for(const auto &op : instruction.code().operands())
         op.visit_pre(visit);
       if(instruction.has_condition())
         instruction.condition().visit_pre(visit);
+    }
+  }
+  for(const auto &f : functions.function_map)
+  {
+    if(!is_program_function(f.first) || sources.empty())
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(
+        instruction.is_assign() && instruction.assign_lhs().id() == ID_symbol &&
+        sources.count(to_symbol_expr(instruction.assign_lhs()).identifier()))
+      {
+        add(instruction.assign_rhs());
+      }
     }
   }
   return result;
@@ -1775,6 +1809,23 @@ void thread_modulart::add_candidates(
           {text, candidate_symbol(mutex, text), x, relation});
       }
     }
+    // (each write writes c: the variable only becomes c)
+    if(
+      ordered && written_through_pointers.count(leaves[i].variable) == 0 &&
+      leaves[i].expr.id() == ID_symbol)
+    {
+      for(const auto &c :
+          constants_of(goto_model.goto_functions, leaves[i].matches))
+      {
+        const std::string text = name + " only becomes " + integer2string(c);
+        monotonic[leaves[i].variable].push_back(
+          {text,
+           candidate_symbol(mutex, text),
+           x,
+           ID_equal,
+           from_integer(c, x.type())});
+      }
+    }
     if(ordered)
     {
       for(const auto &c :
@@ -1791,6 +1842,7 @@ void thread_modulart::add_candidates(
         continue;
       const std::string &other = leaves[j].name;
       add(name + " == " + other, equal_exprt{x, y});
+      add(name + " != " + other, notequal_exprt{x, y});
       if(ordered)
       {
         add(name + " <= " + other, binary_relation_exprt{x, ID_le, y});
@@ -1983,8 +2035,7 @@ void thread_modulart::declare_invariants()
       const auto &candidate = two_state->second[k];
       havoc.body.add(goto_programt::make_assumption(
         or_exprt{
-          not_exprt{candidate.on},
-          binary_relation_exprt{candidate.leaf, candidate.relation, old[k]}},
+          not_exprt{candidate.on}, candidate.condition(candidate.leaf, old[k])},
         location));
     }
     for(const auto &o : old)
@@ -2081,7 +2132,7 @@ void thread_modulart::assert_monotonic(
         disjunction(
           {not_exprt{candidate.on},
            typecast_exprt{*alone, bool_typet{}},
-           binary_relation_exprt{new_value, candidate.relation, old_value}}),
+           candidate.condition(new_value, old_value)}),
         property));
     }
     if(alone.has_value())

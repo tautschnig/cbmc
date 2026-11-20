@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=0$
+^SIGNAL=0$
+^\[set\.candidate\.\d+\] line \d+ candidate invariant: s only becomes 4: SUCCESS$
+^\[set\.assertion\.1\] line 14 assertion s == l: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A variable that every write sets to the same constant (through a local):
+the two-state candidate "s only becomes 4" (s keeps its value or becomes
+4), which Houdini keeps, proves that s is still 4 after the thread's own
+write (SV-COMP's 45_monabsex1_vs).
