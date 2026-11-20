@@ -2047,10 +2047,14 @@ void thread_modulart::declare_invariants()
       location));
     if(declared.insert(entry.second).second)
       assert_candidates(entry.second, location, declarations);
-    // the havoc of the variable that keeps its two-state candidates
+    // the havoc of the variable, which keeps its two-state candidates (a
+    // function of the variable's own, rather than the runtime's havoc of
+    // the region: the writes of a loop's step, for its write set, and the
+    // trace see the variable)
     const auto two_state = monotonic.find(entry.first);
-    if(two_state == monotonic.end())
-      continue;
+    static const std::vector<monotonict> none;
+    const std::vector<monotonict> &candidates =
+      two_state == monotonic.end() ? none : two_state->second;
     const code_typet havoc_type{{}, empty_typet{}};
     const irep_idt havoc_id =
       CPROVER_PREFIX "thread_modular_havoc$" + id2string(entry.first);
@@ -2062,7 +2066,7 @@ void thread_modulart::declare_invariants()
     goto_functiont &havoc = goto_model.goto_functions.function_map[havoc_id];
     havoc.body.clear();
     std::vector<symbol_exprt> old;
-    for(const auto &candidate : two_state->second)
+    for(const auto &candidate : candidates)
     {
       const symbolt &o = get_fresh_aux_symbol(
         candidate.leaf.type(),
@@ -2080,7 +2084,7 @@ void thread_modulart::declare_invariants()
       variable, side_effect_expr_nondett{variable.type(), location}, location));
     for(std::size_t k = 0; k < old.size(); ++k)
     {
-      const auto &candidate = two_state->second[k];
+      const auto &candidate = candidates[k];
       havoc.body.add(goto_programt::make_assumption(
         or_exprt{
           not_exprt{candidate.on}, candidate.condition(candidate.leaf, old[k])},

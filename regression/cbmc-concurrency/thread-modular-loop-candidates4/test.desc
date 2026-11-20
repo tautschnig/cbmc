@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2 --trace
+^EXIT=10$
+^SIGNAL=0$
+^\[check\.assertion\.1\] line 20 assertion !flag: FAILURE$
+^Trace for check\.assertion\.1:$
+^VERIFICATION FAILED$
+--
+Invariant check failed
+^warning: ignoring
+--
+Each protected variable has a havoc function of its own, which the lock
+hooks call: the runtime's havoc of the region (havoc_slice, with its
+object of a size that is not constant) left the loop's write set without
+the variable and crashed the construction of the trace.
