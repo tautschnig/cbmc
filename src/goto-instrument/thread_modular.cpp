@@ -201,6 +201,10 @@ private:
 
   std::optional<irep_idt> mutex_of(const exprt &argument) const;
   std::map<irep_idt, std::set<irep_idt>> access_locksets();
+  /// The mutexes held at each instruction of the threads' functions (by
+  /// location number), from access_locksets.
+  std::map<unsigned, std::set<irep_idt>> held_at;
+  void add_loop_lock_invariants();
   void infer_invariants();
   void
   add_candidates(const irep_idt &mutex, const std::vector<irep_idt> &variables);
@@ -1514,6 +1518,8 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
         work.pop_back();
         lockst held = in[it->location_number];
         if(in_thread)
+          held_at[it->location_number] = held;
+        if(in_thread)
         {
           bool through_pointer = false;
           for(const auto &access : accesses(*it, through_pointer))
@@ -1926,6 +1932,48 @@ void thread_modulart::assert_candidates(
   }
 }
 
+/// The loops of the program get, as clauses of their loop
+/// invariants (DFCC's loop contracts, with --loop-invariant-candidates),
+/// the inferred lock invariants of the mutexes that the thread does not
+/// hold at the loop's head: the loop's step, which gives what the loop
+/// writes arbitrary values, then keeps them for the protected objects.
+void thread_modulart::add_loop_lock_invariants()
+{
+  for(auto &f : goto_model.goto_functions.function_map)
+  {
+    // (also of other functions, such as main's loop that starts threads:
+    // the clauses are candidates, which Houdini drops where they fail,
+    // such as where the function holds the mutex)
+    if(!is_program_function(f.first) || !f.second.body_available())
+      continue;
+    for(auto &instruction : f.second.body.instructions)
+    {
+      if(!instruction.is_backwards_goto())
+        continue;
+      const auto held = held_at.find(instruction.get_target()->location_number);
+      exprt::operandst clauses;
+      for(const auto &entry : candidates)
+      {
+        if(held != held_at.end() && held->second.count(entry.first) != 0)
+          continue;
+        for(const auto &candidate : entry.second)
+        {
+          clauses.push_back(
+            or_exprt{not_exprt{candidate.on}, candidate.condition});
+        }
+      }
+      if(clauses.empty())
+        continue;
+      exprt &invariant = static_cast<exprt &>(
+        instruction.condition_nonconst().add(ID_C_spec_loop_invariant));
+      if(invariant.is_nil())
+        invariant = exprt{irep_idt{}};
+      for(auto &clause : clauses)
+        invariant.add_to_operands(std::move(clause));
+    }
+  }
+}
+
 /// The lock invariants inferred, declared at the start of main: of each
 /// mutex, the conjunction of its candidates (each guarded by its
 /// variable, which Houdini decides).
@@ -2169,7 +2217,10 @@ void thread_modulart::operator()(bool modular, bool infer)
       infer_invariants();
   }
   if(infer)
+  {
     declare_invariants();
+    add_loop_lock_invariants();
+  }
   for(auto &f : goto_model.goto_functions.function_map)
   {
     if(!is_program_function(f.first) || !f.second.body_available())

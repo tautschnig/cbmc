@@ -118,17 +118,33 @@ __CPROVER_HIDE:;
   __CPROVER_assume(holds);
 }
 
-static void __CPROVER_lock_hold(void **held, void *mutex)
+// (two functions, not one with the array as a parameter: DFCC knows the
+// arrays as ghost state, but not a pointer to them)
+static void __CPROVER_lock_hold(void *mutex)
 {
 __CPROVER_HIDE:;
 #define __CPROVER_TM_HOLD(i)                                                   \
-  if(!held[i])                                                                 \
+  if(!__CPROVER_locks_held[i])                                                 \
   {                                                                            \
-    held[i] = mutex;                                                           \
+    __CPROVER_locks_held[i] = mutex;                                           \
     return;                                                                    \
   }
   __CPROVER_TM_EACH(__CPROVER_TM_HOLD)
   __CPROVER_assert(0, "a thread holds at most 8 mutexes");
+  __CPROVER_assume(0);
+}
+
+static void __CPROVER_lock_read_hold(void *mutex)
+{
+__CPROVER_HIDE:;
+#define __CPROVER_TM_READ_HOLD(i)                                              \
+  if(!__CPROVER_locks_read_held[i])                                            \
+  {                                                                            \
+    __CPROVER_locks_read_held[i] = mutex;                                      \
+    return;                                                                    \
+  }
+  __CPROVER_TM_EACH(__CPROVER_TM_READ_HOLD)
+  __CPROVER_assert(0, "a thread holds at most 8 mutexes for reading");
   __CPROVER_assume(0);
 }
 
@@ -140,8 +156,10 @@ __CPROVER_HIDE:;
 void __CPROVER_lock_acquired(void *mutex, _Bool modular, _Bool read)
 {
 __CPROVER_HIDE:;
-  __CPROVER_lock_hold(
-    read ? __CPROVER_locks_read_held : __CPROVER_locks_held, mutex);
+  if(read)
+    __CPROVER_lock_read_hold(mutex);
+  else
+    __CPROVER_lock_hold(mutex);
 #define __CPROVER_TM_HAVOC(i) __CPROVER_lock_havoc(mutex, i);
 #define __CPROVER_TM_ASSUME(i) __CPROVER_lock_assume(mutex, i);
   if(modular)

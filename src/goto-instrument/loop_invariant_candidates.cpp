@@ -301,7 +301,17 @@ void loop_candidatest::add(
       or_exprt{not_exprt{symbol_exprt{id, bool_typet{}}}, candidate});
   }
   total += candidates.size();
-  latch->condition_nonconst().add(ID_C_spec_loop_invariant).swap(invariant);
+  // (after the clauses that the loop has, such as the lock invariants of
+  // --thread-modular-infer)
+  exprt &existing = static_cast<exprt &>(
+    latch->condition_nonconst().add(ID_C_spec_loop_invariant));
+  if(existing.is_nil())
+    existing.swap(invariant);
+  else
+  {
+    for(auto &clause : invariant.operands())
+      existing.add_to_operands(std::move(clause));
+  }
 }
 
 void loop_candidatest::operator()()
@@ -318,7 +328,24 @@ void loop_candidatest::operator()()
       if(!it->is_backwards_goto())
         continue;
       ++loop_number;
-      if(it->condition().find(ID_C_spec_loop_invariant).is_not_nil())
+      // (not for the loops that the program gives invariants; those of
+      // the thread-modular pass, which are guarded candidates, it extends)
+      const exprt &invariant = static_cast<const exprt &>(
+        it->condition().find(ID_C_spec_loop_invariant));
+      bool generated = invariant.is_not_nil();
+      for(const auto &clause : invariant.operands())
+      {
+        // (!on || c, with on a candidate's variable)
+        generated =
+          generated && clause.id() == ID_or && clause.operands().size() == 2 &&
+          clause.operands()[0].id() == ID_not &&
+          to_not_expr(clause.operands()[0]).op().id() == ID_symbol &&
+          has_prefix(
+            id2string(to_symbol_expr(to_not_expr(clause.operands()[0]).op())
+                        .identifier()),
+            CPROVER_PREFIX "candidate$");
+      }
+      if(invariant.is_not_nil() && !generated)
         continue;
       add(f.first, body, it->get_target(), it, loop_number);
     }
