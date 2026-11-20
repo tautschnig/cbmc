@@ -1,0 +1,14 @@
+CORE
+main.c
+--cost-instrument --cost-loop-counters _ --unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] .* inner loop: SUCCESS$
+^\[main\.assertion\.2\] .* outer loop: SUCCESS$
+^\[main\.assertion\.3\] .* second loop: SUCCESS$
+^\[main\.assertion\.4\] .* steps: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+--
+--cost-loop-counters adds one counter of taken back-edges per loop, named
+after the loop identifiers shown by --show-loops.

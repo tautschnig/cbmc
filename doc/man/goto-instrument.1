@@ -250,6 +250,34 @@ add check that call stack size of non\-inlined functions never exceeds n
 .TP
 \fB\-\-race\-check\fR
 add floating\-point data race checks
+.SS "Performance analysis:"
+.TP
+\fB\-\-cost\-instrument\fR
+add ghost counters of type \fBunsigned long long\fR that track the resources
+consumed by an execution: \fB__CPROVER_cost_steps\fR (taken loop back-edges
+and function entries), \fB__CPROVER_cost_allocated_bytes\fR,
+\fB__CPROVER_cost_live_bytes\fR and \fB__CPROVER_cost_peak_live_bytes\fR
+(updated by heap allocations and deallocations), and
+\fB__CPROVER_cost_unknown_calls\fR (calls of functions that have no body; a
+non-zero value means that the cost is unknown).
+Adds the models of the C library first. Programs may declare the counters
+as \fBextern unsigned long long\fR to use them in assertions.
+.TP
+\fB\-\-cost\-steps\fR \fIpoints\fR
+increment the steps counter at the comma-separated program points
+\fIpoints\fR, a subset of \fBback-edges\fR and \fBfunction-entries\fR
+(default: both), or \fBnone\fR
+.TP
+\fB\-\-cost\-loop\-counters\fR
+add a counter \fB__CPROVER_cost_loop_\fR\fIf\fR\fB_\fR\fIn\fR of the taken
+back-edges of each loop \fIf\fR.\fIn\fR (see \fB\-\-show\-loops\fR)
+.TP
+\fB\-\-cost\-assert\fR \fIc\fR:\fIn\fR
+after each update of counter \fIc\fR, assert that its value does not exceed
+\fIn\fR (property class \fBcost-bound\fR); \fIc\fR is one of \fBsteps\fR,
+\fBallocated-bytes\fR, \fBlive-bytes\fR, \fBpeak-live-bytes\fR,
+\fBunknown-calls\fR, or \fBloop:\fR\fIf\fR.\fIn\fR (requires
+\fB\-\-cost\-loop\-counters\fR). May be repeated.
 .SS "Semantic transformations:"
 .TP
 \fB\-\-nondet\-volatile\fR

@@ -31,6 +31,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <pointer-analysis/goto_program_dereference.h>
 
 #include "aggressive_slicer.h"
+#include "cost_instrument.h"
 #include "count_eloc.h"
 #include "document_properties.h"
 #include "dump_c.h"
@@ -64,6 +65,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(log):" \
   "(call-graph)(reachable-call-graph)" \
   OPT_INSERT_FINAL_ASSERT_FALSE \
+  OPT_COST_INSTRUMENT \
   OPT_SHOW_CLASS_HIERARCHY \
   "(isr):" \
   "(stack-depth):(nondet-static)" \

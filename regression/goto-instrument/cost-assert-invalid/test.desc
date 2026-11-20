@@ -1,0 +1,10 @@
+CORE
+main.c
+--cost-instrument --cost-assert loop:main.0:1
+^EXIT=1$
+^SIGNAL=0$
+no counter for loop 'main\.0' \(is --cost-loop-counters set\?\)
+--
+^VERIFICATION
+--
+A bound on a per-loop counter requires --cost-loop-counters.

@@ -1,0 +1,12 @@
+CORE
+function_entries.c
+--cost-instrument --cost-steps function-entries _ --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] .* steps: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The loop has three taken back-edges, and main and g are entered four times
+in total. --cost-steps function-entries selects which of these increment the steps
+counter.

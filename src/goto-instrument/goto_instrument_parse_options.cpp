@@ -1067,7 +1067,7 @@ void goto_instrument_parse_optionst::instrument_goto_program()
 
   if(
     cmdline.isset("add-library") || cmdline.isset("mm") ||
-    cmdline.isset("reachability-slice") ||
+    cmdline.isset("cost-instrument") || cmdline.isset("reachability-slice") ||
     cmdline.isset("reachability-slice-fb") ||
     cmdline.isset("fp-reachability-slice"))
   {
@@ -1481,6 +1481,15 @@ void goto_instrument_parse_optionst::instrument_goto_program()
     stack_depth(
       goto_model,
       safe_string2size_t(cmdline.get_value("stack-depth")),
+      ui_message_handler);
+  }
+
+  if(cmdline.isset("cost-instrument"))
+  {
+    do_indirect_call_and_rtti_removal();
+    cost_instrument(
+      goto_model,
+      cost_instrument_options_from_cmdline(cmdline),
       ui_message_handler);
   }
 
@@ -1941,6 +1950,9 @@ void goto_instrument_parse_optionst::help()
     " {y--stack-depth} {un} \t add check that call stack size of non-inlined"
     " functions never exceeds {un}\n"
     " {y--race-check} \t add floating-point data race checks\n"
+    "\n"
+    "Performance analysis:\n"
+    HELP_COST_INSTRUMENT
     "\n"
     "Semantic transformations:\n"
     HELP_NONDET_VOLATILE

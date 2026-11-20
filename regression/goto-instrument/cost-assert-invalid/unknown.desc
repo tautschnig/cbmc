@@ -1,0 +1,10 @@
+CORE
+unknown.c
+--cost-instrument --cost-assert cycles:10
+^EXIT=1$
+^SIGNAL=0$
+unknown cost counter 'cycles'
+--
+^VERIFICATION
+--
+Only the counters added by --cost-instrument can be bounded.
