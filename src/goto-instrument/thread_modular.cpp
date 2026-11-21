@@ -314,6 +314,8 @@ private:
   /// under its mutex; with a single such counter, no other thread owns
   /// these elements).
   void own_counted_parts();
+  /// The arrays of which own_counted_parts hands out parts.
+  std::set<irep_idt> counted_arrays;
   /// pthread_create(&t, attr, f, arg) right before pthread_join(t, ret):
   /// the thread runs alone to its end while its creator waits, which is a
   /// call of f (if f calls no pthread_exit and the program has no
@@ -1621,17 +1623,28 @@ void thread_modulart::check_accesses(
         (access.write && thread_reads.count(access.variable) != 0);
       if(!shared)
         continue;
+      // (an element of an array: at its own address only where a thread
+      // may own the element, see own_counted_parts; elsewhere, as the
+      // whole array, whose checks are cheaper)
+      exprt address = access.address;
+      if(
+        address.id() == ID_address_of &&
+        to_address_of_expr(address).object().id() == ID_index &&
+        counted_arrays.count(access.variable) == 0)
+      {
+        address = nil_exprt{};
+      }
       bool merged = false;
       for(auto &c : checked)
       {
-        if(c.first == access.variable && c.address == access.address)
+        if(c.first == access.variable && c.address == address)
         {
           c.second |= access.write;
           merged = true;
         }
       }
       if(!merged)
-        checked.push_back({access.variable, access.write, access.address});
+        checked.push_back({access.variable, access.write, address});
     }
     if(checked.empty())
       continue;
@@ -3550,6 +3563,8 @@ void thread_modulart::own_counted_parts()
   }
   if(arrays.empty())
     return;
+  for(const auto &array : arrays)
+    counted_arrays.insert(array.get_identifier());
   const source_locationt location = take.increment->source_location();
   const typet void_pointer = pointer_type(empty_typet{});
   const symbol_exprt own = runtime_function(
