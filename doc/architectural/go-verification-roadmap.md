@@ -1356,6 +1356,24 @@ so this needs the Go front-end to emit the same hooks).
    reachable from protected locations (as Go's received values with
    arbitrary owners, through the object factory). Both after item 4,
    unless real code (item 6) shows them first.
+
+   Progress (2026-11, later). Form (a) done for a single counter
+   (`2f6deb5021`, `147efd12cf`): under the counter's mutex,
+   L = next; next = next + k, the only write of next and the only such
+   take, gives the taking thread the elements L to L + k - 1 of the
+   global arrays that no mutex protects (owner 128 + its number at the
+   element, `__CPROVER_thread_modular_own_region`); the checks of these
+   arrays use the elements' addresses. Sound because the counter only
+   grows under its mutex: no two threads get the same part. This,
+   with the guards of item 5's progress below, proves `25_stack` and
+   `25_stack_longer-2`; `25_stack_longest-*` time out (120 s): the
+   element checks at symbolic indices make the formula large. Also
+   done: a thread created right before its join runs as a call
+   (`3579a5d352`; unless it reaches pthread_exit, calls indirectly or
+   recursively, or the program has thread-local variables), which
+   proves `bigshot_s`. Not done: form (b), and several counters or
+   per-array counters (`26_stack_cas*`, `36_stack_cas_p0_vs_concur`,
+   `37_stack_lock_p0_vs_concur`).
 4. One generator of candidates from the program's branch conditions,
    shared by the passes (thread-modular invariants, no-overflow bounds,
    H1's loops), and loop invariants for the threads' own loops in the
@@ -1538,6 +1556,32 @@ so this needs the Go front-end to emit the same hooks).
    (its emulated mutex, now recognised, is asserted held by its owner
    after the release by others: lock ownership as ghost state),
    `butterfly` (counting with atomic_int).
+
+   Further progress (2026-11, later):
+   - Ghost ownership of emulated locks (`3d493720ef`): for a lock
+     variable that only its acquisition and release write, each
+     release asserts that the thread holds it, the havocs keep it while
+     the thread holds it, and loops that hold it get "v is locked".
+     Proves `43_NetBSD_sysmon_power_sliced` (in 150 s, over the
+     benchmark's 120 s). The ticket lock still needs ghost uniqueness
+     of tickets.
+   - Candidates from linear offsets x + a REL b (b - a), bounds c + k
+     for the steps k of x, and x % k == init % k for a single step
+     k > 1 (`d3015f1c22`).
+   - Guards of any mutex, and guards that stay (`579e9d30ef`): "x never
+     decreases once y is c" with "y only becomes c"; the havocs keep a
+     guard while the thread holds its mutex
+     (`__CPROVER_thread_modular_kept`, not at that mutex's own
+     acquisition) or owns it as an emulated lock; loops get "y stays c"
+     and "y stays not c". Two bugs found on the way, both fixed before
+     the commit: refreshing a guard at the acquisition of its own mutex
+     kept a stale value (03_incdec became vacuous: --houdini-vacuity
+     reported it), and a guard that the thread owns as an emulated lock
+     must not be refreshed.
+
+   Result: 23 correct-true (21 before), 24 correct-false (25), 0
+   wrong, 24 false alarms, 5 timeouts (`25_stack_longest-1/-2`,
+   `43_NetBSD_sysmon_power_sliced` and the two before).
 6. Real C code with threads: the evaluation that reorders what is left.
 7. Later: array invariants (quantified), designed anew: goto-synthesizer
    is a baseline to compare with and a source of tests, not a basis;
