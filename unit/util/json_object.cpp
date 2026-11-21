@@ -16,6 +16,7 @@ Author: Diffblue Ltd.
 
 #include <algorithm>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -135,4 +136,13 @@ SCENARIO(
                            "disable:bounds-check", "disable:pointer-check"});
     }
   }
+}
+
+TEST_CASE(
+  "Control characters in JSON strings are escaped",
+  "[core][util][json]")
+{
+  std::ostringstream out;
+  out << json_stringt{std::string{"a\x1b[0m\x01\n\"b"}};
+  REQUIRE(out.str() == "\"a\\u001b[0m\\u0001\\n\\\"b\"");
 }

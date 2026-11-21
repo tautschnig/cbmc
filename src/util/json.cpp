@@ -48,7 +48,14 @@ void jsont::escape_string(const std::string &src, std::ostream &out)
       break;
 
     default:
-      out << ch;
+      // JSON (RFC 8259) does not allow unescaped control characters.
+      if(static_cast<unsigned char>(ch) < 0x20)
+      {
+        const char *hex = "0123456789abcdef";
+        out << "\\u00" << hex[(ch >> 4) & 0xf] << hex[ch & 0xf];
+      }
+      else
+        out << ch;
     }
   }
 }
