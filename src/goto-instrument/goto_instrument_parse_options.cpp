@@ -11,6 +11,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "goto_instrument_parse_options.h"
 
+#include <util/cprover_prefix.h>
 #include <util/exception_utils.h>
 #include <util/exit_codes.h>
 #include <util/help_formatter.h>
@@ -69,6 +70,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <ansi-c/gcc_version.h>
 #include <ansi-c/goto-conversion/link_to_library.h>
 #include <assembler/remove_asm.h>
+#include <bound-analysis/goto_to_its.h>
+#include <bound-analysis/its_export.h>
 #include <cpp/cprover_library.h>
 #include <pointer-analysis/add_failed_symbols.h>
 #include <pointer-analysis/show_value_sets.h>
@@ -103,6 +106,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "unwind.h"
 #include "value_set_fi_fp_removal.h"
 
+#include <algorithm>
 #include <fstream> // IWYU pragma: keep
 #include <iostream>
 #include <memory>
@@ -674,6 +678,14 @@ int goto_instrument_parse_optionst::doit()
       return CPROVER_EXIT_SUCCESS;
     }
 
+    if(
+      cmdline.isset("show-its") || cmdline.isset("export-its-ari") ||
+      cmdline.isset("export-its-koat"))
+    {
+      do_indirect_call_and_rtti_removal();
+      return show_its();
+    }
+
     if(cmdline.isset("show-lexical-loops"))
     {
       show_lexical_loops(goto_model, std::cout);
@@ -941,6 +953,103 @@ int goto_instrument_parse_optionst::doit()
     return CPROVER_EXIT_USAGE_ERROR;
   }
 // NOLINTNEXTLINE(readability/fn_size)
+}
+
+int goto_instrument_parse_optionst::show_its()
+{
+  const bool show = cmdline.isset("show-its");
+  const bool export_ari = cmdline.isset("export-its-ari");
+  const bool export_koat = cmdline.isset("export-its-koat");
+
+  std::vector<irep_idt> functions;
+  if(cmdline.isset("its-function"))
+    functions.push_back(cmdline.get_value("its-function"));
+  else if(export_ari || export_koat)
+  {
+    log.error() << "--export-its-ari and --export-its-koat require"
+                << " --its-function" << messaget::eom;
+    return CPROVER_EXIT_USAGE_ERROR;
+  }
+  else
+  {
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      if(
+        f.second.body_available() &&
+        id2string(f.first).rfind(CPROVER_PREFIX, 0) != 0)
+      {
+        functions.push_back(f.first);
+      }
+    }
+    std::sort(
+      functions.begin(),
+      functions.end(),
+      [](const irep_idt &a, const irep_idt &b)
+      { return id2string(a) < id2string(b); });
+  }
+
+  goto_to_its_optionst options;
+  if(cmdline.isset("its-max-paths"))
+    options.max_paths = std::max<std::size_t>(
+      1, unsafe_string2size_t(cmdline.get_value("its-max-paths")));
+  options.slice = !cmdline.isset("its-no-slice");
+  const std::size_t inline_limit =
+    cmdline.isset("its-inline-limit")
+      ? unsafe_string2size_t(cmdline.get_value("its-inline-limit"))
+      : 64;
+
+  for(const auto &function : functions)
+  {
+    if(inline_limit > 0)
+      its_inline_callees(
+        goto_model, function, inline_limit, ui_message_handler);
+
+    std::optional<itst> its;
+    try
+    {
+      its = goto_to_its(goto_model, function, options, ui_message_handler);
+    }
+    catch(const analysis_exceptiont &e)
+    {
+      // with several functions, report the failure and continue
+      if(functions.size() == 1)
+        throw;
+      std::cout << "ITS for function " << function
+                << ": translation failed: " << e.what() << "\n\n";
+      continue;
+    }
+
+    if(show)
+    {
+      its->output(std::cout);
+      std::cout << '\n';
+    }
+    if(export_ari)
+    {
+      std::ofstream out{widen_if_needed(cmdline.get_value("export-its-ari"))};
+      if(!out)
+      {
+        log.error() << "failed to write to '"
+                    << cmdline.get_value("export-its-ari") << "'"
+                    << messaget::eom;
+        return CPROVER_EXIT_CONVERSION_FAILED;
+      }
+      output_its_ari(*its, out);
+    }
+    if(export_koat)
+    {
+      std::ofstream out{widen_if_needed(cmdline.get_value("export-its-koat"))};
+      if(!out)
+      {
+        log.error() << "failed to write to '"
+                    << cmdline.get_value("export-its-koat") << "'"
+                    << messaget::eom;
+        return CPROVER_EXIT_CONVERSION_FAILED;
+      }
+      output_its_koat(*its, out);
+    }
+  }
+  return CPROVER_EXIT_SUCCESS;
 }
 
 void goto_instrument_parse_optionst::do_indirect_call_and_rtti_removal(
@@ -2018,6 +2127,20 @@ void goto_instrument_parse_optionst::help()
     " execution\n"
     " {y--show-lexical-loops} \t show single-entry-single-back-edge loops\n"
     " {y--show-natural-loops} \t show natural loop heads\n"
+    "\n"
+    "Integer transition systems:\n"
+    " {y--show-its} \t show the integer transition system of each function"
+    " (or of {y--its-function})\n"
+    " {y--export-its-ari} {ufile} \t write the integer transition system of"
+    " {y--its-function} in ARI format\n"
+    " {y--export-its-koat} {ufile} \t write the integer transition system of"
+    " {y--its-function} in KoAT format\n"
+    " {y--its-function} {uname} \t function to translate\n"
+    " {y--its-inline-limit} {un} \t inline loop-free callees with at most"
+    " {un} instructions (default: 64; 0 disables inlining)\n"
+    " {y--its-max-paths} {un} \t paths per location before join points"
+    " become locations (default: 256)\n"
+    " {y--its-no-slice} \t keep variables that do not affect any guard\n"
     "\n"
     "Memory model instrumentations:\n"
     HELP_WMM_FULL

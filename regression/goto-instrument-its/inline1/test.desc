@@ -1,0 +1,12 @@
+CORE
+main.c
+--show-its --its-function f
+^EXIT=0$
+^SIGNAL=0$
+^    update: n := n - 1$
+^  loops: 1 \(1 exact\)$
+--
+^warning: ignoring
+return value of dec
+--
+The loop-free callee dec is inlined.

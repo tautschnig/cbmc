@@ -15,6 +15,7 @@ target_link_libraries(goto-instrument-lib
     goto-programs
     goto-symex
     assembler
+    bound-analysis
     pointer-analysis
     analyses
     langapi

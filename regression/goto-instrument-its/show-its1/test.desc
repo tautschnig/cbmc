@@ -1,0 +1,19 @@
+CORE
+main.c
+--show-its --its-function tarjan
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^ITS for function tarjan$
+^  start: entry\n  exit: exit\n  h\d+: loop header, instruction \d+ at .*main.c:6\n  h\d+: loop header, instruction \d+ at .*main.c:10\n
+^    guard: n >= 0 && i >= 1 && j >= 0 && n#entry >= 0\n    update: i := i - 1, j := j \+ 1\n
+^    assumes j <= 4294967294 \(unsigned overflow in j \+ 1u \(unsigned 32 bit\) at .*main.c:9\)$
+^    update: j := j - 1$
+^  loops: 2 \(2 exact\)$
+--
+^warning: ignoring
+assumes i >= 1
+--
+The translation of the tarjan example (loopus-spec Sect. 5.1, E1): two loop
+headers, the decrement of i is guarded by i > 0 so it needs no side
+condition, and the non-deterministic choice is projected away.

@@ -92,6 +92,8 @@ Author: Daniel Kroening, kroening@kroening.com
   "(show-symbol-table)(show-points-to)(show-rw-set)" \
   OPT_TIMESTAMP \
   "(show-natural-loops)(show-lexical-loops)(accelerate)(havoc-loops)" \
+  "(show-its)(export-its-ari):(export-its-koat):(its-function):" \
+  "(its-inline-limit):(its-max-paths):(its-no-slice)" \
   "(verbosity):(version)(xml-ui)(json-ui)" \
   "(accelerate)(constant-propagator)" \
   "(k-induction):(step-case)(base-case)" \
@@ -157,6 +159,10 @@ protected:
   void instrument_goto_program();
 
   void do_indirect_call_and_rtti_removal(bool force=false);
+
+  /// Implements --show-its, --export-its-ari and --export-its-koat.
+  /// \return the exit code
+  int show_its();
   void do_remove_const_function_pointers_only();
   void do_partial_inlining();
   void do_remove_returns();

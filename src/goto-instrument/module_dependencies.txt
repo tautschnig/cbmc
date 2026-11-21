@@ -2,6 +2,7 @@ accelerate
 analyses
 ansi-c
 assembler
+bound-analysis
 contracts
 cpp
 goto-instrument

@@ -924,6 +924,38 @@ self-encapsulating circle with no incoming edges from external nodes. For
 example A -> B -> C -> D -> A is a natural loop, but if B has an incoming edge
 from X, then it isn't a natural loop, because X is an external node. Outgoing
 edges don't affect the natural-ness of a loop.
+.SS "Integer transition systems:"
+.TP
+\fB\-\-show\-its\fR
+Show the integer transition system (ITS) of each function, or of the function
+given by \fB\-\-its\-function\fR. The locations of the ITS are the function
+entry, the function exit and the loop headers; each transition is a loop-free
+path. Values that cannot be expressed over the integers become temporary
+variables, with the reason recorded; transitions record the no-overflow side
+conditions under which they abstract the bit-vector semantics soundly.
+Irreducible control flow is rejected.
+.TP
+\fB\-\-export\-its\-ari\fR \fIfile\fR
+Write the ITS of the function given by \fB\-\-its\-function\fR in the ARI
+format of the Termination and Complexity Competition.
+.TP
+\fB\-\-export\-its\-koat\fR \fIfile\fR
+Write the ITS of the function given by \fB\-\-its\-function\fR in the input
+format of KoAT.
+.TP
+\fB\-\-its\-function\fR \fIname\fR
+Function to translate.
+.TP
+\fB\-\-its\-inline\-limit\fR \fIn\fR
+Inline loop-free callees with at most \fIn\fR instructions (default: 64;
+0 disables inlining).
+.TP
+\fB\-\-its\-max\-paths\fR \fIn\fR
+If more than \fIn\fR paths start at one location (default: 256), the join
+points of the paths become additional locations.
+.TP
+\fB\-\-its\-no\-slice\fR
+Keep variables that do not affect any guard.
 .SS "Memory model instrumentations:"
 .\" more information at http://www.cprover.org/wmm/esop13/manual.shtml
 .TP
