@@ -1,0 +1,14 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 1 accelerator\(s\)$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^Invariant check failed
+--
+The overflow instrumentation of the accelerator used to fail a precondition of
+to_bitvector_type on the type cast from bool, which the C library's malloc
+model contains. x is even after the loop, which --unwind 5 reaches only through
+the accelerator.

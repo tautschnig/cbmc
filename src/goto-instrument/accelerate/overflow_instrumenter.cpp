@@ -104,6 +104,16 @@ void overflow_instrumentert::overflow_expr(
       return;
 
     const typet &old_type = typecast_expr.op().type();
+
+    // Only conversions between signed and unsigned integers are checked
+    // below. Other types, such as bool, need not even be bit-vector types.
+    if(
+      (type.id() != ID_signedbv && type.id() != ID_unsignedbv) ||
+      (old_type.id() != ID_signedbv && old_type.id() != ID_unsignedbv))
+    {
+      return;
+    }
+
     const std::size_t new_width = to_bitvector_type(expr.type()).get_width();
     const std::size_t old_width = to_bitvector_type(old_type).get_width();
 
