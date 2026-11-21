@@ -1,0 +1,12 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 1 accelerator\(s\)$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The accelerator assigned y the value of x after the last iteration instead of
+the value of x at the start of the last iteration, so it produced the
+unreachable state y == x and the assertion spuriously failed.

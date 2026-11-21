@@ -886,12 +886,20 @@ bool acceleration_utilst::do_nonrecursive(
     state[var]=e;
   }
 
+  // Nonrecursive variables that have not yet been assigned on the path hold
+  // their value from the previous iteration, but the forward simulation below
+  // only knows their value before the loop.
+  std::set<irep_idt> not_yet_assigned;
+
   for(expr_sett::iterator it=nonrecursive.begin();
       it!=nonrecursive.end();
       ++it)
   {
     exprt e=*it;
     state[e]=e;
+
+    if(e.id() == ID_symbol)
+      not_yet_assigned.insert(to_symbol_expr(e).identifier());
   }
 
   for(goto_programt::instructionst::iterator it=body.begin();
@@ -902,6 +910,24 @@ bool acceleration_utilst::do_nonrecursive(
     {
       exprt lhs = it->assign_lhs();
       exprt rhs = it->assign_rhs();
+
+      for(const irep_idt &identifier : not_yet_assigned)
+      {
+        if(
+          has_symbol_expr(rhs, identifier, false) ||
+          (lhs.id() == ID_index &&
+           has_symbol_expr(to_index_expr(lhs).index(), identifier, false)))
+        {
+#ifdef DEBUG
+          std::cout << "Bailing out on nonrecursive variable read before "
+                    << "it is written: " << identifier << '\n';
+#endif
+          return false;
+        }
+      }
+
+      if(lhs.id() == ID_symbol)
+        not_yet_assigned.erase(to_symbol_expr(lhs).identifier());
 
       if(lhs.id()==ID_dereference)
       {
@@ -959,7 +985,15 @@ bool acceleration_utilst::do_nonrecursive(
   {
     if(it->id()==ID_symbol)
     {
-      exprt &val=state[*it];
+      // The state describes the path executed at the start of iteration
+      // loop_counter, counting from zero, as is needed for the array writes
+      // below. The values after the last iteration are those assigned in
+      // iteration loop_counter - 1.
+      exprt val = state[*it];
+      replace_expr(
+        loop_counter,
+        minus_exprt(loop_counter, from_integer(1, loop_counter.type())),
+        val);
       program.assign(*it, val);
 
 #ifdef DEBUG
