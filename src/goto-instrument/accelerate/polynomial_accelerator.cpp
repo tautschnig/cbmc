@@ -99,12 +99,6 @@ bool polynomial_acceleratort::accelerate(
     expr_sett influence;
     goto_programt::instructionst sliced_assigns;
 
-    if(target.type()==bool_typet())
-    {
-      // Hack: don't accelerate booleans.
-      continue;
-    }
-
     cone_of_influence(assigns, target, sliced_assigns, influence);
 
     if(influence.find(target)==influence.end())
@@ -129,7 +123,8 @@ bool polynomial_acceleratort::accelerate(
     if(target.type().id() != ID_signedbv && target.type().id() != ID_unsignedbv)
     {
       // Closed forms are polynomials over integers: recursively updated
-      // variables of other types, such as pointers, have none.
+      // variables of other types, such as Booleans or pointers, have none.
+      // Nonrecursive ones were handled above.
       accelerator.dirty_vars.insert(target);
       continue;
     }

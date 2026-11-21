@@ -1,0 +1,11 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 1 accelerator\(s\)$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Assignments to variables of type bool used to be ignored by the accelerator,
+so that b kept its initial value and the assertion spuriously failed.
