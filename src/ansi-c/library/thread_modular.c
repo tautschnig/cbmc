@@ -402,6 +402,7 @@ __CPROVER_thread_local void *__CPROVER_locks_held[8];
 __CPROVER_thread_local void *__CPROVER_locks_read_held[8];
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+__CPROVER_thread_local unsigned long __CPROVER_thread_id;
 signed char __CPROVER_thread_modular_atomic_section;
 static void __CPROVER_thread_modular_read_havoc(void *mutex, int i)
 {
@@ -454,6 +455,9 @@ __CPROVER_HIDE:;
   }
   if(owner == 0)
     return 0;
+  // (a region that a thread owns: see __CPROVER_thread_modular_own_region)
+  if(owner >= 128)
+    return owner == 128 + __CPROVER_thread_id;
   if(__CPROVER_lock_invariant_evaluating)
     return !write;
   if(owner > __CPROVER_lock_invariant_count || owner > 8)
@@ -649,6 +653,23 @@ __CPROVER_HIDE:;
     (char *)p - __CPROVER_POINTER_OFFSET(p),
     "lock-owner",
     128 + __CPROVER_thread_id);
+}
+
+/* FUNCTION: __CPROVER_thread_modular_own_region */
+
+__CPROVER_thread_local unsigned long __CPROVER_thread_id;
+
+// The thread owns the region at p (its owner, 128 + the thread's number,
+// is at its first byte): a part of an array that the thread took from a
+// counter that hands out such parts once each (with --thread-modular).
+void __CPROVER_thread_modular_own_region(void *p)
+{
+__CPROVER_HIDE:;
+  __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
+  __CPROVER_assert(
+    __CPROVER_thread_id < 127,
+    "at most 127 threads own objects (--thread-modular)");
+  __CPROVER_set_field((char *)p, "lock-owner", 128 + __CPROVER_thread_id);
 }
 
 /* FUNCTION: __CPROVER_thread_modular_check_pointer */

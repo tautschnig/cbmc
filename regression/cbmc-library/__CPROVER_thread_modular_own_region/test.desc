@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.thread-modular\.\d+\] line 21 write of memory\[\(signed long int\)mine\]: .*: SUCCESS$
+^\[thr\.thread-modular\.\d+\] line 22 write of memory\[\(signed long int\)\(mine \+ 1\)\]: .*: SUCCESS$
+^\[thr\.assertion\.1\] line 23 assertion memory\[mine\] == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+Parts of an array that a counter hands out: under m, mine = next; next =
+next + 2 is the only write of next, so each thread that takes mine owns
+memory[mine] and memory[mine + 1] (__CPROVER_thread_modular_own_region),
+which no other thread accesses, and the assertion holds without a mutex.

@@ -286,6 +286,13 @@ private:
   /// the variable, which serves as the mutex.
   std::map<irep_idt, std::pair<lock_operationt, irep_idt>> emulated_locks;
   void find_emulated_locks();
+  /// Parts of arrays handed out by a counter (under its mutex, i = next;
+  /// next = next + k, the only write of next): the thread that takes i
+  /// owns the elements i to i + k - 1 of the arrays that no mutex
+  /// protects (each part is handed out once, as the counter only grows
+  /// under its mutex; with a single such counter, no other thread owns
+  /// these elements).
+  void own_counted_parts();
   /// pthread_create(&t, attr, f, arg) right before pthread_join(t, ret):
   /// the thread runs alone to its end while its creator waits, which is a
   /// call of f (if f calls no pthread_exit and the program has no
@@ -415,6 +422,18 @@ void thread_modulart::collect_reads(
        address_of_exprt{expr}});
     return;
   }
+  if(
+    expr.id() == ID_index && to_index_expr(expr).array().id() == ID_symbol &&
+    is_global(to_symbol_expr(to_index_expr(expr).array()).identifier()))
+  {
+    dest.push_back(
+      {to_symbol_expr(to_index_expr(expr).array()).identifier(),
+       false,
+       false,
+       address_of_exprt{expr}});
+    collect_reads(to_index_expr(expr).index(), dest);
+    return;
+  }
   if(expr.id() == ID_dereference)
   {
     for(const auto &target :
@@ -502,6 +521,22 @@ void thread_modulart::collect_lvalue(
     collect_reads(index.index(), reads);
     for(const auto &read : reads)
       dest.push_back({read.variable, !write});
+    // (an element of a global array: at its address, which a thread may
+    // own apart from the rest, see own_counted_parts)
+    if(
+      index.array().id() == ID_symbol &&
+      is_global(to_symbol_expr(index.array()).identifier()))
+    {
+      if(write && accessed)
+      {
+        dest.push_back(
+          {to_symbol_expr(index.array()).identifier(),
+           true,
+           false,
+           address_of_exprt{lvalue}});
+      }
+      return;
+    }
     collect_lvalue(index.array(), write, dest, through_pointer, accessed);
     return;
   }
@@ -3281,6 +3316,142 @@ void thread_modulart::sequentialise_create_join()
   }
 }
 
+static std::optional<mp_integer>
+constant_step(const exprt &lhs, const exprt &rhs);
+
+void thread_modulart::own_counted_parts()
+{
+  auto &functions = goto_model.goto_functions.function_map;
+  auto strip = [](const exprt &e) -> const exprt &
+  {
+    const exprt *p = &e;
+    while(p->id() == ID_typecast)
+      p = &to_typecast_expr(*p).op();
+    return *p;
+  };
+  // the takes: L = next; ...; next = next + k, with next's mutex held
+  struct taket
+  {
+    irep_idt function;
+    goto_programt::targett increment;
+    symbol_exprt taken;
+    mp_integer step;
+    irep_idt counter;
+  };
+  std::vector<taket> takes;
+  std::map<irep_idt, std::size_t> writes;
+  for(auto &f : functions)
+  {
+    if(!is_program_function(f.first) || !f.second.body_available())
+      continue;
+    goto_programt &body = f.second.body;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(!it->is_assign() || it->assign_lhs().id() != ID_symbol)
+        continue;
+      const irep_idt &lhs = to_symbol_expr(it->assign_lhs()).identifier();
+      if(is_global(lhs))
+        ++writes[lhs];
+      const exprt &rhs = strip(it->assign_rhs());
+      if(is_global(lhs) || rhs.id() != ID_symbol)
+        continue;
+      const irep_idt &next = to_symbol_expr(rhs).identifier();
+      const auto mutex = protected_by.find(next);
+      if(
+        !is_global(next) || mutex == protected_by.end() ||
+        mutex->second == atomic_mutex)
+      {
+        continue;
+      }
+      // (the increment, in the same critical section)
+      for(auto inc = std::next(it); inc != body.instructions.end(); ++inc)
+      {
+        const auto held = held_at.find(inc->location_number);
+        if(held == held_at.end() || held->second.count(mutex->second) == 0)
+          break;
+        if(
+          !inc->is_assign() || inc->assign_lhs().id() != ID_symbol ||
+          to_symbol_expr(inc->assign_lhs()).identifier() != next)
+        {
+          continue;
+        }
+        const auto step = constant_step(inc->assign_lhs(), inc->assign_rhs());
+        if(step.has_value() && *step > 0)
+        {
+          takes.push_back(
+            {f.first, inc, to_symbol_expr(it->assign_lhs()), *step, next});
+        }
+        break;
+      }
+    }
+  }
+  // (a single counter, written only by its take)
+  if(takes.size() != 1 || writes[takes.front().counter] != 1)
+    return;
+  const taket &take = takes.front();
+  if(take.step > 16)
+    return;
+  // the arrays that threads share and no mutex protects
+  std::vector<symbol_exprt> arrays;
+  for(const auto &id : thread_writes)
+  {
+    const symbolt *symbol = goto_model.symbol_table.lookup(id);
+    if(
+      symbol == nullptr || !is_global(id) || symbol->type.id() != ID_array ||
+      protected_by.count(id) != 0 ||
+      !to_array_type(symbol->type).size().is_constant())
+    {
+      continue;
+    }
+    arrays.push_back(symbol->symbol_expr());
+  }
+  if(arrays.empty())
+    return;
+  const source_locationt location = take.increment->source_location();
+  const typet void_pointer = pointer_type(empty_typet{});
+  const symbol_exprt own = runtime_function(
+    "thread_modular_own_region",
+    empty_typet{},
+    {code_typet::parametert{void_pointer}},
+    location);
+  goto_programt marks;
+  for(const auto &array : arrays)
+  {
+    const exprt &size = to_array_type(array.type()).size();
+    for(mp_integer c = 0; c < take.step; ++c)
+    {
+      const exprt index = plus_exprt{
+        typecast_exprt::conditional_cast(take.taken, size.type()),
+        from_integer(c, size.type())};
+      // (within the array)
+      auto skip = marks.add(goto_programt::make_incomplete_goto(
+        or_exprt{
+          binary_relation_exprt{
+            typecast_exprt::conditional_cast(
+              take.taken, signed_long_int_type()),
+            ID_lt,
+            from_integer(-c, signed_long_int_type())},
+          binary_relation_exprt{index, ID_ge, size}},
+        location));
+      marks.add(goto_programt::make_function_call(
+        code_function_callt{
+          own,
+          {typecast_exprt{
+            address_of_exprt{index_exprt{array, index}}, void_pointer}}},
+        location));
+      skip->complete_goto(marks.add(goto_programt::make_skip(location)));
+    }
+  }
+  goto_programt &body = functions.at(take.function).body;
+  body.destructive_insert(std::next(take.increment), marks);
+  body.update();
+  log.status() << "--thread-modular-infer: "
+               << ns.lookup(take.counter).base_name << " hands out parts of "
+               << take.step << " elements of " << arrays.size()
+               << " arrays that no mutex protects" << messaget::eom;
+}
+
 void thread_modulart::find_emulated_locks()
 {
   const auto &functions = goto_model.goto_functions.function_map;
@@ -3777,7 +3948,10 @@ void thread_modulart::operator()(bool modular, bool infer)
     }
     find_private_variables();
     if(infer)
+    {
       infer_invariants();
+      own_counted_parts();
+    }
   }
   if(infer)
   {
