@@ -1967,6 +1967,9 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
 
 /// The constants that the program compares the lvalues that \p matches
 /// with, or assigns them.
+static std::optional<mp_integer>
+constant_step(const exprt &lhs, const exprt &rhs);
+
 static std::set<mp_integer> constants_of(
   const goto_functionst &functions,
   const std::function<bool(const exprt &)> &matches,
@@ -1991,7 +1994,7 @@ static std::set<mp_integer> constants_of(
     if(c.is_constant())
     {
       const auto value = numeric_cast<mp_integer>(to_constant_expr(c));
-      if(value.has_value() && result.size() < 4)
+      if(value.has_value() && result.size() < 6)
         result.insert(*value);
     }
   };
@@ -2012,6 +2015,51 @@ static std::set<mp_integer> constants_of(
             add(e.operands()[1]);
           else if(is_variable(e.operands()[1]))
             add(e.operands()[0]);
+          // (x + a compared with b: b - a)
+          const exprt folded = simplify_expr(e, ns);
+          if(folded.operands().size() != 2)
+            return;
+          for(std::size_t side = 0; side < 2; ++side)
+          {
+            const exprt *sum = &strip(folded.operands()[side]);
+            const exprt &other = strip(folded.operands()[1 - side]);
+            if(!other.is_constant())
+              continue;
+            mp_integer offset = 0;
+            bool linear = false;
+            while((sum->id() == ID_plus || sum->id() == ID_minus) &&
+                  sum->operands().size() >= 2)
+            {
+              // (one operand that is not constant, the first for a minus)
+              const exprt *rest = nullptr;
+              bool ok = true;
+              mp_integer constants = 0;
+              for(std::size_t k = 0; k < sum->operands().size(); ++k)
+              {
+                const exprt &op = strip(sum->operands()[k]);
+                if(op.is_constant() && (k > 0 || sum->id() == ID_plus))
+                {
+                  const auto a = numeric_cast<mp_integer>(to_constant_expr(op));
+                  ok = ok && a.has_value();
+                  if(a.has_value())
+                    constants += (sum->id() == ID_minus ? -*a : *a);
+                }
+                else if(rest == nullptr && (k == 0 || sum->id() == ID_plus))
+                  rest = &op;
+                else
+                  ok = false;
+              }
+              if(!ok || rest == nullptr)
+                break;
+              offset += constants;
+              sum = rest;
+              linear = true;
+            }
+            const auto b = numeric_cast<mp_integer>(to_constant_expr(other));
+            if(
+              linear && is_variable(*sum) && b.has_value() && result.size() < 6)
+              result.insert(*b - offset);
+          }
         }
       };
       if(instruction.is_assign() && is_variable(instruction.assign_lhs()))
@@ -2227,11 +2275,46 @@ void thread_modulart::add_candidates(
            from_integer(c, x.type())});
       }
     }
+    // (the constant steps of x: a bound c that an increment may pass by
+    // its step, such as next <= 64 before next += 2)
+    std::set<mp_integer> steps;
+    if(ordered && leaves[i].expr.id() == ID_symbol)
+    {
+      for(const auto &f : goto_model.goto_functions.function_map)
+      {
+        if(!is_program_function(f.first))
+          continue;
+        for(const auto &instruction : f.second.body.instructions)
+        {
+          if(instruction.is_assign() && instruction.assign_lhs() == x)
+          {
+            const auto k = constant_step(x, instruction.assign_rhs());
+            if(k.has_value() && *k != 0 && steps.size() < 2)
+              steps.insert(*k);
+          }
+        }
+      }
+    }
+    // (each write steps by k: x stays congruent to its initial value)
+    if(steps.size() == 1 && *steps.begin() > 1 && leaves[i].initial.has_value())
+    {
+      const mp_integer k = *steps.begin();
+      const mp_integer r = *leaves[i].initial % k;
+      add(
+        name + " % " + integer2string(k) + " == " + integer2string(r),
+        equal_exprt{
+          mod_exprt{x, from_integer(k, x.type())}, from_integer(r, x.type())});
+    }
     if(ordered)
     {
       for(const auto &c :
           constants_of(goto_model.goto_functions, leaves[i].matches, ns))
       {
+        for(const auto &k : steps)
+        {
+          compare(ID_le, c + k);
+          compare(ID_ge, c + k);
+        }
         compare(ID_ge, c);
         compare(ID_le, c);
         add(

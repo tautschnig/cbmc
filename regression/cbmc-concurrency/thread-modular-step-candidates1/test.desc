@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.candidate\.\d+\] line \d+ candidate invariant: next <= 9: SUCCESS$
+^\[main\.candidate\.\d+\] line \d+ candidate invariant: next % 2 == 1: SUCCESS$
+^\[thr\.assertion\.1\] line 13 assertion next <= 9: SUCCESS$
+^\[thr\.assertion\.2\] line 15 assertion next % 2 == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+Candidates from the steps of a variable: next + 2 <= 9 compares next with
+7, and the step of 2 gives the bound 9 (7 + 2) after it; as each write
+adds 2, next stays congruent to its initial value modulo 2.
