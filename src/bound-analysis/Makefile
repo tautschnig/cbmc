@@ -4,6 +4,7 @@ SRC = bound_algorithm.cpp \
       dcp_parser.cpp \
       dcp_paths.cpp \
       dcp_renaming.cpp \
+      its.cpp \
       local_bounds.cpp \
       reset_graph.cpp \
       # Empty last line

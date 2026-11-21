@@ -57,6 +57,7 @@ SRC += analyses/ai/ai.cpp \
        bound-analysis/bound_expr.cpp \
        bound-analysis/dcp_parser.cpp \
        bound-analysis/dcp_test_utils.cpp \
+       bound-analysis/its.cpp \
        bound-analysis/local_bounds.cpp \
        bound-analysis/paper_examples.cpp \
        bound-analysis/reset_graph.cpp \
