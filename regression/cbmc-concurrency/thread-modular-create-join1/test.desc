@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular: 2 threads that their creators join right away run as calls$
+^\[main\.assertion\.1\] line 29 assertion !v \|\| v\[0\] == 'B': SUCCESS$
+^\[main\.assertion\.2\] line 30 assertion result == \(void \*\)1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+pthread_create(&t, ...) right before pthread_join(t, ...): the thread runs
+alone to its end while its creator waits, which is a call (SV-COMP's
+pthread/bigshot_s); pthread_join gives back the thread's result.

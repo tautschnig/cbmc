@@ -286,6 +286,11 @@ private:
   /// the variable, which serves as the mutex.
   std::map<irep_idt, std::pair<lock_operationt, irep_idt>> emulated_locks;
   void find_emulated_locks();
+  /// pthread_create(&t, attr, f, arg) right before pthread_join(t, ret):
+  /// the thread runs alone to its end while its creator waits, which is a
+  /// call of f (if f calls no pthread_exit and the program has no
+  /// thread-local variables of its own).
+  void sequentialise_create_join();
   /// The variables of emulated locks that only their acquisitions and
   /// releases write: while a thread holds such a lock, the variable keeps
   /// the value its acquisition gave it (ghost ownership: only the thread
@@ -3103,6 +3108,179 @@ void thread_modulart::find_owned_locks()
   }
 }
 
+void thread_modulart::sequentialise_create_join()
+{
+  auto &functions = goto_model.goto_functions.function_map;
+  // (the program's thread-local variables would differ in the thread)
+  for(const auto &entry : goto_model.symbol_table.symbols)
+  {
+    const symbolt &symbol = entry.second;
+    if(
+      symbol.is_thread_local && symbol.is_static_lifetime && !symbol.is_type &&
+      symbol.type.id() != ID_code &&
+      !has_prefix(id2string(symbol.name), CPROVER_PREFIX))
+    {
+      return;
+    }
+  }
+  auto reach = [&](const irep_idt &root)
+  {
+    std::set<irep_idt> seen{root};
+    std::vector<irep_idt> work{root};
+    while(!work.empty())
+    {
+      const irep_idt id = work.back();
+      work.pop_back();
+      const auto f = functions.find(id);
+      if(f == functions.end())
+        continue;
+      for(const auto &instruction : f->second.body.instructions)
+      {
+        if(!instruction.is_function_call())
+          continue;
+        const irep_idt callee = called_function(instruction);
+        if(callee.empty())
+          seen.insert(irep_idt{}); // (an indirect call)
+        else if(seen.insert(callee).second)
+          work.push_back(callee);
+      }
+    }
+    return seen;
+  };
+  auto strip = [](const exprt &e) -> const exprt &
+  {
+    const exprt *p = &e;
+    while(p->id() == ID_typecast)
+      p = &to_typecast_expr(*p).op();
+    return *p;
+  };
+  std::size_t count = 0;
+  for(auto &f : functions)
+  {
+    if(!is_program_function(f.first) || !f.second.body_available())
+      continue;
+    goto_programt &body = f.second.body;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(
+        called_function(*it) != "pthread_create" ||
+        it->call_arguments().size() != 4)
+      {
+        continue;
+      }
+      const exprt::operandst args = it->call_arguments();
+      const irep_idt start = start_routine(args[2]);
+      const exprt &handle = strip(args[0]);
+      if(
+        start.empty() || handle.id() != ID_address_of ||
+        to_address_of_expr(handle).object().id() != ID_symbol)
+      {
+        continue;
+      }
+      const symbol_exprt &h =
+        to_symbol_expr(to_address_of_expr(handle).object());
+      // the next instruction: pthread_join(h, ret)
+      auto join = std::next(it);
+      while(join != body.instructions.end() &&
+            (join->is_skip() || join->is_location()))
+      {
+        ++join;
+      }
+      if(
+        join == body.instructions.end() ||
+        called_function(*join) != "pthread_join" ||
+        join->call_arguments().size() != 2 ||
+        strip(join->call_arguments()[0]) != h || join->is_target())
+      {
+        continue;
+      }
+      const auto reached = reach(start);
+      if(
+        reached.count(irep_idt{}) != 0 || reached.count("pthread_exit") != 0 ||
+        reached.count(f.first) != 0)
+      {
+        continue;
+      }
+      const source_locationt location = it->source_location();
+      const symbol_exprt function = ns.lookup(start).symbol_expr();
+      const code_typet &type = to_code_type(function.type());
+      // the creation: the handle, the result 0, and the call
+      goto_programt call;
+      call.add(goto_programt::make_assignment(
+        h, side_effect_expr_nondett{h.type(), location}, location));
+      if(it->call_lhs().is_not_nil())
+      {
+        call.add(goto_programt::make_assignment(
+          it->call_lhs(), from_integer(0, it->call_lhs().type()), location));
+      }
+      exprt::operandst call_args;
+      if(type.parameters().size() == 1)
+      {
+        call_args.push_back(typecast_exprt::conditional_cast(
+          args[3], type.parameters()[0].type()));
+      }
+      exprt result = nil_exprt{};
+      if(type.return_type().id() != ID_empty)
+      {
+        result = get_fresh_aux_symbol(
+                   type.return_type(),
+                   id2string(f.first),
+                   "thread_result",
+                   location,
+                   ID_C,
+                   goto_model.symbol_table)
+                   .symbol_expr();
+        call.add(goto_programt::make_decl(to_symbol_expr(result), location));
+      }
+      call.add(goto_programt::make_function_call(
+        code_function_callt{result, function, call_args}, location));
+      // the join: *ret = the result (if ret is not null), and 0
+      goto_programt after;
+      const exprt &ret = join->call_arguments()[1];
+      if(
+        result.is_not_nil() && ret.type().id() == ID_pointer &&
+        !strip(ret).is_zero())
+      {
+        auto skip = after.add(goto_programt::make_incomplete_goto(
+          equal_exprt{ret, null_pointer_exprt{to_pointer_type(ret.type())}},
+          location));
+        after.add(goto_programt::make_assignment(
+          dereference_exprt{ret},
+          typecast_exprt::conditional_cast(
+            result, to_pointer_type(ret.type()).base_type()),
+          location));
+        skip->complete_goto(after.add(goto_programt::make_skip(location)));
+      }
+      if(join->call_lhs().is_not_nil())
+      {
+        after.add(goto_programt::make_assignment(
+          join->call_lhs(),
+          from_integer(0, join->call_lhs().type()),
+          location));
+      }
+      if(after.instructions.empty())
+        after.add(goto_programt::make_skip(location));
+      // (in place of the join, then of the creation)
+      const std::size_t n_after = after.instructions.size();
+      body.insert_before_swap(join, after);
+      body.instructions.erase(std::next(join, n_after));
+      const std::size_t n_call = call.instructions.size();
+      body.insert_before_swap(it, call);
+      body.instructions.erase(std::next(it, n_call));
+      ++count;
+    }
+    body.update();
+  }
+  if(count != 0)
+  {
+    log.status() << "--thread-modular: " << count
+                 << " threads that their creators join right away run as "
+                    "calls"
+                 << messaget::eom;
+  }
+}
+
 void thread_modulart::find_emulated_locks()
 {
   const auto &functions = goto_model.goto_functions.function_map;
@@ -3580,6 +3758,8 @@ void thread_modulart::operator()(bool modular, bool infer)
   goto_model.goto_functions.update();
   if(modular)
   {
+    sequentialise_create_join();
+    goto_model.goto_functions.update();
     find_emulated_locks();
     find_thread_functions();
     if(infer)
