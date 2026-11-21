@@ -1,0 +1,12 @@
+CORE
+main.c
+--perf-findings --sarif -
+^EXIT=0$
+^SIGNAL=0$
+"version": "2.1.0"
+"ruleId": "F2"
+"startLine": 8
+"fullyQualifiedName": "count_x"
+--
+--
+SARIF output of --perf-findings.

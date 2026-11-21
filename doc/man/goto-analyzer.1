@@ -414,6 +414,34 @@ perform procedure\-local bitvector analysis
 .TP
 \fB\-\-show\-local\-may\-alias\fR
 perform procedure\-local may alias analysis
+.TP
+\fB\-\-perf\-findings\fR
+report loops whose result could be computed with asymptotically less work:
+F1 resultless iterations (a search loop that keeps iterating after its result
+flag is set; fix: add a \fBbreak\fR), F2 redundant traversals (a call such as
+\fBstrlen\fR(s) in every iteration on an object the loop does not modify; fix:
+hoist the call or precompute an index), and F4 quadratic accumulation
+(\fBstrcat\fR into the same buffer, \fBrealloc\fR growing by a constant;
+fix: keep an end pointer, grow geometrically). Each finding states whether its
+side conditions were \fIproven\fR by a static footprint analysis,
+\fIbounded\fR (checked with symbolic execution over two consecutive
+iterations), or \fIassumed\fR (calls with unknown effects are assumed not to
+interfere). The analysis runs on the program as compiled (without the CPROVER
+library). Results are printed as text, or with \fB\-\-json\fR file_name
+(including dropped candidates and the reason for dropping them) or
+\fB\-\-sarif\fR file_name
+.TP
+\fB\-\-perf\-no\-bmc\fR
+do not use bounded model checking for side conditions of
+\fB\-\-perf\-findings\fR
+.TP
+\fB\-\-perf\-show\-dropped\fR
+also list the candidates of \fB\-\-perf\-findings\fR that failed a side
+condition (text output)
+.TP
+\fB\-\-sarif\fR file_name
+write the findings of \fB\-\-perf\-findings\fR in SARIF 2.1.0 format to
+the given file (\fB\-\fR for standard output)
 .SS "C/C++ frontend options:"
 .TP
 \fB\-I\fR path

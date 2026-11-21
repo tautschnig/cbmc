@@ -1,0 +1,141 @@
+/*******************************************************************\
+
+Module: Performance findings: knowledge about library functions
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: what library functions traverse, write and
+/// accumulate. Used by the detectors in perf_findings.cpp.
+
+#ifndef CPROVER_GOTO_ANALYZER_PERF_LIBRARY_H
+#define CPROVER_GOTO_ANALYZER_PERF_LIBRARY_H
+
+#include <util/irep.h>
+
+#include <cstddef>
+#include <optional>
+#include <set>
+#include <vector>
+
+/// An argument of a function that the function reads in full (in the worst
+/// case), in time linear in the size of the object it points to.
+struct perf_traversed_argumentt
+{
+  /// Index of the pointer argument.
+  std::size_t pointer;
+  /// Index of the argument that bounds the length of the traversal, if any
+  /// (e.g. the third argument of memchr). If there is none, the traversal
+  /// stops at a terminator (zero byte, NULL link).
+  std::optional<std::size_t> length;
+  /// True if this argument is walked as a linked list.
+  bool list = false;
+};
+
+/// How a function traverses its arguments.
+struct perf_traversalt
+{
+  /// The arguments read in full, in the worst case. A redundant traversal
+  /// needs at least one of them to be loop invariant.
+  std::vector<perf_traversed_argumentt> arguments;
+  /// True for comparison functions (strcmp, memcmp, ...): these stop at the
+  /// first difference, so they are only redundant if all of their arguments
+  /// are loop invariant.
+  bool comparison = false;
+  /// True if the traversal is a linked-list walk rather than an array scan.
+  bool list = false;
+};
+
+/// The effects of calling a function, from the caller's point of view.
+struct perf_effectst
+{
+  /// The function performs input/output or other side effects that do not
+  /// write memory of the caller (printf, write, ...).
+  bool io = false;
+  /// The function allocates or releases memory (malloc, free, ...).
+  bool allocates = false;
+  /// The function may write anything: memory reachable from its arguments,
+  /// global variables, or objects whose address escaped.
+  bool unknown = false;
+  /// Indices of pointer arguments through which the function may write.
+  std::set<std::size_t> written_arguments;
+  /// If set, the function may write through all pointer arguments from this
+  /// index on (e.g. the variadic arguments of sscanf).
+  std::optional<std::size_t> written_arguments_from;
+
+  /// True if the call has no effect visible to the caller.
+  bool is_pure() const
+  {
+    return !io && !allocates && !unknown && written_arguments.empty() &&
+           !written_arguments_from.has_value();
+  }
+
+  /// True if the call may write through argument \p index.
+  bool writes_argument(std::size_t index) const
+  {
+    return unknown || written_arguments.count(index) != 0 ||
+           (written_arguments_from.has_value() &&
+            index >= *written_arguments_from);
+  }
+
+  /// Join: the effects of either this or \p other.
+  /// \return true if this changed
+  bool join(const perf_effectst &other);
+};
+
+/// The kinds of accumulating operations that the F4 detector looks for.
+enum class perf_accumulationt
+{
+  /// Appends to a zero-terminated string after finding its end (strcat).
+  STRING_APPEND,
+  /// Returns a new string made of the argument and something else; quadratic
+  /// if the result is assigned back to the argument (g_strconcat).
+  STRING_CONCAT_NEW,
+  /// Appends to a linked list after walking to its end (g_list_append).
+  LIST_APPEND,
+  /// Re-allocates a block (realloc).
+  REALLOC
+};
+
+/// Information on an accumulating function.
+struct perf_accumulatort
+{
+  perf_accumulationt kind;
+  /// The argument holding the accumulated object.
+  std::size_t target;
+  /// For REALLOC: the size arguments (their product is the new size).
+  std::vector<std::size_t> size_arguments;
+};
+
+/// Information about the formatted-output functions that write a string
+/// (sprintf and its fortified variants).
+struct perf_formattert
+{
+  /// The destination buffer.
+  std::size_t destination;
+  /// The format string.
+  std::size_t format;
+};
+
+/// \return the traversal summary of library function \p name, or nullptr
+const perf_traversalt *perf_library_traversal(const irep_idt &name);
+
+/// \return the effects of library function \p name, or an empty optional if
+///   the function is not known
+std::optional<perf_effectst> perf_library_effects(const irep_idt &name);
+
+/// \return the accumulation summary of library function \p name, or nullptr
+const perf_accumulatort *perf_library_accumulator(const irep_idt &name);
+
+/// \return the formatted-output summary of library function \p name, or
+///   nullptr
+const perf_formattert *perf_library_formatter(const irep_idt &name);
+
+/// \return true if \p name is a function that writes a string to its first
+///   argument from its start (strcpy, sprintf, memset, ...), i.e. one that
+///   resets an accumulating buffer when called on the buffer itself
+bool perf_library_string_overwrite(const irep_idt &name);
+
+#endif // CPROVER_GOTO_ANALYZER_PERF_LIBRARY_H

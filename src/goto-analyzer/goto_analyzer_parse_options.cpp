@@ -34,6 +34,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <cpp/cprover_library.h>
 
 #include "build_analyzer.h"
+#include "perf_findings.h"
 #include "show_on_source.h"
 #include "static_show_domain.h"
 #include "static_simplifier.h"
@@ -144,6 +145,20 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
   {
     options.set_option("show-local-bitvector", true);
     options.set_option("specific-analysis", true);
+  }
+  if(cmdline.isset("perf-findings"))
+  {
+    options.set_option("perf-findings", true);
+    options.set_option("specific-analysis", true);
+    options.set_option("perf-no-bmc", cmdline.isset("perf-no-bmc"));
+    options.set_option("perf-show-dropped", cmdline.isset("perf-show-dropped"));
+    if(cmdline.isset("sarif"))
+      options.set_option("sarif", cmdline.get_value("sarif"));
+  }
+  else if(cmdline.isset("sarif"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "--sarif is only supported with --perf-findings", "--sarif");
   }
 
   // Output format choice
@@ -429,6 +444,12 @@ int goto_analyzer_parse_optionst::doit()
   }
 
   goto_model = initialize_goto_model(cmdline.args, ui_message_handler, options);
+
+  // The performance detectors need the program as compiled: calls to C
+  // library functions must stay calls (the CPROVER library is not linked),
+  // and call sites must keep their left-hand sides (returns not removed).
+  if(options.get_bool_option("perf-findings"))
+    return perf_findings(goto_model, options, ui_message_handler);
 
   // Preserve backwards compatibility in processing
   options.set_option("partial-inline", true);
@@ -827,6 +848,14 @@ void goto_analyzer_parse_optionst::help()
     " {y--show-taint} \t print taint analysis results on stdout\n"
     " {y--show-local-bitvector} \t perform procedure-local bitvector analysis\n"
     " {y--show-local-may-alias} \t perform procedure-local may alias analysis\n"
+    " {y--perf-findings} \t report loops whose result could be computed with"
+    " asymptotically less work (F1 resultless iterations, F2 redundant"
+    " traversals, F4 quadratic accumulation); use with {y--json},"
+    " {y--sarif} {ufile_name}, or text output\n"
+    " {y--perf-no-bmc} \t do not use bounded model checking for side"
+    " conditions of {y--perf-findings}\n"
+    " {y--perf-show-dropped} \t also list candidates that failed a side"
+    " condition (text output; JSON always includes them)\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

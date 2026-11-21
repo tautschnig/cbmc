@@ -9,6 +9,9 @@ SRC = goto_analyzer_languages.cpp \
       static_simplifier.cpp \
       static_verifier.cpp \
       build_analyzer.cpp \
+      perf_bmc_check.cpp \
+      perf_findings.cpp \
+      perf_library.cpp \
       # Empty last line
 
 OBJ += ../ansi-c/ansi-c$(LIBEXT) \
@@ -17,11 +20,14 @@ OBJ += ../ansi-c/ansi-c$(LIBEXT) \
       ../big-int/big-int$(LIBEXT) \
       ../goto-checker/goto-checker$(LIBEXT) \
       ../goto-programs/goto-programs$(LIBEXT) \
+      ../goto-symex/goto-symex$(LIBEXT) \
       ../analyses/analyses$(LIBEXT) \
       ../pointer-analysis/pointer-analysis$(LIBEXT) \
       ../langapi/langapi$(LIBEXT) \
       ../json/json$(LIBEXT) \
+      ../xmllang/xmllang$(LIBEXT) \
       ../assembler/assembler$(LIBEXT) \
+      ../solvers/solvers$(LIBEXT) \
       ../util/util$(LIBEXT) \
       # Empty last line
 

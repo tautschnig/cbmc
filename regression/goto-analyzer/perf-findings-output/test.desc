@@ -1,0 +1,16 @@
+CORE
+main.c
+--perf-findings --json -
+^EXIT=0$
+^SIGNAL=0$
+"class": "F2"
+"function": "count_x"
+"evidence": "proven"
+"compilerMayHoist": true
+"line": 8
+"statistics": \{
+"loops": 1
+--
+"reason"
+--
+JSON output of --perf-findings.

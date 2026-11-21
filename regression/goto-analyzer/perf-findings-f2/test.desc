@@ -1,0 +1,40 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^main.c:12: F2 \[proven\] in count_x: strlen\(s\)$
+^  note: an optimising compiler may already do this$
+^main.c:21: F2 \[proven\] in print_all: strlen\(s\)$
+^main.c:28: F2 \[assumed\] in with_unknown_call: strlen\(s\)$
+^  note: assumes that `unknown_function` does not modify the object `s` points to$
+^main.c:36: F2 \[proven\] in copy_local: strlen\(s\)$
+^main.c:53: F2 \[proven\] in user_traversal: my_length\(s\)$
+^main.c:63: F2 \[proven\] in search_set: strchr\(set, .*\)$
+^  fix: precompute a lookup structure .* `set` points to
+^main.c:73: dropped F2 candidate in search_literal: strchr\(" \\t", .*\)$
+^  reason: the traversed objects have a small constant size$
+^main.c:81: dropped F2 candidate in may_alias: strlen\(s\)$
+^  reason: .* may modify the object `s` points to \(if both pointed to the same object on entry\)$
+^main.c:90: dropped F2 candidate in suffixes: strlen\(s \+ .*i\)$
+^  reason: `i` is assigned in the loop$
+^main.c:100: dropped F2 candidate in conditional: strlen\(s\)$
+^  reason: not executed in every iteration$
+^main.c:111: dropped F2 candidate in reassigned: strlen\(s\)$
+^  reason: `s` is assigned in the loop$
+^main.c:127: dropped F2 candidate in from_call: strlen\(s\)$
+^  reason: `q\[.*\]` \(line 128\) may modify the object `s` points to$
+^main.c:153: dropped F2 candidate in count_matches: my_compare\(key, list->name\)$
+^  reason: comparison with an argument that varies: `list` is assigned in the loop$
+^main.c:180: dropped F2 candidate in count_special: strchr\(separators, .*\)$
+^main.c:183: dropped F2 candidate in count_special: strchr\(quotes, .*\)$
+^  reason: the traversed objects have a small constant size$
+^main.c:196: dropped F2 candidate in total_key_length: strlen\(key\)$
+^  reason: call to `next_key` \(line 195\) with unknown effects may modify the object `&key` points to$
+--
+^main.c:[0-9]+: F2 .* in (search_literal|may_alias|suffixes|conditional|reassigned|from_call|count_matches|macro_loop|count_special|total_key_length)
+--
+F2 redundant traversal: positive cases and the main reasons for dropping a
+candidate (writes through a possibly aliasing pointer, a varying argument, a
+call not executed in every iteration, a small constant-size object, a
+pointer of unknown origin, a user-defined comparison with a varying argument).

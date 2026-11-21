@@ -1,0 +1,25 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^main.c:9: F1 \[proven\] in contains: `found = 1`$
+^  fix: add `break;` after `found = 1`$
+^main.c:20: F1 \[proven\] in both: `has_x = 1`, `has_y = 1`$
+^  fix: add `if\(has_x == 1 && has_y == 1\) break;` after the assignments$
+^main.c:57: dropped F1 candidate in contains_print: `found = 1`$
+^  reason: calls `printf` \(line 58\), which may have side effects$
+^main.c:70: dropped F1 candidate in last_position: `found = 1`$
+^  reason: assigns a non-constant value to `position`
+^main.c:83: dropped F1 candidate in index_used: `found = 1`$
+^  reason: assigns a non-constant value to `i`
+^main.c:115: dropped F1 candidate in validate: `any = 1`$
+^  reason: the loop has more than one exit$
+^main.c:126: dropped F1 candidate in small_table: `found = 1`$
+^  reason: the loop runs at most 8 times$
+--
+in (contains_break|contains_condition|toggles)
+^main.c:[0-9]+: F1 .* in (validate|small_table)
+--
+F1 resultless iterations: a flag set to a constant and only read after the
+loop, with no other side effects in the loop.

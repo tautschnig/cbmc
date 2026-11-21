@@ -145,7 +145,8 @@ class optionst;
 #define GOTO_ANALYSER_OPTIONS_SPECIFIC_ANALYSES \
   "(taint):(show-taint)" \
   "(show-local-may-alias)" \
-  "(show-local-bitvector)"
+  "(show-local-bitvector)" \
+  "(perf-findings)(perf-no-bmc)(perf-show-dropped)(sarif):"
 
 #define GOTO_ANALYSER_OPTIONS \
   OPT_FUNCTIONS \
