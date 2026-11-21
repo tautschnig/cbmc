@@ -28,6 +28,26 @@ Finally, the growth of the maxima is classified: polynomials of degree up to
 three are recognised exactly, otherwise the class with the least squared
 error is reported. This is a heuristic for small n.
 
+With --accelerate, each query program is additionally inlined
+(goto-instrument --inline) and loop-accelerated
+(goto-instrument --accelerate) after the cost instrumentation, so that a
+single accelerated step stands for many loop iterations and updates the cost
+counters by their closed forms. Acceleration under-approximates: the
+unwinding bound (--unwind, default 3) no longer has to cover all loop
+iterations, but the maxima are only lower bounds, as the search stops at the
+first threshold that cbmc cannot exceed within the bound. The accelerators
+constrain non-monotone loop conditions and array updates by quantified
+formulas, which cbmc's SAT back-end ignores ("warning: ignoring forall"):
+witnesses found in this case may be spurious and are flagged. Use an SMT
+back-end with quantifier support (--cbmc-option=--z3) or --replay, which
+checks each size's witness on the un-accelerated program: the values that
+the witness trace assigns to the return values of input functions without a
+body (nondet_*, __VERIFIER_nondet_*) are returned by stubs linked to the
+cost-instrumented program, and cbmc searches for an execution that reaches
+the witness value. Such an execution is real, so "confirmed" is sound;
+"not confirmed" can also mean that the trace does not determine the inputs,
+e.g. for input calls in accelerated loops.
+
 Usage:
   scripts/cost_witness.py [options] program.c
 
@@ -41,8 +61,10 @@ from fractions import Fraction
 import json
 import math
 import os
+import re
 import resource
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -84,6 +106,12 @@ class QueryTimeout(Exception):
     pass
 
 
+class ToolError(Exception):
+    """cbmc reported an error or crashed, or goto-instrument --accelerate
+    failed. The analysis stops at the current size."""
+    pass
+
+
 class Driver:
     def __init__(self, args):
         self.args = args
@@ -106,8 +134,9 @@ class Driver:
         self.goto_instrument = tool("goto-instrument")
         self.cbmc = tool("cbmc")
 
-    def run(self, command):
-        """Run a command with the configured time and memory limits."""
+    def run(self, command, timeout=None):
+        """Run a command with the configured memory limit and the time limit
+        timeout (default: --timeout)."""
         memory = self.args.memory_limit * 1024 * 1024
 
         def limit():
@@ -118,39 +147,87 @@ class Driver:
 
         if self.args.verbose:
             print("+ " + " ".join(command), file=sys.stderr)
+        # Run the tool in a process group of its own, so that solver
+        # processes that cbmc starts (e.g., z3) are killed on a timeout.
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            universal_newlines=True, preexec_fn=limit,
+            start_new_session=True)
         try:
-            return subprocess.run(
-                command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                universal_newlines=True, timeout=self.args.timeout,
-                preexec_fn=limit)
+            stdout, _ = process.communicate(
+                timeout=timeout or self.args.timeout)
         except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.communicate()
             raise QueryTimeout()
+        return subprocess.CompletedProcess(command, process.returncode,
+                                           stdout)
 
-    def instrument(self, source_gb, target_gb, bound=None):
+    def instrument(self, source_gb, target_gb, bound=None,
+                   accelerate=None):
+        """Add cost counters and, if bound is given, the threshold assertion.
+        If accelerate (default: --accelerate) is set, then also inline and
+        accelerate the program."""
+        if accelerate is None:
+            accelerate = self.args.accelerate
         command = [self.goto_instrument, "--cost-instrument"]
         command += self.args.instrument_option
         if bound is not None:
             command += ["--cost-assert", "{}:{}".format(self.args.counter,
                                                         bound)]
-        result = self.run(command + [source_gb, target_gb])
+        instrumented_gb = target_gb + ".cost" if accelerate else target_gb
+        result = self.run(command + [source_gb, instrumented_gb])
         if result.returncode != 0:
             sys.exit("goto-instrument failed:\n" + result.stdout)
+        if accelerate:
+            self.accelerate(instrumented_gb, target_gb)
 
-    def cbmc_json(self, gb, unwind, extra):
+    def accelerate(self, source_gb, target_gb):
+        """Inline the program and accelerate its loops. Unlike
+        regression/acceleration/accelerate.sh, this does not use
+        --remove-pointers, as the symbols that it introduces have no mode,
+        which makes cbmc fail when printing a JSON trace."""
+        inlined_gb = target_gb + ".inlined"
+        result = self.run([self.goto_instrument, "--inline", source_gb,
+                           inlined_gb])
+        if result.returncode != 0:
+            sys.exit("goto-instrument --inline failed:\n" + result.stdout)
+        result = self.run([self.goto_instrument, "--accelerate"] +
+                          self.args.accelerate_option +
+                          [inlined_gb, target_gb])
+        if result.returncode != 0:
+            raise ToolError("goto-instrument --accelerate failed:\n" +
+                            result.stdout[-2000:])
+        self.accelerators = sum(
+            int(line.split()[1]) for line in result.stdout.splitlines()
+            if line.startswith("Added ") and "accelerator" in line)
+
+    def cbmc_json(self, gb, unwind, extra, timeout=None):
         command = [self.cbmc, gb, "--json-ui", "--no-standard-checks",
                    "--no-assertions", "--unwind", str(unwind)]
         command += extra + self.args.cbmc_option
         self.queries += 1
         start = time.time()
-        result = self.run(command)
+        result = self.run(command, timeout)
         self.slowest_query = max(self.slowest_query, time.time() - start)
         try:
             messages = json.loads(result.stdout)
         except ValueError:
-            sys.exit("cannot parse cbmc output:\n" + result.stdout[-2000:])
+            raise ToolError("cannot parse cbmc output:\n" +
+                            result.stdout[-2000:])
         for message in messages:
             if message.get("messageType") == "ERROR":
-                sys.exit("cbmc error: " + message["messageText"])
+                raise ToolError("cbmc error: " + message.get(
+                    "messageText", json.dumps(message)[:2000]))
+            # The solver may fail without an error message, e.g., when an
+            # SMT solver returns "unknown".
+            if message.get("cProverStatus") == "error":
+                raise ToolError("cbmc: VERIFICATION ERROR")
+            if message.get("messageType") == "WARNING" and \
+                    message.get("messageText", "").startswith(
+                        ("warning: ignoring forall",
+                         "warning: ignoring exists")):
+                self.quantifiers_ignored = True
         # Results are listed under "result", except with --stop-on-fail,
         # which emits the failed property as a message of its own.
         results = []
@@ -171,13 +248,15 @@ class Driver:
         """Is there an execution where the counter exceeds bound?
 
         Returns None if not, else the pair (counter value, trace)."""
+        start = time.time()
         self.instrument(gb, query_gb, bound)
         results = self.cbmc_json(
             query_gb, unwind,
             ["--no-unwinding-assertions", "--stop-on-fail", "--trace"])
+        # A query comprises instrumentation, acceleration and cbmc.
+        self.slowest_query = max(self.slowest_query, time.time() - start)
         for result in results:
-            if ".cost-bound." not in result["property"] or \
-                    not is_failure(result):
+            if not is_cost_bound(result) or not is_failure(result):
                 continue
             value = None
             for step in result.get("trace", []):
@@ -202,7 +281,9 @@ class Driver:
                 best, trace = found
             if upper is not None and best >= upper:
                 break
-            bound = 2 * best if upper is None else (best + upper) // 2
+            # Counters are 64-bit and saturate.
+            bound = min(2 * best, 2 ** 64 - 1) if upper is None else \
+                (best + upper) // 2
         return best, trace
 
     def analyse_size(self, size, workdir):
@@ -217,16 +298,25 @@ class Driver:
         start = time.time()
         self.queries = 0
         self.slowest_query = 0.0
-        unwind = self.args.unwind or size + 2
-        self.instrument(gb, query_gb)
-        complete = self.is_complete(query_gb, unwind)
-        while not complete and not self.args.unwind and \
-                2 * unwind <= self.args.max_unwind:
-            unwind *= 2
+        self.quantifiers_ignored = False
+        self.accelerators = None
+        if self.args.accelerate:
+            # The accelerated program also contains all original paths, so
+            # unwinding assertions cannot hold below the original bound:
+            # completeness is not checked, the maxima are lower bounds.
+            unwind = self.args.unwind or 3
+            complete = False
+        else:
+            unwind = self.args.unwind or size + 2
+            self.instrument(gb, query_gb)
             complete = self.is_complete(query_gb, unwind)
+            while not complete and not self.args.unwind and \
+                    2 * unwind <= self.args.max_unwind:
+                unwind *= 2
+                complete = self.is_complete(query_gb, unwind)
 
         value, trace = self.maximise(gb, query_gb, unwind)
-        return {
+        result = {
             "size": size,
             "max": value,
             "exact": complete,
@@ -236,6 +326,58 @@ class Driver:
             "slowest_query_seconds": round(self.slowest_query, 2),
             "inputs": witness_inputs(trace),
         }
+        if self.args.accelerate:
+            result["accelerators"] = self.accelerators
+            result["quantifiers_ignored"] = self.quantifiers_ignored
+        if self.args.replay and trace is not None:
+            result["replay"] = self.replay(gb, workdir, size, value, trace)
+        return result
+
+    def replay(self, gb, workdir, size, value, trace):
+        """Search the un-accelerated program for an execution in which the
+        counter reaches value, with the input functions returning the values
+        recorded in trace. Returns a dict with the "status" "confirmed",
+        "not confirmed" or "timeout", and the numbers of pinned values."""
+        stubs, pinned = input_stubs(trace)
+        stub_c = os.path.join(workdir, "n{}-replay-stubs.c".format(size))
+        with open(stub_c, "w") as f:
+            f.write(stubs)
+        stub_gb = os.path.join(workdir, "n{}-replay-stubs.gb".format(size))
+        replay_gb = os.path.join(workdir, "n{}-replay.gb".format(size))
+        start = time.time()
+        try:
+            # Instrument first and link the stubs afterwards, so that the
+            # stubs' bodies do not add to the counters.
+            self.instrument(gb, replay_gb + ".cost", value - 1,
+                            accelerate=False)
+            result = self.run([self.goto_cc, "-c", stub_c, "-o", stub_gb])
+            if result.returncode != 0:
+                sys.exit("goto-cc failed on replay stubs:\n" + result.stdout)
+            result = self.run([self.goto_cc, replay_gb + ".cost", stub_gb,
+                               "-o", replay_gb])
+            if result.returncode != 0:
+                sys.exit("goto-cc failed to link replay stubs:\n" +
+                         result.stdout)
+            unwind = self.args.replay_unwind or max(value, size) + 2
+            results = self.cbmc_json(
+                replay_gb, unwind,
+                ["--no-unwinding-assertions", "--stop-on-fail"],
+                self.args.replay_timeout)
+            confirmed = any(is_cost_bound(r) and is_failure(r)
+                            for r in results)
+            status = "confirmed" if confirmed else "not confirmed"
+        except QueryTimeout:
+            status = "timeout"
+        except ToolError as error:
+            status = "error: " + str(error).splitlines()[0]
+        return {"status": status, "pinned_values": pinned,
+                "seconds": round(time.time() - start, 2)}
+
+
+def is_cost_bound(result):
+    """The property is a threshold assertion of --cost-assert. Its name is
+    F.cost-bound.N, or cost-bound.N after inlining."""
+    return re.search(r"(^|\.)cost-bound\.", result["property"]) is not None
 
 
 def is_failure(result):
@@ -261,6 +403,55 @@ def witness_inputs(trace):
         seen.add(lhs)
         inputs.append("{}={}".format(lhs, step["value"].get("data")))
     return inputs
+
+
+def input_stubs(trace):
+    """C definitions of the input functions called in trace that return, in
+    order, the values the trace assigns to their return values, and
+    nondeterministic values once these are exhausted. Returns the pair
+    (C code, number of recorded values)."""
+    values = {}
+    types = {}
+    last = None
+    for step in trace:
+        if step.get("stepType") != "assignment":
+            continue
+        lhs = step.get("lhs", "")
+        match = re.match(r"^return_value_((?:__VERIFIER_)?nondet_\w*?)"
+                         r"(\$\d+)?$", lhs)
+        value = step.get("value", {})
+        if match is None or "binary" not in value or \
+                match.group(1).startswith("__VERIFIER_nondet___CPROVER"):
+            last = None
+            continue
+        function = match.group(1)
+        # A declaration and the assignment of the call's result both
+        # assign the return value: keep the last of consecutive assignments.
+        if last == lhs:
+            values[function][-1] = value
+        else:
+            values.setdefault(function, []).append(value)
+        types[function] = value.get("type")
+        last = lhs
+    code = []
+    pinned = 0
+    for function, recorded in sorted(values.items()):
+        c_type = types[function]
+        literals = ["({})0x{:x}ull".format(c_type, int(v["binary"], 2))
+                    for v in recorded]
+        pinned += len(literals)
+        code.append(
+            "{t} __replay_free_{f}(void);\n"
+            "{t} {f}(void)\n"
+            "{{\n"
+            "  static const {t} values[] = {{{v}}};\n"
+            "  static unsigned long next;\n"
+            "  if(next < {n})\n"
+            "    return values[next++];\n"
+            "  return __replay_free_{f}();\n"
+            "}}\n".format(t=c_type, f=function, v=", ".join(literals),
+                          n=len(literals)))
+    return "".join(code), pinned
 
 
 GROWTH_CLASSES = [
@@ -328,7 +519,10 @@ def fit_growth(points):
         return ["O(1)", "O(n)", "O(n^2)", "O(n^3)"][degree], coefficient
     best = None
     for name, f in GROWTH_CLASSES[1:]:
-        columns = [[f(n) for n, _ in points], [1.0] * len(points)]
+        try:
+            columns = [[f(n) for n, _ in points], [1.0] * len(points)]
+        except OverflowError:
+            continue  # e.g., 2^n for large n
         coefficients = least_squares(columns, [v for _, v in points])
         if coefficients is None or coefficients[0] <= 0:
             continue
@@ -377,6 +571,22 @@ def main():
                         "--cost-loop-counters (may be repeated)")
     parser.add_argument("--cbmc-option", action="append", default=[],
                         help="extra cbmc option (may be repeated)")
+    parser.add_argument("--accelerate", action="store_true",
+                        help="inline and accelerate the loops of each query "
+                        "program (goto-instrument --accelerate); the maxima "
+                        "are then lower bounds")
+    parser.add_argument("--accelerate-option", action="append", default=[],
+                        help="extra goto-instrument --accelerate option, "
+                        "e.g. --z3 (may be repeated)")
+    parser.add_argument("--replay", action="store_true",
+                        help="check each witness on the un-accelerated "
+                        "program with the inputs recorded in the witness")
+    parser.add_argument("--replay-unwind", type=int,
+                        help="unwinding bound for --replay (default: the "
+                        "larger of the witness value and the size, plus 2)")
+    parser.add_argument("--replay-timeout", type=int,
+                        help="time limit of the cbmc run of --replay in "
+                        "seconds (default: --timeout)")
     parser.add_argument("--json", action="store_true",
                         help="print results as JSON")
     parser.add_argument("--no-inputs", action="store_true",
@@ -398,11 +608,13 @@ def main():
                 result = driver.analyse_size(size, workdir)
             except QueryTimeout:
                 result = {"size": size, "timeout": True}
+            except ToolError as error:
+                result = {"size": size, "error": str(error)}
             results.append(result)
             if not args.json:
                 print_result(result, args)
                 sys.stdout.flush()
-            if result.get("timeout"):
+            if result.get("timeout") or result.get("error"):
                 break
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -425,10 +637,26 @@ def print_result(result, args):
         print("n={}: timeout after {} s".format(result["size"],
                                                 args.timeout))
         return
+    if result.get("error"):
+        print("n={}: {}".format(result["size"], result["error"]))
+        return
+    if args.accelerate:
+        qualifier = " (lower bound: accelerated, {} accelerator(s){})".format(
+            result["accelerators"],
+            ", quantifiers ignored by the solver: witness may be spurious"
+            if result["quantifiers_ignored"] else "")
+    elif not result["exact"]:
+        qualifier = " (lower bound: unwinding incomplete)"
+    else:
+        qualifier = ""
     print("n={}: max {} = {}{} (unwind {}, {} queries, {} s)".format(
-        result["size"], args.counter, result["max"],
-        "" if result["exact"] else " (lower bound: unwinding incomplete)",
+        result["size"], args.counter, result["max"], qualifier,
         result["unwind"], result["queries"], result["seconds"]))
+    if "replay" in result:
+        print("  replay on the un-accelerated program: {} ({} pinned input "
+              "values, {} s)".format(result["replay"]["status"],
+                                     result["replay"]["pinned_values"],
+                                     result["replay"]["seconds"]))
     if not args.no_inputs and result["inputs"]:
         print("  witness: " + ", ".join(result["inputs"]))
 
