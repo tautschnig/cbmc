@@ -126,6 +126,14 @@ bool polynomial_acceleratort::accelerate(
       continue;
     }
 
+    if(target.type().id() != ID_signedbv && target.type().id() != ID_unsignedbv)
+    {
+      // Closed forms are polynomials over integers: recursively updated
+      // variables of other types, such as pointers, have none.
+      accelerator.dirty_vars.insert(target);
+      continue;
+    }
+
     if(fit_polynomial_sliced(sliced_assigns, target, influence, poly))
     {
       std::map<exprt, polynomialt> this_poly;
