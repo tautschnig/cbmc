@@ -4,6 +4,7 @@ SRC = bound_algorithm.cpp \
       dcp_parser.cpp \
       dcp_paths.cpp \
       dcp_renaming.cpp \
+      goto_to_its.cpp \
       its.cpp \
       its_export.cpp \
       local_bounds.cpp \
