@@ -168,7 +168,6 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
 
     insert_accelerator(loop_header, back_jump, *it, inserted);
     subsumed.push_back(inserted);
-    num_accelerated++;
   }
 
   return num_accelerated;
