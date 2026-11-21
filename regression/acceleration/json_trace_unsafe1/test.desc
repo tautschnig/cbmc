@@ -1,0 +1,13 @@
+CORE
+main.c
+--no-unwinding-assertions --json-ui --trace
+^Added 1 accelerator\(s\)$
+"status": "FAILURE"
+^ *"lhs": "loop_counter_[0-9]+",$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+The symbols that the accelerator introduces had no mode, so that printing a
+trace in JSON format failed in get_language_from_identifier.

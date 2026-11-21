@@ -1285,7 +1285,7 @@ symbolt acceleration_utilst::fresh_symbol(std::string base, typet type)
   static int num_symbols=0;
 
   std::string name=base + "_" + std::to_string(num_symbols++);
-  symbolt ret{name, std::move(type), irep_idt{}};
+  symbolt ret{name, std::move(type), ID_C};
   ret.module="scratch";
   ret.base_name=name;
   ret.pretty_name=name;

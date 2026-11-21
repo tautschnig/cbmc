@@ -434,7 +434,7 @@ bool acceleratet::is_underapproximate(path_acceleratort &accelerator)
 
 symbolt acceleratet::make_symbol(std::string name, typet type)
 {
-  symbolt ret{name, std::move(type), irep_idt{}};
+  symbolt ret{name, std::move(type), ID_C};
   ret.module="accelerate";
   ret.base_name=name;
   ret.pretty_name=name;
