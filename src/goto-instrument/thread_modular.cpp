@@ -34,6 +34,7 @@ Author: Kiro
 #include <functional>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace
 {
@@ -222,6 +223,12 @@ private:
   /// "joined": whether pthread_join gave back its thread) of \p start.
   symbol_exprt progress_ghost(const std::string &kind, const irep_idt &start);
   const countert *counter_of(const irep_idt &id) const;
+  /// Guarded two-state candidates, "x never decreases while y is c" (and
+  /// never increases, never becomes d), for the variables y (of any
+  /// mutex) that the program assigns only constants, such as flags that a
+  /// thread sets before it decreases x, or a state that tells whether the
+  /// object is initialised.
+  void add_guarded_candidates();
   /// Whether the program assigns \p id only constants.
   bool assigns_constants_only(const irep_idt &id) const;
 
@@ -247,14 +254,28 @@ private:
     exprt guard = nil_exprt{};
     exprt guard_value = nil_exprt{};
     exprt guard_on = nil_exprt{};
+    /// The relation of that candidate of y: ID_notequal, or ID_equal for
+    /// "y only becomes c" ("x never decreases once y is c": once y is c,
+    /// it stays so; so if y was c before other threads ran, it was c all
+    /// the while).
+    irep_idt guard_relation;
+    /// The candidate for the new and the old value, but its guard.
+    exprt unguarded(const exprt &new_value, const exprt &old_value) const
+    {
+      if(relation == ID_notequal)
+      {
+        return or_exprt{
+          equal_exprt{old_value, value}, notequal_exprt{new_value, value}};
+      }
+      return binary_relation_exprt{new_value, relation, old_value};
+    }
     /// The candidate for the new and the old value.
     exprt condition(const exprt &new_value, const exprt &old_value) const
     {
       if(guard.is_not_nil())
       {
         return or_exprt{
-          notequal_exprt{guard, guard_value},
-          binary_relation_exprt{new_value, relation, old_value}};
+          notequal_exprt{guard, guard_value}, unguarded(new_value, old_value)};
       }
       if(relation == ID_equal)
       {
@@ -2337,54 +2358,6 @@ void thread_modulart::add_candidates(
       }
     }
   }
-  // (guarded two-state candidates: "x never decreases while y is c", for
-  // the variables y that the program only assigns constants, such as
-  // flags that a thread sets before it decreases x)
-  std::size_t guarded = 0;
-  for(const auto &y : leaves)
-  {
-    if(
-      y.expr.id() != ID_symbol || counter_of(y.variable) != nullptr ||
-      !assigns_constants_only(y.variable))
-    {
-      continue;
-    }
-    const auto y_candidates = monotonic.find(y.variable);
-    if(y_candidates == monotonic.end())
-      continue;
-    for(const auto &never : y_candidates->second)
-    {
-      if(never.relation != ID_notequal || never.leaf != y.expr)
-        continue;
-      for(const auto &x : leaves)
-      {
-        if(
-          x.variable == y.variable ||
-          (x.expr.type().id() != ID_signedbv &&
-           x.expr.type().id() != ID_unsignedbv) ||
-          written_through_pointers.count(x.variable) != 0 ||
-          counter_of(x.variable) != nullptr || guarded >= 16)
-        {
-          continue;
-        }
-        const std::string c = from_expr(ns, irep_idt{}, never.value);
-        for(const irep_idt &relation : {ID_ge, ID_le})
-        {
-          const std::string text =
-            x.name +
-            (relation == ID_ge ? " never decreases" : " never increases") +
-            " while " + y.name + " is " + c;
-          monotonict candidate{
-            text, candidate_symbol(mutex, text), x.expr, relation};
-          candidate.guard = y.expr;
-          candidate.guard_value = never.value;
-          candidate.guard_on = never.on;
-          monotonic[x.variable].push_back(candidate);
-          ++guarded;
-        }
-      }
-    }
-  }
   // (the threads' progress: x == c + k1*count1 + ..., for the counters of
   // the increments of x, see add_progress_counters)
   for(const auto &key : variables)
@@ -2588,6 +2561,7 @@ void thread_modulart::infer_invariants()
   }
   for(const auto &entry : protects)
     add_candidates(entry.first, entry.second);
+  add_guarded_candidates();
 }
 
 /// The assertions of the candidates of \p mutex.
@@ -2638,6 +2612,23 @@ symbol_exprt thread_modulart::started_flag()
 /// writes arbitrary values, then keeps them for the protected objects.
 void thread_modulart::add_loop_lock_invariants()
 {
+  // (the guards of guarded candidates: what a thread saw of them stays
+  // so, "y is c" once y only becomes c, and "y is not c" once y never
+  // becomes c; such as a state that the thread saw initialised)
+  std::map<std::tuple<exprt, exprt, irep_idt>, exprt> stable;
+  for(const auto &entry : monotonic)
+  {
+    for(const auto &candidate : entry.second)
+    {
+      if(candidate.guard.is_not_nil())
+      {
+        stable.emplace(
+          std::make_tuple(
+            candidate.guard, candidate.guard_value, candidate.guard_relation),
+          candidate.guard_on);
+      }
+    }
+  }
   for(auto &f : goto_model.goto_functions.function_map)
   {
     // (also of other functions, such as main's loop that starts threads:
@@ -2697,6 +2688,20 @@ void thread_modulart::add_loop_lock_invariants()
               typecast_exprt::conditional_cast(
                 value->second, variable.type())}});
         }
+      }
+      for(const auto &g : stable)
+      {
+        const exprt &y = std::get<0>(g.first);
+        const exprt &c = std::get<1>(g.first);
+        const bool once = std::get<2>(g.first) == ID_equal;
+        const std::string text =
+          id2string(f.first) + "." + std::to_string(loop_number) + ": " +
+          from_expr(ns, f.first, y) + (once ? " stays " : " stays not ") +
+          from_expr(ns, f.first, c);
+        exprt fact = once ? exprt{equal_exprt{y, c}} : notequal_exprt{y, c};
+        clauses.push_back(or_exprt{
+          not_exprt{candidate_symbol("loop$" + id2string(f.first), text)},
+          or_exprt{not_exprt{g.second}, std::move(fact)}});
       }
       if(clauses.empty())
         continue;
@@ -2843,20 +2848,71 @@ void thread_modulart::declare_invariants()
       havoc.body.add(goto_programt::make_decl(o.symbol_expr(), location));
       havoc.body.add(goto_programt::make_assignment(
         o.symbol_expr(), candidate.guard, location));
-      havoc.body.add(goto_programt::make_assignment(
+      // (not while the thread holds the mutex of the guard: then no other
+      // thread changes it)
+      goto_programt refresh;
+      refresh.add(goto_programt::make_assignment(
         candidate.guard,
         side_effect_expr_nondett{candidate.guard.type(), location},
         location));
-      const auto guard_candidates =
-        monotonic.find(to_symbol_expr(candidate.guard).identifier());
+      const irep_idt &guard_id = to_symbol_expr(candidate.guard).identifier();
+      const auto guard_candidates = monotonic.find(guard_id);
       for(const auto &g : guard_candidates->second)
       {
         if(g.leaf != candidate.guard || g.guard.is_not_nil())
           continue;
-        havoc.body.add(goto_programt::make_assumption(
+        refresh.add(goto_programt::make_assumption(
           or_exprt{not_exprt{g.on}, g.condition(g.leaf, o.symbol_expr())},
           location));
       }
+      // (nor while it holds the guard, an emulated lock that it owns)
+      // (thread_modular_kept: not while it acquires the mutex, when other
+      // threads may have changed the guard)
+      std::vector<std::pair<exprt, irep_idt>> keepers;
+      const auto guard_mutex = protected_by.find(guard_id);
+      if(guard_mutex != protected_by.end())
+      {
+        keepers.emplace_back(
+          key_lvalue(guard_mutex->second), "thread_modular_kept");
+      }
+      if(owned_locks.count(guard_id) != 0)
+        keepers.emplace_back(candidate.guard, "thread_modular_holds");
+      if(!keepers.empty())
+      {
+        const auto skip_target =
+          refresh.add(goto_programt::make_skip(location));
+        for(const auto &keeper : keepers)
+        {
+          const symbolt &holds = get_fresh_aux_symbol(
+            c_bool_type(),
+            id2string(havoc_id),
+            "guard_held",
+            location,
+            ID_C,
+            goto_model.symbol_table);
+          havoc.body.add(
+            goto_programt::make_decl(holds.symbol_expr(), location));
+          havoc.body.add(goto_programt::make_function_call(
+            code_function_callt{
+              holds.symbol_expr(),
+              runtime_function(
+                id2string(keeper.second),
+                c_bool_type(),
+                {code_typet::parametert{pointer_type(empty_typet{})}},
+                location),
+              {typecast_exprt{
+                address_of_exprt{keeper.first}, pointer_type(empty_typet{})}}},
+            location));
+          refresh.insert_before(
+            refresh.instructions.begin(),
+            goto_programt::make_goto(
+              skip_target,
+              typecast_exprt{holds.symbol_expr(), bool_typet{}},
+              location));
+          refresh.add(goto_programt::make_dead(holds.symbol_expr(), location));
+        }
+      }
+      havoc.body.destructive_append(refresh);
     }
     havoc.body.add(goto_programt::make_assignment(
       variable, side_effect_expr_nondett{variable.type(), location}, location));
@@ -2867,15 +2923,18 @@ void thread_modulart::declare_invariants()
       {
         // (if y is c now, it was c all the while: x kept the order)
         const symbol_exprt &old_guard = old_guards.at(candidate.guard);
+        // (once y is c, it stays c: if y was c, it was c all the while)
+        const bool once = candidate.guard_relation == ID_equal;
+        const exprt &first = once ? exprt{old_guard} : candidate.guard;
+        const exprt &second = once ? candidate.guard : exprt{old_guard};
         havoc.body.add(goto_programt::make_assumption(
           disjunction(
             {not_exprt{candidate.on},
              not_exprt{candidate.guard_on},
-             notequal_exprt{candidate.guard, candidate.guard_value},
+             notequal_exprt{first, candidate.guard_value},
              and_exprt{
-               equal_exprt{old_guard, candidate.guard_value},
-               binary_relation_exprt{
-                 candidate.leaf, candidate.relation, old[k]}}}),
+               equal_exprt{second, candidate.guard_value},
+               candidate.unguarded(candidate.leaf, old[k])}}),
           location));
         continue;
       }
@@ -3691,6 +3750,68 @@ thread_modulart::counter_of(const irep_idt &id) const
       return &counter;
   }
   return nullptr;
+}
+
+void thread_modulart::add_guarded_candidates()
+{
+  // (the candidates of the variables, before the guarded ones)
+  std::map<irep_idt, std::vector<monotonict>> plain{monotonic};
+  std::size_t guarded = 0;
+  // (first those while y is c, then those once y is c)
+  for(const irep_idt &guard_relation : {ID_notequal, ID_equal})
+    for(const auto &yentry : plain)
+    {
+      const irep_idt &y = yentry.first;
+      if(
+        counter_of(y) != nullptr || !assigns_constants_only(y) ||
+        protected_by.count(y) == 0)
+      {
+        continue;
+      }
+      for(const auto &never : yentry.second)
+      {
+        if(
+          never.relation != guard_relation || never.leaf.id() != ID_symbol ||
+          never.guard.is_not_nil())
+        {
+          continue;
+        }
+        const char *const when =
+          never.relation == ID_equal ? " once " : " while ";
+        const std::string c = from_expr(ns, irep_idt{}, never.value);
+        const std::string y_name = id2string(ns.lookup(y).base_name);
+        for(const auto &xentry : plain)
+        {
+          const irep_idt &x = xentry.first;
+          const auto mutex = protected_by.find(x);
+          if(
+            x == y || mutex == protected_by.end() ||
+            written_through_pointers.count(x) != 0 || counter_of(x) != nullptr)
+          {
+            continue;
+          }
+          for(const auto &base : xentry.second)
+          {
+            if(
+              base.guard.is_not_nil() || base.relation == ID_equal ||
+              guarded >= 32)
+            {
+              continue;
+            }
+            const std::string text = base.text + when + y_name + " is " + c;
+            monotonict candidate = base;
+            candidate.text = text;
+            candidate.on = candidate_symbol(mutex->second, text);
+            candidate.guard = never.leaf;
+            candidate.guard_value = never.value;
+            candidate.guard_on = never.on;
+            candidate.guard_relation = never.relation;
+            monotonic[x].push_back(candidate);
+            ++guarded;
+          }
+        }
+      }
+    }
 }
 
 bool thread_modulart::assigns_constants_only(const irep_idt &id) const

@@ -1270,6 +1270,7 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
        CPROVER_PREFIX "lock_invariant_count",
        CPROVER_PREFIX "thread_modular_child",
        CPROVER_PREFIX "thread_modular_children",
+       CPROVER_PREFIX "thread_modular_acquiring",
        CPROVER_PREFIX "thread_modular_atomic_section",
        CPROVER_PREFIX "next_thread_id",
        CPROVER_PREFIX "threads_exited",

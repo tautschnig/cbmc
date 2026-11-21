@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.candidate\.\d+\] line \d+ candidate invariant: top never becomes 0 while state is 1: SUCCESS$
+^\[thr\.assertion\.1\] line 28 assertion top != 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion .*: FAILURE$
+--
+A guard that its own mutex protects (state, under m2) keeps its value in
+the havocs of other variables (top, under m) while the thread holds m2:
+__CPROVER_thread_modular_kept. So "top never becomes 0 while state is 1"
+holds at top = 0, which the thread writes while state is 0, and proves
+the assertion. (Not at the acquisition of m2 itself, when other threads
+may have changed state.)

@@ -88,6 +88,8 @@ __CPROVER_thread_local void *__CPROVER_locks_held[8];
 __CPROVER_thread_local void *__CPROVER_locks_read_held[8];
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+// the mutex whose acquisition gives its objects new values, if any
+__CPROVER_thread_local void *__CPROVER_thread_modular_acquiring;
 signed char __CPROVER_thread_modular_atomic_section;
 static void __CPROVER_lock_havoc(void *mutex, int i)
 {
@@ -169,7 +171,11 @@ __CPROVER_HIDE:;
     __CPROVER_thread_modular_child || __CPROVER_thread_modular_children != 0;
   if(modular && others)
   {
+    // (the thread holds mutex, but other threads changed its objects
+    // until now, see __CPROVER_thread_modular_kept)
+    __CPROVER_thread_modular_acquiring = mutex;
     __CPROVER_TM_EACH(__CPROVER_TM_HAVOC)
+    __CPROVER_thread_modular_acquiring = 0;
   }
   if(!modular || others)
   {
@@ -525,6 +531,28 @@ __CPROVER_HIDE:;
   held = held || __CPROVER_locks_held[i] == mutex;
   __CPROVER_TM_EACH(__CPROVER_TM_HOLDS_MUTEX)
   return held;
+}
+
+/* FUNCTION: __CPROVER_thread_modular_kept */
+
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_thread_modular_acquiring;
+#ifndef __CPROVER_TM_EACH
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+#endif
+
+// Whether no other thread changed the objects of mutex since the thread
+// last saw them (with --thread-modular): the thread holds mutex, and
+// does not acquire it now.
+_Bool __CPROVER_thread_modular_kept(void *mutex)
+{
+__CPROVER_HIDE:;
+  _Bool held = 0;
+#define __CPROVER_TM_KEPT_MUTEX(i)                                             \
+  held = held || __CPROVER_locks_held[i] == mutex;
+  __CPROVER_TM_EACH(__CPROVER_TM_KEPT_MUTEX)
+  return held && __CPROVER_thread_modular_acquiring != mutex;
 }
 
 /* FUNCTION: __CPROVER_lock_invariants_hold */
