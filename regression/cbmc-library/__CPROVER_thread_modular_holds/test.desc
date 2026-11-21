@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.lock-ownership\.1\] line \d+ the thread holds the lock that it releases: SUCCESS$
+^\[thr\.assertion\.1\] line 27 assertion lock == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+Ghost ownership of a lock that the program implements itself: only the
+thread that holds the lock releases it (asserted), and an acquisition
+needs it free, so the thread that holds it keeps lock == 1, whatever the
+other threads do.

@@ -504,6 +504,25 @@ __CPROVER_HIDE:;
          __CPROVER_thread_modular_children == 0;
 }
 
+/* FUNCTION: __CPROVER_thread_modular_holds */
+
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+#ifndef __CPROVER_TM_EACH
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+#endif
+
+// Whether the thread holds mutex (for writing, with --thread-modular).
+_Bool __CPROVER_thread_modular_holds(void *mutex)
+{
+__CPROVER_HIDE:;
+  _Bool held = 0;
+#define __CPROVER_TM_HOLDS_MUTEX(i)                                            \
+  held = held || __CPROVER_locks_held[i] == mutex;
+  __CPROVER_TM_EACH(__CPROVER_TM_HOLDS_MUTEX)
+  return held;
+}
+
 /* FUNCTION: __CPROVER_lock_invariants_hold */
 
 #ifndef __CPROVER_LOCK_INVARIANTS_DEFINED

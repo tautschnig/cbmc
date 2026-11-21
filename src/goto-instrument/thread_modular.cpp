@@ -286,6 +286,16 @@ private:
   /// the variable, which serves as the mutex.
   std::map<irep_idt, std::pair<lock_operationt, irep_idt>> emulated_locks;
   void find_emulated_locks();
+  /// The variables of emulated locks that only their acquisitions and
+  /// releases write: while a thread holds such a lock, the variable keeps
+  /// the value its acquisition gave it (ghost ownership: only the thread
+  /// that holds the lock releases it, which the releases assert, and an
+  /// acquisition needs the lock free), so the other threads' havocs leave
+  /// the thread's view of it alone.
+  std::set<irep_idt> owned_locks;
+  void find_owned_locks();
+  /// The value that each emulated lock's acquisition stores.
+  std::map<irep_idt, exprt> locked_value;
   /// An instruction with a single access of a shared variable (one load
   /// or one store) is atomic: for the variables that the program accesses
   /// in atomic sections too, such instructions outside atomic sections
@@ -1123,6 +1133,36 @@ void thread_modulart::hook_locks(
     // before pthread_mutex_unlock: the invariants hold (asserted here, at
     // the program's call), and the candidates (Houdini)
     goto_programt before;
+    // (an emulated lock that the thread owns: only it releases it)
+    if(
+      mutex_id.has_value() && emulated_locks.count(callee) != 0 &&
+      owned_locks.count(*mutex_id) != 0)
+    {
+      const symbolt &owner = get_fresh_aux_symbol(
+        c_bool_type(),
+        id2string(function_id),
+        "lock_owner",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      before.add(goto_programt::make_decl(owner.symbol_expr(), location));
+      before.add(goto_programt::make_function_call(
+        code_function_callt{
+          owner.symbol_expr(),
+          runtime_function(
+            "thread_modular_holds",
+            c_bool_type(),
+            {code_typet::parametert{void_pointer}},
+            location),
+          {mutex}},
+        location));
+      source_locationt property = location;
+      property.set_property_class("lock-ownership");
+      property.set_comment("the thread holds the lock that it releases");
+      before.add(goto_programt::make_assertion(
+        typecast_exprt{owner.symbol_expr(), bool_typet{}}, property));
+      before.add(goto_programt::make_dead(owner.symbol_expr(), location));
+    }
     if(mutex_id.has_value())
       assert_candidates(*mutex_id, location, before, true);
     const symbol_exprt check = runtime_function(
@@ -2514,6 +2554,27 @@ void thread_modulart::add_loop_lock_invariants()
             candidate.condition});
         }
       }
+      // (an emulated lock that the loop holds, and owns: its variable
+      // keeps the value the acquisition stored)
+      if(held != held_at.end())
+      {
+        for(const auto &m : held->second)
+        {
+          const auto value = locked_value.find(m);
+          if(owned_locks.count(m) == 0 || value == locked_value.end())
+            continue;
+          const symbol_exprt variable = ns.lookup(m).symbol_expr();
+          const std::string text =
+            id2string(f.first) + "." + std::to_string(loop_number) + ", " +
+            key_name(m) + " held: " + key_name(m) + " is locked";
+          clauses.push_back(or_exprt{
+            not_exprt{candidate_symbol("loop$" + id2string(f.first), text)},
+            equal_exprt{
+              variable,
+              typecast_exprt::conditional_cast(
+                value->second, variable.type())}});
+        }
+      }
       if(clauses.empty())
         continue;
       exprt &invariant = static_cast<exprt &>(
@@ -2705,6 +2766,34 @@ void thread_modulart::declare_invariants()
     for(const auto &o : old)
       havoc.body.add(goto_programt::make_dead(o, location));
     const auto end = havoc.body.add(goto_programt::make_end_function(location));
+    // (the variable of an emulated lock that the thread holds: it keeps
+    // its value)
+    if(owned_locks.count(entry.first) != 0)
+    {
+      const symbolt &holds = get_fresh_aux_symbol(
+        c_bool_type(),
+        id2string(havoc_id),
+        "held",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      goto_programt guard;
+      guard.add(goto_programt::make_decl(holds.symbol_expr(), location));
+      guard.add(goto_programt::make_function_call(
+        code_function_callt{
+          holds.symbol_expr(),
+          runtime_function(
+            "thread_modular_holds",
+            c_bool_type(),
+            {code_typet::parametert{pointer_type(empty_typet{})}},
+            location),
+          {typecast_exprt{
+            address_of_exprt{variable}, pointer_type(empty_typet{})}}},
+        location));
+      guard.add(goto_programt::make_goto(
+        end, typecast_exprt{holds.symbol_expr(), bool_typet{}}, location));
+      havoc.body.destructive_insert(havoc.body.instructions.begin(), guard);
+    }
     // (a progress counter: only its thread changes it, and not after
     // pthread_join gave the thread back)
     if(const countert *counter = counter_of(entry.first))
@@ -2992,6 +3081,28 @@ void thread_modulart::add_implicit_atomic_sections()
   }
 }
 
+void thread_modulart::find_owned_locks()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  // (the variables that only the acquisitions and releases write)
+  for(const auto &lock : emulated_locks)
+    owned_locks.insert(lock.second.second);
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first) || emulated_locks.count(f.first) != 0)
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      bool through_pointer = false;
+      for(const auto &access : accesses(instruction, through_pointer))
+      {
+        if(access.write)
+          owned_locks.erase(access.variable);
+      }
+    }
+  }
+}
+
 void thread_modulart::find_emulated_locks()
 {
   const auto &functions = goto_model.goto_functions.function_map;
@@ -3100,6 +3211,7 @@ void thread_modulart::find_emulated_locks()
     {
       emulated_locks[f.first] = {lock_operationt::ACQUIRE, v};
       acquired.insert(v);
+      locked_value[v] = write.assign_rhs();
     }
     else if(k.is_zero() && (!a.has_value() || !a->is_zero()))
       releases[f.first] = {lock_operationt::RELEASE, v};
@@ -3476,6 +3588,7 @@ void thread_modulart::operator()(bool modular, bool infer)
       goto_model.goto_functions.update();
     }
     compute_points_to();
+    find_owned_locks();
     find_thread_accesses();
     if(infer)
     {
