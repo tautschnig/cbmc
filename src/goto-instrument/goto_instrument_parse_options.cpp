@@ -871,6 +871,11 @@ int goto_instrument_parse_optionst::doit()
       remove_calls_no_bodyt remove_calls_no_body;
       remove_calls_no_body(goto_model.goto_functions, ui_message_handler);
 
+      // Inlining and the removal of calls insert instructions without
+      // renumbering them, while the natural-loop analysis used by
+      // accelerate_functions requires unique location numbers.
+      goto_model.goto_functions.update();
+
       log.status() << "Accelerating" << messaget::eom;
       guard_managert guard_manager;
       accelerate_functions(
