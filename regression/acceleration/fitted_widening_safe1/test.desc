@@ -1,0 +1,14 @@
+CORE
+main.c
+--no-unwinding-assertions
+^\[.*assertion\.1\] .* holds: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The widening cast of i in s += i makes the exact closed form solver reject s,
+so its polynomial is fitted. The fit s + i * n is wrong (i changes), but
+check_inductive accepted it: it assumed the polynomials with the variables
+equal to their stashed values, which only holds for an iteration count of 0.
+The accelerator then made the assertion fail spuriously.

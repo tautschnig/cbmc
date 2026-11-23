@@ -96,6 +96,7 @@ bool polynomial_acceleratort::accelerate(
   closed_form_solvert exact{ns, loop_counter};
   exact.solve(loop);
   expr_sett exact_targets;
+  std::map<exprt, expr_sett> fitted;
 
   for(expr_sett::iterator it=targets.begin();
       it!=targets.end();
@@ -151,6 +152,12 @@ bool polynomial_acceleratort::accelerate(
       if(check_inductive(this_poly, assigns))
       {
         polynomials.insert(std::make_pair(target, poly));
+        fitted.insert(std::make_pair(target, influence));
+      }
+      else
+      {
+        // Leaving the target out would keep its value unchanged.
+        accelerator.dirty_vars.insert(target);
       }
     }
     else
@@ -160,6 +167,59 @@ bool polynomial_acceleratort::accelerate(
                 << expr2c(target, ns) << '\n';
 #endif
       accelerator.dirty_vars.insert(*it);
+    }
+  }
+
+  // check_inductive checks each fitted polynomial with the other variables
+  // fixed at their values before the iteration, which does not show that
+  // polynomials that depend on each other are inductive: it accepted
+  // s + i * n for `s += i; i++`. Check them together with the linear exact
+  // closed forms. Non-linear ones would make that check expensive, so a
+  // fitted polynomial that reads such a variable is not used.
+  if(!fitted.empty() && polynomials.size() > 1)
+  {
+    std::map<exprt, polynomialt> joint;
+    for(const auto &entry : polynomials)
+    {
+      const auto fitted_it = fitted.find(entry.first);
+      if(fitted_it == fitted.end())
+      {
+        if(!exact.is_nonlinear(entry.first))
+          joint.insert(entry);
+        continue;
+      }
+      bool reads_nonlinear = false;
+      for(const auto &read : fitted_it->second)
+      {
+        if(
+          exact_targets.find(read) != exact_targets.end() &&
+          exact.is_nonlinear(read))
+        {
+          reads_nonlinear = true;
+        }
+      }
+      if(reads_nonlinear)
+        accelerator.dirty_vars.insert(entry.first);
+      else
+        joint.insert(entry);
+    }
+
+    bool any_fitted = false;
+    for(const auto &entry : joint)
+      any_fitted |= fitted.find(entry.first) != fitted.end();
+
+    if(any_fitted && !check_inductive(joint, assigns))
+    {
+      for(const auto &entry : fitted)
+        accelerator.dirty_vars.insert(entry.first);
+    }
+
+    for(const auto &entry : fitted)
+    {
+      if(
+        accelerator.dirty_vars.find(entry.first) !=
+        accelerator.dirty_vars.end())
+        polynomials.erase(entry.first);
     }
   }
 
@@ -765,6 +825,17 @@ bool polynomial_acceleratort::check_inductive(
   substitutiont substitution;
 
   stash_polynomials(program, polynomials, substitution, body);
+
+  // The stashed values stand for the values before the loop. Without
+  // forgetting the current values, the assumptions below would only hold
+  // for an iteration count of 0, and any polynomial that is right for the
+  // first iteration would pass.
+  for(const auto &entry : substitution)
+  {
+    program.assign(
+      entry.first,
+      side_effect_expr_nondett{entry.first.type(), source_locationt{}});
+  }
 
   for(std::map<exprt, polynomialt>::iterator it=polynomials.begin();
       it!=polynomials.end();
