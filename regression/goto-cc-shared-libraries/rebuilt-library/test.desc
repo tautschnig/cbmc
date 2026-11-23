@@ -1,0 +1,12 @@
+CORE gnu-ld-only
+test.sh
+
+^\[main\.assertion\.1\] line 9 assertion counter == 41: SUCCESS$
+^\[main\.assertion\.3\] line 11 assertion next\(\) == 42: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+cbmc analyses main with the shared library as it is now, like the dynamic
+linker would run it; next() now returns 43.

@@ -128,8 +128,12 @@ int ld_modet::doit()
   // Revert to gcc in case there is no source to compile
   // and no binary to link.
 
-  if(compiler.source_files.empty() && compiler.object_files.empty())
+  if(
+    compiler.source_files.empty() && compiler.object_files.empty() &&
+    compiler.shared_libraries.empty())
+  {
     return run_ld(); // exit!
+  }
 
   // do all the rest
   if(compiler.doit())

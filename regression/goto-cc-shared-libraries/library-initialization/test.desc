@@ -1,0 +1,14 @@
+CORE gnu-ld-only
+test.sh
+
+^\[main\.assertion\.1\] line 9 assertion counter == 41: SUCCESS$
+^\[main\.assertion\.2\] line 10 assertion initialized == 1: SUCCESS$
+^\[main\.assertion\.3\] line 11 assertion next\(\) == 42: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+main only declares counter and initialized. When cbmc loads libcounter.so, it
+initializes the library's objects and calls its constructors before main, as
+the dynamic linker does.

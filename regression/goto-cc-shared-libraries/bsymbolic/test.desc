@@ -1,0 +1,12 @@
+KNOWNBUG gnu-ld-only
+test.sh
+
+^\[main\.assertion\.1\] line 12 assertion lib_entry\(\) == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+With -Bsymbolic (and likewise for hidden or protected visibility, and for
+version scripts), the library's own calls of helper bind to its own
+definition. Linking goto programs has a single helper, the one of main.

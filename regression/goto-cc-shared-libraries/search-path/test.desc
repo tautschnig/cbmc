@@ -1,0 +1,14 @@
+CORE gnu-ld-only
+test.sh
+
+^shared library '.*/work/libcounter\.so' needed by 'main' not found$
+^\[main\.no-body\.next\] line 11 no body for callee next: FAILURE$
+^== with search path$
+^Reading GOTO program of shared library '.*/work/other/libcounter\.so' needed by 'main'$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+A shared library that is neither at its relative nor at its absolute path is
+reported as not found. --shared-library-path adds directories to search.

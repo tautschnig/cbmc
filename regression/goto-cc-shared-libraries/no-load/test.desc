@@ -1,0 +1,12 @@
+CORE gnu-ld-only
+test.sh
+
+^\[main\.no-body\.b_get\] line 7 no body for callee b_get: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Reading GOTO program of shared library
+--
+With --no-load-shared-libraries, cbmc analyses main without the goto programs
+of the shared libraries that main was linked against.

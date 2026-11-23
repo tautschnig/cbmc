@@ -48,6 +48,16 @@ public:
   std::list<std::string> object_files;
   std::list<std::string> libraries;
 
+  /// Shared libraries with a goto program to link against. Unless
+  /// \ref embed_shared_libraries is set, their goto programs are not copied
+  /// into the output; the output records references to them instead (see
+  /// goto-programs/shared_libraries.h).
+  std::list<std::string> shared_libraries;
+
+  /// Copy the goto programs of \ref shared_libraries, and of the shared
+  /// libraries they record, into the output.
+  bool embed_shared_libraries;
+
   std::string object_file_extension;
   std::string output_file_executable;
 
@@ -140,6 +150,8 @@ protected:
   void add_compiler_specific_defines() const;
 
   void convert_symbols(goto_modelt &);
+
+  bool record_shared_libraries(goto_modelt &);
 
   bool add_written_cprover_symbols(const symbol_tablet &symbol_table);
   std::map<irep_idt, symbolt> written_macros;

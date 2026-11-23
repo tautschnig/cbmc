@@ -55,6 +55,7 @@ const char *goto_cc_options_without_argument[]=
   "--export-file-local-symbols",
   // This is deprecated. Currently prints out a deprecation warning.
   "--export-function-local-symbols",
+  "--embed-shared-libraries",
   nullptr
 };
 
