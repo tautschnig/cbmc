@@ -13,10 +13,13 @@ Author: Matt Lewis
 
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
+#include <util/bitvector_types.h>
 
 #include <goto-programs/goto_program.h>
 
 #include "util.h"
+
+#include <optional>
 
 /*
  * This code is copied wholesale from analyses/goto_check.cpp.
@@ -230,7 +233,46 @@ void overflow_instrumentert::overflow_expr(
         tmp.operands().resize(i);
       }
 
-      binary_overflow_exprt overflow{tmp, expr.id(), expr.operands()[i]};
+      exprt rhs = expr.operands()[i];
+      irep_idt kind = expr.id();
+
+      // The simplifier turns x - c into x + (2^w - c) for unsigned x, as do
+      // the closed forms of loops that count down. The wrap-around in this
+      // addition is not an overflow of the original subtraction, so check
+      // the subtraction instead. Otherwise each accelerator that contains
+      // such an expression, e.g. an inner-loop summary in the guard of an
+      // enclosing loop's accelerator, is infeasible.
+      if(expr.id() == ID_plus && expr.type().id() == ID_unsignedbv)
+      {
+        const std::size_t width = to_unsignedbv_type(expr.type()).get_width();
+        const mp_integer half = power(2, width - 1);
+        const auto as_negative = [&](const exprt &e) -> std::optional<exprt>
+        {
+          if(!e.is_constant() || e.type() != expr.type())
+            return {};
+          const auto value = numeric_cast<mp_integer>(to_constant_expr(e));
+          if(!value.has_value() || *value < half)
+            return {};
+          return from_integer(power(2, width) - *value, expr.type());
+        };
+
+        if(auto negated = as_negative(rhs))
+        {
+          rhs = *negated;
+          kind = ID_minus;
+        }
+        else if(i == 1)
+        {
+          if(auto negated_lhs = as_negative(tmp))
+          {
+            tmp = rhs;
+            rhs = *negated_lhs;
+            kind = ID_minus;
+          }
+        }
+      }
+
+      binary_overflow_exprt overflow{tmp, kind, rhs};
 
       fix_types(overflow);
 
