@@ -187,7 +187,16 @@ void sat_path_enumeratort::build_path(
 
     exprt cond=nil_exprt();
 
-    if(t->is_goto())
+    // A nondeterministic choice, such as the one between an accelerator or
+    // inner-loop summary and the loop body, constrains nothing: each of the
+    // two branches can always be taken. Recording the side effect as a guard
+    // would make each copy of it in the accelerator an independent choice,
+    // which, e.g., makes every path through an inner loop non-monotone.
+    const bool is_nondet_choice =
+      t->is_goto() && t->condition().id() == ID_side_effect &&
+      to_side_effect_expr(t->condition()).get_statement() == ID_nondet;
+
+    if(t->is_goto() && !is_nondet_choice)
     {
       // If this was a conditional branch (it probably was), figure out
       // if we hit the "taken" or "not taken" branch & accumulate the

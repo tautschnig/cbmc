@@ -11,24 +11,26 @@ Author: Matt Lewis
 
 #include "accelerate.h"
 
-#include <analyses/natural_loops.h>
-
-#include <goto-programs/goto_functions.h>
-
 #include <util/arith_tools.h>
 #include <util/find_symbols.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
-#include <iostream>
-#include <list>
+#include <goto-programs/goto_functions.h>
+
+#include <analyses/natural_loops.h>
 
 #include "accelerator.h"
 #include "enumerating_loop_acceleration.h"
+#include "inner_loop_summary.h"
 #include "overflow_instrumenter.h"
 #include "path.h"
 #include "scratch_program.h"
 #include "util.h"
+
+#include <algorithm>
+#include <iostream>
+#include <list>
 
 #ifdef DEBUG
 #  include <util/format_expr.h>
@@ -38,7 +40,7 @@ goto_programt::targett acceleratet::find_back_jump(
   goto_programt::targett loop_header)
 {
   natural_loops_mutablet::natural_loopt &loop =
-    natural_loops.loop_map.at(loop_header);
+    natural_loops->loop_map.at(loop_header);
   goto_programt::targett back_jump=loop_header;
 
   for(const auto &t : loop)
@@ -55,30 +57,46 @@ goto_programt::targett acceleratet::find_back_jump(
   return back_jump;
 }
 
-bool acceleratet::contains_nested_loops(goto_programt::targett &loop_header)
+bool acceleratet::is_nested(goto_programt::targett loop_header) const
 {
-  natural_loops_mutablet::natural_loopt &loop =
-    natural_loops.loop_map.at(loop_header);
-
-  for(const auto &t : loop)
+  for(const auto &loop : natural_loops->loop_map)
   {
-    if(t->is_backwards_goto())
-    {
-      if(t->targets.size()!=1 ||
-         t->get_target()!=loop_header)
-      {
-        return true;
-      }
-    }
-
-    // Header of some other loop?
-    if(t != loop_header && natural_loops.is_loop_header(t))
-    {
+    if(loop.first != loop_header && loop.second.contains(loop_header))
       return true;
-    }
   }
 
   return false;
+}
+
+std::vector<goto_programt::targett> acceleratet::loops_innermost_first() const
+{
+  std::vector<std::pair<std::size_t, goto_programt::targett>> by_depth;
+
+  for(const auto &loop : natural_loops->loop_map)
+  {
+    std::size_t depth = 0;
+    for(const auto &other : natural_loops->loop_map)
+    {
+      if(other.second.contains(loop.first))
+        ++depth;
+    }
+
+    by_depth.emplace_back(depth, loop.first);
+  }
+
+  std::stable_sort(
+    by_depth.begin(),
+    by_depth.end(),
+    [](
+      const std::pair<std::size_t, goto_programt::targett> &a,
+      const std::pair<std::size_t, goto_programt::targett> &b)
+    { return a.first > b.first; });
+
+  std::vector<goto_programt::targett> headers;
+  for(const auto &entry : by_depth)
+    headers.push_back(entry.second);
+
+  return headers;
 }
 
 int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
@@ -88,16 +106,10 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
   int num_accelerated=0;
   std::list<path_acceleratort> accelerators;
   natural_loops_mutablet::natural_loopt &loop =
-    natural_loops.loop_map.at(loop_header);
+    natural_loops->loop_map.at(loop_header);
 
-  if(contains_nested_loops(loop_header))
-  {
-    // For now, only accelerate innermost loops.
-#ifdef DEBUG
-    std::cout << "Not accelerating an outer loop\n";
-#endif
-    return 0;
-  }
+  // Inner loops have been accelerated before: the path enumeration of this
+  // loop sees their summaries, see insert_summary.
 
   goto_programt::targett overflow_loc;
   make_overflow_loc(loop_header, back_jump, overflow_loc);
@@ -160,6 +172,22 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
   std::cout << "Overflow loc is " << overflow_loc->location_number << '\n';
   std::cout << "Back jump is " << back_jump->location_number << '\n';
 
+  // An enclosing loop needs summaries of this loop that run it to its exit.
+  // Build them before insert_accelerator destroys the accelerators.
+  std::list<goto_programt> summaries;
+  if(is_nested(loop_header))
+  {
+    for(const auto &accelerator : accelerators)
+    {
+      summaries.emplace_back();
+      if(!build_inner_loop_summary(
+           accelerator.pure_accelerator, new_inst, loop, ns, summaries.back()))
+      {
+        summaries.pop_back();
+      }
+    }
+  }
+
   for(std::list<path_acceleratort>::iterator it=accelerators.begin();
       it!=accelerators.end();
       ++it)
@@ -170,7 +198,32 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
     subsumed.push_back(inserted);
   }
 
+  for(auto &summary : summaries)
+    insert_summary(loop_header, new_inst, summary);
+
+  num_summaries += summaries.size();
+
   return num_accelerated;
+}
+
+void acceleratet::insert_summary(
+  goto_programt::targett loop_header,
+  goto_programt::targett exit_test,
+  goto_programt &summary)
+{
+  goto_programt::targett next = std::next(loop_header);
+
+  program.insert_before(
+    next,
+    goto_programt::make_goto(
+      next,
+      side_effect_expr_nondett(bool_typet(), next->source_location()),
+      next->source_location()));
+
+  program.destructive_insert(next, summary);
+
+  program.insert_before(
+    next, goto_programt::make_goto(exit_test, true_exprt()));
 }
 
 void acceleratet::insert_accelerator(
@@ -238,7 +291,7 @@ void acceleratet::make_overflow_loc(
   symbolt overflow_sym=utils.fresh_symbol("accelerate::overflow", bool_typet());
   const exprt &overflow_var=overflow_sym.symbol_expr();
   natural_loops_mutablet::natural_loopt &loop =
-    natural_loops.loop_map.at(loop_header);
+    natural_loops->loop_map.at(loop_header);
   overflow_instrumentert instrumenter(program, overflow_var, symbol_table);
 
   for(const auto &loop_instruction : loop)
@@ -606,13 +659,17 @@ int acceleratet::accelerate_loops()
 {
   int num_accelerated=0;
 
-  for(natural_loops_mutablet::loop_mapt::iterator it =
-      natural_loops.loop_map.begin();
-      it!=natural_loops.loop_map.end();
-      ++it)
+  for(goto_programt::targett header : loops_innermost_first())
   {
-    goto_programt::targett t=it->first;
-    num_accelerated += accelerate_loop(t);
+    // Accelerating a loop inserts instructions into all loops that enclose it,
+    // which the loop structure must include.
+    program.update();
+    natural_loops = std::make_unique<natural_loops_mutablet>(program);
+
+    if(natural_loops->loop_map.count(header) == 0)
+      continue;
+
+    num_accelerated += accelerate_loop(header);
   }
 
   program.update();
@@ -649,6 +706,12 @@ void accelerate_functions(
     {
       std::cout << "Added " << num_accelerated
                 << " accelerator(s)\n";
+    }
+
+    if(accelerate.get_num_summaries() > 0)
+    {
+      std::cout << "Added " << accelerate.get_num_summaries()
+                << " inner-loop summary(s)\n";
     }
   }
 }

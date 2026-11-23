@@ -1,7 +1,14 @@
 CORE
 main.c
 --no-unwinding-assertions
-^Added 1 accelerator\(s\)$
+^Added 2 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
 ^EXIT=0$
 ^SIGNAL=0$
 ^VERIFICATION SUCCESSFUL$
+--
+--
+The outer loop is accelerated through the summary of the inner loop, which
+runs it to its exit in one step. The loop bound used to be 0x0fffffff, which
+makes the assertion fail after the loop: the test passed only because the
+outer loop was not accelerated and the assertion was not reached.

@@ -1,0 +1,16 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 5 accelerator\(s\)$
+^Added 2 inner-loop summary\(s\)$
+^EXIT=10$
+^SIGNAL=0$
+^\[.*assertion.1\] .* reachable: FAILURE$
+^VERIFICATION FAILED$
+--
+warning: ignoring forall
+--
+The inner loop has two accelerated paths, depending on flag, and each has a
+summary. The outer loop has an accelerator for each of the two summaries and
+one for the path on which the inner loop does not iterate. The assertion
+requires 1000 outer iterations through the summary of the path with flag set.

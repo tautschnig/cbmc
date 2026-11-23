@@ -1,0 +1,19 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
+^EXIT=10$
+^SIGNAL=0$
+^\[.*assertion.1\] .* outer counter: SUCCESS$
+^\[.*assertion.2\] .* inner counter: SUCCESS$
+^\[.*assertion.3\] .* inner sum: SUCCESS$
+^\[.*assertion.4\] .* outer sum: SUCCESS$
+^\[.*assertion.5\] .* reachable: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+The outer loop is accelerated through the summary of the inner loop. The
+assertions after the loops hold in all states that the accelerated program
+reaches, and the last assertion shows that the end of the loops is reached
+within the unwinding bound.

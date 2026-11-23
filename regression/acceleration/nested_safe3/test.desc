@@ -1,0 +1,13 @@
+CORE
+main.c
+--no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^Added [0-9]+ accelerator
+^Added [0-9]+ inner-loop summary
+--
+The inner loop has no accelerator, so there is no summary of it. The outer loop
+then has no path that is feasible twice in a row (the inner loop always runs),
+so it is not accelerated either.

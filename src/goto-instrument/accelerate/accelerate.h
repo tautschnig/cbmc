@@ -16,10 +16,13 @@ Author: Matt Lewis
 
 #include <analyses/natural_loops.h>
 
-#include "path.h"
-#include "trace_automaton.h"
-#include "subsumed.h"
 #include "acceleration_utils.h"
+#include "path.h"
+#include "subsumed.h"
+#include "trace_automaton.h"
+
+#include <memory>
+#include <vector>
 
 class path_acceleratort;
 
@@ -41,11 +44,18 @@ public:
       utils(symbol_table, message_handler, goto_functions),
       use_z3(_use_z3)
   {
-    natural_loops(program);
+    natural_loops = std::make_unique<natural_loops_mutablet>(program);
   }
 
   int accelerate_loop(goto_programt::targett &loop_header);
   int accelerate_loops();
+
+  /// \return the number of inner-loop summaries inserted by
+  ///   \ref accelerate_loops
+  std::size_t get_num_summaries() const
+  {
+    return num_summaries;
+  }
 
   bool accelerate_path(patht &path, path_acceleratort &accelerator);
 
@@ -78,6 +88,16 @@ protected:
     goto_programt::targett &back_jump,
     goto_programt &looping_path,
     patht &inserted_path);
+  /// Inserts \p summary at \p loop_header like an accelerator, but followed
+  /// by a jump to \p exit_test instead of the back jump. The path enumeration
+  /// of an enclosing loop then sees the summary followed by the exit test,
+  /// while the back jump to the inner loop header ends the enclosing loop's
+  /// paths. \p summary is destroyed.
+  void insert_summary(
+    goto_programt::targett loop_header,
+    goto_programt::targett exit_test,
+    goto_programt &summary);
+
   void insert_accelerator(
     goto_programt::targett &loop_header,
     goto_programt::targett &back_jump,
@@ -106,14 +126,23 @@ protected:
   void decl(symbol_exprt &sym, goto_programt::targett t);
   void decl(symbol_exprt &sym, goto_programt::targett t, exprt init);
 
-  bool contains_nested_loops(goto_programt::targett &loop_header);
+  /// \return true if the loop headed by \p loop_header is nested in another
+  ///   loop
+  bool is_nested(goto_programt::targett loop_header) const;
+
+  /// \return the loop headers ordered by decreasing nesting depth, so that
+  ///   inner loops are accelerated before the loops enclosing them
+  std::vector<goto_programt::targett> loops_innermost_first() const;
 
   goto_programt &program;
   goto_functionst &goto_functions;
   symbol_tablet &symbol_table;
   guard_managert &guard_manager;
   namespacet ns;
-  natural_loops_mutablet natural_loops;
+  // Recomputed before accelerating each loop, as accelerating a loop inserts
+  // instructions into all loops enclosing it.
+  std::unique_ptr<natural_loops_mutablet> natural_loops;
+  std::size_t num_summaries = 0;
   subsumed_pathst subsumed;
   acceleration_utilst utils;
 
