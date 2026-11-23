@@ -84,6 +84,16 @@ struct local_bound_optionst
   /// check; if exceeded, no variable is accepted as path-sensitive local
   /// bound (a sound fallback).
   std::size_t max_paths = 10000;
+
+  /// Maximum number of candidates considered for local bound sets of more
+  /// than one element (the search is exponential in the set size)
+  std::size_t max_set_candidates = 12;
+
+  /// In step 2, choose among the variables that τ decrements one with the
+  /// largest decrement, instead of the first (our heuristic: with integer
+  /// division, a shifted norm decremented by k yields a bound k times
+  /// smaller, [T] Sect. 4.2.3)
+  bool prefer_large_decrements = false;
 };
 
 /// Infers a local bound mapping by the algorithm of [T] Sect. 3.6,
@@ -91,11 +101,15 @@ struct local_bound_optionst
 /// 1. ζ(τ) = {1} if τ is on no cycle of the DCP (the graph without the
 ///    extra edge from exit to entry; loopus-spec Q17).
 /// 2. ζ(τ) = {v} for the first variable v (in declaration order) with τ in
-///    ξ(v), the transitions that decrement v.
+///    ξ(v), the transitions that decrement v; optionally the one with the
+///    largest decrement.
 /// 3. Otherwise, for k = 1, ..., max_set_size, the first set {v1, ..., vk}
 ///    of candidates (variables in declaration order, then the constant 1
 ///    with ξ(1) the transitions on no cycle) such that τ is on no cycle of
-///    (L, E ∪ {le -> lb} \ (ξ(v1) ∪ ... ∪ ξ(vk))).
+///    (L, E ∪ {le -> lb} \ (ξ(v1) ∪ ... ∪ ξ(vk))); for all runs (see
+///    complete_runs_only) the edge le -> lb is omitted. Only candidates with
+///    a transition of ξ in the strongly connected component of τ are
+///    considered, at most max_set_candidates of them if k > 1.
 /// 4. Otherwise ζ(τ) = {inf}.
 /// The choice among several candidates is greedy, as in loopus ([T]
 /// p. 63). With path sensitivity, a candidate set is accepted only if every

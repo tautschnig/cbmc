@@ -11,6 +11,8 @@ Author: Michael Tautschnig
 
 #include "local_bounds.h"
 
+#include <util/graph.h>
+
 #include "dcp_paths.h"
 
 #include <algorithm>
@@ -57,6 +59,12 @@ private:
     std::size_t k,
     std::size_t start,
     std::vector<candidatet> &current) const;
+
+  /// per location: its strongly connected component in the graph of step 3
+  std::vector<std::size_t> scc;
+  /// whether transition \p u lies in the strongly connected component of
+  /// the source of \p t
+  bool in_scc_of(dcp_transitiont u, dcp_transitiont t) const;
 };
 
 void local_bound_findert::compute_paths()
@@ -134,7 +142,13 @@ bool local_bound_findert::is_local_bound_set(
       removed[i] = removed[i] || x[i];
   }
 
-  if(transitions_on_cycles(dcp, removed, true)[t])
+  // With complete runs only, the edge from the exit to the entry makes the
+  // last execution of τ on a complete run be followed by a decrease ([T]
+  // p. 63). For all runs, the constant 1 is added to the set instead
+  // (local_bound_optionst::complete_runs_only), which accounts for the last
+  // execution, so the edge is not needed: every segment of a run between two
+  // executions of τ is a cycle of the DCP.
+  if(transitions_on_cycles(dcp, removed, options.complete_runs_only)[t])
     return false;
 
   return !options.path_sensitive || is_path_sensitive_set(t, set);
@@ -160,9 +174,25 @@ bool local_bound_findert::search_sets(
   return false;
 }
 
+bool local_bound_findert::in_scc_of(dcp_transitiont u, dcp_transitiont t) const
+{
+  const auto &tu = dcp.transition(u);
+  const auto &tt = dcp.transition(t);
+  return scc[tu.source] == scc[tu.target] && scc[tu.source] == scc[tt.source];
+}
+
 local_bound_mappingt local_bound_findert::run()
 {
   const std::size_t n = dcp.transitions().size();
+  {
+    grapht<graph_nodet<empty_edget>> graph;
+    graph.resize(dcp.number_of_locations());
+    for(const auto &transition : dcp.transitions())
+      graph.add_edge(transition.source, transition.target);
+    if(options.complete_runs_only)
+      graph.add_edge(dcp.exit(), dcp.entry());
+    graph.SCCs(scc);
+  }
   const std::vector<bool> on_cycle =
     transitions_on_cycles(dcp, std::vector<bool>(n, false), false);
 
@@ -197,24 +227,52 @@ local_bound_mappingt local_bound_findert::run()
     }
 
     // step 2
+    std::optional<mp_integer> best_decrement;
     for(const dcp_atomt v : dcp.variables())
     {
       if(
-        xi.at(v)[t] &&
-        (!options.path_sensitive || is_path_sensitive_set(t, {candidatet{v}})))
+        !xi.at(v)[t] ||
+        (options.path_sensitive && !is_path_sensitive_set(t, {candidatet{v}})))
+      {
+        continue;
+      }
+      const mp_integer decrement =
+        -dcp.transition(t).find_constraint(v)->offset;
+      if(
+        result[t].empty() ||
+        (options.prefer_large_decrements && decrement > *best_decrement))
       {
         result[t] = {local_boundt::of_variable(v)};
-        break;
+        best_decrement = decrement;
       }
+      if(!options.prefer_large_decrements)
+        break;
     }
     if(!result[t].empty())
       continue;
 
-    // step 3
+    // step 3, with the candidates that decrease on a transition of the
+    // strongly connected component of τ (others cannot break a cycle
+    // through τ), at most max_set_candidates of them for sets of size > 1
+    std::vector<candidatet> useful;
+    for(const candidatet &c : candidates)
+    {
+      const std::vector<bool> &x = xi.at(c);
+      for(dcp_transitiont u = 0; u < n; ++u)
+      {
+        if(x[u] && in_scc_of(u, t))
+        {
+          useful.push_back(c);
+          break;
+        }
+      }
+    }
     for(std::size_t k = 1; k <= options.max_set_size && result[t].empty(); ++k)
     {
+      if(k > 1 && useful.size() > options.max_set_candidates)
+        useful.resize(options.max_set_candidates);
       std::vector<candidatet> current;
-      if(search_sets(t, candidates, k, 0, current))
+      if(search_sets(t, useful, k, 0, current))
       {
         if(
           !options.complete_runs_only &&
