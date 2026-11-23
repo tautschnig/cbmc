@@ -56,10 +56,12 @@ With --accelerate-fallback, a query that times out (or for which the
 solver reports an error, e.g. Z3 "unknown") does not end the search: the size is searched again with a smaller accelerated program,
 first without the quantified accelerators of inner loops that the enclosing
 loop's accelerators do not use (goto-instrument
---accelerate-drop-unused-inner), then also with --unwind 2. The larger
-sizes keep the last level. Each level under-approximates the previous one,
-so the maxima remain lower bounds; the best value found at a level that
-timed out is kept.
+--accelerate-drop-unused-inner), then also with --unwind 2, and finally
+with the default bound and --accelerate-legacy-arrays (one nondet value per
+accelerated execution, no accelerators for paths whose assignments read
+arrays they write). The larger sizes keep the last level. Every level
+under-approximates the program, so the maxima remain lower bounds; the best
+value found at a level that timed out is kept.
 
 Usage:
   scripts/cost_witness.py [options] program.c
@@ -145,6 +147,7 @@ FALLBACK_LEVELS = [
     ([], None),
     (["--accelerate-drop-unused-inner"], None),
     (["--accelerate-drop-unused-inner"], 2),
+    (["--accelerate-drop-unused-inner", "--accelerate-legacy-arrays"], None),
 ]
 
 
