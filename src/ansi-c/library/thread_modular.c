@@ -28,6 +28,12 @@ int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
 // (for the invariants of objects that threads reach through pointers)
 void *__CPROVER_lock_invariant_object;
+// whether the program declares lock invariants of its own, without havoc
+// functions, and whether the atomic sections have lock invariants (set by
+// thread_modular.cpp; thread-local, so that symex knows their values and
+// leaves out the cases that cannot happen)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_user_invariants;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_atomics_used;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -88,6 +94,12 @@ int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
 // (for the invariants of objects that threads reach through pointers)
 void *__CPROVER_lock_invariant_object;
+// whether the program declares lock invariants of its own, without havoc
+// functions, and whether the atomic sections have lock invariants (set by
+// thread_modular.cpp; thread-local, so that symex knows their values and
+// leaves out the cases that cannot happen)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_user_invariants;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_atomics_used;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -106,7 +118,7 @@ __CPROVER_HIDE:;
   if(entry->mutex != mutex)
     return;
   // other threads may have changed the object while they held the mutex
-  if(entry->havoc)
+  if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
   {
     __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
@@ -215,6 +227,12 @@ int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
 // (for the invariants of objects that threads reach through pointers)
 void *__CPROVER_lock_invariant_object;
+// whether the program declares lock invariants of its own, without havoc
+// functions, and whether the atomic sections have lock invariants (set by
+// thread_modular.cpp; thread-local, so that symex knows their values and
+// leaves out the cases that cannot happen)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_user_invariants;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_atomics_used;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -281,6 +299,12 @@ int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
 // (for the invariants of objects that threads reach through pointers)
 void *__CPROVER_lock_invariant_object;
+// whether the program declares lock invariants of its own, without havoc
+// functions, and whether the atomic sections have lock invariants (set by
+// thread_modular.cpp; thread-local, so that symex knows their values and
+// leaves out the cases that cannot happen)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_user_invariants;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_atomics_used;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -355,6 +379,12 @@ int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
 // (for the invariants of objects that threads reach through pointers)
 void *__CPROVER_lock_invariant_object;
+// whether the program declares lock invariants of its own, without havoc
+// functions, and whether the atomic sections have lock invariants (set by
+// thread_modular.cpp; thread-local, so that symex knows their values and
+// leaves out the cases that cannot happen)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_user_invariants;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_atomics_used;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -368,7 +398,7 @@ __CPROVER_HIDE:;
   if(i >= __CPROVER_lock_invariant_count)
     return;
   struct __CPROVER_lock_invariantt *entry = &__CPROVER_lock_invariants[i];
-  if(entry->havoc)
+  if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
   {
     __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
@@ -428,6 +458,12 @@ int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
 // (for the invariants of objects that threads reach through pointers)
 void *__CPROVER_lock_invariant_object;
+// whether the program declares lock invariants of its own, without havoc
+// functions, and whether the atomic sections have lock invariants (set by
+// thread_modular.cpp; thread-local, so that symex knows their values and
+// leaves out the cases that cannot happen)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_user_invariants;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_atomics_used;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -444,7 +480,7 @@ __CPROVER_HIDE:;
   struct __CPROVER_lock_invariantt *entry = &__CPROVER_lock_invariants[i];
   if(entry->mutex != mutex)
     return;
-  if(entry->havoc)
+  if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
   {
     __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
@@ -516,9 +552,13 @@ __CPROVER_HIDE:;
     return 1;
   if(write)
     return 0;
-  if(mutex != &__CPROVER_thread_modular_atomic_section)
+  // (the atomic sections' case only if they protect objects: symex then
+  // leaves it out)
+  if(
+    !__CPROVER_thread_modular_atomics_used ||
+    mutex != &__CPROVER_thread_modular_atomic_section)
   {
-    if(entry->havoc)
+    if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
     {
       __CPROVER_lock_invariant_object = entry->object;
       entry->havoc();
@@ -618,6 +658,12 @@ int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
 // (for the invariants of objects that threads reach through pointers)
 void *__CPROVER_lock_invariant_object;
+// whether the program declares lock invariants of its own, without havoc
+// functions, and whether the atomic sections have lock invariants (set by
+// thread_modular.cpp; thread-local, so that symex knows their values and
+// leaves out the cases that cannot happen)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_user_invariants;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_atomics_used;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -681,6 +727,12 @@ int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
 // (for the invariants of objects that threads reach through pointers)
 void *__CPROVER_lock_invariant_object;
+// whether the program declares lock invariants of its own, without havoc
+// functions, and whether the atomic sections have lock invariants (set by
+// thread_modular.cpp; thread-local, so that symex knows their values and
+// leaves out the cases that cannot happen)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_user_invariants;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_atomics_used;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];

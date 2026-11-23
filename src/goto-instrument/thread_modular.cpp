@@ -4251,6 +4251,27 @@ void thread_modulart::operator()(bool modular, bool infer)
     declare_invariants();
     add_loop_lock_invariants();
   }
+  // (what the runtime needs to look at: lock invariants of the program's
+  // own, which have no havoc functions, and of the atomic sections; in
+  // thread-local variables, whose values symex knows)
+  for(const auto &flag :
+      {std::make_pair(
+         CPROVER_PREFIX "thread_modular_user_invariants", invariants),
+       std::make_pair(
+         CPROVER_PREFIX "thread_modular_atomics_used",
+         atomic_used || invariants)})
+  {
+    if(goto_model.symbol_table.has_symbol(flag.first))
+      continue;
+    symbolt symbol{flag.first, c_bool_type(), ID_C};
+    symbol.base_name = flag.first;
+    symbol.pretty_name = flag.first;
+    symbol.is_static_lifetime = true;
+    symbol.is_thread_local = true;
+    symbol.is_lvalue = true;
+    symbol.value = from_integer(flag.second ? 1 : 0, c_bool_type());
+    goto_model.symbol_table.add(symbol);
+  }
   for(auto &f : goto_model.goto_functions.function_map)
   {
     if(!is_program_function(f.first) || !f.second.body_available())
