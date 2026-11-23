@@ -1,15 +1,19 @@
 CORE
 main.c
 --no-unwinding-assertions
-^Added 1 accelerator\(s\)$
+^Added 2 accelerator\(s\)$
 ^Added 1 inner-loop summary\(s\)$
-^EXIT=0$
+^\[.*assertion\.1\] .* triangular sum: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
 ^SIGNAL=0$
-^VERIFICATION SUCCESSFUL$
 --
 --
 The outer loop of a triangular nest adds the inner trip count i to s, so s has
-a closed form of degree 2 in the outer iterations, which the polynomial
-template does not support: only the inner loop is accelerated. Before the
-inductiveness check was fixed, the outer path was accelerated with the wrong
-closed form s = s0 + i0 * n, and the assertion spuriously failed.
+a closed form of degree 2 in the outer iterations. The exact closed-form solver
+finds it for the outer path through the summary of the inner loop, so the outer
+loop is accelerated too, and the state after 100 outer iterations is reachable
+with --unwind 5. Before the inductiveness check was fixed, the outer path was
+accelerated with the wrong closed form s = s0 + i0 * n, and the first assertion
+spuriously failed. A symbolic assertion such as 2 * s == n * (n - 1) is true as
+well, but cbmc does not prove it in reasonable time.

@@ -10,5 +10,6 @@ int main(void)
     i++;
   }
   __CPROVER_assert(n != 3 || s == 3, "sum");
+  __CPROVER_assert(n != 1000 || s != 499500, "reachable");
   return 0;
 }
