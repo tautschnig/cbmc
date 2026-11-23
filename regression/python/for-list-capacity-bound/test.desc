@@ -1,0 +1,14 @@
+CORE
+main.py
+--unwind 40 --verbosity 9
+^Unwinding loop python::total\.0 iteration 16 
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^Unwinding loop python::total\.0 iteration 1[7-9] 
+^Unwinding loop python::total\.0 iteration [2-9][0-9] 
+--
+The length of ys is symbolic after the merge, so symex cannot decide
+`i < len(xs)`. A list holds at most its capacity (16) elements, so the loop
+condition also has `i < 16`, and symex stops there instead of at --unwind.

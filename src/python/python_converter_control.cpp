@@ -3072,6 +3072,24 @@ skip_string_unroll:;
   // constant-range variant's note: continue must reach the increment).
   exprt for_cond =
     cm_bound(idx_var, binary_relation_exprt{idx_var, ID_lt, length});
+  // A container of the capacity model never holds more elements than its
+  // data array (appends beyond it fail an assertion), so the loop is also
+  // bounded by that constant. Redundant for the semantics, it lets symex
+  // stop unwinding at the capacity when the length is symbolic (e.g.
+  // merged from several paths) instead of at --unwind.
+  if(
+    !is_string && iterable.type().id() == ID_struct &&
+    to_struct_type(iterable.type()).components().size() >= 2 &&
+    to_struct_type(iterable.type()).components()[1].type().id() == ID_array)
+  {
+    const auto cap = numeric_cast<mp_integer>(
+      to_array_type(to_struct_type(iterable.type()).components()[1].type())
+        .size());
+    if(cap.has_value() && *cap > 0)
+      for_cond = and_exprt{
+        for_cond,
+        binary_relation_exprt{idx_var, ID_lt, from_integer(*cap, int_type)}};
+  }
   // Beyond ASCII a refined string has fewer characters than bytes: the
   // loop may end after any iteration.
   for(auto &c : iter_ascii_code)

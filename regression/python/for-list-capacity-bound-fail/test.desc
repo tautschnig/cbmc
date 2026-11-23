@@ -1,0 +1,10 @@
+CORE
+main.py
+--unwind 40
+^EXIT=10$
+^SIGNAL=0$
+^\[.*\] .* Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Twin of for-list-capacity-bound: 9 + 4 + 3 exceeds 15.
