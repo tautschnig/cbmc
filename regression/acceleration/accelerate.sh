@@ -17,6 +17,7 @@ shift 4
 
 cfile=""
 cbmcargs=""
+accargs=""
 
 # create the temporary directory relative to the current directory, thus
 # avoiding file names that start with a "/", which confuses goto-cl (Windows)
@@ -33,6 +34,9 @@ case $a in
   *.c)
     cfile=$a
     ;;
+  --accelerate-*)
+    accargs="$accargs $a"
+    ;;
   *)
     cbmcargs="$cbmcargs $a"
    ;;
@@ -46,6 +50,6 @@ else
 fi
 
 "$goto_instrument" --inline --remove-pointers "$ofile" "$instrfile"
-"$goto_instrument" --accelerate "$instrfile" "$accfile"
+"$goto_instrument" --accelerate $accargs "$instrfile" "$accfile"
 # The first --unwind wins, so test.desc may choose a smaller bound.
 "$cbmc" $cbmcargs --unwind 5 "$accfile"

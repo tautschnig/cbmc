@@ -883,7 +883,8 @@ int goto_instrument_parse_optionst::doit()
         ui_message_handler,
         cmdline.isset("z3"),
         guard_manager,
-        cmdline.isset("accelerate-quantifier-free"));
+        cmdline.isset("accelerate-quantifier-free"),
+        cmdline.isset("accelerate-drop-unused-inner"));
       remove_skip(goto_model);
     }
 
@@ -2036,6 +2037,8 @@ void goto_instrument_parse_optionst::help()
     " {y--accelerate} \t add loop accelerators\n"
     " {y--accelerate-quantifier-free} \t only add accelerators without"
     " quantifiers (for cbmc's SAT back-end, which ignores quantifiers)\n"
+    " {y--accelerate-drop-unused-inner} \t disable quantified accelerators"
+    " of inner loops that the enclosing loop's accelerators do not use\n"
     " {y--z3} \t use Z3 when computing loop accelerators\n"
     " {y--skip-loops {uloop-ids} \t add gotos to skip selected loops during"
     " execution\n"

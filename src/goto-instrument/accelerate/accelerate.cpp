@@ -336,6 +336,24 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
 
   num_summaries += summaries.size();
 
+  // The inner loops whose summaries an accelerator of this loop goes
+  // through, see below.
+  std::set<goto_programt::targett, goto_programt::target_less_than> summarised;
+  for(const auto &entry : summary_choices)
+  {
+    if(entry.first != loop_header)
+      continue;
+    const goto_programt::targett first = std::next(entry.second);
+    for(const auto &accelerator : accelerators)
+    {
+      for(const auto &node : accelerator.path)
+      {
+        if(node.loc == first)
+          summarised.insert(summary_loops.at(entry.second));
+      }
+    }
+  }
+
   // The summaries of the loops nested in this one have served the path
   // enumeration above. Each execution of a summary is an execution of the
   // accelerator it was built from, followed by the exit test, so removing
@@ -352,6 +370,36 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
         goto_programt::make_assumption(
           false_exprt{}, entry.second->source_location()));
     }
+  }
+
+  // The unwindings of this loop contain the accelerators of the loops nested
+  // in it, once per unwinding of this loop and of the inner loop. Quantified
+  // ones make each unwinding expensive for the solver. Through this loop's
+  // accelerators, an inner loop contributes via its summaries; in an
+  // ordinary iteration of this loop, an inner accelerator only shortens that
+  // iteration. So, with drop_unused_inner, disable the quantified
+  // accelerators of inner loops whose summaries no accelerator of this loop
+  // goes through. Every execution that remains is an execution of the
+  // program with the accelerators, so no spurious state is added; the
+  // ordinary iterations of the inner loops stay.
+  for(auto it = quantified_choices.begin();
+      drop_unused_inner && it != quantified_choices.end();)
+  {
+    if(it->first == loop_header || !loop.contains(it->second))
+    {
+      ++it;
+      continue;
+    }
+
+    if(summarised.count(it->first) == 0)
+    {
+      program.insert_after(
+        it->second,
+        goto_programt::make_assumption(
+          false_exprt{}, it->second->source_location()));
+      ++num_disabled;
+    }
+    it = quantified_choices.erase(it);
   }
 
   return num_accelerated;
@@ -371,6 +419,7 @@ void acceleratet::insert_summary(
       side_effect_expr_nondett(bool_typet(), next->source_location()),
       next->source_location()));
   summary_choices.emplace_back(*enclosing_loop_header(loop_header), choice);
+  summary_loops.emplace(choice, loop_header);
 
   program.destructive_insert(next, summary);
 
@@ -384,11 +433,18 @@ void acceleratet::insert_accelerator(
   path_acceleratort &accelerator,
   subsumed_patht &subsumed_path)
 {
+  const bool quantified = has_quantifier(accelerator);
+
   insert_looping_path(
     loop_header,
     back_jump,
     accelerator.pure_accelerator,
     subsumed_path.accelerator);
+
+  // insert_looping_path puts the jump that skips the path right after the
+  // loop header.
+  if(quantified)
+    quantified_choices.emplace_back(loop_header, std::next(loop_header));
 
   if(!accelerator.overflow_path.instructions.empty())
   {
@@ -864,7 +920,8 @@ void accelerate_functions(
   message_handlert &message_handler,
   bool use_z3,
   guard_managert &guard_manager,
-  bool quantifier_free)
+  bool quantifier_free,
+  bool drop_unused_inner)
 {
   for(auto &gf_entry : goto_model.goto_functions.function_map)
   {
@@ -875,7 +932,8 @@ void accelerate_functions(
       message_handler,
       use_z3,
       guard_manager,
-      quantifier_free);
+      quantifier_free,
+      drop_unused_inner);
 
     int num_accelerated=accelerate.accelerate_loops();
 
@@ -889,6 +947,12 @@ void accelerate_functions(
     {
       std::cout << "Added " << accelerate.get_num_summaries()
                 << " inner-loop summary(s)\n";
+    }
+
+    if(accelerate.get_num_disabled() > 0)
+    {
+      std::cout << "Disabled " << accelerate.get_num_disabled()
+                << " quantified inner-loop accelerator(s)\n";
     }
   }
 }

@@ -37,7 +37,8 @@ public:
     message_handlert &message_handler,
     bool _use_z3,
     guard_managert &guard_manager,
-    bool _quantifier_free = false)
+    bool _quantifier_free = false,
+    bool _drop_unused_inner = false)
     : message_handler(message_handler),
       program(_program),
       goto_functions(_goto_model.goto_functions),
@@ -46,7 +47,8 @@ public:
       ns(_goto_model.symbol_table),
       utils(symbol_table, message_handler, goto_functions),
       use_z3(_use_z3),
-      quantifier_free(_quantifier_free)
+      quantifier_free(_quantifier_free),
+      drop_unused_inner(_drop_unused_inner)
   {
     natural_loops = std::make_unique<natural_loops_mutablet>(program);
   }
@@ -59,6 +61,14 @@ public:
   std::size_t get_num_summaries() const
   {
     return num_summaries;
+  }
+
+  /// \return the number of quantified accelerators of inner loops that were
+  ///   disabled because no accelerator of their enclosing loop goes through
+  ///   their summaries
+  std::size_t get_num_disabled() const
+  {
+    return num_disabled;
   }
 
   bool accelerate_path(patht &path, path_acceleratort &accelerator);
@@ -173,10 +183,22 @@ protected:
   // instructions into all loops enclosing it.
   std::unique_ptr<natural_loops_mutablet> natural_loops;
   std::size_t num_summaries = 0;
+  std::size_t num_disabled = 0;
   /// For each inner-loop summary, the header of the loop enclosing the inner
   /// loop and the jump that skips the summary
   std::list<std::pair<goto_programt::targett, goto_programt::targett>>
     summary_choices;
+  /// The header of the loop that each summary in summary_choices summarises,
+  /// by the jump that skips the summary
+  std::map<
+    goto_programt::targett,
+    goto_programt::targett,
+    goto_programt::target_less_than>
+    summary_loops;
+  /// For each inserted accelerator that contains a quantifier, the header of
+  /// its loop and the jump that skips it
+  std::list<std::pair<goto_programt::targett, goto_programt::targett>>
+    quantified_choices;
   subsumed_pathst subsumed;
   acceleration_utilst utils;
 
@@ -193,6 +215,9 @@ protected:
   /// Only insert accelerators without quantifiers, for back-ends that do not
   /// support quantifiers.
   bool quantifier_free;
+  /// Disable the quantified accelerators of inner loops whose summaries no
+  /// accelerator of the enclosing loop goes through, see accelerate_loop.
+  bool drop_unused_inner;
 };
 
 /// Add accelerators for the innermost loops of all functions.
@@ -201,11 +226,16 @@ protected:
 ///   array writes constrain the iterations by quantified assumptions, which
 ///   cbmc's SAT back-end does not support: it ignores them, which makes the
 ///   accelerated program an over-approximation.
+/// \param drop_unused_inner: disable the quantified accelerators of inner
+///   loops whose summaries no accelerator of the enclosing loop goes
+///   through. They are copied into every unwinding of the enclosing loop,
+///   where they only shorten ordinary iterations.
 void accelerate_functions(
   goto_modelt &,
   message_handlert &message_handler,
   bool use_z3,
   guard_managert &guard_manager,
-  bool quantifier_free = false);
+  bool quantifier_free = false,
+  bool drop_unused_inner = false);
 
 #endif // CPROVER_GOTO_INSTRUMENT_ACCELERATE_ACCELERATE_H

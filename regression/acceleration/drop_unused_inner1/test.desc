@@ -1,0 +1,16 @@
+CORE smt-backend
+main.c
+--accelerate-drop-unused-inner --unwind 5 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 1 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
+^Disabled 1 quantified inner-loop accelerator\(s\)$
+^\[.*assertion\.1\] .* bounded: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The outer loop has no accelerator (x *= 3 has no polynomial closed form), so
+no accelerator of it goes through the inner loop's summary. With
+--accelerate-drop-unused-inner (passed to goto-instrument by accelerate.sh),
+the quantified accelerator of the inner loop is disabled; the program that
+remains is still sound.
