@@ -1377,7 +1377,8 @@ so this needs the Go front-end to emit the same hooks).
    Then real code (item 6) showed the more common form first: objects
    on the heap whose own mutex field protects them, published where a
    thread starts (done, `baf6d8dbf4`); form (b), objects handed over
-   through protected pointers, is item 6's (b).
+   through protected pointers, is item 6's (b) (done for singly linked
+   lists).
 4. One generator of candidates from the program's branch conditions,
    shared by the passes (thread-modular invariants, no-overflow bounds,
    H1's loops), and loop invariants for the threads' own loops in the
@@ -1657,39 +1658,81 @@ so this needs the Go front-end to emit the same hooks).
    (b) Objects handed over through protected pointers (item 3's second
        form): C-Thread-Pool's jobs, libuv's work items (an intrusive
        queue under a global mutex), Redis's background jobs (lists).
-       Havocking the protected pointers makes them point anywhere, and
-       symex then looks up the shadow memory of all objects (C-Thread-
-       Pool's timeout). This needs a heap model of the objects reachable
-       from protected pointers. The design (not done yet):
-       - Nodes that a mutex owns: objects of the type T that protected
-         pointer fields of S point to (C-Thread-Pool's `front`, `rear`:
-         `job *`), and those that the pointer fields of such nodes point
-         to (`prev`).
-       - At Lock, the protected pointers and the nodes' pointer fields
-         point into a bounded universe of D fresh nodes (arbitrary
-         edges among them, NULL, or an "overflow" pointer whose
-         dereference fails: the heap's analogue of an unwinding
-         assertion), all owned by the mutex, with arbitrary contents
-         that satisfy the nodes' candidate invariants (as the elements'
-         of (a): the jobs' functions). Any aliasing among the D nodes is
-         possible, so the model is sound up to D.
-       - Epochs: each acquisition starts an epoch of the mutex; the
-         fresh nodes and the nodes that the thread links in during the
-         section carry it. An access of a node that the mutex owns needs
-         the mutex and the current epoch, so that a thread's stale
-         pointers (to a node that it linked in earlier, and others may
-         have changed or freed since) fail.
-       - Handover in: a write of a pointer to an object that the thread
-         owns into a protected pointer or a node's pointer field, while
-         the thread holds the mutex, gives the object to the mutex; the
-         nodes' candidates are asserted for it.
-       - Handover out: at the release, the nodes that are no longer
-         reachable from the protected pointers (within D) become the
-         thread's (the job that a worker took from the queue), so that
-         it may read and free them without the mutex.
-       - Racy reads of a node (without the mutex) see arbitrary contents
-         that satisfy its invariants, as for the other protected
-         objects.
+       Havocking the protected pointers made them point anywhere, and
+       symex then looked up the shadow memory of all objects (C-Thread-
+       Pool's timeout). Done for singly linked lists (`b43ae3381e`,
+       `829ada0fda`): a protected pointer field whose type points to a
+       node type with one field of its own type (the link) is the root
+       of a list, and the mutex owns the nodes that its roots reach.
+       - At Lock, the roots point into a fresh universe of nodes (one for
+         each root, at least 2), whose contents satisfy the nodes'
+         candidates (a function-pointer field holds a function of the
+         program, or NULL). Node i links to NULL, to a node j > i, or to
+         its overflow segment: nodes that the thread does not see (owner
+         126, which no access may touch: the heap's analogue of an
+         unwinding assertion), of a ghost length, which end in NULL or a
+         node j > i. Every list whose roots point to distinct nodes, each
+         with one predecessor, has such a view.
+       - Candidates of the shape, over ghost walks along the lists that
+         the generated code computes before it evaluates them: a root is
+         NULL iff a count is 0; a count is the length of a root's list
+         (in the count's type: the segments are at most 2^(w-1) long
+         together, w the count's width, so that a signed count may
+         overflow but none wraps around to 0); a root is NULL or the last
+         node; a root is on another's list. Without the length, "front is
+         rear iff len <= 1" is not inductive: a pop cannot tell a list of
+         two from one of three.
+       - Handover in: a write of a pointer to an object of the thread
+         into a root, or into the link of a node of the mutex, gives the
+         object to the mutex (at most 2 in a critical section). At the
+         release, each root's list must be a chain of the mutex's nodes;
+         the reachable nodes satisfy the node candidates and become the
+         mutex's of the past (126: other threads may change them), the
+         others the thread's (at all their bytes). Publication marks the
+         nodes that the roots reach 126 (at most 6).
+       - A read without the mutex gives a root NULL or a node of the
+         thread that no access may touch, rather than a universe.
+       The C-Thread-Pool-style queue of `thread-modular-list1` is proved
+       (with the length, "rear is on front's list", "rear is the last"
+       and the jobs' functions; the queue holds at most 8 jobs, else the
+       overflow of len is a failure: nothing bounds the pushes); in
+       `thread-modular-list2`, main's write of a job that it pushed
+       fails. Variants fail as they should: no unlink at the pull, a
+       pushed job's link left uninitialised (not a chain), a write of
+       front without the mutex, a job without a function.
+       On the way: the runtime's object of a lock invariant is
+       thread-local (`b72c9bf08a`; symex knew no object in the havoc and
+       invariant functions), the accesses of protected fields call their
+       object's havoc directly (`714c823260`; C-Thread-Pool, one worker,
+       `--unwind 2`: 684,194 steps rather than 1,108,160), and shadow
+       memory no longer compares the addresses of string constants with
+       other objects' (`551f9a6dca`; a crash in the SAT conversion, with
+       no smaller reproduction than C-Thread-Pool). With these, at
+       `--unwind 3` with `--houdini-vacuity`, threadpool takes 266 s and
+       2.4 GB (420 s and 3.3 GB before) and zstd's pool 509 s and 4.1 GB
+       (868 s, 6.0 GB), with the same failures. SV-COMP's thread tasks:
+       the same verdicts on unreach-call (23 proved), and in all 5,665 s
+       (5,572 s before); twostage_3-2's memory safety took 140 s rather
+       than 105 s (a time-out at 120 s) with as many steps and the same
+       Houdini rounds: the formula differs only in the renaming of the
+       now thread-local object variable.
+       Not done:
+       - C-Thread-Pool itself: symex ends (208 s, one worker, `--unwind
+         2`), but the SAT conversion runs out of memory (27 GB). Two
+         likely causes, not measured yet: shadow memory has the types of
+         the objects that it shadows, so an owner written at all bytes
+         of a node is a byte update of its pointer fields; and each read
+         without the mutex runs a havoc function (`thpool_wait` reads
+         the queue's `len` under another mutex, in a loop; the havocs of
+         the three lock invariants are 300,000 of the 684,194 steps).
+       - A read of a node without its mutex sees the node's old value
+         (the runtime havocs the protected object, not the node). The
+         havoc of the bytes read (the checks given the access's size,
+         and the heap's havocs out of the runtime's table) was tried: 6%
+         more steps on C-Thread-Pool, and no fewer havocs.
+       - One list of a node type at a time per thread (the universe is
+         per node type); doubly linked and intrusive lists (libuv's
+         queue, Redis's `list`) are not lists here.
    (c) Dispatch of the lock invariants at compile time: the runtime's
        table scan (8 entries, function pointers) is still most of the
        steps (`__CPROVER_thread_modular_check`); the pass knows the
