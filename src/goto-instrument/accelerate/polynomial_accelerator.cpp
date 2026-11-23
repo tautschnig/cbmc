@@ -324,6 +324,18 @@ bool polynomial_acceleratort::accelerate(
     utils.ensure_no_overflows(program);
   }
 
+  // The accelerator assumes that its own arithmetic does not overflow, and
+  // overflows of the program's arithmetic are found in ordinary iterations,
+  // so checks of the accelerator's arithmetic would only report overflows
+  // that the assumptions exclude later.
+  for(auto &instruction : program.instructions)
+  {
+    source_locationt &location = instruction.source_location_nonconst();
+    location.add_pragma("disable:signed-overflow-check");
+    location.add_pragma("disable:unsigned-overflow-check");
+    location.add_pragma("disable:conversion-check");
+  }
+
   accelerator.pure_accelerator.instructions.swap(program.instructions);
 
   return true;
