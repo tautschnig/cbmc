@@ -73,6 +73,14 @@ void closed_form_solvert::execute(const patht &path)
     else if(instruction.is_assume() || instruction.is_assert())
       conditions.push_back(substitute(instruction.condition()));
     else if(
+      instruction.is_other() &&
+      instruction.get_other().get_statement() == ID_expression &&
+      !has_subexpr(instruction.get_other(), ID_side_effect))
+    {
+      // An expression without side effects, such as the arguments of a
+      // removed call to a function without body.
+    }
+    else if(
       !instruction.is_goto() && !instruction.is_skip() &&
       !instruction.is_location() && !instruction.is_dead() &&
       !instruction.is_end_function())
