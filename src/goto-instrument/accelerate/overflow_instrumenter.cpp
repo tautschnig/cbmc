@@ -169,7 +169,7 @@ void overflow_instrumentert::overflow_expr(
           cases.insert(binary_relation_exprt(
             typecast_expr.op(),
             ID_gt,
-            from_integer(power(2, new_width - 1) - 1, old_type)));
+            from_integer(power(2, new_width) - 1, old_type)));
         }
       }
       else if(old_type.id()==ID_unsignedbv)
@@ -184,7 +184,7 @@ void overflow_instrumentert::overflow_expr(
         cases.insert(binary_relation_exprt(
           typecast_expr.op(),
           ID_gt,
-          from_integer(power(2, new_width - 1) - 1, old_type)));
+          from_integer(power(2, new_width) - 1, old_type)));
       }
     }
   }

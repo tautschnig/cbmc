@@ -1,0 +1,15 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^\[.*assertion\.1\] .* sum: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The accelerator assumes that its conversion of the wide closed form of s to
+unsigned does not overflow. The overflow check of conversions to unsigned
+types used the bound of the signed type of the same width, 2^31 - 1 instead
+of 2^32 - 1, so values of s above 2^31 were not reachable through the
+accelerator.
