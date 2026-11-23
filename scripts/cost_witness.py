@@ -52,8 +52,8 @@ the witness value. Such an execution is real, so "confirmed" is sound;
 "not confirmed" can also mean that the trace does not determine the inputs,
 e.g. for input calls in accelerated loops.
 
-With --accelerate-fallback, a query that times out does not end the
-search: the size is searched again with a smaller accelerated program,
+With --accelerate-fallback, a query that times out (or for which the
+solver reports an error, e.g. Z3 "unknown") does not end the search: the size is searched again with a smaller accelerated program,
 first without the quantified accelerators of inner loops that the enclosing
 loop's accelerators do not use (goto-instrument
 --accelerate-drop-unused-inner), then also with --unwind 2. The larger
@@ -122,6 +122,11 @@ class QueryTimeout(Exception):
 class ToolError(Exception):
     """cbmc reported an error or crashed, or goto-instrument --accelerate
     failed. The analysis stops at the current size."""
+    pass
+
+
+class SolverError(ToolError):
+    """The solver gave no answer, e.g. Z3 returned "unknown"."""
     pass
 
 
@@ -259,7 +264,7 @@ class Driver:
             # The solver may fail without an error message, e.g., when an
             # SMT solver returns "unknown".
             if message.get("cProverStatus") == "error":
-                raise ToolError("cbmc: VERIFICATION ERROR")
+                raise SolverError("cbmc: VERIFICATION ERROR")
             if message.get("messageType") == "WARNING" and \
                     message.get("messageText", "").startswith(
                         ("warning: ignoring forall",
@@ -313,7 +318,11 @@ class Driver:
         while True:
             try:
                 found = self.query(gb, query_gb, unwind, bound)
-            except QueryTimeout:
+            except (QueryTimeout, SolverError):
+                # With --accelerate-fallback, a solver that gives no answer
+                # is treated like a time-out.
+                if not self.args.accelerate_fallback:
+                    raise
                 raise PartialTimeout(best, trace)
             if found is None:
                 upper = bound
@@ -362,8 +371,7 @@ class Driver:
                                              trace)
                 break
             except PartialTimeout as timeout:
-                if not self.args.accelerate_fallback or \
-                        self.level + 1 == len(FALLBACK_LEVELS):
+                if self.level + 1 == len(FALLBACK_LEVELS):
                     raise QueryTimeout()
                 best, trace = timeout.best, timeout.trace
                 self.level += 1
