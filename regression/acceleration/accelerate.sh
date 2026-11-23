@@ -30,11 +30,11 @@ accfile="$target_dir/accelerated.gb"
 for a in "$@"
 do
 case $a in
-  --*)
-    cbmcargs="$cbmcargs $a"
+  *.c)
+    cfile=$a
     ;;
   *)
-    cfile=$a
+    cbmcargs="$cbmcargs $a"
    ;;
 esac
 done
@@ -47,4 +47,5 @@ fi
 
 "$goto_instrument" --inline --remove-pointers "$ofile" "$instrfile"
 "$goto_instrument" --accelerate "$instrfile" "$accfile"
-"$cbmc" --unwind 5 $cbmcargs "$accfile"
+# The first --unwind wins, so test.desc may choose a smaller bound.
+"$cbmc" $cbmcargs --unwind 5 "$accfile"
