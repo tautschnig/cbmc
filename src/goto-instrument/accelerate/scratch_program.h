@@ -80,6 +80,7 @@ public:
     // arithmetic, are too hard for the SAT solver. Callers treat a solver
     // error as the answer that does not lead to an accelerator.
     satcheck->set_time_limit_seconds(solver_time_limit_seconds);
+    satchecker.unbounded_array = boolbvt::unbounded_arrayt::U_AUTO;
   }
 
   /// Time limit of each SAT query, in seconds
