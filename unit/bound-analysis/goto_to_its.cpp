@@ -356,3 +356,27 @@ int main() { return 0; }
   const itst not_inlined = translate(code, "f");
   REQUIRE(contains(print(not_inlined), ": call (loss), return value of dec"));
 }
+
+TEST_CASE(
+  "ITS translation checks conversions to enumerations",
+  "[core][bound-analysis][its]")
+{
+  // the enumeration has no negative constants, so its representation is
+  // unsigned: converting a negative int wraps around
+  const char *code = R"(
+enum E { A, B, C };
+void f(int x)
+{
+  enum E e = (enum E)x;
+  while(e != A)
+    e = (enum E)(e - 1);
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(contains(s, "\n  e (f::1::e) range [0, 4294967295]\n"));
+  REQUIRE(contains(s, "assumes x >= 0 (conversion in (enum E)x (unsigned 32"));
+  REQUIRE(its.statistics().exact_loops == 1);
+}

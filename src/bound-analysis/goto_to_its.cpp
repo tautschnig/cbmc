@@ -417,6 +417,13 @@ void goto_to_its_convertert::check_reducible_and_find_loops()
 bool goto_to_its_convertert::is_tracked_type(const typet &type) const
 {
   const irep_idt &id = type.id();
+  if(id == ID_c_bit_field)
+  {
+    const typet &underlying = to_c_bit_field_type(type).underlying_type();
+    return underlying.id() == ID_signedbv || underlying.id() == ID_unsignedbv ||
+           underlying.id() == ID_c_bool || underlying.id() == ID_c_enum_tag ||
+           underlying.id() == ID_c_enum;
+  }
   return id == ID_signedbv || id == ID_unsignedbv || id == ID_c_bool ||
          id == ID_bool || id == ID_c_enum || id == ID_c_enum_tag ||
          id == ID_integer || id == ID_natural;
@@ -443,6 +450,17 @@ its_intervalt goto_to_its_convertert::type_range(const typet &type) const
     return type_range(ns.follow_tag(to_c_enum_tag_type(type)));
   if(id == ID_natural)
     return its_intervalt{mp_integer{0}, {}};
+  if(id == ID_c_bit_field)
+  {
+    const auto &bit_field = to_c_bit_field_type(type);
+    const std::size_t width = bit_field.get_width();
+    const its_intervalt underlying = type_range(bit_field.underlying_type());
+    if(underlying.lower.has_value() && *underlying.lower < 0)
+      return its_intervalt{-power(2, width - 1), power(2, width - 1) - 1};
+    if(bit_field.underlying_type().id() == ID_c_bool)
+      return underlying;
+    return its_intervalt{mp_integer{0}, power(2, width) - 1};
+  }
   return {};
 }
 
@@ -645,9 +663,23 @@ void goto_to_its_convertert::check_range(
   const exprt &expr,
   const path_statet &state) const
 {
-  if(type.id() != ID_signedbv && type.id() != ID_unsignedbv)
+  // enumerations and bit-fields are checked against the range of their
+  // bit-vector representation
+  const typet &bv_type =
+    type.id() == ID_c_enum_tag ? ns.follow_tag(to_c_enum_tag_type(type)) : type;
+  if(
+    bv_type.id() != ID_signedbv && bv_type.id() != ID_unsignedbv &&
+    bv_type.id() != ID_c_enum && bv_type.id() != ID_c_bit_field)
+  {
     return;
-  const its_intervalt range = type_range(type);
+  }
+  const its_intervalt range = type_range(bv_type);
+  if(!range.lower.has_value() || !range.upper.has_value())
+    return;
+  const std::size_t width =
+    bv_type.id() == ID_c_enum
+      ? to_bitvector_type(to_c_enum_type(bv_type).underlying_type()).get_width()
+      : to_bitvector_type(bv_type).get_width();
   // earlier side conditions on the path are assumed to hold
   its_conjunctiont context = state.guard;
   context.add(value_case.constraints);
@@ -669,8 +701,8 @@ void goto_to_its_convertert::check_range(
       c,
       state.pc->source_location(),
       describe(ns, function, expr) + " (" +
-        (type.id() == ID_signedbv ? "signed" : "unsigned") + " " +
-        std::to_string(to_bitvector_type(type).get_width()) + " bit)",
+        (*range.lower < 0 ? "signed" : "unsigned") + " " +
+        std::to_string(width) + " bit)",
       state.pc->location_number};
     value_case.side_conditions.push_back(std::move(side));
   }
