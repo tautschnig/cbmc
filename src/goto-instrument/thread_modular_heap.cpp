@@ -183,6 +183,51 @@ std::string tag_name(const irep_idt &tag)
   const std::string &s = id2string(tag);
   return has_prefix(s, "tag-") ? s.substr(4) : s;
 }
+
+/// Whether a function of type \p function may be called through a
+/// pointer to \p pointee.
+bool compatible(const typet &function, const typet &pointee)
+{
+  if(function.id() != ID_code || pointee.id() != ID_code)
+    return false;
+  const code_typet &a = to_code_type(function);
+  const code_typet &b = to_code_type(pointee);
+  if(
+    a.return_type() != b.return_type() ||
+    a.parameters().size() != b.parameters().size() ||
+    a.has_ellipsis() != b.has_ellipsis())
+  {
+    return false;
+  }
+  for(std::size_t i = 0; i < a.parameters().size(); ++i)
+  {
+    if(a.parameters()[i].type() != b.parameters()[i].type())
+      return false;
+  }
+  return true;
+}
+
+/// \p expr without its casts at its top.
+const exprt &stripped(const exprt &expr)
+{
+  const exprt *e = &expr;
+  while(e->id() == ID_typecast)
+    e = &to_typecast_expr(*e).op();
+  return *e;
+}
+
+/// The field (of an object of \p tag) that \p expr is, if any.
+irep_idt field_of_tag(const exprt &expr, const irep_idt &tag)
+{
+  const exprt &e = stripped(expr);
+  if(
+    e.id() == ID_member &&
+    to_member_expr(e).struct_op().type() == struct_tag_typet{tag})
+  {
+    return to_member_expr(e).get_component_name();
+  }
+  return {};
+}
 } // namespace
 
 heap_protectiont::heap_protectiont(
@@ -581,10 +626,16 @@ void heap_protectiont::record(
   const std::set<irep_idt> mutexes = held_of(object, held);
   if(in_thread)
     update(field_accesses[{tag, field}], write, mutexes);
-  else if(write)
+  else
   {
-    for(const auto &m : mutexes)
-      locked_writes.emplace(tag, field, m);
+    if(write)
+    {
+      for(const auto &m : mutexes)
+        locked_writes.emplace(tag, field, m);
+    }
+    // (once threads may run)
+    if(after_create)
+      update(other_accesses[{tag, field}], write, mutexes);
   }
 }
 
@@ -666,8 +717,37 @@ void heap_protectiont::collect(
 {
   const auto &functions = goto_model.goto_functions.function_map;
   const std::set<exprt> none;
+  // (of the other functions: the instructions after a pthread_create of
+  // their own, or all of a function that starts no thread; those before,
+  // such as the initialisation of a pool that the function then gives to
+  // its threads, run before the threads)
+  std::set<unsigned> after;
+  bool creates = false;
+  {
+    std::vector<goto_programt::const_targett> work;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(called(*it) == "pthread_create")
+      {
+        creates = true;
+        work.push_back(it);
+      }
+    }
+    while(!work.empty())
+    {
+      const auto it = work.back();
+      work.pop_back();
+      for(const auto &next : body.get_successors(it))
+      {
+        if(after.insert(next->location_number).second)
+          work.push_back(next);
+      }
+    }
+  }
   for(const auto &instruction : body.instructions)
   {
+    after_create = !creates || after.count(instruction.location_number) != 0;
     const auto found = held_at.find(instruction.location_number);
     // (unreachable)
     if(found == held_at.end())
@@ -714,8 +794,9 @@ void heap_protectiont::collect(
 void heap_protectiont::infer(const std::set<irep_idt> &thread_functions)
 {
   find_mutexes();
+  threads = thread_functions;
   const auto &functions = goto_model.goto_functions.function_map;
-  const auto entries = entry_mutexes();
+  entries = entry_mutexes();
   for(const auto &f : functions)
   {
     if(
@@ -794,6 +875,30 @@ void heap_protectiont::infer(const std::set<irep_idt> &thread_functions)
     if(protection.has_value())
       types[entry.first.first].fields[entry.first.second] = *protection;
   }
+  // (a field that only the other functions access, while the threads may
+  // run, always while they hold a mutex of the object that protects
+  // fields that the threads access: part of the state that the mutex
+  // protects, such as the tail of a queue that only main adds to)
+  for(const auto &entry : other_accesses)
+  {
+    const irep_idt &tag = entry.first.first;
+    if(
+      field_accesses.count(entry.first) != 0 ||
+      !entry.second.held.has_value() || entry.second.held->empty())
+    {
+      continue;
+    }
+    const irep_idt &mutex = *entry.second.held->begin();
+    bool protects = false;
+    for(const auto &field : types[tag].fields)
+      protects |= field.second.mutex == mutex;
+    if(!protects)
+      continue;
+    protectiont protection;
+    protection.mutex = mutex;
+    types[tag].fields[entry.first.second] = protection;
+    report("", entry.first, protection);
+  }
   for(const auto &entry : pointee_accesses)
   {
     // (only of a read-only pointer field: the object that it points to
@@ -813,6 +918,7 @@ void heap_protectiont::infer(const std::set<irep_idt> &thread_functions)
   }
   find_anchors();
   add_candidates();
+  add_element_candidates();
 }
 
 void heap_protectiont::find_anchors()
@@ -977,6 +1083,60 @@ void heap_protectiont::add_candidates()
     };
     auto name = [&](const member_exprt &x)
     { return prefix + id2string(x.get_component_name()); };
+    // (a field that the program assigns a comparison of two fields of the
+    // object, such as a flag queueEmpty = (queueHead == queueTail): it
+    // keeps the comparison's value)
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      if(has_prefix(id2string(f.first), CPROVER_PREFIX))
+        continue;
+      for(const auto &instruction : f.second.body.instructions)
+      {
+        if(!instruction.is_assign())
+          continue;
+        const irep_idt flag = field_of_tag(instruction.assign_lhs(), tag);
+        const exprt &rhs = stripped(instruction.assign_rhs());
+        const auto flag_field = info.fields.find(flag);
+        if(
+          flag.empty() || flag_field == info.fields.end() ||
+          flag_field->second.mutex != mutex ||
+          (rhs.id() != ID_equal && rhs.id() != ID_notequal &&
+           rhs.id() != ID_lt && rhs.id() != ID_le && rhs.id() != ID_gt &&
+           rhs.id() != ID_ge) ||
+          rhs.operands().size() != 2)
+        {
+          continue;
+        }
+        const irep_idt l = field_of_tag(rhs.operands()[0], tag);
+        const irep_idt r = field_of_tag(rhs.operands()[1], tag);
+        if(
+          l.empty() || r.empty() || info.fields.count(l) == 0 ||
+          info.fields.count(r) == 0)
+        {
+          continue;
+        }
+        const auto &lc = struct_type.get_component(l);
+        const auto &rc = struct_type.get_component(r);
+        const auto &fc = struct_type.get_component(flag);
+        if(!is_integer(lc.type()) || !is_integer(rc.type()))
+          continue;
+        const std::size_t width = std::max(
+                                    to_bitvector_type(lc.type()).get_width(),
+                                    to_bitvector_type(rc.type()).get_width()) +
+                                  1;
+        const signedbv_typet wide{width};
+        const exprt relation = binary_relation_exprt{
+          typecast_exprt{member_exprt{object, l, lc.type()}, wide},
+          rhs.id(),
+          typecast_exprt{member_exprt{object, r, rc.type()}, wide}};
+        const member_exprt value{object, flag, fc.type()};
+        add(
+          prefix + id2string(flag) + " is " + prefix + id2string(l) + " " +
+            id2string(rhs.id()) + " " + prefix + id2string(r),
+          equal_exprt{
+            notequal_exprt{value, from_integer(0, fc.type())}, relation});
+      }
+    }
     for(std::size_t i = 0; i < guarded.size(); ++i)
     {
       const member_exprt &x = guarded[i];
@@ -996,6 +1156,472 @@ void heap_protectiont::add_candidates()
         compare(x, ID_lt, y, name(x) + " < " + name(y));
       }
     }
+  }
+}
+
+symbol_exprt heap_protectiont::index_placeholder() const
+{
+  return symbol_exprt{
+    CPROVER_PREFIX "thread_modular_index", signed_long_int_type()};
+}
+
+symbol_exprt
+heap_protectiont::witness(const irep_idt &tag, const irep_idt &field)
+{
+  const irep_idt id = CPROVER_PREFIX "thread_modular_witness$" + tag_name(tag) +
+                      "." + id2string(field);
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, signed_long_int_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_thread_local = true;
+    symbol.is_lvalue = true;
+    symbol.value = from_integer(0, signed_long_int_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, signed_long_int_type()};
+}
+
+exprt heap_protectiont::within(
+  const irep_idt &tag,
+  const irep_idt &field,
+  const exprt &pointer,
+  const exprt &index) const
+{
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
+  const typet &pointer_type = struct_type.get_component(field).type();
+  const member_exprt array{
+    dereference_exprt{typecast_exprt::conditional_cast(
+      pointer, ::pointer_type(struct_tag_typet{tag}))},
+    field,
+    pointer_type};
+  const auto element_size =
+    size_of_expr(to_pointer_type(pointer_type).base_type(), ns);
+  // (index * size < the object's size: a multiplication by a constant,
+  // rather than a division; index < the object's size too, so that the
+  // multiplication does not overflow)
+  return and_exprt{
+    {notequal_exprt{array, null_pointer_exprt{to_pointer_type(pointer_type)}},
+     binary_relation_exprt{index, ID_ge, from_integer(0, index.type())},
+     binary_relation_exprt{
+       typecast_exprt::conditional_cast(index, size_type()),
+       ID_lt,
+       object_size_exprt{array, size_type()}},
+     binary_relation_exprt{
+       mult_exprt{
+         typecast_exprt::conditional_cast(index, size_type()),
+         typecast_exprt::conditional_cast(
+           element_size.value_or(from_integer(1, size_type())), size_type())},
+       ID_lt,
+       object_size_exprt{array, size_type()}}}};
+}
+
+exprt heap_protectiont::instantiate_element(
+  const irep_idt &tag,
+  const exprt &condition,
+  const exprt &pointer,
+  const exprt &index) const
+{
+  replace_symbolt replace;
+  replace.insert(
+    self_placeholder(tag),
+    typecast_exprt::conditional_cast(
+      pointer, ::pointer_type(struct_tag_typet{tag})));
+  replace.insert(
+    index_placeholder(),
+    typecast_exprt::conditional_cast(index, signed_long_int_type()));
+  exprt result = condition;
+  replace(result);
+  return result;
+}
+
+void heap_protectiont::add_element_candidates()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  for(const auto &f : functions)
+  {
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      for(const auto &op : instruction.code().operands())
+      {
+        op.visit_pre(
+          [&](const exprt &e)
+          {
+            if(
+              e.id() == ID_address_of &&
+              to_address_of_expr(e).object().id() == ID_symbol &&
+              to_address_of_expr(e).object().type().id() == ID_code)
+            {
+              address_taken.insert(
+                to_symbol_expr(to_address_of_expr(e).object()).identifier());
+            }
+          });
+      }
+    }
+  }
+  for(const auto &type : types)
+  {
+    const irep_idt &tag = type.first;
+    const symbolt *tag_symbol = goto_model.symbol_table.lookup(tag);
+    if(tag_symbol == nullptr || tag_symbol->type.id() != ID_struct)
+      continue;
+    const struct_typet &struct_type = to_struct_type(tag_symbol->type);
+    for(const auto &pointee : type.second.pointees)
+    {
+      const irep_idt &q = pointee.first;
+      const irep_idt &mutex = pointee.second.mutex;
+      if(mutex.empty())
+        continue;
+      const typet &q_type = struct_type.get_component(q).type();
+      if(
+        q_type.id() != ID_pointer ||
+        to_pointer_type(q_type).base_type().id() != ID_struct_tag)
+      {
+        continue;
+      }
+      const struct_tag_typet &element_tag =
+        to_struct_tag_type(to_pointer_type(q_type).base_type());
+      const struct_typet &element_type = ns.follow_tag(element_tag);
+      // the fields that index the array, and the sizes they wrap around
+      std::set<irep_idt> indices, sizes;
+      for(const auto &f : functions)
+      {
+        if(has_prefix(id2string(f.first), CPROVER_PREFIX))
+          continue;
+        for(const auto &instruction : f.second.body.instructions)
+        {
+          for(const auto &op : instruction.code().operands())
+          {
+            op.visit_pre(
+              [&](const exprt &e)
+              {
+                if(e.id() == ID_dereference)
+                {
+                  const exprt &pointer =
+                    stripped(to_dereference_expr(e).pointer());
+                  if(
+                    pointer.id() == ID_plus && pointer.operands().size() == 2 &&
+                    field_of_tag(pointer.operands()[0], tag) == q)
+                  {
+                    const irep_idt h = field_of_tag(pointer.operands()[1], tag);
+                    if(!h.empty())
+                      indices.insert(h);
+                  }
+                }
+                else if(e.id() == ID_mod && e.operands().size() == 2)
+                {
+                  const irep_idt n = field_of_tag(e.operands()[1], tag);
+                  if(!n.empty())
+                    sizes.insert(n);
+                }
+              });
+          }
+        }
+      }
+      std::vector<irep_idt> counts;
+      for(const auto &field : type.second.fields)
+      {
+        const typet &t = struct_type.get_component(field.first).type();
+        if(
+          field.second.mutex != mutex ||
+          (t.id() != ID_signedbv && t.id() != ID_unsignedbv &&
+           t.id() != ID_c_bool && t.id() != ID_bool) ||
+          indices.count(field.first) != 0)
+        {
+          continue;
+        }
+        counts.push_back(field.first);
+      }
+      const symbol_exprt self = self_placeholder(tag);
+      const dereference_exprt object{self};
+      auto field_of = [&](const irep_idt &name) -> exprt {
+        return member_exprt{
+          object, name, struct_type.get_component(name).type()};
+      };
+      const signedbv_typet wide{65};
+      auto w = [&](const exprt &e)
+      { return typecast_exprt::conditional_cast(e, wide); };
+      const exprt i = w(index_placeholder());
+      const dereference_exprt element{
+        plus_exprt{member_exprt{object, q, q_type}, index_placeholder()}};
+      auto &list = element_candidates[{tag, q}];
+      const std::string prefix = tag_name(tag) + ".";
+      auto add = [&](const std::string &text, exprt condition)
+      {
+        if(list.size() >= 16)
+          return;
+        const irep_idt id =
+          CPROVER_PREFIX "candidate$heap" +
+          std::to_string(std::hash<std::string>{}(
+            tag_name(tag) + "." + id2string(mutex) + ": " + text));
+        if(!goto_model.symbol_table.has_symbol(id))
+        {
+          symbolt symbol{id, bool_typet{}, ID_C};
+          symbol.base_name = id;
+          symbol.pretty_name = text;
+          symbol.is_static_lifetime = true;
+          symbol.is_lvalue = true;
+          symbol.value = exprt{ID_nondet};
+          goto_model.symbol_table.add(symbol);
+        }
+        list.push_back({text, symbol_exprt{id, bool_typet{}}, condition});
+      };
+      // (of the object: a tail that is the head plus the count, around the
+      // size, t == h + c or t + n == h + c)
+      for(const auto &h : indices)
+      {
+        for(const auto &t : indices)
+        {
+          for(const auto &c : counts)
+          {
+            for(const auto &n : sizes)
+            {
+              if(
+                h == t || type.second.fields.count(t) == 0 ||
+                type.second.fields.at(t).mutex != mutex)
+              {
+                continue;
+              }
+              const exprt end = plus_exprt{w(field_of(h)), w(field_of(c))};
+              const std::string text =
+                prefix + id2string(t) + " == " + prefix + id2string(h) + " + " +
+                prefix + id2string(c) + " around " + prefix + id2string(n);
+              const irep_idt id =
+                CPROVER_PREFIX "candidate$heap" +
+                std::to_string(std::hash<std::string>{}(
+                  tag_name(tag) + "." + id2string(mutex) + ": " + text));
+              if(!goto_model.symbol_table.has_symbol(id))
+              {
+                symbolt symbol{id, bool_typet{}, ID_C};
+                symbol.base_name = id;
+                symbol.pretty_name = text;
+                symbol.is_static_lifetime = true;
+                symbol.is_lvalue = true;
+                symbol.value = exprt{ID_nondet};
+                goto_model.symbol_table.add(symbol);
+              }
+              candidates[{tag, mutex}].push_back(
+                {text,
+                 symbol_exprt{id, bool_typet{}},
+                 or_exprt{
+                   equal_exprt{w(field_of(t)), end},
+                   equal_exprt{
+                     plus_exprt{w(field_of(t)), w(field_of(n))}, end}}});
+            }
+          }
+        }
+      }
+      // the ranges of the elements in use: from a head to a head plus a
+      // count, or from a head to a tail (both wrapping around a size)
+      std::vector<std::pair<std::string, exprt>> ranges;
+      for(const auto &h : indices)
+      {
+        for(const auto &n : sizes)
+        {
+          for(const auto &c : counts)
+          {
+            // (h <= i < h + c, or wrapped around: i + n < h + c; with
+            // additions only, rather than a remainder)
+            const exprt hh = w(field_of(h));
+            const exprt end = plus_exprt{hh, w(field_of(c))};
+            ranges.emplace_back(
+              "between " + prefix + id2string(h) + " and " + prefix +
+                id2string(h) + " + " + prefix + id2string(c),
+              or_exprt{
+                and_exprt{
+                  binary_relation_exprt{hh, ID_le, i},
+                  binary_relation_exprt{i, ID_lt, end}},
+                and_exprt{
+                  binary_relation_exprt{i, ID_lt, hh},
+                  binary_relation_exprt{
+                    plus_exprt{i, w(field_of(n))}, ID_lt, end}}});
+          }
+        }
+        for(const auto &t : indices)
+        {
+          if(t == h)
+            continue;
+          const exprt hh = w(field_of(h));
+          const exprt tt = w(field_of(t));
+          ranges.emplace_back(
+            "between " + prefix + id2string(h) + " and " + prefix +
+              id2string(t),
+            if_exprt{
+              binary_relation_exprt{hh, ID_le, tt},
+              and_exprt{
+                binary_relation_exprt{hh, ID_le, i},
+                binary_relation_exprt{i, ID_lt, tt}},
+              or_exprt{
+                binary_relation_exprt{hh, ID_le, i},
+                binary_relation_exprt{i, ID_lt, tt}}});
+        }
+      }
+      for(const auto &g : element_type.components())
+      {
+        if(
+          g.type().id() != ID_pointer ||
+          to_pointer_type(g.type()).base_type().id() != ID_code)
+        {
+          continue;
+        }
+        const member_exprt value{element, g.get_name(), g.type()};
+        exprt::operandst functions_of;
+        for(const auto &id : address_taken)
+        {
+          const symbolt *function = goto_model.symbol_table.lookup(id);
+          if(
+            function != nullptr &&
+            compatible(function->type, to_pointer_type(g.type()).base_type()))
+          {
+            functions_of.push_back(equal_exprt{
+              value,
+              typecast_exprt::conditional_cast(
+                address_of_exprt{function->symbol_expr()}, g.type())});
+          }
+        }
+        if(functions_of.empty())
+          continue;
+        const std::string name =
+          prefix + id2string(q) + "[i]." + id2string(g.get_name());
+        add(
+          name + " is null or a function",
+          or_exprt{
+            equal_exprt{value, null_pointer_exprt{to_pointer_type(g.type())}},
+            disjunction(functions_of)});
+        for(const auto &range : ranges)
+        {
+          add(
+            name + " " + range.first + " is a function",
+            or_exprt{not_exprt{range.second}, disjunction(functions_of)});
+        }
+      }
+      if(list.empty())
+        element_candidates.erase({tag, q});
+    }
+  }
+}
+
+void heap_protectiont::assert_element_candidates(
+  const irep_idt &tag,
+  const irep_idt &mutex,
+  const exprt &pointer,
+  const std::function<exprt(const irep_idt &)> &index,
+  const exprt &unless,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  const auto type = types.find(tag);
+  if(type == types.end())
+    return;
+  for(const auto &pointee : type->second.pointees)
+  {
+    const auto found = element_candidates.find({tag, pointee.first});
+    if(pointee.second.mutex != mutex || found == element_candidates.end())
+      continue;
+    const exprt k = index(pointee.first);
+    // (only for an element of the array)
+    const exprt in_array = within(tag, pointee.first, pointer, k);
+    for(const auto &candidate : found->second)
+    {
+      source_locationt property = unchecked(location);
+      property.set_property_class("candidate");
+      property.set_comment("candidate invariant: " + candidate.text);
+      exprt::operandst disjuncts{
+        not_exprt{candidate.on},
+        not_exprt{in_array},
+        instantiate_element(tag, candidate.condition, pointer, k)};
+      if(unless.is_not_nil())
+        disjuncts.push_back(unless);
+      dest.add(goto_programt::make_assertion(disjunction(disjuncts), property));
+    }
+  }
+}
+
+void heap_protectiont::instantiate_reads(
+  const irep_idt &function_id,
+  goto_programt &body)
+{
+  if(element_candidates.empty() || threads.count(function_id) == 0)
+    return;
+  // (the instrumentation inserted instructions since)
+  body.compute_location_numbers();
+  const auto entry = entries.find(function_id);
+  const auto held = held_mutexes(
+    body, entry == entries.end() ? std::set<exprt>{} : entry->second);
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    const auto at = held.find(it->location_number);
+    if(at == held.end())
+      continue;
+    goto_programt assumptions;
+    const source_locationt location = unchecked(it->source_location());
+    for(const auto &op : it->code().operands())
+    {
+      op.visit_pre(
+        [&](const exprt &e)
+        {
+          if(e.id() != ID_dereference)
+            return;
+          const exprt &pointer = stripped(to_dereference_expr(e).pointer());
+          const exprt *array = &pointer;
+          exprt index = from_integer(0, signed_long_int_type());
+          if(pointer.id() == ID_plus && pointer.operands().size() == 2)
+          {
+            array = &pointer.operands()[0];
+            index = typecast_exprt::conditional_cast(
+              pointer.operands()[1], signed_long_int_type());
+          }
+          const exprt &a = stripped(*array);
+          if(
+            a.id() != ID_member ||
+            to_member_expr(a).struct_op().type().id() != ID_struct_tag)
+          {
+            return;
+          }
+          const exprt &object = to_member_expr(a).struct_op();
+          const irep_idt &tag =
+            to_struct_tag_type(object.type()).get_identifier();
+          const irep_idt &q = to_member_expr(a).get_component_name();
+          const auto found = element_candidates.find({tag, q});
+          const auto accesses = pointee_accesses.find({tag, q});
+          if(
+            found == element_candidates.end() ||
+            accesses == pointee_accesses.end() || accesses->second.written)
+          {
+            return;
+          }
+          // (while the thread holds the mutex)
+          const irep_idt &mutex = types.at(tag).pointees.at(q).mutex;
+          const auto &component =
+            ns.follow_tag(to_struct_tag_type(object.type()))
+              .get_component(mutex);
+          if(
+            at->second.count(member_exprt{
+              without_casts(object), mutex, component.type()}) == 0)
+          {
+            return;
+          }
+          const address_of_exprt pointer_to{object};
+          const exprt in_array = within(tag, q, pointer_to, index);
+          for(const auto &candidate : found->second)
+          {
+            assumptions.add(goto_programt::make_assumption(
+              disjunction(
+                {not_exprt{candidate.on},
+                 not_exprt{in_array},
+                 instantiate_element(
+                   tag, candidate.condition, pointer_to, index)}),
+              location));
+          }
+        });
+    }
+    if(assumptions.empty())
+      continue;
+    const std::size_t n = assumptions.instructions.size();
+    body.insert_before_swap(it, assumptions);
+    std::advance(it, n);
   }
 }
 
@@ -1060,7 +1686,7 @@ void heap_protectiont::assert_candidates(
   const irep_idt &tag = to_struct_tag_type(object.type()).get_identifier();
   const irep_idt &name = to_member_expr(lvalue).get_component_name();
   const auto anchor = anchors.find({tag, name});
-  if(anchor == anchors.end() || candidates.count({tag, name}) == 0)
+  if(anchor == anchors.end())
     return;
   // (of a published object: one that the thread no longer owns)
   const typet void_pointer = pointer_type(empty_typet{});
@@ -1090,6 +1716,17 @@ void heap_protectiont::assert_candidates(
     tag,
     name,
     address_of_exprt{object},
+    typecast_exprt{owns_expr, bool_typet{}},
+    location,
+    dest);
+  // (those of the elements of its arrays at the witness of the
+  // acquisition)
+  assert_element_candidates(
+    tag,
+    name,
+    address_of_exprt{object},
+    [&](const irep_idt &field)
+    { return exprt{at(witness(tag, field), location)}; },
     typecast_exprt{owns_expr, bool_typet{}},
     location,
     dest);
@@ -1399,6 +2036,25 @@ irep_idt heap_protectiont::havoc_function(
     havoc.add_source_location() = location;
     havoc.copy_to_operands(pointer);
     body.add(goto_programt::make_other(havoc, location));
+    // (the invariants of its elements: at an arbitrary element, the
+    // witness that the release asserts them at)
+    const auto elements = element_candidates.find({tag, pointee.first});
+    if(elements != element_candidates.end())
+    {
+      const symbol_exprt k = at(witness(tag, pointee.first), location);
+      body.add(goto_programt::make_assignment(
+        k, side_effect_expr_nondett{k.type(), location}, location));
+      body.add(goto_programt::make_assumption(
+        within(tag, pointee.first, p_expr, k), location));
+      for(const auto &candidate : elements->second)
+      {
+        body.add(goto_programt::make_assumption(
+          or_exprt{
+            not_exprt{candidate.on},
+            instantiate_element(tag, candidate.condition, p_expr, k)},
+          location));
+      }
+    }
     skip->complete_goto(body.add(goto_programt::make_skip(location)));
   }
   body.add(goto_programt::make_dead(p_expr, location));
@@ -1550,8 +2206,23 @@ irep_idt heap_protectiont::publish_function(const irep_idt &tag)
       const irep_idt &mutex = a.first;
       const member_exprt anchor = field_of(a.second);
       const auto size = size_of_expr(anchor.type(), ns);
-      // (the candidates hold where the object is published)
+      // (the candidates hold where the object is published, those of the
+      // elements of its arrays at an arbitrary index)
       assert_candidates(tag, mutex, p, nil_exprt{}, location, body);
+      assert_element_candidates(
+        tag,
+        mutex,
+        p,
+        [&](const irep_idt &)
+        {
+          const symbol_exprt k = local(signed_long_int_type(), "index");
+          body.add(goto_programt::make_assignment(
+            k, side_effect_expr_nondett{k.type(), location}, location));
+          return exprt{k};
+        },
+        nil_exprt{},
+        location,
+        body);
       body.add(goto_programt::make_function_call(
         code_function_callt{
           runtime_function(

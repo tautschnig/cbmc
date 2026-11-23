@@ -4283,6 +4283,7 @@ void thread_modulart::operator()(bool modular, bool infer)
     {
       own_allocations(body);
       check_accesses(f.first, body);
+      heap.instantiate_reads(f.first, body);
     }
     if(invariants || modular)
       hook_locks(f.first, body, modular);

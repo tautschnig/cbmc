@@ -24,6 +24,7 @@ Author: Kiro
 
 #include <goto-programs/goto_program.h>
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -73,6 +74,14 @@ public:
     const exprt &argument,
     const irep_idt &start,
     const source_locationt &location);
+
+  /// Before the reads, in the threads' function \p function_id, of an
+  /// element of an array that a protected pointer points to, while the
+  /// thread holds the mutex: the element's candidate invariants hold (the
+  /// threads never write the array, so that what they read is what other
+  /// threads wrote, which the candidates hold for: see
+  /// element_candidates).
+  void instantiate_reads(const irep_idt &function_id, goto_programt &body);
 
   /// Before the release of the mutex that \p mutex_argument (of a call in
   /// \p function_id) points to, if it is a mutex field of a published
@@ -126,8 +135,12 @@ private:
   /// of the object: (tag, field, mutex), of fields and of pointees.
   std::set<std::tuple<irep_idt, irep_idt, irep_idt>> locked_writes,
     locked_pointee_writes;
-  /// Whether the accesses that collect records are the threads'.
+  /// Whether the accesses that collect records are the threads', and,
+  /// of the other functions', whether threads may run.
   bool in_thread = true;
+  bool after_create = true;
+  /// The accesses of the other functions (main's) while threads may run.
+  std::map<std::pair<irep_idt, irep_idt>, fieldaccesst> other_accesses;
 
   void find_mutexes();
   void collect(
@@ -179,6 +192,52 @@ private:
   std::map<std::pair<irep_idt, irep_idt>, std::vector<candidatet>> candidates;
   symbol_exprt self_placeholder(const irep_idt &tag) const;
   void add_candidates();
+
+  /// The candidate invariants of the elements of the arrays that a mutex
+  /// of an object protects (tag, pointer field: the array that the
+  /// pointer points to), over a placeholder index (index_placeholder):
+  /// such as "the elements of a queue between its head and its tail hold
+  /// a function that the program adds" (for the calls of the jobs'
+  /// function pointers). Universal: an arbitrary index (the witness, a
+  /// thread-local ghost variable that the havoc chooses) is assumed when
+  /// the mutex is acquired and asserted when it is released; the threads'
+  /// reads assume them at the indices they read (instantiate_reads).
+  std::map<std::pair<irep_idt, irep_idt>, std::vector<candidatet>>
+    element_candidates;
+  void add_element_candidates();
+  symbol_exprt index_placeholder() const;
+  symbol_exprt witness(const irep_idt &tag, const irep_idt &field);
+  /// Whether \p index is that of an element of the array that the field
+  /// \p field of the object at \p pointer points to.
+  exprt within(
+    const irep_idt &tag,
+    const irep_idt &field,
+    const exprt &pointer,
+    const exprt &index) const;
+  /// \p condition (of an element candidate of (\p tag, \p field)) for the
+  /// object at \p pointer and the index \p index.
+  exprt instantiate_element(
+    const irep_idt &tag,
+    const exprt &condition,
+    const exprt &pointer,
+    const exprt &index) const;
+  /// The assertions of the element candidates of the arrays that
+  /// \p mutex protects, for the object at \p pointer and \p index (if
+  /// within the array), unless \p unless.
+  void assert_element_candidates(
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const exprt &pointer,
+    const std::function<exprt(const irep_idt &)> &index,
+    const exprt &unless,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// The functions whose address the program takes.
+  std::set<irep_idt> address_taken;
+  /// The threads' functions (see infer), and the mutexes that all calls
+  /// of each function hold.
+  std::set<irep_idt> threads;
+  std::map<irep_idt, std::set<exprt>> entries;
   /// The constants that the program compares the field \p field of the
   /// objects of \p tag with, or assigns it.
   std::set<mp_integer>

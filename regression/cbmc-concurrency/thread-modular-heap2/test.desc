@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: pool\.lock protects \*pool\.queue$
+^\[worker\.candidate\.\d+\] line \d+ candidate invariant: pool\.queue\[i\]\.function between pool\.head and pool\.head \+ pool\.count is a function: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+A pool's queue of jobs, whose function the worker calls: the candidate
+invariant of the queue's elements, "the elements between head and head +
+count hold a function that the program adds", holds at an arbitrary
+element (the witness) where the mutex is acquired and released, and the
+worker's read of the element at head assumes it, so that the call is of
+work. (The tail is the head plus the count, around the size: a candidate
+of the pool's own, as main alone accesses the tail, under the mutex.)
