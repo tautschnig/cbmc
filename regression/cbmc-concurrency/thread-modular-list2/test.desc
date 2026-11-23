@@ -3,7 +3,7 @@ main.c
 --thread-modular-infer --unwind 3
 ^EXIT=10$
 ^SIGNAL=0$
-^\[main\.thread-modular\.\d+\] line 111 write of newjob->arg: .*: FAILURE$
+^\[main\.thread-modular\.\d+\] line 112 write of newjob->arg: .*: FAILURE$
 ^\[worker\.thread-modular\.\d+\] line \d+ read of job_p->function: .*: SUCCESS$
 ^VERIFICATION FAILED$
 --

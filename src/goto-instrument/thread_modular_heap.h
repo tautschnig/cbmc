@@ -315,6 +315,8 @@ private:
   symbol_exprt universe_size(const irep_idt &node) const;
   symbol_exprt overflow_nodes(const irep_idt &node) const;
   symbol_exprt overflow_lengths(const irep_idt &node) const;
+  /// The runtime's number of the thread (__CPROVER_thread_id).
+  symbol_exprt thread_id();
   /// A node of type \p node that no access may touch (the thread's, which
   /// it allocates once): where the roots point after a read without the
   /// mutex.

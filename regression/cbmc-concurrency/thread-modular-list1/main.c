@@ -83,6 +83,7 @@ void *worker(void *arg)
       void (*f)(void *) = job_p->function;
       void *a = job_p->arg;
       f(a);
+      job_p->arg = 0; // (the worker's own, once it took it)
       free(job_p);
     }
   }

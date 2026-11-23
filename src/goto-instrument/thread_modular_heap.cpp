@@ -2537,6 +2537,23 @@ symbol_exprt heap_protectiont::overflow_lengths(const irep_idt &node) const
       list_length_type(), from_integer(list_node_types.at(node), size_type())});
 }
 
+symbol_exprt heap_protectiont::thread_id()
+{
+  const irep_idt id = CPROVER_PREFIX "thread_id";
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, unsigned_long_int_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_thread_local = true;
+    symbol.is_lvalue = true;
+    symbol.value = from_integer(0, unsigned_long_int_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, unsigned_long_int_type()};
+}
+
 symbol_exprt heap_protectiont::list_sentinel(const irep_idt &node) const
 {
   return ghost_variable(
@@ -3281,14 +3298,18 @@ void heap_protectiont::list_release(
         from_integer(126, signed_int_type()),
         location));
       auto done_j = dest.add(goto_programt::make_incomplete_goto(location));
-      gives->complete_goto(dest.add(goto_programt::make_function_call(
-        code_function_callt{
-          runtime_function(
-            "thread_modular_own_region",
-            empty_typet{},
-            {pointer_type(empty_typet{})},
-            location),
-          {typecast_exprt{graph(j), pointer_type(empty_typet{})}}},
+      // (at all its bytes, as the mutex's owner is at all of them; 128 +
+      // the thread's number, see __CPROVER_thread_modular_own)
+      gives->complete_goto(dest.add(shadow_call(
+        goto_model.symbol_table,
+        CPROVER_PREFIX "set_field",
+        nil_exprt{},
+        graph(j),
+        typecast_exprt{
+          plus_exprt{
+            from_integer(128, unsigned_long_int_type()),
+            at(thread_id(), location)},
+          signed_int_type()},
         location)));
       const auto end_j = dest.add(goto_programt::make_skip(location));
       done_j->complete_goto(end_j);

@@ -10,6 +10,7 @@ main.c
 ^\[pull\.candidate\.\d+\] line \d+ candidate invariant: job\.function is a function: SUCCESS$
 ^\[pull\.thread-modular\.\d+\] line \d+ the list of jobqueue\.front is a chain of the nodes of its mutex \(at most 4 of the critical section\): SUCCESS$
 ^\[worker\.thread-modular\.\d+\] line \d+ read of job_p->function: .*: SUCCESS$
+^\[worker\.thread-modular\.\d+\] line 86 write of job_p->arg: .*: SUCCESS$
 ^\[worker\.pointer_dereference\.\d+\] line \d+ dereferenced function pointer must be one of \[task, worker\]: SUCCESS$
 ^VERIFICATION SUCCESSFUL$
 --
@@ -18,8 +19,8 @@ main.c
 A job queue in the style of C-Thread-Pool, a singly linked list from front
 to rear under the queue's mutex: main hands its jobs over to the mutex when
 it links them in, and the worker takes the job at the front, which is its
-own once it is no longer on the list, and runs it after the unlock. The
-candidates (Houdini's) of the list's shape (len is its length, rear is on
-it and its last node) and of its nodes (a job's function is a function of
-the program) hold where the mutex is acquired and released; the queue
-holds at most 8 jobs, so that len does not overflow.
+own once it is no longer on the list (it writes it), and runs it after the
+unlock. The candidates (Houdini's) of the list's shape (len is its length,
+rear is on it and its last node) and of its nodes (a job's function is a
+function of the program) hold where the mutex is acquired and released;
+the queue holds at most 8 jobs, so that len does not overflow.
