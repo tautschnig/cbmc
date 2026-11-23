@@ -11,6 +11,7 @@ SRC = bound_algorithm.cpp \
       its_solver.cpp \
       its_to_dcp.cpp \
       local_bounds.cpp \
+      loop_bounds.cpp \
       reset_graph.cpp \
       # Empty last line
 
