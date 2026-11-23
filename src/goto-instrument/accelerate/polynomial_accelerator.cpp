@@ -513,8 +513,13 @@ bool polynomial_acceleratort::accelerate(
 
   if(path_is_monotone)
     fixed = and_exprt{fixed, guard};
+  // If the path condition reads elements that earlier iterations wrote, it
+  // relates the values of different iterations (e.g. a[i - 1] <= a[i] for a
+  // sorted input), so the values stay the same for all iterations.
   const replace_mapt per_iteration =
-    per_iteration_values(loop, nondet_values, polynomials, fixed);
+    reads_written_values
+      ? replace_mapt{}
+      : per_iteration_values(loop, nondet_values, polynomials, fixed);
 
   guard_last=guard;
 
