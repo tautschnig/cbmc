@@ -153,9 +153,15 @@ def parse_summary(show_its):
     if m:
         result["locations"] = int(m.group(1))
         result["auxiliary_locations"] = int(m.group(3))
+    m = re.search(r"loops with exact control: (\d+)", show_its)
+    if m:
+        result["control_exact_loops"] = int(m.group(1))
     m = re.search(r"side conditions: (\d+)", show_its)
     if m:
         result["side_conditions"] = int(m.group(1))
+    m = re.search(r"\n  assumptions: (\d+)", show_its)
+    if m:
+        result["assumptions"] = int(m.group(1))
     result["reasons"] = {
         k: int(v) for k, v in re.findall(r"reason ([a-z -]+): (\d+)",
                                          show_its)}
