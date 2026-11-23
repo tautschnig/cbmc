@@ -18,7 +18,10 @@ Author: Michael Tautschnig
 namespace
 {
 /// Depth-first enumeration of paths whose prefix (without the last
-/// location) is acyclic.
+/// location) is acyclic. Only locations from which the target is reachable
+/// are entered, and the search stops (with an incomplete result) after
+/// 64 * limit steps, as the number of partial paths can be exponential even
+/// if there are few complete ones.
 class path_enumeratort
 {
 public:
@@ -33,8 +36,27 @@ public:
       limit(limit),
       acyclic(acyclic),
       min_location(min_location),
-      visited(dcp.number_of_locations(), false)
+      visited(dcp.number_of_locations(), false),
+      reaches_target(dcp.number_of_locations(), false),
+      max_steps(64 * limit + 1024)
   {
+    // backward reachability of the target over locations >= min_location
+    std::vector<dcp_locationt> work{target};
+    reaches_target[target] = true;
+    while(!work.empty())
+    {
+      const dcp_locationt l = work.back();
+      work.pop_back();
+      for(const dcp_transitiont t : dcp.incoming(l))
+      {
+        const dcp_locationt source = dcp.transition(t).source;
+        if(source >= min_location && !reaches_target[source])
+        {
+          reaches_target[source] = true;
+          work.push_back(source);
+        }
+      }
+    }
   }
 
   dcp_path_sett run(dcp_locationt from)
@@ -53,6 +75,9 @@ private:
   /// Locations below this index are not visited (cycle enumeration)
   const std::size_t min_location;
   std::vector<bool> visited;
+  std::vector<bool> reaches_target;
+  const std::size_t max_steps;
+  std::size_t steps = 0;
   dcp_patht current;
   dcp_path_sett result;
 
@@ -62,9 +87,14 @@ private:
     {
       if(!result.complete)
         return;
+      if(++steps > max_steps)
+      {
+        result.complete = false;
+        return;
+      }
 
       const dcp_locationt next = dcp.transition(t).target;
-      if(next < min_location)
+      if(next < min_location || !reaches_target[next])
         continue;
 
       current.push_back(t);
