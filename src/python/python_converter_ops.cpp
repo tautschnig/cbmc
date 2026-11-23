@@ -15,7 +15,9 @@
 #include <util/json.h>
 #include <util/mathematical_expr.h>
 #include <util/mathematical_types.h>
+#include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
@@ -2117,6 +2119,60 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
                                                 : bitwise_xor(lv, rv);
         return from_integer(res, integer_typet{});
       }
+      // PLR 6.9: bitwise operations act on the infinite two's complement
+      // representation. With a constant mask m >= 0 of K bits, x & m only
+      // sees the low K bits of x, which are x % 2**K (Euclidean, as
+      // Python's %): exact for every x and free of 64-bit range guards. For
+      // m = 2**K - 1 that is the result, otherwise a K-bit and of it. With
+      // m < 0 whose bits K and up are all set, x & m == x - x % 2**K +
+      // x & (m + 2**K).
+      if(op == "BitAnd")
+      {
+        const namespacet sns{symbol_table};
+        const exprt ls = simplify_expr(left, sns);
+        const exprt rs = simplify_expr(right, sns);
+        const bool lc =
+          ls.is_constant() && !to_integer(to_constant_expr(ls), lv);
+        const bool rc =
+          rs.is_constant() && !to_integer(to_constant_expr(rs), rv);
+        if(lc != rc)
+        {
+          mp_integer m = lc ? lv : rv;
+          const exprt &x = lc ? right : left;
+          const integer_typet z;
+          auto low_bits = [&](std::size_t k) -> exprt {
+            return euclidean_mod_exprt{x, from_integer(power(2, k), z)};
+          };
+          exprt high = nil_exprt{};
+          if(m < 0)
+          {
+            std::size_t k = 0;
+            while(-power(2, k) > m)
+              ++k;
+            high = minus_exprt{x, low_bits(k)};
+            m += power(2, k);
+          }
+          std::size_t k = 0;
+          while(power(2, k) <= m)
+            ++k;
+          exprt low;
+          if(m == 0)
+            low = from_integer(0, z);
+          else if(m == power(2, k) - 1)
+            low = low_bits(k);
+          else
+          {
+            const unsignedbv_typet bv{k};
+            low = typecast_exprt{
+              bitand_exprt{
+                typecast_exprt{low_bits(k), bv}, from_integer(m, bv)},
+              z};
+          }
+          if(high.is_nil())
+            return low;
+          return simplify_expr(plus_exprt{high, low}, sns);
+        }
+      }
       const exprt l64 = typecast_exprt{left, signedbv_typet{64}};
       const exprt r64 = typecast_exprt{right, signedbv_typet{64}};
       exprt bw64;
@@ -2207,13 +2263,12 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
     };
     if(left.type().id() == ID_integer)
     {
-      // Unbounded int (--python-unbounded-ints): x >> n == floor(x / 2**n) in
-      // the mathematical-integer domain. The old code truncated to signedbv64
-      // and wrapped (so `(2**70) >> 5` false-proved == 0). For a constant
-      // non-negative shift: for x >= 0 this is exact truncating division by
-      // 2**n; for x < 0 Python floors (toward -inf) while integer division
-      // truncates (toward 0), so fall back to a sound nondet there. A
-      // symbolic/negative shift is also a sound nondet.
+      // Unbounded int (--python-unbounded-ints): x >> n == floor(x / 2**n)
+      // (PLR 6.8) in the mathematical-integer domain. For a constant
+      // non-negative shift, x minus its Euclidean remainder (Python's
+      // x % 2**n) is a multiple of 2**n, so the division is exact for every
+      // x, negative ones included. A symbolic/negative shift is a sound
+      // nondet.
       emit_neg_shift_check();
       mp_integer n;
       if(
@@ -2221,22 +2276,7 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
         n >= 0)
       {
         const exprt d = from_integer(power(2, n), integer_typet{});
-        static unsigned rsh_ctr = 0;
-        const irep_idt nd_id{
-          qualify_name("__rshift_nd_" + std::to_string(rsh_ctr++))};
-        if(symbol_table.lookup(nd_id) == nullptr)
-        {
-          symbolt s{nd_id, integer_typet{}, "python"};
-          s.base_name = id2string(nd_id);
-          s.is_lvalue = true;
-          s.is_state_var = true;
-          symbol_table.add(s);
-        }
-        const exprt nd = symbol_table.lookup_ref(nd_id).symbol_expr();
-        return if_exprt{
-          binary_relation_exprt{left, ID_ge, from_integer(0, integer_typet{})},
-          div_exprt{left, d},
-          nd};
+        return div_exprt{minus_exprt{left, euclidean_mod_exprt{left, d}}, d};
       }
       return side_effect_expr_nondett{integer_typet{}, source_locationt{}};
     }

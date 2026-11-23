@@ -1,0 +1,10 @@
+CORE
+main.py
+--python-unbounded-ints --unwind 6 --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Masks and right shifts by constants were exact only for operands within 64
+bits (x & m) or non-negative ones (x >> k), and nondet otherwise.
