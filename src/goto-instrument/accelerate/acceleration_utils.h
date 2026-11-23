@@ -12,6 +12,8 @@ Author: Matt Lewis
 #ifndef CPROVER_GOTO_INSTRUMENT_ACCELERATE_ACCELERATION_UTILS_H
 #define CPROVER_GOTO_INSTRUMENT_ACCELERATE_ACCELERATION_UTILS_H
 
+#include <util/replace_expr.h>
+
 #include <goto-programs/goto_program.h>
 
 #include <analyses/guard.h>
@@ -127,12 +129,25 @@ public:
     std::map<exprt, polynomialt> &polynomials,
     polynomialt &poly);
 
+  /// Assign the final values of the nonrecursive variables and model the
+  /// array writes of the path, by forward simulation of one iteration.
+  /// \param loop_body: the assignments of the path
+  /// \param polynomials: the closed forms of the recursive variables
+  /// \param substitution: the stashed values of the modified variables
+  /// \param nonrecursive: the variables whose value after an iteration does
+  ///   not depend on their value before it
+  /// \param [out] program: receives the assignments and assumptions
+  /// \param per_iteration: replaces the nondet values that are chosen per
+  ///   iteration by expressions over the loop counter, which here stands for
+  ///   the iteration being simulated
+  /// \return false if the path cannot be modelled
   bool do_nonrecursive(
     goto_programt::instructionst &loop_body,
     std::map<exprt, polynomialt> &polynomials,
     substitutiont &substitution,
     expr_sett &nonrecursive,
-    scratch_programt &program);
+    scratch_programt &program,
+    const replace_mapt &per_iteration = {});
   bool assign_array(
     const index_exprt &lhs,
     const exprt &rhs,

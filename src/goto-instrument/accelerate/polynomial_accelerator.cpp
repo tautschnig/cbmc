@@ -38,6 +38,67 @@ Author: Matt Lewis
 #include <string>
 #include <vector>
 
+/// \return true if \p path assigns an array element
+static bool writes_array(const patht &path)
+{
+  for(const path_nodet &node : path)
+  {
+    if(node.loc->is_assign() && node.loc->assign_lhs().id() == ID_index)
+      return true;
+  }
+  return false;
+}
+
+/// \return true if \p identifier may flow into the index of an array element
+///   or the pointer of a dereference that \p path assigns, following the
+///   assignments to symbols along the path
+static bool
+flows_into_written_location(const patht &path, const irep_idt &identifier)
+{
+  std::set<irep_idt> tainted{identifier};
+  const auto is_tainted = [&tainted](const exprt &expr)
+  {
+    for(const irep_idt &read : find_symbol_identifiers(expr))
+    {
+      if(tainted.count(read) != 0)
+        return true;
+    }
+    return false;
+  };
+
+  for(const path_nodet &node : path)
+  {
+    if(!node.loc->is_assign())
+      continue;
+
+    const exprt &lhs = node.loc->assign_lhs();
+    if(lhs.id() == ID_symbol)
+    {
+      if(is_tainted(node.loc->assign_rhs()))
+        tainted.insert(to_symbol_expr(lhs).identifier());
+      else
+        tainted.erase(to_symbol_expr(lhs).identifier());
+      continue;
+    }
+
+    for(exprt location = lhs; location.id() != ID_symbol;)
+    {
+      if(location.id() == ID_index)
+      {
+        if(is_tainted(to_index_expr(location).index()))
+          return true;
+        location = to_index_expr(location).array();
+      }
+      else if(location.id() == ID_member)
+        location = to_member_expr(location).compound();
+      else
+        return is_tainted(location);
+    }
+  }
+
+  return false;
+}
+
 bool polynomial_acceleratort::accelerate(
   patht &original_loop,
   path_acceleratort &accelerator)
@@ -356,7 +417,52 @@ bool polynomial_acceleratort::accelerate(
     return false;
   }
 
+  // Closed forms that widen loop-varying values are exact only if these stay
+  // in range, see closed_form_solvert::exactness_condition.
+  exprt exactness = exact.exactness_condition();
+  for(const auto &entry : stashed)
+    replace_expr(entry.first, entry.second, exactness);
+
+  // The nondet values that each iteration may read afresh. Each of them is
+  // replaced by values[loop_counter] for a fresh array of values: in the
+  // quantified guard, in the final values of nonrecursive variables and in
+  // the values written to arrays, which are all expressed for one iteration.
+  // A monotone guard is assumed at the first and the last iteration only, so
+  // it must not read such a value.
+  exprt fixed = and_exprt{side_condition, exact_no_overflow, exactness};
+
+  // An accelerator that writes arrays needs quantifiers anyway. If its guard
+  // reads a nondet value, use the quantified guard, so that the value may
+  // differ between iterations.
+  if(path_is_monotone && writes_array(loop))
+  {
+    for(const symbol_exprt &value : nondet_values)
+    {
+      if(
+        has_symbol_expr(guard, value.identifier(), false) &&
+        !has_symbol_expr(fixed, value.identifier(), false))
+      {
+        path_is_monotone = false;
+        evaluate_differences = false;
+        guard = simplify_expr(not_exprt{utils.precondition(loop)}, ns);
+        break;
+      }
+    }
+  }
+
+  if(path_is_monotone)
+    fixed = and_exprt{fixed, guard};
+  const replace_mapt per_iteration =
+    per_iteration_values(loop, nondet_values, polynomials, fixed);
+
   guard_last=guard;
+
+  if(!per_iteration.empty())
+  {
+    // The guard of the first iteration.
+    replace_expr(per_iteration, guard);
+    replace_expr(loop_counter, from_integer(0, loop_counter.type()), guard);
+  }
 
   for(std::map<exprt, polynomialt>::iterator it=polynomials.begin();
       it!=polynomials.end();
@@ -388,6 +494,9 @@ bool polynomial_acceleratort::accelerate(
       binary_relation_exprt(k, ID_lt, loop_counter));
     // Also require the closed forms to be exact at every iteration k.
     guard_last = and_exprt{guard_last, exact_no_overflow};
+    // The polynomials describe the state at the start of iteration
+    // loop_counter, so the guard reads that iteration's values.
+    replace_expr(per_iteration, guard_last);
     replace_expr(loop_counter, k, guard_last);
 
     // Use one quantifier per conjunct of the condition, which is equivalent.
@@ -424,11 +533,15 @@ bool polynomial_acceleratort::accelerate(
   // assume(no overflows in previous code);
 
   // Choose the values that the path reads nondeterministically, once for
-  // all iterations, see bind_nondet_values.
+  // all iterations (see bind_nondet_values), or once per iteration.
   for(const symbol_exprt &value : nondet_values)
   {
+    const auto per_iteration_it = per_iteration.find(value);
+    const exprt &chosen = per_iteration_it == per_iteration.end()
+                            ? static_cast<const exprt &>(value)
+                            : to_index_expr(per_iteration_it->second).array();
     program.assign(
-      value, side_effect_expr_nondett{value.type(), value.source_location()});
+      chosen, side_effect_expr_nondett{chosen.type(), value.source_location()});
   }
 
   program.add(goto_programt::make_assumption(guard));
@@ -448,13 +561,8 @@ bool polynomial_acceleratort::accelerate(
   if(!exact_no_overflow.is_true())
     program.assume(exact_no_overflow);
 
-  // Closed forms that widen loop-varying values are exact only if these stay
-  // in range, see closed_form_solvert::exactness_condition.
-  exprt exactness = exact.exactness_condition();
   if(!exactness.is_true())
   {
-    for(const auto &entry : stashed)
-      replace_expr(entry.first, entry.second, exactness);
     goto_programt unused;
     overflow_instrumentert instrumenter{unused, nil_exprt{}, symbol_table};
     exprt overflow;
@@ -464,7 +572,7 @@ bool polynomial_acceleratort::accelerate(
 
   // Add in any array assignments we can do now.
   if(!utils.do_nonrecursive(
-       assigns, polynomials, stashed, nonrecursive, program))
+       assigns, polynomials, stashed, nonrecursive, program, per_iteration))
   {
     // We couldn't model some of the array assignments with polynomials...
     // Unfortunately that means we just have to bail out.
@@ -495,6 +603,23 @@ bool polynomial_acceleratort::accelerate(
     utils.ensure_no_overflows(program);
   }
 
+  // Each value read per iteration must have been replaced everywhere, see
+  // per_iteration_values; otherwise iterations would read two different
+  // values for one read.
+  for(const auto &entry : per_iteration)
+  {
+    const irep_idt &identifier = to_symbol_expr(entry.first).identifier();
+    for(const auto &instruction : program.instructions)
+    {
+      bool reads = false;
+      instruction.apply(
+        [&identifier, &reads](const exprt &expr)
+        { reads = reads || has_symbol_expr(expr, identifier, false); });
+      if(reads || has_symbol_expr(instruction.code(), identifier, false))
+        return false;
+    }
+  }
+
   // The accelerator assumes that its own arithmetic does not overflow, and
   // overflows of the program's arithmetic are found in ordinary iterations,
   // so checks of the accelerator's arithmetic would only report overflows
@@ -510,6 +635,45 @@ bool polynomial_acceleratort::accelerate(
   accelerator.pure_accelerator.instructions.swap(program.instructions);
 
   return true;
+}
+
+replace_mapt polynomial_acceleratort::per_iteration_values(
+  const patht &path,
+  const std::vector<symbol_exprt> &nondet_values,
+  std::map<exprt, polynomialt> &polynomials,
+  const exprt &fixed)
+{
+  replace_mapt result;
+
+  for(const symbol_exprt &value : nondet_values)
+  {
+    const irep_idt &identifier = value.identifier();
+
+    if(has_symbol_expr(fixed, identifier, false))
+      continue;
+
+    bool in_closed_form = false;
+    for(auto &entry : polynomials)
+    {
+      if(has_symbol_expr(entry.second.to_expr(), identifier, false))
+        in_closed_form = true;
+    }
+    if(in_closed_form || flows_into_written_location(path, identifier))
+      continue;
+
+    const array_typet values_type{value.type(), infinity_exprt{c_index_type()}};
+    const symbol_exprt values =
+      utils.fresh_symbol("polynomial::nondet_values", values_type)
+        .symbol_expr();
+    result.emplace(
+      value,
+      index_exprt{
+        values,
+        typecast_exprt::conditional_cast(
+          loop_counter, values_type.index_type())});
+  }
+
+  return result;
 }
 
 patht polynomial_acceleratort::bind_nondet_values(

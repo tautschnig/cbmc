@@ -1053,7 +1053,8 @@ bool acceleration_utilst::do_nonrecursive(
   std::map<exprt, polynomialt> &polynomials,
   substitutiont &substitution,
   expr_sett &nonrecursive,
-  scratch_programt &program)
+  scratch_programt &program,
+  const replace_mapt &per_iteration)
 {
   // We have some variables that are defined non-recursively -- that
   // is to say, their value at the end of a loop iteration does not
@@ -1188,6 +1189,7 @@ bool acceleration_utilst::do_nonrecursive(
       // below. The values after the last iteration are those assigned in
       // iteration loop_counter - 1.
       exprt val = state[*it];
+      replace_expr(per_iteration, val);
       replace_expr(
         loop_counter,
         minus_exprt(loop_counter, from_integer(1, loop_counter.type())),
@@ -1204,7 +1206,8 @@ bool acceleration_utilst::do_nonrecursive(
   for(const auto &write : array_writes)
   {
     const auto &lhs = write;
-    const auto &rhs = state[write];
+    exprt rhs = state[write];
+    replace_expr(per_iteration, rhs);
 
     if(!assign_array(lhs, rhs, program))
     {

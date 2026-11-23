@@ -1,0 +1,19 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* written values are positive: SUCCESS$
+^\[.*assertion\.2\] .* last value: SUCCESS$
+^\[.*assertion\.3\] .* distinct values: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+Each iteration reads a nondet value x, assumes x > 0 and writes it to a[i] and
+to last. The accelerator reads x as values[k] in iteration k: the quantified
+guard assumes values[k] > 0 for every iteration k, the array element written in
+iteration k gets values[k], and last, a nonrecursive variable, gets the value
+of the last iteration. The guard alone would be monotone, but an accelerator
+that writes an array has quantifiers anyway, so the quantified guard is used to
+let the value differ between iterations. Assertions 1 and 2 hold; assertion 3
+fails only if the first and the last element differ after 1000 iterations.
