@@ -182,6 +182,7 @@ bool polynomial_acceleratort::accelerate(
   exprt guard_last;
 
   bool path_is_monotone;
+  exprt side_condition = true_exprt{};
 
   // The exact closed forms of degree 2 or more compute binomials with a
   // division, which is exact only if the arithmetic does not overflow.
@@ -215,6 +216,9 @@ bool polynomial_acceleratort::accelerate(
     {
       // Shown symbolically, see closed_form_solvert.
       path_is_monotone = true;
+      side_condition = exact.side_condition();
+      for(const auto &entry : stashed)
+        replace_expr(entry.first, entry.second, side_condition);
       guard = simplify_expr(not_exprt{utils.precondition(loop)}, ns);
     }
     else if(any_nonlinear)
@@ -255,6 +259,7 @@ bool polynomial_acceleratort::accelerate(
       minus_exprt(loop_counter, from_integer(1, loop_counter.type())),
       guard_last);
     // simplify(guard_last, ns);
+    guard_last = and_exprt{guard_last, side_condition};
   }
   else
   {

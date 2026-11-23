@@ -99,6 +99,11 @@ public:
   /// \return true if the property could be shown
   bool feasible_iterations_form_interval(const patht &path);
 
+  /// \return the condition under which the result of the last call of
+  ///   feasible_iterations_form_interval holds, over the loop counter and
+  ///   the values before the loop; true if there is none
+  exprt side_condition() const;
+
   /// Classification of a Boolean condition as a function of the iteration.
   enum class shapet
   {
@@ -162,6 +167,19 @@ protected:
   shapet classify(const exprt &condition, bool negated);
   shapet classify_relation(const exprt &relation, bool negated);
   shapet classify_overflow(const exprt &overflow, bool negated);
+
+  /// Forward differences of polynomials of degree 2 that must have the same
+  /// sign at the first and the last iteration.
+  std::vector<newton_polynomialt> side_conditions;
+
+  /// Decide whether \p p is monotone on the iterations of the path, possibly
+  /// recording a side condition.
+  bool monotone_on_iterations(const newton_polynomialt &p);
+
+  /// \return an expression for \p polynomial at iteration \p n, computed in
+  ///   a signed type wide enough for its values
+  exprt
+  to_wide_expr(const newton_polynomialt &polynomial, const exprt &n) const;
 
   /// The closed forms by atom index, for substitution.
   std::map<std::size_t, newton_polynomialt> substitution;

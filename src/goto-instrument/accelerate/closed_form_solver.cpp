@@ -453,7 +453,16 @@ bool closed_form_solvert::to_polynomial(
   // single term: the wide expression cast to the type of the target.
   const exprt wide = result.to_expr();
   if(closed.degree() <= 1 && wide.type() == target.type())
+  {
+    // polynomialt::to_expr negates a leading monomial with a negative
+    // coefficient, which for an unsigned type is an overflow that the
+    // accelerator would assume not to happen: start with positive ones.
+    std::stable_partition(
+      result.monomials.begin(),
+      result.monomials.end(),
+      [](const monomialt &m) { return m.coeff > 0; });
     return true;
+  }
 
   monomialt m;
   m.coeff = 1;
@@ -466,6 +475,79 @@ bool closed_form_solvert::to_polynomial(
   result.monomials.clear();
   result.monomials.push_back(m);
   return true;
+}
+
+exprt closed_form_solvert::to_wide_expr(
+  const newton_polynomialt &polynomial,
+  const exprt &n) const
+{
+  std::size_t width = to_bitvector_type(loop_counter.type()).get_width();
+  for(const std::size_t index : polynomial.atoms())
+  {
+    width = std::max(width, to_bitvector_type(atoms[index].type()).get_width());
+  }
+  width += 3 + address_bits(newton_polynomialt::factorial(polynomial.degree()));
+  const signedbv_typet type{width};
+
+  exprt result = from_integer(0, type);
+  for(const auto &term : polynomial.terms)
+  {
+    for(const auto &monomial : term.second)
+    {
+      exprt product = from_integer(monomial.second, type);
+      for(const auto &factor : monomial.first)
+      {
+        for(std::size_t e = 0; e < factor.second; ++e)
+          product =
+            mult_exprt{product, typecast_exprt{atoms[factor.first], type}};
+      }
+      if(term.first == 1)
+        product = mult_exprt{product, typecast_exprt{n, type}};
+      else if(term.first >= 2)
+        product = mult_exprt{product, binomial_expr(n, term.first, width)};
+      result = plus_exprt{result, product};
+    }
+  }
+  return result;
+}
+
+bool closed_form_solvert::monotone_on_iterations(const newton_polynomialt &p)
+{
+  if(p.is_monotone([this](std::size_t index)
+                   { return atom_is_non_negative(index); }))
+  {
+    return true;
+  }
+
+  // A polynomial of degree 2 has an affine forward difference, which has the
+  // same sign at all iterations in between if it has the same sign at the
+  // first and the last one; the accelerator assumes that.
+  if(p.degree() != 2)
+    return false;
+  side_conditions.push_back(p.difference());
+  return true;
+}
+
+exprt closed_form_solvert::side_condition() const
+{
+  exprt::operandst conjuncts;
+  const exprt last =
+    minus_exprt{loop_counter, from_integer(1, loop_counter.type())};
+  for(const auto &difference : side_conditions)
+  {
+    const exprt at_first =
+      to_wide_expr(difference, from_integer(0, loop_counter.type()));
+    const exprt at_last = to_wide_expr(difference, last);
+    const exprt zero = from_integer(0, at_first.type());
+    conjuncts.push_back(or_exprt{
+      and_exprt{
+        binary_relation_exprt{at_first, ID_ge, zero},
+        binary_relation_exprt{at_last, ID_ge, zero}},
+      and_exprt{
+        binary_relation_exprt{at_first, ID_le, zero},
+        binary_relation_exprt{at_last, ID_le, zero}}});
+  }
+  return conjunction(conjuncts);
 }
 
 bool closed_form_solvert::to_polynomial_in_n(
@@ -576,8 +658,10 @@ closed_form_solvert::classify_relation(const exprt &relation, bool negated)
 
   if(dir == directiont::CONSTANT)
     return shapet::CONSTANT;
-  if(dir == directiont::UNKNOWN || id == ID_notequal)
+  if(id == ID_notequal)
     return shapet::UNKNOWN;
+  if(dir == directiont::UNKNOWN)
+    return monotone_on_iterations(d) ? shapet::INTERVAL : shapet::UNKNOWN;
   if(id == ID_equal || dir == directiont::MONOTONE)
     return shapet::INTERVAL;
 
@@ -617,11 +701,8 @@ closed_form_solvert::classify_overflow(const exprt &overflow, bool negated)
 
   if(result.degree() == 0)
     return shapet::CONSTANT;
-  if(!result.is_monotone([this](std::size_t index)
-                         { return atom_is_non_negative(index); }))
-  {
+  if(!monotone_on_iterations(result))
     return shapet::UNKNOWN;
-  }
 
   // No overflow means that a monotone value is within two bounds.
   return negated ? shapet::INTERVAL : shapet::UNKNOWN;
@@ -710,8 +791,12 @@ bool closed_form_solvert::feasible_iterations_form_interval(const patht &path)
   // monotone polynomial (in)equalities. A conjunction of conditions that are
   // each true at an interval of iterations is true at an interval, which
   // contains 0 and n - 1, so the path is feasible at every j < n.
+  // Polynomials of degree 2 that are not monotone for all values of the
+  // atoms are monotone on the iterations 0 to n - 1 under a side condition,
+  // see monotone_on_iterations, which the accelerator must also assume.
   std::vector<newton_polynomialt> collected;
   subterms = &collected;
+  side_conditions.clear();
 
   bool result = true;
   for(const auto &condition : conditions)
@@ -742,12 +827,8 @@ bool closed_form_solvert::feasible_iterations_form_interval(const patht &path)
       }
     }
 
-    if(!subterm.substitute(substitution)
-          .is_monotone([this](std::size_t index)
-                       { return atom_is_non_negative(index); }))
-    {
+    if(!monotone_on_iterations(subterm.substitute(substitution)))
       return false;
-    }
   }
 
   return true;
