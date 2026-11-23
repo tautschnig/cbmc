@@ -615,6 +615,11 @@ struct its_statisticst
   /// Loops all of whose transitions (source and target in the loop) are
   /// exact
   std::size_t exact_loops = 0;
+  /// Loops without control losses (itst::loop_control_losses)
+  std::size_t control_exact_loops = 0;
+  /// Loops without control losses whose sliced transitions (see
+  /// itst::loop_control_losses) rely on an optimistic assumption
+  std::size_t control_exact_loops_with_optimistic_assumptions = 0;
   /// Exact loops some of whose transitions (source and target in the loop)
   /// rely on an optimistic assumption (its_assumptiont::is_optimistic)
   std::size_t exact_loops_with_optimistic_assumptions = 0;
@@ -793,12 +798,34 @@ public:
   ///   if the loop is exact
   std::vector<its_reasont> loop_losses(its_locationt header) const;
 
+  /// The reasons why the number of iterations of the loop with header
+  /// \p header may not be represented exactly: the losses that remain when
+  /// the ITS is restricted to the transitions inside the loop, constraints
+  /// that only restate the range of a variable are removed from their
+  /// guards, and the result is sliced with respect to the guards and costs
+  /// (remove_irrelevant_variables, project_temporaries,
+  /// merge_duplicate_transitions). Unlike loop_losses, this ignores losses
+  /// in variables that the loop does not use for its own control flow, but
+  /// it also ignores losses in the values the loop is entered with.
+  /// \param header: a LOOP_HEADER location
+  /// \return the reasons, without duplicates, ordered by its_reasont; a
+  ///   subset of loop_losses(header)
+  std::vector<its_reasont> loop_control_losses(its_locationt header) const;
+
+  /// The ITS restricted to the transitions inside the loop with header
+  /// \p header and sliced, as described at loop_control_losses.
+  itst loop_control_its(its_locationt header) const;
+
   its_statisticst statistics() const;
 
   /// Prints the ITS in a human-readable form (not meant to be parsed).
   void output(std::ostream &out) const;
 
 private:
+  /// The reasons of all lossy dropped conditions and temporaries of all
+  /// transitions.
+  std::vector<its_reasont> all_losses() const;
+
   std::vector<its_location_infot> location_infos;
   std::map<irep_idt, its_locationt> location_index;
   std::vector<its_variable_infot> variable_infos;

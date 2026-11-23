@@ -252,7 +252,30 @@ TEST_CASE("itst transformations", "[core][bound-analysis][its]")
     std::ostringstream out;
     its.output(out);
     REQUIRE(
-      out.str().find("Loops:\n  h: inexact\n    loss: pointer, *p at ") !=
+      out.str().find(
+        "Loops:\n  h: inexact\n    control loss: pointer, *p at ") !=
+      std::string::npos);
+    REQUIRE(its.loop_control_losses(1).size() == 1);
+    REQUIRE(its.statistics().control_exact_loops == 0);
+  }
+
+  SECTION("a loss that does not affect the control of the loop")
+  {
+    its_reasont reason;
+    reason.kind = its_reasont::kindt::POINTER;
+    reason.description = "*q";
+    const its_vart tmp = its.add_temporary(reason, its_intervalt{});
+    // y does not reach the guard of the loop
+    its.transition(1).update[2] = v(tmp);
+    REQUIRE(its.loop_losses(1).size() == 1);
+    REQUIRE(its.loop_control_losses(1).empty());
+    const auto stats = its.statistics();
+    REQUIRE(stats.exact_loops == 0);
+    REQUIRE(stats.control_exact_loops == 1);
+    std::ostringstream out;
+    its.output(out);
+    REQUIRE(
+      out.str().find("Loops:\n  h: control exact\n    loss: pointer, *q at ") !=
       std::string::npos);
   }
 
@@ -274,6 +297,8 @@ TEST_CASE("itst transformations", "[core][bound-analysis][its]")
     auto stats = its.statistics();
     REQUIRE(stats.exact_loops == 1);
     REQUIRE(stats.exact_loops_with_optimistic_assumptions == 1);
+    // the assumption concerns y, which the loop does not use
+    REQUIRE(stats.control_exact_loops_with_optimistic_assumptions == 0);
     REQUIRE(stats.assumptions == 2);
     std::ostringstream out;
     its.output(out);
@@ -288,6 +313,12 @@ TEST_CASE("itst transformations", "[core][bound-analysis][its]")
       its_assumptiont::kindt::VALID_POINTER);
     stats = its.statistics();
     REQUIRE(stats.exact_loops_with_optimistic_assumptions == 0);
+    // an assumption about x, which the loop guard uses
+    no_alias.variables = {1};
+    its.transition(1).assumptions.push_back(no_alias);
+    stats = its.statistics();
+    REQUIRE(stats.exact_loops_with_optimistic_assumptions == 1);
+    REQUIRE(stats.control_exact_loops_with_optimistic_assumptions == 1);
   }
 
   SECTION("printing")

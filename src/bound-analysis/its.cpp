@@ -943,6 +943,7 @@ void its_statisticst::output(std::ostream &out) const
   out << "transitions: " << transitions << " (" << exact_transitions
       << " exact)\n";
   out << "loops: " << loops << " (" << exact_loops << " exact)\n";
+  out << "loops with exact control: " << control_exact_loops << '\n';
   out << "variables: " << program_variables << " (" << temporaries
       << " temporaries)\n";
   out << "side conditions: " << side_conditions << '\n';
@@ -951,6 +952,8 @@ void its_statisticst::output(std::ostream &out) const
     out << "assumptions: " << assumptions << '\n';
     out << "exact loops with optimistic assumptions: "
         << exact_loops_with_optimistic_assumptions << '\n';
+    out << "loops with exact control with optimistic assumptions: "
+        << control_exact_loops_with_optimistic_assumptions << '\n';
   }
   for(const auto &entry : reasons)
     out << "reason " << to_string(entry.first) << ": " << entry.second << '\n';
@@ -1367,6 +1370,81 @@ std::vector<its_reasont> itst::loop_losses(its_locationt header) const
   return {losses.begin(), losses.end()};
 }
 
+itst itst::loop_control_its(its_locationt header) const
+{
+  PRECONDITION(
+    location_infos.at(header).kind == its_location_infot::kindt::LOOP_HEADER);
+  itst loop;
+  loop.function = function;
+  loop.location_infos = location_infos;
+  loop.location_index = location_index;
+  loop.variable_infos = variable_infos;
+  loop.variable_index = variable_index;
+  loop.entry_location = entry_location;
+  loop.exit_location = exit_location;
+  for(const auto &info : transition_infos)
+  {
+    if(
+      location_infos[info.source].loops.count(header) == 0 ||
+      location_infos[info.target].loops.count(header) == 0)
+    {
+      continue;
+    }
+    loop.transition_infos.push_back(info);
+    // constraints that only restate the range of a variable (such as the
+    // range facts of add_range_facts) hold in every state and do not
+    // affect control
+    its_conjunctiont guard;
+    for(const auto &c : info.guard.constraints())
+    {
+      const auto v = c.lhs().as_scaled_variable();
+      if(v.has_value() && c.lhs() == its_polynomialt::variable(*v))
+      {
+        const its_intervalt &range = variable_infos[*v].range;
+        if(
+          (c.kind() == its_constraintt::kindt::GE && range.lower &&
+           c.bound() <= *range.lower) ||
+          (c.kind() == its_constraintt::kindt::LE && range.upper &&
+           c.bound() >= *range.upper))
+        {
+          continue;
+        }
+      }
+      guard.add(c);
+    }
+    loop.transition_infos.back().guard = std::move(guard);
+  }
+  loop.remove_irrelevant_variables();
+  loop.project_temporaries();
+  loop.remove_irrelevant_variables();
+  loop.merge_duplicate_transitions();
+  return loop;
+}
+
+std::vector<its_reasont> itst::loop_control_losses(its_locationt header) const
+{
+  return loop_control_its(header).all_losses();
+}
+
+std::vector<its_reasont> itst::all_losses() const
+{
+  const itst &loop = *this;
+  std::set<its_reasont> losses;
+  for(its_transitiont t = 0; t < loop.transition_infos.size(); ++t)
+  {
+    for(const auto &reason : loop.transition_infos[t].dropped_conditions)
+      if(reason.is_precision_loss())
+        losses.insert(reason);
+    for(const auto v : loop.temporaries_of(t))
+    {
+      const auto &reason = loop.variable_infos[v].reason;
+      if(reason.has_value() && reason->is_precision_loss())
+        losses.insert(*reason);
+    }
+  }
+  return {losses.begin(), losses.end()};
+}
+
 its_statisticst itst::statistics() const
 {
   its_statisticst stats;
@@ -1432,11 +1510,25 @@ its_statisticst itst::statistics() const
         info.assumptions.end(),
         [](const its_assumptiont &a) { return a.is_optimistic(); });
     }
+    if(loop_exact && optimistic)
+      ++stats.exact_loops_with_optimistic_assumptions;
     if(loop_exact)
-    {
       ++stats.exact_loops;
-      if(optimistic)
-        ++stats.exact_loops_with_optimistic_assumptions;
+    const itst loop = loop_control_its(h);
+    if(!loop_exact && !loop.all_losses().empty())
+      continue;
+    ++stats.control_exact_loops;
+    // the optimistic assumptions that the loop's control relies on
+    for(const auto &info : loop.transition_infos)
+    {
+      if(std::any_of(
+           info.assumptions.begin(),
+           info.assumptions.end(),
+           [](const its_assumptiont &a) { return a.is_optimistic(); }))
+      {
+        ++stats.control_exact_loops_with_optimistic_assumptions;
+        break;
+      }
     }
   }
   return stats;
@@ -1598,12 +1690,18 @@ void itst::output(std::ostream &out) const
     if(location_infos[h].kind != its_location_infot::kindt::LOOP_HEADER)
       continue;
     const auto losses = loop_losses(h);
+    const auto control_losses = loop_control_losses(h);
     out << "  " << location_infos[h].name << ": "
-        << (losses.empty() ? "exact" : "inexact") << '\n';
+        << (losses.empty()           ? "exact"
+            : control_losses.empty() ? "control exact"
+                                     : "inexact")
+        << '\n';
+    const std::set<its_reasont> control(
+      control_losses.begin(), control_losses.end());
     for(const auto &reason : losses)
     {
-      out << "    loss: " << to_string(reason.kind) << ", "
-          << reason.description << " at "
+      out << (control.count(reason) != 0 ? "    control loss: " : "    loss: ")
+          << to_string(reason.kind) << ", " << reason.description << " at "
           << short_location(reason.source_location) << '\n';
     }
   }
