@@ -1,0 +1,16 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* stops before the marker: SUCCESS$
+^\[.*assertion\.2\] .* marker reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+Iteration k of the loop reads a[k + 1], which iteration k + 1 overwrites with
+0. The accelerator assumes the conditions of all iterations after assigning
+the array its final value, so these conditions read the overwritten values,
+and the loop could run past the marker a[500] == 5. The reads now see the array
+before the loop. (Before the change, cbmc --z3 did not finish within 100 s on
+this test.)

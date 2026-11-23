@@ -1,0 +1,15 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* shifted: SUCCESS$
+^\[.*assertion\.2\] .* deep state reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The inner loop of insertion sort shifts a[j] to a[j + 1] while a[j] > x. The
+path reads and writes the array a; iteration k reads a[j0 - k], which only
+iteration k + 1 writes, so all reads see the values before the loop, and the
+loop is accelerated. Before, paths that read and wrote the same array were not
+accelerated, and j == -1 (1001 iterations) was unreachable with --unwind 3.

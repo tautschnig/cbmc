@@ -11,26 +11,27 @@ Author: Matt Lewis
 
 #include "acceleration_utils.h"
 
-#include <iostream>
-#include <map>
-#include <set>
-#include <string>
+#include <util/arith_tools.h>
+#include <util/expr_iterator.h>
+#include <util/find_symbols.h>
+#include <util/options.h>
+#include <util/replace_expr.h>
+#include <util/simplify_expr.h>
+#include <util/std_code.h>
 
 #include <goto-programs/goto_program.h>
 
 #include <ansi-c/expr2c.h>
 
-#include <util/options.h>
-#include <util/std_code.h>
-#include <util/find_symbols.h>
-#include <util/simplify_expr.h>
-#include <util/replace_expr.h>
-#include <util/arith_tools.h>
-
 #include "cone_of_influence.h"
 #include "overflow_instrumenter.h"
 #include "scratch_program.h"
 #include "util.h"
+
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
 
 void acceleration_utilst::gather_rvalues(
   const exprt &expr,
@@ -1048,13 +1049,350 @@ bool acceleration_utilst::expr2poly(
   return true;
 }
 
+namespace
+{
+/// An expression of the form `sum of coefficient * atom + constant`
+struct linear_formt
+{
+  std::map<exprt, mp_integer> coefficients;
+  mp_integer constant = 0;
+
+  mp_integer coefficient(const exprt &atom) const
+  {
+    const auto it = coefficients.find(atom);
+    return it == coefficients.end() ? mp_integer{0} : it->second;
+  }
+
+  void add(const linear_formt &other, const mp_integer &factor)
+  {
+    for(const auto &entry : other.coefficients)
+      coefficients[entry.first] += factor * entry.second;
+    constant += factor * other.constant;
+  }
+};
+
+/// How a read of an array element relates to the element that the path
+/// writes, see acceleration_utilst::check_array_reads
+enum class array_readt
+{
+  /// no earlier iteration writes the element
+  INITIAL,
+  /// the element that the iteration writes
+  SAME,
+  /// the element that an earlier iteration wrote
+  WRITTEN,
+  /// the relation is not known
+  UNKNOWN
+};
+} // namespace
+
+/// \return \p expr as a linear form over its maximal non-arithmetic
+///   sub-expressions, or an empty optional for products of non-constants.
+///   Type casts are ignored, and an unsigned constant c >= 2^(w-1) that is
+///   added is read as the subtraction of 2^w - c, as the overflow checks of
+///   the path do (overflow_instrumentert). Both are right where the index
+///   arithmetic does not wrap around, which assign_array assumes as well.
+static std::optional<linear_formt> linear_form(const exprt &expr)
+{
+  linear_formt result;
+
+  if(expr.is_constant())
+  {
+    const auto value = numeric_cast<mp_integer>(to_constant_expr(expr));
+    if(!value.has_value())
+      return {};
+    result.constant = *value;
+    return result;
+  }
+
+  if(expr.id() == ID_typecast)
+    return linear_form(to_typecast_expr(expr).op());
+
+  if(expr.id() == ID_unary_minus)
+  {
+    const auto op = linear_form(to_unary_minus_expr(expr).op());
+    if(!op.has_value())
+      return {};
+    result.add(*op, -1);
+    return result;
+  }
+
+  if(expr.id() == ID_plus || expr.id() == ID_minus)
+  {
+    bool first = true;
+    for(const exprt &op : expr.operands())
+    {
+      auto form = linear_form(op);
+      if(!form.has_value())
+        return {};
+      if(
+        op.is_constant() && op.type().id() == ID_unsignedbv &&
+        form->constant >=
+          power(2, to_unsignedbv_type(op.type()).get_width() - 1))
+      {
+        form->constant -= power(2, to_unsignedbv_type(op.type()).get_width());
+      }
+      result.add(*form, expr.id() == ID_minus && !first ? -1 : 1);
+      first = false;
+    }
+    return result;
+  }
+
+  if(expr.id() == ID_mult)
+  {
+    mp_integer factor{1};
+    std::optional<linear_formt> variable;
+    for(const exprt &op : expr.operands())
+    {
+      auto form = linear_form(op);
+      if(!form.has_value())
+        return {};
+      if(form->coefficients.empty())
+        factor *= form->constant;
+      else if(variable.has_value())
+        return {};
+      else
+        variable = std::move(form);
+    }
+    if(variable.has_value())
+      result.add(*variable, factor);
+    else
+      result.constant = factor;
+    return result;
+  }
+
+  result.coefficients[expr] = 1;
+  return result;
+}
+
+/// Classify the read of \p read_index against the write of \p write_index,
+/// both in terms of the state at the start of iteration \p loop_counter.
+static array_readt classify_array_read(
+  const exprt &read_index,
+  const exprt &write_index,
+  const exprt &loop_counter)
+{
+  const auto read = linear_form(read_index);
+  const auto write = linear_form(write_index);
+  if(!read.has_value() || !write.has_value())
+    return array_readt::UNKNOWN;
+
+  const mp_integer stride = write->coefficient(loop_counter);
+  if(stride == 0)
+    return array_readt::UNKNOWN;
+
+  // The indices must differ by a constant, which needs equal coefficients,
+  // including the stride.
+  for(const auto &entry : read->coefficients)
+  {
+    if(entry.second != write->coefficient(entry.first))
+      return array_readt::UNKNOWN;
+  }
+  for(const auto &entry : write->coefficients)
+  {
+    if(entry.second != read->coefficient(entry.first))
+      return array_readt::UNKNOWN;
+  }
+
+  // read(k) = write(k) + difference = write(k + difference / stride)
+  const mp_integer difference = read->constant - write->constant;
+  if(difference == 0)
+    return array_readt::SAME;
+  if(difference % stride != 0 || difference / stride > 0)
+    return array_readt::INITIAL;
+  return array_readt::WRITTEN;
+}
+
+bool acceleration_utilst::check_array_reads(
+  const patht &path,
+  std::map<exprt, polynomialt> &polynomials,
+  const expr_sett &nonrecursive,
+  std::map<exprt, exprt> &write_indices,
+  bool &reads_written_values)
+{
+  struct accesst
+  {
+    exprt raw;
+    exprt index;
+    exprt value;
+    std::size_t position;
+    bool in_condition;
+  };
+
+  // The state at each point of the path, over the state at the start of the
+  // iteration, as in do_nonrecursive.
+  replace_mapt state;
+  for(auto &entry : polynomials)
+    state[entry.first] = entry.second.to_expr();
+  for(const exprt &var : nonrecursive)
+    state[var] = var;
+
+  std::vector<std::pair<exprt, accesst>> reads;
+  std::map<exprt, accesst> writes;
+  expr_sett assigned_as_whole;
+  std::vector<std::set<irep_idt>> assigned;
+
+  const auto collect_reads =
+    [&state, &reads](const exprt &expr, std::size_t position, bool condition)
+  {
+    for(auto it = expr.depth_begin(), end = expr.depth_end(); it != end; ++it)
+    {
+      if(it->id() != ID_index)
+        continue;
+      const index_exprt &read = to_index_expr(*it);
+      exprt index = read.index();
+      replace_expr(state, index);
+      reads.emplace_back(
+        read.array(), accesst{read, index, nil_exprt{}, position, condition});
+    }
+  };
+
+  std::size_t position = 0;
+  for(const path_nodet &node : path)
+  {
+    const goto_programt::instructiont &instruction = *node.loc;
+    assigned.emplace_back();
+
+    if(node.guard.is_not_nil() && !node.guard.is_true())
+      collect_reads(node.guard, position, true);
+
+    if(instruction.is_assume() || instruction.is_assert())
+      collect_reads(instruction.condition(), position, true);
+    else if(instruction.is_assign())
+    {
+      const exprt &lhs = instruction.assign_lhs();
+      exprt rhs = instruction.assign_rhs();
+      collect_reads(rhs, position, false);
+      replace_expr(state, rhs);
+
+      if(lhs.id() == ID_index)
+      {
+        const index_exprt &write = to_index_expr(lhs);
+        collect_reads(write.index(), position, false);
+        exprt index = write.index();
+        replace_expr(state, index);
+        if(!writes
+              .emplace(write.array(), accesst{lhs, index, rhs, position, false})
+              .second)
+        {
+          // written twice, which do_nonrecursive does not support either
+          return false;
+        }
+      }
+      else if(lhs.id() == ID_symbol)
+      {
+        if(lhs.type().id() == ID_array)
+          assigned_as_whole.insert(lhs);
+        state[lhs] = rhs;
+        assigned.back().insert(to_symbol_expr(lhs).identifier());
+      }
+    }
+
+    ++position;
+  }
+
+  for(const auto &entry : reads)
+  {
+    const exprt &array = entry.first;
+    const accesst &read = entry.second;
+
+    if(assigned_as_whole.count(array) != 0)
+      return false;
+
+    const auto write_it = writes.find(array);
+    if(write_it == writes.end())
+      continue;
+    const accesst &write = write_it->second;
+
+    switch(classify_array_read(read.index, write.index, loop_counter))
+    {
+    case array_readt::INITIAL:
+      break;
+
+    case array_readt::SAME:
+    {
+      // The element still holds its value from before the loop, unless the
+      // iteration has already written it. The path condition is computed
+      // backwards, replacing reads of the written element by the written
+      // value if they are syntactically equal and the index has not changed
+      // in between.
+      if(read.position <= write.position)
+        break;
+      if(!read.in_condition || read.raw != write.raw)
+        return false;
+      const find_symbols_sett index_symbols =
+        find_symbol_identifiers(to_index_expr(write.raw).index());
+      for(std::size_t p = write.position + 1; p <= read.position; ++p)
+      {
+        for(const irep_idt &identifier : assigned[p])
+        {
+          if(index_symbols.count(identifier) != 0)
+            return false;
+        }
+      }
+      break;
+    }
+
+    case array_readt::WRITTEN:
+      if(!read.in_condition)
+        return false;
+      reads_written_values = true;
+      break;
+
+    case array_readt::UNKNOWN:
+      return false;
+    }
+
+    write_indices.emplace(array, write.index);
+  }
+
+  return true;
+}
+
+bool acceleration_utilst::read_initial_values(
+  const std::map<exprt, exprt> &write_indices,
+  const substitutiont &stashed,
+  exprt &condition)
+{
+  for(auto it = condition.depth_begin(), end = condition.depth_end(); it != end;
+      ++it)
+  {
+    if(it->id() != ID_index)
+      continue;
+
+    const index_exprt &read = to_index_expr(*it);
+    const auto write_it = write_indices.find(read.array());
+    if(write_it == write_indices.end())
+      continue;
+
+    const auto stash_it = stashed.find(read.array());
+    if(stash_it == stashed.end())
+      return false;
+
+    switch(classify_array_read(read.index(), write_it->second, loop_counter))
+    {
+    case array_readt::INITIAL:
+    case array_readt::SAME:
+      to_index_expr(it.mutate()).array() = stash_it->second;
+      break;
+    case array_readt::WRITTEN:
+      break;
+    case array_readt::UNKNOWN:
+      return false;
+    }
+  }
+
+  return true;
+}
+
 bool acceleration_utilst::do_nonrecursive(
   goto_programt::instructionst &body,
   std::map<exprt, polynomialt> &polynomials,
   substitutiont &substitution,
   expr_sett &nonrecursive,
   scratch_programt &program,
-  const replace_mapt &per_iteration)
+  const replace_mapt &per_iteration,
+  const std::map<exprt, exprt> &write_indices)
 {
   // We have some variables that are defined non-recursively -- that
   // is to say, their value at the end of a loop iteration does not
@@ -1169,7 +1507,9 @@ bool acceleration_utilst::do_nonrecursive(
       it!=arrays_written.end();
       ++it)
   {
-    if(arrays_read.find(*it)!=arrays_read.end())
+    if(
+      arrays_read.find(*it) != arrays_read.end() &&
+      write_indices.find(*it) == write_indices.end())
     {
 #ifdef DEBUG
       std::cout << "Bailing out on array read and written on same path\n";
@@ -1208,6 +1548,15 @@ bool acceleration_utilst::do_nonrecursive(
     const auto &lhs = write;
     exprt rhs = state[write];
     replace_expr(per_iteration, rhs);
+    // The values before the loop, see check_array_reads. The written arrays
+    // are assigned one after the other below.
+    for(const auto &entry : write_indices)
+    {
+      const auto stash_it = substitution.find(entry.first);
+      if(stash_it == substitution.end())
+        return false;
+      replace_expr(entry.first, stash_it->second, rhs);
+    }
 
     if(!assign_array(lhs, rhs, program))
     {
@@ -1271,9 +1620,9 @@ bool acceleration_utilst::assign_array(
     fresh_array, side_effect_expr_nondett(arr.type(), lhs.source_location()));
 
   // Then assume that the fresh array has the appropriate values at the indices
-  // the loop updated.
-  equal_exprt changed(lhs, rhs);
-  replace_expr(arr, fresh_array, changed);
+  // the loop updated. The right-hand side may read the array before the loop,
+  // see check_array_reads.
+  equal_exprt changed{index_exprt{fresh_array, idx}, rhs};
 
   symbolt k_sym=fresh_symbol("polynomial::k", unsigned_poly_type());
   const symbol_exprt k = k_sym.symbol_expr();

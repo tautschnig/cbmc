@@ -38,6 +38,45 @@ Author: Matt Lewis
 #include <string>
 #include <vector>
 
+/// \return true if \p path assigns a nondet value to a variable of a type
+///   that bind_nondet_values does not bind, and reads the variable later.
+///   precondition and do_nonrecursive copy the nondet value textually, and
+///   each copy would be an independent value, e.g. the fresh array of an
+///   inner accelerator's array writes in the constraints on its elements and
+///   in its assignment to the written array.
+static bool reads_nondet_aggregate(const patht &path)
+{
+  std::set<irep_idt> nondet;
+  bool reads = false;
+  const auto check = [&nondet, &reads](const exprt &expr)
+  {
+    for(const irep_idt &identifier : find_symbol_identifiers(expr))
+      reads = reads || nondet.count(identifier) != 0;
+  };
+
+  for(const path_nodet &node : path)
+  {
+    node.loc->apply(check);
+    if(node.guard.is_not_nil())
+      check(node.guard);
+    if(reads)
+      return true;
+
+    if(
+      node.loc->is_assign() && node.loc->assign_lhs().id() == ID_symbol &&
+      node.loc->assign_rhs().id() == ID_side_effect &&
+      to_side_effect_expr(node.loc->assign_rhs()).get_statement() ==
+        ID_nondet &&
+      !can_cast_type<bitvector_typet>(node.loc->assign_rhs().type()) &&
+      node.loc->assign_rhs().type().id() != ID_bool)
+    {
+      nondet.insert(to_symbol_expr(node.loc->assign_lhs()).identifier());
+    }
+  }
+
+  return false;
+}
+
 /// \return true if \p path assigns an array element
 static bool writes_array(const patht &path)
 {
@@ -111,6 +150,9 @@ bool polynomial_acceleratort::accelerate(
   std::vector<symbol_exprt> nondet_values;
   patht loop =
     bind_nondet_values(original_loop, bound_instructions, nondet_values);
+
+  if(reads_nondet_aggregate(loop))
+    return false;
 
   for(patht::iterator it=loop.begin();
       it!=loop.end();
@@ -349,6 +391,18 @@ bool polynomial_acceleratort::accelerate(
   substitutiont stashed;
   stash_polynomials(program, polynomials, stashed, body);
 
+  // Reads of arrays that the path also writes, see check_array_reads.
+  std::map<exprt, exprt> write_indices;
+  bool reads_written_values = false;
+  if(!utils.check_array_reads(
+       loop, polynomials, nonrecursive, write_indices, reads_written_values))
+  {
+#ifdef DEBUG
+    std::cout << "Path reads array elements written by earlier iterations\n";
+#endif
+    return false;
+  }
+
   exprt guard;
   exprt guard_last;
 
@@ -385,7 +439,14 @@ bool polynomial_acceleratort::accelerate(
 
   try
   {
-    if(
+    if(reads_written_values)
+    {
+      // The condition reads values written by earlier iterations, which the
+      // monotonicity checks do not consider.
+      path_is_monotone = false;
+      guard = simplify_expr(not_exprt{utils.precondition(loop)}, ns);
+    }
+    else if(
       exact_targets.size() == polynomials.size() &&
       exact.feasible_iterations_form_interval(loop))
     {
@@ -470,6 +531,11 @@ bool polynomial_acceleratort::accelerate(
   {
     replace_expr(it->first, it->second.to_expr(), guard_last);
   }
+
+  // guard_last is assumed after the written arrays have been assigned their
+  // values after the last iteration, see check_array_reads.
+  if(!utils.read_initial_values(write_indices, stashed, guard_last))
+    return false;
 
   if(path_is_monotone)
   {
@@ -572,7 +638,13 @@ bool polynomial_acceleratort::accelerate(
 
   // Add in any array assignments we can do now.
   if(!utils.do_nonrecursive(
-       assigns, polynomials, stashed, nonrecursive, program, per_iteration))
+       assigns,
+       polynomials,
+       stashed,
+       nonrecursive,
+       program,
+       per_iteration,
+       write_indices))
   {
     // We couldn't model some of the array assignments with polynomials...
     // Unfortunately that means we just have to bail out.

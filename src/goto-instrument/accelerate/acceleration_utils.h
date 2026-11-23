@@ -129,6 +129,52 @@ public:
     std::map<exprt, polynomialt> &polynomials,
     polynomialt &poly);
 
+  /// Check that the accelerator can describe each read of an element of an
+  /// array that the path also writes.
+  ///
+  /// The path may write each array once per iteration, at an index w(k) that
+  /// is affine in the iteration k with a non-zero stride s (as assign_array
+  /// requires). A read at index r(k) = w(k) + d in iteration k then reads an
+  /// element that only iteration k + d / s writes, if d / s is an integer,
+  /// and that no iteration writes otherwise. The accelerator assigns the
+  /// written arrays their values after the last iteration before it assumes
+  /// the conditions of the iterations after the first, so that a read there
+  /// sees the value written by iteration k + d / s if that is less than k,
+  /// which is right, and also if it is k or more, which is wrong. The latter
+  /// reads (d / s >= 0) are made to read the value before the loop, see
+  /// read_initial_values. Assignments see the values before the loop, which
+  /// is right for d / s >= 0 only; reads of the element that the iteration
+  /// has already written are replaced by the written value when the path
+  /// condition is computed, if they are syntactically equal and the index has
+  /// not changed in between, and are not supported in assignments.
+  /// \param path: the path
+  /// \param polynomials: the closed forms of the recursive variables
+  /// \param nonrecursive: the nonrecursive variables
+  /// \param [out] write_indices: maps each array that the path reads and
+  ///   writes to the index that iteration loop_counter writes, in terms of
+  ///   the state at the start of that iteration
+  /// \param [out] reads_written_values: set if the path condition reads an
+  ///   element that an earlier iteration wrote
+  /// \return false if a read may see a value that the accelerator does not
+  ///   describe, including any read of an array that the path assigns as a
+  ///   whole
+  bool check_array_reads(
+    const patht &path,
+    std::map<exprt, polynomialt> &polynomials,
+    const expr_sett &nonrecursive,
+    std::map<exprt, exprt> &write_indices,
+    bool &reads_written_values);
+
+  /// In \p condition, over the state at the start of iteration loop_counter,
+  /// make each read of an array in \p write_indices that no earlier
+  /// iteration writes read the array's value before the loop, which
+  /// \p stashed holds; see check_array_reads.
+  /// \return false if a read cannot be classified
+  bool read_initial_values(
+    const std::map<exprt, exprt> &write_indices,
+    const substitutiont &stashed,
+    exprt &condition);
+
   /// Assign the final values of the nonrecursive variables and model the
   /// array writes of the path, by forward simulation of one iteration.
   /// \param loop_body: the assignments of the path
@@ -140,6 +186,8 @@ public:
   /// \param per_iteration: replaces the nondet values that are chosen per
   ///   iteration by expressions over the loop counter, which here stands for
   ///   the iteration being simulated
+  /// \param write_indices: the arrays that the path may read and write,
+  ///   because check_array_reads succeeded for them
   /// \return false if the path cannot be modelled
   bool do_nonrecursive(
     goto_programt::instructionst &loop_body,
@@ -147,7 +195,8 @@ public:
     substitutiont &substitution,
     expr_sett &nonrecursive,
     scratch_programt &program,
-    const replace_mapt &per_iteration = {});
+    const replace_mapt &per_iteration = {},
+    const std::map<exprt, exprt> &write_indices = {});
   bool assign_array(
     const index_exprt &lhs,
     const exprt &rhs,
