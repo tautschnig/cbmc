@@ -12,9 +12,11 @@ Author: Matt Lewis
 #include "acceleration_utils.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/expr_iterator.h>
 #include <util/find_symbols.h>
 #include <util/options.h>
+#include <util/prefix.h>
 #include <util/replace_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
@@ -32,6 +34,7 @@ Author: Matt Lewis
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 
 void acceleration_utilst::gather_rvalues(
   const exprt &expr,
@@ -680,6 +683,169 @@ void acceleration_utilst::ensure_no_overflows(scratch_programt &program)
   now=time(0);
   std::cout << "Done at " << now << ".\n";
 #endif
+}
+
+/// \return true if \p expr is an arithmetic operation that share_subterms
+///   computes in a temporary. Conversions are left in place: a conversion
+///   of a temporary or of a variable costs no more than reading a
+///   temporary.
+static bool is_shareable(const exprt &expr)
+{
+  if(!can_cast_type<bitvector_typet>(expr.type()) || expr.operands().empty())
+    return false;
+
+  return expr.id() == ID_plus || expr.id() == ID_minus ||
+         expr.id() == ID_mult || expr.id() == ID_div || expr.id() == ID_mod ||
+         expr.id() == ID_unary_minus;
+}
+
+/// Replaces the arithmetic sub-terms of an expression by temporaries, see
+/// acceleration_utilst::share_subterms.
+class subterm_sharingt
+{
+public:
+  subterm_sharingt(acceleration_utilst &utils, goto_programt &program)
+    : utils(utils), program(program)
+  {
+  }
+
+  /// \return \p expr with its shareable sub-terms replaced by temporaries
+  ///   that are assigned before \p before
+  /// \param expr: the expression
+  /// \param bound: the variables bound by the quantifiers around \p expr
+  /// \param [out] reads_bound: set if \p expr reads a variable in \p bound
+  /// \param before: the instruction that reads \p expr
+  exprt share(
+    const exprt &expr,
+    const std::set<irep_idt> &bound,
+    bool &reads_bound,
+    goto_programt::targett before);
+
+  /// Forget the temporaries whose sub-terms read \p identifier, which is
+  /// about to change its value.
+  void invalidate(const irep_idt &identifier);
+
+  void clear()
+  {
+    cache.clear();
+  }
+
+protected:
+  acceleration_utilst &utils;
+  goto_programt &program;
+  std::unordered_map<exprt, symbol_exprt, irep_hash> cache;
+};
+
+exprt subterm_sharingt::share(
+  const exprt &expr,
+  const std::set<irep_idt> &bound,
+  bool &reads_bound,
+  goto_programt::targett before)
+{
+  if(expr.id() == ID_symbol)
+  {
+    if(bound.count(to_symbol_expr(expr).identifier()) != 0)
+      reads_bound = true;
+    return expr;
+  }
+
+  if(!expr.has_operands())
+    return expr;
+
+  const bool binds =
+    expr.id() == ID_forall || expr.id() == ID_exists || expr.id() == ID_lambda;
+  std::set<irep_idt> inner_bound;
+  if(binds)
+  {
+    inner_bound = bound;
+    for(const auto &variable : to_binding_expr(expr).variables())
+      inner_bound.insert(variable.identifier());
+  }
+
+  exprt result = expr;
+  bool operands_read_bound = false;
+  for(exprt &op : result.operands())
+    op = share(op, binds ? inner_bound : bound, operands_read_bound, before);
+
+  // A binding expression is Boolean and never shared; it is treated as
+  // reading the bound variables, which keeps everything around it in place.
+  if(binds || operands_read_bound)
+  {
+    reads_bound = true;
+    return result;
+  }
+
+  if(!is_shareable(result))
+    return result;
+
+  const auto cached = cache.find(result);
+  if(cached != cache.end())
+    return cached->second;
+
+  const symbol_exprt temporary =
+    utils.fresh_symbol("polynomial::shared", result.type()).symbol_expr();
+  program.insert_before(
+    before,
+    goto_programt::make_assignment(
+      temporary, result, before->source_location()));
+  cache.emplace(result, temporary);
+  return temporary;
+}
+
+void subterm_sharingt::invalidate(const irep_idt &identifier)
+{
+  for(auto it = cache.begin(); it != cache.end();)
+  {
+    if(has_symbol_expr(it->first, identifier, false))
+      it = cache.erase(it);
+    else
+      ++it;
+  }
+}
+
+bool acceleration_utilst::is_shared_temporary(const irep_idt &identifier)
+{
+  return has_prefix(id2string(identifier), "polynomial::shared_");
+}
+
+void acceleration_utilst::share_subterms(goto_programt &program)
+{
+  subterm_sharingt sharing{*this, program};
+  const std::set<irep_idt> none;
+
+  for(auto it = program.instructions.begin(); it != program.instructions.end();
+      ++it)
+  {
+    bool reads_bound = false;
+    if(it->is_assign())
+    {
+      it->assign_rhs_nonconst() =
+        sharing.share(it->assign_rhs(), none, reads_bound, it);
+
+      // The variable that the assignment changes, if it is a symbol or an
+      // element or component of one.
+      exprt lhs = it->assign_lhs();
+      while(lhs.id() == ID_index || lhs.id() == ID_member)
+        lhs = to_multi_ary_expr(lhs).op0();
+      if(lhs.id() == ID_symbol)
+        sharing.invalidate(to_symbol_expr(lhs).identifier());
+      else
+        sharing.clear();
+    }
+    else if(it->is_assume() || it->is_assert())
+    {
+      it->condition_nonconst() =
+        sharing.share(it->condition(), none, reads_bound, it);
+    }
+    else if(it->is_decl() || it->is_dead())
+    {
+      sharing.invalidate(
+        it->is_decl() ? it->decl_symbol().identifier()
+                      : it->dead_symbol().identifier());
+    }
+    else if(!it->is_skip() && !it->is_location())
+      sharing.clear();
+  }
 }
 
 acceleration_utilst::expr_pairst acceleration_utilst::gather_array_assignments(
@@ -1522,6 +1688,15 @@ bool acceleration_utilst::do_nonrecursive(
       it!=nonrecursive.end();
       ++it)
   {
+    // The temporaries of an inner accelerator are only read inside it, after
+    // it assigns them, so their values after this accelerator do not matter.
+    if(
+      it->id() == ID_symbol &&
+      is_shared_temporary(to_symbol_expr(*it).identifier()))
+    {
+      continue;
+    }
+
     if(it->id()==ID_symbol)
     {
       // The state describes the path executed at the start of iteration

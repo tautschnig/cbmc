@@ -683,6 +683,10 @@ bool polynomial_acceleratort::accelerate(
     }
   }
 
+  // Compute the closed forms and their sub-terms once, before the overflow
+  // checks are added for each arithmetic operation.
+  utils.share_subterms(program);
+
   if(path_is_monotone)
   {
     utils.ensure_no_overflows(program);

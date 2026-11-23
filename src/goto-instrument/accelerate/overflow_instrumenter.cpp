@@ -272,6 +272,24 @@ void overflow_instrumentert::overflow_expr(
         }
       }
 
+      // Multiplying by 0 or 1 and adding 0 cannot overflow; the closed
+      // forms contain many such operations, e.g. 1 * x for a monomial x.
+      const auto is_value = [](const exprt &e, int value)
+      {
+        if(!e.is_constant())
+          return false;
+        const auto v = numeric_cast<mp_integer>(to_constant_expr(e));
+        return v.has_value() && *v == value;
+      };
+      if(
+        (kind == ID_mult && (is_value(tmp, 0) || is_value(tmp, 1) ||
+                             is_value(rhs, 0) || is_value(rhs, 1))) ||
+        ((kind == ID_plus || kind == ID_minus) && is_value(rhs, 0)) ||
+        (kind == ID_plus && is_value(tmp, 0)))
+      {
+        continue;
+      }
+
       binary_overflow_exprt overflow{tmp, kind, rhs};
 
       fix_types(overflow);

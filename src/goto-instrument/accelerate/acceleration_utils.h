@@ -216,6 +216,23 @@ public:
     scratch_programt &program,
     const std::vector<goto_programt::targett> &instructions);
 
+  /// Compute each arithmetic sub-term of the straight-line \p program once:
+  /// assign it to a fresh temporary (see is_shared_temporary) before the
+  /// first instruction that reads it, and let that and later instructions
+  /// read the temporary as long as the variables of the sub-term keep their
+  /// values. Sub-terms that read a variable bound by a quantifier stay in
+  /// place, but their other sub-terms are shared. The program computes the
+  /// same values as before; the closed forms, which the accelerator copies
+  /// into its guards and overflow checks, then occur once per state in which
+  /// they are evaluated, and each overflow check reads temporaries.
+  /// \param [in,out] program: an accelerator: assignments, assumptions and
+  ///   skips
+  void share_subterms(goto_programt &program);
+
+  /// \return true iff \p identifier names a temporary of share_subterms,
+  ///   which only the accelerator that assigns it reads, after assigning it
+  static bool is_shared_temporary(const irep_idt &identifier);
+
   /// \return true iff \p polynomial is affine in the loop counter, and its
   ///   only monomial without the loop counter is a symbol of the type of
   ///   \p target, with coefficient 1: the target's initial value, possibly
