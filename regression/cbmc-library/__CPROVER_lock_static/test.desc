@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[worker\.assertion\.1\] line 13 assertion count <= 2: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+The locks of a mutex whose invariant is inferred call its havoc and
+invariant functions directly: __CPROVER_lock_static does the bookkeeping
+(the thread holds the mutex; whether other threads may run; its
+release).

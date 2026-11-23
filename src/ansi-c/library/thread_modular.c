@@ -204,6 +204,67 @@ __CPROVER_HIDE:;
   }
 }
 
+/* FUNCTION: __CPROVER_lock_static */
+
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+__CPROVER_thread_local void *__CPROVER_thread_modular_acquiring;
+#ifndef __CPROVER_TM_EACH
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+#endif
+
+// The bookkeeping of a lock whose invariants thread_modular.cpp havocs
+// and assumes (and asserts) itself, with calls of the functions of the
+// lock's own (rather than through the table of all invariants, which
+// symex would look at whole), by \p operation:
+// 0 (1): after the acquisition of mutex (for reading): the thread holds
+// it; \return whether other threads may have changed its objects (then
+// mutex is being acquired, see __CPROVER_thread_modular_kept, until 2);
+// 2: the havocs are done; 3: before the release of mutex: the thread no
+// longer holds it.
+_Bool __CPROVER_lock_static(void *mutex, int operation)
+{
+__CPROVER_HIDE:;
+  if(operation == 2)
+  {
+    __CPROVER_thread_modular_acquiring = 0;
+    return 1;
+  }
+  if(operation == 3)
+  {
+#define __CPROVER_TM_STATIC_RELEASE(i)                                         \
+  if(__CPROVER_locks_held[i] == mutex)                                         \
+    __CPROVER_locks_held[i] = 0;                                               \
+  else if(__CPROVER_locks_read_held[i] == mutex)                               \
+    __CPROVER_locks_read_held[i] = 0;
+    __CPROVER_TM_EACH(__CPROVER_TM_STATIC_RELEASE)
+    return 1;
+  }
+  _Bool done = 0;
+#define __CPROVER_TM_STATIC_HOLD(i)                                            \
+  if(!done && operation == 0 && !__CPROVER_locks_held[i])                      \
+  {                                                                            \
+    __CPROVER_locks_held[i] = mutex;                                           \
+    done = 1;                                                                  \
+  }                                                                            \
+  if(!done && operation == 1 && !__CPROVER_locks_read_held[i])                 \
+  {                                                                            \
+    __CPROVER_locks_read_held[i] = mutex;                                      \
+    done = 1;                                                                  \
+  }
+  __CPROVER_TM_EACH(__CPROVER_TM_STATIC_HOLD)
+  __CPROVER_assert(done, "a thread holds at most 8 mutexes");
+  __CPROVER_assume(done);
+  const _Bool others =
+    __CPROVER_thread_modular_child || __CPROVER_thread_modular_children != 0;
+  if(others)
+    __CPROVER_thread_modular_acquiring = mutex;
+  return others;
+}
+
 /* FUNCTION: __CPROVER_lock_release_check */
 
 #ifndef __CPROVER_LOCK_INVARIANTS_DEFINED

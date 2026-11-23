@@ -1973,7 +1973,7 @@ irep_idt heap_protectiont::invariant_function(
   const irep_idt &mutex,
   const irep_idt &anchor)
 {
-  const irep_idt id = CPROVER_PREFIX "thread_modular_invariant$" +
+  const irep_idt id = CPROVER_PREFIX "thread_modular_invariant$heap$" +
                       tag_name(tag) + "." + id2string(mutex);
   if(goto_model.symbol_table.has_symbol(id))
     return id;
@@ -2004,8 +2004,8 @@ irep_idt heap_protectiont::havoc_function(
   const irep_idt &mutex,
   const irep_idt &anchor)
 {
-  const irep_idt id = CPROVER_PREFIX "thread_modular_havoc$" + tag_name(tag) +
-                      "." + id2string(mutex);
+  const irep_idt id = CPROVER_PREFIX "thread_modular_havoc$heap$" +
+                      tag_name(tag) + "." + id2string(mutex);
   if(goto_model.symbol_table.has_symbol(id))
     return id;
   new_function(id, empty_typet{}, false);
@@ -2342,6 +2342,150 @@ irep_idt heap_protectiont::publish_function(const irep_idt &tag)
   f.body.update();
   (void)function;
   return id;
+}
+
+std::optional<heap_protectiont::lock_objectt>
+heap_protectiont::lock_object(const exprt &mutex) const
+{
+  const exprt &argument = stripped(mutex);
+  if(argument.id() != ID_address_of)
+    return {};
+  const exprt &lvalue = to_address_of_expr(argument).object();
+  if(
+    lvalue.id() != ID_member ||
+    to_member_expr(lvalue).struct_op().type().id() != ID_struct_tag)
+  {
+    return {};
+  }
+  const exprt &object = to_member_expr(lvalue).struct_op();
+  const irep_idt &tag = to_struct_tag_type(object.type()).get_identifier();
+  const irep_idt &name = to_member_expr(lvalue).get_component_name();
+  const auto anchor = anchors.find({tag, name});
+  if(anchor == anchors.end())
+    return {};
+  return lock_objectt{object, tag, name, anchor->second};
+}
+
+bool heap_protectiont::lock_functions(const exprt &mutex)
+{
+  return lock_object(mutex).has_value();
+}
+
+exprt heap_protectiont::published(
+  const irep_idt &function_id,
+  const lock_objectt &lock,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{lock.tag});
+  const member_exprt anchor{
+    lock.object, lock.anchor, struct_type.get_component(lock.anchor).type()};
+  const symbolt &owner = get_fresh_aux_symbol(
+    signed_int_type(),
+    id2string(function_id),
+    "owner",
+    location,
+    ID_C,
+    goto_model.symbol_table);
+  const symbol_exprt owner_expr = at(owner.symbol_expr(), location);
+  const source_locationt ghost = unchecked(location);
+  dest.add(goto_programt::make_decl(owner_expr, ghost));
+  dest.add(shadow_call(
+    goto_model.symbol_table,
+    CPROVER_PREFIX "get_field",
+    owner_expr,
+    typecast_exprt{address_of_exprt{anchor}, pointer_type(char_type())},
+    {},
+    ghost));
+  // (1 + the number of a lock invariant: not the thread's, not read-only)
+  return and_exprt{
+    binary_relation_exprt{
+      owner_expr, ID_ge, from_integer(1, signed_int_type())},
+    binary_relation_exprt{
+      owner_expr, ID_lt, from_integer(127, signed_int_type())}};
+}
+
+void heap_protectiont::havoc_code(
+  const irep_idt &function_id,
+  const exprt &mutex,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  const auto lock = lock_object(mutex);
+  if(!lock.has_value())
+    return;
+  const source_locationt ghost = unchecked(location);
+  const exprt is_published = published(function_id, *lock, ghost, dest);
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{lock->tag});
+  auto skip = dest.add(
+    goto_programt::make_incomplete_goto(not_exprt{is_published}, ghost));
+  dest.add(goto_programt::make_assignment(
+    at(symbol_exprt{object_variable, pointer_type(empty_typet{})}, ghost),
+    typecast_exprt{
+      address_of_exprt{member_exprt{
+        lock->object,
+        lock->anchor,
+        struct_type.get_component(lock->anchor).type()}},
+      pointer_type(empty_typet{})},
+    ghost));
+  const irep_idt havoc = havoc_function(lock->tag, lock->mutex, lock->anchor);
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      at(
+        symbol_exprt{havoc, goto_model.symbol_table.lookup_ref(havoc).type},
+        ghost),
+      {}},
+    ghost));
+  skip->complete_goto(dest.add(goto_programt::make_skip(ghost)));
+}
+
+std::optional<exprt> heap_protectiont::invariant_code(
+  const irep_idt &function_id,
+  const exprt &mutex,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  const auto lock = lock_object(mutex);
+  if(!lock.has_value())
+    return {};
+  const source_locationt ghost = unchecked(location);
+  const symbolt &holds = get_fresh_aux_symbol(
+    c_bool_type(),
+    id2string(function_id),
+    "invariant_holds",
+    ghost,
+    ID_C,
+    goto_model.symbol_table);
+  const symbol_exprt holds_expr = at(holds.symbol_expr(), ghost);
+  dest.add(goto_programt::make_decl(holds_expr, ghost));
+  dest.add(goto_programt::make_assignment(
+    holds_expr, from_integer(1, c_bool_type()), ghost));
+  const exprt is_published = published(function_id, *lock, ghost, dest);
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{lock->tag});
+  auto skip = dest.add(
+    goto_programt::make_incomplete_goto(not_exprt{is_published}, ghost));
+  dest.add(goto_programt::make_assignment(
+    at(symbol_exprt{object_variable, pointer_type(empty_typet{})}, ghost),
+    typecast_exprt{
+      address_of_exprt{member_exprt{
+        lock->object,
+        lock->anchor,
+        struct_type.get_component(lock->anchor).type()}},
+      pointer_type(empty_typet{})},
+    ghost));
+  const irep_idt invariant =
+    invariant_function(lock->tag, lock->mutex, lock->anchor);
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      holds_expr,
+      at(
+        symbol_exprt{
+          invariant, goto_model.symbol_table.lookup_ref(invariant).type},
+        ghost),
+      {}},
+    ghost));
+  skip->complete_goto(dest.add(goto_programt::make_skip(ghost)));
+  return typecast_exprt{holds_expr, bool_typet{}};
 }
 
 goto_programt heap_protectiont::publish(

@@ -92,6 +92,26 @@ public:
     const source_locationt &location,
     goto_programt &dest);
 
+  /// Whether \p mutex (the argument of a lock, cast to void *) is a mutex
+  /// field of an object of a struct type with a lock invariant.
+  bool lock_functions(const exprt &mutex);
+  /// The havoc of the protected fields of the object whose mutex field
+  /// \p mutex is (if it is published), for its acquisition while other
+  /// threads may run.
+  void havoc_code(
+    const irep_idt &function_id,
+    const exprt &mutex,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// Whether the lock invariant of the object whose mutex field \p mutex
+  /// is holds (if it is published), \return a variable that \p dest
+  /// sets, or nothing if \p mutex is no such field.
+  std::optional<exprt> invariant_code(
+    const irep_idt &function_id,
+    const exprt &mutex,
+    const source_locationt &location,
+    goto_programt &dest);
+
   /// The ghost variable that holds the object of the lock invariant that
   /// the runtime evaluates or havocs (see library/thread_modular.c).
   static const char *const object_variable;
@@ -230,6 +250,23 @@ private:
     const exprt &pointer,
     const std::function<exprt(const irep_idt &)> &index,
     const exprt &unless,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// The object, struct tag and mutex field of a lock's argument, if it
+  /// is a mutex field with an anchor.
+  struct lock_objectt
+  {
+    exprt object;
+    irep_idt tag;
+    irep_idt mutex;
+    irep_idt anchor;
+  };
+  std::optional<lock_objectt> lock_object(const exprt &mutex) const;
+  /// Whether the object of \p lock is published: the owner of its anchor
+  /// is a lock invariant's (in a variable that \p dest sets).
+  exprt published(
+    const irep_idt &function_id,
+    const lock_objectt &lock,
     const source_locationt &location,
     goto_programt &dest);
   /// The functions whose address the program takes.

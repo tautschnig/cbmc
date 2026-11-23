@@ -372,7 +372,34 @@ private:
     const exprt &mutex,
     bool modular,
     bool read,
-    bool attempt);
+    bool attempt,
+    const std::optional<irep_idt> &mutex_id = {},
+    bool emulated = false);
+  /// Whether the locks call the havocs and invariants of their mutexes
+  /// directly (with inferred invariants only: see static_acquisition).
+  bool static_dispatch = false;
+  /// The acquisition of \p mutex (of the global mutex \p mutex_id, or a
+  /// mutex field of an object, see heap_protectiont): the thread holds it,
+  /// its objects get arbitrary values (if other threads may run) and its
+  /// invariants hold, with calls of their functions rather than through
+  /// the runtime's table of all invariants; \return false if the mutex
+  /// is not known.
+  bool static_acquisition(
+    const irep_idt &function_id,
+    const exprt &mutex,
+    const std::optional<irep_idt> &mutex_id,
+    bool read,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// Before the release of \p mutex (see static_acquisition): whether its
+  /// invariants hold, and the release; \return the former, or nothing if
+  /// the mutex is not known.
+  std::optional<exprt> static_release(
+    const irep_idt &function_id,
+    const exprt &mutex,
+    const std::optional<irep_idt> &mutex_id,
+    const source_locationt &location,
+    goto_programt &dest);
   void fork_threads(const irep_idt &function_id, goto_programt &body);
   void check_accesses(const irep_idt &function_id, goto_programt &body);
   void own_allocations(goto_programt &body);
@@ -1236,8 +1263,16 @@ void thread_modulart::hook_locks(
     if(lock)
     {
       // after it (if it succeeded): the invariants hold
-      it =
-        after_acquisition(function_id, body, it, mutex, modular, read, attempt);
+      it = after_acquisition(
+        function_id,
+        body,
+        it,
+        mutex,
+        modular,
+        read,
+        attempt,
+        mutex_id,
+        emulated != emulated_locks.end());
       continue;
     }
     if(!unlock)
@@ -1298,8 +1333,22 @@ void thread_modulart::hook_locks(
       ID_C,
       goto_model.symbol_table);
     before.add(goto_programt::make_decl(holds.symbol_expr(), location));
-    before.add(goto_programt::make_function_call(
-      code_function_callt{holds.symbol_expr(), check, {mutex}}, location));
+    const std::optional<exprt> static_holds =
+      modular && emulated == emulated_locks.end()
+        ? static_release(function_id, mutex, mutex_id, location, before)
+        : std::optional<exprt>{};
+    if(static_holds.has_value())
+    {
+      before.add(goto_programt::make_assignment(
+        holds.symbol_expr(),
+        typecast_exprt::conditional_cast(*static_holds, c_bool_type()),
+        location));
+    }
+    else
+    {
+      before.add(goto_programt::make_function_call(
+        code_function_callt{holds.symbol_expr(), check, {mutex}}, location));
+    }
     source_locationt property = location;
     property.set_property_class("lock-invariant");
     property.set_comment(
@@ -1313,8 +1362,10 @@ void thread_modulart::hook_locks(
     body.insert_before_swap(it, before);
     std::advance(it, n);
     if(wait)
-      it =
-        after_acquisition(function_id, body, it, mutex, modular, false, false);
+    {
+      it = after_acquisition(
+        function_id, body, it, mutex, modular, false, false, mutex_id);
+    }
   }
 }
 
@@ -1328,7 +1379,9 @@ goto_programt::targett thread_modulart::after_acquisition(
   const exprt &mutex,
   bool modular,
   bool read,
-  bool attempt)
+  bool attempt,
+  const std::optional<irep_idt> &mutex_id,
+  bool emulated)
 {
   const typet void_pointer = pointer_type(empty_typet{});
   const source_locationt location = it->source_location();
@@ -1361,19 +1414,195 @@ goto_programt::targett thread_modulart::after_acquisition(
       notequal_exprt{it->call_lhs(), from_integer(0, it->call_lhs().type())},
       location));
   }
-  after.add(goto_programt::make_function_call(
-    code_function_callt{
-      acquired,
-      {mutex,
-       from_integer(modular ? 1 : 0, c_bool_type()),
-       from_integer(read ? 1 : 0, c_bool_type())}},
-    location));
+  if(
+    !modular || emulated ||
+    !static_acquisition(function_id, mutex, mutex_id, read, location, after))
+  {
+    after.add(goto_programt::make_function_call(
+      code_function_callt{
+        acquired,
+        {mutex,
+         from_integer(modular ? 1 : 0, c_bool_type()),
+         from_integer(read ? 1 : 0, c_bool_type())}},
+      location));
+  }
   skip = after.add(goto_programt::make_skip(location));
   if(attempt)
     after.instructions.front().complete_goto(skip);
   const auto next = std::next(it);
   body.destructive_insert(next, after);
   return std::prev(next);
+}
+
+bool thread_modulart::static_acquisition(
+  const irep_idt &function_id,
+  const exprt &mutex,
+  const std::optional<irep_idt> &mutex_id,
+  bool read,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  if(!static_dispatch || mutex_id == atomic_mutex)
+    return false;
+  // the functions of the mutex: of a global one, the havocs of the objects
+  // it protects and its invariant; of a mutex field of an object, the
+  // heap's
+  std::vector<symbol_exprt> havocs;
+  std::optional<symbol_exprt> invariant;
+  const code_typet havoc_type{{}, empty_typet{}};
+  const code_typet inv_type{{}, c_bool_type()};
+  if(mutex_id.has_value())
+  {
+    for(const auto &entry : protected_by)
+    {
+      const irep_idt id =
+        CPROVER_PREFIX "thread_modular_havoc$" + id2string(entry.first);
+      if(entry.second == *mutex_id && goto_model.symbol_table.has_symbol(id))
+        havocs.push_back(symbol_exprt{id, havoc_type});
+    }
+    const irep_idt id =
+      CPROVER_PREFIX "thread_modular_invariant$" + key_name(*mutex_id);
+    if(
+      candidates.count(*mutex_id) != 0 &&
+      goto_model.symbol_table.has_symbol(id))
+      invariant = symbol_exprt{id, inv_type};
+  }
+  else if(!heap.lock_functions(mutex))
+    return false;
+  for(auto &h : havocs)
+    h.add_source_location() = location;
+  if(invariant.has_value())
+    invariant->add_source_location() = location;
+  const typet void_pointer = pointer_type(empty_typet{});
+  const symbol_exprt lock_static = runtime_function(
+    "lock_static",
+    c_bool_type(),
+    {code_typet::parametert{void_pointer},
+     code_typet::parametert{signed_int_type()}},
+    location);
+  const symbolt &others = get_fresh_aux_symbol(
+    c_bool_type(),
+    id2string(function_id),
+    "others",
+    location,
+    ID_C,
+    goto_model.symbol_table);
+  dest.add(goto_programt::make_decl(others.symbol_expr(), location));
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      others.symbol_expr(),
+      lock_static,
+      {mutex, from_integer(read ? 1 : 0, signed_int_type())}},
+    location));
+  const exprt others_true = typecast_exprt{others.symbol_expr(), bool_typet{}};
+  // (other threads may have changed its objects meanwhile: they get
+  // arbitrary values, all of them before any invariant is assumed)
+  {
+    goto_programt havoc;
+    for(const auto &h : havocs)
+    {
+      havoc.add(goto_programt::make_function_call(
+        code_function_callt{h, {}}, location));
+    }
+    heap.havoc_code(function_id, mutex, location, havoc);
+    if(!havoc.empty())
+    {
+      auto skip = dest.add(
+        goto_programt::make_incomplete_goto(not_exprt{others_true}, location));
+      dest.destructive_append(havoc);
+      skip->complete_goto(dest.add(goto_programt::make_skip(location)));
+    }
+  }
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      lock_static, {mutex, from_integer(2, signed_int_type())}},
+    location));
+  // the invariants hold
+  goto_programt assume;
+  if(invariant.has_value())
+  {
+    const symbolt &holds = get_fresh_aux_symbol(
+      c_bool_type(),
+      id2string(function_id),
+      "invariant_holds",
+      location,
+      ID_C,
+      goto_model.symbol_table);
+    assume.add(goto_programt::make_decl(holds.symbol_expr(), location));
+    assume.add(goto_programt::make_function_call(
+      code_function_callt{holds.symbol_expr(), *invariant, {}}, location));
+    assume.add(goto_programt::make_assumption(
+      typecast_exprt{holds.symbol_expr(), bool_typet{}}, location));
+    assume.add(goto_programt::make_dead(holds.symbol_expr(), location));
+  }
+  const std::optional<exprt> heap_holds =
+    heap.invariant_code(function_id, mutex, location, assume);
+  if(heap_holds.has_value())
+    assume.add(goto_programt::make_assumption(*heap_holds, location));
+  if(!assume.empty())
+  {
+    auto skip = dest.add(
+      goto_programt::make_incomplete_goto(not_exprt{others_true}, location));
+    dest.destructive_append(assume);
+    skip->complete_goto(dest.add(goto_programt::make_skip(location)));
+  }
+  dest.add(goto_programt::make_dead(others.symbol_expr(), location));
+  return true;
+}
+
+std::optional<exprt> thread_modulart::static_release(
+  const irep_idt &function_id,
+  const exprt &mutex,
+  const std::optional<irep_idt> &mutex_id,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  if(!static_dispatch || mutex_id == atomic_mutex)
+    return {};
+  exprt holds = true_exprt{};
+  if(mutex_id.has_value())
+  {
+    const irep_idt id =
+      CPROVER_PREFIX "thread_modular_invariant$" + key_name(*mutex_id);
+    if(
+      candidates.count(*mutex_id) != 0 &&
+      goto_model.symbol_table.has_symbol(id))
+    {
+      symbol_exprt invariant{id, code_typet{{}, c_bool_type()}};
+      invariant.add_source_location() = location;
+      const symbolt &result = get_fresh_aux_symbol(
+        c_bool_type(),
+        id2string(function_id),
+        "invariant_holds",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      dest.add(goto_programt::make_decl(result.symbol_expr(), location));
+      dest.add(goto_programt::make_function_call(
+        code_function_callt{result.symbol_expr(), invariant, {}}, location));
+      holds = typecast_exprt{result.symbol_expr(), bool_typet{}};
+    }
+  }
+  else if(!heap.lock_functions(mutex))
+    return {};
+  else
+  {
+    const auto heap_holds =
+      heap.invariant_code(function_id, mutex, location, dest);
+    if(heap_holds.has_value())
+      holds = *heap_holds;
+  }
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      runtime_function(
+        "lock_static",
+        c_bool_type(),
+        {code_typet::parametert{pointer_type(empty_typet{})},
+         code_typet::parametert{signed_int_type()}},
+        location),
+      {mutex, from_integer(3, signed_int_type())}},
+    location));
+  return holds;
 }
 
 void thread_modulart::fork_threads(
@@ -4251,6 +4480,7 @@ void thread_modulart::operator()(bool modular, bool infer)
     declare_invariants();
     add_loop_lock_invariants();
   }
+  static_dispatch = modular && infer && !invariants;
   // (what the runtime needs to look at: lock invariants of the program's
   // own, which have no havoc functions, and of the atomic sections; in
   // thread-local variables, whose values symex knows)
