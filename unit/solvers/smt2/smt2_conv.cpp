@@ -1006,25 +1006,84 @@ TEST_CASE("smt2_convt quantifier definition encoding", "[core][solvers][smt2]")
 
   GIVEN("a quantified Boolean expression and the Z3 solver")
   {
-    const std::string out = convert_handle(quantified, smt2_convt::solvert::Z3);
-    INFO("SMT2 output:\n" << out);
+    // A single `(assert (= B0 <quantifier>))` would be undone by Z3's
+    // solve_eqs preprocessor (Z3Prover/z3#7743), so B0 is defined by
+    // implications, and only for the polarities of its occurrences.
+    const std::string declare = "(declare-fun B0 () Bool)";
+    const std::string forward = "(assert (=> B0 " + quant + "))";
+    const std::string backward = "(assert (=> " + quant + " B0))";
 
-    THEN("it is declared and constrained by a let-bound equivalence")
+    WHEN("the handle is not used")
     {
-      // A single `(assert (= B0 <quantifier>))` would be undone by Z3's
-      // solve_eqs preprocessor (Z3Prover/z3#7743), so the equivalence is
-      // emitted as two implications. A let-binding shares the quantified
-      // expression so that it is written only once.
-      const std::string declare = "(declare-fun B0 () Bool)";
-      const std::string assertion =
-        "(assert (let ((?def " + quant + ")) (and (=> B0 ?def) (=> ?def B0))))";
+      const std::string out =
+        convert_handle(quantified, smt2_convt::solvert::Z3);
+      INFO("SMT2 output:\n" << out);
 
-      REQUIRE(out.find(declare) != std::string::npos);
-      REQUIRE(out.find(assertion) != std::string::npos);
-      // the quantified expression is emitted exactly once
-      REQUIRE(out.find(quant) == out.rfind(quant));
-      // no plain equality definition
-      REQUIRE(out.find("(assert (= B0 ") == std::string::npos);
+      THEN("it is declared, but not constrained")
+      {
+        REQUIRE(out.find(declare) != std::string::npos);
+        REQUIRE(out.find(quant) == std::string::npos);
+        // no plain equality definition
+        REQUIRE(out.find("(assert (= B0 ") == std::string::npos);
+      }
+    }
+
+    WHEN("the handle occurs positively")
+    {
+      const std::string out = smt2_output(
+        smt2_convt::solvert::Z3,
+        [&quantified](smt2_convt &conv)
+        { conv.set_to_true(conv.handle(quantified)); });
+      INFO("SMT2 output:\n" << out);
+
+      THEN("it implies the quantifier")
+      {
+        REQUIRE(out.find(declare) != std::string::npos);
+        REQUIRE(out.find(forward) != std::string::npos);
+        REQUIRE(out.find(quant) == out.rfind(quant));
+      }
+    }
+
+    WHEN("the handle occurs negatively, via a definition")
+    {
+      const std::string out = smt2_output(
+        smt2_convt::solvert::Z3,
+        [&quantified](smt2_convt &conv)
+        {
+          const exprt handle = conv.handle(quantified);
+          conv.set_to_true(conv.handle(not_exprt{handle}));
+        });
+      INFO("SMT2 output:\n" << out);
+
+      THEN("the quantifier implies it")
+      {
+        REQUIRE(out.find(backward) != std::string::npos);
+        REQUIRE(out.find(quant) == out.rfind(quant));
+      }
+    }
+
+    WHEN("the handle occurs with both polarities")
+    {
+      const symbol_exprt x{"x", bv8};
+      const std::string out = smt2_output(
+        smt2_convt::solvert::Z3,
+        [&](smt2_convt &conv)
+        {
+          const exprt handle = conv.handle(quantified);
+          conv.set_to_true(equal_exprt{
+            x, if_exprt{handle, from_integer(1, bv8), from_integer(0, bv8)}});
+        });
+      INFO("SMT2 output:\n" << out);
+
+      THEN("it is constrained by a let-bound equivalence")
+      {
+        // A let-binding shares the quantified expression so that it is
+        // written only once.
+        const std::string assertion = "(assert (let ((?def " + quant +
+                                      ")) (and (=> B0 ?def) (=> ?def B0))))";
+        REQUIRE(out.find(assertion) != std::string::npos);
+        REQUIRE(out.find(quant) == out.rfind(quant));
+      }
     }
   }
 
@@ -1128,16 +1187,18 @@ TEST_CASE(
 
   GIVEN("a Boolean expression containing a quantifier and the Z3 solver")
   {
-    const std::string out =
-      convert_handle(not_exprt{quantified}, smt2_convt::solvert::Z3);
+    const std::string out = smt2_output(
+      smt2_convt::solvert::Z3,
+      [&quantified](smt2_convt &conv)
+      { conv.set_to_true(conv.handle(not_exprt{quantified})); });
     INFO("SMT2 output:\n" << out);
 
     THEN("the quantifier is defined by a Boolean variable of its own")
     {
       // Only the definition of B0 contains the quantifier, which avoids Z3
-      // returning quantified expressions as values of other symbols.
-      const std::string assertion =
-        "(assert (let ((?def " + quant + ")) (and (=> B0 ?def) (=> ?def B0))))";
+      // returning quantified expressions as values of other symbols. B0
+      // occurs negatively only.
+      const std::string assertion = "(assert (=> " + quant + " B0))";
       REQUIRE(out.find(assertion) != std::string::npos);
       REQUIRE(out.find(quant) == out.rfind(quant));
       REQUIRE(
@@ -1147,13 +1208,20 @@ TEST_CASE(
 
   GIVEN("a quantifier occurring twice and the Z3 solver")
   {
-    const std::string out = convert_handle(
-      or_exprt{quantified, not_exprt{quantified}}, smt2_convt::solvert::Z3);
+    const std::string out = smt2_output(
+      smt2_convt::solvert::Z3,
+      [&quantified](smt2_convt &conv)
+      {
+        conv.set_to_true(
+          conv.handle(or_exprt{quantified, not_exprt{quantified}}));
+      });
     INFO("SMT2 output:\n" << out);
 
     THEN("a single Boolean variable is defined for it")
     {
+      REQUIRE(out.find(quant) != std::string::npos);
       REQUIRE(out.find(quant) == out.rfind(quant));
+      REQUIRE(out.find("(and (=> B0 ?def) (=> ?def B0))") != std::string::npos);
       REQUIRE(
         out.find("(define-fun B1 () Bool (or B0 (not B0)))") !=
         std::string::npos);
@@ -1164,17 +1232,18 @@ TEST_CASE(
   {
     const symbol_exprt j{"j", bv8};
     const forall_exprt nested{i, exists_exprt{j, equal_exprt{j, i}}};
-    const std::string out =
-      convert_handle(not_exprt{nested}, smt2_convt::solvert::Z3);
+    const std::string out = smt2_output(
+      smt2_convt::solvert::Z3,
+      [&nested](smt2_convt &conv)
+      { conv.set_to_true(conv.handle(not_exprt{nested})); });
     INFO("SMT2 output:\n" << out);
 
     THEN("only the outermost quantifier is replaced by a Boolean variable")
     {
       // The inner quantifier refers to the variable bound by the outer one.
       const std::string assertion =
-        "(assert (let ((?def (forall ((i (_ BitVec 8))) "
-        "(exists ((j (_ BitVec 8))) (= j i))))) "
-        "(and (=> B0 ?def) (=> ?def B0))))";
+        "(assert (=> (forall ((i (_ BitVec 8))) "
+        "(exists ((j (_ BitVec 8))) (= j i))) B0))";
       REQUIRE(out.find(assertion) != std::string::npos);
       REQUIRE(out.find("B2") == std::string::npos);
       REQUIRE(
@@ -1218,6 +1287,44 @@ TEST_CASE(
   const unsignedbv_typet bv8{8};
   const symbol_exprt i{"i", bv8};
   const symbol_exprt x{"x", bv8};
+
+  GIVEN("a quantifier that is assumed under a condition")
+  {
+    // g ==> forall i. i != x, and g, which is false
+    const symbol_exprt g{"g", bool_typet{}};
+    smt2_dec << implies_exprt{g, forall_exprt{i, notequal_exprt{i, x}}};
+    smt2_dec << g;
+
+    THEN("the formula is unsatisfiable")
+    {
+      REQUIRE(smt2_dec() == decision_proceduret::resultt::D_UNSATISFIABLE);
+    }
+  }
+
+  GIVEN("a quantifier that occurs negatively")
+  {
+    // !(forall i. i == x), which holds for any x
+    smt2_dec.set_to_false(forall_exprt{i, equal_exprt{i, x}});
+
+    THEN("the formula is satisfiable")
+    {
+      REQUIRE(smt2_dec() == decision_proceduret::resultt::D_SATISFIABLE);
+    }
+  }
+
+  GIVEN("a quantifier whose handle occurs with both polarities")
+  {
+    // (forall i. i == x) == g, and g, which is false
+    const symbol_exprt g{"g", bool_typet{}};
+    const exprt handle = smt2_dec.handle(forall_exprt{i, equal_exprt{i, x}});
+    smt2_dec << equal_exprt{handle, g};
+    smt2_dec << g;
+
+    THEN("the formula is unsatisfiable")
+    {
+      REQUIRE(smt2_dec() == decision_proceduret::resultt::D_UNSATISFIABLE);
+    }
+  }
 
   GIVEN("a quantifier referring to a let-bound variable")
   {

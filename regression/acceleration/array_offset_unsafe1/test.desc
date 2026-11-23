@@ -1,0 +1,12 @@
+CORE smt-backend
+main.c
+--no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 2 accelerator\(s\)$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+The end of the loop is reachable only via the accelerator, whose
+assumptions about the array writes, which start at a non-zero index, must
+be consistent for any number of iterations.

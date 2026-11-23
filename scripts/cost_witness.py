@@ -37,10 +37,14 @@ unwinding bound (--unwind, default 3) no longer has to cover all loop
 iterations, but the maxima are only lower bounds, as the search stops at the
 first threshold that cbmc cannot exceed within the bound. The accelerators
 constrain non-monotone loop conditions and array updates by quantified
-formulas, which cbmc's SAT back-end ignores ("warning: ignoring forall"):
-witnesses found in this case may be spurious and are flagged. Use an SMT
-back-end with quantifier support (--cbmc-option=--z3) or --replay, which
-checks each size's witness on the un-accelerated program: the values that
+formulas, which cbmc's SAT back-end ignores ("warning: ignoring forall"),
+so that the accelerated program over-approximates the original one. Unless
+cbmc uses Z3 (--cbmc-option=--z3), the driver therefore only inserts
+accelerators without quantifiers (goto-instrument
+--accelerate-quantifier-free); --allow-ignored-quantifiers inserts all of
+them, and flags witnesses found with ignored quantifiers, which may be
+spurious. --replay checks each size's witness on the un-accelerated
+program: the values that
 the witness trace assigns to the return values of input functions without a
 body (nondet_*, __VERIFIER_nondet_*) are returned by stubs linked to the
 cost-instrumented program, and cbmc searches for an execution that reaches
@@ -193,7 +197,7 @@ class Driver:
         if result.returncode != 0:
             sys.exit("goto-instrument --inline failed:\n" + result.stdout)
         result = self.run([self.goto_instrument, "--accelerate"] +
-                          self.args.accelerate_option +
+                          accelerate_options(self.args) +
                           [inlined_gb, target_gb])
         if result.returncode != 0:
             raise ToolError("goto-instrument --accelerate failed:\n" +
@@ -329,6 +333,8 @@ class Driver:
         if self.args.accelerate:
             result["accelerators"] = self.accelerators
             result["quantifiers_ignored"] = self.quantifiers_ignored
+            result["quantifier_free"] = \
+                "--accelerate-quantifier-free" in accelerate_options(self.args)
         if self.args.replay and trace is not None:
             result["replay"] = self.replay(gb, workdir, size, value, trace)
         return result
@@ -533,6 +539,18 @@ def fit_growth(points):
     return None if best is None else best[1:]
 
 
+def accelerate_options(args):
+    """The options of goto-instrument --accelerate: only accelerators without
+    quantifiers unless cbmc uses Z3 or --allow-ignored-quantifiers is
+    given."""
+    options = list(args.accelerate_option)
+    if "--z3" not in args.cbmc_option and \
+            not args.allow_ignored_quantifiers and \
+            "--accelerate-quantifier-free" not in options:
+        options.append("--accelerate-quantifier-free")
+    return options
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
@@ -578,6 +596,11 @@ def main():
     parser.add_argument("--accelerate-option", action="append", default=[],
                         help="extra goto-instrument --accelerate option, "
                         "e.g. --z3 (may be repeated)")
+    parser.add_argument("--allow-ignored-quantifiers", action="store_true",
+                        help="with --accelerate and without "
+                        "--cbmc-option=--z3, also insert accelerators with "
+                        "quantifiers, which cbmc's SAT back-end ignores, so "
+                        "that witnesses may be spurious")
     parser.add_argument("--replay", action="store_true",
                         help="check each witness on the un-accelerated "
                         "program with the inputs recorded in the witness")

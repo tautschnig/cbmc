@@ -11,17 +11,15 @@ Author: Matt Lewis
 
 #include "accelerate.h"
 
-#include <analyses/natural_loops.h>
-
-#include <goto-programs/goto_functions.h>
-
 #include <util/arith_tools.h>
+#include <util/expr_util.h>
 #include <util/find_symbols.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
-#include <iostream>
-#include <list>
+#include <goto-programs/goto_functions.h>
+
+#include <analyses/natural_loops.h>
 
 #include "accelerator.h"
 #include "enumerating_loop_acceleration.h"
@@ -29,6 +27,9 @@ Author: Matt Lewis
 #include "path.h"
 #include "scratch_program.h"
 #include "util.h"
+
+#include <iostream>
+#include <list>
 
 #ifdef DEBUG
 #  include <util/format_expr.h>
@@ -133,6 +134,14 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
       std::cout << "Not inserting accelerator because of underapproximation\n";
 #endif
 
+      continue;
+    }
+
+    if(quantifier_free && has_quantifier(accelerator))
+    {
+#ifdef DEBUG
+      std::cout << "Not inserting accelerator because of a quantifier\n";
+#endif
       continue;
     }
 
@@ -631,17 +640,42 @@ int acceleratet::accelerate_loops()
   return num_accelerated;
 }
 
+/// True if an instruction of the accelerator contains a quantifier.
+bool acceleratet::has_quantifier(const path_acceleratort &accelerator)
+{
+  const auto is_quantifier = [](const exprt &expr)
+  { return expr.id() == ID_forall || expr.id() == ID_exists; };
+
+  for(const auto &instruction : accelerator.pure_accelerator.instructions)
+  {
+    if(has_subexpr(instruction.code(), is_quantifier))
+      return true;
+    if(
+      instruction.has_condition() &&
+      has_subexpr(instruction.condition(), is_quantifier))
+      return true;
+  }
+
+  return false;
+}
+
 void accelerate_functions(
   goto_modelt &goto_model,
   message_handlert &message_handler,
   bool use_z3,
-  guard_managert &guard_manager)
+  guard_managert &guard_manager,
+  bool quantifier_free)
 {
   for(auto &gf_entry : goto_model.goto_functions.function_map)
   {
     std::cout << "Accelerating function " << gf_entry.first << '\n';
     acceleratet accelerate(
-      gf_entry.second.body, goto_model, message_handler, use_z3, guard_manager);
+      gf_entry.second.body,
+      goto_model,
+      message_handler,
+      use_z3,
+      guard_manager,
+      quantifier_free);
 
     int num_accelerated=accelerate.accelerate_loops();
 

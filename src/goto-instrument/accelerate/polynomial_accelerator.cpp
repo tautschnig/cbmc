@@ -11,26 +11,27 @@ Author: Matt Lewis
 
 #include "polynomial_accelerator.h"
 
-#include <iostream>
-#include <map>
-#include <set>
-#include <string>
+#include <util/arith_tools.h>
+#include <util/c_types.h>
+#include <util/replace_expr.h>
+#include <util/simplify_expr.h>
+#include <util/std_code.h>
 
 #include <goto-programs/goto_program.h>
 
 #include <ansi-c/expr2c.h>
-
-#include <util/c_types.h>
-#include <util/std_code.h>
-#include <util/simplify_expr.h>
-#include <util/replace_expr.h>
-#include <util/arith_tools.h>
 
 #include "accelerator.h"
 #include "cone_of_influence.h"
 #include "overflow_instrumenter.h"
 #include "scratch_program.h"
 #include "util.h"
+
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
 
 bool polynomial_acceleratort::accelerate(
   patht &loop,
@@ -212,10 +213,26 @@ bool polynomial_acceleratort::accelerate(
       binary_relation_exprt(k, ID_lt, loop_counter));
     replace_expr(loop_counter, k, guard_last);
 
-    implies_exprt implies(k_bound, guard_last);
-    // simplify(implies, ns);
+    // Use one quantifier per conjunct of the condition, which is equivalent.
+    // Each quantifier then has a smaller body, which made Z3 find models more
+    // reliably than a single quantifier.
+    exprt::operandst conjuncts;
+    std::vector<exprt> todo{guard_last};
+    while(!todo.empty())
+    {
+      exprt conjunct = std::move(todo.back());
+      todo.pop_back();
+      if(conjunct.id() == ID_and)
+      {
+        // keep the order of the operands
+        todo.insert(
+          todo.end(), conjunct.operands().rbegin(), conjunct.operands().rend());
+      }
+      else
+        conjuncts.push_back(forall_exprt{k, implies_exprt{k_bound, conjunct}});
+    }
 
-    guard_last = forall_exprt(k, implies);
+    guard_last = conjunction(conjuncts);
   }
 
   // All our conditions are met -- we can finally build the accelerator!
