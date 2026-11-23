@@ -581,7 +581,15 @@ bool polynomial_acceleratort::accelerate(
           todo.end(), conjunct.operands().rbegin(), conjunct.operands().rend());
       }
       else if(!conjunct.is_true())
+      {
+        // A conjunct that does not depend on the iteration holds in every
+        // iteration if it holds in the first, which the accelerator assumes
+        // (guard). Leaving it out avoids nesting the quantifiers of inner
+        // accelerators that it may contain.
+        if(!has_symbol_expr(conjunct, k.identifier(), false))
+          continue;
         conjuncts.push_back(forall_exprt{k, implies_exprt{k_bound, conjunct}});
+      }
     }
 
     guard_last = conjunction(conjuncts);

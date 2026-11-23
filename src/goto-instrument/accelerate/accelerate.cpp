@@ -69,6 +69,26 @@ bool acceleratet::is_nested(goto_programt::targett loop_header) const
   return false;
 }
 
+std::optional<goto_programt::targett>
+acceleratet::enclosing_loop_header(goto_programt::targett loop_header) const
+{
+  std::optional<goto_programt::targett> result;
+  std::size_t size = 0;
+
+  for(const auto &loop : natural_loops->loop_map)
+  {
+    if(
+      loop.first != loop_header && loop.second.contains(loop_header) &&
+      (!result.has_value() || loop.second.size() < size))
+    {
+      result = loop.first;
+      size = loop.second.size();
+    }
+  }
+
+  return result;
+}
+
 std::vector<goto_programt::targett> acceleratet::loops_innermost_first() const
 {
   std::vector<std::pair<std::size_t, goto_programt::targett>> by_depth;
@@ -184,7 +204,8 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
   // An enclosing loop needs summaries of this loop that run it to its exit.
   // Build them before insert_accelerator destroys the accelerators.
   std::list<goto_programt> summaries;
-  if(is_nested(loop_header))
+  const auto outer_header = enclosing_loop_header(loop_header);
+  if(outer_header.has_value())
   {
     for(const auto &accelerator : accelerators)
     {
@@ -214,6 +235,24 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
 
   num_summaries += summaries.size();
 
+  // The summaries of the loops nested in this one have served the path
+  // enumeration above. Each execution of a summary is an execution of the
+  // accelerator it was built from, followed by the exit test, so removing
+  // them loses no behaviour; it only costs ordinary iterations of this loop
+  // one more unwinding of the inner loop. Removing them keeps the formula
+  // small: otherwise every unwinding of this loop and of the inner loop
+  // contains their (often quantified) assumptions.
+  for(const auto &entry : summary_choices)
+  {
+    if(entry.first == loop_header)
+    {
+      program.insert_after(
+        entry.second,
+        goto_programt::make_assumption(
+          false_exprt{}, entry.second->source_location()));
+    }
+  }
+
   return num_accelerated;
 }
 
@@ -224,12 +263,13 @@ void acceleratet::insert_summary(
 {
   goto_programt::targett next = std::next(loop_header);
 
-  program.insert_before(
+  const goto_programt::targett choice = program.insert_before(
     next,
     goto_programt::make_goto(
       next,
       side_effect_expr_nondett(bool_typet(), next->source_location()),
       next->source_location()));
+  summary_choices.emplace_back(*enclosing_loop_header(loop_header), choice);
 
   program.destructive_insert(next, summary);
 

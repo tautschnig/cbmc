@@ -21,7 +21,9 @@ Author: Matt Lewis
 #include "subsumed.h"
 #include "trace_automaton.h"
 
+#include <list>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class path_acceleratort;
@@ -133,6 +135,11 @@ protected:
   ///   loop
   bool is_nested(goto_programt::targett loop_header) const;
 
+  /// \return the header of the innermost loop that encloses the loop headed
+  ///   by \p loop_header, if any
+  std::optional<goto_programt::targett>
+  enclosing_loop_header(goto_programt::targett loop_header) const;
+
   /// \return the loop headers ordered by decreasing nesting depth, so that
   ///   inner loops are accelerated before the loops enclosing them
   std::vector<goto_programt::targett> loops_innermost_first() const;
@@ -146,6 +153,10 @@ protected:
   // instructions into all loops enclosing it.
   std::unique_ptr<natural_loops_mutablet> natural_loops;
   std::size_t num_summaries = 0;
+  /// For each inner-loop summary, the header of the loop enclosing the inner
+  /// loop and the jump that skips the summary
+  std::list<std::pair<goto_programt::targett, goto_programt::targett>>
+    summary_choices;
   subsumed_pathst subsumed;
   acceleration_utilst utils;
 
