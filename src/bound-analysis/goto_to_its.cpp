@@ -383,7 +383,15 @@ private:
   value_casest value_typecast(const exprt &expr, const path_statet &state);
   value_casest value_division(const exprt &expr, const path_statet &state);
   value_casest value_shift(const exprt &expr, const path_statet &state);
-  value_casest value_bitand(const exprt &expr, const path_statet &state);
+  value_casest value_bitwise(const exprt &expr, const path_statet &state);
+  /// The case \p operand (the value of x) with the value `x & mask`, for
+  /// a non-negative \p mask, encoded with auxiliary variables for groups
+  /// of bits; empty if the constraints become infeasible
+  std::optional<value_caset> mask_value(
+    const value_caset &operand,
+    const mp_integer &mask,
+    const exprt &expr,
+    const path_statet &state);
   value_casest value_of_condition(const exprt &expr, const path_statet &state);
   value_casest floor_division(
     const value_casest &dividend,
@@ -1676,8 +1684,11 @@ goto_to_its_convertert::value(const exprt &expr, const path_statet &state)
       return value_division(expr, state);
     else if(id == ID_shl || id == ID_ashr || id == ID_lshr)
       return value_shift(expr, state);
-    else if(id == ID_bitand)
-      return value_bitand(expr, state);
+    else if(
+      id == ID_bitand || id == ID_bitor || id == ID_bitxor || id == ID_bitnot)
+    {
+      return value_bitwise(expr, state);
+    }
     else if(id == ID_if)
     {
       const auto &if_expr = to_if_expr(expr);
@@ -1733,9 +1744,7 @@ goto_to_its_convertert::value(const exprt &expr, const path_statet &state)
         return value_of_condition(expr, state);
       }
     }
-    else if(
-      id == ID_bitor || id == ID_bitxor || id == ID_bitnot ||
-      id == ID_bitnand || id == ID_bitnor || id == ID_bitxnor)
+    else if(id == ID_bitnand || id == ID_bitnor || id == ID_bitxnor)
     {
       return fresh_value(
         type,
@@ -2075,37 +2084,172 @@ goto_to_its_convertert::value_shift(const exprt &expr, const path_statet &state)
   return floor_division(operand, factor, false, false, type, state);
 }
 
-value_casest goto_to_its_convertert::value_bitand(
+std::optional<value_caset> goto_to_its_convertert::mask_value(
+  const value_caset &operand,
+  const mp_integer &mask,
   const exprt &expr,
   const path_statet &state)
 {
-  // x & (2^k - 1) for non-negative x is x mod 2^k
-  if(expr.operands().size() == 2)
+  PRECONDITION(mask >= 0);
+  value_caset r = operand;
+  if(mask == 0)
   {
-    for(std::size_t i = 0; i < 2; ++i)
-    {
-      const auto mask = constant_value(expr.operands()[i], ns);
-      if(!mask.has_value() || *mask < 0 || !is_power_of_two(*mask + 1))
-        continue;
-      value_casest operand = value(expr.operands()[1 - i], state);
-      bool non_negative = true;
-      for(const auto &c : operand)
-      {
-        its_conjunctiont context = state.guard;
-        context.add(c.constraints);
-        const its_intervalt b = context.bounds(c.value, ranges());
-        non_negative &= b.lower && *b.lower >= 0;
-      }
-      if(!non_negative)
-        break;
-      return floor_division(
-        operand, *mask + 1, true, false, expr.type(), state);
-    }
+    r.value = its_polynomialt::constant(0);
+    return r;
   }
-  return fresh_value(
-    expr.type(),
-    make_reason(
-      its_reasont::kindt::BITWISE, describe(ns, function, expr), state));
+  // the groups of equal bits of the mask, from the least significant one
+  struct groupt
+  {
+    std::size_t low;
+    std::size_t length;
+    bool ones;
+  };
+  std::vector<groupt> groups;
+  std::size_t width = 0;
+  for(mp_integer m = mask; m != 0; m /= 2, ++width)
+  {
+    const bool bit = m % 2 == 1;
+    if(groups.empty() || groups.back().ones != bit)
+      groups.push_back({width, 1, bit});
+    else
+      ++groups.back().length;
+  }
+  const mp_integer modulus = power(2, width);
+
+  // in two's complement, x & mask depends on x mod 2^width only, also for
+  // negative x: x = 2^width * q + sum of 2^low * d over the groups, where
+  // 0 <= d < 2^length, and x & mask is the sum over the groups of ones
+  its_conjunctiont context = state.guard;
+  context.add(operand.constraints);
+  const its_intervalt b = context.bounds(operand.value, ranges());
+  const bool in_range =
+    b.lower && *b.lower >= 0 && b.upper && *b.upper < modulus;
+  const std::string what = describe(ns, function, expr);
+  its_polynomialt sum;
+  bool ok = true;
+  // the ranges of the auxiliary variables are their ranges in the
+  // definition (for slicing, see itst::remove_irrelevant_variables)
+  if(!in_range)
+  {
+    // floor(x / 2^width) is bounded by the bounds of x
+    auto floor_div = [&modulus](const mp_integer &a)
+    {
+      mp_integer quotient = a / modulus;
+      if(a < 0 && quotient * modulus != a)
+        quotient -= 1;
+      return quotient;
+    };
+    its_intervalt range;
+    if(b.lower)
+      range.lower = floor_div(*b.lower);
+    if(b.upper)
+      range.upper = floor_div(*b.upper);
+    its_polynomialt q = its_polynomialt::variable(its.add_temporary(
+      make_reason(its_reasont::kindt::AUXILIARY, "quotient of " + what, state),
+      range));
+    if(range.lower)
+      ok &= r.constraints.add(
+        its_constraintt::ge(q, its_polynomialt::constant(*range.lower)));
+    if(range.upper)
+      ok &= r.constraints.add(
+        its_constraintt::le(q, its_polynomialt::constant(*range.upper)));
+    q *= modulus;
+    sum += q;
+  }
+  its_polynomialt value;
+  for(const auto &g : groups)
+  {
+    const its_polynomialt d = its_polynomialt::variable(its.add_temporary(
+      make_reason(
+        its_reasont::kindt::AUXILIARY,
+        "bits " + std::to_string(g.low) + " to " +
+          std::to_string(g.low + g.length - 1) + " of " + what,
+        state),
+      its_intervalt{mp_integer{0}, power(2, g.length) - 1}));
+    ok &=
+      r.constraints.add(its_constraintt::ge(d, its_polynomialt::constant(0)));
+    ok &= r.constraints.add(its_constraintt::le(
+      d, its_polynomialt::constant(power(2, g.length) - 1)));
+    its_polynomialt scaled = d;
+    scaled *= power(2, g.low);
+    sum += scaled;
+    if(g.ones)
+      value += scaled;
+  }
+  ok &= r.constraints.add(its_constraintt::eq(operand.value, sum));
+  if(!ok)
+    return {};
+  r.value = value;
+  return r;
+}
+
+value_casest goto_to_its_convertert::value_bitwise(
+  const exprt &expr,
+  const path_statet &state)
+{
+  const irep_idt &id = expr.id();
+  const typet &type = expr.type();
+  auto unknown = [&]()
+  {
+    return fresh_value(
+      type,
+      make_reason(
+        its_reasont::kindt::BITWISE, describe(ns, function, expr), state));
+  };
+  if(type.id() != ID_signedbv && type.id() != ID_unsignedbv)
+    return unknown();
+
+  if(id == ID_bitnot)
+  {
+    // ~x is -x - 1 in two's complement, and 2^w - 1 - x for unsigned x
+    value_casest result = value(to_bitnot_expr(expr).op(), state);
+    const mp_integer offset =
+      type.id() == ID_unsignedbv ? *type_range(type).upper : mp_integer{-1};
+    for(auto &c : result)
+      c.value = its_polynomialt::constant(offset) - c.value;
+    return result;
+  }
+
+  if(expr.operands().size() != 2)
+    return unknown();
+  std::optional<mp_integer> constant;
+  std::size_t constant_index = 0;
+  for(std::size_t i = 0; i < 2 && !constant.has_value(); ++i)
+  {
+    constant = constant_value(expr.operands()[i], ns);
+    constant_index = i;
+  }
+  if(!constant.has_value())
+    return unknown();
+
+  const value_casest operand =
+    value(expr.operands()[1 - constant_index], state);
+  // x & c for c < 0 is x - (x & ~c), and the identities
+  // x | c = x + c - (x & c) and x ^ c = x + c - 2 (x & c) hold for all
+  // integers in two's complement
+  const bool negative = *constant < 0;
+  const mp_integer mask = negative ? -*constant - 1 : *constant;
+  const its_polynomialt c = its_polynomialt::constant(*constant);
+  value_casest result;
+  for(const auto &op : operand)
+  {
+    auto r = mask_value(op, mask, expr, state);
+    if(!r.has_value())
+      continue;
+    const its_polynomialt x_and_c = negative ? op.value - r->value : r->value;
+    if(id == ID_bitand)
+      r->value = x_and_c;
+    else if(id == ID_bitor)
+      r->value = op.value + c - x_and_c;
+    else
+    {
+      its_polynomialt twice = x_and_c;
+      twice *= 2;
+      r->value = op.value + c - twice;
+    }
+    result.push_back(std::move(*r));
+  }
+  return result;
 }
 
 conditiont goto_to_its_convertert::unknown_condition(

@@ -189,9 +189,10 @@ int main() { return 0; }
   REQUIRE(contains(
     s, "dropped condition: memory write, assignment to *q may modify k"));
   REQUIRE(contains(s, ": external, return value of ext"));
-  REQUIRE(contains(s, ": bitwise (loss), m | 1"));
-  // m & 3 is m mod 4 for non-negative m only
-  REQUIRE(contains(s, ": bitwise (loss), m & 3"));
+  // bit-wise operations with a constant are exact, also for negative m
+  REQUIRE(contains(s, ": auxiliary, bits 0 to 1 of m & 3"));
+  REQUIRE(contains(s, ": auxiliary, bits 0 to 0 of m | 1"));
+  REQUIRE(!contains(s, ": bitwise"));
   const auto stats = its.statistics();
   REQUIRE(stats.loops == 1);
   REQUIRE(stats.exact_loops == 0);
@@ -222,7 +223,7 @@ int main() { return 0; }
   // x / 2 for x >= 1: x = 2 * q + r, 0 <= r <= 1
   REQUIRE(contains(s, "x - 2*tmp"));
   REQUIRE(contains(s, ": auxiliary, quotient of division by 2"));
-  REQUIRE(contains(s, ": auxiliary, remainder of division by 8"));
+  REQUIRE(contains(s, ": auxiliary, bits 0 to 2 of x & (unsigned int)7"));
   REQUIRE(contains(s, ": auxiliary, remainder of division by 3"));
   // the left shift and the sums may exceed the upper limit, but the sums
   // cannot become negative, as the remainders are non-negative
@@ -771,6 +772,43 @@ int main() { return 0; }
   const itst unsliced = translate(code, "f", options);
   INFO(print(unsliced));
   REQUIRE(unsliced.statistics().transitions == 4);
+}
+
+TEST_CASE(
+  "ITS translation of bit-wise operations with constants",
+  "[core][bound-analysis][its]")
+{
+  const char *code = R"(
+void f(unsigned x, int y, unsigned char c)
+{
+  while((x & 16u) != 0)
+    x = x - 16u;
+  while(y > 0)
+    y = (y ^ 5) - 6;
+  while((c & ~0x7F) != 0)
+    c = c - 1;
+  while(x != 0)
+    x = ~x;
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  const auto stats = its.statistics();
+  REQUIRE(stats.loops == 4);
+  REQUIRE(stats.exact_loops == 4);
+  // x & 16: x = 32 q + 16 b + r with b in [0, 1] and r in [0, 15]
+  REQUIRE(contains(s, ": auxiliary, bits 4 to 4 of x & 16u"));
+  REQUIRE(contains(s, ": auxiliary, bits 0 to 3 of x & 16u"));
+  // c & ~0x7F is c - (c & 0x7F)
+  REQUIRE(contains(s, ": auxiliary, bits 0 to 6 of (signed int)c & ~0x7F"));
+  // the quotient is bounded by the range of x
+  REQUIRE(contains(s, "tmp1 >= 0 && tmp1 <= 134217727"));
+  // ~x for unsigned x is 4294967295 - x
+  REQUIRE(contains(s, "update: x := -x + 4294967295\n"));
+  REQUIRE(!contains(s, ": bitwise"));
 }
 
 TEST_CASE(
