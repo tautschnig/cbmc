@@ -46,7 +46,11 @@ houdini_symex_checkert::candidate_of(const property_infot &info) const
   if(description.rfind(prefix, 0) == 0)
     return description.substr(prefix.size());
   // An assertion !on || c whose description a later pass did not keep:
-  // the candidate is that of its variable on.
+  // the candidate is that of its variable on. (Properties of other
+  // instructions, such as the unwinding assertions of recursive calls,
+  // are none.)
+  if(!info.pc->has_condition())
+    return {};
   const exprt &condition = info.pc->condition();
   if(
     condition.id() != ID_or || condition.operands().size() != 2 ||

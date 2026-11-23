@@ -1,0 +1,13 @@
+CORE
+main.c
+--loop-invariant-candidates --unwind 2 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[depth\.recursion\] line 3 recursion unwinding assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^Invariant check failed
+--
+Houdini (here for the loop's candidates) looks at each failing property
+for its candidate: a recursion unwinding assertion, whose instruction is
+the call, has no condition, and is no candidate.
