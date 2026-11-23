@@ -7744,6 +7744,89 @@ python_convertert::split_symbolic_outer_subscript(const jsont &stmt)
   set.add_source_location() = get_location(stmt);
   block.add(std::move(set));
 
+  // Positional arguments that are str or scalar expressions (not names,
+  // no calls) are evaluated once, into temporaries, after the index is
+  // known to be in range -- where Python evaluates them, after X[e] -- so
+  // the branches do not each convert them again.
+  std::map<std::size_t, std::string> arg_temps;
+  code_blockt arg_block;
+  {
+    const jsont &args = json_member(call, "args");
+    std::size_t k = 0;
+    if(args.is_array())
+      for(const auto &a : as_array(args))
+      {
+        const std::size_t ak = k++;
+        if(
+          is_node_type(a, "Name") || is_node_type(a, "Constant") ||
+          is_node_type(a, "Starred"))
+          continue;
+        bool pure = true;
+        std::function<void(const jsont &)> sc = [&](const jsont &n)
+        {
+          if(!pure)
+            return;
+          if(n.is_array())
+          {
+            for(const auto &c : as_array(n))
+              sc(c);
+            return;
+          }
+          if(!n.is_object())
+            return;
+          if(
+            is_node_type(n, "Call") || is_node_type(n, "NamedExpr") ||
+            is_node_type(n, "Lambda") || is_node_type(n, "Await") ||
+            is_node_type(n, "Yield") || is_node_type(n, "YieldFrom") ||
+            is_node_type(n, "ListComp") || is_node_type(n, "DictComp") ||
+            is_node_type(n, "SetComp") || is_node_type(n, "GeneratorExp"))
+          {
+            pure = false;
+            return;
+          }
+          for(const auto &kv : to_json_object(n))
+            if(kv.first != "_type")
+              sc(kv.second);
+        };
+        sc(a);
+        if(!pure)
+          continue;
+        const std::size_t pca = pending_checks.size();
+        exprt av = convert_expression(a);
+        const bool scalar_or_str =
+          !av.is_nil() &&
+          (is_python_string_type(av.type()) || av.type().id() == ID_signedbv ||
+           av.type().id() == ID_unsignedbv || av.type().id() == ID_floatbv ||
+           av.type().id() == ID_bool);
+        if(!scalar_or_str)
+        {
+          pending_checks.erase(
+            pending_checks.begin() + pca, pending_checks.end());
+          continue;
+        }
+        for(std::size_t i = pca; i < pending_checks.size(); ++i)
+          arg_block.add(std::move(pending_checks[i]));
+        pending_checks.erase(
+          pending_checks.begin() + pca, pending_checks.end());
+        static unsigned sarg_ctr = 0;
+        const std::string an = "__sarg_" + std::to_string(sarg_ctr++);
+        const irep_idt aid{qualify_name(an)};
+        if(symbol_table.lookup(aid) == nullptr)
+        {
+          symbolt as{aid, av.type(), "python"};
+          as.base_name = an;
+          as.is_lvalue = true;
+          as.is_state_var = true;
+          as.is_static_lifetime = current_function.empty();
+          symbol_table.add(as);
+        }
+        code_frontend_assignt aset{
+          symbol_table.lookup_ref(aid).symbol_expr(), av};
+        aset.add_source_location() = get_location(a);
+        arg_block.add(std::move(aset));
+        arg_temps[ak] = an;
+      }
+  }
   auto with_slice = [&](const jsont &new_slice) -> const jsont &
   {
     jsont copy = stmt;
@@ -7751,6 +7834,29 @@ python_convertert::split_symbolic_outer_subscript(const jsont &stmt)
     json_objectt &f = to_json_object(v["func"]);
     json_objectt &r = to_json_object(f["value"]);
     r["slice"] = new_slice;
+    if(!arg_temps.empty())
+    {
+      json_arrayt new_args;
+      std::size_t k = 0;
+      for(const auto &a : as_array(json_member(call, "args")))
+      {
+        auto t = arg_temps.find(k++);
+        if(t == arg_temps.end())
+        {
+          new_args.push_back(a);
+          continue;
+        }
+        json_objectt nm;
+        nm["_type"] = json_stringt("Name");
+        nm["id"] = json_stringt(t->second);
+        for(const char *key :
+            {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+          if(!json_member(a, key).is_null())
+            nm[key] = json_member(a, key);
+        new_args.push_back(std::move(nm));
+      }
+      v["args"] = std::move(new_args);
+    }
     split_stmt_copies.push_back(std::move(copy));
     return split_stmt_copies.back();
   };
@@ -7796,6 +7902,23 @@ python_convertert::split_symbolic_outer_subscript(const jsont &stmt)
     chain = std::move(ite);
   }
   splitting_outer_subscript = false;
+  if(!arg_temps.empty())
+  {
+    // The arguments are evaluated when the index is in range (Python
+    // evaluates them after X[e]); otherwise the chain raises IndexError.
+    const exprt xlen = member_exprt{
+      xs->type.id() == ID_pointer ? exprt{dereference_exprt{xs->symbol_expr()}}
+                                  : exprt{xs->symbol_expr()},
+      "length",
+      signedbv_typet{64}};
+    const exprt in_range = and_exprt{
+      binary_relation_exprt{tsym, ID_ge, from_integer(0, tsym.type())},
+      binary_relation_exprt{
+        typecast_exprt::conditional_cast(tsym, signedbv_typet{64}),
+        ID_lt,
+        xlen}};
+    block.add(code_ifthenelset{in_range, std::move(arg_block)});
+  }
   block.add(std::move(chain));
   return std::optional<codet>{std::move(block)};
 }

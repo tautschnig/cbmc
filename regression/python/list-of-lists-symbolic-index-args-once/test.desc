@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The dispatch on a symbolic outer index (`bins[slot].append(word[1:3])`)
+evaluates the argument once, into a temporary, when the index is in range,
+instead of once per branch; an index out of range raises IndexError before
+the argument is evaluated (PLR 6.3.2: the argument is evaluated after the
+subscript).
