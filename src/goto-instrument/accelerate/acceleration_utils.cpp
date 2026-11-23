@@ -714,6 +714,7 @@ public:
   /// \param expr: the expression
   /// \param bound: the variables bound by the quantifiers around \p expr
   /// \param [out] reads_bound: set if \p expr reads a variable in \p bound
+  ///   or contains a side effect, which make it unshareable
   /// \param before: the instruction that reads \p expr
   exprt share(
     const exprt &expr,
@@ -746,6 +747,14 @@ exprt subterm_sharingt::share(
   {
     if(bound.count(to_symbol_expr(expr).identifier()) != 0)
       reads_bound = true;
+    return expr;
+  }
+
+  // Each evaluation of a side effect, such as a nondet value, may give a
+  // different value, so it and the terms around it stay in place.
+  if(expr.id() == ID_side_effect)
+  {
+    reads_bound = true;
     return expr;
   }
 
