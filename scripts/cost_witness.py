@@ -52,6 +52,15 @@ the witness value. Such an execution is real, so "confirmed" is sound;
 "not confirmed" can also mean that the trace does not determine the inputs,
 e.g. for input calls in accelerated loops.
 
+With --accelerate-fallback, a query that times out does not end the
+search: the size is searched again with a smaller accelerated program,
+first without the quantified accelerators of inner loops that the enclosing
+loop's accelerators do not use (goto-instrument
+--accelerate-drop-unused-inner), then also with --unwind 2. The larger
+sizes keep the last level. Each level under-approximates the previous one,
+so the maxima remain lower bounds; the best value found at a level that
+timed out is kept.
+
 Usage:
   scripts/cost_witness.py [options] program.c
 
@@ -116,12 +125,32 @@ class ToolError(Exception):
     pass
 
 
+class PartialTimeout(Exception):
+    """A query of the search for a size timed out; best and trace are the
+    best value found before (0 and None if there is none)."""
+    def __init__(self, best, trace):
+        super().__init__()
+        self.best = best
+        self.trace = trace
+
+
+# The levels of --accelerate-fallback: extra goto-instrument --accelerate
+# options, and the unwinding bound (None: --unwind or the default).
+FALLBACK_LEVELS = [
+    ([], None),
+    (["--accelerate-drop-unused-inner"], None),
+    (["--accelerate-drop-unused-inner"], 2),
+]
+
+
 class Driver:
     def __init__(self, args):
         self.args = args
         self.symbol = counter_symbol(args.counter)
         self.queries = 0
         self.slowest_query = 0.0
+        self.level = 0
+        self.disabled = 0
 
         def tool(name):
             explicit = getattr(args, name.replace("-", "_"))
@@ -198,6 +227,7 @@ class Driver:
             sys.exit("goto-instrument --inline failed:\n" + result.stdout)
         result = self.run([self.goto_instrument, "--accelerate"] +
                           accelerate_options(self.args) +
+                          FALLBACK_LEVELS[self.level][0] +
                           [inlined_gb, target_gb])
         if result.returncode != 0:
             raise ToolError("goto-instrument --accelerate failed:\n" +
@@ -205,6 +235,9 @@ class Driver:
         self.accelerators = sum(
             int(line.split()[1]) for line in result.stdout.splitlines()
             if line.startswith("Added ") and "accelerator" in line)
+        self.disabled = sum(
+            int(line.split()[1]) for line in result.stdout.splitlines()
+            if line.startswith("Disabled ") and "accelerator" in line)
 
     def cbmc_json(self, gb, unwind, extra, timeout=None):
         command = [self.cbmc, gb, "--json-ui", "--no-standard-checks",
@@ -272,13 +305,16 @@ class Driver:
             return value, result["trace"]
         return None
 
-    def maximise(self, gb, query_gb, unwind):
-        """Exponential then binary search for the maximal counter value."""
-        best, trace = 0, None
+    def maximise(self, gb, query_gb, unwind, best=0, trace=None):
+        """Exponential then binary search for the maximal counter value,
+        starting from a known lower bound best (with its trace)."""
         upper = None
-        bound = 0
+        bound = best
         while True:
-            found = self.query(gb, query_gb, unwind, bound)
+            try:
+                found = self.query(gb, query_gb, unwind, bound)
+            except QueryTimeout:
+                raise PartialTimeout(best, trace)
             if found is None:
                 upper = bound
             else:
@@ -308,7 +344,7 @@ class Driver:
             # The accelerated program also contains all original paths, so
             # unwinding assertions cannot hold below the original bound:
             # completeness is not checked, the maxima are lower bounds.
-            unwind = self.args.unwind or 3
+            unwind = self.accelerated_unwind()
             complete = False
         else:
             unwind = self.args.unwind or size + 2
@@ -319,7 +355,24 @@ class Driver:
                 unwind *= 2
                 complete = self.is_complete(query_gb, unwind)
 
-        value, trace = self.maximise(gb, query_gb, unwind)
+        best, trace = 0, None
+        while True:
+            try:
+                value, trace = self.maximise(gb, query_gb, unwind, best,
+                                             trace)
+                break
+            except PartialTimeout as timeout:
+                if not self.args.accelerate_fallback or \
+                        self.level + 1 == len(FALLBACK_LEVELS):
+                    raise QueryTimeout()
+                best, trace = timeout.best, timeout.trace
+                self.level += 1
+                if self.level == 1:
+                    # Skip the level if it disables nothing.
+                    self.instrument(gb, query_gb, best)
+                    if self.disabled == 0:
+                        self.level += 1
+                unwind = self.accelerated_unwind()
         result = {
             "size": size,
             "max": value,
@@ -332,12 +385,20 @@ class Driver:
         }
         if self.args.accelerate:
             result["accelerators"] = self.accelerators
+            result["fallback_level"] = self.level
             result["quantifiers_ignored"] = self.quantifiers_ignored
             result["quantifier_free"] = \
                 "--accelerate-quantifier-free" in accelerate_options(self.args)
         if self.args.replay and trace is not None:
             result["replay"] = self.replay(gb, workdir, size, value, trace)
         return result
+
+    def accelerated_unwind(self):
+        """The unwinding bound for accelerated programs at the current
+        fallback level."""
+        unwind = self.args.unwind or 3
+        level_unwind = FALLBACK_LEVELS[self.level][1]
+        return unwind if level_unwind is None else min(unwind, level_unwind)
 
     def replay(self, gb, workdir, size, value, trace):
         """Search the un-accelerated program for an execution in which the
@@ -596,6 +657,10 @@ def main():
     parser.add_argument("--accelerate-option", action="append", default=[],
                         help="extra goto-instrument --accelerate option, "
                         "e.g. --z3 (may be repeated)")
+    parser.add_argument("--accelerate-fallback", action="store_true",
+                        help="with --accelerate, search a size again with "
+                        "a smaller accelerated program when a query times "
+                        "out (see above)")
     parser.add_argument("--allow-ignored-quantifiers", action="store_true",
                         help="with --accelerate and without "
                         "--cbmc-option=--z3, also insert accelerators with "
