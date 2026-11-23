@@ -31,7 +31,8 @@ public:
     goto_modelt &_goto_model,
     message_handlert &message_handler,
     bool _use_z3,
-    guard_managert &guard_manager)
+    guard_managert &guard_manager,
+    bool _quantifier_free = false)
     : message_handler(message_handler),
       program(_program),
       goto_functions(_goto_model.goto_functions),
@@ -39,7 +40,8 @@ public:
       guard_manager(guard_manager),
       ns(_goto_model.symbol_table),
       utils(symbol_table, message_handler, goto_functions),
-      use_z3(_use_z3)
+      use_z3(_use_z3),
+      quantifier_free(_quantifier_free)
   {
     natural_loops(program);
   }
@@ -87,6 +89,7 @@ protected:
   void set_dirty_vars(path_acceleratort &accelerator);
   void add_dirty_checks();
   bool is_underapproximate(path_acceleratort &accelerator);
+  static bool has_quantifier(const path_acceleratort &accelerator);
 
   void make_overflow_loc(
     goto_programt::targett loop_header,
@@ -127,12 +130,22 @@ protected:
   expr_mapt dirty_vars_map;
 
   bool use_z3;
+  /// Only insert accelerators without quantifiers, for back-ends that do not
+  /// support quantifiers.
+  bool quantifier_free;
 };
 
+/// Add accelerators for the innermost loops of all functions.
+/// \param quantifier_free: only insert accelerators that contain no
+///   quantifiers. Accelerators for paths with non-monotone conditions or with
+///   array writes constrain the iterations by quantified assumptions, which
+///   cbmc's SAT back-end does not support: it ignores them, which makes the
+///   accelerated program an over-approximation.
 void accelerate_functions(
   goto_modelt &,
   message_handlert &message_handler,
   bool use_z3,
-  guard_managert &guard_manager);
+  guard_managert &guard_manager,
+  bool quantifier_free = false);
 
 #endif // CPROVER_GOTO_INSTRUMENT_ACCELERATE_ACCELERATE_H
