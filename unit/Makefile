@@ -60,6 +60,7 @@ SRC += analyses/ai/ai.cpp \
        bound-analysis/goto_to_its.cpp \
        bound-analysis/its.cpp \
        bound-analysis/its_export.cpp \
+       bound-analysis/its_solver.cpp \
        bound-analysis/local_bounds.cpp \
        bound-analysis/paper_examples.cpp \
        bound-analysis/reset_graph.cpp \

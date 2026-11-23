@@ -2,4 +2,5 @@ analyses
 bound-analysis
 goto-programs
 langapi
+solvers
 util

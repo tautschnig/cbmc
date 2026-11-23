@@ -7,6 +7,7 @@ SRC = bound_algorithm.cpp \
       goto_to_its.cpp \
       its.cpp \
       its_export.cpp \
+      its_solver.cpp \
       local_bounds.cpp \
       reset_graph.cpp \
       # Empty last line
