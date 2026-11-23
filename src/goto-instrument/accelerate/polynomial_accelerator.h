@@ -63,6 +63,13 @@ public:
 
   bool accelerate(patht &loop, path_acceleratort &accelerator);
 
+  /// Accelerate as before per-iteration nondet values and reads of written
+  /// arrays were supported: each nondet value is chosen once for all
+  /// iterations, and paths whose assignments read an array that the path
+  /// writes are not accelerated. This gives fewer and smaller quantified
+  /// accelerators.
+  bool legacy_arrays = false;
+
   bool fit_polynomial(
     goto_programt::instructionst &loop_body,
     exprt &target,

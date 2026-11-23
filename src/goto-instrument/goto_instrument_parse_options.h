@@ -96,6 +96,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(show-natural-loops)(show-lexical-loops)(accelerate)(havoc-loops)" \
   "(accelerate-quantifier-free)" \
   "(accelerate-drop-unused-inner)" \
+  "(accelerate-legacy-arrays)" \
   "(verbosity):(version)(xml-ui)(json-ui)" \
   "(accelerate)(constant-propagator)" \
   "(k-induction):(step-case)(base-case)" \

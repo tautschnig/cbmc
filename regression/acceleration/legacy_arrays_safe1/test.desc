@@ -1,0 +1,15 @@
+CORE smt-backend
+main.c
+--accelerate-legacy-arrays --unwind 5 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^\[.*assertion\.1\] .* only unwound iterations: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Added .* accelerator
+--
+With --accelerate-legacy-arrays (passed to goto-instrument by accelerate.sh),
+paths whose assignments read an array that they write are not accelerated,
+as before such reads were supported: the shift loop of insertion sort (see
+array_shift1, where it is accelerated and j == -1 is reachable) gets no
+accelerator, so only the five unwound iterations remain.

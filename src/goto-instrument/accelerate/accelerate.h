@@ -38,7 +38,8 @@ public:
     bool _use_z3,
     guard_managert &guard_manager,
     bool _quantifier_free = false,
-    bool _drop_unused_inner = false)
+    bool _drop_unused_inner = false,
+    bool _legacy_arrays = false)
     : message_handler(message_handler),
       program(_program),
       goto_functions(_goto_model.goto_functions),
@@ -48,7 +49,8 @@ public:
       utils(symbol_table, message_handler, goto_functions),
       use_z3(_use_z3),
       quantifier_free(_quantifier_free),
-      drop_unused_inner(_drop_unused_inner)
+      drop_unused_inner(_drop_unused_inner),
+      legacy_arrays(_legacy_arrays)
   {
     natural_loops = std::make_unique<natural_loops_mutablet>(program);
   }
@@ -218,6 +220,8 @@ protected:
   /// Disable the quantified accelerators of inner loops whose summaries no
   /// accelerator of the enclosing loop goes through, see accelerate_loop.
   bool drop_unused_inner;
+  /// See polynomial_acceleratort::legacy_arrays.
+  bool legacy_arrays;
 };
 
 /// Add accelerators for the innermost loops of all functions.
@@ -230,12 +234,14 @@ protected:
 ///   loops whose summaries no accelerator of the enclosing loop goes
 ///   through. They are copied into every unwinding of the enclosing loop,
 ///   where they only shorten ordinary iterations.
+/// \param legacy_arrays: see polynomial_acceleratort::legacy_arrays
 void accelerate_functions(
   goto_modelt &,
   message_handlert &message_handler,
   bool use_z3,
   guard_managert &guard_manager,
   bool quantifier_free = false,
-  bool drop_unused_inner = false);
+  bool drop_unused_inner = false,
+  bool legacy_arrays = false);
 
 #endif // CPROVER_GOTO_INSTRUMENT_ACCELERATE_ACCELERATE_H

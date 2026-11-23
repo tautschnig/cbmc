@@ -214,6 +214,7 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
     loop_header,
     accelerate_limit,
     guard_manager);
+  acceleration.set_legacy_arrays(legacy_arrays);
 #else
   disjunctive_polynomial_accelerationt
     acceleration(symbol_table, goto_functions, program, loop, loop_header);
@@ -921,7 +922,8 @@ void accelerate_functions(
   bool use_z3,
   guard_managert &guard_manager,
   bool quantifier_free,
-  bool drop_unused_inner)
+  bool drop_unused_inner,
+  bool legacy_arrays)
 {
   for(auto &gf_entry : goto_model.goto_functions.function_map)
   {
@@ -933,7 +935,8 @@ void accelerate_functions(
       use_z3,
       guard_manager,
       quantifier_free,
-      drop_unused_inner);
+      drop_unused_inner,
+      legacy_arrays);
 
     int num_accelerated=accelerate.accelerate_loops();
 

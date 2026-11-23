@@ -77,6 +77,41 @@ static bool reads_nondet_aggregate(const patht &path)
   return false;
 }
 
+/// \return true if an assignment on \p path reads an array that \p path
+///   writes an element of
+static bool reads_written_array_in_assignment(const patht &path)
+{
+  std::set<irep_idt> written;
+  for(const path_nodet &node : path)
+  {
+    if(node.loc->is_assign() && node.loc->assign_lhs().id() == ID_index)
+    {
+      const exprt &array = to_index_expr(node.loc->assign_lhs()).array();
+      if(array.id() == ID_symbol)
+        written.insert(to_symbol_expr(array).identifier());
+    }
+  }
+
+  for(const path_nodet &node : path)
+  {
+    if(!node.loc->is_assign())
+      continue;
+    for(auto it = node.loc->assign_rhs().depth_cbegin();
+        it != node.loc->assign_rhs().depth_cend();
+        ++it)
+    {
+      if(
+        it->id() == ID_index && to_index_expr(*it).array().id() == ID_symbol &&
+        written.count(to_symbol_expr(to_index_expr(*it).array()).identifier()))
+      {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 /// \return true if \p path assigns an array element
 static bool writes_array(const patht &path)
 {
@@ -393,6 +428,8 @@ bool polynomial_acceleratort::accelerate(
 
   // Reads of arrays that the path also writes, see check_array_reads.
   std::map<exprt, exprt> write_indices;
+  if(legacy_arrays && reads_written_array_in_assignment(loop))
+    return false;
   bool reads_written_values = false;
   if(!utils.check_array_reads(
        loop, polynomials, nonrecursive, write_indices, reads_written_values))
@@ -517,7 +554,7 @@ bool polynomial_acceleratort::accelerate(
   // relates the values of different iterations (e.g. a[i - 1] <= a[i] for a
   // sorted input), so the values stay the same for all iterations.
   const replace_mapt per_iteration =
-    reads_written_values
+    reads_written_values || legacy_arrays
       ? replace_mapt{}
       : per_iteration_values(loop, nondet_values, polynomials, fixed);
 
