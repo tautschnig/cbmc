@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.6\] .* Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[assertion\.[1-5]\] .*: FAILURE$
+--
+Twin of nondet-call-evaluated-once: the calls in a comprehension stay
+independent of each other.

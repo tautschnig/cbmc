@@ -188,7 +188,40 @@ bool python_convertert::binop_operand_type_error(
 
 exprt python_convertert::convert_bin_op(const jsont &expr)
 {
+  // An operand is evaluated once (PLR 6.16), but the lowerings of several
+  // operators (%, //, **, the bitwise ones) use an operand more than once.
+  // A nondet in it would be a fresh value at each use (`nondet_int() % 10`
+  // could be 18), so such an operand is bound to a temporary first.
+  auto bind_nondet = [&](exprt &e)
+  {
+    if(
+      e.is_nil() || e.id() == ID_symbol ||
+      !has_subexpr(
+        e,
+        [](const exprt &n)
+        {
+          return n.id() == ID_side_effect &&
+                 to_side_effect_expr(n).get_statement() == ID_nondet;
+        }))
+      return;
+    static unsigned ctr = 0;
+    const std::string nm = "__binop_operand_" + std::to_string(ctr++);
+    const irep_idt tid{qualify_name(nm)};
+    if(symbol_table.lookup(tid) == nullptr)
+    {
+      symbolt ts{tid, e.type(), "python"};
+      ts.base_name = nm;
+      ts.is_lvalue = true;
+      ts.is_state_var = true;
+      ts.is_static_lifetime = current_function.empty();
+      symbol_table.add(ts);
+    }
+    const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{t, e});
+    e = t;
+  };
   exprt left = convert_expression(json_member(expr, "left"));
+  bind_nondet(left);
   // PLR §6.16 evaluation order: operands are evaluated left-to-right. If the
   // LEFT operand is a side-effecting call AND the RIGHT operand is a READ
   // (Name / Attribute / Subscript) whose value the call could mutate,
@@ -267,6 +300,7 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
     }
   }
   exprt right = convert_expression(json_member(expr, "right"));
+  bind_nondet(right);
   // Instances held by reference dispatch their arithmetic dunders on the
   // objects they point to (see the compare analogue in convert_compare).
   if(left.is_not_nil() && is_instance_pointer(left.type()))

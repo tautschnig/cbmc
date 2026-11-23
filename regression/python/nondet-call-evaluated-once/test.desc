@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The lowering of % (and //, max, min, divmod) repeats its operand; a nondet
+there was a fresh value at each copy, so `nondet_int() % 10` could be 18 (a
+spurious failure). The call's value is now bound to a temporary.

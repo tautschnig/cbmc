@@ -1220,7 +1220,37 @@ exprt python_convertert::convert_call(const jsont &expr)
   // assume family, __cbmc_re_* regex hooks). Extracted to
   // python_converter_call_nondet.cpp for clarity.
   if(auto r = try_nondet_call(expr, func_name, args))
+  {
+    // A call is evaluated once: its value is bound to a temporary, so that
+    // lowerings that use an operand more than once (`nondet_int() % 10`,
+    // max(nondet_int(), 2), divmod, ...) see one value, not a fresh nondet
+    // per use.
+    if(
+      r->id() == ID_side_effect &&
+      to_side_effect_expr(*r).get_statement() == ID_nondet &&
+      (r->type().id() == ID_signedbv || r->type().id() == ID_floatbv ||
+       r->type().id() == ID_bool))
+    {
+      static unsigned ctr = 0;
+      const std::string nm = "__nondet_value_" + std::to_string(ctr++);
+      const irep_idt tid{qualify_name(nm)};
+      if(symbol_table.lookup(tid) == nullptr)
+      {
+        symbolt ts{tid, r->type(), "python"};
+        ts.base_name = nm;
+        ts.is_lvalue = true;
+        ts.is_state_var = true;
+        ts.is_static_lifetime = current_function.empty();
+        symbol_table.add(ts);
+      }
+      const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+      code_frontend_assignt set{t, *r};
+      set.add_source_location() = get_location(expr);
+      pending_checks.push_back(std::move(set));
+      return t;
+    }
     return std::move(*r);
+  }
   // PLR §22.7.1: typing.NewType-defined callable aliases.
   // 'X = NewType(...); X(arg)' is the identity: X(arg) == arg.
   if(
