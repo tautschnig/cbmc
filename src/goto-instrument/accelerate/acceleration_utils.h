@@ -93,7 +93,8 @@ public:
     std::map<exprt, polynomialt> polynomials,
     patht &body,
     exprt &guard,
-    guard_managert &guard_manager);
+    guard_managert &guard_manager,
+    bool allow_differences = true);
 
   typedef std::pair<exprt, exprt> expr_pairt;
   typedef std::vector<expr_pairt> expr_pairst;

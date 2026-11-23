@@ -375,7 +375,8 @@ bool acceleration_utilst::do_assumptions(
   std::map<exprt, polynomialt> polynomials,
   patht &path,
   exprt &guard,
-  guard_managert &guard_manager)
+  guard_managert &guard_manager,
+  bool allow_differences)
 {
   // We want to check that if an assumption fails, the next iteration can't be
   // feasible again.  To do this we check the following program for safety:
@@ -401,6 +402,7 @@ bool acceleration_utilst::do_assumptions(
   // assume(no overflows in above program)
   // assert(!precondition);
 
+  const std::map<exprt, polynomialt> original_polynomials = polynomials;
   exprt condition=precondition(path);
   scratch_programt program(symbol_table, message_handler, guard_manager);
 
@@ -434,11 +436,34 @@ bool acceleration_utilst::do_assumptions(
     loop_counter,
     side_effect_expr_nondett(loop_counter.type(), source_locationt()));
 
+  // If all polynomials have degree 1 in loop_counter, first check
+  // monotonicity for an arbitrary state, from which an iteration adds the
+  // difference between consecutive values of each polynomial. This is a
+  // stronger property, but it avoids that the SAT solver has to relate the
+  // values of polynomials such as m * k and m * (k + 1), which it cannot do
+  // for wide multiplications in reasonable time. If this check fails, fall
+  // back to the check for the states that the polynomials describe.
+  std::map<exprt, exprt> differences;
+  for(const auto &p : polynomials)
+  {
+    if(auto difference = iteration_difference(p.second))
+      differences.emplace(p.first, *difference);
+  }
+  const bool use_differences =
+    allow_differences && differences.size() == polynomials.size();
+
   for(std::map<exprt, polynomialt>::iterator p_it=polynomials.begin();
       p_it!=polynomials.end();
       ++p_it)
   {
-    program.assign(p_it->first, p_it->second.to_expr());
+    if(use_differences)
+    {
+      program.assign(
+        p_it->first,
+        side_effect_expr_nondett(p_it->first.type(), source_locationt()));
+    }
+    else
+      program.assign(p_it->first, p_it->second.to_expr());
   }
 
   program.assume(condition);
@@ -450,7 +475,17 @@ bool acceleration_utilst::do_assumptions(
       p_it!=polynomials.end();
       ++p_it)
   {
-    program.assign(p_it->first, p_it->second.to_expr());
+    if(use_differences)
+    {
+      program.assign(
+        p_it->first,
+        plus_exprt{
+          p_it->first,
+          typecast_exprt::conditional_cast(
+            differences.at(p_it->first), p_it->first.type())});
+    }
+    else
+      program.assign(p_it->first, p_it->second.to_expr());
   }
 
   ensure_no_overflows(program);
@@ -465,26 +500,34 @@ bool acceleration_utilst::do_assumptions(
   program.output(ns, irep_idt(), std::cout);
 #endif
 
+  bool is_monotone;
+
   try
   {
-    if(program.check_sat(guard_manager))
-    {
-  #ifdef DEBUG
-      std::cout << "Path is not monotone\n";
-  #endif
-
-      return false;
-    }
+    is_monotone = !program.check_sat(guard_manager);
   }
   catch(const std::string &s)
   {
     std::cout << "Error in monotonicity SAT check: " << s << '\n';
-     return false;
+    is_monotone = false;
   }
   catch(const char *s)
   {
     std::cout << "Error in monotonicity SAT check: " << s << '\n';
-     return false;
+    is_monotone = false;
+  }
+
+  if(!is_monotone)
+  {
+#ifdef DEBUG
+    std::cout << "Path is not monotone\n";
+#endif
+
+    if(use_differences)
+      return do_assumptions(
+        original_polynomials, path, guard, guard_manager, false);
+
+    return false;
   }
 
 #ifdef DEBUG
