@@ -1637,9 +1637,23 @@ so this needs the Go front-end to emit the same hooks).
    (a) Function pointers in protected arrays and lists: all three pools
        keep the jobs' functions there. After a havoc, the call through
        the pointer fails. This needs invariants of the array's elements
-       (item 7, now next): "each element in the queue holds a function
-       that the program adds", or a sound typed treatment of function
-       pointers in memory that other threads write.
+       (item 7): "each element in the queue holds a function that the
+       program adds". Done for arrays (`b84b8b998f`): candidates of the
+       elements' function-pointer fields between a head and a head plus
+       a count, or a head and a tail (around a size), universal through
+       an arbitrary element (a witness) that the havoc at Lock chooses
+       and assumes them for and the release asserts them for; a thread's
+       read assumes them at its index (if no thread writes the array).
+       The queues needed candidates of their own too: tail == head +
+       count around the size, a flag that keeps the comparison it is
+       assigned (queueEmpty = (queueHead == queueTail)), and the
+       protection of a field that main alone accesses under the mutex
+       (the tail). Now threadpool has 4 failures (656 s, 4.0 GB): the
+       real bug, `started` (2) and the counter; zstd's pool 1 (1,153 s,
+       7.6 GB): the counter. SV-COMP's thread tasks: the same formulas;
+       21 proved in this run, as 08_rand_cas and 25_stack_longer-2 took
+       117 s and 104 s (the limit is 120 s; 92 s and 98 s before, solver
+       variance). Lists (C-Thread-Pool) are (b).
    (b) Objects handed over through protected pointers (item 3's second
        form): C-Thread-Pool's jobs, libuv's work items (an intrusive
        queue under a global mutex), Redis's background jobs (lists).
@@ -1662,9 +1676,10 @@ so this needs the Go front-end to emit the same hooks).
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.
-7. Next (item 6's (a)): array invariants (quantified), designed anew:
-   first those of the elements of a protected array (a queue's jobs and
-   their function pointers); goto-synthesizer
+7. Array invariants (quantified), designed anew: those of the elements
+   of a protected array (a queue's jobs and their function pointers) are
+   done (item 6's (a)); next those of the threads' own arrays (stack-1,
+   queue_ok); goto-synthesizer
    is a baseline to compare with and a source of tests, not a basis;
    H2's contracts checked by DFCC (several functions per run, or a run
    per function); H3.
