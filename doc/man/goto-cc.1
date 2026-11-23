@@ -111,7 +111,10 @@ When \fBgoto\-cc\fR links against such a library, given as an input file or
 found via \fB\-l\fR, it does not copy the library's GOTO program into the
 output. Instead, the output records the library's path relative to the output's
 directory and its absolute path, after resolving symbolic links, much like the
-dynamic linker's \fBDT_NEEDED\fR entries.
+dynamic linker's \fBDT_NEEDED\fR entries. As with \fBld\fR(1), \fB\-l\fIname\fR
+prefers \fBlib\fIname\fB.so\fR over \fBlib\fIname\fB.a\fR in the same
+directory unless \fB\-static\fR is given; a \fBlib\fIname\fB.so\fR without a
+GOTO program does not take precedence over an archive.
 .PP
 The analysis tools load the recorded libraries, and the libraries those record,
 breadth first, and link their GOTO programs into the program; definitions in

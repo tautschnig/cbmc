@@ -139,7 +139,9 @@ relative to the directory of the output and its absolute path, both after
 resolving symbolic links. A shared library is a goto binary that is an ELF
 shared object (as `goto-gcc -shared` builds), or whose file name ends in
 `.so`, `.so.<version>` or `.dylib` (as `goto-cc -shared -o libfoo.so`
-builds).
+builds). As with `ld`, `-lfoo` picks `libfoo.so` over `libfoo.a` in the
+same directory, unless `-static` is given; a `libfoo.so` without a goto
+program does not take precedence over an archive with goto programs.
 
 For example,
 

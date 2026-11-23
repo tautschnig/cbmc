@@ -308,46 +308,54 @@ bool compilet::add_files_from_archive(
   return false;
 }
 
-/// tries to find a library object file that matches the given library name.
+/// Tries to find a library that matches the given library name, searching
+/// the library paths in order. As with the GNU linker, a shared library
+/// (`lib<name>.so`) takes precedence over an archive (`lib<name>.a`) in the
+/// same directory unless \ref static_linking is set. Unlike the GNU linker,
+/// an archive is preferred over a shared library without a goto program.
 /// \par parameters: library name
 /// \return true if found, false otherwise
 bool compilet::find_library(const std::string &name)
 {
-  std::string library_file_name;
-
   for(const auto &library_path : library_paths)
   {
-    library_file_name =
+    const std::string shared_library_file_name =
+      std::filesystem::path(library_path).append("lib" + name + ".so").string();
+    const file_typet shared_library_type =
+      static_linking
+        ? file_typet::FAILED_TO_OPEN_FILE
+        : detect_file_type(shared_library_file_name, log.get_message_handler());
+
+    if(
+      shared_library_type == file_typet::GOTO_SHARED_LIBRARY ||
+      shared_library_type == file_typet::GOTO_BINARY)
+    {
+      return !add_input_file(shared_library_file_name);
+    }
+
+    const std::string archive_file_name =
       std::filesystem::path(library_path).append("lib" + name + ".a").string();
 
-    std::ifstream in(library_file_name);
+    std::ifstream in(archive_file_name);
 
     if(in.is_open())
-      return !add_input_file(library_file_name);
-    else
+      return !add_input_file(archive_file_name);
+
+    switch(shared_library_type)
     {
-      library_file_name = std::filesystem::path(library_path)
-                            .append("lib" + name + ".so")
-                            .string();
+    case file_typet::ELF_OBJECT:
+      log.warning() << "Warning: Cannot read ELF library "
+                    << shared_library_file_name << messaget::eom;
+      return warning_is_fatal;
 
-      switch(detect_file_type(library_file_name, log.get_message_handler()))
-      {
-      case file_typet::GOTO_BINARY:
-      case file_typet::GOTO_SHARED_LIBRARY:
-        return !add_input_file(library_file_name);
-
-      case file_typet::ELF_OBJECT:
-        log.warning() << "Warning: Cannot read ELF library "
-                      << library_file_name << messaget::eom;
-        return warning_is_fatal;
-
-      case file_typet::THIN_ARCHIVE:
-      case file_typet::NORMAL_ARCHIVE:
-      case file_typet::SOURCE_FILE:
-      case file_typet::FAILED_TO_OPEN_FILE:
-      case file_typet::UNKNOWN:
-        break;
-      }
+    case file_typet::GOTO_SHARED_LIBRARY:
+    case file_typet::GOTO_BINARY:
+    case file_typet::THIN_ARCHIVE:
+    case file_typet::NORMAL_ARCHIVE:
+    case file_typet::SOURCE_FILE:
+    case file_typet::FAILED_TO_OPEN_FILE:
+    case file_typet::UNKNOWN:
+      break;
     }
   }
 

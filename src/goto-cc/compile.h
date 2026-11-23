@@ -58,6 +58,10 @@ public:
   /// libraries they record, into the output.
   bool embed_shared_libraries;
 
+  /// Search only for archives, not for shared libraries, when resolving
+  /// \ref libraries (as with `gcc -static`).
+  bool static_linking = false;
+
   std::string object_file_extension;
   std::string output_file_executable;
 
