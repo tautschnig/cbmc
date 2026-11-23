@@ -104,7 +104,10 @@ int ld_modet::doit()
     compiler.libraries = cmdline.get_values('l');
 
   if(cmdline.isset("static"))
+  {
     compiler.libraries.push_back("c");
+    compiler.static_linking = true;
+  }
 
   if(cmdline.isset('o'))
   {
