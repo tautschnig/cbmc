@@ -138,6 +138,12 @@ bool polynomial_acceleratort::accelerate(
       {
         polynomials.insert(std::make_pair(target, poly));
       }
+      else
+      {
+        // Without a closed form, the accelerator would leave the target
+        // unchanged.
+        accelerator.dirty_vars.insert(target);
+      }
     }
     else
     {
@@ -674,6 +680,7 @@ bool polynomial_acceleratort::check_inductive(
   // Checking that our polynomial is inductive with respect to the loop body is
   // equivalent to checking safety of the following program:
   //
+  // stash the variables and then forget their values;
   // assume (target1==polynomial1);
   // assume (target2==polynomial2)
   // ...
@@ -688,6 +695,18 @@ bool polynomial_acceleratort::check_inductive(
 
   stash_polynomials(program, polynomials, substitution, body);
 
+  // The induction hypothesis must describe an arbitrary state after
+  // loop_counter iterations. Without forgetting the current values, which the
+  // stash has just copied, the assumptions below would force loop_counter to
+  // zero for most polynomials, and only the first iteration would be checked.
+  expr_sett modified;
+  utils.find_modified(body, modified);
+  for(const exprt &var : modified)
+  {
+    if(var.id() == ID_symbol && var != loop_counter)
+      program.assign(var, side_effect_expr_nondett(var.type(), {}));
+  }
+
   for(std::map<exprt, polynomialt>::iterator it=polynomials.begin();
       it!=polynomials.end();
       ++it)
@@ -695,7 +714,26 @@ bool polynomial_acceleratort::check_inductive(
     const equal_exprt holds(it->first, it->second.to_expr());
     program.add(goto_programt::make_assumption(holds));
 
-    polynomials_hold.push_back(holds);
+    // For a polynomial of degree 1 in loop_counter, check that the iteration
+    // adds the difference between consecutive values of the polynomial, which
+    // does not depend on loop_counter. Checking the polynomial at
+    // loop_counter + 1 instead would require the SAT solver to prove
+    // identities such as m * (k + 1) == m * k + m, which it cannot do for
+    // wide multiplications in reasonable time.
+    if(auto difference = utils.iteration_difference(it->second))
+    {
+      const symbol_exprt before =
+        utils.fresh_symbol("polynomial::before", it->first.type())
+          .symbol_expr();
+      program.assign(before, it->first);
+      polynomials_hold.push_back(equal_exprt{
+        it->first,
+        plus_exprt{
+          before,
+          typecast_exprt::conditional_cast(*difference, it->first.type())}});
+    }
+    else
+      polynomials_hold.push_back(holds);
   }
 
   program.append(body);

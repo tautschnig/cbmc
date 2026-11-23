@@ -1,0 +1,15 @@
+CORE
+main.c
+--no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^Added [0-9]+ accelerator
+--
+The closed form of s is quadratic in the number of iterations, so the path
+must not be accelerated. The inductiveness check of fitted closed forms used to
+check only the first iteration, which accepted s = s0 + i0 * n because the
+cone of influence of s omits the update of i, and a target whose closed form
+failed the check kept its value in the accelerator. The assertion then
+spuriously failed.

@@ -326,6 +326,51 @@ void acceleration_utilst::push_nondet(exprt &expr)
   }
 }
 
+std::optional<exprt>
+acceleration_utilst::iteration_difference(const polynomialt &polynomial)
+{
+  // Compute in the type that polynomialt::to_expr uses for the whole
+  // polynomial, which may be wider than the types of the variables that
+  // remain in the difference.
+  std::optional<typet> type;
+  for(const monomialt &monomial : polynomial.monomials)
+  {
+    for(const monomialt::termt &term : monomial.terms)
+      type =
+        type.has_value() ? join_types(*type, term.var.type()) : term.var.type();
+  }
+
+  if(!type.has_value())
+    return from_integer(0, unsigned_poly_type());
+
+  exprt difference = from_integer(0, *type);
+
+  for(const monomialt &monomial : polynomial.monomials)
+  {
+    exprt product = from_integer(monomial.coeff, *type);
+    bool has_counter = false;
+
+    for(const monomialt::termt &term : monomial.terms)
+    {
+      if(term.var == loop_counter)
+      {
+        if(term.exp != 1)
+          return {};
+        has_counter = true;
+        continue;
+      }
+
+      for(unsigned int i = 0; i < term.exp; ++i)
+        product = mult_exprt{product, typecast_exprt{term.var, *type}};
+    }
+
+    if(has_counter)
+      difference = plus_exprt{difference, product};
+  }
+
+  return difference;
+}
+
 bool acceleration_utilst::do_assumptions(
   std::map<exprt, polynomialt> polynomials,
   patht &path,
