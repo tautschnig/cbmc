@@ -250,6 +250,9 @@ private:
   std::map<unsigned, instruction_effectst> effects_cache;
   /// Names of ITS variables in use
   std::set<std::string> used_names;
+  /// The tracked variables whose value may reach a condition of the
+  /// function (an over-approximation of the variables that slicing keeps)
+  std::set<its_vart> relevant;
   /// Tracked parameters, variables with static lifetime, and locations
   /// reached from them
   std::vector<its_vart> inputs;
@@ -272,6 +275,9 @@ private:
   void collect_variables();
   void collect_locations();
   std::string unique_name(const std::string &base);
+  /// The tracked variables occurring in \p expr
+  std::set<its_vart> tracked_variables_in(const exprt &expr) const;
+  void compute_relevant();
   /// Whether the write \p write may only modify \p v by violating the
   /// strict-aliasing rule (C11 6.5p7)
   bool
@@ -708,6 +714,73 @@ void goto_to_its_convertert::collect_variables()
       info.entry_value_of = v;
       its.add_variable(info);
     }
+  }
+}
+
+std::set<its_vart>
+goto_to_its_convertert::tracked_variables_in(const exprt &expr) const
+{
+  std::set<its_vart> result;
+  expr.visit_pre(
+    [this, &result](const exprt &e)
+    {
+      if(e.id() == ID_symbol)
+      {
+        auto it = tracked.find(to_symbol_expr(e).get_identifier());
+        if(it != tracked.end())
+          result.insert(it->second);
+      }
+      else if(
+        options.track_memory &&
+        (e.id() == ID_member || e.id() == ID_index || e.id() == ID_dereference))
+      {
+        auto it = tracked_locations.find(its_normalise_lvalue(e, ns));
+        if(it != tracked_locations.end())
+          result.insert(it->second);
+      }
+    });
+  return result;
+}
+
+void goto_to_its_convertert::compute_relevant()
+{
+  // the values flowing into each tracked variable by assignments
+  std::map<its_vart, std::set<its_vart>> sources;
+  std::vector<its_vart> worklist;
+  auto mark = [this, &worklist](its_vart v)
+  {
+    if(relevant.insert(v).second)
+      worklist.push_back(v);
+  };
+  for(const auto &instruction : body.instructions)
+  {
+    if(
+      (instruction.is_goto() || instruction.is_assume()) &&
+      !instruction.condition().is_true())
+    {
+      for(const auto v : tracked_variables_in(instruction.condition()))
+        mark(v);
+    }
+    else if(instruction.is_assign())
+    {
+      const exprt &lhs = instruction.assign_lhs();
+      const auto target = tracked_variable(
+        lhs.id() == ID_symbol ? lhs : its_normalise_lvalue(lhs, ns));
+      if(target.has_value())
+      {
+        const auto vars = tracked_variables_in(instruction.assign_rhs());
+        sources[*target].insert(vars.begin(), vars.end());
+      }
+    }
+  }
+  while(!worklist.empty())
+  {
+    const its_vart v = worklist.back();
+    worklist.pop_back();
+    auto it = sources.find(v);
+    if(it != sources.end())
+      for(const auto w : it->second)
+        mark(w);
   }
 }
 
@@ -2344,6 +2417,26 @@ void goto_to_its_convertert::execute_assign(
   const exprt lvalue =
     lhs.id() == ID_symbol ? lhs : its_normalise_lvalue(lhs, ns);
   const auto target = tracked_variable(lvalue);
+  if(target.has_value() && options.slice && relevant.count(*target) == 0)
+  {
+    // the value cannot reach a condition, so it is not computed; slicing
+    // removes the variable
+    for(const auto &identifier : find_symbol_identifiers(lhs))
+      state.forget_reads_of(identifier);
+    if(!is_direct_lvalue(lhs))
+      state.memory_reads.clear();
+    havoc(
+      state,
+      *target,
+      make_reason(
+        its_reasont::kindt::UNSUPPORTED,
+        "value of " + its.variable_name(*target) +
+          ", which does not reach a condition",
+        state));
+    apply_effects(state, its_reasont::kindt::MEMORY_WRITE, *target);
+    dest.push_back(std::move(state));
+    return;
+  }
   if(target.has_value())
   {
     const value_casest cases = value(rhs, state);
@@ -2777,6 +2870,7 @@ itst goto_to_its_convertert::operator()()
   compute_cfg();
   check_reducible_and_find_loops();
   collect_variables();
+  compute_relevant();
 
   its_location_infot entry_info;
   entry_info.kind = its_location_infot::kindt::ENTRY;

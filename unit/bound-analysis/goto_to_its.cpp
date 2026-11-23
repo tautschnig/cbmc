@@ -738,3 +738,37 @@ int main() { return 0; }
   REQUIRE(
     its.statistics().control_exact_loops_with_optimistic_assumptions == 1);
 }
+
+TEST_CASE(
+  "ITS translation does not compute values that reach no condition",
+  "[core][bound-analysis][its]")
+{
+  // the value stored in *p is never tested, so its case split must not
+  // split the loop's transition
+  const char *code = R"(
+void f(unsigned *p, unsigned n, unsigned w)
+{
+  while(n > 0)
+  {
+    unsigned m = *p;
+    *p = m >= w ? m - w : 0;
+    n--;
+  }
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  REQUIRE(its.statistics().transitions == 3);
+  REQUIRE(its.statistics().exact_loops == 1);
+  REQUIRE(!contains(s, "*p"));
+
+  // without slicing, all values are computed
+  goto_to_its_optionst options;
+  options.slice = false;
+  const itst unsliced = translate(code, "f", options);
+  INFO(print(unsliced));
+  REQUIRE(unsliced.statistics().transitions == 4);
+}
