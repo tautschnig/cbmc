@@ -420,6 +420,12 @@ bool acceleration_utilst::do_assumptions(
   program.output(ns, irep_idt(), std::cout);
 #endif
 
+  // The query contains the path's arithmetic, including products of
+  // loop-invariant values in its overflow checks, which MiniSat may not
+  // solve in reasonable time (matmul). Giving up is sound: the path is
+  // then treated as not monotone and gets a quantified guard.
+  program.set_time_limit_seconds(10);
+
   try
   {
     if(program.check_sat(guard_manager))

@@ -22,6 +22,7 @@ Author: Matt Lewis
 #include <ansi-c/expr2c.h>
 
 #include "accelerator.h"
+#include "closed_form_solver.h"
 #include "cone_of_influence.h"
 #include "overflow_instrumenter.h"
 #include "scratch_program.h"
@@ -91,6 +92,13 @@ bool polynomial_acceleratort::accelerate(
     loop_counter=loop_sym.symbol_expr();
   }
 
+  // Exact closed forms for the variables with triangular polynomial updates;
+  // polynomials are fitted only for the others.
+  closed_form_solvert exact{ns, loop_counter};
+  exact.solve(loop);
+  expr_sett exact_targets;
+  std::map<exprt, expr_sett> fitted;
+
   for(expr_sett::iterator it=targets.begin();
       it!=targets.end();
       ++it)
@@ -130,6 +138,13 @@ bool polynomial_acceleratort::accelerate(
       continue;
     }
 
+    if(exact.has_closed_form(target) && exact.to_polynomial(target, poly))
+    {
+      polynomials.insert(std::make_pair(target, poly));
+      exact_targets.insert(target);
+      continue;
+    }
+
     if(fit_polynomial_sliced(sliced_assigns, target, influence, poly))
     {
       std::map<exprt, polynomialt> this_poly;
@@ -138,6 +153,12 @@ bool polynomial_acceleratort::accelerate(
       if(check_inductive(this_poly, assigns))
       {
         polynomials.insert(std::make_pair(target, poly));
+        fitted.insert(std::make_pair(target, influence));
+      }
+      else
+      {
+        // Leaving the target out would keep its value unchanged.
+        accelerator.dirty_vars.insert(target);
       }
     }
     else
@@ -147,6 +168,59 @@ bool polynomial_acceleratort::accelerate(
                 << expr2c(target, ns) << '\n';
 #endif
       accelerator.dirty_vars.insert(*it);
+    }
+  }
+
+  // check_inductive checks each fitted polynomial with the other variables
+  // fixed at their values before the iteration, which does not show that
+  // polynomials that depend on each other are inductive: it accepted
+  // s + i * n for `s += i; i++`. Check them together with the linear exact
+  // closed forms. Non-linear ones would make that check expensive, so a
+  // fitted polynomial that reads such a variable is not used.
+  if(!fitted.empty() && polynomials.size() > 1)
+  {
+    std::map<exprt, polynomialt> joint;
+    for(const auto &entry : polynomials)
+    {
+      const auto fitted_it = fitted.find(entry.first);
+      if(fitted_it == fitted.end())
+      {
+        if(!exact.is_nonlinear(entry.first))
+          joint.insert(entry);
+        continue;
+      }
+      bool reads_nonlinear = false;
+      for(const auto &read : fitted_it->second)
+      {
+        if(
+          exact_targets.find(read) != exact_targets.end() &&
+          exact.is_nonlinear(read))
+        {
+          reads_nonlinear = true;
+        }
+      }
+      if(reads_nonlinear)
+        accelerator.dirty_vars.insert(entry.first);
+      else
+        joint.insert(entry);
+    }
+
+    bool any_fitted = false;
+    for(const auto &entry : joint)
+      any_fitted |= fitted.find(entry.first) != fitted.end();
+
+    if(any_fitted && !check_inductive(joint, assigns))
+    {
+      for(const auto &entry : fitted)
+        accelerator.dirty_vars.insert(entry.first);
+    }
+
+    for(const auto &entry : fitted)
+    {
+      if(
+        accelerator.dirty_vars.find(entry.first) !=
+        accelerator.dirty_vars.end())
+        polynomials.erase(entry.first);
     }
   }
 
@@ -169,11 +243,57 @@ bool polynomial_acceleratort::accelerate(
   exprt guard_last;
 
   bool path_is_monotone;
+  exprt side_condition = true_exprt{};
+
+  // The exact closed forms of degree 2 or more compute binomials with a
+  // division, which is exact only if the arithmetic does not overflow.
+  bool any_nonlinear = false;
+  exprt exact_no_overflow = true_exprt{};
+  {
+    goto_programt unused;
+    overflow_instrumentert instrumenter{unused, nil_exprt{}, symbol_table};
+    for(auto &entry : polynomials)
+    {
+      if(
+        exact_targets.find(entry.first) == exact_targets.end() ||
+        !exact.is_nonlinear(entry.first))
+      {
+        continue;
+      }
+      any_nonlinear = true;
+      exprt overflow;
+      instrumenter.overflow_expr(
+        typecast_exprt{entry.second.to_expr(), entry.first.type()}, overflow);
+      exact_no_overflow =
+        and_exprt{exact_no_overflow, not_exprt{std::move(overflow)}};
+    }
+  }
 
   try
   {
-    path_is_monotone =
-      utils.do_assumptions(polynomials, loop, guard, guard_manager);
+    if(
+      exact_targets.size() == polynomials.size() &&
+      exact.feasible_iterations_form_interval(loop))
+    {
+      // Shown symbolically, see closed_form_solvert.
+      path_is_monotone = true;
+      side_condition = exact.side_condition();
+      for(const auto &entry : stashed)
+        replace_expr(entry.first, entry.second, side_condition);
+      guard = simplify_expr(not_exprt{utils.precondition(loop)}, ns);
+    }
+    else if(any_nonlinear)
+    {
+      // The SAT-based check would have to reason about the non-linear closed
+      // forms, which is expensive; use the quantified guard instead.
+      path_is_monotone = false;
+      guard = simplify_expr(not_exprt{utils.precondition(loop)}, ns);
+    }
+    else
+    {
+      path_is_monotone =
+        utils.do_assumptions(polynomials, loop, guard, guard_manager);
+    }
   }
   catch(const std::string &s)
   {
@@ -200,6 +320,7 @@ bool polynomial_acceleratort::accelerate(
       minus_exprt(loop_counter, from_integer(1, loop_counter.type())),
       guard_last);
     // simplify(guard_last, ns);
+    guard_last = and_exprt{guard_last, side_condition};
   }
   else
   {
@@ -211,6 +332,8 @@ bool polynomial_acceleratort::accelerate(
     const and_exprt k_bound(
       binary_relation_exprt(from_integer(0, k.type()), ID_le, k),
       binary_relation_exprt(k, ID_lt, loop_counter));
+    // Also require the closed forms to be exact at every iteration k.
+    guard_last = and_exprt{guard_last, exact_no_overflow};
     replace_expr(loop_counter, k, guard_last);
 
     // Use one quantifier per conjunct of the condition, which is equivalent.
@@ -228,7 +351,7 @@ bool polynomial_acceleratort::accelerate(
         todo.insert(
           todo.end(), conjunct.operands().rbegin(), conjunct.operands().rend());
       }
-      else
+      else if(!conjunct.is_true())
         conjuncts.push_back(forall_exprt{k, implies_exprt{k_bound, conjunct}});
     }
 
@@ -260,6 +383,9 @@ bool polynomial_acceleratort::accelerate(
     program.assign(it->first, it->second.to_expr());
   }
 
+  if(!exact_no_overflow.is_true())
+    program.assume(exact_no_overflow);
+
   // Add in any array assignments we can do now.
   if(!utils.do_nonrecursive(
        assigns, polynomials, stashed, nonrecursive, program))
@@ -278,6 +404,18 @@ bool polynomial_acceleratort::accelerate(
   if(path_is_monotone)
   {
     utils.ensure_no_overflows(program);
+  }
+
+  // The accelerator assumes that its own arithmetic does not overflow, and
+  // overflows of the program's arithmetic are found in ordinary iterations,
+  // so checks of the accelerator's arithmetic would only report overflows
+  // that the assumptions exclude later.
+  for(auto &instruction : program.instructions)
+  {
+    source_locationt &location = instruction.source_location_nonconst();
+    location.add_pragma("disable:signed-overflow-check");
+    location.add_pragma("disable:unsigned-overflow-check");
+    location.add_pragma("disable:conversion-check");
   }
 
   accelerator.pure_accelerator.instructions.swap(program.instructions);
@@ -705,6 +843,17 @@ bool polynomial_acceleratort::check_inductive(
 
   stash_polynomials(program, polynomials, substitution, body);
 
+  // The stashed values stand for the values before the loop. Without
+  // forgetting the current values, the assumptions below would only hold
+  // for an iteration count of 0, and any polynomial that is right for the
+  // first iteration would pass.
+  for(const auto &entry : substitution)
+  {
+    program.assign(
+      entry.first,
+      side_effect_expr_nondett{entry.first.type(), source_locationt{}});
+  }
+
   for(std::map<exprt, polynomialt>::iterator it=polynomials.begin();
       it!=polynomials.end();
       ++it)
@@ -716,6 +865,14 @@ bool polynomial_acceleratort::check_inductive(
   }
 
   program.append(body);
+
+  // The accelerator chooses the loop counter in its type, so the step from
+  // n to n + 1 is needed only where n + 1 does not wrap around; a closed form
+  // over a wider type would not wrap with it.
+  program.assume(binary_relation_exprt{
+    loop_counter,
+    ID_lt,
+    to_unsignedbv_type(loop_counter.type()).largest_expr()});
 
   auto inc_loop_counter = code_assignt(
     loop_counter,
