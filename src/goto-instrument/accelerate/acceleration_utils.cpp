@@ -1053,6 +1053,15 @@ bool acceleration_utilst::assign_array(
 
   const exprt &arr=lhs.op0();
   exprt idx=lhs.op1();
+
+  if(arr.type().id() != ID_array)
+  {
+#ifdef DEBUG
+    std::cout << "Bailing out on write to a vector\n";
+#endif
+    return false;
+  }
+
   const exprt &fresh_array =
     fresh_symbol("polynomial::array", arr.type()).symbol_expr();
 
@@ -1121,23 +1130,7 @@ bool acceleration_utilst::assign_array(
     return false;
   }
 
-  int stride=poly.coeff(loop_counter);
-  exprt not_touched;
-  exprt lower_bound=idx;
-  exprt upper_bound=idx;
-
-  if(stride > 0)
-  {
-    replace_expr(
-      loop_counter, from_integer(0, loop_counter.type()), lower_bound);
-    lower_bound = simplify_expr(std::move(lower_bound), ns);
-  }
-  else
-  {
-    replace_expr(
-      loop_counter, from_integer(0, loop_counter.type()), upper_bound);
-    upper_bound = simplify_expr(std::move(upper_bound), ns);
-  }
+  int stride = poly.coeff(loop_counter);
 
   if(stride==0)
   {
@@ -1150,58 +1143,63 @@ bool acceleration_utilst::assign_array(
 #endif
     return false;
   }
-  else if(stride == 1 || stride == -1)
-  {
-    // This is the simplest case -- we have an assignment like:
-    //
-    //  A[c + loop_counter]=e;
-    //
-    // where c doesn't change in the loop.  The expression to say it doesn't
-    // change at unexpected places is:
-    //
-    //  forall k . (k < c || k >= loop_counter + c) ==> A'[k]==A[k]
 
-    not_touched = or_exprt(
-      binary_relation_exprt(k, ID_lt, lower_bound),
-      binary_relation_exprt(k, ID_ge, upper_bound));
+  // The loop writes to the indices idx(k) for 0 <= k < loop_counter, i.e., to
+  // first, first + stride, ..., excluding last = idx(loop_counter). The array
+  // is unchanged at all other indices j:
+  //
+  //  forall j . !(first <= j < last && (j - first) % stride == 0)
+  //               ==> A'[j]==A[j]
+  //
+  // for stride > 0, and likewise with last < j <= first for stride < 0. The
+  // quantifier ranges over the indices themselves, rather than over k, using
+  // the index type of the array.
+  const typet &index_type = to_array_type(arr.type()).index_type();
+  exprt first = idx;
+  replace_expr(loop_counter, from_integer(0, loop_counter.type()), first);
+  first = typecast_exprt::conditional_cast(
+    simplify_expr(std::move(first), ns), index_type);
+  const exprt last = typecast_exprt::conditional_cast(idx, index_type);
+
+  const symbol_exprt j =
+    fresh_symbol("polynomial::j", index_type).symbol_expr();
+
+  exprt touched;
+  if(stride > 0)
+  {
+    touched = and_exprt{
+      binary_relation_exprt{first, ID_le, j},
+      binary_relation_exprt{j, ID_lt, last}};
   }
   else
+  {
+    touched = and_exprt{
+      binary_relation_exprt{last, ID_lt, j},
+      binary_relation_exprt{j, ID_le, first}};
+  }
+
+  if(stride != 1 && stride != -1)
   {
     // A more complex case -- our assignment is:
     //
     //  A[c + s*loop_counter]=e;
     //
-    // where c and s are constants.  Now our condition for an index i
-    // to be unchanged is:
-    //
-    //  i < c || i >= (c + s*loop_counter) || (i - c) % s!=0
-
-    const minus_exprt step(k, lower_bound);
-
-    not_touched = or_exprt(
-      or_exprt(
-        binary_relation_exprt(k, ID_lt, lower_bound),
-        binary_relation_exprt(k, ID_ge, lower_bound)),
-      notequal_exprt(
-        mod_exprt(step, from_integer(stride, step.type())),
-        from_integer(0, step.type())));
+    // where c and s are constants, and only every s-th index is written.
+    touched = and_exprt{
+      touched,
+      equal_exprt{
+        mod_exprt{
+          minus_exprt{j, first},
+          from_integer(stride > 0 ? stride : -stride, index_type)},
+        from_integer(0, index_type)}};
   }
 
   // OK now do the assumption.
-  exprt fresh_lhs=lhs;
-  exprt old_lhs=lhs;
+  const equal_exprt idx_unchanged{
+    index_exprt{fresh_array, j}, index_exprt{arr, j}};
 
-  replace_expr(arr, fresh_array, fresh_lhs);
-  replace_expr(loop_counter, k, fresh_lhs);
-
-  replace_expr(loop_counter, k, old_lhs);
-
-  equal_exprt idx_unchanged(fresh_lhs, old_lhs);
-
-  implies=implies_exprt(not_touched, idx_unchanged);
-  forall.where() = implies;
-
-  program.assume(forall);
+  program.assume(
+    forall_exprt{j, implies_exprt{not_exprt{touched}, idx_unchanged}});
 
   // Finally, assign the array to the fresh one we've just build.
   program.assign(arr, fresh_array);
