@@ -1,0 +1,15 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 1 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The outer loop of a triangular nest adds the inner trip count i to s, so s has
+a closed form of degree 2 in the outer iterations, which the polynomial
+template does not support: only the inner loop is accelerated. Before the
+inductiveness check was fixed, the outer path was accelerated with the wrong
+closed form s = s0 + i0 * n, and the assertion spuriously failed.

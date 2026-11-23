@@ -326,11 +326,57 @@ void acceleration_utilst::push_nondet(exprt &expr)
   }
 }
 
+std::optional<exprt>
+acceleration_utilst::iteration_difference(const polynomialt &polynomial)
+{
+  // Compute in the type that polynomialt::to_expr uses for the whole
+  // polynomial, which may be wider than the types of the variables that
+  // remain in the difference.
+  std::optional<typet> type;
+  for(const monomialt &monomial : polynomial.monomials)
+  {
+    for(const monomialt::termt &term : monomial.terms)
+      type =
+        type.has_value() ? join_types(*type, term.var.type()) : term.var.type();
+  }
+
+  if(!type.has_value())
+    return from_integer(0, unsigned_poly_type());
+
+  exprt difference = from_integer(0, *type);
+
+  for(const monomialt &monomial : polynomial.monomials)
+  {
+    exprt product = from_integer(monomial.coeff, *type);
+    bool has_counter = false;
+
+    for(const monomialt::termt &term : monomial.terms)
+    {
+      if(term.var == loop_counter)
+      {
+        if(term.exp != 1)
+          return {};
+        has_counter = true;
+        continue;
+      }
+
+      for(unsigned int i = 0; i < term.exp; ++i)
+        product = mult_exprt{product, typecast_exprt{term.var, *type}};
+    }
+
+    if(has_counter)
+      difference = plus_exprt{difference, product};
+  }
+
+  return difference;
+}
+
 bool acceleration_utilst::do_assumptions(
   std::map<exprt, polynomialt> polynomials,
   patht &path,
   exprt &guard,
-  guard_managert &guard_manager)
+  guard_managert &guard_manager,
+  bool allow_differences)
 {
   // We want to check that if an assumption fails, the next iteration can't be
   // feasible again.  To do this we check the following program for safety:
@@ -356,6 +402,7 @@ bool acceleration_utilst::do_assumptions(
   // assume(no overflows in above program)
   // assert(!precondition);
 
+  const std::map<exprt, polynomialt> original_polynomials = polynomials;
   exprt condition=precondition(path);
   scratch_programt program(symbol_table, message_handler, guard_manager);
 
@@ -389,11 +436,34 @@ bool acceleration_utilst::do_assumptions(
     loop_counter,
     side_effect_expr_nondett(loop_counter.type(), source_locationt()));
 
+  // If all polynomials have degree 1 in loop_counter, first check
+  // monotonicity for an arbitrary state, from which an iteration adds the
+  // difference between consecutive values of each polynomial. This is a
+  // stronger property, but it avoids that the SAT solver has to relate the
+  // values of polynomials such as m * k and m * (k + 1), which it cannot do
+  // for wide multiplications in reasonable time. If this check fails, fall
+  // back to the check for the states that the polynomials describe.
+  std::map<exprt, exprt> differences;
+  for(const auto &p : polynomials)
+  {
+    if(auto difference = iteration_difference(p.second))
+      differences.emplace(p.first, *difference);
+  }
+  const bool use_differences =
+    allow_differences && differences.size() == polynomials.size();
+
   for(std::map<exprt, polynomialt>::iterator p_it=polynomials.begin();
       p_it!=polynomials.end();
       ++p_it)
   {
-    program.assign(p_it->first, p_it->second.to_expr());
+    if(use_differences)
+    {
+      program.assign(
+        p_it->first,
+        side_effect_expr_nondett(p_it->first.type(), source_locationt()));
+    }
+    else
+      program.assign(p_it->first, p_it->second.to_expr());
   }
 
   program.assume(condition);
@@ -405,7 +475,17 @@ bool acceleration_utilst::do_assumptions(
       p_it!=polynomials.end();
       ++p_it)
   {
-    program.assign(p_it->first, p_it->second.to_expr());
+    if(use_differences)
+    {
+      program.assign(
+        p_it->first,
+        plus_exprt{
+          p_it->first,
+          typecast_exprt::conditional_cast(
+            differences.at(p_it->first), p_it->first.type())});
+    }
+    else
+      program.assign(p_it->first, p_it->second.to_expr());
   }
 
   ensure_no_overflows(program);
@@ -422,30 +502,36 @@ bool acceleration_utilst::do_assumptions(
 
   // The query contains the path's arithmetic, including products of
   // loop-invariant values in its overflow checks, which MiniSat may not
-  // solve in reasonable time (matmul). Giving up is sound: the path is
-  // then treated as not monotone and gets a quantified guard.
-  program.set_time_limit_seconds(10);
+  // solve within scratch_programt's time limit (matmul). Giving up is sound:
+  // the path is then treated as not monotone and gets a quantified guard.
+  bool is_monotone;
 
   try
   {
-    if(program.check_sat(guard_manager))
-    {
-  #ifdef DEBUG
-      std::cout << "Path is not monotone\n";
-  #endif
-
-      return false;
-    }
+    is_monotone = !program.check_sat(guard_manager);
   }
   catch(const std::string &s)
   {
     std::cout << "Error in monotonicity SAT check: " << s << '\n';
-     return false;
+    is_monotone = false;
   }
   catch(const char *s)
   {
     std::cout << "Error in monotonicity SAT check: " << s << '\n';
-     return false;
+    is_monotone = false;
+  }
+
+  if(!is_monotone)
+  {
+#ifdef DEBUG
+    std::cout << "Path is not monotone\n";
+#endif
+
+    if(use_differences)
+      return do_assumptions(
+        original_polynomials, path, guard, guard_manager, false);
+
+    return false;
   }
 
 #ifdef DEBUG

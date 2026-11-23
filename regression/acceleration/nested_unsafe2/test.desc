@@ -1,0 +1,16 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 3 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
+^EXIT=10$
+^SIGNAL=0$
+^\[.*assertion.1\] .* reachable: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+The assertion fails only after 1000 iterations of the outer loop, which only
+the accelerator of the outer loop reaches within the unwinding bound. That
+accelerator runs the inner loop through its summary, which sets the inner loop
+counter to m - j. The second outer accelerator is for the path on which the
+inner loop does not iterate (m == 0).

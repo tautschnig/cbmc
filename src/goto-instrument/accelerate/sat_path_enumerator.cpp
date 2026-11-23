@@ -11,14 +11,46 @@ Author: Matt Lewis
 
 #include "sat_path_enumerator.h"
 
-#include <iostream>
-#include <map>
-#include <string>
+#include <util/find_symbols.h>
+#include <util/std_code.h>
 
 #include <goto-programs/goto_program.h>
 #include <goto-programs/remove_skip.h>
 
 #include "scratch_program.h"
+
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+
+/// Assigns nondeterministic values to all variables of \p program at its
+/// beginning. The variables that the program reads before writing them are
+/// its inputs. Symex treats a variable of generation zero as uninitialised,
+/// and when it merges two paths of which only one assigns the variable, it
+/// takes the value from that path. Where the other path constrains the
+/// input, e.g., by assuming flag != 0, the path becomes infeasible after the
+/// merge, and the path enumeration misses it.
+static void make_inputs_nondet(goto_programt &program)
+{
+  std::set<symbol_exprt> symbols;
+  for(const auto &instruction : program.instructions)
+  {
+    instruction.apply([&symbols](const exprt &expr)
+                      { find_symbols(expr, symbols); });
+  }
+
+  for(const auto &symbol : symbols)
+  {
+    if(symbol.type().id() != ID_code)
+    {
+      program.insert_before(
+        program.instructions.begin(),
+        goto_programt::make_assignment(
+          symbol, side_effect_expr_nondett(symbol.type(), source_locationt{})));
+    }
+  }
+}
 
 bool sat_path_enumeratort::next(patht &path)
 {
@@ -26,6 +58,7 @@ bool sat_path_enumeratort::next(patht &path)
 
   program.append(fixed);
   program.append(fixed);
+  make_inputs_nondet(program);
 
   // Let's make sure that we get a path we have not seen before.
   for(std::list<distinguish_valuest>::iterator it=accelerated_paths.begin();
@@ -154,7 +187,16 @@ void sat_path_enumeratort::build_path(
 
     exprt cond=nil_exprt();
 
-    if(t->is_goto())
+    // A nondeterministic choice, such as the one between an accelerator or
+    // inner-loop summary and the loop body, constrains nothing: each of the
+    // two branches can always be taken. Recording the side effect as a guard
+    // would make each copy of it in the accelerator an independent choice,
+    // which, e.g., makes every path through an inner loop non-monotone.
+    const bool is_nondet_choice =
+      t->is_goto() && t->condition().id() == ID_side_effect &&
+      to_side_effect_expr(t->condition()).get_statement() == ID_nondet;
+
+    if(t->is_goto() && !is_nondet_choice)
     {
       // If this was a conditional branch (it probably was), figure out
       // if we hit the "taken" or "not taken" branch & accumulate the

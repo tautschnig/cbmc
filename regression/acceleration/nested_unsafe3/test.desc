@@ -1,0 +1,16 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 4 accelerator\(s\)$
+^Added 2 inner-loop summary\(s\)$
+^EXIT=10$
+^SIGNAL=0$
+^\[.*assertion.1\] .* reachable: FAILURE$
+^VERIFICATION FAILED$
+--
+warning: ignoring forall
+--
+A nest of three loops: the innermost loop is summarised for the middle loop,
+whose accelerator is summarised for the outermost loop. The assertion fails
+only after 1000 iterations of the outermost loop. No accelerator needs a
+quantifier, so the result does not depend on quantifier support.

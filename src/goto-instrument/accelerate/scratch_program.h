@@ -12,23 +12,22 @@ Author: Matt Lewis
 #ifndef CPROVER_GOTO_INSTRUMENT_ACCELERATE_SCRATCH_PROGRAM_H
 #define CPROVER_GOTO_INSTRUMENT_ACCELERATE_SCRATCH_PROGRAM_H
 
-#include <memory>
-
 #include <util/symbol_table.h>
 
-#include <goto-programs/goto_program.h>
 #include <goto-programs/goto_functions.h>
+#include <goto-programs/goto_program.h>
 
 #include <goto-symex/goto_symex.h>
 #include <goto-symex/path_storage.h>
 #include <goto-symex/symex_target_equation.h>
-
-#include <solvers/smt2/smt2_dec.h>
-
 #include <solvers/flattening/bv_pointers.h>
 #include <solvers/sat/satcheck.h>
+#include <solvers/smt2/smt2_dec.h>
 
 #include "path.h"
+
+#include <cstdint>
+#include <memory>
 
 // Wrapper around goto_symext to make initialize_entry_point_state available.
 struct scratch_program_symext : public goto_symext
@@ -77,7 +76,14 @@ public:
       z3(ns, "accelerate", "", "", smt2_dect::solvert::Z3, "", mh),
       checker(&satchecker)
   {
+    // Some queries, e.g. fitting polynomials to paths with non-linear
+    // arithmetic, are too hard for the SAT solver. Callers treat a solver
+    // error as the answer that does not lead to an accelerator.
+    satcheck->set_time_limit_seconds(solver_time_limit_seconds);
   }
+
+  /// Time limit of each SAT query, in seconds
+  static constexpr uint32_t solver_time_limit_seconds = 10;
 
   void append(goto_programt::instructionst &instructions);
   void append(goto_programt &program);
@@ -95,14 +101,6 @@ public:
   }
 
   exprt eval(const exprt &e);
-
-  /// Bound the time that check_sat may spend in the SAT solver; check_sat
-  /// throws if the limit is reached.
-  /// \param seconds: the limit, 0 for none
-  void set_time_limit_seconds(uint32_t seconds)
-  {
-    satcheck->set_time_limit_seconds(seconds);
-  }
 
   void fix_types();
 

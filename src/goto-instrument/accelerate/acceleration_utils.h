@@ -12,18 +12,19 @@ Author: Matt Lewis
 #ifndef CPROVER_GOTO_INSTRUMENT_ACCELERATE_ACCELERATION_UTILS_H
 #define CPROVER_GOTO_INSTRUMENT_ACCELERATE_ACCELERATION_UTILS_H
 
-#include <list>
-#include <map>
-#include <set>
-
 #include <goto-programs/goto_program.h>
 
 #include <analyses/guard.h>
 #include <analyses/natural_loops.h>
 
-#include "polynomial.h"
-#include "path.h"
 #include "cone_of_influence.h"
+#include "path.h"
+#include "polynomial.h"
+
+#include <list>
+#include <map>
+#include <optional>
+#include <set>
 
 class message_handlert;
 class scratch_programt;
@@ -83,11 +84,17 @@ public:
   void abstract_arrays(exprt &expr, expr_mapt &abstractions);
   void push_nondet(exprt &expr);
 
+  /// \return p(loop_counter + 1) - p(loop_counter) for a polynomial \p
+  ///   polynomial of degree at most 1 in loop_counter, or an empty optional if
+  ///   the degree is higher
+  std::optional<exprt> iteration_difference(const polynomialt &polynomial);
+
   bool do_assumptions(
     std::map<exprt, polynomialt> polynomials,
     patht &body,
     exprt &guard,
-    guard_managert &guard_manager);
+    guard_managert &guard_manager,
+    bool allow_differences = true);
 
   typedef std::pair<exprt, exprt> expr_pairt;
   typedef std::vector<expr_pairt> expr_pairst;
