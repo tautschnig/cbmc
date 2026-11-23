@@ -6,6 +6,7 @@ SRC = bound_algorithm.cpp \
       dcp_renaming.cpp \
       goto_to_its.cpp \
       its.cpp \
+      its_contextualize.cpp \
       its_export.cpp \
       its_solver.cpp \
       local_bounds.cpp \
