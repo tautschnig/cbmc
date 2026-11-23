@@ -4,6 +4,7 @@ SRC = accelerate/accelerate.cpp \
       accelerate/cone_of_influence.cpp \
       accelerate/disjunctive_polynomial_acceleration.cpp \
       accelerate/enumerating_loop_acceleration.cpp \
+      accelerate/newton_polynomial.cpp \
       accelerate/overflow_instrumenter.cpp \
       accelerate/path.cpp \
       accelerate/polynomial.cpp \
