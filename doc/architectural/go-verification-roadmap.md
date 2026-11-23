@@ -1374,6 +1374,10 @@ so this needs the Go front-end to emit the same hooks).
    proves `bigshot_s`. Not done: form (b), and several counters or
    per-array counters (`26_stack_cas*`, `36_stack_cas_p0_vs_concur`,
    `37_stack_lock_p0_vs_concur`).
+   Then real code (item 6) showed the more common form first: objects
+   on the heap whose own mutex field protects them, published where a
+   thread starts (done, `baf6d8dbf4`); form (b), objects handed over
+   through protected pointers, is item 6's (b).
 4. One generator of candidates from the program's branch conditions,
    shared by the passes (thread-modular invariants, no-overflow bounds,
    H1's loops), and loop invariants for the threads' own loops in the
@@ -1583,7 +1587,84 @@ so this needs the Go front-end to emit the same hooks).
    wrong, 24 false alarms, 5 timeouts (`25_stack_longest-1/-2`,
    `43_NetBSD_sysmon_power_sliced` and the two before).
 6. Real C code with threads: the evaluation that reorders what is left.
-7. Later: array invariants (quantified), designed anew: goto-synthesizer
+
+   Done (2026-11): three thread pools, each with a harness of its own
+   (main creates the pool, adds jobs that count under a mutex of their
+   own, waits, and asserts the count), at `--unwind 3
+   --no-unwinding-assertions --thread-modular-infer`, against whole-
+   program BMC at `--unwind 4` (16 GB, as all runs; before: with
+   `--loop-invariant-candidates`, which avoided the crash, 24 and 33
+   failures for the first two, most of them accesses of the pool that
+   the threads could not reach):
+
+   | Program | Lines | Whole program | Modular, before | Modular, now |
+   |---|---|---|---|---|
+   | mbrossard/threadpool | 305 | out of memory (298 s) | Houdini crash | 337 s, 2.4 GB, 11 failures |
+   | zstd `lib/common/pool.c` | 368 | out of memory (708 s) | Houdini crash | 597 s, 4.3 GB, 8 failures |
+   | Pithikos/C-Thread-Pool | 571 | timeout (900 s) | Houdini crash | timeout (1,700 s, symex) |
+
+   The failures that are left: in threadpool, one real bug
+   (`threadpool_free` destroys a mutex that it holds: undefined by
+   POSIX), the call of the task's function pointer (7 properties), the
+   field `started`, which `threadpool_create` increments without the
+   mutex while the workers run (2; the workers only touch it after the
+   shutdown: a false alarm), and the overflow of the harness's counter
+   (1); in zstd's pool, the call of the job's function pointer (7) and
+   the counter (1). zstd's workers are race-free and its queue's
+   accesses within bounds (up to the bound); so are threadpool's but for
+   `started`. C-Thread-Pool's real races (C11's): main spins on
+   `num_threads_alive` without the mutex, `thpool_wait` reads the
+   queue's `len` under another mutex, and `threads_keepalive` is a
+   plain flag.
+
+   What it took (commits `9f286a8593`, `44b8a7c2cb`, `9b18c02cd1`,
+   `baf6d8dbf4`, `b6e11e5672`): a Houdini crash on recursion
+   unwinding assertions; models of `pthread_cond_destroy` and
+   `pthread_detach`; accesses through pointers checked at their fields,
+   and a soundness fix (a thread's reads of an object that main writes
+   were unchecked if no thread wrote heap objects); the protection of
+   the objects that threads reach through pointers (by struct type: the
+   fields that a mutex field of the same object protects, read-only
+   fields, and the objects that read-only pointers point to; published
+   where a thread starts; candidates of their integer fields); ghost code
+   without the program's checks (the pointer checks within the
+   candidates made symex 70 times slower); and two flags that let symex
+   leave out the runtime's cases of user invariants and of the atomic
+   sections (7 times fewer steps on zstd's pool; SV-COMP's thread tasks:
+   the same verdicts, 9% less time).
+
+   What real code needs next, in this order:
+   (a) Function pointers in protected arrays and lists: all three pools
+       keep the jobs' functions there. After a havoc, the call through
+       the pointer fails. This needs invariants of the array's elements
+       (item 7, now next): "each element in the queue holds a function
+       that the program adds", or a sound typed treatment of function
+       pointers in memory that other threads write.
+   (b) Objects handed over through protected pointers (item 3's second
+       form): C-Thread-Pool's jobs, libuv's work items (an intrusive
+       queue under a global mutex), Redis's background jobs (lists).
+       Havocking the protected pointers makes them point anywhere, and
+       symex then looks up the shadow memory of all objects (C-Thread-
+       Pool's timeout). This needs a heap model of the objects reachable
+       from protected pointers.
+   (c) Dispatch of the lock invariants at compile time: the runtime's
+       table scan (8 entries, function pointers) is still most of the
+       steps (`__CPROVER_thread_modular_check`); the pass knows the
+       mutex at most locks and could call its havoc and invariant
+       directly.
+   (d) Protection that changes with a phase: threadpool's `started`
+       (written without the mutex before the shutdown, read after it).
+   (e) Arrays of mutexes indexed by a worker (Redis's `bio_mutex[i]`
+       protects `bio_jobs[i]`).
+   (f) The harnesses' functional assertions (all jobs ran) need ghost
+       counts of the queue's operations; the counters' overflow is the
+       same problem.
+   Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
+   non-constant progress) come after these: SV-COMP's tasks need them,
+   the real code did not.
+7. Next (item 6's (a)): array invariants (quantified), designed anew:
+   first those of the elements of a protected array (a queue's jobs and
+   their function pointers); goto-synthesizer
    is a baseline to compare with and a source of tests, not a basis;
    H2's contracts checked by DFCC (several functions per run, or a run
    per function); H3.
