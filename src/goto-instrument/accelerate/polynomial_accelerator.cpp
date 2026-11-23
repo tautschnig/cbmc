@@ -16,6 +16,7 @@ Author: Matt Lewis
 #include <util/c_types.h>
 #include <util/expr_iterator.h>
 #include <util/expr_util.h>
+#include <util/find_symbols.h>
 #include <util/replace_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
@@ -43,6 +44,7 @@ bool polynomial_acceleratort::accelerate(
 {
   goto_programt::instructionst body;
   accelerator.clear();
+  nonrecursive.clear();
 
   goto_programt bound_instructions;
   std::vector<symbol_exprt> nondet_values;
@@ -177,6 +179,44 @@ bool polynomial_acceleratort::accelerate(
                 << expr2c(target, ns) << '\n';
 #endif
       accelerator.dirty_vars.insert(*it);
+    }
+  }
+
+  // The path condition is evaluated at the start of each iteration. If it
+  // reads a nonrecursive variable before the path assigns it, it reads the
+  // value from the previous iteration, which the accelerator does not know
+  // for the last iteration: the variable holds its final value there. The
+  // single pass of cone_of_influence does not see this dependency between
+  // iterations.
+  if(!nonrecursive.empty())
+  {
+    exprt path_condition;
+    try
+    {
+      path_condition = utils.precondition(loop);
+    }
+    catch(const std::string &)
+    {
+      return false;
+    }
+    catch(const char *)
+    {
+      return false;
+    }
+
+    for(const exprt &var : nonrecursive)
+    {
+      if(
+        var.id() == ID_symbol &&
+        has_symbol_expr(
+          path_condition, to_symbol_expr(var).get_identifier(), false))
+      {
+#ifdef DEBUG
+        std::cout << "Path condition reads nonrecursive variable "
+                  << expr2c(var, ns) << " before it is assigned\n";
+#endif
+        return false;
+      }
     }
   }
 
