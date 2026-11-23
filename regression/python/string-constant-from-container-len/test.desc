@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 9
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+unwinding assertion.*FAILURE
+--
+len() of a refined string tests is_ascii(s); that test was not folded for a
+constant string, so the length was not a constant and this loop could not
+be bounded by 9 (the unwinding assertion failed), and the shipped-file
+harnesses ran for minutes instead of seconds.

@@ -747,6 +747,31 @@ try_get_constant_string_chars(const exprt &arg, const namespacet &ns)
   return result;
 }
 
+/// Fold is_ascii(s) of a constant string: true iff every byte is below 128.
+static simplify_exprt::resultt<> simplify_string_is_ascii(
+  const function_application_exprt &expr,
+  const namespacet &ns)
+{
+  if(expr.arguments().size() != 1)
+    return simplify_exprt::unchanged(expr);
+  const auto chars = try_get_constant_string_chars(expr.arguments()[0], ns);
+  if(!chars.has_value())
+    return simplify_exprt::unchanged(expr);
+  bool ascii = true;
+  for(const exprt &c : *chars)
+  {
+    const auto v = numeric_cast<mp_integer>(c);
+    if(!v.has_value())
+      return simplify_exprt::unchanged(expr);
+    if(*v < 0 || *v >= 128)
+      ascii = false;
+  }
+  if(expr.type().id() == ID_bool)
+    return ascii ? static_cast<exprt>(true_exprt{})
+                 : static_cast<exprt>(false_exprt{});
+  return from_integer(ascii ? 1 : 0, expr.type());
+}
+
 /// Fold equality / prefix / suffix of two constant strings.
 static simplify_exprt::resultt<> simplify_string_binary_predicate(
   const function_application_exprt &expr,
@@ -976,6 +1001,10 @@ simplify_exprt::resultt<> simplify_exprt::simplify_function_application(
   else if(func_id == ID_cprover_string_parse_int_func)
   {
     return simplify_string_parse_int(expr, ns);
+  }
+  else if(func_id == ID_cprover_string_is_ascii_func)
+  {
+    return simplify_string_is_ascii(expr, ns);
   }
   else if(func_id == ID_cprover_string_is_valid_int_func)
   {
