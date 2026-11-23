@@ -11,13 +11,14 @@ Author: Matt Lewis
 
 #include "polynomial.h"
 
-#include <vector>
-#include <algorithm>
-
-#include <util/std_expr.h>
 #include <util/arith_tools.h>
+#include <util/replace_expr.h>
+#include <util/std_expr.h>
 
 #include "util.h"
+
+#include <algorithm>
+#include <vector>
 
 exprt polynomialt::to_expr()
 {
@@ -170,6 +171,12 @@ void polynomialt::substitute(substitutiont &substitution)
       if(substitution.find(t_it->var)!=substitution.end())
       {
         t_it->var=to_symbol_expr(substitution[t_it->var]);
+      }
+      else if(t_it->var.id() != ID_symbol)
+      {
+        // A compound term, such as an exact closed form: substitute inside.
+        for(const auto &entry : substitution)
+          replace_expr(entry.first, entry.second, t_it->var);
       }
     }
   }

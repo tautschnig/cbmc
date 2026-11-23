@@ -11,26 +11,27 @@ Author: Matt Lewis
 
 #include "polynomial_accelerator.h"
 
-#include <iostream>
-#include <map>
-#include <set>
-#include <string>
+#include <util/arith_tools.h>
+#include <util/c_types.h>
+#include <util/replace_expr.h>
+#include <util/simplify_expr.h>
+#include <util/std_code.h>
 
 #include <goto-programs/goto_program.h>
 
 #include <ansi-c/expr2c.h>
 
-#include <util/c_types.h>
-#include <util/std_code.h>
-#include <util/simplify_expr.h>
-#include <util/replace_expr.h>
-#include <util/arith_tools.h>
-
 #include "accelerator.h"
+#include "closed_form_solver.h"
 #include "cone_of_influence.h"
 #include "overflow_instrumenter.h"
 #include "scratch_program.h"
 #include "util.h"
+
+#include <iostream>
+#include <map>
+#include <set>
+#include <string>
 
 bool polynomial_acceleratort::accelerate(
   patht &loop,
@@ -90,6 +91,12 @@ bool polynomial_acceleratort::accelerate(
     loop_counter=loop_sym.symbol_expr();
   }
 
+  // Exact closed forms for the variables with triangular polynomial updates;
+  // polynomials are fitted only for the others.
+  closed_form_solvert exact{ns, loop_counter};
+  exact.solve(loop);
+  expr_sett exact_targets;
+
   for(expr_sett::iterator it=targets.begin();
       it!=targets.end();
       ++it)
@@ -126,6 +133,13 @@ bool polynomial_acceleratort::accelerate(
       // variables of other types, such as Booleans or pointers, have none.
       // Nonrecursive ones were handled above.
       accelerator.dirty_vars.insert(target);
+      continue;
+    }
+
+    if(exact.has_closed_form(target) && exact.to_polynomial(target, poly))
+    {
+      polynomials.insert(std::make_pair(target, poly));
+      exact_targets.insert(target);
       continue;
     }
 
@@ -169,10 +183,52 @@ bool polynomial_acceleratort::accelerate(
 
   bool path_is_monotone;
 
+  // The exact closed forms of degree 2 or more compute binomials with a
+  // division, which is exact only if the arithmetic does not overflow.
+  bool any_nonlinear = false;
+  exprt exact_no_overflow = true_exprt{};
+  {
+    goto_programt unused;
+    overflow_instrumentert instrumenter{unused, nil_exprt{}, symbol_table};
+    for(auto &entry : polynomials)
+    {
+      if(
+        exact_targets.find(entry.first) == exact_targets.end() ||
+        !exact.is_nonlinear(entry.first))
+      {
+        continue;
+      }
+      any_nonlinear = true;
+      exprt overflow;
+      instrumenter.overflow_expr(
+        typecast_exprt{entry.second.to_expr(), entry.first.type()}, overflow);
+      exact_no_overflow =
+        and_exprt{exact_no_overflow, not_exprt{std::move(overflow)}};
+    }
+  }
+
   try
   {
-    path_is_monotone =
-      utils.do_assumptions(polynomials, loop, guard, guard_manager);
+    if(
+      exact_targets.size() == polynomials.size() &&
+      exact.feasible_iterations_form_interval(loop))
+    {
+      // Shown symbolically, see closed_form_solvert.
+      path_is_monotone = true;
+      guard = simplify_expr(not_exprt{utils.precondition(loop)}, ns);
+    }
+    else if(any_nonlinear)
+    {
+      // The SAT-based check would have to reason about the non-linear closed
+      // forms, which is expensive; use the quantified guard instead.
+      path_is_monotone = false;
+      guard = simplify_expr(not_exprt{utils.precondition(loop)}, ns);
+    }
+    else
+    {
+      path_is_monotone =
+        utils.do_assumptions(polynomials, loop, guard, guard_manager);
+    }
   }
   catch(const std::string &s)
   {
@@ -210,6 +266,8 @@ bool polynomial_acceleratort::accelerate(
     const and_exprt k_bound(
       binary_relation_exprt(from_integer(0, k.type()), ID_le, k),
       binary_relation_exprt(k, ID_lt, loop_counter));
+    // Also require the closed forms to be exact at every iteration k.
+    guard_last = and_exprt{guard_last, exact_no_overflow};
     replace_expr(loop_counter, k, guard_last);
 
     implies_exprt implies(k_bound, guard_last);
@@ -242,6 +300,9 @@ bool polynomial_acceleratort::accelerate(
   {
     program.assign(it->first, it->second.to_expr());
   }
+
+  if(!exact_no_overflow.is_true())
+    program.assume(exact_no_overflow);
 
   // Add in any array assignments we can do now.
   if(!utils.do_nonrecursive(
