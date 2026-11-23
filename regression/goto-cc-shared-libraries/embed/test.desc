@@ -1,0 +1,17 @@
+CORE gnu-ld-only
+test.sh
+
+^main: a_helper /\* a_helper \*/$
+^main: b_get /\* b_get \*/$
+^\[main\.assertion\.1\] line 8 assertion r == 4: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^main: __CPROVER_shared_libraries
+^Reading GOTO program of shared library
+not found
+--
+With --embed-shared-libraries, goto-gcc copies the goto programs of the shared
+libraries that it links against, and of those that they record, into the
+output, which then does not need the libraries.

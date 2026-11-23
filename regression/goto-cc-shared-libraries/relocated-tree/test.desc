@@ -1,0 +1,13 @@
+CORE gnu-ld-only
+test.sh
+
+^Reading GOTO program of shared library '.*/work/moved/lib/libcounter\.so\.1\.0' needed by 'moved/bin/main'$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+not found
+--
+The reference to the shared library names the target of the symbolic link
+libcounter.so, by its path relative to the directory of main, so that cbmc
+finds the library after the whole tree has moved.

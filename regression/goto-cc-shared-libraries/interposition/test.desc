@@ -1,0 +1,11 @@
+CORE gnu-ld-only
+test.sh
+
+^\[main\.assertion\.1\] line 12 assertion lib_entry\(\) == 2: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+As with the dynamic linker, the definition of helper in main takes precedence
+over the one in the shared library, also for calls from within the library.

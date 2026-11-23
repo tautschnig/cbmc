@@ -34,6 +34,7 @@ DIRS = cbmc-shadow-memory \
        goto-bmc/goto-bmc-non-symex-ready-goto \
        goto-bmc \
        goto-gcc \
+       goto-cc-shared-libraries \
        goto-cl \
        goto-cc-cbmc \
        cbmc-cpp \

@@ -1,0 +1,27 @@
+CORE gnu-ld-only
+test.sh
+
+^libb\.so: __CPROVER_shared_libraries char \[
+^libb\.so: a_get /\* a_get, body not available \*/$
+^libb\.so: b_get /\* b_get \*/$
+^main: __CPROVER_shared_libraries char \[
+^main: b_get /\* b_get, body not available \*/$
+^main: main /\* main \*/$
+^Reading GOTO program of shared library '.*/work/libb\.so' needed by 'main'$
+^Reading GOTO program of shared library '.*/work/liba\.so' needed by 'main'$
+^a_helper /\* a_helper \*/$
+^\[main\.assertion\.1\] line 8 assertion r == 4: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^libb\.so: a_helper
+^main: a_helper
+^main: a_get
+^warning: ignoring
+--
+goto-gcc does not copy the goto programs of the shared libraries that it links
+against into the output, but records references to them (the symbol
+__CPROVER_shared_libraries). libb.so thus contains b_get, but not the
+functions of liba.so, and main contains neither. goto-analyzer and cbmc load
+libb.so and liba.so when reading main, so that the program is complete.

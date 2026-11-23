@@ -1,0 +1,14 @@
+CORE gnu-ld-only
+test.sh
+
+^Reading GOTO program of shared library '.*/work/libb\.so' needed by 'main'$
+^== cbmc$
+^\[main\.assertion\.1\] line 8 assertion r == 4: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+not found
+--
+goto-instrument loads the shared libraries that main records, so that the goto
+binary it writes contains the whole program and no longer needs the libraries.
