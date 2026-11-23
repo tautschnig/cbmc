@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: the threads only read pool\.size$
+^--thread-modular-infer: pool\.lock protects pool\.count$
+^\[main\.assertion\.1\] line \d+ assertion pool->count <= pool->size: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+A pool that main allocates and gives to its thread: where the thread
+starts, main publishes it (__CPROVER_thread_modular_owns: once, while main
+still owns it), so that the pool's own mutex protects count, whose lock
+invariant (0 <= count <= size, Houdini's) holds, and size is read-only.

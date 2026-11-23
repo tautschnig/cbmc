@@ -25,6 +25,9 @@ struct __CPROVER_lock_invariantt
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
+// the object of the lock invariant that the runtime evaluates or havocs
+// (for the invariants of objects that threads reach through pointers)
+void *__CPROVER_lock_invariant_object;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -57,7 +60,7 @@ __CPROVER_HIDE:;
     __CPROVER_set_field(
       (char *)object, "lock-owner", __CPROVER_lock_invariant_count);
   __CPROVER_lock_invariant_evaluating = 1;
-  _Bool holds = inv();
+  _Bool holds = (__CPROVER_lock_invariant_object = object, inv());
   __CPROVER_lock_invariant_evaluating = 0;
   __CPROVER_assert(holds, "the lock invariant holds where it is declared");
 }
@@ -82,6 +85,9 @@ struct __CPROVER_lock_invariantt
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
+// the object of the lock invariant that the runtime evaluates or havocs
+// (for the invariants of objects that threads reach through pointers)
+void *__CPROVER_lock_invariant_object;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -101,7 +107,10 @@ __CPROVER_HIDE:;
     return;
   // other threads may have changed the object while they held the mutex
   if(entry->havoc)
+  {
+    __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
+  }
   else if(entry->object)
     __CPROVER_havoc_slice(entry->object, entry->size);
 }
@@ -115,7 +124,7 @@ __CPROVER_HIDE:;
   if(entry->mutex != mutex)
     return;
   __CPROVER_lock_invariant_evaluating = 1;
-  _Bool holds = entry->inv();
+  _Bool holds = (__CPROVER_lock_invariant_object = entry->object, entry->inv());
   __CPROVER_lock_invariant_evaluating = 0;
   __CPROVER_assume(holds);
 }
@@ -203,6 +212,9 @@ struct __CPROVER_lock_invariantt
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
+// the object of the lock invariant that the runtime evaluates or havocs
+// (for the invariants of objects that threads reach through pointers)
+void *__CPROVER_lock_invariant_object;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -220,7 +232,9 @@ __CPROVER_HIDE:;
     return 1;
   }
   __CPROVER_lock_invariant_evaluating = 1;
-  _Bool holds = __CPROVER_lock_invariants[i].inv();
+  _Bool holds =
+    (__CPROVER_lock_invariant_object = __CPROVER_lock_invariants[i].object,
+     __CPROVER_lock_invariants[i].inv());
   __CPROVER_lock_invariant_evaluating = 0;
   return holds;
 }
@@ -264,6 +278,9 @@ struct __CPROVER_lock_invariantt
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
+// the object of the lock invariant that the runtime evaluates or havocs
+// (for the invariants of objects that threads reach through pointers)
+void *__CPROVER_lock_invariant_object;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -335,6 +352,9 @@ struct __CPROVER_lock_invariantt
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
+// the object of the lock invariant that the runtime evaluates or havocs
+// (for the invariants of objects that threads reach through pointers)
+void *__CPROVER_lock_invariant_object;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -349,7 +369,10 @@ __CPROVER_HIDE:;
     return;
   struct __CPROVER_lock_invariantt *entry = &__CPROVER_lock_invariants[i];
   if(entry->havoc)
+  {
+    __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
+  }
   else if(entry->object)
     __CPROVER_havoc_slice(entry->object, entry->size);
 }
@@ -361,7 +384,7 @@ __CPROVER_HIDE:;
     return;
   struct __CPROVER_lock_invariantt *entry = &__CPROVER_lock_invariants[i];
   __CPROVER_lock_invariant_evaluating = 1;
-  _Bool holds = entry->inv();
+  _Bool holds = (__CPROVER_lock_invariant_object = entry->object, entry->inv());
   __CPROVER_lock_invariant_evaluating = 0;
   __CPROVER_assume(holds);
 }
@@ -402,6 +425,9 @@ struct __CPROVER_lock_invariantt
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
+// the object of the lock invariant that the runtime evaluates or havocs
+// (for the invariants of objects that threads reach through pointers)
+void *__CPROVER_lock_invariant_object;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -419,7 +445,10 @@ __CPROVER_HIDE:;
   if(entry->mutex != mutex)
     return;
   if(entry->havoc)
+  {
+    __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
+  }
   else if(entry->object)
     __CPROVER_havoc_slice(entry->object, entry->size);
 }
@@ -433,7 +462,7 @@ __CPROVER_HIDE:;
   if(entry->mutex != mutex)
     return;
   __CPROVER_lock_invariant_evaluating = 1;
-  _Bool holds = entry->inv();
+  _Bool holds = (__CPROVER_lock_invariant_object = entry->object, entry->inv());
   __CPROVER_lock_invariant_evaluating = 0;
   __CPROVER_assume(holds);
 }
@@ -449,6 +478,10 @@ __CPROVER_HIDE:;
 _Bool __CPROVER_thread_modular_check(void *p, _Bool write)
 {
 __CPROVER_HIDE:;
+// (the program's accesses check the pointers themselves)
+#pragma CPROVER check push
+#pragma CPROVER check disable "pointer"
+#pragma CPROVER check disable "pointer-primitive"
   if(!__CPROVER_thread_modular_child && __CPROVER_thread_modular_children == 0)
     return 1;
   __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
@@ -461,6 +494,9 @@ __CPROVER_HIDE:;
   }
   if(owner == 0)
     return 0;
+  // (a field that the threads only read: see __CPROVER_thread_modular_owns)
+  if(owner == 127)
+    return !write;
   // (a region that a thread owns: see __CPROVER_thread_modular_own_region)
   if(owner >= 128)
     return owner == 128 + __CPROVER_thread_id;
@@ -483,7 +519,10 @@ __CPROVER_HIDE:;
   if(mutex != &__CPROVER_thread_modular_atomic_section)
   {
     if(entry->havoc)
+    {
+      __CPROVER_lock_invariant_object = entry->object;
       entry->havoc();
+    }
     else
       __CPROVER_havoc_slice(entry->object, entry->size);
     return 1;
@@ -497,6 +536,7 @@ __CPROVER_HIDE:;
   __CPROVER_TM_EACH(__CPROVER_TM_READ_HAVOC)
   __CPROVER_TM_EACH(__CPROVER_TM_READ_ASSUME)
   return 1;
+#pragma CPROVER check pop
 }
 
 /* FUNCTION: __CPROVER_thread_modular_untracked */
@@ -575,6 +615,9 @@ struct __CPROVER_lock_invariantt
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
+// the object of the lock invariant that the runtime evaluates or havocs
+// (for the invariants of objects that threads reach through pointers)
+void *__CPROVER_lock_invariant_object;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -595,7 +638,9 @@ __CPROVER_HIDE:;
   if(held)
     return 1;
   __CPROVER_lock_invariant_evaluating = 1;
-  _Bool holds = __CPROVER_lock_invariants[i].inv();
+  _Bool holds =
+    (__CPROVER_lock_invariant_object = __CPROVER_lock_invariants[i].object,
+     __CPROVER_lock_invariants[i].inv());
   __CPROVER_lock_invariant_evaluating = 0;
   return holds;
 }
@@ -633,6 +678,9 @@ struct __CPROVER_lock_invariantt
 #endif
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
+// the object of the lock invariant that the runtime evaluates or havocs
+// (for the invariants of objects that threads reach through pointers)
+void *__CPROVER_lock_invariant_object;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 // the mutexes that the thread holds, and those it holds for reading
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
@@ -671,6 +719,10 @@ __CPROVER_thread_local unsigned long __CPROVER_thread_id;
 void __CPROVER_thread_modular_own(void *p)
 {
 __CPROVER_HIDE:;
+// (the program's accesses check the pointers themselves)
+#pragma CPROVER check push
+#pragma CPROVER check disable "pointer"
+#pragma CPROVER check disable "pointer-primitive"
   if(!p)
     return;
   __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
@@ -681,6 +733,7 @@ __CPROVER_HIDE:;
     (char *)p - __CPROVER_POINTER_OFFSET(p),
     "lock-owner",
     128 + __CPROVER_thread_id);
+#pragma CPROVER check pop
 }
 
 /* FUNCTION: __CPROVER_thread_modular_own_region */
@@ -693,11 +746,44 @@ __CPROVER_thread_local unsigned long __CPROVER_thread_id;
 void __CPROVER_thread_modular_own_region(void *p)
 {
 __CPROVER_HIDE:;
+// (the program's accesses check the pointers themselves)
+#pragma CPROVER check push
+#pragma CPROVER check disable "pointer"
+#pragma CPROVER check disable "pointer-primitive"
   __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
   __CPROVER_assert(
     __CPROVER_thread_id < 127,
     "at most 127 threads own objects (--thread-modular)");
   __CPROVER_set_field((char *)p, "lock-owner", 128 + __CPROVER_thread_id);
+#pragma CPROVER check pop
+}
+
+/* FUNCTION: __CPROVER_thread_modular_owns */
+
+__CPROVER_thread_local unsigned long __CPROVER_thread_id;
+
+// Whether the thread owns the field at p, which it has not published yet
+// (with --thread-modular-infer): the owner at p, or else of the whole
+// object, is the thread. Publication (thread_modular_heap.cpp) gives the
+// fields of an object that the thread gives to other threads their own
+// owners: 1 + the number of the lock invariant that protects them, 127 if
+// the threads only read them, or the thread.
+_Bool __CPROVER_thread_modular_owns(void *p)
+{
+__CPROVER_HIDE:;
+// (the program's accesses check the pointers themselves)
+#pragma CPROVER check push
+#pragma CPROVER check disable "pointer"
+#pragma CPROVER check disable "pointer-primitive"
+  if(!p)
+    return 0;
+  __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
+  unsigned char owner = __CPROVER_get_field((char *)p, "lock-owner");
+  if(owner == 0)
+    owner = __CPROVER_get_field(
+      (char *)p - __CPROVER_POINTER_OFFSET(p), "lock-owner");
+  return owner == 128 + __CPROVER_thread_id;
+#pragma CPROVER check pop
 }
 
 /* FUNCTION: __CPROVER_thread_modular_check_pointer */
@@ -719,14 +805,23 @@ _Bool __CPROVER_thread_modular_check_pointer(
   _Bool maybe_global)
 {
 __CPROVER_HIDE:;
+// (the program's accesses check the pointers themselves)
+#pragma CPROVER check push
+#pragma CPROVER check disable "pointer"
+#pragma CPROVER check disable "pointer-primitive"
   if(!__CPROVER_thread_modular_child && __CPROVER_thread_modular_children == 0)
     return 1;
   __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
-  unsigned char owner =
-    __CPROVER_get_field((char *)p - __CPROVER_POINTER_OFFSET(p), "lock-owner");
+  // (at p, such as a field of an object that a thread published, see
+  // __CPROVER_thread_modular_owns; else the whole object's)
+  unsigned char owner = __CPROVER_get_field((char *)p, "lock-owner");
+  if(owner == 0)
+    owner = __CPROVER_get_field(
+      (char *)p - __CPROVER_POINTER_OFFSET(p), "lock-owner");
   if(owner >= 128)
     return owner == 128 + __CPROVER_thread_id;
   if(owner != 0)
     return __CPROVER_thread_modular_check(p, write);
   return !maybe_global && !__CPROVER_DYNAMIC_OBJECT(p);
+#pragma CPROVER check pop
 }

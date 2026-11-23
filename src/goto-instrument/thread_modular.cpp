@@ -31,6 +31,8 @@ Author: Kiro
 
 #include <langapi/language_util.h>
 
+#include "thread_modular_heap.h"
+
 #include <functional>
 #include <map>
 #include <set>
@@ -66,47 +68,6 @@ irep_idt start_routine(const exprt &start)
   if(e->id() == ID_symbol && e->type().id() == ID_code)
     return to_symbol_expr(*e).identifier();
   return {};
-}
-
-/// What a call of \p callee does with its lock (POSIX threads).
-enum class lock_operationt
-{
-  NONE,
-  ACQUIRE,
-  ACQUIRE_READ,
-  TRY_ACQUIRE,
-  TRY_ACQUIRE_READ,
-  RELEASE,
-  WAIT // pthread_cond_wait: releases its mutex (argument 1), acquires it
-};
-
-lock_operationt lock_operation(const irep_idt &callee)
-{
-  if(
-    callee == "pthread_mutex_lock" || callee == "pthread_rwlock_wrlock" ||
-    callee == "pthread_spin_lock")
-  {
-    return lock_operationt::ACQUIRE;
-  }
-  if(callee == "pthread_rwlock_rdlock")
-    return lock_operationt::ACQUIRE_READ;
-  if(
-    callee == "pthread_mutex_trylock" || callee == "pthread_rwlock_trywrlock" ||
-    callee == "pthread_spin_trylock")
-  {
-    return lock_operationt::TRY_ACQUIRE;
-  }
-  if(callee == "pthread_rwlock_tryrdlock")
-    return lock_operationt::TRY_ACQUIRE_READ;
-  if(
-    callee == "pthread_mutex_unlock" || callee == "pthread_rwlock_unlock" ||
-    callee == "pthread_spin_unlock")
-  {
-    return lock_operationt::RELEASE;
-  }
-  if(callee == "pthread_cond_wait" || callee == "pthread_cond_timedwait")
-    return lock_operationt::WAIT;
-  return lock_operationt::NONE;
 }
 
 /// The targets of pointers other than global variables: the heap, the
@@ -153,7 +114,10 @@ class thread_modulart
 {
 public:
   thread_modulart(goto_modelt &goto_model, message_handlert &message_handler)
-    : goto_model(goto_model), ns(goto_model.symbol_table), log(message_handler)
+    : goto_model(goto_model),
+      ns(goto_model.symbol_table),
+      log(message_handler),
+      heap(goto_model, message_handler)
   {
   }
 
@@ -163,6 +127,9 @@ private:
   goto_modelt &goto_model;
   const namespacet ns;
   messaget log;
+  /// The protection of the objects that threads reach through pointers
+  /// (with --thread-modular-infer).
+  heap_protectiont heap;
 
   /// The functions whose address the program takes.
   std::set<irep_idt> address_taken;
@@ -1310,6 +1277,14 @@ void thread_modulart::hook_locks(
     }
     if(mutex_id.has_value())
       assert_candidates(*mutex_id, location, before, true);
+    // (of a mutex field of an object that threads reach through pointers)
+    else if(
+      operation == lock_operationt::RELEASE ||
+      operation == lock_operationt::WAIT)
+    {
+      heap.assert_candidates(
+        function_id, it->call_arguments()[argument], location, before);
+    }
     const symbol_exprt check = runtime_function(
       "lock_release_check",
       c_bool_type(),
@@ -1517,9 +1492,13 @@ void thread_modulart::fork_threads(
     if(callee != "pthread_create" || it->call_arguments().size() != 4)
       continue;
     const exprt::operandst args = it->call_arguments();
+    // the objects that the thread gets (through its argument): their
+    // protected fields are their lock invariants', and their read-only
+    // fields read-only (see heap_protectiont)
+    goto_programt prologue =
+      heap.publish(function_id, args[3], start_routine(args[2]), location);
     // the invariants hold where the thread starts (the creating thread
     // may have changed the objects without holding their mutexes before)
-    goto_programt prologue;
     for(const auto &entry : candidates)
       assert_candidates(entry.first, location, prologue);
     {
@@ -4264,6 +4243,7 @@ void thread_modulart::operator()(bool modular, bool infer)
     {
       infer_invariants();
       own_counted_parts();
+      heap.infer(thread_functions);
     }
   }
   if(infer)

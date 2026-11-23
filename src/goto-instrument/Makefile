@@ -99,6 +99,7 @@ SRC = accelerate/accelerate.cpp \
       stack_depth.cpp \
       thread_instrumentation.cpp \
       thread_modular.cpp \
+      thread_modular_heap.cpp \
       undefined_functions.cpp \
       uninitialized.cpp \
       unwind.cpp \

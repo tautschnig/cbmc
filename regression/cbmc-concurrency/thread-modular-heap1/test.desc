@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: the threads only read queue\.items$
+^--thread-modular-infer: queue\.lock protects queue\.head$
+^--thread-modular-infer: queue\.lock protects \*queue\.items$
+^\[consumer\.thread-modular\.\d+\] line 21 read of \*q->items \+ .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+A queue that main allocates and gives to its thread: its own mutex
+protects head and count, and the items that its read-only pointer points
+to; the candidates 0 <= head < size and 0 <= count <= size (Houdini's)
+keep the accesses of the items within bounds.

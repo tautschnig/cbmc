@@ -1268,6 +1268,7 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
        CPROVER_PREFIX "locks_read_held",
        CPROVER_PREFIX "lock_invariants",
        CPROVER_PREFIX "lock_invariant_count",
+       CPROVER_PREFIX "lock_invariant_object",
        CPROVER_PREFIX "thread_modular_child",
        CPROVER_PREFIX "thread_modular_children",
        CPROVER_PREFIX "thread_modular_acquiring",

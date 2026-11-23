@@ -1,0 +1,236 @@
+/*******************************************************************\
+
+Module: Thread-modular verification: objects that threads reach through
+        pointers
+
+Author: Kiro
+
+\*******************************************************************/
+
+/// \file
+/// Thread-modular verification (see thread_modular.h) of the objects that
+/// threads reach through pointers, such as a pool that the program
+/// allocates and gives to its threads, whose mutex is a field of its own:
+/// which fields that mutex protects, which fields the threads only read,
+/// and the publication of the objects where a thread starts.
+
+#ifndef CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_HEAP_H
+#define CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_HEAP_H
+
+#include <util/irep.h>
+#include <util/message.h>
+#include <util/mp_arith.h>
+#include <util/namespace.h>
+
+#include <goto-programs/goto_program.h>
+
+#include <map>
+#include <optional>
+#include <set>
+#include <tuple>
+#include <vector>
+
+class dereference_exprt;
+class goto_modelt;
+
+/// What a call of a function does with its lock (POSIX threads).
+enum class lock_operationt
+{
+  NONE,
+  ACQUIRE,
+  ACQUIRE_READ,
+  TRY_ACQUIRE,
+  TRY_ACQUIRE_READ,
+  RELEASE,
+  WAIT // pthread_cond_wait: releases its mutex (argument 1), acquires it
+};
+
+/// What a call of \p callee does with its lock.
+lock_operationt lock_operation(const irep_idt &callee);
+
+/// The protection of the fields of struct types whose objects threads
+/// reach through pointers (--thread-modular-infer). A field is protected
+/// by a mutex field of the same object if the threads access it only
+/// while they hold that mutex (of the same object: the accesses and the
+/// lock go through the same pointer); it is read-only if the threads only
+/// read it; the threads' writes of other fields are reported. Where a
+/// thread starts (pthread_create), the objects that its argument points
+/// to (and global pointers of such types) are published: the thread that
+/// allocated them gives the protected fields to their mutex's lock
+/// invariant and makes the read-only ones read-only, keeping the others.
+class heap_protectiont
+{
+public:
+  heap_protectiont(goto_modelt &goto_model, message_handlert &message_handler);
+
+  /// Infer the protection from the accesses of \p thread_functions.
+  void infer(const std::set<irep_idt> &thread_functions);
+
+  /// The publication of the objects that \p argument (of pthread_create
+  /// in \p function_id) points to, and of the global pointers.
+  goto_programt publish(
+    const irep_idt &function_id,
+    const exprt &argument,
+    const irep_idt &start,
+    const source_locationt &location);
+
+  /// Before the release of the mutex that \p mutex_argument (of a call in
+  /// \p function_id) points to, if it is a mutex field of a published
+  /// object: its candidate invariants (Houdini's) hold.
+  void assert_candidates(
+    const irep_idt &function_id,
+    const exprt &mutex_argument,
+    const source_locationt &location,
+    goto_programt &dest);
+
+  /// The ghost variable that holds the object of the lock invariant that
+  /// the runtime evaluates or havocs (see library/thread_modular.c).
+  static const char *const object_variable;
+
+private:
+  goto_modelt &goto_model;
+  const namespacet ns;
+  messaget log;
+
+  /// The classification of a field.
+  struct protectiont
+  {
+    /// The mutex field that protects it, if any.
+    irep_idt mutex;
+    bool read_only = false;
+  };
+  /// By struct tag: the mutex fields (from the program's locks), the
+  /// protection of the fields that the threads access, and that of the
+  /// objects that its read-only pointer fields point to (such as the array
+  /// of a queue, which the object's mutex protects).
+  struct typeinfot
+  {
+    std::set<irep_idt> mutexes;
+    std::map<irep_idt, protectiont> fields;
+    std::map<irep_idt, protectiont> pointees;
+  };
+  std::map<irep_idt, typeinfot> types;
+
+  /// The accesses of a field, while inferring.
+  struct fieldaccesst
+  {
+    bool written = false;
+    bool read_unlocked = false;
+    /// The mutexes held at all accesses (empty optional: none yet).
+    std::optional<std::set<irep_idt>> held;
+  };
+  std::map<std::pair<irep_idt, irep_idt>, fieldaccesst> field_accesses;
+  /// The accesses of the objects that pointer fields point to.
+  std::map<std::pair<irep_idt, irep_idt>, fieldaccesst> pointee_accesses;
+  /// The writes of the other functions (main's) while they hold a mutex
+  /// of the object: (tag, field, mutex), of fields and of pointees.
+  std::set<std::tuple<irep_idt, irep_idt, irep_idt>> locked_writes,
+    locked_pointee_writes;
+  /// Whether the accesses that collect records are the threads'.
+  bool in_thread = true;
+
+  void find_mutexes();
+  void collect(
+    const goto_programt &body,
+    const std::map<unsigned, std::set<exprt>> &held);
+  void record(
+    const exprt &object,
+    const irep_idt &field,
+    bool write,
+    const std::set<exprt> &held);
+  /// An access of what \p dereference dereferences, if it is the object
+  /// that a pointer field of an object with a mutex points to: \return
+  /// whether it is.
+  bool record_pointee(
+    const dereference_exprt &dereference,
+    bool write,
+    const std::set<exprt> &held);
+  /// The mutexes of \p object (of a struct type) that \p held holds.
+  std::set<irep_idt>
+  held_of(const exprt &object, const std::set<exprt> &held) const;
+  static void
+  update(fieldaccesst &access, bool write, const std::set<irep_idt> &mutexes);
+  void visit_reads(const exprt &expr, const std::set<exprt> &held);
+  void visit_lvalue(const exprt &lvalue, bool write, const std::set<exprt> &);
+  void visit_address(const exprt &object, const std::set<exprt> &held);
+  /// The struct objects whose mutex fields are held at each instruction
+  /// of \p body (by location number): the lvalues of the mutexes.
+  std::map<unsigned, std::set<exprt>>
+  held_mutexes(const goto_programt &body, const std::set<exprt> &entry);
+  /// The mutexes that all calls of each function hold (in terms of its
+  /// parameters and of global variables), such as a function that adds to
+  /// a queue whose callers hold the queue's mutex.
+  std::map<irep_idt, std::set<exprt>> entry_mutexes();
+
+  /// The struct type that the objects \p argument points to have.
+  irep_idt pointee_tag(const exprt &argument, const irep_idt &start) const;
+  /// Whether the publication of \p tag reaches the objects of \p to.
+  bool reaches(const irep_idt &tag, const irep_idt &to) const;
+
+  /// The candidate invariants of each mutex field (tag, mutex) of the
+  /// objects: over the fields of an object that a placeholder pointer
+  /// (self_placeholder) points to.
+  struct candidatet
+  {
+    std::string text;
+    symbol_exprt on;
+    exprt condition;
+  };
+  std::map<std::pair<irep_idt, irep_idt>, std::vector<candidatet>> candidates;
+  symbol_exprt self_placeholder(const irep_idt &tag) const;
+  void add_candidates();
+  /// The constants that the program compares the field \p field of the
+  /// objects of \p tag with, or assigns it.
+  std::set<mp_integer>
+  constants_of(const irep_idt &tag, const irep_idt &field) const;
+  /// \p condition for the object that \p pointer points to.
+  exprt instantiate(
+    const irep_idt &tag,
+    const exprt &condition,
+    const exprt &pointer) const;
+  /// The assertions of the candidates of (\p tag, \p mutex) for
+  /// \p pointer, unless \p unless.
+  void assert_candidates(
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const exprt &pointer,
+    const exprt &unless,
+    const source_locationt &location,
+    goto_programt &dest) const;
+  /// The first field of \p tag that \p mutex protects (or the first
+  /// pointer whose object it protects).
+  std::map<std::pair<irep_idt, irep_idt>, irep_idt> anchors;
+  void find_anchors();
+
+  /// The generated functions, by struct tag (and mutex).
+  std::map<irep_idt, irep_idt> publish_functions;
+  irep_idt publish_function(const irep_idt &tag);
+  irep_idt invariant_function(
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const irep_idt &anchor);
+  /// The object at the runtime's object_variable (the anchor of a lock
+  /// invariant of \p tag), in \p body.
+  symbol_exprt object_pointer(
+    const irep_idt &function,
+    const irep_idt &tag,
+    const irep_idt &anchor,
+    const source_locationt &location,
+    goto_programt &body);
+  irep_idt havoc_function(
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const irep_idt &anchor);
+  /// The fields of \p tag that \p mutex protects, in order.
+  std::vector<irep_idt>
+  protected_fields(const irep_idt &tag, const irep_idt &mutex) const;
+  symbol_exprt runtime_function(
+    const std::string &name,
+    const typet &return_type,
+    const std::vector<typet> &parameters,
+    const source_locationt &location);
+  symbol_exprt
+  new_function(const irep_idt &id, const typet &return_type, bool parameter);
+};
+
+#endif // CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_HEAP_H
