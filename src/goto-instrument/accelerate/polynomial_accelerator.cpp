@@ -523,6 +523,50 @@ bool polynomial_acceleratort::accelerate(
 
   guard_last=guard;
 
+  // Conjuncts of a quantified guard that hold at an interval of iterations
+  // (see closed_form_solvert::condition_shape) are checked at the first and
+  // the last iteration only, instead of inside the quantifier. Conjuncts
+  // that read a nondet value stay quantified, so that the value may be
+  // chosen per iteration.
+  exprt::operandst at_ends;
+  exprt::operandst at_ends_side_conditions;
+  if(!path_is_monotone)
+  {
+    exprt::operandst quantified;
+    std::vector<exprt> todo{guard};
+    while(!todo.empty())
+    {
+      exprt conjunct = std::move(todo.back());
+      todo.pop_back();
+      if(conjunct.id() == ID_and)
+      {
+        todo.insert(
+          todo.end(), conjunct.operands().rbegin(), conjunct.operands().rend());
+        continue;
+      }
+
+      bool reads_nondet = false;
+      for(const symbol_exprt &value : nondet_values)
+        reads_nondet |= has_symbol_expr(conjunct, value.identifier(), false);
+      const closed_form_solvert::shapet shape =
+        reads_nondet ? closed_form_solvert::shapet::UNKNOWN
+                     : exact.condition_shape(conjunct);
+      if(
+        shape == closed_form_solvert::shapet::UP ||
+        shape == closed_form_solvert::shapet::DOWN ||
+        shape == closed_form_solvert::shapet::INTERVAL)
+      {
+        at_ends.push_back(conjunct);
+        at_ends_side_conditions.push_back(exact.side_condition());
+      }
+      else
+        quantified.push_back(std::move(conjunct));
+    }
+
+    if(!at_ends.empty())
+      guard_last = conjunction(quantified);
+  }
+
   if(!per_iteration.empty())
   {
     // The guard of the first iteration.
@@ -598,6 +642,44 @@ bool polynomial_acceleratort::accelerate(
     }
 
     guard_last = conjunction(conjuncts);
+
+    if(!at_ends.empty())
+    {
+      // Each conjunct in at_ends holds at iteration 0, as the first
+      // iteration's guard contains it. Assume it at iteration n - 1, too.
+      // Its sub-terms and the closed forms that it reads are monotone in the
+      // iteration; if they do not overflow at the first and the last
+      // iteration, they are in range at every iteration in between, where
+      // the bit-vector conjunct therefore equals the integer one, which holds
+      // at an interval of iterations that contains 0 and n - 1.
+      exprt last = conjunction(at_ends);
+      for(auto &entry : polynomials)
+        replace_expr(entry.first, entry.second.to_expr(), last);
+      exprt first = last;
+      replace_expr(loop_counter, from_integer(0, loop_counter.type()), first);
+      replace_expr(
+        loop_counter,
+        minus_exprt{loop_counter, from_integer(1, loop_counter.type())},
+        last);
+
+      goto_programt unused;
+      overflow_instrumentert instrumenter{unused, nil_exprt{}, symbol_table};
+      exprt overflow_first;
+      exprt overflow_last;
+      instrumenter.overflow_expr(first, overflow_first);
+      instrumenter.overflow_expr(last, overflow_last);
+
+      exprt side_conditions = conjunction(at_ends_side_conditions);
+      for(const auto &entry : stashed)
+        replace_expr(entry.first, entry.second, side_conditions);
+
+      guard_last = conjunction(
+        {guard_last,
+         last,
+         not_exprt{overflow_last},
+         not_exprt{overflow_first},
+         side_conditions});
+    }
   }
 
   // All our conditions are met -- we can finally build the accelerator!

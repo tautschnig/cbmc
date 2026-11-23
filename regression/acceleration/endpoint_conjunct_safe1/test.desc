@@ -1,0 +1,14 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* bounded: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+c <= 1500 holds at the start of every iteration, so c <= 1502 and i <= 751
+after the loop. The accelerator assumes the conjunct c <= 1500 at the first
+and the last iteration only (it is monotone); the assertion checks that this
+admits no iteration in between that violates it.

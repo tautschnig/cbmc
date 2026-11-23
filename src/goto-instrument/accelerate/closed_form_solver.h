@@ -127,6 +127,18 @@ public:
     UNKNOWN
   };
 
+  /// Classify a single condition over the values at the start of an
+  /// iteration of the path that was passed to solve, by the argument of
+  /// feasible_iterations_form_interval applied to \p condition alone: if the
+  /// result is UP, DOWN or INTERVAL, then \p condition holds at all
+  /// iterations 0 <= j < n if it holds at iterations 0 and n - 1, its
+  /// arithmetic does not overflow there, and side_condition() holds.
+  /// \param condition: a condition over the values at the start of an
+  ///   iteration
+  /// \return the shape of \p condition; UNKNOWN if it reads a variable
+  ///   without a closed form or a sub-term that is not monotone
+  shapet condition_shape(const exprt &condition);
+
 protected:
   const namespacet &ns;
   const exprt loop_counter;

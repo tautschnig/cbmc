@@ -932,3 +932,44 @@ bool closed_form_solvert::feasible_iterations_form_interval(const patht &path)
 
   return true;
 }
+
+closed_form_solvert::shapet
+closed_form_solvert::condition_shape(const exprt &condition)
+{
+  if(unsupported)
+    return shapet::UNKNOWN;
+
+  // As in feasible_iterations_form_interval: every closed form that the
+  // condition reads and every arithmetic sub-term of the condition must be
+  // monotone in the iteration, so that their values at the iterations in
+  // between lie between those at the first and the last iteration.
+  std::vector<newton_polynomialt> collected;
+  subterms = &collected;
+  side_conditions.clear();
+  const shapet shape = classify(condition, false);
+  subterms = nullptr;
+
+  if(shape == shapet::UNKNOWN || shape == shapet::CONSTANT)
+    return shape;
+
+  for(const auto &subterm : collected)
+  {
+    for(const std::size_t index : subterm.atoms())
+    {
+      const exprt &atom = atoms[index];
+      if(
+        atom.id() == ID_symbol &&
+        modified.find(to_symbol_expr(atom).get_identifier()) !=
+          modified.end() &&
+        substitution.find(index) == substitution.end())
+      {
+        return shapet::UNKNOWN;
+      }
+    }
+
+    if(!monotone_on_iterations(subterm.substitute(substitution)))
+      return shapet::UNKNOWN;
+  }
+
+  return shape;
+}
