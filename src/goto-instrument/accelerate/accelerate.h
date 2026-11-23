@@ -140,6 +140,26 @@ protected:
   std::optional<goto_programt::targett>
   enclosing_loop_header(goto_programt::targett loop_header) const;
 
+  /// Decides whether to give an inner loop with a data-dependent exit a
+  /// summary whose trip count is chosen once before the enclosing loop, see
+  /// accelerate_loop. This is a heuristic for the trip count to be the same
+  /// in every iteration of the enclosing loop; the summary is sound either
+  /// way. It requires that the enclosing loop writes no memory other than
+  /// scalar variables, so that the data that the exit test reads does not
+  /// change, and that every variable that the exit test reads is either not
+  /// assigned in the enclosing loop, or assigned outside the inner loop only
+  /// from values that the enclosing loop does not change (e.g. `len = 0`
+  /// before `while(s[len]) len++`). Variables that the inner loop assigns
+  /// must be assigned outside it as well.
+  /// \param inner: the inner loop
+  /// \param exit_test: the first instruction of the inner loop's exit test
+  /// \param outer: the enclosing loop
+  /// \return true if the trip count is likely invariant
+  bool has_invariant_exit(
+    const natural_loops_mutablet::natural_loopt &inner,
+    goto_programt::targett exit_test,
+    const natural_loops_mutablet::natural_loopt &outer) const;
+
   /// \return the loop headers ordered by decreasing nesting depth, so that
   ///   inner loops are accelerated before the loops enclosing them
   std::vector<goto_programt::targett> loops_innermost_first() const;

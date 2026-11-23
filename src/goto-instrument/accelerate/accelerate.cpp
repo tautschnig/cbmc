@@ -89,6 +89,74 @@ acceleratet::enclosing_loop_header(goto_programt::targett loop_header) const
   return result;
 }
 
+bool acceleratet::has_invariant_exit(
+  const natural_loops_mutablet::natural_loopt &inner,
+  goto_programt::targett exit_test,
+  const natural_loops_mutablet::natural_loopt &outer) const
+{
+  // The exit test: the first conditional jump out of the inner loop.
+  std::optional<exprt> condition;
+  goto_programt::targett t = exit_test;
+  for(std::size_t step = 0; step < 64 && inner.contains(t); ++step, ++t)
+  {
+    if(t->is_goto() && !t->condition().is_true())
+    {
+      bool leaves = false;
+      for(const auto &target : t->targets)
+        leaves = leaves || !inner.contains(target);
+      if(leaves)
+      {
+        condition = t->condition();
+        break;
+      }
+    }
+  }
+  if(!condition.has_value())
+    return false;
+
+  std::set<irep_idt> assigned;
+  for(const auto &instruction : outer)
+  {
+    if(instruction->is_function_call())
+      return false;
+    if(!instruction->is_assign())
+      continue;
+    const exprt &lhs = instruction->assign_lhs();
+    if(lhs.id() != ID_symbol || lhs.type().id() == ID_array)
+      return false;
+    assigned.insert(to_symbol_expr(lhs).identifier());
+  }
+
+  for(const irep_idt &read : find_symbol_identifiers(*condition))
+  {
+    if(assigned.count(read) == 0)
+      continue;
+
+    bool assigned_outside_inner = false;
+    for(const auto &instruction : outer)
+    {
+      if(
+        !instruction->is_assign() || inner.contains(instruction) ||
+        to_symbol_expr(instruction->assign_lhs()).identifier() != read)
+      {
+        continue;
+      }
+      assigned_outside_inner = true;
+      for(const irep_idt &source :
+          find_symbol_identifiers(instruction->assign_rhs()))
+      {
+        if(assigned.count(source) != 0)
+          return false;
+      }
+    }
+
+    if(!assigned_outside_inner)
+      return false;
+  }
+
+  return true;
+}
+
 std::vector<goto_programt::targett> acceleratet::loops_innermost_first() const
 {
   std::vector<std::pair<std::size_t, goto_programt::targett>> by_depth;
@@ -207,9 +275,14 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
   const auto outer_header = enclosing_loop_header(loop_header);
   if(outer_header.has_value())
   {
+    const natural_loops_mutablet::natural_loopt &outer =
+      natural_loops->loop_map.at(*outer_header);
+    const bool invariant_exit = has_invariant_exit(loop, new_inst, outer);
+
     for(const auto &accelerator : accelerators)
     {
       bool data_dependent = false;
+      const std::size_t before = summaries.size();
       build_inner_loop_summaries(
         accelerator.pure_accelerator,
         new_inst,
@@ -217,6 +290,34 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
         ns,
         summaries,
         data_dependent);
+
+      // A loop that exits on data, such as `while(s[len]) len++`, runs for
+      // as many iterations as the data determine. If the exit test has no
+      // conjunct that gives a trip count (see accelerated_trip_counts), and
+      // the data-determined trip count is likely the
+      // same in every iteration of the enclosing loop, e.g. for strlen(s) in
+      // `for(i = 0; i < strlen(s); i++)`, choose that trip count once before
+      // the enclosing loop: the enclosing loop's paths through the summary
+      // are then deterministic, and their closed forms are linear in the
+      // trip count. The accelerator's guard (all conditions of the first K
+      // iterations) and the exit test after the summary characterise K; an
+      // enclosing accelerator assumes both in each of its iterations.
+      if(data_dependent && invariant_exit && summaries.size() == before)
+      {
+        const symbol_exprt trip_count =
+          utils.fresh_symbol("accelerate::trip_count", unsigned_poly_type())
+            .symbol_expr();
+        program.insert_before(
+          *outer_header,
+          goto_programt::make_assignment(
+            trip_count,
+            side_effect_expr_nondett{
+              trip_count.type(), (*outer_header)->source_location()},
+            (*outer_header)->source_location()));
+        summaries.emplace_back();
+        build_summary(
+          accelerator.pure_accelerator, trip_count, summaries.back());
+      }
     }
   }
 

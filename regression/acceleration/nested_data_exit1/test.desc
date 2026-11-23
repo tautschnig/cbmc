@@ -1,0 +1,18 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 2 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
+^\[.*assertion\.1\] .* deep state reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The inner loop computes strlen(s) in every iteration of the outer loop; it
+exits on data (s[len] == 0), so no conjunct gives a trip count. The outer loop
+writes no memory and resets len to 0, so the trip count is likely the same in
+every outer iteration: the summary uses a trip count K chosen once before the
+outer loop. The outer path through it is deterministic, and the outer
+accelerator assumes the summary's guard (s[k] != 0 for k < K) and the exit
+test (s[K] == 0) in all its iterations. i == 100 (100 outer iterations of 100
+inner iterations each) is then reachable with --unwind 3.

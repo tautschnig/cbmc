@@ -1,0 +1,12 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 2 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
+^\[.*assertion\.1\] .* exit condition: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+As nested_data_exit1, with an assertion that holds at the exit of the outer
+loop. (cbmc --z3 did not prove the stronger s[len] == 0 within 100 s.)
