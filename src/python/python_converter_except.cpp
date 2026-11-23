@@ -62,6 +62,52 @@ codet python_convertert::convert_pass()
 // PLR §7.8: The raise statement
 // "raise evaluates the first expression as the exception object. It must
 // be either a subclass or an instance of BaseException."
+// See the header.
+bool python_convertert::rebinds_name(const jsont &body, const std::string &n)
+  const
+{
+  bool found = false;
+  std::function<void(const jsont &)> walk = [&](const jsont &x)
+  {
+    if(found)
+      return;
+    if(x.is_array())
+    {
+      for(const auto &c : as_array(x))
+        walk(c);
+      return;
+    }
+    if(!x.is_object())
+      return;
+    if(
+      is_node_type(x, "Name") && json_string(json_member(x, "id")) == n &&
+      !is_node_type(json_member(x, "ctx"), "Load"))
+    {
+      found = true;
+      return;
+    }
+    if(
+      is_node_type(x, "ExceptHandler") && json_member(x, "name").is_string() &&
+      json_member(x, "name").value == n)
+    {
+      found = true;
+      return;
+    }
+    if(is_node_type(x, "Global") || is_node_type(x, "Nonlocal"))
+      for(const auto &g : as_array(json_member(x, "names")))
+        if(g.is_string() && g.value == n)
+        {
+          found = true;
+          return;
+        }
+    for(const auto &kv : to_json_object(x))
+      if(kv.first != "_type")
+        walk(kv.second);
+  };
+  walk(body);
+  return found;
+}
+
 codet python_convertert::convert_raise(const jsont &stmt)
 {
   source_locationt loc = get_location(stmt);
@@ -140,8 +186,28 @@ codet python_convertert::convert_raise(const jsont &stmt)
   // exception without changing its type or payload. Only set
   // __exception_type / __exception_payload when the raise has
   // an operand.
+  const symbolt *cause_sym = symbol_table.lookup("python::__exception_cause");
   if(exc.is_null())
+  {
+    // The exception being handled, with its type and __cause__ (a nested
+    // handler in between may have changed the records).
+    const symbolt *type_sym = symbol_table.lookup("python::__exception_type");
+    if(
+      !handler_exceptions.empty() &&
+      handler_exceptions.back().function == current_function &&
+      type_sym != nullptr && cause_sym != nullptr)
+    {
+      block.add(code_frontend_assignt{
+        type_sym->symbol_expr(), handler_exceptions.back().type});
+      block.add(code_frontend_assignt{
+        cause_sym->symbol_expr(), handler_exceptions.back().cause});
+    }
+    else if(cause_sym != nullptr)
+      block.add(code_frontend_assignt{
+        cause_sym->symbol_expr(),
+        side_effect_expr_nondett{cause_sym->type, loc}});
     return std::move(block);
+  }
 
   // Set exception type (hash of type name for matching)
   irep_idt exc_type_sym_id{"python::__exception_type"};
@@ -159,8 +225,13 @@ codet python_convertert::convert_raise(const jsont &stmt)
       code_blockt chain;
       for(std::size_t i = 0; i < group_types.size(); ++i)
       {
-        long h = exception_type_hash(group_types[i]);
-        code_frontend_assignt assign{etype, from_integer(h, etype.type())};
+        // An element of unknown class has an unknown code.
+        const exprt h =
+          is_exception_class(group_types[i])
+            ? exprt{from_integer(
+                exception_type_hash(group_types[i]), etype.type())}
+            : exprt{side_effect_expr_nondett{etype.type(), loc}};
+        code_frontend_assignt assign{etype, h};
         if(i + 1 == group_types.size())
         {
           chain.add(std::move(assign));
@@ -176,14 +247,58 @@ codet python_convertert::convert_raise(const jsont &stmt)
     }
     else
     {
-      // Use a simple hash: sum of character values
-      long type_hash = exception_type_hash(exc_type);
-      code_frontend_assignt set_type{
-        exc_type_sym->symbol_expr(),
-        from_integer(type_hash, python_int_type())};
+      // The class of the raised exception: the class named or called (a
+      // new instance), that of the caught exception `raise e` re-raises,
+      // or unknown (any code; exception_code_matches relies on this).
+      std::optional<std::string> cls;
+      if(!group_types.empty())
+      {
+        if(is_exception_class(exc_type))
+          cls = exc_type;
+      }
+      else
+        cls = raised_exception_class(exc);
+      exprt code;
+      if(cls.has_value())
+        code = from_integer(exception_type_hash(*cls), python_int_type());
+      else if(const caught_exceptiont *ce = caught_exception(exc))
+        code = ce->type;
+      else
+        code = side_effect_expr_nondett{python_int_type(), loc};
+      code_frontend_assignt set_type{exc_type_sym->symbol_expr(), code};
       set_type.add_source_location() = loc;
       block.add(std::move(set_type));
     }
+  }
+
+  // PLR 7.8: `raise X from Y` attaches Y (None, an exception instance, or
+  // an instance of the class Y) as X's __cause__. A new instance has no
+  // __cause__; re-raising an instance keeps its own.
+  if(cause_sym != nullptr)
+  {
+    const jsont &from = json_member(stmt, "cause");
+    const exprt zero = from_integer(0, cause_sym->type);
+    exprt cause;
+    if(!from.is_null())
+    {
+      if(is_node_type(from, "Constant") && json_member(from, "value").is_null())
+        cause = zero;
+      else if(const caught_exceptiont *cf = caught_exception(from))
+        cause = cf->type;
+      else if(const auto c = raised_exception_class(from))
+        cause = from_integer(exception_type_hash(*c), cause_sym->type);
+      else
+        cause = side_effect_expr_nondett{cause_sym->type, loc};
+    }
+    else if(!group_types.empty() || raised_exception_class(exc).has_value())
+      cause = zero;
+    else if(const caught_exceptiont *ce = caught_exception(exc))
+      cause = ce->cause;
+    else
+      cause = side_effect_expr_nondett{cause_sym->type, loc};
+    code_frontend_assignt set_cause{cause_sym->symbol_expr(), cause};
+    set_cause.add_source_location() = loc;
+    block.add(std::move(set_cause));
   }
 
   // Exception payload: first positional arg (typically a message
@@ -809,9 +924,15 @@ codet python_convertert::convert_with(const jsont &stmt)
       exit_code.add(
         code_frontend_assignt{was_expr, exc_active_sym->symbol_expr()});
       exit_code.add(code_frontend_assignt{ret_expr, xcall});
+      code_blockt suppress;
+      suppress.add(
+        code_frontend_assignt{exc_active_sym->symbol_expr(), false_exprt{}});
+      if(
+        const symbolt *cause = symbol_table.lookup("python::__exception_cause"))
+        suppress.add(code_frontend_assignt{
+          cause->symbol_expr(), from_integer(0, cause->type)});
       exit_code.add(code_ifthenelset{
-        and_exprt{was_expr, python_truthiness(ret_expr)},
-        code_frontend_assignt{exc_active_sym->symbol_expr(), false_exprt{}}});
+        and_exprt{was_expr, python_truthiness(ret_expr)}, std::move(suppress)});
     }
     else
       exit_code.add(code_expressiont{std::move(xcall)});
@@ -1119,6 +1240,52 @@ codet python_convertert::convert_try(const jsont &stmt)
       code_blockt except_block;
       except_block.add(
         code_frontend_assignt{exc_sym->symbol_expr(), false_exprt{}});
+      // PLR 8.4, 7.8: the caught exception's type and __cause__, for the
+      // name the handler binds and for a bare `raise` in its body. No
+      // exception is active in the body: its __cause__ record is reset.
+      caught_exceptiont caught{current_function, nil_exprt{}, nil_exprt{}};
+      const symbolt *cause_sym =
+        symbol_table.lookup("python::__exception_cause");
+      const jsont &bound_name = json_member(handler, "name");
+      const std::string bound =
+        bound_name.is_string() ? bound_name.value : std::string{};
+      if(cause_sym != nullptr && exc_type_sym != nullptr)
+      {
+        bool bare_raise = false;
+        std::function<void(const jsont &)> scan = [&](const jsont &x)
+        {
+          if(bare_raise)
+            return;
+          if(x.is_array())
+          {
+            for(const auto &c : as_array(x))
+              scan(c);
+            return;
+          }
+          if(!x.is_object())
+            return;
+          if(is_node_type(x, "Raise") && json_member(x, "exc").is_null())
+          {
+            bare_raise = true;
+            return;
+          }
+          for(const auto &kv : to_json_object(x))
+            if(kv.first != "_type")
+              scan(kv.second);
+        };
+        scan(json_member(handler, "body"));
+        if(!bound.empty() || bare_raise)
+        {
+          caught.type = exception_code_temp("__caught_type_");
+          caught.cause = exception_code_temp("__caught_cause_");
+          except_block.add(
+            code_frontend_assignt{caught.type, exc_type_sym->symbol_expr()});
+          except_block.add(
+            code_frontend_assignt{caught.cause, cause_sym->symbol_expr()});
+        }
+        except_block.add(code_frontend_assignt{
+          cause_sym->symbol_expr(), from_integer(0, cause_sym->type)});
+      }
 
       // Handle "except Type as name:" — create the name variable
       const jsont &handler_name = json_member(handler, "name");
@@ -1165,10 +1332,32 @@ codet python_convertert::convert_try(const jsont &stmt)
         // Restore snapshot so this handler sees pre-try state, not
         // the leaked state from the try body or previous handlers.
         restore_tracking(pre_try_tracking);
+        std::optional<caught_exceptiont> shadowed;
+        if(!bound.empty())
+        {
+          auto sh = caught_exceptions.find(bound);
+          if(sh != caught_exceptions.end())
+          {
+            shadowed = sh->second;
+            caught_exceptions.erase(sh);
+          }
+          if(caught.type.is_not_nil() && !rebinds_name(handler_body, bound))
+            caught_exceptions.emplace(bound, caught);
+        }
+        if(caught.type.is_not_nil())
+          handler_exceptions.push_back(caught);
         if_else_depth++;
         for(const auto &s : as_array(handler_body))
           except_block.add(convert_statement(s));
         if_else_depth--;
+        if(caught.type.is_not_nil())
+          handler_exceptions.pop_back();
+        if(!bound.empty())
+        {
+          caught_exceptions.erase(bound);
+          if(shadowed.has_value())
+            caught_exceptions.emplace(bound, *shadowed);
+        }
         arm_states.push_back(snapshot_tracking());
       }
 
@@ -1178,83 +1367,61 @@ codet python_convertert::convert_try(const jsont &stmt)
         exc_type_sym != nullptr)
       {
         std::string htype = json_string(json_member(handler_type, "id"));
-        if(htype != "Exception" && htype != "BaseException" && !htype.empty())
-        {
-          // PLR §8.4: handler matches the named class and any
-          // of its subclasses. Build the set of matching
-          // hashes from a builtin-hierarchy table plus any
-          // user-defined classes whose MRO includes htype.
-          static const std::map<std::string, std::vector<std::string>>
-            builtin_subclasses = {
-              {"OSError",
-               {"OSError", "FileNotFoundError", "IOError", "EOFError"}},
-              {"IOError",
-               {"IOError", "OSError", "FileNotFoundError", "EOFError"}},
-              {"ArithmeticError", {"ArithmeticError", "ZeroDivisionError"}},
-              {"LookupError", {"LookupError", "KeyError", "IndexError"}},
-              {"ValueError", {"ValueError", "UnicodeError"}},
-              {"RuntimeError", {"RuntimeError", "NotImplementedError"}},
-            };
-          std::vector<std::string> match_types{htype};
-          auto sit = builtin_subclasses.find(htype);
-          if(sit != builtin_subclasses.end())
-            match_types = sit->second;
-          // User-defined exception classes whose MRO includes
-          // htype: register them as matching too.
-          for(const auto &p : class_mro)
-            for(const auto &mro_cls : p.second)
-              if(mro_cls == htype)
-              {
-                match_types.push_back(p.first);
-                break;
-              }
-          exprt any_match = false_exprt{};
-          for(const auto &mt : match_types)
-          {
-            long type_hash = exception_type_hash(mt);
-            any_match = or_exprt{
-              any_match,
-              equal_exprt{
-                exc_type_sym->symbol_expr(),
-                from_integer(type_hash, python_int_type())}};
-          }
-          condition = and_exprt{condition, any_match};
-        }
+        // PLR 8.4: the handler matches an exception of the named class or a
+        // subclass. A name that is no known exception class (unresolved,
+        // or an alias) may match any exception.
+        if(htype != "BaseException" && !htype.empty())
+          condition = and_exprt{
+            condition,
+            is_exception_class(htype)
+              ? exception_code_matches(exc_type_sym->symbol_expr(), {htype})
+              : exprt{side_effect_expr_nondett{
+                  bool_typet{}, get_location(handler)}}};
       }
       else if(
         !handler_type.is_null() && is_node_type(handler_type, "Tuple") &&
         exc_type_sym != nullptr)
       {
-        // except (A, B, C): — match any of the named exception
-        // types. Build the OR over their hashes; 'Exception' in
-        // the tuple is a catch-all and falls back to the plain
-        // active-flag condition.
+        // except (A, B, C): match an instance of any of them (PLR 8.4).
         const jsont &elts = json_member(handler_type, "elts");
-        exprt any_match = false_exprt{};
-        bool has_catch_all = false;
+        std::vector<std::string> classes;
+        bool unknown = false, catch_all = false;
         if(elts.is_array())
-        {
           for(const auto &elt : as_array(elts))
           {
-            if(!is_node_type(elt, "Name"))
-              continue;
-            std::string htype = json_string(json_member(elt, "id"));
-            if(
-              htype.empty() || htype == "Exception" || htype == "BaseException")
-            {
-              has_catch_all = true;
-              break;
-            }
-            long type_hash = exception_type_hash(htype);
-            any_match = or_exprt{
-              any_match,
-              equal_exprt{
-                exc_type_sym->symbol_expr(),
-                from_integer(type_hash, python_int_type())}};
+            const std::string htype = is_node_type(elt, "Name")
+                                        ? json_string(json_member(elt, "id"))
+                                        : std::string{};
+            if(htype == "BaseException")
+              catch_all = true;
+            else if(is_exception_class(htype))
+              classes.push_back(htype);
+            else
+              unknown = true;
           }
+        if(!catch_all)
+        {
+          exprt m =
+            exception_code_matches(exc_type_sym->symbol_expr(), classes);
+          if(unknown)
+            m = or_exprt{
+              m, side_effect_expr_nondett{bool_typet{}, get_location(handler)}};
+          condition = and_exprt{condition, m};
         }
-        if(!has_catch_all)
-          condition = and_exprt{condition, any_match};
+      }
+      else if(
+        !handler_type.is_null() && is_node_type(handler_type, "Attribute") &&
+        exc_type_sym != nullptr)
+      {
+        // except m.C: a class of an imported module, else unknown.
+        const std::string htype =
+          json_string(json_member(handler_type, "attr"));
+        condition = and_exprt{
+          condition,
+          class_tag_ids.count(htype) > 0 && is_exception_class(htype)
+            ? exception_code_matches(exc_type_sym->symbol_expr(), {htype})
+            : exprt{
+                side_effect_expr_nondett{bool_typet{}, get_location(handler)}}};
       }
 
       handler_chain = code_ifthenelset{
@@ -1361,7 +1528,7 @@ codet python_convertert::convert_try(const jsont &stmt)
     {
       static unsigned finally_ctr = 0;
       const std::string suffix = std::to_string(finally_ctr++);
-      for(const char *field : {"active", "type"})
+      for(const char *field : {"active", "type", "cause"})
       {
         const symbolt *f =
           symbol_table.lookup("python::__exception_" + std::string{field});
@@ -1392,6 +1559,10 @@ codet python_convertert::convert_try(const jsont &stmt)
       for(const auto &[field, copy] : saved)
         set_aside.add(code_frontend_assignt{copy, field});
       set_aside.add(code_frontend_assignt{active, false_exprt{}});
+      if(
+        const symbolt *cause = symbol_table.lookup("python::__exception_cause"))
+        set_aside.add(code_frontend_assignt{
+          cause->symbol_expr(), from_integer(0, cause->type)});
       set_aside.set(ID_python_exc_opaque, true);
       block.add(std::move(set_aside));
       block.add(finally_code);
@@ -1688,20 +1859,9 @@ void python_convertert::lower_uncatchable_raise(
   const auto h = find_raised_type(stmts, k);
   if(!h.has_value())
     return;
-  static const std::vector<std::string> builtin_names = {
-    "Exception",           "BaseException",     "ValueError",
-    "TypeError",           "KeyError",          "IndexError",
-    "AttributeError",      "ZeroDivisionError", "OverflowError",
-    "NameError",           "UnboundLocalError", "RuntimeError",
-    "NotImplementedError", "RecursionError",    "AssertionError",
-    "StopIteration",       "OSError",           "IOError",
-    "FileNotFoundError",   "EOFError",          "ImportError",
-    "ModuleNotFoundError", "LookupError",       "ArithmeticError",
-    "UnicodeError",        "MemoryError",       "FloatingPointError",
-    "SystemExit",          "KeyboardInterrupt", "GeneratorExit"};
   std::vector<std::string> names;
-  for(const auto &n : builtin_names)
-    if(mp_integer{exception_type_hash(n)} == *h)
+  for(const auto &n : known_exception_classes())
+    if(class_tag_ids.count(n) == 0 && mp_integer{exception_type_hash(n)} == *h)
       names.push_back(n);
   for(const auto &p : class_types)
     if(mp_integer{exception_type_hash(p.first)} == *h)
@@ -2044,4 +2204,152 @@ std::vector<std::string> python_convertert::keyed_dunder_candidates(
     is_node_type(json_member(key, "operand"), "Constant"))
     return keyed_dunder_candidates(tag, base, json_member(key, "operand"));
   return keyed_dunder_candidates(tag, base, kt);
+}
+
+symbol_exprt python_convertert::exception_code_temp(const std::string &stem)
+{
+  static unsigned ctr = 0;
+  const std::string nm = stem + std::to_string(ctr++);
+  const irep_idt id{qualify_name(nm)};
+  if(symbol_table.lookup(id) == nullptr)
+  {
+    symbolt s{id, python_int_type(), "python"};
+    s.base_name = nm;
+    s.is_lvalue = true;
+    s.is_state_var = true;
+    s.is_static_lifetime = current_function.empty();
+    symbol_table.add(s);
+  }
+  return symbol_table.lookup_ref(id).symbol_expr();
+}
+
+std::optional<std::string>
+python_convertert::raised_exception_class(const jsont &e) const
+{
+  const jsont *c = &e;
+  if(is_node_type(e, "Call"))
+    c = &json_member(e, "func");
+  std::string n;
+  if(is_node_type(*c, "Name"))
+    n = json_string(json_member(*c, "id"));
+  else if(is_node_type(*c, "Attribute"))
+  {
+    // m.C: a class of an imported module (classes are known by name).
+    n = json_string(json_member(*c, "attr"));
+    if(class_tag_ids.count(n) == 0)
+      return std::nullopt;
+  }
+  if(n.empty() || !is_exception_class(n))
+    return std::nullopt;
+  // A name bound by a handler is an exception instance, not a class.
+  if(is_node_type(*c, "Name") && caught_exception(*c) != nullptr)
+    return std::nullopt;
+  return n;
+}
+
+exprt python_convertert::exception_code_matches(
+  const exprt &code,
+  const std::vector<std::string> &classes)
+{
+  // Every code a raise records is the code of one of these classes or an
+  // unconstrained value (an exception of unknown class), see convert_raise.
+  // Encode the smaller of the two sets: the classes that match, or those
+  // that do not (with 0, no exception / None).
+  std::vector<long> in, out{0};
+  for(const auto &d : known_exception_classes())
+  {
+    bool m = false;
+    for(const auto &c : classes)
+      m = m || exception_is_subclass(d, c);
+    (m ? in : out).push_back(exception_type_hash(d));
+  }
+  auto any_of = [&](const std::vector<long> &hs)
+  {
+    exprt::operandst ds;
+    for(long h : hs)
+      ds.push_back(equal_exprt{code, from_integer(h, code.type())});
+    return disjunction(ds);
+  };
+  if(in.size() <= out.size())
+    return any_of(in);
+  return not_exprt{any_of(out)};
+}
+
+const python_convertert::caught_exceptiont *
+python_convertert::caught_exception(const jsont &e) const
+{
+  if(!is_node_type(e, "Name"))
+    return nullptr;
+  auto it = caught_exceptions.find(json_string(json_member(e, "id")));
+  if(it == caught_exceptions.end() || it->second.function != current_function)
+    return nullptr;
+  return &it->second;
+}
+
+exprt python_convertert::caught_exception_isinstance(
+  const jsont &x,
+  const jsont &cls)
+{
+  exprt code;
+  if(const caught_exceptiont *ce = caught_exception(x))
+    code = ce->type;
+  else if(
+    is_node_type(x, "Attribute") &&
+    json_string(json_member(x, "attr")) == "__cause__")
+  {
+    const caught_exceptiont *cc = caught_exception(json_member(x, "value"));
+    if(cc == nullptr)
+      return nil_exprt{};
+    code = cc->cause;
+  }
+  else
+    return nil_exprt{};
+  std::vector<std::string> classes;
+  bool object = false;
+  auto add = [&](const jsont &c)
+  {
+    if(!is_node_type(c, "Name"))
+      return false;
+    const std::string n = json_string(json_member(c, "id"));
+    if(n == "object")
+      object = true;
+    else if(class_tag_ids.count(n) > 0 || is_exception_class(n))
+      classes.push_back(n);
+    // An exception (or None) is never an instance of these.
+    else if(!(n == "str" || n == "int" || n == "float" || n == "bool" ||
+              n == "list" || n == "dict" || n == "tuple" || n == "set" ||
+              n == "frozenset" || n == "bytes" || n == "bytearray" ||
+              n == "complex"))
+      return false;
+    return true;
+  };
+  if(is_node_type(cls, "Tuple"))
+  {
+    for(const auto &c : as_array(json_member(cls, "elts")))
+      if(!add(c))
+        return nil_exprt{};
+  }
+  else if(!add(cls))
+    return nil_exprt{};
+  // PLR 3.3: every value, None included, is an object.
+  if(object)
+    return true_exprt{};
+  return exception_code_matches(code, classes);
+}
+
+exprt python_convertert::caught_exception_cause_is_none(
+  const jsont &x,
+  bool negated)
+{
+  if(
+    !is_node_type(x, "Attribute") ||
+    json_string(json_member(x, "attr")) != "__cause__")
+    return nil_exprt{};
+  const caught_exceptiont *cc = caught_exception(json_member(x, "value"));
+  if(cc == nullptr)
+    return nil_exprt{};
+  const exprt none = from_integer(0, cc->cause.type());
+  if(negated)
+    return notequal_exprt{cc->cause, none};
+  return equal_exprt{cc->cause, none};
 }

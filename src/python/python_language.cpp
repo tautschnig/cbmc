@@ -650,6 +650,11 @@ bool python_languaget::generate_support_functions(
     code_frontend_assignt init_exc{exc_sym->symbol_expr(), false_exprt{}};
     start_body.statements().insert(
       start_body.statements().begin(), std::move(init_exc));
+    if(const symbolt *cause = symbol_table.lookup("python::__exception_cause"))
+      start_body.statements().insert(
+        start_body.statements().begin(),
+        code_frontend_assignt{
+          cause->symbol_expr(), from_integer(0, cause->type)});
   }
 
   // Initialize rounding mode to ROUND_TO_EVEN at the start

@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+PLR 7.8: `raise X from Y` sets X.__cause__ (an instance of Y's class, or None
+for `from None`); a new exception has no __cause__, re-raising an instance
+(`raise e`, bare `raise`) keeps it. isinstance() of a caught exception or its
+__cause__ follows the class hierarchy, user mixins included.

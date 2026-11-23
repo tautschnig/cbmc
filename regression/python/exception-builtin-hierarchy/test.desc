@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+PLR 8.4: a handler catches instances of its class and of subclasses, along
+the full built-in exception hierarchy (TimeoutError and ConnectionResetError
+are OSErrors, IOError is OSError, EOFError is not one) and through user
+classes deriving from built-in ones. Tuples of classes match likewise.

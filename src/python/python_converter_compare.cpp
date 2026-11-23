@@ -340,9 +340,25 @@ exprt python_convertert::try_instance_identity(
 
 exprt python_convertert::convert_compare(const jsont &expr)
 {
-  exprt left = convert_expression(json_member(expr, "left"));
   const jsont &ops = json_member(expr, "ops");
   const jsont &comparators = json_member(expr, "comparators");
+  // PLR 7.8: `e.__cause__ is None` for a caught exception e.
+  if(
+    ops.is_array() && as_array(ops).size() == 1 && comparators.is_array() &&
+    as_array(comparators).size() == 1 &&
+    is_node_type(*as_array(comparators).begin(), "Constant") &&
+    json_member(*as_array(comparators).begin(), "value").is_null())
+  {
+    const jsont &op = *as_array(ops).begin();
+    const bool is = is_node_type(op, "Is");
+    if(is || is_node_type(op, "IsNot"))
+    {
+      exprt r = caught_exception_cause_is_none(json_member(expr, "left"), !is);
+      if(r.is_not_nil())
+        return r;
+    }
+  }
+  exprt left = convert_expression(json_member(expr, "left"));
 
   if(
     !ops.is_array() || !comparators.is_array() || as_array(ops).empty() ||

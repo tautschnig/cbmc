@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[.*\] file main.py line 30 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+uncaught exception: FAILURE$
+--
+Twin of exception-builtin-hierarchy.

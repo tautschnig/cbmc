@@ -318,37 +318,14 @@ bool python_convertert::handler_catches_exception(
   const std::string &handler,
   const std::string &exc) const
 {
-  if(
-    handler == "*" || handler.empty() || handler == "BaseException" ||
-    handler == exc)
+  if(handler == "*" || handler.empty())
     return true;
-  // Exception catches everything except the BaseException-only exits.
-  if(handler == "Exception")
-    return exc != "SystemExit" && exc != "KeyboardInterrupt" &&
-           exc != "GeneratorExit";
-  static const std::map<std::string, std::set<std::string>> builtin_parents = {
-    {"KeyError", {"LookupError"}},
-    {"IndexError", {"LookupError"}},
-    {"ZeroDivisionError", {"ArithmeticError"}},
-    {"OverflowError", {"ArithmeticError"}},
-    {"FloatingPointError", {"ArithmeticError"}},
-    {"FileNotFoundError", {"OSError", "IOError"}},
-    {"EOFError", {"OSError", "IOError"}},
-    {"IOError", {"OSError"}},
-    {"UnicodeError", {"ValueError"}},
-    {"NotImplementedError", {"RuntimeError"}},
-    {"RecursionError", {"RuntimeError"}},
-    {"UnboundLocalError", {"NameError"}},
-    {"ModuleNotFoundError", {"ImportError"}}};
-  auto bit = builtin_parents.find(exc);
-  if(bit != builtin_parents.end() && bit->second.count(handler) > 0)
-    return true;
-  auto mit = class_mro.find(exc);
-  if(mit != class_mro.end())
-    for(const auto &c : mit->second)
-      if(c == handler)
-        return true;
-  return false;
+  // A name that is no exception class (an unresolved or aliased one) may
+  // name any class.
+  if(!is_exception_class(handler) || !is_exception_class(exc))
+    return handler == "BaseException" || handler == "Exception" ||
+           handler == exc || !is_exception_class(handler);
+  return exception_is_subclass(exc, handler);
 }
 
 // PLR §8.1: The if statement
@@ -2568,6 +2545,11 @@ skip_string_unroll:;
         {
           result.add(
             code_frontend_assignt{exc_sym->symbol_expr(), false_exprt{}});
+          if(
+            const symbolt *cause =
+              symbol_table.lookup("python::__exception_cause"))
+            result.add(code_frontend_assignt{
+              cause->symbol_expr(), from_integer(0, cause->type)});
         }
 
         return finalize_for(std::move(result));

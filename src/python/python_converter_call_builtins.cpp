@@ -5314,6 +5314,15 @@ std::optional<exprt> python_convertert::try_builtin_call(
   // argument, or of a (direct, indirect, or virtual) subclass thereof."
   else if(func_name == "isinstance")
   {
+    if(args.is_array() && as_array(args).size() == 2)
+    {
+      // PLR 8.4, 7.8: a caught exception or its __cause__.
+      auto a = as_array(args).begin();
+      const jsont &x = *a;
+      exprt r = caught_exception_isinstance(x, *++a);
+      if(r.is_not_nil())
+        return r;
+    }
     if(args.is_array() && as_array(args).size() >= 2)
     {
       auto it = as_array(args).begin();

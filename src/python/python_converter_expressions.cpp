@@ -110,6 +110,10 @@ codet python_convertert::raise_if(const exprt &cond, const char *exc_type)
     body.add(code_frontend_assignt{
       exc_type_sym->symbol_expr(),
       from_integer(exception_type_hash(exc_type), exc_type_sym->type)});
+  // PLR 7.8: a built-in exception raised by an operation has no __cause__.
+  if(const symbolt *cause = symbol_table.lookup("python::__exception_cause"))
+    body.add(code_frontend_assignt{
+      cause->symbol_expr(), from_integer(0, cause->type)});
   // PLR §8.3: the FIRST exception raised on a path wins. If an exception is
   // already active (e.g. from evaluating a sub-expression -- `xs.index(xs[4])`
   // where `xs[4]` raised IndexError), a later conditional exception (index()'s

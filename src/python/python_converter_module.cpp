@@ -1401,6 +1401,20 @@ bool python_convertert::convert()
     symbol_table.add(exc_type_sym);
   }
 
+  // PLR 7.8: the type code of the __cause__ of the active exception (0 for
+  // None). 0 whenever no exception is active.
+  irep_idt exc_cause_id{"python::__exception_cause"};
+  if(symbol_table.lookup(exc_cause_id) == nullptr)
+  {
+    symbolt exc_cause_sym{exc_cause_id, python_int_type(), "python"};
+    exc_cause_sym.base_name = "__exception_cause";
+    exc_cause_sym.is_static_lifetime = true;
+    exc_cause_sym.is_state_var = true;
+    exc_cause_sym.is_lvalue = true;
+    exc_cause_sym.value = from_integer(0, python_int_type());
+    symbol_table.add(exc_cause_sym);
+  }
+
   // PLR 7.3: functions whose assert may raise a catchable
   // AssertionError (see convert_assert). Computed before any body is
   // converted -- imported modules' bodies are converted in pass 0.1 --

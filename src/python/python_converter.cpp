@@ -6526,17 +6526,152 @@ python_convertert::build_class_init_call(
     init_sym->symbol_expr(), std::move(init_args), empty_typet{}, loc};
 }
 
+/// The built-in exception classes and their bases (library "Built-in
+/// Exceptions", exception hierarchy of CPython 3.12).
+static const std::map<std::string, std::vector<std::string>> &
+builtin_exception_bases()
+{
+  static const std::map<std::string, std::vector<std::string>> bases = {
+    {"ArithmeticError", {"Exception"}},
+    {"AssertionError", {"Exception"}},
+    {"AttributeError", {"Exception"}},
+    {"BaseException", {}},
+    {"BaseExceptionGroup", {"BaseException"}},
+    {"BlockingIOError", {"OSError"}},
+    {"BrokenPipeError", {"ConnectionError"}},
+    {"BufferError", {"Exception"}},
+    {"BytesWarning", {"Warning"}},
+    {"ChildProcessError", {"OSError"}},
+    {"ConnectionAbortedError", {"ConnectionError"}},
+    {"ConnectionError", {"OSError"}},
+    {"ConnectionRefusedError", {"ConnectionError"}},
+    {"ConnectionResetError", {"ConnectionError"}},
+    {"DeprecationWarning", {"Warning"}},
+    {"EOFError", {"Exception"}},
+    {"EncodingWarning", {"Warning"}},
+    {"Exception", {"BaseException"}},
+    {"ExceptionGroup", {"BaseExceptionGroup", "Exception"}},
+    {"FileExistsError", {"OSError"}},
+    {"FileNotFoundError", {"OSError"}},
+    {"FloatingPointError", {"ArithmeticError"}},
+    {"FutureWarning", {"Warning"}},
+    {"GeneratorExit", {"BaseException"}},
+    {"ImportError", {"Exception"}},
+    {"ImportWarning", {"Warning"}},
+    {"IndentationError", {"SyntaxError"}},
+    {"IndexError", {"LookupError"}},
+    {"InterruptedError", {"OSError"}},
+    {"IsADirectoryError", {"OSError"}},
+    {"KeyError", {"LookupError"}},
+    {"KeyboardInterrupt", {"BaseException"}},
+    {"LookupError", {"Exception"}},
+    {"MemoryError", {"Exception"}},
+    {"ModuleNotFoundError", {"ImportError"}},
+    {"NameError", {"Exception"}},
+    {"NotADirectoryError", {"OSError"}},
+    {"NotImplementedError", {"RuntimeError"}},
+    {"OSError", {"Exception"}},
+    {"OverflowError", {"ArithmeticError"}},
+    {"PendingDeprecationWarning", {"Warning"}},
+    {"PermissionError", {"OSError"}},
+    {"ProcessLookupError", {"OSError"}},
+    {"RecursionError", {"RuntimeError"}},
+    {"ReferenceError", {"Exception"}},
+    {"ResourceWarning", {"Warning"}},
+    {"RuntimeError", {"Exception"}},
+    {"RuntimeWarning", {"Warning"}},
+    {"StopAsyncIteration", {"Exception"}},
+    {"StopIteration", {"Exception"}},
+    {"SyntaxError", {"Exception"}},
+    {"SyntaxWarning", {"Warning"}},
+    {"SystemError", {"Exception"}},
+    {"SystemExit", {"BaseException"}},
+    {"TabError", {"IndentationError"}},
+    {"TimeoutError", {"OSError"}},
+    {"TypeError", {"Exception"}},
+    {"UnboundLocalError", {"NameError"}},
+    {"UnicodeDecodeError", {"UnicodeError"}},
+    {"UnicodeEncodeError", {"UnicodeError"}},
+    {"UnicodeError", {"ValueError"}},
+    {"UnicodeTranslateError", {"UnicodeError"}},
+    {"UnicodeWarning", {"Warning"}},
+    {"UserWarning", {"Warning"}},
+    {"ValueError", {"Exception"}},
+    {"Warning", {"Exception"}},
+    {"ZeroDivisionError", {"ArithmeticError"}}};
+  return bases;
+}
+
+/// IOError and EnvironmentError are other names of OSError.
+static const std::string &builtin_exception_name(const std::string &name)
+{
+  static const std::string os_error{"OSError"};
+  if(name == "IOError" || name == "EnvironmentError")
+    return os_error;
+  return name;
+}
+
 long python_convertert::exception_type_hash(const std::string &type_name) const
 {
-  // Use class_tag_ids if the exception type is a known class
+  // User classes: their tag.
   auto it = class_tag_ids.find(type_name);
   if(it != class_tag_ids.end())
     return static_cast<long>(it->second) + 10000; // offset to avoid collision
-  // Fallback: sum of ASCII values
+  // Built-in exception classes: their position in the hierarchy table, in a
+  // range of their own, so that no two classes share a code.
+  const auto &bases = builtin_exception_bases();
+  const auto b = bases.find(builtin_exception_name(type_name));
+  if(b != bases.end())
+    return 1000000 + std::distance(bases.begin(), b);
+  // Other names: sum of ASCII values
   long hash = 0;
   for(char c : type_name)
     hash += static_cast<unsigned char>(c);
   return hash;
+}
+
+bool python_convertert::exception_is_subclass(
+  const std::string &sub,
+  const std::string &super) const
+{
+  const std::string &d = builtin_exception_name(sub);
+  const std::string &c = builtin_exception_name(super);
+  if(d == c)
+    return true;
+  if(class_tag_ids.count(d) > 0)
+  {
+    auto mit = class_mro.find(d);
+    if(mit == class_mro.end())
+      return false;
+    for(const auto &m : mit->second)
+      if(m != d && exception_is_subclass(m, c))
+        return true;
+    return false;
+  }
+  const auto &bases = builtin_exception_bases();
+  const auto b = bases.find(d);
+  if(b == bases.end())
+    return false;
+  for(const auto &p : b->second)
+    if(exception_is_subclass(p, c))
+      return true;
+  return false;
+}
+
+bool python_convertert::is_exception_class(const std::string &name) const
+{
+  return exception_is_subclass(name, "BaseException");
+}
+
+std::vector<std::string> python_convertert::known_exception_classes() const
+{
+  std::vector<std::string> r;
+  for(const auto &b : builtin_exception_bases())
+    r.push_back(b.first);
+  for(const auto &c : class_tag_ids)
+    if(is_exception_class(c.first))
+      r.push_back(c.first);
+  return r;
 }
 
 std::optional<exprt> python_convertert::math_function_domain(

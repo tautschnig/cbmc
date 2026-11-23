@@ -2889,6 +2889,57 @@ private:
   bool handler_catches_exception(
     const std::string &handler,
     const std::string &exc) const;
+  /// PLR 3.3, library "Built-in Exceptions": is the exception class named
+  /// \p sub the class \p super or a subclass of it? Built-in classes use
+  /// the full built-in hierarchy (IOError and EnvironmentError are OSError),
+  /// user classes their MRO.
+  bool
+  exception_is_subclass(const std::string &sub, const std::string &super) const;
+  /// Is \p name a built-in exception class or a user class deriving from one?
+  bool is_exception_class(const std::string &name) const;
+  /// Every exception class an exception type code can name: the built-in
+  /// ones and the user classes deriving from them.
+  std::vector<std::string> known_exception_classes() const;
+  /// The class of the exception that `raise e` or `from e` creates when
+  /// \p e names an exception class or calls one (`C`, `C(...)`,
+  /// `m.C(...)`); none otherwise.
+  std::optional<std::string> raised_exception_class(const jsont &e) const;
+  /// Is the exception with type code \p code an instance of one of
+  /// \p classes (PLR 8.4 handler matching, isinstance)? Codes of exceptions
+  /// whose class is not known match nondeterministically.
+  exprt exception_code_matches(
+    const exprt &code,
+    const std::vector<std::string> &classes);
+  /// An exception bound by `except T as name` (PLR 8.4): the handler's
+  /// copies of its type code and of the type code of its __cause__ (PLR
+  /// 7.8; 0 for None).
+  struct caught_exceptiont
+  {
+    std::string function;
+    exprt type;
+    exprt cause;
+  };
+  /// The exceptions bound by the handlers being converted, by name. An
+  /// entry is valid in the handler body of the function it was made in and
+  /// only when that body does not rebind the name.
+  std::map<std::string, caught_exceptiont> caught_exceptions;
+  /// The exceptions of the enclosing handlers, innermost last (bare `raise`
+  /// re-raises the innermost, with its __cause__).
+  std::vector<caught_exceptiont> handler_exceptions;
+  /// The caught exception \p e names, if \p e is the name bound by an
+  /// enclosing handler of the current function.
+  const caught_exceptiont *caught_exception(const jsont &e) const;
+  /// `isinstance(x, C)` where x is a caught exception or its __cause__ and
+  /// C an exception class or a tuple of them; nil otherwise.
+  exprt caught_exception_isinstance(const jsont &x, const jsont &cls);
+  /// `x is None` / `x is not None` where x is the __cause__ of a caught
+  /// exception; nil otherwise.
+  exprt caught_exception_cause_is_none(const jsont &x, bool negated);
+  /// Does \p body rebind (assign, delete, bind in a handler, declare global
+  /// or nonlocal) the name \p n?
+  bool rebinds_name(const jsont &body, const std::string &n) const;
+  /// A fresh exception type code variable (a local inside functions).
+  symbol_exprt exception_code_temp(const std::string &stem);
   /// Location of the statement being converted (for properties emitted by
   /// helpers that have no location of their own).
   source_locationt current_statement_location;

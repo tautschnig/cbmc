@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 5
+^EXIT=10$
+^SIGNAL=0$
+^\[.*\] file main.py line 32 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[.*\] file main.py line (3[3-9]|[4-9][0-9]) .*: FAILURE$
+--
+Twin of exception-cause-chain: the cause is a Busy, which is no KeyError.

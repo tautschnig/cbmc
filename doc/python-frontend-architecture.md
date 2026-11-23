@@ -695,25 +695,39 @@ field-owning class.
 
 ## Exception model
 
-Exceptions use three globals plus a per-class
-discriminator:
+Exceptions use four globals:
 
 - `__exception_active` (bool) — true if an exception is
   in flight.
-- `__exception_type` (int) — `exception_type_hash(name)`,
-  e.g. 20 for `StopIteration`.
+- `__exception_type` (int) — the type code
+  `exception_type_hash(name)`: a user class's tag plus 10000,
+  a built-in class's position in the built-in hierarchy plus
+  1000000 (IOError and EnvironmentError are OSError).
+- `__exception_cause` (int) — the type code of the exception's
+  `__cause__` (PLR 7.8), 0 for None. It is 0 whenever no
+  exception is active: every place that clears the flag resets it.
 - `__exception_payload` (string) — message, optional.
 
-`raise X("msg")` sets all three; bare `raise` re-raises
-without overwriting type. Runtime checks (KeyError,
-IndexError, TypeError, etc.) emit the same triple via
-`add_check` / `pending_checks`.
+`raise X("msg")` sets them. The type code is that of the class
+named or called, that of the caught exception for `raise e`, or
+unconstrained when the class is unknown (a variable, a call of a
+function). `from Y` sets the cause (None, a caught exception, or
+the class Y); a new instance has none, `raise e` keeps e's. Bare
+`raise` restores the type and cause of the exception its handler
+caught. Runtime checks (KeyError, IndexError, TypeError, etc.)
+emit the same record via `raise_if` / `pending_checks`.
 
-`try / except T:` matches by hashing T's name and
-comparing to `__exception_type`. Exception classes
-(including custom subclasses of `BaseException`) take
-their hash from `class_tag_ids` plus a 10000 offset.
-`except*` (PEP 654) iterates over the active type set.
+`try / except T:` matches the codes of T and its subclasses
+(`exception_code_matches`): the built-in hierarchy of CPython
+3.12 and user MROs (`exception_is_subclass`); the condition lists
+the matching codes, or the non-matching ones when fewer. An
+unconstrained code may match or not. A handler naming no known
+exception class matches nondeterministically. A handler copies
+the type and cause codes (`__caught_type_N`, `__caught_cause_N`);
+in its body, `isinstance(e, C)`, `isinstance(e.__cause__, C)` and
+`e.__cause__ is None` for the bound name `e` read them, as long
+as the body does not rebind `e`. `except*` (PEP 654) iterates
+over the active type set.
 
 `assert ¬__exception_active` is automatically inserted
 after every statement (gated on
