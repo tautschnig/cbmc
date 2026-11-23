@@ -3,9 +3,9 @@ main.c
 --thread-modular
 ^EXIT=10$
 ^SIGNAL=0$
-^\[own_list\.thread-modular\.1\] line 19 write of \*head: .*: SUCCESS$
+^\[own_list\.thread-modular\.1\] line 19 write of head->value: .*: SUCCESS$
 ^\[own_list\.assertion\.1\] line 21 assertion head->value == 1: SUCCESS$
-^\[use_shared\.thread-modular\.1\] line 31 write of \*n: .*: FAILURE$
+^\[use_shared\.thread-modular\.1\] line 31 write of n->value: .*: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring

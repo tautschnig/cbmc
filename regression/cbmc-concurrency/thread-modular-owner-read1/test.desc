@@ -1,0 +1,13 @@
+CORE
+main.c
+--thread-modular
+^EXIT=10$
+^SIGNAL=0$
+^\[reader\.thread-modular\.\d+\] line 15 read of n->value: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A thread reads an object that main allocated, owns, and writes while the
+thread runs: the read is checked (and fails) although no thread writes
+objects on the heap.

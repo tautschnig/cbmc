@@ -420,6 +420,28 @@ bool thread_modulart::is_global(const irep_idt &id) const
          !has_prefix(id2string(id), CPROVER_PREFIX);
 }
 
+/// The address of the lvalue \p lvalue for the checks of its accesses
+/// (of the struct that holds it, for a bit-field).
+static exprt access_address(const exprt &lvalue)
+{
+  const exprt *e = &lvalue;
+  while(e->id() == ID_member && e->type().id() == ID_c_bit_field)
+    e = &to_member_expr(*e).struct_op();
+  return address_of_exprt{*e};
+}
+
+/// The dereference at the root of \p lvalue (through its members, indices
+/// and casts), if any.
+static const dereference_exprt *dereference_root(const exprt &lvalue)
+{
+  const exprt *e = &lvalue;
+  while(e->id() == ID_member || e->id() == ID_index || e->id() == ID_typecast)
+    e = &e->operands().front();
+  if(e->id() == ID_dereference)
+    return &to_dereference_expr(*e);
+  return nullptr;
+}
+
 /// The global variables that \p expr reads (not those whose address it
 /// takes).
 void thread_modulart::collect_reads(
@@ -457,6 +479,30 @@ void thread_modulart::collect_reads(
     collect_reads(to_index_expr(expr).index(), dest);
     return;
   }
+  // (a field or an element of an object that a pointer points to: at its
+  // own address, as its owner may be that of the field, see
+  // heap_protectiont)
+  if(expr.id() == ID_member || expr.id() == ID_index)
+  {
+    if(const dereference_exprt *root = dereference_root(expr))
+    {
+      const exprt address = access_address(expr);
+      for(const auto &target : pointer_targets(root->pointer()))
+      {
+        if(target == heap_target || target == unknown_target)
+          dest.push_back({target, false, true, address});
+        else if(target != local_target)
+          dest.push_back({target, false, true});
+      }
+      collect_reads(root->pointer(), dest);
+      for(const exprt *e = &expr; e != root; e = &e->operands().front())
+      {
+        if(e->id() == ID_index)
+          collect_reads(to_index_expr(*e).index(), dest);
+      }
+      return;
+    }
+  }
   if(expr.id() == ID_dereference)
   {
     for(const auto &target :
@@ -485,7 +531,8 @@ void thread_modulart::collect_reads(
     for(const auto &access : ignored)
     {
       if(access.write)
-        dest.push_back({access.variable, false});
+        dest.push_back(
+          {access.variable, false, access.via_pointer, access.address});
     }
     return;
   }
@@ -527,6 +574,36 @@ void thread_modulart::collect_lvalue(
     }
     return;
   }
+  // (a field or an element of an object that a pointer points to: at its
+  // own address, see collect_reads)
+  if(lvalue.id() == ID_member || lvalue.id() == ID_index)
+  {
+    if(const dereference_exprt *root = dereference_root(lvalue))
+    {
+      through_pointer = true;
+      if(accessed)
+      {
+        const exprt address = access_address(lvalue);
+        for(const auto &target : pointer_targets(root->pointer()))
+        {
+          if(target == heap_target || target == unknown_target)
+            dest.push_back({target, write, true, address});
+          else if(target != local_target)
+            dest.push_back({target, write, true});
+        }
+      }
+      std::vector<accesst> reads;
+      collect_reads(root->pointer(), reads);
+      for(const exprt *e = &lvalue; e != root; e = &e->operands().front())
+      {
+        if(e->id() == ID_index)
+          collect_reads(to_index_expr(*e).index(), reads);
+      }
+      for(const auto &read : reads)
+        dest.push_back({read.variable, !write, read.via_pointer, read.address});
+      return;
+    }
+  }
   if(lvalue.id() == ID_member)
   {
     collect_lvalue(
@@ -543,7 +620,7 @@ void thread_modulart::collect_lvalue(
     std::vector<accesst> reads;
     collect_reads(index.index(), reads);
     for(const auto &read : reads)
-      dest.push_back({read.variable, !write});
+      dest.push_back({read.variable, !write, read.via_pointer, read.address});
     // (an element of a global array: at its address, which a thread may
     // own apart from the rest, see own_counted_parts)
     if(
@@ -590,14 +667,14 @@ void thread_modulart::collect_lvalue(
     std::vector<accesst> reads;
     collect_reads(to_dereference_expr(lvalue).pointer(), reads);
     for(const auto &read : reads)
-      dest.push_back({read.variable, !write});
+      dest.push_back({read.variable, !write, read.via_pointer, read.address});
     return;
   }
   // other lvalues (such as string constants): their reads
   std::vector<accesst> reads;
   collect_reads(lvalue, reads);
   for(const auto &read : reads)
-    dest.push_back({read.variable, !write});
+    dest.push_back({read.variable, !write, read.via_pointer, read.address});
 }
 
 std::vector<accesst> thread_modulart::accesses(
@@ -621,8 +698,13 @@ std::vector<accesst> thread_modulart::accesses(
   {
     if(instruction.call_lhs().is_not_nil())
       lhs(instruction.call_lhs());
-    if(instruction.call_function().id() != ID_symbol)
-      collect_reads(instruction.call_function(), result);
+    // (a call through a function pointer reads the pointer, not the code
+    // that it points to)
+    const exprt &function = instruction.call_function();
+    if(function.id() == ID_dereference)
+      collect_reads(to_dereference_expr(function).pointer(), result);
+    else if(function.id() != ID_symbol)
+      collect_reads(function, result);
     // A function without a body (of the library, such as memset) may
     // write the variables whose addresses it gets; the program's
     // functions write through pointers (see writes_through_pointers).
@@ -1618,9 +1700,15 @@ void thread_modulart::check_accesses(
     std::vector<checkt> checked;
     for(const auto &access : found)
     {
+      // (an object that a pointer points to: also if only main writes it,
+      // as a thread that reads it without its owner's consent races with
+      // main)
       const bool shared =
         thread_writes.count(access.variable) != 0 ||
-        (access.write && thread_reads.count(access.variable) != 0);
+        (access.write && thread_reads.count(access.variable) != 0) ||
+        (!is_global(access.variable) &&
+         other_writes.count(access.variable) != 0 &&
+         thread_functions.count(function_id) != 0);
       if(!shared)
         continue;
       // (an element of an array: at its own address only where a thread
@@ -1688,9 +1776,15 @@ void thread_modulart::check_accesses(
           it->source_location()));
         source_locationt property = it->source_location();
         property.set_property_class("thread-modular");
+        // (of the lvalue whose address it is, or of what the pointer
+        // points to)
+        const std::string accessed =
+          entry.address.id() == ID_address_of
+            ? from_expr(
+                ns, function_id, to_address_of_expr(entry.address).object())
+            : "*" + from_expr(ns, function_id, entry.address);
         property.set_comment(
-          std::string{entry.second ? "write" : "read"} + " of *" +
-          from_expr(ns, function_id, entry.address) +
+          std::string{entry.second ? "write" : "read"} + " of " + accessed +
           ": the thread owns the object (it allocated it), or a lock "
           "invariant protects it, whose mutex the thread holds, while other "
           "threads may run");
