@@ -1,0 +1,10 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+PLR 8.4: once `raise Throttled` has run, the function ends; the `raise
+KeyError` after the if does not run and does not replace the exception.

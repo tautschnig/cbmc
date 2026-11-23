@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[.*\] file main.py line 18 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Twin of raise-after-conditional-raise: with k > 0 the handler for Throttled
+runs. The second raise used to replace the first, which proved this.

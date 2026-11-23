@@ -1534,6 +1534,24 @@ bool python_convertert::code_may_raise(const exprt &e) const
   return false;
 }
 
+/// True when \p c sets python::__exception_active to true, other than in a
+/// conditional (raise_if's form is guarded by the flag itself).
+static bool sets_exception_flag(const codet &c)
+{
+  const irep_idt &st = c.get_statement();
+  if(st == ID_block)
+  {
+    for(const auto &s : to_code_block(c).statements())
+      if(sets_exception_flag(s))
+        return true;
+    return false;
+  }
+  return st == ID_assign && c.op0().id() == ID_symbol &&
+         to_symbol_expr(c.op0()).get_identifier() ==
+           "python::__exception_active" &&
+         c.op1().is_true();
+}
+
 /// True when \p c (an assignment, or an if/block of them) assigns only the
 /// exception record (python::__exception_*) and calls nothing: such code is
 /// part of raising, so it is never skipped as "after the raise".
@@ -1839,8 +1857,11 @@ void python_convertert::sequence_exceptions(codet &code)
       sequence_exceptions(s);
       const irep_idt &sst = s.get_statement();
       // Writes to the exception record itself (type, payload, ...) are part
-      // of raising and are never guarded.
-      const bool exc_record_write = only_writes_exception_record(s);
+      // of raising and are never guarded. A raise (which sets the flag) is
+      // a statement like any other: after an exception it is skipped, or it
+      // would replace that exception (PLR 8.4).
+      const bool exc_record_write =
+        only_writes_exception_record(s) && !sets_exception_flag(s);
       const bool wrappable =
         sst != ID_decl && sst != ID_dead && sst != ID_label && sst != ID_skip &&
         !exc_record_write && !s.get_bool(ID_python_exc_observer) &&
