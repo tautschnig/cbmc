@@ -241,6 +241,10 @@ private:
   std::map<irep_idt, std::vector<its_vart>> locations_of_symbol;
   /// The variable for the errno object, if it is accessed
   std::optional<its_vart> errno_variable;
+  /// For pointer variables p whose target is tested for zero, the
+  /// terminator variable `term(p)`: the address of the first zero element at
+  /// or after p in p's object, or the end of the object if there is none
+  std::map<its_vart, its_vart> terminators;
   /// What each tracked variable stands for
   std::map<its_vart, tracked_infot> tracked_infos;
   /// Ghost variables holding the address of a variable, a string literal or
@@ -274,6 +278,25 @@ private:
   void check_reducible_and_find_loops();
   void collect_variables();
   void collect_locations();
+  void collect_terminators();
+  /// If \p expr is `*p` (possibly converted) for a pointer variable p with a
+  /// terminator variable, returns p
+  std::optional<its_vart> terminated_pointer(const exprt &expr) const;
+  /// If \p pointer is `q + k` or `q` for a pointer variable q with a
+  /// terminator variable and a constant k >= 0 (in bytes), and q has the
+  /// element size of \p target, returns q and k
+  std::optional<std::pair<its_vart, mp_integer>>
+  terminated_base(const exprt &pointer, its_vart target) const;
+  /// Updates the terminator variable of \p p after an assignment of the
+  /// value \p value to p, splitting \p state into \p dest. \p source is
+  /// the value of q and of its terminator before the assignment if the
+  /// right-hand side is `q + k` (terminated_base).
+  void update_terminator(
+    path_statet state,
+    its_vart p,
+    const std::optional<std::pair<its_polynomialt, its_polynomialt>> &source,
+    const its_polynomialt &value,
+    std::vector<path_statet> &dest);
   std::string unique_name(const std::string &base);
   /// The tracked variables occurring in \p expr
   std::set<its_vart> tracked_variables_in(const exprt &expr) const;
@@ -710,7 +733,10 @@ void goto_to_its_convertert::collect_variables()
   }
 
   if(options.track_memory)
+  {
     collect_locations();
+    collect_terminators();
+  }
 
   if(options.entry_values)
   {
@@ -768,6 +794,16 @@ void goto_to_its_convertert::compute_relevant()
     {
       for(const auto v : tracked_variables_in(instruction.condition()))
         mark(v);
+      instruction.condition().visit_pre(
+        [&](const exprt &e)
+        {
+          const auto p = terminated_pointer(e);
+          if(p.has_value())
+          {
+            mark(*p);
+            mark(terminators.at(*p));
+          }
+        });
     }
     else if(instruction.is_assign())
     {
@@ -778,6 +814,16 @@ void goto_to_its_convertert::compute_relevant()
       {
         const auto vars = tracked_variables_in(instruction.assign_rhs());
         sources[*target].insert(vars.begin(), vars.end());
+        // the terminator of the target derives from the one of the source
+        auto z = terminators.find(*target);
+        if(z != terminators.end())
+        {
+          sources[z->second].insert(*target);
+          sources[z->second].insert(vars.begin(), vars.end());
+          const auto base = terminated_base(instruction.assign_rhs(), *target);
+          if(base.has_value())
+            sources[z->second].insert(terminators.at(base->first));
+        }
       }
     }
   }
@@ -789,6 +835,186 @@ void goto_to_its_convertert::compute_relevant()
     if(it != sources.end())
       for(const auto w : it->second)
         mark(w);
+  }
+}
+
+std::optional<its_vart>
+goto_to_its_convertert::terminated_pointer(const exprt &expr) const
+{
+  const exprt *e = &expr;
+  while(e->id() == ID_typecast)
+    e = &to_typecast_expr(*e).op();
+  if(e->id() != ID_dereference)
+    return {};
+  const exprt &pointer = to_dereference_expr(*e).pointer();
+  if(pointer.id() != ID_symbol)
+    return {};
+  const auto p = tracked_variable(pointer);
+  if(!p.has_value() || terminators.count(*p) == 0)
+    return {};
+  return p;
+}
+
+std::optional<std::pair<its_vart, mp_integer>>
+goto_to_its_convertert::terminated_base(const exprt &pointer, its_vart target)
+  const
+{
+  const auto base = its_pointer_base(pointer, ns);
+  if(!base.second.has_value() || *base.second < 0 || *base.second % 8 != 0)
+    return {};
+  if(base.first.id() != ID_symbol)
+    return {};
+  const auto q = tracked_variable(base.first);
+  if(!q.has_value() || terminators.count(*q) == 0)
+    return {};
+  // the terminator is the first zero element of the pointer's element type
+  const auto size = element_size(base.first.type());
+  if(
+    !size.has_value() ||
+    size != element_size(tracked_infos.at(target).lvalue.type()))
+  {
+    return {};
+  }
+  return {{*q, *base.second / 8}};
+}
+
+void goto_to_its_convertert::collect_terminators()
+{
+  // pointer variables that move through an object: p = p + k, p++
+  std::set<irep_idt> moving;
+  for(const auto &instruction : body.instructions)
+  {
+    if(
+      instruction.is_assign() && instruction.assign_lhs().id() == ID_symbol &&
+      instruction.assign_lhs().type().id() == ID_pointer)
+    {
+      const auto base = its_pointer_base(instruction.assign_rhs(), ns);
+      if(
+        base.first == instruction.assign_lhs() &&
+        base.second != std::optional<mp_integer>{0})
+      {
+        moving.insert(
+          to_symbol_expr(instruction.assign_lhs()).get_identifier());
+      }
+    }
+  }
+  // and those that copy them, as in `while(*s++)`
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(const auto &instruction : body.instructions)
+    {
+      if(
+        !instruction.is_assign() ||
+        instruction.assign_lhs().id() != ID_symbol ||
+        instruction.assign_lhs().type().id() != ID_pointer)
+      {
+        continue;
+      }
+      const auto base = its_pointer_base(instruction.assign_rhs(), ns);
+      if(
+        base.first.id() == ID_symbol &&
+        moving.count(to_symbol_expr(base.first).get_identifier()) != 0)
+      {
+        changed |=
+          moving
+            .insert(to_symbol_expr(instruction.assign_lhs()).get_identifier())
+            .second;
+      }
+    }
+  }
+  // moving pointer variables whose target is compared with a constant
+  // (zero for a terminating zero element or null pointer)
+  std::set<irep_idt> tested;
+  auto is_constant = [this](const exprt &e)
+  { return constant_value(e, ns).has_value(); };
+  auto consider = [&](const exprt &e)
+  {
+    const exprt *d = &e;
+    while(d->id() == ID_typecast)
+      d = &to_typecast_expr(*d).op();
+    if(d->id() != ID_dereference)
+      return;
+    const exprt &pointer = to_dereference_expr(*d).pointer();
+    if(
+      pointer.id() == ID_symbol && tracked_variable(pointer).has_value() &&
+      is_tracked_type(d->type()) &&
+      moving.count(to_symbol_expr(pointer).get_identifier()) != 0)
+    {
+      tested.insert(to_symbol_expr(pointer).get_identifier());
+    }
+  };
+  for(const auto &instruction : body.instructions)
+  {
+    if(!instruction.is_goto() && !instruction.is_assume())
+      continue;
+    instruction.condition().visit_pre(
+      [&](const exprt &e)
+      {
+        if(
+          (e.id() == ID_equal || e.id() == ID_notequal || e.id() == ID_lt ||
+           e.id() == ID_le || e.id() == ID_gt || e.id() == ID_ge) &&
+          e.operands().size() == 2)
+        {
+          const auto &b = to_binary_expr(e);
+          if(is_constant(b.op1()))
+            consider(b.op0());
+          else if(is_constant(b.op0()))
+            consider(b.op1());
+        }
+      });
+  }
+  // and the pointer variables whose values they are derived from
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(const auto &instruction : body.instructions)
+    {
+      if(
+        !instruction.is_assign() ||
+        instruction.assign_lhs().id() != ID_symbol ||
+        tested.count(
+          to_symbol_expr(instruction.assign_lhs()).get_identifier()) == 0)
+      {
+        continue;
+      }
+      const auto base = its_pointer_base(instruction.assign_rhs(), ns);
+      if(
+        base.first.id() == ID_symbol && base.first.type().id() == ID_pointer &&
+        tracked_variable(base.first).has_value())
+      {
+        changed |=
+          tested.insert(to_symbol_expr(base.first).get_identifier()).second;
+      }
+    }
+  }
+  for(const auto &identifier : tested)
+  {
+    const its_vart p = tracked.at(identifier);
+    its_variable_infot info;
+    info.kind = its_variable_infot::kindt::PROGRAM;
+    info.name = unique_name("term(" + its.variable_name(p) + ")");
+    info.origin = identifier;
+    info.range = its.range(p);
+    const its_vart z = its.add_variable(info);
+    terminators.emplace(p, z);
+    // z depends on p, and on any write into p's object
+    tracked_infot &tracked_info = tracked_infos[z];
+    const exprt pointer = tracked_infos.at(p).lvalue;
+    const typet &target = to_pointer_type(pointer.type()).base_type();
+    tracked_info.lvalue = dereference_exprt{pointer};
+    tracked_info.path.through_pointer = true;
+    tracked_info.path.root = pointer;
+    tracked_info.path.type = target;
+    // a step at an unknown index: the whole object from p on
+    tracked_info.path.steps.push_back(
+      {irep_idt{},
+       exprt{ID_unknown, c_index_type()},
+       array_typet{target, nil_exprt{}}});
+    tracked_infos.at(p).dependents.push_back(z);
+    const symbolt &symbol = ns.lookup(identifier);
+    if(symbol.is_parameter || symbol.is_static_lifetime)
+      inputs.push_back(z);
   }
 }
 
@@ -2335,6 +2561,81 @@ conditiont goto_to_its_convertert::relation(
       rel = ID_lt;
   }
 
+  // *p == 0 and *p != 0 for a pointer with a terminator variable z: as p <= z
+  // and every element in [p, z) is non-zero, *p == 0 iff p == z (a read at
+  // the end of the object is undefined); as z - p is a multiple of the
+  // element size s, *p != 0 iff p + s <= z
+  {
+    const exprt *other = nullptr;
+    std::optional<its_vart> p = terminated_pointer(lhs);
+    if(p.has_value())
+      other = &rhs;
+    else if((p = terminated_pointer(rhs)).has_value())
+      other = &lhs;
+    const auto zero = other == nullptr ? std::optional<mp_integer>{}
+                                       : constant_value(*other, ns);
+    if(
+      zero.has_value() && *zero == 0 && (rel == ID_equal || rel == ID_notequal))
+    {
+      const its_vart z = terminators.at(*p);
+      const its_polynomialt pv = current_value(*p, state);
+      const its_polynomialt zv = current_value(z, state);
+      add_assumption(
+        state,
+        its_assumptiont::kindt::VALID_POINTER,
+        its.variable_name(*p) + " is valid (zero test of *" +
+          its.variable_name(*p) + ")",
+        {*p, z});
+      const auto size = element_size(tracked_infos.at(*p).lvalue.type());
+      condition_caset c;
+      if(rel == ID_equal)
+        c.constraints.add(its_constraintt::eq(pv, zv));
+      else
+        c.constraints.add(its_constraintt::le(
+          pv + its_polynomialt::constant(size.value_or(1)), zv));
+      conditiont result;
+      result.cases.push_back(std::move(c));
+      return result;
+    }
+  }
+
+  // *p compared with a constant such that the comparison implies *p != 0:
+  // then p + s <= term(p), which bounds scans such as while(*p == ' ') p++
+  std::optional<its_constraintt> implied;
+  {
+    std::optional<its_vart> p = terminated_pointer(lhs);
+    std::optional<mp_integer> k;
+    irep_idt r = rel;
+    if(p.has_value())
+      k = constant_value(rhs, ns);
+    else if((p = terminated_pointer(rhs)).has_value())
+    {
+      k = constant_value(lhs, ns);
+      // the relation with the operands swapped
+      r = rel == ID_lt   ? ID_gt
+          : rel == ID_le ? ID_ge
+          : rel == ID_gt ? ID_lt
+          : rel == ID_ge ? ID_le
+                         : rel;
+    }
+    if(
+      k.has_value() && ((r == ID_equal && *k != 0) || (r == ID_gt && *k >= 0) ||
+                        (r == ID_ge && *k >= 1) || (r == ID_lt && *k <= 0) ||
+                        (r == ID_le && *k <= -1)))
+    {
+      const auto size = element_size(tracked_infos.at(*p).lvalue.type());
+      implied = its_constraintt::le(
+        current_value(*p, state) + its_polynomialt::constant(size.value_or(1)),
+        current_value(terminators.at(*p), state));
+      add_assumption(
+        state,
+        its_assumptiont::kindt::VALID_POINTER,
+        its.variable_name(*p) + " is valid (read of *" + its.variable_name(*p) +
+          ")",
+        {*p, terminators.at(*p)});
+    }
+  }
+
   const value_casest a = value(lhs, state);
   const value_casest b = value(rhs, state);
   conditiont result;
@@ -2383,6 +2684,8 @@ conditiont goto_to_its_convertert::relation(
       {
         condition_caset c = base;
         if(!c.constraints.add(d))
+          continue;
+        if(implied.has_value() && !c.constraints.add(*implied))
           continue;
         result.cases.push_back(std::move(c));
         check_cases(result.cases.size());
@@ -2531,6 +2834,58 @@ bool is_direct_lvalue(const exprt &lhs)
   return e->id() == ID_symbol;
 }
 
+void goto_to_its_convertert::update_terminator(
+  path_statet state,
+  its_vart p,
+  const std::optional<std::pair<its_polynomialt, its_polynomialt>> &source,
+  const its_polynomialt &value,
+  std::vector<path_statet> &dest)
+{
+  const its_vart z = terminators.at(p);
+  auto unknown = [&](path_statet &s)
+  {
+    // the terminator of another object, or after the old terminator
+    its_conjunctiont constraints;
+    const its_polynomialt fresh = fresh_variable(
+      pointer_type(empty_typet{}),
+      make_reason(
+        its_reasont::kindt::POINTER,
+        "terminator of " + its.variable_name(p) + " after an assignment",
+        s),
+      constraints);
+    constraints.add(its_constraintt::ge(fresh, value));
+    s.guard.add(constraints);
+    set_value(s, z, fresh, false);
+  };
+  if(!source.has_value())
+  {
+    unknown(state);
+    dest.push_back(std::move(state));
+    return;
+  }
+  // p = q + k with k >= 0: if p <= term(q), the first zero at or after p
+  // is term(q); q <= term(q) holds by definition
+  const its_polynomialt &q = source->first;
+  const its_polynomialt &zq = source->second;
+  for(const bool within : {true, false})
+  {
+    if(!within && value == q)
+      continue;
+    path_statet next = state;
+    its_conjunctiont constraints;
+    constraints.add(its_constraintt::le(q, zq));
+    constraints.add(
+      within ? its_constraintt::le(value, zq) : its_constraintt::gt(value, zq));
+    if(!add_constraints(next.guard, constraints, state.guard))
+      continue;
+    if(within)
+      set_value(next, z, zq, false);
+    else
+      unknown(next);
+    dest.push_back(std::move(next));
+  }
+}
+
 void goto_to_its_convertert::execute_assign(
   const exprt &original_lhs,
   const exprt &original_rhs,
@@ -2587,6 +2942,18 @@ void goto_to_its_convertert::execute_assign(
           its.variable_name(*target) + ")",
         {*target});
     }
+    // the source of the terminator of a pointer, before the assignment
+    std::optional<std::pair<its_polynomialt, its_polynomialt>> source;
+    if(terminators.count(*target) != 0)
+    {
+      const auto base = terminated_base(rhs, *target);
+      if(base.has_value())
+      {
+        source = std::make_pair(
+          current_value(base->first, state),
+          current_value(terminators.at(base->first), state));
+      }
+    }
     for(const auto &c : cases)
     {
       path_statet next = state;
@@ -2601,7 +2968,19 @@ void goto_to_its_convertert::execute_assign(
       set_value(next, *target, c.value, false);
       apply_effects(next, its_reasont::kindt::MEMORY_WRITE, *target);
       havoc_dependents(next, *target);
-      dest.push_back(std::move(next));
+      // a zero written at p is the terminator of p
+      if(
+        lvalue.id() == ID_dereference && c.value.is_zero() &&
+        to_dereference_expr(lvalue).pointer().id() == ID_symbol)
+      {
+        const auto p = tracked_variable(to_dereference_expr(lvalue).pointer());
+        if(p.has_value() && terminators.count(*p) != 0)
+          set_value(next, terminators.at(*p), current_value(*p, next), false);
+      }
+      if(terminators.count(*target) != 0)
+        update_terminator(std::move(next), *target, source, c.value, dest);
+      else
+        dest.push_back(std::move(next));
     }
     return;
   }

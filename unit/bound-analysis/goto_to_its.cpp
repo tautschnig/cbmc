@@ -841,3 +841,120 @@ int main() { return 0; }
   REQUIRE(stats.exact_loops == 1);
   REQUIRE(stats.control_exact_loops == 2);
 }
+
+TEST_CASE(
+  "ITS translation of scans to a terminating zero",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const char *code = R"(
+unsigned long len(const char *s)
+{
+  const char *p = s;
+  while(*p != 0)
+    p++;
+  return p - s;
+}
+void post(const char *str)
+{
+  unsigned n = 0;
+  do
+    n++;
+  while(*str++);
+}
+void args(char **argv)
+{
+  while(*argv)
+    argv++;
+}
+void two(const char *p)
+{
+  while(*p)
+    p += 2;
+}
+const char *skip(const char *p)
+{
+  while(*p == ' ')
+    p++;
+  return p;
+}
+int main() { return 0; }
+)";
+  {
+    const itst its = translate(code, "len");
+    const std::string s = print(its);
+    INFO(s);
+    REQUIRE(its.check_well_formed().empty());
+    REQUIRE(its.statistics().exact_loops == 1);
+    // the terminator of p is the one of s, an input
+    REQUIRE(contains(s, "\n  term(s)#entry (entry value of term(s))"));
+    REQUIRE(contains(s, "term(p) := term(s)"));
+    REQUIRE(contains(s, "p - term(p) <= -1"));
+    REQUIRE(contains(s, "update: p := p + 1\n"));
+    REQUIRE(contains(s, "assumes valid pointer: p is valid (zero test of *p)"));
+  }
+  {
+    const itst its = translate(code, "post");
+    INFO(print(its));
+    REQUIRE(its.check_well_formed().empty());
+    REQUIRE(its.statistics().exact_loops == 1);
+  }
+  {
+    // elements of pointer type, terminated by a null pointer
+    const itst its = translate(code, "args");
+    const std::string s = print(its);
+    INFO(s);
+    REQUIRE(its.statistics().exact_loops == 1);
+    REQUIRE(contains(s, "update: argv := argv + 8\n"));
+  }
+  {
+    // a step of 2 may jump over the terminator: then the next terminator
+    // is unknown
+    const itst its = translate(code, "two");
+    const std::string s = print(its);
+    INFO(s);
+    REQUIRE(contains(s, "control loss: pointer, terminator of p after an"));
+  }
+  {
+    // the characters are unknown, but *p == ' ' implies *p != 0, so the
+    // loop runs at most until the terminator
+    const itst its = translate(code, "skip");
+    const std::string s = print(its);
+    INFO(s);
+    REQUIRE(its.check_well_formed().empty());
+    REQUIRE(contains(s, "p - term(p) <= -1"));
+    REQUIRE(contains(s, "control loss: pointer, *p after a change of p"));
+  }
+}
+
+TEST_CASE(
+  "ITS translation invalidates terminators that writes may modify",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const char *code = R"(
+void f(char *p, char *t)
+{
+  while(*p)
+  {
+    p++;
+    *t = 'x';
+  }
+  while(*p)
+  {
+    *p = 0;
+    p++;
+  }
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  // t may point into p's object, behind p
+  REQUIRE(contains(
+    s, "control loss: memory write, assignment to *t may modify term(p)"));
+  // writing a zero at p makes p its own terminator, so the terminator after
+  // p is not known any more
+  REQUIRE(contains(s, "control loss: pointer, terminator of p after an"));
+  REQUIRE(its.statistics().control_exact_loops == 0);
+}
