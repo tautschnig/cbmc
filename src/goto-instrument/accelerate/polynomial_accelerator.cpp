@@ -448,6 +448,20 @@ bool polynomial_acceleratort::accelerate(
   if(!exact_no_overflow.is_true())
     program.assume(exact_no_overflow);
 
+  // Closed forms that widen loop-varying values are exact only if these stay
+  // in range, see closed_form_solvert::exactness_condition.
+  exprt exactness = exact.exactness_condition();
+  if(!exactness.is_true())
+  {
+    for(const auto &entry : stashed)
+      replace_expr(entry.first, entry.second, exactness);
+    goto_programt unused;
+    overflow_instrumentert instrumenter{unused, nil_exprt{}, symbol_table};
+    exprt overflow;
+    instrumenter.overflow_expr(exactness, overflow);
+    program.assume(and_exprt{not_exprt{overflow}, exactness});
+  }
+
   // Add in any array assignments we can do now.
   if(!utils.do_nonrecursive(
        assigns, polynomials, stashed, nonrecursive, program))

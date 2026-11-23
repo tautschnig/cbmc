@@ -242,7 +242,19 @@ bool closed_form_solvert::to_polynomial(
     // 2^precision.
     const std::size_t op_width = to_bitvector_type(op.type()).get_width();
     if(width > op_width && precision > op_width)
-      return false;
+    {
+      // The integer polynomial of op is congruent to its value modulo
+      // 2^op_width. If it is in the range of op's type, it is op's value,
+      // and the widened value, too. Record that obligation; the accelerator
+      // assumes it (see exactness_condition). Casts in path conditions and
+      // in sub-terms are not exact this way.
+      if(obligations == nullptr || subterms != nullptr)
+        return false;
+      if(!to_polynomial(op, op_width, result))
+        return false;
+      obligations->push_back({result, op.type()});
+      return true;
+    }
     if(!to_polynomial(op, std::min(precision, op_width), result))
       return false;
     if(subterms != nullptr)
@@ -280,11 +292,13 @@ void closed_form_solvert::solve(const patht &path)
 
     const symbol_exprt &x = symbol_it->second;
     newton_polynomialt update;
-    if(!to_polynomial(
-         entry.second, to_bitvector_type(x.type()).get_width(), update))
-    {
+    std::vector<range_obligationt> update_obligations;
+    obligations = &update_obligations;
+    const bool converted = to_polynomial(
+      entry.second, to_bitvector_type(x.type()).get_width(), update);
+    obligations = nullptr;
+    if(!converted)
       continue;
-    }
 
     const std::size_t x_index = get_atom(x);
     newton_polynomialt increment = update;
@@ -293,6 +307,8 @@ void closed_form_solvert::solve(const patht &path)
       continue;
 
     updates.insert({entry.first, {update, increment}});
+    if(!update_obligations.empty())
+      obligations_of[entry.first] = std::move(update_obligations);
   }
 
   // Solve in an order in which every variable comes after the variables its
@@ -312,8 +328,26 @@ void closed_form_solvert::solve(const patht &path)
         continue;
       }
 
+      // The variables read by the update's range obligations must be solved,
+      // too (or be the variable itself).
+      const auto increment_atoms = entry.second.second.atoms();
+      std::set<std::size_t> reads{
+        increment_atoms.begin(), increment_atoms.end()};
+      const auto obligations_it = obligations_of.find(identifier);
+      if(obligations_it != obligations_of.end())
+      {
+        for(const auto &obligation : obligations_it->second)
+        {
+          for(const std::size_t index : obligation.value.atoms())
+          {
+            if(index != get_atom(symbols.at(identifier)))
+              reads.insert(index);
+          }
+        }
+      }
+
       bool ready = true;
-      for(const std::size_t index : entry.second.second.atoms())
+      for(const std::size_t index : reads)
       {
         const exprt &atom = atoms[index];
         if(
@@ -346,8 +380,35 @@ void closed_form_solvert::solve(const patht &path)
         continue;
       }
 
+      // The range obligations of the update, as polynomials in the
+      // iteration: each must be monotone, so that it holds at all iterations
+      // 0 <= t < n if it holds at the first and the last one.
+      std::vector<range_obligationt> in_n;
+      bool obligations_monotone = true;
+      if(obligations_it != obligations_of.end())
+      {
+        for(const auto &obligation : obligations_it->second)
+        {
+          newton_polynomialt value = obligation.value.substitute(with_x);
+          if(!value.is_monotone([this](std::size_t index)
+                                { return atom_is_non_negative(index); }))
+          {
+            obligations_monotone = false;
+            break;
+          }
+          in_n.push_back({std::move(value), obligation.type});
+        }
+      }
+      if(!obligations_monotone)
+      {
+        failed.insert(identifier);
+        continue;
+      }
+
       closed_forms[identifier] = closed;
       substitution[x_index] = closed;
+      range_obligations.insert(
+        range_obligations.end(), in_n.begin(), in_n.end());
       progress = true;
     }
   }
@@ -487,9 +548,11 @@ bool closed_form_solvert::to_polynomial(
 
 exprt closed_form_solvert::to_wide_expr(
   const newton_polynomialt &polynomial,
-  const exprt &n) const
+  const exprt &n,
+  std::size_t min_width) const
 {
-  std::size_t width = to_bitvector_type(loop_counter.type()).get_width();
+  std::size_t width =
+    std::max(min_width, to_bitvector_type(loop_counter.type()).get_width());
   for(const std::size_t index : polynomial.atoms())
   {
     width = std::max(width, to_bitvector_type(atoms[index].type()).get_width());
@@ -555,6 +618,34 @@ exprt closed_form_solvert::side_condition() const
         binary_relation_exprt{at_first, ID_le, zero},
         binary_relation_exprt{at_last, ID_le, zero}}});
   }
+  return conjunction(conjuncts);
+}
+
+exprt closed_form_solvert::exactness_condition() const
+{
+  exprt::operandst conjuncts;
+  const exprt zero_n = from_integer(0, loop_counter.type());
+  const exprt last =
+    minus_exprt{loop_counter, from_integer(1, loop_counter.type())};
+
+  for(const auto &obligation : range_obligations)
+  {
+    const auto &type = to_integer_bitvector_type(obligation.type);
+    // The wide type must also hold the bounds of the obligation's type.
+    const std::size_t min_width = type.get_width() + 2;
+    exprt::operandst in_range;
+    for(const exprt &t : {zero_n, last})
+    {
+      const exprt value = to_wide_expr(obligation.value, t, min_width);
+      in_range.push_back(binary_relation_exprt{
+        from_integer(type.smallest(), value.type()), ID_le, value});
+      in_range.push_back(binary_relation_exprt{
+        value, ID_le, from_integer(type.largest(), value.type())});
+    }
+    conjuncts.push_back(
+      or_exprt{equal_exprt{loop_counter, zero_n}, conjunction(in_range)});
+  }
+
   return conjunction(conjuncts);
 }
 

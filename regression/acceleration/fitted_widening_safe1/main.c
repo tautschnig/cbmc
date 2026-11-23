@@ -13,5 +13,6 @@ int main(void)
   }
 
   __CPROVER_assert(n != 100 || s == 4950, "holds");
+  __CPROVER_assert(n != 100 || s != 4950, "reachable");
   return 0;
 }

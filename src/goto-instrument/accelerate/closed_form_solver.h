@@ -104,6 +104,16 @@ public:
   ///   the values before the loop; true if there is none
   exprt side_condition() const;
 
+  /// The closed forms of updates that widen a loop-varying value, e.g.
+  /// `long s; int i; s += i;`, are exact only while the widened value is in
+  /// the range of its type at every iteration 0 <= t < n. The value is
+  /// monotone in t (solve rejects the update otherwise), so it suffices that
+  /// it is in range at the first and the last iteration.
+  /// \return that condition over the loop counter and the values before the
+  ///   loop, computed in a wide signed type whose own arithmetic must not
+  ///   overflow; true if there is none
+  exprt exactness_condition() const;
+
   /// Classification of a Boolean condition as a function of the iteration.
   enum class shapet
   {
@@ -146,6 +156,20 @@ protected:
   /// Arithmetic sub-terms collected by to_polynomial in checking mode.
   std::vector<newton_polynomialt> *subterms = nullptr;
 
+  /// A value that a widening cast reads: its polynomial over the atoms (or,
+  /// once solved, in the iteration) must stay in the range of its type.
+  struct range_obligationt
+  {
+    newton_polynomialt value;
+    typet type;
+  };
+  /// Collects the obligations of the update that to_polynomial converts.
+  std::vector<range_obligationt> *obligations = nullptr;
+  /// The obligations of each update, over the atoms.
+  std::map<irep_idt, std::vector<range_obligationt>> obligations_of;
+  /// The obligations of the solved variables, in the iteration.
+  std::vector<range_obligationt> range_obligations;
+
   void execute(const patht &path);
   exprt substitute(const exprt &expr) const;
   bool is_loop_invariant(const exprt &expr) const;
@@ -178,8 +202,13 @@ protected:
 
   /// \return an expression for \p polynomial at iteration \p n, computed in
   ///   a signed type wide enough for its values
-  exprt
-  to_wide_expr(const newton_polynomialt &polynomial, const exprt &n) const;
+  /// \param polynomial: polynomial in the iteration
+  /// \param n: the iteration
+  /// \param min_width: minimum width of the result type
+  exprt to_wide_expr(
+    const newton_polynomialt &polynomial,
+    const exprt &n,
+    std::size_t min_width = 0) const;
 
   /// The closed forms by atom index, for substitution.
   std::map<std::size_t, newton_polynomialt> substitution;
