@@ -1,0 +1,16 @@
+CORE
+main.c
+--accelerate --accelerate-quantifier-free _ --unwind 5 --no-unwinding-assertions --no-standard-checks
+^\[main\.assertion\.1\] .* the product wraps once: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Added [0-9]+ accelerator
+--
+The path that does not set flag is infeasible at i == 65536 only, where i * d
+overflows. The accelerator assumes the path condition at the first and the
+last iteration; the SAT-based monotonicity check used to assume that the
+condition's arithmetic does not overflow, so it ignored that iteration, and the
+accelerator (without a quantifier) reached the end of the loop with flag == 0.
+The path is now found to be not monotone, so its accelerator needs a
+quantifier, which --accelerate-quantifier-free leaves out.

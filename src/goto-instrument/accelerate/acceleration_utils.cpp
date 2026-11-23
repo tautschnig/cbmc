@@ -343,12 +343,18 @@ acceleration_utilst::iteration_difference(const polynomialt &polynomial)
   if(!type.has_value())
     return from_integer(0, unsigned_poly_type());
 
-  exprt difference = from_integer(0, *type);
+  // Sums and products start with the first operand rather than with 0 or 1,
+  // so that a constant difference is a constant: the overflow checks of the
+  // monotonicity check and of the accelerator treat the addition of a
+  // constant such as 2^32 - 1 as a subtraction, but would flag the
+  // computation of 0 + (2^32 - 1).
+  exprt difference = nil_exprt{};
 
   for(const monomialt &monomial : polynomial.monomials)
   {
     exprt product = from_integer(monomial.coeff, *type);
     bool has_counter = false;
+    bool coefficient_only = true;
 
     for(const monomialt::termt &term : monomial.terms)
     {
@@ -361,12 +367,27 @@ acceleration_utilst::iteration_difference(const polynomialt &polynomial)
       }
 
       for(unsigned int i = 0; i < term.exp; ++i)
-        product = mult_exprt{product, typecast_exprt{term.var, *type}};
+      {
+        const exprt factor = typecast_exprt::conditional_cast(term.var, *type);
+        if(coefficient_only && monomial.coeff == 1)
+          product = factor;
+        else
+          product = mult_exprt{product, factor};
+        coefficient_only = false;
+      }
     }
 
-    if(has_counter)
+    if(!has_counter)
+      continue;
+
+    if(difference.is_nil())
+      difference = product;
+    else
       difference = plus_exprt{difference, product};
   }
+
+  if(difference.is_nil())
+    return from_integer(0, *type);
 
   return difference;
 }
@@ -402,6 +423,26 @@ bool acceleration_utilst::do_assumptions(
   // assume(no overflows in above program)
   // assert(!precondition);
 
+  // The check below shows that the path, once infeasible, stays infeasible
+  // from iteration k to k + 1, for every k at which evaluating the
+  // polynomials (or the steps by their differences) does not overflow. The
+  // conditions themselves are evaluated with the bit-vector semantics of the
+  // program, without assuming that their arithmetic does not overflow: such
+  // an overflow at an iteration between the first and the last one, at which
+  // the accelerator does not check for it, would otherwise be ignored. The
+  // accelerator assumes that evaluating the polynomials at the last iteration
+  // does not overflow. For that to imply that no evaluation overflows at the
+  // iterations in between, every polynomial must be affine in the loop
+  // counter, and its part without the loop counter must be the target's
+  // initial value (see is_affine_with_initial_value): then every sub-term of
+  // the evaluation is affine in the iteration and in range at its first value
+  // (0 or the initial value) and at the last one.
+  for(const auto &p : polynomials)
+  {
+    if(!is_affine_with_initial_value(p.first, p.second))
+      return false;
+  }
+
   const std::map<exprt, polynomialt> original_polynomials = polynomials;
   exprt condition=precondition(path);
   scratch_programt program(symbol_table, message_handler, guard_manager);
@@ -436,6 +477,9 @@ bool acceleration_utilst::do_assumptions(
     loop_counter,
     side_effect_expr_nondett(loop_counter.type(), source_locationt()));
 
+  // The instructions whose arithmetic must not overflow, see above.
+  std::vector<goto_programt::targett> evaluations;
+
   // If all polynomials have degree 1 in loop_counter, first check
   // monotonicity for an arbitrary state, from which an iteration adds the
   // difference between consecutive values of each polynomial. This is a
@@ -463,13 +507,14 @@ bool acceleration_utilst::do_assumptions(
         side_effect_expr_nondett(p_it->first.type(), source_locationt()));
     }
     else
-      program.assign(p_it->first, p_it->second.to_expr());
+      evaluations.push_back(
+        program.assign(p_it->first, p_it->second.to_expr()));
   }
 
   program.assume(condition);
-  program.assign(
+  evaluations.push_back(program.assign(
     loop_counter,
-    plus_exprt(loop_counter, from_integer(1, loop_counter.type())));
+    plus_exprt(loop_counter, from_integer(1, loop_counter.type()))));
 
   for(std::map<exprt, polynomialt>::iterator p_it=polynomials.begin();
       p_it!=polynomials.end();
@@ -477,18 +522,21 @@ bool acceleration_utilst::do_assumptions(
   {
     if(use_differences)
     {
-      program.assign(
+      // The accelerator also evaluates the difference, see
+      // polynomial_acceleratort::accelerate.
+      evaluations.push_back(program.assign(
         p_it->first,
         plus_exprt{
           p_it->first,
           typecast_exprt::conditional_cast(
-            differences.at(p_it->first), p_it->first.type())});
+            differences.at(p_it->first), p_it->first.type())}));
     }
     else
-      program.assign(p_it->first, p_it->second.to_expr());
+      evaluations.push_back(
+        program.assign(p_it->first, p_it->second.to_expr()));
   }
 
-  ensure_no_overflows(program);
+  ensure_no_overflows(program, evaluations);
 
   program.add(goto_programt::make_assertion(condition));
 
@@ -539,6 +587,64 @@ bool acceleration_utilst::do_assumptions(
 #endif
 
   return true;
+}
+
+void acceleration_utilst::ensure_no_overflows(
+  scratch_programt &program,
+  const std::vector<goto_programt::targett> &instructions)
+{
+  const symbol_exprt overflow_var =
+    fresh_symbol("polynomial::overflow", bool_typet()).symbol_expr();
+  overflow_instrumentert instrumenter(program, overflow_var, symbol_table);
+
+  program.insert_before(
+    program.instructions.begin(),
+    goto_programt::make_assignment(overflow_var, false_exprt{}));
+  program.compute_location_numbers();
+
+  for(const auto &instruction : instructions)
+    instrumenter.add_overflow_checks(instruction);
+
+  program.add(goto_programt::make_assumption(not_exprt{overflow_var}));
+}
+
+bool acceleration_utilst::is_affine_with_initial_value(
+  const exprt &target,
+  const polynomialt &polynomial) const
+{
+  bool has_initial_value = false;
+
+  for(const monomialt &monomial : polynomial.monomials)
+  {
+    unsigned counter_exponent = 0;
+    for(const monomialt::termt &term : monomial.terms)
+    {
+      if(term.var == loop_counter)
+        counter_exponent += term.exp;
+    }
+
+    if(counter_exponent > 1)
+      return false;
+
+    if(counter_exponent == 1 || monomial.coeff == 0)
+      continue;
+
+    // The only monomial without the loop counter must be 1 * v, with v the
+    // initial value of the target: the target itself or the symbol that
+    // stashes its value, which has the same type.
+    if(
+      has_initial_value || monomial.coeff != 1 || monomial.terms.size() != 1 ||
+      monomial.terms.front().var.id() != ID_symbol ||
+      monomial.terms.front().var.type() != target.type() ||
+      monomial.terms.front().exp != 1)
+    {
+      return false;
+    }
+
+    has_initial_value = true;
+  }
+
+  return has_initial_value;
 }
 
 void acceleration_utilst::ensure_no_overflows(scratch_programt &program)

@@ -25,6 +25,7 @@ Author: Matt Lewis
 #include <map>
 #include <optional>
 #include <set>
+#include <vector>
 
 class message_handlert;
 class scratch_programt;
@@ -142,6 +143,22 @@ public:
   void gather_rvalues(const exprt &expr, expr_sett &rvalues);
 
   void ensure_no_overflows(scratch_programt &program);
+
+  /// Assume that the arithmetic of the given instructions of \p program does
+  /// not overflow.
+  /// \param program: the program to instrument
+  /// \param instructions: instructions of \p program
+  void ensure_no_overflows(
+    scratch_programt &program,
+    const std::vector<goto_programt::targett> &instructions);
+
+  /// \return true iff \p polynomial is affine in the loop counter, and its
+  ///   only monomial without the loop counter is a symbol of the type of
+  ///   \p target, with coefficient 1: the target's initial value, possibly
+  ///   stashed
+  bool is_affine_with_initial_value(
+    const exprt &target,
+    const polynomialt &polynomial) const;
 
   void find_modified(const patht &path, expr_sett &modified);
   void find_modified(

@@ -291,7 +291,11 @@ bool polynomial_acceleratort::accelerate(
   exprt guard;
   exprt guard_last;
 
-  bool path_is_monotone;
+  bool path_is_monotone = false;
+  // The SAT-based monotonicity check needs the differences between
+  // consecutive values of the polynomials to be evaluated without overflow,
+  // see acceleration_utilst::do_assumptions.
+  bool evaluate_differences = false;
   exprt side_condition = true_exprt{};
 
   // The exact closed forms of degree 2 or more compute binomials with a
@@ -342,6 +346,7 @@ bool polynomial_acceleratort::accelerate(
     {
       path_is_monotone =
         utils.do_assumptions(polynomials, loop, guard, guard_manager);
+      evaluate_differences = path_is_monotone;
     }
   }
   catch(const std::string &s)
@@ -457,6 +462,19 @@ bool polynomial_acceleratort::accelerate(
 
   program.add(goto_programt::make_assumption(guard_last));
   program.fix_types();
+
+  if(evaluate_differences)
+  {
+    for(const auto &entry : polynomials)
+    {
+      const auto difference = utils.iteration_difference(entry.second);
+      CHECK_RETURN(difference.has_value());
+      program.assign(
+        utils.fresh_symbol("polynomial::difference", difference->type())
+          .symbol_expr(),
+        *difference);
+    }
+  }
 
   if(path_is_monotone)
   {
