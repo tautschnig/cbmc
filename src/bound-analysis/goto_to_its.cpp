@@ -1555,10 +1555,8 @@ value_casest goto_to_its_convertert::value_pointer_arithmetic(
     value(minus.op1(), state),
     options.max_cases,
     [](const its_polynomialt &a, const its_polynomialt &b) { return a - b; });
-  value_casest result;
-  for(auto &c : difference)
+  for(const auto &c : difference)
   {
-    std::set<its_vart> variables = c.value.variables();
     add_assumption(
       state,
       its_assumptiont::kindt::VALID_POINTER,
@@ -1566,28 +1564,17 @@ value_casest goto_to_its_convertert::value_pointer_arithmetic(
         describe(ns, function, minus.op1()) +
         " point into the same object (difference " +
         describe(ns, function, expr) + ")",
-      variables);
-    if(*size != 1)
-    {
-      // within an object, the difference of the addresses is a multiple of
-      // the element size
-      const its_polynomialt q = fresh_variable(
-        expr.type(),
-        make_reason(
-          its_reasont::kindt::AUXILIARY,
-          "quotient of the pointer difference " + describe(ns, function, expr),
-          state),
-        c.constraints);
-      its_polynomialt scaled = q;
-      scaled *= *size;
-      if(!c.constraints.add(its_constraintt::eq(c.value, scaled)))
-        continue;
-      c.value = q;
-    }
+      c.value.variables());
+  }
+  // within an object, the difference of the addresses is a multiple of the
+  // element size, so floor division is exact
+  value_casest result =
+    *size == 1
+      ? difference
+      : floor_division(difference, *size, false, false, expr.type(), state);
+  for(auto &c : result)
     check_range(
       c, expr.type(), its_side_conditiont::kindt::SIGNED_OVERFLOW, expr, state);
-    result.push_back(std::move(c));
-  }
   return result;
 }
 
@@ -1958,10 +1945,12 @@ value_casest goto_to_its_convertert::floor_division(
         type,
         make_reason(its_reasont::kindt::AUXILIARY, "quotient" + what, state),
         r.constraints);
-      const its_polynomialt rem = fresh_variable(
-        type,
+      // the range of an auxiliary variable is its range in the definition
+      // (for slicing, see itst::remove_irrelevant_variables)
+      const its_polynomialt rem = its_polynomialt::variable(its.add_temporary(
         make_reason(its_reasont::kindt::AUXILIARY, "remainder" + what, state),
-        r.constraints);
+        negative_case ? its_intervalt{-(divisor - 1), mp_integer{0}}
+                      : its_intervalt{mp_integer{0}, divisor - 1}));
       bool ok = true;
       if(truncate && !non_negative)
       {

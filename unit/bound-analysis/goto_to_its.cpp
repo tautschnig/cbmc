@@ -772,3 +772,34 @@ int main() { return 0; }
   INFO(print(unsliced));
   REQUIRE(unsliced.statistics().transitions == 4);
 }
+
+TEST_CASE(
+  "ITS slicing removes definitions of auxiliary variables",
+  "[core][bound-analysis][its]")
+{
+  // the first loop computes x from an unknown value, but its own control
+  // does not depend on x: the definition p[i] = 2 * q + r does not make
+  // p[i] relevant for the first loop
+  const char *code = R"(
+void f(unsigned n, unsigned *p, unsigned i)
+{
+  unsigned x = 0;
+  while(n > 0)
+  {
+    x = p[i] / 2;
+    n--;
+  }
+  while(x > 0)
+    x--;
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  const auto stats = its.statistics();
+  REQUIRE(stats.loops == 2);
+  REQUIRE(stats.exact_loops == 1);
+  REQUIRE(stats.control_exact_loops == 2);
+}

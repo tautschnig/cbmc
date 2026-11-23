@@ -220,6 +220,54 @@ TEST_CASE("itst transformations", "[core][bound-analysis][its]")
     REQUIRE(its.check_well_formed().empty());
   }
 
+  SECTION("slicing projects definitions of auxiliary variables away")
+  {
+    its_reasont aux;
+    aux.kind = its_reasont::kindt::AUXILIARY;
+    const its_vart q = its.add_temporary(aux, its_intervalt{});
+    const its_vart r =
+      its.add_temporary(aux, its_intervalt{mp_integer{0}, mp_integer{1}});
+    // y := x mod 2, where x = 2 q + r and 0 <= r <= 1
+    auto &t = its.transition(1);
+    t.guard.add(its_constraintt::eq(v(1), c(2) * v(q) + v(r)));
+    t.guard.add(its_constraintt::ge(v(r), c(0)));
+    t.guard.add(its_constraintt::le(v(r), c(1)));
+    t.update[2] = v(r);
+    itst sliced = its;
+    sliced.remove_irrelevant_variables();
+    // y does not reach a guard, so the definition does not matter
+    REQUIRE(sliced.variables().size() == 2);
+    REQUIRE(
+      sliced.transition(1).guard.to_string(
+        [&sliced](its_vart w) { return sliced.variable_name(w); }) == "x >= 1");
+
+    // x := x / 2 makes the quotient, and with it the definition, relevant
+    its.transition(1).update[1] = v(q);
+    its.remove_irrelevant_variables();
+    REQUIRE(its.variables().size() == 4);
+    REQUIRE(its.check_well_formed().empty());
+    const std::string guard = its.transition(1).guard.to_string(
+      [&its](its_vart w) { return its.variable_name(w); });
+    REQUIRE(guard.find("x - 2*tmp1 - tmp2 = 0") != std::string::npos);
+  }
+
+  SECTION("a condition on an auxiliary variable is not a definition")
+  {
+    its_reasont aux;
+    aux.kind = its_reasont::kindt::AUXILIARY;
+    const its_vart q = its.add_temporary(aux, its_intervalt{});
+    const its_vart r =
+      its.add_temporary(aux, its_intervalt{mp_integer{0}, mp_integer{1}});
+    // if((x & 1) == y) where y does not occur elsewhere
+    auto &t = its.transition(1);
+    t.guard.add(its_constraintt::eq(v(1), c(2) * v(q) + v(r)));
+    t.guard.add(its_constraintt::ge(v(r), c(0)));
+    t.guard.add(its_constraintt::le(v(r), c(1)));
+    t.guard.add(its_constraintt::eq(v(r), v(2)));
+    its.remove_irrelevant_variables();
+    REQUIRE(its.variables().size() == 5);
+  }
+
   SECTION("range facts")
   {
     its.add_range_facts();

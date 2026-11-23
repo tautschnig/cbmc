@@ -399,7 +399,12 @@ struct its_reasont
     UNINITIALISED,
     /// Non-deterministic value in the program (nondet function, input)
     NONDET,
-    /// Auxiliary variable of an exact encoding (division, modulo, shifts)
+    /// Auxiliary variable of an exact encoding (division, modulo, shifts,
+    /// bit-wise operations). An equation of a guard that mentions an
+    /// auxiliary variable must be satisfiable, with the bounds that the
+    /// guard puts on the auxiliary variables alone, for all values of the
+    /// other variables (as `x = 2*q + r, 0 <= r <= 1` is); slicing
+    /// (itst::remove_irrelevant_variables) relies on this.
     AUXILIARY,
     /// Return value of a call to a function without body (an input from
     /// the environment)
@@ -753,6 +758,12 @@ public:
   /// Removes variables that cannot influence the guards or costs of any
   /// transition: the relevant variables are those occurring in a guard or
   /// a cost, closed under "occurs in the update of a relevant variable".
+  /// A definition, an equation that mentions AUXILIARY temporaries which
+  /// occur in no other constraint of the guard except bounds within their
+  /// range (such as `x = 2*q + r` with `0 <= r <= 1` for x / 2), only makes
+  /// its variables relevant if one of its auxiliary temporaries is
+  /// relevant; otherwise it is removed with the bounds, which is an exact
+  /// projection (see its_reasont::kindt::AUXILIARY).
   /// An ENTRY_VALUE is kept if the variable it copies is relevant.
   /// Temporaries that no longer occur are removed, as are side conditions
   /// mentioning a removed variable (they concern computations whose results
@@ -825,6 +836,10 @@ private:
   /// The reasons of all lossy dropped conditions and temporaries of all
   /// transitions.
   std::vector<its_reasont> all_losses() const;
+
+  /// Whether \p constraint bounds an AUXILIARY temporary within its
+  /// range, and thus only restates part of its definition.
+  bool is_range_bound(const its_constraintt &constraint) const;
 
   std::vector<its_location_infot> location_infos;
   std::map<irep_idt, its_locationt> location_index;

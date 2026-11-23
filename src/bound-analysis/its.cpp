@@ -1081,6 +1081,38 @@ std::vector<std::string> itst::check_well_formed() const
   return errors;
 }
 
+bool itst::is_range_bound(const its_constraintt &constraint) const
+{
+  if(constraint.is_true() || constraint.is_false())
+    return false;
+  const auto v = constraint.lhs().as_scaled_variable();
+  if(!v.has_value() || constraint.lhs() != its_polynomialt::variable(*v))
+    return false;
+  const auto &info = variable_infos[*v];
+  if(
+    !info.is_temporary() || !info.reason.has_value() ||
+    info.reason->kind != its_reasont::kindt::AUXILIARY)
+  {
+    return false;
+  }
+  const auto &range = info.range;
+  switch(constraint.kind())
+  {
+  case its_constraintt::kindt::GE:
+    return range.lower.has_value() && constraint.bound() <= *range.lower;
+  case its_constraintt::kindt::LE:
+    return range.upper.has_value() && constraint.bound() >= *range.upper;
+  case its_constraintt::kindt::EQ:
+    return range.lower.has_value() && range.upper.has_value() &&
+           *range.lower == constraint.bound() &&
+           *range.upper == constraint.bound();
+  case its_constraintt::kindt::TRUE:
+  case its_constraintt::kindt::FALSE:
+    break;
+  }
+  return false;
+}
+
 void itst::remove_irrelevant_variables()
 {
   const std::size_t n = variable_infos.size();
@@ -1095,10 +1127,57 @@ void itst::remove_irrelevant_variables()
     }
   };
 
+  // An equation that mentions auxiliary temporaries that occur in no other
+  // constraint of the guard (except bounds within their range) is a
+  // definition: by the invariant of its_reasont::kindt::AUXILIARY it is
+  // satisfiable for all values of its other variables, so it only matters
+  // if one of its auxiliary temporaries does. A program condition on the
+  // result of an encoded operation mentions the same temporaries, which
+  // then occur twice.
+  std::map<its_vart, std::set<its_vart>> definitions;
+  auto is_auxiliary = [this](its_vart v)
+  {
+    const auto &info = variable_infos[v];
+    return info.is_temporary() && info.reason.has_value() &&
+           info.reason->kind == its_reasont::kindt::AUXILIARY;
+  };
   for(const auto &info : transition_infos)
   {
+    const auto constraints = info.guard.constraints();
+    std::map<its_vart, std::size_t> occurrences;
+    for(const auto &c : constraints)
+    {
+      if(c.is_true() || c.is_false() || is_range_bound(c))
+        continue;
+      for(const auto v : c.lhs().variables())
+        if(is_auxiliary(v))
+          ++occurrences[v];
+    }
     std::set<its_vart> vars;
-    info.guard.collect_variables(vars);
+    for(const auto &c : constraints)
+    {
+      if(c.is_true() || c.is_false() || is_range_bound(c))
+        continue;
+      const std::set<its_vart> cvars = c.lhs().variables();
+      bool has_auxiliary = false;
+      bool shared = false;
+      for(const auto v : cvars)
+      {
+        if(is_auxiliary(v))
+        {
+          has_auxiliary = true;
+          shared |= occurrences[v] != 1;
+        }
+      }
+      if(c.kind() == its_constraintt::kindt::EQ && has_auxiliary && !shared)
+      {
+        for(const auto v : cvars)
+          if(is_auxiliary(v))
+            definitions[v].insert(cvars.begin(), cvars.end());
+      }
+      else
+        vars.insert(cvars.begin(), cvars.end());
+    }
     info.cost.collect_variables(vars);
     for(const auto v : vars)
       mark(v);
@@ -1107,6 +1186,10 @@ void itst::remove_irrelevant_variables()
   {
     const its_vart v = worklist.back();
     worklist.pop_back();
+    auto definition = definitions.find(v);
+    if(definition != definitions.end())
+      for(const auto w : definition->second)
+        mark(w);
     if(variable_infos[v].is_temporary())
       continue;
     for(const auto &info : transition_infos)
@@ -1161,7 +1244,25 @@ void itst::remove_irrelevant_variables()
       new_update.emplace(*renaming[entry.first], entry.second.rename(renaming));
     }
     info.update = std::move(new_update);
-    info.guard = info.guard.rename(renaming);
+    // definitions of irrelevant auxiliary temporaries are projected away
+    its_conjunctiont guard;
+    for(const auto &c : info.guard.constraints())
+    {
+      std::set<its_vart> vars;
+      if(!c.is_true() && !c.is_false())
+        c.lhs().collect_variables(vars);
+      if(std::all_of(
+           vars.begin(),
+           vars.end(),
+           [&renaming](its_vart v) { return renaming[v].has_value(); }))
+      {
+        guard.add(c.rename(renaming));
+      }
+    }
+    if(info.guard.is_false())
+      guard.add(its_constraintt::ge(
+        its_polynomialt::constant(0), its_polynomialt::constant(1)));
+    info.guard = std::move(guard);
     info.cost = info.cost.rename(renaming);
 
     std::vector<its_side_conditiont> new_side_conditions;
