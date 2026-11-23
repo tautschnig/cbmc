@@ -812,6 +812,36 @@ int pthread_cond_broadcast(pthread_cond_t *cond)
   return 0;
 }
 
+/* FUNCTION: pthread_cond_destroy */
+
+#ifndef __CPROVER_PTHREAD_H_INCLUDED
+#  include <pthread.h>
+#  define __CPROVER_PTHREAD_H_INCLUDED
+#endif
+
+int pthread_cond_destroy(pthread_cond_t *cond)
+{
+__CPROVER_HIDE:
+  (void)*cond;
+  return 0;
+}
+
+/* FUNCTION: pthread_detach */
+
+#ifndef __CPROVER_PTHREAD_H_INCLUDED
+#  include <pthread.h>
+#  define __CPROVER_PTHREAD_H_INCLUDED
+#endif
+
+// The thread's resources are released when it ends (this model keeps no
+// resources of threads).
+int pthread_detach(pthread_t thread)
+{
+__CPROVER_HIDE:
+  (void)thread;
+  return 0;
+}
+
 /* FUNCTION: pthread_cond_wait */
 
 #ifndef __CPROVER_PTHREAD_H_INCLUDED

@@ -1,0 +1,10 @@
+CORE
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+pthread_detach of a thread that the program created succeeds.
