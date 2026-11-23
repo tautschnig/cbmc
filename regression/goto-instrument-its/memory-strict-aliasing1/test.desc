@@ -1,0 +1,14 @@
+CORE
+main.c
+--show-its --its-function f --its-assume-strict-aliasing
+^EXIT=0$
+^SIGNAL=0$
+^    assumes strict aliasing: assignment to \*q does not modify s->n at .*main.c:12$
+^    control loss: memory write, assignment to \*c may modify s->n at .*main.c:17$
+^  loops with exact control with optimistic assumptions: 1$
+--
+^warning: ignoring
+assignment to \*q may modify s->n
+--
+Under the strict-aliasing assumption a write of a short does not modify an
+unsigned int, while a write of a character type may modify any object.

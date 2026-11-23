@@ -16,6 +16,7 @@ Author: Michael Tautschnig
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
 #include <util/c_types.h>
+#include <util/config.h>
 #include <util/exception_utils.h>
 #include <util/find_symbols.h>
 #include <util/mathematical_types.h>
@@ -271,6 +272,10 @@ private:
   void collect_variables();
   void collect_locations();
   std::string unique_name(const std::string &base);
+  /// Whether the write \p write may only modify \p v by violating the
+  /// strict-aliasing rule (C11 6.5p7)
+  bool
+  excluded_by_strict_aliasing(const its_memory_writet &write, its_vart v) const;
 
   bool is_tracked_type(const typet &type) const;
   its_intervalt type_range(const typet &type) const;
@@ -1156,7 +1161,9 @@ const instruction_effectst &goto_to_its_convertert::effects(targett instruction)
         what += " to " + describe(ns, function, w.lvalue);
       }
       std::optional<its_assumptiont::kindt> assumed;
-      if(
+      if(options.assume_strict_aliasing && excluded_by_strict_aliasing(w, v))
+        assumed = its_assumptiont::kindt::STRICT_ALIASING;
+      else if(
         sound_points_to != nullptr &&
         !its_may_modify(w, info.lvalue, info.path, points_to, ns))
       {
@@ -1184,6 +1191,63 @@ const instruction_effectst &goto_to_its_convertert::effects(targett instruction)
     }
   }
   return result;
+}
+
+/// The scalar representation of \p type for the strict-aliasing rule: the
+/// underlying type of enumerations and bit-fields.
+static typet aliasing_type(const typet &type, const namespacet &ns)
+{
+  if(type.id() == ID_c_enum_tag)
+    return aliasing_type(ns.follow_tag(to_c_enum_tag_type(type)), ns);
+  if(type.id() == ID_c_enum)
+    return to_c_enum_type(type).underlying_type();
+  if(type.id() == ID_c_bit_field)
+    return aliasing_type(to_c_bit_field_type(type).underlying_type(), ns);
+  return type;
+}
+
+bool goto_to_its_convertert::excluded_by_strict_aliasing(
+  const its_memory_writet &write,
+  its_vart v) const
+{
+  // only writes of a known scalar lvalue type; OBJECT, ROOTS and STREAMS
+  // writes may be byte-wise
+  if(write.kind != its_memory_writet::kindt::LVALUE)
+    return false;
+  const typet written = aliasing_type(write.lvalue.type(), ns);
+  const typet location = aliasing_type(tracked_infos.at(v).lvalue.type(), ns);
+  auto is_integer = [](const typet &t)
+  {
+    return t.id() == ID_signedbv || t.id() == ID_unsignedbv ||
+           t.id() == ID_c_bool || t.id() == ID_bool;
+  };
+  auto is_scalar = [&is_integer](const typet &t)
+  { return is_integer(t) || t.id() == ID_pointer || t.id() == ID_floatbv; };
+  if(!is_scalar(written) || !is_scalar(location))
+    return false;
+  // character types may access (the bytes of) any object, so a write of a
+  // character type may modify any location, and a location of a character
+  // type may be part of an object of any type
+  auto is_character = [&is_integer](const typet &t)
+  {
+    return is_integer(t) && t.id() != ID_bool &&
+           to_bitvector_type(t).get_width() == config.ansi_c.char_width;
+  };
+  if(is_character(written) || is_character(location))
+    return false;
+  if(written.id() == ID_pointer || location.id() == ID_pointer)
+    return written.id() != location.id();
+  if(written.id() == ID_floatbv || location.id() == ID_floatbv)
+    return written != location;
+  // signed and unsigned variants of the same type are compatible
+  const bool written_bool =
+    written.id() == ID_c_bool || written.id() == ID_bool;
+  const bool location_bool =
+    location.id() == ID_c_bool || location.id() == ID_bool;
+  if(written_bool || location_bool)
+    return written_bool != location_bool;
+  return to_bitvector_type(written).get_width() !=
+         to_bitvector_type(location).get_width();
 }
 
 void goto_to_its_convertert::apply_effects(

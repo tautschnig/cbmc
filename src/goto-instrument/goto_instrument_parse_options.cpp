@@ -995,6 +995,7 @@ int goto_instrument_parse_optionst::show_its()
   options.slice = !cmdline.isset("its-no-slice");
   options.track_memory = !cmdline.isset("its-no-memory");
   options.assume_no_alias = cmdline.isset("its-assume-no-alias");
+  options.assume_strict_aliasing = cmdline.isset("its-assume-strict-aliasing");
   const std::size_t inline_limit =
     cmdline.isset("its-inline-limit")
       ? unsafe_string2size_t(cmdline.get_value("its-inline-limit"))
@@ -2151,6 +2152,8 @@ void goto_instrument_parse_optionst::help()
     " {y--its-no-memory} \t do not track pointers and memory locations\n"
     " {y--its-assume-no-alias} \t assume that pointers of distinct origin"
     " do not alias (recorded as an assumption)\n"
+    " {y--its-assume-strict-aliasing} \t assume that the program obeys the"
+    " strict-aliasing rule (recorded as an assumption)\n"
     "\n"
     "Memory model instrumentations:\n"
     HELP_WMM_FULL

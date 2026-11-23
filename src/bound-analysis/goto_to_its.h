@@ -107,6 +107,10 @@ struct goto_to_its_optionst
   /// Whether to make the optimistic NO_ALIAS assumption
   /// (its_assumptiont::kindt::NO_ALIAS) where it avoids a precision loss
   bool assume_no_alias = false;
+  /// Whether to make the optimistic STRICT_ALIASING assumption
+  /// (its_assumptiont::kindt::STRICT_ALIASING) where it avoids a precision
+  /// loss
+  bool assume_strict_aliasing = false;
 };
 
 /// Analyses of a whole goto model that the translations of its functions

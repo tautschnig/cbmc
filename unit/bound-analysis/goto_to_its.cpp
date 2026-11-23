@@ -460,6 +460,23 @@ int main() { return 0; }
     s, "control loss: memory write, assignment to t->n may modify s->n"));
   REQUIRE(control_exact_loops(its) == 0);
 
+  SECTION("under the strict-aliasing assumption")
+  {
+    goto_to_its_optionst options;
+    options.assume_strict_aliasing = true;
+    const itst strict = translate(code, "f", options);
+    const std::string t = print(strict);
+    INFO(t);
+    REQUIRE(strict.check_well_formed().empty());
+    // a short does not overlap an unsigned int, but an unsigned int may
+    REQUIRE(contains(
+      t, "assumes strict aliasing: assignment to t->c does not modify s->n"));
+    REQUIRE(contains(t, "assignment to *p may modify s->n"));
+    REQUIRE(control_exact_loops(strict) == 1);
+    REQUIRE(
+      strict.statistics().control_exact_loops_with_optimistic_assumptions == 1);
+  }
+
   SECTION("under the no-alias assumption")
   {
     goto_to_its_optionst options;
@@ -677,4 +694,47 @@ int main() { return 0; }
   // the assignment truncates to 3 bits
   REQUIRE(contains(s, "assumes x <= 7 (conversion in "));
   REQUIRE(its.statistics().exact_loops == 1);
+}
+
+TEST_CASE(
+  "ITS translation: character types alias everything under strict aliasing",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const char *code = R"(
+struct S { unsigned i; unsigned n; char tag[4]; };
+void f(struct S *s, unsigned *q, long *l)
+{
+  while(s->i < s->n)
+  {
+    s->i++;
+    *(char *)q = 0;
+  }
+  while(s->tag[1] != 0)
+  {
+    s->tag[1] = 0;
+    *l = 0;
+  }
+  while(s->i < s->n)
+  {
+    s->i++;
+    *l = 0;
+  }
+}
+int main() { return 0; }
+)";
+  goto_to_its_optionst options;
+  options.assume_strict_aliasing = true;
+  const itst its = translate(code, "f", options);
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  // a write of a character type may modify any location
+  REQUIRE(contains(s, "assignment to *((char *)q) may modify s->n"));
+  // a location of a character type may be part of an object of any type
+  REQUIRE(contains(s, "assignment to *l may modify s->tag[1l]"));
+  // a long does not overlap an unsigned int
+  REQUIRE(contains(
+    s, "assumes strict aliasing: assignment to *l does not modify s->n"));
+  REQUIRE(
+    its.statistics().control_exact_loops_with_optimistic_assumptions == 1);
 }
