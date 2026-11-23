@@ -1115,9 +1115,17 @@ void its_instruction_writes(
   }
   for(const auto &global : effects->written_globals)
   {
+    // documented outputs of the library function, such as optarg
     const symbolt *symbol = nullptr;
     if(!ns.lookup(global, symbol))
-      lvalue_write(symbol->symbol_expr(), what);
+    {
+      its_memory_writet w;
+      w.kind = its_memory_writet::kindt::LVALUE;
+      w.lvalue = symbol->symbol_expr();
+      w.description = what;
+      w.environment = true;
+      f(w);
+    }
   }
   if(effects->writes_streams)
     streams_write(what);

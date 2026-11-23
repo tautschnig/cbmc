@@ -169,8 +169,8 @@ struct instruction_effectst
     its_vart variable;
     /// What may modify the variable
     std::string description;
-    /// Whether the new value is an output of the environment (errno set by
-    /// a library function) rather than a precision loss
+    /// Whether the new value is an output of the environment (errno or
+    /// optarg set by a library function) rather than a precision loss
     bool environment;
   };
   std::vector<modificationt> modified;
@@ -1456,8 +1456,24 @@ const instruction_effectst &goto_to_its_convertert::effects(targett instruction)
     const tracked_infot &info = entry.second;
     std::vector<its_assumptiont> assumptions;
     bool modified = false;
+    // a documented output of a library function that writes exactly this
+    // variable (such as optarg for getopt) determines its new value, even if
+    // other writes of the call may alias it
     for(const auto &w : writes)
     {
+      if(
+        w.environment && w.kind == its_memory_writet::kindt::LVALUE &&
+        w.lvalue == info.lvalue)
+      {
+        result.modified.push_back({v, w.description, true});
+        modified = true;
+        break;
+      }
+    }
+    for(const auto &w : writes)
+    {
+      if(modified)
+        break;
       if(!its_may_modify(w, info.lvalue, info.path, sound, ns))
         continue;
       std::string what = w.description;

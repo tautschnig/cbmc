@@ -958,3 +958,38 @@ int main() { return 0; }
   REQUIRE(contains(s, "control loss: pointer, terminator of p after an"));
   REQUIRE(its.statistics().control_exact_loops == 0);
 }
+
+TEST_CASE(
+  "ITS translation treats library outputs as inputs",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const char *code = R"(
+#include <getopt.h>
+#include <stddef.h>
+int f(int argc, char **argv)
+{
+  int c;
+  int n = 0;
+  while((c = getopt_long(argc, argv, "a:", NULL, NULL)) != -1)
+  {
+    if(optarg != NULL)
+      n++;
+  }
+  return n + optind;
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  REQUIRE(its.statistics().exact_loops == 1);
+  REQUIRE(!contains(s, "loss"));
+
+  goto_to_its_optionst options;
+  options.slice = false;
+  const std::string unsliced = print(translate(code, "f", options));
+  INFO(unsliced);
+  REQUIRE(
+    contains(unsliced, ": external, call to getopt_long may modify optarg"));
+}

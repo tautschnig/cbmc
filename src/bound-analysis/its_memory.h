@@ -161,8 +161,9 @@ struct its_memory_writet
   its_rootst roots;
   /// What performs the write, for diagnostics
   std::string description;
-  /// True if the write stores an output of the environment: errno, as set
-  /// by a library function
+  /// True if the write stores an output of the environment: errno, and
+  /// the globals that a library function documents as its outputs (such as
+  /// optarg and optind for getopt)
   bool environment = false;
 };
 
