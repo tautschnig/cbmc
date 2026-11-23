@@ -1959,13 +1959,6 @@ void thread_modulart::check_accesses(
       {
         // through a pointer to a heap object (or unknown): its owner (the
         // thread that allocated it) or a lock invariant's
-        const symbol_exprt check_pointer = runtime_function(
-          "thread_modular_check_pointer",
-          c_bool_type(),
-          {code_typet::parametert{void_pointer},
-           code_typet::parametert{c_bool_type()},
-           code_typet::parametert{c_bool_type()}},
-          it->source_location());
         const symbolt &allowed = get_fresh_aux_symbol(
           c_bool_type(),
           id2string(function_id),
@@ -1975,14 +1968,40 @@ void thread_modulart::check_accesses(
           goto_model.symbol_table);
         before.add(goto_programt::make_decl(
           allowed.symbol_expr(), it->source_location()));
+        exprt::operandst arguments{
+          typecast_exprt::conditional_cast(entry.address, void_pointer),
+          from_integer(entry.second ? 1 : 0, c_bool_type()),
+          from_integer(entry.first == unknown_target ? 1 : 0, c_bool_type())};
+        // (of a field that a mutex of its object protects: the pass knows
+        // the lock invariant, see __CPROVER_thread_modular_check_field)
+        const auto field =
+          static_dispatch
+            ? heap.field_check(entry.address, it->source_location())
+            : std::optional<heap_protectiont::field_checkt>{};
+        code_typet::parameterst parameters{
+          code_typet::parametert{void_pointer},
+          code_typet::parametert{c_bool_type()},
+          code_typet::parametert{c_bool_type()}};
+        if(field.has_value())
+        {
+          parameters.push_back(code_typet::parametert{void_pointer});
+          parameters.push_back(code_typet::parametert{void_pointer});
+          parameters.push_back(code_typet::parametert{
+            pointer_type(code_typet{{}, empty_typet{}})});
+          arguments.push_back(typecast_exprt{field->mutex, void_pointer});
+          arguments.push_back(typecast_exprt{field->anchor, void_pointer});
+          arguments.push_back(field->havoc);
+        }
         before.add(goto_programt::make_function_call(
           code_function_callt{
             allowed.symbol_expr(),
-            check_pointer,
-            {typecast_exprt::conditional_cast(entry.address, void_pointer),
-             from_integer(entry.second ? 1 : 0, c_bool_type()),
-             from_integer(
-               entry.first == unknown_target ? 1 : 0, c_bool_type())}},
+            runtime_function(
+              field.has_value() ? "thread_modular_check_field"
+                                : "thread_modular_check_pointer",
+              c_bool_type(),
+              parameters,
+              it->source_location()),
+            arguments},
           it->source_location()));
         source_locationt property = it->source_location();
         property.set_property_class("thread-modular");

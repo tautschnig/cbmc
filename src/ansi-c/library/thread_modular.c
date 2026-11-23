@@ -952,3 +952,76 @@ __CPROVER_HIDE:;
   return !maybe_global && !__CPROVER_DYNAMIC_OBJECT(p);
 #pragma CPROVER check pop
 }
+
+/* FUNCTION: __CPROVER_thread_modular_check_field */
+
+__CPROVER_thread_local unsigned long __CPROVER_thread_id;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
+__CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
+__CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_racy_read;
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+__CPROVER_thread_local void *__CPROVER_locks_read_held[8];
+#ifndef __CPROVER_TM_EACH
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+#endif
+
+// Whether an access of the field at p of an object whose mutex (at mutex)
+// protects the field is allowed (with --thread-modular-infer, see
+// thread_modular_heap.cpp; the caller asserts it): as
+// __CPROVER_thread_modular_check_pointer, but for the owners that the
+// field may have. Until the object is published, the field's owner is the
+// object's (the thread that allocated it); then the owner of the object's
+// anchor (its mutex's lock invariant). A read without the mutex sees
+// arbitrary contents, as others may write the object meanwhile: by havoc,
+// which the caller knows (symex then calls it rather than the havoc
+// functions of all lock invariants).
+_Bool __CPROVER_thread_modular_check_field(
+  void *p,
+  _Bool write,
+  _Bool maybe_global,
+  void *mutex,
+  void *anchor,
+  void (*havoc)(void))
+{
+__CPROVER_HIDE:;
+// (the program's accesses check the pointers themselves)
+#pragma CPROVER check push
+#pragma CPROVER check disable "pointer"
+#pragma CPROVER check disable "pointer-primitive"
+  if(!__CPROVER_thread_modular_child && __CPROVER_thread_modular_children == 0)
+    return 1;
+  __CPROVER_field_decl_global("lock-owner", (unsigned char)0);
+  unsigned char owner = __CPROVER_get_field((char *)p, "lock-owner");
+  if(owner == 0)
+    owner = __CPROVER_get_field(
+      (char *)p - __CPROVER_POINTER_OFFSET(p), "lock-owner");
+  if(owner >= 128)
+    return owner == 128 + __CPROVER_thread_id;
+  if(owner == 0)
+    return !maybe_global && !__CPROVER_DYNAMIC_OBJECT(p);
+  if(owner == 127)
+    return !write;
+  if(__CPROVER_lock_invariant_evaluating)
+    return !write;
+  // (no other owner: the field is the object's mutex's)
+  if(owner != __CPROVER_get_field((char *)anchor, "lock-owner"))
+    return 0;
+  _Bool held = 0, read_held = 0;
+#define __CPROVER_TM_FIELD_HELD(i)                                             \
+  held = held || __CPROVER_locks_held[i] == mutex;                             \
+  read_held = read_held || __CPROVER_locks_read_held[i] == mutex;
+  __CPROVER_TM_EACH(__CPROVER_TM_FIELD_HELD)
+  if(held || (read_held && !write))
+    return 1;
+  if(write)
+    return 0;
+  __CPROVER_lock_invariant_object = anchor;
+  __CPROVER_thread_modular_racy_read = 1;
+  havoc();
+  __CPROVER_thread_modular_racy_read = 0;
+  return 1;
+#pragma CPROVER check pop
+}

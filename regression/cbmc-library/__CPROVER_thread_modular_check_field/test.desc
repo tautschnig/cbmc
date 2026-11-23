@@ -1,0 +1,19 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=10$
+^SIGNAL=0$
+^--thread-modular-infer: counter\.lock protects counter\.count$
+^\[worker\.thread-modular\.\d+\] line 15 write of c->count: .*: SUCCESS$
+^\[main\.thread-modular\.\d+\] line 31 write of c->count: .*: SUCCESS$
+^\[main\.thread-modular\.\d+\] line 33 read of c->count: .*: SUCCESS$
+^\[main\.assertion\.1\] line 34 arbitrary: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[.*thread-modular.*\] .*: FAILURE$
+--
+The accesses of a field that a mutex of its object protects, which the
+pass knows (__CPROVER_thread_modular_check_field): allowed while the
+thread holds the mutex, and for a read without it, which sees an
+arbitrary value (the havoc of the object's protected fields).

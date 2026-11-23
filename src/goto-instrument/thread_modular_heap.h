@@ -83,6 +83,19 @@ public:
   /// element_candidates).
   void instantiate_reads(const irep_idt &function_id, goto_programt &body);
 
+  /// The check of an access at \p address that the pass knows (see
+  /// __CPROVER_thread_modular_check_field): of a field that a mutex of the
+  /// same object protects. The addresses of the mutex and of the anchor,
+  /// and the havoc of the object's protected fields.
+  struct field_checkt
+  {
+    exprt mutex;
+    exprt anchor;
+    exprt havoc;
+  };
+  std::optional<field_checkt>
+  field_check(const exprt &address, const source_locationt &location);
+
   /// Before the writes, in \p function_id, of a pointer into a protected
   /// pointer field that points to the nodes of a list, or into a node's
   /// link: the handover of the object that the pointer points to, if the

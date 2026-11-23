@@ -3552,6 +3552,51 @@ heap_protectiont::lock_object(const exprt &mutex) const
   return lock_objectt{object, tag, name, anchor->second};
 }
 
+std::optional<heap_protectiont::field_checkt> heap_protectiont::field_check(
+  const exprt &address,
+  const source_locationt &location)
+{
+  const exprt &a = stripped(address);
+  if(a.id() != ID_address_of)
+    return {};
+  const exprt &lvalue = to_address_of_expr(a).object();
+  if(
+    lvalue.id() != ID_member ||
+    to_member_expr(lvalue).struct_op().type().id() != ID_struct_tag)
+  {
+    return {};
+  }
+  const exprt &object = to_member_expr(lvalue).struct_op();
+  const irep_idt &tag = to_struct_tag_type(object.type()).get_identifier();
+  const auto type = types.find(tag);
+  if(type == types.end())
+    return {};
+  const auto field =
+    type->second.fields.find(to_member_expr(lvalue).get_component_name());
+  if(
+    field == type->second.fields.end() || field->second.read_only ||
+    field->second.mutex.empty())
+  {
+    return {};
+  }
+  const irep_idt &mutex = field->second.mutex;
+  const auto anchor = anchors.find({tag, mutex});
+  if(anchor == anchors.end())
+    return {};
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
+  const irep_idt havoc = havoc_function(tag, mutex, anchor->second);
+  return field_checkt{
+    address_of_exprt{
+      member_exprt{object, mutex, struct_type.get_component(mutex).type()}},
+    address_of_exprt{member_exprt{
+      object,
+      anchor->second,
+      struct_type.get_component(anchor->second).type()}},
+    address_of_exprt{at(
+      symbol_exprt{havoc, goto_model.symbol_table.lookup_ref(havoc).type},
+      location)}};
+}
+
 bool heap_protectiont::lock_functions(const exprt &mutex)
 {
   return lock_object(mutex).has_value();
