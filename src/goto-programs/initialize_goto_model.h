@@ -18,6 +18,10 @@ class language_filest;
 class message_handlert;
 class optionst;
 
+/// Build a goto model from \p files, which are source files or goto
+/// binaries. The shared libraries that the goto binaries record are linked
+/// into the model as well, unless \p options disable this (see
+/// shared_libraries.h).
 goto_modelt initialize_goto_model(
   const std::vector<std::string> &files,
   message_handlert &message_handler,

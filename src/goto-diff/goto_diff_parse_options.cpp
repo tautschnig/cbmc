@@ -64,6 +64,8 @@ void goto_diff_parse_optionst::get_command_line_options(optionst &options)
 
   options.set_option("show-properties", cmdline.isset("show-properties"));
 
+  parse_shared_library_options(cmdline, options);
+
   // Options for process_goto_program
   options.set_option("rewrite-rw-ok", false);
   options.set_option("rewrite-union", true);
@@ -243,6 +245,7 @@ void goto_diff_parse_optionst::help()
     "Diff options:\n"
     HELP_SHOW_GOTO_FUNCTIONS
     HELP_SHOW_PROPERTIES
+    HELP_SHARED_LIBRARIES
     " {y--show-loops} \t show the loops in the programs\n"
     " {y-u}, {y--unified} \t output unified diff\n"
     " {y--change-impact}, {y--forward-impact}, {y--backward-impact} \t output"

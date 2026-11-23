@@ -16,6 +16,7 @@ Author: Peter Schrammel
 #include <util/timestamper.h>
 #include <util/ui_message.h>
 
+#include <goto-programs/shared_libraries.h>
 #include <goto-programs/show_goto_functions.h>
 #include <goto-programs/show_properties.h>
 
@@ -30,6 +31,7 @@ class optionst;
   "(json-ui)" \
   OPT_SHOW_GOTO_FUNCTIONS \
   OPT_SHOW_PROPERTIES \
+  OPT_SHARED_LIBRARIES \
   "(show-loops)" \
   OPT_GOTO_CHECK \
   OPT_COVER \

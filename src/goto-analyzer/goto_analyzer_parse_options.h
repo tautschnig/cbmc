@@ -96,6 +96,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/validation_interface.h>
 
 #include <goto-programs/goto_model.h>
+#include <goto-programs/shared_libraries.h>
 #include <goto-programs/show_goto_functions.h>
 #include <goto-programs/show_properties.h>
 
@@ -153,6 +154,7 @@ class optionst;
   OPT_CONFIG_PLATFORM \
   OPT_SHOW_GOTO_FUNCTIONS \
   OPT_SHOW_PROPERTIES \
+  OPT_SHARED_LIBRARIES \
   OPT_GOTO_CHECK \
   OPT_CONFIG_LIBRARY \
   "(show-symbol-table)(show-parse-tree)" \
@@ -171,7 +173,7 @@ class optionst;
   OPT_VSD \
   GOTO_ANALYSER_OPTIONS_STORAGE  \
   GOTO_ANALYSER_OPTIONS_OUTPUT \
-  GOTO_ANALYSER_OPTIONS_SPECIFIC_ANALYSES \
+  GOTO_ANALYSER_OPTIONS_SPECIFIC_ANALYSES
 // clang-format on
 
 class goto_analyzer_parse_optionst: public parse_options_baset

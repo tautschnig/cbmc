@@ -28,6 +28,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <linking/static_lifetime_init.h>
 
 #include "read_goto_binary.h"
+#include "shared_libraries.h"
 
 #include <fstream>
 
@@ -203,6 +204,15 @@ goto_modelt initialize_goto_model(
 
   if(read_objects_and_link(binaries, goto_model, message_handler))
     throw incorrect_goto_program_exceptiont{"failed to read/link goto model"};
+
+  if(
+    !binaries.empty() &&
+    link_shared_libraries(
+      goto_model, binaries.front(), options, message_handler))
+  {
+    throw incorrect_goto_program_exceptiont{
+      "failed to read/link shared libraries"};
+  }
 
   set_up_custom_entry_point(
     language_files,
