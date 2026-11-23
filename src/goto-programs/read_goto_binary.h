@@ -25,6 +25,9 @@ read_goto_binary(const std::string &filename, message_handlert &);
 bool is_goto_binary(const std::string &filename, message_handlert &);
 
 /// Reads object files and updates the config if any files were read.
+/// The shared libraries that the object files record (see
+/// shared_library_references.h) are merged into the record of \p dest,
+/// relative to the directory of the first file.
 /// \param file_names: file names of goto binaries; if empty, just returns false
 /// \param [out] dest: GOTO model to update.
 /// \param message_handler: for diagnostics

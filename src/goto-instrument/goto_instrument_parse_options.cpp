@@ -1017,6 +1017,14 @@ void goto_instrument_parse_optionst::get_goto_program()
 
   goto_model = std::move(result.value());
 
+  optionst shared_library_options;
+  parse_shared_library_options(cmdline, shared_library_options);
+  if(link_shared_libraries(
+       goto_model, cmdline.args[0], shared_library_options, ui_message_handler))
+  {
+    throw 0;
+  }
+
   config.set_from_symbol_table(goto_model.symbol_table);
 }
 
@@ -1902,6 +1910,7 @@ void goto_instrument_parse_optionst::help()
     HELP_VALIDATE
     " {y--validate-goto-binary} \t check the well-formedness of the passed in"
     " goto binary and then exit\n"
+    HELP_SHARED_LIBRARIES
     " {y--interpreter} \t do concrete execution\n"
     "\n"
     "Data-flow analyses:\n"

@@ -48,6 +48,8 @@ SRC = adjust_float_expressions.cpp \
       resolve_inherited_component.cpp \
       safety_checker.cpp \
       set_properties.cpp \
+      shared_libraries.cpp \
+      shared_library_references.cpp \
       show_goto_functions.cpp \
       show_goto_functions_json.cpp \
       show_goto_functions_xml.cpp \
