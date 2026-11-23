@@ -2062,8 +2062,9 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
       return string_substr(value, adj, from_integer(1, signedbv_typet{64}));
     }
     // A refined string's length counts bytes; beyond ASCII the index counts
-    // characters, and the character at it is nondet (below).
+    // characters (below).
     const exprt ascii = refined_is_ascii(value);
+    std::vector<exprt> char_starts;
     exprt length = python_lift_to_index_domain(
       member_exprt{value, "length", signedbv_typet{64}}, slice.type());
     {
@@ -2087,7 +2088,8 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
       }
       else
         length = typecast_exprt::conditional_cast(
-          refined_code_point_count(value, get_location(expr)), length.type());
+          refined_code_point_count(value, get_location(expr), &char_starts),
+          length.type());
     }
     // PLR §6.3.3: negative indices count from the end
     exprt adjusted_idx = if_exprt{
@@ -2216,7 +2218,7 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
     if(!ascii.is_true())
     {
       const exprt any_char = bounded_nondet_string(get_location(expr));
-      if(ascii.is_false())
+      if(ascii.is_false() && char_starts.size() != 32)
         return any_char;
       value_has_known_bytes = false;
       const exprt byte_char = [&]() -> exprt
@@ -2242,9 +2244,69 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
           loop_depth > 0,
           current_function);
       }();
-      if(byte_char.type() == any_char.type())
-        return if_exprt{ascii, byte_char, any_char};
-      return any_char;
+      // Up to 32 bytes the character is exact: its first byte is the start
+      // (refined_code_point_count's flags) with as many starts before it as
+      // the index, and it spans one refined_utf8_step. Beyond 32 bytes the
+      // character is nondet.
+      exprt exact_char = any_char;
+      if(char_starts.size() == 32)
+      {
+        const signedbv_typet i64{64};
+        const exprt src_struct = string_struct_view(value);
+        const exprt idx64 = typecast_exprt::conditional_cast(adjusted_idx, i64);
+        static unsigned ctr = 0;
+        auto fresh = [&](const std::string &stem, const typet &t)
+        {
+          const std::string nm = "__cp_" + stem + "_" + std::to_string(ctr++);
+          const irep_idt id{qualify_name(nm)};
+          symbolt sy{id, t, "python"};
+          sy.base_name = nm;
+          sy.is_lvalue = true;
+          sy.is_state_var = true;
+          symbol_table.add(sy);
+          return symbol_table.lookup_ref(id).symbol_expr();
+        };
+        // before_j: the number of starts before byte j
+        std::vector<exprt> before;
+        exprt count = from_integer(0, i64);
+        for(std::size_t jj = 0; jj < 32; ++jj)
+        {
+          const symbol_exprt bj = fresh("before", i64);
+          pending_checks.push_back(code_frontend_assignt{bj, count});
+          before.push_back(bj);
+          count = plus_exprt{
+            bj,
+            if_exprt{
+              char_starts[jj], from_integer(1, i64), from_integer(0, i64)}};
+        }
+        exprt pos = from_integer(0, i64);
+        for(std::size_t jj = 32; jj-- > 0;)
+          pos = if_exprt{
+            and_exprt{char_starts[jj], equal_exprt{before[jj], idx64}},
+            from_integer(jj, i64),
+            pos};
+        const symbol_exprt start = fresh("off", i64);
+        pending_checks.push_back(code_frontend_assignt{start, pos});
+        const symbol_exprt width = refined_utf8_step(src_struct, start);
+        const exprt chr = emit_string_function(
+          ID_cprover_string_substring_func,
+          {src_struct, start, plus_exprt{start, width}},
+          symbol_table,
+          pending_checks,
+          loop_depth > 0,
+          current_function);
+        if(chr.type() == any_char.type())
+          exact_char = if_exprt{
+            binary_relation_exprt{
+              member_exprt{src_struct, "length", i64},
+              ID_le,
+              from_integer(32, i64)},
+            chr,
+            any_char};
+      }
+      if(byte_char.type() == exact_char.type())
+        return if_exprt{ascii, byte_char, exact_char};
+      return exact_char;
     }
     if(value_has_known_bytes)
     {

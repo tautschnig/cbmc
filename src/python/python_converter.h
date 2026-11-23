@@ -3544,7 +3544,10 @@ private:
   /// bytes when it is ASCII, and otherwise the bytes that do not continue a
   /// character when there are at most 32 bytes, and a number of at least a
   /// quarter of the bytes and less than them beyond.
-  exprt refined_code_point_count(const exprt &s, const source_locationt &loc);
+  exprt refined_code_point_count(
+    const exprt &s,
+    const source_locationt &loc,
+    std::vector<exprt> *starts_out = nullptr);
 
   /// Concatenation a + b (returns a string of the active representation).
   exprt string_concat(const exprt &a, const exprt &b);

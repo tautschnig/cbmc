@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A refined string holds UTF-8 bytes. Beyond ASCII, s[i] was an unconstrained
+string, so `h[0] in "0123456789abcdef"` did not constrain h and int(h, 16)
+could be out of range (a spurious failure). For up to 32 bytes the
+character is now exact: its first byte is the character start with i starts
+before it, and it spans one UTF-8 step.

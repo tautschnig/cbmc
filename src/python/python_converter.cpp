@@ -3736,7 +3736,8 @@ python_convertert::refined_utf8_step(const exprt &s, const exprt &start)
 
 exprt python_convertert::refined_code_point_count(
   const exprt &s,
-  const source_locationt &loc)
+  const source_locationt &loc,
+  std::vector<exprt> *starts_out)
 {
   const signedbv_typet i64{64};
   if(const auto sv = extract_string_value(s))
@@ -3834,6 +3835,9 @@ exprt python_convertert::refined_code_point_count(
       leads.push_back(if_exprt{st, from_integer(1, i64), from_integer(0, i64)});
     }
   }
+  if(starts_out != nullptr)
+    for(const auto &l : leads)
+      starts_out->push_back(to_if_expr(l).cond());
   exprt counted = from_integer(0, i64);
   for(const auto &l : leads)
     counted = plus_exprt{counted, l};
