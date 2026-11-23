@@ -96,6 +96,14 @@ public:
 
   exprt eval(const exprt &e);
 
+  /// Bound the time that check_sat may spend in the SAT solver; check_sat
+  /// throws if the limit is reached.
+  /// \param seconds: the limit, 0 for none
+  void set_time_limit_seconds(uint32_t seconds)
+  {
+    satcheck->set_time_limit_seconds(seconds);
+  }
+
   void fix_types();
 
   bool constant_propagation;
