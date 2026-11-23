@@ -1660,12 +1660,50 @@ so this needs the Go front-end to emit the same hooks).
        Havocking the protected pointers makes them point anywhere, and
        symex then looks up the shadow memory of all objects (C-Thread-
        Pool's timeout). This needs a heap model of the objects reachable
-       from protected pointers.
+       from protected pointers. The design (not done yet):
+       - Nodes that a mutex owns: objects of the type T that protected
+         pointer fields of S point to (C-Thread-Pool's `front`, `rear`:
+         `job *`), and those that the pointer fields of such nodes point
+         to (`prev`).
+       - At Lock, the protected pointers and the nodes' pointer fields
+         point into a bounded universe of D fresh nodes (arbitrary
+         edges among them, NULL, or an "overflow" pointer whose
+         dereference fails: the heap's analogue of an unwinding
+         assertion), all owned by the mutex, with arbitrary contents
+         that satisfy the nodes' candidate invariants (as the elements'
+         of (a): the jobs' functions). Any aliasing among the D nodes is
+         possible, so the model is sound up to D.
+       - Epochs: each acquisition starts an epoch of the mutex; the
+         fresh nodes and the nodes that the thread links in during the
+         section carry it. An access of a node that the mutex owns needs
+         the mutex and the current epoch, so that a thread's stale
+         pointers (to a node that it linked in earlier, and others may
+         have changed or freed since) fail.
+       - Handover in: a write of a pointer to an object that the thread
+         owns into a protected pointer or a node's pointer field, while
+         the thread holds the mutex, gives the object to the mutex; the
+         nodes' candidates are asserted for it.
+       - Handover out: at the release, the nodes that are no longer
+         reachable from the protected pointers (within D) become the
+         thread's (the job that a worker took from the queue), so that
+         it may read and free them without the mutex.
+       - Racy reads of a node (without the mutex) see arbitrary contents
+         that satisfy its invariants, as for the other protected
+         objects.
    (c) Dispatch of the lock invariants at compile time: the runtime's
        table scan (8 entries, function pointers) is still most of the
        steps (`__CPROVER_thread_modular_check`); the pass knows the
        mutex at most locks and could call its havoc and invariant
-       directly.
+       directly. Done for the acquisitions and releases of mutexes that
+       the pass knows (`db78a032a4`; the table stays for the checks of
+       accesses, joins, thread starts, atomic sections and emulated
+       locks): threadpool 420 s and zstd's pool 868 s at `--unwind 3`
+       with `--houdini-vacuity` (656 s and 1,153 s before without it),
+       the same results. SV-COMP's thread tasks: the same verdicts (23
+       proved); their total time grew from 1,577 s to 1,745 s, but with
+       identical formulas (`--program-only` gives the same equation as
+       before `b84b8b998f`): the SAT solver's times differ between
+       builds.
    (d) Protection that changes with a phase: threadpool's `started`
        (written without the mutex before the shutdown, read after it).
    (e) Arrays of mutexes indexed by a worker (Redis's `bio_mutex[i]`
