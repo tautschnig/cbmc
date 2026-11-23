@@ -30,8 +30,8 @@ Author: Michael Tautschnig
 /// (`assumed`). Candidates that fail a side condition are reported as
 /// dropped, with the reason.
 
-#ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_H
-#define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_H
+#ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
+#define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
 
 #include <util/source_location.h>
 
@@ -104,4 +104,4 @@ int perf_findings(
   const optionst &options,
   message_handlert &message_handler);
 
-#endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_H
+#endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H

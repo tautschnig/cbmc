@@ -10,7 +10,7 @@ Author: Michael Tautschnig
 /// Performance findings: knowledge about library functions
 ///
 /// The tables in this file describe C library functions (ISO C, POSIX,
-/// glibc, gnulib, GLib and libxml2) that the detectors in perf_findings.cpp
+/// glibc, gnulib, GLib and libxml2) that the detectors
 /// need to know about. Functions whose bodies are part of the analysed goto
 /// model are summarised from their bodies instead, unless they appear here.
 ///

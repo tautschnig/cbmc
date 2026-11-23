@@ -9,9 +9,17 @@ SRC = goto_analyzer_languages.cpp \
       static_simplifier.cpp \
       static_verifier.cpp \
       build_analyzer.cpp \
-      perf_bmc_check.cpp \
-      perf_findings.cpp \
-      perf_library.cpp \
+      perf-findings/perf_bmc_check.cpp \
+      perf-findings/perf_detect_f1.cpp \
+      perf-findings/perf_detect_f2.cpp \
+      perf-findings/perf_detect_f4.cpp \
+      perf-findings/perf_detector.cpp \
+      perf-findings/perf_findings.cpp \
+      perf-findings/perf_function_context.cpp \
+      perf-findings/perf_library.cpp \
+      perf-findings/perf_output.cpp \
+      perf-findings/perf_summary.cpp \
+      perf-findings/perf_util.cpp \
       # Empty last line
 
 OBJ += ../ansi-c/ansi-c$(LIBEXT) \

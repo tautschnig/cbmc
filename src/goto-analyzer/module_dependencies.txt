@@ -5,10 +5,8 @@ cpp
 goto-analyzer
 goto-checker
 goto-programs
-goto-symex # for the bounded checks of --perf-findings
-solvers # for the bounded checks of --perf-findings
 java_bytecode # will go away
 langapi # should go away
-linking
+perf-findings
 json
 util

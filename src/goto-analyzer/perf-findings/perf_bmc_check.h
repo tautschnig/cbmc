@@ -10,8 +10,8 @@ Author: Michael Tautschnig
 /// Performance findings: bounded checks of side conditions using symbolic
 /// execution and a SAT solver.
 
-#ifndef CPROVER_GOTO_ANALYZER_PERF_BMC_CHECK_H
-#define CPROVER_GOTO_ANALYZER_PERF_BMC_CHECK_H
+#ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_BMC_CHECK_H
+#define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_BMC_CHECK_H
 
 #include <goto-programs/goto_program.h>
 
@@ -71,4 +71,4 @@ perf_bmc_resultt perf_check_same_result(
   message_handlert &message_handler,
   std::string &detail);
 
-#endif // CPROVER_GOTO_ANALYZER_PERF_BMC_CHECK_H
+#endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_BMC_CHECK_H

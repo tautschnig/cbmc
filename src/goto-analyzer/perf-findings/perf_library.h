@@ -8,10 +8,10 @@ Author: Michael Tautschnig
 
 /// \file
 /// Performance findings: what library functions traverse, write and
-/// accumulate. Used by the detectors in perf_findings.cpp.
+/// accumulate. Used by the summaries and the detectors.
 
-#ifndef CPROVER_GOTO_ANALYZER_PERF_LIBRARY_H
-#define CPROVER_GOTO_ANALYZER_PERF_LIBRARY_H
+#ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_LIBRARY_H
+#define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_LIBRARY_H
 
 #include <util/irep.h>
 
@@ -138,4 +138,4 @@ const perf_formattert *perf_library_formatter(const irep_idt &name);
 ///   resets an accumulating buffer when called on the buffer itself
 bool perf_library_string_overwrite(const irep_idt &name);
 
-#endif // CPROVER_GOTO_ANALYZER_PERF_LIBRARY_H
+#endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_LIBRARY_H

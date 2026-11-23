@@ -1,0 +1,72 @@
+/*******************************************************************\
+
+Module: Performance findings: helpers for expressions and instructions
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: helpers for expressions and instructions that the
+/// summaries and the detectors share.
+
+#ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_UTIL_H
+#define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_UTIL_H
+
+#include <goto-programs/goto_program.h>
+
+#include <optional>
+#include <string>
+#include <vector>
+
+/// \param function: the function operand of a call
+/// \return the name of the function called by \p function: the identifier of
+///   a symbol, or the identifier of a function pointer variable that is
+///   dereferenced (e.g. libxml2's `xmlRealloc`), or empty
+irep_idt perf_callee_name(const exprt &function);
+
+/// \param lhs: an lvalue
+/// \return the object that \p lhs writes to: \p lhs with member, index and
+///   typecast operators stripped
+const exprt &perf_lhs_root(const exprt &lhs);
+
+/// \param pointer: a pointer-typed expression
+/// \return the syntactic base of \p pointer: the pointer variable or array it
+///   is computed from, ignoring offsets
+std::optional<irep_idt> perf_pointer_base(const exprt &pointer);
+
+/// \param expr: a pointer-typed expression
+/// \return the string literal that \p expr points to, if any
+std::optional<std::string> perf_string_literal(const exprt &expr);
+
+/// Collect the dereferenced pointers in the parts of \p expr that are read.
+/// \param expr: the expression to search
+/// \param [out] dereferences: the pointers that are dereferenced
+void perf_collect_dereferences(
+  const exprt &expr,
+  std::vector<exprt> &dereferences);
+
+/// \param instruction: the instruction
+/// \return the expressions that \p instruction reads
+std::vector<exprt>
+perf_read_expressions(const goto_programt::instructiont &instruction);
+
+/// \param instruction: the instruction
+/// \return " (line N)" for the line of \p instruction, or empty
+std::string perf_line_of(const goto_programt::instructiont &instruction);
+
+/// \param instruction: the instruction
+/// \param identifier: a symbol
+/// \return true if \p instruction reads \p identifier
+bool perf_reads(
+  const goto_programt::instructiont &instruction,
+  const irep_idt &identifier);
+
+/// \param instruction: the instruction
+/// \param identifier: a symbol
+/// \return true if \p instruction overwrites all of \p identifier
+bool perf_kills(
+  const goto_programt::instructiont &instruction,
+  const irep_idt &identifier);
+
+#endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_UTIL_H

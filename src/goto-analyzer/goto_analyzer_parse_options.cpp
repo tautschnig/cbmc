@@ -34,7 +34,6 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <cpp/cprover_library.h>
 
 #include "build_analyzer.h"
-#include "perf_findings.h"
 #include "show_on_source.h"
 #include "static_show_domain.h"
 #include "static_simplifier.h"
@@ -46,6 +45,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <fstream> // IWYU pragma: keep
 #include <iostream>
 #include <memory>
+
+#include "perf-findings/perf_findings.h"
 
 goto_analyzer_parse_optionst::goto_analyzer_parse_optionst(
   int argc,
