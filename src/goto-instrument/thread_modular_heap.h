@@ -83,6 +83,21 @@ public:
   /// element_candidates).
   void instantiate_reads(const irep_idt &function_id, goto_programt &body);
 
+  /// Before the writes, in \p function_id, of a pointer into a protected
+  /// pointer field that points to the nodes of a list, or into a node's
+  /// link: the handover of the object that the pointer points to, if the
+  /// thread owns it, to the mutex (see list_havoc).
+  void instrument_handovers(const irep_idt &function_id, goto_programt &body);
+
+  /// Before the release of the mutex \p mutex (see havoc_code): the nodes
+  /// of the lists that it protects that are no longer reachable become the
+  /// thread's, the others the mutex's of the past (see list_release).
+  void release_code(
+    const irep_idt &function_id,
+    const exprt &mutex,
+    const source_locationt &location,
+    goto_programt &dest);
+
   /// Before the release of the mutex that \p mutex_argument (of a call in
   /// \p function_id) points to, if it is a mutex field of a published
   /// object: its candidate invariants (Houdini's) hold.
@@ -225,6 +240,132 @@ private:
   std::map<std::pair<irep_idt, irep_idt>, std::vector<candidatet>>
     element_candidates;
   void add_element_candidates();
+
+  /// Lists that a mutex protects (singly linked, through the only field of
+  /// a node type that points to its own type, the link): protected
+  /// pointer fields (the roots) point to nodes, which the mutex owns while
+  /// they are reachable. When the mutex is acquired, the roots point into
+  /// a fresh universe of nodes (as many as there are roots, at least
+  /// list_nodes), with arbitrary contents that satisfy the nodes'
+  /// candidate invariants (node_candidates). The link of the universe's
+  /// node i is NULL, a node j > i, or the "overflow" segment i: one or
+  /// more nodes that the thread does not see (no access may touch it, the
+  /// bound), which ends in NULL or a node j > i. Any list whose roots
+  /// point to distinct nodes, and whose nodes have one predecessor each,
+  /// has such a view. The release asserts that the lists are chains of
+  /// the mutex's nodes, and the candidates of the nodes that stay, which
+  /// then belong to the mutex of the past (owner 126: no access may touch
+  /// them, as other threads may change them); it gives the thread the
+  /// nodes that it took (unreachable ones). A thread that writes a
+  /// pointer to an object of its own into a root or a link hands it over
+  /// to the mutex (at most list_handovers per critical section). One list
+  /// of a node type at a time: the universe of a node type is the
+  /// thread's.
+  static constexpr std::size_t list_nodes = 2;
+  static constexpr std::size_t list_handovers = 2;
+  /// The link field of the node type \p tag, if any.
+  irep_idt link_field(const irep_idt &tag) const;
+  /// The roots that \p mutex of \p tag protects: (field, node tag).
+  std::vector<std::pair<irep_idt, irep_idt>>
+  list_roots(const irep_idt &tag, const irep_idt &mutex) const;
+  /// The counts of (\p tag, \p mutex): its integer fields that \p mutex
+  /// protects.
+  std::vector<irep_idt>
+  list_counts(const irep_idt &tag, const irep_idt &mutex) const;
+  /// Whether \p field of \p tag is the root of a list.
+  bool is_list_root(const irep_idt &tag, const irep_idt &field) const;
+  /// The node types of lists, and the sizes of their universes.
+  std::map<irep_idt, std::size_t> list_node_types;
+  /// The bound of the total length of the overflow segments of each node
+  /// type: 2^(w-1), with w the narrowest width of the counts of the
+  /// objects of its lists (at most 41). A signed count may thus reach its
+  /// maximum, but no count wraps around to 0 (the candidates compare
+  /// lengths with counts in the counts' types): the lists that the
+  /// threads see have fewer than 2^w nodes.
+  std::map<irep_idt, mp_integer> max_list_lengths;
+  /// The candidate invariants of the nodes of each node type, over a
+  /// placeholder node (node_placeholder).
+  std::map<irep_idt, std::vector<candidatet>> node_candidates;
+  symbol_exprt node_placeholder(const irep_idt &node) const;
+  exprt instantiate_node(
+    const irep_idt &node,
+    const exprt &condition,
+    const exprt &pointer) const;
+  void add_list_candidates();
+  /// Adds the thread-local ghost variable \p ghost to the symbol table.
+  void declare_ghost(const symbol_exprt &ghost);
+  /// The thread's ghost state of the lists of node type \p node: the nodes
+  /// of the critical section (the universe, then the handovers), how many
+  /// (0 outside of critical sections), the overflow segments and their
+  /// lengths.
+  symbol_exprt universe(const irep_idt &node) const;
+  symbol_exprt universe_size(const irep_idt &node) const;
+  symbol_exprt overflow_nodes(const irep_idt &node) const;
+  symbol_exprt overflow_lengths(const irep_idt &node) const;
+  /// A node of type \p node that no access may touch (the thread's, which
+  /// it allocates once): where the roots point after a read without the
+  /// mutex.
+  symbol_exprt list_sentinel(const irep_idt &node) const;
+  /// How many steps a walk along a list of \p node takes at most.
+  std::size_t walk_steps(const irep_idt &node) const;
+  /// The ghost walk along the list of the root \p root of \p tag (of node
+  /// type \p node): its node after \p i steps, and the list's length.
+  symbol_exprt walk(
+    const irep_idt &tag,
+    const irep_idt &root,
+    const irep_idt &node,
+    std::size_t i) const;
+  symbol_exprt list_length(const irep_idt &tag, const irep_idt &root) const;
+  /// Walks along the lists of (\p tag, \p mutex) of the object at
+  /// \p pointer (for the shape candidates, which refer to the walks).
+  void list_walk(
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const exprt &pointer,
+    const source_locationt &location,
+    goto_programt &dest) const;
+  /// Asserts the candidates of the node \p node at \p pointer, if
+  /// \p condition.
+  void assert_node_candidates(
+    const irep_idt &node,
+    const exprt &pointer,
+    const exprt &condition,
+    const source_locationt &location,
+    goto_programt &dest) const;
+  /// In the havoc of (\p tag, \p mutex) for the object \p self: the
+  /// lists' fresh universe.
+  void list_havoc(
+    const irep_idt &function_id,
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const irep_idt &anchor,
+    const exprt &self,
+    const source_locationt &location,
+    goto_programt &body);
+  /// At the release of the lists' mutex of the object of \p lock.
+  void list_release(
+    const irep_idt &function_id,
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const exprt &object,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// Where the object \p pointer of \p tag is published: the nodes that
+  /// its roots reach are the mutex's of the past (and satisfy the nodes'
+  /// candidates).
+  void list_publish(
+    const irep_idt &function_id,
+    const irep_idt &tag,
+    const exprt &pointer,
+    const source_locationt &location,
+    goto_programt &body);
+  /// A local variable of \p function_id.
+  symbol_exprt ghost_local(
+    const irep_idt &function_id,
+    const typet &type,
+    const std::string &name,
+    const source_locationt &location,
+    goto_programt &body);
   symbol_exprt index_placeholder() const;
   symbol_exprt witness(const irep_idt &tag, const irep_idt &field);
   /// Whether \p index is that of an element of the array that the field

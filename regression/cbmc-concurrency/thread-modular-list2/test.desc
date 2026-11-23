@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.thread-modular\.\d+\] line 111 write of newjob->arg: .*: FAILURE$
+^\[worker\.thread-modular\.\d+\] line \d+ read of job_p->function: .*: SUCCESS$
+^VERIFICATION FAILED$
+--
+^\[(pull|push|worker)\.[^]]*\] .*: FAILURE$
+--
+As thread-modular-list1, but main writes a job after it pushed it: the job
+then belongs to the queue's mutex (and, once the mutex is released, to the
+list that other threads may change), so that main's write is a race with the
+worker, which may have taken the job.

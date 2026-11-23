@@ -1276,6 +1276,7 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
        CPROVER_PREFIX "next_thread_id",
        CPROVER_PREFIX "threads_exited",
        CPROVER_PREFIX "thread_modular_started",
+       CPROVER_PREFIX "thread_modular_racy_read",
        CPROVER_PREFIX "thread_id"})
   {
     if(goto_model.symbol_table.has_symbol(ghost))
@@ -1288,7 +1289,8 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
     if(
       id.rfind(CPROVER_PREFIX "thread_modular_is$", 0) == 0 ||
       id.rfind(CPROVER_PREFIX "thread_modular_joined$", 0) == 0 ||
-      id.rfind(CPROVER_PREFIX "thread_modular_witness$", 0) == 0)
+      id.rfind(CPROVER_PREFIX "thread_modular_witness$", 0) == 0 ||
+      id.rfind(CPROVER_PREFIX "thread_modular_ghost$", 0) == 0)
     {
       dfcc_add_ghost_static_symbol(entry.first);
     }

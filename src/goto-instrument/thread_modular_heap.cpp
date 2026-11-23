@@ -16,6 +16,7 @@ Author: Kiro
 #include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/cprover_prefix.h>
+#include <util/expr_initializer.h>
 #include <util/fresh_symbol.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
@@ -919,6 +920,7 @@ void heap_protectiont::infer(const std::set<irep_idt> &thread_functions)
   find_anchors();
   add_candidates();
   add_element_candidates();
+  add_list_candidates();
 }
 
 void heap_protectiont::find_anchors()
@@ -1651,6 +1653,7 @@ void heap_protectiont::assert_candidates(
   const auto found = candidates.find({tag, mutex});
   if(found == candidates.end())
     return;
+  list_walk(tag, mutex, pointer, unchecked(location), dest);
   for(const auto &candidate : found->second)
   {
     source_locationt property = unchecked(location);
@@ -1983,6 +1986,7 @@ irep_idt heap_protectiont::invariant_function(
   goto_programt &body = goto_model.goto_functions.function_map[id].body;
   const source_locationt location = generated_location(ns, tag, id);
   const symbol_exprt p = object_pointer(id, tag, anchor, location, body);
+  list_walk(tag, mutex, p, location, body);
   exprt::operandst conjuncts;
   const auto found = candidates.find({tag, mutex});
   if(found != candidates.end())
@@ -2016,8 +2020,18 @@ irep_idt heap_protectiont::havoc_function(
   const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
   const symbol_exprt p_expr = object_pointer(id, tag, anchor, location, body);
   const dereference_exprt self{p_expr};
+  const auto roots = list_roots(tag, mutex);
   for(const auto &field : protected_fields(tag, mutex))
   {
+    // (the roots of lists: see list_havoc)
+    if(std::any_of(
+         roots.begin(),
+         roots.end(),
+         [&](const std::pair<irep_idt, irep_idt> &r)
+         { return r.first == field; }))
+    {
+      continue;
+    }
     const auto &component = struct_type.get_component(field);
     const member_exprt lvalue{self, field, component.type()};
     body.add(goto_programt::make_assignment(
@@ -2059,6 +2073,8 @@ irep_idt heap_protectiont::havoc_function(
     }
     skip->complete_goto(body.add(goto_programt::make_skip(location)));
   }
+  // (and the lists that it protects)
+  list_havoc(id, tag, mutex, anchor, self, location, body);
   body.add(goto_programt::make_dead(p_expr, location));
   body.add(goto_programt::make_end_function(location));
   body.update();
@@ -2098,8 +2114,13 @@ irep_idt heap_protectiont::publish_function(const irep_idt &tag)
       const irep_idt &inner =
         to_struct_tag_type(to_pointer_type(field_type).base_type())
           .get_identifier();
-      if(inner != tag && !reaches(inner, tag) && types.count(inner) != 0)
+      // (the lists: see list_publish)
+      if(
+        inner != tag && !reaches(inner, tag) && types.count(inner) != 0 &&
+        !is_list_root(tag, component.get_name()))
+      {
         pointed.emplace_back(component.get_name(), inner);
+      }
     }
   }
   std::map<irep_idt, irep_idt> inner_functions;
@@ -2296,6 +2317,8 @@ irep_idt heap_protectiont::publish_function(const irep_idt &tag)
         value,
         location));
     }
+    // the nodes of its lists
+    list_publish(id, tag, p, location, body);
   }
   // the objects that its read-only pointers point to, which its mutex
   // protects or which are read-only (at their first byte, which stands
@@ -2344,6 +2367,1167 @@ irep_idt heap_protectiont::publish_function(const irep_idt &tag)
   f.body.update();
   (void)function;
   return id;
+}
+
+namespace
+{
+/// The thread-local ghost variable \p what of \p key (of lists).
+symbol_exprt ghost_variable(
+  const std::string &key,
+  const std::string &what,
+  const typet &type)
+{
+  return symbol_exprt{
+    CPROVER_PREFIX "thread_modular_ghost$" + what + "$" + key, type};
+}
+
+/// The type of the lengths of lists (wide enough for their sums).
+typet list_length_type()
+{
+  return signed_long_long_int_type();
+}
+
+} // namespace
+
+irep_idt heap_protectiont::link_field(const irep_idt &tag) const
+{
+  const symbolt *symbol = goto_model.symbol_table.lookup(tag);
+  if(symbol == nullptr || symbol->type.id() != ID_struct)
+    return {};
+  irep_idt link;
+  for(const auto &component : to_struct_type(symbol->type).components())
+  {
+    const typet &type = component.type();
+    if(
+      type.id() == ID_pointer &&
+      to_pointer_type(type).base_type() == struct_tag_typet{tag})
+    {
+      // (only one: a singly linked list)
+      if(!link.empty())
+        return {};
+      link = component.get_name();
+    }
+  }
+  return link;
+}
+
+std::vector<std::pair<irep_idt, irep_idt>>
+heap_protectiont::list_roots(const irep_idt &tag, const irep_idt &mutex) const
+{
+  std::vector<std::pair<irep_idt, irep_idt>> result;
+  const auto type = types.find(tag);
+  const symbolt *symbol = goto_model.symbol_table.lookup(tag);
+  if(
+    mutex.empty() || type == types.end() || symbol == nullptr ||
+    symbol->type.id() != ID_struct)
+  {
+    return result;
+  }
+  for(const auto &component : to_struct_type(symbol->type).components())
+  {
+    const auto field = type->second.fields.find(component.get_name());
+    const typet &t = component.type();
+    if(
+      field == type->second.fields.end() || field->second.mutex != mutex ||
+      field->second.read_only || t.id() != ID_pointer ||
+      to_pointer_type(t).base_type().id() != ID_struct_tag)
+    {
+      continue;
+    }
+    const irep_idt &node =
+      to_struct_tag_type(to_pointer_type(t).base_type()).get_identifier();
+    if(node != tag && !link_field(node).empty())
+      result.emplace_back(component.get_name(), node);
+  }
+  return result;
+}
+
+bool heap_protectiont::is_list_root(const irep_idt &tag, const irep_idt &field)
+  const
+{
+  const auto type = types.find(tag);
+  if(type == types.end())
+    return false;
+  const auto f = type->second.fields.find(field);
+  if(f == type->second.fields.end())
+    return false;
+  const auto roots = list_roots(tag, f->second.mutex);
+  return std::any_of(
+    roots.begin(),
+    roots.end(),
+    [&](const std::pair<irep_idt, irep_idt> &r) { return r.first == field; });
+}
+
+symbol_exprt heap_protectiont::node_placeholder(const irep_idt &node) const
+{
+  return symbol_exprt{
+    CPROVER_PREFIX "thread_modular_node$" + tag_name(node),
+    pointer_type(struct_tag_typet{node})};
+}
+
+exprt heap_protectiont::instantiate_node(
+  const irep_idt &node,
+  const exprt &condition,
+  const exprt &pointer) const
+{
+  replace_symbolt replace;
+  replace.insert(
+    node_placeholder(node),
+    typecast_exprt::conditional_cast(
+      pointer, pointer_type(struct_tag_typet{node})));
+  exprt result = condition;
+  replace(result);
+  return result;
+}
+
+void heap_protectiont::declare_ghost(const symbol_exprt &ghost)
+{
+  const irep_idt &id = ghost.get_identifier();
+  if(goto_model.symbol_table.has_symbol(id))
+    return;
+  symbolt symbol{id, ghost.type(), ID_C};
+  symbol.base_name = id;
+  symbol.pretty_name = id;
+  symbol.is_static_lifetime = true;
+  symbol.is_thread_local = true;
+  symbol.is_lvalue = true;
+  const auto zero = zero_initializer(ghost.type(), source_locationt::nil(), ns);
+  if(zero.has_value())
+    symbol.value = *zero;
+  goto_model.symbol_table.add(symbol);
+}
+
+std::size_t heap_protectiont::walk_steps(const irep_idt &node) const
+{
+  // (the universe, the handovers and the overflow segments)
+  return 2 * list_node_types.at(node) + list_handovers;
+}
+
+symbol_exprt heap_protectiont::universe(const irep_idt &node) const
+{
+  return ghost_variable(
+    tag_name(node),
+    "nodes",
+    array_typet{
+      pointer_type(struct_tag_typet{node}),
+      from_integer(list_node_types.at(node) + list_handovers, size_type())});
+}
+
+symbol_exprt heap_protectiont::universe_size(const irep_idt &node) const
+{
+  return ghost_variable(tag_name(node), "node_count", signed_int_type());
+}
+
+symbol_exprt heap_protectiont::overflow_nodes(const irep_idt &node) const
+{
+  return ghost_variable(
+    tag_name(node),
+    "overflow",
+    array_typet{
+      pointer_type(struct_tag_typet{node}),
+      from_integer(list_node_types.at(node), size_type())});
+}
+
+symbol_exprt heap_protectiont::overflow_lengths(const irep_idt &node) const
+{
+  return ghost_variable(
+    tag_name(node),
+    "overflow_length",
+    array_typet{
+      list_length_type(), from_integer(list_node_types.at(node), size_type())});
+}
+
+symbol_exprt heap_protectiont::list_sentinel(const irep_idt &node) const
+{
+  return ghost_variable(
+    tag_name(node), "sentinel", pointer_type(struct_tag_typet{node}));
+}
+
+symbol_exprt heap_protectiont::walk(
+  const irep_idt &tag,
+  const irep_idt &root,
+  const irep_idt &node,
+  std::size_t i) const
+{
+  return ghost_variable(
+    tag_name(tag) + "." + id2string(root),
+    "walk" + std::to_string(i),
+    pointer_type(struct_tag_typet{node}));
+}
+
+symbol_exprt
+heap_protectiont::list_length(const irep_idt &tag, const irep_idt &root) const
+{
+  return ghost_variable(
+    tag_name(tag) + "." + id2string(root), "length", list_length_type());
+}
+
+symbol_exprt heap_protectiont::ghost_local(
+  const irep_idt &function_id,
+  const typet &type,
+  const std::string &name,
+  const source_locationt &location,
+  goto_programt &body)
+{
+  const symbolt &symbol = get_fresh_aux_symbol(
+    type,
+    id2string(function_id),
+    name,
+    location,
+    ID_C,
+    goto_model.symbol_table);
+  const symbol_exprt result = at(symbol.symbol_expr(), location);
+  body.add(goto_programt::make_decl(result, location));
+  return result;
+}
+
+std::vector<irep_idt>
+heap_protectiont::list_counts(const irep_idt &tag, const irep_idt &mutex) const
+{
+  std::vector<irep_idt> counts;
+  const struct_typet &struct_type = to_struct_type(ns.lookup(tag).type);
+  for(const auto &field : types.at(tag).fields)
+  {
+    const typet &t = struct_type.get_component(field.first).type();
+    if(
+      field.second.mutex == mutex && !field.second.read_only &&
+      (t.id() == ID_signedbv || t.id() == ID_unsignedbv))
+    {
+      counts.push_back(field.first);
+    }
+  }
+  return counts;
+}
+
+void heap_protectiont::add_list_candidates()
+{
+  // the node types, the sizes of their universes (a node for each root at
+  // least), and the narrowest widths of their counts
+  std::map<irep_idt, std::size_t> widths;
+  for(const auto &a : anchors)
+  {
+    const auto roots = list_roots(a.first.first, a.first.second);
+    if(roots.empty())
+      continue;
+    std::size_t width = 41;
+    const struct_typet &struct_type =
+      to_struct_type(ns.lookup(a.first.first).type);
+    for(const auto &c : list_counts(a.first.first, a.first.second))
+    {
+      width = std::min(
+        width,
+        to_bitvector_type(struct_type.get_component(c).type()).get_width());
+    }
+    std::map<irep_idt, std::size_t> roots_of;
+    for(const auto &r : roots)
+      ++roots_of[r.second];
+    for(const auto &n : roots_of)
+    {
+      std::size_t &size = list_node_types[n.first];
+      size = std::max({size, list_nodes, n.second});
+      const auto w = widths.emplace(n.first, width).first;
+      w->second = std::min(w->second, width);
+    }
+  }
+  for(const auto &node : list_node_types)
+  {
+    const std::size_t width = std::max<std::size_t>(widths.at(node.first), 2);
+    max_list_lengths[node.first] = power(2, width - 1);
+    declare_ghost(universe(node.first));
+    declare_ghost(universe_size(node.first));
+    declare_ghost(overflow_nodes(node.first));
+    declare_ghost(overflow_lengths(node.first));
+    declare_ghost(list_sentinel(node.first));
+  }
+  {
+    // (see list_havoc)
+    const irep_idt racy = CPROVER_PREFIX "thread_modular_racy_read";
+    if(!list_node_types.empty() && !goto_model.symbol_table.has_symbol(racy))
+    {
+      symbolt symbol{racy, c_bool_type(), ID_C};
+      symbol.base_name = racy;
+      symbol.pretty_name = racy;
+      symbol.is_static_lifetime = true;
+      symbol.is_thread_local = true;
+      symbol.is_lvalue = true;
+      symbol.value = from_integer(0, c_bool_type());
+      goto_model.symbol_table.add(symbol);
+    }
+  }
+  for(const auto &a : anchors)
+  {
+    const irep_idt &tag = a.first.first;
+    const irep_idt &mutex = a.first.second;
+    const auto roots = list_roots(tag, mutex);
+    if(roots.empty())
+      continue;
+    const source_locationt location = generated_location(ns, tag, tag);
+    const struct_typet &struct_type = to_struct_type(ns.lookup(tag).type);
+    const dereference_exprt object{self_placeholder(tag)};
+    auto field_of = [&](const irep_idt &name) -> exprt {
+      return member_exprt{object, name, struct_type.get_component(name).type()};
+    };
+    auto &list = candidates[a.first];
+    const std::string prefix = tag_name(tag) + ".";
+    auto add = [&](const std::string &text, exprt condition)
+    {
+      const irep_idt id =
+        CPROVER_PREFIX "candidate$heap" +
+        std::to_string(std::hash<std::string>{}(
+          tag_name(tag) + "." + id2string(mutex) + ": " + text));
+      if(!goto_model.symbol_table.has_symbol(id))
+      {
+        symbolt symbol{id, bool_typet{}, ID_C};
+        symbol.base_name = id;
+        symbol.pretty_name = text;
+        symbol.is_static_lifetime = true;
+        symbol.is_lvalue = true;
+        symbol.value = exprt{ID_nondet};
+        goto_model.symbol_table.add(symbol);
+      }
+      list.push_back({text, symbol_exprt{id, bool_typet{}}, condition});
+    };
+    const std::vector<irep_idt> counts = list_counts(tag, mutex);
+    // the shape of the lists (over the ghost walks along them, see
+    // list_walk): a root is null iff a count is 0, a count is the length
+    // of a root's list, a root's node is the last, a root is on the list
+    // of another
+    for(const auto &r : roots)
+    {
+      const irep_idt &node = r.second;
+      const pointer_typet node_pointer = pointer_type(struct_tag_typet{node});
+      for(std::size_t i = 0; i <= walk_steps(node); ++i)
+        declare_ghost(walk(tag, r.first, node, i));
+      declare_ghost(list_length(tag, r.first));
+      const exprt root = field_of(r.first);
+      const null_pointer_exprt null{to_pointer_type(root.type())};
+      for(const auto &c : counts)
+      {
+        const exprt count = field_of(c);
+        add(
+          prefix + id2string(r.first) + " is null iff " + prefix +
+            id2string(c) + " == 0",
+          equal_exprt{
+            equal_exprt{root, null},
+            equal_exprt{count, from_integer(0, count.type())}});
+        add(
+          prefix + id2string(c) + " is the length of the list of " + prefix +
+            id2string(r.first),
+          equal_exprt{
+            count,
+            typecast_exprt{
+              at(list_length(tag, r.first), location), count.type()}});
+      }
+      const irep_idt link = link_field(node);
+      const struct_typet &node_type = ns.follow_tag(struct_tag_typet{node});
+      add(
+        prefix + id2string(r.first) + " is null or the last node",
+        or_exprt{
+          equal_exprt{root, null},
+          equal_exprt{
+            member_exprt{
+              dereference_exprt{root},
+              link,
+              node_type.get_component(link).type()},
+            null_pointer_exprt{
+              to_pointer_type(node_type.get_component(link).type())}}});
+      for(const auto &r2 : roots)
+      {
+        if(r2.first == r.first || r2.second != node)
+          continue;
+        exprt::operandst on_walk;
+        for(std::size_t i = 0; i <= walk_steps(node); ++i)
+        {
+          on_walk.push_back(equal_exprt{
+            at(walk(tag, r.first, node, i), location),
+            typecast_exprt::conditional_cast(
+              field_of(r2.first), node_pointer)});
+        }
+        add(
+          prefix + id2string(r2.first) + " is on the list of " + prefix +
+            id2string(r.first),
+          disjunction(on_walk));
+      }
+    }
+  }
+  // the nodes' candidates: their function pointers hold functions
+  for(const auto &n : list_node_types)
+  {
+    const irep_idt &node = n.first;
+    const struct_typet &node_type = ns.follow_tag(struct_tag_typet{node});
+    const dereference_exprt object{node_placeholder(node)};
+    auto &list = node_candidates[node];
+    for(const auto &g : node_type.components())
+    {
+      if(
+        g.type().id() != ID_pointer ||
+        to_pointer_type(g.type()).base_type().id() != ID_code)
+      {
+        continue;
+      }
+      const member_exprt value{object, g.get_name(), g.type()};
+      exprt::operandst functions_of;
+      for(const auto &id : address_taken)
+      {
+        const symbolt *function = goto_model.symbol_table.lookup(id);
+        if(
+          function != nullptr &&
+          compatible(function->type, to_pointer_type(g.type()).base_type()))
+        {
+          functions_of.push_back(equal_exprt{
+            value,
+            typecast_exprt::conditional_cast(
+              address_of_exprt{function->symbol_expr()}, g.type())});
+        }
+      }
+      if(functions_of.empty())
+        continue;
+      const std::string name = tag_name(node) + "." + id2string(g.get_name());
+      for(const bool null : {false, true})
+      {
+        const std::string text =
+          name + (null ? " is null or a function" : " is a function");
+        const irep_idt id =
+          CPROVER_PREFIX "candidate$heap" +
+          std::to_string(std::hash<std::string>{}("node " + text));
+        if(!goto_model.symbol_table.has_symbol(id))
+        {
+          symbolt symbol{id, bool_typet{}, ID_C};
+          symbol.base_name = id;
+          symbol.pretty_name = text;
+          symbol.is_static_lifetime = true;
+          symbol.is_lvalue = true;
+          symbol.value = exprt{ID_nondet};
+          goto_model.symbol_table.add(symbol);
+        }
+        exprt condition = disjunction(functions_of);
+        if(null)
+        {
+          condition = or_exprt{
+            equal_exprt{value, null_pointer_exprt{to_pointer_type(g.type())}},
+            condition};
+        }
+        list.push_back({text, symbol_exprt{id, bool_typet{}}, condition});
+      }
+    }
+  }
+}
+
+void heap_protectiont::list_walk(
+  const irep_idt &tag,
+  const irep_idt &mutex,
+  const exprt &pointer,
+  const source_locationt &location,
+  goto_programt &dest) const
+{
+  const auto roots = list_roots(tag, mutex);
+  if(roots.empty())
+    return;
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
+  const dereference_exprt object{typecast_exprt::conditional_cast(
+    pointer, pointer_type(struct_tag_typet{tag}))};
+  const typet length_type = list_length_type();
+  for(const auto &r : roots)
+  {
+    const irep_idt &node = r.second;
+    const pointer_typet node_pointer = pointer_type(struct_tag_typet{node});
+    const null_pointer_exprt null{node_pointer};
+    const irep_idt link = link_field(node);
+    const typet &link_type =
+      ns.follow_tag(struct_tag_typet{node}).get_component(link).type();
+    const symbol_exprt overflow = at(overflow_nodes(node), location);
+    const symbol_exprt lengths = at(overflow_lengths(node), location);
+    const symbol_exprt length = at(list_length(tag, r.first), location);
+    const std::size_t segments = list_node_types.at(node);
+    dest.add(goto_programt::make_assignment(
+      at(walk(tag, r.first, node, 0), location),
+      typecast_exprt::conditional_cast(
+        member_exprt{
+          object, r.first, struct_type.get_component(r.first).type()},
+        node_pointer),
+      location));
+    dest.add(goto_programt::make_assignment(
+      length, from_integer(0, length_type), location));
+    for(std::size_t i = 0; i < walk_steps(node); ++i)
+    {
+      const symbol_exprt x = at(walk(tag, r.first, node, i), location);
+      // (a node, or a segment of nodes that the thread does not see)
+      exprt weight = from_integer(1, length_type);
+      for(std::size_t j = segments; j > 0; --j)
+      {
+        weight = if_exprt{
+          equal_exprt{
+            x, index_exprt{overflow, from_integer(j - 1, c_index_type())}},
+          index_exprt{lengths, from_integer(j - 1, c_index_type())},
+          weight};
+      }
+      const equal_exprt at_end{x, null};
+      dest.add(goto_programt::make_assignment(
+        length,
+        plus_exprt{
+          length, if_exprt{at_end, from_integer(0, length_type), weight}},
+        location));
+      dest.add(goto_programt::make_assignment(
+        at(walk(tag, r.first, node, i + 1), location),
+        if_exprt{
+          at_end,
+          null,
+          typecast_exprt::conditional_cast(
+            member_exprt{dereference_exprt{x}, link, link_type}, node_pointer)},
+        location));
+    }
+  }
+}
+
+void heap_protectiont::assert_node_candidates(
+  const irep_idt &node,
+  const exprt &pointer,
+  const exprt &condition,
+  const source_locationt &location,
+  goto_programt &dest) const
+{
+  const auto found = node_candidates.find(node);
+  if(found == node_candidates.end())
+    return;
+  for(const auto &candidate : found->second)
+  {
+    source_locationt property = location;
+    property.set_property_class("candidate");
+    property.set_comment("candidate invariant: " + candidate.text);
+    dest.add(goto_programt::make_assertion(
+      or_exprt{
+        not_exprt{and_exprt{condition, candidate.on}},
+        instantiate_node(node, candidate.condition, pointer)},
+      property));
+  }
+}
+
+void heap_protectiont::list_havoc(
+  const irep_idt &function_id,
+  const irep_idt &tag,
+  const irep_idt &mutex,
+  const irep_idt &anchor,
+  const exprt &self,
+  const source_locationt &location,
+  goto_programt &body)
+{
+  const auto roots = list_roots(tag, mutex);
+  if(roots.empty())
+    return;
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
+  // the owner of the nodes: the mutex's (the anchor's)
+  const symbol_exprt owner =
+    ghost_local(function_id, signed_int_type(), "owner", location, body);
+  body.add(shadow_call(
+    goto_model.symbol_table,
+    CPROVER_PREFIX "get_field",
+    owner,
+    typecast_exprt{
+      address_of_exprt{
+        member_exprt{self, anchor, struct_type.get_component(anchor).type()}},
+      pointer_type(char_type())},
+    {},
+    location));
+  // one of options, arbitrarily
+  auto choose = [&](const std::vector<exprt> &options)
+  {
+    exprt result = options.back();
+    for(std::size_t i = options.size() - 1; i > 0; --i)
+    {
+      result = if_exprt{
+        side_effect_expr_nondett{bool_typet{}, location},
+        options[i - 1],
+        result};
+    }
+    return result;
+  };
+  // for a read without the mutex (see __CPROVER_thread_modular_check):
+  // the roots are NULL or point to a node that no access may touch
+  const symbol_exprt racy{
+    CPROVER_PREFIX "thread_modular_racy_read", c_bool_type()};
+  auto to_universe = body.add(goto_programt::make_incomplete_goto(
+    not_exprt{typecast_exprt{at(racy, location), bool_typet{}}}, location));
+  std::set<irep_idt> sentinels;
+  for(const auto &r : roots)
+  {
+    const typet &root_type = struct_type.get_component(r.first).type();
+    const symbol_exprt sentinel = at(list_sentinel(r.second), location);
+    if(sentinels.insert(r.second).second)
+    {
+      // (allocated once per thread)
+      const pointer_typet node_pointer =
+        pointer_type(struct_tag_typet{r.second});
+      auto allocated = body.add(goto_programt::make_incomplete_goto(
+        notequal_exprt{sentinel, null_pointer_exprt{node_pointer}}, location));
+      const auto size = size_of_expr(struct_tag_typet{r.second}, ns);
+      body.add(goto_programt::make_assignment(
+        sentinel,
+        side_effect_exprt{
+          ID_allocate,
+          {typecast_exprt::conditional_cast(
+             size.value_or(from_integer(1, size_type())), size_type()),
+           false_exprt{}},
+          node_pointer,
+          location},
+        location));
+      body.add(shadow_call(
+        goto_model.symbol_table,
+        CPROVER_PREFIX "set_field",
+        nil_exprt{},
+        sentinel,
+        from_integer(126, signed_int_type()),
+        location));
+      allocated->complete_goto(body.add(goto_programt::make_skip(location)));
+    }
+    body.add(goto_programt::make_assignment(
+      member_exprt{self, r.first, root_type},
+      choose(
+        {null_pointer_exprt{to_pointer_type(root_type)},
+         typecast_exprt::conditional_cast(sentinel, root_type)}),
+      location));
+  }
+  auto to_end = body.add(goto_programt::make_incomplete_goto(location));
+  to_universe->complete_goto(body.add(goto_programt::make_skip(location)));
+  std::set<irep_idt> done;
+  for(const auto &r : roots)
+  {
+    const irep_idt &node = r.second;
+    const struct_tag_typet node_tag{node};
+    const struct_typet &node_type = ns.follow_tag(node_tag);
+    const pointer_typet node_pointer = pointer_type(node_tag);
+    const irep_idt link = link_field(node);
+    const typet &link_type = node_type.get_component(link).type();
+    const auto size = size_of_expr(node_tag, ns);
+    const std::size_t u = list_node_types.at(node);
+    const symbol_exprt nodes = at(universe(node), location);
+    const symbol_exprt overflow = at(overflow_nodes(node), location);
+    const symbol_exprt lengths = at(overflow_lengths(node), location);
+    auto element = [&](const symbol_exprt &array, std::size_t i) {
+      return index_exprt{array, from_integer(i, c_index_type())};
+    };
+    auto allocate = [&](const exprt &lhs)
+    {
+      body.add(goto_programt::make_assignment(
+        lhs,
+        side_effect_exprt{
+          ID_allocate,
+          {typecast_exprt::conditional_cast(
+             size.value_or(from_integer(1, size_type())), size_type()),
+           false_exprt{}},
+          node_pointer,
+          location},
+        location));
+    };
+    auto set_owner = [&](const exprt &pointer, const exprt &value)
+    {
+      body.add(shadow_call(
+        goto_model.symbol_table,
+        CPROVER_PREFIX "set_field",
+        nil_exprt{},
+        pointer,
+        value,
+        location));
+    };
+    auto link_of = [&](const exprt &pointer) {
+      return member_exprt{dereference_exprt{pointer}, link, link_type};
+    };
+    if(done.insert(node).second)
+    {
+      // a fresh universe, with contents that satisfy the candidates of
+      // nodes, and the segments that the thread does not see (of the
+      // mutex of the past: no access may touch them)
+      for(std::size_t i = 0; i < u; ++i)
+      {
+        allocate(element(nodes, i));
+        set_owner(element(nodes, i), owner);
+        const auto found = node_candidates.find(node);
+        if(found != node_candidates.end())
+        {
+          for(const auto &candidate : found->second)
+          {
+            body.add(goto_programt::make_assumption(
+              or_exprt{
+                not_exprt{candidate.on},
+                instantiate_node(node, candidate.condition, element(nodes, i))},
+              location));
+          }
+        }
+        allocate(element(overflow, i));
+        set_owner(element(overflow, i), from_integer(126, signed_int_type()));
+        const exprt length = element(lengths, i);
+        body.add(goto_programt::make_assignment(
+          length,
+          side_effect_expr_nondett{list_length_type(), location},
+          location));
+        body.add(goto_programt::make_assumption(
+          and_exprt{
+            binary_relation_exprt{
+              length, ID_ge, from_integer(1, list_length_type())},
+            binary_relation_exprt{
+              length,
+              ID_le,
+              from_integer(max_list_lengths.at(node), list_length_type())}},
+          location));
+      }
+      // (together, at most the bound of the lengths)
+      exprt::operandst segment_lengths;
+      for(std::size_t i = 0; i < u; ++i)
+        segment_lengths.push_back(element(lengths, i));
+      body.add(goto_programt::make_assumption(
+        binary_relation_exprt{
+          segment_lengths.size() == 1
+            ? segment_lengths.front()
+            : plus_exprt{segment_lengths, list_length_type()},
+          ID_le,
+          from_integer(max_list_lengths.at(node), list_length_type())},
+        location));
+      // the links: node i's to NULL, its segment, or a node j > i; the
+      // segment i's to NULL or a node j > i (acyclic)
+      const null_pointer_exprt null{to_pointer_type(link_type)};
+      for(std::size_t i = 0; i < u; ++i)
+      {
+        std::vector<exprt> later;
+        for(std::size_t j = i + 1; j < u; ++j)
+        {
+          later.push_back(
+            typecast_exprt::conditional_cast(element(nodes, j), link_type));
+        }
+        std::vector<exprt> options{null};
+        options.push_back(
+          typecast_exprt::conditional_cast(element(overflow, i), link_type));
+        options.insert(options.end(), later.begin(), later.end());
+        body.add(goto_programt::make_assignment(
+          link_of(element(nodes, i)), choose(options), location));
+        std::vector<exprt> segment_options{null};
+        segment_options.insert(
+          segment_options.end(), later.begin(), later.end());
+        body.add(goto_programt::make_assignment(
+          link_of(element(overflow, i)), choose(segment_options), location));
+      }
+      for(std::size_t i = u; i < u + list_handovers; ++i)
+      {
+        body.add(goto_programt::make_assignment(
+          element(nodes, i), null_pointer_exprt{node_pointer}, location));
+      }
+      body.add(goto_programt::make_assignment(
+        at(universe_size(node), location),
+        from_integer(u, signed_int_type()),
+        location));
+    }
+    // the root: NULL or a node of the universe
+    const typet &root_type = struct_type.get_component(r.first).type();
+    std::vector<exprt> options{null_pointer_exprt{to_pointer_type(root_type)}};
+    for(std::size_t i = 0; i < u; ++i)
+    {
+      options.push_back(
+        typecast_exprt::conditional_cast(element(nodes, i), root_type));
+    }
+    body.add(goto_programt::make_assignment(
+      member_exprt{self, r.first, root_type}, choose(options), location));
+  }
+  to_end->complete_goto(body.add(goto_programt::make_skip(location)));
+  body.add(goto_programt::make_dead(owner, location));
+}
+
+void heap_protectiont::list_release(
+  const irep_idt &function_id,
+  const irep_idt &tag,
+  const irep_idt &mutex,
+  const exprt &object,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  const auto roots = list_roots(tag, mutex);
+  if(roots.empty())
+    return;
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
+  std::set<irep_idt> done;
+  for(const auto &r0 : roots)
+  {
+    const irep_idt &node = r0.second;
+    if(!done.insert(node).second)
+      continue;
+    const struct_tag_typet node_tag{node};
+    const pointer_typet node_pointer = pointer_type(node_tag);
+    const null_pointer_exprt null{node_pointer};
+    const struct_typet &node_type = ns.follow_tag(node_tag);
+    const irep_idt link = link_field(node);
+    const typet &link_type = node_type.get_component(link).type();
+    const std::size_t u = list_node_types.at(node);
+    // the nodes of the critical section, then the segments
+    const std::size_t n = u + list_handovers;
+    const std::size_t total = n + u;
+    const symbol_exprt nodes = at(universe(node), location);
+    const symbol_exprt overflow = at(overflow_nodes(node), location);
+    const symbol_exprt count = at(universe_size(node), location);
+    auto graph = [&](std::size_t i) -> exprt
+    {
+      return i < n ? index_exprt{nodes, from_integer(i, c_index_type())}
+                   : index_exprt{overflow, from_integer(i - n, c_index_type())};
+    };
+    auto tracked = [&](std::size_t i) -> exprt
+    {
+      if(i >= n)
+        return true_exprt{};
+      return binary_relation_exprt{
+        from_integer(i, signed_int_type()), ID_lt, count};
+    };
+    auto root_value = [&](const irep_idt &field)
+    {
+      return typecast_exprt::conditional_cast(
+        member_exprt{object, field, struct_type.get_component(field).type()},
+        node_pointer);
+    };
+    // the successors
+    std::vector<symbol_exprt> next;
+    for(std::size_t i = 0; i < total; ++i)
+    {
+      next.push_back(
+        ghost_local(function_id, node_pointer, "next", location, dest));
+      dest.add(goto_programt::make_assignment(
+        next[i],
+        if_exprt{
+          tracked(i),
+          typecast_exprt::conditional_cast(
+            member_exprt{dereference_exprt{graph(i)}, link, link_type},
+            node_pointer),
+          null},
+        location));
+    }
+    // which nodes the roots still reach
+    std::vector<symbol_exprt> reach;
+    for(std::size_t j = 0; j < total; ++j)
+    {
+      reach.push_back(
+        ghost_local(function_id, bool_typet{}, "reachable", location, dest));
+      exprt::operandst from_roots;
+      for(const auto &r : roots)
+      {
+        if(r.second == node)
+          from_roots.push_back(equal_exprt{root_value(r.first), graph(j)});
+      }
+      dest.add(goto_programt::make_assignment(
+        reach[j], and_exprt{tracked(j), disjunction(from_roots)}, location));
+    }
+    for(std::size_t round = 1; round < total; ++round)
+    {
+      for(std::size_t k = 0; k < total; ++k)
+      {
+        exprt::operandst from;
+        for(std::size_t j = 0; j < total; ++j)
+        {
+          if(j != k)
+            from.push_back(and_exprt{reach[j], equal_exprt{next[j], graph(k)}});
+        }
+        dest.add(goto_programt::make_assignment(
+          reach[k],
+          or_exprt{reach[k], and_exprt{tracked(k), disjunction(from)}},
+          location));
+      }
+    }
+    // the lists are chains of the mutex's nodes
+    for(const auto &r : roots)
+    {
+      if(r.second != node)
+        continue;
+      const symbol_exprt x =
+        ghost_local(function_id, node_pointer, "node", location, dest);
+      const symbol_exprt ok =
+        ghost_local(function_id, bool_typet{}, "chain", location, dest);
+      dest.add(
+        goto_programt::make_assignment(x, root_value(r.first), location));
+      dest.add(goto_programt::make_assignment(ok, true_exprt{}, location));
+      for(std::size_t step = 0; step < total; ++step)
+      {
+        exprt::operandst known{equal_exprt{x, null}};
+        exprt successor = x;
+        for(std::size_t i = total; i > 0; --i)
+        {
+          known.push_back(
+            and_exprt{tracked(i - 1), equal_exprt{x, graph(i - 1)}});
+          successor =
+            if_exprt{equal_exprt{x, graph(i - 1)}, next[i - 1], successor};
+        }
+        dest.add(goto_programt::make_assignment(
+          ok, and_exprt{ok, disjunction(known)}, location));
+        dest.add(goto_programt::make_assignment(
+          x, if_exprt{equal_exprt{x, null}, null, successor}, location));
+      }
+      source_locationt property = location;
+      property.set_property_class("thread-modular");
+      property.set_comment(
+        "the list of " + tag_name(tag) + "." + id2string(r.first) +
+        " is a chain of the nodes of its mutex (at most " + std::to_string(n) +
+        " of the critical section)");
+      dest.add(goto_programt::make_assertion(
+        and_exprt{ok, equal_exprt{x, null}}, property));
+      dest.add(goto_programt::make_dead(ok, location));
+      dest.add(goto_programt::make_dead(x, location));
+    }
+    // the nodes that stay keep their candidates, and are the mutex's of
+    // the past; the others are the thread's
+    for(std::size_t j = 0; j < n; ++j)
+    {
+      assert_node_candidates(node, graph(j), reach[j], location, dest);
+      auto skip = dest.add(
+        goto_programt::make_incomplete_goto(not_exprt{tracked(j)}, location));
+      auto gives = dest.add(
+        goto_programt::make_incomplete_goto(not_exprt{reach[j]}, location));
+      dest.add(shadow_call(
+        goto_model.symbol_table,
+        CPROVER_PREFIX "set_field",
+        nil_exprt{},
+        graph(j),
+        from_integer(126, signed_int_type()),
+        location));
+      auto done_j = dest.add(goto_programt::make_incomplete_goto(location));
+      gives->complete_goto(dest.add(goto_programt::make_function_call(
+        code_function_callt{
+          runtime_function(
+            "thread_modular_own_region",
+            empty_typet{},
+            {pointer_type(empty_typet{})},
+            location),
+          {typecast_exprt{graph(j), pointer_type(empty_typet{})}}},
+        location)));
+      const auto end_j = dest.add(goto_programt::make_skip(location));
+      done_j->complete_goto(end_j);
+      skip->complete_goto(end_j);
+    }
+    dest.add(goto_programt::make_assignment(
+      count, from_integer(0, signed_int_type()), location));
+    for(const auto &x : reach)
+      dest.add(goto_programt::make_dead(x, location));
+    for(const auto &x : next)
+      dest.add(goto_programt::make_dead(x, location));
+  }
+}
+
+void heap_protectiont::list_publish(
+  const irep_idt &function_id,
+  const irep_idt &tag,
+  const exprt &pointer,
+  const source_locationt &location,
+  goto_programt &body)
+{
+  const auto type = types.find(tag);
+  if(type == types.end())
+    return;
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
+  for(const auto &mutex : type->second.mutexes)
+  {
+    for(const auto &r : list_roots(tag, mutex))
+    {
+      const struct_tag_typet node_tag{r.second};
+      const pointer_typet node_pointer = pointer_type(node_tag);
+      const null_pointer_exprt null{node_pointer};
+      const irep_idt link = link_field(r.second);
+      const typet &link_type =
+        ns.follow_tag(node_tag).get_component(link).type();
+      const std::size_t n = walk_steps(r.second);
+      const symbol_exprt x =
+        ghost_local(function_id, node_pointer, "node", location, body);
+      body.add(goto_programt::make_assignment(
+        x,
+        typecast_exprt::conditional_cast(
+          member_exprt{
+            dereference_exprt{pointer},
+            r.first,
+            struct_type.get_component(r.first).type()},
+          node_pointer),
+        location));
+      for(std::size_t step = 0; step < n; ++step)
+      {
+        auto skip = body.add(
+          goto_programt::make_incomplete_goto(equal_exprt{x, null}, location));
+        assert_node_candidates(r.second, x, true_exprt{}, location, body);
+        body.add(shadow_call(
+          goto_model.symbol_table,
+          CPROVER_PREFIX "set_field",
+          nil_exprt{},
+          x,
+          from_integer(126, signed_int_type()),
+          location));
+        body.add(goto_programt::make_assignment(
+          x,
+          typecast_exprt::conditional_cast(
+            member_exprt{dereference_exprt{x}, link, link_type}, node_pointer),
+          location));
+        skip->complete_goto(body.add(goto_programt::make_skip(location)));
+      }
+      source_locationt property = location;
+      property.set_property_class("thread-modular");
+      property.set_comment(
+        "the list of " + tag_name(tag) + "." + id2string(r.first) +
+        " has at most " + std::to_string(n) + " nodes where it is published");
+      body.add(goto_programt::make_assertion(equal_exprt{x, null}, property));
+      body.add(goto_programt::make_dead(x, location));
+    }
+  }
+}
+
+void heap_protectiont::release_code(
+  const irep_idt &function_id,
+  const exprt &mutex,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  const auto lock = lock_object(mutex);
+  if(!lock.has_value() || list_roots(lock->tag, lock->mutex).empty())
+    return;
+  const source_locationt ghost = unchecked(location);
+  const exprt is_published = published(function_id, *lock, ghost, dest);
+  goto_programt release;
+  list_release(
+    function_id, lock->tag, lock->mutex, lock->object, ghost, release);
+  auto skip = dest.add(
+    goto_programt::make_incomplete_goto(not_exprt{is_published}, ghost));
+  dest.destructive_append(release);
+  skip->complete_goto(dest.add(goto_programt::make_skip(ghost)));
+}
+
+void heap_protectiont::instrument_handovers(
+  const irep_idt &function_id,
+  goto_programt &body)
+{
+  if(list_node_types.empty())
+    return;
+  const typet void_pointer = pointer_type(empty_typet{});
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    if(!it->is_assign())
+      continue;
+    const exprt &lhs = it->assign_lhs();
+    if(lhs.id() != ID_member)
+      continue;
+    const exprt &object = to_member_expr(lhs).struct_op();
+    if(object.type().id() != ID_struct_tag)
+      continue;
+    const irep_idt &tag = to_struct_tag_type(object.type()).get_identifier();
+    const irep_idt &field = to_member_expr(lhs).get_component_name();
+    // a root of a list (and its mutex's anchor), or a node's link
+    irep_idt node;
+    exprt owner_of;
+    const auto type = types.find(tag);
+    if(type != types.end())
+    {
+      const auto f = type->second.fields.find(field);
+      if(f != type->second.fields.end() && !f->second.mutex.empty())
+      {
+        for(const auto &r : list_roots(tag, f->second.mutex))
+        {
+          if(r.first != field)
+            continue;
+          node = r.second;
+          const irep_idt &anchor = anchors.at({tag, f->second.mutex});
+          owner_of = typecast_exprt{
+            address_of_exprt{member_exprt{
+              object,
+              anchor,
+              ns.follow_tag(struct_tag_typet{tag})
+                .get_component(anchor)
+                .type()}},
+            pointer_type(char_type())};
+        }
+      }
+    }
+    if(
+      node.empty() && list_node_types.count(tag) != 0 &&
+      link_field(tag) == field)
+    {
+      node = tag;
+      owner_of =
+        typecast_exprt{address_of_exprt{object}, pointer_type(char_type())};
+    }
+    if(node.empty())
+      continue;
+    // (NULL hands over nothing)
+    const exprt rhs = simplify_expr(it->assign_rhs(), ns);
+    if(rhs.is_constant() && to_constant_expr(rhs).is_null_pointer())
+      continue;
+    const source_locationt location = unchecked(it->source_location());
+    const struct_tag_typet node_tag{node};
+    goto_programt handover;
+    // (the value, and where it goes, in variables: symex would otherwise
+    // repeat their dereferences in each case of the shadow memory's)
+    const symbol_exprt handed = ghost_local(
+      function_id, it->assign_rhs().type(), "handed", location, handover);
+    handover.add(goto_programt::make_assignment(
+      handed, it->assign_rhs(), it->source_location()));
+    const exprt value =
+      typecast_exprt::conditional_cast(handed, pointer_type(node_tag));
+    const symbol_exprt holder = ghost_local(
+      function_id, pointer_type(char_type()), "holder", location, handover);
+    handover.add(goto_programt::make_assignment(holder, owner_of, location));
+    // (of an object that the thread owns, into a structure that a mutex
+    // owns; the release asserts the candidates of its nodes)
+    const symbol_exprt owns =
+      ghost_local(function_id, c_bool_type(), "owns", location, handover);
+    handover.add(goto_programt::make_function_call(
+      code_function_callt{
+        owns,
+        runtime_function(
+          "thread_modular_owns", c_bool_type(), {void_pointer}, location),
+        {typecast_exprt{value, void_pointer}}},
+      location));
+    const symbol_exprt owner =
+      ghost_local(function_id, signed_int_type(), "owner", location, handover);
+    handover.add(shadow_call(
+      goto_model.symbol_table,
+      CPROVER_PREFIX "get_field",
+      owner,
+      holder,
+      {},
+      location));
+    auto skip = handover.add(goto_programt::make_incomplete_goto(
+      not_exprt{and_exprt{
+        typecast_exprt{owns, bool_typet{}},
+        binary_relation_exprt{owner, ID_ge, from_integer(1, signed_int_type())},
+        binary_relation_exprt{
+          owner, ID_lt, from_integer(126, signed_int_type())}}},
+      location));
+    handover.add(shadow_call(
+      goto_model.symbol_table,
+      CPROVER_PREFIX "set_field",
+      nil_exprt{},
+      value,
+      exprt{owner},
+      location));
+    const symbol_exprt count = at(universe_size(node), location);
+    const std::size_t n = list_node_types.at(node) + list_handovers;
+    source_locationt bound = location;
+    bound.set_property_class("thread-modular");
+    bound.set_comment(
+      "at most " + std::to_string(list_handovers) +
+      " objects handed over to a list's mutex in a critical section");
+    handover.add(goto_programt::make_assertion(
+      binary_relation_exprt{count, ID_lt, from_integer(n, signed_int_type())},
+      bound));
+    // (into its slot, of those of the handovers: the universe's stay
+    // constant, for symex)
+    const symbol_exprt nodes = at(universe(node), location);
+    for(std::size_t i = list_node_types.at(node); i < n; ++i)
+    {
+      const index_exprt slot{nodes, from_integer(i, c_index_type())};
+      handover.add(goto_programt::make_assignment(
+        slot,
+        if_exprt{
+          equal_exprt{count, from_integer(i, signed_int_type())}, value, slot},
+        location));
+    }
+    handover.add(goto_programt::make_assignment(
+      count, plus_exprt{count, from_integer(1, signed_int_type())}, location));
+    skip->complete_goto(handover.add(goto_programt::make_skip(location)));
+    handover.add(goto_programt::make_dead(owner, location));
+    handover.add(goto_programt::make_dead(owns, location));
+    handover.add(goto_programt::make_dead(holder, location));
+    // (the program's write, of the value)
+    it->assign_rhs_nonconst() = handed;
+    const std::size_t inserted = handover.instructions.size();
+    body.insert_before_swap(it, handover);
+    std::advance(it, inserted);
+    it = body.insert_after(it, goto_programt::make_dead(handed, location));
+  }
 }
 
 std::optional<heap_protectiont::lock_objectt>

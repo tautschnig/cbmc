@@ -1319,6 +1319,8 @@ void thread_modulart::hook_locks(
     {
       heap.assert_candidates(
         function_id, it->call_arguments()[argument], location, before);
+      heap.release_code(
+        function_id, it->call_arguments()[argument], location, before);
     }
     const symbol_exprt check = runtime_function(
       "lock_release_check",
@@ -4514,6 +4516,7 @@ void thread_modulart::operator()(bool modular, bool infer)
       own_allocations(body);
       check_accesses(f.first, body);
       heap.instantiate_reads(f.first, body);
+      heap.instrument_handovers(f.first, body);
     }
     if(invariants || modular)
       hook_locks(f.first, body, modular);

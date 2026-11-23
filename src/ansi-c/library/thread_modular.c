@@ -538,6 +538,10 @@ __CPROVER_thread_local void *__CPROVER_locks_read_held[8];
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
 __CPROVER_thread_local unsigned long __CPROVER_thread_id;
+// whether the havoc of a lock invariant is for a read without its mutex
+// (the havocs of thread_modular_heap.cpp then give the lists' roots
+// pointers that the thread cannot dereference, rather than fresh nodes)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_racy_read;
 signed char __CPROVER_thread_modular_atomic_section;
 static void __CPROVER_thread_modular_read_havoc(void *mutex, int i)
 {
@@ -628,7 +632,9 @@ __CPROVER_HIDE:;
     if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
     {
       __CPROVER_lock_invariant_object = entry->object;
+      __CPROVER_thread_modular_racy_read = 1;
       entry->havoc();
+      __CPROVER_thread_modular_racy_read = 0;
     }
     else
       __CPROVER_havoc_slice(entry->object, entry->size);
