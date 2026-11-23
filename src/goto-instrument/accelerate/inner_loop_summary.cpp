@@ -21,6 +21,7 @@ Author: Michael Tautschnig
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
+#include <list>
 #include <set>
 
 /// \return true if \p instruction assigns a nondeterministic value to the
@@ -108,7 +109,7 @@ private:
 /// \return the coefficient of \p loop_counter in \p expr if \p expr is linear
 ///   in \p loop_counter with a constant coefficient. Type casts are ignored,
 ///   which is correct as long as no intermediate result overflows. This is
-///   good enough for a candidate trip count, see \ref accelerated_trip_count.
+///   good enough for a candidate trip count, see \ref accelerated_trip_counts.
 static std::optional<mp_integer>
 counter_coefficient(const exprt &expr, const symbol_exprt &loop_counter)
 {
@@ -193,11 +194,12 @@ counter_coefficient(const exprt &expr, const symbol_exprt &loop_counter)
   return {};
 }
 
-/// Finds the condition under which the loop exits at its exit test, evaluated
-/// in \p state.
+/// Finds the condition under which the loop exits at its exit test. The
+/// assignments before the conditional jump are simulated in \p state.
 /// \return the continuation condition, i.e., the negation of the exit
-///   condition, or an empty optional if the exit test is not a sequence of
-///   assignments followed by a conditional jump out of the loop
+///   condition, not yet evaluated in \p state, or an empty optional if the
+///   exit test is not a sequence of assignments followed by a conditional
+///   jump out of the loop
 static std::optional<exprt> continuation_condition(
   goto_programt::targett exit_test,
   const natural_loops_mutablet::natural_loopt &loop,
@@ -229,14 +231,31 @@ static std::optional<exprt> continuation_condition(
         return {};
     }
 
-    auto condition = state.evaluate(t->condition());
-    if(!condition.has_value())
-      return {};
-
-    return not_exprt{*condition};
+    return not_exprt{t->condition()};
   }
 
   return {};
+}
+
+/// \return the conjuncts of \p condition, after removing double negations
+static exprt::operandst conjuncts(exprt condition)
+{
+  while(condition.id() == ID_not && to_not_expr(condition).op().id() == ID_not)
+  {
+    exprt op = to_not_expr(to_not_expr(condition).op()).op();
+    condition.swap(op);
+  }
+
+  if(condition.id() != ID_and)
+    return {condition};
+
+  exprt::operandst result;
+  for(const exprt &op : condition.operands())
+  {
+    exprt::operandst inner = conjuncts(op);
+    result.insert(result.end(), inner.begin(), inner.end());
+  }
+  return result;
 }
 
 /// Rewrites \p condition into one of `lhs < rhs`, `lhs <= rhs` and
@@ -293,42 +312,19 @@ static bool normalise_comparison(exprt &condition)
   return true;
 }
 
-std::optional<exprt> accelerated_trip_count(
-  const goto_programt &accelerator,
-  goto_programt::targett exit_test,
-  const natural_loops_mutablet::natural_loopt &loop,
+/// \return the smallest number of iterations after which \p continuation,
+///   a condition over the state after loop_counter iterations, is false, if
+///   \p continuation compares two expressions that are linear in
+///   \p loop_counter, see accelerated_trip_counts
+static std::optional<exprt> comparison_trip_count(
+  exprt continuation,
   const namespacet &ns,
-  symbol_exprt &loop_counter)
+  const symbol_exprt &loop_counter)
 {
-  auto choice = accelerator.instructions.begin();
-  while(choice != accelerator.instructions.end() &&
-        !is_loop_counter_choice(*choice))
-  {
-    ++choice;
-  }
-
-  if(choice == accelerator.instructions.end())
+  if(!normalise_comparison(continuation))
     return {};
 
-  loop_counter = to_symbol_expr(choice->assign_lhs());
-
-  // The state after loop_counter iterations, over the state at the choice of
-  // the loop counter.
-  forward_statet state;
-  for(auto it = std::next(choice); it != accelerator.instructions.end(); ++it)
-  {
-    if(it->is_assign())
-      state.assign(it->assign_lhs(), it->assign_rhs());
-    else if(!it->is_assume() && !it->is_skip() && !it->is_location())
-      return {};
-  }
-
-  auto continuation = continuation_condition(exit_test, loop, state);
-  if(!continuation.has_value() || !normalise_comparison(*continuation))
-    return {};
-
-  const binary_relation_exprt &relation =
-    to_binary_relation_expr(*continuation);
+  const binary_relation_exprt &relation = to_binary_relation_expr(continuation);
   const typet &type = relation.lhs().type();
 
   if(
@@ -396,6 +392,63 @@ std::optional<exprt> accelerated_trip_count(
   return typecast_exprt::conditional_cast(trip_count, loop_counter.type());
 }
 
+std::vector<exprt> accelerated_trip_counts(
+  const goto_programt &accelerator,
+  goto_programt::targett exit_test,
+  const natural_loops_mutablet::natural_loopt &loop,
+  const namespacet &ns,
+  symbol_exprt &loop_counter,
+  bool &data_dependent)
+{
+  data_dependent = false;
+
+  auto choice = accelerator.instructions.begin();
+  while(choice != accelerator.instructions.end() &&
+        !is_loop_counter_choice(*choice))
+  {
+    ++choice;
+  }
+
+  if(choice == accelerator.instructions.end())
+    return {};
+
+  loop_counter = to_symbol_expr(choice->assign_lhs());
+
+  // The state after loop_counter iterations, over the state at the choice of
+  // the loop counter.
+  forward_statet state;
+  for(auto it = std::next(choice); it != accelerator.instructions.end(); ++it)
+  {
+    if(it->is_assign())
+      state.assign(it->assign_lhs(), it->assign_rhs());
+    else if(!it->is_assume() && !it->is_skip() && !it->is_location())
+      return {};
+  }
+
+  auto continuation = continuation_condition(exit_test, loop, state);
+  if(!continuation.has_value())
+    return {};
+
+  // The loop exits as soon as one conjunct is false. Each conjunct that
+  // compares linear expressions gives a candidate. Conjuncts that read
+  // arrays, such as a[j] > x, are left to the accelerator's guard, which
+  // requires them to hold in each of the iterations.
+  std::vector<exprt> trip_counts;
+  for(const exprt &conjunct : conjuncts(*continuation))
+  {
+    const auto evaluated = state.evaluate(conjunct);
+    auto trip_count = evaluated.has_value()
+                        ? comparison_trip_count(*evaluated, ns, loop_counter)
+                        : std::optional<exprt>{};
+    if(trip_count.has_value())
+      trip_counts.push_back(std::move(*trip_count));
+    else
+      data_dependent = true;
+  }
+
+  return trip_counts;
+}
+
 /// Removes the assignments to variables that stash the value of a variable at
 /// the beginning of the accelerator if the stashed value is never used. Such
 /// a stash reads a variable whose value at the beginning of the inner loop
@@ -437,29 +490,42 @@ static void remove_dead_stashes(goto_programt &summary)
   }
 }
 
-bool build_inner_loop_summary(
+void build_summary(
   const goto_programt &accelerator,
-  goto_programt::targett exit_test,
-  const natural_loops_mutablet::natural_loopt &loop,
-  const namespacet &ns,
+  const exprt &trip_count,
   goto_programt &summary)
 {
-  symbol_exprt loop_counter{irep_idt{}, typet{}};
-  auto trip_count =
-    accelerated_trip_count(accelerator, exit_test, loop, ns, loop_counter);
-
-  if(!trip_count.has_value())
-    return false;
-
   summary.copy_from(accelerator);
 
   for(auto &instruction : summary.instructions)
   {
     if(is_loop_counter_choice(instruction))
-      instruction.assign_rhs_nonconst() = *trip_count;
+    {
+      instruction.assign_rhs_nonconst() = typecast_exprt::conditional_cast(
+        trip_count, instruction.assign_lhs().type());
+    }
   }
 
   remove_dead_stashes(summary);
+}
 
-  return true;
+std::size_t build_inner_loop_summaries(
+  const goto_programt &accelerator,
+  goto_programt::targett exit_test,
+  const natural_loops_mutablet::natural_loopt &loop,
+  const namespacet &ns,
+  std::list<goto_programt> &summaries,
+  bool &data_dependent)
+{
+  symbol_exprt loop_counter{irep_idt{}, typet{}};
+  const std::vector<exprt> trip_counts = accelerated_trip_counts(
+    accelerator, exit_test, loop, ns, loop_counter, data_dependent);
+
+  for(const exprt &trip_count : trip_counts)
+  {
+    summaries.emplace_back();
+    build_summary(accelerator, trip_count, summaries.back());
+  }
+
+  return trip_counts.size();
 }

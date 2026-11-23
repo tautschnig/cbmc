@@ -1,0 +1,17 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 3 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
+^\[.*assertion\.1\] .* bounded: SUCCESS$
+^\[.*assertion\.2\] .* deep state reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The inner loop exits when j reaches 1000 or a[j] == key. Its trip count comes
+from the linear conjunct j < 1000 (1000 - j0), and the summary's guard assumes
+a[j] != key in each of these iterations, as the accelerator's guard does. The
+outer path through the summary adds 1000 to s, so the outer loop is
+accelerated, and s == 1000000 after 1000 outer iterations is reachable with
+--unwind 3. Before, an exit condition that was a conjunction gave no summary.

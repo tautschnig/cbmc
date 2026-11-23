@@ -188,12 +188,14 @@ int acceleratet::accelerate_loop(goto_programt::targett &loop_header)
   {
     for(const auto &accelerator : accelerators)
     {
-      summaries.emplace_back();
-      if(!build_inner_loop_summary(
-           accelerator.pure_accelerator, new_inst, loop, ns, summaries.back()))
-      {
-        summaries.pop_back();
-      }
+      bool data_dependent = false;
+      build_inner_loop_summaries(
+        accelerator.pure_accelerator,
+        new_inst,
+        loop,
+        ns,
+        summaries,
+        data_dependent);
     }
   }
 
