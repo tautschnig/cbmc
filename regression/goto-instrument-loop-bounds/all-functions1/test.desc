@@ -1,0 +1,16 @@
+CORE
+main.c
+--show-loop-bounds --loop-bounds-no-per-entry
+^EXIT=0$
+^SIGNAL=0$
+^Loop bounds of function count_up$
+^    bound: n \[O\(n\)\]$
+^Loop bounds of function main$
+^  cost \(back edges\): 0 \[O\(1\)\]$
+^Loop bounds of function nested$
+^    bound: n\^2 \+ n \[O\(n\^2\)\]$
+^  cost \(back edges\): n\^2 \+ 2 \* n \[O\(n\^2\)\]$
+--
+^warning: ignoring
+per entry
+--

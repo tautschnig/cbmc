@@ -1,0 +1,17 @@
+CORE
+main.c
+--show-loop-bounds --its-function tarjan
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^  loop tarjan\.1 at file .*main\.c line 8 function tarjan\n    bound: n \[O\(n\)\]\n    per entry: i \[O\(n\)\], over the values at loop entry\n
+^  loop tarjan\.0 at file .*main\.c line 12 function tarjan\n    bound: n \[O\(n\)\]\n
+^  cost \(back edges\): 2 \* n \[O\(n\)\]$
+^    unsigned overflow: j <= 4294967294 \(j \+ 1u \(unsigned 32 bit\)\) at .*main\.c:11$
+--
+^warning: ignoring
+inf
+--
+loopus-spec Sect. 5.1 E1: TB(τ1) = TB(τ2) = [n], 2n in total (precise). The
+increment of j may not wrap around, an assumption of the bound; the
+decrements are guarded and need none.

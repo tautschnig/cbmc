@@ -1,0 +1,15 @@
+CORE
+main.c
+--show-loop-bounds --its-function f
+^EXIT=0$
+^SIGNAL=0$
+^    bound: inf \[unbounded\]$
+^    reason: no local bound
+^    per entry: max\(n - i, 0\) \[O\(n\)\], over the values at loop entry$
+^    precision losses: pointer \(1\)$
+--
+^warning: ignoring
+--
+The counter starts from a value read through a pointer, which the integer
+transition system does not know, so there is no bound over the inputs of
+f; per entry of the loop, it iterates at most max(n - i, 0) times.

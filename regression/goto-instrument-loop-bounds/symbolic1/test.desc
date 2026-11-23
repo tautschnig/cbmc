@@ -1,0 +1,12 @@
+CORE
+main.c
+--show-loop-bounds --its-function symbolic
+^EXIT=0$
+^SIGNAL=0$
+^    bound: m \* n \[O\(n\^2\)\]$
+^    unsigned overflow: m \+ x <= 4294967295 \(x \+ m \(unsigned 32 bit\)\)
+--
+^warning: ignoring
+--
+x grows by m in each of n iterations ([T] Sect. 4.1.4); the bound needs
+the sum not to wrap around.

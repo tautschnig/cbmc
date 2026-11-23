@@ -1,0 +1,9 @@
+CORE
+main.c
+--show-loop-bounds --its-function nosuch
+^EXIT=1$
+^SIGNAL=0$
+^function 'nosuch' has no body$
+--
+^warning: ignoring
+--

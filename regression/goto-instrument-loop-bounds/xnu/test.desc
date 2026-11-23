@@ -1,0 +1,17 @@
+CORE
+main.c
+--show-loop-bounds --its-function xnu
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^  loop xnu\.1 at file .*main\.c line 7 function xnu\n    bound: max\(len, 0\) \[O\(n\)\]\n
+^  loop xnu\.0 at file .*main\.c line 15 function xnu\n    bound: [^\n]* \[O\(n\)\]\n
+^  cost \(back edges\): [^\n]* \[O\(n\)\]$
+--
+^warning: ignoring
+inf
+--
+loopus-spec Sect. 5.1 E5: the whole abstraction of [T] Sect. 2.3; both loops
+are linear in len ([T] Table 3.9: [len] for the inner loop; we get a larger
+constant factor because large-block encoding merges i++ into the resets of
+end and beg).
