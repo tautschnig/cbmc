@@ -16,6 +16,7 @@ Author: Peter Schrammel
 #include <util/byte_operators.h>
 #include <util/c_types.h>
 #include <util/config.h>
+#include <util/expr_util.h>
 #include <util/format_expr.h>
 #include <util/invariant.h>
 #include <util/namespace.h>
@@ -747,6 +748,25 @@ static exprt get_matched_base_cond(
   const namespacet &ns,
   const messaget &log)
 {
+  // A string constant is no other object (the simplifier may otherwise
+  // leave a comparison of the addresses of two string constants of
+  // different types).
+  const exprt &shadowed_base = skip_typecast(shadowed_address);
+  const exprt &matched_base = skip_typecast(matched_base_address);
+  if(shadowed_base.id() == ID_address_of && matched_base.id() == ID_address_of)
+  {
+    const exprt &a = to_address_of_expr(shadowed_base).object();
+    const exprt &b = to_address_of_expr(matched_base).object();
+    auto is_string = [](const exprt &o)
+    { return o.id() == ID_string_constant; };
+    const bool distinct =
+      (is_string(a) && is_string(b) &&
+       to_string_constant(a).value() != to_string_constant(b).value()) ||
+      (is_string(a) && b.id() == ID_symbol) ||
+      (a.id() == ID_symbol && is_string(b));
+    if(distinct)
+      return false_exprt{};
+  }
   typet shadowed_address_type = shadowed_address.type();
   adjust_array_types(shadowed_address_type);
   exprt lhs =
