@@ -1939,6 +1939,8 @@ symbol_exprt heap_protectiont::object_pointer(
     symbol.base_name = object_variable;
     symbol.pretty_name = object_variable;
     symbol.is_static_lifetime = true;
+    // (as the runtime's: symex then knows its value)
+    symbol.is_thread_local = true;
     symbol.is_lvalue = true;
     symbol.value = null_pointer_exprt{pointer_type(empty_typet{})};
     goto_model.symbol_table.add(symbol);

@@ -26,8 +26,9 @@ struct __CPROVER_lock_invariantt
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
-// (for the invariants of objects that threads reach through pointers)
-void *__CPROVER_lock_invariant_object;
+// (for the invariants of objects that threads reach through pointers;
+// thread-local, so that symex knows its value)
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
 // whether the program declares lock invariants of its own, without havoc
 // functions, and whether the atomic sections have lock invariants (set by
 // thread_modular.cpp; thread-local, so that symex knows their values and
@@ -92,8 +93,9 @@ struct __CPROVER_lock_invariantt
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
-// (for the invariants of objects that threads reach through pointers)
-void *__CPROVER_lock_invariant_object;
+// (for the invariants of objects that threads reach through pointers;
+// thread-local, so that symex knows its value)
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
 // whether the program declares lock invariants of its own, without havoc
 // functions, and whether the atomic sections have lock invariants (set by
 // thread_modular.cpp; thread-local, so that symex knows their values and
@@ -286,8 +288,9 @@ struct __CPROVER_lock_invariantt
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
-// (for the invariants of objects that threads reach through pointers)
-void *__CPROVER_lock_invariant_object;
+// (for the invariants of objects that threads reach through pointers;
+// thread-local, so that symex knows its value)
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
 // whether the program declares lock invariants of its own, without havoc
 // functions, and whether the atomic sections have lock invariants (set by
 // thread_modular.cpp; thread-local, so that symex knows their values and
@@ -358,8 +361,9 @@ struct __CPROVER_lock_invariantt
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
-// (for the invariants of objects that threads reach through pointers)
-void *__CPROVER_lock_invariant_object;
+// (for the invariants of objects that threads reach through pointers;
+// thread-local, so that symex knows its value)
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
 // whether the program declares lock invariants of its own, without havoc
 // functions, and whether the atomic sections have lock invariants (set by
 // thread_modular.cpp; thread-local, so that symex knows their values and
@@ -438,8 +442,9 @@ struct __CPROVER_lock_invariantt
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
-// (for the invariants of objects that threads reach through pointers)
-void *__CPROVER_lock_invariant_object;
+// (for the invariants of objects that threads reach through pointers;
+// thread-local, so that symex knows its value)
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
 // whether the program declares lock invariants of its own, without havoc
 // functions, and whether the atomic sections have lock invariants (set by
 // thread_modular.cpp; thread-local, so that symex knows their values and
@@ -517,8 +522,9 @@ struct __CPROVER_lock_invariantt
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
-// (for the invariants of objects that threads reach through pointers)
-void *__CPROVER_lock_invariant_object;
+// (for the invariants of objects that threads reach through pointers;
+// thread-local, so that symex knows its value)
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
 // whether the program declares lock invariants of its own, without havoc
 // functions, and whether the atomic sections have lock invariants (set by
 // thread_modular.cpp; thread-local, so that symex knows their values and
@@ -717,8 +723,9 @@ struct __CPROVER_lock_invariantt
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
-// (for the invariants of objects that threads reach through pointers)
-void *__CPROVER_lock_invariant_object;
+// (for the invariants of objects that threads reach through pointers;
+// thread-local, so that symex knows its value)
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
 // whether the program declares lock invariants of its own, without havoc
 // functions, and whether the atomic sections have lock invariants (set by
 // thread_modular.cpp; thread-local, so that symex knows their values and
@@ -786,8 +793,9 @@ struct __CPROVER_lock_invariantt
 struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
 int __CPROVER_lock_invariant_count;
 // the object of the lock invariant that the runtime evaluates or havocs
-// (for the invariants of objects that threads reach through pointers)
-void *__CPROVER_lock_invariant_object;
+// (for the invariants of objects that threads reach through pointers;
+// thread-local, so that symex knows its value)
+__CPROVER_thread_local void *__CPROVER_lock_invariant_object;
 // whether the program declares lock invariants of its own, without havoc
 // functions, and whether the atomic sections have lock invariants (set by
 // thread_modular.cpp; thread-local, so that symex knows their values and
