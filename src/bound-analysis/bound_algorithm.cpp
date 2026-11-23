@@ -70,10 +70,26 @@ bound_exprt bound_algorithmt::transition_bound(dcp_transitiont transition)
     result = bound_exprt::infinity();
   for(const local_boundt &b : zeta[transition])
   {
-    if(b.is_variable())
-      result += bound_of_local_bound(*b.variable);
-    else
+    if(!b.is_variable())
+    {
       result += b.expression;
+      continue;
+    }
+    bound_exprt term = bound_of_local_bound(*b.variable);
+    if(options.integer_division && zeta[transition].size() == 1)
+    {
+      // [T] Sect. 4.2.3: τ decreases its local bound by at least k
+      const difference_constraintt *c =
+        dcp.transition(transition).find_constraint(*b.variable);
+      if(
+        c != nullptr && c->rhs == *b.variable &&
+        !c->symbolic_offset.has_value() && c->offset <= -2 &&
+        !term.is_infinity())
+      {
+        term = floor_div(term, -c->offset);
+      }
+    }
+    result += term;
   }
 
   tb_cache.emplace(transition, result);
@@ -86,6 +102,109 @@ bound_exprt bound_algorithmt::transition_bound(
   bound_exprt result;
   for(const dcp_transitiont t : transitions)
     result += transition_bound(t);
+  return result;
+}
+
+bound_exprt
+bound_algorithmt::joint_bound(const std::vector<dcp_transitiont> &transitions)
+{
+  std::vector<std::pair<dcp_transitiont, bound_exprt>> terms;
+  for(const dcp_transitiont t : transitions)
+    terms.emplace_back(t, bound_exprt::constant(1));
+  return weighted_bound(terms);
+}
+
+bound_exprt bound_algorithmt::weighted_bound(
+  const std::vector<std::pair<dcp_transitiont, bound_exprt>> &terms)
+{
+  bound_exprt result;
+  if(!options.joint_bounds || options.path_sensitive)
+  {
+    for(const auto &term : terms)
+      result += transition_bound(term.first) * term.second;
+    return result;
+  }
+
+  if(!location_on_cycle.has_value())
+  {
+    const std::vector<bool> on_cycle = transitions_on_cycles(
+      dcp, std::vector<bool>(dcp.transitions().size(), false), false);
+    location_on_cycle = std::vector<bool>(dcp.number_of_locations(), false);
+    for(dcp_transitiont t = 0; t < on_cycle.size(); ++t)
+    {
+      if(on_cycle[t])
+        (*location_on_cycle)[dcp.transition(t).source] = true;
+    }
+  }
+
+  // groups by source location (key first = true) or by local bound
+  std::map<std::pair<bool, std::size_t>, std::vector<std::size_t>> groups;
+  std::set<dcp_transitiont> seen;
+  for(std::size_t i = 0; i < terms.size(); ++i)
+  {
+    const dcp_transitiont t = terms[i].first;
+    const bool distinct = seen.insert(t).second;
+    PRECONDITION_WITH_DIAGNOSTICS(
+      distinct,
+      "joint bounds need distinct transitions",
+      dcp.transition(t).name);
+    const dcp_locationt source = dcp.transition(t).source;
+    if(!(*location_on_cycle)[source])
+    {
+      groups[{true, source}].push_back(i);
+      continue;
+    }
+    if(zeta[t].size() == 1 && zeta[t].front().is_variable())
+    {
+      const dcp_atomt v = *zeta[t].front().variable;
+      const difference_constraintt *c = dcp.transition(t).find_constraint(v);
+      if(
+        c != nullptr && c->rhs == v && !c->symbolic_offset.has_value() &&
+        c->offset < 0)
+      {
+        groups[{false, v}].push_back(i);
+        continue;
+      }
+    }
+    result += transition_bound(t) * terms[i].second;
+  }
+
+  for(const auto &group : groups)
+  {
+    bound_exprt separate;
+    std::vector<bound_exprt> weights;
+    mp_integer smallest_decrement = 0;
+    for(const std::size_t i : group.second)
+    {
+      separate += transition_bound(terms[i].first) * terms[i].second;
+      weights.push_back(terms[i].second);
+      if(!group.first.first)
+      {
+        const mp_integer decrement = -dcp.transition(terms[i].first)
+                                        .find_constraint(group.first.second)
+                                        ->offset;
+        if(smallest_decrement == 0 || decrement < smallest_decrement)
+          smallest_decrement = decrement;
+      }
+    }
+    if(group.second.size() == 1)
+    {
+      result += separate;
+      continue;
+    }
+    bound_exprt count = bound_exprt::constant(1);
+    if(!group.first.first)
+    {
+      count = bound_of_local_bound(group.first.second);
+      if(
+        options.integer_division && smallest_decrement >= 2 &&
+        !count.is_infinity())
+      {
+        count = floor_div(count, smallest_decrement);
+      }
+    }
+    result += min(separate, count * max(std::move(weights)));
+  }
   return result;
 }
 
@@ -120,16 +239,15 @@ bound_exprt bound_algorithmt::context_free_reset_term(dcp_atomt v)
   // [T] Def. 27:
   //   Incr(v) + Σ_{(t, a, c) ∈ R(v)} TB(t) × max(VB(a) + c, 0)
   // [T] Def. 40: VB(a, l1) for a reset on l1 -> l2.
-  bound_exprt result = increments(v);
+  std::vector<std::pair<dcp_transitiont, bound_exprt>> terms;
   for(const dcp_updatet &reset : updates.resets(v))
   {
     const dcp_locationt source = dcp.transition(reset.transition).source;
     const bound_exprt value =
       variable_bound(reset.atom, source) + updates.offset_expr(reset);
-    result +=
-      transition_bound(reset.transition) * max(value, bound_exprt::constant(0));
+    terms.emplace_back(reset.transition, max(value, bound_exprt::constant(0)));
   }
-  return result;
+  return increments(v) + weighted_bound(terms);
 }
 
 bound_exprt bound_algorithmt::reset_chain_term(dcp_atomt v)
@@ -146,6 +264,9 @@ bound_exprt bound_algorithmt::reset_chain_term(dcp_atomt v)
   // every local bound variable is reset, [T] p. 42).
   std::set<dcp_atomt> single_path_atoms{v};
   bound_exprt chain_sum;
+  // chains of length one are resets of v on distinct transitions, which
+  // weighted_bound may bound jointly
+  std::vector<std::pair<dcp_transitiont, bound_exprt>> direct_resets;
   for(const reset_chaint &chain : chains)
   {
     for(const dcp_atomt a : chain.atoms())
@@ -159,9 +280,18 @@ bound_exprt bound_algorithmt::reset_chain_term(dcp_atomt v)
     const bound_exprt value =
       variable_bound(chain.in(), chain.source_location(dcp)) +
       chain.offset(dcp);
-    chain_sum +=
-      minimum_bound(chain.transitions()) * max(value, bound_exprt::constant(0));
+    if(chain.edges.size() == 1)
+    {
+      direct_resets.emplace_back(
+        chain.edges.front().transition, max(value, bound_exprt::constant(0)));
+    }
+    else
+    {
+      chain_sum += minimum_bound(chain.transitions()) *
+                   max(value, bound_exprt::constant(0));
+    }
   }
+  chain_sum += weighted_bound(direct_resets);
 
   bound_exprt result;
   for(const dcp_atomt a : single_path_atoms)
@@ -256,11 +386,12 @@ bound_exprt bound_algorithmt::increments(dcp_atomt v)
   if(!options.path_sensitive)
   {
     // [T] Def. 27: Incr(v) = Σ_{(τ, c) ∈ I(v)} TB(τ) × c
+    std::vector<std::pair<dcp_transitiont, bound_exprt>> terms;
     for(const dcp_updatet &increment : updates.increments(v))
     {
-      result +=
-        transition_bound(increment.transition) * updates.offset_expr(increment);
+      terms.emplace_back(increment.transition, updates.offset_expr(increment));
     }
+    result = weighted_bound(terms);
   }
   else
   {

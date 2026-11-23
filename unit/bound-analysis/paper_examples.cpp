@@ -473,7 +473,6 @@ TEST_CASE("D14 decrement by two", "[core][bound-analysis]")
 {
   // [T] Fig. 4.2, Table 4.5, p. 103: TB(τ3) = [n] + 1 with ζ(τ3) = [i+1],
   // TB(τ3) = [n] with ζ(τ3) = [i] (precise floor((n + 1) / 2)).
-  // Improvement I (Sect. 4.2.3) is not implemented.
   const dcpt dcp = parse_test_dcp(paper_dcpst::decrement_by_two);
   const bound_exprt n = s("n");
   analysist greedy{dcp, def27};
@@ -481,6 +480,72 @@ TEST_CASE("D14 decrement by two", "[core][bound-analysis]")
   REQUIRE(greedy.tb("t3") == n);
   analysist shifted{dcp, def27, with_local_bounds(dcp, {{"t3", {"[i+1]"}}})};
   REQUIRE(shifted.tb("t3") == n + c(1));
+
+  // Improvement I ([T] Sect. 4.2.3): τ3 decreases [i+1] by 2, so
+  // floor(([n] + 1) / 2), the precise bound
+  for(auto options : {def27, def31, def40, def42})
+  {
+    options.integer_division = true;
+    analysist divided{
+      dcp,
+      options,
+      with_local_bounds(dcp, {{"t3", {"[i+1]"}}}, options.path_sensitive)};
+    REQUIRE(divided.tb("t3") == floor_div(n + c(1), mp_integer{2}));
+  }
+  // the largest decrement is preferred if requested
+  local_bound_optionst large;
+  large.prefer_large_decrements = true;
+  REQUIRE(
+    local_bound_set_to_string(
+      dcp, find_local_bounds(dcp, large)[transition(dcp, "t3")]) == "{[i+1]}");
+}
+
+TEST_CASE("Joint bounds of transitions", "[core][bound-analysis]")
+{
+  // A loop with three paths that all decrement x (as large-block encoding
+  // produces for if-then-else in a loop body). Each path alone is bounded
+  // by [n]; jointly they are executed at most [n] times, and so is the
+  // increment of y on two of them.
+  const dcpt dcp = parse_test_dcp(R"(
+var x y z
+const n m
+entry lb
+exit le
+t0: lb -> l1 { x' <= n, y' <= 0 }
+t0b: lb -> l1 { x' <= m, y' <= 0 }
+t1: l1 -> l1 { x' <= x - 1, y' <= y + 1 }
+t2: l1 -> l1 { x' <= x - 1, y' <= y + 1 }
+t3: l1 -> l1 { x' <= x - 1, y' <= y }
+t4: l1 -> l2 { z' <= y }
+t5: l2 -> l2 { z' <= z - 1 }
+t6: l2 -> le { }
+)");
+  const bound_exprt n = s("n");
+  const bound_exprt m = s("m");
+  for(auto options : {def27, def31})
+  {
+    bound_algorithmt separate{dcp, find_local_bounds(dcp, {}), options};
+    REQUIRE(
+      separate.joint_bound(
+        {transition(dcp, "t1"),
+         transition(dcp, "t2"),
+         transition(dcp, "t3")}) == c(3) * n + c(3) * m);
+    options.joint_bounds = true;
+    bound_algorithmt joint{dcp, find_local_bounds(dcp, {}), options};
+    // the two entry transitions leave lb, which is visited once
+    const bound_exprt x = max(n, m);
+    REQUIRE(
+      joint.joint_bound(
+        {transition(dcp, "t1"),
+         transition(dcp, "t2"),
+         transition(dcp, "t3")}) == x);
+    REQUIRE(joint.transition_bound(transition(dcp, "t5")) == x);
+    check_transition_bound(
+      dcp,
+      transition(dcp, "t5"),
+      joint.transition_bound(transition(dcp, "t5")),
+      true);
+  }
 }
 
 TEST_CASE("D15 D16 symbolic increments", "[core][bound-analysis]")
