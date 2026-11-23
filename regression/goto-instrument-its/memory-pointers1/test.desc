@@ -1,0 +1,13 @@
+CORE
+main.c
+--its-function f --export-its-koat main.koat --show-its
+^EXIT=0$
+^SIGNAL=0$
+^    assumes valid pointer: p and end point into the same object \(comparison\) at .*main.c:3$
+^  h\d+\(p,end,p_entry,end_entry\) -> h\d+\(p \+ 1,end,p_entry,end_entry\) :\|: p >= 0 && p - end <= -1 && end >= 0 && p_entry >= 0 && end_entry >= 0$
+^  loops: 1 \(1 exact\)$
+--
+^warning: ignoring
+--
+Pointers are ITS variables holding addresses, so comparing and incrementing
+them is exact.

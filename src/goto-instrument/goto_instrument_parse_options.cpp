@@ -993,10 +993,16 @@ int goto_instrument_parse_optionst::show_its()
     options.max_paths = std::max<std::size_t>(
       1, unsafe_string2size_t(cmdline.get_value("its-max-paths")));
   options.slice = !cmdline.isset("its-no-slice");
+  options.track_memory = !cmdline.isset("its-no-memory");
+  options.assume_no_alias = cmdline.isset("its-assume-no-alias");
   const std::size_t inline_limit =
     cmdline.isset("its-inline-limit")
       ? unsafe_string2size_t(cmdline.get_value("its-inline-limit"))
       : 64;
+
+  // the write summaries of all functions, computed once; inlining does not
+  // change what a function writes
+  const its_translation_contextt context{goto_model};
 
   for(const auto &function : functions)
   {
@@ -1007,7 +1013,8 @@ int goto_instrument_parse_optionst::show_its()
     std::optional<itst> its;
     try
     {
-      its = goto_to_its(goto_model, function, options, ui_message_handler);
+      its =
+        goto_to_its(goto_model, function, options, context, ui_message_handler);
     }
     catch(const analysis_exceptiont &e)
     {
@@ -2141,6 +2148,9 @@ void goto_instrument_parse_optionst::help()
     " {y--its-max-paths} {un} \t paths per location before join points"
     " become locations (default: 256)\n"
     " {y--its-no-slice} \t keep variables that do not affect any guard\n"
+    " {y--its-no-memory} \t do not track pointers and memory locations\n"
+    " {y--its-assume-no-alias} \t assume that pointers of distinct origin"
+    " do not alias (recorded as an assumption)\n"
     "\n"
     "Memory model instrumentations:\n"
     HELP_WMM_FULL

@@ -154,7 +154,29 @@ void f(int *p, int n)
 }
 int main() { return 0; }
 )";
-  const itst its = translate(code, "f");
+  SECTION("with memory tracking")
+  {
+    const itst its = translate(code, "f");
+    const std::string s = print(its);
+    INFO(s);
+    REQUIRE(its.check_well_formed().empty());
+    // *p is a variable; the call to ext, which has no body, may modify it
+    REQUIRE(contains(s, "\n  *p (f::p) range [-2147483648, 2147483647]\n"));
+    REQUIRE(contains(s, ": call (loss), call to ext (no body) may modify *p"));
+    // the pointer is an address, so the comparison with NULL is exact
+    REQUIRE(!contains(s, "dropped condition: pointer"));
+    REQUIRE(contains(s, "guard: p >= 1 && "));
+    // q points to k only, so the write through q updates *q and k
+    REQUIRE(contains(
+      s, "dropped condition: memory write, assignment to *q may modify k"));
+    REQUIRE(contains(s, ": array (loss), a[(signed long int)(i % 10)] at"));
+    REQUIRE(contains(s, "dropped condition: float, d > 1.0"));
+    REQUIRE(its.statistics().exact_loops == 0);
+  }
+
+  goto_to_its_optionst options;
+  options.track_memory = false;
+  const itst its = translate(code, "f", options);
   const std::string s = print(its);
   INFO(s);
   REQUIRE(its.check_well_formed().empty());
@@ -357,6 +379,258 @@ int main() { return 0; }
   REQUIRE(contains(print(not_inlined), ": call (loss), return value of dec"));
 }
 
+/// \return the exactness of the loops of \p its: the number of loops
+///   without control losses, and whether all loops are exact
+static std::size_t control_exact_loops(const itst &its)
+{
+  return its.statistics().control_exact_loops;
+}
+
+static const char *struct_s = R"(
+struct S { unsigned i; unsigned n; short c; struct S *next; char *buf; };
+)";
+
+TEST_CASE(
+  "ITS translation tracks members reached through pointers",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const std::string code = std::string{struct_s} + R"(
+void f(struct S *s)
+{
+  while(s->i < s->n)
+    s->i++;
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  REQUIRE(its.statistics().exact_loops == 1);
+  REQUIRE(contains(s, "\n  s->i (f::s) range [0, 4294967295]\n"));
+  REQUIRE(contains(s, "\n  s->n#entry (entry value of s->n)"));
+  REQUIRE(contains(s, " s->n - s->i >= 1 "));
+  REQUIRE(contains(s, "update: s->i := s->i + 1\n"));
+  // the validity of s is an assumption, which CBMC can check
+  REQUIRE(contains(s, "assumes valid pointer: s is valid (read of s->n)"));
+  REQUIRE(its.statistics().exact_loops_with_optimistic_assumptions == 0);
+}
+
+TEST_CASE(
+  "ITS translation invalidates locations that writes may modify",
+  "[core][bound-analysis][its][its-memory]")
+{
+  // t may point to the same object as s
+  const std::string code = std::string{struct_s} + R"(
+void f(struct S *s, struct S *t, unsigned *p)
+{
+  while(s->i < s->n)
+  {
+    s->i++;
+    t->c = 0;
+    s->c = 1;
+  }
+  while(s->i < s->n)
+  {
+    s->i++;
+    *p = 0;
+  }
+  while(s->i < s->n)
+  {
+    s->i++;
+    t->n = 0;
+  }
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  // the first loop writes members of the same object or of a possibly
+  // aliasing one, at other offsets or of other types: without assumptions,
+  // t->c may still overlap s->n
+  REQUIRE(contains(
+    s, "control loss: memory write, assignment to t->c may modify s->n"));
+  REQUIRE(!contains(s, "assignment to s->c may modify s->n"));
+  // p may point to s->n
+  REQUIRE(contains(
+    s, "control loss: memory write, assignment to *p may modify s->n"));
+  REQUIRE(contains(
+    s, "control loss: memory write, assignment to t->n may modify s->n"));
+  REQUIRE(control_exact_loops(its) == 0);
+
+  SECTION("under the no-alias assumption")
+  {
+    goto_to_its_optionst options;
+    options.assume_no_alias = true;
+    const itst no_alias = translate(code, "f", options);
+    const std::string t = print(no_alias);
+    INFO(t);
+    REQUIRE(no_alias.check_well_formed().empty());
+    REQUIRE(
+      contains(t, "assumes no alias: assignment to t->n does not modify s->n"));
+    REQUIRE(control_exact_loops(no_alias) == 3);
+  }
+}
+
+TEST_CASE(
+  "ITS translation tracks local structures and arrays",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const std::string code = std::string{struct_s} + R"(
+void ext(struct S *);
+void f(unsigned k, struct S *s)
+{
+  struct S loc;
+  unsigned a[4];
+  loc.n = k;
+  a[2] = k;
+  while(loc.n > 0)
+  {
+    loc.n--;
+    s->n = 0;
+    *s->buf = 0;
+  }
+  while(a[2] > 0)
+  {
+    a[2]--;
+    a[1] = 0;
+  }
+  while(loc.n < k)
+  {
+    loc.n++;
+    ext(&loc);
+  }
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  // loc's address is taken, but it is passed to ext only in the last loop
+  // (a flow-insensitive analysis lets it escape everywhere, though): the
+  // writes through pointers from s may modify it
+  REQUIRE(contains(s, "\n  loc.n (f::1::loc) range [0, 4294967295]\n"));
+  REQUIRE(contains(s, "\n  a[2l] (f::1::a) range [0, 4294967295]\n"));
+  // a[1] is another element; the array's address is never taken
+  REQUIRE(!contains(s, "may modify a[2l]"));
+  REQUIRE(contains(s, "call to ext (no body) may modify loc.n"));
+  REQUIRE(control_exact_loops(its) == 1);
+}
+
+TEST_CASE(
+  "ITS translation uses write summaries of callees",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const std::string code = std::string{struct_s} + R"(
+#include <string.h>
+void touch(struct S *p) { p->c = 0; }
+void reset(struct S *p) { p->n = 0; }
+void f(struct S *s, const char *str)
+{
+  unsigned len = 0;
+  while(s->i < s->n)
+  {
+    s->i++;
+    touch(s);
+    len += strlen(str);
+  }
+  while(s->i < s->n)
+  {
+    s->i++;
+    reset(s);
+  }
+}
+int main() { return 0; }
+)";
+  // no inlining
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  REQUIRE(!contains(s, "call to touch may modify s->n"));
+  REQUIRE(!contains(s, "call to strlen may modify"));
+  REQUIRE(contains(s, "control loss: call, call to reset may modify s->n"));
+  REQUIRE(control_exact_loops(its) == 1);
+}
+
+TEST_CASE(
+  "ITS translation treats pointers as addresses",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const std::string code = std::string{struct_s} + R"(
+long f(char *p, char *end, int *q, struct S *l)
+{
+  int a[10];
+  int *r = a;
+  while(p < end)
+    p++;
+  while(r < &a[10])
+    r++;
+  long d = (end - p) + (r - q);
+  while(l != 0)
+    l = l->next;
+  return d;
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  REQUIRE(contains(s, "guard: p >= 0 && p - end <= -1"));
+  REQUIRE(contains(s, "update: p := p + 1\n"));
+  // elements of int are 4 bytes; &a is a ghost variable
+  REQUIRE(contains(s, "update: r := r + 4\n"));
+  REQUIRE(contains(s, "r - &a <= 39"));
+  REQUIRE(
+    contains(s, "assumes valid pointer: p and end point into the same object"));
+  // walking a list loses the next pointer of the new element
+  REQUIRE(contains(s, "control loss: pointer, l->next after a change of l"));
+  REQUIRE(control_exact_loops(its) == 2);
+}
+
+TEST_CASE(
+  "ITS translation does not let errno writes invalidate locations",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const std::string code = std::string{struct_s} + R"(
+#include <errno.h>
+#include <stdlib.h>
+void f(struct S *s, const char *str)
+{
+  while(s->i < s->n)
+  {
+    s->i++;
+    errno = 0;
+    long v = strtol(str, 0, 10);
+    if(errno != 0)
+      break;
+  }
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  // all accesses to errno are one variable; strtol sets it, which is an
+  // output of the library, not a loss
+  REQUIRE(!contains(s, "may modify s->n"));
+  REQUIRE(!contains(s, "dropped condition"));
+  REQUIRE(its.statistics().exact_loops == 1);
+
+  goto_to_its_optionst options;
+  options.slice = false;
+  const std::string unsliced = print(translate(code, "f", options));
+  INFO(unsliced);
+  REQUIRE(
+    contains(unsliced, "\n  errno (errno) range [-2147483648, 2147483647]\n"));
+  REQUIRE(contains(unsliced, ": external, call to strtol may modify errno"));
+}
+
 TEST_CASE(
   "ITS translation checks conversions to enumerations",
   "[core][bound-analysis][its]")
@@ -378,5 +652,29 @@ int main() { return 0; }
   INFO(s);
   REQUIRE(contains(s, "\n  e (f::1::e) range [0, 4294967295]\n"));
   REQUIRE(contains(s, "assumes x >= 0 (conversion in (enum E)x (unsigned 32"));
+  REQUIRE(its.statistics().exact_loops == 1);
+}
+
+TEST_CASE(
+  "ITS translation tracks bit-fields",
+  "[core][bound-analysis][its][its-memory]")
+{
+  const char *code = R"(
+struct T { unsigned bf : 3; };
+void f(struct T *t, unsigned x)
+{
+  t->bf = x;
+  while(t->bf > 0)
+    t->bf--;
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  REQUIRE(contains(s, "\n  t->bf (f::t) range [0, 7]\n"));
+  // the assignment truncates to 3 bits
+  REQUIRE(contains(s, "assumes x <= 7 (conversion in "));
   REQUIRE(its.statistics().exact_loops == 1);
 }

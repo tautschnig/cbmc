@@ -93,7 +93,8 @@ Author: Daniel Kroening, kroening@kroening.com
   OPT_TIMESTAMP \
   "(show-natural-loops)(show-lexical-loops)(accelerate)(havoc-loops)" \
   "(show-its)(export-its-ari):(export-its-koat):(its-function):" \
-  "(its-inline-limit):(its-max-paths):(its-no-slice)" \
+  "(its-inline-limit):(its-max-paths):(its-no-slice)(its-no-memory)" \
+  "(its-assume-no-alias)" \
   "(verbosity):(version)(xml-ui)(json-ui)" \
   "(accelerate)(constant-propagator)" \
   "(k-induction):(step-case)(base-case)" \

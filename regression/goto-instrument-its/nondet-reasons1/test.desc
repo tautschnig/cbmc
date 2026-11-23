@@ -4,11 +4,12 @@ main.c
 ^EXIT=0$
 ^SIGNAL=0$
 ^  tmp\d+: array \(loss\), a\[\(signed long( long)? int\)\(i % 10\)\] at .*main.c:8$
-^    dropped condition: pointer, \*p at .*main.c:9$
+^    dropped condition: pointer, p\[\(signed long( long)? int\)\(i % 4\)\] at .*main.c:9$
 ^    assumes .* \(signed overflow in i \+ a\[.*main.c:8\)$
 ^  loops: 1 \(0 exact\)$
 --
 ^warning: ignoring
 --
-Values read from arrays and through pointers become temporaries with a
-recorded reason; arithmetic yields no-overflow side conditions.
+Values read from arrays and through pointers at non-constant offsets become
+temporaries with a recorded reason; arithmetic yields no-overflow side
+conditions.

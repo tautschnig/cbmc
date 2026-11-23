@@ -22,6 +22,7 @@ Author: Michael Tautschnig
 #include <util/message.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
@@ -79,9 +80,17 @@ struct path_statet
 {
   targett pc;
   /// Current value of each variable that was changed on the path, as a
-  /// polynomial over the pre-state
-  std::map<its_vart, its_polynomialt> values;
-  its_conjunctiont guard;
+  /// polynomial over the pre-state; mutable, as reading a variable that
+  /// became unknown (see havocked) creates its temporary
+  mutable std::map<its_vart, its_polynomialt> values;
+  /// The variables that became unknown on the path, with the reason; a
+  /// temporary for the new value is created when the variable is read, or
+  /// at the end of the path
+  mutable std::map<its_vart, its_reasont> havocked;
+  mutable its_conjunctiont guard;
+  /// Assumptions made on the path; mutable, as evaluating an expression
+  /// may add one
+  mutable std::set<its_assumptiont> assumptions;
   std::vector<its_side_conditiont> side_conditions;
   std::vector<its_reasont> dropped;
   std::vector<unsigned> path;
@@ -138,6 +147,36 @@ struct case_limit_exceededt
 {
 };
 
+/// What a tracked variable (a GOTO symbol or a memory location) stands
+/// for.
+struct tracked_infot
+{
+  /// The symbol, or the normalised lvalue of the location
+  exprt lvalue;
+  /// The decomposition of lvalue
+  its_lvalue_patht path;
+  /// The tracked locations whose access path goes through this variable
+  /// as the pointer to their root object
+  std::vector<its_vart> dependents;
+};
+
+/// The writes of one instruction: the tracked variables they may modify.
+struct instruction_effectst
+{
+  struct modificationt
+  {
+    its_vart variable;
+    /// What may modify the variable
+    std::string description;
+    /// Whether the new value is an output of the environment (errno set by
+    /// a library function) rather than a precision loss
+    bool environment;
+  };
+  std::vector<modificationt> modified;
+  /// NO_ALIAS assumptions that exclude further variables
+  std::vector<its_assumptiont> assumptions;
+};
+
 class goto_to_its_convertert
 {
 public:
@@ -145,14 +184,35 @@ public:
     const goto_modelt &goto_model,
     const irep_idt &function,
     const goto_to_its_optionst &options,
+    const its_translation_contextt &context,
     message_handlert &message_handler)
     : goto_model(goto_model),
       ns(goto_model.symbol_table),
       function(function),
       options(options),
+      context(context),
       log(message_handler),
-      body(get_body(goto_model, function))
+      body(get_body(goto_model, function)),
+      points_to(
+        body,
+        goto_model.goto_functions.function_map.at(function)
+          .parameter_identifiers,
+        goto_model.goto_functions,
+        ns,
+        context.facts,
+        options.assume_no_alias)
   {
+    if(options.assume_no_alias)
+    {
+      sound_points_to = std::make_unique<its_points_tot>(
+        body,
+        goto_model.goto_functions.function_map.at(function)
+          .parameter_identifiers,
+        goto_model.goto_functions,
+        ns,
+        context.facts,
+        false);
+    }
   }
 
   itst operator()();
@@ -162,15 +222,35 @@ private:
   const namespacet ns;
   const irep_idt function;
   const goto_to_its_optionst &options;
+  const its_translation_contextt &context;
   messaget log;
   const goto_programt &body;
+  /// The points-to analysis of the function, with the NO_ALIAS assumption
+  /// if requested
+  const its_points_tot points_to;
+  /// Without the NO_ALIAS assumption, if points_to makes it
+  std::unique_ptr<its_points_tot> sound_points_to;
 
   itst its;
   /// ITS variable of each tracked GOTO symbol
   std::map<irep_idt, its_vart> tracked;
-  /// Tracked variables that a write through a pointer or a call may modify
-  std::vector<its_vart> indirectly_modifiable;
-  /// Tracked parameters and variables with static lifetime
+  /// ITS variable of each tracked memory location (normalised lvalue)
+  std::map<exprt, its_vart> tracked_locations;
+  /// Tracked locations rooted at (a member or element of) a variable
+  std::map<irep_idt, std::vector<its_vart>> locations_of_symbol;
+  /// The variable for the errno object, if it is accessed
+  std::optional<its_vart> errno_variable;
+  /// What each tracked variable stands for
+  std::map<its_vart, tracked_infot> tracked_infos;
+  /// Ghost variables holding the address of a variable, a string literal or
+  /// a function
+  std::map<exprt, its_vart> address_ghosts;
+  /// The writes of each instruction, by location number
+  std::map<unsigned, instruction_effectst> effects_cache;
+  /// Names of ITS variables in use
+  std::set<std::string> used_names;
+  /// Tracked parameters, variables with static lifetime, and locations
+  /// reached from them
   std::vector<its_vart> inputs;
 
   std::map<targett, std::vector<targett>, target_lesst> successors;
@@ -189,9 +269,52 @@ private:
   void compute_cfg();
   void check_reducible_and_find_loops();
   void collect_variables();
+  void collect_locations();
+  std::string unique_name(const std::string &base);
+
   bool is_tracked_type(const typet &type) const;
   its_intervalt type_range(const typet &type) const;
   bool is_tracked_symbol(const symbolt &symbol) const;
+  /// Whether the normalised lvalue \p lvalue can be a tracked location,
+  /// given the locations tracked so far; sets \p path and \p base
+  bool is_trackable_location(
+    const exprt &lvalue,
+    its_lvalue_patht &path,
+    std::optional<its_vart> &base) const;
+  /// Whether the location \p lvalue is reached from a parameter or a
+  /// variable of static lifetime
+  bool is_input_location(const exprt &lvalue) const;
+
+  // memory
+  /// \return the tracked variable for \p lvalue (normalised), if any
+  std::optional<its_vart> tracked_variable(const exprt &lvalue) const;
+  const instruction_effectst &effects(targett instruction);
+  /// Sets the value of \p v on the path, and makes the locations that
+  /// depend on v unknown.
+  void set_value(
+    path_statet &state,
+    its_vart v,
+    const its_polynomialt &value,
+    bool dependents = true);
+  /// Makes \p v (and the locations that depend on it) unknown on the
+  /// path, with a temporary of reason \p reason created on demand.
+  void havoc(path_statet &state, its_vart v, its_reasont reason) const;
+  void havoc_dependents(path_statet &state, its_vart v) const;
+  /// Makes the variables that the writes of the current instruction may
+  /// modify unknown, except \p except.
+  void apply_effects(
+    path_statet &state,
+    its_reasont::kindt kind,
+    std::optional<its_vart> except);
+  /// Creates the temporary of a variable that became unknown.
+  void materialise(const path_statet &state, its_vart v);
+  void add_assumption(
+    const path_statet &state,
+    its_assumptiont::kindt kind,
+    const std::string &description,
+    std::set<its_vart> variables) const;
+  its_vart address_ghost(const exprt &object);
+  std::optional<mp_integer> element_size(const typet &pointer_type) const;
 
   // path enumeration
   void add_cut_point(targett t, its_location_infot::kindt kind);
@@ -215,10 +338,6 @@ private:
     path_statet state,
     std::vector<path_statet> &dest);
   void execute_call(path_statet state, std::vector<path_statet> &dest);
-  void havoc_indirect(
-    path_statet &state,
-    its_reasont::kindt kind,
-    const std::string &description);
   void branch(
     path_statet state,
     const exprt &condition,
@@ -246,6 +365,9 @@ private:
     its_conjunctiont &constraints);
   value_casest value(const exprt &expr, const path_statet &state);
   value_casest memory_read(const exprt &expr, const path_statet &state);
+  value_casest value_address(const exprt &object, const path_statet &state);
+  value_casest
+  value_pointer_arithmetic(const exprt &expr, const path_statet &state);
   value_casest value_arithmetic(const exprt &expr, const path_statet &state);
   value_casest value_typecast(const exprt &expr, const path_statet &state);
   value_casest value_division(const exprt &expr, const path_statet &state);
@@ -285,8 +407,10 @@ private:
     return [this](its_vart v) { return its.range(v); };
   }
 
-  its_polynomialt current_value(its_vart v, const path_statet &state) const
+  its_polynomialt current_value(its_vart v, const path_statet &state)
   {
+    if(state.havocked.count(v) != 0)
+      materialise(state, v);
     auto it = state.values.find(v);
     if(it == state.values.end())
       return its_polynomialt::variable(v);
@@ -424,6 +548,8 @@ bool goto_to_its_convertert::is_tracked_type(const typet &type) const
            underlying.id() == ID_c_bool || underlying.id() == ID_c_enum_tag ||
            underlying.id() == ID_c_enum;
   }
+  if(id == ID_pointer)
+    return options.track_memory;
   return id == ID_signedbv || id == ID_unsignedbv || id == ID_c_bool ||
          id == ID_bool || id == ID_c_enum || id == ID_c_enum_tag ||
          id == ID_integer || id == ID_natural;
@@ -450,6 +576,12 @@ its_intervalt goto_to_its_convertert::type_range(const typet &type) const
     return type_range(ns.follow_tag(to_c_enum_tag_type(type)));
   if(id == ID_natural)
     return its_intervalt{mp_integer{0}, {}};
+  if(id == ID_pointer)
+  {
+    // addresses in a flat address space
+    const std::size_t width = to_pointer_type(type).get_width();
+    return its_intervalt{mp_integer{0}, power(2, width) - 1};
+  }
   if(id == ID_c_bit_field)
   {
     const auto &bit_field = to_c_bit_field_type(type);
@@ -474,28 +606,6 @@ bool goto_to_its_convertert::is_tracked_symbol(const symbolt &symbol) const
   return true;
 }
 
-/// Adds the root symbol of the object of every address-of in \p expr.
-void collect_address_taken(const exprt &expr, std::set<irep_idt> &dest)
-{
-  expr.visit_pre(
-    [&dest](const exprt &e)
-    {
-      if(e.id() != ID_address_of)
-        return;
-      const exprt *object = &to_address_of_expr(e).object();
-      while((object->id() == ID_member || object->id() == ID_index ||
-             object->id() == ID_typecast ||
-             object->id() == ID_byte_extract_little_endian ||
-             object->id() == ID_byte_extract_big_endian) &&
-            !object->operands().empty())
-      {
-        object = &object->operands().front();
-      }
-      if(object->id() == ID_symbol)
-        dest.insert(to_symbol_expr(*object).get_identifier());
-    });
-}
-
 /// Calls \p f on every expression of \p instruction.
 void visit_instruction(
   const goto_programt::instructiont &instruction,
@@ -509,18 +619,29 @@ void visit_instruction(
     instruction.apply(f);
 }
 
+/// \return the number of dereferences in \p expr
+std::size_t dereferences(const exprt &expr)
+{
+  std::size_t n = 0;
+  expr.visit_pre(
+    [&n](const exprt &e)
+    {
+      if(e.id() == ID_dereference)
+        ++n;
+    });
+  return n;
+}
+
+std::string goto_to_its_convertert::unique_name(const std::string &base)
+{
+  std::string candidate = base;
+  for(std::size_t i = 2; !used_names.insert(candidate).second; ++i)
+    candidate = base + "_" + std::to_string(i);
+  return candidate;
+}
+
 void goto_to_its_convertert::collect_variables()
 {
-  std::set<irep_idt> address_taken;
-  for(const auto &f : goto_model.goto_functions.function_map)
-    for(const auto &instruction : f.second.body.instructions)
-      visit_instruction(
-        instruction,
-        [&address_taken](const exprt &e)
-        { collect_address_taken(e, address_taken); });
-  for(const auto &entry : goto_model.symbol_table.symbols)
-    collect_address_taken(entry.second.value, address_taken);
-
   // tracked symbols in order of first occurrence, parameters first
   std::vector<irep_idt> order;
   std::set<irep_idt> seen;
@@ -551,15 +672,6 @@ void goto_to_its_convertert::collect_variables()
           });
       });
 
-  std::set<std::string> used_names;
-  auto unique_name = [&used_names](const std::string &base)
-  {
-    std::string candidate = base;
-    for(std::size_t i = 2; !used_names.insert(candidate).second; ++i)
-      candidate = base + "_" + std::to_string(i);
-    return candidate;
-  };
-
   for(const auto &identifier : order)
   {
     const symbolt &symbol = ns.lookup(identifier);
@@ -571,12 +683,15 @@ void goto_to_its_convertert::collect_variables()
     info.range = type_range(symbol.type);
     const its_vart v = its.add_variable(info);
     tracked.emplace(identifier, v);
-    const bool is_input = symbol.is_parameter || symbol.is_static_lifetime;
-    if(is_input)
+    tracked_infot &tracked_info = tracked_infos[v];
+    tracked_info.lvalue = symbol.symbol_expr();
+    tracked_info.path = *its_decompose_lvalue(tracked_info.lvalue, ns);
+    if(symbol.is_parameter || symbol.is_static_lifetime)
       inputs.push_back(v);
-    if(symbol.is_static_lifetime || address_taken.count(identifier) != 0)
-      indirectly_modifiable.push_back(v);
   }
+
+  if(options.track_memory)
+    collect_locations();
 
   if(options.entry_values)
   {
@@ -588,6 +703,197 @@ void goto_to_its_convertert::collect_variables()
       info.entry_value_of = v;
       its.add_variable(info);
     }
+  }
+}
+
+std::optional<its_vart>
+goto_to_its_convertert::tracked_variable(const exprt &lvalue) const
+{
+  if(lvalue.id() == ID_symbol)
+  {
+    auto it = tracked.find(to_symbol_expr(lvalue).get_identifier());
+    if(it != tracked.end())
+      return it->second;
+    return {};
+  }
+  auto it = tracked_locations.find(lvalue);
+  if(it != tracked_locations.end())
+    return it->second;
+  return {};
+}
+
+bool goto_to_its_convertert::is_trackable_location(
+  const exprt &lvalue,
+  its_lvalue_patht &path,
+  std::optional<its_vart> &base) const
+{
+  if(!is_tracked_type(lvalue.type()))
+    return false;
+  bool is_volatile = false;
+  lvalue.visit_pre(
+    [&is_volatile](const exprt &e)
+    {
+      if(e.type().get_bool(ID_C_volatile))
+        is_volatile = true;
+    });
+  if(is_volatile || dereferences(lvalue) > options.max_dereferences)
+    return false;
+  const auto decomposed = its_decompose_lvalue(lvalue, ns);
+  if(!decomposed.has_value())
+    return false;
+  for(const auto &step : decomposed->steps)
+  {
+    if(step.index.is_nil())
+    {
+      if(
+        step.aggregate_type.id() == ID_union ||
+        step.aggregate_type.id() == ID_union_tag)
+      {
+        return false;
+      }
+    }
+    else if(!step.index.is_constant())
+      return false;
+  }
+  if(decomposed->through_pointer)
+  {
+    // the pointer must be tracked, with a constant offset
+    const auto pointer = its_pointer_base(decomposed->root, ns);
+    if(!pointer.second.has_value())
+      return false;
+    base = tracked_variable(pointer.first);
+    if(!base.has_value())
+      return false;
+  }
+  else
+  {
+    const irep_idt &identifier =
+      to_symbol_expr(decomposed->root).get_identifier();
+    const symbolt *symbol = nullptr;
+    if(
+      decomposed->steps.empty() || ns.lookup(identifier, symbol) ||
+      symbol->is_type || symbol->type.id() == ID_code ||
+      id2string(identifier).rfind(CPROVER_PREFIX, 0) == 0)
+    {
+      return false;
+    }
+    base.reset();
+  }
+  path = *decomposed;
+  return true;
+}
+
+bool goto_to_its_convertert::is_input_location(const exprt &lvalue) const
+{
+  exprt e = lvalue;
+  // follow the access path down to its innermost variable
+  for(std::size_t i = 0; i <= options.max_dereferences + 1; ++i)
+  {
+    const auto path = its_decompose_lvalue(e, ns);
+    if(!path.has_value())
+      return false;
+    if(!path->through_pointer)
+    {
+      const symbolt *symbol = nullptr;
+      return !ns.lookup(to_symbol_expr(path->root).get_identifier(), symbol) &&
+             (symbol->is_parameter || symbol->is_static_lifetime);
+    }
+    e = its_pointer_base(path->root, ns).first;
+  }
+  return false;
+}
+
+void goto_to_its_convertert::collect_locations()
+{
+  // candidate locations, in order of first occurrence
+  std::vector<exprt> candidates;
+  std::set<exprt> seen;
+  for(const auto &instruction : body.instructions)
+  {
+    visit_instruction(
+      instruction,
+      [&](const exprt &e)
+      {
+        e.visit_pre(
+          [&](const exprt &sub)
+          {
+            if(
+              (sub.id() == ID_member || sub.id() == ID_index ||
+               sub.id() == ID_dereference) &&
+              is_tracked_type(sub.type()))
+            {
+              exprt normalised = its_normalise_lvalue(sub, ns);
+              if(seen.insert(normalised).second)
+                candidates.push_back(std::move(normalised));
+            }
+          });
+      });
+  }
+  // pointers to the root object before the locations reached through them
+  std::stable_sort(
+    candidates.begin(),
+    candidates.end(),
+    [](const exprt &a, const exprt &b)
+    { return dereferences(a) < dereferences(b); });
+
+  for(const auto &lvalue : candidates)
+  {
+    its_lvalue_patht path;
+    std::optional<its_vart> base;
+    if(!is_trackable_location(lvalue, path, base))
+      continue;
+    // every pointer returned by __errno_location points to the same object,
+    // so all of them access one variable, which does not change when the
+    // pointer does
+    if(
+      path.through_pointer && path.steps.empty() &&
+      its_pointer_base(path.root, ns).second == mp_integer{0} &&
+      points_to.roots(path.root) ==
+        its_rootst{
+          its_object_roott{its_object_roott::kindt::ERRNO, irep_idt{}, 0}})
+    {
+      if(!errno_variable.has_value())
+      {
+        its_variable_infot info;
+        info.kind = its_variable_infot::kindt::PROGRAM;
+        info.name = unique_name("errno");
+        info.origin = "errno";
+        info.range = type_range(lvalue.type());
+        errno_variable = its.add_variable(info);
+        tracked_infot &tracked_info = tracked_infos[*errno_variable];
+        tracked_info.lvalue = lvalue;
+        tracked_info.path = path;
+        inputs.push_back(*errno_variable);
+      }
+      if(its.range(*errno_variable) == type_range(lvalue.type()))
+      {
+        tracked_locations.emplace(lvalue, *errno_variable);
+        continue;
+      }
+    }
+    its_variable_infot info;
+    info.kind = its_variable_infot::kindt::PROGRAM;
+    info.name = unique_name(describe(ns, function, lvalue));
+    exprt root = lvalue;
+    while(root.id() != ID_symbol)
+    {
+      const auto p = its_decompose_lvalue(root, ns);
+      root = p->through_pointer ? its_pointer_base(p->root, ns).first : p->root;
+    }
+    info.origin = to_symbol_expr(root).get_identifier();
+    info.range = type_range(lvalue.type());
+    const its_vart v = its.add_variable(info);
+    tracked_locations.emplace(lvalue, v);
+    tracked_infot &tracked_info = tracked_infos[v];
+    tracked_info.lvalue = lvalue;
+    tracked_info.path = path;
+    if(base.has_value())
+      tracked_infos.at(*base).dependents.push_back(v);
+    else
+      locations_of_symbol[to_symbol_expr(path.root).get_identifier()].push_back(
+        v);
+    if(is_input_location(lvalue))
+      inputs.push_back(v);
   }
 }
 
@@ -664,7 +970,8 @@ void goto_to_its_convertert::check_range(
   const path_statet &state) const
 {
   // enumerations and bit-fields are checked against the range of their
-  // bit-vector representation
+  // bit-vector representation; pointers are not checked (pointer
+  // arithmetic stays in the object, see VALID_POINTER)
   const typet &bv_type =
     type.id() == ID_c_enum_tag ? ns.follow_tag(to_c_enum_tag_type(type)) : type;
   if(
@@ -735,6 +1042,418 @@ value_casest combine(
   return result;
 }
 
+void goto_to_its_convertert::materialise(const path_statet &state, its_vart v)
+{
+  auto it = state.havocked.find(v);
+  if(it == state.havocked.end())
+    return;
+  its_reasont reason = std::move(it->second);
+  state.havocked.erase(it);
+  const its_intervalt range = its.range(v);
+  const its_vart t = its.add_temporary(std::move(reason), range);
+  const its_polynomialt pt = its_polynomialt::variable(t);
+  // as in fresh_variable
+  if(range.lower && *range.lower == 0)
+  {
+    state.guard.add(its_constraintt::ge(pt, its_polynomialt::constant(0)));
+    if(range.upper && *range.upper == 1)
+      state.guard.add(its_constraintt::le(pt, its_polynomialt::constant(1)));
+  }
+  state.values[v] = pt;
+}
+
+void goto_to_its_convertert::set_value(
+  path_statet &state,
+  its_vart v,
+  const its_polynomialt &value,
+  bool dependents)
+{
+  state.havocked.erase(v);
+  state.values[v] = value;
+  if(dependents)
+    havoc_dependents(state, v);
+}
+
+void goto_to_its_convertert::havoc(
+  path_statet &state,
+  its_vart v,
+  its_reasont reason) const
+{
+  state.values.erase(v);
+  state.havocked[v] = std::move(reason);
+  havoc_dependents(state, v);
+}
+
+void goto_to_its_convertert::havoc_dependents(path_statet &state, its_vart v)
+  const
+{
+  auto it = tracked_infos.find(v);
+  if(it == tracked_infos.end())
+    return;
+  for(const auto d : it->second.dependents)
+  {
+    // the location is now reached through another pointer value
+    havoc(
+      state,
+      d,
+      make_reason(
+        its_reasont::kindt::POINTER,
+        its.variable_name(d) + " after a change of " + its.variable_name(v),
+        state));
+  }
+}
+
+void goto_to_its_convertert::add_assumption(
+  const path_statet &state,
+  its_assumptiont::kindt kind,
+  const std::string &description,
+  std::set<its_vart> variables) const
+{
+  if(variables.empty())
+    return;
+  its_assumptiont assumption;
+  assumption.kind = kind;
+  assumption.description = description;
+  assumption.source_location = state.pc->source_location();
+  assumption.goto_location_number = state.pc->location_number;
+  assumption.variables = std::move(variables);
+  state.assumptions.insert(std::move(assumption));
+}
+
+const instruction_effectst &goto_to_its_convertert::effects(targett instruction)
+{
+  auto cached = effects_cache.find(instruction->location_number);
+  if(cached != effects_cache.end())
+    return cached->second;
+  instruction_effectst &result = effects_cache[instruction->location_number];
+  std::vector<its_memory_writet> writes;
+  its_instruction_writes(
+    *instruction,
+    points_to,
+    &context.summaries,
+    goto_model.goto_functions,
+    ns,
+    [&writes](const its_memory_writet &w) { writes.push_back(w); });
+  if(writes.empty())
+    return result;
+  const its_points_tot &sound =
+    sound_points_to != nullptr ? *sound_points_to : points_to;
+  for(const auto &entry : tracked_infos)
+  {
+    const its_vart v = entry.first;
+    const tracked_infot &info = entry.second;
+    std::vector<its_assumptiont> assumptions;
+    bool modified = false;
+    for(const auto &w : writes)
+    {
+      if(!its_may_modify(w, info.lvalue, info.path, sound, ns))
+        continue;
+      std::string what = w.description;
+      if(
+        w.kind == its_memory_writet::kindt::LVALUE &&
+        what.rfind("assignment", 0) == 0)
+      {
+        what += " to " + describe(ns, function, w.lvalue);
+      }
+      std::optional<its_assumptiont::kindt> assumed;
+      if(
+        sound_points_to != nullptr &&
+        !its_may_modify(w, info.lvalue, info.path, points_to, ns))
+      {
+        assumed = its_assumptiont::kindt::NO_ALIAS;
+      }
+      if(!assumed.has_value())
+      {
+        result.modified.push_back({v, std::move(what), w.environment});
+        modified = true;
+        break;
+      }
+      its_assumptiont assumption;
+      assumption.kind = *assumed;
+      assumption.description =
+        what + " does not modify " + its.variable_name(v);
+      assumption.source_location = instruction->source_location();
+      assumption.goto_location_number = instruction->location_number;
+      assumption.variables = {v};
+      assumptions.push_back(std::move(assumption));
+    }
+    if(!modified)
+    {
+      result.assumptions.insert(
+        result.assumptions.end(), assumptions.begin(), assumptions.end());
+    }
+  }
+  return result;
+}
+
+void goto_to_its_convertert::apply_effects(
+  path_statet &state,
+  its_reasont::kindt kind,
+  std::optional<its_vart> except)
+{
+  const instruction_effectst &e = effects(state.pc);
+  for(const auto &entry : e.modified)
+  {
+    if(except.has_value() && entry.variable == *except)
+      continue;
+    havoc(
+      state,
+      entry.variable,
+      make_reason(
+        entry.environment ? its_reasont::kindt::EXTERNAL : kind,
+        entry.description + " may modify " + its.variable_name(entry.variable),
+        state));
+  }
+  state.assumptions.insert(e.assumptions.begin(), e.assumptions.end());
+}
+
+its_vart goto_to_its_convertert::address_ghost(const exprt &object)
+{
+  auto it = address_ghosts.find(object);
+  if(it != address_ghosts.end())
+    return it->second;
+  its_variable_infot info;
+  info.kind = its_variable_infot::kindt::PROGRAM;
+  if(object.id() == ID_symbol)
+  {
+    const irep_idt &identifier = to_symbol_expr(object).get_identifier();
+    const symbolt *symbol = nullptr;
+    info.name = unique_name(
+      "&" + (ns.lookup(identifier, symbol) || symbol->base_name.empty()
+               ? id2string(identifier)
+               : id2string(symbol->base_name)));
+    info.origin = identifier;
+  }
+  else
+    info.name = unique_name("&literal");
+  // objects have non-null addresses
+  info.range =
+    its_intervalt{mp_integer{1}, type_range(pointer_type(empty_typet{})).upper};
+  const its_vart v = its.add_variable(info);
+  address_ghosts.emplace(object, v);
+  return v;
+}
+
+std::optional<mp_integer>
+goto_to_its_convertert::element_size(const typet &pointer_type) const
+{
+  const typet &base = to_pointer_type(pointer_type).base_type();
+  // arithmetic on void pointers is byte-wise (GCC extension)
+  if(base.id() == ID_empty)
+    return mp_integer{1};
+  const auto size = pointer_offset_size(base, ns);
+  if(!size.has_value() || size->get() <= 0)
+    return {};
+  return size->get();
+}
+
+value_casest goto_to_its_convertert::value_address(
+  const exprt &object,
+  const path_statet &state)
+{
+  const auto path = its_decompose_lvalue(object, ns);
+  value_casest result;
+  if(!path.has_value())
+  {
+    // the element of a string literal
+    const exprt *e = &object;
+    mp_integer offset = 0;
+    if(
+      e->id() == ID_index &&
+      to_index_expr(*e).array().id() == ID_string_constant)
+    {
+      const auto index =
+        numeric_cast<mp_integer>(simplify_expr(to_index_expr(*e).index(), ns));
+      if(!index.has_value())
+        return fresh_value(
+          pointer_type(object.type()),
+          make_reason(
+            its_reasont::kindt::POINTER,
+            "address of " + describe(ns, function, object),
+            state));
+      offset = *index;
+      e = &to_index_expr(*e).array();
+    }
+    if(e->id() != ID_string_constant)
+    {
+      return fresh_value(
+        pointer_type(object.type()),
+        make_reason(
+          its_reasont::kindt::POINTER,
+          "address of " + describe(ns, function, object),
+          state));
+    }
+    // the range of the ghost excludes the null pointer
+    const its_vart ghost = address_ghost(*e);
+    value_caset c;
+    c.value =
+      its_polynomialt::variable(ghost) + its_polynomialt::constant(offset);
+    return {c};
+  }
+
+  if(path->through_pointer)
+    result = value(path->root, state);
+  else
+  {
+    value_caset c;
+    c.value = its_polynomialt::variable(address_ghost(path->root));
+    result.push_back(std::move(c));
+  }
+
+  for(const auto &step : path->steps)
+  {
+    if(step.index.is_nil())
+    {
+      const typet &type =
+        step.aggregate_type.id() == ID_struct_tag
+          ? ns.follow_tag(to_struct_tag_type(step.aggregate_type))
+          : step.aggregate_type;
+      if(type.id() == ID_union || step.aggregate_type.id() == ID_union_tag)
+        continue;
+      std::optional<bytest> offset;
+      if(type.id() == ID_struct)
+        offset = member_offset(to_struct_type(type), step.component, ns);
+      if(!offset.has_value())
+        return fresh_value(
+          pointer_type(object.type()),
+          make_reason(
+            its_reasont::kindt::POINTER,
+            "address of " + describe(ns, function, object),
+            state));
+      for(auto &c : result)
+        c.value += its_polynomialt::constant(offset->get());
+    }
+    else
+    {
+      const auto size = pointer_offset_size(
+        to_array_type(step.aggregate_type).element_type(), ns);
+      if(!size.has_value())
+        return fresh_value(
+          pointer_type(object.type()),
+          make_reason(
+            its_reasont::kindt::POINTER,
+            "address of " + describe(ns, function, object),
+            state));
+      const value_casest index = value(step.index, state);
+      result = combine(
+        result,
+        index,
+        options.max_cases,
+        [&size](const its_polynomialt &a, const its_polynomialt &b)
+        {
+          its_polynomialt scaled = b;
+          scaled *= size->get();
+          return a + scaled;
+        });
+    }
+  }
+  return result;
+}
+
+value_casest goto_to_its_convertert::value_pointer_arithmetic(
+  const exprt &expr,
+  const path_statet &state)
+{
+  auto unknown = [&]()
+  {
+    return fresh_value(
+      expr.type(),
+      make_reason(
+        its_reasont::kindt::POINTER, describe(ns, function, expr), state));
+  };
+  if(!options.track_memory)
+    return unknown();
+
+  if(expr.type().id() == ID_pointer)
+  {
+    // p + i, i + p, p - i: the address moves by i elements
+    if(expr.id() != ID_plus && expr.id() != ID_minus)
+      return unknown();
+    const auto size = element_size(expr.type());
+    if(!size.has_value())
+      return unknown();
+    value_casest result;
+    bool first = true;
+    for(const auto &op : expr.operands())
+    {
+      const bool is_pointer = op.type().id() == ID_pointer;
+      if(is_pointer && !first && expr.id() == ID_minus)
+        return unknown();
+      value_casest v = value(op, state);
+      if(!is_pointer)
+      {
+        for(auto &c : v)
+          c.value *= *size;
+      }
+      if(first)
+      {
+        result = std::move(v);
+        first = false;
+        continue;
+      }
+      result = combine(
+        result,
+        v,
+        options.max_cases,
+        [&expr](const its_polynomialt &a, const its_polynomialt &b)
+        { return expr.id() == ID_plus ? a + b : a - b; });
+    }
+    return result;
+  }
+
+  // the difference of two pointers into the same object, in elements
+  if(
+    expr.id() != ID_minus || expr.operands().size() != 2 ||
+    to_minus_expr(expr).op0().type().id() != ID_pointer ||
+    to_minus_expr(expr).op1().type().id() != ID_pointer)
+  {
+    return unknown();
+  }
+  const auto &minus = to_minus_expr(expr);
+  const auto size = element_size(minus.op0().type());
+  if(!size.has_value())
+    return unknown();
+  value_casest difference = combine(
+    value(minus.op0(), state),
+    value(minus.op1(), state),
+    options.max_cases,
+    [](const its_polynomialt &a, const its_polynomialt &b) { return a - b; });
+  value_casest result;
+  for(auto &c : difference)
+  {
+    std::set<its_vart> variables = c.value.variables();
+    add_assumption(
+      state,
+      its_assumptiont::kindt::VALID_POINTER,
+      describe(ns, function, minus.op0()) + " and " +
+        describe(ns, function, minus.op1()) +
+        " point into the same object (difference " +
+        describe(ns, function, expr) + ")",
+      variables);
+    if(*size != 1)
+    {
+      // within an object, the difference of the addresses is a multiple of
+      // the element size
+      const its_polynomialt q = fresh_variable(
+        expr.type(),
+        make_reason(
+          its_reasont::kindt::AUXILIARY,
+          "quotient of the pointer difference " + describe(ns, function, expr),
+          state),
+        c.constraints);
+      its_polynomialt scaled = q;
+      scaled *= *size;
+      if(!c.constraints.add(its_constraintt::eq(c.value, scaled)))
+        continue;
+      c.value = q;
+    }
+    check_range(
+      c, expr.type(), its_side_conditiont::kindt::SIGNED_OVERFLOW, expr, state);
+    result.push_back(std::move(c));
+  }
+  return result;
+}
+
 value_casest
 goto_to_its_convertert::value(const exprt &expr, const path_statet &state)
 {
@@ -785,20 +1504,45 @@ goto_to_its_convertert::value(const exprt &expr, const path_statet &state)
     else if(
       id == ID_plus || id == ID_minus || id == ID_mult || id == ID_unary_minus)
     {
-      // pointer differences
+      // pointer arithmetic and pointer differences
       for(const auto &op : expr.operands())
       {
         if(op.type().id() == ID_pointer)
-        {
-          return fresh_value(
-            type,
-            make_reason(
-              its_reasont::kindt::POINTER,
-              describe(ns, function, expr),
-              state));
-        }
+          return value_pointer_arithmetic(expr, state);
       }
       return value_arithmetic(expr, state);
+    }
+    else if(id == ID_address_of)
+    {
+      if(!options.track_memory)
+        return fresh_value(
+          type,
+          make_reason(
+            its_reasont::kindt::POINTER, describe(ns, function, expr), state));
+      return value_address(to_address_of_expr(expr).object(), state);
+    }
+    else if(id == ID_dereference || id == ID_index || id == ID_member)
+    {
+      if(options.track_memory)
+      {
+        const exprt lvalue = its_normalise_lvalue(expr, ns);
+        const auto v = tracked_variable(lvalue);
+        if(v.has_value())
+        {
+          const auto &path = tracked_infos.at(*v).path;
+          if(path.through_pointer)
+          {
+            add_assumption(
+              state,
+              its_assumptiont::kindt::VALID_POINTER,
+              describe(ns, function, path.root) + " is valid (read of " +
+                its.variable_name(*v) + ")",
+              {*v});
+          }
+          return {value_caset{{}, {}, current_value(*v, state)}};
+        }
+      }
+      return memory_read(expr, state);
     }
     else if(id == ID_unary_plus)
       return value(to_unary_plus_expr(expr).op(), state);
@@ -865,8 +1609,6 @@ goto_to_its_convertert::value(const exprt &expr, const path_statet &state)
         return value_of_condition(expr, state);
       }
     }
-    else if(id == ID_dereference || id == ID_index || id == ID_member)
-      return memory_read(expr, state);
     else if(
       id == ID_bitor || id == ID_bitxor || id == ID_bitnot ||
       id == ID_bitnand || id == ID_bitnor || id == ID_bitxnor)
@@ -998,7 +1740,7 @@ value_casest goto_to_its_convertert::value_typecast(
   }
   if(op_type.id() == ID_bool)
     return value_of_condition(op, state);
-  if(op_type.id() == ID_pointer)
+  if(op_type.id() == ID_pointer && !options.track_memory)
     return fresh_value(
       type,
       make_reason(
@@ -1034,6 +1776,14 @@ value_casest goto_to_its_convertert::value_typecast(
         v += modulus;
       c.value = its_polynomialt::constant(v + *to.lower);
       continue;
+    }
+    if(type.id() == ID_pointer)
+    {
+      // a negative integer becomes a large address
+      return fresh_value(
+        type,
+        make_reason(
+          its_reasont::kindt::POINTER, describe(ns, function, expr), state));
     }
     check_range(c, type, its_side_conditiont::kindt::CONVERSION, expr, state);
   }
@@ -1330,6 +2080,19 @@ conditiont goto_to_its_convertert::relation(
         base.side_conditions.end(),
         y.side_conditions.begin(),
         y.side_conditions.end());
+      if(
+        lhs.type().id() == ID_pointer &&
+        (rel == ID_lt || rel == ID_le || rel == ID_gt || rel == ID_ge))
+      {
+        std::set<its_vart> variables = x.value.variables();
+        y.value.collect_variables(variables);
+        add_assumption(
+          state,
+          its_assumptiont::kindt::VALID_POINTER,
+          describe(ns, function, lhs) + " and " + describe(ns, function, rhs) +
+            " point into the same object (comparison)",
+          variables);
+      }
       std::vector<its_constraintt> disjuncts;
       if(rel == ID_equal)
         disjuncts.push_back(its_constraintt::eq(x.value, y.value));
@@ -1480,26 +2243,6 @@ void goto_to_its_convertert::branch(
   }
 }
 
-void goto_to_its_convertert::havoc_indirect(
-  path_statet &state,
-  its_reasont::kindt kind,
-  const std::string &description)
-{
-  state.memory_reads.clear();
-  for(const auto v : indirectly_modifiable)
-  {
-    const symbolt &symbol = ns.lookup(its.variable(v).origin);
-    its_conjunctiont constraints;
-    const its_polynomialt value = fresh_variable(
-      symbol.type,
-      make_reason(
-        kind, description + " may modify " + its.variable_name(v), state),
-      constraints);
-    state.values[v] = value;
-    state.guard.add(constraints);
-  }
-}
-
 /// Whether \p lhs denotes (part of) a variable, as opposed to an object
 /// accessed through a pointer.
 bool is_direct_lvalue(const exprt &lhs)
@@ -1519,23 +2262,41 @@ bool is_direct_lvalue(const exprt &lhs)
 }
 
 void goto_to_its_convertert::execute_assign(
-  const exprt &lhs,
-  const exprt &rhs,
+  const exprt &original_lhs,
+  const exprt &original_rhs,
   path_statet state,
   std::vector<path_statet> &dest)
 {
-  if(lhs.id() == ID_symbol)
+  // an assignment to a typecast (as the C front end produces for
+  // bit-fields) assigns the converted value to the operand
+  const exprt *lhs_ptr = &original_lhs;
+  exprt rhs = original_rhs;
+  while(lhs_ptr->id() == ID_typecast)
   {
-    const irep_idt &identifier = to_symbol_expr(lhs).get_identifier();
-    auto it = tracked.find(identifier);
-    if(it == tracked.end())
-    {
-      state.forget_reads_of(identifier);
-      dest.push_back(std::move(state));
-      return;
-    }
+    lhs_ptr = &to_typecast_expr(*lhs_ptr).op();
+    rhs = typecast_exprt::conditional_cast(rhs, lhs_ptr->type());
+  }
+  const exprt &lhs = *lhs_ptr;
+  const exprt lvalue =
+    lhs.id() == ID_symbol ? lhs : its_normalise_lvalue(lhs, ns);
+  const auto target = tracked_variable(lvalue);
+  if(target.has_value())
+  {
     const value_casest cases = value(rhs, state);
-    state.forget_reads_of(identifier);
+    for(const auto &identifier : find_symbol_identifiers(lhs))
+      state.forget_reads_of(identifier);
+    if(!is_direct_lvalue(lhs))
+      state.memory_reads.clear();
+    const auto &path = tracked_infos.at(*target).path;
+    if(path.through_pointer)
+    {
+      add_assumption(
+        state,
+        its_assumptiont::kindt::VALID_POINTER,
+        describe(ns, function, path.root) + " is valid (write of " +
+          its.variable_name(*target) + ")",
+        {*target});
+    }
     for(const auto &c : cases)
     {
       path_statet next = state;
@@ -1545,24 +2306,28 @@ void goto_to_its_convertert::execute_assign(
         next.side_conditions.end(),
         c.side_conditions.begin(),
         c.side_conditions.end());
-      next.values[it->second] = c.value;
+      // the value is a polynomial over the pre-state of the transition, so
+      // the order of the updates does not matter
+      set_value(next, *target, c.value, false);
+      apply_effects(next, its_reasont::kindt::MEMORY_WRITE, *target);
+      havoc_dependents(next, *target);
       dest.push_back(std::move(next));
     }
     return;
   }
-  if(!is_direct_lvalue(lhs))
+  if(lhs.id() == ID_symbol)
   {
-    havoc_indirect(
-      state,
-      its_reasont::kindt::MEMORY_WRITE,
-      "assignment to " + describe(ns, function, lhs));
+    // an untracked variable, e.g. a struct or an array
+    state.forget_reads_of(to_symbol_expr(lhs).get_identifier());
   }
+  else if(!is_direct_lvalue(lhs))
+    state.memory_reads.clear();
   else
   {
-    // a write to (part of) a variable that is not tracked, e.g. an array
     for(const auto &identifier : find_symbol_identifiers(lhs))
       state.forget_reads_of(identifier);
   }
+  apply_effects(state, its_reasont::kindt::MEMORY_WRITE, {});
   dest.push_back(std::move(state));
 }
 
@@ -1581,7 +2346,6 @@ void goto_to_its_convertert::execute_call(
 {
   const exprt &callee = state.pc->call_function();
   const exprt &lhs = state.pc->call_lhs();
-  std::string description = "call to " + describe(ns, function, callee);
   bool pure = false;
   bool has_body = false;
   if(callee.id() == ID_symbol)
@@ -1591,41 +2355,39 @@ void goto_to_its_convertert::execute_call(
     has_body = f != goto_model.goto_functions.function_map.end() &&
                f->second.body_available();
     pure = !has_body && is_pure_nondet(name);
-    description += has_body ? " (not inlined)" : " (no body)";
   }
 
-  if(lhs.is_not_nil() && lhs.id() == ID_symbol)
-  {
-    auto it = tracked.find(to_symbol_expr(lhs).get_identifier());
-    if(it != tracked.end())
-    {
-      its_conjunctiont constraints;
-      state.values[it->second] = fresh_variable(
-        lhs.type(),
-        make_reason(
-          pure       ? its_reasont::kindt::NONDET
-          : has_body ? its_reasont::kindt::CALL
-                     : its_reasont::kindt::EXTERNAL,
-          "return value of " + describe(ns, function, callee),
-          state),
-        constraints);
-      state.guard.add(constraints);
-    }
-  }
+  std::optional<its_vart> target;
   if(lhs.is_not_nil())
   {
+    target = tracked_variable(
+      lhs.id() == ID_symbol ? lhs : its_normalise_lvalue(lhs, ns));
     for(const auto &identifier : find_symbol_identifiers(lhs))
       state.forget_reads_of(identifier);
   }
-  if(!pure)
-    havoc_indirect(state, its_reasont::kindt::CALL, description);
-  else if(lhs.is_not_nil() && !is_direct_lvalue(lhs))
+  if(target.has_value())
   {
-    havoc_indirect(
-      state,
-      its_reasont::kindt::MEMORY_WRITE,
-      "assignment to " + describe(ns, function, lhs));
+    its_conjunctiont constraints;
+    const its_polynomialt result = fresh_variable(
+      lhs.type(),
+      make_reason(
+        pure       ? its_reasont::kindt::NONDET
+        : has_body ? its_reasont::kindt::CALL
+                   : its_reasont::kindt::EXTERNAL,
+        "return value of " + describe(ns, function, callee),
+        state),
+      constraints);
+    state.guard.add(constraints);
+    set_value(state, *target, result, false);
   }
+  if(!pure || (lhs.is_not_nil() && !is_direct_lvalue(lhs)))
+    state.memory_reads.clear();
+  apply_effects(
+    state,
+    pure ? its_reasont::kindt::MEMORY_WRITE : its_reasont::kindt::CALL,
+    target);
+  if(target.has_value())
+    havoc_dependents(state, *target);
   dest.push_back(std::move(state));
 }
 
@@ -1673,20 +2435,23 @@ void goto_to_its_convertert::execute(
   }
   case DECL:
   {
-    state.forget_reads_of(pc->decl_symbol().get_identifier());
-    auto it = tracked.find(pc->decl_symbol().get_identifier());
+    const irep_idt &identifier = pc->decl_symbol().get_identifier();
+    state.forget_reads_of(identifier);
+    const its_reasont reason = make_reason(
+      its_reasont::kindt::UNINITIALISED,
+      "declaration of " + describe(ns, function, pc->decl_symbol()),
+      state);
+    // the variable, its members and elements, and its address are new
+    auto it = tracked.find(identifier);
     if(it != tracked.end())
-    {
-      its_conjunctiont constraints;
-      state.values[it->second] = fresh_variable(
-        pc->decl_symbol().type(),
-        make_reason(
-          its_reasont::kindt::UNINITIALISED,
-          "declaration of " + describe(ns, function, pc->decl_symbol()),
-          state),
-        constraints);
-      state.guard.add(constraints);
-    }
+      havoc(state, it->second, reason);
+    auto locations = locations_of_symbol.find(identifier);
+    if(locations != locations_of_symbol.end())
+      for(const auto v : locations->second)
+        havoc(state, v, reason);
+    auto ghost = address_ghosts.find(pc->decl_symbol());
+    if(ghost != address_ghosts.end())
+      havoc(state, ghost->second, reason);
     state.pc = next;
     dest.push_back(std::move(state));
     return;
@@ -1706,10 +2471,8 @@ void goto_to_its_convertert::execute(
       statement != ID_expression && statement != ID_printf &&
       statement != ID_input && statement != ID_output && statement != ID_fence)
     {
-      havoc_indirect(
-        state,
-        its_reasont::kindt::MEMORY_WRITE,
-        "statement " + id2string(statement));
+      state.memory_reads.clear();
+      apply_effects(state, its_reasont::kindt::MEMORY_WRITE, {});
     }
     state.pc = next;
     dest.push_back(std::move(state));
@@ -1916,6 +2679,9 @@ void goto_to_its_convertert::add_transitions(
 
   for(auto &f : found)
   {
+    // the variables that became unknown and were not read again
+    while(!f.state.havocked.empty())
+      materialise(f.state, f.state.havocked.begin()->first);
     its_transition_infot t;
     t.source = f.source;
     t.target = f.target;
@@ -1932,6 +2698,8 @@ void goto_to_its_convertert::add_transitions(
     std::set<its_reasont> dropped(
       f.state.dropped.begin(), f.state.dropped.end());
     t.dropped_conditions.assign(dropped.begin(), dropped.end());
+    t.assumptions.assign(
+      f.state.assumptions.begin(), f.state.assumptions.end());
     t.function = function;
     t.goto_paths.push_back(std::move(f.state.path));
     t.source_location = f.state.source_location;
@@ -1989,14 +2757,37 @@ itst goto_to_its_convertert::operator()()
 }
 } // namespace
 
+its_translation_contextt::its_translation_contextt(
+  const goto_modelt &goto_model)
+  : facts(its_compute_model_facts(
+      goto_model.goto_functions,
+      goto_model.symbol_table)),
+    summaries(
+      goto_model.goto_functions,
+      namespacet{goto_model.symbol_table},
+      facts)
+{
+}
+
+itst goto_to_its(
+  const goto_modelt &goto_model,
+  const irep_idt &function,
+  const goto_to_its_optionst &options,
+  const its_translation_contextt &context,
+  message_handlert &message_handler)
+{
+  return goto_to_its_convertert{
+    goto_model, function, options, context, message_handler}();
+}
+
 itst goto_to_its(
   const goto_modelt &goto_model,
   const irep_idt &function,
   const goto_to_its_optionst &options,
   message_handlert &message_handler)
 {
-  return goto_to_its_convertert{
-    goto_model, function, options, message_handler}();
+  const its_translation_contextt context{goto_model};
+  return goto_to_its(goto_model, function, options, context, message_handler);
 }
 
 std::size_t its_inline_callees(
