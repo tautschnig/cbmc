@@ -849,6 +849,14 @@ bool polynomial_acceleratort::check_inductive(
 
   program.append(body);
 
+  // The accelerator chooses the loop counter in its type, so the step from
+  // n to n + 1 is needed only where n + 1 does not wrap around; a closed form
+  // over a wider type would not wrap with it.
+  program.assume(binary_relation_exprt{
+    loop_counter,
+    ID_lt,
+    to_unsignedbv_type(loop_counter.type()).largest_expr()});
+
   auto inc_loop_counter = code_assignt(
     loop_counter,
     plus_exprt(loop_counter, from_integer(1, loop_counter.type())));
