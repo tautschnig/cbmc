@@ -245,6 +245,49 @@ TEST_CASE("itst transformations", "[core][bound-analysis][its]")
     REQUIRE(!its.is_exact(1));
     REQUIRE(its.statistics().exact_loops == 0);
     REQUIRE(its.variable_name(tmp) == "tmp1");
+    // the loss is reported for the loop
+    const auto losses = its.loop_losses(1);
+    REQUIRE(losses.size() == 1);
+    REQUIRE(losses.front().description == "*p");
+    std::ostringstream out;
+    its.output(out);
+    REQUIRE(
+      out.str().find("Loops:\n  h: inexact\n    loss: pointer, *p at ") !=
+      std::string::npos);
+  }
+
+  SECTION("assumptions")
+  {
+    its_assumptiont valid;
+    valid.kind = its_assumptiont::kindt::VALID_POINTER;
+    valid.description = "p points into a live object";
+    valid.variables = {1};
+    its_assumptiont no_alias;
+    no_alias.kind = its_assumptiont::kindt::NO_ALIAS;
+    no_alias.description = "*q does not modify y";
+    no_alias.variables = {2};
+    its.transition(1).assumptions = {valid, no_alias};
+    REQUIRE(its.check_well_formed().empty());
+    REQUIRE(!valid.is_optimistic());
+    REQUIRE(no_alias.is_optimistic());
+    // assumptions do not affect exactness, but optimistic ones are counted
+    auto stats = its.statistics();
+    REQUIRE(stats.exact_loops == 1);
+    REQUIRE(stats.exact_loops_with_optimistic_assumptions == 1);
+    REQUIRE(stats.assumptions == 2);
+    std::ostringstream out;
+    its.output(out);
+    REQUIRE(
+      out.str().find("    assumes no alias: *q does not modify y at ") !=
+      std::string::npos);
+    // slicing removes y, and with it the assumption about y only
+    its.remove_irrelevant_variables();
+    REQUIRE(its.transition(1).assumptions.size() == 1);
+    REQUIRE(
+      its.transition(1).assumptions.front().kind ==
+      its_assumptiont::kindt::VALID_POINTER);
+    stats = its.statistics();
+    REQUIRE(stats.exact_loops_with_optimistic_assumptions == 0);
   }
 
   SECTION("printing")
@@ -273,6 +316,10 @@ TEST_CASE(
   its.transition(1).dropped_conditions.push_back(reason);
   reason.branch_taken = false;
   copy.dropped_conditions.push_back(reason);
+  its_assumptiont assumption;
+  assumption.kind = its_assumptiont::kindt::VALID_POINTER;
+  assumption.variables = {1};
+  copy.assumptions.push_back(assumption);
   its.add_transition(copy);
   REQUIRE(its.transitions().size() == 4);
 
@@ -282,4 +329,6 @@ TEST_CASE(
   // not matter
   REQUIRE(its.transition(1).dropped_conditions.empty());
   REQUIRE(its.transition(1).side_conditions.size() == 1);
+  // the assumption of either transition is kept
+  REQUIRE(its.transition(1).assumptions.size() == 1);
 }

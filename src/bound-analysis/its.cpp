@@ -890,6 +890,44 @@ std::string to_string(its_side_conditiont::kindt kind)
   UNREACHABLE;
 }
 
+bool its_assumptiont::is_optimistic() const
+{
+  switch(kind)
+  {
+  case kindt::VALID_POINTER:
+    return false;
+  case kindt::STRICT_ALIASING:
+  case kindt::NO_ALIAS:
+    return true;
+  }
+  UNREACHABLE;
+}
+
+bool its_assumptiont::operator<(const its_assumptiont &other) const
+{
+  if(goto_location_number != other.goto_location_number)
+    return goto_location_number < other.goto_location_number;
+  if(kind != other.kind)
+    return kind < other.kind;
+  if(description != other.description)
+    return description < other.description;
+  return variables < other.variables;
+}
+
+std::string to_string(its_assumptiont::kindt kind)
+{
+  switch(kind)
+  {
+  case its_assumptiont::kindt::VALID_POINTER:
+    return "valid pointer";
+  case its_assumptiont::kindt::STRICT_ALIASING:
+    return "strict aliasing";
+  case its_assumptiont::kindt::NO_ALIAS:
+    return "no alias";
+  }
+  UNREACHABLE;
+}
+
 its_polynomialt its_transition_infot::post_value(its_vart v) const
 {
   auto it = update.find(v);
@@ -908,6 +946,12 @@ void its_statisticst::output(std::ostream &out) const
   out << "variables: " << program_variables << " (" << temporaries
       << " temporaries)\n";
   out << "side conditions: " << side_conditions << '\n';
+  if(assumptions != 0)
+  {
+    out << "assumptions: " << assumptions << '\n';
+    out << "exact loops with optimistic assumptions: "
+        << exact_loops_with_optimistic_assumptions << '\n';
+  }
   for(const auto &entry : reasons)
     out << "reason " << to_string(entry.first) << ": " << entry.second << '\n';
 }
@@ -1025,6 +1069,8 @@ std::vector<std::string> itst::check_well_formed() const
       if(!side.constraint.is_true() && !side.constraint.is_false())
         side.constraint.lhs().collect_variables(vars);
     }
+    for(const auto &assumption : info.assumptions)
+      vars.insert(assumption.variables.begin(), assumption.variables.end());
     for(const auto v : vars)
       if(v >= variable_infos.size())
         errors.push_back(tname + ": invalid variable");
@@ -1132,6 +1178,19 @@ void itst::remove_irrelevant_variables()
       new_side_conditions.push_back(std::move(renamed));
     }
     info.side_conditions = std::move(new_side_conditions);
+
+    std::vector<its_assumptiont> new_assumptions;
+    for(const auto &assumption : info.assumptions)
+    {
+      its_assumptiont renamed = assumption;
+      renamed.variables.clear();
+      for(const auto v : assumption.variables)
+        if(renaming[v].has_value())
+          renamed.variables.insert(*renaming[v]);
+      if(!renamed.variables.empty())
+        new_assumptions.push_back(std::move(renamed));
+    }
+    info.assumptions = std::move(new_assumptions);
   }
 
   variable_infos = std::move(new_infos);
@@ -1164,6 +1223,11 @@ void itst::merge_duplicate_transitions()
       same->side_conditions.begin(), same->side_conditions.end());
     sides.insert(info.side_conditions.begin(), info.side_conditions.end());
     same->side_conditions.assign(sides.begin(), sides.end());
+
+    std::set<its_assumptiont> assumptions(
+      same->assumptions.begin(), same->assumptions.end());
+    assumptions.insert(info.assumptions.begin(), info.assumptions.end());
+    same->assumptions.assign(assumptions.begin(), assumptions.end());
 
     std::set<its_reasont> dropped(
       same->dropped_conditions.begin(), same->dropped_conditions.end());
@@ -1276,6 +1340,33 @@ bool itst::is_exact(its_transitiont t) const
   return true;
 }
 
+std::vector<its_reasont> itst::loop_losses(its_locationt header) const
+{
+  PRECONDITION(
+    location_infos.at(header).kind == its_location_infot::kindt::LOOP_HEADER);
+  std::set<its_reasont> losses;
+  for(its_transitiont t = 0; t < transition_infos.size(); ++t)
+  {
+    const auto &info = transition_infos[t];
+    if(
+      location_infos[info.source].loops.count(header) == 0 ||
+      location_infos[info.target].loops.count(header) == 0)
+    {
+      continue;
+    }
+    for(const auto &reason : info.dropped_conditions)
+      if(reason.is_precision_loss())
+        losses.insert(reason);
+    for(const auto v : temporaries_of(t))
+    {
+      const auto &reason = variable_infos[v].reason;
+      if(reason.has_value() && reason->is_precision_loss())
+        losses.insert(*reason);
+    }
+  }
+  return {losses.begin(), losses.end()};
+}
+
 its_statisticst itst::statistics() const
 {
   its_statisticst stats;
@@ -1304,6 +1395,7 @@ its_statisticst itst::statistics() const
     if(exact[t])
       ++stats.exact_transitions;
     stats.side_conditions += transition_infos[t].side_conditions.size();
+    stats.assumptions += transition_infos[t].assumptions.size();
     for(const auto &reason : transition_infos[t].dropped_conditions)
       ++stats.reasons[reason.kind];
     const auto temporaries = temporaries_of(t);
@@ -1320,19 +1412,32 @@ its_statisticst itst::statistics() const
     if(location_infos[h].kind != its_location_infot::kindt::LOOP_HEADER)
       continue;
     bool loop_exact = true;
+    bool optimistic = false;
     for(its_transitiont t = 0; t < transition_infos.size(); ++t)
     {
       const auto &info = transition_infos[t];
       if(
-        location_infos[info.source].loops.count(h) != 0 &&
-        location_infos[info.target].loops.count(h) != 0 && !exact[t])
+        location_infos[info.source].loops.count(h) == 0 ||
+        location_infos[info.target].loops.count(h) == 0)
+      {
+        continue;
+      }
+      if(!exact[t])
       {
         loop_exact = false;
         break;
       }
+      optimistic |= std::any_of(
+        info.assumptions.begin(),
+        info.assumptions.end(),
+        [](const its_assumptiont &a) { return a.is_optimistic(); });
     }
     if(loop_exact)
+    {
       ++stats.exact_loops;
+      if(optimistic)
+        ++stats.exact_loops_with_optimistic_assumptions;
+    }
   }
   return stats;
 }
@@ -1474,9 +1579,30 @@ void itst::output(std::ostream &out) const
           << to_string(side.kind) << " in " << side.description << " at "
           << short_location(side.source_location) << ")\n";
     }
+    for(const auto &assumption : info.assumptions)
+    {
+      out << "    assumes " << to_string(assumption.kind) << ": "
+          << assumption.description << " at "
+          << short_location(assumption.source_location) << '\n';
+    }
     for(const auto &reason : info.dropped_conditions)
     {
       out << "    dropped condition: " << to_string(reason.kind) << ", "
+          << reason.description << " at "
+          << short_location(reason.source_location) << '\n';
+    }
+  }
+  out << "Loops:\n";
+  for(its_locationt h = 0; h < location_infos.size(); ++h)
+  {
+    if(location_infos[h].kind != its_location_infot::kindt::LOOP_HEADER)
+      continue;
+    const auto losses = loop_losses(h);
+    out << "  " << location_infos[h].name << ": "
+        << (losses.empty() ? "exact" : "inexact") << '\n';
+    for(const auto &reason : losses)
+    {
+      out << "    loss: " << to_string(reason.kind) << ", "
           << reason.description << " at "
           << short_location(reason.source_location) << '\n';
     }
