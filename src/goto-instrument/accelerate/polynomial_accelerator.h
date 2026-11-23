@@ -101,6 +101,28 @@ protected:
   bool check_inductive(
     std::map<exprt, polynomialt> polynomials,
     goto_programt::instructionst &body);
+
+  /// Copy \p path into \p storage, replacing each nondeterministic scalar
+  /// value that an instruction of the path reads (a nondet side effect, or
+  /// the value of a variable declared on the path) by a fresh symbol, one per
+  /// occurrence on the path.
+  ///
+  /// precondition and do_nonrecursive copy right-hand sides textually, so
+  /// that each copy of a nondet side effect would become an independent
+  /// value: e.g. `x = nondet(); assume(x > 0); y = x;` would constrain one
+  /// copy and assign another to y. With the fresh symbols, the accelerator
+  /// chooses each value once, and every iteration that it summarises uses
+  /// the same value. This is an under-approximation: iterations that read
+  /// different values are not covered (that would need one value per
+  /// iteration, e.g. an array indexed by the iteration).
+  /// \param path: the loop path
+  /// \param [out] storage: holds the copies of the instructions
+  /// \param [out] nondet_values: the fresh symbols
+  /// \return the path through the copies
+  patht bind_nondet_values(
+    const patht &path,
+    goto_programt &storage,
+    std::vector<symbol_exprt> &nondet_values);
   void stash_polynomials(
     scratch_programt &program,
     std::map<exprt, polynomialt> &polynomials,

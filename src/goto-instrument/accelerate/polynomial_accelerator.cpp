@@ -12,7 +12,10 @@ Author: Matt Lewis
 #include "polynomial_accelerator.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/c_types.h>
+#include <util/expr_iterator.h>
+#include <util/expr_util.h>
 #include <util/replace_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
@@ -35,11 +38,16 @@ Author: Matt Lewis
 #include <vector>
 
 bool polynomial_acceleratort::accelerate(
-  patht &loop,
+  patht &original_loop,
   path_acceleratort &accelerator)
 {
   goto_programt::instructionst body;
   accelerator.clear();
+
+  goto_programt bound_instructions;
+  std::vector<symbol_exprt> nondet_values;
+  patht loop =
+    bind_nondet_values(original_loop, bound_instructions, nondet_values);
 
   for(patht::iterator it=loop.begin();
       it!=loop.end();
@@ -370,6 +378,14 @@ bool polynomial_acceleratort::accelerate(
   // assume(guard);
   // assume(no overflows in previous code);
 
+  // Choose the values that the path reads nondeterministically, once for
+  // all iterations, see bind_nondet_values.
+  for(const symbol_exprt &value : nondet_values)
+  {
+    program.assign(
+      value, side_effect_expr_nondett{value.type(), value.source_location()});
+  }
+
   program.add(goto_programt::make_assumption(guard));
 
   program.assign(
@@ -422,6 +438,74 @@ bool polynomial_acceleratort::accelerate(
   accelerator.pure_accelerator.instructions.swap(program.instructions);
 
   return true;
+}
+
+patht polynomial_acceleratort::bind_nondet_values(
+  const patht &path,
+  goto_programt &storage,
+  std::vector<symbol_exprt> &nondet_values)
+{
+  // Only scalar values are bound: the types of aggregates may contain size
+  // expressions (variable-length arrays, e.g. in the memcpy model) that
+  // symbolic execution renames, so that a symbol of the declared type would
+  // not match the type of the variable it is assigned to.
+  const auto is_scalar = [](const typet &type)
+  { return can_cast_type<bitvector_typet>(type) || type.id() == ID_bool; };
+
+  const auto bind = [this, &nondet_values, &is_scalar](exprt &expr)
+  {
+    if(!has_subexpr(expr, ID_side_effect))
+      return;
+
+    for(auto it = expr.depth_begin(), end = expr.depth_end(); it != end; ++it)
+    {
+      if(
+        it->id() == ID_side_effect &&
+        to_side_effect_expr(*it).get_statement() == ID_nondet &&
+        is_scalar(it->type()))
+      {
+        const symbol_exprt value =
+          utils.fresh_symbol("polynomial::nondet", it->type()).symbol_expr();
+        nondet_values.push_back(value);
+        it.mutate() = value;
+      }
+    }
+  };
+
+  patht result;
+
+  for(const path_nodet &node : path)
+  {
+    goto_programt::instructiont instruction = *node.loc;
+
+    if(instruction.is_decl() && is_scalar(instruction.decl_symbol().type()))
+    {
+      // A declaration gives the variable a nondeterministic value.
+      const symbol_exprt &symbol = instruction.decl_symbol();
+      const symbol_exprt value =
+        utils.fresh_symbol("polynomial::nondet", symbol.type()).symbol_expr();
+      nondet_values.push_back(value);
+      instruction = goto_programt::make_assignment(
+        symbol, value, instruction.source_location());
+    }
+    else if(instruction.is_assign())
+    {
+      bind(instruction.assign_rhs_nonconst());
+    }
+    else if(instruction.has_condition())
+    {
+      exprt condition = instruction.condition();
+      bind(condition);
+      instruction.condition_nonconst() = condition;
+    }
+
+    exprt guard = node.guard;
+    bind(guard);
+
+    result.emplace_back(storage.add(std::move(instruction)), guard);
+  }
+
+  return result;
 }
 
 bool polynomial_acceleratort::fit_polynomial_sliced(

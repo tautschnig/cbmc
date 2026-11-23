@@ -1,0 +1,16 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* y is positive: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The loop body reads a nondeterministic value x, assumes x > 0 and assigns it
+to y. The computation of the path condition and of the final value of y used
+to copy the nondet expression, so that the copy constrained by the assumption
+and the copy assigned to y were independent values, and y could be negative
+after the accelerated loop. The accelerator now binds the value to one fresh
+symbol.
