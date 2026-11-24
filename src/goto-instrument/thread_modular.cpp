@@ -2925,7 +2925,6 @@ void thread_modulart::add_candidates(
   }
   for(const auto &key : progress_keys)
   {
-    exprt sum = nil_exprt{};
     std::string text;
     const exprt x = key_lvalue(key);
     if(x.type().id() != ID_signedbv && x.type().id() != ID_unsignedbv)
@@ -2933,20 +2932,34 @@ void thread_modulart::add_candidates(
     // (in unsigned arithmetic of the variable's width: modulo, as the
     // increments, and with no overflow to check)
     const unsignedbv_typet modulo{to_bitvector_type(x.type()).get_width()};
+    // (the steps and their counts: c + k*count is c - |k|*count for k < 0,
+    // with no multiplication for |k| = 1, which the solver would have to
+    // bit-blast, by 2^w - 1 for k = -1)
+    std::vector<std::pair<mp_integer, exprt>> terms;
     for(const auto &counter : counters)
     {
       if(counter.location != key || !counter.source.empty())
         continue;
-      const exprt term = mult_exprt{
-        from_integer(counter.step, modulo),
-        typecast_exprt{counter.count, modulo}};
-      sum = sum.is_nil() ? term : exprt{plus_exprt{sum, term}};
+      terms.emplace_back(counter.step, counter.count);
       text += " + " + integer2string(counter.step) + "*" +
               id2string(counter.count.identifier())
                 .substr(std::string{"thread_modular$"}.size());
     }
-    if(sum.is_nil())
+    if(terms.empty())
       continue;
+    auto plus_terms = [&terms, &modulo](exprt sum)
+    {
+      for(const auto &term : terms)
+      {
+        const mp_integer k = term.first < 0 ? -term.first : term.first;
+        exprt product = typecast_exprt{term.second, modulo};
+        if(k != 1)
+          product = mult_exprt{from_integer(k, modulo), product};
+        sum = term.first < 0 ? exprt{minus_exprt{sum, product}}
+                             : exprt{plus_exprt{sum, product}};
+      }
+      return sum;
+    };
     const auto [variable, field] = split_key(key);
     std::set<mp_integer> values{0};
     const auto matches = [&x](const exprt &e) { return e == x; };
@@ -2964,7 +2977,7 @@ void thread_modulart::add_candidates(
       add(
         key_name(key) + " == " + integer2string(c) + text,
         equal_exprt{
-          typecast_exprt{x, modulo}, plus_exprt{from_integer(c, modulo), sum}});
+          typecast_exprt{x, modulo}, plus_terms(from_integer(c, modulo))});
     }
   }
   // (bounded growth: x <= m + d1*count1 + ... for the locations x of a
