@@ -103,6 +103,15 @@ member's fields into the enclosing struct and accounting for its size.
 Without the flag such a member is ignored, matching the default gcc and
 Clang behaviour.
 
+On Linux and BSD, the hybrid variants goto-gcc, goto-ld and goto-as use
+`objcopy` to add the goto program as a section named `goto-cc` to the object
+file, library or executable that the native tool produced. This requires an
+ELF file with section headers. If the native tool produced a file of another
+format (for example, with ld's `--oformat binary` or `--oformat srec`, or an
+EFI executable) or an ELF file without section headers (ld's `-z
+nosectionheader`), goto-cc leaves that file unchanged, so that it contains no
+goto program, and prints a warning (shown with `-Wall` or `--verbosity 2`).
+
 Here are additional examples on how to use goto-cc:
 
 -   \ref man_goto-cc-linux "Linux Kernel"

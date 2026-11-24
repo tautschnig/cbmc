@@ -17,6 +17,8 @@ Author: Michael Tautschnig, 2018
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <optional>
 
 #if defined(__APPLE__)
 #  include <sys/stat.h>
@@ -35,6 +37,67 @@ std::string objcopy_command(const std::string &compiler_or_linker)
   else
     return "objcopy";
 }
+
+#if defined(__linux__) || defined(__FreeBSD_kernel__) ||                       \
+  defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||       \
+  defined(__gnu_hurd__)
+/// Check whether a goto-cc section can be added to \p file_name such that
+/// read_goto_binary finds it, which requires an ELF file with a section header
+/// table. Linkers also produce raw binary, S-record or Intel HEX files
+/// (`--oformat`, `OUTPUT_FORMAT`) or PE files (`-m i386pep`), and ELF files
+/// without section headers (`-z nosectionheader`). objcopy fails on some of
+/// these and, on others, drops the new section and rewrites the file.
+/// \param file_name: the output of the native tool
+/// \return why no goto-cc section can be added, or an empty optional if it
+///   can (or if \p file_name cannot be read, which objcopy will report)
+static std::optional<std::string>
+goto_cc_section_impossible(const std::string &file_name)
+{
+  std::ifstream in{file_name, std::ios::binary};
+  if(!in)
+    return {};
+
+  // e_ident and the ELF header up to and including e_shoff
+  unsigned char header[0x30] = {};
+  in.read(reinterpret_cast<char *>(header), sizeof(header));
+  const std::size_t size = static_cast<std::size_t>(in.gcount());
+
+  if(
+    size < 16 || header[0] != 0x7f || header[1] != 'E' || header[2] != 'L' ||
+    header[3] != 'F')
+  {
+    return std::string{"is not an ELF file"};
+  }
+
+  // e_shoff is zero if, and only if, there is no section header table; it is
+  // at offset 0x20 (4 bytes) in ELFCLASS32 and 0x28 (8 bytes) in ELFCLASS64
+  // files, so the byte order does not matter.
+  std::size_t shoff_begin, shoff_end;
+  if(header[4] == 1)
+  {
+    shoff_begin = 0x20;
+    shoff_end = 0x24;
+  }
+  else if(header[4] == 2)
+  {
+    shoff_begin = 0x28;
+    shoff_end = 0x30;
+  }
+  else
+    return {};
+
+  if(size < shoff_end)
+    return {};
+
+  for(std::size_t i = shoff_begin; i < shoff_end; ++i)
+  {
+    if(header[i] != 0)
+      return {};
+  }
+
+  return std::string{"has no ELF section headers"};
+}
+#endif
 
 int hybrid_binary(
   const std::string &compiler_or_linker,
@@ -62,6 +125,14 @@ int hybrid_binary(
                   << " using " << objcopy_cmd
                   << messaget::eom;
 
+  if(const auto reason = goto_cc_section_impossible(output_file))
+  {
+    // leave the output of the native tool unchanged
+    message.warning() << messaget::quote_begin << output_file
+                      << messaget::quote_end << ' ' << *reason
+                      << ": no goto-cc section added" << messaget::eom;
+  }
+  else
   {
     // Now add goto-binary as goto-cc section.
     // Remove if it exists before, or otherwise adding fails.
