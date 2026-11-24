@@ -1,0 +1,10 @@
+CORE
+fixed_type_goto.c
+--show-goto-functions
+^\s*ASSIGN main::1::l := 1$
+^EXIT=0$
+^SIGNAL=0$
+--
+cast\(1, c_enum tag-level\)
+--
+HIGH has the enumerated type, hence no conversion is needed to assign it to l.

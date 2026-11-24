@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+--LP64
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Types of enumeration constants (C23 6.7.2.2), as GCC 15 and 16 and Clang 21
+determine them in all C modes. The expected values assume LP64, and Visual
+Studio keeps int for enumerations without fixed underlying type.
