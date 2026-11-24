@@ -1,0 +1,12 @@
+CORE
+main.c
+--verbosity 3
+^EXIT=0$
+^SIGNAL=0$
+--
+incompatible pointer types
+^CONVERSION ERROR$
+--
+The address of an object whose flexible array member is initialised has the
+type of a pointer to the struct the object is declared with. GCC gives no
+warning, and keyutils, which compiles with -Werror, relies on that.

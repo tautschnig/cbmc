@@ -16,6 +16,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 class exprt;
 class namespacet;
+class struct_typet;
 class typet;
 
 // try a type cast from expr.type() to type
@@ -40,6 +41,13 @@ bool c_implicit_typecast(
 bool c_implicit_typecast_arithmetic(
   exprt &expr1, exprt &expr2,
   const namespacet &ns);
+
+/// \return true iff \p new_type is \p old_type with a size for its flexible
+///   array member, as is the type of an object whose flexible array member is
+///   initialized (a GCC extension)
+bool is_instantiation_of_flexible_array(
+  const struct_typet &old_type,
+  const struct_typet &new_type);
 
 class c_typecastt
 {
