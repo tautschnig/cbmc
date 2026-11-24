@@ -59,6 +59,10 @@ lock_operationt lock_operation(const irep_idt &callee);
 /// to (and global pointers of such types) are published: the thread that
 /// allocated them gives the protected fields to their mutex's lock
 /// invariant and makes the read-only ones read-only, keeping the others.
+/// A protected field that main (the functions other than the threads')
+/// writes without the mutex while threads run, such as a count of the
+/// threads that main has started, may be main's until a flag of the
+/// object becomes non-zero (see find_phases).
 class heap_protectiont
 {
 public:
@@ -101,6 +105,12 @@ public:
   /// link: the handover of the object that the pointer points to, if the
   /// thread owns it, to the mutex (see list_havoc).
   void instrument_handovers(const irep_idt &function_id, goto_programt &body);
+
+  /// After the writes, in \p function_id, of the flags of fields that are
+  /// main's until the flag is non-zero (see find_phases): the handover of
+  /// those fields, if the thread owns them and the flag is now non-zero,
+  /// to their mutex.
+  void instrument_phases(const irep_idt &function_id, goto_programt &body);
 
   /// Before the release of the mutex \p mutex (see havoc_code): the nodes
   /// of the lists that it protects that are no longer reachable become the
@@ -159,12 +169,15 @@ private:
   /// By struct tag: the mutex fields (from the program's locks), the
   /// protection of the fields that the threads access, and that of the
   /// objects that its read-only pointer fields point to (such as the array
-  /// of a queue, which the object's mutex protects).
+  /// of a queue, which the object's mutex protects), and the phases (see
+  /// find_phases): of each protected field that main owns until a flag is
+  /// not 0, the flag.
   struct typeinfot
   {
     std::set<irep_idt> mutexes;
     std::map<irep_idt, protectiont> fields;
     std::map<irep_idt, protectiont> pointees;
+    std::map<irep_idt, irep_idt> phases;
   };
   std::map<irep_idt, typeinfot> types;
 
@@ -189,6 +202,36 @@ private:
   bool after_create = true;
   /// The accesses of the other functions (main's) while threads may run.
   std::map<std::pair<irep_idt, irep_idt>, fieldaccesst> other_accesses;
+  /// Of those, the writes, and whether all of them are assignments of
+  /// values other than 0 (by (tag, field)); and, while collect visits an
+  /// assignment, whether its value is such.
+  std::map<std::pair<irep_idt, irep_idt>, fieldaccesst> other_writes;
+  std::map<std::pair<irep_idt, irep_idt>, bool> nonzero_writes;
+  bool write_nonzero = false;
+
+  /// The phases of the protected fields: a field x that main writes
+  /// without its mutex m while threads run (and that the threads access
+  /// while they hold m) is main's until a flag f of the object, which m
+  /// protects too, is not 0, if the threads never write f and main, after
+  /// it starts threads, only assigns f values other than 0, while it
+  /// holds m (a pool's shutdown, after which the threads count themselves
+  /// down from the number that main started). The lock invariant of m
+  /// says "if f is not 0, m owns x" (and its candidates that mention x
+  /// hold while f is not 0): main's write of f hands x over to m; the
+  /// havoc of m's objects keeps x if the thread owns it (and the invariant
+  /// then has f be 0), else gives it to m if f is not 0, and to none of
+  /// the thread's accesses (owner 126) if f is 0; publication gives x to
+  /// m if f is not 0, else keeps it main's.
+  void find_phases();
+  /// The candidates of the mutexes that protect fields with phases: those
+  /// that mention such a field hold while its flag is not 0.
+  void guard_phases();
+  /// Whether the flag \p flag of the object of \p tag at \p pointer is not
+  /// 0.
+  exprt phase_condition(
+    const irep_idt &tag,
+    const irep_idt &flag,
+    const exprt &pointer) const;
 
   void find_mutexes();
   void collect(

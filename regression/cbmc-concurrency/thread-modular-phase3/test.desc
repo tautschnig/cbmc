@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^--thread-modular-infer: main owns pool\.started until pool\.shutdown != 0$
+^\[worker\.thread-modular\.\d+\] line 18 read of pool->started: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[main\..*\] .*: FAILURE$
+--
+As thread-modular-phase1, but the threads read the count before they
+see shutdown set: while shutdown is 0, the count is main's, which writes
+it without the mutex (a race).

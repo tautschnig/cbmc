@@ -5492,6 +5492,7 @@ void thread_modulart::operator()(bool modular, bool infer)
       check_accesses(f.first, body);
       heap.instantiate_reads(f.first, body);
       heap.instrument_handovers(f.first, body);
+      heap.instrument_phases(f.first, body);
     }
     if(invariants || modular)
       hook_locks(f.first, body, modular);

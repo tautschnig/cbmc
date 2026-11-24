@@ -1,0 +1,22 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: pool\.lock protects pool\.started$
+^--thread-modular-infer: main owns pool\.started until pool\.shutdown != 0$
+^\[main\.thread-modular\.\d+\] line 39 write of pool->started: .*: SUCCESS$
+^\[worker\.thread-modular\.\d+\] line 22 write of pool->started: .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+A count of the started threads that main writes without the mutex while
+it starts them, and that the threads write under the mutex once main has
+set the flag shutdown (under the mutex, which the threads never write):
+main owns the count until it sets the flag, which hands the count over
+to the mutex, whose lock invariant says "if shutdown is not 0, the mutex
+owns started". A thread's acquisition thus sees the count as the
+mutex's if shutdown is not 0, else as no access's; main's acquisitions,
+while it owns the count, see shutdown 0. The candidates that mention the
+count hold while shutdown is not 0.
