@@ -238,6 +238,10 @@ private:
   }
   exprt
   pow10(const exprt &index, std::size_t max_index, std::size_t width) const;
+  std::pair<exprt, exprt> divide(
+    const exprt &dividend,
+    const exprt &divisor,
+    std::size_t quotient_bits) const;
   exprt digits(const exprt &value) const;
 
   // the encoding
@@ -392,6 +396,54 @@ exprt decimal_float_bvt::pow10(
   for(std::size_t i = max_index; i-- > 0;)
     result = ite(equal(index, e(i)), u(power(10, i), width), result);
   return result;
+}
+
+/// Unsigned division of \p dividend by \p divisor, both of the same width, as
+/// a restoring division with \p quotient_bits steps: the quotient must be
+/// less than 2^\p quotient_bits. Unlike that of div_exprt and mod_exprt,
+/// whose bit-blasting constrains a free quotient by a multiplication, the
+/// result of this circuit follows from the operands by propagation, and it
+/// is smaller if the quotient has fewer bits than the operands.
+/// \return the quotient, of \p quotient_bits bits, and the remainder, of the
+///   width of the operands
+std::pair<exprt, exprt> decimal_float_bvt::divide(
+  const exprt &dividend,
+  const exprt &divisor,
+  std::size_t quotient_bits) const
+{
+  const std::size_t width = to_unsignedbv_type(dividend.type()).get_width();
+  PRECONDITION(to_unsignedbv_type(divisor.type()).get_width() == width);
+  quotient_bits = std::min(quotient_bits, width);
+
+  if(dividend.is_constant() && divisor.is_constant())
+  {
+    return {
+      resize(div(dividend, divisor), quotient_bits), mod(dividend, divisor)};
+  }
+
+  // the partial remainder is less than twice the divisor
+  const unsignedbv_typet wide_type{width + 1};
+  const exprt d = resize(divisor, width + 1);
+  exprt remainder =
+    resize(fold(lshr_exprt{dividend, quotient_bits}), width + 1);
+  exprt::operandst quotient;
+  for(std::size_t i = quotient_bits; i-- > 0;)
+  {
+    remainder = fold(concatenation_exprt{
+      {extract(remainder, 0, width),
+       fold(typecast_exprt{bit(dividend, i), unsignedbv_typet{1}})},
+      wide_type});
+    const exprt fits = rel(remainder, ID_ge, d);
+    quotient.push_back(fold(typecast_exprt{fits, unsignedbv_typet{1}}));
+    remainder = ite(fits, minus(remainder, d), remainder);
+  }
+
+  return {
+    quotient_bits == 1
+      ? quotient.front()
+      : fold(concatenation_exprt{
+          std::move(quotient), unsignedbv_typet{quotient_bits}}),
+    resize(remainder, width)};
 }
 
 /// \return the number of decimal digits of \p value, an unsigned
@@ -591,8 +643,9 @@ exprt decimal_float_bvt::round_and_pack(
   const std::size_t wide = std::max(width, bits_for(power(10, n_max + 1)));
   const exprt c = resize(coefficient, wide);
   const exprt divisor = pow10(drop_capped, n_max + 1, wide);
-  const exprt quotient = div(c, divisor);
-  const exprt remainder = mod(c, divisor);
+  // the quotient has at most precision digits
+  const auto [quotient, remainder] =
+    divide(c, divisor, bits_for(power(10, f.precision) - 1));
   const exprt half = fold(lshr_exprt{divisor, 1});
 
   const exprt inexact = lnot(equal(remainder, u(0, wide)));
@@ -696,8 +749,10 @@ exprt decimal_float_bvt::add_sub(const ieee_float_op_exprt &expr) const
   const std::size_t y_width = std::max(cw, bits_for(power(10, p + 1)));
   const exprt y_divisor = pow10(r, p + 1, y_width);
   const exprt y_wide = resize(y_coefficient, y_width);
-  const exprt y_aligned = resize(div(y_wide, y_divisor), wide);
-  const exprt sticky = lnot(equal(mod(y_wide, y_divisor), u(0, y_width)));
+  const auto [y_quotient, y_remainder] =
+    divide(y_wide, y_divisor, bits_for(power(10, p) - 1));
+  const exprt y_aligned = resize(y_quotient, wide);
+  const exprt sticky = lnot(equal(y_remainder, u(0, y_width)));
   const exprt sticky_digit = ite(sticky, u(1, wide), u(0, wide));
 
   // with a sticky digit, x_aligned > y_aligned + 1
@@ -791,15 +846,18 @@ exprt decimal_float_bvt::divide(const ieee_float_op_exprt &expr) const
     mult(resize(a.coefficient, wide), pow10(j_capped, 2 * p, wide));
   // avoid a division by zero, whose result does not matter
   const exprt divisor = ite(b_is_zero, u(1, wide), resize(b.coefficient, wide));
-  const exprt quotient = div(dividend, divisor);
-  const exprt exact = equal(mod(dividend, divisor), u(0, wide));
+  // the quotient has p + 1 or p + 2 digits
+  const auto [quotient, quotient_remainder] =
+    divide(dividend, divisor, bits_for(power(10, p + 2)));
+  const exprt exact = equal(quotient_remainder, u(0, wide));
 
   // An exact quotient has the exponent closest to the preferred one: remove
   // the trailing zeros that a * 10^j has beyond the smallest j' such that b
   // divides a * 10^j'. Find j' from the remainders of a * 10^i by b.
   const std::size_t rw = cw + 4;
   const exprt b_r = resize(ite(b_is_zero, u(1, cw), b.coefficient), rw);
-  exprt remainder = resize(mod(a.coefficient, resize(b_r, cw)), rw);
+  exprt remainder =
+    resize(divide(a.coefficient, resize(b_r, cw), cw).second, rw);
   std::vector<exprt> remainder_is_zero;
   remainder_is_zero.push_back(equal(remainder, u(0, rw)));
   for(std::size_t i = 1; i <= 2 * p; ++i)
@@ -984,9 +1042,11 @@ exprt decimal_float_bvt::decimal_to_decimal(
     finite = round_and_pack(
       a.sign, a.coefficient, a.exponent, rm, e(0), true, dest_type);
     payload = resize(
-      div(
+      divide(
         a.payload,
-        u(power(10, from.precision - to.precision), from.payload_bits)),
+        u(power(10, from.precision - to.precision), from.payload_bits),
+        to.payload_bits)
+        .first,
       to.payload_bits);
   }
 
@@ -1070,7 +1130,13 @@ exprt decimal_float_bvt::decimal_to_integer_libgcc(
   const exprt magnitude = ite(
     non_negative,
     mult(c, pow10(min(a.exponent, e(n)), n, wide)),
-    div(c, pow10(min(minus(e(0), a.exponent), e(p)), p, wide)));
+    resize(
+      divide(
+        c,
+        pow10(min(minus(e(0), a.exponent), e(p)), p, wide),
+        bits_for(power(10, p) - 1))
+        .first,
+      wide));
 
   const mp_integer max_magnitude =
     is_signed ? power(2, width - 1) : power(2, width) - 1;
