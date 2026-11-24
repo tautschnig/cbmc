@@ -18,6 +18,65 @@ Author: Michael Tautschnig
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
+/// \return true iff \p type is a struct, union, complex, array or vector
+///   type: a type that a type cast cannot convert to a type of another kind
+static bool is_compound(const typet &type)
+{
+  return type.id() == ID_struct || type.id() == ID_struct_tag ||
+         type.id() == ID_union || type.id() == ID_union_tag ||
+         type.id() == ID_complex || type.id() == ID_array ||
+         type.id() == ID_vector;
+}
+
+/// Reinterpret the bytes of \p value as \p type if either type is a compound
+/// type (see \ref is_compound) and the other is not `void`.
+static std::optional<exprt>
+reinterpret_call_value(const exprt &value, const typet &type)
+{
+  if(
+    value.type() == type || value.type().id() == ID_empty ||
+    type.id() == ID_empty || (!is_compound(value.type()) && !is_compound(type)))
+  {
+    return {};
+  }
+
+  return make_byte_extract(value, from_integer(0, c_index_type()), type);
+}
+
+std::optional<exprt> reinterpret_call_argument(
+  const code_typet &declared_type,
+  const code_typet &linked_type,
+  std::size_t index,
+  const exprt &argument)
+{
+  // Without a parameter type in the declaration (a declaration without
+  // prototype, or the variable arguments of one with an ellipsis), linking
+  // did not compare the types, and goto-symex converts the argument.
+  if(
+    index >= declared_type.parameters().size() ||
+    index >= linked_type.parameters().size() ||
+    declared_type.parameters()[index].type() ==
+      linked_type.parameters()[index].type())
+  {
+    return {};
+  }
+
+  return reinterpret_call_value(
+    argument, linked_type.parameters()[index].type());
+}
+
+std::optional<exprt> reinterpret_call_result(
+  const code_typet &declared_type,
+  const exprt &result,
+  const typet &type)
+{
+  // Linking did not compare the return type of an implicit declaration.
+  if(declared_type.get_bool(ID_C_incomplete))
+    return {};
+
+  return reinterpret_call_value(result, type);
+}
+
 bool casting_replace_symbolt::replace(exprt &dest) const
 {
   bool result = true; // unchanged
@@ -46,17 +105,32 @@ bool casting_replace_symbolt::replace(exprt &dest) const
 
       result &= replace_symbolt::replace(call->function());
 
-      // maybe add type casts here?
-      for(auto &arg : call->arguments())
-        result &= replace_symbolt::replace(arg);
+      const code_typet &linked_type = to_code_type(call->function().type());
 
-      if(
-        type.return_type() !=
-        to_code_type(call->function().type()).return_type())
+      exprt::operandst &arguments = call->arguments();
+      for(std::size_t i = 0; i < arguments.size(); ++i)
       {
-        call->type() = to_code_type(call->function().type()).return_type();
-        dest = typecast_exprt(*call, type.return_type());
-        result = true;
+        result &= replace_symbolt::replace(arguments[i]);
+
+        if(
+          auto reinterpreted =
+            reinterpret_call_argument(type, linked_type, i, arguments[i]))
+        {
+          arguments[i] = std::move(*reinterpreted);
+          result = false;
+        }
+      }
+
+      if(type.return_type() != linked_type.return_type())
+      {
+        call->type() = linked_type.return_type();
+        auto reinterpreted =
+          reinterpret_call_result(type, *call, type.return_type());
+        if(reinterpreted.has_value())
+          dest = std::move(*reinterpreted);
+        else
+          dest = typecast_exprt(*call, type.return_type());
+        result = false;
       }
 
       return result;

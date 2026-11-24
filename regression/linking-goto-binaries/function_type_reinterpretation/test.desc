@@ -1,0 +1,19 @@
+CORE
+main.c
+c11.c
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+^\[test_c11.assertion.1\] line 20 assertion __real__ z == 3.0 && __imag__ z == 4.0: SUCCESS$
+^\[test_c11.assertion.2\] line 21 assertion gsl_complex_abs2\(z\) == 25.0: SUCCESS$
+^\[test_c11.assertion.3\] line 23 assertion __real__ c == 3.0 && __imag__ c == -4.0: SUCCESS$
+^\[test_c11.assertion.4\] line 24 assertion __imag__ c == 4.0: FAILURE$
+^\*\* 1 of \d+ failed
+--
+^warning: ignoring
+--
+Separately compiled goto binaries: the external definition of
+gsl_complex_rect, returning a struct of two doubles, is linked before an
+inline definition returning a double _Complex. The calls through declarations
+with the other type pass arguments and results through a reinterpretation of
+their bytes.
