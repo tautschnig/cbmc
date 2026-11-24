@@ -3,6 +3,13 @@
 
 cmake_minimum_required(VERSION 3.8)
 
+# Give extracted files the time of extraction instead of their time in the
+# archive (CMake 3.24 and later): when the URL changes, the new sources are
+# then newer than the objects built from the old ones, which get rebuilt.
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
+
 project(${DL_ARGS_PROJ}-download NONE)
 
 include(ExternalProject)
