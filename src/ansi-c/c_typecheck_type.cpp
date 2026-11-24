@@ -122,6 +122,19 @@ void c_typecheck_baset::typecheck_type(typet &type)
   {
     typecheck_bitint_type(type);
   }
+  else if(
+    type.id() == ID_gcc_decimal32 || type.id() == ID_gcc_decimal64 ||
+    type.id() == ID_gcc_decimal128)
+  {
+    // in place, to keep qualifiers, alignment and source location
+    const typet decimal_type =
+      type.id() == ID_gcc_decimal32   ? gcc_decimal32_type()
+      : type.id() == ID_gcc_decimal64 ? gcc_decimal64_type()
+                                      : gcc_decimal128_type();
+    type.id(decimal_type.id());
+    type.set(ID_width, decimal_type.get(ID_width));
+    type.set(ID_C_c_type, decimal_type.get(ID_C_c_type));
+  }
   else if(type.id()==ID_gcc_attribute_mode)
   {
     // get that mode

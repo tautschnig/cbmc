@@ -37,12 +37,38 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "c_qualifiers.h"
 #include "c_typecast.h"
 #include "c_typecheck_base.h"
+#include "decimal_floating_point.h"
 #include "expr2c.h"
 #include "gcc_conditional_expression.h"
+#include "gcc_types.h"
 #include "padding.h"
 #include "type2name.h"
 
 #include <sstream>
+
+/// CBMC does not model the arithmetic, comparisons and conversions of the
+/// decimal floating-point types (gcc_types.h); report an error if \p expr
+/// has an operand of such a type.
+/// \param expr: an expression whose operands have been type checked
+/// \param what: describes the operation, e.g., "comparison"
+/// \param ns: namespace, for printing types
+static void reject_decimal_floating_point_operands(
+  const exprt &expr,
+  const std::string &what,
+  const namespacet &ns)
+{
+  for(const auto &op : expr.operands())
+  {
+    if(is_gcc_decimal_floating_point_type(op.type()))
+    {
+      throw invalid_source_file_exceptiont{
+        what + " of '" + type2c(op.type(), ns) +
+          "' values is not supported: CBMC does not model decimal "
+          "floating-point arithmetic",
+        expr.source_location()};
+    }
+  }
+}
 
 void c_typecheck_baset::typecheck_expr(exprt &expr)
 {
@@ -1243,6 +1269,33 @@ void c_typecheck_baset::typecheck_expr_typecast(exprt &expr)
 
   const typet op_type = op.type();
 
+  if(
+    (is_gcc_decimal_floating_point_type(expr_type) ||
+     is_gcc_decimal_floating_point_type(op_type)) &&
+    expr_type.get(ID_C_c_type) != op_type.get(ID_C_c_type))
+  {
+    // CBMC can only convert integer constants
+    if(is_gcc_decimal_floating_point_type(expr_type))
+    {
+      auto constant = bid_decimal_floating_point_from_integer_constant(
+        op, to_bv_type(expr_type), *this);
+      if(constant.has_value())
+      {
+        constant->type() = expr_type;
+        constant->add_source_location() = expr.source_location();
+        expr = *constant;
+        return;
+      }
+    }
+
+    throw invalid_source_file_exceptiont{
+      "type cast from '" + to_string(op_type) + "' to '" +
+        to_string(expr_type) +
+        "' is not supported: CBMC does not model decimal floating-point "
+        "conversions, except for those of integer constants",
+      expr.source_location()};
+  }
+
   // cast to same type?
   if(expr_type == op_type)
     return; // it's ok
@@ -1425,6 +1478,8 @@ void c_typecheck_baset::typecheck_expr_rel(
     typecheck_expr_rel_vector(expr);
     return;
   }
+
+  reject_decimal_floating_point_operands(expr, "comparison", *this);
 
   expr.type()=bool_typet();
 
@@ -3573,6 +3628,17 @@ exprt c_typecheck_baset::do_special_functions(
 
     typecheck_function_call_arguments(expr);
 
+    // the sign bit of a decimal floating-point number is its most
+    // significant bit, in any encoding
+    const exprt &argument = expr.arguments().front();
+    if(is_gcc_decimal_floating_point_type(argument.type()))
+    {
+      const std::size_t width = to_bv_type(argument.type()).get_width();
+      extractbit_exprt sign_bit{argument, width - 1};
+      sign_bit.add_source_location() = source_location;
+      return typecast_exprt::conditional_cast(sign_bit, expr.type());
+    }
+
     sign_exprt sign_expr(expr.arguments().front());
     sign_expr.add_source_location()=source_location;
 
@@ -4093,6 +4159,34 @@ void c_typecheck_baset::typecheck_expr_unary_arithmetic(exprt &expr)
 
   const typet &o_type = operand.type();
 
+  // Negation only flips the sign bit (IEEE 754-2008 5.5.1), which we can
+  // model; unary plus is the identity.
+  if(
+    is_gcc_decimal_floating_point_type(o_type) &&
+    (expr.id() == ID_unary_minus || expr.id() == ID_unary_plus))
+  {
+    exprt result = operand;
+    if(expr.id() == ID_unary_minus)
+    {
+      if(operand.is_constant())
+        result = decimal_floating_point_negate(to_constant_expr(operand));
+      else
+      {
+        const std::size_t width = to_bv_type(o_type).get_width();
+        result = bitxor_exprt{
+          operand,
+          constant_exprt{integer2bvrep(power(2, width - 1), width), o_type}};
+      }
+    }
+    result.remove(ID_C_lvalue);
+    result.add_source_location() = expr.source_location();
+    expr.swap(result);
+    return;
+  }
+
+  reject_decimal_floating_point_operands(
+    expr, "operator '" + id2string(expr.id()) + "'", *this);
+
   if(o_type.id()==ID_vector)
   {
     if(is_number(to_vector_type(o_type).element_type()))
@@ -4160,6 +4254,9 @@ bool c_typecheck_baset::gcc_vector_types_compatible(
 
 void c_typecheck_baset::typecheck_expr_binary_arithmetic(exprt &expr)
 {
+  reject_decimal_floating_point_operands(
+    expr, "operator '" + id2string(expr.id()) + "'", *this);
+
   auto &binary_expr = to_binary_expr(expr);
   exprt &op0 = binary_expr.op0();
   exprt &op1 = binary_expr.op1();
@@ -4289,6 +4386,9 @@ void c_typecheck_baset::typecheck_expr_binary_arithmetic(exprt &expr)
 
 void c_typecheck_baset::typecheck_expr_shifts(shift_exprt &expr)
 {
+  reject_decimal_floating_point_operands(
+    expr, "operator '" + id2string(expr.id()) + "'", *this);
+
   PRECONDITION(expr.id() == ID_shl || expr.id() == ID_shr);
 
   exprt &op0=expr.op0();

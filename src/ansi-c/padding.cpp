@@ -11,14 +11,16 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "padding.h"
 
-#include <algorithm>
-
 #include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/config.h>
 #include <util/namespace.h>
 #include <util/pointer_offset_size.h>
 #include <util/simplify_expr.h>
+
+#include "gcc_types.h"
+
+#include <algorithm>
 
 /// Whether the unnamed bit-fields of a struct or union contribute to its
 /// alignment. The System V psABIs for AMD64 and i386 state in section 3.1.2,
@@ -105,12 +107,11 @@ bytest alignment(const typet &type, const namespacet &ns)
       result = std::max(result, alignment(c.type(), ns));
     }
   }
-  else if(type.id()==ID_unsignedbv ||
-          type.id()==ID_signedbv ||
-          type.id()==ID_fixedbv ||
-          type.id()==ID_floatbv ||
-          type.id()==ID_c_bool ||
-          type.id()==ID_pointer)
+  else if(
+    type.id() == ID_unsignedbv || type.id() == ID_signedbv ||
+    type.id() == ID_fixedbv || type.id() == ID_floatbv ||
+    type.id() == ID_c_bool || type.id() == ID_pointer ||
+    is_gcc_decimal_floating_point_type(type))
   {
     result = *pointer_offset_size(type, ns);
   }

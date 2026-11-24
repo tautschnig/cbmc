@@ -21,6 +21,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/std_expr.h>
 
 #include "c_qualifiers.h"
+#include "decimal_floating_point.h"
+#include "gcc_types.h"
 
 #include <algorithm>
 
@@ -574,6 +576,32 @@ void c_typecastt::implicit_typecast_followed(
         return; // ok
       }
     }
+  }
+
+  // CBMC does not model conversions to or from decimal floating-point types,
+  // except those of integer constants, which it can compute
+  if(
+    (is_gcc_decimal_floating_point_type(src_type) ||
+     is_gcc_decimal_floating_point_type(dest_type)) &&
+    src_type.get(ID_C_c_type) != dest_type.get(ID_C_c_type))
+  {
+    if(is_gcc_decimal_floating_point_type(dest_type))
+    {
+      auto constant = bid_decimal_floating_point_from_integer_constant(
+        expr, to_bv_type(dest_type), ns);
+      if(constant.has_value())
+      {
+        constant->type() = orig_dest_type;
+        constant->add_source_location() = expr.source_location();
+        expr = *constant;
+        return;
+      }
+    }
+
+    errors.push_back(
+      "conversions to and from decimal floating-point types are not "
+      "supported, except for integer constants");
+    return;
   }
 
   if(dest_type.id()==ID_pointer)

@@ -29,6 +29,8 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "c_misc.h"
 #include "c_qualifiers.h"
+#include "decimal_floating_point.h"
+#include "gcc_types.h"
 
 #include <algorithm>
 #include <map>
@@ -621,7 +623,13 @@ std::string expr2ct::convert_rec(
   {
     // annotated?
     irep_idt c_type = src.get(ID_C_c_type);
-    if(c_type == ID_c_signed_bitint)
+    if(c_type == ID_gcc_decimal32)
+      return q + "_Decimal32" + d;
+    else if(c_type == ID_gcc_decimal64)
+      return q + "_Decimal64" + d;
+    else if(c_type == ID_gcc_decimal128)
+      return q + "_Decimal128" + d;
+    else if(c_type == ID_c_signed_bitint)
     {
       return "_BitInt(" + src.get_string(ID_C_c_bitint_width) + ")";
     }
@@ -1837,6 +1845,8 @@ std::string expr2ct::convert_constant(
     else
       return "/*enum*/" + value_as_string;
   }
+  else if(is_gcc_decimal_floating_point_type(type))
+    return bid_decimal_floating_point_to_string(src);
   else if(type.id()==ID_bv)
   {
     // used for _BitInt
@@ -3931,6 +3941,15 @@ std::string expr2ct::convert_with_precedence(
   else if(src.id()==ID_bitand)
     return convert_multi_ary(src, "&", precedence=8, false);
 
+  else if(
+    src.id() == ID_bitxor && is_gcc_decimal_floating_point_type(src.type()) &&
+    src.operands().size() == 2 && to_binary_expr(src).op1().is_constant())
+  {
+    // the C front-end implements negation by flipping the sign bit
+    return convert_unary(
+      unary_minus_exprt{to_binary_expr(src).op0()}, "-", precedence = 15);
+  }
+
   else if(src.id()==ID_bitxor)
     return convert_multi_ary(src, "^", precedence=7, false);
 
@@ -4054,6 +4073,14 @@ std::string expr2ct::convert_with_precedence(
 
   else if(src.id()==ID_invalid)
     return "#";
+
+  else if(
+    src.id() == ID_extractbit &&
+    is_gcc_decimal_floating_point_type(to_extractbit_expr(src).src().type()))
+  {
+    // the C front-end implements __builtin_signbit as extracting the sign bit
+    return "__builtin_signbit(" + convert(to_extractbit_expr(src).src()) + ")";
+  }
 
   else if(src.id()==ID_extractbit)
     return convert_extractbit(to_extractbit_expr(src), precedence);

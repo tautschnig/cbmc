@@ -1543,9 +1543,9 @@ enable_or_disable ("enable"|"disable")
                         yyansi_cerror("Floating-point constant with unsupported extension");
                         return TOK_SCANNER_ERROR;
                       }
-                      newstack(yyansi_clval);
-                      parser_stack(yyansi_clval)=convert_float_literal(yytext);
-                      PARSER.set_source_location(parser_stack(yyansi_clval));
+                      loc();
+                      source_locationt l=parser_stack(yyansi_clval).source_location();
+                      parser_stack(yyansi_clval)=convert_float_literal(yytext, l);
                       return TOK_FLOATING;
                     }
 
@@ -1554,15 +1554,15 @@ enable_or_disable ("enable"|"disable")
                       yyansi_cerror("Floating-point constant with unsupported extension");
                       return TOK_SCANNER_ERROR;
                     }
-                    newstack(yyansi_clval);
-                    parser_stack(yyansi_clval)=convert_float_literal(yytext);
-                    PARSER.set_source_location(parser_stack(yyansi_clval));
+                    loc();
+                    source_locationt l=parser_stack(yyansi_clval).source_location();
+                    parser_stack(yyansi_clval)=convert_float_literal(yytext, l);
                     return TOK_FLOATING;
                   }
 
-{float_s}       { newstack(yyansi_clval);
-                  parser_stack(yyansi_clval)=convert_float_literal(yytext);
-                  PARSER.set_source_location(parser_stack(yyansi_clval));
+{float_s}       { loc();
+                  source_locationt l=parser_stack(yyansi_clval).source_location();
+                  parser_stack(yyansi_clval)=convert_float_literal(yytext, l);
                   return TOK_FLOATING;
                 }
 
