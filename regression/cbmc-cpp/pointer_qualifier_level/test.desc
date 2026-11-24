@@ -1,0 +1,13 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+A qualifier after a `*' applies to the pointer formed by that `*', not to the
+outermost pointer of the declarator. g++ and clang++ compile this program, and
+it exits 0.
