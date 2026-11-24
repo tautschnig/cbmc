@@ -2270,10 +2270,25 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
           symbol_table.add(sy);
           return symbol_table.lookup_ref(id).symbol_expr();
         };
+        // A character has 1 to 4 bytes, so for a constant index k >= 0 it
+        // starts at one of the bytes k to 4k (byte 0 for k = 0): only those
+        // starts and the counts before them are needed.
+        std::size_t lo_j = 0, hi_j = 32;
+        bool first = false;
+        if(slice.is_constant())
+        {
+          const auto k = numeric_cast<mp_integer>(to_constant_expr(slice));
+          if(k.has_value() && *k >= 0 && *k < 32)
+          {
+            lo_j = numeric_cast_v<std::size_t>(*k);
+            hi_j = 4 * lo_j + 1 < 32 ? 4 * lo_j + 1 : 32;
+            first = lo_j == 0;
+          }
+        }
         // before_j: the number of starts before byte j
         std::vector<exprt> before;
         exprt count = from_integer(0, i64);
-        for(std::size_t jj = 0; jj < 32; ++jj)
+        for(std::size_t jj = 0; jj < hi_j && !first; ++jj)
         {
           const symbol_exprt bj = fresh("before", i64);
           pending_checks.push_back(code_frontend_assignt{bj, count});
@@ -2284,7 +2299,7 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
               char_starts[jj], from_integer(1, i64), from_integer(0, i64)}};
         }
         exprt pos = from_integer(0, i64);
-        for(std::size_t jj = 32; jj-- > 0;)
+        for(std::size_t jj = hi_j; !first && jj-- > lo_j;)
           pos = if_exprt{
             and_exprt{char_starts[jj], equal_exprt{before[jj], idx64}},
             from_integer(jj, i64),

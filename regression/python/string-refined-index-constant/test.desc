@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+s[k] for a constant k >= 0 beyond ASCII: the character starts at one of the
+bytes k to 4k (byte 0 for k = 0), so only those character starts are
+selected from.
