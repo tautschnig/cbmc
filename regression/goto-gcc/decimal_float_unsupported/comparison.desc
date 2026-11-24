@@ -1,0 +1,10 @@
+CORE gcc-only
+main.c
+-DCOMPARISON -c -o main.o
+^main\.c:\d+:\d+: error: comparison of '_Decimal64' values is not supported: CBMC does not model decimal floating-point arithmetic$
+^EXIT=1$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Comparing decimal floating-point values bit-wise would be unsound.

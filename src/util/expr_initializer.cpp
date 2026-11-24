@@ -53,15 +53,11 @@ std::optional<exprt> expr_initializert::expr_initializer_rec(
 {
   const irep_idt &type_id=type.id();
 
-  if(type_id==ID_unsignedbv ||
-     type_id==ID_signedbv ||
-     type_id==ID_pointer ||
-     type_id==ID_c_enum ||
-     type_id==ID_c_bit_field ||
-     type_id==ID_bool ||
-     type_id==ID_c_bool ||
-     type_id==ID_floatbv ||
-     type_id==ID_fixedbv)
+  if(
+    type_id == ID_unsignedbv || type_id == ID_signedbv || type_id == ID_bv ||
+    type_id == ID_pointer || type_id == ID_c_enum ||
+    type_id == ID_c_bit_field || type_id == ID_bool || type_id == ID_c_bool ||
+    type_id == ID_floatbv || type_id == ID_fixedbv)
   {
     exprt result;
     if(init_expr.id() == ID_nondet)

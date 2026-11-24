@@ -85,3 +85,35 @@ signedbv_typet gcc_signed_int128_type()
   result.set(ID_C_c_type, ID_signed_int128);
   return result;
 }
+
+static bv_typet gcc_decimal_type(std::size_t width, const irep_idt &c_type)
+{
+  bv_typet result{width};
+  result.set(ID_C_c_type, c_type);
+  return result;
+}
+
+bv_typet gcc_decimal32_type()
+{
+  return gcc_decimal_type(32, ID_gcc_decimal32);
+}
+
+bv_typet gcc_decimal64_type()
+{
+  return gcc_decimal_type(64, ID_gcc_decimal64);
+}
+
+bv_typet gcc_decimal128_type()
+{
+  return gcc_decimal_type(128, ID_gcc_decimal128);
+}
+
+bool is_gcc_decimal_floating_point_type(const typet &type)
+{
+  if(type.id() != ID_bv)
+    return false;
+
+  const irep_idt &c_type = type.get(ID_C_c_type);
+  return c_type == ID_gcc_decimal32 || c_type == ID_gcc_decimal64 ||
+         c_type == ID_gcc_decimal128;
+}

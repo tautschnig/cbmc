@@ -11,9 +11,10 @@ int main()
   assert(0 < 1.0W);
   assert(0 < 1.0Q);
 
-  assert(0 < 1.0df);
-  assert(0 < 1.0dd);
-  assert(0 < 1.0dl);
+  // decimal floating-point constants, which CBMC cannot compare
+  assert(sizeof(1.0df) == 4);
+  assert(sizeof(1.0dd) == 8);
+  assert(sizeof(1.0dl) == 16);
 
 #endif
 
