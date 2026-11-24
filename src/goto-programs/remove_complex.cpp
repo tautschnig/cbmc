@@ -15,6 +15,7 @@ Date:   September 2014
 
 #include <util/arith_tools.h>
 #include <util/std_expr.h>
+#include <util/std_types.h>
 
 #include "goto_model.h"
 
@@ -91,6 +92,17 @@ static bool have_to_remove_complex(const typet &type)
     return have_to_remove_complex(to_type_with_subtype(type).subtype());
   else if(type.id()==ID_complex)
     return true;
+  else if(type.id() == ID_code)
+  {
+    const code_typet &code_type = to_code_type(type);
+    if(have_to_remove_complex(code_type.return_type()))
+      return true;
+    for(const auto &parameter : code_type.parameters())
+    {
+      if(have_to_remove_complex(parameter.type()))
+        return true;
+    }
+  }
 
   return false;
 }
@@ -296,6 +308,14 @@ static void remove_complex(typet &type)
   {
     remove_complex(to_type_with_subtype(type).subtype());
   }
+  else if(type.id() == ID_code)
+  {
+    // goto-symex takes the type of the return value from the function's type
+    code_typet &code_type = to_code_type(type);
+    remove_complex(code_type.return_type());
+    for(auto &parameter : code_type.parameters())
+      remove_complex(parameter.type());
+  }
   else if(type.id()==ID_complex)
   {
     remove_complex(to_complex_type(type).subtype());
@@ -305,7 +325,12 @@ static void remove_complex(typet &type)
     struct_typet struct_type(
       {{ID_real, to_complex_type(type).subtype()},
        {ID_imag, to_complex_type(type).subtype()}});
-    struct_type.add_source_location()=type.source_location();
+    // keep the source location, qualifiers and typedef name
+    for(const auto &named_sub : type.get_named_sub())
+    {
+      if(irept::is_comment(named_sub.first))
+        struct_type.add(named_sub.first) = named_sub.second;
+    }
 
     type = std::move(struct_type);
   }
