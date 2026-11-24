@@ -14,9 +14,11 @@ Author: Michael Tautschnig
 #include <util/message.h>
 
 #include <bound-analysis/goto_to_its.h>
+#include <bound-analysis/its_export.h>
 #include <testing-utils/get_goto_model_from_c.h>
 #include <testing-utils/use_catch.h>
 
+#include <regex>
 #include <sstream>
 
 /// Translates \p function of the C program \p code.
@@ -230,6 +232,59 @@ int main() { return 0; }
   REQUIRE(contains(s, "assumes 2*x + tmp6 <= 4294967295 (unsigned overflow"));
   REQUIRE(!contains(s, ">= 0 (unsigned overflow"));
   REQUIRE(contains(s, "(unsigned overflow in x << 1 (unsigned 32 bit)"));
+}
+
+TEST_CASE(
+  "ITS translation computes divisions and masks of constants",
+  "[core][bound-analysis][its]")
+{
+  // constant expressions as in gnulib: MIN(PTRDIFF_MAX, SIZE_MAX / 24) / 2
+  // (regcomp.c) and a comparison with SIZE_MAX / 2 (mcel.h); encoded with
+  // auxiliary variables, they put constants of 2^63 and more into guards
+  const char *code = R"(
+unsigned long ext(void);
+void f(unsigned long n, long x, long y, const char *p)
+{
+  long k = -7;
+  long b = k / 2 + k % 2 + (k >> 1) + (k & 5) + (k | 2);
+  while(x > b)
+    x--;
+  unsigned long m = (9223372036854775807L < 18446744073709551615UL / 24
+                       ? 9223372036854775807L
+                       : 18446744073709551615UL / 24) /
+                    2;
+  while(n < m)
+  {
+    if(ext() > 18446744073709551615UL / 2)
+      break;
+    n++;
+  }
+  // the quotients of p & 7 (zlib crc32_z) and y & 1 (zlib x2nmodp) have
+  // bounds such as 2^61 - 1, which follow from the range of p and y
+  while(((unsigned long)p & 7) != 0)
+    p++;
+  while((y & 1) != 0)
+    y--;
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  const std::string s = print(its);
+  INFO(s);
+  REQUIRE(its.check_well_formed().empty());
+  REQUIRE(its.statistics().exact_loops == 4);
+  // -7 / 2 = -3, -7 % 2 = -1, -7 >> 1 = -4, -7 & 5 = 1, -7 | 2 = -5
+  REQUIRE(contains(s, "b := -12"));
+  // (2^64 - 1) / 24 / 2
+  REQUIRE(contains(s, "m := 384307168202282325"));
+  REQUIRE(contains(s, "guard: n >= 0 && n - m <= -1 && "));
+  REQUIRE(!contains(s, "of division"));
+  // the comparison of the return value of ext with 2^63 - 1 is projected
+  // away, so the guards contain no constant of 2^63 or more
+  std::ostringstream koat;
+  output_its_koat(its, koat);
+  INFO(koat.str());
+  REQUIRE(!std::regex_search(koat.str(), std::regex{"[0-9]{19}"}));
 }
 
 TEST_CASE("ITS translation of conditions", "[core][bound-analysis][its]")
@@ -804,8 +859,11 @@ int main() { return 0; }
   REQUIRE(contains(s, ": auxiliary, bits 0 to 3 of x & 16u"));
   // c & ~0x7F is c - (c & 0x7F)
   REQUIRE(contains(s, ": auxiliary, bits 0 to 6 of (signed int)c & ~0x7F"));
-  // the quotient is bounded by the range of x
-  REQUIRE(contains(s, "tmp1 >= 0 && tmp1 <= 134217727"));
+  // the bounds of the quotient follow from those of x, they are not part of
+  // the guard
+  REQUIRE(contains(s, "x - 32*tmp1 - tmp2 - 16*tmp3 = 0"));
+  REQUIRE(!contains(s, "tmp1 >= 0"));
+  REQUIRE(!contains(s, "134217727"));
   // ~x for unsigned x is 4294967295 - x
   REQUIRE(contains(s, "update: x := -x + 4294967295\n"));
   REQUIRE(!contains(s, ": bitwise"));

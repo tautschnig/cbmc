@@ -409,13 +409,19 @@ private:
   value_casest value_bitwise(const exprt &expr, const path_statet &state);
   /// The case \p operand (the value of x) with the value `x & mask`, for
   /// a non-negative \p mask, encoded with auxiliary variables for groups
-  /// of bits; empty if the constraints become infeasible
+  /// of bits (computed directly if x is a constant); empty if the
+  /// constraints become infeasible
   std::optional<value_caset> mask_value(
     const value_caset &operand,
     const mp_integer &mask,
     const exprt &expr,
     const path_statet &state);
   value_casest value_of_condition(const exprt &expr, const path_statet &state);
+  /// The quotient (or, with \p remainder, the remainder) of the division
+  /// of each case of \p dividend by the positive \p divisor, rounding
+  /// towards zero with \p truncate and towards minus infinity otherwise.
+  /// Encoded with auxiliary variables `e = divisor * q + r`, or computed
+  /// directly if the dividend is a constant.
   value_casest floor_division(
     const value_casest &dividend,
     const mp_integer &divisor,
@@ -2179,6 +2185,19 @@ value_casest goto_to_its_convertert::floor_division(
   const its_polynomialt d_minus_1 = its_polynomialt::constant(divisor - 1);
   for(const auto &c : dividend)
   {
+    if(const auto e = c.value.constant_value())
+    {
+      // a constant, such as SIZE_MAX / 2 in a C expression: auxiliary
+      // variables would only add large constants to the guards
+      mp_integer q = *e / divisor; // rounds towards zero
+      if(!truncate && *e < 0 && q * divisor != *e)
+        q -= 1;
+      value_caset r = c;
+      r.value = its_polynomialt::constant(remainder ? *e - q * divisor : q);
+      result.push_back(std::move(r));
+      check_cases(result.size());
+      continue;
+    }
     its_conjunctiont context = state.guard;
     context.add(c.constraints);
     const its_intervalt b = context.bounds(c.value, ranges());
@@ -2358,6 +2377,16 @@ std::optional<value_caset> goto_to_its_convertert::mask_value(
   }
   const mp_integer modulus = power(2, width);
 
+  if(const auto e = operand.value.constant_value())
+  {
+    // in two's complement, x & mask depends on x mod 2^width only
+    mp_integer low = *e % modulus; // rounds towards zero
+    if(low < 0)
+      low += modulus;
+    r.value = its_polynomialt::constant(bitwise_and(low, mask));
+    return r;
+  }
+
   // in two's complement, x & mask depends on x mod 2^width only, also for
   // negative x: x = 2^width * q + sum of 2^low * d over the groups, where
   // 0 <= d < 2^length, and x & mask is the sum over the groups of ones
@@ -2386,15 +2415,17 @@ std::optional<value_caset> goto_to_its_convertert::mask_value(
       range.lower = floor_div(*b.lower);
     if(b.upper)
       range.upper = floor_div(*b.upper);
+    // The bounds of q are not added to the guard. q is determined by x
+    // (x = 2^width * q + d with 0 <= d < 2^width), so its bounds follow
+    // from those of x: from constraints of the guard, or from the range of
+    // the type of x, which holds in every state of the program but is not
+    // part of the guard (itst::add_range_facts). Leaving them out thus
+    // admits no additional state of the program, and keeps constants such
+    // as 2^61 - 1 out of the guards, which KoAT2 cannot handle (it converts
+    // coefficients to OCaml machine integers).
     its_polynomialt q = its_polynomialt::variable(its.add_temporary(
       make_reason(its_reasont::kindt::AUXILIARY, "quotient of " + what, state),
       range));
-    if(range.lower)
-      ok &= r.constraints.add(
-        its_constraintt::ge(q, its_polynomialt::constant(*range.lower)));
-    if(range.upper)
-      ok &= r.constraints.add(
-        its_constraintt::le(q, its_polynomialt::constant(*range.upper)));
     q *= modulus;
     sum += q;
   }
