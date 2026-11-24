@@ -10,13 +10,14 @@ Author: Daniel Kroening, kroening@kroening.com
 #ifndef CPROVER_ANSI_C_ANSI_C_PARSER_H
 #define CPROVER_ANSI_C_ANSI_C_PARSER_H
 
-#include <map>
-
-#include <util/parser.h>
 #include <util/config.h>
+#include <util/parser.h>
 
 #include "ansi_c_parse_tree.h"
 #include "ansi_c_scope.h"
+
+#include <map>
+#include <optional>
 
 class ansi_c_parsert;
 int yyansi_cparse(ansi_c_parsert &);
@@ -29,6 +30,7 @@ public:
   explicit ansi_c_parsert(message_handlert &message_handler)
     : parsert(message_handler),
       tag_following(false),
+      enum_tag_seen(false),
       asm_block_following(false),
       parenthesis_counter(0),
       mode(modet::NONE),
@@ -53,6 +55,12 @@ public:
 
   // internal state of the scanner
   bool tag_following;
+  /// Set by the parser after the tag of an enum specifier: the scanner then
+  /// returns a ':' that is followed by a type as TOK_ENUM_TYPE_COLON.
+  bool enum_tag_seen;
+  /// A token (and its value) that the scanner has read ahead of the token it
+  /// returned last.
+  std::optional<std::pair<int, unsigned>> lookahead_token;
   bool asm_block_following;
   unsigned parenthesis_counter;
   std::string string_literal;
