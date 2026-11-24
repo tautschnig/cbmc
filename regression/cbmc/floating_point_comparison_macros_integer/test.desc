@@ -1,0 +1,31 @@
+CORE gcc-only broken-smt-backend no-new-smt
+main.c
+
+^\[main\.assertion\.1\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.2\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.3\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.4\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.5\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.6\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.7\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.8\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.9\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.10\] line \d+ assertion .*: SUCCESS$
+^\[main\.assertion\.11\] line \d+ WRONG \(must FAIL\): FAILURE$
+^\*\* 1 of \d+ failed
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+An integer argument of isless and friends was rejected ("'__builtin_isless'
+expected to have two floating-point arguments").
+The SMT back ends fail on two of these conversions, also when written
+without the macros (d > s.bit_field, d < (i < 0)). smt2_convt cannot
+convert a bit-field to a floating-point type ("TODO typecast11 c_bit_field ->
+floatbv" with --cprover-smt2 and --cvc5, "Unreachable" in type2id with --z3):
+broken-smt-backend. The incremental SMT back end does not lower that
+conversion ("should have been lowered to bitvector operations") and does not
+implement extractbit, which the conversion of i < 0 to double produces:
+no-new-smt.
