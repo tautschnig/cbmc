@@ -1,0 +1,21 @@
+CORE gnu-ld-only
+test.sh
+
+^'main' has no ELF section headers: no goto-cc section added$
+^goto-gcc: exit code 0$
+^main: no section headers$
+^main: same as native$
+^main: no leftovers$
+^main: native exit code 0$
+^'main-ld' has no ELF section headers: no goto-cc section added$
+^goto-ld: exit code 0$
+^main-ld: no section headers$
+^main-ld: same as native$
+^EXIT=0$
+^SIGNAL=0$
+--
+objcopy
+--
+goto-gcc and goto-ld ran objcopy on the output, which failed ("the input file
+'main' has no sections"), so that the link failed although the native link had
+succeeded. The binutils ld test suite links programs with -z nosectionheader.

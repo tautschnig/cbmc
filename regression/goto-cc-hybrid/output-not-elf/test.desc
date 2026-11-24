@@ -1,0 +1,19 @@
+CORE gnu-ld-only
+test.sh
+
+^'main.srec' is not an ELF file: no goto-cc section added$
+^goto-gcc: exit code 0$
+^main.srec: same as native$
+^main.srec: no leftovers$
+^'main.bin' is not an ELF file: no goto-cc section added$
+^goto-ld: exit code 0$
+^main.bin: same as native$
+^EXIT=0$
+^SIGNAL=0$
+--
+objcopy
+--
+goto-gcc and goto-ld ran objcopy on the output. For a raw binary, objcopy
+failed ("file format not recognized"), so the link failed. For an S-record
+file, objcopy succeeded but did not add the section and replaced the S0 header
+record with the name of a temporary file.
