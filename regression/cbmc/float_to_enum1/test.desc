@@ -1,0 +1,13 @@
+CORE no-new-smt
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A floating-point value converted implicitly to an enumerated type is truncated
+toward zero and converted as for the underlying type. The incremental SMT2 back
+end does not support conversions between enums and floating-point values (see
+floatbv_typecast_enum1).
