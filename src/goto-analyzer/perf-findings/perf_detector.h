@@ -318,6 +318,41 @@ protected:
     const perf_traversed_argumentt &traversed,
     const exprt &pointer) const;
   void detect_f4(const loop_contextt &loop, goto_programt::const_targett call);
+  /// F4: \p call appends at the end of a buffer that the loop computes with
+  /// a traversal of the buffer, e.g. `strcpy(buf + strlen(buf), x)`.
+  /// \return true if \p call was handled (reported or dropped)
+  bool detect_f4_end_scan(
+    const loop_contextt &loop,
+    goto_programt::const_targett call);
+  /// F4: \p call, of a formatted-output function described by
+  /// \p formatter, prints its destination buffer into itself, as in
+  /// `sprintf(buf, "%s...", buf, ...)`.
+  void detect_f4_self_format(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_formattert &formatter);
+  /// F4: \p call, of a library function that appends to a string or list
+  /// as described by \p accumulator, accumulates into the same object in
+  /// every iteration of \p loop.
+  void detect_f4_library(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_accumulatort &accumulator);
+  /// \return the reason, if \p loop writes to the start of the buffer that
+  ///   \p target points to
+  std::optional<std::string>
+  f4_buffer_reset(const loop_contextt &loop, const exprt &target) const;
+  /// \return the reason, if a call in \p loop other than \p call may
+  ///   overwrite or free the buffer that \p target points to (\p rebound:
+  ///   the buffer is only held in a variable assigned from \p call); calls
+  ///   with unknown effects that may be passed the buffer are added to
+  ///   \p assumed
+  std::optional<std::string> f4_buffer_calls(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const exprt &target,
+    bool rebound,
+    std::set<std::string> &assumed) const;
   /// F4: \p call accumulates (according to its callee's summary) into an
   /// object that is the same in every iteration of \p loop.
   /// \return true if a finding was reported

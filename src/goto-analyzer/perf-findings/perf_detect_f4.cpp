@@ -469,135 +469,103 @@ void perf_detectort::detect_f4_edit(
   }
 }
 
-void perf_detectort::detect_f4(
+bool perf_detectort::detect_f4_end_scan(
   const loop_contextt &loop,
   goto_programt::const_targett call)
 {
-  const irep_idt callee = perf_callee_name(call->call_function());
-  const auto &arguments = call->call_arguments();
-
   // `strcpy(buf + strlen(buf), x)` and similar: the end of the buffer is
   // recomputed for every append.
+  const irep_idt callee = perf_callee_name(call->call_function());
+  const auto &arguments = call->call_arguments();
   if(
-    !arguments.empty() && arguments[0].type().id() == ID_pointer &&
-    (perf_library_string_overwrite(callee) ||
-     perf_library_accumulator(callee) != nullptr))
+    arguments.empty() || arguments[0].type().id() != ID_pointer ||
+    (!perf_library_string_overwrite(callee) &&
+     perf_library_accumulator(callee) == nullptr))
   {
-    const exprt &destination = skip_typecast(arguments[0]);
-    if(destination.id() == ID_plus && destination.operands().size() == 2)
-    {
-      const exprt &base = skip_typecast(to_plus_expr(destination).op0());
-      const exprt &offset = skip_typecast(to_plus_expr(destination).op1());
-      for(const auto &t : loop.calls)
-      {
-        const perf_traversalt *traversal =
-          perf_library_traversal(perf_callee_name(t->call_function()));
-        if(
-          traversal == nullptr || traversal->comparison ||
-          traversal->arguments.size() != 1 || t->call_lhs() != offset ||
-          t->call_arguments().empty() ||
-          skip_typecast(t->call_arguments()[0]) != base)
-        {
-          continue;
-        }
-        perf_findingt record = make_record("F4", loop, call);
-        interferencet why;
-        if(!value_invariant(loop, call, base, call, why))
-        {
-          record.reason = "the buffer varies: " + why.reason;
-          dropped.push_back(record);
-          return;
-        }
-        record.size_expression =
-          "each append first scans `" + context.to_string(base) +
-          "` to its end: O(n^2) characters read for n appended";
-        record.fix =
-          "keep a pointer to (or the length of) the end of the "
-          "string instead of calling `" +
-          id2string(perf_callee_name(t->call_function())) +
-          "` before each append";
-        record.notes.push_back(
-          "end computed by `" + call_text(t) + "`" + perf_line_of(*t));
-        findings.push_back(record);
-        return;
-      }
-    }
+    return false;
   }
+  const exprt &destination = skip_typecast(arguments[0]);
+  if(destination.id() != ID_plus || destination.operands().size() != 2)
+    return false;
+  const exprt &base = skip_typecast(to_plus_expr(destination).op0());
+  const exprt &offset = skip_typecast(to_plus_expr(destination).op1());
+  for(const auto &t : loop.calls)
+  {
+    const perf_traversalt *traversal =
+      perf_library_traversal(perf_callee_name(t->call_function()));
+    if(
+      traversal == nullptr || traversal->comparison ||
+      traversal->arguments.size() != 1 || t->call_lhs() != offset ||
+      t->call_arguments().empty() ||
+      skip_typecast(t->call_arguments()[0]) != base)
+    {
+      continue;
+    }
+    perf_findingt record = make_record("F4", loop, call);
+    interferencet why;
+    if(!value_invariant(loop, call, base, call, why))
+    {
+      record.reason = "the buffer varies: " + why.reason;
+      dropped.push_back(record);
+      return true;
+    }
+    record.size_expression =
+      "each append first scans `" + context.to_string(base) +
+      "` to its end: O(n^2) characters read for n appended";
+    record.fix =
+      "keep a pointer to (or the length of) the end of the "
+      "string instead of calling `" +
+      id2string(perf_callee_name(t->call_function())) + "` before each append";
+    record.notes.push_back(
+      "end computed by `" + call_text(t) + "`" + perf_line_of(*t));
+    findings.push_back(record);
+    return true;
+  }
+  return false;
+}
 
+void perf_detectort::detect_f4_self_format(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_formattert &formatter)
+{
   // `sprintf(buf, "%s...", buf, ...)`.
-  if(const perf_formattert *formatter = perf_library_formatter(callee))
-  {
-    if(formatter->format + 1 < arguments.size())
-    {
-      const auto format = perf_string_literal(arguments[formatter->format]);
-      const exprt &destination =
-        skip_typecast(arguments[formatter->destination]);
-      if(
-        format.has_value() && format->compare(0, 2, "%s") == 0 &&
-        skip_typecast(arguments[formatter->format + 1]) == destination)
-      {
-        perf_findingt record = make_record("F4", loop, call);
-        interferencet why;
-        if(!value_invariant(loop, call, destination, call, why))
-        {
-          record.reason = "the buffer varies: " + why.reason;
-          dropped.push_back(record);
-          return;
-        }
-        record.size_expression =
-          "each call copies all of `" + context.to_string(destination) +
-          "` onto itself: O(n^2) characters copied for n appended";
-        record.fix =
-          "keep the current length and print at the end of the "
-          "buffer (the return value of " +
-          id2string(callee) +
-          " is the length written); copying a buffer onto itself "
-          "is also undefined behaviour";
-        findings.push_back(record);
-      }
-    }
+  const irep_idt callee = perf_callee_name(call->call_function());
+  const auto &arguments = call->call_arguments();
+  if(formatter.format + 1 >= arguments.size())
     return;
-  }
-
-  const perf_accumulatort *accumulator = context.call_accumulator(callee);
-  if(accumulator == nullptr)
-  {
-    if(!detect_f4_callee(loop, call))
-      detect_f4_edit(loop, call);
-    return;
-  }
-  if(accumulator->kind == perf_accumulationt::REALLOC)
-  {
-    detect_f4_realloc(loop, call, *accumulator);
-    return;
-  }
-  if(accumulator->target >= arguments.size())
-    return;
-
-  const exprt &target = arguments[accumulator->target];
-  perf_findingt record = make_record("F4", loop, call);
-  auto drop = [this, &record](const std::string &reason)
-  {
-    record.reason = reason;
-    dropped.push_back(record);
-  };
-
-  interferencet strict;
-  const bool rebound = assigned_only_from(loop, target, call);
-  if(accumulator->kind == perf_accumulationt::STRING_CONCAT_NEW && !rebound)
-  {
-    drop("the result is not accumulated in the first argument");
-    return;
-  }
+  const auto format = perf_string_literal(arguments[formatter.format]);
+  const exprt &destination = skip_typecast(arguments[formatter.destination]);
   if(
-    rebound ? !lvalue_invariant(loop, call, target, strict)
-            : !value_invariant(loop, call, target, call, strict))
+    !format.has_value() || format->compare(0, 2, "%s") != 0 ||
+    skip_typecast(arguments[formatter.format + 1]) != destination)
   {
-    drop("the target varies across iterations: " + strict.reason);
     return;
   }
+  perf_findingt record = make_record("F4", loop, call);
+  interferencet why;
+  if(!value_invariant(loop, call, destination, call, why))
+  {
+    record.reason = "the buffer varies: " + why.reason;
+    dropped.push_back(record);
+    return;
+  }
+  record.size_expression =
+    "each call copies all of `" + context.to_string(destination) +
+    "` onto itself: O(n^2) characters copied for n appended";
+  record.fix =
+    "keep the current length and print at the end of the "
+    "buffer (the return value of " +
+    id2string(callee) +
+    " is the length written); copying a buffer onto itself "
+    "is also undefined behaviour";
+  findings.push_back(record);
+}
 
-  // Is the buffer reset (overwritten from its start) in the loop?
+std::optional<std::string> perf_detectort::f4_buffer_reset(
+  const loop_contextt &loop,
+  const exprt &target) const
+{
   const exprt &base = skip_typecast(target);
   for(const auto &t : loop.memory_writes)
   {
@@ -624,14 +592,22 @@ void perf_detectort::detect_f4(
                  to_index_expr(lhs).array();
     }
     if(resets)
-    {
-      drop("the buffer is reset in the loop" + perf_line_of(*t));
-      return;
-    }
+      return "the buffer is reset in the loop" + perf_line_of(*t);
   }
+  return {};
+}
+
+std::optional<std::string> perf_detectort::f4_buffer_calls(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const exprt &target,
+  bool rebound,
+  std::set<std::string> &assumed) const
+{
   // A local variable that only holds what the accumulating calls return,
   // and whose value is never stored or passed to a call with unknown effects:
   // other code cannot reach the buffer.
+  const exprt &base = skip_typecast(target);
   std::optional<irep_idt> private_target;
   if(
     rebound && base.id() == ID_symbol &&
@@ -641,7 +617,6 @@ void perf_detectort::detect_f4(
   {
     private_target = to_symbol_expr(base).identifier();
   }
-  std::set<std::string> assumed;
   for(const auto &t : loop.calls)
   {
     if(t == call)
@@ -654,46 +629,40 @@ void perf_detectort::detect_f4(
       skip_typecast(args[0]).id() != ID_plus &&
       context.may_alias(t, args[0], target))
     {
-      drop(
-        "the buffer may be reset in the loop by `" + id2string(name) + "`" +
-        perf_line_of(*t));
-      return;
+      return "the buffer may be reset in the loop by `" + id2string(name) +
+             "`" + perf_line_of(*t);
     }
     if(
       (name == "free" || name == "g_free" || name == "xmlFree") &&
       !args.empty() && skip_typecast(args[0]) == base)
     {
-      drop("the buffer is freed in the loop" + perf_line_of(*t));
-      return;
+      return "the buffer is freed in the loop" + perf_line_of(*t);
     }
-    const perf_effectst effects = context.call_effects(t);
-    if(effects.unknown)
+    if(!context.call_effects(t).unknown)
+      continue;
+    for(const auto &argument : args)
     {
-      for(const auto &argument : args)
+      if(
+        argument.type().id() == ID_pointer &&
+        (private_target.has_value()
+           ? has_symbol_expr(argument, *private_target, false)
+           : context.may_alias(t, argument, target)))
       {
-        if(
-          argument.type().id() == ID_pointer &&
-          (private_target.has_value()
-             ? has_symbol_expr(argument, *private_target, false)
-             : context.may_alias(t, argument, target)))
-        {
-          assumed.insert(name.empty() ? "<function pointer>" : id2string(name));
-        }
+        assumed.insert(name.empty() ? "<function pointer>" : id2string(name));
       }
     }
   }
-  if(!assumed.empty())
-  {
-    record.evidence = perf_evidencet::ASSUMED;
-    for(const auto &name : assumed)
-    {
-      record.notes.push_back(
-        "assumes that `" + name + "` does not reset the buffer");
-    }
-  }
+  return {};
+}
 
-  const std::string target_text = context.to_string(target);
-  switch(accumulator->kind)
+/// Set the cost and fix of \p record, an F4 finding for a call of a library
+/// function that accumulates (\p kind) into \p target_text.
+static void f4_library_texts(
+  perf_accumulationt kind,
+  const std::string &target_text,
+  perf_findingt &record)
+{
+  switch(kind)
   {
   case perf_accumulationt::STRING_APPEND:
     record.size_expression = "each call scans `" + target_text +
@@ -721,5 +690,88 @@ void perf_detectort::detect_f4(
   case perf_accumulationt::REALLOC:
     UNREACHABLE;
   }
+}
+
+void perf_detectort::detect_f4_library(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_accumulatort &accumulator)
+{
+  const auto &arguments = call->call_arguments();
+  if(accumulator.target >= arguments.size())
+    return;
+
+  const exprt &target = arguments[accumulator.target];
+  perf_findingt record = make_record("F4", loop, call);
+  auto drop = [this, &record](const std::string &reason)
+  {
+    record.reason = reason;
+    dropped.push_back(record);
+  };
+
+  interferencet strict;
+  const bool rebound = assigned_only_from(loop, target, call);
+  if(accumulator.kind == perf_accumulationt::STRING_CONCAT_NEW && !rebound)
+  {
+    drop("the result is not accumulated in the first argument");
+    return;
+  }
+  if(
+    rebound ? !lvalue_invariant(loop, call, target, strict)
+            : !value_invariant(loop, call, target, call, strict))
+  {
+    drop("the target varies across iterations: " + strict.reason);
+    return;
+  }
+
+  // Is the buffer reset (overwritten from its start, or freed) in the loop?
+  if(const auto reset = f4_buffer_reset(loop, target))
+  {
+    drop(*reset);
+    return;
+  }
+  std::set<std::string> assumed;
+  if(const auto reset = f4_buffer_calls(loop, call, target, rebound, assumed))
+  {
+    drop(*reset);
+    return;
+  }
+  if(!assumed.empty())
+  {
+    record.evidence = perf_evidencet::ASSUMED;
+    for(const auto &name : assumed)
+    {
+      record.notes.push_back(
+        "assumes that `" + name + "` does not reset the buffer");
+    }
+  }
+
+  f4_library_texts(accumulator.kind, context.to_string(target), record);
   findings.push_back(record);
+}
+
+void perf_detectort::detect_f4(
+  const loop_contextt &loop,
+  goto_programt::const_targett call)
+{
+  if(detect_f4_end_scan(loop, call))
+    return;
+
+  const irep_idt callee = perf_callee_name(call->call_function());
+  if(const perf_formattert *formatter = perf_library_formatter(callee))
+  {
+    detect_f4_self_format(loop, call, *formatter);
+    return;
+  }
+
+  const perf_accumulatort *accumulator = context.call_accumulator(callee);
+  if(accumulator == nullptr)
+  {
+    if(!detect_f4_callee(loop, call))
+      detect_f4_edit(loop, call);
+  }
+  else if(accumulator->kind == perf_accumulationt::REALLOC)
+    detect_f4_realloc(loop, call, *accumulator);
+  else
+    detect_f4_library(loop, call, *accumulator);
 }
