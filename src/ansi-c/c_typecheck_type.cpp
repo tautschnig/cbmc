@@ -621,6 +621,8 @@ void c_typecheck_baset::typecheck_array_type(array_typet &type)
     // We simplify it, for the benefit of array initialisation.
 
     exprt tmp_size=size;
+    // C23 constexpr objects are integer constant expressions (C23 6.6p8)
+    replace_constexpr_objects(tmp_size);
     // GCC's `a ? : b` is kept as a side effect for once-only evaluation; in
     // this constant context there are no side effects, so lower it to an
     // if-expression that the simplifier below can fold (e.g. a kernel array
@@ -1314,6 +1316,8 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     {
       exprt tmp_v=v;
       typecheck_expr(tmp_v);
+      // C23 constexpr objects are integer constant expressions (C23 6.6p8)
+      replace_constexpr_objects(tmp_v);
       // GCC's `a ? : b` is kept as a side effect for once-only evaluation;
       // in this constant context there are no side effects, so lower it to
       // an if-expression that the simplifier below can fold.

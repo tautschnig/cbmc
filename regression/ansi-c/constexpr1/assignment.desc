@@ -1,0 +1,11 @@
+CORE
+assignment.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: 'x' is constant
+--
+^warning: ignoring
+--
+C23 6.7.2p16: a constexpr object is const-qualified.

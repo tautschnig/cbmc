@@ -1,0 +1,11 @@
+CORE
+not_constant.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: expected constant expression, but got 'y'
+--
+^warning: ignoring
+--
+The initializer of a constexpr object must be a constant expression.

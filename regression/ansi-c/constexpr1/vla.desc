@@ -1,0 +1,11 @@
+CORE
+vla.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: 'constexpr' object has variably modified type
+--
+^warning: ignoring
+--
+C23 6.7.2p5: a constexpr object shall not have a variably modified type.

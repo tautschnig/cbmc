@@ -1,0 +1,11 @@
+CORE
+float.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: 'constexpr' initializer '0.1' is not representable in type 'const float'
+--
+^warning: ignoring
+--
+C23 6.7.2p5: 0.1 cannot be represented as a float.
