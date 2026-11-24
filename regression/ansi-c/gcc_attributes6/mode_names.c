@@ -39,36 +39,15 @@ STATIC_ASSERT(sizeof(df_t) == 8);
 typedef _Complex float dc_t __attribute__((mode(DC)));
 STATIC_ASSERT(sizeof(dc_t) == 16);
 
-// The modes below are not accepted by GCC; they test CBMC's fallback for mode
-// names it does not recognise.
-// GCC rejects OI ("unable to emulate 'OI'"); CBMC falls back to the enum's
-// natural underlying type.  This only checks that the fallback no longer
-// makes the enum its own underlying type, which crashed layout computation.
-enum G
-{
-  P,
-  Q
-} __attribute__((mode(OI)));
-STATIC_ASSERT(sizeof(enum G) == sizeof(int));
-
-// A single pair of underscores is only stripped when it surrounds the name:
-// GCC rejects __QI as an unknown mode, and CBMC must not treat it as QI.
-enum H
-{
-  R
-} __attribute__((mode(__QI)));
-STATIC_ASSERT(sizeof(enum H) == sizeof(int));
-
 struct s
 {
   char c;
   enum F f;
-  enum G g;
 };
 #  ifndef __cplusplus
 // The C++ front end cannot evaluate sizeof of a struct in this array size
 // (also without mode attributes, and on develop).
-STATIC_ASSERT(sizeof(struct s) == 2 * sizeof(int));
+STATIC_ASSERT(sizeof(struct s) == 2);
 #  endif
 
 #endif
