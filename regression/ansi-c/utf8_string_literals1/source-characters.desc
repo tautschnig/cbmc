@@ -1,0 +1,11 @@
+CORE gcc-only
+source-characters.c
+-std=c11
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+--
+Each byte of a UTF-8 encoded source character used to be taken as a code
+point and was encoded again. gcc-only: Visual Studio reads the source in the
+local code page unless /utf-8 is given.

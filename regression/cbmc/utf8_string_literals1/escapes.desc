@@ -1,0 +1,11 @@
+CORE
+escapes.i
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Hexadecimal and octal escape sequences are single bytes in a UTF-8 string
+literal; they used to be UTF-8 encoded as if they were code points.
