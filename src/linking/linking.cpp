@@ -22,6 +22,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <langapi/language_util.h>
 
 #include "linking_diagnostics.h"
+#include "renamed_type_identifiers.h"
 
 #include <deque>
 
@@ -1015,59 +1016,55 @@ std::unordered_map<irep_idt, irep_idt> linkingt::rename_symbols(
   const std::unordered_set<irep_idt> &needs_to_be_renamed)
 {
   std::unordered_map<irep_idt, irep_idt> new_identifiers;
-  namespacet src_ns(src_symbol_table);
+  std::unordered_set<irep_idt> renamed_types;
 
   for(const irep_idt &id : needs_to_be_renamed)
   {
-    const symbolt &new_symbol = src_ns.lookup(id);
-
-    irep_idt new_identifier;
-
-    if(new_symbol.is_type)
+    if(src_symbol_table.lookup_ref(id).is_type)
     {
-      // Anonymous tag types keep the naming convention of the C front-end
-      // (see anonymous_tag_name) so that they remain recognisable as
-      // anonymous. type_to_name includes the bodies of the tag types the type
-      // refers to, which is what may differ from the type in the main symbol
-      // table (unlike the front-end, which only names the body of the
-      // anonymous type itself). The new identifier may thus coincide with the
-      // old one, when the type was only renamed as it depends on a renamed
-      // type, but its name already reflects the bodies of those types. An
-      // existing symbol of the same name in the main symbol table then has
-      // the same body, and copy_symbols handles it as a duplicate type.
-      if(is_anonymous_tag(id))
-      {
-        new_identifier =
-          anonymous_tag_name(type_to_name(src_ns, id, new_symbol.type))
-            .identifier;
-      }
-      else
-      {
-        // type_to_name describes the body of a struct, union or enum type,
-        // but not its tag: it yields ST[S32'x'] for both struct A { int x; }
-        // and struct B { int x; }, and EN?{S32} for every incomplete enum
-        // type. Include the original identifier, so that different tag types
-        // get different names, while the same type renamed in different
-        // linking steps still gets the same name.
-        new_identifier =
-          id2string(id) + "$" + type_to_name(src_ns, id, new_symbol.type);
-      }
+      renamed_types.insert(id);
+      continue;
     }
-    else
-      new_identifier = rename(src_symbol_table, id);
 
+    const irep_idt new_identifier = rename(src_symbol_table, id);
     new_identifiers.emplace(id, new_identifier);
+    rename_new_symbol.insert_expr(id, new_identifier);
 
 #ifdef DEBUG
     messaget log{message_handler};
     log.debug() << "LINKING: renaming " << id << " to " << new_identifier
                 << messaget::eom;
 #endif
+  }
 
-    if(new_symbol.is_type)
-      rename_new_symbol.insert_type(id, new_identifier);
-    else
-      rename_new_symbol.insert_expr(id, new_identifier);
+  // The new identifiers of types are derived from their definitions after
+  // renaming, which may refer to renamed symbols in array sizes, for example:
+  // the same types renamed in different linking steps get the same
+  // identifiers, and copy_symbols merges them (see renamed_type_identifiers).
+  const auto final_identifier = [this](const irep_idt &id)
+  {
+    const auto expr_it = rename_new_symbol.expr_map.find(id);
+    if(expr_it != rename_new_symbol.expr_map.end())
+      return expr_it->second;
+    const auto type_it = rename_new_symbol.type_map.find(id);
+    if(type_it != rename_new_symbol.type_map.end())
+      return type_it->second;
+    return id;
+  };
+
+  const auto type_identifiers =
+    renamed_type_identifiers(src_symbol_table, renamed_types, final_identifier);
+
+  for(const auto &renaming : type_identifiers)
+  {
+#ifdef DEBUG
+    messaget log{message_handler};
+    log.debug() << "LINKING: renaming " << renaming.first << " to "
+                << renaming.second << messaget::eom;
+#endif
+
+    new_identifiers.insert(renaming);
+    rename_new_symbol.insert_type(renaming.first, renaming.second);
   }
 
   return new_identifiers;
@@ -1102,29 +1099,31 @@ void linkingt::copy_symbols(
 
   for(const auto &named_symbol : src_symbols)
   {
-    // renamed?
-    if(named_symbol.first!=named_symbol.second.name)
+    if(!main_symbol_table.has_symbol(named_symbol.second.name))
     {
       // new
       main_symbol_table.add(named_symbol.second);
     }
     else
     {
-      if(!main_symbol_table.has_symbol(named_symbol.first))
-      {
-        // new
-        main_symbol_table.add(named_symbol.second);
-      }
-      else
-        collisions.insert(named_symbol.first);
+      // Renamed non-type symbols get fresh identifiers. A renamed type may
+      // have been added before, in this or an earlier linking step, as the
+      // identifiers of renamed types describe their definitions (see
+      // renamed_type_identifiers); the definitions are compared like those
+      // of other types of the same identifier.
+      INVARIANT(
+        named_symbol.first == named_symbol.second.name ||
+          named_symbol.second.is_type,
+        "renamed non-type symbols have fresh identifiers");
+      collisions.insert(named_symbol.first);
     }
   }
 
   // Now do the collisions
   for(const irep_idt &collision : collisions)
   {
-    symbolt &old_symbol = main_symbol_table.get_writeable_ref(collision);
-    symbolt &new_symbol=src_symbols.at(collision);
+    symbolt &new_symbol = src_symbols.at(collision);
+    symbolt &old_symbol = main_symbol_table.get_writeable_ref(new_symbol.name);
 
     if(new_symbol.is_type)
       duplicate_type_symbol(old_symbol, new_symbol);
