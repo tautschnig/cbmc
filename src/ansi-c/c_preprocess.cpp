@@ -605,6 +605,16 @@ bool c_preprocess_gcc_clang(
 #endif
         argv.push_back("-std=gnu2x");
       break;
+
+    case configt::ansi_ct::c_standardt::C2Y:
+      // GCC 15 and Clang 19 or later
+#if defined(__OpenBSD__)
+      if(preprocessor == configt::ansi_ct::preprocessort::CLANG)
+        argv.push_back("-std=c2y");
+      else
+#endif
+        argv.push_back("-std=gnu2y");
+      break;
     }
   }
 
@@ -708,6 +718,7 @@ bool c_preprocess_arm(
     break;
 
   case configt::ansi_ct::c_standardt::C23:
+  case configt::ansi_ct::c_standardt::C2Y:
     // C23 is not yet supported by armcc
     argv.push_back("--c17");
     break;

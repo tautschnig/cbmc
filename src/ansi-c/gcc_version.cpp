@@ -14,6 +14,42 @@ Author: Daniel Kroening, 2018
 #include <util/tempfile.h>
 
 #include <fstream>
+#include <optional>
+
+/// Map a value of `__STDC_VERSION__` to the C standard it denotes. Compilers
+/// report values between those of two published standards for their modes
+/// implementing a draft of the next standard, e.g., GCC 9 to 13 report
+/// 202000L for `-std=c2x`, and GCC 15 reports 202500L and Clang 21 202400L
+/// for `-std=c2y`. Values beyond the newest standard that CBMC knows about
+/// map to that standard. C90 as amended in 1994 (199409L) maps to C89.
+/// \param value: the expansion of `__STDC_VERSION__`, e.g., "202311L"
+/// \return the C standard, or an empty optional if \p value is not a number
+///   with suffix L, e.g., because `__STDC_VERSION__` is not defined (C89)
+static std::optional<configt::ansi_ct::c_standardt>
+c_standard_from_stdc_version(const std::string &value)
+{
+  if(value.size() < 2 || value.back() != 'L')
+    return {};
+
+  const auto number = string2optional_unsigned(
+    std::string_view{value}.substr(0, value.size() - 1));
+  if(!number.has_value())
+    return {};
+
+  using c_standardt = configt::ansi_ct::c_standardt;
+  if(*number > 202311)
+    return c_standardt::C2Y;
+  else if(*number > 201710)
+    return c_standardt::C23;
+  else if(*number > 201112)
+    return c_standardt::C17;
+  else if(*number > 199901)
+    return c_standardt::C11;
+  else if(*number > 199409)
+    return c_standardt::C99;
+  else
+    return c_standardt::C89;
+}
 
 void gcc_versiont::get(const std::string &executable)
 {
@@ -73,14 +109,9 @@ void gcc_versiont::get(const std::string &executable)
       }
       else if(split.size() == 2 && split[0] == "default_c_standard")
       {
-        if(split[1] == "199901L")
-          default_c_standard = configt::ansi_ct::c_standardt::C99;
-        else if(split[1] == "201112L")
-          default_c_standard = configt::ansi_ct::c_standardt::C11;
-        else if(split[1] == "201710L")
-          default_c_standard = configt::ansi_ct::c_standardt::C17;
-        else if(split[1] == "202000L" || split[1] == "202311L")
-          default_c_standard = configt::ansi_ct::c_standardt::C23;
+        auto standard = c_standard_from_stdc_version(split[1]);
+        if(standard.has_value())
+          default_c_standard = *standard;
       }
     }
 

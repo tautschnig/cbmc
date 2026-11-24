@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+--native-compiler ./fake-gcc-c2y-default -c -o main.gb
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+The native compiler's default standard is C2y (__STDC_VERSION__ 202500L);
+goto-gcc used to fall back to C89 for values of __STDC_VERSION__ that it did
+not list.
