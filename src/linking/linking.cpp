@@ -984,7 +984,16 @@ std::unordered_map<irep_idt, irep_idt> linkingt::rename_symbols(
             .identifier;
       }
       else
-        new_identifier = type_to_name(src_ns, id, new_symbol.type);
+      {
+        // type_to_name describes the body of a struct, union or enum type,
+        // but not its tag: it yields ST[S32'x'] for both struct A { int x; }
+        // and struct B { int x; }, and EN?{S32} for every incomplete enum
+        // type. Include the original identifier, so that different tag types
+        // get different names, while the same type renamed in different
+        // linking steps still gets the same name.
+        new_identifier =
+          id2string(id) + "$" + type_to_name(src_ns, id, new_symbol.type);
+      }
     }
     else
       new_identifier = rename(src_symbol_table, id);
