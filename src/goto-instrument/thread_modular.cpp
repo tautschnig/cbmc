@@ -2768,8 +2768,20 @@ void thread_modulart::add_candidates(
     }
   }
   // (the threads' progress: x == c + k1*count1 + ..., for the counters of
-  // the increments of x, see add_progress_counters)
-  for(const auto &key : variables)
+  // the increments of x, see add_progress_counters; of the fields of a
+  // struct variable that the mutex protects whole too)
+  std::set<irep_idt> progress_keys{variables.begin(), variables.end()};
+  for(const auto &counter : counters)
+  {
+    const irep_idt variable = split_key(counter.location).first;
+    if(
+      std::find(variables.begin(), variables.end(), variable) !=
+      variables.end())
+    {
+      progress_keys.insert(counter.location);
+    }
+  }
+  for(const auto &key : progress_keys)
   {
     exprt sum = nil_exprt{};
     std::string text;
@@ -4972,21 +4984,41 @@ void thread_modulart::add_progress_counters()
       if(!it->is_assign())
         continue;
       const exprt &lhs = it->assign_lhs();
+      // (the global variable that a pointer points to, and only it)
+      auto target_of = [&](const exprt &e) -> irep_idt
+      {
+        if(e.id() == ID_symbol && is_global(to_symbol_expr(e).identifier()))
+          return to_symbol_expr(e).identifier();
+        if(e.id() == ID_dereference)
+        {
+          const auto targets =
+            pointer_targets(to_dereference_expr(e).pointer());
+          if(targets.size() == 1 && is_global(*targets.begin()))
+            return *targets.begin();
+        }
+        return {};
+      };
       irep_idt key;
-      if(lhs.id() == ID_symbol && is_global(to_symbol_expr(lhs).identifier()))
-        key = to_symbol_expr(lhs).identifier();
+      if(lhs.id() == ID_symbol || lhs.id() == ID_dereference)
+        key = target_of(lhs);
       else if(
         lhs.id() == ID_member &&
-        to_member_expr(lhs).struct_op().id() == ID_symbol &&
-        to_member_expr(lhs).struct_op().type().id() == ID_struct_tag &&
-        is_global(to_symbol_expr(to_member_expr(lhs).struct_op()).identifier()))
+        to_member_expr(lhs).struct_op().type().id() == ID_struct_tag)
       {
-        key = field_key(
-          to_symbol_expr(to_member_expr(lhs).struct_op()).identifier(),
-          to_member_expr(lhs).get_component_name());
+        const irep_idt variable = target_of(to_member_expr(lhs).struct_op());
+        if(
+          !variable.empty() &&
+          ns.lookup(variable).type == to_member_expr(lhs).struct_op().type())
+        {
+          key = field_key(variable, to_member_expr(lhs).get_component_name());
+        }
       }
-      else
+      if(key.empty())
         continue;
+      if(lhs.id() == ID_dereference && ns.lookup(key).type != lhs.type())
+      {
+        continue;
+      }
       if(lhs.type().id() != ID_signedbv && lhs.type().id() != ID_unsignedbv)
         continue;
       const auto step = constant_step(lhs, it->assign_rhs());
@@ -5093,10 +5125,13 @@ void thread_modulart::operator()(bool modular, bool infer)
     find_thread_functions();
     if(infer)
     {
+      // (the increments through pointers to one global variable count)
+      compute_points_to();
       add_progress_counters();
       goto_model.goto_functions.update();
     }
     compute_points_to();
+
     find_owned_locks();
     find_thread_accesses();
     if(infer)

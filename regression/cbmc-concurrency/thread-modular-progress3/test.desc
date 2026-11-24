@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --houdini-vacuity
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: 2 progress counters of 2 threads started once$
+^\[main\.candidate\.\d+\] line \d+ candidate invariant: c\.data == 10 \+ 1\*count\$inc1\$1 \+ 5\*count\$inc5\$2: SUCCESS$
+^\[main\.assertion\.1\] line 48 assertion c\.data == 16: SUCCESS$
+^Houdini vacuity: 0 of \d+ properties unreachable because of the kept candidates, 0 unreachable anyway$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+As thread-modular-progress1, but the increments are of a field of a global
+struct, through a pointer that points to it only (SV-COMP's queue_ok
+increments its queue's tail and head so): they count too.
