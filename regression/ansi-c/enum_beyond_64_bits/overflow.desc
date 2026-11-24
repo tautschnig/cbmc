@@ -1,0 +1,9 @@
+CORE gcc-only
+overflow.c
+-Wall
+^EXIT=(0|1|64)$
+^SIGNAL=0$
+^overflow.c:\d+:\d+: (error: overflow in enumeration values|warning: incremented enumerator value \d+ is not representable in the largest integer type)$
+--
+--
+GCC rejects the enumeration, while Clang warns and wraps around.

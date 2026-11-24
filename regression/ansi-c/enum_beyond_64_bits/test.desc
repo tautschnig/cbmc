@@ -1,0 +1,10 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+--
+Enumeration values beyond 64 bits used to wrap around silently (as with Clang,
+which warns); GCC uses __int128.
