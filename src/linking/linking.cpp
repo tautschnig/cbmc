@@ -12,6 +12,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "linking.h"
 #include "linking_class.h"
 
+#include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/find_symbols.h>
 #include <util/message.h>
@@ -25,6 +26,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "linking_diagnostics.h"
 
 #include <deque>
+#include <optional>
 
 static const typet &follow_tags_symbols(
   const namespacet &ns,
@@ -592,6 +594,79 @@ bool linkingt::adjust_object_type_rec(
   return true;
 }
 
+/// Merge tentative definitions of a C array that differ in their sizes only,
+/// as a linker merges common symbols. An object definition without
+/// initializer is a tentative definition (C11 6.9.2), which GCC emits as a
+/// common symbol with -fcommon (the default before GCC 10). A linker gives an
+/// object that only common symbols define the largest of their sizes, and an
+/// initialized definition takes precedence over common symbols of any size.
+/// With -fno-common, ld reports a multiple definition instead; goto programs
+/// do not record -fcommon, and linking accepts tentative definitions of the
+/// same type in several modules as well.
+/// \param old_symbol: the symbol in the symbol table
+/// \param old_type: the type of \p old_symbol, with tags followed
+/// \param new_symbol: the symbol being linked
+/// \param new_type: the type of \p new_symbol, with tags followed
+/// \param message_handler: for warnings
+/// \param ns: namespace for warnings
+/// \return whether to use the type of \p new_symbol, or an empty optional if
+///   the symbols are not two tentative definitions, or a tentative and an
+///   initialized definition, of an array with the same element type and
+///   different non-zero constant sizes
+static std::optional<bool> merge_common_array_sizes(
+  const symbolt &old_symbol,
+  const typet &old_type,
+  const symbolt &new_symbol,
+  const typet &new_type,
+  message_handlert &message_handler,
+  const namespacet &ns)
+{
+  // C++ has no tentative definitions, thread-local objects are never common
+  if(
+    old_type.id() != ID_array || new_type.id() != ID_array ||
+    old_symbol.mode != ID_C || new_symbol.mode != ID_C ||
+    old_symbol.is_extern || new_symbol.is_extern || old_symbol.is_weak ||
+    new_symbol.is_weak || old_symbol.is_thread_local ||
+    new_symbol.is_thread_local ||
+    (old_symbol.value.is_not_nil() && new_symbol.value.is_not_nil()))
+  {
+    return {};
+  }
+
+  const array_typet &old_array = to_array_type(old_type);
+  const array_typet &new_array = to_array_type(new_type);
+  if(old_array.element_type() != new_array.element_type())
+    return {};
+
+  const auto old_size = numeric_cast<mp_integer>(old_array.size());
+  const auto new_size = numeric_cast<mp_integer>(new_array.size());
+  if(
+    !old_size.has_value() || !new_size.has_value() || *old_size == 0 ||
+    *new_size == 0 || *old_size == *new_size)
+  {
+    return {};
+  }
+
+  linking_diagnosticst diag{message_handler, ns};
+
+  if(old_symbol.value.is_nil() && new_symbol.value.is_nil())
+  {
+    diag.warning(
+      old_symbol,
+      new_symbol,
+      "using the larger of the array sizes of tentative definitions of "
+      "variable");
+    return *new_size > *old_size;
+  }
+
+  diag.warning(
+    old_symbol,
+    new_symbol,
+    "using the array size of the initialized definition, not that of a "
+    "tentative definition, of variable");
+  return old_symbol.value.is_nil();
+}
+
 bool linkingt::adjust_object_type(
   const symbolt &old_symbol,
   const symbolt &new_symbol,
@@ -599,6 +674,14 @@ bool linkingt::adjust_object_type(
 {
   const typet &old_type=follow_tags_symbols(ns, old_symbol.type);
   const typet &new_type=follow_tags_symbols(ns, new_symbol.type);
+
+  if(
+    const auto use_new = merge_common_array_sizes(
+      old_symbol, old_type, new_symbol, new_type, message_handler, ns))
+  {
+    set_to_new = *use_new;
+    return false;
+  }
 
   adjust_type_infot info(old_symbol, new_symbol);
   bool result=adjust_object_type_rec(old_type, new_type, info);
