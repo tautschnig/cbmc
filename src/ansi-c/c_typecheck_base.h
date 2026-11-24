@@ -249,10 +249,12 @@ protected:
   virtual exprt
   typecheck_shuffle_vector(const side_effect_expr_function_callt &expr);
   /// Rewrite a call of `__builtin_c23_va_start(ap, ...)` (the expansion of
-  /// `va_start` in C23) into a call of `__builtin_va_start(ap, parmN)`, where
-  /// parmN is the last named parameter of the enclosing function.
+  /// `va_start` in C23) or `__builtin_va_start(ap, x)` into a call of
+  /// `__builtin_va_start(ap, parmN)`, where parmN is the last named parameter
+  /// of the enclosing function.
   /// \param [in,out] expr: function call whose arguments have been type
-  ///   checked, and whose function is `__builtin_c23_va_start`
+  ///   checked, and whose function is `__builtin_c23_va_start` or
+  ///   `__builtin_va_start`
   void typecheck_va_start(side_effect_expr_function_callt &expr);
   void disallow_subexpr_by_id(
     const exprt &,

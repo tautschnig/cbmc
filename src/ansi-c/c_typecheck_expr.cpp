@@ -617,13 +617,32 @@ void c_typecheck_baset::typecheck_va_start(
   // the arguments after the last named parameter. GCC ignores any further
   // arguments, with a -Wvarargs warning unless they are just the identifier
   // of the last named parameter.
+  // __builtin_va_start(ap, parmN) takes exactly two arguments. GCC and Clang
+  // also start after the last named parameter when parmN is another
+  // expression (warning that it is not the last named parameter); in C23
+  // mode, the <stdarg.h> of GCC 13 and 14 and of Clang 18 to 20 define
+  // va_start(ap, ...) as __builtin_va_start(ap, 0).
+  const bool is_c23 =
+    to_symbol_expr(expr.function()).identifier() == "__builtin_c23_va_start";
   exprt::operandst &arguments = expr.arguments();
   const source_locationt &source_location = expr.function().source_location();
 
-  if(arguments.empty())
+  if(is_c23 && arguments.empty())
   {
     throw invalid_source_file_exceptiont{
       "'va_start' expects at least one argument", source_location};
+  }
+  else if(!is_c23 && arguments.size() != 2)
+  {
+    throw invalid_source_file_exceptiont{
+      "'__builtin_va_start' expected to have two arguments", source_location};
+  }
+
+  if(!arguments.front().get_bool(ID_C_lvalue))
+  {
+    throw invalid_source_file_exceptiont{
+      "va_start argument expected to be lvalue",
+      arguments.front().find_source_location()};
   }
 
   if(!function_type.has_value() || !function_type->has_ellipsis())
@@ -655,7 +674,9 @@ void c_typecheck_baset::typecheck_va_start(
   else if(
     arguments.size() == 2 &&
     (arguments[1].id() != ID_symbol ||
-     to_symbol_expr(arguments[1]).identifier() != last_parameter.identifier()))
+     to_symbol_expr(arguments[1]).identifier() !=
+       last_parameter.identifier()) &&
+    (is_c23 || arguments[1] != 0))
   {
     warning().source_location = arguments[1].find_source_location();
     warning() << "second argument of 'va_start' is not the last named "
@@ -2232,7 +2253,9 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
     if(entry!=asm_label_map.end())
       identifier=entry->second;
 
-    if(identifier == "__builtin_c23_va_start")
+    if(
+      identifier == "__builtin_c23_va_start" ||
+      identifier == "__builtin_va_start")
     {
       typecheck_va_start(expr);
       identifier = to_symbol_expr(f_op).identifier();

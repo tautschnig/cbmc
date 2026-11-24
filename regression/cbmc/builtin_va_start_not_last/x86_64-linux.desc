@@ -1,0 +1,12 @@
+CORE
+main.i
+--arch x86_64 --os linux
+^file main.i line 17 function not_last: second argument of 'va_start' is not the last named parameter 'm' and is ignored$
+^\[main.assertion.1\] line 25 second argument 0: SUCCESS$
+^\[main.assertion.2\] line 26 second argument not last: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+line 8 function zero: second argument
