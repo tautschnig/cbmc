@@ -12,10 +12,14 @@ Author: Michael Tautschnig
 #include "shared_libraries.h"
 
 #include <util/cmdline.h>
+#include <util/config.h>
 #include <util/message.h>
 #include <util/options.h>
 #include <util/symbol_table_base.h>
 
+#include <ansi-c/ansi_c_entry_point.h>
+#include <ansi-c/c_object_factory_parameters.h>
+#include <ansi-c/goto-conversion/goto_convert_functions.h>
 #include <linking/static_lifetime_init.h>
 
 #include "goto_model.h"
@@ -248,6 +252,51 @@ bool link_shared_libraries(
   return false;
 }
 
+/// Determine whether \p goto_model has a body for main.
+static bool has_main_body(const goto_modelt &goto_model)
+{
+  const auto main_function =
+    goto_model.goto_functions.function_map.find(ID_main);
+  return main_function != goto_model.goto_functions.function_map.end() &&
+         main_function->second.body_available();
+}
+
+/// Generate the entry point of \p goto_model, which calls main, as goto-cc
+/// does when it links an executable.
+/// \return true on error, false otherwise
+static bool
+generate_entry_point(goto_modelt &goto_model, message_handlert &message_handler)
+{
+  messaget{message_handler}.status()
+    << "Generating the entry point, as a shared library defines main"
+    << messaget::eom;
+
+  goto_model.unload(INITIALIZE_FUNCTION);
+  if(ansi_c_entry_point(
+       goto_model.symbol_table,
+       message_handler,
+       c_object_factory_parameterst{}))
+  {
+    return true;
+  }
+
+  for(const irep_idt function :
+      {irep_idt{INITIALIZE_FUNCTION}, goto_functionst::entry_point()})
+  {
+    if(goto_model.symbol_table.has_symbol(function))
+    {
+      goto_convert(
+        function,
+        goto_model.symbol_table,
+        goto_model.goto_functions,
+        message_handler);
+    }
+  }
+  goto_model.goto_functions.update();
+
+  return false;
+}
+
 bool link_shared_libraries(
   goto_modelt &goto_model,
   const std::string &goto_binary_file,
@@ -257,9 +306,27 @@ bool link_shared_libraries(
   if(options.get_bool_option("no-load-shared-libraries"))
     return false;
 
-  return link_shared_libraries(
-    goto_model,
-    goto_binary_file,
-    options.get_list_option("shared-library-path"),
-    message_handler);
+  // goto-cc does not generate an entry point for an executable whose main
+  // is defined in a shared library
+  const bool needs_entry_point =
+    !goto_model.symbol_table.has_symbol(goto_functionst::entry_point()) &&
+    !has_main_body(goto_model) && !config.main.has_value();
+
+  if(link_shared_libraries(
+       goto_model,
+       goto_binary_file,
+       options.get_list_option("shared-library-path"),
+       message_handler))
+  {
+    return true;
+  }
+
+  if(
+    needs_entry_point && has_main_body(goto_model) &&
+    goto_model.symbol_table.has_symbol(INITIALIZE_FUNCTION))
+  {
+    return generate_entry_point(goto_model, message_handler);
+  }
+
+  return false;
 }

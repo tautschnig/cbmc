@@ -69,7 +69,10 @@ bool link_shared_libraries(
   message_handlert &message_handler);
 
 /// Apply \ref link_shared_libraries to \p goto_model unless \p options
-/// (as set by \ref parse_shared_library_options) disable loading.
+/// (as set by \ref parse_shared_library_options) disable loading. If
+/// \p goto_model has neither an entry point nor a body for main, but a shared
+/// library defines main, generate the entry point, as goto-cc does when it
+/// links an executable (unless a different entry function is configured).
 /// \return true on error, false otherwise
 bool link_shared_libraries(
   goto_modelt &goto_model,
