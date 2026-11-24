@@ -1,0 +1,34 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^main.c:24: F4 \[proven\] in load_text: add_content\(n, .*\)$
+^  cost: each call appends to the string `n->content`, .*
+^  note: `add_content` accumulates into `n->content` \(from its summary\)$
+^main.c:33: dropped F4 candidate in reset_text: add_content\(.*\)$
+^  reason: the accumulated object may differ between iterations: `n->content` \(line 32\) writes `node.content`$
+^main.c:71: F4 \[proven\] in start_element: add_attr\(c, .*\)$
+^  cost: each call walks the list `c->node->properties` to its end \(via `next`\) to append: O\(n\^2\) steps for n elements$
+^main.c:80: dropped F4 candidate in spread: add_attr\(.*\)$
+^  reason: the accumulated object may differ between iterations: `c->node` \(line 79\) writes `ctxt.node`$
+^main.c:106: F4 \[proven\] in factor_fill: factor_insert\(f, i\)$
+^  cost: each call reallocates the block `f->p` to grow `f->n` by 1: .*
+^main.c:158: F4 \[assumed\] in list_build: list_insert\(l, .*\)$
+^  cost: each call costs O\(`l->nr`\) and the loop increases `l->nr`: O\(n\^2\) for n calls$
+^  note: assumes that `list_insert` does not reset the object \(it calls functions with unknown effects\)$
+^main.c:167: dropped F4 candidate in list_rebuild: list_insert\(.*\)$
+^  reason: the edited object may differ between iterations: `l->nr` \(line 166\) writes `list.nr`$
+^main.c:202: F2 \[proven\] in client: count_headers\(h, .*\)$
+^  cost: per iteration: O\(size of the list at `h->headers.head`\); .*
+^main.c:210: dropped F2 candidate in client_pop: count_headers\(.*\)$
+^  reason: `h->headers.head` \(line 212\) writes `lst.head`$
+^main.c:237: F2 \[proven\] in get_lang: find_ns\(cur\)$
+^  cost: each iteration walks the rest of the chain from `cur` via `parent`, which the loop follows itself: O\(n\^2\) for a chain of n$
+--
+^main.c:[0-9]+: F[124] .* in (reset_text|spread|factor_fill_doubling|list_rebuild|client_pop|count_headers|find_ns|add_attr|add_content|factor_insert|list_insert):
+--
+Interprocedural F2 and F4: the cost is in a callee, which the summaries
+describe by access paths from the callee's parameters (`p0->node->properties`)
+and by the struct members it writes; the negatives modify, in the loop, a
+member on the way to the accumulated or traversed object.

@@ -42,7 +42,19 @@ void perf_detectort::detect_f2(
   const irep_idt callee = perf_callee_name(call->call_function());
   const perf_traversalt *traversal = context.call_traversal(callee);
   if(traversal == nullptr)
+  {
+    // A callee that walks a chain, but whose other effects are not known
+    // (or write what it reads): only the climbing pattern is reported, as
+    // assumed.
+    const function_summaryt *summary = context.body_summary(callee);
+    if(
+      summary != nullptr && !summary->traversal.arguments.empty() &&
+      executed_every_iteration(loop, call))
+    {
+      detect_f2_climb(loop, call, summary->traversal);
+    }
     return;
+  }
   const auto &arguments = call->call_arguments();
 
   perf_findingt record = make_record("F2", loop, call);
@@ -57,6 +69,9 @@ void perf_detectort::detect_f2(
     drop("not executed in every iteration");
     return;
   }
+
+  if(detect_f2_climb(loop, call, *traversal))
+    return;
 
   // Are all arguments loop invariant (so that the call can be hoisted)?
   interferencet all_strict;
@@ -77,7 +92,7 @@ void perf_detectort::detect_f2(
 
   struct candidatet
   {
-    std::size_t argument;
+    const perf_traversed_argumentt *traversed;
     perf_evidencet evidence;
     std::set<std::string> assumed;
   };
@@ -89,21 +104,24 @@ void perf_detectort::detect_f2(
 
   for(const auto &traversed : traversal->arguments)
   {
-    // A traversal of an object reached through members of the argument's
-    // object (a list in a field) cannot be checked against the argument's
-    // object.
-    if(traversed.pointer >= arguments.size() || !traversed.path.empty())
+    if(traversed.pointer >= arguments.size())
       continue;
     const exprt &pointer = arguments[traversed.pointer];
     std::optional<exprt> length;
     if(traversed.length.has_value() && *traversed.length < arguments.size())
       length = arguments[*traversed.length];
-    if(small_object(call, pointer, length).value_or(false))
+    // A traversal of an object reached through members of the argument's
+    // object (a list in a field) is checked by the members it reads.
+    const bool by_fields =
+      !traversed.path.empty() || !traversed.link.tag.empty();
+    if(!by_fields && small_object(call, pointer, length).value_or(false))
       continue;
     any_large = true;
 
     auto check = [&](interferencet &why)
     {
+      if(by_fields)
+        return path_traversal_invariant(loop, call, traversed, pointer, why);
       bool ok = value_invariant(loop, call, pointer, call, why);
       if(ok && length.has_value())
         ok = value_invariant(loop, call, *length, call, why);
@@ -118,7 +136,7 @@ void perf_detectort::detect_f2(
     interferencet strict;
     if(check(strict))
     {
-      best = candidatet{traversed.pointer, perf_evidencet::PROVEN, {}};
+      best = candidatet{&traversed, perf_evidencet::PROVEN, {}};
       break;
     }
     if(first_reason.empty())
@@ -131,7 +149,7 @@ void perf_detectort::detect_f2(
       if(!best.has_value())
       {
         best = candidatet{
-          traversed.pointer, perf_evidencet::ASSUMED, assumed.assumed_callees};
+          &traversed, perf_evidencet::ASSUMED, assumed.assumed_callees};
       }
       continue;
     }
@@ -209,8 +227,14 @@ void perf_detectort::detect_f2(
       drop(first_reason + "; bounded check: " + detail);
       return;
     }
+    const perf_traversed_argumentt *bmc_traversed = nullptr;
+    for(const auto &traversed : traversal->arguments)
+    {
+      if(traversed.pointer == *bmc_argument && bmc_traversed == nullptr)
+        bmc_traversed = &traversed;
+    }
     best = candidatet{
-      *bmc_argument,
+      bmc_traversed,
       outcome == perf_bmc_resultt::HOLDS ? perf_evidencet::BOUNDED
                                          : perf_evidencet::UNKNOWN,
       {}};
@@ -228,7 +252,7 @@ void perf_detectort::detect_f2(
     return;
   }
 
-  const exprt &pointer = arguments[best->argument];
+  const exprt &pointer = arguments[best->traversed->pointer];
   record.evidence = best->evidence;
   for(const auto &callee_name : best->assumed)
   {
@@ -236,14 +260,43 @@ void perf_detectort::detect_f2(
       "assumes that `" + callee_name + "` does not modify the object `" +
       context.to_string(pointer) + "` points to");
   }
-  record.size_expression =
-    "per iteration: O(size of the object `" + context.to_string(pointer) +
-    "` points to); iterations: " + iterations(loop, call, record.operation);
-  // The callee may write memory other than what it traverses (a cache of
-  // its result, say): then the call cannot simply be hoisted.
+  const perf_effectst effects = context.call_effects(call);
+  record.compiler_may_hoist =
+    all_invariant && effects.is_pure() && compiler_may_hoist(loop);
+  f2_texts(
+    loop,
+    call,
+    *traversal,
+    *best->traversed,
+    all_invariant,
+    all_assumed_invariant,
+    record);
+  findings.push_back(record);
+}
+
+void perf_detectort::f2_texts(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_traversalt &traversal,
+  const perf_traversed_argumentt &traversed,
+  bool all_invariant,
+  bool all_assumed_invariant,
+  perf_findingt &record) const
+{
+  const exprt &pointer = call->call_arguments()[traversed.pointer];
+  const irep_idt callee = perf_callee_name(call->call_function());
   const bool pure = context.call_effects(call).is_pure();
-  record.compiler_may_hoist = all_invariant && pure && compiler_may_hoist(loop);
-  if(traversal->list)
+  const std::string object = traversed_text(traversed, pointer);
+  record.size_expression =
+    "per iteration: O(size of the " + object +
+    "); iterations: " + iterations(loop, call, record.operation);
+  if(!traversed.path.empty() || !traversed.link.tag.empty())
+  {
+    record.notes.push_back(
+      "`" + id2string(callee) + "` reads the " + object +
+      " (from its summary)");
+  }
+  if(traversal.list)
   {
     record.fix = all_invariant && pure
                    ? "compute `" + record.operation + "` once before the loop"
@@ -265,5 +318,188 @@ void perf_detectort::detect_f2(
       context.to_string(pointer) +
       "` points to, instead of scanning it in every iteration";
   }
-  findings.push_back(record);
+}
+
+std::string perf_detectort::traversed_text(
+  const perf_traversed_argumentt &traversed,
+  const exprt &pointer) const
+{
+  if(traversed.path.empty())
+  {
+    return std::string{traversed.list ? "list `" : "object `"} +
+           context.to_string(pointer) + "` points to";
+  }
+  perf_patht path;
+  path.steps = traversed.path;
+  if(
+    !path.steps.empty() && path.steps.back().dereference &&
+    path.steps.back().field.tag.empty())
+  {
+    path.steps.pop_back();
+  }
+  std::string root = context.to_string(pointer);
+  if(root.find_first_of(" +-*&()[]") != std::string::npos)
+    root = "(" + root + ")";
+  return std::string{traversed.list ? "list at `" : "object at `"} +
+         path.to_string(root) + "`";
+}
+
+bool perf_detectort::path_traversal_invariant(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_traversed_argumentt &traversed,
+  const exprt &pointer,
+  interferencet &why) const
+{
+  if(!value_invariant(loop, call, pointer, call, why))
+    return false;
+  field_interference(loop, traversed.read_fields, &pointer, call, {}, why);
+  if(why.found || !traversed.reads_untyped)
+    return !why.found;
+  // Untyped data reached through the members (e.g. the strings of a list):
+  // any untyped write through a pointer that may point anywhere may change
+  // it.
+  for(const auto &t : loop.memory_writes)
+  {
+    const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
+    const exprt &root = perf_lhs_root(lhs);
+    if(
+      context.typed_member(lhs).has_value() || root.id() != ID_dereference ||
+      private_locals_only(t, to_dereference_expr(root).pointer()))
+    {
+      continue;
+    }
+    why.add(
+      "`" + context.to_string(lhs) + "`" + perf_line_of(*t) +
+        " may write data the traversal reads",
+      false);
+    return false;
+  }
+  for(const auto &t : loop.calls)
+  {
+    if(t == call)
+      continue;
+    const irep_idt callee = perf_callee_name(t->call_function());
+    const perf_effectst effects = context.call_effects(t);
+    if(effects.unknown)
+      continue; // handled by field_interference
+    bool writes = effects.untyped_writes_anywhere;
+    const auto &arguments = t->call_arguments();
+    for(std::size_t i = 0; i < arguments.size(); ++i)
+    {
+      writes |= effects.written_arguments.count(i) != 0 &&
+                arguments[i].type().id() == ID_pointer &&
+                !private_locals_only(t, arguments[i]);
+    }
+    if(writes)
+    {
+      why.add(
+        "`" + id2string(callee) + "`" + perf_line_of(*t) +
+          " may write data the traversal reads",
+        false);
+      return false;
+    }
+  }
+  return true;
+}
+
+bool perf_detectort::detect_f2_climb(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_traversalt &traversal)
+{
+  // `while(cur) { f(cur); cur = cur->parent; }` where f walks from its
+  // argument via `parent`: each iteration walks the rest of the chain.
+  const auto &arguments = call->call_arguments();
+  for(const auto &traversed : traversal.arguments)
+  {
+    if(
+      !traversed.list || traversed.link.tag.empty() ||
+      !traversed.path.empty() || traversed.pointer >= arguments.size())
+    {
+      continue;
+    }
+    const exprt &cursor = skip_typecast(arguments[traversed.pointer]);
+    if(cursor.id() != ID_symbol)
+      continue;
+    // The loop advances the cursor one link at a time, and only so (a loop
+    // that continues from where the callee's walk stopped is linear).
+    bool climbs = false;
+    bool other = false;
+    for(const auto &t : *loop.loop)
+    {
+      const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
+                         : t->is_function_call() ? &t->call_lhs()
+                                                 : nullptr;
+      if(lhs == nullptr || *lhs != cursor)
+        continue;
+      if(!t->is_assign())
+      {
+        other = true;
+        continue;
+      }
+      const exprt &rhs = skip_typecast(t->assign_rhs());
+      if(
+        rhs.id() == ID_member &&
+        to_member_expr(rhs).struct_op().id() == ID_dereference &&
+        skip_typecast(
+          to_dereference_expr(to_member_expr(rhs).struct_op()).pointer()) ==
+          cursor &&
+        perf_member_field(rhs, context.ns) == traversed.link)
+      {
+        climbs = true;
+      }
+      else
+        other = true;
+    }
+    if(!climbs || other)
+      continue;
+    perf_findingt record = make_record("F2", loop, call);
+    interferencet why;
+    why.ignore_unknown_calls = true;
+    field_interference(loop, {traversed.link}, nullptr, call, {}, why);
+    // The callee itself must not change the chain.
+    const perf_effectst effects = context.call_effects(call);
+    if(!effects.unknown)
+    {
+      for(const auto &written : effects.written_fields)
+      {
+        if(context.type_facts.overlaps(written, traversed.link))
+          why.add("the callee writes `" + written.to_string() + "`", false);
+      }
+    }
+    if(why.found)
+    {
+      record.reason = "the chain may change: " + why.reason;
+      dropped.push_back(record);
+      return true;
+    }
+    if(effects.unknown || !why.assumed_callees.empty())
+    {
+      record.evidence = perf_evidencet::ASSUMED;
+      if(effects.unknown)
+        why.assumed_callees.insert(
+          id2string(perf_callee_name(call->call_function())));
+      for(const auto &name : why.assumed_callees)
+      {
+        record.notes.push_back(
+          "assumes that `" + name + "` does not change the chain");
+      }
+    }
+    const std::string link = id2string(traversed.link.member);
+    record.size_expression =
+      "each iteration walks the rest of the chain from `" +
+      context.to_string(cursor) + "` via `" + link +
+      "`, which the loop follows itself: O(n^2) for a chain of n";
+    record.fix =
+      "walk the chain once, or remember what the walk found for the part "
+      "already visited";
+    record.notes.push_back(
+      "`" + id2string(perf_callee_name(call->call_function())) +
+      "` walks its argument " + std::to_string(traversed.pointer + 1) +
+      " via `" + link + "` (from its summary)");
+    findings.push_back(record);
+    return true;
+  }
+  return false;
 }

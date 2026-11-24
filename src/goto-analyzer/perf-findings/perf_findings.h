@@ -7,8 +7,9 @@ Author: Michael Tautschnig
 \*******************************************************************/
 
 /// \file
-/// Performance findings: intraprocedural detectors for places where the same
-/// result can be computed with asymptotically less work.
+/// Performance findings: detectors for loops whose result can be computed
+/// with asymptotically less work, with the expensive operation in the loop
+/// or in a function it calls.
 ///
 /// The detectors implement three classes of the finding model in
 /// doc/perf-analysis/plan.md (branch perf-analysis/docs), section 4:
@@ -18,10 +19,12 @@ Author: Michael Tautschnig
 /// - F2 redundant traversal: a loop calls, in every iteration, a function
 ///   whose cost is linear in the size of an object that the loop does not
 ///   modify (CLARITY's redundant traversals, Olivo et al., PLDI 2015), e.g.
-///   `for(i = 0; i < strlen(s); ++i)`.
+///   `for(i = 0; i < strlen(s); ++i)`, or a function that walks the rest of
+///   the chain the loop climbs.
 /// - F4 quadratic accumulation: each iteration appends to a buffer at a cost
 ///   linear in the current size of the buffer (strcat into the same buffer,
-///   `realloc` growing by a constant).
+///   `realloc` growing by a constant, a callee that walks a list to append
+///   to it, or inserts into a sorted array).
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a

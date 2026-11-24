@@ -230,11 +230,75 @@ protected:
   std::string call_text(goto_programt::const_targett call) const;
 
   void detect_f1(const loop_contextt &loop);
+  /// F2: \p call (in every iteration of \p loop) traverses an object
+  /// that the loop does not modify.
   void detect_f2(const loop_contextt &loop, goto_programt::const_targett call);
+  /// F2: \p call walks a chain from the loop's cursor via the link that the
+  /// loop follows itself.
+  /// \return true if \p call was handled (reported or dropped)
+  bool detect_f2_climb(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_traversalt &traversal);
+  /// \return true if the object reached from \p pointer through the members
+  ///   of \p traversed (a traversal by a callee) does not change in \p loop;
+  ///   otherwise the reason is in \p why
+  bool path_traversal_invariant(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_traversed_argumentt &traversed,
+    const exprt &pointer,
+    interferencet &why) const;
+  /// Fill in the cost and fix of an F2 finding.
+  void f2_texts(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_traversalt &traversal,
+    const perf_traversed_argumentt &traversed,
+    bool all_invariant,
+    bool all_assumed_invariant,
+    perf_findingt &record) const;
+  /// \return a description of what \p traversed traverses, for argument
+  ///   \p pointer
+  std::string traversed_text(
+    const perf_traversed_argumentt &traversed,
+    const exprt &pointer) const;
   void detect_f4(const loop_contextt &loop, goto_programt::const_targett call);
-  void detect_f4_appender(
+  /// F4: \p call accumulates (according to its callee's summary) into an
+  /// object that is the same in every iteration of \p loop.
+  /// \return true if a finding was reported
+  bool detect_f4_callee(
     const loop_contextt &loop,
     goto_programt::const_targett call);
+  /// F4: as detect_f4_callee, for accumulation \p fact of \p summary.
+  /// \return true if a finding was reported
+  bool detect_f4_accumulation(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const function_summaryt &summary,
+    const perf_accumulation_factt &fact);
+  /// \return true if the object that \p call accumulates into according to
+  ///   \p fact is the same in every iteration of \p loop; otherwise the
+  ///   reason is in \p why
+  bool accumulation_target_invariant(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const function_summaryt &summary,
+    const perf_accumulation_factt &fact,
+    interferencet &why) const;
+  /// F4: \p call costs time linear in a size that the loop increases.
+  void
+  detect_f4_edit(const loop_contextt &loop, goto_programt::const_targett call);
+  /// \return the increment, if a call in \p loop with argument \p argument
+  ///   increases \p counter (rooted at that argument's parameter); the
+  ///   callees of the calls that do are added to \p growing
+  std::optional<std::string> grown_in_loop(
+    const loop_contextt &loop,
+    const exprt &argument,
+    const perf_patht &counter,
+    std::set<irep_idt> &growing) const;
+  /// The loops and sizes that detect_f4_edit reported (one finding each).
+  std::set<std::pair<unsigned, std::string>> edited;
   void detect_f4_realloc(
     const loop_contextt &loop,
     goto_programt::const_targett call,

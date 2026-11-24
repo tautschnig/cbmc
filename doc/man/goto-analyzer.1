@@ -427,11 +427,14 @@ side conditions were \fIproven\fR by a static footprint analysis,
 \fIbounded\fR (checked with symbolic execution over two consecutive
 iterations), or \fIassumed\fR (calls with unknown effects are assumed not to
 interfere); assumed findings are reported separately, with the calls they
-depend on. Calls through function pointers are resolved to the functions of
-matching type whose address the program takes. The analysis runs on the
-program as compiled (without the CPROVER library). Results are printed as
-text, or with \fB\-\-json\fR file_name (including dropped candidates and
-the reason for dropping them) or
+depend on. The detectors use function summaries (effects on the members of
+struct types, traversals, accumulations and cost, in terms of the objects the
+parameters point to) computed bottom-up over the call graph, so that the
+traversal or accumulation may happen in a callee. Calls through function
+pointers are resolved to the functions of matching type whose address the
+program takes. The analysis runs on the program as compiled (without the
+CPROVER library). Results are printed as text, or with \fB\-\-json\fR
+file_name (including dropped candidates and the reason for dropping them) or
 \fB\-\-sarif\fR file_name
 .TP
 \fB\-\-perf\-no\-bmc\fR

@@ -18,6 +18,9 @@ main.c
 ^  reason: the size grows geometrically$
 ^main.c:101: dropped F4 candidate in fresh_each_time: realloc\(.*\)$
 ^  reason: the reallocated block is not carried to the next iteration$
+^main.c:136: F4 \[proven\] in build: append\(list, i\)$
+^  cost: each call walks the list `list` to its end \(via `next`\) to append: O\(n\^2\) steps for n elements$
+^  note: `append` accumulates into `list` \(from its summary\)$
 ^main.c:150: dropped F4 candidate in grow_double_count: realloc\(.*\)$
 --
 ^main.c:[0-9]+: F4 .* in (reset|different|grow_geometrically|fresh_each_time|grow_double_count|keep_end|count_value)

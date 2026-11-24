@@ -189,77 +189,281 @@ void perf_detectort::detect_f4_realloc(
   findings.push_back(record);
 }
 
-void perf_detectort::detect_f4_appender(
+/// \return the path \p path of a callee in terms of the call's argument
+///   \p argument, as text
+static std::string
+caller_path_text(const perf_patht &path, std::string argument)
+{
+  if(path.steps.empty())
+    return argument;
+  if(argument.find_first_of(" +-*&()[]") != std::string::npos)
+    argument = "(" + argument + ")";
+  perf_patht p = path;
+  if(
+    !p.steps.empty() && p.steps.back().dereference &&
+    p.steps.back().field.tag.empty())
+  {
+    p.steps.pop_back();
+  }
+  return p.to_string(argument);
+}
+
+bool perf_detectort::accumulation_target_invariant(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const function_summaryt &summary,
+  const perf_accumulation_factt &fact,
+  interferencet &why) const
+{
+  const auto &arguments = call->call_arguments();
+  const exprt &target = arguments[fact.object.parameter];
+  const irep_idt callee = perf_callee_name(call->call_function());
+  if(fact.object.steps.empty())
+  {
+    // The object the argument points to: `list = append(list, x)` (the
+    // function returns the start of the list) or `append(list, x)` on the
+    // same list in each iteration.
+    if(
+      summary.returns_argument == fact.object.parameter &&
+      assigned_only_from(loop, target, call))
+    {
+      return lvalue_invariant(loop, call, target, why);
+    }
+    return value_invariant(loop, call, target, call, why);
+  }
+  // A member of (an object reached from) the argument's object: the
+  // argument must be the same, and the members on the way must not change.
+  if(!value_invariant(loop, call, target, call, why))
+    return false;
+  std::set<perf_fieldt> fields = fact.object.loaded_fields();
+  if(fact.counter.has_value())
+  {
+    const auto counter = fact.counter->loaded_fields();
+    fields.insert(counter.begin(), counter.end());
+    if(const auto field = fact.counter->last_field())
+      fields.insert(*field);
+  }
+  field_interference(loop, fields, &target, call, {callee}, why);
+  return !why.found;
+}
+
+bool perf_detectort::detect_f4_accumulation(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const function_summaryt &summary,
+  const perf_accumulation_factt &fact)
+{
+  const irep_idt callee = perf_callee_name(call->call_function());
+  const exprt &target = call->call_arguments()[fact.object.parameter];
+  perf_findingt record = make_record("F4", loop, call);
+  if(fact.kind == perf_accumulationt::REALLOC && fact.increment.empty())
+  {
+    record.reason = "`" + id2string(callee) +
+                    "` reallocates a block, but does not increase its size";
+    dropped.push_back(record);
+    return false;
+  }
+  interferencet strict;
+  if(!accumulation_target_invariant(loop, call, summary, fact, strict))
+  {
+    interferencet assumed;
+    assumed.ignore_unknown_calls = true;
+    if(!accumulation_target_invariant(loop, call, summary, fact, assumed))
+    {
+      record.reason = "the accumulated object may differ between iterations: " +
+                      strict.reason;
+      dropped.push_back(record);
+      return false;
+    }
+    record.evidence = perf_evidencet::ASSUMED;
+    for(const auto &name : assumed.assumed_callees)
+    {
+      record.notes.push_back(
+        "assumes that `" + name +
+        "` does not change where the loop accumulates");
+    }
+  }
+  if(summary.effects.unknown)
+  {
+    record.evidence = perf_evidencet::ASSUMED;
+    record.notes.push_back(
+      "assumes that `" + id2string(callee) +
+      "` does not reset what it accumulates (it calls functions with unknown "
+      "effects)");
+  }
+  const std::string via = fact.via.empty() || fact.via == callee
+                            ? std::string{}
+                            : ", in `" + id2string(fact.via) + "`";
+  const std::string object =
+    caller_path_text(fact.object, context.to_string(target));
+  record.notes.push_back(
+    "`" + id2string(callee) + "` accumulates into `" + object +
+    "` (from its summary" + via + ")");
+  switch(fact.kind)
+  {
+  case perf_accumulationt::STRING_APPEND:
+  case perf_accumulationt::STRING_CONCAT_NEW:
+    record.size_expression = "each call appends to the string `" + object +
+                             "`, scanning and copying it: O(n^2) characters "
+                             "for n appended";
+    record.fix =
+      "collect the pieces in a buffer with a length and geometric growth, "
+      "and store the result once";
+    break;
+  case perf_accumulationt::LIST_APPEND:
+    record.size_expression =
+      "each call walks the list `" + object + "` to its end (via `" +
+      id2string(fact.link.member) + "`) to append: O(n^2) steps for n elements";
+    record.fix = "keep a pointer to the last element and link after it";
+    break;
+  case perf_accumulationt::REALLOC:
+    record.size_expression =
+      "each call reallocates the block `" + object + "` to grow `" +
+      caller_path_text(*fact.counter, context.to_string(target)) + "` by " +
+      fact.increment +
+      ": each reallocation may copy the whole block, O(n^2) for n elements";
+    record.fix =
+      "grow the capacity geometrically (e.g. double it) and keep the used "
+      "size separately";
+    break;
+  }
+  findings.push_back(record);
+  return true;
+}
+
+bool perf_detectort::detect_f4_callee(
   const loop_contextt &loop,
   goto_programt::const_targett call)
 {
-  // A function with a body that walks a list argument (or scans a string
-  // argument) and writes through it, called on the same object in every
-  // iteration: e.g. `list = append(list, x)` where append walks to the end.
+  // A function with a body that accumulates into an object reachable from
+  // its argument, called on the same object in every iteration: e.g.
+  // `list = append(list, x)` where append walks to the end, or
+  // `add_content(node, s)` where add_content does
+  // `node->content = xmlStrncat(node->content, s)`.
   const irep_idt callee = perf_callee_name(call->call_function());
   const function_summaryt *summary = context.body_summary(callee);
-  if(
-    summary == nullptr || summary->traversal.arguments.empty() ||
-    perf_library_effects(callee).has_value())
+  if(summary == nullptr || perf_library_effects(callee).has_value())
+    return false;
+  for(const auto &fact : summary->accumulations)
   {
-    return;
-  }
-  const auto &arguments = call->call_arguments();
-  for(const auto &traversed : summary->traversal.arguments)
-  {
+    if(fact.object.parameter >= call->call_arguments().size())
+      continue;
     if(
-      traversed.pointer >= arguments.size() ||
-      !summary->effects.writes_argument(traversed.pointer))
+      fact.kind == perf_accumulationt::STRING_APPEND &&
+      fact.object.steps.empty() &&
+      small_object(call, call->call_arguments()[fact.object.parameter], {})
+        .value_or(false))
     {
       continue;
     }
-    const exprt &target = arguments[traversed.pointer];
-    const bool list = summary->traversal.list && traversed.list;
-    if(small_object(call, target, {}).value_or(false))
+    if(detect_f4_accumulation(loop, call, *summary, fact))
+      return true;
+  }
+  return false;
+}
+
+std::optional<std::string> perf_detectort::grown_in_loop(
+  const loop_contextt &loop,
+  const exprt &argument,
+  const perf_patht &counter,
+  std::set<irep_idt> &growing) const
+{
+  std::optional<std::string> result;
+  for(const auto &t : loop.calls)
+  {
+    const function_summaryt *summary =
+      context.body_summary(perf_callee_name(t->call_function()));
+    if(summary == nullptr)
       continue;
-    interferencet why;
-    // `p = f(p, ...)` accumulates only if f returns the start of the object,
-    // not a pointer to its end (as in `end = stpcpy(end, x)`).
-    const bool rebound = summary->returns_argument == traversed.pointer &&
-                         assigned_only_from(loop, target, call) &&
-                         lvalue_invariant(loop, call, target, why);
-    // Either the result is assigned back (`list = append(list, x)`), or the
-    // callee walks a list argument and writes through it, and only through
-    // it. (Scanning an array argument and writing through it, called with
-    // the same array in each iteration, is often a store at an offset.)
-    const bool known_writer =
-      !summary->effects.unknown &&
-      summary->effects.written_arguments.count(traversed.pointer) != 0;
-    const bool invariant = !rebound && known_writer && list &&
-                           value_invariant(loop, call, target, call, why);
-    if(!rebound && !invariant)
+    const auto grown = summary->grown_fields.find(counter);
+    if(
+      grown != summary->grown_fields.end() &&
+      counter.parameter < t->call_arguments().size() &&
+      skip_typecast(t->call_arguments()[counter.parameter]) ==
+        skip_typecast(argument))
+    {
+      growing.insert(perf_callee_name(t->call_function()));
+      result = grown->second;
+    }
+  }
+  return result;
+}
+
+void perf_detectort::detect_f4_edit(
+  const loop_contextt &loop,
+  goto_programt::const_targett call)
+{
+  // A call whose cost is linear in a size field of its argument's object
+  // (it moves the elements after an insertion point), where the loop
+  // increases that size: e.g. inserting into a sorted array one element at
+  // a time.
+  const irep_idt callee = perf_callee_name(call->call_function());
+  const function_summaryt *summary = context.body_summary(callee);
+  if(summary == nullptr || perf_library_effects(callee).has_value())
+    return;
+  const auto &arguments = call->call_arguments();
+  for(const auto &counter : summary->cost.paths)
+  {
+    const auto field = counter.last_field();
+    if(!field.has_value() || counter.parameter >= arguments.size())
       continue;
+    const exprt &target = arguments[counter.parameter];
+    std::set<irep_idt> growing{callee};
+    const auto grown = grown_in_loop(loop, target, counter, growing);
+    if(!grown.has_value())
+      continue;
+    const std::string counter_text =
+      caller_path_text(counter, context.to_string(target));
+    if(!edited.insert({loop.header->location_number, counter_text}).second)
+      return;
     perf_findingt record = make_record("F4", loop, call);
-    record.notes.push_back(
-      "`" + id2string(callee) + "` traverses its argument " +
-      std::to_string(traversed.pointer + 1) +
-      (summary->effects.unknown ? " and may write anything"
-                                : " and writes through it") +
-      " (inferred from its body)");
-    if(summary->effects.unknown)
+    // The object must be the same, and its size must not be reset (other
+    // than by the calls that grow it).
+    std::set<perf_fieldt> fields = counter.loaded_fields();
+    fields.insert(*field);
+    auto check = [&](interferencet &why)
+    {
+      if(value_invariant(loop, call, target, call, why))
+        field_interference(loop, fields, &target, call, growing, why);
+      return !why.found;
+    };
+    interferencet strict;
+    if(!check(strict))
+    {
+      interferencet assumed;
+      assumed.ignore_unknown_calls = true;
+      if(!check(assumed))
+      {
+        record.reason =
+          "the edited object may differ between iterations: " + strict.reason;
+        dropped.push_back(record);
+        return;
+      }
       record.evidence = perf_evidencet::ASSUMED;
-    const std::string target_text = context.to_string(target);
-    if(list)
-    {
-      record.size_expression = "each call walks the list `" + target_text +
-                               "` that the loop extends: O(n^2) steps for n "
-                               "elements";
-      record.fix = "keep a pointer to the tail and append there";
+      for(const auto &name : assumed.assumed_callees)
+      {
+        record.notes.push_back(
+          "assumes that `" + name + "` does not reset the object");
+      }
     }
-    else
+    if(summary->effects.unknown)
     {
-      record.size_expression = "each call scans `" + target_text +
-                               "`, which the loop extends: O(n^2) for n "
-                               "appended";
-      record.fix =
-        "keep the end (or length) of the accumulated object and "
-        "append there";
+      record.evidence = perf_evidencet::ASSUMED;
+      record.notes.push_back(
+        "assumes that `" + id2string(callee) +
+        "` does not reset the object (it calls functions with unknown "
+        "effects)");
     }
+    record.notes.push_back(
+      "the cost of `" + id2string(callee) + "` is linear in `" + counter_text +
+      "` (from its summary), which grows by " + *grown +
+      " per call in the loop");
+    record.size_expression = "each call costs O(`" + counter_text +
+                             "`) and the loop increases `" + counter_text +
+                             "`: O(n^2) for n calls";
+    record.fix =
+      "add the elements without keeping the object ordered (or in place) "
+      "and sort or rebuild it once after the loop";
     findings.push_back(record);
     return;
   }
@@ -358,7 +562,8 @@ void perf_detectort::detect_f4(
   const perf_accumulatort *accumulator = context.call_accumulator(callee);
   if(accumulator == nullptr)
   {
-    detect_f4_appender(loop, call);
+    if(!detect_f4_callee(loop, call))
+      detect_f4_edit(loop, call);
     return;
   }
   if(accumulator->kind == perf_accumulationt::REALLOC)
