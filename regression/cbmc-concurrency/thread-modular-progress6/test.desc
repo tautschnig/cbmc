@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: 2 progress counters of 2 threads started once$
+^\[producer\.candidate\.\d+\] line 12 candidate invariant: producer\.1: .*count\$producer\$1 - .*i <= .*__CPROVER_loop_entry\(count\$producer\$1\) - .*__CPROVER_loop_entry\(i\): SUCCESS$
+^\[main\.assertion\.1\] line 40 assertion amount >= -10 && amount <= 10: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+A progress counter that a loop's iterations increment at most once each
+(under a condition) never gets ahead of the loop's index by more than at
+the loop's entry: H1's candidate "count - i <= its value at the entry"
+bounds the counters by 10, and amount == the producer's count - the
+consumer's.

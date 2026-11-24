@@ -269,6 +269,37 @@ void loop_candidatest::add(
       candidates.push_back(compare(v, ID_le, size));
     }
   }
+  // (a progress counter of the thread, against a variable that the loop
+  // assigns: their difference never grows, or never shrinks, such as a
+  // count of the increments under a condition and the loop's index)
+  for(const auto &c : integers)
+  {
+    if(!has_prefix(id2string(c.identifier()), own_counters))
+      continue;
+    for(const auto &v : integers)
+    {
+      if(
+        v.identifier() == c.identifier() ||
+        assigned.count(v.identifier()) == 0 ||
+        has_prefix(id2string(v.identifier()), progress_counter_prefix))
+      {
+        continue;
+      }
+      const signedbv_typet wide{
+        std::max(
+          to_bitvector_type(c.type()).get_width(),
+          to_bitvector_type(v.type()).get_width()) +
+        2};
+      auto difference = [&wide](const exprt &a, const exprt &b) {
+        return minus_exprt{typecast_exprt{a, wide}, typecast_exprt{b, wide}};
+      };
+      const exprt now = difference(c, v);
+      const exprt entry = difference(
+        history_exprt{c, ID_loop_entry}, history_exprt{v, ID_loop_entry});
+      candidates.push_back(binary_relation_exprt{now, ID_le, entry});
+      candidates.push_back(binary_relation_exprt{now, ID_ge, entry});
+    }
+  }
   for(std::size_t i = 0; i < pointers.size(); ++i)
   {
     const symbol_exprt &p = pointers[i];

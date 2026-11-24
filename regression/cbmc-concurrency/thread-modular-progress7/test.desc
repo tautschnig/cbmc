@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 41 assertion amount >= -10 && amount <= 10: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+As thread-modular-progress6, but the producer adds twice in an iteration
+(two increments, each counted at most once an iteration): amount reaches
+20.
