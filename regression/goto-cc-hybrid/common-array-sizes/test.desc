@@ -1,0 +1,19 @@
+CORE gnu-ld-only
+test.sh
+
+^large.o small.o: goto-gcc exit code 0$
+^large.o small.o: native size of foo 8$
+^large.o small.o: \[main.assertion.1\] line 5 object size: SUCCESS$
+^large.o small.o: VERIFICATION SUCCESSFUL$
+^small.o large.o: goto-gcc exit code 0$
+^small.o large.o: native size of foo 8$
+^small.o large.o: \[main.assertion.1\] line 5 object size: SUCCESS$
+^small.o large.o: VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+conflicting
+FAILURE
+--
+goto-gcc reported "conflicting array sizes for variable 'foo'", so the link
+failed although ld links the objects.

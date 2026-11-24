@@ -1,0 +1,12 @@
+CORE
+main.c
+large-init.c small-init.c -DSIZE=8
+conflicting array sizes for variable 'foo'$
+^CONVERSION ERROR$
+^EXIT=6$
+^SIGNAL=0$
+--
+using the
+--
+Two initialized definitions of different sizes are a multiple definition for a
+linker as well.
