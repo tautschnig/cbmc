@@ -748,8 +748,8 @@ int gcc_modet::doit()
   {
     // given gcc -o file1 -o file2,
     // gcc will output to file2, not file1
-    compiler.output_file_object=cmdline.get_values('o').back();
-    compiler.output_file_executable=cmdline.get_values('o').back();
+    compiler.output_file_object = *cmdline.last_value('o');
+    compiler.output_file_executable = *cmdline.last_value('o');
   }
   else
   {
@@ -1006,8 +1006,9 @@ int gcc_modet::gcc_hybrid_binary(compilet &compiler)
   {
     if(cmdline.isset('o'))
     {
-      // there should be only one input file
-      output_files.push_back(cmdline.get_value('o'));
+      // there should be only one input file; as with gcc, the last -o
+      // option takes effect
+      output_files.push_back(*cmdline.last_value('o'));
     }
     else
     {
@@ -1023,7 +1024,7 @@ int gcc_modet::gcc_hybrid_binary(compilet &compiler)
   else
   {
     // -c is not given
-    output_files.push_back(cmdline.value_opt('o').value_or("a.out"));
+    output_files.push_back(cmdline.last_value('o').value_or("a.out"));
   }
 
   if(output_files.empty() ||
@@ -1138,7 +1139,7 @@ int gcc_modet::asm_output(
   {
     // GCC --combine supports more than one source file
     for(const auto &s : preprocessed_source_files)
-      output_files.insert(std::make_pair(s, cmdline.get_value('o')));
+      output_files.insert(std::make_pair(s, *cmdline.last_value('o')));
   }
   else
   {

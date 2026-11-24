@@ -47,6 +47,19 @@ public:
     options[get_optnr(opt)].isset = value;
   }
 
+  /// Return the value of the last occurrence of \p option. GCC and the GNU
+  /// binutils use the last value given for an option that takes a single
+  /// value (such as `-o`), whereas \ref cmdlinet::value_opt returns the first
+  /// one.
+  /// \param option: short option, such as `'o'`
+  /// \return the value, or an empty optional if \p option was not given
+  std::optional<std::string> last_value(char option) const;
+
+  /// Return the value of the last occurrence of \p option.
+  /// \param option: long option without leading dashes, such as `"std"`
+  /// \return the value, or an empty optional if \p option was not given
+  std::optional<std::string> last_value(const char *option) const;
+
   // This lets you distinguish input file name arguments
   // from others, but is otherwise identical to the
   // original command line.
