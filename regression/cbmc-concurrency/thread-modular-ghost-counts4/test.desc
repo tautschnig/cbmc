@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --signed-overflow-check --unwind 4 --no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: ghost counts: 4 totals \(2 of main\), 6 thread and 24 global candidate invariants$
+^\[worker\.candidate\.\d+\] line 26 candidate invariant: pool\.count == 0 \+ 1\*pool\.count \+= 1 \+ -1\*pool\.count -= 1: SUCCESS$
+^\[worker\.candidate\.\d+\] line 25 candidate invariant: total\(pool\.count -= 1\) <= total\(pool\.count \+= 1\): SUCCESS$
+^\[worker\.overflow\.\d+\] line 29 arithmetic overflow on signed \+ in done \+ 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The ghost counts of thread-modular-ghost-counts1, with the queue's count
+in a pool object that the workers reach through their argument: the totals
+of the pool's fields count the updates of the tracked object (the first
+that pthread_create publishes), whose lock invariant relates its count to
+them.

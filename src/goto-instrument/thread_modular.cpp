@@ -96,6 +96,13 @@ std::pair<irep_idt, irep_idt> split_key(const irep_idt &key)
   return {k.substr(0, at), k.substr(at + 1)};
 }
 
+/// \p location for ghost code, which the program's checks leave alone.
+static source_locationt ghost_location(source_locationt location);
+
+/// The prefix of the ghost counts' variables (see thread_modulart::totalt),
+/// which are no variables of the program's.
+const std::string ghost_count_prefix = "thread_modular$ghost_count$";
+
 /// An access of a global variable (or of unknown_target or heap_target:
 /// through a pointer to objects that are not global variables).
 struct accesst
@@ -114,11 +121,15 @@ struct accesst
 class thread_modulart
 {
 public:
-  thread_modulart(goto_modelt &goto_model, message_handlert &message_handler)
+  thread_modulart(
+    goto_modelt &goto_model,
+    message_handlert &message_handler,
+    bool loop_contracts)
     : goto_model(goto_model),
       ns(goto_model.symbol_table),
       log(message_handler),
-      heap(goto_model, message_handler)
+      heap(goto_model, message_handler),
+      loop_contracts(loop_contracts)
   {
   }
 
@@ -131,6 +142,8 @@ private:
   /// The protection of the objects that threads reach through pointers
   /// (with --thread-modular-infer).
   heap_protectiont heap;
+  /// Whether the loops get contracts (see thread_modular).
+  bool loop_contracts;
 
   /// The functions whose address the program takes.
   std::set<irep_idt> address_taken;
@@ -208,6 +221,137 @@ private:
   /// thread sets before it decreases x, or a state that tells whether the
   /// object is initialised.
   void add_guarded_candidates();
+
+  /// Ghost counts (--thread-modular-infer, see go-verification-roadmap.md,
+  /// E.6 (f)): of the threads that the program starts many times (a
+  /// pool's workers), which item 5's progress counters do not count. Each
+  /// counted site (an increment x = x + k of a protected global location
+  /// x that no progress counter counts), and each pthread_create of a
+  /// known start routine, has a total, a ghost global incremented with x
+  /// (where the thread starts, for pthread_create), and the thread's
+  /// contribution to it, a thread-local ghost (1 in the new thread, for
+  /// pthread_create): the total is the sum of all threads' contributions.
+  /// A thread's view of a total is exact while it holds the mutex of x,
+  /// and if only main runs the sites and the thread is main; the view
+  /// changes with the mutex's objects (see havoc_totals), so that lock
+  /// invariants see the objects and the totals of one moment. The facts
+  /// are assumed over a snapshot (see snapshot_facts), whose values are
+  /// the views where they are exact, else arbitrary. Houdini's
+  /// candidates over them: thread invariants "a_i >= a_j" over the
+  /// thread's contributions, asserted after each of their updates, whose
+  /// sums over the other threads (A_i - A_j >= a_i - a_j) are facts;
+  /// global invariants over the totals ("A_i <= A_j", "A_i <= c"),
+  /// asserted (over the snapshot) after each update of their totals, and
+  /// facts; and lock invariants "x == c + k*A + ..." (see add_candidates).
+  struct totalt
+  {
+    symbol_exprt total;
+    symbol_exprt own;
+    /// Its value in the snapshot (a thread-local ghost).
+    symbol_exprt snapshot;
+    /// The key of x, or the start routine (for pthread_create), or, of a
+    /// field of a pool object (see tracked), the field.
+    irep_idt location;
+    mp_integer step;
+    /// The mutex of x (its key, see protected_by; of a field of a pool
+    /// object, the mutex field), if any.
+    irep_idt mutex;
+    /// Whether only main runs its sites.
+    bool main_only = false;
+    std::string name;
+    /// Of a field of a pool object: the struct tag.
+    irep_idt tag = irep_idt{};
+    /// The roots (main, start routines) that run its sites.
+    std::set<irep_idt> runners = {};
+  };
+  std::vector<totalt> totals;
+  /// The counted assignments have the index of their total in their
+  /// source location, under this name; the totals of the starts of
+  /// threads, by start routine.
+  static constexpr const char *total_site_mark = "#thread_modular_total";
+  std::map<irep_idt, std::size_t> start_totals;
+  struct ghost_candidatet
+  {
+    std::string text;
+    symbol_exprt on;
+    /// Of a thread invariant, over the contributions; of a global one,
+    /// over the totals.
+    exprt condition;
+    /// Of a thread invariant: the sum of the other threads'.
+    exprt sum = nil_exprt{};
+    /// The totals that it mentions.
+    std::set<std::size_t> mentions;
+  };
+  std::vector<ghost_candidatet> thread_invariants, global_invariants;
+  static constexpr std::size_t max_totals = 10;
+  /// The global sites' totals (before the lock invariants' candidates of
+  /// the global mutexes, which relate them).
+  void add_ghost_counts();
+  /// The totals of the fields of pool objects (after heap.infer): of one
+  /// object of each struct tag, the tracked one (the first that
+  /// pthread_create publishes before threads run: their totals do not mix
+  /// the objects'), with the candidates of its mutex that relate them.
+  void add_heap_ghost_counts();
+  /// The totals of the starts of threads, and the candidates.
+  void add_ghost_count_candidates();
+  /// Whether the ghost counts apply (all acquisitions of the totals'
+  /// mutexes are known), which roots (main, start routines) run each
+  /// function, the bounds of the totals, and the totals' width.
+  bool ghost_counts_apply = false;
+  /// Whether only main runs \p function.
+  bool main_only(const irep_idt &function) const;
+  std::map<irep_idt, std::set<irep_idt>> ghost_runners;
+  std::set<mp_integer> ghost_bounds;
+  std::size_t ghost_width = 66;
+  std::size_t new_total(
+    const std::string &name,
+    const irep_idt &location,
+    const mp_integer &step,
+    const irep_idt &mutex,
+    const irep_idt &tag);
+  /// The tracked object of each struct tag with totals (a ghost global).
+  std::map<irep_idt, symbol_exprt> tracked;
+  /// The address of the mutex of total \p t (of the tracked object, for a
+  /// field of a pool object), as void *.
+  exprt total_mutex(const totalt &t, const source_locationt &location) const;
+  /// Whether the thread is main (a thread-local ghost, 0 where a thread
+  /// starts).
+  symbol_exprt main_flag();
+  /// The views of the totals of \p mutex (of all mutexes, if empty) get
+  /// arbitrary values, but main's in main: with the mutex's objects, where
+  /// the thread acquires it (or joins a thread).
+  void havoc_totals(
+    const irep_idt &mutex,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// The views of the totals of the pool objects' mutex at \p mutex (the
+  /// argument of an acquisition, as void *) get arbitrary values, if it is
+  /// the tracked object's.
+  void havoc_heap_totals(
+    const exprt &mutex,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// The snapshot (see totalt), and the assumptions of the facts over it:
+  /// the contributions are at most the totals, and the candidates' sums
+  /// and global invariants hold.
+  void snapshot_facts(
+    const irep_idt &function_id,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// Before (the snapshot, the facts) and after (the updates, the
+  /// candidates' assertions) the counted sites of \p body.
+  void
+  instrument_ghost_counts(const irep_idt &function_id, goto_programt &body);
+  /// The update of total \p i (and of the thread's contribution, if \p
+  /// own) at \p location, with the facts before and the assertions of the
+  /// candidates that mention it after.
+  void update_total(
+    std::size_t i,
+    bool own,
+    const irep_idt &function_id,
+    const source_locationt &location,
+    goto_programt &before,
+    goto_programt &after);
   /// Whether the program assigns \p id only constants.
   bool assigns_constants_only(const irep_idt &id) const;
 
@@ -470,6 +614,8 @@ private:
   /// Whether the locks call the havocs and invariants of their mutexes
   /// directly (with inferred invariants only: see static_acquisition).
   bool static_dispatch = false;
+  /// Whether the program declares lock invariants of its own.
+  bool program_invariants = false;
   /// The acquisition of \p mutex (of the global mutex \p mutex_id, or a
   /// mutex field of an object, see heap_protectiont): the thread holds it,
   /// its objects get arbitrary values (if other threads may run) and its
@@ -503,7 +649,8 @@ bool thread_modulart::is_global(const irep_idt &id) const
   return symbol != nullptr && symbol->is_static_lifetime &&
          !symbol->is_thread_local && !symbol->is_type && !symbol->is_macro &&
          symbol->type.id() != ID_code &&
-         !has_prefix(id2string(id), CPROVER_PREFIX);
+         !has_prefix(id2string(id), CPROVER_PREFIX) &&
+         !has_prefix(id2string(id), ghost_count_prefix);
 }
 
 /// The address of the lvalue \p lvalue for the checks of its accesses
@@ -1619,6 +1766,11 @@ bool thread_modulart::static_acquisition(
         code_function_callt{h, {}}, location));
     }
     heap.havoc_code(function_id, mutex, location, havoc);
+    // (the views of the ghost counts' totals of the mutex)
+    if(mutex_id.has_value())
+      havoc_totals(*mutex_id, ghost_location(location), havoc);
+    else
+      havoc_heap_totals(mutex, ghost_location(location), havoc);
     if(!havoc.empty())
     {
       auto skip = dest.add(
@@ -1653,6 +1805,8 @@ bool thread_modulart::static_acquisition(
     heap.invariant_code(function_id, mutex, location, assume);
   if(heap_holds.has_value())
     assume.add(goto_programt::make_assumption(*heap_holds, location));
+  // (and the ghost counts' facts)
+  snapshot_facts(function_id, ghost_location(location), assume);
   if(!assume.empty())
   {
     auto skip = dest.add(
@@ -1806,9 +1960,18 @@ void thread_modulart::fork_threads(
       }
       it->call_function() = join;
       it->call_arguments().clear();
+      // (the ghost counts' totals, with the objects)
+      havoc_totals(irep_idt{}, ghost_location(location), before);
       const std::size_t n = before.instructions.size();
       body.insert_before_swap(it, before);
       std::advance(it, n);
+      {
+        goto_programt facts;
+        snapshot_facts(function_id, ghost_location(location), facts);
+        const std::size_t m = facts.instructions.size();
+        body.destructive_insert(std::next(it), facts);
+        std::advance(it, m);
+      }
       if(!joined.empty())
       {
         goto_programt after;
@@ -1838,8 +2001,35 @@ void thread_modulart::fork_threads(
     // the objects that the thread gets (through its argument): their
     // protected fields are their lock invariants', and their read-only
     // fields read-only (see heap_protectiont)
-    goto_programt prologue =
-      heap.publish(function_id, args[3], start_routine(args[2]), location);
+    goto_programt prologue;
+    // (the ghost counts' tracked objects: the first that pthread_create
+    // publishes before threads run, before its invariants are asserted)
+    {
+      const exprt *argument = &args[3];
+      while(argument->id() == ID_typecast)
+        argument = &to_typecast_expr(*argument).op();
+      for(const auto &entry : tracked)
+      {
+        if(argument->type() != entry.second.type())
+          continue;
+        const source_locationt ghost = ghost_location(location);
+        auto skip = prologue.add(goto_programt::make_incomplete_goto(
+          or_exprt{
+            notequal_exprt{
+              entry.second,
+              null_pointer_exprt{to_pointer_type(entry.second.type())}},
+            typecast_exprt{started_flag(), bool_typet{}}},
+          ghost));
+        prologue.add(
+          goto_programt::make_assignment(entry.second, *argument, ghost));
+        skip->complete_goto(prologue.add(goto_programt::make_skip(ghost)));
+      }
+    }
+    {
+      goto_programt publication =
+        heap.publish(function_id, args[3], start_routine(args[2]), location);
+      prologue.destructive_append(publication);
+    }
     // the invariants hold where the thread starts (the creating thread
     // may have changed the objects without holding their mutexes before)
     for(const auto &entry : candidates)
@@ -1884,6 +2074,21 @@ void thread_modulart::fork_threads(
     }
     prologue.add(goto_programt::make_assignment(
       started_flag(), from_integer(1, c_bool_type()), location));
+    // (the ghost counts' total of the starts of the thread's start routine)
+    const auto start_total = start_totals.find(start_routine(args[2]));
+    if(start_total != start_totals.end())
+    {
+      goto_programt before, after;
+      update_total(
+        start_total->second,
+        false,
+        function_id,
+        ghost_location(location),
+        before,
+        after);
+      prologue.destructive_append(before);
+      prologue.destructive_append(after);
+    }
     // the thread, in a branch of its own:
     //   if(nondet) { fork(); <thread-locals>; start(arg); assume(false); }
     goto_programt thread;
@@ -1932,6 +2137,36 @@ void thread_modulart::fork_threads(
       {
         thread.add(goto_programt::make_assignment(
           counter.count, from_integer(0, counter.count.type()), location));
+      }
+    }
+    // (the ghost counts: the thread is not main, its contributions are 0,
+    // but 1 to the starts of its start routine, which its thread
+    // invariants hold for)
+    if(!totals.empty())
+    {
+      const source_locationt ghost = ghost_location(location);
+      thread.add(goto_programt::make_assignment(
+        main_flag(), from_integer(0, c_bool_type()), ghost));
+      for(const auto &t : totals)
+      {
+        thread.add(goto_programt::make_assignment(
+          t.own, from_integer(0, t.own.type()), ghost));
+      }
+      if(start_total != start_totals.end())
+      {
+        const totalt &t = totals[start_total->second];
+        thread.add(goto_programt::make_assignment(
+          t.own, from_integer(1, t.own.type()), ghost));
+        for(const auto &c : thread_invariants)
+        {
+          if(c.mentions.count(start_total->second) == 0)
+            continue;
+          source_locationt property = location;
+          property.set_property_class("candidate");
+          property.set_comment("candidate invariant: " + c.text);
+          thread.add(goto_programt::make_assertion(
+            or_exprt{not_exprt{c.on}, c.condition}, property));
+        }
       }
     }
     const code_typet start_type{
@@ -2923,6 +3158,12 @@ void thread_modulart::add_candidates(
       progress_keys.insert(counter.location);
     }
   }
+  // (and of the ghost counts' totals)
+  for(const auto &t : totals)
+  {
+    if(t.mutex == mutex && t.step != 0)
+      progress_keys.insert(t.location);
+  }
   for(const auto &key : progress_keys)
   {
     std::string text;
@@ -2944,6 +3185,13 @@ void thread_modulart::add_candidates(
       text += " + " + integer2string(counter.step) + "*" +
               id2string(counter.count.identifier())
                 .substr(std::string{"thread_modular$"}.size());
+    }
+    for(const auto &t : totals)
+    {
+      if(t.location != key || t.mutex != mutex || t.step == 0)
+        continue;
+      terms.emplace_back(t.step, t.total);
+      text += " + " + integer2string(t.step) + "*" + t.name;
     }
     if(terms.empty())
       continue;
@@ -3238,6 +3486,8 @@ void thread_modulart::infer_invariants()
     symbol.is_lvalue = true;
     goto_model.symbol_table.add(symbol);
   }
+  // (the ghost counts first: the lock invariants relate their totals)
+  add_ghost_counts();
   for(const auto &entry : protects)
   {
     add_candidates(entry.first, entry.second);
@@ -5705,6 +5955,826 @@ void thread_modulart::add_progress_counters()
   }
 }
 
+symbol_exprt thread_modulart::main_flag()
+{
+  const irep_idt id = CPROVER_PREFIX "thread_modular_is_main";
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, c_bool_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.is_thread_local = true;
+    symbol.value = from_integer(1, c_bool_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, c_bool_type()};
+}
+
+void thread_modulart::add_ghost_counts()
+{
+  auto &functions = goto_model.goto_functions.function_map;
+  if(
+    loop_contracts || program_invariants || functions.count("main") == 0 ||
+    starts.empty() || starts.count("main") != 0)
+  {
+    return;
+  }
+  // the roots (main and the start routines) that run each function (a call
+  // through a pointer may call any function whose address the program
+  // takes)
+  std::set<irep_idt> roots{starts};
+  roots.insert("main");
+  for(const auto &root : roots)
+  {
+    std::set<irep_idt> seen{root};
+    std::vector<irep_idt> work{root};
+    bool indirect = false;
+    while(!work.empty())
+    {
+      const irep_idt id = work.back();
+      work.pop_back();
+      ghost_runners[id].insert(root);
+      const auto f = functions.find(id);
+      if(f == functions.end())
+        continue;
+      for(const auto &instruction : f->second.body.instructions)
+      {
+        if(!instruction.is_function_call())
+          continue;
+        const irep_idt callee = called_function(instruction);
+        if(!callee.empty())
+        {
+          if(seen.insert(callee).second)
+            work.push_back(callee);
+        }
+        else if(!indirect)
+        {
+          indirect = true;
+          for(const auto &target : address_taken)
+          {
+            if(seen.insert(target).second)
+              work.push_back(target);
+          }
+        }
+      }
+    }
+  }
+  // the mutexes whose acquisitions the pass knows: not the atomic sections
+  // or emulated locks (whose acquisitions the runtime does), nor those that
+  // a lock through a pointer it does not know may acquire
+  std::set<irep_idt> excluded{atomic_mutex};
+  for(const auto &lock : emulated_locks)
+    excluded.insert(lock.second.second);
+  // (the mutex fields of struct types that locks through unknown pointers
+  // acquire, such as a pool's: they are the fields of global variables of
+  // these types only)
+  std::set<std::pair<irep_idt, irep_idt>> unknown_fields;
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      const lock_operationt operation =
+        lock_operation(called_function(instruction));
+      const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
+      if(
+        operation == lock_operationt::NONE ||
+        operation == lock_operationt::RELEASE ||
+        instruction.call_arguments().size() <= argument)
+      {
+        continue;
+      }
+      const exprt &mutex = instruction.call_arguments()[argument];
+      if(mutex_of(mutex).has_value())
+        continue;
+      for(const auto &target : pointer_targets(mutex))
+      {
+        if(target == unknown_target)
+        {
+          const exprt *a = &mutex;
+          while(a->id() == ID_typecast)
+            a = &to_typecast_expr(*a).op();
+          if(
+            a->id() == ID_address_of &&
+            to_address_of_expr(*a).object().id() == ID_member &&
+            to_member_expr(to_address_of_expr(*a).object())
+                .struct_op()
+                .type()
+                .id() == ID_struct_tag)
+          {
+            const member_exprt &field =
+              to_member_expr(to_address_of_expr(*a).object());
+            unknown_fields.emplace(
+              to_struct_tag_type(field.struct_op().type()).get_identifier(),
+              field.get_component_name());
+            continue;
+          }
+          log.debug() << instruction.source_location()
+                      << ": --thread-modular-infer: no ghost counts, as the "
+                         "pass does not know the mutex of this lock"
+                      << messaget::eom;
+          return;
+        }
+        else if(target != heap_target && target != local_target)
+          excluded.insert(target);
+      }
+    }
+  }
+  for(const auto &entry : protected_by)
+  {
+    const auto [variable, field] = split_key(entry.second);
+    if(field.empty())
+      continue;
+    const typet &type = ns.lookup(variable).type;
+    if(
+      type.id() == ID_struct_tag &&
+      unknown_fields.count(
+        {to_struct_tag_type(type).get_identifier(), field}) != 0)
+    {
+      excluded.insert(entry.second);
+    }
+  }
+  ghost_counts_apply = true;
+  // the bounds of the totals: the constants of main's conditions (such as
+  // its loops' bounds)
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first) || !main_only(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(!instruction.has_condition())
+        continue;
+      instruction.condition().visit_pre(
+        [this](const exprt &e)
+        {
+          if(
+            (e.id() != ID_lt && e.id() != ID_le && e.id() != ID_gt &&
+             e.id() != ID_ge) ||
+            e.operands().size() != 2)
+          {
+            return;
+          }
+          for(const auto &op : e.operands())
+          {
+            const exprt *c = &op;
+            while(c->id() == ID_typecast)
+              c = &to_typecast_expr(*c).op();
+            if(!c->is_constant())
+              continue;
+            const auto v = numeric_cast<mp_integer>(to_constant_expr(*c));
+            if(v.has_value() && *v > 0 && ghost_bounds.size() < 6)
+            {
+              ghost_bounds.insert(*v);
+              ghost_bounds.insert(*v + 1);
+            }
+          }
+        });
+    }
+  }
+  // the counted sites: x = x + k of a protected global location x (a
+  // variable, or a field of a struct variable) that no progress counter
+  // counts
+  std::set<irep_idt> counted;
+  for(const auto &counter : counters)
+    counted.insert(counter.location);
+  auto key_of_lvalue = [this](const exprt &lvalue) -> irep_idt
+  {
+    if(lvalue.id() == ID_symbol)
+      return to_symbol_expr(lvalue).identifier();
+    if(
+      lvalue.id() == ID_member &&
+      to_member_expr(lvalue).struct_op().id() == ID_symbol)
+    {
+      return field_key(
+        to_symbol_expr(to_member_expr(lvalue).struct_op()).identifier(),
+        to_member_expr(lvalue).get_component_name());
+    }
+    if(lvalue.id() == ID_dereference)
+    {
+      const auto targets =
+        pointer_targets(to_dereference_expr(lvalue).pointer());
+      if(targets.size() == 1 && is_global(*targets.begin()))
+      {
+        const irep_idt target = *targets.begin();
+        if(ns.lookup(target).type == lvalue.type())
+          return target;
+      }
+    }
+    return {};
+  };
+  struct sitet
+  {
+    goto_programt::instructiont *instruction;
+    irep_idt key;
+    mp_integer step;
+    irep_idt mutex;
+    irep_idt function;
+  };
+  std::vector<sitet> sites;
+  for(auto &f : functions)
+  {
+    if(!is_program_function(f.first) || ghost_runners.count(f.first) == 0)
+      continue;
+    for(auto &instruction : f.second.body.instructions)
+    {
+      if(!instruction.is_assign())
+        continue;
+      const exprt &lhs = instruction.assign_lhs();
+      if(lhs.type().id() != ID_signedbv && lhs.type().id() != ID_unsignedbv)
+        continue;
+      const irep_idt key = key_of_lvalue(lhs);
+      if(key.empty() || counted.count(key) != 0)
+        continue;
+      const auto mutex = protected_by.find(key);
+      if(
+        mutex == protected_by.end() || excluded.count(mutex->second) != 0 ||
+        excluded.count(split_key(mutex->second).first) != 0)
+      {
+        continue;
+      }
+      const auto step = constant_step(lhs, instruction.assign_rhs());
+      if(!step.has_value() || *step == 0)
+        continue;
+      sites.push_back({&instruction, key, *step, mutex->second, f.first});
+      // (wider than the counted locations: the facts bound the totals by
+      // their type's range only, which then bounds no location)
+      ghost_width =
+        std::max(ghost_width, to_bitvector_type(lhs.type()).get_width() + 2);
+    }
+  }
+  // (one total per location and step)
+  std::map<std::pair<irep_idt, mp_integer>, std::size_t> total_of;
+  for(const auto &site : sites)
+  {
+    auto found = total_of.find({site.key, site.step});
+    if(found == total_of.end())
+    {
+      if(totals.size() >= max_totals)
+        continue;
+      const std::string name =
+        key_name(site.key) + (site.step > 0 ? " += " : " -= ") +
+        integer2string(site.step > 0 ? site.step : -site.step);
+      found = total_of
+                .emplace(
+                  std::make_pair(site.key, site.step),
+                  new_total(name, site.key, site.step, site.mutex, {}))
+                .first;
+    }
+    totalt &t = totals[found->second];
+    t.main_only = t.main_only && main_only(site.function);
+    const auto &r = ghost_runners.at(site.function);
+    t.runners.insert(r.begin(), r.end());
+    // (marked: the instrumentation that comes before may move it, see
+    // instrument_ghost_counts)
+    site.instruction->source_location_nonconst().set(
+      total_site_mark, std::to_string(found->second));
+  }
+}
+
+bool thread_modulart::main_only(const irep_idt &function) const
+{
+  const auto r = ghost_runners.find(function);
+  return r != ghost_runners.end() && r->second == std::set<irep_idt>{"main"};
+}
+
+std::size_t thread_modulart::new_total(
+  const std::string &name,
+  const irep_idt &location,
+  const mp_integer &step,
+  const irep_idt &mutex,
+  const irep_idt &tag)
+{
+  const signedbv_typet type{ghost_width};
+  const std::string n = std::to_string(totals.size());
+  auto add_symbol = [&](const std::string &kind, bool per_thread)
+  {
+    // (not __CPROVER_: DFCC's loop contracts havoc them, as the loops
+    // write them; see is_global)
+    const irep_idt id = ghost_count_prefix + kind + "$" + n;
+    symbolt symbol{id, type, ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = kind + "(" + name + ")";
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.is_thread_local = per_thread;
+    symbol.value = from_integer(0, type);
+    goto_model.symbol_table.add(symbol);
+    return symbol.symbol_expr();
+  };
+  totalt t{
+    add_symbol("total", false),
+    add_symbol("own", true),
+    add_symbol("snapshot", true),
+    location,
+    step,
+    mutex};
+  t.main_only = true;
+  t.name = name;
+  t.tag = tag;
+  totals.push_back(t);
+  return totals.size() - 1;
+}
+
+exprt thread_modulart::total_mutex(
+  const totalt &t,
+  const source_locationt &location) const
+{
+  const typet void_pointer = pointer_type(empty_typet{});
+  if(t.tag.empty())
+  {
+    exprt mutex = key_lvalue(t.mutex);
+    mutex.add_source_location() = location;
+    return typecast_exprt{address_of_exprt{mutex}, void_pointer};
+  }
+  const symbol_exprt &object = tracked.at(t.tag);
+  const struct_typet &type = ns.follow_tag(struct_tag_typet{t.tag});
+  return typecast_exprt{
+    address_of_exprt{member_exprt{
+      dereference_exprt{object}, t.mutex, type.get_component(t.mutex).type()}},
+    void_pointer};
+}
+
+void thread_modulart::add_heap_ghost_counts()
+{
+  if(!ghost_counts_apply)
+    return;
+  auto &functions = goto_model.goto_functions.function_map;
+  // (all acquisitions of the objects' mutexes are known: the heap's)
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      const lock_operationt operation =
+        lock_operation(called_function(instruction));
+      const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
+      if(
+        operation == lock_operationt::NONE ||
+        operation == lock_operationt::RELEASE ||
+        instruction.call_arguments().size() <= argument)
+      {
+        continue;
+      }
+      const exprt &mutex = instruction.call_arguments()[argument];
+      if(mutex_of(mutex).has_value())
+        continue;
+      if(!heap.lock_functions(typecast_exprt::conditional_cast(
+           mutex, pointer_type(empty_typet{}))))
+      {
+        log.debug() << instruction.source_location()
+                    << ": --thread-modular-infer: no ghost counts of pool "
+                       "objects, as the pass does not know the mutex of this "
+                       "lock"
+                    << messaget::eom;
+        return;
+      }
+    }
+  }
+  // the counted sites: p->x = p->x + k of a field x of a struct tag that a
+  // mutex field protects
+  struct sitet
+  {
+    goto_programt::instructiont *instruction;
+    irep_idt tag;
+    irep_idt field;
+    mp_integer step;
+    irep_idt mutex;
+    irep_idt function;
+  };
+  std::vector<sitet> sites;
+  for(auto &f : functions)
+  {
+    if(!is_program_function(f.first) || ghost_runners.count(f.first) == 0)
+      continue;
+    for(auto &instruction : f.second.body.instructions)
+    {
+      if(!instruction.is_assign())
+        continue;
+      const exprt &lhs = instruction.assign_lhs();
+      if(
+        (lhs.type().id() != ID_signedbv && lhs.type().id() != ID_unsignedbv) ||
+        to_bitvector_type(lhs.type()).get_width() + 2 > ghost_width ||
+        lhs.id() != ID_member ||
+        to_member_expr(lhs).struct_op().id() != ID_dereference ||
+        to_member_expr(lhs).struct_op().type().id() != ID_struct_tag)
+      {
+        continue;
+      }
+      const irep_idt &tag =
+        to_struct_tag_type(to_member_expr(lhs).struct_op().type())
+          .get_identifier();
+      const irep_idt &field = to_member_expr(lhs).get_component_name();
+      const auto mutex = heap.protecting_mutex(tag, field);
+      if(!mutex.has_value())
+        continue;
+      const auto step = constant_step(lhs, instruction.assign_rhs());
+      if(!step.has_value() || *step == 0)
+        continue;
+      sites.push_back({&instruction, tag, field, *step, *mutex, f.first});
+    }
+  }
+  std::map<std::tuple<irep_idt, irep_idt, mp_integer>, std::size_t> total_of;
+  for(const auto &site : sites)
+  {
+    auto found = total_of.find({site.tag, site.field, site.step});
+    if(found == total_of.end())
+    {
+      if(totals.size() >= max_totals)
+        continue;
+      if(tracked.count(site.tag) == 0)
+      {
+        // (__CPROVER_: no global pointer of the program's, which
+        // heap_protectiont::publish publishes)
+        const irep_idt id = CPROVER_PREFIX "thread_modular_tracked$" +
+                            id2string(ns.lookup(site.tag).base_name);
+        const pointer_typet type = pointer_type(struct_tag_typet{site.tag});
+        symbolt symbol{id, type, ID_C};
+        symbol.base_name = id;
+        symbol.pretty_name = id;
+        symbol.is_static_lifetime = true;
+        symbol.is_lvalue = true;
+        symbol.value = null_pointer_exprt{type};
+        goto_model.symbol_table.add(symbol);
+        tracked.emplace(site.tag, symbol.symbol_expr());
+      }
+      const std::string name =
+        id2string(ns.lookup(site.tag).base_name) + "." + id2string(site.field) +
+        (site.step > 0 ? " += " : " -= ") +
+        integer2string(site.step > 0 ? site.step : -site.step);
+      found = total_of
+                .emplace(
+                  std::make_tuple(site.tag, site.field, site.step),
+                  new_total(name, site.field, site.step, site.mutex, site.tag))
+                .first;
+    }
+    totalt &t = totals[found->second];
+    t.main_only = t.main_only && main_only(site.function);
+    const auto &r = ghost_runners.at(site.function);
+    t.runners.insert(r.begin(), r.end());
+    site.instruction->source_location_nonconst().set(
+      total_site_mark, std::to_string(found->second));
+  }
+  // the lock invariants' candidates: of the tracked object, x == 0 + k1*A1
+  // + ... (in unsigned arithmetic of x's width: modulo, as the updates)
+  std::map<std::tuple<irep_idt, irep_idt, irep_idt>, std::vector<std::size_t>>
+    of_field;
+  for(std::size_t i = 0; i < totals.size(); ++i)
+  {
+    if(!totals[i].tag.empty())
+      of_field[{totals[i].tag, totals[i].mutex, totals[i].location}].push_back(
+        i);
+  }
+  for(const auto &entry : of_field)
+  {
+    const auto &[tag, mutex, field] = entry.first;
+    std::string text =
+      id2string(ns.lookup(tag).base_name) + "." + id2string(field) + " == 0";
+    for(const auto i : entry.second)
+      text += " + " + integer2string(totals[i].step) + "*" + totals[i].name;
+    const symbol_exprt object = tracked.at(tag);
+    const std::vector<std::size_t> terms = entry.second;
+    heap.add_candidate(
+      tag,
+      mutex,
+      text,
+      [this, tag = tag, field = field, object, terms](const exprt &self)
+      {
+        const struct_typet &type = ns.follow_tag(struct_tag_typet{tag});
+        const member_exprt x{
+          dereference_exprt{self}, field, type.get_component(field).type()};
+        const unsignedbv_typet modulo{to_bitvector_type(x.type()).get_width()};
+        exprt sum = from_integer(0, modulo);
+        for(const auto i : terms)
+        {
+          const totalt &t = totals[i];
+          const mp_integer k = t.step < 0 ? -t.step : t.step;
+          exprt product = typecast_exprt{t.total, modulo};
+          if(k != 1)
+            product = mult_exprt{from_integer(k, modulo), product};
+          sum = t.step < 0 ? exprt{minus_exprt{sum, product}}
+                           : exprt{plus_exprt{sum, product}};
+        }
+        return or_exprt{
+          notequal_exprt{self, object},
+          equal_exprt{typecast_exprt{x, modulo}, sum}};
+      });
+  }
+}
+
+void thread_modulart::add_ghost_count_candidates()
+{
+  if(totals.empty())
+    return;
+  // the starts of threads (of the start routines that pthread_create
+  // starts directly, by the functions that call it)
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!is_program_function(f.first) || ghost_runners.count(f.first) == 0)
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(
+        called_function(instruction) != "pthread_create" ||
+        instruction.call_arguments().size() != 4)
+      {
+        continue;
+      }
+      const irep_idt start = start_routine(instruction.call_arguments()[2]);
+      if(start.empty())
+        continue;
+      auto found = start_totals.find(start);
+      if(found == start_totals.end())
+      {
+        if(totals.size() >= max_totals + 2)
+          continue;
+        found = start_totals
+                  .emplace(
+                    start,
+                    new_total(
+                      "start " + id2string(ns.lookup(start).base_name),
+                      start,
+                      0,
+                      {},
+                      {}))
+                  .first;
+        totals[found->second].runners.insert(start);
+      }
+      totals[found->second].main_only =
+        totals[found->second].main_only && main_only(f.first);
+    }
+  }
+  const irep_idt key = "ghost_counts";
+  const signedbv_typet type{ghost_width};
+  for(std::size_t i = 0; i < totals.size(); ++i)
+  {
+    for(std::size_t j = 0; j < totals.size(); ++j)
+    {
+      if(i == j)
+        continue;
+      const totalt &a = totals[i];
+      const totalt &b = totals[j];
+      // (of the contributions of a thread that runs both: the thread
+      // invariant)
+      bool common = false;
+      for(const auto &root : a.runners)
+        common = common || (root != "main" && b.runners.count(root) != 0);
+      if(common)
+      {
+        const std::string text = "own(" + a.name + ") >= own(" + b.name + ")";
+        thread_invariants.push_back(
+          {text,
+           candidate_symbol(key, text),
+           binary_relation_exprt{a.own, ID_ge, b.own},
+           binary_relation_exprt{
+             minus_exprt{a.snapshot, b.snapshot},
+             ID_ge,
+             minus_exprt{a.own, b.own}},
+           {i, j}});
+      }
+      const std::string text = "total(" + a.name + ") <= total(" + b.name + ")";
+      global_invariants.push_back(
+        {text,
+         candidate_symbol(key, text),
+         binary_relation_exprt{a.snapshot, ID_le, b.snapshot},
+         nil_exprt{},
+         {i, j}});
+    }
+    for(const auto &c : ghost_bounds)
+    {
+      const totalt &a = totals[i];
+      const std::string text = "total(" + a.name + ") <= " + integer2string(c);
+      global_invariants.push_back(
+        {text,
+         candidate_symbol(key, text),
+         binary_relation_exprt{a.snapshot, ID_le, from_integer(c, type)},
+         nil_exprt{},
+         {i}});
+    }
+  }
+  std::size_t of_main = 0;
+  for(const auto &t : totals)
+    of_main += t.main_only ? 1 : 0;
+  log.status() << "--thread-modular-infer: ghost counts: " << totals.size()
+               << " totals (" << of_main << " of main), "
+               << thread_invariants.size() << " thread and "
+               << global_invariants.size() << " global candidate invariants"
+               << messaget::eom;
+}
+
+void thread_modulart::havoc_totals(
+  const irep_idt &mutex,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  for(const auto &t : totals)
+  {
+    if(!mutex.empty() && (t.mutex != mutex || !t.tag.empty()))
+      continue;
+    auto skip = dest.add(goto_programt::make_incomplete_goto(
+      t.main_only ? exprt{typecast_exprt{main_flag(), bool_typet{}}}
+                  : exprt{false_exprt{}},
+      location));
+    dest.add(goto_programt::make_assignment(
+      t.total, side_effect_expr_nondett{t.total.type(), location}, location));
+    skip->complete_goto(dest.add(goto_programt::make_skip(location)));
+  }
+}
+
+void thread_modulart::havoc_heap_totals(
+  const exprt &mutex,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  for(const auto &t : totals)
+  {
+    if(t.tag.empty())
+      continue;
+    exprt::operandst kept{notequal_exprt{mutex, total_mutex(t, location)}};
+    if(t.main_only)
+      kept.push_back(typecast_exprt{main_flag(), bool_typet{}});
+    auto skip = dest.add(
+      goto_programt::make_incomplete_goto(disjunction(kept), location));
+    dest.add(goto_programt::make_assignment(
+      t.total, side_effect_expr_nondett{t.total.type(), location}, location));
+    skip->complete_goto(dest.add(goto_programt::make_skip(location)));
+  }
+}
+
+void thread_modulart::snapshot_facts(
+  const irep_idt &function_id,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  if(totals.empty())
+    return;
+  const typet void_pointer = pointer_type(empty_typet{});
+  // (no other thread runs: the views are exact)
+  const symbolt &alone = get_fresh_aux_symbol(
+    c_bool_type(),
+    id2string(function_id),
+    "alone",
+    location,
+    ID_C,
+    goto_model.symbol_table);
+  dest.add(goto_programt::make_decl(alone.symbol_expr(), location));
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      alone.symbol_expr(),
+      runtime_function("thread_modular_untracked", c_bool_type(), {}, location),
+      {}},
+    location));
+  for(const auto &t : totals)
+  {
+    dest.add(goto_programt::make_assignment(t.snapshot, t.total, location));
+    exprt::operandst exact{typecast_exprt{alone.symbol_expr(), bool_typet{}}};
+    if(t.main_only)
+      exact.push_back(typecast_exprt{main_flag(), bool_typet{}});
+    std::optional<symbol_exprt> kept;
+    if(!t.mutex.empty())
+    {
+      const symbolt &k = get_fresh_aux_symbol(
+        c_bool_type(),
+        id2string(function_id),
+        "total_kept",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      kept = k.symbol_expr();
+      dest.add(goto_programt::make_decl(*kept, location));
+      dest.add(goto_programt::make_function_call(
+        code_function_callt{
+          *kept,
+          runtime_function(
+            "thread_modular_kept",
+            c_bool_type(),
+            {code_typet::parametert{void_pointer}},
+            location),
+          {total_mutex(t, location)}},
+        location));
+      exact.push_back(typecast_exprt{*kept, bool_typet{}});
+    }
+    auto skip = dest.add(
+      goto_programt::make_incomplete_goto(disjunction(exact), location));
+    dest.add(goto_programt::make_assignment(
+      t.snapshot,
+      side_effect_expr_nondett{t.snapshot.type(), location},
+      location));
+    skip->complete_goto(dest.add(goto_programt::make_skip(location)));
+    if(kept.has_value())
+      dest.add(goto_programt::make_dead(*kept, location));
+    dest.add(goto_programt::make_assumption(
+      and_exprt{
+        binary_relation_exprt{t.own, ID_ge, from_integer(0, t.own.type())},
+        binary_relation_exprt{t.own, ID_le, t.snapshot}},
+      location));
+  }
+  dest.add(goto_programt::make_dead(alone.symbol_expr(), location));
+  for(const auto &c : thread_invariants)
+  {
+    dest.add(goto_programt::make_assumption(
+      or_exprt{not_exprt{c.on}, c.sum}, location));
+  }
+  for(const auto &c : global_invariants)
+  {
+    dest.add(goto_programt::make_assumption(
+      or_exprt{not_exprt{c.on}, c.condition}, location));
+  }
+}
+
+void thread_modulart::update_total(
+  std::size_t i,
+  bool own,
+  const irep_idt &function_id,
+  const source_locationt &location,
+  goto_programt &before,
+  goto_programt &after)
+{
+  const totalt &t = totals[i];
+  snapshot_facts(function_id, location, before);
+  const exprt one = from_integer(1, t.total.type());
+  after.add(goto_programt::make_assignment(
+    t.total, plus_exprt{t.total, one}, location));
+  if(own)
+  {
+    after.add(
+      goto_programt::make_assignment(t.own, plus_exprt{t.own, one}, location));
+  }
+  after.add(goto_programt::make_assignment(t.snapshot, t.total, location));
+  auto check = [&](const ghost_candidatet &c)
+  {
+    if(c.mentions.count(i) == 0)
+      return;
+    source_locationt property = location;
+    property.set_property_class("candidate");
+    property.set_comment("candidate invariant: " + c.text);
+    after.add(goto_programt::make_assertion(
+      or_exprt{not_exprt{c.on}, c.condition}, property));
+  };
+  if(own)
+  {
+    for(const auto &c : thread_invariants)
+      check(c);
+  }
+  for(const auto &c : global_invariants)
+    check(c);
+}
+
+void thread_modulart::instrument_ghost_counts(
+  const irep_idt &function_id,
+  goto_programt &body)
+{
+  if(totals.empty())
+    return;
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    const irep_idt mark = it->source_location().get(total_site_mark);
+    if(mark.empty())
+      continue;
+    it->source_location_nonconst().remove(total_site_mark);
+    const std::size_t i = std::stoul(id2string(mark));
+    // (not a copy of its location)
+    if(
+      !it->is_assign() ||
+      constant_step(it->assign_lhs(), it->assign_rhs()) != totals.at(i).step)
+    {
+      continue;
+    }
+    const source_locationt location = ghost_location(it->source_location());
+    goto_programt before, after;
+    update_total(i, true, function_id, location, before, after);
+    // (of a field of a pool object: of the tracked one only)
+    const totalt &t = totals[i];
+    if(!t.tag.empty())
+    {
+      const exprt &lhs = it->assign_lhs();
+      const exprt &pointer =
+        to_dereference_expr(to_member_expr(lhs).struct_op()).pointer();
+      const exprt other = notequal_exprt{
+        typecast_exprt::conditional_cast(pointer, tracked.at(t.tag).type()),
+        tracked.at(t.tag)};
+      for(goto_programt *p : {&before, &after})
+      {
+        p->insert_before(
+          p->instructions.begin(),
+          goto_programt::make_incomplete_goto(other, location));
+        auto skip = p->add(goto_programt::make_skip(location));
+        p->instructions.front().complete_goto(skip);
+      }
+    }
+    const std::size_t n = before.instructions.size();
+    const std::size_t m = after.instructions.size();
+    body.insert_before_swap(it, before);
+    std::advance(it, n);
+    body.destructive_insert(std::next(it), after);
+    std::advance(it, m);
+  }
+}
+
 void thread_modulart::operator()(bool modular, bool infer)
 {
   bool invariants = false;
@@ -5718,6 +6788,7 @@ void thread_modulart::operator()(bool modular, bool infer)
   }
   if(!invariants && !modular)
     return;
+  program_invariants = invariants;
   goto_model.goto_functions.update();
   if(modular)
   {
@@ -5746,6 +6817,8 @@ void thread_modulart::operator()(bool modular, bool infer)
       infer_invariants();
       own_counted_parts();
       heap.infer(thread_functions);
+      add_heap_ghost_counts();
+      add_ghost_count_candidates();
     }
   }
   if(infer)
@@ -5790,6 +6863,8 @@ void thread_modulart::operator()(bool modular, bool infer)
       heap.instantiate_reads(f.first, body);
       heap.instrument_handovers(f.first, body);
       heap.instrument_phases(f.first, body);
+      if(infer)
+        instrument_ghost_counts(f.first, body);
     }
     if(invariants || modular)
       hook_locks(f.first, body, modular);
@@ -5808,7 +6883,9 @@ void thread_modular(
   goto_modelt &goto_model,
   bool modular,
   bool infer,
-  message_handlert &message_handler)
+  message_handlert &message_handler,
+  bool loop_contracts)
 {
-  thread_modulart{goto_model, message_handler}(modular || infer, infer);
+  thread_modulart{goto_model, message_handler, loop_contracts}(
+    modular || infer, infer);
 }

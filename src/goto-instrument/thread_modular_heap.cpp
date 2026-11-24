@@ -4133,6 +4133,49 @@ bool heap_protectiont::lock_functions(const exprt &mutex)
   return lock_object(mutex).has_value();
 }
 
+std::optional<irep_idt> heap_protectiont::protecting_mutex(
+  const irep_idt &tag,
+  const irep_idt &field) const
+{
+  const auto type = types.find(tag);
+  if(type == types.end() || type->second.phases.count(field) != 0)
+    return {};
+  const auto protection = type->second.fields.find(field);
+  if(
+    protection == type->second.fields.end() ||
+    protection->second.mutex.empty() ||
+    anchors.count({tag, protection->second.mutex}) == 0)
+  {
+    return {};
+  }
+  return protection->second.mutex;
+}
+
+void heap_protectiont::add_candidate(
+  const irep_idt &tag,
+  const irep_idt &mutex,
+  const std::string &text,
+  const std::function<exprt(const exprt &)> &make)
+{
+  if(anchors.count({tag, mutex}) == 0)
+    return;
+  const irep_idt id = CPROVER_PREFIX "candidate$heap" +
+                      std::to_string(std::hash<std::string>{}(
+                        tag_name(tag) + "." + id2string(mutex) + ": " + text));
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, bool_typet{}, ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = text;
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.value = exprt{ID_nondet};
+    goto_model.symbol_table.add(symbol);
+  }
+  candidates[{tag, mutex}].push_back(
+    {text, symbol_exprt{id, bool_typet{}}, make(self_placeholder(tag))});
+}
+
 exprt heap_protectiont::published(
   const irep_idt &function_id,
   const lock_objectt &lock,

@@ -142,6 +142,20 @@ public:
   /// Whether \p mutex (the argument of a lock, cast to void *) is a mutex
   /// field of an object of a struct type with a lock invariant.
   bool lock_functions(const exprt &mutex);
+  /// The mutex field that protects \p field of the objects of \p tag (not
+  /// in a phase, see find_phases), if any, and whose lock invariant has
+  /// candidates.
+  std::optional<irep_idt>
+  protecting_mutex(const irep_idt &tag, const irep_idt &field) const;
+  /// A candidate invariant of the mutex field \p mutex of the objects of
+  /// \p tag, over the object that \p make's argument (a placeholder)
+  /// points to, such as a relation of a field with the ghost counts of
+  /// thread_modular.cpp.
+  void add_candidate(
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const std::string &text,
+    const std::function<exprt(const exprt &)> &make);
   /// The havoc of the protected fields of the object whose mutex field
   /// \p mutex is (if it is published), for its acquisition while other
   /// threads may run.

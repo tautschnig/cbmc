@@ -41,10 +41,16 @@ class message_handlert;
 /// candidates (comparisons of the variables with their initial values,
 /// with constants and with each other), which Houdini (--houdini)
 /// decides.
+/// With \p loop_contracts (the loops get contracts, as with
+/// --loop-invariant-candidates), the ghost counts of the threads that the
+/// program starts many times (see go-verification-roadmap.md, E.6 (f)) are
+/// left out: the loops' contracts would havoc the threads' contributions,
+/// which no loop invariant relates yet.
 void thread_modular(
   goto_modelt &goto_model,
   bool modular,
   bool infer,
-  message_handlert &message_handler);
+  message_handlert &message_handler,
+  bool loop_contracts = false);
 
 #endif // CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_H

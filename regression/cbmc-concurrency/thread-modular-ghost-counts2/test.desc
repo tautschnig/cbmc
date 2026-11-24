@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --signed-overflow-check --unwind 4 --no-unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[worker\.assertion\.1\] line 24 assertion done <= 2: FAILURE$
+^\[worker\.assertion\.2\] line 25 assertion done <= 3: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[worker\.overflow\.\d+\] .*: FAILURE$
+--
+The ghost counts bound done by the jobs added (3), and no lower: all three
+jobs may be done.

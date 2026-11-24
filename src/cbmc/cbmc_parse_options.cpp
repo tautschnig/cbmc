@@ -1288,6 +1288,11 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
     const std::string &id = id2string(entry.first);
     if(
       id.rfind(CPROVER_PREFIX "thread_modular_is$", 0) == 0 ||
+      id == CPROVER_PREFIX "thread_modular_is_main" ||
+      // (the snapshots of the ghost counts, which their facts write before
+      // they read them; not their totals and contributions, which loops
+      // change)
+      id.rfind("thread_modular$ghost_count$snapshot$", 0) == 0 ||
       id.rfind(CPROVER_PREFIX "thread_modular_joined$", 0) == 0 ||
       id.rfind(CPROVER_PREFIX "thread_modular_witness$", 0) == 0 ||
       id.rfind(CPROVER_PREFIX "thread_modular_ghost$", 0) == 0)
@@ -1389,7 +1394,9 @@ bool cbmc_parse_optionst::process_goto_program(
     goto_model,
     options.get_bool_option("thread-modular"),
     options.get_bool_option("thread-modular-infer"),
-    log.get_message_handler());
+    log.get_message_handler(),
+    options.get_bool_option("loop-invariant-candidates") ||
+      options.is_set(FLAG_DFCC));
 
   // add the library
   log.status() << "Adding CPROVER library (" << config.ansi_c.arch << ")"

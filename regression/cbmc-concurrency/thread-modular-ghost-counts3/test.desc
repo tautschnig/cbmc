@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --signed-overflow-check --unwind 4 --no-unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[finish\.candidate\.\d+\] line 11 candidate invariant \(dropped, not an invariant\): own\(count -= 1\) >= own\(done \+= 1\): SUCCESS$
+^\[finish\.overflow\.\d+\] line 11 arithmetic overflow on signed \+ in done \+ 1: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A thread that counts a job it did not take breaks the thread invariant
+"own(count -= 1) >= own(done += 1)" of the ghost counts: unboundedly many
+such threads may overflow done.
