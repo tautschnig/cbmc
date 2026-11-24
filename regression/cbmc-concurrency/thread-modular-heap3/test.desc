@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.thread-modular\.\d+\] line 33 read of pool->threads: .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+An element of an array field of an object that main gives its threads,
+which they never access: main's reads of it while they run are checked
+at the array's address, whose owner (main) publication sets, rather than
+as accesses of an object that --thread-modular does not track.

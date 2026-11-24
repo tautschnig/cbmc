@@ -2022,14 +2022,22 @@ void thread_modulart::check_accesses(
         continue;
       // (an element of an array: at its own address only where a thread
       // may own the element, see own_counted_parts; elsewhere, as the
-      // whole array, whose checks are cheaper)
+      // whole array, whose checks are cheaper: a global variable's, or,
+      // in an object that a pointer points to, at the array's address,
+      // whose owner is the field's, see heap_protectiont)
       exprt address = access.address;
       if(
         address.id() == ID_address_of &&
         to_address_of_expr(address).object().id() == ID_index &&
         counted_arrays.count(access.variable) == 0)
       {
-        address = nil_exprt{};
+        if(is_global(access.variable))
+          address = nil_exprt{};
+        else
+        {
+          address = address_of_exprt{
+            to_index_expr(to_address_of_expr(address).object()).array()};
+        }
       }
       bool merged = false;
       for(auto &c : checked)
