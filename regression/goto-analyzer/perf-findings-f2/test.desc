@@ -6,6 +6,7 @@ main.c
 ^main.c:12: F2 \[proven\] in count_x: strlen\(s\)$
 ^  note: an optimising compiler may already do this$
 ^main.c:21: F2 \[proven\] in print_all: strlen\(s\)$
+^assumed findings \(valid only if the calls named in the notes do not interfere\):$
 ^main.c:28: F2 \[assumed\] in with_unknown_call: strlen\(s\)$
 ^  note: assumes that `unknown_function` does not modify the object `s` points to$
 ^main.c:36: F2 \[proven\] in copy_local: strlen\(s\)$

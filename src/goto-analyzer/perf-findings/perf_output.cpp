@@ -21,6 +21,15 @@ Author: Michael Tautschnig
 #include <iostream>
 #include <map>
 
+/// \return true if \p finding is valid only under assumptions about calls
+///   with unknown effects (or its bounded check was inconclusive): such
+///   findings are reported separately
+static bool is_assumed(const perf_findingt &finding)
+{
+  return finding.evidence == perf_evidencet::ASSUMED ||
+         finding.evidence == perf_evidencet::UNKNOWN;
+}
+
 static json_objectt json_location(const source_locationt &location)
 {
   json_objectt result;
@@ -114,7 +123,7 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
   {
     json_objectt result;
     result["ruleId"] = json_stringt{finding.finding_class};
-    result["level"] = json_stringt{"warning"};
+    result["level"] = json_stringt{is_assumed(finding) ? "note" : "warning"};
     json_objectt message;
     message["text"] = json_stringt{
       (finding.operation.empty() ? std::string{} : finding.operation + ": ") +
@@ -175,7 +184,8 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
   return std::move(report);
 }
 
-/// \return the JSON report: findings, dropped candidates and statistics
+/// \return the JSON report: findings, assumed findings, dropped candidates
+///   and statistics
 static json_objectt json_report(
   const std::vector<perf_findingt> &findings,
   const std::vector<perf_findingt> &dropped,
@@ -190,8 +200,12 @@ static json_objectt json_report(
 
   json_objectt report;
   json_arrayt findings_json;
+  json_arrayt assumed_json;
   for(const auto &finding : findings)
-    findings_json.push_back(json_record(finding, false));
+  {
+    (is_assumed(finding) ? assumed_json : findings_json)
+      .push_back(json_record(finding, false));
+  }
   json_arrayt dropped_json;
   for(const auto &record : dropped)
     dropped_json.push_back(json_record(record, true));
@@ -228,6 +242,7 @@ static json_objectt json_report(
   statistics["slowestFunctions"] = std::move(slowest);
 
   report["findings"] = std::move(findings_json);
+  report["assumed"] = std::move(assumed_json);
   report["dropped"] = std::move(dropped_json);
   report["statistics"] = std::move(statistics);
   return report;
@@ -241,8 +256,27 @@ static void text_report(
   bool show_dropped,
   std::ostream &out)
 {
+  // Findings that hold, then the ones that depend on assumptions.
+  std::vector<const perf_findingt *> ordered;
   for(const auto &finding : findings)
   {
+    if(!is_assumed(finding))
+      ordered.push_back(&finding);
+  }
+  const std::size_t proven = ordered.size();
+  for(const auto &finding : findings)
+  {
+    if(is_assumed(finding))
+      ordered.push_back(&finding);
+  }
+  for(std::size_t i = 0; i < ordered.size(); ++i)
+  {
+    const perf_findingt &finding = *ordered[i];
+    if(i == proven)
+    {
+      out << "assumed findings (valid only if the calls named in the notes do "
+             "not interfere):\n";
+    }
     out << text_location(finding.site_location) << ": " << finding.finding_class
         << " [" << as_string(finding.evidence) << "] in " << finding.function;
     if(!finding.operation.empty())

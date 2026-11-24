@@ -426,7 +426,8 @@ fix: keep an end pointer, grow geometrically). Each finding states whether its
 side conditions were \fIproven\fR by a static footprint analysis,
 \fIbounded\fR (checked with symbolic execution over two consecutive
 iterations), or \fIassumed\fR (calls with unknown effects are assumed not to
-interfere). The analysis runs on the program as compiled (without the CPROVER
+interfere); assumed findings are reported separately, with the calls they
+depend on. The analysis runs on the program as compiled (without the CPROVER
 library). Results are printed as text, or with \fB\-\-json\fR file_name
 (including dropped candidates and the reason for dropping them) or
 \fB\-\-sarif\fR file_name
