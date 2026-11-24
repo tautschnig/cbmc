@@ -1759,11 +1759,28 @@ so this needs the Go front-end to emit the same hooks).
    the real code did not.
 7. Array invariants (quantified), designed anew: those of the elements
    of a protected array (a queue's jobs and their function pointers) are
-   done (item 6's (a)); next those of the threads' own arrays (stack-1,
-   queue_ok); goto-synthesizer
-   is a baseline to compare with and a source of tests, not a basis;
-   H2's contracts checked by DFCC (several functions per run, or a run
-   per function); H3.
+   done (item 6's (a)). Done too (`db33dd9579`): the integer arrays that
+   a global mutex protects, with candidates "every element of a <= c"
+   (<, >=, >) for the constants of the values that the program writes
+   into a (followed through locals and parameters) and its initial
+   value. As for heap arrays, they hold at a thread-local witness that
+   each havoc of the array chooses (and assumes them at) and each release
+   asserts them at; pthread_create asserts them at an arbitrary index; a
+   read under the mutex, directly or through a pointer to the array
+   only, assumes them at the element, in the functions of threads that
+   never write the array. stack-1 (pop's value is never UNDERFLOW needs
+   "every element of arr <= 5"), stack_longer-2 and stack_longest-2 are
+   proved, for all three properties: SV-COMP's thread tasks now have 26
+   proofs of unreach-call (12 of memory safety, 13 of no-overflow), no
+   wrong verdict, in 5,884 s (5,665 s before).
+   Next: relational and conditional array invariants. queue_ok needs
+   "while dequeue_flag, element[k] == stored_elements[k] for k < SIZE"
+   (two arrays, a flag, a bound), and a pop that writes the popped slot
+   needs "every element below top": candidates over a range [0, x) of a
+   protected count x, and over two arrays at one witness index.
+   goto-synthesizer is a baseline to compare with and a source of tests,
+   not a basis; H2's contracts checked by DFCC (several functions per
+   run, or a run per function); H3.
 8. Low priority: replaying the modular counterexample's interleaving;
    `--refine-scheduling`'s convergence; the abstract goroutine's
    environment (one step, no channels); `.gobra` files; Go through the
