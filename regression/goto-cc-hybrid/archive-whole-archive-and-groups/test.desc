@@ -1,0 +1,33 @@
+CORE gnu-ld-only
+test.sh
+
+^whole: w1$
+^whole: w2$
+^u: w2$
+^u2: w1$
+^whole-ld: w1$
+^whole-ld: w2$
+^u-ld: w2$
+^group: native code runs$
+^group: a1$
+^group: a2$
+^group: b1$
+^group: main$
+^group-ld: a1$
+^group-ld: a2$
+^group-ld: b1$
+^group-ld: main$
+^EXIT=0$
+^SIGNAL=0$
+--
+^none:
+^u: w1$
+^u2: w2$
+^u-ld: w1$
+^group: b2$
+^group-ld: b2$
+--
+As with ld, archive members are linked only if needed, unless
+--whole-archive is in effect; -u (--undefined) makes a symbol undefined; the
+archives in a group (--start-group, --end-group, -( and -)) are searched
+repeatedly.

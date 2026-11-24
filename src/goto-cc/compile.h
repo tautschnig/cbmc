@@ -20,6 +20,8 @@ Date: June 2006
 
 #include <list>
 #include <map>
+#include <optional>
+#include <vector>
 
 class cmdlinet;
 class goto_functionst;
@@ -48,11 +50,64 @@ public:
   std::list<std::string> object_files;
   std::list<std::string> libraries;
 
+  /// Link all goto members of the archives added from now on, rather than
+  /// only those that define a symbol that is undefined when the archive is
+  /// searched (as with GNU ld's `--whole-archive`).
+  bool whole_archive = false;
+
+  /// Symbols to treat as undefined before any input is linked, so that
+  /// archive members that define them are linked (GNU ld's `-u` and the
+  /// entry point symbol).
+  std::list<irep_idt> undefined_symbols;
+
+  /// Link all goto members of archives if the link has no other inputs (no
+  /// source or object files), as goto-cc did before it modelled the
+  /// selection of archive members.
+  bool link_all_archive_members_without_objects = false;
+
+  /// Start a group of archives that are searched repeatedly until no new
+  /// member is linked (GNU ld's `--start-group`).
+  void start_group();
+  /// End the group that \ref start_group started (`--end-group`).
+  void end_group();
+
+  /// Interpret the linker option \p arg (as given to GNU ld, or after
+  /// `-Wl,` or `-Xlinker` to gcc) if it affects which goto programs are
+  /// linked: `-l`, `--library`, `--whole-archive`, `--no-whole-archive`,
+  /// `--start-group`, `--end-group`, `-(`, `-)`, `-u`, `--undefined`, `-e`
+  /// and `--entry`.
+  /// \param arg: the option
+  /// \param next: the argument that follows \p arg, if any, which is the
+  ///   value of an option such as `-u` that takes a separate value
+  /// \return the number of arguments consumed: 0 if \p arg is not such an
+  ///   option, 2 if it consumed \p next as its value, 1 otherwise
+  std::size_t add_linker_option(
+    const std::string &arg,
+    const std::optional<std::string> &next);
+
+  /// Search for library \p name (`-l<name>`) and add it as input file.
+  void add_library(const std::string &name);
+
   std::string object_file_extension;
   std::string output_file_executable;
 
   // the two options below are mutually exclusive -- use either or
   std::string output_file_object, output_directory_object;
+
+  /// A goto binary to link: an object file, which is always linked, or the
+  /// member of an archive.
+  struct link_inputt
+  {
+    std::string file_name;
+    /// The archive that the member belongs to, counting from 1; 0 for an
+    /// object file.
+    std::size_t archive = 0;
+    /// The group (see \ref start_group) of the archive, counting from 1; 0
+    /// if the archive is not in a group.
+    std::size_t group = 0;
+    /// Link the archive member even if it is not needed.
+    bool whole_archive = false;
+  };
 
   compilet(cmdlinet &_cmdline, message_handlert &mh, bool Werror);
 
@@ -103,6 +158,15 @@ public:
 protected:
   std::string working_directory;
   std::string override_language;
+
+  /// The goto binaries in \ref object_files, in command-line order, with the
+  /// archives they belong to.
+  std::vector<link_inputt> link_inputs;
+  std::size_t number_of_archives = 0;
+  std::size_t number_of_groups = 0;
+  std::size_t current_group = 0;
+
+  bool link_inputs_and_archive_members(goto_modelt &);
 
   std::list<std::string> tmp_dirs;
   std::list<irep_idt> seen_modes;

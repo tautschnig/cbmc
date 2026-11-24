@@ -25,6 +25,7 @@ Author: CM Wintersteiger, 2006
 #include <util/invariant.h>
 #include <util/prefix.h>
 #include <util/run.h>
+#include <util/string_utils.h>
 #include <util/suffix.h>
 #include <util/tempdir.h>
 #include <util/version.h>
@@ -735,8 +736,12 @@ int gcc_modet::doit()
     compiler.library_paths=cmdline.get_values('L');
     // Don't add the system paths!
 
-  if(cmdline.isset('l'))
-    compiler.libraries=cmdline.get_values('l');
+  // -l options are handled below, in command-line order, as the order of
+  // libraries and archives determines which archive members are linked
+
+  // Without a native link, there is nothing to match: link all archive
+  // members if there are no other inputs, as goto-cc used to do.
+  compiler.link_all_archive_members_without_objects = !produce_hybrid_binary;
 
   if(cmdline.isset("static"))
     compiler.libraries.push_back("c");
@@ -818,6 +823,44 @@ int gcc_modet::doit()
           language=arg_it->arg;
           if(language=="none")
             language.clear();
+        }
+      }
+      else if(arg_it->arg == "-l" || arg_it->arg == "-u")
+      {
+        // -l <library>, -u <symbol>
+        const std::string option = arg_it->arg;
+        if(std::next(arg_it) != cmdline.parsed_argv.end())
+        {
+          ++arg_it;
+          compiler.add_linker_option(option, arg_it->arg);
+        }
+      }
+      else if(
+        has_prefix(arg_it->arg, "-l") ||
+        (has_prefix(arg_it->arg, "-u") && arg_it->arg != "-undef"))
+      {
+        compiler.add_linker_option(arg_it->arg, {});
+      }
+      else if(has_prefix(arg_it->arg, "-Wl,"))
+      {
+        // the comma-separated options that gcc passes to the linker
+        std::vector<std::string> linker_args =
+          split_string(arg_it->arg.substr(4), ',');
+        for(std::size_t i = 0; i < linker_args.size();)
+        {
+          std::optional<std::string> next;
+          if(i + 1 < linker_args.size())
+            next = linker_args[i + 1];
+          i += std::max(
+            std::size_t{1}, compiler.add_linker_option(linker_args[i], next));
+        }
+      }
+      else if(arg_it->arg == "-Xlinker")
+      {
+        if(std::next(arg_it) != cmdline.parsed_argv.end())
+        {
+          ++arg_it;
+          compiler.add_linker_option(arg_it->arg, {});
         }
       }
       else if(has_prefix(arg_it->arg, "-x"))
