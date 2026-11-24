@@ -13,7 +13,6 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "linking_class.h"
 
 #include <util/c_types.h>
-#include <util/find_symbols.h>
 #include <util/message.h>
 #include <util/pointer_offset_size.h>
 #include <util/simplify_expr.h>
@@ -926,6 +925,34 @@ linkingt::renamingt linkingt::needs_renaming_type(
   return renamingt::RENAME_NEW; // different
 }
 
+/// Collect the identifiers of the struct, union and enum tags and of the
+/// symbols that \p irep refers to outside comments. Renaming one of them
+/// changes \p irep as compared by `irept::operator==`, whereas renaming a
+/// symbol that is only named in a comment, such as the typedef that a type was
+/// spelled with (ID_C_typedef), does not.
+/// \param irep: a type or expression
+/// \param [out] dest: the identifiers found are added to this set
+static void find_symbols_outside_comments(
+  const irept &irep,
+  std::unordered_set<irep_idt> &dest)
+{
+  if(
+    irep.id() == ID_struct_tag || irep.id() == ID_union_tag ||
+    irep.id() == ID_c_enum_tag || irep.id() == ID_symbol)
+  {
+    dest.insert(irep.get(ID_identifier));
+  }
+
+  for(const auto &sub : irep.get_sub())
+    find_symbols_outside_comments(sub, dest);
+
+  for(const auto &named_sub : irep.get_named_sub())
+  {
+    if(!irept::is_comment(named_sub.first))
+      find_symbols_outside_comments(named_sub.second, dest);
+  }
+}
+
 static void do_type_dependencies(
   const symbol_table_baset &src_symbol_table,
   std::unordered_set<irep_idt> &needs_to_be_renamed,
@@ -941,9 +968,17 @@ static void do_type_dependencies(
   {
     if(symbol_pair.second.is_type)
     {
-      // find type and array-size symbols
-      find_symbols_sett symbols_used;
-      find_type_and_expr_symbols(symbol_pair.second.type, symbols_used);
+      // Find the tags and the symbols (in array sizes, for example) that the
+      // type refers to. A type that only refers to a renamed symbol in a
+      // comment is left as it is by the renaming, and thus need not be
+      // renamed: the names of typedefs, for example, are only recorded in
+      // comments (ID_C_typedef), and a typedef that is renamed because it
+      // stands for a different type does not change the types that were
+      // spelled with it. (If one of those types differs, too, then it is
+      // renamed as it differs from the type in the main symbol table, or as
+      // it refers to a renamed tag.)
+      std::unordered_set<irep_idt> symbols_used;
+      find_symbols_outside_comments(symbol_pair.second.type, symbols_used);
 
       for(const auto &symbol_used : symbols_used)
       {

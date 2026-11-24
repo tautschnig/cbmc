@@ -1,0 +1,17 @@
+CORE
+main.c
+module.c --show-symbol-table _ --validate-goto-model
+^Symbol\.+: T\$
+^Symbol\.+: tag-R$
+^Symbol\.+: tag-S$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Symbol\.+: tag-[RS]\$
+^warning: ignoring
+--
+The typedef T stands for different types in main.c and module.c, and is
+renamed when linking main.c. The types spelled with it, struct S and (through
+struct S) struct R, are the same in both files, and must not be renamed: a
+typedef name is only recorded in a comment of the types spelled with it.
