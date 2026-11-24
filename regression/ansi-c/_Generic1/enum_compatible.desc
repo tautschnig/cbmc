@@ -1,0 +1,13 @@
+CORE gcc-only
+enum_compatible.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+Generic selection and __builtin_types_compatible_p treat an enumerated type as
+compatible with the integer type that GCC and Clang choose for it (and only
+with that one of the integer types of the same width), as in systemd's
+DECIMAL_STR_FMT.
