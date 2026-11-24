@@ -12,6 +12,10 @@ computes the same bit patterns:
       compiles DIR/native.c with CC and runs it on DIR/cases.txt, which gives
       DIR/expected.txt; CMD, if given, is a prefix for running the binary
       (e.g., a container invocation)
+  decimal_float_differential.py regression --out DIR --dest TESTDIR
+      [--ops add,sub] [--max-per-group N]
+      writes a regression test (TESTDIR/main.c, TESTDIR/test.desc) with at
+      most N cases of each operation, format and type
   decimal_float_differential.py cbmc --out DIR --cbmc PATH [--symbolic]
       writes one C file per operation and format, with the operands and
       GCC's results, and runs CBMC on each; with --symbolic, the operands
@@ -20,14 +24,18 @@ computes the same bit patterns:
 
 Operations: add sub mul div (results compared bit for bit), eq ne lt le gt
 ge (0 or 1), conv (between decimal formats), toint (to integer types, as
-GCC converts them), fromint (from integer types). Each case uses one of the
+GCC converts them), fromint (from integer types), fromflt and toflt (from and
+to _Float16, float, double and _Float128). Each case uses one of the
 five decimal rounding modes of libgcc (__dfp_set_round).
 
 Conversions of out-of-range values to integer types are undefined in C; the
 cases include them, with libgcc's results. libgcc's conversions to 32- and
 64-bit unsigned types give 0 for 2^31 and 2^63, and its conversion of INT_MIN
-(as int) to _Decimal32 and _Decimal64 gives a NaN or garbage; these are bugs (the values
-are in range), CBMC gives the correct values, and such cases are excluded.
+(as int) to _Decimal32 and _Decimal64 gives a NaN or garbage; these are bugs
+(the values are in range), CBMC gives the correct values, and such cases are
+excluded. libgcc converts decimal numbers to _Float16 via float; CBMC does so,
+too, but does not model the payloads of NaNs that the conversion from float to
+_Float16 gives, so such cases are excluded as well.
 """
 
 import argparse
@@ -47,6 +55,14 @@ for _w, _f in FORMATS.items():
     _f['qmax'] = _f['emax'] - _f['p'] + 1
     _f['cb'] = _w - 1 - _f['ebits']
     _f['payload_bits'] = _w - _f['ebits'] - 4
+
+BINARY = {
+    # name: (width, exponent bits, fraction bits, C type, union member type)
+    'f16': (16, 5, 10, '_Float16', 'unsigned short'),
+    'f32': (32, 8, 23, 'float', 'unsigned'),
+    'f64': (64, 11, 52, 'double', 'unsigned long long'),
+    'f128': (128, 15, 112, '_Float128', 'U128'),
+}
 
 ARITH = ['add', 'sub', 'mul', 'div']
 REL = ['eq', 'ne', 'lt', 'le', 'gt', 'ge']
@@ -202,6 +218,34 @@ def related_value(rng, width, a):
     return random_value(rng, width)
 
 
+def random_binary(rng, name):
+    width, ebits, fbits, _, _ = BINARY[name]
+    sign = rng.randrange(2)
+    bias = (1 << (ebits - 1)) - 1
+    kind = rng.random()
+    if kind < 0.05:
+        e, f = 0, 0
+    elif kind < 0.1:
+        e, f = (1 << ebits) - 1, 0
+    elif kind < 0.15:
+        e, f = (1 << ebits) - 1, rng.randrange(1, 1 << fbits)
+    elif kind < 0.2:
+        e, f = 0, rng.randrange(1, 1 << fbits)
+    elif kind < 0.45:
+        # an integer or a short binary fraction
+        e = bias + rng.randrange(min(fbits + 8, bias))
+        f = rng.randrange(1 << fbits) >> rng.randrange(fbits + 1)
+        f <<= fbits - f.bit_length() if f else 0
+        f &= (1 << fbits) - 1
+    elif kind < 0.7:
+        e = rng.randrange(max(1, bias - 40), min(2 * bias, bias + 40))
+        f = rng.randrange(1 << fbits)
+    else:
+        e = rng.randrange(1, (1 << ebits) - 1)
+        f = rng.randrange(1 << fbits)
+    return (sign << (width - 1)) | (e << fbits) | f
+
+
 def edge_values(width):
     f = FORMATS[width]
     p = f['p']
@@ -286,9 +330,19 @@ def generate(args):
                     v = rng.randrange(2)
                 add('fromint', width, rm(), '%x' % v, name)
 
+        for name in BINARY:
+            for _ in range(args.count):
+                add('fromflt', width, rm(), '%x' % random_binary(rng, name),
+                    name)
+            for a in edges + [random_value(rng, width)
+                              for _ in range(args.count)]:
+                add('toflt', width, rm(), '%x' % a, name)
+
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, 'cases.txt'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
+    with open(os.path.join(args.out, 'generate.txt'), 'w') as f:
+        f.write('generate --seed %d --count %d\n' % (args.seed, args.count))
     print('%d cases' % len(lines))
 
 
@@ -372,6 +426,23 @@ static volatile int sink;
     else if(dest == 64) { _Decimal64 r = LOAD(T, av); put(BITS(r)); }     \
     else { _Decimal128 r = LOAD(T, av); put(BITS(r)); }                   \
   }
+#define FROM_FLT(T)                                                       \
+  {                                                                       \
+    T r;                                                                  \
+    if(!strcmp(arg, "f16")) { volatile _Float16 v = LOAD(_Float16, av); r = v; } \
+    else if(!strcmp(arg, "f32")) { volatile float v = LOAD(float, av); r = v; } \
+    else if(!strcmp(arg, "f64")) { volatile double v = LOAD(double, av); r = v; } \
+    else { volatile _Float128 v = LOAD(_Float128, av); r = v; }           \
+    put(BITS(r));                                                         \
+  }
+#define TO_FLT(T)                                                         \
+  {                                                                       \
+    volatile T a = LOAD(T, av);                                           \
+    if(!strcmp(arg, "f16")) { _Float16 r = a; put(BITS(r)); }             \
+    else if(!strcmp(arg, "f32")) { float r = a; put(BITS(r)); }           \
+    else if(!strcmp(arg, "f64")) { double r = a; put(BITS(r)); }         \
+    else { _Float128 r = a; put(BITS(r)); }                               \
+  }
 int main(void)
 {
   char op[16], a[64], arg[64];
@@ -379,11 +450,24 @@ int main(void)
   while(scanf("%15s %d %d %63s %63s", op, &width, &rm, a, arg) == 5)
   {
     u128 av = hex(a), bv = strcmp(op, "conv") && strcmp(op, "toint") &&
-                                   strcmp(op, "fromint")
+                                   strcmp(op, "fromint") &&
+                                   strcmp(op, "fromflt") && strcmp(op, "toflt")
                                ? hex(arg)
                                : 0;
     __dfp_set_round(rm);
-    if(!strcmp(op, "toint"))
+    if(!strcmp(op, "fromflt"))
+    {
+      if(width == 32) FROM_FLT(_Decimal32)
+      else if(width == 64) FROM_FLT(_Decimal64)
+      else FROM_FLT(_Decimal128)
+    }
+    else if(!strcmp(op, "toflt"))
+    {
+      if(width == 32) TO_FLT(_Decimal32)
+      else if(width == 64) TO_FLT(_Decimal64)
+      else TO_FLT(_Decimal128)
+    }
+    else if(!strcmp(op, "toint"))
     {
       if(width == 32) TO_INT(_Decimal32)
       else if(width == 64) TO_INT(_Decimal64)
@@ -432,7 +516,11 @@ def c_literal(value, width):
 
 
 def skip_case(op, width, a, arg):
-    """libgcc bugs, see the module documentation."""
+    """libgcc bugs and CBMC limitations, see the module documentation."""
+    if op == 'toflt' and arg == 'f16':
+        # CBMC does not model the payloads of binary NaNs that a conversion
+        # from float to _Float16 gives
+        return (a >> (width - 6)) & 0x1f == 0x1f
     if op == 'fromint':
         # INT_MIN gives a NaN (_Decimal32) or garbage (_Decimal64)
         return arg == 'i32' and a == 1 << 31 and width != 128
@@ -469,6 +557,14 @@ void __dfp_set_round(int);
          }){.d = (x)})                                                         \
      .u)
 #define B128(x) (((union { _Decimal128 d; U128 u; }){.d = (x)}).u)
+#define LF16(v) (((union { unsigned short u; _Float16 f; }){.u = (v)}).f)
+#define LF32(v) (((union { unsigned u; float f; }){.u = (v)}).f)
+#define LF64(v) (((union { unsigned long long u; double f; }){.u = (v)}).f)
+#define LF128(v) (((union { U128 u; _Float128 f; }){.u = (v)}).f)
+#define BF16(x) ((U128)((union { _Float16 f; unsigned short u; }){.f = (x)}).u)
+#define BF32(x) ((U128)((union { float f; unsigned u; }){.f = (x)}).u)
+#define BF64(x) ((U128)((union { double f; unsigned long long u; }){.f = (x)}).u)
+#define BF128(x) (((union { _Float128 f; U128 u; }){.f = (x)}).u)
 """
 
 UNSIGNED = {
@@ -497,6 +593,10 @@ def expression(op, width, arg):
         return '(U128)(%s)(%s)%s' % (UNSIGNED[arg], INT_TYPES[arg][2], load_a)
     if op == 'fromint':
         return 'B%d((_Decimal%d)(%s)a)' % (width, width, INT_TYPES[arg][2])
+    if op == 'fromflt':
+        return 'B%d((_Decimal%d)LF%d(a))' % (width, width, BINARY[arg][0])
+    if op == 'toflt':
+        return 'BF%d((%s)%s)' % (BINARY[arg][0], BINARY[arg][3], load_a)
     raise ValueError(op)
 
 
@@ -510,8 +610,11 @@ def write_cbmc_files(args):
             a = int(a, 16)
             if skip_case(op, width, a, arg):
                 continue
-            key = (op, width, arg if op in ('conv', 'toint', 'fromint')
-                   else '')
+            if args.symbolic and op in ('fromflt', 'toflt') and \
+                    BINARY[arg][0] > args.max_symbolic_binary:
+                continue
+            key = (op, width, arg if op in ('conv', 'toint', 'fromint',
+                                            'fromflt', 'toflt') else '')
             b = int(arg, 16) if op in ARITH + REL else 0
             cases.setdefault(key, []).append(
                 (int(rm), a, b, int(result, 16)))
@@ -550,6 +653,62 @@ def write_cbmc_files(args):
                 f.write('  return 0;\n}\n')
         files.append((path, len(entries)))
     return files
+
+
+def write_regression_test(args):
+    """A regression test (main.c and test.desc in args.dest) with up to
+    args.max_per_group cases per operation, format and type."""
+    cases = {}
+    with open(os.path.join(args.out, 'cases.txt')) as f1, \
+            open(os.path.join(args.out, args.expected)) as f2:
+        for line, result in zip(f1, f2):
+            op, width, rm, a, arg = line.split()
+            width = int(width)
+            if args.ops and op not in args.ops.split(','):
+                continue
+            a = int(a, 16)
+            if skip_case(op, width, a, arg):
+                continue
+            key = (op, width, arg if op in ('conv', 'toint', 'fromint',
+                                            'fromflt', 'toflt') else '')
+            b = int(arg, 16) if op in ARITH + REL else 0
+            entries = cases.setdefault(key, [])
+            if len(entries) < args.max_per_group:
+                entries.append((int(rm), a, b, int(result, 16)))
+
+    os.makedirs(args.dest, exist_ok=True)
+    total = 0
+    with open(os.path.join(args.dest, 'main.c'), 'w') as f:
+        f.write('// clang-format off\n')
+        with open(os.path.join(args.out, 'generate.txt')) as g:
+            generate_args = g.read().strip()
+        f.write('// decimal_float_differential.py %s\n' % generate_args)
+        f.write('// decimal_float_differential.py regression --ops %s '
+                '--max-per-group %d\n' % (args.ops, args.max_per_group))
+        f.write(HEADER)
+        f.write('int main(void)\n{\n')
+        f.write('#if defined(__GNUC__) && !defined(__clang__)\n')
+        f.write('  U128 a, b;\n')
+        for (op, width, arg), entries in sorted(cases.items()):
+            expr = expression(op, width, arg)
+            f.write('  // %s %d %s\n' % (op, width, arg))
+            for rm, a, b, result in entries:
+                f.write('  __dfp_set_round(%d);\n' % rm)
+                f.write('  a = %s;\n' % c_literal(a, 128))
+                if op in ARITH + REL:
+                    f.write('  b = %s;\n' % c_literal(b, 128))
+                f.write('  assert(%s == %s);\n' %
+                        (expr, c_literal(result, 128)))
+                total += 1
+        f.write('#endif\n  return 0;\n}\n// clang-format on\n')
+    with open(os.path.join(args.dest, 'test.desc'), 'w') as f:
+        f.write('CORE\nmain.c\n\n^EXIT=0$\n^SIGNAL=0$\n'
+                '^VERIFICATION SUCCESSFUL$\n--\n^warning: ignoring\n--\n'
+                '%d cases of decimal floating-point operations with the '
+                'results of\nlibgcc, generated by '
+                'scripts/decimal_float_differential.py (see the\n'
+                'comment in main.c).\n' % total)
+    print('%d cases' % total)
 
 
 def run_cbmc(args):
@@ -591,7 +750,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.
                                      RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=['generate', 'native', 'cbmc'])
+    parser.add_argument('command',
+                        choices=['generate', 'native', 'cbmc', 'regression'])
     parser.add_argument('--out', required=True)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=100)
@@ -601,13 +761,22 @@ def main():
     parser.add_argument('--cbmc', default='cbmc')
     parser.add_argument('--smt', default='')
     parser.add_argument('--symbolic', action='store_true')
+    parser.add_argument('--max-symbolic-binary', type=int, default=0,
+                        help='widest binary type of symbolic conversions')
     parser.add_argument('--timeout', type=int, default=1800)
     parser.add_argument('--show', type=int, default=5)
+    parser.add_argument('--dest', help='directory of the regression test')
+    parser.add_argument('--ops', default='',
+                        help='comma-separated operations of the regression '
+                        'test')
+    parser.add_argument('--max-per-group', type=int, default=10)
     args = parser.parse_args()
     if args.command == 'generate':
         generate(args)
     elif args.command == 'native':
         native(args)
+    elif args.command == 'regression':
+        write_regression_test(args)
     else:
         sys.exit(run_cbmc(args))
 

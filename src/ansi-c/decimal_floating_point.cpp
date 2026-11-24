@@ -366,6 +366,14 @@ std::optional<exprt> decimal_floating_point_typecast(
     else if(dest_type.id() == ID_floatbv)
     {
       // GCC (libgcc) rounds according to the decimal rounding mode
+      if(to_floatbv_type(dest_type).get_width() < 32)
+      {
+        // libgcc converts to _Float16 via float, and then rounds according
+        // to the binary rounding mode, which adjust_float_expressions adds
+        const floatbv_typecast_exprt to_float{
+          expr, decimal_rounding_mode_symbol(), float_type()};
+        return typecast_exprt{to_float, dest_type};
+      }
       return floatbv_typecast_exprt{
         expr, decimal_rounding_mode_symbol(), dest_type};
     }
