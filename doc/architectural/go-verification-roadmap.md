@@ -1749,6 +1749,48 @@ so this needs the Go front-end to emit the same hooks).
        builds.
    (d) Protection that changes with a phase: threadpool's `started`
        (written without the mutex before the shutdown, read after it).
+       Done (`33443726df`): a protected field x that main writes without its
+       mutex m while threads run (the threads access it under m) is
+       main's until a flag f of the object that m protects is not 0, if
+       the threads never write f and main, once threads run, assigns it
+       only constants other than 0, while it holds m. The lock invariant
+       of m gets "if f is not 0, m owns x" (over the owners in shadow
+       memory), and its candidates that mention x hold while f is not 0.
+       Main's write of f hands x over to m (if main owns it); publication
+       gives x to m if f is not 0, else keeps it main's; the havoc of m's
+       objects keeps x if the thread owns it (the invariant then has f be
+       0: no other thread can have set it), else gives it to m with an
+       arbitrary value if f is not 0, and to none of the thread's accesses
+       (owner 126) if f is 0. In `thread-modular-phase1` (threadpool's
+       pattern) all accesses are proved; main's write after the shutdown
+       (`-phase2`) and a thread's read before it (`-phase3`) fail.
+       Threadpool at `--unwind 3` with `--houdini-vacuity`: the write of
+       started and the lock invariants where pthread_create starts a
+       thread no longer fail (265 s and 2.6 GB; 111,170 steps). But that
+       harness never reached threadpool_destroy: main's loop of 3 adds
+       needs `--unwindset main.0:4` (without, "shutdown <= 0" is kept,
+       and `--houdini-vacuity` reports the threads' exit unreachable).
+       With it, before this change the
+       write of started failed (322 s, 2.7 GB, 109,618 steps), and now
+       does not (413 s on a loaded host, 3.0 GB, 125,029 steps: the
+       shadow memory's in the havoc and invariant functions). What still
+       fails: the real bug, `started - 1`'s overflow (no candidate bounds
+       started below: "started >= 0" is not inductive for one thread's
+       decrement, which needs the number of threads that have not yet
+       counted down, as (f)), `done == added` and the overflow of done
+       ((f)). SV-COMP's thread tasks: the same verdicts (twostage_3-2's
+       memory safety is found to fail again, rather than timing out), in
+       5,678 s.
+       On the way (`6eb5aeee1c`): the accesses of an element of an array
+       field of an object that a pointer points to (the pool's pthread_t
+       array, which main reads at its joins) were checked as accesses of
+       an object that --thread-modular does not track (failing whenever
+       threads run); they are checked at the array's address now.
+       Not done: a flag that goes back to 0 (no handover back to main:
+       the field stays the mutex's), a phase of a global variable, more
+       than one flag per field; and pthread_create's write of the
+       thread's identity into its first argument is not an access (a
+       thread that writes the same object races with it unseen).
    (e) Arrays of mutexes indexed by a worker (Redis's `bio_mutex[i]`
        protects `bio_jobs[i]`).
    (f) The harnesses' functional assertions (all jobs ran) need ghost
