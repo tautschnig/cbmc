@@ -1,0 +1,17 @@
+CORE broken-cprover-smt-backend no-new-smt
+main.c
+
+^EXIT=10$
+^SIGNAL=0$
+^\[popcount_sve\.no-body\.svptrue_b64\] line \d+ no body for callee svptrue_b64: FAILURE$
+^\[popcount_sve\.no-body\.svcntb\] line \d+ no body for callee svcntb: FAILURE$
+^\[popcount_sve\.no-body\.svaddv_u8\] line \d+ no body for callee svaddv_u8: FAILURE$
+^\[main\.assertion\.1\] line \d+ assertion n == 1: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+GCC's arm_sve.h (GCC 10 to 16) must parse and type check. CBMC does not model
+SVE: the intrinsics have no body, and a property must fail for each call.
+Elsewhere the test declares the intrinsics itself. The SMT back ends do not
+support the structs with arrays that the SVE types are.

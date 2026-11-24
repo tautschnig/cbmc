@@ -488,6 +488,21 @@ enable_or_disable ("enable"|"disable")
                   }
                 }
 
+<GRAMMAR>{cppstart}"pragma"{ws}"GCC"{ws}"aarch64"{ws}"\"arm_sve.h\""{ws}{newline} {
+                  // GCC's arm_sve.h has the compiler declare the SVE types
+                  // and intrinsics at this point. The intrinsics are declared
+                  // by builtin_factory when they are used, see
+                  // gcc_builtin_headers_aarch64_sve.h.
+                  if(
+                    PARSER.mode == configt::ansi_ct::flavourt::GCC &&
+                    config.ansi_c.arch == "arm64")
+                  {
+                    std::string declarations;
+                    gcc_aarch64_sve_types(declarations);
+                    insert_text(declarations);
+                  }
+                }
+
 <GRAMMAR>{cppstart}"pragma" { BEGIN(OTHER_PRAGMA); }
 <OTHER_PRAGMA>.*{newline} {
                   /* silently ignore other pragmas */

@@ -67,6 +67,7 @@ make_inc(compiler_headers/gcc_builtin_headers_alpha)
 make_inc(compiler_headers/gcc_builtin_headers_arm)
 make_inc(compiler_headers/gcc_builtin_headers_aarch64)
 make_inc(compiler_headers/gcc_builtin_headers_aarch64_gcc)
+make_inc(compiler_headers/gcc_builtin_headers_aarch64_sve)
 make_inc(compiler_headers/gcc_builtin_headers_aarch64_types)
 make_inc(compiler_headers/gcc_builtin_headers_generic)
 make_inc(compiler_headers/gcc_builtin_headers_ia32)
@@ -89,6 +90,7 @@ set(extra_dependencies
     ${CMAKE_CURRENT_BINARY_DIR}/compiler_headers/gcc_builtin_headers_arm.inc
     ${CMAKE_CURRENT_BINARY_DIR}/compiler_headers/gcc_builtin_headers_aarch64.inc
     ${CMAKE_CURRENT_BINARY_DIR}/compiler_headers/gcc_builtin_headers_aarch64_gcc.inc
+    ${CMAKE_CURRENT_BINARY_DIR}/compiler_headers/gcc_builtin_headers_aarch64_sve.inc
     ${CMAKE_CURRENT_BINARY_DIR}/compiler_headers/gcc_builtin_headers_aarch64_types.inc
     ${CMAKE_CURRENT_BINARY_DIR}/compiler_headers/gcc_builtin_headers_generic.inc
     ${CMAKE_CURRENT_BINARY_DIR}/compiler_headers/gcc_builtin_headers_ia32.inc
