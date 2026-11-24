@@ -1,0 +1,14 @@
+CORE
+test.sh
+
+^\[main.assertion.1\] line 6 object size: SUCCESS$
+^\[main.assertion.2\] line 7 one object: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+FAILURE
+--
+Each step of linking the object files records type updates for the goto
+functions, which are applied after the last one. Only the first update of a
+symbol was kept, so main used foo as char[0].
