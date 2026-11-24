@@ -459,14 +459,16 @@ int gcc_modet::doit()
   // Intel-specific
   // in GCC, m16 is 32-bit (!), as documented here:
   // https://gcc.gnu.org/bugzilla/show_bug.cgi?id=59672
-  if(cmdline.isset("m16") ||
-     cmdline.isset("m32") || cmdline.isset("mx32"))
+  // As with GCC, the last of these options takes effect.
+  const std::optional<std::string> x86_abi =
+    cmdline.last_given({"m16", "m32", "mx32", "m64"});
+  if(x86_abi.has_value() && *x86_abi != "m64")
   {
     config.ansi_c.arch="i386";
     config.ansi_c.set_arch_spec_i386();
     arch_changed = true;
   }
-  else if(cmdline.isset("m64"))
+  else if(x86_abi.has_value())
   {
     config.ansi_c.arch="x86_64";
     config.ansi_c.set_arch_spec_x86_64();
@@ -474,9 +476,11 @@ int gcc_modet::doit()
   }
 
   // ARM-specific
-  if(cmdline.isset("mbig-endian") || cmdline.isset("mbig"))
+  const std::optional<std::string> endianness =
+    cmdline.last_given({"mbig-endian", "mbig", "mlittle-endian", "mlittle"});
+  if(endianness == "mbig-endian" || endianness == "mbig")
     config.ansi_c.endianness=configt::ansi_ct::endiannesst::IS_BIG_ENDIAN;
-  else if(cmdline.isset("little-endian") || cmdline.isset("mlittle"))
+  else if(endianness.has_value())
     config.ansi_c.endianness=configt::ansi_ct::endiannesst::IS_LITTLE_ENDIAN;
 
   if(cmdline.isset("mthumb") || cmdline.isset("mthumb-interwork"))
@@ -486,11 +490,15 @@ int gcc_modet::doit()
   }
 
   // -mcpu sets both the arch and tune, but should only be used if
-  // neither -march nor -mtune are passed on the command line.
-  std::string target_cpu=
-    cmdline.isset("march") ? cmdline.get_value("march") :
-    cmdline.isset("mtune") ? cmdline.get_value("mtune") :
-    cmdline.isset("mcpu")  ? cmdline.get_value("mcpu")  : "";
+  // neither -march nor -mtune are passed on the command line. Of several
+  // -march (-mtune, -mcpu) options, the last one takes effect.
+  std::string target_cpu;
+  if(cmdline.isset("march"))
+    target_cpu = cmdline.last_value("march").value_or("");
+  else if(cmdline.isset("mtune"))
+    target_cpu = cmdline.last_value("mtune").value_or("");
+  else if(cmdline.isset("mcpu"))
+    target_cpu = cmdline.last_value("mcpu").value_or("");
 
   if(!target_cpu.empty())
   {
@@ -573,7 +581,7 @@ int gcc_modet::doit()
       {"x86_64", "x86_64" /* 64-bit X86: EM64T and AMD64 */},
       {"xcore", "none" /* XCore */},
     };
-    std::string arch_quadruple = cmdline.get_value("target");
+    std::string arch_quadruple = cmdline.last_value("target").value_or("");
     auto it =
       target_map.find(arch_quadruple.substr(0, arch_quadruple.find('-')));
     if(it == target_map.end())
@@ -662,7 +670,8 @@ int gcc_modet::doit()
 
   if(cmdline.isset("std"))
   {
-    std::string std_string=cmdline.get_value("std");
+    // as with GCC, the last -std option takes effect
+    std::string std_string = cmdline.last_value("std").value_or("");
 
     if(std_string=="gnu89" || std_string=="c89")
       config.ansi_c.set_c89();
@@ -715,12 +724,17 @@ int gcc_modet::doit()
   if(cmdline.isset("short-double"))
     config.ansi_c.double_width=32;
 
-  // gcc's default is signed chars on most architectures
-  if(cmdline.isset("funsigned-char"))
-    config.ansi_c.char_is_unsigned=true;
-
-  if(cmdline.isset("fsigned-char"))
-    config.ansi_c.char_is_unsigned=false;
+  // gcc's default is signed chars on most architectures; the last of
+  // -fsigned-char, -funsigned-char (and their negations) takes effect
+  const std::optional<std::string> char_signedness = cmdline.last_given(
+    {"fsigned-char", "fno-unsigned-char", "funsigned-char", "fno-signed-char"});
+  if(
+    char_signedness == "funsigned-char" || char_signedness == "fno-signed-char")
+  {
+    config.ansi_c.char_is_unsigned = true;
+  }
+  else if(char_signedness.has_value())
+    config.ansi_c.char_is_unsigned = false;
 
   if(cmdline.isset('U'))
     config.ansi_c.undefines=cmdline.get_values('U');

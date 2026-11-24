@@ -1,0 +1,10 @@
+CORE gcc-only
+main.c
+-std=c2x -std=c99
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+goto-cc used the first of several -std options.
