@@ -49,3 +49,29 @@ __CPROVER_HIDE:;
   __CPROVER_assert(excepts == 0, "floating-point exception");
   return 0; // we never fail
 }
+
+/* FUNCTION: __dfp_set_round */
+
+// the C front-end defines it, initialised to 0, in translation units that
+// use decimal floating-point types
+int __CPROVER_decimal_rounding_mode;
+
+void __dfp_set_round(int mode)
+{
+__CPROVER_HIDE:;
+  // libgcc's decimal floating-point support, which libdfp's fe_dec_setround
+  // uses on x86 and AArch64, numbers the rounding modes as CPROVER does: 0 to
+  // nearest, ties to even; 1 downward; 2 upward; 3 toward zero; 4 to nearest,
+  // ties away from zero
+  __CPROVER_decimal_rounding_mode = mode;
+}
+
+/* FUNCTION: __dfp_get_round */
+
+int __CPROVER_decimal_rounding_mode;
+
+int __dfp_get_round(void)
+{
+__CPROVER_HIDE:;
+  return __CPROVER_decimal_rounding_mode;
+}

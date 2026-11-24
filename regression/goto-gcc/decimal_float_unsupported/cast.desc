@@ -1,8 +1,0 @@
-CORE gcc-only
-main.c
--DCAST -c -o main.o
-^main\.c:\d+:\d+: error: type cast from '_Decimal64' to 'signed int' is not supported: CBMC does not model decimal floating-point conversions, except for those of integer constants$
-^EXIT=1$
-^SIGNAL=0$
---
-^warning: ignoring

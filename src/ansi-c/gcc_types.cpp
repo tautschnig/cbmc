@@ -8,6 +8,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "gcc_types.h"
 
+#include <util/decimal_float_bv.h>
 #include <util/ieee_float.h>
 
 floatbv_typet gcc_float16_type()
@@ -110,10 +111,5 @@ bv_typet gcc_decimal128_type()
 
 bool is_gcc_decimal_floating_point_type(const typet &type)
 {
-  if(type.id() != ID_bv)
-    return false;
-
-  const irep_idt &c_type = type.get(ID_C_c_type);
-  return c_type == ID_gcc_decimal32 || c_type == ID_gcc_decimal64 ||
-         c_type == ID_gcc_decimal128;
+  return is_decimal_floating_point_type(type);
 }

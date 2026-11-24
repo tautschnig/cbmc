@@ -7,7 +7,7 @@ Author: Michael Tautschnig
 \*******************************************************************/
 
 /// \file
-/// Constants of the decimal floating-point types
+/// Constants, conversions and arithmetic of the decimal floating-point types
 
 #include "decimal_floating_point.h"
 
@@ -15,11 +15,17 @@ Author: Michael Tautschnig
 #include <util/bitvector_types.h>
 #include <util/c_types.h>
 #include <util/config.h>
+#include <util/cprover_prefix.h>
 #include <util/expr_util.h>
+#include <util/floatbv_expr.h>
+#include <util/ieee_float.h>
 #include <util/invariant.h>
 #include <util/mathematical_types.h>
 #include <util/namespace.h>
 #include <util/simplify_expr.h>
+#include <util/symbol_table_base.h>
+
+#include "gcc_types.h"
 
 #include <algorithm>
 
@@ -260,4 +266,174 @@ std::string bid_decimal_floating_point_to_string(const constant_exprt &constant)
 
   return minus + integer2string(coefficient) + "E" +
          integer2string(biased_exponent - format.bias) + suffix;
+}
+
+irep_idt decimal_rounding_mode_identifier()
+{
+  return CPROVER_PREFIX "decimal_rounding_mode";
+}
+
+symbol_exprt decimal_rounding_mode_symbol()
+{
+  return symbol_exprt{decimal_rounding_mode_identifier(), signed_int_type()};
+}
+
+void add_decimal_rounding_mode_symbol(symbol_table_baset &symbol_table)
+{
+  const irep_idt &identifier = decimal_rounding_mode_identifier();
+  if(symbol_table.has_symbol(identifier))
+    return;
+
+  // as libgcc's, the rounding mode is not thread-local, although C23 7.6
+  // makes the floating-point environment thread-local
+  symbolt symbol{identifier, signed_int_type(), ID_C};
+  symbol.base_name = identifier;
+  symbol.pretty_name = identifier;
+  symbol.is_static_lifetime = true;
+  symbol.is_lvalue = true;
+  symbol.is_state_var = true;
+  symbol.value = from_integer(0, signed_int_type());
+  symbol.location.set_file("<built-in-additions>");
+  symbol_table.add(symbol);
+}
+
+/// \return true if and only if \p type is an integer, Boolean or enumerated
+///   type or a bit-field
+static bool is_integral_type(const typet &type)
+{
+  const irep_idt &id = type.id();
+  return id == ID_signedbv || id == ID_unsignedbv || id == ID_c_enum_tag ||
+         id == ID_c_enum || id == ID_c_bit_field || id == ID_c_bool ||
+         id == ID_bool;
+}
+
+std::optional<exprt> decimal_floating_point_typecast(
+  const exprt &expr,
+  const typet &dest_type,
+  const namespacet &ns)
+{
+  const typet &src_type = expr.type();
+  const bool src_is_decimal = is_gcc_decimal_floating_point_type(src_type);
+  const bool dest_is_decimal = is_gcc_decimal_floating_point_type(dest_type);
+  PRECONDITION(src_is_decimal || dest_is_decimal);
+
+  // the lowering implements the BID encoding only
+  if(!decimal_floating_point_encoding_is_bid())
+    return {};
+
+  if(src_is_decimal && dest_is_decimal)
+  {
+    if(src_type.get(ID_C_c_type) == dest_type.get(ID_C_c_type))
+      return typecast_exprt::conditional_cast(expr, dest_type);
+    return floatbv_typecast_exprt{
+      expr, decimal_rounding_mode_symbol(), dest_type};
+  }
+  else if(dest_is_decimal)
+  {
+    if(is_integral_type(src_type))
+    {
+      auto constant = bid_decimal_floating_point_from_integer_constant(
+        expr, to_bv_type(dest_type), ns);
+      if(constant.has_value())
+      {
+        constant->type() = dest_type;
+        return *constant;
+      }
+    }
+    else if(src_type.id() != ID_floatbv)
+      return {};
+
+    return floatbv_typecast_exprt{
+      expr, decimal_rounding_mode_symbol(), dest_type};
+  }
+  else
+  {
+    // C23 6.3.1.2: the result is 0 if the value compares equal to 0
+    const exprt is_not_zero = ieee_float_notequal_exprt{
+      expr, bid_decimal_floating_point_constant(0, 0, to_bv_type(src_type))};
+    if(dest_type.id() == ID_bool)
+      return is_not_zero;
+    else if(dest_type.id() == ID_c_bool)
+      return typecast_exprt{is_not_zero, dest_type};
+    else if(is_integral_type(dest_type))
+    {
+      // the fractional part is discarded (C23 6.3.1.4)
+      return floatbv_typecast_exprt{
+        expr,
+        from_integer(ieee_floatt::ROUND_TO_ZERO, signed_int_type()),
+        dest_type};
+    }
+    else if(dest_type.id() == ID_floatbv)
+    {
+      // GCC (libgcc) rounds according to the decimal rounding mode
+      return floatbv_typecast_exprt{
+        expr, decimal_rounding_mode_symbol(), dest_type};
+    }
+    else
+      return {};
+  }
+}
+
+std::optional<typet>
+decimal_floating_point_common_type(const typet &type0, const typet &type1)
+{
+  const bool decimal0 = is_gcc_decimal_floating_point_type(type0);
+  const bool decimal1 = is_gcc_decimal_floating_point_type(type1);
+  PRECONDITION(decimal0 || decimal1);
+
+  typet result;
+  if(decimal0 && decimal1)
+  {
+    result = to_bv_type(type0).get_width() >= to_bv_type(type1).get_width()
+               ? type0
+               : type1;
+  }
+  else if(decimal0 && is_integral_type(type1))
+    result = type0;
+  else if(decimal1 && is_integral_type(type0))
+    result = type1;
+  else
+    return {};
+
+  // the result is not an lvalue
+  result.remove(ID_C_constant);
+  result.remove(ID_C_volatile);
+  result.remove(ID_C_restricted);
+  return result;
+}
+
+std::optional<exprt> decimal_floating_point_arithmetic(
+  const exprt &op0,
+  const irep_idt &id,
+  const exprt &op1,
+  const namespacet &ns)
+{
+  PRECONDITION(
+    id == ID_plus || id == ID_minus || id == ID_mult || id == ID_div);
+
+  const auto type = decimal_floating_point_common_type(op0.type(), op1.type());
+  if(!type.has_value())
+    return {};
+
+  auto convert = [&type, &ns](const exprt &op) -> std::optional<exprt>
+  {
+    if(
+      op.type() == *type &&
+      op.type().get(ID_C_c_type) == type->get(ID_C_c_type))
+      return op;
+    return decimal_floating_point_typecast(op, *type, ns);
+  };
+  const auto lhs = convert(op0);
+  const auto rhs = convert(op1);
+  if(!lhs.has_value() || !rhs.has_value())
+    return {};
+
+  const irep_idt floatbv_id = id == ID_plus    ? ID_floatbv_plus
+                              : id == ID_minus ? ID_floatbv_minus
+                              : id == ID_mult  ? ID_floatbv_mult
+                                               : ID_floatbv_div;
+  ieee_float_op_exprt result{
+    *lhs, floatbv_id, *rhs, decimal_rounding_mode_symbol()};
+  result.type() = *type;
+  return std::move(result);
 }

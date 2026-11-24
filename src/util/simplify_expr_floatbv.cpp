@@ -10,6 +10,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "arith_tools.h"
 #include "c_types.h"
+#include "decimal_float_bv.h"
 #include "expr_util.h"
 #include "floatbv_expr.h"
 #include "ieee_float.h"
@@ -18,6 +19,26 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "simplify_expr.h"
 #include "simplify_utils.h"
 #include "std_expr.h"
+
+/// Operations on decimal floating-point numbers (decimal_float_bv.h) can be
+/// computed if all operands are constants. No other simplification applies:
+/// those of the operations on integers and binary floating-point numbers that
+/// share their identifiers would interpret the operands wrongly.
+simplify_exprt::resultt<>
+simplify_exprt::simplify_decimal_floating_point(const exprt &expr)
+{
+  for(const auto &op : expr.operands())
+  {
+    if(!op.is_constant())
+      return unchanged(expr);
+  }
+
+  exprt result = lower_decimal_floating_point(expr, ns);
+  if(!result.is_constant())
+    return unchanged(expr);
+
+  return std::move(result);
+}
 
 simplify_exprt::resultt<>
 simplify_exprt::simplify_isinf(const unary_exprt &expr)

@@ -167,6 +167,7 @@ public:
   simplify_floatbv_round_to_integral(const floatbv_round_to_integral_exprt &);
   [[nodiscard]] resultt<>
   simplify_floatbv_typecast(const floatbv_typecast_exprt &);
+  [[nodiscard]] resultt<> simplify_decimal_floating_point(const exprt &);
   [[nodiscard]] resultt<> simplify_shifts(const shift_exprt &);
   [[nodiscard]] resultt<> simplify_power(const power_exprt &);
   [[nodiscard]] resultt<> simplify_bitwise(const multi_ary_exprt &);

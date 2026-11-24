@@ -12,6 +12,7 @@ SRC = \
       config.cpp \
       console.cpp \
       cout_message.cpp \
+      decimal_float_bv.cpp \
       dstring.cpp \
       endianness_map.cpp \
       edit_distance.cpp \
