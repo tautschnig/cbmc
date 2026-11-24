@@ -181,13 +181,15 @@ The options of the analysis tools are:
 - `--shared-library-path dir`: search `dir` first (can be repeated).
 
 `goto-instrument in out`, `goto-harness` and `goto-synthesizer` write the
-whole program, with the shared libraries linked in. To make goto-cc copy the
-goto programs of
-the shared libraries into its output, as earlier versions of goto-cc did,
-pass `--embed-shared-libraries` to goto-cc (or goto-gcc, goto-ld). The
-output then contains the goto programs of all shared libraries it depends
-on, also those recorded by the libraries it is linked against, and works
-without them.
+whole program, with the shared libraries linked in. With
+`--no-load-shared-libraries`, they keep the record, and make its relative
+paths relative to the directory of the file they write.
+
+To make goto-cc copy the goto programs of the shared libraries into its
+output, as earlier versions of goto-cc did, pass `--embed-shared-libraries`
+to goto-cc (or goto-gcc, goto-ld). The output then contains the goto
+programs of all shared libraries it depends on, also those recorded by the
+libraries it is linked against, and works without them.
 
 ## Architectural Settings
 

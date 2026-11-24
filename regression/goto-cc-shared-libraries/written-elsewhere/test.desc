@@ -1,0 +1,15 @@
+CORE gnu-ld-only
+test.sh
+
+^Reading GOTO program of shared library '.*/work/liblib\.so' needed by 'out/main\.gb'$
+^\[main\.assertion\.1\] line 7 assertion lib_get\(\) == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+/work/out/liblib\.so
+--
+goto-instrument writes main to another directory without loading its shared
+libraries. The relative path that the record holds is made relative to the
+new directory, so that it still names work/liblib.so, not the library of the
+same name next to the output.

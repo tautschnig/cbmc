@@ -126,3 +126,17 @@ void rebase_shared_library_references(
                                 .generic_string();
   }
 }
+
+void rebase_shared_library_references(
+  symbol_table_baset &symbol_table,
+  const std::string &from_file,
+  const std::string &to_file)
+{
+  shared_library_referencest references =
+    get_shared_library_references(symbol_table);
+  if(references.empty())
+    return;
+
+  rebase_shared_library_references(references, from_file, to_file);
+  set_shared_library_references(symbol_table, references);
+}

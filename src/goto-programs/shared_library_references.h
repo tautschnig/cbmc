@@ -78,4 +78,14 @@ void rebase_shared_library_references(
   const std::string &from_file,
   const std::string &to_file);
 
+/// Make the relative paths of the shared libraries recorded in
+/// \p symbol_table, which are relative to the directory containing
+/// \p from_file, relative to the directory containing \p to_file instead.
+/// Tools that read a goto binary from \p from_file and write it to \p to_file
+/// use this, so that the record still names the same files.
+void rebase_shared_library_references(
+  symbol_table_baset &symbol_table,
+  const std::string &from_file,
+  const std::string &to_file);
+
 #endif // CPROVER_GOTO_PROGRAMS_SHARED_LIBRARY_REFERENCES_H

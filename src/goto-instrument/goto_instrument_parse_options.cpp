@@ -923,6 +923,9 @@ int goto_instrument_parse_optionst::doit()
       log.status() << "Writing GOTO program to '" << cmdline.args[1] << "'"
                    << messaget::eom;
 
+      rebase_shared_library_references(
+        goto_model.symbol_table, cmdline.args[0], cmdline.args[1]);
+
       if(write_goto_binary(cmdline.args[1], goto_model, ui_message_handler))
         return CPROVER_EXIT_CONVERSION_FAILED;
       else
