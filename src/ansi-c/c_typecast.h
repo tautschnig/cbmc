@@ -41,6 +41,20 @@ bool c_implicit_typecast_arithmetic(
   exprt &expr1, exprt &expr2,
   const namespacet &ns);
 
+/// Check whether \p type1 and \p type2 are equal, except that the sizes of
+/// array types, also those nested in array and pointer types, are compared
+/// only if both of them are constants. Array types are compatible if their
+/// element types are compatible and, if both sizes are integer constant
+/// expressions, the sizes are equal (C11 6.7.6.2p6). Each declaration of a
+/// variable length array has its own size symbol, so `int (*p)[n]` and
+/// `int (*q)[n]` have types that differ as ireps, but are compatible.
+/// \param type1: first type
+/// \param type2: second type
+/// \return true if the types are equal up to the sizes of array types
+bool equal_up_to_non_constant_array_sizes(
+  const typet &type1,
+  const typet &type2);
+
 class c_typecastt
 {
 public:
