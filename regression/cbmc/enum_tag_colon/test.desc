@@ -1,0 +1,14 @@
+CORE no-new-smt
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+syntax error
+--
+In `enum identifier :`, the colon begins an enum type specifier only if a type
+follows; otherwise, it belongs to a bit-field or a generic association.
+no-new-smt: the incremental SMT back end cannot widen a bit-field value
+(extension_for_type has no case for bit-field types: "Unreachable"), as for
+v.named == E_B; Bitfields1 and enum9 are tagged for the same reason.

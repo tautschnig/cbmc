@@ -239,6 +239,7 @@ int yyansi_cerror(const std::string &error);
 %token TOK_NULLPTR     "nullptr"
 %token TOK_CONSTEXPR   "constexpr"
 %token TOK_BIT_CAST    "__builtin_bit_cast"
+%token TOK_ENUM_TYPE_COLON ": (enum type specifier)"
 
 /*** special scanner reports ***/
 
@@ -286,13 +287,9 @@ int yyansi_cerror(const std::string &error);
 
 %start grammar
 
-%expect 2 /* the famous "dangling `else'" ambiguity */
+%expect 1 /* the famous "dangling `else'" ambiguity */
           /* results in one shift/reduce conflict   */
           /* that we don't want to be reported      */
-
-          /* a second shift/reduce conflict arises due to enum underlying */
-          /* type specifications and bitfield specifications, which are both */
-          /* introduced by a ':' and follow a type */
 
 %{
 /************************************************************************/
@@ -1948,29 +1945,39 @@ enum_name:
         | enum_key
           gcc_type_attribute_opt
           identifier_or_typedef_name
-          enum_underlying_type_opt
+        {
+          // A ':' after the tag begins an enum type specifier (C23 6.7.2.2)
+          // only if a type follows; otherwise, it is the ':' of a bit-field
+          // (`enum e : 3;`) or of a generic association
+          // (`_Generic(x, enum e: 1)`). Deciding this takes two tokens of
+          // lookahead, so we ask the scanner to do it. This action runs
+          // before the token after the tag is read, as this is a state
+          // with a default reduction only.
+          PARSER.enum_tag_seen=true;
+        }
+          enum_tag_underlying_type_opt
         {
           // an enum with tag
           parser_stack($1).set(ID_tag, parser_stack($3));
 
-          if(parser_stack($4).is_not_nil())
+          if(parser_stack($5).is_not_nil())
           {
-            parser_stack($1).set(ID_enum_underlying_type, parser_stack($4));
+            parser_stack($1).set(ID_enum_underlying_type, parser_stack($5));
           }
         }
           braced_enumerator_list_opt
           gcc_type_attribute_opt
         {
-          if(parser_stack($6).is_not_nil())
+          if(parser_stack($7).is_not_nil())
           {
-            parser_stack($1).operands().swap(parser_stack($6).operands());
+            parser_stack($1).operands().swap(parser_stack($7).operands());
           }
           else
           {
             parser_stack($1).id(ID_c_enum_tag);
           }
 
-          $$=merge($1, merge($2, $7)); // throw in the gcc attributes
+          $$=merge($1, merge($2, $8)); // throw in the gcc attributes
         }
         ;
 
@@ -1992,6 +1999,17 @@ enum_underlying_type_opt:
           parser_stack($$).make_nil();
         }
         | ':' enum_underlying_type
+        {
+          $$=$2;
+        }
+
+enum_tag_underlying_type_opt:
+        /* empty */
+        {
+          init($$);
+          parser_stack($$).make_nil();
+        }
+        | TOK_ENUM_TYPE_COLON enum_underlying_type
         {
           $$=$2;
         }
