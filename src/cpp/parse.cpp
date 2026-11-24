@@ -80,6 +80,12 @@ public:
            kind==kindt::CLASS_TEMPLATE;
   }
 
+  /// Whether the name denotes a variable, a function or an enumerator.
+  bool is_non_type() const
+  {
+    return kind == kindt::VARIABLE || kind == kindt::FUNCTION;
+  }
+
   bool is_template() const
   {
     return kind==kindt::FUNCTION_TEMPLATE ||
@@ -179,6 +185,49 @@ protected:
   new_scopet *old_scope;
 };
 
+/// Makes a new anonymous scope (of a block, a function body, or a statement
+/// with a condition) the current scope, and removes this scope, with the
+/// names declared in it, when destroyed.
+class block_scopet
+{
+public:
+  /// \param _scope_ptr: the current scope, which is set to the new scope
+  /// \param _parent: the scope in which names not declared in the new scope
+  ///   are looked up
+  block_scopet(new_scopet *&_scope_ptr, new_scopet &_parent)
+    : scope_ptr(_scope_ptr),
+      old_scope(_scope_ptr),
+      parent(_parent),
+      id(_parent.get_anon_id())
+  {
+    new_scopet &scope = parent.id_map[id];
+    scope.kind = new_scopet::kindt::BLOCK;
+    scope.id = id;
+    scope.parent = &parent;
+    scope_ptr = &scope;
+  }
+
+  explicit block_scopet(new_scopet *&_scope_ptr)
+    : block_scopet(_scope_ptr, *_scope_ptr)
+  {
+  }
+
+  block_scopet(const block_scopet &) = delete;
+  block_scopet &operator=(const block_scopet &) = delete;
+
+  ~block_scopet()
+  {
+    scope_ptr = old_scope;
+    parent.id_map.erase(id);
+  }
+
+protected:
+  new_scopet *&scope_ptr;
+  new_scopet *old_scope;
+  new_scopet &parent;
+  irep_idt id;
+};
+
 void new_scopet::print_rec(std::ostream &out, unsigned indent) const
 {
   for(id_mapt::const_iterator
@@ -223,6 +272,29 @@ protected:
   new_scopet &add_id(const irep_idt &, new_scopet::kindt);
   void make_sub_scope(const irept &name, new_scopet::kindt);
   void make_sub_scope(const irep_idt &, new_scopet::kindt);
+
+  /// The names that declarations introduce are recorded in the scopes, so that
+  /// the parser can tell whether a parenthesised name begins a cast (N5008
+  /// [expr.cast]): `(x) - y' is a difference if x is a variable, and a cast
+  /// of -y if x is a type.
+  /// \param id: name introduced in the current scope
+  /// \param kind: what \p id denotes
+  void add_declared_name(const irep_idt &id, new_scopet::kindt kind);
+  /// \copydoc add_declared_name(const irep_idt &, new_scopet::kindt)
+  void add_declared_name(const cpp_namet &name, new_scopet::kindt kind);
+  /// Record the names declared by the declarators of \p declaration.
+  void add_declared_names(const cpp_declarationt &declaration);
+  /// \return The innermost entry for \p id in the current scope and its
+  ///   parents, or nullptr if the parser has not recorded a declaration.
+  new_scopet *lookup_id(const irep_idt &id);
+  /// \return The scope of the class or namespace that qualifies \p name, as
+  ///   in `S::f', or the current scope if \p name is not qualified or the
+  ///   parser does not know the scope.
+  new_scopet &qualifying_scope(const cpp_namet &name);
+  /// \return True if the tokens from \p offset on are a (possibly qualified)
+  ///   name that the innermost recorded declaration declares as a variable,
+  ///   function or enumerator.
+  bool is_non_type_name(int offset);
 
   enum DeclKind { kDeclarator, kArgDeclarator, kCastDeclarator };
   enum TemplateDeclKind { tdk_unknown, tdk_decl, tdk_instantiation,
@@ -440,7 +512,10 @@ new_scopet &Parser::add_id(const irep_idt &id, new_scopet::kindt kind)
 {
   new_scopet &s=current_scope->id_map[id];
 
-  s.kind=kind;
+  // a variable or function hides a class declared with the same name in the
+  // same scope (N5008 [basic.scope.hiding]/2)
+  if(!s.is_non_type() || kind != new_scopet::kindt::TAG)
+    s.kind = kind;
   s.id=id;
   s.parent=current_scope;
 
@@ -457,6 +532,135 @@ void Parser::make_sub_scope(const irep_idt &id, new_scopet::kindt kind)
 {
   new_scopet &s=add_id(id, kind);
   current_scope=&s;
+}
+
+void Parser::add_declared_name(const irep_idt &id, new_scopet::kindt kind)
+{
+  if(id.empty())
+    return;
+
+  new_scopet &s = current_scope->id_map[id];
+
+  // N5008 [basic.scope.hiding]/2: a variable, function or enumerator hides a
+  // class or enumeration declared with the same name in the same scope.
+  if(
+    !s.is_non_type() ||
+    (kind != new_scopet::kindt::TAG && kind != new_scopet::kindt::TYPEDEF))
+  {
+    s.kind = kind;
+  }
+  s.id = id;
+  s.parent = current_scope;
+}
+
+void Parser::add_declared_name(const cpp_namet &name, new_scopet::kindt kind)
+{
+  if(name.get_sub().size() == 1 && name.get_sub().front().id() == ID_name)
+    add_declared_name(name.get_sub().front().get(ID_identifier), kind);
+}
+
+void Parser::add_declared_names(const cpp_declarationt &declaration)
+{
+  // a friend declaration does not make the name visible in the class
+  if(declaration.member_spec().is_friend())
+    return;
+
+  for(const auto &declarator : declaration.declarators())
+  {
+    new_scopet::kindt kind;
+    if(declaration.is_typedef())
+      kind = new_scopet::kindt::TYPEDEF;
+    else if(declarator.type().id() == ID_function_type)
+      kind = new_scopet::kindt::FUNCTION;
+    else
+      kind = new_scopet::kindt::VARIABLE;
+
+    add_declared_name(declarator.name(), kind);
+  }
+}
+
+new_scopet *Parser::lookup_id(const irep_idt &id)
+{
+  for(new_scopet *scope = current_scope; scope != nullptr;
+      scope = scope->parent)
+  {
+    const auto entry = scope->id_map.find(id);
+    if(entry != scope->id_map.end())
+      return &entry->second;
+  }
+
+  return nullptr;
+}
+
+new_scopet &Parser::qualifying_scope(const cpp_namet &name)
+{
+  new_scopet *scope = nullptr;
+  const irept::subt &components = name.get_sub();
+
+  for(std::size_t i = 0; i < components.size(); ++i)
+  {
+    if(components[i].id() != ID_name)
+      continue;
+
+    // a qualifier is followed by `::', possibly after template arguments
+    std::size_t next = i + 1;
+    if(next < components.size() && components[next].id() == ID_template_args)
+      ++next;
+    if(next >= components.size() || components[next].id() != "::")
+      break;
+
+    const irep_idt &id = components[i].get(ID_identifier);
+    if(scope == nullptr)
+      scope = lookup_id(id);
+    else
+    {
+      const auto entry = scope->id_map.find(id);
+      scope = entry == scope->id_map.end() ? nullptr : &entry->second;
+    }
+
+    if(scope == nullptr)
+      return *current_scope;
+  }
+
+  return scope == nullptr ? *current_scope : *scope;
+}
+
+bool Parser::is_non_type_name(int offset)
+{
+  new_scopet *scope = nullptr;
+  if(lex.LookAhead(offset) == TOK_SCOPE)
+  {
+    scope = &root_scope;
+    ++offset;
+  }
+
+  for(;; offset += 2)
+  {
+    cpp_tokent tk;
+    if(!is_identifier(lex.LookAhead(offset, tk)))
+      return false;
+
+    const irep_idt &id = tk.data.get(ID_C_base_name);
+    new_scopet *entry = nullptr;
+    if(scope == nullptr)
+      entry = lookup_id(id);
+    else
+    {
+      // qualified lookup: the members of the namespace or class
+      const auto it = scope->id_map.find(id);
+      if(it != scope->id_map.end())
+        entry = &it->second;
+    }
+
+    if(entry == nullptr)
+      return false;
+    else if(lex.LookAhead(offset + 1) != TOK_SCOPE)
+      return entry->is_non_type();
+
+    // N5008 [basic.lookup.qual.general]/1: the name before `::' denotes a
+    // namespace or class
+    scope = entry;
+  }
 }
 
 bool Parser::rString(cpp_tokent &tk)
@@ -628,6 +832,8 @@ bool Parser::rTypedef(cpp_declarationt &declaration)
   if(!rDeclarators(declaration.declarators(), true))
     return false;
 
+  add_declared_names(declaration);
+
   return true;
 }
 
@@ -678,6 +884,8 @@ bool Parser::rTypedefUsing(cpp_declarationt &declaration)
 
   if(lex.get_token(tk)!=';')
     return false;
+
+  add_declared_name(name.name(), new_scopet::kindt::TYPEDEF);
 
 #ifdef DEBUG
   std::cout << std::string(__indent, ' ') << "Parser::rTypedefUsing 3\n";
@@ -863,19 +1071,24 @@ bool Parser::rNamespaceSpec(cpp_namespace_spect &namespace_spec)
   if(!optAttribute(discard))
     return false;
 
-  switch(lex.LookAhead(0))
+  if(lex.LookAhead(0) == '=') // namespace alias
   {
-  case '{':
-    return rLinkageBody(namespace_spec.items());
-
-  case '=': // namespace alias
     lex.get_token(tk2); // eat =
     return rName(namespace_spec.alias());
-
-  default:
-    namespace_spec.items().push_back(cpp_itemt());
-    return rDefinition(namespace_spec.items().back());
   }
+
+  // The members of an inline or unnamed namespace can be used as members of
+  // the enclosing namespace (N5008 [namespace.def.general]/5,
+  // [namespace.unnamed]/1).
+  save_scopet saved_scope(current_scope);
+  if(!is_inline && !name.empty())
+    make_sub_scope(name, new_scopet::kindt::NAMESPACE);
+
+  if(lex.LookAhead(0) == '{')
+    return rLinkageBody(namespace_spec.items());
+
+  namespace_spec.items().push_back(cpp_itemt());
+  return rDefinition(namespace_spec.items().back());
 }
 
 /*
@@ -908,6 +1121,13 @@ bool Parser::rUsing(cpp_usingt &cpp_using)
 
   if(lex.get_token(tk)!=';')
     return false;
+
+  // A using-declaration introduces a name that may or may not denote a type.
+  if(!cpp_using.get_namespace())
+  {
+    add_declared_name(
+      cpp_using.name().get_base_name(), new_scopet::kindt::NONE);
+  }
 
   return true;
 }
@@ -1559,6 +1779,8 @@ bool Parser::rSimpleDeclaration(cpp_declarationt &declaration)
 
   declaration.declarators().push_back(declarator);
 
+  add_declared_names(declaration);
+
   return true;
 }
 
@@ -1649,6 +1871,8 @@ bool Parser::rIntegralDeclaration(
       declaration.declarators().front().type().add_subtype().make_nil();
     }
 
+    add_declared_names(declaration);
+
 #ifdef DEBUG
     std::cout << std::string(__indent, ' ')
               << "Parser::rIntegralDeclaration 7\n";
@@ -1703,6 +1927,8 @@ bool Parser::rConstDeclaration(cpp_declarationt &declaration)
   cpp_tokent tk;
   lex.get_token(tk);
 
+  add_declared_names(declaration);
+
   return true;
 }
 
@@ -1744,6 +1970,7 @@ bool Parser::rOtherDeclaration(
 
   bool is_constructor = isConstructorDecl();
   bool is_operator = false;
+  bool declares_names = false;
 
   if(is_constructor)
   {
@@ -1850,11 +2077,17 @@ bool Parser::rOtherDeclaration(
 
     if(!rDeclarators(declaration.declarators(), false))
       return false;
+
+    declares_names = true;
   }
 
   declaration.type().swap(type_name);
   declaration.storage_spec().swap(storage_spec);
   declaration.member_spec().swap(member_spec);
+
+  // not the names of constructors, destructors and conversion functions
+  if(declares_names)
+    add_declared_names(declaration);
 
 #ifdef DEBUG
   std::cout << std::string(__indent, ' ') << "Parser::rOtherDeclaration 10\n";
@@ -4422,6 +4655,23 @@ bool Parser::rEnumSpec(typet &spec)
   if(lex.get_token(tk)!='}')
     return false;
 
+  if(spec.find(ID_tag).is_not_nil())
+  {
+    add_declared_name(
+      static_cast<const cpp_namet &>(spec.find(ID_tag)),
+      new_scopet::kindt::TAG);
+  }
+
+  // the enumerators of an unscoped enumeration are declared in the scope
+  // that contains the enum-specifier (N5008 [dcl.enum]/11)
+  if(!spec.get_bool(ID_C_class))
+  {
+    for(const auto &enumerator : spec.find(ID_body).get_sub())
+    {
+      add_declared_name(enumerator.get(ID_name), new_scopet::kindt::VARIABLE);
+    }
+  }
+
 #ifdef DEBUG
   std::cout << std::string(__indent, ' ') << "Parser::rEnumSpec 4\n";
 #endif
@@ -5472,12 +5722,23 @@ bool Parser::rCastExpr(exprt &exp)
 
   if(lex.LookAhead(0)!='(')
     return rUnaryExpr(exp);
+  else if(is_non_type_name(1))
+  {
+    // N5008 [expr.cast]: a type-id cannot begin with the name of a variable,
+    // function or enumerator, so `(x) - y', `(x) * y', `(x) & y' and
+    // `(f) (y)' are not casts: x and f are operands of the binary operator or
+    // the function call that follows.
+    return rUnaryExpr(exp);
+  }
   else
   {
     // There is an ambiguity in the C++ grammar as follows:
     // (TYPENAME) + expr   (typecast of unary plus)  vs.
     // (expr) + expr       (sum of two expressions)
     // Same issue with the operators & and - and *
+    // Names that the parser knows to be variables or functions are handled
+    // above; for others, cpp_typecheckt::explicit_typecast_ambiguity rewrites
+    // the cast if the name turns out not to be a type.
 
     cpp_tokent tk1, tk2;
     typet tname;
@@ -7260,6 +7521,20 @@ bool Parser::rFunctionBody(cpp_declaratort &declarator)
     const cpp_namet &cpp_name=declarator.name();
     current_function=cpp_name.get_base_name();
 
+    // The parameters are declared in the scope of the function body, in
+    // which the members of the class are visible also if the function is
+    // defined outside the class.
+    block_scopet function_scope{current_scope, qualifying_scope(cpp_name)};
+    if(declarator.type().id() == ID_function_type)
+    {
+      for(const auto &parameter :
+          declarator.type().find(ID_parameters).get_sub())
+      {
+        if(parameter.id() == ID_cpp_declaration)
+          add_declared_names(to_cpp_declaration(parameter));
+      }
+    }
+
     if(auto body = rCompoundStatement())
       declarator.value() = std::move(*body);
     else
@@ -7289,6 +7564,8 @@ std::optional<codet> Parser::rCompoundStatement()
 
   if(lex.get_token(ob)!='{')
     return {};
+
+  block_scopet block_scope{current_scope};
 
 #ifdef DEBUG
   std::cout << std::string(__indent, ' ') << "Parser::rCompoundStatement 2\n";
@@ -7601,6 +7878,9 @@ std::optional<codet> Parser::rIfStatement()
   if(lex.get_token(tk2)!='(')
     return {};
 
+  // names declared in the condition or init-statement
+  block_scopet condition_scope{current_scope};
+
   exprt exp;
   if(!rCondition(exp))
     return {};
@@ -7648,6 +7928,9 @@ std::optional<codet> Parser::rSwitchStatement()
   if(lex.get_token(tk2)!='(')
     return {};
 
+  // names declared in the condition or init-statement
+  block_scopet condition_scope{current_scope};
+
   exprt exp;
   if(!rCondition(exp))
     return {};
@@ -7678,6 +7961,9 @@ std::optional<codet> Parser::rWhileStatement()
 
   if(lex.get_token(tk2)!='(')
     return {};
+
+  // names declared in the condition or init-statement
+  block_scopet condition_scope{current_scope};
 
   exprt exp;
   if(!rCondition(exp))
@@ -7746,6 +8032,9 @@ std::optional<codet> Parser::rForStatement()
 
   if(lex.get_token(tk2)!='(')
     return {};
+
+  // names declared in the condition or init-statement
+  block_scopet condition_scope{current_scope};
 
   auto exp1 = rExprStatement();
 
@@ -8336,6 +8625,8 @@ std::optional<codet> Parser::rIntegralDeclStatement(
     if(lex.get_token(tk)!=';')
       return {};
 
+    add_declared_names(declaration);
+
     code_frontend_declt statement(
       static_cast<symbol_exprt &>(static_cast<exprt &>(declaration)));
     set_location(statement, tk);
@@ -8387,6 +8678,8 @@ Parser::rOtherDeclStatement(cpp_storage_spect &storage_spec, typet &cv_q)
 
   if(lex.get_token(tk)!=';')
     return {};
+
+  add_declared_names(declaration);
 
   code_frontend_declt statement(
     static_cast<symbol_exprt &>(static_cast<exprt &>(declaration)));
