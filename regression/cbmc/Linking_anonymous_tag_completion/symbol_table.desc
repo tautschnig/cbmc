@@ -1,0 +1,15 @@
+CORE
+main_struct.c
+module_struct.c --show-symbol-table
+^EXIT=0$
+^SIGNAL=0$
+^Symbol\.+: tag-H$
+^Symbol\.+: tag-#anon#UN\[\*\{SYMS#0=\{ST\[S32'x'\]\}\}'s'\|S32'i'\]$
+--
+^Symbol\.+: ST\[
+^Symbol\.+: tag-#anon#UN\[\*\{SYMS#0=\{ST\?\}\}
+--
+As test.desc, without the anonymous struct: linking used to rename struct H of
+module_struct.c (to a name starting with "ST["), so that there were two struct
+H types and two anonymous unions. There must be one struct H, and only the
+anonymous union of main_struct.c.

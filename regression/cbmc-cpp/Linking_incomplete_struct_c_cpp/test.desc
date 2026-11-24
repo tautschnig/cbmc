@@ -1,0 +1,16 @@
+CORE
+main.cpp
+module.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+error: unexpected difference between type symbols
+^Invariant check failed
+--
+Both translation units declare struct S without a body, which the C and the
+C++ front-end represent differently. Linking renames one of the two types. Were
+they taken to be the same type, merging them would fail with "unexpected
+difference between type symbols" (as for glibc's struct _IO_marker when
+linking binutils' libgprofng.so from C and C++ objects).
