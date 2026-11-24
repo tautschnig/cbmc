@@ -221,6 +221,49 @@ protected:
   }
 };
 
+/// Replace each statement expression in \p expr whose block consists of just
+/// an expression statement, possibly preceded by static assertions and empty
+/// statements, by that expression. GCC and Clang evaluate
+/// `__builtin_constant_p(({ _Static_assert(...); e; }))` like
+/// `__builtin_constant_p(e)`; GCC yields 0 when the block contains any other
+/// statement, including declarations. Declarations that type checking turned
+/// into empty statements (those of types, functions and static objects) are
+/// treated as such, as Clang does.
+/// \param [in,out] expr: type-checked expression to rewrite
+static void replace_trivial_statement_expressions(exprt &expr)
+{
+  for(auto &op : expr.operands())
+    replace_trivial_statement_expressions(op);
+
+  if(
+    expr.id() != ID_side_effect ||
+    to_side_effect_expr(expr).get_statement() != ID_statement_expression)
+  {
+    return;
+  }
+
+  const codet &block =
+    to_side_effect_expr_statement_expression(expr).statement();
+  if(block.get_statement() != ID_block)
+    return;
+
+  const auto &statements = to_code_block(block).statements();
+  if(statements.empty() || statements.back().get_statement() != ID_expression)
+    return;
+
+  for(auto it = statements.begin(); std::next(it) != statements.end(); ++it)
+  {
+    if(
+      it->get_statement() != ID_skip && it->get_statement() != ID_static_assert)
+    {
+      return;
+    }
+  }
+
+  exprt value = to_code_expression(statements.back()).expression();
+  expr.swap(value);
+}
+
 void c_typecheck_baset::typecheck_expr(exprt &expr)
 {
   if(expr.id()==ID_already_typechecked)
@@ -3938,15 +3981,19 @@ exprt c_typecheck_baset::do_special_functions(
       throw 0;
     }
 
+    exprt argument = expr.arguments().front();
+    if(has_subexpr(argument, ID_side_effect))
+      replace_trivial_statement_expressions(argument);
+
     bool is_constant = false;
     if(config.ansi_c.mode == configt::ansi_ct::flavourt::CLANG)
     {
-      is_constant = clang_is_constant_foldedt(*this)(expr.arguments().front());
+      is_constant = clang_is_constant_foldedt(*this)(argument);
     }
     else
     {
       // try to produce constant
-      exprt tmp1 = expr.arguments().front();
+      exprt tmp1 = argument;
       simplify(tmp1, *this);
 
       // Need to do some special treatment for string literals,
