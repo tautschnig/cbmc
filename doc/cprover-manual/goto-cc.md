@@ -129,6 +129,14 @@ The default linker may need to be replaced by `goto-ld` or
 `goto-link.exe` in the build script, which can be achieved in much the
 same way as replacing the compiler.
 
+As with the GNU linker, an input file or a library found via `-l` that is
+a linker script rather than an object file or archive (for example,
+glibc's `libc.so` and `libm.a`) stands for the files that the script's
+`INPUT` and `GROUP` commands name; goto-cc links the goto programs of
+those. A relative file name in such a script is searched for in the
+directory of the script, then in the current directory, then in the
+library search path (`-L`).
+
 ## Architectural Settings
 
 The behavior of a C/C++ program depends on a number of parameters that

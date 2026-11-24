@@ -36,6 +36,8 @@ Date: June 2006
 #include <linking/linking.h>
 #include <linking/static_lifetime_init.h>
 
+#include "linker_script_inputs.h"
+
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -120,8 +122,18 @@ enum class file_typet
   NORMAL_ARCHIVE,
   THIN_ARCHIVE,
   GOTO_BINARY,
-  ELF_OBJECT
+  ELF_OBJECT,
+  LINKER_SCRIPT
 };
+
+/// Determine whether \p file_name is a GNU ld linker script that names input
+/// files, as glibc's `libc.so` and `libm.a` do. The GNU linker reads any input
+/// file whose format it does not recognise as a linker script.
+static bool is_linker_script(const std::string &file_name)
+{
+  std::ifstream in(file_name, std::ios::binary);
+  return in && parse_linker_script_inputs(in).has_value();
+}
 
 static file_typet detect_file_type(
   const std::string &file_name,
@@ -150,7 +162,8 @@ static file_typet detect_file_type(
   if((ext == "a" || ext == "o") && strncmp(hdr, "!<thin>", 8) == 0)
     return file_typet::THIN_ARCHIVE;
 
-  if(ext == "a")
+  // a file named lib<name>.a may also be a linker script
+  if(ext == "a" && strncmp(hdr, "!<arch>", 8) == 0)
     return file_typet::NORMAL_ARCHIVE;
 
   if(is_goto_binary(file_name, message_handler))
@@ -158,6 +171,9 @@ static file_typet detect_file_type(
 
   if(hdr[0] == 0x7f && memcmp(hdr + 1, "ELF", 3) == 0)
     return file_typet::ELF_OBJECT;
+
+  if(is_linker_script(file_name))
+    return file_typet::LINKER_SCRIPT;
 
   return file_typet::UNKNOWN;
 }
@@ -198,6 +214,9 @@ bool compilet::add_input_file(const std::string &file_name)
   case file_typet::GOTO_BINARY:
     object_files.push_back(file_name);
     return false;
+
+  case file_typet::LINKER_SCRIPT:
+    return add_files_from_linker_script(file_name);
   }
 
   UNREACHABLE;
@@ -296,6 +315,104 @@ bool compilet::add_files_from_archive(
   return false;
 }
 
+/// Adds the input files that the linker script \p file_name names in its
+/// `INPUT` and `GROUP` commands, which GNU ld links as though they were
+/// named on the command line. As with GNU ld, a relative file name is
+/// searched for in the directory of the linker script, then in the current
+/// directory, then in the library search paths; `-l<name>` is searched for
+/// as the `-l` option is. A sysroot prefix (`=` or `$SYSROOT`) is ignored.
+/// \return false on success, true on error.
+bool compilet::add_files_from_linker_script(const std::string &file_name)
+{
+  std::error_code error_code;
+  std::string canonical_name =
+    std::filesystem::weakly_canonical(file_name, error_code).string();
+  if(error_code)
+    canonical_name = file_name;
+  if(!linker_scripts_being_read.insert(canonical_name).second)
+  {
+    log.warning() << "linker script '" << file_name
+                  << "' includes itself, ignoring" << messaget::eom;
+    return warning_is_fatal;
+  }
+
+  std::ifstream in(file_name, std::ios::binary);
+  const auto inputs = parse_linker_script_inputs(in);
+  if(!inputs.has_value())
+  {
+    // the file changed since detect_file_type read it
+    log.debug() << "unknown file type in '" << file_name << "'"
+                << messaget::eom;
+    linker_scripts_being_read.erase(canonical_name);
+    return false;
+  }
+
+  log.debug() << "Reading input files named in linker script '" << file_name
+              << "'" << messaget::eom;
+
+  const std::filesystem::path script_directory =
+    std::filesystem::path{file_name}.parent_path();
+
+  bool error = false;
+
+  for(const auto &input : *inputs)
+  {
+    if(input.is_library)
+    {
+      if(!find_library(input.name))
+      {
+        log.debug() << "Library not found: " << input.name
+                    << " (named in linker script '" << file_name
+                    << "', ignoring)" << messaget::eom;
+      }
+      continue;
+    }
+
+    std::string name = input.name;
+    if(name.compare(0, 1, "=") == 0)
+      name.erase(0, 1);
+    else if(name.compare(0, 8, "$SYSROOT") == 0)
+      name.erase(0, 8);
+
+    std::list<std::filesystem::path> candidates;
+    if(std::filesystem::path{name}.is_absolute())
+      candidates.push_back(name);
+    else
+    {
+      candidates.push_back(script_directory / name);
+      candidates.push_back(name);
+      for(const auto &library_path : library_paths)
+        candidates.push_back(std::filesystem::path{library_path} / name);
+    }
+
+    bool found = false;
+    for(const auto &candidate : candidates)
+    {
+      if(std::filesystem::is_regular_file(candidate, error_code))
+      {
+        found = true;
+        error = add_input_file(candidate.string());
+        break;
+      }
+    }
+
+    if(error)
+      break;
+
+    if(!found)
+    {
+      // the native linker will complain if this doesn't exist
+      log.debug() << "File not found: " << input.name
+                  << " (named in linker script '" << file_name << "', ignoring)"
+                  << messaget::eom;
+    }
+  }
+
+  linker_scripts_being_read.erase(canonical_name);
+
+  return error;
+}
+
 /// tries to find a library object file that matches the given library name.
 /// \par parameters: library name
 /// \return true if found, false otherwise
@@ -321,6 +438,7 @@ bool compilet::find_library(const std::string &name)
       switch(detect_file_type(library_file_name, log.get_message_handler()))
       {
       case file_typet::GOTO_BINARY:
+      case file_typet::LINKER_SCRIPT:
         return !add_input_file(library_file_name);
 
       case file_typet::ELF_OBJECT:
