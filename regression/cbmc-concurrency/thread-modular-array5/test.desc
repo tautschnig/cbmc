@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=10$
+^SIGNAL=0$
+^\[consumer\.assertion\.1\] line 50 assertion queue\.element\[j\] == stored\[j\]: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[.*candidate.*\] .*: FAILURE$
+--
+As thread-modular-array4, but the copy is off by one: the elements are not
+equal, and the consumer's check fails.

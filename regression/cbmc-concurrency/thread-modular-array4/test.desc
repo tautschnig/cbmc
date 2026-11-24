@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[consumer\.candidate\.\d+\] line \d+ candidate invariant: every element of queue\.element == the element of stored at its index: SUCCESS$
+^\[consumer\.assertion\.1\] line 50 assertion queue\.element\[j\] == stored\[j\]: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+Two arrays of one type that a mutex protects, an array field of a struct
+variable and an array variable: the candidate "every element of
+queue.element == the element of stored at its index" (Houdini's) holds at
+the mutex's witness index where the mutex is acquired and released, and
+in the producer's loop (at --unwind 2, a loop contract), which holds the
+mutex; the consumer, which writes neither array, assumes it where it
+reads them.
