@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: m protects items$
+^\[consumer\.candidate\.\d+\] line \d+ candidate invariant: every element of items < 4: SUCCESS$
+^\[consumer\.assertion\.1\] line 51 assertion value < 4: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+The elements of an array that a mutex protects: the producer pushes values
+below 4, and the consumer, which never writes the array, relies on the
+candidate invariant "every element of items < 4" (Houdini's) where it
+reads an element under the mutex. The candidate holds at an arbitrary
+index (a thread-local witness) where the mutex is acquired and released,
+and where main starts the threads.

@@ -23,6 +23,7 @@ Author: Kiro
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
 #include <util/prefix.h>
+#include <util/replace_symbol.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
@@ -335,6 +336,57 @@ private:
     const source_locationt &location,
     goto_programt &dest,
     bool once_started = false);
+
+  /// Candidates of the elements of the integer arrays that a mutex
+  /// protects (by mutex): "every element of a is <= c" (<, >=, >), for
+  /// the constants of the values that the program writes into a (and its
+  /// initial value). They hold at a thread-local witness index, which each
+  /// havoc of a chooses (arbitrarily) and assumes them at, and which each
+  /// release of the mutex asserts them at: so they hold at every index
+  /// while the mutex is free. pthread_create asserts them at an arbitrary
+  /// index. The reads of a under the mutex, in the functions of threads
+  /// that never write a, assume them at the element read.
+  struct element_candidatet
+  {
+    std::string text;
+    symbol_exprt on;
+    irep_idt array;
+    /// Over element_placeholder(array).
+    exprt condition;
+  };
+  std::map<irep_idt, std::vector<element_candidatet>> element_candidates;
+  symbol_exprt element_placeholder(const irep_idt &array) const;
+  symbol_exprt element_witness(const irep_idt &array);
+  /// The condition of \p candidate for \p element.
+  exprt element_condition(
+    const element_candidatet &candidate,
+    const exprt &element) const;
+  /// Whether \p index is within the array \p array.
+  exprt within_array(const irep_idt &array, const exprt &index) const;
+  /// Whether \p instruction writes \p array (directly, through a pointer
+  /// that may point to it, or by a call of a function without a body
+  /// that gets such a pointer).
+  bool writes_array(
+    const goto_programt::instructiont &instruction,
+    const irep_idt &array) const;
+  void add_element_candidates(
+    const irep_idt &mutex,
+    const std::vector<irep_idt> &variables);
+  /// Asserts the element candidates of \p mutex at \p index (at the
+  /// witnesses if nil).
+  void assert_element_candidates(
+    const irep_idt &mutex,
+    const exprt &index,
+    bool once_started,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// The functions whose reads of each array assume its element
+  /// candidates: those of the threads that never write the array (and
+  /// call no function through a pointer), which main does not call.
+  std::map<irep_idt, std::set<irep_idt>> element_readers;
+  void find_element_readers();
+  void
+  instantiate_element_reads(const irep_idt &function_id, goto_programt &body);
 
   bool is_global(const irep_idt &id) const;
   void collect_reads(const exprt &expr, std::vector<accesst> &dest) const;
@@ -1311,7 +1363,10 @@ void thread_modulart::hook_locks(
       before.add(goto_programt::make_dead(owner.symbol_expr(), location));
     }
     if(mutex_id.has_value())
+    {
       assert_candidates(*mutex_id, location, before, true);
+      assert_element_candidates(*mutex_id, nil_exprt{}, true, location, before);
+    }
     // (of a mutex field of an object that threads reach through pointers)
     else if(
       operation == lock_operationt::RELEASE ||
@@ -1732,6 +1787,21 @@ void thread_modulart::fork_threads(
     // may have changed the objects without holding their mutexes before)
     for(const auto &entry : candidates)
       assert_candidates(entry.first, location, prologue);
+    // (and those of the arrays' elements, at an arbitrary index)
+    for(const auto &entry : element_candidates)
+    {
+      const symbolt &index = get_fresh_aux_symbol(
+        c_index_type(),
+        id2string(function_id),
+        "element_index",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      prologue.add(goto_programt::make_decl(index.symbol_expr(), location));
+      assert_element_candidates(
+        entry.first, index.symbol_expr(), false, location, prologue);
+      prologue.add(goto_programt::make_dead(index.symbol_expr(), location));
+    }
     {
       const symbolt &holds = get_fresh_aux_symbol(
         c_bool_type(),
@@ -2896,8 +2966,12 @@ void thread_modulart::infer_invariants()
     goto_model.symbol_table.add(symbol);
   }
   for(const auto &entry : protects)
+  {
     add_candidates(entry.first, entry.second);
+    add_element_candidates(entry.first, entry.second);
+  }
   add_guarded_candidates();
+  find_element_readers();
 }
 
 /// The assertions of the candidates of \p mutex.
@@ -2939,6 +3013,489 @@ symbol_exprt thread_modulart::started_flag()
     goto_model.symbol_table.add(symbol);
   }
   return symbol_exprt{id, c_bool_type()};
+}
+
+/// \p location for ghost code, which the program's checks leave alone.
+static source_locationt ghost_location(source_locationt location)
+{
+  for(const char *check :
+      {"pointer-check",
+       "pointer-primitive-check",
+       "pointer-overflow-check",
+       "bounds-check",
+       "signed-overflow-check",
+       "unsigned-overflow-check",
+       "conversion-check",
+       "undefined-shift-check",
+       "div-by-zero-check"})
+  {
+    location.add_pragma("disable:" + std::string{check});
+  }
+  return location;
+}
+
+symbol_exprt thread_modulart::element_placeholder(const irep_idt &array) const
+{
+  return symbol_exprt{
+    CPROVER_PREFIX "thread_modular_element$" + id2string(array),
+    to_array_type(ns.lookup(array).type).element_type()};
+}
+
+symbol_exprt thread_modulart::element_witness(const irep_idt &array)
+{
+  const irep_idt id =
+    CPROVER_PREFIX "thread_modular_witness$global$" + id2string(array);
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, c_index_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_thread_local = true;
+    symbol.is_lvalue = true;
+    symbol.value = from_integer(0, c_index_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, c_index_type()};
+}
+
+exprt thread_modulart::element_condition(
+  const element_candidatet &candidate,
+  const exprt &element) const
+{
+  const symbol_exprt placeholder = element_placeholder(candidate.array);
+  replace_symbolt replace;
+  replace.insert(
+    placeholder, typecast_exprt::conditional_cast(element, placeholder.type()));
+  exprt result = candidate.condition;
+  replace(result);
+  return result;
+}
+
+exprt thread_modulart::within_array(const irep_idt &array, const exprt &index)
+  const
+{
+  const array_typet &type = to_array_type(ns.lookup(array).type);
+  const exprt i = typecast_exprt::conditional_cast(index, c_index_type());
+  return and_exprt{
+    binary_relation_exprt{i, ID_ge, from_integer(0, c_index_type())},
+    binary_relation_exprt{
+      i, ID_lt, typecast_exprt::conditional_cast(type.size(), c_index_type())}};
+}
+
+bool thread_modulart::writes_array(
+  const goto_programt::instructiont &instruction,
+  const irep_idt &array) const
+{
+  auto may_point = [&](const exprt &pointer)
+  {
+    const auto targets = pointer_targets(pointer);
+    return targets.count(array) != 0 || targets.count(unknown_target) != 0;
+  };
+  // (an lvalue: of the array, or under a pointer that may point to it)
+  auto writes = [&](const exprt &lvalue)
+  {
+    const exprt *e = &lvalue;
+    while(e->id() == ID_member || e->id() == ID_index || e->id() == ID_typecast)
+      e = &e->operands().front();
+    if(e->id() == ID_symbol)
+      return to_symbol_expr(*e).identifier() == array;
+    if(e->id() == ID_dereference)
+      return may_point(to_dereference_expr(*e).pointer());
+    return true;
+  };
+  if(instruction.is_assign())
+    return writes(instruction.assign_lhs());
+  if(instruction.is_function_call())
+  {
+    if(instruction.call_lhs().is_not_nil() && writes(instruction.call_lhs()))
+      return true;
+    const irep_idt callee = called_function(instruction);
+    const auto f = goto_model.goto_functions.function_map.find(callee);
+    if(
+      !callee.empty() && (f == goto_model.goto_functions.function_map.end() ||
+                          !f->second.body_available()))
+    {
+      // (a function without a body, such as memset: through its pointers)
+      for(const auto &argument : instruction.call_arguments())
+      {
+        if(argument.type().id() == ID_pointer && may_point(argument))
+          return true;
+      }
+    }
+    return false;
+  }
+  if(instruction.is_other())
+  {
+    const irep_idt &statement = instruction.get_other().get_statement();
+    if(
+      (statement == ID_array_set || statement == ID_array_copy ||
+       statement == ID_array_replace || statement == ID_havoc_object) &&
+      !instruction.get_other().operands().empty())
+    {
+      return may_point(instruction.get_other().op0());
+    }
+  }
+  return false;
+}
+
+void thread_modulart::add_element_candidates(
+  const irep_idt &mutex,
+  const std::vector<irep_idt> &variables)
+{
+  auto is_integer = [](const typet &type)
+  { return type.id() == ID_signedbv || type.id() == ID_unsignedbv; };
+  auto strip = [](const exprt &e) -> const exprt &
+  {
+    const exprt *p = &e;
+    while(p->id() == ID_typecast)
+      p = &to_typecast_expr(*p).op();
+    return *p;
+  };
+  for(const auto &key : variables)
+  {
+    const auto [id, field] = split_key(key);
+    const symbolt &symbol = ns.lookup(id);
+    if(
+      !field.empty() || symbol.type.id() != ID_array ||
+      !to_array_type(symbol.type).size().is_constant() ||
+      !is_integer(to_array_type(symbol.type).element_type()))
+    {
+      continue;
+    }
+    const typet &element_type = to_array_type(symbol.type).element_type();
+    // the values that the program writes into the array: constants, and
+    // the variables (and the arguments of the parameters) whose constants
+    // count (see constants_of)
+    std::set<mp_integer> constants;
+    std::set<irep_idt> sources;
+    auto add_value = [&](const exprt &value)
+    {
+      const exprt &v = strip(value);
+      if(v.is_constant())
+      {
+        const auto c = numeric_cast<mp_integer>(to_constant_expr(v));
+        if(c.has_value())
+          constants.insert(*c);
+      }
+      else if(v.id() == ID_symbol)
+        sources.insert(to_symbol_expr(v).identifier());
+    };
+    if(symbol.value.is_nil())
+      constants.insert(0);
+    else if(
+      symbol.value.id() == ID_array_of &&
+      to_array_of_expr(symbol.value).what().is_constant())
+    {
+      add_value(to_array_of_expr(symbol.value).what());
+    }
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      if(!is_program_function(f.first))
+        continue;
+      for(const auto &instruction : f.second.body.instructions)
+      {
+        if(instruction.is_assign() && writes_array(instruction, id))
+          add_value(instruction.assign_rhs());
+      }
+    }
+    // (a parameter: the arguments of its function's calls)
+    std::set<irep_idt> parameters;
+    for(const auto &source : sources)
+    {
+      const symbolt *s = goto_model.symbol_table.lookup(source);
+      if(s != nullptr && s->is_parameter)
+        parameters.insert(source);
+    }
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      if(!is_program_function(f.first) || parameters.empty())
+        continue;
+      for(const auto &instruction : f.second.body.instructions)
+      {
+        const irep_idt callee = called_function(instruction);
+        const auto g = goto_model.goto_functions.function_map.find(callee);
+        if(callee.empty() || g == goto_model.goto_functions.function_map.end())
+          continue;
+        const auto &ids = g->second.parameter_identifiers;
+        const auto &arguments = instruction.call_arguments();
+        for(std::size_t k = 0; k < ids.size() && k < arguments.size(); ++k)
+        {
+          if(parameters.count(ids[k]) != 0)
+            add_value(arguments[k]);
+        }
+      }
+    }
+    if(!sources.empty())
+    {
+      const auto from_sources = constants_of(
+        goto_model.goto_functions,
+        [&sources](const exprt &e)
+        {
+          return e.id() == ID_symbol &&
+                 sources.count(to_symbol_expr(e).identifier()) != 0;
+        },
+        ns);
+      constants.insert(from_sources.begin(), from_sources.end());
+    }
+    auto &dest = element_candidates[mutex];
+    const symbol_exprt element = element_placeholder(id);
+    const std::string name = id2string(symbol.base_name);
+    std::size_t added = 0;
+    for(const auto &c : constants)
+    {
+      // (a constant of the element type)
+      const exprt value = from_integer(c, element_type);
+      const auto back = numeric_cast<mp_integer>(to_constant_expr(value));
+      if(!back.has_value() || *back != c || ++added > 6)
+        continue;
+      for(const irep_idt &relation : {ID_le, ID_lt, ID_ge, ID_gt})
+      {
+        // (trivial, or false)
+        if(
+          element_type.id() == ID_unsignedbv && c == 0 &&
+          (relation == ID_ge || relation == ID_lt))
+        {
+          continue;
+        }
+        const std::string text = "every element of " + name +
+                                 (relation == ID_le   ? " <= "
+                                  : relation == ID_lt ? " < "
+                                  : relation == ID_ge ? " >= "
+                                                      : " > ") +
+                                 integer2string(c);
+        dest.push_back(
+          {text,
+           candidate_symbol(mutex, text),
+           id,
+           binary_relation_exprt{element, relation, value}});
+      }
+    }
+  }
+}
+
+void thread_modulart::assert_element_candidates(
+  const irep_idt &mutex,
+  const exprt &index,
+  bool once_started,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  const auto found = element_candidates.find(mutex);
+  if(found == element_candidates.end())
+    return;
+  for(const auto &candidate : found->second)
+  {
+    exprt i = index;
+    if(i.is_nil())
+    {
+      symbol_exprt k = element_witness(candidate.array);
+      k.add_source_location() = location;
+      i = k;
+    }
+    symbol_exprt array = ns.lookup(candidate.array).symbol_expr();
+    array.add_source_location() = location;
+    source_locationt property = ghost_location(location);
+    property.set_property_class("candidate");
+    property.set_comment("candidate invariant: " + candidate.text);
+    exprt::operandst disjuncts{
+      not_exprt{candidate.on},
+      not_exprt{within_array(candidate.array, i)},
+      element_condition(
+        candidate,
+        index_exprt{
+          array, typecast_exprt::conditional_cast(i, c_index_type())})};
+    if(once_started)
+    {
+      disjuncts.push_back(
+        not_exprt{typecast_exprt{started_flag(), bool_typet{}}});
+    }
+    dest.add(goto_programt::make_assertion(disjunction(disjuncts), property));
+  }
+}
+
+void thread_modulart::find_element_readers()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  if(element_candidates.empty() || functions.count("main") == 0)
+    return;
+  // the functions that a function reaches by direct calls, and whether
+  // they call through pointers
+  auto reach = [&](const irep_idt &root, bool &indirect)
+  {
+    std::set<irep_idt> seen{root};
+    std::vector<irep_idt> work{root};
+    while(!work.empty())
+    {
+      const irep_idt f = work.back();
+      work.pop_back();
+      const auto found = functions.find(f);
+      if(found == functions.end() || !found->second.body_available())
+        continue;
+      for(const auto &instruction : found->second.body.instructions)
+      {
+        if(!instruction.is_function_call())
+          continue;
+        const irep_idt callee = called_function(instruction);
+        if(callee.empty())
+          indirect = true;
+        else if(seen.insert(callee).second)
+          work.push_back(callee);
+      }
+    }
+    return seen;
+  };
+  bool main_indirect = false;
+  const std::set<irep_idt> of_main = reach("main", main_indirect);
+  std::map<irep_idt, std::set<irep_idt>> of_start;
+  std::map<irep_idt, bool> indirect;
+  for(const auto &start : starts)
+  {
+    bool i = false;
+    of_start[start] = reach(start, i);
+    indirect[start] = i;
+  }
+  std::set<irep_idt> arrays;
+  for(const auto &entry : element_candidates)
+  {
+    for(const auto &candidate : entry.second)
+      arrays.insert(candidate.array);
+  }
+  for(const auto &array : arrays)
+  {
+    std::set<irep_idt> writing;
+    for(const auto &start : starts)
+    {
+      bool writes = indirect[start];
+      for(const auto &f : of_start[start])
+      {
+        const auto found = functions.find(f);
+        if(writes || found == functions.end())
+          continue;
+        for(const auto &instruction : found->second.body.instructions)
+          writes = writes || writes_array(instruction, array);
+      }
+      if(writes)
+        writing.insert(start);
+    }
+    auto &readers = element_readers[array];
+    for(const auto &start : starts)
+    {
+      if(writing.count(start) != 0)
+        continue;
+      for(const auto &f : of_start[start])
+      {
+        bool ok = of_main.count(f) == 0;
+        for(const auto &w : writing)
+          ok = ok && of_start[w].count(f) == 0;
+        if(ok)
+          readers.insert(f);
+      }
+    }
+  }
+}
+
+void thread_modulart::instantiate_element_reads(
+  const irep_idt &function_id,
+  goto_programt &body)
+{
+  if(element_candidates.empty())
+    return;
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    const auto held = held_at.find(it->location_number);
+    if(held == held_at.end())
+      continue;
+    // the reads of the arrays: (array, element, whether it is within)
+    std::vector<std::tuple<irep_idt, exprt, exprt>> reads;
+    auto visit = [&](const exprt &e)
+    {
+      if(e.id() == ID_index && to_index_expr(e).array().id() == ID_symbol)
+      {
+        const irep_idt &id =
+          to_symbol_expr(to_index_expr(e).array()).identifier();
+        const auto readers = element_readers.find(id);
+        if(
+          readers != element_readers.end() &&
+          readers->second.count(function_id) != 0)
+        {
+          reads.emplace_back(id, e, within_array(id, to_index_expr(e).index()));
+        }
+      }
+      else if(e.id() == ID_dereference)
+      {
+        const exprt &pointer = to_dereference_expr(e).pointer();
+        const auto targets = pointer_targets(pointer);
+        if(targets.size() != 1)
+          return;
+        const irep_idt &id = *targets.begin();
+        const auto readers = element_readers.find(id);
+        if(
+          readers == element_readers.end() ||
+          readers->second.count(function_id) == 0 ||
+          e.type() != to_array_type(ns.lookup(id).type).element_type())
+        {
+          return;
+        }
+        symbol_exprt array = ns.lookup(id).symbol_expr();
+        array.add_source_location() = it->source_location();
+        const auto size = pointer_offset_size(array.type(), ns);
+        if(!size.has_value())
+          return;
+        const pointer_offset_exprt offset{pointer, signed_size_type()};
+        reads.emplace_back(
+          id,
+          e,
+          and_exprt{
+            equal_exprt{
+              pointer_object_exprt{pointer, size_type()},
+              pointer_object_exprt{address_of_exprt{array}, size_type()}},
+            binary_relation_exprt{
+              offset, ID_ge, from_integer(0, signed_size_type())},
+            binary_relation_exprt{
+              offset, ID_lt, from_integer(*size, signed_size_type())}});
+      }
+    };
+    if(it->is_assign())
+      it->assign_rhs().visit_pre(visit);
+    else if(it->is_function_call())
+    {
+      for(const auto &argument : it->call_arguments())
+        argument.visit_pre(visit);
+    }
+    else if(it->is_set_return_value())
+      it->return_value().visit_pre(visit);
+    if(it->has_condition())
+      it->condition().visit_pre(visit);
+    if(reads.empty())
+      continue;
+    const source_locationt location = ghost_location(it->source_location());
+    goto_programt assumptions;
+    for(const auto &entry : element_candidates)
+    {
+      if(held->second.count(entry.first) == 0)
+        continue;
+      for(const auto &candidate : entry.second)
+      {
+        for(const auto &read : reads)
+        {
+          if(std::get<0>(read) != candidate.array)
+            continue;
+          assumptions.add(goto_programt::make_assumption(
+            disjunction(
+              {not_exprt{candidate.on},
+               not_exprt{std::get<2>(read)},
+               element_condition(candidate, std::get<1>(read))}),
+            location));
+        }
+      }
+    }
+    const std::size_t n = assumptions.instructions.size();
+    if(n == 0)
+      continue;
+    body.insert_before_swap(it, assumptions);
+    std::advance(it, n);
+  }
 }
 
 /// The loops of the program get, as clauses of their loop
@@ -3252,6 +3809,34 @@ void thread_modulart::declare_invariants()
     }
     havoc.body.add(goto_programt::make_assignment(
       variable, side_effect_expr_nondett{variable.type(), location}, location));
+    // (an array's element candidates: at an arbitrary index, the witness
+    // that the releases assert them at)
+    const auto elements = element_candidates.find(entry.second);
+    if(elements != element_candidates.end() && variable.id() == ID_symbol)
+    {
+      const irep_idt &array = to_symbol_expr(variable).identifier();
+      symbol_exprt k = element_witness(array);
+      k.add_source_location() = location;
+      bool chosen = false;
+      for(const auto &candidate : elements->second)
+      {
+        if(candidate.array != array)
+          continue;
+        if(!chosen)
+        {
+          havoc.body.add(goto_programt::make_assignment(
+            k, side_effect_expr_nondett{k.type(), location}, location));
+          havoc.body.add(
+            goto_programt::make_assumption(within_array(array, k), location));
+          chosen = true;
+        }
+        havoc.body.add(goto_programt::make_assumption(
+          or_exprt{
+            not_exprt{candidate.on},
+            element_condition(candidate, index_exprt{variable, k})},
+          location));
+      }
+    }
     for(std::size_t k = 0; k < old.size(); ++k)
     {
       const auto &candidate = candidates[k];
@@ -4532,6 +5117,7 @@ void thread_modulart::operator()(bool modular, bool infer)
       assert_monotonic(f.first, body);
     if(modular)
     {
+      instantiate_element_reads(f.first, body);
       own_allocations(body);
       check_accesses(f.first, body);
       heap.instantiate_reads(f.first, body);

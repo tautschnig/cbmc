@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[consumer\.candidate\.\d+\] line \d+ candidate invariant: every element of items < 5: SUCCESS$
+^\[consumer\.assertion\.1\] line 51 assertion value < 4: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[.*candidate.*\] .*: FAILURE$
+--
+As thread-modular-array1, but the producer pushes values below 5: the
+invariant of the elements is "every element of items < 5", and the
+consumer may pop a 4.
