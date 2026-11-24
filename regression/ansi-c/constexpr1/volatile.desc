@@ -1,0 +1,11 @@
+CORE
+volatile.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: invalid qualifiers for 'constexpr' object
+--
+^warning: ignoring
+--
+C23 6.7.2p5: no member of a constexpr object may be volatile-qualified.

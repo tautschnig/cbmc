@@ -34,6 +34,8 @@ void c_storage_spect::read(const typet &type)
     is_weak=true;
   else if(type.id() == ID_used)
     is_used = true;
+  else if(type.id() == ID_constexpr)
+    is_constexpr = true;
   else if(type.id()==ID_auto)
   {
     // ignore

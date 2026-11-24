@@ -1,0 +1,11 @@
+CORE
+extern.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: 'constexpr' used with 'extern'
+--
+^warning: ignoring
+--
+C23 6.7.2p2: constexpr may only appear with auto, register, or static.

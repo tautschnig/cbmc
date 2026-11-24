@@ -1,0 +1,14 @@
+CORE
+main.c
+other.c --c23
+^\[main\.assertion\.12\] line 53 assertion N == 5: FAILURE$
+^\*\* 1 of 18 failed
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[main\.assertion\.([1-9]|1[01])\] .*: FAILURE$
+--
+C23 constexpr objects: their values in static initializers, at block scope, and
+their internal linkage at file scope.

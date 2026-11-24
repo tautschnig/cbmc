@@ -1,0 +1,11 @@
+CORE
+pointer.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: 'constexpr' pointer initializer is not null
+--
+^warning: ignoring
+--
+C23 6.7.2p6: a constexpr pointer must be initialized with a null pointer.

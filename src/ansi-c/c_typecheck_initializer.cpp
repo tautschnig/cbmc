@@ -15,6 +15,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/config.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_initializer.h>
+#include <util/pointer_expr.h>
+#include <util/simplify_expr.h>
 #include <util/std_types.h>
 #include <util/string_constant.h>
 #include <util/symbol_table_base.h>
@@ -218,8 +220,196 @@ exprt c_typecheck_baset::do_initializer_rec(
   }
 
   exprt result=value;
+  if(in_constexpr_initializer)
+    check_constexpr_conversion(result, type);
   implicit_typecast(result, type);
   return result;
+}
+
+/// \return true iff \p type, or a part of it, is atomic, volatile-qualified or
+///   restrict-qualified
+static bool
+has_invalid_constexpr_qualifier(const typet &type, const namespacet &ns)
+{
+  if(
+    type.get_bool(ID_C_volatile) || type.get_bool(ID_C_atomic) ||
+    type.get_bool(ID_C_restricted))
+  {
+    return true;
+  }
+  else if(type.id() == ID_array)
+  {
+    return has_invalid_constexpr_qualifier(
+      to_array_type(type).element_type(), ns);
+  }
+  else if(type.id() == ID_struct_tag || type.id() == ID_union_tag)
+  {
+    const struct_union_typet &struct_union_type =
+      ns.follow_tag(to_struct_or_union_tag_type(type));
+    for(const auto &component : struct_union_type.components())
+    {
+      if(has_invalid_constexpr_qualifier(component.type(), ns))
+        return true;
+    }
+  }
+
+  return false;
+}
+
+/// \return true iff \p type is an array type of non-constant size, or is
+///   derived from one by pointer or array declarators
+static bool is_variably_modified(const typet &type)
+{
+  if(type.id() == ID_array)
+  {
+    const array_typet &array_type = to_array_type(type);
+    if(
+      array_type.size().is_not_nil() && !array_type.size().is_constant() &&
+      array_type.size().id() != ID_infinity)
+    {
+      return true;
+    }
+    return is_variably_modified(array_type.element_type());
+  }
+  else if(type.id() == ID_pointer)
+    return is_variably_modified(to_pointer_type(type).base_type());
+
+  return false;
+}
+
+void c_typecheck_baset::typecheck_constexpr_object(
+  symbolt &symbol,
+  exprt initializer)
+{
+  // C23 6.7.2p5
+  if(has_invalid_constexpr_qualifier(symbol.type, *this))
+  {
+    throw errort().with_location(symbol.location)
+      << "invalid qualifiers for 'constexpr' object";
+  }
+
+  if(is_variably_modified(symbol.type))
+  {
+    throw errort().with_location(symbol.location)
+      << "'constexpr' object has variably modified type";
+  }
+
+  typecheck_expr(initializer);
+
+  // Each scalar initializer value is checked as it is converted to the type
+  // of the object or subobject it initializes (C23 6.7.2p5, p6).
+  in_constexpr_initializer = true;
+  do_initializer(initializer, symbol.type, true);
+  in_constexpr_initializer = false;
+
+  // an array of unknown size is completed by the initializer
+  if(symbol.type != initializer.type())
+    symbol.type = initializer.type();
+
+  // the value must be a constant expression, which we fold
+  make_constant(initializer);
+
+  symbol.value = std::move(initializer);
+  constexpr_objects.insert(symbol.name);
+}
+
+/// \return true iff \p type is an integer type, including `bool`,
+///   enumerations and bit-fields
+static bool is_integer_type(const typet &type)
+{
+  return type.id() == ID_signedbv || type.id() == ID_unsignedbv ||
+         type.id() == ID_c_bool || type.id() == ID_bool ||
+         type.id() == ID_c_enum_tag || type.id() == ID_c_bit_field;
+}
+
+void c_typecheck_baset::check_constexpr_conversion(
+  const exprt &initializer,
+  const typet &type)
+{
+  const source_locationt source_location = initializer.find_source_location();
+
+  // C23 6.7.2p6: pointers shall be initialized with null
+  if(type.id() == ID_pointer)
+  {
+    exprt converted = typecast_exprt::conditional_cast(initializer, type);
+    make_constant(converted);
+    if(
+      !converted.is_constant() ||
+      !to_constant_expr(converted).is_null_pointer())
+    {
+      throw errort().with_location(source_location)
+        << "'constexpr' pointer initializer is not null";
+    }
+    return;
+  }
+
+  const bool is_integer = is_integer_type(type);
+  if(!is_integer && type.id() != ID_floatbv)
+    return;
+
+  // C23 6.7.2p6: a real floating object requires an initializer of integer
+  // or real floating type (others are rejected by the conversion)
+  if(
+    !is_integer && initializer.type().id() != ID_floatbv &&
+    !is_integer_type(initializer.type()))
+  {
+    return;
+  }
+
+  exprt value = initializer;
+  make_constant(value);
+  exprt converted = typecast_exprt::conditional_cast(value, type);
+  make_constant(converted);
+
+  // C23 6.7.2p5: the value shall be exactly representable in the target type
+  bool representable;
+  if(is_integer)
+  {
+    // compare the mathematical values, so that, e.g., -1 does not convert to
+    // an unsigned type
+    const auto integer_value =
+      [this](const exprt &expr) -> std::optional<mp_integer>
+    {
+      if(expr.type().id() == ID_c_enum_tag)
+      {
+        exprt underlying = typecast_exprt{
+          expr, follow_tag(to_c_enum_tag_type(expr.type())).underlying_type()};
+        simplify(underlying, *this);
+        return numeric_cast<mp_integer>(underlying);
+      }
+      else if(expr.type().id() == ID_bool)
+        return mp_integer{expr.is_true() ? 1 : 0};
+      else
+        return numeric_cast<mp_integer>(expr);
+    };
+
+    // C23 6.7.2p6: an integer object requires an integer constant expression
+    const auto value_int = is_integer_type(value.type())
+                             ? integer_value(value)
+                             : std::optional<mp_integer>{};
+    if(!value_int.has_value())
+    {
+      throw errort().with_location(source_location)
+        << "'constexpr' integer initializer is not an integer constant "
+           "expression";
+    }
+
+    representable = value_int == integer_value(converted);
+  }
+  else
+  {
+    // converting back must give the original value
+    exprt back = typecast_exprt::conditional_cast(converted, value.type());
+    make_constant(back);
+    representable = back == value;
+  }
+
+  if(!representable)
+  {
+    throw errort().with_location(source_location)
+      << "'constexpr' initializer '" << to_string(value)
+      << "' is not representable in type '" << to_string(type) << "'";
+  }
 }
 
 void c_typecheck_baset::do_initializer(symbolt &symbol)
@@ -235,6 +425,13 @@ void c_typecheck_baset::do_initializer(symbolt &symbol)
   {
     typecheck_expr(symbol.value);
     do_initializer(symbol.value, symbol.type, true);
+
+    // The initializer of an object with static storage duration is evaluated
+    // before the program starts: use the values of C23 constexpr objects,
+    // which also makes the initializer independent of the order in which
+    // objects are initialized.
+    if(symbol.is_static_lifetime)
+      replace_constexpr_objects(symbol.value);
 
     // A flexible array may have been initialized, which entails a type change.
     // Note that the type equality test is important: we want to preserve

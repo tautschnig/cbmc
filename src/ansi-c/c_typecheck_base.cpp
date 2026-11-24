@@ -799,8 +799,25 @@ void c_typecheck_baset::typecheck_declaration(
       c_storage_spect full_spec(declaration.full_type(declarator));
       full_spec|=c_storage_spec;
 
+      if(full_spec.is_constexpr)
+      {
+        // C23 6.7.2p2: constexpr may appear with auto, register, or static
+        const char *other = full_spec.is_typedef        ? "typedef"
+                            : full_spec.is_extern       ? "extern"
+                            : full_spec.is_thread_local ? "thread_local"
+                                                        : nullptr;
+        if(other != nullptr)
+        {
+          throw errort().with_location(declarator.source_location())
+            << "'constexpr' used with '" << other << "'";
+        }
+      }
+
       declaration.set_is_inline(full_spec.is_inline);
-      declaration.set_is_static(full_spec.is_static);
+      // C23 6.2.2p3: a constexpr object at file scope has internal linkage
+      declaration.set_is_static(
+        full_spec.is_static ||
+        (full_spec.is_constexpr && declaration.get_is_global()));
       declaration.set_is_extern(full_spec.is_extern);
       declaration.set_is_thread_local(full_spec.is_thread_local);
       declaration.set_is_register(full_spec.is_register);
@@ -812,6 +829,29 @@ void c_typecheck_baset::typecheck_declaration(
 
       // now check other half of type
       typecheck_type(symbol.type);
+
+      // The initializer of a C23 constexpr object is type checked once the
+      // object has been declared, see typecheck_constexpr_object.
+      exprt constexpr_initializer = nil_exprt{};
+      if(full_spec.is_constexpr)
+      {
+        // C23 6.7.2p5: the declaration shall be a definition and shall have
+        // an initializer
+        if(symbol.type.id() == ID_code || symbol.value.is_nil())
+        {
+          throw errort().with_location(symbol.location)
+            << "'constexpr' requires an initialized data declaration";
+        }
+
+        constexpr_initializer.swap(symbol.value);
+
+        // C23 6.7.2p16: a const-qualification is implicitly added to the
+        // object's type (and thus to the elements of an array)
+        typet *element_type = &symbol.type;
+        while(element_type->id() == ID_array)
+          element_type = &to_array_type(*element_type).element_type();
+        element_type->set(ID_C_constant, true);
+      }
 
       if(!full_spec.alias.empty())
       {
@@ -876,10 +916,26 @@ void c_typecheck_baset::typecheck_declaration(
       irep_idt identifier=symbol.name;
       declarator.set_name(identifier);
 
+      // C23 6.7p12: GCC and Clang reject an underspecified declaration (such
+      // as one with constexpr) of an identifier that is already declared in
+      // the same scope
+      if(full_spec.is_constexpr && symbol_table.has_symbol(identifier))
+      {
+        throw errort().with_location(symbol.location)
+          << "redeclaration of '" << symbol.base_name
+          << "' as a 'constexpr' object";
+      }
+
       typecheck_symbol(symbol);
 
       // check the contract, if any
       symbolt &new_symbol = symbol_table.get_writeable_ref(identifier);
+
+      if(full_spec.is_constexpr)
+      {
+        typecheck_constexpr_object(
+          new_symbol, std::move(constexpr_initializer));
+      }
       if(
         new_symbol.type.id() == ID_code &&
         to_code_with_contract_type(new_symbol.type).has_contract())
