@@ -15,4 +15,9 @@ echo "== static"
 "$GOTO_CC" -static -o main ../main.c -L. -lab
 "$GOTO_INSTRUMENT" --no-load-shared-libraries --list-goto-functions main | \
   sed -n "s|^\([a-z_]* /\*.*\)$|static: \1|p"
+echo "== archive only"
+rm libab.so
+"$GOTO_CC" -o main ../main.c -L. -lab
+"$GOTO_INSTRUMENT" --no-load-shared-libraries --list-goto-functions main | \
+  sed -n "s|^\([a-z_]* /\*.*\)$|archive: \1|p"
 "$CBMC" main
