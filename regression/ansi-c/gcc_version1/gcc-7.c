@@ -6,7 +6,7 @@ _Float32x f32x;
 _Float64 f64;
 _Float64x f64x;
 _Float128 f128;
-_Float128x f128x;
+// _Float128x is a keyword, but GCC does not support it on any target
 
 // https://gcc.gnu.org/onlinedocs/gcc/Floating-Types.html
 #  if defined(__i386__) || defined(__x86_64__) || defined(__ia64__) ||         \

@@ -20,7 +20,6 @@ floatbv_typet gcc_float32x_type();
 floatbv_typet gcc_float64_type();
 floatbv_typet gcc_float64x_type();
 floatbv_typet gcc_float128_type();
-floatbv_typet gcc_float128x_type();
 unsignedbv_typet gcc_unsigned_int128_type();
 signedbv_typet gcc_signed_int128_type();
 

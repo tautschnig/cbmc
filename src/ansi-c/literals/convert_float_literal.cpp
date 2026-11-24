@@ -54,8 +54,6 @@ exprt convert_float_literal(const std::string &src)
   }
   else if(parsed_float.is_float128)
     type = gcc_float128_type();
-  else if(parsed_float.is_float128x)
-    type = gcc_float128x_type();
   else
   {
     // default

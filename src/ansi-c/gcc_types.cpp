@@ -72,15 +72,6 @@ floatbv_typet gcc_float128_type()
   return result;
 }
 
-floatbv_typet gcc_float128x_type()
-{
-  // not same as long double!
-  floatbv_typet result=
-    ieee_float_spect::quadruple_precision().to_type();
-  result.set(ID_C_c_type, ID_gcc_float128x);
-  return result;
-}
-
 unsignedbv_typet gcc_unsigned_int128_type()
 {
   unsignedbv_typet result(128);

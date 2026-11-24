@@ -414,7 +414,14 @@ void ansi_c_convert_typet::write(typet &type)
     else if(gcc_float128_cnt)
       type=gcc_float128_type();
     else if(gcc_float128x_cnt)
-      type=gcc_float128x_type();
+    {
+      // ISO/IEC TS 18661-3 requires more precision than binary128, which GCC
+      // does not support on any target
+      log.error().source_location = source_location;
+      log.error() << "_Float128x is not supported on this target"
+                  << messaget::eom;
+      throw 0;
+    }
     else
       UNREACHABLE;
   }
