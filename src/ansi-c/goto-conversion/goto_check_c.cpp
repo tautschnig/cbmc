@@ -704,6 +704,26 @@ void goto_check_ct::conversion_check(const exprt &expr, const guardt &guard)
   // First, check type.
   const typet &type = expr.type();
 
+  // C11 6.3.1.4p1: converting a floating-point value whose integral part
+  // cannot be represented in the destination integer type is undefined
+  // behavior. For an enumerated type (an integer type, C11 6.2.5p17), the
+  // value must fit the underlying type.
+  if(
+    (type.id() == ID_c_enum_tag || type.id() == ID_c_enum) &&
+    expr.id() == ID_typecast &&
+    to_typecast_expr(expr).op().type().id() == ID_floatbv)
+  {
+    const typet &underlying_type =
+      type.id() == ID_c_enum_tag
+        ? ns.follow_tag(to_c_enum_tag_type(type)).underlying_type()
+        : to_c_enum_type(type).underlying_type();
+    typecast_exprt via_underlying_type{
+      to_typecast_expr(expr).op(), underlying_type};
+    via_underlying_type.add_source_location() = expr.source_location();
+    conversion_check(via_underlying_type, guard);
+    return;
+  }
+
   if(type.id() != ID_signedbv && type.id() != ID_unsignedbv)
     return;
 

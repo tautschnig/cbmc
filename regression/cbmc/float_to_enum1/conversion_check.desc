@@ -1,0 +1,15 @@
+CORE no-new-smt
+conversion_check.c
+--conversion-check
+^\[main.overflow.1\] line 19 arithmetic overflow on float to unsigned integer type conversion in \(unsigned int\)d: FAILURE$
+^\[main.overflow.2\] line 21 arithmetic overflow on float to signed integer type conversion in \(signed int\)d: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A floating-point value converted to an enumerated type must fit the underlying
+type of the enumeration. The incremental SMT2 back end does not support
+conversions between enums and floating-point values (see
+floatbv_typecast_enum1).
