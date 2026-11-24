@@ -1,4 +1,7 @@
+#define _GNU_SOURCE
 #include <assert.h>
+#include <float.h>
+#include <math.h>
 
 #if defined(__GNUC__) && !defined(__clang__)
 // ISO/IEC TS 18661-3, GCC: _Float32x is binary64, _Float64x has the format of
@@ -33,6 +36,11 @@ int main(void)
     long double ld = y;
     assert(ld == y);
   }
+
+#  ifdef HUGE_VAL_F32X
+  assert(HUGE_VAL_F32X > DBL_MAX);
+  assert(isinf(HUGE_VAL_F64X));
+#  endif
 #endif
   return 0;
 }
