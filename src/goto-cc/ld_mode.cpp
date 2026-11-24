@@ -197,7 +197,7 @@ int ld_modet::ld_hybrid_binary(
     return 1;
   }
 
-  const bool linking_efi = cmdline.get_value('m') == "i386pep";
+  const bool linking_efi = cmdline.last_value('m') == "i386pep";
 
 #ifdef __linux__
   if(linking_efi)

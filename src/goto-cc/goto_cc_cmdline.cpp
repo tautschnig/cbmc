@@ -133,6 +133,30 @@ goto_cc_cmdlinet::last_value(const char *option) const
   return get_values(option).back();
 }
 
+std::optional<std::string> goto_cc_cmdlinet::last_given(
+  std::initializer_list<const char *> alternatives) const
+{
+  std::optional<std::string> result;
+  std::size_t result_position = 0;
+
+  for(const char *option : alternatives)
+  {
+    const auto optnr = getoptnr(option);
+    if(!optnr.has_value() || !options[*optnr].isset)
+      continue;
+
+    const std::size_t position =
+      *optnr < positions.size() ? positions[*optnr] : 0;
+    if(!result.has_value() || position > result_position)
+    {
+      result = option;
+      result_position = position;
+    }
+  }
+
+  return result;
+}
+
 bool goto_cc_cmdlinet::have_infile_arg() const
 {
   return std::any_of(

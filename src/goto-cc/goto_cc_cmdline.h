@@ -16,6 +16,8 @@ Date:   April 2010
 
 #include <util/cmdline.h>
 
+#include <initializer_list>
+
 class goto_cc_cmdlinet:public cmdlinet
 {
 public:
@@ -40,11 +42,14 @@ public:
     std::size_t nr=get_optnr(opt);
     options[nr].isset=true;
     options[nr].values.push_back(value);
+    record_position(nr);
   }
 
   void set(const std::string &opt, bool value = true) override
   {
-    options[get_optnr(opt)].isset = value;
+    const std::size_t nr = get_optnr(opt);
+    options[nr].isset = value;
+    record_position(nr);
   }
 
   /// Return the value of the last occurrence of \p option. GCC and the GNU
@@ -59,6 +64,15 @@ public:
   /// \param option: long option without leading dashes, such as `"std"`
   /// \return the value, or an empty optional if \p option was not given
   std::optional<std::string> last_value(const char *option) const;
+
+  /// Of the mutually exclusive \p alternatives (for example, `"m32"` and
+  /// `"m64"`), return the one given last on the command line, as that is
+  /// the one that takes effect.
+  /// \param alternatives: long options without leading dashes
+  /// \return the option given last, or an empty optional if none of them was
+  ///   given
+  std::optional<std::string>
+  last_given(std::initializer_list<const char *> alternatives) const;
 
   // This lets you distinguish input file name arguments
   // from others, but is otherwise identical to the
@@ -87,6 +101,19 @@ protected:
   }
 
   void add_infile_arg(const std::string &arg);
+
+private:
+  /// For each option number, the position (counting the calls to `set`) at
+  /// which the option was last set; 0 if it was never set.
+  std::vector<std::size_t> positions;
+  std::size_t number_of_options_set = 0;
+
+  void record_position(std::size_t optnr)
+  {
+    if(positions.size() <= optnr)
+      positions.resize(optnr + 1, 0);
+    positions[optnr] = ++number_of_options_set;
+  }
 };
 
 #endif // CPROVER_GOTO_CC_GOTO_CC_CMDLINE_H
