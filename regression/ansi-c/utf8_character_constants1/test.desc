@@ -1,0 +1,11 @@
+CORE
+main.c
+-std=c23
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+^PARSING ERROR$
+--
+C23 adds UTF-8 character constants (u8'x').
