@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+--native-compiler ./fake-gcc-c2y-default -std=c3a --verbosity 2 -c -o main.gb
+^unknown C standard 'c3a', using the default of the native compiler$
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+An unknown -std value gives a warning and leaves the default of the native
+compiler (here: C2y) in place.

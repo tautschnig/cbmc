@@ -1,0 +1,11 @@
+CORE
+main.i
+--c2y
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^PARSING ERROR$
+--
+--c2y selects C2y, which has the keywords of C23.

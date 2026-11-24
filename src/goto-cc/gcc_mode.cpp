@@ -671,29 +671,52 @@ int gcc_modet::doit()
   {
     std::string std_string=cmdline.get_value("std");
 
-    if(std_string=="gnu89" || std_string=="c89")
-      config.ansi_c.set_c89();
-
-    if(std_string=="gnu99" || std_string=="c99" || std_string=="iso9899:1999" ||
-       std_string=="gnu9x" || std_string=="c9x" || std_string=="iso9899:199x")
-      config.ansi_c.set_c99();
-
-    if(std_string=="gnu11" || std_string=="c11" ||
-       std_string=="gnu1x" || std_string=="c1x")
-      config.ansi_c.set_c11();
-
+    // The C standards and their aliases as documented in
+    // https://gcc.gnu.org/onlinedocs/gcc/C-Dialect-Options.html
     if(
-      std_string == "gnu17" || std_string == "c17" || std_string == "gnu18" ||
-      std_string == "c18")
+      std_string == "c89" || std_string == "c90" ||
+      std_string == "iso9899:1990" || std_string == "iso9899:199409" ||
+      std_string == "gnu89" || std_string == "gnu90")
+    {
+      config.ansi_c.set_c89();
+    }
+    else if(
+      std_string == "c99" || std_string == "c9x" ||
+      std_string == "iso9899:1999" || std_string == "iso9899:199x" ||
+      std_string == "gnu99" || std_string == "gnu9x")
+    {
+      config.ansi_c.set_c99();
+    }
+    else if(
+      std_string == "c11" || std_string == "c1x" ||
+      std_string == "iso9899:2011" || std_string == "gnu11" ||
+      std_string == "gnu1x")
+    {
+      config.ansi_c.set_c11();
+    }
+    else if(
+      std_string == "c17" || std_string == "c18" ||
+      std_string == "iso9899:2017" || std_string == "iso9899:2018" ||
+      std_string == "gnu17" || std_string == "gnu18")
     {
       config.ansi_c.set_c17();
     }
-
-    if(
-      std_string == "gnu2x" || std_string == "c2x" || std_string == "gnu23" ||
-      std_string == "c23")
+    else if(
+      std_string == "c23" || std_string == "c2x" ||
+      std_string == "iso9899:2024" || std_string == "gnu23" ||
+      std_string == "gnu2x")
     {
       config.ansi_c.set_c23();
+    }
+    else if(std_string == "c2y" || std_string == "gnu2y")
+    {
+      config.ansi_c.set_c2y();
+    }
+    else if(!has_prefix(std_string, "c++") && !has_prefix(std_string, "gnu++"))
+    {
+      log.warning() << "unknown C standard '" << std_string
+                    << "', using the default of the native compiler"
+                    << messaget::eom;
     }
 
     // The C++ standards and their (deprecated) aliases as documented in
