@@ -159,14 +159,25 @@ static bool restore_union_rec(exprt &expr, const namespacet &ns)
           ? ns.follow_tag(to_union_tag_type(be.op().type()))
           : to_union_type(be.op().type());
 
+      // Prefer the member that rewrite_union replaced (a byte extract at
+      // offset zero of that member's type) to a part of another member, as
+      // in `union { uint64_t a[]; uint32_t b[]; } u;`, where u.b could also be
+      // read as a byte extract from u.a.
+      if(be.offset() == 0)
+      {
+        for(const auto &comp : union_type.components())
+        {
+          if(be.type() == comp.type())
+          {
+            expr = member_exprt{be.op(), comp.get_name(), be.type()};
+            return false;
+          }
+        }
+      }
+
       for(const auto &comp : union_type.components())
       {
-        if(be.offset() == 0 && be.type() == comp.type())
-        {
-          expr = member_exprt{be.op(), comp.get_name(), be.type()};
-          return false;
-        }
-        else if(
+        if(
           comp.type().id() == ID_array || comp.type().id() == ID_struct ||
           comp.type().id() == ID_struct_tag)
         {

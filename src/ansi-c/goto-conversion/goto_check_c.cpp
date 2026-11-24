@@ -236,6 +236,12 @@ protected:
 
   std::string array_name(const exprt &);
 
+  /// Undo the replacement of accesses to union members by byte extracts that
+  /// \ref rewrite_union performs, for showing \p expr to the user.
+  /// \param expr: expression to be shown
+  /// \return \p expr with accesses to union members as member expressions
+  exprt restore_union_members(const exprt &expr) const;
+
   /// Include the \p asserted_expr in the code conditioned by the \p guard.
   /// \param asserted_expr: expression to be asserted
   /// \param comment: human readable comment
@@ -1562,7 +1568,17 @@ goto_check_ct::get_pointer_dereferenceable_conditions(
 
 std::string goto_check_ct::array_name(const exprt &expr)
 {
-  return ::array_name(ns, expr);
+  return ::array_name(ns, restore_union_members(expr));
+}
+
+exprt goto_check_ct::restore_union_members(const exprt &expr) const
+{
+  if(!has_subexpr(expr, is_union_member_byte_extract))
+    return expr;
+
+  exprt result = expr;
+  restore_union(result, ns);
+  return result;
 }
 
 void goto_check_ct::bounds_check(const exprt &expr, const guardt &guard)
@@ -1787,7 +1803,8 @@ void goto_check_ct::add_guarded_property(
   if(assertions.insert(std::make_pair(src_expr, guarded_expr)).second)
   {
     std::string source_expr_string;
-    get_language_from_mode(mode)->from_expr(src_expr, source_expr_string, ns);
+    get_language_from_mode(mode)->from_expr(
+      restore_union_members(src_expr), source_expr_string, ns);
 
     source_locationt annotated_location = source_location;
     annotated_location.set_comment(comment + " in " + source_expr_string);

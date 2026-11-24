@@ -1,0 +1,18 @@
+CORE no-new-smt
+main.c
+--bounds-check --signed-overflow-check --div-by-zero-check
+^\[main\.array_bounds\.1\] line 21 array 'l'\.s lower bound in l\.s\[.*i\]: SUCCESS$
+^\[main\.array_bounds\.2\] line 21 array 'l'\.s upper bound in l\.s\[.*i\]: SUCCESS$
+^\[main\.overflow\.\d+\] line 23 arithmetic overflow on signed \+ in l\.n \+ 1: SUCCESS$
+^\[main\.division-by-zero\.1\] line 25 division by zero in 100 / l\.n: SUCCESS$
+^\[main\.array_bounds\.\d+\] line 28 array 'f'\.s upper bound in f\.s\[.*\(i % 4\)\]: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+byte_extract
+--
+Property descriptions show accesses to union members as written in the program,
+not as the byte extracts that they are rewritten into before the checks are
+instrumented. The new SMT back-end does not support the bit extraction that
+reading a byte of the union requires.
