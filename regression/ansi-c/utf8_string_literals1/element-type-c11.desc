@@ -1,0 +1,9 @@
+CORE gcc-only
+element-type.c
+-std=c11 -fsigned-char
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+--
+Before C23 the elements of a UTF-8 string literal have type char.

@@ -1,0 +1,10 @@
+CORE
+c11.i
+--c11 --arch x86_64
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Before C23 the elements of a UTF-8 string literal have type char.

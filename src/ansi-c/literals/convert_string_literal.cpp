@@ -66,7 +66,7 @@ std::basic_string<char32_t> convert_one_string_literal(const std::string &src)
   }
 }
 
-exprt convert_string_literal(const std::string &src)
+exprt convert_string_literal(const std::string &src, bool utf8_char8_t)
 {
   // note that 'src' could be a concatenation of string literals,
   // e.g., something like "asd" "xyz".
@@ -75,6 +75,7 @@ exprt convert_string_literal(const std::string &src)
   std::basic_string<char32_t> value;
 
   char wide=0;
+  bool utf8 = false;
 
   for(std::size_t i=0; i<src.size(); i++)
   {
@@ -88,6 +89,8 @@ exprt convert_string_literal(const std::string &src)
       wide=ch;
     if((ch=='u' || ch=='U') && i+1<src.size() && src[i+1]=='"')
       wide=ch;
+    if(ch == 'u' && i + 1 < src.size() && src[i + 1] == '8')
+      utf8 = true;
 
     // find start of sequence
     std::size_t j=src.find('"', i);
@@ -147,6 +150,13 @@ exprt convert_string_literal(const std::string &src)
       char_value[i]=value[i];
     }
 
-    return string_constantt(char_value);
+    string_constantt result{char_value};
+
+    // C23 6.4.5p6: if any of the string literals is a UTF-8 string literal,
+    // the elements have type char8_t, which is unsigned char (C23 7.30)
+    if(utf8 && utf8_char8_t)
+      result.type().element_type() = unsigned_char_type();
+
+    return std::move(result);
   }
 }
