@@ -1,0 +1,13 @@
+CORE gcc-only
+main.c
+weak_object.c function.c
+^EXIT=6$
+^SIGNAL=0$
+conflicting definition for symbol 'foo'
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+Of two weak definitions, the linker keeps the one linked first, here the
+function (the C front-end links the files in the order of their names). The
+object would then be the bytes of the function, which is not supported.

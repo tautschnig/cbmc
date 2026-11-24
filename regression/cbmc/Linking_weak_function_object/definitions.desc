@@ -1,0 +1,12 @@
+CORE
+main.c
+object.c strong_function.c
+^EXIT=6$
+^SIGNAL=0$
+conflicting definition for symbol 'foo'
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+A function and an object of the same name, both defined (and not weak), are a
+multiple definition for a native linker, too.

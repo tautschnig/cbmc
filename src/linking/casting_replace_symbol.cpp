@@ -11,6 +11,7 @@ Author: Michael Tautschnig
 
 #include "casting_replace_symbol.h"
 
+#include <util/c_types.h>
 #include <util/pointer_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
@@ -94,7 +95,16 @@ bool casting_replace_symbolt::replace_symbol_expr(symbol_exprt &s) const
     previous_source_location.is_not_nil(),
     "front-ends should construct symbol expressions with source locations",
     s.pretty());
-  if(e.type().id() != ID_array && e.type().id() != ID_code)
+  if(s.type().id() == ID_code && e.type().id() != ID_code)
+  {
+    // A function declared here was linked to an object of the same name (see
+    // linkingt::object_overrides_function): as natively, calls and the
+    // address of the function use the address of the object.
+    const typet function_type = s.type();
+    static_cast<exprt &>(s) = dereference_exprt{
+      typecast_exprt{address_of_exprt{e}, pointer_type(function_type)}};
+  }
+  else if(e.type().id() != ID_array && e.type().id() != ID_code)
   {
     typet type = s.type();
     static_cast<exprt &>(s) = typecast_exprt::conditional_cast(e, type);
