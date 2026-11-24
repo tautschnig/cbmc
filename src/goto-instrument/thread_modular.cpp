@@ -4880,12 +4880,15 @@ void thread_modulart::own_counted_parts()
       p = &to_typecast_expr(*p).op();
     return *p;
   };
-  // the takes: L = next; ...; next = next + k, with next's mutex held
+  // the takes: L = next; ...; next = next + k, with next's mutex held (the
+  // atomic sections' too), L a local variable, or what a parameter points
+  // to (an atomic function that gives its caller the index: *p = next;
+  // next = next + k)
   struct taket
   {
     irep_idt function;
     goto_programt::targett increment;
-    symbol_exprt taken;
+    exprt taken;
     mp_integer step;
     irep_idt counter;
   };
@@ -4899,22 +4902,46 @@ void thread_modulart::own_counted_parts()
     for(auto it = body.instructions.begin(); it != body.instructions.end();
         ++it)
     {
-      if(!it->is_assign() || it->assign_lhs().id() != ID_symbol)
+      if(!it->is_assign())
         continue;
-      const irep_idt &lhs = to_symbol_expr(it->assign_lhs()).identifier();
-      if(is_global(lhs))
-        ++writes[lhs];
-      const exprt &rhs = strip(it->assign_rhs());
-      if(is_global(lhs) || rhs.id() != ID_symbol)
-        continue;
-      const irep_idt &next = to_symbol_expr(rhs).identifier();
-      const auto mutex = protected_by.find(next);
-      if(
-        !is_global(next) || mutex == protected_by.end() ||
-        mutex->second == atomic_mutex)
+      const exprt &taken = it->assign_lhs();
+      if(taken.id() == ID_symbol)
+      {
+        const irep_idt &lhs = to_symbol_expr(taken).identifier();
+        if(is_global(lhs))
+        {
+          ++writes[lhs];
+          continue;
+        }
+      }
+      else if(
+        taken.id() != ID_dereference ||
+        to_dereference_expr(taken).pointer().id() != ID_symbol ||
+        !ns.lookup(
+             to_symbol_expr(to_dereference_expr(taken).pointer()).identifier())
+           .is_parameter)
       {
         continue;
       }
+      else
+      {
+        // (a parameter that points to no shared variable)
+        bool local = true;
+        for(const auto &target :
+            pointer_targets(to_dereference_expr(taken).pointer()))
+        {
+          local = local && target == local_target;
+        }
+        if(!local)
+          continue;
+      }
+      const exprt &rhs = strip(it->assign_rhs());
+      if(rhs.id() != ID_symbol)
+        continue;
+      const irep_idt &next = to_symbol_expr(rhs).identifier();
+      const auto mutex = protected_by.find(next);
+      if(!is_global(next) || mutex == protected_by.end())
+        continue;
       // (the increment, in the same critical section)
       for(auto inc = std::next(it); inc != body.instructions.end(); ++inc)
       {
@@ -4930,8 +4957,7 @@ void thread_modulart::own_counted_parts()
         const auto step = constant_step(inc->assign_lhs(), inc->assign_rhs());
         if(step.has_value() && *step > 0)
         {
-          takes.push_back(
-            {f.first, inc, to_symbol_expr(it->assign_lhs()), *step, next});
+          takes.push_back({f.first, inc, it->assign_lhs(), *step, next});
         }
         break;
       }

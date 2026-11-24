@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: next_alloc_idx hands out parts of 2 elements of 1 arrays that no mutex protects$
+^\[thr\.assertion\.1\] line 34 assertion memory\[cell\] == 10: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+A counter that an atomic function increments by 2 after it gave its value
+to the caller (*curr_alloc_idx = next_alloc_idx, through a pointer to the
+caller's variable) hands out parts of the arrays that no mutex protects,
+as one under a mutex does: the thread that took the cell writes it
+without a mutex, and no other thread can.

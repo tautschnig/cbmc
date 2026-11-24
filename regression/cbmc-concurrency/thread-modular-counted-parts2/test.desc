@@ -1,0 +1,11 @@
+CORE
+main.c
+--thread-modular-infer --unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.thread-modular\.\d+\] line 30 write of memory\[.*cell \+ 2\)\]: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+As thread-modular-counted-parts1, but a thread writes past its cell, into
+the next thread's.
