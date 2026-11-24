@@ -1,0 +1,14 @@
+CORE
+main.c
+--dump-c
+^enum level : unsigned char \{ LOW=0, HIGH=1 \};$
+^enum sign : signed char \{ NEG=-1 \};$
+^enum wide : signed long (long )?int;$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The dumped program declares the enums with their fixed underlying types (C23
+enum type specifiers), which the assertions check after compiling it again.
