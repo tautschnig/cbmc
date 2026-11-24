@@ -1,0 +1,13 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+no body
+redefined with a different type
+--
+GNU indirect functions declared by top-level assembler code, with resolvers
+named by asm labels.

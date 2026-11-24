@@ -1,0 +1,10 @@
+CORE gcc-only
+main.c
+-Wall -DASM_WITHOUT_TYPE
+warning: the type of indirect function 'g' \(resolver 'g_resolver'\) is not declared in this file: calls of 'g' have no body$
+^EXIT=0$
+^SIGNAL=0$
+--
+redefined with a different type
+--
+Without a declaration of g, its type is unknown.

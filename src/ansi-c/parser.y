@@ -37,6 +37,7 @@ int yyansi_cerror(const std::string &error);
 #include "ansi_c_y.tab.h"
 
 #include <util/mathematical_expr.h>
+#include <util/string_constant.h>
 
 #ifdef _MSC_VER
 // possible loss of data
@@ -172,6 +173,7 @@ int yyansi_cerror(const std::string &error);
 %token TOK_GCC_ATTRIBUTE_GNU_INLINE "__gnu_inline__"
 %token TOK_GCC_ATTRIBUTE_WEAK "weak"
 %token TOK_GCC_ATTRIBUTE_ALIAS "alias"
+%token TOK_GCC_ATTRIBUTE_IFUNC "ifunc"
 %token TOK_GCC_ATTRIBUTE_SECTION "section"
 %token TOK_GCC_ATTRIBUTE_NORETURN "noreturn"
 %token TOK_GCC_ATTRIBUTE_CONSTRUCTOR "constructor"
@@ -1716,6 +1718,8 @@ gcc_type_attribute:
         { $$=$1; set($$, ID_weak); }
         | TOK_GCC_ATTRIBUTE_ALIAS '(' TOK_STRING ')'
         { $$=$1; set($$, ID_alias); mto($$, $3); }
+        | TOK_GCC_ATTRIBUTE_IFUNC '(' TOK_STRING ')'
+        { $$=$1; set($$, ID_ifunc); mto($$, $3); }
         | TOK_GCC_ATTRIBUTE_SECTION '(' TOK_STRING ')'
         { $$=$1; set($$, ID_section); mto($$, $3); }
         | TOK_GCC_ATTRIBUTE_NORETURN
@@ -3024,7 +3028,13 @@ external_definition:
 asm_definition:
           TOK_GCC_ASM_PAREN '(' string ')' ';'
         {
-          // Not obvious what to do with this.
+          // Not obvious what to do with this, except for declarations of
+          // GNU indirect functions.
+          if(parser_stack($3).id() == ID_string_constant)
+          {
+            PARSER.parse_tree.read_toplevel_asm(
+              id2string(to_string_constant(parser_stack($3)).value()));
+          }
         }
         | '{' TOK_ASM_STRING '}'
         {

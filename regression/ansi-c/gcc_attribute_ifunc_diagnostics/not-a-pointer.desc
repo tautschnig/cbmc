@@ -1,0 +1,9 @@
+CORE gcc-only
+main.c
+-DNOT_A_POINTER
+error: resolver 'resolve' of indirect function 'f' must return a pointer$
+^EXIT=(1|64)$
+^SIGNAL=0$
+--
+--
+As GCC and Clang, require the resolver to return a pointer.

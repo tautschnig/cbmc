@@ -11,6 +11,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/expr_initializer.h>
+#include <util/expr_util.h>
 #include <util/namespace.h>
 #include <util/prefix.h>
 #include <util/std_code.h>
@@ -101,6 +102,17 @@ static std::optional<codet> static_lifetime_init(
   return code_frontend_assignt{symbol.symbol_expr(), rhs, symbol.location};
 }
 
+/// Whether the initializer of \p symbol calls a function. Such initializers,
+/// which resolve GNU indirect functions (see
+/// c_typecheck_baset::typecheck_indirect_functions), run after all others.
+static bool calls_function(const symbolt &symbol)
+{
+  return has_subexpr(
+    symbol.value,
+    [](const exprt &expr)
+    { return can_cast_expr<side_effect_expr_function_callt>(expr); });
+}
+
 void static_lifetime_init(
   symbol_table_baset &symbol_table,
   const source_locationt &source_location)
@@ -131,7 +143,7 @@ void static_lifetime_init(
 
   // first do framework variables
   for(const std::string &id : symbols)
-    if(has_prefix(id, CPROVER_PREFIX))
+    if(has_prefix(id, CPROVER_PREFIX) && !calls_function(ns.lookup(id)))
     {
       auto code = static_lifetime_init(id, symbol_table);
       if(code.has_value())
@@ -140,7 +152,18 @@ void static_lifetime_init(
 
   // now all other variables
   for(const std::string &id : symbols)
-    if(!has_prefix(id, CPROVER_PREFIX))
+    if(!has_prefix(id, CPROVER_PREFIX) && !calls_function(ns.lookup(id)))
+    {
+      auto code = static_lifetime_init(id, symbol_table);
+      if(code.has_value())
+        dest.add(std::move(*code));
+    }
+
+  // initializers that call functions: the resolution of GNU indirect
+  // functions, which happens after loading the program's data and before any
+  // constructor runs
+  for(const std::string &id : symbols)
+    if(calls_function(ns.lookup(id)))
     {
       auto code = static_lifetime_init(id, symbol_table);
       if(code.has_value())
