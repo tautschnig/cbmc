@@ -53,6 +53,25 @@ static std::string compiler_name(
   if(base_name=="goto-clang")
     return "clang";
 
+  // goto-g++, possibly with a target prefix or a version suffix, as in
+  // aarch64-linux-gnu-goto-g++-16
+  const std::string::size_type gxx_pos = base_name.find("goto-g++");
+  if(gxx_pos != std::string::npos)
+  {
+    if(base_name == "goto-g++")
+    {
+#if defined(__FreeBSD__) || defined(__OpenBSD__)
+      return "clang++";
+#else
+      return "g++";
+#endif
+    }
+
+    std::string result = base_name;
+    result.replace(gxx_pos, 8, "g++");
+    return result;
+  }
+
   std::string::size_type pos=base_name.find("goto-gcc");
 
   if(pos==std::string::npos ||
@@ -70,6 +89,14 @@ static std::string compiler_name(
   result.replace(pos, 8, "gcc");
 
   return result;
+}
+
+/// \return true iff \p name, the name of a compiler driver or the path to
+///   it, is the name of a C++ driver, such as g++, c++, clang++ or
+///   aarch64-linux-gnu-g++-16
+static bool is_cxx_driver(const std::string &name)
+{
+  return get_base_name(name, false).find("++") != std::string::npos;
 }
 
 static std::string linker_name(
@@ -761,8 +788,14 @@ int gcc_modet::doit()
 
   std::vector<temp_dirt> temp_dirs;
 
+  // A C++ driver such as g++ compiles .c files as C++ and .i files as
+  // preprocessed C++, unless -x gives their language (GCC manual, section
+  // "Compiling C++ Programs").
+  const bool cxx_driver =
+    is_cxx_driver(base_name) || is_cxx_driver(native_tool_name);
+
   {
-    std::string language;
+    std::string language_option;
 
     for(goto_cc_cmdlinet::parsed_argvt::iterator
         arg_it=cmdline.parsed_argv.begin();
@@ -771,6 +804,15 @@ int gcc_modet::doit()
     {
       if(arg_it->is_infile_name)
       {
+        std::string language = language_option;
+        if(language.empty() && cxx_driver)
+        {
+          if(has_suffix(arg_it->arg, ".c"))
+            language = "c++";
+          else if(has_suffix(arg_it->arg, ".i"))
+            language = "c++-cpp-output";
+        }
+
         // do any preprocessing needed
 
         if(language=="cpp-output" || language=="c++-cpp-output")
@@ -817,16 +859,16 @@ int gcc_modet::doit()
         arg_it++;
         if(arg_it!=cmdline.parsed_argv.end())
         {
-          language=arg_it->arg;
-          if(language=="none")
-            language.clear();
+          language_option = arg_it->arg;
+          if(language_option == "none")
+            language_option.clear();
         }
       }
       else if(has_prefix(arg_it->arg, "-x"))
       {
-        language=std::string(arg_it->arg, 2, std::string::npos);
-        if(language=="none")
-          language.clear();
+        language_option = std::string(arg_it->arg, 2, std::string::npos);
+        if(language_option == "none")
+          language_option.clear();
       }
     }
   }

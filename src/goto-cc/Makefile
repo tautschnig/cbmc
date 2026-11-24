@@ -40,7 +40,8 @@ INCLUDES= -I ..
 
 LIBS =
 
-CLEANFILES = goto-cc$(EXEEXT) goto-gcc$(EXEEXT) goto-cl$(EXEEXT)
+CLEANFILES = goto-cc$(EXEEXT) goto-gcc$(EXEEXT) goto-g++$(EXEEXT) \
+             goto-cl$(EXEEXT)
 
 include ../config.inc
 include ../common
@@ -48,13 +49,16 @@ include ../common
 ifeq ($(BUILD_ENV_),MSVC)
 all: goto-cl$(EXEEXT)
 else
-all: goto-gcc$(EXEEXT)
+all: goto-gcc$(EXEEXT) goto-g++$(EXEEXT)
 endif
 
 ###############################################################################
 
 goto-gcc$(EXEEXT): goto-cc$(EXEEXT)
 	ln -sf goto-cc$(EXEEXT) goto-gcc$(EXEEXT)
+
+goto-g++$(EXEEXT): goto-cc$(EXEEXT)
+	ln -sf goto-cc$(EXEEXT) goto-g++$(EXEEXT)
 
 goto-cc$(EXEEXT): $(OBJ)
 	$(LINKBIN)
