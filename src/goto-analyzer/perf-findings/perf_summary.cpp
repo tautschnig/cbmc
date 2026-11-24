@@ -18,25 +18,15 @@ Author: Michael Tautschnig
 
 #include "perf_summary.h"
 
-#include <util/arith_tools.h>
 #include <util/expr_util.h>
-#include <util/find_symbols.h>
-#include <util/namespace.h>
-#include <util/pointer_expr.h>
-#include <util/simplify_expr.h>
-#include <util/std_code.h>
-#include <util/std_expr.h>
 
 #include <goto-programs/goto_functions.h>
-
-#include <analyses/natural_loops.h>
 
 #include "perf_body_facts.h"
 #include "perf_function_context.h"
 #include "perf_util.h"
 
 #include <algorithm>
-#include <functional>
 
 /// The suffix of the names under which libxml2 and libxslt define their
 /// exported functions.
