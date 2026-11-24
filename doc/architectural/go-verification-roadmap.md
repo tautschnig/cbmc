@@ -1773,11 +1773,26 @@ so this needs the Go front-end to emit the same hooks).
    proved, for all three properties: SV-COMP's thread tasks now have 26
    proofs of unreach-call (12 of memory safety, 13 of no-overflow), no
    wrong verdict, in 5,884 s (5,665 s before).
-   Next: relational and conditional array invariants. queue_ok needs
-   "while dequeue_flag, element[k] == stored_elements[k] for k < SIZE"
-   (two arrays, a flag, a bound), and a pop that writes the popped slot
-   needs "every element below top": candidates over a range [0, x) of a
-   protected count x, and over two arrays at one witness index.
+   Relational too (`0da3e4750b`): array fields of struct variables, and
+   "every element of a == the element of b at its index" for two arrays
+   of one type; one witness per mutex (chosen by its first havoc, in
+   irep_idt's order, which is protected_by's and the runtime table's),
+   loop clauses at the witness for loops in critical sections (whose
+   loop contracts havoc the arrays), and reads through a pointer to the
+   struct variable. queue_ok needed two more pieces: progress counters
+   of increments through a pointer to one global (`4e63c02488`:
+   queue.tail == the producer's count) and conditional candidates over
+   flags (`a91c3d6ef2`: "while dequeue_flag is TRUE, queue.tail == 20").
+   Then queue_ok and queue_ok_longest are proved for all three
+   properties (queue_ok_longer times out): 28 proofs of unreach-call,
+   14 of memory safety, 15 of no-overflow; 6,351 s (5,921 s without the
+   queue_ok tasks, 5,884 s before). Also fixed (`aac54ca064`): a read
+   without the mutex assumed the element candidates at a new witness,
+   which for an array of one element is the element read.
+   Not done: "every element below top" (a pop that writes the popped
+   slot: candidates over a range [0, x) of a protected count x), and
+   relations between elements at different indices (a ring buffer's
+   head and tail).
    goto-synthesizer is a baseline to compare with and a source of tests,
    not a basis; H2's contracts checked by DFCC (several functions per
    run, or a run per function); H3.
