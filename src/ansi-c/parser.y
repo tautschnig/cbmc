@@ -37,6 +37,7 @@ int yyansi_cerror(const std::string &error);
 #include "ansi_c_y.tab.h"
 
 #include <util/mathematical_expr.h>
+#include <util/string_constant.h>
 
 #ifdef _MSC_VER
 // possible loss of data
@@ -3024,7 +3025,13 @@ external_definition:
 asm_definition:
           TOK_GCC_ASM_PAREN '(' string ')' ';'
         {
-          // Not obvious what to do with this.
+          // Not obvious what to do with this, except for directives that make
+          // symbols weak.
+          if(parser_stack($3).id() == ID_string_constant)
+          {
+            PARSER.parse_tree.read_toplevel_asm(
+              id2string(to_string_constant(parser_stack($3)).value()));
+          }
         }
         | '{' TOK_ASM_STRING '}'
         {
