@@ -28,15 +28,10 @@ public:
     double_cnt, float_cnt, c_bool_cnt, proper_bool_cnt, complex_cnt, bitint_cnt;
 
   // extensions
-  unsigned int8_cnt, int16_cnt, int32_cnt, int64_cnt,
-           ptr32_cnt, ptr64_cnt,
-           gcc_float16_cnt,
-           gcc_float32_cnt, gcc_float32x_cnt,
-           gcc_float64_cnt, gcc_float64x_cnt,
-           gcc_float128_cnt, gcc_float128x_cnt,
-           gcc_int128_cnt,
-           bv_cnt,
-           floatbv_cnt, fixedbv_cnt;
+  unsigned int8_cnt, int16_cnt, int32_cnt, int64_cnt, ptr32_cnt, ptr64_cnt,
+    gcc_float16_cnt, gcc_bf16_cnt, gcc_float32_cnt, gcc_float32x_cnt,
+    gcc_float64_cnt, gcc_float64x_cnt, gcc_float128_cnt, gcc_float128x_cnt,
+    gcc_int128_cnt, bv_cnt, floatbv_cnt, fixedbv_cnt;
 
   typet gcc_attribute_mode;
 
@@ -93,6 +88,7 @@ protected:
       ptr32_cnt(0),
       ptr64_cnt(0),
       gcc_float16_cnt(0),
+      gcc_bf16_cnt(0),
       gcc_float32_cnt(0),
       gcc_float32x_cnt(0),
       gcc_float64_cnt(0),

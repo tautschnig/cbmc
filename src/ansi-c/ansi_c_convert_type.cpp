@@ -86,6 +86,8 @@ void ansi_c_convert_typet::read_rec(const typet &type)
   }
   else if(type.id()==ID_gcc_float16)
     gcc_float16_cnt++;
+  else if(type.id() == ID_gcc_bf16)
+    gcc_bf16_cnt++;
   else if(type.id()==ID_gcc_float32)
     gcc_float32_cnt++;
   else if(type.id()==ID_gcc_float32x)
@@ -301,9 +303,9 @@ void ansi_c_convert_typet::write(typet &type)
       double_cnt || float_cnt || signed_cnt || unsigned_cnt || int_cnt ||
       c_bool_cnt || proper_bool_cnt || bitint_cnt || short_cnt || char_cnt ||
       complex_cnt || long_cnt || int8_cnt || int16_cnt || int32_cnt ||
-      int64_cnt || gcc_float16_cnt || gcc_float32_cnt || gcc_float32x_cnt ||
-      gcc_float64_cnt || gcc_float64x_cnt || gcc_float128_cnt ||
-      gcc_float128x_cnt || gcc_int128_cnt || bv_cnt)
+      int64_cnt || gcc_float16_cnt || gcc_bf16_cnt || gcc_float32_cnt ||
+      gcc_float32x_cnt || gcc_float64_cnt || gcc_float64x_cnt ||
+      gcc_float128_cnt || gcc_float128x_cnt || gcc_int128_cnt || bv_cnt)
     {
       log.error().source_location = source_location;
       log.error() << "illegal type modifier for defined type" << messaget::eom;
@@ -373,10 +375,10 @@ void ansi_c_convert_typet::write(typet &type)
                 << "found " << type.pretty() << messaget::eom;
     throw 0;
   }
-  else if(gcc_float16_cnt ||
-          gcc_float32_cnt || gcc_float32x_cnt ||
-          gcc_float64_cnt || gcc_float64x_cnt ||
-          gcc_float128_cnt || gcc_float128x_cnt)
+  else if(
+    gcc_float16_cnt || gcc_bf16_cnt || gcc_float32_cnt || gcc_float32x_cnt ||
+    gcc_float64_cnt || gcc_float64x_cnt || gcc_float128_cnt ||
+    gcc_float128x_cnt)
   {
     if(
       signed_cnt || unsigned_cnt || int_cnt || c_bool_cnt || proper_bool_cnt ||
@@ -389,11 +391,11 @@ void ansi_c_convert_typet::write(typet &type)
       throw 0;
     }
 
-    if(long_cnt+double_cnt+
-       float_cnt+gcc_float16_cnt+
-       gcc_float32_cnt+gcc_float32x_cnt+
-       gcc_float64_cnt+gcc_float64x_cnt+
-       gcc_float128_cnt+gcc_float128x_cnt>=2)
+    if(
+      long_cnt + double_cnt + float_cnt + gcc_float16_cnt + gcc_bf16_cnt +
+        gcc_float32_cnt + gcc_float32x_cnt + gcc_float64_cnt +
+        gcc_float64x_cnt + gcc_float128_cnt + gcc_float128x_cnt >=
+      2)
     {
       log.error().source_location = source_location;
       log.error() << "conflicting type modifiers" << messaget::eom;
@@ -403,6 +405,8 @@ void ansi_c_convert_typet::write(typet &type)
     // _not_ the same as float, double, long double
     if(gcc_float16_cnt)
       type=gcc_float16_type();
+    else if(gcc_bf16_cnt)
+      type = gcc_bf16_type();
     else if(gcc_float32_cnt)
       type=gcc_float32_type();
     else if(gcc_float32x_cnt)

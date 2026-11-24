@@ -165,13 +165,16 @@ parse_floatt::parse_floatt(const std::string &src)
   is_float=is_long=false;
   is_imaginary=is_decimal=false;
   is_float16=false;
+  is_bf16 = false;
   is_float32=is_float32x=false;
   is_float64=is_float64x=false;
   is_float80=false;
   is_float128=is_float128x=false;
 
-  if(strcmp(p, "f16") == 0 || strcmp(p, "bf16") == 0)
+  if(strcmp(p, "f16") == 0)
     is_float16=true;
+  else if(strcmp(p, "bf16") == 0)
+    is_bf16 = true;
   else if(strcmp(p, "f32")==0)
     is_float32=true;
   else if(strcmp(p, "f32x")==0)
