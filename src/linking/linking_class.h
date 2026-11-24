@@ -21,6 +21,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <unordered_set>
 
+class anonymous_tag_equivalencet;
 class message_handlert;
 
 class linkingt
@@ -51,16 +52,21 @@ protected:
     RENAME_NEW
   };
 
-  renamingt
-  needs_renaming_type(const symbolt &old_symbol, const symbolt &new_symbol);
+  renamingt needs_renaming_type(
+    const symbolt &old_symbol,
+    const symbolt &new_symbol,
+    anonymous_tag_equivalencet &tag_equivalence);
 
   renamingt
   needs_renaming_non_type(const symbolt &old_symbol, const symbolt &new_symbol);
 
-  renamingt needs_renaming(const symbolt &old_symbol, const symbolt &new_symbol)
+  renamingt needs_renaming(
+    const symbolt &old_symbol,
+    const symbolt &new_symbol,
+    anonymous_tag_equivalencet &tag_equivalence)
   {
     if(new_symbol.is_type)
-      return needs_renaming_type(old_symbol, new_symbol);
+      return needs_renaming_type(old_symbol, new_symbol, tag_equivalence);
     else
       return needs_renaming_non_type(old_symbol, new_symbol);
   }

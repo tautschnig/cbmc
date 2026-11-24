@@ -1,0 +1,12 @@
+CORE
+main_distinct.c
+module_distinct.c --validate-goto-model
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^Invariant check failed
+--
+struct S differs between the files, and so do the anonymous unions in struct H
+that point to it: linking must keep them apart.
