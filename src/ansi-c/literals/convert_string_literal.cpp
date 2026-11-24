@@ -13,7 +13,6 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
-#include <util/unicode.h>
 #include <util/string_constant.h>
 
 #include "unescape_string.h"
@@ -27,16 +26,18 @@ std::basic_string<char32_t> convert_one_string_literal(const std::string &src)
     PRECONDITION(src[src.size() - 1] == '"');
     PRECONDITION(src[2] == '"');
 
-    std::basic_string<char32_t> value =
-      unescape_wide_string(std::string(src, 3, src.size() - 4));
-
-    // turn into utf-8
-    const std::string utf8_value = utf32_native_endian_to_utf8(value);
+    // An octal or hexadecimal escape sequence denotes a single code unit,
+    // i.e., byte (C11 6.4.5p4, 6.4.4.4p9), whereas universal character names
+    // are UTF-8 encoded, and the source characters are UTF-8 already. That is
+    // what unescape_string does for unprefixed string literals.
+    const std::string utf8_value =
+      unescape_string(std::string(src, 3, src.size() - 4));
 
     // pad into wide string
-    value.resize(utf8_value.size());
-    for(std::size_t i=0; i<utf8_value.size(); i++)
-      value[i]=utf8_value[i];
+    std::basic_string<char32_t> value;
+    value.reserve(utf8_value.size());
+    for(const char c : utf8_value)
+      value.push_back(static_cast<unsigned char>(c));
 
     return value;
   }
