@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=10$
+^SIGNAL=0$
+^\[consumer\.assertion\.1\] line 26 assertion value == 5: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[.*candidate.*\] .*: FAILURE$
+--
+As thread-modular-flag1, but the producer may set 6: "while ready is
+TRUE, value == 5" is not an invariant, and the consumer's check fails.

@@ -320,6 +320,9 @@ private:
   void infer_invariants();
   void
   add_candidates(const irep_idt &mutex, const std::vector<irep_idt> &variables);
+  /// The bound of the conditional candidates of a mutex ("while f is v,
+  /// x == c").
+  static constexpr std::size_t max_conditional_candidates = 48;
   /// The candidates of \p mutex from the program's conditions over the
   /// \p variables it protects (with \p add, as add_candidates).
   void add_condition_candidates(
@@ -2764,6 +2767,55 @@ void thread_modulart::add_candidates(
       {
         add(name + " <= " + other, binary_relation_exprt{x, ID_le, y});
         add(name + " >= " + other, binary_relation_exprt{x, ID_ge, y});
+      }
+    }
+  }
+  // (conditional: "while f is v, x == c", for the flags f that the
+  // program assigns only constants, such as a flag that says whose turn
+  // it is, and the constants c of the integers x)
+  std::size_t conditional = 0;
+  for(const auto &flag : leaves)
+  {
+    const typet &flag_type = flag.expr.type();
+    if(
+      flag.expr.id() != ID_symbol ||
+      (flag_type.id() != ID_c_bool && flag_type.id() != ID_bool) ||
+      !assigns_constants_only(flag.variable))
+    {
+      continue;
+    }
+    for(const auto &x : leaves)
+    {
+      const typet &type = x.expr.type();
+      if(
+        x.variable == flag.variable || counter_of(x.variable) != nullptr ||
+        (type.id() != ID_signedbv && type.id() != ID_unsignedbv))
+      {
+        continue;
+      }
+      std::set<mp_integer> values =
+        constants_of(goto_model.goto_functions, x.matches, ns);
+      if(x.initial.has_value())
+        values.insert(*x.initial);
+      for(const bool value : {false, true})
+      {
+        for(const auto &c : values)
+        {
+          if(++conditional > max_conditional_candidates)
+            break;
+          // (as C reads the flag: any value but 0 is true, such as the
+          // values of a _Bool that a loop's havoc gives it)
+          const exprt is_false =
+            flag_type.id() == ID_bool
+              ? exprt{not_exprt{flag.expr}}
+              : exprt{equal_exprt{flag.expr, from_integer(0, flag_type)}};
+          add(
+            "while " + flag.name + " is " + (value ? "TRUE" : "FALSE") + ", " +
+              x.name + " == " + integer2string(c),
+            or_exprt{
+              value ? is_false : exprt{not_exprt{is_false}},
+              equal_exprt{x.expr, from_integer(c, type)}});
+        }
       }
     }
   }

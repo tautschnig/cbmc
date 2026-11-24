@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --houdini-vacuity
+^EXIT=0$
+^SIGNAL=0$
+^\[consumer\.candidate\.\d+\] line \d+ candidate invariant: while ready is TRUE, value == 5: SUCCESS$
+^\[consumer\.assertion\.1\] line 23 assertion value == 5: SUCCESS$
+^Houdini vacuity: 0 of \d+ properties unreachable because of the kept candidates, 0 unreachable anyway$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+A flag that the program assigns only constants tells whether the producer
+set the value: the conditional candidate "while ready is TRUE, value == 5"
+(Houdini's) holds where the mutex is free, and the consumer relies on it.
