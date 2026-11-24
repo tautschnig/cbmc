@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+The type of `c ? p : cp` took the qualifiers of the type that the second
+operand points to only, and `c ? vp : cp` was an unqualified `void *`.
