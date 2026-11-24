@@ -1,0 +1,12 @@
+CORE
+static_vla_typedef.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+array size of static symbol 'E' is not constant$
+--
+^warning: ignoring
+--
+An object with static storage duration may not have a variable length array
+type (C11 6.7.6.2p2), also when the type is given by a typedef name.
