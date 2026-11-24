@@ -1,0 +1,12 @@
+CORE
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+GCC's arm_neon.h, arm_acle.h, arm_fp16.h and arm_bf16.h (GCC 12 to 16) must
+parse and type check, and the intrinsics that these headers define in C must
+have GCC's semantics. Elsewhere this test is trivially successful.

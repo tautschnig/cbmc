@@ -183,6 +183,16 @@ bool builtin_factory(
       // 32-bit ARM signature could win for a NEON name shared by both.
       if(find_pattern(pattern, gcc_builtin_headers_aarch64, s))
         return convert(identifier, s, symbol_table, mh);
+
+      // GCC's own built-ins (__builtin_aarch64_*) and the intrinsics that GCC
+      // declares at `#pragma GCC aarch64 "arm_neon.h"`. Their prototypes use
+      // GCC's AArch64 types, which only GCC mode declares.
+      if(
+        config.ansi_c.mode == configt::ansi_ct::flavourt::GCC &&
+        find_pattern(pattern, gcc_builtin_headers_aarch64_gcc, s))
+      {
+        return convert(identifier, s, symbol_table, mh);
+      }
     }
     else if(config.ansi_c.arch=="armel" ||
             config.ansi_c.arch=="armhf" ||

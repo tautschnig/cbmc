@@ -1,0 +1,14 @@
+CORE
+main.c
+
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.precondition_instance\.1\] line 13 lane number in range: SUCCESS$
+^\[main\.precondition_instance\.2\] line 15 lane number in range: FAILURE$
+^\*\* 1 of 2 failed
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+no body for callee
+--
+The first call is within range, the second one is not.

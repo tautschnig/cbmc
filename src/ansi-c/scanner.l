@@ -31,6 +31,7 @@ static int isatty(int) { return 0; }
 #include <util/string_constant.h>
 #include <util/unicode.h>
 
+#include "ansi_c_internal_additions.h"
 #include "preprocessor_line.h"
 
 #include "literals/convert_float_literal.h"
@@ -51,12 +52,43 @@ extern int yyansi_cdebug;
 #endif
 
 static ansi_c_parsert *ansi_c_parser;
+
+/// Number of buffers of text inserted by \ref insert_text that are on the
+/// flex buffer stack above the input file.
+static std::size_t inserted_buffers = 0;
+
+/// Scan \p text next, and then continue with the current input.
+static void insert_text(const std::string &text)
+{
+  // yy_scan_string replaces the top of the buffer stack, so push the current
+  // buffer once more first. <<EOF>> pops back to it.
+  yypush_buffer_state(YY_CURRENT_BUFFER);
+  yy_scan_string(text.c_str());
+  ++inserted_buffers;
+}
+
+/// At the end of a buffer: continue with the input that \ref insert_text
+/// interrupted, if any.
+/// \return true if there is such input
+static bool end_of_inserted_text()
+{
+  if(inserted_buffers == 0)
+    return false;
+
+  yypop_buffer_state();
+  --inserted_buffers;
+  return true;
+}
 void ansi_c_scanner_init(ansi_c_parsert &_ansi_c_parser)
 {
 #ifdef ANSI_C_DEBUG
   yyansi_cdebug=1;
 #endif
   ansi_c_parser = &_ansi_c_parser;
+  // after a parse error in inserted text
+  while(end_of_inserted_text())
+  {
+  }
   YY_FLUSH_BUFFER;
   BEGIN(0);
 }
@@ -438,6 +470,22 @@ enable_or_disable ("enable"|"disable")
 <CPROVER_PRAGMA>. {
                   yyansi_cerror("Unsupported #pragma CPROVER");
                   return TOK_SCANNER_ERROR;
+                }
+
+<GRAMMAR>{cppstart}"pragma"{ws}"GCC"{ws}"aarch64"{ws}"\"arm_neon.h\""{ws}{newline} {
+                  // GCC's arm_neon.h (GCC 12 and later) has the compiler
+                  // declare the NEON vector tuple types at this point (and,
+                  // since GCC 13, some intrinsics, which builtin_factory
+                  // declares when they are used, see
+                  // gcc_builtin_headers_aarch64_gcc.h).
+                  if(
+                    PARSER.mode == configt::ansi_ct::flavourt::GCC &&
+                    config.ansi_c.arch == "arm64")
+                  {
+                    std::string declarations;
+                    gcc_aarch64_neon_tuple_types(declarations);
+                    insert_text(declarations);
+                  }
                 }
 
 <GRAMMAR>{cppstart}"pragma" { BEGIN(OTHER_PRAGMA); }
@@ -1801,4 +1849,7 @@ enable_or_disable ("enable"|"disable")
 .               { BEGIN(GRAMMAR); loc(); return yytext[0]; }
 }
 
-<<EOF>>         { yyterminate(); /* done! */ }
+<<EOF>>         {
+                  if(!end_of_inserted_text())
+                    yyterminate(); /* done! */
+                }
