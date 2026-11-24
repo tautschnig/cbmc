@@ -1,0 +1,15 @@
+CORE
+main.c
+-c -x c c_only.c -x none other.cpp
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+PARSING ERROR
+--
+-x c applies to c_only.c, and -x none restores the default for the files that
+follow, which for main.c is C++ (GCC manual, "Options Controlling the Kind of
+Output" and "Compiling C++ Programs"). GCC's g++ driver (gcc/cp/g++spec.cc)
+compiles the first file after any -x option, even -x none, by its suffix (C for
+a .c file), and only later files as C++; other.cpp thus follows -x none so that
+g++ also compiles main.c as C++.
