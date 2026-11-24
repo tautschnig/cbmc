@@ -1948,6 +1948,8 @@ enum_name:
           gcc_type_attribute_opt
         {
           parser_stack($1).operands().swap(parser_stack($6).operands());
+          move_enum_mode_attribute(parser_stack($1), parser_stack($2));
+          move_enum_mode_attribute(parser_stack($1), parser_stack($8));
           $$=merge($1, merge($2, $8)); // throw in the gcc attributes
         }
         | enum_key
@@ -1969,6 +1971,8 @@ enum_name:
           if(parser_stack($6).is_not_nil())
           {
             parser_stack($1).operands().swap(parser_stack($6).operands());
+            move_enum_mode_attribute(parser_stack($1), parser_stack($2));
+            move_enum_mode_attribute(parser_stack($1), parser_stack($7));
           }
           else
           {

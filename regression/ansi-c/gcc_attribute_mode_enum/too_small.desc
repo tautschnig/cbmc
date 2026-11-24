@@ -1,0 +1,11 @@
+CORE gcc-only
+too_small.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^too_small.c:\d+:\d+: error: specified mode too small for enumerated values$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+The enumerators used to be converted to the type of the mode, wrapping around.
