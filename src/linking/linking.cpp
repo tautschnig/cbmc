@@ -13,8 +13,10 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "linking_class.h"
 
 #include <util/c_types.h>
+#include <util/expr_iterator.h>
 #include <util/find_symbols.h>
 #include <util/message.h>
+#include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
 #include <util/simplify_expr.h>
 #include <util/symbol_table_base.h>
@@ -1126,6 +1128,7 @@ void linkingt::rename_inline_definitions(
     const irep_idt new_identifier = rename(src_symbol_table, symbol_pair.first);
     new_identifiers.emplace(symbol_pair.first, new_identifier);
     rename_new_symbol.insert_expr(symbol_pair.first, new_identifier);
+    renamed_inline_definitions.emplace(new_identifier, symbol_pair.first);
 
     messaget log{message_handler};
     log.warning().source_location = new_symbol.location;
@@ -1137,6 +1140,40 @@ void linkingt::rename_inline_definitions(
                   << " calls in this module use its inline definition"
                   << messaget::eom;
   }
+}
+
+bool linkingt::restore_inline_definition_addresses(exprt &expr) const
+{
+  if(renamed_inline_definitions.empty())
+    return true;
+
+  bool unmodified = true;
+
+  for(auto it = expr.depth_begin(), end = expr.depth_end(); it != end; ++it)
+  {
+    if(it->id() != ID_address_of)
+      continue;
+
+    const exprt &object = to_address_of_expr(*it).object();
+    if(object.id() != ID_symbol)
+      continue;
+
+    const auto entry =
+      renamed_inline_definitions.find(to_symbol_expr(object).identifier());
+    if(entry == renamed_inline_definitions.end())
+      continue;
+
+    symbol_exprt function = ns.lookup(entry->second).symbol_expr();
+    function.add_source_location() = object.source_location();
+    const typet pointer_type = it->type();
+    // The iteration continues into the new expression, whose symbol is not
+    // a renamed inline definition.
+    it.mutate() = typecast_exprt::conditional_cast(
+      address_of_exprt{std::move(function)}, pointer_type);
+    unmodified = false;
+  }
+
+  return unmodified;
 }
 
 void linkingt::copy_symbols(
@@ -1151,6 +1188,7 @@ void linkingt::copy_symbols(
     // apply the renaming
     rename_new_symbol(symbol.type);
     rename_new_symbol(symbol.value);
+    restore_inline_definition_addresses(symbol.value);
     auto it = new_identifiers.find(named_symbol.first);
     if(it != new_identifiers.end())
     {
