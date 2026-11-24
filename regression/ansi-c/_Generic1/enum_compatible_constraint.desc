@@ -1,0 +1,11 @@
+CORE gcc-only
+enum_compatible_constraint.c
+
+^.*error: generic association type 'unsigned int' is compatible with previous association type 'State'$
+^CONVERSION ERROR$
+^EXIT=(1|64)$
+^SIGNAL=0$
+--
+--
+An enumerated type and its compatible integer type cannot both be association
+types.

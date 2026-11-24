@@ -148,22 +148,34 @@ bool c_typecheck_baset::gcc_types_compatible_p(
   if(qualifiers1 != qualifiers2)
     return false;
 
+  // The qualifiers are the same, compare the unqualified types. C11 6.7.2.2p4:
+  // each enumerated type is compatible with an implementation-defined integer
+  // type, which is the underlying type of a c_enum.
   if(type1.id()==ID_c_enum_tag)
-    return gcc_types_compatible_p(follow_tag(to_c_enum_tag_type(type1)), type2);
+  {
+    return gcc_types_compatible_p(
+      follow_tag(to_c_enum_tag_type(type1)), unqualified_type(type2));
+  }
   else if(type2.id()==ID_c_enum_tag)
-    return gcc_types_compatible_p(type1, follow_tag(to_c_enum_tag_type(type2)));
+  {
+    return gcc_types_compatible_p(
+      unqualified_type(type1), follow_tag(to_c_enum_tag_type(type2)));
+  }
 
   if(type1.id()==ID_c_enum)
   {
     if(type2.id()==ID_c_enum) // both are enums
       return type1==type2; // compares the tag
-    else if(type2 == to_c_enum_type(type1).underlying_type())
-      return true;
+
+    // Compare the C types as well, which distinguish integer types of the
+    // same width, e.g., long and long long.
+    return gcc_types_compatible_p(
+      unqualified_type(to_c_enum_type(type1).underlying_type()), type2);
   }
   else if(type2.id()==ID_c_enum)
   {
-    if(type1 == to_c_enum_type(type2).underlying_type())
-      return true;
+    return gcc_types_compatible_p(
+      type1, unqualified_type(to_c_enum_type(type2).underlying_type()));
   }
   else if(type1.id()==ID_pointer &&
           type2.id()==ID_pointer)
