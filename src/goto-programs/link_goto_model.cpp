@@ -40,6 +40,26 @@ static void rename_symbols_in_function(
   }
 }
 
+/// Rename the symbols of the goto model being linked in \p function, as
+/// \p linking renamed them in its symbol table.
+static void rename_new_symbols_in_function(
+  goto_functionst::goto_functiont &function,
+  const linkingt &linking)
+{
+  rename_symbols_in_function(function, linking.rename_new_symbol);
+
+  for(auto &instruction : function.body.instructions)
+  {
+    linking.restore_inline_definition_addresses(instruction.code_nonconst());
+
+    if(instruction.has_condition())
+    {
+      linking.restore_inline_definition_addresses(
+        instruction.condition_nonconst());
+    }
+  }
+}
+
 /// Link a set of goto functions, considering weak symbols
 /// and symbol renaming
 static bool link_functions(
@@ -47,10 +67,12 @@ static bool link_functions(
   goto_functionst &dest_functions,
   const symbol_tablet &src_symbol_table,
   goto_functionst &src_functions,
-  const rename_symbolt &rename_dest_symbol,
-  const rename_symbolt &rename_src_symbol,
+  const linkingt &linking,
   const std::unordered_set<irep_idt> &weak_symbols)
 {
+  const rename_symbolt &rename_dest_symbol = linking.rename_main_symbol;
+  const rename_symbolt &rename_src_symbol = linking.rename_new_symbol;
+
   namespacet ns(dest_symbol_table);
   namespacet src_ns(src_symbol_table);
 
@@ -89,7 +111,7 @@ static bool link_functions(
     goto_functionst::goto_functiont &src_func = gf_entry.second;
     if(dest_f_it==dest_functions.function_map.end()) // not there yet
     {
-      rename_symbols_in_function(src_func, rename_src_symbol);
+      rename_new_symbols_in_function(src_func, linking);
       dest_functions.function_map.emplace(final_id, std::move(src_func));
     }
     else // collision!
@@ -100,7 +122,7 @@ static bool link_functions(
          weak_symbols.find(final_id)!=weak_symbols.end())
       {
         // the one with body wins!
-        rename_symbols_in_function(src_func, rename_src_symbol);
+        rename_new_symbols_in_function(src_func, linking);
 
         in_dest_symbol_table.body.swap(src_func.body);
         in_dest_symbol_table.parameter_identifiers.swap(
@@ -149,8 +171,7 @@ std::optional<replace_symbolt::expr_mapt> link_goto_model(
        dest.goto_functions,
        src.symbol_table,
        src.goto_functions,
-       linking.rename_main_symbol,
-       linking.rename_new_symbol,
+       linking,
        weak_symbols))
   {
     messaget log{message_handler};
