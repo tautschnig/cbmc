@@ -15,6 +15,7 @@ Author: Daniel Kroening, kroening@kroening.com
 // https://gcc.gnu.org/onlinedocs/gcc/Floating-Types.html
 
 floatbv_typet gcc_float16_type();
+floatbv_typet gcc_bf16_type();
 floatbv_typet gcc_float32_type();
 floatbv_typet gcc_float32x_type();
 floatbv_typet gcc_float64_type();

@@ -2,11 +2,12 @@
 // The built-in types that GCC (aarch64-simd-builtin-types.def and
 // aarch64-builtins.cc) provides for AArch64: the vector types that
 // <arm_neon.h> gives user-visible names to, and the scalar types that
-// <arm_neon.h> converts pointers to. CBMC models __fp16 and __bf16 as
-// _Float16, and __mfp8 (an 8-bit floating-point type of unspecified format)
-// as an unsigned 8-bit integer. The vector_size attributes precede the
-// element types, which the C++ front-end requires. gcc_builtin_headers_types.h
-// declares __Float32x4_t and __Float64x2_t.
+// <arm_neon.h> converts pointers to. CBMC models __fp16 as _Float16 (IEEE
+// binary16), __bf16 as __CPROVER_BFloat16 (bfloat16; __bf16 is a keyword only
+// with some compiler versions), and __mfp8 (an 8-bit floating-point type of
+// unspecified format) as an unsigned 8-bit integer. The vector_size
+// attributes precede the element types, which the C++ front-end requires.
+// gcc_builtin_headers_types.h declares __Float32x4_t and __Float64x2_t.
 typedef unsigned char __mfp8;
 typedef unsigned char __Poly8_t;
 typedef unsigned short __Poly16_t;
@@ -27,7 +28,7 @@ typedef __attribute__((__vector_size__(8))) __Poly64_t __Poly64x1_t;
 typedef __attribute__((__vector_size__(8))) __CPROVER_Float16 __Float16x4_t;
 typedef __attribute__((__vector_size__(8))) float __Float32x2_t;
 typedef __attribute__((__vector_size__(8))) double __Float64x1_t;
-typedef __attribute__((__vector_size__(8))) __CPROVER_Float16 __Bfloat16x4_t;
+typedef __attribute__((__vector_size__(8))) __CPROVER_BFloat16 __Bfloat16x4_t;
 typedef __attribute__((__vector_size__(8))) __mfp8 __Mfloat8x8_t;
 
 typedef __attribute__((__vector_size__(16))) signed char __Int8x16_t;
@@ -42,7 +43,7 @@ typedef __attribute__((__vector_size__(16))) __Poly8_t __Poly8x16_t;
 typedef __attribute__((__vector_size__(16))) __Poly16_t __Poly16x8_t;
 typedef __attribute__((__vector_size__(16))) __Poly64_t __Poly64x2_t;
 typedef __attribute__((__vector_size__(16))) __CPROVER_Float16 __Float16x8_t;
-typedef __attribute__((__vector_size__(16))) __CPROVER_Float16 __Bfloat16x8_t;
+typedef __attribute__((__vector_size__(16))) __CPROVER_BFloat16 __Bfloat16x8_t;
 typedef __attribute__((__vector_size__(16))) __mfp8 __Mfloat8x16_t;
 
 typedef signed char __builtin_aarch64_simd_qi;
@@ -52,7 +53,7 @@ typedef long __builtin_aarch64_simd_di;
 typedef __CPROVER_Float16 __builtin_aarch64_simd_hf;
 typedef float __builtin_aarch64_simd_sf;
 typedef double __builtin_aarch64_simd_df;
-typedef __CPROVER_Float16 __builtin_aarch64_simd_bf;
+typedef __CPROVER_BFloat16 __builtin_aarch64_simd_bf;
 typedef __Poly8_t __builtin_aarch64_simd_poly8;
 typedef __Poly16_t __builtin_aarch64_simd_poly16;
 typedef __Poly64_t __builtin_aarch64_simd_poly64;
