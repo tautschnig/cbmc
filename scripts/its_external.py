@@ -282,7 +282,8 @@ def analyse(path, args, termcomp):
                 record["koat2"] = "timeout"
             elif cls is None:
                 record["koat2"] = "error"
-                record["koat2_error"] = (err.strip() or out.strip())[:300]
+                record["koat2_error"] = (
+                    err.strip() or out.strip() or "exit code %s" % code)[:300]
                 if attempt == 0 and args.koat2_fallback_options:
                     # internal errors of some techniques: retry without them
                     record["koat2_fallback"] = True
@@ -310,7 +311,9 @@ def analyse(path, args, termcomp):
             record["loat"] = "none"
         elif lb is None:
             record["loat"] = "error"
-            record["loat_error"] = (err.strip() or out.strip())[:300]
+            # e.g. exit code 137 if the container ran out of memory
+            record["loat_error"] = (
+                err.strip() or out.strip() or "exit code %s" % code)[:300]
         else:
             record["loat"] = lb
 
