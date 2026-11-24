@@ -1,0 +1,11 @@
+CORE
+c23.i
+--c23 --arch x86_64
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+In C23 the elements of a UTF-8 string literal have type unsigned char;
+char is signed on x86_64.
