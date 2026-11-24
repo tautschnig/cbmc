@@ -1,0 +1,14 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+GCC applies a mode attribute in an enum specifier with an enumerator list to
+the enumerated type, unsigned unless an enumerator is negative, and a mode
+attribute in any other position to the declared object or typedef only, which
+gets an integer type of that width with the signedness of the enumerated type.
+Develop crashed on the first enum (stack overflow in alignment()).

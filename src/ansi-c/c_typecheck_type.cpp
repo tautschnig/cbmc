@@ -35,6 +35,64 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <unordered_set>
 
+/// Normalise the name of a GCC machine mode the way GCC does
+/// (handle_mode_attribute in gcc/c-family/c-attribs.cc): a mode name may be
+/// written with or without a surrounding pair of double underscores, so
+/// "QI"/"byte" are the same modes as "__QI__"/"__byte__". As in GCC, the
+/// underscores are only stripped when they appear on both sides of a non-empty
+/// name.
+/// \param mode: mode name as written
+/// \return mode name without surrounding double underscores
+static irep_idt normalize_gcc_mode(const irep_idt &mode)
+{
+  const std::string &mode_str = id2string(mode);
+  if(
+    mode_str.size() > 4 && has_prefix(mode_str, "__") &&
+    has_suffix(mode_str, "__"))
+  {
+    return mode_str.substr(2, mode_str.size() - 4);
+  }
+  else
+    return mode;
+}
+
+/// The integer type that GCC's `__attribute__((mode(M)))` selects.
+/// \param mode: normalised mode name (see \ref normalize_gcc_mode)
+/// \param is_signed: whether to return a signed type
+/// \return the type, or an empty optional if \p mode is not an integer mode
+///   that we know
+static std::optional<integer_bitvector_typet>
+gcc_integer_mode_type(const irep_idt &mode, bool is_signed)
+{
+  auto pick = [is_signed](integer_bitvector_typet s, integer_bitvector_typet u)
+  { return is_signed ? s : u; };
+
+  // A list of all modes is at
+  // http://www.delorie.com/gnu/docs/gcc/gccint_53.html
+  if(mode == "QI" || mode == "byte") // 8 bits
+    return pick(signed_char_type(), unsigned_char_type());
+  else if(mode == "HI") // 16 bits
+    return pick(signed_short_int_type(), unsigned_short_int_type());
+  else if(mode == "SI") // 32 bits
+    return pick(signed_int_type(), unsigned_int_type());
+  else if(mode == "word") // long int, we think
+    return pick(signed_long_int_type(), unsigned_long_int_type());
+  else if(mode == "pointer") // size_t/ssize_t, we think
+    return pick(signed_size_type(), size_type());
+  else if(mode == "DI") // 64 bits
+  {
+    if(config.ansi_c.long_int_width == 64)
+      return pick(signed_long_int_type(), unsigned_long_int_type());
+
+    PRECONDITION(config.ansi_c.long_long_int_width == 64);
+    return pick(signed_long_long_int_type(), unsigned_long_long_int_type());
+  }
+  else if(mode == "TI") // 128 bits
+    return pick(gcc_signed_int128_type(), gcc_unsigned_int128_type());
+  else
+    return {};
+}
+
 void c_typecheck_baset::typecheck_type(typet &type)
 {
   // we first convert, and then check
@@ -126,30 +184,24 @@ void c_typecheck_baset::typecheck_type(typet &type)
   }
   else if(type.id()==ID_gcc_attribute_mode)
   {
-    // get that mode, and normalise it the way GCC does (handle_mode_attribute
-    // in gcc/c-family/c-attribs.cc): a mode name may be written with or
-    // without a surrounding pair of double underscores, so "QI"/"byte" are
-    // the same modes as "__QI__"/"__byte__".  As in GCC, the underscores are
-    // only stripped when they appear on both sides of a non-empty name.
+    // get that mode
     const irep_idt gcc_attr_mode_written = type.get(ID_size);
-    std::string gcc_attr_mode_str = id2string(gcc_attr_mode_written);
-    if(
-      gcc_attr_mode_str.size() > 4 && has_prefix(gcc_attr_mode_str, "__") &&
-      has_suffix(gcc_attr_mode_str, "__"))
-    {
-      gcc_attr_mode_str =
-        gcc_attr_mode_str.substr(2, gcc_attr_mode_str.size() - 4);
-    }
-    const irep_idt gcc_attr_mode = gcc_attr_mode_str;
+    const irep_idt gcc_attr_mode = normalize_gcc_mode(gcc_attr_mode_written);
 
-    // A list of all modes is at
-    // http://www.delorie.com/gnu/docs/gcc/gccint_53.html
+    // The C parser attaches a mode attribute of an enum specifier with an
+    // enumerator list to the enumerated type (see typecheck_c_enum_type). The
+    // C++ parser does not, so for a C++ enum definition we apply the mode to
+    // the enumerated type below, as GCC does for attributes that follow the
+    // enumerator list.
+    const bool is_cpp_enum_definition =
+      to_type_with_subtype(type).subtype().id() == ID_c_enum &&
+      to_type_with_subtype(type).subtype().find(ID_body).is_not_nil();
+
     typecheck_type(to_type_with_subtype(type).subtype());
 
     typet underlying_type = to_type_with_subtype(type).subtype();
 
-    // gcc allows this, but clang doesn't; it's a compiler hint only,
-    // but we'll try to interpret it the GCC way
+    // GCC and Clang permit modes on enumerated types
     if(underlying_type.id()==ID_c_enum_tag)
     {
       underlying_type =
@@ -168,74 +220,8 @@ void c_typecheck_baset::typecheck_type(typet &type)
 
       typet result;
 
-      if(gcc_attr_mode == "QI") // 8 bits
-      {
-        if(is_signed)
-          result=signed_char_type();
-        else
-          result=unsigned_char_type();
-      }
-      else if(gcc_attr_mode == "byte") // 8 bits
-      {
-        if(is_signed)
-          result=signed_char_type();
-        else
-          result=unsigned_char_type();
-      }
-      else if(gcc_attr_mode == "HI") // 16 bits
-      {
-        if(is_signed)
-          result=signed_short_int_type();
-        else
-          result=unsigned_short_int_type();
-      }
-      else if(gcc_attr_mode == "SI") // 32 bits
-      {
-        if(is_signed)
-          result=signed_int_type();
-        else
-          result=unsigned_int_type();
-      }
-      else if(gcc_attr_mode == "word") // long int, we think
-      {
-        if(is_signed)
-          result=signed_long_int_type();
-        else
-          result=unsigned_long_int_type();
-      }
-      else if(gcc_attr_mode == "pointer") // size_t/ssize_t, we think
-      {
-        if(is_signed)
-          result=signed_size_type();
-        else
-          result=size_type();
-      }
-      else if(gcc_attr_mode == "DI") // 64 bits
-      {
-        if(config.ansi_c.long_int_width==64)
-        {
-          if(is_signed)
-            result=signed_long_int_type();
-          else
-            result=unsigned_long_int_type();
-        }
-        else
-        {
-          PRECONDITION(config.ansi_c.long_long_int_width == 64);
-
-          if(is_signed)
-            result=signed_long_long_int_type();
-          else
-            result=unsigned_long_long_int_type();
-        }
-      }
-      else if(gcc_attr_mode == "TI") // 128 bits
-      {
-        if(is_signed)
-          result=gcc_signed_int128_type();
-        else
-          result=gcc_unsigned_int128_type();
-      }
+      if(auto integer_type = gcc_integer_mode_type(gcc_attr_mode, is_signed))
+        result = *integer_type;
       else if(gcc_attr_mode == "V2SI") // vector of 2 ints, deprecated
       {
         if(is_signed)
@@ -274,7 +260,13 @@ void c_typecheck_baset::typecheck_type(typet &type)
       // save the location
       result.add_source_location()=type.source_location();
 
-      if(to_type_with_subtype(type).subtype().id() == ID_c_enum_tag)
+      // In any other position, GCC applies a mode attribute to the declared
+      // object or typedef only: it gets an integer type with the precision of
+      // the mode and the signedness of the enumerated type, which remains
+      // unchanged.
+      if(
+        is_cpp_enum_definition &&
+        to_type_with_subtype(type).subtype().id() == ID_c_enum_tag)
       {
         const irep_idt &tag_name =
           to_c_enum_tag_type(to_type_with_subtype(type).subtype())
@@ -1298,6 +1290,17 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
   const bool have_underlying_type =
     type.find_type(ID_enum_underlying_type).is_not_nil();
 
+  // A GCC mode attribute in the enum specifier, see move_enum_mode_attribute
+  // in parser_static.inc.
+  const irep_idt gcc_mode = type.get(ID_gcc_attribute_mode);
+  type.remove(ID_gcc_attribute_mode);
+  if(!gcc_mode.empty() && have_underlying_type)
+  {
+    warning().source_location = source_location;
+    warning() << "mode attribute ignored for an enumeration with a fixed "
+              << "underlying type" << eom;
+  }
+
   if(have_underlying_type)
   {
     typecheck_type(type.add_type(ID_enum_underlying_type));
@@ -1418,8 +1421,25 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     underlying_type =
       to_bitvector_type(type.find_type(ID_enum_underlying_type));
   }
+  else if(
+    auto mode_type =
+      gcc_mode.empty()
+        ? std::optional<integer_bitvector_typet>{}
+        : gcc_integer_mode_type(normalize_gcc_mode(gcc_mode), min_value < 0))
+  {
+    // As in GCC (finish_enum in gcc/c/c-decl.cc), the mode determines the
+    // width, and the type is unsigned unless an enumerator is negative.
+    if(min_value < mode_type->smallest() || max_value > mode_type->largest())
+    {
+      throw errort().with_location(source_location)
+        << "specified mode too small for enumerated values";
+    }
+    underlying_type = *mode_type;
+  }
   else
   {
+    // This includes modes that are not integer modes, or that we do not
+    // know, which GCC rejects.
     underlying_type = enum_underlying_type(min_value, max_value, is_packed);
   }
 

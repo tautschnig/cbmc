@@ -162,6 +162,47 @@ static YYSTYPE merge(const YYSTYPE src1, const YYSTYPE src2)
 
 /*******************************************************************\
 
+Function: move_enum_mode_attribute
+
+  Inputs: an enumerated type with an enumerator list, and attributes of
+          its enum specifier
+
+ Outputs:
+
+ Purpose: GCC applies a mode attribute in an enum specifier with an
+          enumerator list (between "enum" and the tag, or after the
+          closing brace) to the enumerated type itself. Record the mode
+          on the type, and remove it from the attributes, which become
+          part of the declaration.
+
+\*******************************************************************/
+
+static void move_enum_mode_attribute(irept &enum_type, irept &attributes)
+{
+  if(attributes.id() == ID_gcc_attribute_mode)
+  {
+    enum_type.set(ID_gcc_attribute_mode, attributes.get(ID_size));
+    attributes.make_nil();
+  }
+  else if(attributes.id() == ID_merged_type)
+  {
+    auto &subtypes =
+      to_type_with_subtypes(static_cast<typet &>(attributes)).subtypes();
+    for(auto it = subtypes.begin(); it != subtypes.end();)
+    {
+      if(it->id() == ID_gcc_attribute_mode)
+      {
+        enum_type.set(ID_gcc_attribute_mode, it->get(ID_size));
+        it = subtypes.erase(it);
+      }
+      else
+        ++it;
+    }
+  }
+}
+
+/*******************************************************************\
+
 Function: make_subtype
 
   Inputs:
