@@ -774,8 +774,9 @@ void c_typecheck_baset::check_was_freed(
 }
 
 /// \return the `typeof` type that the parser created for a type to be
-///   inferred from the initializer (see new_auto_type_declaration in
-///   parser_static.inc), if \p type is or contains one
+///   inferred from the initializer (see new_auto_type_declaration and
+///   c23_auto_type_declaration in parser_static.inc), if \p type is or
+///   contains one
 static typet *find_auto_type(typet &type)
 {
   if(type.id() == ID_typeof && !type.get(ID_C_auto_type).empty())
@@ -839,6 +840,14 @@ void c_typecheck_baset::typecheck_inferred_type(
   {
     throw errort().with_location(source_location)
       << "'" << keyword << "' requires an initialized data declaration";
+  }
+
+  // C23 6.7.10p2 also permits "{ assignment-expression }", which GCC 15 and 16
+  // and Clang 21 reject.
+  if(initializer.id() == ID_initializer_list)
+  {
+    throw errort().with_location(initializer.source_location())
+      << "'" << keyword << "' with a braced initializer is not supported";
   }
 
   // The initializer is type checked here, before the declared object, which
