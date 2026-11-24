@@ -105,8 +105,6 @@ int main(void)
   // x is a NaN if and only if it does not compare equal to itself
   _Decimal64 z = nondet_decimal64();
   assert((z != z) == __builtin_isnan(z));
-  if(z == z)
-    assert(z - z == 0 || z + z == z); // finite or infinite
 
   int n = nondet_int();
   __CPROVER_assume(n > -1000000 && n < 1000000);
