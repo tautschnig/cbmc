@@ -337,16 +337,27 @@ void perf_detectort::call_interference(
                         (effects.written_arguments_from.has_value() &&
                          i >= *effects.written_arguments_from);
     if(
-      writes && arguments[i].type().id() == ID_pointer &&
-      context.may_alias(t, arguments[i], pointer) &&
-      !private_locals_only(t, arguments[i]))
+      !writes || arguments[i].type().id() != ID_pointer ||
+      !context.may_alias(t, arguments[i], pointer))
     {
-      result.add(
-        callee_text + perf_line_of(*t) + " writes through argument " +
-          std::to_string(i + 1) + ", which may point to the object " + text +
-          " points to",
-        false);
+      continue;
     }
+    // A write to local variables whose address does not escape cannot
+    // modify the object (whose pointer may, e.g., have been loaded from
+    // memory), unless the object is one of them.
+    if(private_locals_only(t, arguments[i]))
+    {
+      bool shared = false;
+      for(const auto &object : context.targets(t, arguments[i]).objects)
+        shared |= target.objects.count(object) != 0;
+      if(!shared)
+        continue;
+    }
+    result.add(
+      callee_text + perf_line_of(*t) + " writes through argument " +
+        std::to_string(i + 1) + ", which may point to the object " + text +
+        " points to",
+      false);
   }
 }
 

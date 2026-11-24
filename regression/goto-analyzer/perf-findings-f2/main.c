@@ -196,3 +196,18 @@ size_t total_key_length(void *iterator)
     total += strlen(key);
   return total;
 }
+
+// Negative: fgets writes the local buffer that the comparison reads.
+char *fgets(char *s, int size, void *stream);
+int strncmp(const char *a, const char *b, size_t n);
+
+int skip_to_section(void *stream)
+{
+  char buf[128];
+  while(fgets(buf, sizeof(buf), stream))
+  {
+    if(strncmp("Section:\n", buf, sizeof(buf)) == 0)
+      return 1;
+  }
+  return 0;
+}

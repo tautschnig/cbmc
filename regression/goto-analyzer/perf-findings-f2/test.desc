@@ -32,8 +32,10 @@ main.c
 ^  reason: the traversed objects have a small constant size$
 ^main.c:196: dropped F2 candidate in total_key_length: strlen\(key\)$
 ^  reason: call to `next_key` \(line 195\) with unknown effects may modify the object `&key` points to$
+^main.c:209: dropped F2 candidate in skip_to_section: strncmp\("Section:\\n", buf, .*\)$
+^  reason: `fgets` \(line 207\) writes through argument 1, which may point to the object `buf` points to$
 --
-^main.c:[0-9]+: F2 .* in (search_literal|may_alias|suffixes|conditional|reassigned|from_call|count_matches|macro_loop|count_special|total_key_length)
+^main.c:[0-9]+: F2 .* in (search_literal|may_alias|suffixes|conditional|reassigned|from_call|count_matches|macro_loop|count_special|total_key_length|skip_to_section)
 --
 F2 redundant traversal: positive cases and the main reasons for dropping a
 candidate (writes through a possibly aliasing pointer, a varying argument, a
