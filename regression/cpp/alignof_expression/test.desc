@@ -1,0 +1,12 @@
+CORE gcc-only
+main.cpp
+-std=c++11
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+The C++ front end used to reject alignof and __alignof__ applied to an
+expression.
