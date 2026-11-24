@@ -60,6 +60,16 @@ std::optional<exprt> member_offset_expr(
   const irep_idt &member,
   const namespacet &ns);
 
+/// Compute the size of an object of type \p type in bytes. This is the size
+/// that `sizeof` yields in C, except for an object whose flexible array member
+/// is initialized (a GCC extension): the type checker gives such an object a
+/// type in which the flexible array member has as many elements as the
+/// initializer, and the size of the object includes these elements, while
+/// `sizeof` does not.
+/// \param type: type of the object
+/// \param ns: namespace
+/// \return An expression that evaluates to the size, if the size of
+///   \p type can be computed.
 std::optional<exprt> size_of_expr(const typet &type, const namespacet &ns);
 
 std::optional<exprt> get_subexpression_at_offset(
