@@ -1,7 +1,7 @@
 CORE
 main.c
 
-expected constant expression
+initializer element is not constant$
 ^CONVERSION ERROR$
 ^EXIT=(1|64)$
 ^SIGNAL=0$

@@ -263,6 +263,21 @@ protected:
   /// \param [in,out] expr: expression to rewrite
   void replace_const_objects(exprt &expr) const;
 
+  /// Check that \p value, the initializer of an object with static storage
+  /// duration, is a constant expression (C11 6.7.9p4), with the extensions
+  /// that GCC permits (C11 6.6p10): an arithmetic constant expression, an
+  /// address constant (also cast to an integer type that is as wide as a
+  /// pointer), plus or minus an integer constant expression, the difference
+  /// of two addresses within the same object, the values of const-qualified
+  /// objects with constant initializers (see \ref replace_const_objects), and
+  /// calls of built-in functions with constant arguments.
+  /// \param value: type-checked initializer
+  /// \param source_location: location to report if \p value has none
+  /// \throws errort if \p value is not constant
+  void check_static_initializer(
+    const exprt &value,
+    const source_locationt &source_location);
+
   virtual bool gcc_types_compatible_p(const typet &, const typet &);
 
   virtual bool builtin_factory(const irep_idt &);

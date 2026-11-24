@@ -42,6 +42,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "padding.h"
 #include "type2name.h"
 
+#include <algorithm>
 #include <sstream>
 
 void c_typecheck_baset::typecheck_expr(exprt &expr)
@@ -4977,6 +4978,23 @@ replace_const_objects_rec(exprt &expr, bool is_lvalue, const namespacet &ns)
       to_address_of_expr(expr).object(), true, ns);
   }
 
+  if(!is_lvalue && expr.id() == ID_dereference)
+  {
+    // `*&x` is the value of x; GCC does not fold other reads through
+    // pointers, such as `*p` or `p[1]` for `static const char *const p = "ab";`
+    exprt &pointer = to_dereference_expr(expr).pointer();
+    if(pointer.id() == ID_address_of)
+    {
+      exprt object = to_address_of_expr(pointer).object();
+      if(replace_const_objects_rec(object, false, ns))
+      {
+        expr = std::move(object);
+        return true;
+      }
+    }
+    return false;
+  }
+
   if(is_lvalue)
   {
     if(expr.id() == ID_symbol)
@@ -5028,6 +5046,480 @@ replace_const_objects_rec(exprt &expr, bool is_lvalue, const namespacet &ns)
 void c_typecheck_baset::replace_const_objects(exprt &expr) const
 {
   replace_const_objects_rec(expr, false, *this);
+}
+
+namespace
+{
+/// The value of (a part of) the initializer of an object with static storage
+/// duration, as far as the assembler and linker are concerned, following
+/// GCC's `initializer_constant_valid_p` (gcc/varasm.cc).
+struct static_initializer_valuet
+{
+  enum class kindt
+  {
+    /// not a constant
+    INVALID,
+    /// a number (or an aggregate of numbers and addresses)
+    ABSOLUTE,
+    /// the address of an object plus a number: an address constant (C11
+    /// 6.6p9), or an integer that holds one, which GCC permits
+    RELOCATABLE
+  };
+
+  kindt kind;
+
+  /// For RELOCATABLE: the object whose address the value is relative to.
+  exprt base;
+
+  static static_initializer_valuet invalid()
+  {
+    return {kindt::INVALID, nil_exprt{}};
+  }
+
+  static static_initializer_valuet absolute()
+  {
+    return {kindt::ABSOLUTE, nil_exprt{}};
+  }
+
+  static static_initializer_valuet relocatable(const exprt &base)
+  {
+    return {kindt::RELOCATABLE, base};
+  }
+
+  bool is_invalid() const
+  {
+    return kind == kindt::INVALID;
+  }
+
+  bool is_absolute() const
+  {
+    return kind == kindt::ABSOLUTE;
+  }
+};
+
+/// Classify the parts of the initializer of an object with static storage
+/// duration, and record the first part that is not constant.
+class static_initializer_checkt
+{
+public:
+  /// \param ns: namespace
+  /// \param file_scope: whether the object is declared at file scope, where
+  ///   compound literals have static storage duration (C11 6.5.2.5p5)
+  static_initializer_checkt(const namespacet &ns, bool file_scope)
+    : ns(ns), file_scope(file_scope)
+  {
+  }
+
+  /// Classify \p expr, an initializer or a part of it.
+  static_initializer_valuet operator()(const exprt &expr)
+  {
+    return initializer(expr);
+  }
+
+  /// The first part of the initializer that was found not to be constant.
+  exprt non_constant_part = nil_exprt{};
+
+protected:
+  const namespacet &ns;
+  const bool file_scope;
+
+  static_initializer_valuet invalid(const exprt &expr)
+  {
+    if(non_constant_part.is_nil())
+      non_constant_part = expr;
+    return static_initializer_valuet::invalid();
+  }
+
+  static bool is_aggregate(const exprt &expr)
+  {
+    return expr.id() == ID_struct || expr.id() == ID_union ||
+           expr.id() == ID_empty_union || expr.id() == ID_array ||
+           expr.id() == ID_vector || expr.id() == ID_array_of ||
+           expr.id() == ID_with || expr.id() == ID_complex ||
+           expr.id() == ID_compound_literal ||
+           expr.id() == ID_byte_update_little_endian ||
+           expr.id() == ID_byte_update_big_endian;
+  }
+
+  static bool is_integral(const typet &type)
+  {
+    return type.id() == ID_signedbv || type.id() == ID_unsignedbv ||
+           type.id() == ID_c_bool || type.id() == ID_bool ||
+           type.id() == ID_c_enum || type.id() == ID_c_enum_tag ||
+           type.id() == ID_c_bit_field || type.id() == ID_bv;
+  }
+
+  std::size_t width(const typet &type) const
+  {
+    const auto bits = pointer_offset_bits(type, ns);
+    return bits.has_value() ? numeric_cast_v<std::size_t>(*bits) : 0;
+  }
+
+  /// Classify \p expr, which is not simplified: aggregates element by
+  /// element, other expressions after simplification.
+  static_initializer_valuet initializer(const exprt &expr);
+
+  /// Classify the simplified expression \p expr.
+  static_initializer_valuet classify(const exprt &expr);
+
+  /// Classify a sum or difference \p expr of addresses and numbers.
+  static_initializer_valuet sum(const exprt &expr);
+
+  /// Add the terms of a sum or difference \p expr whose values are relative
+  /// to an address to \p relocations, as pairs of the object and whether the
+  /// term is subtracted (\p negated for \p expr itself); add a nil object
+  /// for a term that is not constant.
+  void add_terms(
+    const exprt &expr,
+    bool negated,
+    std::vector<std::pair<exprt, bool>> &relocations);
+
+  /// Classify the address of \p object.
+  static_initializer_valuet address(const exprt &object);
+
+  /// Classify a type cast; see GCC's initializer_constant_valid_p_1 for the
+  /// conversions that keep a value relative to an address.
+  static_initializer_valuet typecast(const typecast_exprt &expr);
+
+  /// Classify a function call: GCC folds calls of built-in functions with
+  /// constant arguments, e.g., `__builtin_nanf("")` (glibc's NAN).
+  static_initializer_valuet call(const side_effect_exprt &expr);
+};
+
+static_initializer_valuet
+static_initializer_checkt::initializer(const exprt &expr)
+{
+  // Aggregates are checked element by element: simplifying them as a whole
+  // would turn, e.g., a union holding an address into bit operations on the
+  // address.
+  if(is_aggregate(expr))
+  {
+    for(const auto &op : expr.operands())
+    {
+      if(initializer(op).is_invalid())
+        return static_initializer_valuet::invalid();
+    }
+    return static_initializer_valuet::absolute();
+  }
+
+  exprt simplified = expr;
+  simplify(simplified, ns);
+  return classify(simplified);
+}
+
+static_initializer_valuet static_initializer_checkt::classify(const exprt &expr)
+{
+  if(
+    expr.is_constant() || expr.id() == ID_string_constant ||
+    expr.id() == ID_infinity)
+  {
+    return static_initializer_valuet::absolute();
+  }
+  else if(expr.id() == ID_address_of)
+    return address(to_address_of_expr(expr).object());
+  else if(expr.id() == ID_typecast)
+    return typecast(to_typecast_expr(expr));
+  else if(expr.id() == ID_symbol)
+  {
+    // a function designator
+    if(expr.type().id() == ID_code)
+      return static_initializer_valuet::relocatable(expr);
+    // the value of an object
+    return invalid(expr);
+  }
+  else if(expr.id() == ID_plus)
+    return sum(expr);
+  else if(expr.id() == ID_minus || expr.id() == ID_unary_minus)
+    return sum(expr);
+  else if(
+    (expr.id() == ID_div || expr.id() == ID_mod) &&
+    to_binary_expr(expr).op1().is_constant() &&
+    to_binary_expr(expr).op1().type().id() != ID_floatbv &&
+    to_constant_expr(to_binary_expr(expr).op1()).is_zero())
+  {
+    // integer division by zero
+    return invalid(expr);
+  }
+  else if(expr.id() == ID_side_effect)
+  {
+    const irep_idt &statement = to_side_effect_expr(expr).get_statement();
+    if(statement == ID_function_call)
+      return call(to_side_effect_expr(expr));
+    // __builtin_add_overflow_p and the like have no side effect
+    else if(
+      statement != ID_overflow_plus && statement != ID_overflow_minus &&
+      statement != ID_overflow_mult)
+    {
+      return invalid(expr);
+    }
+  }
+  else if(is_aggregate(expr))
+  {
+    // each element may be an address constant
+    for(const auto &op : expr.operands())
+    {
+      if(classify(op).is_invalid())
+        return static_initializer_valuet::invalid();
+    }
+    return static_initializer_valuet::absolute();
+  }
+  else if(
+    expr.id() == ID_comma || expr.id() == ID_dereference ||
+    expr.operands().empty())
+  {
+    // C11 6.6p3: constant expressions do not contain comma operators (GCC
+    // rejects them even when both operands are constant)
+    return invalid(expr);
+  }
+  // Other operators, including members and elements of aggregate constants,
+  // yield a constant if their operands are numbers. GCC folds these into
+  // constants, and so does the simplifier for most of them.
+  for(const auto &op : expr.operands())
+  {
+    const auto op_value = classify(op);
+    if(op_value.is_invalid())
+      return op_value;
+    else if(!op_value.is_absolute())
+      return invalid(expr);
+  }
+  return static_initializer_valuet::absolute();
+}
+
+void static_initializer_checkt::add_terms(
+  const exprt &expr,
+  bool negated,
+  std::vector<std::pair<exprt, bool>> &relocations)
+{
+  if(expr.id() == ID_plus)
+  {
+    for(const auto &op : expr.operands())
+      add_terms(op, negated, relocations);
+  }
+  else if(expr.id() == ID_minus)
+  {
+    add_terms(to_minus_expr(expr).lhs(), negated, relocations);
+    add_terms(to_minus_expr(expr).rhs(), !negated, relocations);
+  }
+  else if(expr.id() == ID_unary_minus)
+    add_terms(to_unary_minus_expr(expr).op(), !negated, relocations);
+  else
+  {
+    const auto term = classify(expr);
+    if(term.is_invalid())
+      relocations.emplace_back(nil_exprt{}, negated);
+    else if(!term.is_absolute())
+      relocations.emplace_back(term.base, negated);
+  }
+}
+
+static_initializer_valuet static_initializer_checkt::sum(const exprt &expr)
+{
+  // GCC: "If either term is absolute, use the other term's relocation", and
+  // for a difference: "Win if both arguments have the same relocation. Then
+  // the value is absolute." The simplifier writes `a - b` as `a + -b`.
+  std::vector<std::pair<exprt, bool>> relocations;
+  add_terms(expr, false, relocations);
+
+  // cancel each subtracted address with an added address of the same object;
+  // the difference of two labels is absolute as well
+  for(auto it = relocations.begin(); it != relocations.end();)
+  {
+    if(it->first.is_nil())
+      return static_initializer_valuet::invalid();
+    else if(!it->second)
+    {
+      ++it;
+      continue;
+    }
+
+    const auto match = std::find_if(
+      relocations.begin(),
+      relocations.end(),
+      [&it](const std::pair<exprt, bool> &added)
+      {
+        return !added.second &&
+               (added.first == it->first ||
+                (added.first.id() == ID_label && it->first.id() == ID_label));
+      });
+    if(match == relocations.end())
+      return invalid(expr);
+
+    // erase both, the later one first
+    if(match > it)
+    {
+      relocations.erase(match);
+      it = relocations.erase(it);
+    }
+    else
+    {
+      it = relocations.erase(it);
+      relocations.erase(match);
+      it = relocations.begin();
+    }
+  }
+
+  if(relocations.empty())
+    return static_initializer_valuet::absolute();
+  else if(relocations.size() == 1)
+    return static_initializer_valuet::relocatable(relocations.front().first);
+
+  // the sum of two addresses
+  return invalid(expr);
+}
+
+static_initializer_valuet
+static_initializer_checkt::address(const exprt &object)
+{
+  if(object.id() == ID_symbol)
+  {
+    if(object.type().id() == ID_code)
+      return static_initializer_valuet::relocatable(object);
+
+    const symbolt *symbol;
+    if(
+      !ns.lookup(to_symbol_expr(object).identifier(), symbol) &&
+      symbol->is_static_lifetime && !symbol->is_thread_local)
+    {
+      return static_initializer_valuet::relocatable(object);
+    }
+
+    // the address of an automatic or thread-local object
+    return invalid(object);
+  }
+  else if(
+    object.id() == ID_string_constant || object.id() == ID_label ||
+    (object.id() == ID_array && object.get_bool(ID_C_string_constant)))
+  {
+    return static_initializer_valuet::relocatable(object);
+  }
+  else if(object.id() == ID_index)
+  {
+    const index_exprt &index_expr = to_index_expr(object);
+    const auto array = address(index_expr.array());
+    if(array.is_invalid())
+      return array;
+    const auto index = classify(index_expr.index());
+    if(index.is_invalid())
+      return index;
+    else if(!index.is_absolute())
+      return invalid(object);
+    return array;
+  }
+  else if(object.id() == ID_member)
+    return address(to_member_expr(object).compound());
+  else if(object.id() == ID_dereference)
+    return classify(to_dereference_expr(object).pointer());
+  else if(object.id() == ID_compound_literal && file_scope)
+  {
+    if(classify(to_unary_expr(object).op()).is_invalid())
+      return static_initializer_valuet::invalid();
+    return static_initializer_valuet::relocatable(object);
+  }
+
+  // includes the address of a compound literal at block scope, which has
+  // automatic storage duration
+  return invalid(object);
+}
+
+static_initializer_valuet
+static_initializer_checkt::typecast(const typecast_exprt &expr)
+{
+  const auto op_value = classify(expr.op());
+  if(op_value.is_invalid() || op_value.is_absolute())
+    return op_value;
+
+  // the operand is relative to an address
+  const typet &dest_type = expr.type();
+  const typet &src_type = expr.op().type();
+
+  if(dest_type.id() == ID_pointer && src_type.id() == ID_pointer)
+    return op_value;
+  else if(is_integral(dest_type) && is_integral(src_type))
+  {
+    // GCC: "Allow length-preserving conversions between integer types."
+    if(width(dest_type) == width(src_type))
+      return op_value;
+  }
+  else if(
+    (dest_type.id() == ID_c_bool || dest_type.id() == ID_bool) &&
+    src_type.id() == ID_pointer)
+  {
+    // The address of an object is not null.
+    return static_initializer_valuet::absolute();
+  }
+  else if(is_integral(dest_type) && src_type.id() == ID_pointer)
+  {
+    // GCC: "Allow (int) &foo provided int is as wide as a pointer."
+    if(width(dest_type) >= width(src_type))
+      return op_value;
+  }
+  else if(dest_type.id() == ID_pointer && is_integral(src_type))
+  {
+    if(width(dest_type) <= width(src_type))
+      return op_value;
+  }
+
+  return invalid(expr);
+}
+
+static_initializer_valuet
+static_initializer_checkt::call(const side_effect_exprt &expr)
+{
+  const auto &call_expr = to_side_effect_expr_function_call(expr);
+  if(
+    call_expr.function().id() != ID_symbol ||
+    !to_symbol_expr(call_expr.function())
+       .identifier()
+       .starts_with("__builtin_") ||
+    (expr.type().id() != ID_signedbv && expr.type().id() != ID_unsignedbv &&
+     expr.type().id() != ID_floatbv && expr.type().id() != ID_c_bool))
+  {
+    return invalid(expr);
+  }
+
+  for(const auto &argument : call_expr.arguments())
+  {
+    const auto argument_value = classify(argument);
+    if(argument_value.is_invalid())
+      return argument_value;
+    // string literals, as in __builtin_nan("")
+    else if(
+      !argument_value.is_absolute() &&
+      argument_value.base.id() != ID_string_constant &&
+      !argument_value.base.get_bool(ID_C_string_constant))
+    {
+      return invalid(expr);
+    }
+  }
+
+  return static_initializer_valuet::absolute();
+}
+} // namespace
+
+void c_typecheck_baset::check_static_initializer(
+  const exprt &value,
+  const source_locationt &source_location)
+{
+  // as in make_constant
+  exprt lowered = value;
+  lower_gcc_conditional_expressions(lowered);
+  adjust_float_expressions(
+    lowered, from_integer(ieee_floatt::ROUND_TO_EVEN, signed_int_type()));
+
+  // the location of an object declared in a function names the function
+  static_initializer_checkt check{
+    *this, source_location.get_function().empty()};
+  if(!check(lowered).is_invalid())
+    return;
+
+  source_locationt location = check.non_constant_part.source_location();
+  if(location.get_line().empty())
+    location = value.find_source_location();
+  if(location.get_line().empty())
+    location = source_location;
+
+  throw errort().with_location(location)
+    << "initializer element is not constant";
 }
 
 void c_typecheck_baset::disallow_subexpr_by_id(
