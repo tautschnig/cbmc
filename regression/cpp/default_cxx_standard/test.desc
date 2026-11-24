@@ -1,0 +1,11 @@
+CORE gcc-only
+main.cpp
+--native-compiler ./fake-gcc-cxx20
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+The default C++ standard of the native compiler is C++20 (__cplusplus is
+201709L or 202002L), so noexcept, constexpr and decltype are keywords.
