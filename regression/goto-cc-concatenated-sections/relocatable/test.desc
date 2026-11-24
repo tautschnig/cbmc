@@ -1,0 +1,15 @@
+CORE gnu-ld-only
+test.sh
+
+^the goto-cc section of 'gh\.o' holds more than one goto program, as a linker other than goto-cc concatenated the sections of its inputs; linking them$
+^Linked 2 goto programs from the goto-cc section of 'gh\.o'$
+^\[main\.assertion\.2\] line 9 assertion h\(2\) == 4: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^VERIFICATION FAILED$
+no body for callee
+--
+The object file gh.o of a relocatable link holds the goto programs of g.o and
+h.o; both cbmc and goto-gcc read both of them.

@@ -148,6 +148,13 @@ public:
                        elf64_section_header_table[index].sh_offset;
   }
 
+  std::size_t section_size(std::size_t index) const
+  {
+    return elf_class == ELF32 ? elf32_section_header_table[index].sh_size
+                              : static_cast<std::size_t>(
+                                  elf64_section_header_table[index].sh_size);
+  }
+
   bool has_section(const std::string &name) const;
 
 protected:

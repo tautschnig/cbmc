@@ -42,6 +42,13 @@ the variants can be obtained by creating a symbolic link.
 The "hybrid" executables contain both the control-flow graph for
 verification purposes and the usual, executable machine code.
 
+When the native linker rather than goto-cc links hybrid object files, for
+example because a build invokes `ld` directly, the `goto-cc` section of the
+output holds the control-flow graphs of all the object files, one after
+another. CBMC and the other tools then read and link all of them, as goto-cc
+would have done, and warn that they did so. As goto-cc did not link such an
+executable, it has no entry point: use, for example, `cbmc --function main`.
+
 ### Example: Building wu-ftpd
 
 This example assumes a Unix-like machine.

@@ -1,0 +1,11 @@
+CORE gnu-ld-only
+test.sh
+
+^unexpected data at offset \d+ of the goto-cc section of 'g\.o', following goto program 1$
+^EXIT=6$
+^SIGNAL=0$
+--
+^VERIFICATION
+--
+Data in the goto-cc section that does not start with the goto binary magic
+number is reported as an error, rather than ignored.
