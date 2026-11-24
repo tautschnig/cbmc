@@ -90,15 +90,24 @@ public:
   /// The check of an access at \p address that the pass knows (see
   /// __CPROVER_thread_modular_check_field): of a field that a mutex of the
   /// same object protects. The addresses of the mutex and of the anchor,
-  /// and the havoc of the object's protected fields.
+  /// and the kind of the havoc of the object's protected fields (see
+  /// finish).
   struct field_checkt
   {
     exprt mutex;
     exprt anchor;
-    exprt havoc;
+    exprt kind;
   };
   std::optional<field_checkt>
   field_check(const exprt &address, const source_locationt &location);
+
+  /// The runtime's __CPROVER_thread_modular_heap_havoc(anchor, kind), once
+  /// the instrumentation is done: the call of the havoc function of that
+  /// kind (havoc_function), for the object at anchor. The runtime's table
+  /// has the kinds rather than pointers to these functions: a call through
+  /// a function pointer of their type (void (*)(void *), as a thread pool's
+  /// jobs) would call them too, for any object.
+  void finish();
 
   /// Before the writes, in \p function_id, of a pointer into a protected
   /// pointer field that points to the nodes of a list, or into a node's
@@ -505,14 +514,22 @@ private:
     const irep_idt &mutex,
     const irep_idt &anchor);
   /// The object at the runtime's object_variable (the anchor of a lock
-  /// invariant of \p tag), in \p body.
+  /// invariant of \p tag), or at \p from if not nil, in \p body.
   symbol_exprt object_pointer(
     const irep_idt &function,
     const irep_idt &tag,
     const irep_idt &anchor,
     const source_locationt &location,
-    goto_programt &body);
+    goto_programt &body,
+    const exprt &from = nil_exprt{});
+  /// The havoc of the fields of \p tag that \p mutex protects, a function
+  /// of the address of the object's anchor, and its kind (see finish).
   irep_idt havoc_function(
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const irep_idt &anchor);
+  std::map<irep_idt, int> havoc_kinds;
+  exprt havoc_kind(
     const irep_idt &tag,
     const irep_idt &mutex,
     const irep_idt &anchor);

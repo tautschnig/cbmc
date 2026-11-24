@@ -2085,8 +2085,23 @@ void thread_modulart::check_accesses(
       "thread_modular_check",
       c_bool_type(),
       {code_typet::parametert{void_pointer},
-       code_typet::parametert{c_bool_type()}},
+       code_typet::parametert{c_bool_type()},
+       code_typet::parametert{size_type()}},
       it->source_location());
+    // (the size of what an address points to: the bytes that a read
+    // without the mutex sees arbitrary, see __CPROVER_thread_modular_check)
+    auto access_size = [this](const exprt &address) -> exprt
+    {
+      std::optional<exprt> size;
+      if(
+        address.type().id() == ID_pointer &&
+        to_pointer_type(address.type()).base_type().id() != ID_empty)
+      {
+        size = size_of_expr(to_pointer_type(address.type()).base_type(), ns);
+      }
+      return typecast_exprt::conditional_cast(
+        size.value_or(from_integer(1, size_type())), size_type());
+    };
     goto_programt before;
     for(const auto &entry : checked)
     {
@@ -2121,11 +2136,15 @@ void thread_modulart::check_accesses(
         {
           parameters.push_back(code_typet::parametert{void_pointer});
           parameters.push_back(code_typet::parametert{void_pointer});
-          parameters.push_back(code_typet::parametert{
-            pointer_type(code_typet{{}, empty_typet{}})});
+          parameters.push_back(code_typet::parametert{signed_int_type()});
           arguments.push_back(typecast_exprt{field->mutex, void_pointer});
           arguments.push_back(typecast_exprt{field->anchor, void_pointer});
-          arguments.push_back(field->havoc);
+          arguments.push_back(field->kind);
+        }
+        else
+        {
+          parameters.push_back(code_typet::parametert{size_type()});
+          arguments.push_back(access_size(entry.address));
         }
         before.add(goto_programt::make_function_call(
           code_function_callt{
@@ -2211,7 +2230,10 @@ void thread_modulart::check_accesses(
              entry.address.is_nil() ? exprt{address_of_exprt{variable}}
                                     : entry.address,
              void_pointer},
-           from_integer(entry.second ? 1 : 0, c_bool_type())}},
+           from_integer(entry.second ? 1 : 0, c_bool_type()),
+           access_size(
+             entry.address.is_nil() ? exprt{address_of_exprt{variable}}
+                                    : entry.address)}},
         it->source_location()));
       source_locationt property = it->source_location();
       property.set_property_class("thread-modular");
@@ -5762,6 +5784,10 @@ void thread_modulart::operator()(bool modular, bool infer)
       fork_threads(f.first, body);
     body.update();
   }
+  // (the havocs of the objects that threads reach through pointers, by
+  // their kinds, for the runtime)
+  if(modular)
+    heap.finish();
 }
 } // namespace
 

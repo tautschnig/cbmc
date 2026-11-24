@@ -19,6 +19,12 @@ struct __CPROVER_lock_invariantt
   // if not null: gives the object an arbitrary value (that keeps the
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
 };
 // (unrolled: the loops of the program are bounded by --unwind)
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
@@ -62,6 +68,7 @@ __CPROVER_HIDE:;
   entry->object = object;
   entry->size = size;
   entry->havoc = 0;
+  entry->heap_kind = 0;
   __CPROVER_lock_invariant_count++;
   if(object)
     __CPROVER_set_field(
@@ -86,6 +93,12 @@ struct __CPROVER_lock_invariantt
   // if not null: gives the object an arbitrary value (that keeps the
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
 };
 // (unrolled: the loops of the program are bounded by --unwind)
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
@@ -111,6 +124,12 @@ __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
 // the mutex whose acquisition gives its objects new values, if any
 __CPROVER_thread_local void *__CPROVER_thread_modular_acquiring;
 signed char __CPROVER_thread_modular_atomic_section;
+// the havoc of the protected fields of the object at anchor, of kind (a
+// lock invariant's heap_kind), which thread_modular_heap.cpp generates
+void __CPROVER_thread_modular_heap_havoc(void *anchor, int kind);
+// whether there are such objects (set by thread_modular_heap.cpp;
+// thread-local, so that symex knows its value and leaves out their cases)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_heap_used;
 static void __CPROVER_lock_havoc(void *mutex, int i)
 {
 __CPROVER_HIDE:;
@@ -120,7 +139,9 @@ __CPROVER_HIDE:;
   if(entry->mutex != mutex)
     return;
   // other threads may have changed the object while they held the mutex
-  if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
+  if(__CPROVER_thread_modular_heap_used && entry->heap_kind)
+    __CPROVER_thread_modular_heap_havoc(entry->object, entry->heap_kind);
+  else if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
   {
     __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
@@ -281,6 +302,12 @@ struct __CPROVER_lock_invariantt
   // if not null: gives the object an arbitrary value (that keeps the
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
 };
 // (unrolled: the loops of the program are bounded by --unwind)
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
@@ -354,6 +381,12 @@ struct __CPROVER_lock_invariantt
   // if not null: gives the object an arbitrary value (that keeps the
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
 };
 // (unrolled: the loops of the program are bounded by --unwind)
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
@@ -435,6 +468,12 @@ struct __CPROVER_lock_invariantt
   // if not null: gives the object an arbitrary value (that keeps the
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
 };
 // (unrolled: the loops of the program are bounded by --unwind)
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
@@ -458,13 +497,21 @@ __CPROVER_thread_local void *__CPROVER_locks_read_held[8];
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
 signed char __CPROVER_thread_modular_atomic_section;
+// the havoc of the protected fields of the object at anchor, of kind (a
+// lock invariant's heap_kind), which thread_modular_heap.cpp generates
+void __CPROVER_thread_modular_heap_havoc(void *anchor, int kind);
+// whether there are such objects (set by thread_modular_heap.cpp;
+// thread-local, so that symex knows its value and leaves out their cases)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_heap_used;
 static void __CPROVER_join_havoc(int i)
 {
 __CPROVER_HIDE:;
   if(i >= __CPROVER_lock_invariant_count)
     return;
   struct __CPROVER_lock_invariantt *entry = &__CPROVER_lock_invariants[i];
-  if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
+  if(__CPROVER_thread_modular_heap_used && entry->heap_kind)
+    __CPROVER_thread_modular_heap_havoc(entry->object, entry->heap_kind);
+  else if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
   {
     __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
@@ -515,6 +562,12 @@ struct __CPROVER_lock_invariantt
   // if not null: gives the object an arbitrary value (that keeps the
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
 };
 // (unrolled: the loops of the program are bounded by --unwind)
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
@@ -543,6 +596,12 @@ __CPROVER_thread_local unsigned long __CPROVER_thread_id;
 // pointers that the thread cannot dereference, rather than fresh nodes)
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_racy_read;
 signed char __CPROVER_thread_modular_atomic_section;
+// the havoc of the protected fields of the object at anchor, of kind (a
+// lock invariant's heap_kind), which thread_modular_heap.cpp generates
+void __CPROVER_thread_modular_heap_havoc(void *anchor, int kind);
+// whether there are such objects (set by thread_modular_heap.cpp;
+// thread-local, so that symex knows its value and leaves out their cases)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_heap_used;
 static void __CPROVER_thread_modular_read_havoc(void *mutex, int i)
 {
 __CPROVER_HIDE:;
@@ -551,7 +610,9 @@ __CPROVER_HIDE:;
   struct __CPROVER_lock_invariantt *entry = &__CPROVER_lock_invariants[i];
   if(entry->mutex != mutex)
     return;
-  if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
+  if(__CPROVER_thread_modular_heap_used && entry->heap_kind)
+    __CPROVER_thread_modular_heap_havoc(entry->object, entry->heap_kind);
+  else if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
   {
     __CPROVER_lock_invariant_object = entry->object;
     entry->havoc();
@@ -574,15 +635,18 @@ __CPROVER_HIDE:;
   __CPROVER_assume(holds);
 }
 
-// Whether an access of a protected region (at p, its first byte) that
-// threads share is allowed (with --thread-modular; the caller asserts
-// it): while other threads may run, a lock invariant must protect it, and
-// the thread must hold its mutex (for writing, to write), or evaluate its
-// invariant (which only reads). A read without the mutex sees an
-// arbitrary value, as others may write the object meanwhile (one that
+// Whether an access of a protected region (at p, its first byte; of size
+// bytes) that threads share is allowed (with --thread-modular; the caller
+// asserts it): while other threads may run, a lock invariant must protect
+// it, and the thread must hold its mutex (for writing, to write), or
+// evaluate its invariant (which only reads). A read without the mutex sees
+// an arbitrary value, as others may write the object meanwhile (one that
 // satisfies the invariants if the mutex is the atomic sections', whose
 // changes others see whole).
-_Bool __CPROVER_thread_modular_check(void *p, _Bool write)
+_Bool __CPROVER_thread_modular_check(
+  void *p,
+  _Bool write,
+  __CPROVER_size_t size)
 {
 __CPROVER_HIDE:;
 // (the program's accesses check the pointers themselves)
@@ -629,7 +693,12 @@ __CPROVER_HIDE:;
     !__CPROVER_thread_modular_atomics_used ||
     mutex != &__CPROVER_thread_modular_atomic_section)
   {
-    if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
+    // (of an object that threads reach through a pointer: the bytes
+    // read, as the entry, which symex need not know, may be any, and so
+    // would the object of its havoc be, which writes all its fields)
+    if(__CPROVER_thread_modular_heap_used && entry->heap_kind)
+      __CPROVER_havoc_slice(p, size);
+    else if(!__CPROVER_thread_modular_user_invariants || entry->havoc)
     {
       __CPROVER_lock_invariant_object = entry->object;
       __CPROVER_thread_modular_racy_read = 1;
@@ -722,6 +791,12 @@ struct __CPROVER_lock_invariantt
   // if not null: gives the object an arbitrary value (that keeps the
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
 };
 // (unrolled: the loops of the program are bounded by --unwind)
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
@@ -792,6 +867,12 @@ struct __CPROVER_lock_invariantt
   // if not null: gives the object an arbitrary value (that keeps the
   // two-state candidates, see thread_modular.cpp)
   void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
 };
 // (unrolled: the loops of the program are bounded by --unwind)
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
@@ -834,6 +915,55 @@ __CPROVER_HIDE:;
 #define __CPROVER_TM_SET_HAVOC(i)                                              \
   __CPROVER_lock_invariant_set_havoc(i, object, havoc);
   __CPROVER_TM_EACH(__CPROVER_TM_SET_HAVOC)
+}
+
+/* FUNCTION: __CPROVER_lock_invariant_heap_havoc */
+
+#ifndef __CPROVER_LOCK_INVARIANTS_DEFINED
+#  define __CPROVER_LOCK_INVARIANTS_DEFINED
+// A mutex, its invariant, and the object it protects (or none).
+struct __CPROVER_lock_invariantt
+{
+  void *mutex;
+  _Bool (*inv)(void);
+  void *object;
+  __CPROVER_size_t size;
+  // if not null: gives the object an arbitrary value (that keeps the
+  // two-state candidates, see thread_modular.cpp)
+  void (*havoc)(void);
+  // if not 0: the object is one that threads reach through pointers (at
+  // its anchor), whose protected fields __CPROVER_thread_modular_heap_havoc
+  // of this kind gives arbitrary values (see thread_modular_heap.cpp; no
+  // function pointer, which the calls of havoc, whose entry may be any,
+  // would call too, with any object)
+  int heap_kind;
+};
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+#endif
+struct __CPROVER_lock_invariantt __CPROVER_lock_invariants[8];
+int __CPROVER_lock_invariant_count;
+static void
+__CPROVER_lock_invariant_set_heap_havoc(int i, void *object, int kind)
+{
+__CPROVER_HIDE:;
+  if(
+    i < __CPROVER_lock_invariant_count &&
+    __CPROVER_lock_invariants[i].object == object)
+  {
+    __CPROVER_lock_invariants[i].heap_kind = kind;
+  }
+}
+
+// Sets the kind of the havoc of the lock invariant of object (an object
+// that threads reach through pointers, at its anchor, see
+// __CPROVER_thread_modular_heap_havoc).
+void __CPROVER_lock_invariant_heap_havoc(void *object, int kind)
+{
+__CPROVER_HIDE:;
+#define __CPROVER_TM_SET_HEAP_HAVOC(i)                                         \
+  __CPROVER_lock_invariant_set_heap_havoc(i, object, kind);
+  __CPROVER_TM_EACH(__CPROVER_TM_SET_HEAP_HAVOC)
 }
 
 /* FUNCTION: __CPROVER_thread_modular_own */
@@ -918,7 +1048,10 @@ __CPROVER_HIDE:;
 __CPROVER_thread_local unsigned long __CPROVER_thread_id;
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
-_Bool __CPROVER_thread_modular_check(void *p, _Bool write);
+_Bool __CPROVER_thread_modular_check(
+  void *p,
+  _Bool write,
+  __CPROVER_size_t size);
 
 // Whether an access through the pointer p, to a heap object (or, if
 // maybe_global, to an object that the analysis does not know) is allowed
@@ -929,7 +1062,8 @@ _Bool __CPROVER_thread_modular_check(void *p, _Bool write);
 _Bool __CPROVER_thread_modular_check_pointer(
   void *p,
   _Bool write,
-  _Bool maybe_global)
+  _Bool maybe_global,
+  __CPROVER_size_t size)
 {
 __CPROVER_HIDE:;
 // (the program's accesses check the pointers themselves)
@@ -948,7 +1082,7 @@ __CPROVER_HIDE:;
   if(owner >= 128)
     return owner == 128 + __CPROVER_thread_id;
   if(owner != 0)
-    return __CPROVER_thread_modular_check(p, write);
+    return __CPROVER_thread_modular_check(p, write, size);
   return !maybe_global && !__CPROVER_DYNAMIC_OBJECT(p);
 #pragma CPROVER check pop
 }
@@ -968,6 +1102,12 @@ __CPROVER_thread_local void *__CPROVER_locks_read_held[8];
 #  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
 #endif
 
+// the havoc of the protected fields of the object at anchor, of kind (a
+// lock invariant's heap_kind), which thread_modular_heap.cpp generates
+void __CPROVER_thread_modular_heap_havoc(void *anchor, int kind);
+// whether there are such objects (set by thread_modular_heap.cpp;
+// thread-local, so that symex knows its value and leaves out their cases)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_heap_used;
 // Whether an access of the field at p of an object whose mutex (at mutex)
 // protects the field is allowed (with --thread-modular-infer, see
 // thread_modular_heap.cpp; the caller asserts it): as
@@ -984,7 +1124,7 @@ _Bool __CPROVER_thread_modular_check_field(
   _Bool maybe_global,
   void *mutex,
   void *anchor,
-  void (*havoc)(void))
+  int kind)
 {
 __CPROVER_HIDE:;
 // (the program's accesses check the pointers themselves)
@@ -1018,9 +1158,8 @@ __CPROVER_HIDE:;
     return 1;
   if(write)
     return 0;
-  __CPROVER_lock_invariant_object = anchor;
   __CPROVER_thread_modular_racy_read = 1;
-  havoc();
+  __CPROVER_thread_modular_heap_havoc(anchor, kind);
   __CPROVER_thread_modular_racy_read = 0;
   return 1;
 #pragma CPROVER check pop

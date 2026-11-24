@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=10$
+^SIGNAL=0$
+^--thread-modular-infer: counter\.lock protects counter\.count$
+^\[main\.assertion\.1\] line 34 the thread may have counted: FAILURE$
+^\[main\.assertion\.2\] line 35 the invariant: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[.*thread-modular.*\] .*: FAILURE$
+--
+The lock invariant of an object that threads reach through a pointer
+havocs the object's protected fields with a function of the object's
+address (__CPROVER_lock_invariant_heap_havoc registers it): pthread_join
+gives the count an arbitrary value that satisfies the invariant.

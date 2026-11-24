@@ -454,11 +454,14 @@ static const write_summaryt &summarise(
     else if(instruction.is_other())
     {
       // (array_replace, havoc_object, ...: writes through their pointer
-      // operands)
+      // operands; but not those of the runtime of --thread-modular, whose
+      // havocs of what a read without the mutex sees are other threads'
+      // writes, which each access of the thread checks or havocs again)
       const irep_idt &statement = instruction.get_other().get_statement();
       if(
         statement != ID_fence && statement != ID_printf &&
-        statement != ID_output)
+        statement != ID_output &&
+        !function_id.starts_with(CPROVER_PREFIX "thread_modular_"))
       {
         for(const auto &op : instruction.get_other().operands())
           result.ok = result.ok && !has_provenance(op);

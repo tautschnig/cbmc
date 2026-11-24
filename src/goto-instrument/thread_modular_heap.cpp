@@ -2131,7 +2131,8 @@ symbol_exprt heap_protectiont::object_pointer(
   const irep_idt &tag,
   const irep_idt &anchor,
   const source_locationt &location,
-  goto_programt &body)
+  goto_programt &body,
+  const exprt &from)
 {
   if(!goto_model.symbol_table.has_symbol(object_variable))
   {
@@ -2145,8 +2146,12 @@ symbol_exprt heap_protectiont::object_pointer(
     symbol.value = null_pointer_exprt{pointer_type(empty_typet{})};
     goto_model.symbol_table.add(symbol);
   }
-  const symbol_exprt object =
-    at(symbol_exprt{object_variable, pointer_type(empty_typet{})}, location);
+  const exprt object =
+    from.is_not_nil()
+      ? from
+      : exprt{at(
+          symbol_exprt{object_variable, pointer_type(empty_typet{})},
+          location)};
   const struct_tag_typet tag_type{tag};
   const auto offset = member_offset(ns.follow_tag(tag_type), anchor, ns);
   const symbolt &p = get_fresh_aux_symbol(
@@ -2242,6 +2247,92 @@ irep_idt heap_protectiont::invariant_function(
   return id;
 }
 
+exprt heap_protectiont::havoc_kind(
+  const irep_idt &tag,
+  const irep_idt &mutex,
+  const irep_idt &anchor)
+{
+  const irep_idt havoc = havoc_function(tag, mutex, anchor);
+  const int kind =
+    havoc_kinds.emplace(havoc, static_cast<int>(havoc_kinds.size()) + 1)
+      .first->second;
+  return from_integer(kind, signed_int_type());
+}
+
+void heap_protectiont::finish()
+{
+  const irep_idt id = CPROVER_PREFIX "thread_modular_heap_havoc";
+  if(goto_model.symbol_table.has_symbol(id))
+    return;
+  // (whether there are any: thread-local, as the runtime's flag, whose
+  // value symex then knows)
+  {
+    const irep_idt used = CPROVER_PREFIX "thread_modular_heap_used";
+    symbolt symbol{used, c_bool_type(), ID_C};
+    symbol.base_name = used;
+    symbol.pretty_name = used;
+    symbol.is_static_lifetime = true;
+    symbol.is_thread_local = true;
+    symbol.is_lvalue = true;
+    symbol.value = from_integer(havoc_kinds.empty() ? 0 : 1, c_bool_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  const typet void_pointer = pointer_type(empty_typet{});
+  code_typet::parametert anchor{void_pointer};
+  anchor.set_identifier(id2string(id) + "::anchor");
+  anchor.set_base_name("anchor");
+  code_typet::parametert kind{signed_int_type()};
+  kind.set_identifier(id2string(id) + "::kind");
+  kind.set_base_name("kind");
+  for(const auto &parameter : {anchor, kind})
+  {
+    parameter_symbolt symbol;
+    symbol.name = parameter.get_identifier();
+    symbol.base_name = parameter.get_base_name();
+    symbol.pretty_name = parameter.get_base_name();
+    symbol.type = parameter.type();
+    symbol.mode = ID_C;
+    goto_model.symbol_table.add(symbol);
+  }
+  const code_typet type{{anchor, kind}, empty_typet{}};
+  symbolt symbol{id, type, ID_C};
+  symbol.base_name = id;
+  symbol.pretty_name = id;
+  goto_model.symbol_table.add(symbol);
+  goto_functiont &function = goto_model.goto_functions.function_map[id];
+  function.set_parameter_identifiers(type);
+  source_locationt location;
+  location.set_file("<thread-modular>");
+  location.set_function(id);
+  location = unchecked(location);
+  const symbol_exprt anchor_expr =
+    at(symbol_exprt{anchor.get_identifier(), void_pointer}, location);
+  const symbol_exprt kind_expr =
+    at(symbol_exprt{kind.get_identifier(), signed_int_type()}, location);
+  goto_programt &body = function.body;
+  std::vector<goto_programt::targett> to_end;
+  for(const auto &entry : havoc_kinds)
+  {
+    auto next = body.add(goto_programt::make_incomplete_goto(
+      notequal_exprt{kind_expr, from_integer(entry.second, signed_int_type())},
+      location));
+    body.add(goto_programt::make_function_call(
+      code_function_callt{
+        at(
+          symbol_exprt{
+            entry.first, goto_model.symbol_table.lookup_ref(entry.first).type},
+          location),
+        {anchor_expr}},
+      location));
+    to_end.push_back(body.add(goto_programt::make_incomplete_goto(location)));
+    next->complete_goto(body.add(goto_programt::make_skip(location)));
+  }
+  const auto last = body.add(goto_programt::make_end_function(location));
+  for(auto &jump : to_end)
+    jump->complete_goto(last);
+  body.update();
+}
+
 irep_idt heap_protectiont::havoc_function(
   const irep_idt &tag,
   const irep_idt &mutex,
@@ -2251,11 +2342,19 @@ irep_idt heap_protectiont::havoc_function(
                       tag_name(tag) + "." + id2string(mutex);
   if(goto_model.symbol_table.has_symbol(id))
     return id;
-  new_function(id, empty_typet{}, false);
+  new_function(id, empty_typet{}, true);
   goto_programt &body = goto_model.goto_functions.function_map[id].body;
   const source_locationt location = generated_location(ns, tag, id);
   const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
-  const symbol_exprt p_expr = object_pointer(id, tag, anchor, location, body);
+  const symbol_exprt p_expr = object_pointer(
+    id,
+    tag,
+    anchor,
+    location,
+    body,
+    at(
+      symbol_exprt{id2string(id) + "::self", pointer_type(empty_typet{})},
+      location));
   const dereference_exprt self{p_expr};
   const auto roots = list_roots(tag, mutex);
   const auto &phases = types.at(tag).phases;
@@ -2528,7 +2627,6 @@ irep_idt heap_protectiont::publish_function(const irep_idt &tag)
   {
     // its lock invariants: of each mutex, at its first protected field
     const code_typet inv_type{{}, c_bool_type()};
-    const code_typet havoc_type{{}, empty_typet{}};
     std::map<irep_idt, symbol_exprt> &owners = owners_by_mutex;
     for(const auto &a : own_anchors)
     {
@@ -2570,14 +2668,12 @@ irep_idt heap_protectiont::publish_function(const irep_idt &tag)
       body.add(goto_programt::make_function_call(
         code_function_callt{
           runtime_function(
-            "lock_invariant_havoc",
+            "lock_invariant_heap_havoc",
             empty_typet{},
-            {void_pointer, pointer_type(havoc_type)},
+            {void_pointer, signed_int_type()},
             location),
           {typecast_exprt{address_of_exprt{anchor}, void_pointer},
-           address_of_exprt{at(
-             symbol_exprt{havoc_function(tag, mutex, a.second), havoc_type},
-             location)}}},
+           havoc_kind(tag, mutex, a.second)}},
         location));
       const symbol_exprt owner = local(signed_int_type(), "owner");
       body.add(shadow_call(
@@ -4021,7 +4117,7 @@ std::optional<heap_protectiont::field_checkt> heap_protectiont::field_check(
   if(anchor == anchors.end())
     return {};
   const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
-  const irep_idt havoc = havoc_function(tag, mutex, anchor->second);
+  (void)location;
   return field_checkt{
     address_of_exprt{
       member_exprt{object, mutex, struct_type.get_component(mutex).type()}},
@@ -4029,9 +4125,7 @@ std::optional<heap_protectiont::field_checkt> heap_protectiont::field_check(
       object,
       anchor->second,
       struct_type.get_component(anchor->second).type()}},
-    address_of_exprt{at(
-      symbol_exprt{havoc, goto_model.symbol_table.lookup_ref(havoc).type},
-      location)}};
+    havoc_kind(tag, mutex, anchor->second)};
 }
 
 bool heap_protectiont::lock_functions(const exprt &mutex)
@@ -4087,22 +4181,18 @@ void heap_protectiont::havoc_code(
   const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{lock->tag});
   auto skip = dest.add(
     goto_programt::make_incomplete_goto(not_exprt{is_published}, ghost));
-  dest.add(goto_programt::make_assignment(
-    at(symbol_exprt{object_variable, pointer_type(empty_typet{})}, ghost),
-    typecast_exprt{
-      address_of_exprt{member_exprt{
-        lock->object,
-        lock->anchor,
-        struct_type.get_component(lock->anchor).type()}},
-      pointer_type(empty_typet{})},
-    ghost));
   const irep_idt havoc = havoc_function(lock->tag, lock->mutex, lock->anchor);
   dest.add(goto_programt::make_function_call(
     code_function_callt{
       at(
         symbol_exprt{havoc, goto_model.symbol_table.lookup_ref(havoc).type},
         ghost),
-      {}},
+      {typecast_exprt{
+        address_of_exprt{member_exprt{
+          lock->object,
+          lock->anchor,
+          struct_type.get_component(lock->anchor).type()}},
+        pointer_type(empty_typet{})}}},
     ghost));
   skip->complete_goto(dest.add(goto_programt::make_skip(ghost)));
 }
