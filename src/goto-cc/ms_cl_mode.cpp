@@ -97,19 +97,41 @@ int ms_cl_modet::doit()
   else
     compiler.mode=compilet::COMPILE_LINK_EXECUTABLE;
 
+  // Visual Studio's default is C++14; there is no option for C++11 or
+  // earlier. For C, the default is Microsoft's legacy C (C89 with
+  // extensions and parts of C99), for which CBMC keeps its own default.
+  config.cpp.set_cpp14();
+
   if(cmdline.isset("std"))
   {
-    const std::string std_string = cmdline.get_value("std");
+    // The values that Microsoft documents for /std as of Visual Studio 2022
+    // 17.13, following ':' (or '=')
+    std::string std_string = cmdline.get_value("std");
+    if(!std_string.empty() && (std_string[0] == ':' || std_string[0] == '='))
+      std_string.erase(0, 1);
 
-    if(
-      std_string == ":c++14" || std_string == "=c++14" ||
-      std_string == ":c++17" || std_string == "=c++17" ||
-      std_string == ":c++latest" || std_string == "=c++latest")
-    {
-      // we don't have any newer version at the moment
+    if(std_string == "c++14")
       config.cpp.set_cpp14();
+    else if(std_string == "c++17")
+      config.cpp.set_cpp17();
+    else if(std_string == "c++20")
+      config.cpp.set_cpp20();
+    else if(std_string == "c++23preview" || std_string == "c++latest")
+    {
+      // c++latest enables the features of the draft of the next standard
+      // that Visual Studio implements, which is C++23 as of 17.13
+      config.cpp.set_cpp23();
     }
-    else if(std_string == ":c++11" || std_string == "=c++11")
+    else if(std_string == "c11")
+      config.ansi_c.set_c11();
+    else if(std_string == "c17")
+      config.ansi_c.set_c17();
+    else if(std_string == "clatest")
+    {
+      // the features of C23 that Visual Studio implements
+      config.ansi_c.set_c23();
+    }
+    else if(std_string == "c++11")
     {
       // this isn't really a Visual Studio variant, we just do this for GCC
       // command-line compatibility
@@ -121,8 +143,6 @@ int ms_cl_modet::doit()
                     << messaget::eom;
     }
   }
-  else
-    config.cpp.set_cpp14();
 
   compiler.echo_file_name=true;
 

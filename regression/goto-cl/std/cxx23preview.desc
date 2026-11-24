@@ -1,0 +1,11 @@
+CORE
+main.ii
+/std:c++23preview --verbosity 2 /c /Focxx23preview.obj
+^EXIT=0$
+^SIGNAL=0$
+--
+^unknown language standard
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+/std:c++23preview (Visual Studio 2022 17.13) selects C++23.
