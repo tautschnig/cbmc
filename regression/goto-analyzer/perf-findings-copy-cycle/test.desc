@@ -1,0 +1,14 @@
+CORE
+main.c
+--perf-findings --perf-summaries-out -
+^EXIT=0$
+^SIGNAL=0$
+"name": "update"
+"by": "1"
+"text": "p0->n"
+--
+^warning
+--
+Looking for the integer fields a function increases follows local copies
+(add_one increases `c->n` through the copy `n`); in update the copies form a
+cycle, which used to make the analysis loop forever.

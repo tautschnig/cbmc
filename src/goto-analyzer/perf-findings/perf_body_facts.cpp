@@ -139,19 +139,21 @@ static exprt expand(const function_contextt &context, exprt expr, int depth)
 }
 
 /// \return true if \p expr reads the location \p path, possibly through a
-///   local copy
+///   chain of at most \p depth local copies (copies may form a cycle, as in
+///   `if(c) a = b; else b = a;`)
 static bool reads_path(
   const function_contextt &context,
   const exprt &expr,
-  const perf_patht &path)
+  const perf_patht &path,
+  std::size_t depth = 8)
 {
   const exprt &e = skip_typecast(expr);
   if(e.id() == ID_symbol)
   {
     const auto definition =
       context.single_definition(to_symbol_expr(e).identifier());
-    return definition.has_value() &&
-           reads_path(context, (*definition)->assign_rhs(), path);
+    return depth > 0 && definition.has_value() &&
+           reads_path(context, (*definition)->assign_rhs(), path, depth - 1);
   }
   const auto read = context.lvalue_path(e);
   return read.has_value() && *read == path;
