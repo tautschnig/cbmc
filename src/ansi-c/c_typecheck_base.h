@@ -218,6 +218,11 @@ protected:
   virtual void typecheck_expr_symbol(exprt &expr);
   virtual void typecheck_expr_sizeof(exprt &expr);
   virtual void typecheck_expr_alignof(exprt &expr);
+  /// The type checker gives relational, equality and logical operators the
+  /// type bool_typet; this is the type that the language gives them, as
+  /// observed by sizeof and alignof.
+  /// \return `int` in C
+  virtual typet boolean_operator_result_type() const;
   virtual void typecheck_expr_function_identifier(exprt &expr);
   virtual void typecheck_side_effect_gcc_conditional_expression(
     side_effect_exprt &expr);
