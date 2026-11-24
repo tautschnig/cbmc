@@ -1,0 +1,13 @@
+CORE
+padding.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^Invariant check failed
+--
+A flexible array member followed by padding was not given the size of its
+initializer, so that the object's value did not match its type, which caused
+an invariant failure in the back end.

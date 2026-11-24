@@ -1033,20 +1033,28 @@ exprt c_typecheck_baset::do_initializer_list(
     // make sure we didn't mess up index computation
     CHECK_RETURN(result.operands().size() == components.size());
 
+    // The flexible array member is the last member, but padding may follow
+    // it: in `struct { int x; char c; char y[]; }`, y is at offset 5, and the
+    // struct has size 8.
+    std::size_t fam_index = components.size();
+    while(fam_index > 0 && components[fam_index - 1].get_is_padding())
+      --fam_index;
+
     if(
-      !components.empty() &&
-      components.back().type().get_bool(ID_C_flexible_array_member))
+      fam_index > 0 &&
+      components[fam_index - 1].type().get_bool(ID_C_flexible_array_member))
     {
+      --fam_index;
       const auto array_size = numeric_cast<mp_integer>(
-        to_array_type(components.back().type()).size());
-      array_exprt &init_array = to_array_expr(result.operands().back());
+        to_array_type(components[fam_index].type()).size());
+      array_exprt &init_array = to_array_expr(result.operands()[fam_index]);
       if(
         !array_size.has_value() ||
         (*array_size <= 1 && init_array.operands().size() != *array_size))
       {
         struct_typet actual_struct_type = full_struct_type;
         array_typet &actual_array_type =
-          to_array_type(actual_struct_type.components().back().type());
+          to_array_type(actual_struct_type.components()[fam_index].type());
         actual_array_type.size() = from_integer(
           init_array.operands().size(), actual_array_type.index_type());
         actual_array_type.set(ID_C_flexible_array_member, true);
