@@ -1,0 +1,13 @@
+CORE gnu-ld-only
+test.sh
+
+^shared library '.*/work/liblib\.so' needed by 'main' has no goto program$
+^\[main\.no-body\.lib_get\] line 7 no body for callee lib_get: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Reading GOTO program of shared library
+--
+A recorded shared library that no longer has a goto program (here, rebuilt
+with the native compiler) is reported, and its functions have no body.

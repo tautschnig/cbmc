@@ -11,3 +11,9 @@ cd work
 "$GOTO_INSTRUMENT" --no-load-shared-libraries --list-goto-functions main | \
   sed -n "s|^\([a-z_]* /\*.*\)$|main: \1|p"
 "$CBMC" main
+
+# an object file whose name merely contains .so. is linked as before
+"$GOTO_CC" -c -o b.so.o ../b.c
+"$GOTO_CC" -o main2 ../main.c b.so.o -L. -la
+"$GOTO_INSTRUMENT" --no-load-shared-libraries --list-goto-functions main2 | \
+  sed -n "s|^\([a-z_]* /\*.*\)$|main2: \1|p"

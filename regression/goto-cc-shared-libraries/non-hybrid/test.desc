@@ -5,6 +5,7 @@ test.sh
 ^Reading GOTO program of shared library '.*/work/libb\.so' needed by 'main'$
 ^Reading GOTO program of shared library '.*/work/liba\.so' needed by 'main'$
 ^\[main\.assertion\.1\] line 8 assertion r == 4: SUCCESS$
+^main2: b_get /\* b_get \*/$
 ^VERIFICATION SUCCESSFUL$
 ^EXIT=0$
 ^SIGNAL=0$
@@ -12,5 +13,6 @@ test.sh
 ^main: a_helper
 ^main: b_get /\* b_get \*/$
 --
-goto-cc treats a goto binary whose name ends in .so, or contains .so., like a
-shared library: it records a reference to it instead of linking it.
+goto-cc treats a goto binary whose name ends in .so or .so.<version> like a
+shared library: it records a reference to it instead of linking it. b.so.o is
+an object file.
