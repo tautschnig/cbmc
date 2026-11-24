@@ -254,9 +254,10 @@ def probe(cc):
 
 def c_type(t):
     """Spell a type as printed by GCC so that CBMC parses it regardless of
-    the __fp16 and __bf16 keywords being enabled; CBMC models both as
-    _Float16."""
-    t = re.sub(r'\b(__fp16|__bf16)\b', '__CPROVER_Float16', t)
+    the __fp16 and __bf16 keywords being enabled; CBMC models __fp16 as
+    _Float16 (IEEE binary16) and __bf16 as bfloat16."""
+    t = re.sub(r'\b__fp16\b', '__CPROVER_Float16', t)
+    t = re.sub(r'\b__bf16\b', '__CPROVER_BFloat16', t)
     t = re.sub(r'^__int128 unsigned\b', 'unsigned __int128', t)
     return t
 

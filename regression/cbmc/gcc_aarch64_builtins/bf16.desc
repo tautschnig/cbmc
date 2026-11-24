@@ -1,0 +1,14 @@
+CORE
+bf16.i
+--arch arm64 --os linux
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+^PARSING ERROR$
+^warning
+--
+The bfloat16 types of GCC's AArch64 built-in types and builtins
+(bfloat16x4_t, bfloat16x8_t, bfloat16_t, vcvth_bf16_f32) used to be IEEE
+binary16.

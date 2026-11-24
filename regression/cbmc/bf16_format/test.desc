@@ -1,0 +1,10 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+__bf16 used to be IEEE binary16 (_Float16).

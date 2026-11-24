@@ -150,6 +150,7 @@ int yyansi_cerror(const std::string &error);
 %token TOK_TYPEOF      "typeof"
 %token TOK_GCC_AUTO_TYPE "__auto_type"
 %token TOK_GCC_FLOAT16 "_Float16"
+%token TOK_GCC_BF16 "__bf16"
 %token TOK_GCC_FLOAT32 "_Float32"
 %token TOK_GCC_FLOAT32X "_Float32x"
 %token TOK_GCC_FLOAT80 "__float80"
@@ -1569,6 +1570,7 @@ basic_type_name:
         | TOK_LONG     { $$=$1; set($$, ID_long); }
         | TOK_FLOAT    { $$=$1; set($$, ID_float); }
         | TOK_GCC_FLOAT16   { $$=$1; set($$, ID_gcc_float16); }
+        | TOK_GCC_BF16      { $$=$1; set($$, ID_gcc_bf16); }
         | TOK_GCC_FLOAT32   { $$=$1; set($$, ID_gcc_float32); }
         | TOK_GCC_FLOAT32X  { $$=$1; set($$, ID_gcc_float32x); }
         | TOK_GCC_FLOAT64   { $$=$1; set($$, ID_gcc_float64); }
