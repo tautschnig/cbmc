@@ -71,6 +71,15 @@ protected:
     const bytest &factor,
     const bvt &index_bv);
 
+  /// Convert the size in bytes of \p type, for a type whose size is not a
+  /// constant (such as a variable length array), to a bit vector.
+  /// \param type: type whose size to convert
+  /// \param width: number of bits of the result; the size is truncated or
+  ///   zero-extended to this width
+  /// \return bit vector encoding the size of \p type
+  [[nodiscard]] bvt
+  convert_non_constant_size(const typet &type, std::size_t width);
+
   struct postponedt
   {
     bvt bv, op;

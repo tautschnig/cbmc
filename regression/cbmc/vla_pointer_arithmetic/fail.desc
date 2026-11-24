@@ -1,0 +1,16 @@
+CORE
+fail.c
+--trace
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 15 assertion .*: SUCCESS$
+^\[main\.assertion\.2\] line 16 assertion .*: FAILURE$
+^\[main\.assertion\.3\] line 17 assertion .*: SUCCESS$
+^\[main\.assertion\.4\] line 18 assertion .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The size of the elements in pointer arithmetic over pointers to variable length
+arrays is n * sizeof(int), not an unconstrained value: the assertions that
+would only hold for n == 1 fail.

@@ -1,0 +1,13 @@
+CORE no-new-smt
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Pointer arithmetic (pointer plus or minus integer, pointer difference) over
+pointers to variable length arrays, whose element size is not a constant, and
+access to an array through such a pointer. The incremental SMT back end does
+not support byte updates at non-constant offsets (extractbits).
