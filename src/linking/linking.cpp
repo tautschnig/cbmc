@@ -1052,8 +1052,43 @@ std::unordered_map<irep_idt, irep_idt> linkingt::rename_symbols(
     return id;
   };
 
-  const auto type_identifiers =
+  auto type_identifiers =
     renamed_type_identifiers(src_symbol_table, renamed_types, final_identifier);
+
+  // A typedef (a type symbol other than a struct, union or enum tag) differs
+  // from the type of the same identifier linked so far, or is renamed as it
+  // refers to a renamed tag. No type refers to a typedef, other than in the
+  // comments that record the typedef a type was spelled with (ID_C_typedef),
+  // which keep the original identifier. So a typedef keeps its identifier if
+  // that is free: if the symbols linked so far have no symbol of that
+  // identifier, or a typedef that is the same once renamed.
+  rename_symbolt tag_renaming = rename_new_symbol;
+  for(const auto &renaming : type_identifiers)
+    tag_renaming.insert_type(renaming.first, renaming.second);
+
+  for(auto it = type_identifiers.begin(); it != type_identifiers.end();)
+  {
+    const symbolt &new_symbol = src_symbol_table.lookup_ref(it->first);
+    if(
+      new_symbol.type.id() == ID_struct || new_symbol.type.id() == ID_union ||
+      new_symbol.type.id() == ID_c_enum)
+    {
+      ++it;
+      continue;
+    }
+
+    const symbolt *old_symbol = main_symbol_table.lookup(it->first);
+    typet renamed_type = new_symbol.type;
+    tag_renaming(renamed_type);
+    if(
+      old_symbol == nullptr ||
+      (old_symbol->is_type && old_symbol->type == renamed_type))
+    {
+      it = type_identifiers.erase(it);
+    }
+    else
+      ++it;
+  }
 
   for(const auto &renaming : type_identifiers)
   {
