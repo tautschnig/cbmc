@@ -1,0 +1,11 @@
+CORE gcc-only
+main.cpp
+--native-compiler ./fake-gcc-cxx20 -std=gnu11
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+A -std option naming a C standard leaves the native compiler's default C++
+standard in place for C++ input, as GCC does.

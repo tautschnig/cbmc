@@ -1,0 +1,11 @@
+CORE
+main.cpp
+-std=c++20
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+C++11 keywords such as noexcept, constexpr and decltype must be recognised
+when compiling C++20.
