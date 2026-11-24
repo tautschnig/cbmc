@@ -283,14 +283,24 @@ protected:
   ///   \p value, or, if there is none, the type of the previous enumeration
   ///   constant (nil for the first one)
   /// \return `int` if \p value is representable as `int`; otherwise \p type
-  ///   if \p value is representable in it, else `long` or `long long` with the
-  ///   signedness of \p type
+  ///   if \p value is representable in it, else the first of `long`,
+  ///   `long long` and (with GCC) `__int128` with the signedness of \p type
+  ///   that can represent it; or nil if none can
   typet enum_constant_type(const mp_integer &value, const typet &type) const;
 
+  /// The type of an enumeration without fixed underlying type, which the
+  /// values of the enumeration constants determine.
+  /// \param min: the smallest value
+  /// \param max: the largest value
+  /// \param is_packed: whether the enumeration has the packed attribute
+  /// \param source_location: the location of the enumeration, for warnings
+  /// \return the smallest integer type that can represent all values, or the
+  ///   largest integer type if none can
   bitvector_typet enum_underlying_type(
     const mp_integer &min,
     const mp_integer &max,
-    bool is_packed) const;
+    bool is_packed,
+    const source_locationt &source_location) const;
 
   /// Type check the fixed underlying type (C23 enum type specifier) that the
   /// parser stored as `ID_enum_underlying_type` in the enum type \p type.
