@@ -1,0 +1,17 @@
+CORE gcc-only
+main.c
+other.c
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 12 assertion alias_function\(1\) == 2: SUCCESS$
+^\[main\.assertion\.2\] line 13 assertion function_pointer\(2\) == 3: SUCCESS$
+^\[main\.assertion\.3\] line 14 assertion alias_object == 42: SUCCESS$
+^\[main\.assertion\.4\] line 15 assertion alias_of_static\(1\) == 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+no body for callee
+--
+References to an alias in another translation unit refer to the function or
+object the alias names. cbmc used to drop the aliases, so that calls had no
+body and the object was not initialized.

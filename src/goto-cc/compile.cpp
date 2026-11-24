@@ -23,6 +23,7 @@ Date: June 2006
 #include <util/unicode.h>
 #include <util/version.h>
 
+#include <goto-programs/link_goto_model.h>
 #include <goto-programs/name_mangler.h>
 #include <goto-programs/read_goto_binary.h>
 #include <goto-programs/write_goto_binary.h>
@@ -326,6 +327,10 @@ bool compilet::link(std::optional<symbol_tablet> &&symbol_table)
   // parse object files
   if(read_objects_and_link(object_files, goto_model, log.get_message_handler()))
     return true;
+
+  // references to aliases in other source files (linking object files
+  // already did so)
+  apply_aliases(goto_model);
 
   // produce entry point?
 

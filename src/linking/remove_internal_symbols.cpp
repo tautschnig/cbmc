@@ -20,6 +20,7 @@ Author: Daniel Kroening
 #include <util/symbol_table_base.h>
 
 #include "static_lifetime_init.h"
+#include "symbol_alias.h"
 
 static void get_symbols(
   const namespacet &ns,
@@ -195,9 +196,23 @@ void remove_internal_symbols(
         is_file_local=false;
     }
 
-    if(is_type || symbol.is_macro)
+    if(is_type)
     {
       // never EXPORTED by itself
+    }
+    else if(symbol.is_macro)
+    {
+      // An alias, declared using GCC's __attribute__((alias("target"))), is
+      // another name of a function or object, which other translation units
+      // may refer to, and which may be the entry point. Other macros, such as
+      // enumeration constants, are never EXPORTED by themselves.
+      const symbolt *target;
+      if(
+        is_alias(symbol) && !is_file_local &&
+        !ns.lookup(to_symbol_expr(symbol.value).identifier(), target))
+      {
+        get_symbols(ns, symbol, exported);
+      }
     }
     else if(is_function)
     {
