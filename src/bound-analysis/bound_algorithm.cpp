@@ -255,8 +255,11 @@ bound_exprt bound_algorithmt::reset_chain_term(dcp_atomt v)
   // [T] Def. 31 (and Def. 42 with VB(in(κ), sl(κ))):
   //   Incr(∪_{κ ∈ R̄(v)} atm1(κ))
   //   + Σ_{κ ∈ R̄(v)} TB(trn(κ)) × max(VB(in(κ)) + c(κ), 0) + Incr(atm2(κ))
-  const std::vector<reset_chaint> chains =
-    optimal_reset_chains(dcp, updates, reset_graph, v);
+  bool complete = true;
+  const std::vector<reset_chaint> chains = optimal_reset_chains(
+    dcp, updates, reset_graph, v, options.max_reset_chains, &complete);
+  if(!complete)
+    return context_free_reset_term(v);
 
   // If v is never reset there is no chain, and the first term would lose
   // the increments of v; v is always in atm1 of its chains (one path from v

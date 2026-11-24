@@ -75,6 +75,10 @@ struct bound_algorithm_optionst
   /// affected increment or variable bound is infinity.
   std::size_t max_paths = 10000;
 
+  /// Maximum number of optimal reset chains per variable; if exceeded, the
+  /// context-free term of [T] Def. 27 is used for that variable.
+  std::size_t max_reset_chains = 1000;
+
   /// Bounds involving integer division ([T] Sect. 4.2.3, Improvement I of
   /// JAR'17): if ζ(τ) = {v} and τ itself carries `v' <= v - k` with
   /// k >= 2, every execution of τ decreases v by at least k, so the total

@@ -17,6 +17,7 @@ Author: Michael Tautschnig
 
 #include "dcp.h"
 
+#include <limits>
 #include <set>
 #include <vector>
 
@@ -116,10 +117,20 @@ bool is_soundly_extensible(
 
 /// R̄(v) of [T] Def. 28: the optimal reset chains ending in \p v, i.e., the
 /// sound chains that have no sound extension. Requires a reset DAG.
+/// \param dcp: the DCP
+/// \param updates: its resets and increments
+/// \param graph: its reset graph
+/// \param v: a variable
+/// \param limit: the largest number of chains to construct; a reset DAG can
+///   have exponentially many ([T] p. 59)
+/// \param [out] complete: if not null, set to false if \p limit was
+///   reached, in which case the result is incomplete
 std::vector<reset_chaint> optimal_reset_chains(
   const dcpt &dcp,
   const dcp_updatest &updates,
   const reset_grapht &graph,
-  dcp_atomt v);
+  dcp_atomt v,
+  std::size_t limit = std::numeric_limits<std::size_t>::max(),
+  bool *complete = nullptr);
 
 #endif // CPROVER_BOUND_ANALYSIS_RESET_GRAPH_H
