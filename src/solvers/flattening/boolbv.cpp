@@ -13,6 +13,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/bitvector_types.h>
 #include <util/byte_operators.h>
 #include <util/config.h>
+#include <util/decimal_float_bv.h>
 #include <util/floatbv_expr.h>
 #include <util/magic.h>
 #include <util/mathematical_expr.h>
@@ -110,6 +111,9 @@ bvt boolbvt::convert_bitvector(const exprt &expr)
 {
   if(expr.is_boolean())
     return {convert(expr)};
+
+  if(is_decimal_floating_point_operation(expr))
+    return convert_bv(lower_decimal_floating_point(expr, ns));
 
   if(expr.id()==ID_index)
     return convert_index(to_index_expr(expr));
@@ -340,6 +344,9 @@ bvt boolbvt::convert_function_application(
 literalt boolbvt::convert_rest(const exprt &expr)
 {
   PRECONDITION(expr.is_boolean());
+
+  if(is_decimal_floating_point_operation(expr))
+    return convert(lower_decimal_floating_point(expr, ns));
 
   if(expr.id()==ID_typecast)
     return convert_typecast(to_typecast_expr(expr));

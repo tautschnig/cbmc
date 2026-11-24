@@ -1,0 +1,15 @@
+CORE thorough-smt-backend no-new-smt
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Decimal floating-point arithmetic (C23, GCC's _Decimal32, _Decimal64,
+_Decimal128) with constant and non-constant operands. A native GCC build of
+this test passes all assertions.
+The incremental SMT2 back end (--incremental-smt2-solver) does not support
+decimal floating-point operations: it does not lower them to bit-vector
+operations, as boolbv and smt2_conv do.

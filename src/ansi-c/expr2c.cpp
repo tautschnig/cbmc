@@ -3703,6 +3703,46 @@ std::string expr2ct::convert_with_precedence(
   else if(src.id()==ID_unary_plus)
     return convert_unary(to_unary_expr(src), "+", precedence = 15);
 
+  else if(
+    (src.id() == ID_floatbv_plus || src.id() == ID_floatbv_minus ||
+     src.id() == ID_floatbv_mult || src.id() == ID_floatbv_div) &&
+    src.operands().size() == 3 &&
+    is_gcc_decimal_floating_point_type(src.type()))
+  {
+    // the C front-end represents decimal floating-point arithmetic this way,
+    // with the decimal rounding mode
+    const auto &op = to_ieee_float_op_expr(src);
+    const irep_idt id = src.id() == ID_floatbv_plus    ? ID_plus
+                        : src.id() == ID_floatbv_minus ? ID_minus
+                        : src.id() == ID_floatbv_mult  ? ID_mult
+                                                       : ID_div;
+    return convert_with_precedence(
+      binary_exprt{op.lhs(), id, op.rhs(), src.type()}, precedence);
+  }
+
+  else if(
+    src.id() == ID_floatbv_typecast && src.operands().size() == 2 &&
+    (is_gcc_decimal_floating_point_type(src.type()) ||
+     is_gcc_decimal_floating_point_type(to_binary_expr(src).op0().type())))
+  {
+    // a conversion of a value from or to a decimal floating-point type
+    return convert_with_precedence(
+      typecast_exprt{to_floatbv_typecast_expr(src).op(), src.type()},
+      precedence);
+  }
+
+  else if(
+    (src.id() == ID_ieee_float_equal || src.id() == ID_ieee_float_notequal) &&
+    src.operands().size() == 2 &&
+    is_gcc_decimal_floating_point_type(to_binary_expr(src).op0().type()))
+  {
+    return convert_binary(
+      to_binary_expr(src),
+      src.id() == ID_ieee_float_equal ? "==" : "!=",
+      precedence = 9,
+      true);
+  }
+
   else if(src.id()==ID_floatbv_typecast)
   {
     const auto &floatbv_typecast = to_floatbv_typecast_expr(src);

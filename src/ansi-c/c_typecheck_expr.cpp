@@ -23,6 +23,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/pointer_offset_size.h>
 #include <util/pointer_predicates.h>
 #include <util/range.h>
+#include <util/replace_symbol.h>
 #include <util/simplify_expr.h>
 #include <util/string_constant.h>
 #include <util/suffix.h>
@@ -46,11 +47,11 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <sstream>
 
-/// CBMC does not model the arithmetic, comparisons and conversions of the
-/// decimal floating-point types (gcc_types.h); report an error if \p expr
-/// has an operand of such a type.
+/// Report an error if \p expr, an operation that is only defined for integer
+/// operands (e.g., a shift or bitwise operation), has an operand of a decimal
+/// floating-point type (gcc_types.h).
 /// \param expr: an expression whose operands have been type checked
-/// \param what: describes the operation, e.g., "comparison"
+/// \param what: describes the operation, e.g., "operator 'shl'"
 /// \param ns: namespace, for printing types
 static void reject_decimal_floating_point_operands(
   const exprt &expr,
@@ -62,11 +63,23 @@ static void reject_decimal_floating_point_operands(
     if(is_gcc_decimal_floating_point_type(op.type()))
     {
       throw invalid_source_file_exceptiont{
-        what + " of '" + type2c(op.type(), ns) +
-          "' values is not supported: CBMC does not model decimal "
-          "floating-point arithmetic",
+        what + " not defined for decimal floating-point type '" +
+          type2c(op.type(), ns) + "'",
         expr.source_location()};
     }
+  }
+}
+
+/// Report an error at \p expr unless decimal floating-point operations can
+/// be modelled for the configured architecture (BID encoding).
+static void require_bid_encoding(const exprt &expr)
+{
+  if(!decimal_floating_point_encoding_is_bid())
+  {
+    throw invalid_source_file_exceptiont{
+      "decimal floating-point operations are not supported for the densely "
+      "packed decimal encoding of this architecture",
+      expr.source_location()};
   }
 }
 
@@ -83,6 +96,11 @@ void c_typecheck_baset::typecheck_expr(exprt &expr)
 
   // now do case-split
   typecheck_expr_main(expr);
+
+  // operations on values of decimal floating-point types use the decimal
+  // rounding mode
+  if(is_gcc_decimal_floating_point_type(expr.type()))
+    add_decimal_rounding_mode_symbol(symbol_table);
 }
 
 void c_typecheck_baset::add_rounding_mode(exprt &expr)
@@ -1274,26 +1292,19 @@ void c_typecheck_baset::typecheck_expr_typecast(exprt &expr)
      is_gcc_decimal_floating_point_type(op_type)) &&
     expr_type.get(ID_C_c_type) != op_type.get(ID_C_c_type))
   {
-    // CBMC can only convert integer constants
-    if(is_gcc_decimal_floating_point_type(expr_type))
+    require_bid_encoding(expr);
+    auto converted = decimal_floating_point_typecast(op, expr_type, *this);
+    if(!converted.has_value())
     {
-      auto constant = bid_decimal_floating_point_from_integer_constant(
-        op, to_bv_type(expr_type), *this);
-      if(constant.has_value())
-      {
-        constant->type() = expr_type;
-        constant->add_source_location() = expr.source_location();
-        expr = *constant;
-        return;
-      }
+      throw invalid_source_file_exceptiont{
+        "type cast from '" + to_string(op_type) + "' to '" +
+          to_string(expr_type) + "' not permitted",
+        expr.source_location()};
     }
 
-    throw invalid_source_file_exceptiont{
-      "type cast from '" + to_string(op_type) + "' to '" +
-        to_string(expr_type) +
-        "' is not supported: CBMC does not model decimal floating-point "
-        "conversions, except for those of integer constants",
-      expr.source_location()};
+    converted->add_source_location() = expr.source_location();
+    expr = *converted;
+    return;
   }
 
   // cast to same type?
@@ -1479,7 +1490,21 @@ void c_typecheck_baset::typecheck_expr_rel(
     return;
   }
 
-  reject_decimal_floating_point_operands(expr, "comparison", *this);
+  if(
+    is_gcc_decimal_floating_point_type(o_type0) ||
+    is_gcc_decimal_floating_point_type(o_type1))
+  {
+    require_bid_encoding(expr);
+    implicit_typecast_arithmetic(op0, op1);
+    expr.type() = bool_typet();
+    // IEEE 754 comparisons, with NaNs unordered, -0 == +0 and members of a
+    // cohort (1.0DD, 1.00DD) equal
+    if(expr.id() == ID_equal)
+      expr.id(ID_ieee_float_equal);
+    else if(expr.id() == ID_notequal)
+      expr.id(ID_ieee_float_notequal);
+    return;
+  }
 
   expr.type()=bool_typet();
 
@@ -2040,6 +2065,12 @@ void c_typecheck_baset::typecheck_expr_side_effect(side_effect_exprt &expr)
     else if(is_numeric_type(type0))
     {
       expr.type()=type0;
+    }
+    else if(is_gcc_decimal_floating_point_type(type0))
+    {
+      // adds or subtracts 1 (goto_convertt::remove_pre, remove_post)
+      require_bid_encoding(expr);
+      expr.type() = type0;
     }
     else if(type0.id() == ID_pointer)
     {
@@ -2692,6 +2723,71 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
     typecheck_function_call_arguments(expr);
 }
 
+/// GCC's type-generic classification built-ins also take decimal
+/// floating-point arguments, which must not be converted to the type of the
+/// declared parameter (double).
+/// \param identifier: the function called
+/// \param expr: the call, with type-checked arguments
+/// \return the classification, or an empty optional if \p identifier is not
+///   such a built-in or its (last) argument is not of decimal type
+static std::optional<exprt> decimal_floating_point_classification(
+  const irep_idt &identifier,
+  const side_effect_expr_function_callt &expr)
+{
+  const auto &arguments = expr.arguments();
+  if(
+    arguments.empty() ||
+    !is_gcc_decimal_floating_point_type(arguments.back().type()))
+  {
+    return {};
+  }
+
+  const exprt &x = arguments.back();
+  const typet &type = expr.type();
+  const exprt is_nan = isnan_exprt{x};
+  const exprt is_inf = isinf_exprt{x};
+
+  if(identifier == "__builtin_isnan" && arguments.size() == 1)
+    return typecast_exprt::conditional_cast(is_nan, type);
+  else if(identifier == "__builtin_isinf" && arguments.size() == 1)
+    return typecast_exprt::conditional_cast(is_inf, type);
+  else if(identifier == "__builtin_isfinite" && arguments.size() == 1)
+    return typecast_exprt::conditional_cast(isfinite_exprt{x}, type);
+  else if(identifier == "__builtin_isnormal" && arguments.size() == 1)
+    return typecast_exprt::conditional_cast(isnormal_exprt{x}, type);
+  else if(identifier == "__builtin_isinf_sign" && arguments.size() == 1)
+  {
+    const std::size_t width = to_bv_type(x.type()).get_width();
+    return if_exprt{
+      is_inf,
+      if_exprt{
+        extractbit_exprt{x, width - 1},
+        from_integer(-1, type),
+        from_integer(1, type)},
+      from_integer(0, type)};
+  }
+  else if(identifier == "__builtin_fpclassify" && arguments.size() == 6)
+  {
+    // FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO
+    auto value = [&arguments, &type](std::size_t i)
+    { return typecast_exprt::conditional_cast(arguments[i], type); };
+    const exprt zero =
+      bid_decimal_floating_point_constant(0, 0, to_bv_type(x.type()));
+    return if_exprt{
+      is_nan,
+      value(0),
+      if_exprt{
+        is_inf,
+        value(1),
+        if_exprt{
+          isnormal_exprt{x},
+          value(2),
+          if_exprt{ieee_float_equal_exprt{x, zero}, value(4), value(3)}}}};
+  }
+
+  return {};
+}
+
 exprt c_typecheck_baset::do_special_functions(
   side_effect_expr_function_callt &expr)
 {
@@ -2703,6 +2799,14 @@ exprt c_typecheck_baset::do_special_functions(
     return nil_exprt();
 
   const irep_idt &identifier = to_symbol_expr(f_op).identifier();
+
+  if(
+    auto classification =
+      decimal_floating_point_classification(identifier, expr))
+  {
+    classification->add_source_location() = source_location;
+    return *classification;
+  }
 
   if(identifier == CPROVER_PREFIX "pointer_equals")
   {
@@ -4254,8 +4358,13 @@ bool c_typecheck_baset::gcc_vector_types_compatible(
 
 void c_typecheck_baset::typecheck_expr_binary_arithmetic(exprt &expr)
 {
-  reject_decimal_floating_point_operands(
-    expr, "operator '" + id2string(expr.id()) + "'", *this);
+  if(
+    is_gcc_decimal_floating_point_type(to_binary_expr(expr).op0().type()) ||
+    is_gcc_decimal_floating_point_type(to_binary_expr(expr).op1().type()))
+  {
+    typecheck_expr_decimal_arithmetic(expr);
+    return;
+  }
 
   auto &binary_expr = to_binary_expr(expr);
   exprt &op0 = binary_expr.op0();
@@ -4382,6 +4491,28 @@ void c_typecheck_baset::typecheck_expr_binary_arithmetic(exprt &expr)
           << to_string(o_type0) << "' and '" << to_string(o_type1) << "'"
           << eom;
   throw 0;
+}
+
+void c_typecheck_baset::typecheck_expr_decimal_arithmetic(exprt &expr)
+{
+  const irep_idt &id = expr.id();
+  if(id != ID_plus && id != ID_minus && id != ID_mult && id != ID_div)
+  {
+    reject_decimal_floating_point_operands(
+      expr, "operator '" + id2string(id) + "'", *this);
+    UNREACHABLE;
+  }
+
+  require_bid_encoding(expr);
+
+  auto &binary_expr = to_binary_expr(expr);
+  // report errors as for other types
+  implicit_typecast_arithmetic(binary_expr.op0(), binary_expr.op1());
+  auto result = decimal_floating_point_arithmetic(
+    binary_expr.op0(), id, binary_expr.op1(), *this);
+  CHECK_RETURN(result.has_value());
+  result->add_source_location() = expr.source_location();
+  expr.swap(*result);
 }
 
 void c_typecheck_baset::typecheck_expr_shifts(shift_exprt &expr)
@@ -4668,11 +4799,48 @@ void c_typecheck_baset::typecheck_side_effect_assignment(
     }
   }
 
+  // Compound assignments with a decimal floating-point operand: goto
+  // conversion computes the operation in the common type and converts the
+  // result to the type of the left-hand side.
+  if(
+    statement != ID_assign && (is_gcc_decimal_floating_point_type(op0.type()) ||
+                               is_gcc_decimal_floating_point_type(op1.type())))
+  {
+    require_bid_encoding(expr);
+    const irep_idt id = statement == ID_assign_plus    ? ID_plus
+                        : statement == ID_assign_minus ? ID_minus
+                        : statement == ID_assign_mult  ? ID_mult
+                        : statement == ID_assign_div   ? ID_div
+                                                       : irep_idt{};
+    const auto result =
+      id.empty() ? std::optional<exprt>{}
+                 : decimal_floating_point_arithmetic(op0, id, op1, *this);
+    if(
+      !result.has_value() ||
+      (!is_gcc_decimal_floating_point_type(op0.type()) &&
+       !decimal_floating_point_typecast(*result, op0.type(), *this)
+          .has_value()))
+    {
+      error().source_location = expr.source_location();
+      error() << "assignment '" << statement << "' not defined for types '"
+              << to_string(op0.type()) << "' and '" << to_string(op1.type())
+              << "'" << eom;
+      throw 0;
+    }
+
+    expr.type() = op0.type();
+    return;
+  }
+
   // Add a cast to the underlying type for bit fields.
   if(op0.type() != op1.type() && op0.type().id() == ID_c_bit_field)
   {
-    op1 =
-      typecast_exprt{op1, to_c_bit_field_type(op0.type()).underlying_type()};
+    const typet &underlying_type =
+      to_c_bit_field_type(op0.type()).underlying_type();
+    if(is_gcc_decimal_floating_point_type(op1.type()))
+      implicit_typecast(op1, underlying_type);
+    else
+      op1 = typecast_exprt{op1, underlying_type};
   }
 
   const typet o_type0=op0.type();
@@ -4963,6 +5131,11 @@ void c_typecheck_baset::make_constant(exprt &expr)
   const auto rounding_mode =
     from_integer(ieee_floatt::ROUND_TO_EVEN, signed_int_type());
   adjust_float_expressions(expr, rounding_mode);
+  // The same holds for decimal floating-point expressions (C23 7.6.3).
+  replace_symbolt replace_decimal_rounding_mode;
+  replace_decimal_rounding_mode.insert(
+    decimal_rounding_mode_symbol(), rounding_mode);
+  replace_decimal_rounding_mode(expr);
 
   simplify(expr, *this);
   expr.add_source_location() = location;

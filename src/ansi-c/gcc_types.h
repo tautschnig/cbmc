@@ -26,9 +26,9 @@ signedbv_typet gcc_signed_int128_type();
 
 // The decimal floating-point types of ISO/IEC TS 18661-2 and C23, GCC's
 // _Decimal32, _Decimal64 and _Decimal128
-// (https://gcc.gnu.org/onlinedocs/gcc/Decimal-Float.html). CBMC does not
-// model their arithmetic: values of these types are bit-vectors of the width
-// of the interchange format, holding its encoding.
+// (https://gcc.gnu.org/onlinedocs/gcc/Decimal-Float.html): bit-vectors of the
+// width of the interchange format, holding its encoding (see
+// util/decimal_float_bv.h).
 bv_typet gcc_decimal32_type();
 bv_typet gcc_decimal64_type();
 bv_typet gcc_decimal128_type();

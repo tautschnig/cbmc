@@ -578,29 +578,22 @@ void c_typecastt::implicit_typecast_followed(
     }
   }
 
-  // CBMC does not model conversions to or from decimal floating-point types,
-  // except those of integer constants, which it can compute
+  // conversions to and from decimal floating-point types (C23 6.5.16.1
+  // permits assignments between arithmetic types, including binary and
+  // decimal floating types)
   if(
     (is_gcc_decimal_floating_point_type(src_type) ||
      is_gcc_decimal_floating_point_type(dest_type)) &&
     src_type.get(ID_C_c_type) != dest_type.get(ID_C_c_type))
   {
-    if(is_gcc_decimal_floating_point_type(dest_type))
+    auto converted = decimal_floating_point_typecast(expr, orig_dest_type, ns);
+    if(converted.has_value())
     {
-      auto constant = bid_decimal_floating_point_from_integer_constant(
-        expr, to_bv_type(dest_type), ns);
-      if(constant.has_value())
-      {
-        constant->type() = orig_dest_type;
-        constant->add_source_location() = expr.source_location();
-        expr = *constant;
-        return;
-      }
+      converted->add_source_location() = expr.source_location();
+      expr = *converted;
     }
-
-    errors.push_back(
-      "conversions to and from decimal floating-point types are not "
-      "supported, except for integer constants");
+    else
+      errors.push_back("implicit conversion not permitted");
     return;
   }
 
@@ -692,6 +685,26 @@ void c_typecastt::implicit_typecast_arithmetic(
 {
   const typet &type1 = expr1.type();
   const typet &type2 = expr2.type();
+
+  if(
+    is_gcc_decimal_floating_point_type(type1) ||
+    is_gcc_decimal_floating_point_type(type2))
+  {
+    // C23 6.3.1.8: decimal floating types do not mix with binary floating
+    // types, but integers are converted to the decimal type
+    const auto common_type = decimal_floating_point_common_type(type1, type2);
+    if(!common_type.has_value())
+    {
+      errors.push_back(
+        "cannot mix operands of decimal floating-point type and other "
+        "non-integer types");
+      return;
+    }
+
+    do_typecast(expr1, *common_type);
+    do_typecast(expr2, *common_type);
+    return;
+  }
 
   c_typet c_type1=minimum_promotion(type1),
           c_type2=minimum_promotion(type2);
@@ -786,6 +799,22 @@ void c_typecastt::do_typecast(exprt &expr, const typet &dest_type)
   // something like address_of
 
   const typet &src_type = expr.type();
+
+  if(
+    (is_gcc_decimal_floating_point_type(src_type) ||
+     is_gcc_decimal_floating_point_type(dest_type)) &&
+    src_type.get(ID_C_c_type) != dest_type.get(ID_C_c_type))
+  {
+    auto converted = decimal_floating_point_typecast(expr, dest_type, ns);
+    if(converted.has_value())
+    {
+      converted->add_source_location() = expr.source_location();
+      expr = *converted;
+    }
+    else
+      errors.push_back("conversion not permitted");
+    return;
+  }
 
   if(src_type.id()==ID_array)
   {
