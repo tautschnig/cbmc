@@ -159,10 +159,12 @@ private:
   /// Ghost progress state (--thread-modular-infer): for each thread that
   /// the program starts once (a pthread_create in main, outside its loops,
   /// of a known start routine), a counter of each constant increment
-  /// x = x + k (of a variable or field that threads share) that only this
-  /// thread runs. The counter, a program variable that the increment's
-  /// critical section increments too, lets lock invariants relate x to the
-  /// threads' progress (x == c + k1*count1 + ...); only its thread changes
+  /// x = x + k (of a variable or field that threads share), and of each
+  /// assignment x = y + k (k > 0) of another such location y, that only
+  /// this thread runs. The counter, a program variable that the
+  /// increment's critical section increments too, lets lock invariants
+  /// relate x to the threads' progress (x == c + k1*count1 + ..., and
+  /// x <= c + k1*count1 + ... for the assignments); only its thread changes
   /// it (the other threads' havocs leave it alone, see
   /// declare_invariants), and once pthread_join gave back its thread, it
   /// keeps the values that the thread's end candidates give.
@@ -177,8 +179,17 @@ private:
     /// The values it may have at the end of its thread (the constants
     /// of the thread's conditions, 0 and 1): candidates of its bounds.
     std::set<mp_integer> values;
+    /// For an assignment x = y + step of another location y (rather than
+    /// an increment of x): the key of y (see growth_candidates).
+    irep_idt source = irep_idt{};
   };
   std::vector<countert> counters;
+  /// The locations that an assignment writes other than by the counted
+  /// steps and assignments x = y + step (see add_progress_counters), and
+  /// the copies x = y - d (d >= 0) of a location y, which no counter
+  /// counts: they keep the bounds of growth_candidates.
+  std::set<irep_idt> uncounted_writes;
+  std::map<irep_idt, std::set<irep_idt>> bounded_copies;
   /// The start routines that the program starts once, and the variables
   /// (pthread_t) of the threads that pthread_join gives back.
   std::set<irep_idt> single_starts;
@@ -2808,6 +2819,15 @@ void thread_modulart::add_candidates(
       const exprt &y = leaves[j].expr;
       if(y.type() != x.type())
         continue;
+      // (not of the counters of assignments x = y + d, which the bounds of
+      // growth relate, see add_progress_counters)
+      auto grows = [this](const leaft &leaf)
+      {
+        const countert *counter = counter_of(leaf.variable);
+        return counter != nullptr && !counter->source.empty();
+      };
+      if(grows(leaves[i]) || grows(leaves[j]))
+        continue;
       const std::string &other = leaves[j].name;
       add(name + " == " + other, equal_exprt{x, y});
       add(name + " != " + other, notequal_exprt{x, y});
@@ -2893,7 +2913,7 @@ void thread_modulart::add_candidates(
     const unsignedbv_typet modulo{to_bitvector_type(x.type()).get_width()};
     for(const auto &counter : counters)
     {
-      if(counter.location != key)
+      if(counter.location != key || !counter.source.empty())
         continue;
       const exprt term = mult_exprt{
         from_integer(counter.step, modulo),
@@ -2923,6 +2943,109 @@ void thread_modulart::add_candidates(
         key_name(key) + " == " + integer2string(c) + text,
         equal_exprt{
           typecast_exprt{x, modulo}, plus_exprt{from_integer(c, modulo), sum}});
+    }
+  }
+  // (bounded growth: x <= m + d1*count1 + ... for the locations x of a
+  // group G that only the counted assignments x = y + d and x = x + d of
+  // the threads started once, and copies x = y - d (d >= 0), write, with y
+  // in G: m, the largest initial value in G, bounds G until a counted
+  // assignment runs, and each raises the bound by its d, such as i = j + 1
+  // and j = i + 1 of two threads)
+  std::map<irep_idt, std::size_t> group;
+  for(std::size_t i = 0; i < leaves.size(); ++i)
+  {
+    const leaft &leaf = leaves[i];
+    const irep_idt key =
+      leaf.expr.id() == ID_member
+        ? field_key(
+            leaf.variable, to_member_expr(leaf.expr).get_component_name())
+        : leaf.variable;
+    if(
+      leaf.initial.has_value() &&
+      (leaf.expr.type().id() == ID_signedbv ||
+       leaf.expr.type().id() == ID_unsignedbv) &&
+      uncounted_writes.count(key) == 0 &&
+      uncounted_writes.count(leaf.variable) == 0 &&
+      written_through_pointers.count(leaf.variable) == 0 &&
+      counter_of(leaf.variable) == nullptr)
+    {
+      group.emplace(key, i);
+    }
+  }
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(auto it = group.begin(); it != group.end();)
+    {
+      bool keep = true;
+      for(const auto &counter : counters)
+      {
+        if(
+          counter.location == it->first && !counter.source.empty() &&
+          group.count(counter.source) == 0)
+        {
+          keep = false;
+        }
+      }
+      const auto copies = bounded_copies.find(it->first);
+      if(copies != bounded_copies.end())
+      {
+        for(const auto &y : copies->second)
+          keep = keep && group.count(y) != 0;
+      }
+      if(keep)
+        ++it;
+      else
+      {
+        it = group.erase(it);
+        changed = true;
+      }
+    }
+  }
+  if(!group.empty())
+  {
+    std::size_t width = 0;
+    mp_integer bound = *leaves[group.begin()->second].initial;
+    for(const auto &g : group)
+    {
+      const leaft &leaf = leaves[g.second];
+      bound = std::max(bound, *leaf.initial);
+      width = std::max(width, to_bitvector_type(leaf.expr.type()).get_width());
+    }
+    bool grows = false;
+    std::vector<const countert *> steps;
+    for(const auto &counter : counters)
+    {
+      if(group.count(counter.location) == 0 || counter.step <= 0)
+        continue;
+      grows |= !counter.source.empty();
+      steps.push_back(&counter);
+      width =
+        std::max(width, to_bitvector_type(counter.count.type()).get_width());
+    }
+    // (in a signed type that holds the sums)
+    const signedbv_typet wide{2 * width + 8};
+    exprt sum = from_integer(bound, wide);
+    std::string text = integer2string(bound);
+    for(const countert *counter : steps)
+    {
+      sum = plus_exprt{
+        sum,
+        mult_exprt{
+          from_integer(counter->step, wide),
+          typecast_exprt{counter->count, wide}}};
+      text += " + " + integer2string(counter->step) + "*" +
+              id2string(counter->count.identifier())
+                .substr(std::string{"thread_modular$"}.size());
+    }
+    for(const auto &g : group)
+    {
+      if(!grows)
+        break;
+      const leaft &leaf = leaves[g.second];
+      add(
+        leaf.name + " <= " + text,
+        binary_relation_exprt{typecast_exprt{leaf.expr, wide}, ID_le, sum});
     }
   }
   add_condition_candidates(mutex, variables, add);
@@ -5154,6 +5277,49 @@ constant_step(const exprt &lhs, const exprt &rhs)
   return {};
 }
 
+/// The location y and the constant d of \p rhs == y + d (or y - d, or y),
+/// if it is one (without casts).
+static std::optional<std::pair<exprt, mp_integer>> offset_of(const exprt &rhs)
+{
+  auto strip = [](const exprt &e) -> const exprt &
+  {
+    const exprt *p = &e;
+    while(p->id() == ID_typecast)
+      p = &to_typecast_expr(*p).op();
+    return *p;
+  };
+  const exprt &value = strip(rhs);
+  auto is_location = [](const exprt &e)
+  {
+    return e.id() == ID_symbol || e.id() == ID_member ||
+           e.id() == ID_dereference;
+  };
+  if(is_location(value))
+    return std::make_pair(value, mp_integer{0});
+  if(
+    (value.id() != ID_plus && value.id() != ID_minus) ||
+    value.operands().size() != 2)
+  {
+    return {};
+  }
+  const exprt &a = strip(value.operands()[0]);
+  const exprt &b = strip(value.operands()[1]);
+  const bool minus = value.id() == ID_minus;
+  if(is_location(a) && b.is_constant())
+  {
+    const auto k = numeric_cast<mp_integer>(to_constant_expr(b));
+    if(k.has_value())
+      return std::make_pair(a, minus ? -*k : *k);
+  }
+  if(!minus && is_location(b) && a.is_constant())
+  {
+    const auto k = numeric_cast<mp_integer>(to_constant_expr(a));
+    if(k.has_value())
+      return std::make_pair(b, *k);
+  }
+  return {};
+}
+
 void thread_modulart::add_progress_counters()
 {
   auto &functions = goto_model.goto_functions.function_map;
@@ -5288,6 +5454,49 @@ void thread_modulart::add_progress_counters()
     }
   }
   // the counters
+  // (the global variable that a pointer points to, and only it)
+  auto target_of = [&](const exprt &e) -> irep_idt
+  {
+    if(e.id() == ID_symbol && is_global(to_symbol_expr(e).identifier()))
+      return to_symbol_expr(e).identifier();
+    if(e.id() == ID_dereference)
+    {
+      const auto targets = pointer_targets(to_dereference_expr(e).pointer());
+      if(targets.size() == 1 && is_global(*targets.begin()))
+        return *targets.begin();
+    }
+    return {};
+  };
+  // (the key of an integer location: a variable, or a field of a struct
+  // variable)
+  auto key_of = [&](const exprt &lvalue) -> irep_idt
+  {
+    irep_idt key;
+    if(lvalue.id() == ID_symbol || lvalue.id() == ID_dereference)
+      key = target_of(lvalue);
+    else if(
+      lvalue.id() == ID_member &&
+      to_member_expr(lvalue).struct_op().type().id() == ID_struct_tag)
+    {
+      const irep_idt variable = target_of(to_member_expr(lvalue).struct_op());
+      if(
+        !variable.empty() &&
+        ns.lookup(variable).type == to_member_expr(lvalue).struct_op().type())
+      {
+        key = field_key(variable, to_member_expr(lvalue).get_component_name());
+      }
+    }
+    if(
+      key.empty() ||
+      (lvalue.id() == ID_dereference && ns.lookup(key).type != lvalue.type()) ||
+      (lvalue.type().id() != ID_signedbv &&
+       lvalue.type().id() != ID_unsignedbv))
+    {
+      return {};
+    }
+    return key;
+  };
+  std::set<const goto_programt::instructiont *> counted;
   std::size_t number = 0;
   for(auto &f : functions)
   {
@@ -5306,44 +5515,30 @@ void thread_modulart::add_progress_counters()
       if(!it->is_assign())
         continue;
       const exprt &lhs = it->assign_lhs();
-      // (the global variable that a pointer points to, and only it)
-      auto target_of = [&](const exprt &e) -> irep_idt
-      {
-        if(e.id() == ID_symbol && is_global(to_symbol_expr(e).identifier()))
-          return to_symbol_expr(e).identifier();
-        if(e.id() == ID_dereference)
-        {
-          const auto targets =
-            pointer_targets(to_dereference_expr(e).pointer());
-          if(targets.size() == 1 && is_global(*targets.begin()))
-            return *targets.begin();
-        }
-        return {};
-      };
-      irep_idt key;
-      if(lhs.id() == ID_symbol || lhs.id() == ID_dereference)
-        key = target_of(lhs);
-      else if(
-        lhs.id() == ID_member &&
-        to_member_expr(lhs).struct_op().type().id() == ID_struct_tag)
-      {
-        const irep_idt variable = target_of(to_member_expr(lhs).struct_op());
-        if(
-          !variable.empty() &&
-          ns.lookup(variable).type == to_member_expr(lhs).struct_op().type())
-        {
-          key = field_key(variable, to_member_expr(lhs).get_component_name());
-        }
-      }
+      const irep_idt key = key_of(lhs);
       if(key.empty())
         continue;
-      if(lhs.id() == ID_dereference && ns.lookup(key).type != lhs.type())
+      std::optional<mp_integer> step = constant_step(lhs, it->assign_rhs());
+      // (or x = y + d of another location y)
+      irep_idt source;
+      if(!step.has_value())
       {
-        continue;
+        const auto offset = offset_of(it->assign_rhs());
+        if(offset.has_value())
+        {
+          source = key_of(offset->first);
+          if(!source.empty() && source != key)
+          {
+            if(offset->second <= 0)
+            {
+              bounded_copies[key].insert(source);
+              counted.insert(&*it);
+              continue;
+            }
+            step = offset->second;
+          }
+        }
       }
-      if(lhs.type().id() != ID_signedbv && lhs.type().id() != ID_unsignedbv)
-        continue;
-      const auto step = constant_step(lhs, it->assign_rhs());
       if(!step.has_value() || *step == 0)
         continue;
       const std::string name =
@@ -5367,12 +5562,36 @@ void thread_modulart::add_progress_counters()
       {
         location.add_pragma("disable:" + std::string{check});
       }
+      counted.insert(&*it);
       body.insert_after(
         it,
         goto_programt::make_assignment(
           count, plus_exprt{count, from_integer(1, count.type())}, location));
       ++it;
-      counters.push_back({count, key, *step, owner, {}});
+      counters.push_back({count, key, *step, owner, {}, source});
+    }
+  }
+  // (the other writes of the locations, which the bounds of growth do not
+  // know)
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first))
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(!instruction.is_assign() || counted.count(&instruction) != 0)
+        continue;
+      const irep_idt key = key_of(instruction.assign_lhs());
+      if(!key.empty())
+        uncounted_writes.insert(key);
+      else if(
+        instruction.assign_lhs().id() == ID_symbol &&
+        is_global(to_symbol_expr(instruction.assign_lhs()).identifier()))
+      {
+        // (a whole struct variable)
+        uncounted_writes.insert(
+          to_symbol_expr(instruction.assign_lhs()).identifier());
+      }
     }
   }
   // the counters' values at the ends of their threads

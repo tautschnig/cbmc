@@ -1,0 +1,11 @@
+CORE
+main.c
+--thread-modular-infer --unwind 6
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 38 assertion i <= 15 && j <= 15: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+As thread-modular-progress4, but the assertion's bound is one below what
+the threads reach when they take turns (7, 8, ..., 16).

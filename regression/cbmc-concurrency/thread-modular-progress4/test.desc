@@ -1,0 +1,19 @@
+CORE
+main.c
+--thread-modular-infer --unwind 6 --houdini-vacuity
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: 2 progress counters of 2 threads started once$
+^\[main\.candidate\.\d+\] line 35 candidate invariant: i <= 6 \+ 1\*count\$t1\$1 \+ 1\*count\$t2\$2: SUCCESS$
+^\[main\.candidate\.\d+\] line 35 candidate invariant: j <= 6 \+ 1\*count\$t1\$1 \+ 1\*count\$t2\$2: SUCCESS$
+^\[main\.assertion\.1\] line 38 assertion i <= 16 && j <= 16: SUCCESS$
+^Houdini vacuity: 0 of \d+ properties unreachable because of the kept candidates, 0 unreachable anyway$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] assertion: FAILURE$
+--
+Assignments x = y + 1 of another shared variable y, by threads that main
+starts once, count as the threads' progress (as the constant increments
+of thread-modular-progress1 do): i and j are at most their largest
+initial value plus the number of assignments that ran, and each thread's
+counter is at most 5, which bounds both by 16 while the threads run.
