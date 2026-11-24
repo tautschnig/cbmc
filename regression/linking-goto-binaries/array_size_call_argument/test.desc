@@ -1,0 +1,12 @@
+CORE
+main.c
+supp.c
+^EXIT=0$
+^SIGNAL=0$
+^\[last.assertion.1\] line 7 assertion p\[7\] == 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A call argument that refers to an object whose type changes when linking
+(here: the size of an array becomes known) must refer to the linked object.

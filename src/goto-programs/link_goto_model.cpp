@@ -214,18 +214,22 @@ void finalize_linking(
         {
           const bool changed =
             !object_type_updates.replace(instruction.call_function());
-          if(changed && instruction.call_lhs().is_not_nil())
+          if(instruction.call_lhs().is_not_nil())
           {
             object_type_updates(instruction.call_lhs());
             if(
+              changed &&
               instruction.call_lhs().type() !=
-              to_code_type(instruction.call_function().type()).return_type())
+                to_code_type(instruction.call_function().type()).return_type())
             {
               instruction.call_lhs() = typecast_exprt{
                 instruction.call_lhs(),
                 to_code_type(instruction.call_function().type()).return_type()};
             }
           }
+          // the arguments, too, may refer to objects whose types changed
+          for(auto &argument : instruction.call_arguments())
+            object_type_updates(argument);
         }
         else
         {
