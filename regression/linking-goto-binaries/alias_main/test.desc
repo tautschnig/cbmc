@@ -1,0 +1,13 @@
+CORE
+main.c
+other.c
+^EXIT=0$
+^SIGNAL=0$
+^\[run\.assertion\.1\] line 6 assertion argv\[argc\] == 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+An alias main in a separately compiled translation unit is the entry point.
+goto-cc used to drop the alias from main.gb, and cbmc reported "the program has
+no entry point".

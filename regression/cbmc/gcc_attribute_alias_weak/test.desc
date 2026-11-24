@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+handler_default.c handler_strong.c
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 9 assertion handler\(3\) == 6: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A definition takes the place of a weak alias of the same name in another
+translation unit, as with the native linker.
