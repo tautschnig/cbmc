@@ -20,6 +20,7 @@ Date: June 2006
 
 #include <list>
 #include <map>
+#include <set>
 
 class cmdlinet;
 class goto_functionst;
@@ -61,6 +62,7 @@ public:
   bool add_input_file(const std::string &);
   bool find_library(const std::string &);
   bool add_files_from_archive(const std::string &file_name, bool thin_archive);
+  bool add_files_from_linker_script(const std::string &file_name);
 
   bool parse(const std::string &filename, language_filest &);
   bool parse_stdin(languaget &);
@@ -105,6 +107,10 @@ protected:
   std::string override_language;
 
   std::list<std::string> tmp_dirs;
+
+  /// Linker scripts whose input files are being added, to detect a script
+  /// that names itself
+  std::set<std::string> linker_scripts_being_read;
   std::list<irep_idt> seen_modes;
 
   messaget log;
