@@ -1158,18 +1158,25 @@ exprt decimal_float_bvt::binary_to_decimal_constant(
   const ieee_float_valuet value{src};
   const rounding_modet rounding = decode_rounding_mode(rm);
 
-  if(value.is_NaN())
-  {
-    // libgcc gives the default NaN, with the sign of the operand
-    return quiet_nan(
-      value.get_sign() ? static_cast<exprt>(true_exprt{})
-                       : static_cast<exprt>(false_exprt{}),
-      u(0, 1),
-      dest_type);
-  }
-
   const exprt sign = value.get_sign() ? static_cast<exprt>(true_exprt{})
                                       : static_cast<exprt>(false_exprt{});
+
+  if(value.is_NaN())
+  {
+    // libgcc keeps the sign and aligns the most significant bits of the
+    // payloads (the trailing significand without the quiet bit)
+    const std::size_t width = value.spec.width();
+    const std::size_t payload_bits = value.spec.f - 1;
+    const mp_integer payload =
+      bvrep2integer(src.get_value(), width, false) % power(2, payload_bits);
+    mp_integer result = f.payload_bits >= payload_bits
+                          ? payload * power(2, f.payload_bits - payload_bits)
+                          : payload / power(2, payload_bits - f.payload_bits);
+    if(result >= power(10, f.precision - 1))
+      result = 0;
+    return quiet_nan(sign, u(result, f.payload_bits), dest_type);
+  }
+
   if(value.is_infinity())
     return infinity(sign, dest_type);
   if(value.is_zero())
@@ -1204,6 +1211,15 @@ exprt decimal_float_bvt::binary_to_decimal_constant(
     coefficient = coefficient * 10 + 1;
     --q;
   }
+  else
+  {
+    // an exact result has the exponent closest to 0 (as libgcc does)
+    while(q < 0 && coefficient % 10 == 0)
+    {
+      coefficient /= 10;
+      ++q;
+    }
+  }
 
   const std::size_t width = bits_for(coefficient);
   return round_and_pack(
@@ -1233,12 +1249,25 @@ exprt decimal_float_bvt::decimal_to_binary_constant(
   const bool sign = a.sign.is_true();
   if(a.is_nan.is_true())
   {
-    // libgcc gives the default NaN, with the sign of the operand
-    result.make_NaN();
-    mp_integer bits = result.pack();
+    // libgcc keeps the sign and aligns the most significant bits of the
+    // payloads (the trailing significand without the quiet bit)
+    const std::size_t payload_bits = spec.f - 1;
+    const mp_integer payload =
+      numeric_cast_v<mp_integer>(to_constant_expr(a.payload));
+    const mp_integer binary_payload =
+      payload_bits >= f.payload_bits
+        ? payload * power(2, payload_bits - f.payload_bits)
+        : payload / power(2, f.payload_bits - payload_bits);
+    // all exponent bits, the quiet bit (and the explicit integer bit of x86's
+    // extended precision) are set
+    const std::size_t exponent_position = spec.f + (spec.x86_extended ? 1 : 0);
+    mp_integer bits = (power(2, spec.e) - 1) * power(2, exponent_position) +
+                      power(2, spec.f - 1) + binary_payload;
+    if(spec.x86_extended)
+      bits += power(2, spec.f);
     if(sign)
       bits += power(2, spec.width() - 1);
-    return from_integer(bits, dest_type);
+    return constant_exprt{integer2bvrep(bits, spec.width()), dest_type};
   }
   else if(a.is_infinity.is_true())
   {
