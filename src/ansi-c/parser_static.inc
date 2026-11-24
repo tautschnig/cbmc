@@ -465,8 +465,10 @@ static void new_auto_type_declaration(
   YYSTYPE initializer,
   const YYSTYPE *qualifier_list)
 {
-  // turn the __auto_type node into typeof(initializer)
+  // turn the __auto_type node into typeof(initializer), marked as a type
+  // to be inferred (see c_typecheck_baset::typecheck_inferred_type)
   parser_stack(auto_type_node).id(ID_typeof);
+  parser_stack(auto_type_node).set(ID_C_auto_type, "__auto_type");
   parser_stack(auto_type_node).copy_to_operands(parser_stack(initializer));
 
   // merge any qualifier list (const/volatile/...) into the typeof type

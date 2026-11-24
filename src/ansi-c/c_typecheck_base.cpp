@@ -22,6 +22,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-programs/name_mangler.h>
 
 #include "ansi_c_declaration.h"
+#include "c_qualifiers.h"
 #include "c_storage_spec.h"
 #include "expr2c.h"
 
@@ -772,6 +773,101 @@ void c_typecheck_baset::check_was_freed(
   }
 }
 
+/// \return the `typeof` type that the parser created for a type to be
+///   inferred from the initializer (see new_auto_type_declaration in
+///   parser_static.inc), if \p type is or contains one
+static typet *find_auto_type(typet &type)
+{
+  if(type.id() == ID_typeof && !type.get(ID_C_auto_type).empty())
+    return &type;
+  else if(type.id() == ID_merged_type)
+  {
+    for(auto &subtype : to_type_with_subtypes(type).subtypes())
+    {
+      if(typet *auto_type = find_auto_type(subtype))
+        return auto_type;
+    }
+  }
+
+  return nullptr;
+}
+
+/// \return true if the type of a declarator, \p declarator_type, declares
+///   more than a plain identifier with attributes: a pointer, an array or a
+///   function
+static bool has_declarator_type_constructor(const typet &declarator_type)
+{
+  if(declarator_type.id() == ID_merged_type)
+  {
+    for(const auto &subtype : to_type_with_subtypes(declarator_type).subtypes())
+    {
+      if(has_declarator_type_constructor(subtype))
+        return true;
+    }
+    return false;
+  }
+  else
+  {
+    return declarator_type.id() == ID_frontend_pointer ||
+           declarator_type.id() == ID_block_pointer ||
+           declarator_type.id() == ID_array || declarator_type.id() == ID_code;
+  }
+}
+
+void c_typecheck_baset::typecheck_inferred_type(
+  ansi_c_declarationt &declaration,
+  typet &auto_type)
+{
+  const irep_idt keyword = auto_type.get(ID_C_auto_type);
+  const source_locationt source_location = auto_type.source_location();
+
+  if(declaration.declarators().size() != 1)
+  {
+    throw errort().with_location(source_location)
+      << "'" << keyword << "' may only be used with a single declarator";
+  }
+
+  ansi_c_declaratort &declarator = declaration.declarator();
+  if(has_declarator_type_constructor(declarator.type()))
+  {
+    throw errort().with_location(source_location)
+      << "'" << keyword << "' requires a plain identifier as declarator";
+  }
+
+  exprt &initializer = declarator.value();
+  if(initializer.is_nil())
+  {
+    throw errort().with_location(source_location)
+      << "'" << keyword << "' requires an initialized data declaration";
+  }
+
+  // The initializer is type checked here, before the declared object, which
+  // must not be used in its own initializer, and only once (it may contain
+  // declarations, in statement expressions).
+  typecheck_expr(initializer);
+
+  // As in GCC, the inferred type is the type of the initializer after lvalue
+  // conversion, which removes all qualifiers, and array to pointer conversion;
+  // the type checker has already converted function designators to pointers.
+  typet type = initializer.type();
+  if(type.id() == ID_c_bit_field)
+  {
+    throw errort().with_location(source_location)
+      << "'" << keyword << "' used with a bit-field initializer";
+  }
+  else if(type.id() == ID_array)
+    type = pointer_type(to_array_type(type).element_type());
+
+  c_qualifierst::clear(type);
+  type.remove(ID_C_atomic);
+  type.add_source_location() = source_location;
+
+  already_typechecked_exprt::make_already_typechecked(initializer);
+
+  auto_type = std::move(type);
+  already_typechecked_typet::make_already_typechecked(auto_type);
+}
+
 void c_typecheck_baset::typecheck_declaration(
   ansi_c_declarationt &declaration)
 {
@@ -784,6 +880,9 @@ void c_typecheck_baset::typecheck_declaration(
   }
   else
   {
+    if(typet *auto_type = find_auto_type(declaration.type()))
+      typecheck_inferred_type(declaration, *auto_type);
+
     // get storage spec
     c_storage_spect c_storage_spec(declaration.type());
 
