@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+--native-compiler ./fake-gcc-c2y -std=c2y -c -o main.gb
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+-std=c2y selects C2y, which has the keywords of C23; goto-gcc used to fall back
+to C11. The fake compiler lets compilers that do not know C2y preprocess.

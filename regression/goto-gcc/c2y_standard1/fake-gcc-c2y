@@ -1,0 +1,20 @@
+#!/bin/sh
+
+# A compiler that implements a draft of C2y (GCC 15 and later, Clang 19 and
+# later) on top of one that may not: -std=c2y and -std=gnu2y become
+# -std=c2x and -std=gnu2x with __STDC_VERSION__ 202500L (as with GCC 15 and
+# 16), and -std=iso9899:2024 (GCC 15 and later) becomes -std=c2x. Without
+# -std, the standard is gnu11, so that goto-gcc ignoring -std would show.
+std=-std=gnu11
+for a in "$@"; do
+  shift
+  case "$a" in
+    -std=c2y) std="-std=c2x -U__STDC_VERSION__ -D__STDC_VERSION__=202500L" ;;
+    -std=gnu2y) std="-std=gnu2x -U__STDC_VERSION__ -D__STDC_VERSION__=202500L" ;;
+    -std=iso9899:2024) std=-std=c2x ;;
+    -std=*) std="$a" ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done
+
+exec gcc -Wno-builtin-macro-redefined $std "$@"

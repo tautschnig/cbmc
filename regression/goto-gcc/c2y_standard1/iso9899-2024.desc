@@ -1,0 +1,10 @@
+CORE gcc-only
+main.c
+--native-compiler ./fake-gcc-c2y -std=iso9899:2024 -c -o main.gb
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+iso9899:2024 (GCC 15 and later) is C23.

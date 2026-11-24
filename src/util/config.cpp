@@ -1345,6 +1345,9 @@ bool configt::set(const cmdlinet &cmdline)
   if(cmdline.isset("c23"))
     ansi_c.set_c23();
 
+  if(cmdline.isset("c2y"))
+    ansi_c.set_c2y();
+
   if(cmdline.isset("cpp98"))
     cpp.set_cpp98();
 
