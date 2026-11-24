@@ -1587,6 +1587,42 @@ so this needs the Go front-end to emit the same hooks).
    Result: 23 correct-true (21 before), 24 correct-false (25), 0
    wrong, 24 false alarms, 5 timeouts (`25_stack_longest-1/-2`,
    `43_NetBSD_sysmon_power_sliced` and the two before).
+
+   Later still (2026-11, after item 6's (d)):
+   - The benchmark script counted the failure of `reach_error`'s
+     assertion against no-overflow and memory safety, which SV-COMP's
+     properties do not: they now run with `--no-assertions`. That
+     showed a soundness bug of CBMC's contracts (`1ac56d4446`):
+     goto_convert marks the assertions it converts as the user's, and
+     the instrumentation of loop and function contracts converts its
+     checks so (a loop invariant's inductiveness, decreases clauses,
+     requires and ensures clauses), which `--no-assertions` then
+     dropped, while the loops and calls still assumed what they would
+     have checked: a loop invariant that is not inductive verified
+     successfully, and so did `queue`'s no-overflow (H1's invariants).
+     The checks are no longer the user's. With both, the same build
+     proves 28 unreach-call (as before), 21 no-overflow (15 counted
+     before) and 21 memory safety (14) tasks, 0 wrong, in 5,585 s.
+   - Assignments x = y + d (d > 0) of another shared location, by
+     threads started once, count as progress too (`a16b5b9605`), with
+     candidates "x <= m + d1*count1 + ..." for groups of locations that
+     only such counted assignments, constant increments and copies
+     x = y - d write (m their largest initial value). Proves the
+     `triangular-*` tasks (i = j + 1 and j = i + 1 in two threads):
+     unreach-call of the three `-1` variants, no-overflow of all six.
+     31 unreach-call, 25 no-overflow, 20 memory safety proofs, 0 wrong,
+     in 6,507 s: the triangular tasks take 30-70 s rather than 10-25 s
+     (more candidates: H1's loops relate the new counters to their
+     variables), and three tasks near the limit (`25_stack_longer-1/-2`,
+     about 105 s either way) timed out at 120 s in this run.
+   Not done: `fib_safe-*` (i += j: no linear bound), `butterfly`
+   (success < 6 needs the order of the threads' writes), the ticket
+   lock (mutual exclusion from unique tickets: a quantified invariant
+   over the threads' tickets), `queue*`'s no-overflow (amount + 1 and
+   amount - 1: amount == enqueues - dequeues holds, but the counter of
+   the enqueues lacks its bound 20, which needs "count <= i + 1" in the
+   enqueuing loop, and H1 relates counters to loop variables only by
+   <= and >=).
 6. Real C code with threads: the evaluation that reorders what is left.
 
    Done (2026-11): three thread pools, each with a harness of its own
@@ -1749,7 +1785,8 @@ so this needs the Go front-end to emit the same hooks).
        builds.
    (d) Protection that changes with a phase: threadpool's `started`
        (written without the mutex before the shutdown, read after it).
-       Done (`33443726df`): a protected field x that main writes without its
+       Done (`33443726df`): a protected field x that main writes
+       without its
        mutex m while threads run (the threads access it under m) is
        main's until a flag f of the object that m protects is not 0, if
        the threads never write f and main, once threads run, assigns it
@@ -1788,9 +1825,10 @@ so this needs the Go front-end to emit the same hooks).
        threads run); they are checked at the array's address now.
        Not done: a flag that goes back to 0 (no handover back to main:
        the field stays the mutex's), a phase of a global variable, more
-       than one flag per field; and pthread_create's write of the
-       thread's identity into its first argument is not an access (a
-       thread that writes the same object races with it unseen).
+       than one flag per field. Done since (`9bfbb3fe5d`):
+       pthread_create's write of the thread's identity into its first
+       argument is an access (a thread that wrote the same object raced
+       with it unseen).
    (e) Arrays of mutexes indexed by a worker (Redis's `bio_mutex[i]`
        protects `bio_jobs[i]`).
    (f) The harnesses' functional assertions (all jobs ran) need ghost
