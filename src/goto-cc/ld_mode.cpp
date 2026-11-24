@@ -110,8 +110,8 @@ int ld_modet::doit()
   {
     // given gcc -o file1 -o file2,
     // gcc will output to file2, not file1
-    compiler.output_file_object = cmdline.get_values('o').back();
-    compiler.output_file_executable = cmdline.get_values('o').back();
+    compiler.output_file_object = *cmdline.last_value('o');
+    compiler.output_file_executable = *cmdline.last_value('o');
   }
   else
   {
@@ -171,7 +171,8 @@ int ld_modet::ld_hybrid_binary(
 
   if(cmdline.isset('o'))
   {
-    output_file = cmdline.get_value('o');
+    // as with ld, the last -o (--output) option takes effect
+    output_file = *cmdline.last_value('o');
 
     if(output_file == "/dev/null")
       return EX_OK;

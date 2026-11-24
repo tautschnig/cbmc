@@ -1,0 +1,23 @@
+CORE gnu-ld-only
+test.sh
+
+^second: native code runs$
+^second\.o: native code runs$
+^second-as\.o: native code runs$
+^second-ld\.o: native code runs$
+^second-ld2\.o: native code runs$
+^second: main /\* main \*/$
+^second\.o: main /\* main \*/$
+^second-as\.o: main /\* main \*/$
+^second-ld\.o: main /\* main \*/$
+^second-ld2\.o: main /\* main \*/$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^unexpected:
+^Rename failed
+--
+gcc, as and ld write their output to the file that the last -o option names
+(ld's --output is the same option as -o); the hybrid binaries must be written
+there, too.

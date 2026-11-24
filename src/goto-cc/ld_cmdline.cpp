@@ -335,6 +335,9 @@ bool ld_cmdlinet::parse(int argc, const char **argv)
     for(const char **o=ld_options_with_argument; *o!=nullptr && !found; o++)
     {
       std::string os(*o);
+      // --output is the same option as -o; record both as -o so that the
+      // last one of them can be determined
+      const std::string option_name = os == "--output" ? "-o" : os;
 
       // separated?
       if(argv_i==os ||
@@ -343,31 +346,31 @@ bool ld_cmdlinet::parse(int argc, const char **argv)
         found=true;
         if(i!=argc-1)
         {
-          set(os, argv[i+1]);
+          set(option_name, argv[i + 1]);
           add_arg(argv[i+1]);
           i++;
         }
         else
         {
           std::cerr << "Warning: missing argument for " << argv_i << '\n';
-          set(os, ""); // end of command line
+          set(option_name, ""); // end of command line
         }
       }
       else if(os.size()==2 && has_prefix(argv_i, os)) // concatenated, short
       {
         found=true;
-        set(os, argv[i]+os.size());
+        set(option_name, argv[i] + os.size());
       }
       else if(os.size()>2 && has_prefix(argv_i, os+"=")) // concatenated, long
       {
         found=true;
-        set(os, argv[i]+os.size()+1);
+        set(option_name, argv[i] + os.size() + 1);
       }
       // concatenated, long as short
       else if(os.size()>2 && has_prefix("-"+argv_i, os+"="))
       {
         found=true;
-        set(os, argv[i]+os.size()+1-1);
+        set(option_name, argv[i] + os.size() + 1 - 1);
       }
     }
 

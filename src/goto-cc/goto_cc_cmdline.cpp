@@ -118,6 +118,21 @@ void goto_cc_cmdlinet::add_infile_arg(const std::string &arg)
   }
 }
 
+std::optional<std::string> goto_cc_cmdlinet::last_value(char option) const
+{
+  if(!isset(option) || get_values(option).empty())
+    return {};
+  return get_values(option).back();
+}
+
+std::optional<std::string>
+goto_cc_cmdlinet::last_value(const char *option) const
+{
+  if(!isset(option) || get_values(option).empty())
+    return {};
+  return get_values(option).back();
+}
+
 bool goto_cc_cmdlinet::have_infile_arg() const
 {
   return std::any_of(

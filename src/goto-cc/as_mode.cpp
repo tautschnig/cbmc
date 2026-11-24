@@ -150,8 +150,9 @@ int as_modet::doit()
 
   if(cmdline.isset('o'))
   {
-    compiler.output_file_object=cmdline.get_value('o');
-    compiler.output_file_executable=cmdline.get_value('o');
+    // as with as, the last -o option takes effect
+    compiler.output_file_object = *cmdline.last_value('o');
+    compiler.output_file_executable = *cmdline.last_value('o');
   }
   else if(cmdline.isset('b')) // as86 only
   {
@@ -288,7 +289,7 @@ int as_modet::as_hybrid_binary(const compilet &compiler)
 
   if(cmdline.isset('o'))
   {
-    output_file=cmdline.get_value('o');
+    output_file = *cmdline.last_value('o');
   }
   else if(cmdline.isset('b')) // as86 only
     output_file=cmdline.get_value('b');
