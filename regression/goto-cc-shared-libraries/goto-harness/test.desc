@@ -1,0 +1,17 @@
+CORE gnu-ld-only
+test.sh
+
+^Reading GOTO program of shared library '.*/work/liblib\.so' needed by 'main'$
+^harness\.gb: harness /\* harness \*/$
+^harness\.gb: lib_get /\* lib_get \*/$
+^harness\.gb: lib_unused /\* lib_unused \*/$
+^\[lib_unused\.assertion\.1\] line 11 assertion y <= x: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^harness\.gb: lib_[a-z]* /\* lib_[a-z]*, body not available
+--
+goto-harness loads the shared libraries that main records, so that it can
+generate a harness for a library function that main does not use, and writes
+the whole program.

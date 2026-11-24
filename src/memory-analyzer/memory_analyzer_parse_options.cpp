@@ -16,6 +16,7 @@ Author: Malte Mues <mail.mues@gmail.com>
 #include <util/exit_codes.h>
 #include <util/help_formatter.h>
 #include <util/message.h>
+#include <util/options.h>
 #include <util/version.h>
 
 #include <goto-programs/goto_model.h>
@@ -110,7 +111,16 @@ int memory_analyzer_parse_optionst::doit()
       "cannot read goto binary '" + binary + "'");
   }
 
-  const goto_modelt goto_model(std::move(opt.value()));
+  goto_modelt goto_model(std::move(opt.value()));
+
+  optionst shared_library_options;
+  parse_shared_library_options(cmdline, shared_library_options);
+  if(link_shared_libraries(
+       goto_model, binary, shared_library_options, ui_message_handler))
+  {
+    throw deserialization_exceptiont(
+      "cannot read the shared libraries that '" + binary + "' records");
+  }
 
   gdb_value_extractort gdb_value_extractor(
     goto_model.symbol_table, cmdline.args);
@@ -188,6 +198,7 @@ void memory_analyzer_parse_optionst::help()
     " {y--symtab-snapshot} \t output snapshot as symbol table\n"
     " {y--output-file} {ufile_name} \t write snapshot to file {ufile_name}\n"
     " {y--json-ui} \t output snapshot in JSON format\n"
+    HELP_SHARED_LIBRARIES
     "\n");
   // clang-format on
 }

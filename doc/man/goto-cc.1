@@ -101,8 +101,10 @@ Copy failing (preprocessed) source to \fIfile\fR.
 Copy the GOTO programs of the shared libraries that the output is linked
 against, and of the shared libraries that those record, into the output. By
 default, the output only records references to these shared libraries, and
-\fBcbmc\fR(1), \fBgoto\-analyzer\fR(1), \fBgoto\-instrument\fR(1) and
-\fBgoto\-diff\fR(1) load them when reading the output (see SHARED LIBRARIES).
+\fBcbmc\fR(1), \fBgoto\-analyzer\fR(1), \fBgoto\-instrument\fR(1),
+\fBgoto\-diff\fR(1), \fBgoto\-harness\fR(1), \fBgoto\-synthesizer\fR(1) and
+\fBmemory\-analyzer\fR(1) load them when reading the output (see SHARED
+LIBRARIES).
 .SH SHARED LIBRARIES
 A shared library is a GOTO binary that is an \fBelf\fR(5) shared object, or
 whose file name ends in \fI.so\fR or \fI.dylib\fR, or in \fI.so.\fR followed by

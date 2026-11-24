@@ -47,6 +47,15 @@ new entry point.
 Select the type of harness to generate. In addition to options applicable to
 both harness generators, each of them also has dedicated options that are
 described below.
+.TP
+\fB\-\-no\-load\-shared\-libraries\fR
+do not load the GOTO programs of the shared libraries that GOTO binaries were
+linked against (see \fBgoto\-cc\fR(1), SHARED LIBRARIES); by default, these
+are loaded and linked into the program
+.TP
+\fB\-\-shared\-library\-path\fR \fIdir\fR
+search \fIdir\fR first for those shared libraries, by file name, before their
+recorded relative and absolute paths (can be repeated)
 .SS "Common generator options"
 .TP
 \fB\-\-min\-null\-tree\-depth\fR \fIN\fR

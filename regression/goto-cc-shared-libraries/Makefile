@@ -18,7 +18,9 @@ tools = ../../../src/goto-cc/goto-cc \
 	../../../src/goto-cc/goto-gcc \
 	../../../src/cbmc/cbmc \
 	../../../src/goto-instrument/goto-instrument \
-	../../../src/goto-analyzer/goto-analyzer
+	../../../src/goto-analyzer/goto-analyzer \
+	../../../src/goto-harness/goto-harness \
+	../../../src/goto-synthesizer/goto-synthesizer
 
 test: ../../src/goto-cc/goto-gcc
 	@../test.pl -e -p -c '../chain.sh $(tools)' $(not_gnu_ld)
