@@ -1,0 +1,12 @@
+CORE
+operators.c
+
+^EXIT=6$
+^SIGNAL=0$
+^conversion from 'svint32_t' to 'svint32_t': implicit arithmetic conversion not permitted$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+CBMC models SVE vectors as opaque structs: operators on them are not
+supported, which must be reported, rather than computing something.

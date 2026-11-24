@@ -1,0 +1,12 @@
+CORE
+types.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The SVE vector, predicate and tuple types, the enumerations, and intrinsics of
+arm_sve.h, arm_sme.h and arm_neon_sve_bridge.h must type check with GCC's
+headers. Elsewhere this test is trivially successful.

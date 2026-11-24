@@ -1,0 +1,11 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The SVE types __SVFloat32_t, __SVFloat64_t and __SVBool_t must be declared in
+C++ on AArch64. Elsewhere this test is trivially successful.

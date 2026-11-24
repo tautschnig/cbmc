@@ -184,6 +184,20 @@ bool builtin_factory(
 
       if(find_pattern(pattern, gcc_builtin_headers_aarch64, s))
         return convert(identifier, s, symbol_table, mh);
+
+      // The SVE and SME intrinsics, which GCC declares at
+      // `#pragma GCC aarch64 "arm_sve.h"` (and "arm_sme.h"). Their prototypes
+      // use the types that GCC declares at the same pragma.
+      std::ostringstream sve_prototype;
+      if(
+        config.ansi_c.mode == configt::ansi_ct::flavourt::GCC &&
+        find_pattern(pattern, gcc_builtin_headers_aarch64_sve, sve_prototype))
+      {
+        std::string sve_types;
+        gcc_aarch64_sve_types(sve_types);
+        s << sve_types << sve_prototype.str();
+        return convert(identifier, s, symbol_table, mh);
+      }
     }
     else if(
       config.ansi_c.arch == "armel" || config.ansi_c.arch == "armhf" ||

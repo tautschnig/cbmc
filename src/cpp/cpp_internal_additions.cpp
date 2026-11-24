@@ -155,7 +155,14 @@ void cpp_internal_additions(std::ostream &out)
     }
 
     if(config.ansi_c.arch == "arm64")
+    {
       out << c2cpp(gcc_builtin_headers_aarch64_types);
+
+      // The SVE types, which glibc's math.h uses, too.
+      std::string sve_types;
+      gcc_aarch64_sve_builtin_types(sve_types);
+      out << sve_types;
+    }
 
     if(
       config.ansi_c.arch == "arm64" &&

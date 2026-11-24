@@ -15,6 +15,20 @@ Author: Daniel Kroening, kroening@kroening.com
 void ansi_c_internal_additions(std::string &code, bool support_float16_type);
 void ansi_c_architecture_strings(std::string &code);
 
+/// Append to \p code the declarations of the SVE types that GCC's and Clang's
+/// AArch64 back ends provide (`__SVInt8_t`, ..., `__SVBool_t`), which
+/// \ref ansi_c_internal_additions declares on arm64. CBMC has no sizeless
+/// types: these are structs that can hold a vector of the largest length.
+void gcc_aarch64_sve_builtin_types(std::string &code);
+
+/// Append to \p code the declarations that GCC (10 and later) creates when
+/// its arm_sve.h has `#pragma GCC aarch64 "arm_sve.h"`, apart from the
+/// intrinsics: the SVE vector and predicate types (such as `svint8_t` and
+/// `svbool_t`), their tuple types (such as `svint8x2_t`), and the enumeration
+/// types `enum svpattern` and `enum svprfop`. These use the SVE types of
+/// \ref ansi_c_internal_additions.
+void gcc_aarch64_sve_types(std::string &code);
+
 extern const char clang_builtin_headers[];
 extern const char clang_builtin_headers_neon[];
 extern const char cprover_builtin_headers[];
@@ -28,6 +42,7 @@ extern const char gcc_builtin_headers_ubsan[];
 extern const char gcc_builtin_headers_ia32[];
 extern const char gcc_builtin_headers_aarch64[];
 extern const char gcc_builtin_headers_aarch64_neon[];
+extern const char gcc_builtin_headers_aarch64_sve[];
 extern const char gcc_builtin_headers_aarch64_types[];
 extern const char gcc_builtin_headers_alpha[];
 extern const char gcc_builtin_headers_arm[];
