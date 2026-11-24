@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^--thread-modular-infer: pool\.lock protects pool\.threads$
+^\[main\.thread-modular\.\d+\] line 29 write of pool->threads: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[worker\..*\] .*: FAILURE$
+--
+pthread_create writes the new thread's identity where its first argument
+points: here into an array that the threads write under the mutex, while
+main's second pthread_create writes it without the mutex.

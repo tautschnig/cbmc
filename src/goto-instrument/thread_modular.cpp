@@ -809,6 +809,23 @@ std::vector<accesst> thread_modulart::accesses(
         }
       }
     }
+    // (pthread_create writes the new thread's identity where its first
+    // argument points, such as into an array of an object that the threads
+    // get)
+    if(callee == "pthread_create" && !instruction.call_arguments().empty())
+    {
+      const exprt *e = &instruction.call_arguments().front();
+      while(e->id() == ID_typecast)
+        e = &to_typecast_expr(*e).op();
+      if(e->id() == ID_address_of)
+        lhs(to_address_of_expr(*e).object());
+      else if(
+        e->type().id() == ID_pointer &&
+        to_pointer_type(e->type()).base_type().id() != ID_empty)
+      {
+        lhs(dereference_exprt{*e});
+      }
+    }
   }
   else if(instruction.is_set_return_value())
     collect_reads(instruction.return_value(), result);

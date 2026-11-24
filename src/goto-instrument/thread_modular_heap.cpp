@@ -835,6 +835,14 @@ void heap_protectiont::collect(
         if(library && object.id() == ID_address_of)
           visit_lvalue(to_address_of_expr(object).object(), true, held);
       }
+      // (pthread_create writes the new thread's identity where its first
+      // argument points)
+      if(callee == "pthread_create" && !instruction.call_arguments().empty())
+      {
+        const exprt object = without_casts(instruction.call_arguments()[0]);
+        if(object.id() == ID_address_of)
+          visit_lvalue(to_address_of_expr(object).object(), true, held);
+      }
     }
     else if(instruction.is_set_return_value())
       visit_reads(instruction.return_value(), held);
