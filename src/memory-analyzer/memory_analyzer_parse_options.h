@@ -16,6 +16,8 @@ Author: Malte Mues <mail.mues@gmail.com>
 #include <util/message.h>
 #include <util/parse_options.h>
 
+#include <goto-programs/shared_libraries.h>
+
 // clang-format off
 #define MEMORY_ANALYZER_OPTIONS \
   "(version)" \
@@ -24,7 +26,8 @@ Author: Malte Mues <mail.mues@gmail.com>
   "(breakpoint):" \
   "(symbols):" \
   "(symtab-snapshot)" \
-  "(output-file):"
+  "(output-file):" \
+  OPT_SHARED_LIBRARIES
 // clang-format on
 
 class memory_analyzer_parse_optionst : public parse_options_baset

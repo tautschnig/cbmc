@@ -13,5 +13,7 @@ add_test_pl_tests(
    $<TARGET_FILE_DIR:goto-cc>/goto-gcc \
    $<TARGET_FILE:cbmc> \
    $<TARGET_FILE:goto-instrument> \
-   $<TARGET_FILE:goto-analyzer>"
+   $<TARGET_FILE:goto-analyzer> \
+   $<TARGET_FILE:goto-harness> \
+   $<TARGET_FILE:goto-synthesizer>"
   ${not_gnu_ld})

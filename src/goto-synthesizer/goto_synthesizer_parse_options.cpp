@@ -191,6 +191,14 @@ int goto_synthesizer_parse_optionst::get_goto_program()
 
   goto_model = std::move(result.value());
 
+  optionst shared_library_options;
+  parse_shared_library_options(cmdline, shared_library_options);
+  if(link_shared_libraries(
+       goto_model, cmdline.args[0], shared_library_options, ui_message_handler))
+  {
+    return CPROVER_EXIT_INCORRECT_TASK;
+  }
+
   config.set_from_symbol_table(goto_model.symbol_table);
   return CPROVER_EXIT_SUCCESS;
 }
@@ -259,7 +267,7 @@ void goto_synthesizer_parse_optionst::help()
     " {y--arrays-uf-always} \t always turn arrays into uninterpreted"
     " functions\n"
     "\n"
-    "Other options:\n"
+    "Other options:\n" HELP_SHARED_LIBRARIES
     " {y--xml-ui} \t use XML-formatted output\n"
     " {y--json-ui} \t use JSON-formatted output\n"
     " {y--verbosity} {u#} \t verbosity level\n"
