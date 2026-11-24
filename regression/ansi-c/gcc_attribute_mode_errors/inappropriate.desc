@@ -1,0 +1,11 @@
+CORE gcc-only
+inappropriate.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^inappropriate.c:\d+:\d+: error: attribute mode 'QI' applied to inappropriate type 'float'$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+An integer mode on a floating-point type used to be ignored.

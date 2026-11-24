@@ -1,0 +1,13 @@
+CORE gcc-only
+pointer.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^pointer.c:\d+:\d+: error: invalid pointer mode 'QI'$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+^Invariant check failed
+--
+A mode attribute of a pointer declarator used to fail an invariant in
+ansi_c_convert_typet::read_rec.

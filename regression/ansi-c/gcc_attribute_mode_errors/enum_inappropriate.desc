@@ -1,0 +1,11 @@
+CORE gcc-only
+enum_inappropriate.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^enum_inappropriate.c:\d+:\d+: error: attribute mode 'SF' applied to inappropriate type$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+A floating-point mode on an enum definition used to be ignored.

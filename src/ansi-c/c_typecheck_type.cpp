@@ -33,6 +33,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "type2name.h"
 #include "typedef_type.h"
 
+#include <cctype>
 #include <unordered_set>
 
 /// Normalise the name of a GCC machine mode the way GCC does
@@ -56,41 +57,224 @@ static irep_idt normalize_gcc_mode(const irep_idt &mode)
     return mode;
 }
 
+/// The width of GCC's `word_mode` (UNITS_PER_WORD), in bits: the width of
+/// pointers on the targets that CBMC supports, except on x32, which has 64-bit
+/// registers and 32-bit pointers.
+static std::size_t gcc_word_width()
+{
+  if(config.ansi_c.arch == "x32")
+    return 64;
+  return config.ansi_c.pointer_width;
+}
+
+/// The width of a scalar integer machine mode.
+/// \param mode: normalised mode name (see \ref normalize_gcc_mode)
+/// \return the width in bits, or 0 if \p mode is not an integer mode that we
+///   know
+static std::size_t gcc_integer_mode_width(const std::string &mode)
+{
+  // A list of all modes is at
+  // https://gcc.gnu.org/onlinedocs/gccint/Machine-Modes.html
+  if(mode == "QI")
+    return 8;
+  else if(mode == "HI")
+    return 16;
+  else if(mode == "SI")
+    return 32;
+  else if(mode == "DI")
+    return 64;
+  else if(mode == "TI")
+    return 128;
+  else if(mode == "byte")
+    return config.ansi_c.char_width;
+  else if(mode == "word" || mode == "unwind_word") // unwind.h's _Unwind_Word
+    return gcc_word_width();
+  else if(mode == "pointer")
+    return config.ansi_c.pointer_width;
+  else
+    return 0;
+}
+
+/// The integer type that GCC uses for an integer machine mode
+/// (c_common_type_for_mode in gcc/c-family/c-common.cc tries int, char, short,
+/// long and long long in this order).
+/// \param width: width of the mode in bits
+/// \param is_signed: whether to return a signed type
+/// \return the type, or an empty optional if no integer type has this width
+static std::optional<integer_bitvector_typet>
+gcc_integer_type_of_width(std::size_t width, bool is_signed)
+{
+  auto pick = [is_signed](integer_bitvector_typet s, integer_bitvector_typet u)
+  { return is_signed ? s : u; };
+
+  if(width == config.ansi_c.int_width)
+    return pick(signed_int_type(), unsigned_int_type());
+  else if(width == config.ansi_c.char_width)
+    return pick(signed_char_type(), unsigned_char_type());
+  else if(width == config.ansi_c.short_int_width)
+    return pick(signed_short_int_type(), unsigned_short_int_type());
+  else if(width == config.ansi_c.long_int_width)
+    return pick(signed_long_int_type(), unsigned_long_int_type());
+  else if(width == config.ansi_c.long_long_int_width)
+    return pick(signed_long_long_int_type(), unsigned_long_long_int_type());
+  else if(width == 128)
+    return pick(gcc_signed_int128_type(), gcc_unsigned_int128_type());
+  else
+    return {};
+}
+
 /// The integer type that GCC's `__attribute__((mode(M)))` selects.
 /// \param mode: normalised mode name (see \ref normalize_gcc_mode)
 /// \param is_signed: whether to return a signed type
 /// \return the type, or an empty optional if \p mode is not an integer mode
 ///   that we know
 static std::optional<integer_bitvector_typet>
-gcc_integer_mode_type(const irep_idt &mode, bool is_signed)
+gcc_integer_mode_type(const std::string &mode, bool is_signed)
 {
-  auto pick = [is_signed](integer_bitvector_typet s, integer_bitvector_typet u)
-  { return is_signed ? s : u; };
+  const std::size_t width = gcc_integer_mode_width(mode);
+  if(width == 0)
+    return {};
+  return gcc_integer_type_of_width(width, is_signed);
+}
 
-  // A list of all modes is at
-  // http://www.delorie.com/gnu/docs/gcc/gccint_53.html
-  if(mode == "QI" || mode == "byte") // 8 bits
-    return pick(signed_char_type(), unsigned_char_type());
-  else if(mode == "HI") // 16 bits
-    return pick(signed_short_int_type(), unsigned_short_int_type());
-  else if(mode == "SI") // 32 bits
-    return pick(signed_int_type(), unsigned_int_type());
-  else if(mode == "word") // long int, we think
-    return pick(signed_long_int_type(), unsigned_long_int_type());
-  else if(mode == "pointer") // size_t/ssize_t, we think
-    return pick(signed_size_type(), size_type());
-  else if(mode == "DI") // 64 bits
+/// The floating-point type that GCC uses for a scalar floating-point machine
+/// mode.
+/// \param mode: normalised mode name (see \ref normalize_gcc_mode)
+/// \return the type, or an empty optional if \p mode is not a floating-point
+///   mode that we know for the target
+static std::optional<floatbv_typet> gcc_float_mode_type(const std::string &mode)
+{
+  if(mode == "HF") // IEEE binary16
+    return gcc_float16_type();
+  else if(mode == "SF") // IEEE binary32
+    return float_type();
+  else if(mode == "DF") // IEEE binary64
+    return double_type();
+  else if(mode == "XF") // x87 extended precision, x86 only
   {
-    if(config.ansi_c.long_int_width == 64)
-      return pick(signed_long_int_type(), unsigned_long_int_type());
-
-    PRECONDITION(config.ansi_c.long_long_int_width == 64);
-    return pick(signed_long_long_int_type(), unsigned_long_long_int_type());
+    if(config.ansi_c.arch_is_x86_family)
+      return long_double_type();
+    else
+      return {};
   }
-  else if(mode == "TI") // 128 bits
-    return pick(gcc_signed_int128_type(), gcc_unsigned_int128_type());
+  else if(mode == "TF") // IEEE binary128
+  {
+    // This is long double where long double is binary128 (but not on x86,
+    // where long double is XF), and __float128 elsewhere.
+    if(
+      !config.ansi_c.arch_is_x86_family &&
+      config.ansi_c.long_double_width == 128)
+    {
+      return long_double_type();
+    }
+    else
+      return gcc_float128_type();
+  }
   else
     return {};
+}
+
+/// The type that GCC's `__attribute__((mode(M)))` gives to a declaration.
+/// \param mode: normalised mode name (see \ref normalize_gcc_mode)
+/// \param type: the type of the declaration: an integer, real floating-point
+///   or complex type
+/// \return the type that the mode selects; a nil type if \p mode is a mode
+///   that GCC does not permit for \p type ("applied to inappropriate type"); or
+///   an empty optional if \p mode is not a mode that we know (GCC: "unknown
+///   machine mode" or "unable to emulate")
+static std::optional<typet>
+gcc_mode_type(const std::string &mode, const typet &type)
+{
+  const bool is_integer =
+    type.id() == ID_signedbv || type.id() == ID_unsignedbv;
+
+  // scalar integer modes, which preserve the signedness of the type
+  if(const std::size_t width = gcc_integer_mode_width(mode))
+  {
+    if(!is_integer)
+      return typet{ID_nil};
+    else
+      return gcc_integer_type_of_width(width, type.id() == ID_signedbv);
+  }
+
+  // scalar floating-point modes
+  if(auto float_type = gcc_float_mode_type(mode))
+  {
+    if(type.id() != ID_floatbv)
+      return typet{ID_nil};
+    else
+      return *std::move(float_type);
+  }
+
+  // complex modes: CQI, CHI, CSI, CDI, CTI have integer components, HC, SC,
+  // DC, XC, TC the components of HF, SF, DF, XF, TF. GCC permits either
+  // kind for any complex type.
+  std::optional<typet> component_type;
+  if(mode.size() > 1 && mode[0] == 'C')
+  {
+    if(const std::size_t width = gcc_integer_mode_width(mode.substr(1)))
+    {
+      const bool is_signed =
+        type.id() != ID_complex ||
+        to_complex_type(type).subtype().id() != ID_unsignedbv;
+      component_type = gcc_integer_type_of_width(width, is_signed);
+    }
+  }
+  if(!component_type.has_value() && mode.size() == 2 && mode[1] == 'C')
+    component_type = gcc_float_mode_type(std::string{mode[0], 'F'});
+  if(component_type.has_value())
+  {
+    if(type.id() != ID_complex)
+      return typet{ID_nil};
+    else
+      return complex_typet{*std::move(component_type)};
+  }
+
+  // vector modes, such as V4SI or V2DF (deprecated in GCC): a power of two
+  // number of elements of a scalar integer or floating-point mode, permitted
+  // for types of the same kind as the elements
+  const auto is_digit = [&mode](std::size_t i)
+  { return isdigit(static_cast<unsigned char>(mode[i])) != 0; };
+  if(mode.size() > 1 && mode[0] == 'V' && is_digit(1))
+  {
+    std::size_t digits = 1;
+    while(digits < mode.size() && is_digit(digits))
+      ++digits;
+    // GCC's vector modes have at most 3 digits (V256QI)
+    if(digits > 4)
+      return {};
+    const std::string element_mode = mode.substr(digits);
+    const std::size_t count = std::stoul(mode.substr(1, digits - 1));
+    if(count == 0 || (count & (count - 1)) != 0)
+      return {};
+
+    typet element_type;
+    if(const std::size_t width = gcc_integer_mode_width(element_mode))
+    {
+      if(!is_integer)
+        return typet{ID_nil};
+      auto element_int =
+        gcc_integer_type_of_width(width, type.id() == ID_signedbv);
+      if(!element_int.has_value())
+        return {};
+      element_type = *element_int;
+    }
+    else if(auto element_float = gcc_float_mode_type(element_mode))
+    {
+      if(type.id() != ID_floatbv)
+        return typet{ID_nil};
+      element_type = *element_float;
+    }
+    else
+      return {};
+
+    return vector_typet{
+      c_index_type(),
+      std::move(element_type),
+      from_integer(count, size_type())};
+  }
+
+  return {};
 }
 
 void c_typecheck_baset::typecheck_type(typet &type)
@@ -197,6 +381,41 @@ void c_typecheck_baset::typecheck_type(typet &type)
       to_type_with_subtype(type).subtype().id() == ID_c_enum &&
       to_type_with_subtype(type).subtype().find(ID_body).is_not_nil();
 
+    // ansi_c_convert_typet::set_attributes puts the qualifiers and the packed
+    // and aligned attributes of the declaration on the mode attribute: keep
+    // them in the type that replaces it.
+    const auto keep_attributes = [&type](typet &result)
+    {
+      c_qualifierst qualifiers{result};
+      qualifiers += c_qualifierst{type};
+      qualifiers.write(result);
+      if(type.get_bool(ID_C_packed))
+        result.set(ID_C_packed, true);
+      if(type.find(ID_C_alignment).is_not_nil())
+        result.add(ID_C_alignment, type.find(ID_C_alignment));
+    };
+
+    // A mode attribute in a pointer declarator applies to a pointer type that
+    // ansi_c_convert_typet has already converted. GCC permits the modes of
+    // pointers that the target supports: those with the width of a pointer on
+    // the targets that CBMC supports.
+    if(to_type_with_subtype(type).subtype().id() == ID_pointer)
+    {
+      pointer_typet pointer_type =
+        to_pointer_type(to_type_with_subtype(type).subtype());
+      typecheck_type(pointer_type.base_type());
+      if(
+        gcc_integer_mode_width(id2string(gcc_attr_mode)) !=
+        pointer_type.get_width())
+      {
+        throw errort().with_location(type.source_location())
+          << "invalid pointer mode '" << gcc_attr_mode_written << "'";
+      }
+      keep_attributes(pointer_type);
+      type = std::move(pointer_type);
+      return;
+    }
+
     typecheck_type(to_type_with_subtype(type).subtype());
 
     typet underlying_type = to_type_with_subtype(type).subtype();
@@ -213,121 +432,52 @@ void c_typecheck_baset::typecheck_type(typet &type)
         "underlying type must be bitvector");
     }
 
-    if(underlying_type.id()==ID_signedbv ||
-       underlying_type.id()==ID_unsignedbv)
+    std::optional<typet> result =
+      underlying_type.id() == ID_signedbv ||
+          underlying_type.id() == ID_unsignedbv ||
+          underlying_type.id() == ID_floatbv ||
+          underlying_type.id() == ID_complex
+        ? gcc_mode_type(id2string(gcc_attr_mode), underlying_type)
+        : typet{ID_nil};
+
+    if(!result.has_value())
     {
-      bool is_signed=underlying_type.id()==ID_signedbv;
-
-      typet result;
-
-      if(auto integer_type = gcc_integer_mode_type(gcc_attr_mode, is_signed))
-        result = *integer_type;
-      else if(gcc_attr_mode == "V2SI") // vector of 2 ints, deprecated
-      {
-        if(is_signed)
-        {
-          result = vector_typet(
-            c_index_type(), signed_int_type(), from_integer(2, size_type()));
-        }
-        else
-        {
-          result = vector_typet(
-            c_index_type(), unsigned_int_type(), from_integer(2, size_type()));
-        }
-      }
-      else if(gcc_attr_mode == "V4SI") // vector of 4 ints, deprecated
-      {
-        if(is_signed)
-        {
-          result = vector_typet(
-            c_index_type(), signed_int_type(), from_integer(4, size_type()));
-        }
-        else
-        {
-          result = vector_typet(
-            c_index_type(), unsigned_int_type(), from_integer(4, size_type()));
-        }
-      }
-      // Give up on mode names we don't recognise and keep the (resolved)
-      // underlying type; the width is then best-effort and may not match
-      // GCC.  For an enum subtype this is the enum's underlying bitvector
-      // type, not the c_enum_tag: using the tag would make the enum's
-      // underlying type the enum itself, a cyclic type that later crashes
-      // pointer_offset_bits and alignment.
-      else
-        result = underlying_type;
-
-      // save the location
-      result.add_source_location()=type.source_location();
-
-      // In any other position, GCC applies a mode attribute to the declared
-      // object or typedef only: it gets an integer type with the precision of
-      // the mode and the signedness of the enumerated type, which remains
-      // unchanged.
-      if(
-        is_cpp_enum_definition &&
-        to_type_with_subtype(type).subtype().id() == ID_c_enum_tag)
-      {
-        const irep_idt &tag_name =
-          to_c_enum_tag_type(to_type_with_subtype(type).subtype())
-            .get_identifier();
-        to_type_with_subtype(symbol_table.get_writeable_ref(tag_name).type)
-          .subtype() = result;
-      }
-
-      type=result;
+      // GCC rejects modes that it does not know or cannot emulate; do not
+      // silently keep the type, whose width likely differs from the mode
+      throw errort().with_location(type.source_location())
+        << "unknown machine mode '" << gcc_attr_mode_written << "'";
     }
-    else if(underlying_type.id()==ID_floatbv)
-    {
-      typet result;
-
-      if(gcc_attr_mode == "SF") // 32 bits
-        result=float_type();
-      else if(gcc_attr_mode == "DF") // 64 bits
-        result=double_type();
-      else if(gcc_attr_mode == "TF") // 128 bits
-        result=gcc_float128_type();
-      else if(gcc_attr_mode == "V2SF") // deprecated vector of 2 floats
-        result = vector_typet(
-          c_index_type(), float_type(), from_integer(2, size_type()));
-      else if(gcc_attr_mode == "V2DF") // deprecated vector of 2 doubles
-        result = vector_typet(
-          c_index_type(), double_type(), from_integer(2, size_type()));
-      else if(gcc_attr_mode == "V4SF") // deprecated vector of 4 floats
-        result = vector_typet(
-          c_index_type(), float_type(), from_integer(4, size_type()));
-      else if(gcc_attr_mode == "V4DF") // deprecated vector of 4 doubles
-        result = vector_typet(
-          c_index_type(), double_type(), from_integer(4, size_type()));
-      else // give up, best-effort: use the (resolved) underlying type
-        result = underlying_type;
-
-      // preserve the location
-      type = result.with_source_location(type);
-    }
-    else if(underlying_type.id()==ID_complex)
-    {
-      // gcc allows this, but clang doesn't -- see enums above
-      typet result;
-
-      if(gcc_attr_mode == "SC") // 32 bits
-        result=float_type();
-      else if(gcc_attr_mode == "DC") // 64 bits
-        result=double_type();
-      else if(gcc_attr_mode == "TC") // 128 bits
-        result=gcc_float128_type();
-      else // give up, best-effort: keep the component type
-        result = to_complex_type(underlying_type).subtype();
-
-      // save the location
-      type = complex_typet(result).with_source_location(type);
-    }
-    else
+    else if(
+      result->is_nil() ||
+      (to_type_with_subtype(type).subtype().id() == ID_c_enum_tag &&
+       result->id() != ID_signedbv && result->id() != ID_unsignedbv))
     {
       throw errort().with_location(type.source_location())
         << "attribute mode '" << gcc_attr_mode_written
-        << "' applied to inappropriate type '" << to_string(type) << "'";
+        << "' applied to inappropriate type '"
+        << to_string(to_type_with_subtype(type).subtype()) << "'";
     }
+
+    // save the location
+    result->add_source_location() = type.source_location();
+    keep_attributes(*result);
+
+    // In any other position, GCC applies a mode attribute to the declared
+    // object or typedef only: it gets an integer type with the precision of
+    // the mode and the signedness of the enumerated type, which remains
+    // unchanged.
+    if(
+      is_cpp_enum_definition &&
+      to_type_with_subtype(type).subtype().id() == ID_c_enum_tag)
+    {
+      const irep_idt &tag_name =
+        to_c_enum_tag_type(to_type_with_subtype(type).subtype())
+          .get_identifier();
+      to_type_with_subtype(symbol_table.get_writeable_ref(tag_name).type)
+        .subtype() = *result;
+    }
+
+    type = *std::move(result);
   }
 
   // do a mild bit of rule checking
@@ -1421,14 +1571,28 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     underlying_type =
       to_bitvector_type(type.find_type(ID_enum_underlying_type));
   }
-  else if(
-    auto mode_type =
-      gcc_mode.empty()
-        ? std::optional<integer_bitvector_typet>{}
-        : gcc_integer_mode_type(normalize_gcc_mode(gcc_mode), min_value < 0))
+  else if(!gcc_mode.empty())
   {
+    const std::string mode = id2string(normalize_gcc_mode(gcc_mode));
     // As in GCC (finish_enum in gcc/c/c-decl.cc), the mode determines the
     // width, and the type is unsigned unless an enumerator is negative.
+    auto mode_type = gcc_integer_mode_type(mode, min_value < 0);
+    if(!mode_type.has_value())
+    {
+      // GCC rejects modes that are not integer modes, or that it does not
+      // know
+      if(gcc_mode_type(mode, signed_int_type()).has_value())
+      {
+        throw errort().with_location(source_location)
+          << "attribute mode '" << gcc_mode
+          << "' applied to inappropriate type";
+      }
+      else
+      {
+        throw errort().with_location(source_location)
+          << "unknown machine mode '" << gcc_mode << "'";
+      }
+    }
     if(min_value < mode_type->smallest() || max_value > mode_type->largest())
     {
       throw errort().with_location(source_location)
@@ -1437,11 +1601,7 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     underlying_type = *mode_type;
   }
   else
-  {
-    // This includes modes that are not integer modes, or that we do not
-    // know, which GCC rejects.
     underlying_type = enum_underlying_type(min_value, max_value, is_packed);
-  }
 
   // Get the width to make the values have a bitvector type
   std::size_t width = underlying_type.get_width();

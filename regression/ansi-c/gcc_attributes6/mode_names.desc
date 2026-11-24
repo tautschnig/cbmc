@@ -8,5 +8,4 @@ mode_names.c
 ^CONVERSION ERROR$
 --
 Mode names are honoured with and without a surrounding pair of double
-underscores, and an unrecognised mode on an enum must not make the enum its own
-underlying type (which crashed alignment() and pointer_offset_bits()).
+underscores. Unknown modes are rejected, see gcc_attribute_mode_errors.

@@ -1,0 +1,11 @@
+CORE gcc-only
+const.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^const.c:\d+:\d+: error: 'x' is constant$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+The qualifiers of a declaration with a mode attribute used to be dropped.

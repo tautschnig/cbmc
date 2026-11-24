@@ -1,0 +1,11 @@
+CORE gcc-only
+unknown.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^unknown.c:\d+:\d+: error: unknown machine mode 'OI'$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+CBMC used to ignore modes that it does not know.
