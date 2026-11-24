@@ -1,0 +1,15 @@
+CORE
+main.c
+module.c --show-symbol-table
+^Type\.+: void \(enum E1 \*p\)$
+^Type\.+: void \(enum E2 \*p\)$
+^Type\.+: struct A \[2[a-z]*\]$
+^Type\.+: struct B \[3[a-z]*\]$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+type_to_name does not include the tag of a struct, union or enum type: linking
+gave renamed tag types with the same body the same name, so that f2 took an
+enum E1 * and b2 had type struct A [3].
