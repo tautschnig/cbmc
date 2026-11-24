@@ -3,13 +3,13 @@ main.c
 --bounds-check --pointer-check --little-endian
 ^EXIT=10$
 ^SIGNAL=0$
-^\[main\.array_bounds\.\d+\] line 43 array dynamic object upper bound in .*: SUCCESS$
-^\[main\.array_bounds\.\d+\] line 46 array dynamic object upper bound in .*: FAILURE$
-^\[main\.array_bounds\.\d+\] line 49 array dynamic object upper bound in .*: SUCCESS$
-^\[main\.array_bounds\.\d+\] line 52 array dynamic object upper bound in .*: FAILURE$
-^\[main\.array_bounds\.\d+\] line 55 array upper bound in .*: FAILURE$
-^\[main\.array_bounds\.\d+\] line 61 array upper bound in .*: FAILURE$
-^\[main\.array_bounds\.\d+\] line 67 array upper bound in .*: FAILURE$
+^\[main\.array_bounds\.\d+\] line 43 array\.items\.regular dynamic object upper bound in o->items\.regular\[.*1\]: SUCCESS$
+^\[main\.array_bounds\.\d+\] line 46 array\.items\.regular dynamic object upper bound in o->items\.regular\[.*2\]: FAILURE$
+^\[main\.array_bounds\.\d+\] line 49 array\.items\.compact dynamic object upper bound in o->items\.compact\[.*3\]: SUCCESS$
+^\[main\.array_bounds\.\d+\] line 52 array\.items\.compact dynamic object upper bound in o->items\.compact\[.*4\]: FAILURE$
+^\[main\.array_bounds\.\d+\] line 55 array 'e'\.items\.regular upper bound in e\.items\.regular\[.*0\]: FAILURE$
+^\[main\.array_bounds\.\d+\] line 61 array 'l'\.s upper bound in l\.s\[.*8\]: FAILURE$
+^\[main\.array_bounds\.\d+\] line 67 array 'arr'\[\]\.s upper bound in arr\[.*0\]\.s\[.*16\]: FAILURE$
 ^\[main\.array_bounds\.\d+\] line 70 array 'f'\.s upper bound in .*: FAILURE$
 ^VERIFICATION FAILED$
 --
