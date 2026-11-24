@@ -70,7 +70,7 @@ void perf_detectort::detect_f1(const loop_contextt &loop)
     else if(t->is_function_call())
     {
       const irep_idt callee = perf_callee_name(t->call_function());
-      if(!context.call_effects(callee).is_pure())
+      if(!context.call_effects(t).is_pure())
       {
         if(!side_effect.has_value())
         {

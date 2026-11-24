@@ -135,12 +135,52 @@ protected:
     const natural_loopst::loopt &loop) const;
   void compute_escaped();
 
+  /// Record in \p result the writes of \p loop (other than \p skip) that
+  /// may modify the object \p pointer points to at \p at.
   void object_interference(
     const loop_contextt &loop,
     goto_programt::const_targett at,
     const exprt &pointer,
     goto_programt::const_targett skip,
     interferencet &result) const;
+  /// \return true if the assignment \p t may modify the object \p pointer
+  ///   points to (with targets \p target and, if it is a struct, members
+  ///   \p fields); sets \p entry_alias_only if only because both may point
+  ///   to objects that existed on entry
+  bool write_may_modify(
+    goto_programt::const_targett t,
+    const exprt &pointer,
+    const pointer_targetst &target,
+    const std::set<perf_fieldt> &fields,
+    bool &entry_alias_only) const;
+  /// Record in \p result if call \p t may modify the object \p pointer
+  ///   points to (as for write_may_modify).
+  void call_interference(
+    goto_programt::const_targett t,
+    const exprt &pointer,
+    const pointer_targetst &target,
+    const std::set<perf_fieldt> &fields,
+    interferencet &result) const;
+  /// Record in \p result the writes of \p loop that may write one of the
+  /// members \p fields, other than \p skip and calls of \p skip_callees.
+  /// Calls with unknown effects that are passed a pointer that may alias
+  /// \p pointer (if given) count as writes; others are assumed not to write
+  /// if result.ignore_unknown_calls.
+  void field_interference(
+    const loop_contextt &loop,
+    const std::set<perf_fieldt> &fields,
+    const exprt *pointer,
+    goto_programt::const_targett skip,
+    const std::set<irep_idt> &skip_callees,
+    interferencet &result) const;
+  /// \return true if call \p t is passed \p pointer, or a pointer with
+  ///   known targets that may alias it
+  bool
+  passes_object(goto_programt::const_targett t, const exprt &pointer) const;
+  /// \return true if \p pointer may only point to local variables of the
+  ///   function whose address does not escape
+  bool private_locals_only(goto_programt::const_targett t, const exprt &pointer)
+    const;
   bool value_invariant(
     const loop_contextt &loop,
     goto_programt::const_targett at,

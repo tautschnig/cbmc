@@ -24,38 +24,6 @@ Author: Michael Tautschnig
 
 #include <functional>
 
-/// \return true if \p expr multiplies a variable by a small constant
-///   factor (not an element size) or shifts it left, as capacity doubling
-///   does
-static bool scales_variable(const exprt &expr)
-{
-  if(expr.id() == ID_mult || expr.id() == ID_shl)
-  {
-    bool has_variable = false;
-    bool has_factor = expr.id() == ID_shl;
-    for(const auto &op : expr.operands())
-    {
-      const exprt &o = skip_typecast(op);
-      if(o.is_constant())
-      {
-        const auto value = numeric_cast<mp_integer>(o);
-        has_factor |= value.has_value() && *value >= 2 && *value <= 4 &&
-                      o.find(ID_C_c_sizeof_type).is_nil();
-      }
-      else if(!find_symbols(o).empty())
-        has_variable = true;
-    }
-    if(has_variable && has_factor)
-      return true;
-  }
-  for(const auto &op : expr.operands())
-  {
-    if(scales_variable(op))
-      return true;
-  }
-  return false;
-}
-
 void perf_detectort::detect_f4_realloc(
   const loop_contextt &loop,
   goto_programt::const_targett call,
@@ -158,7 +126,7 @@ void perf_detectort::detect_f4_realloc(
         {
           self_increment = false;
           other = true;
-          if(scales_variable(rhs))
+          if(perf_scales_variable(rhs))
             geometric = true;
           else if(depth < 3)
             classify(rhs, depth + 1);
@@ -387,7 +355,7 @@ void perf_detectort::detect_f4(
     return;
   }
 
-  const perf_accumulatort *accumulator = perf_library_accumulator(callee);
+  const perf_accumulatort *accumulator = context.call_accumulator(callee);
   if(accumulator == nullptr)
   {
     detect_f4_appender(loop, call);
@@ -493,7 +461,7 @@ void perf_detectort::detect_f4(
       drop("the buffer is freed in the loop" + perf_line_of(*t));
       return;
     }
-    const perf_effectst effects = context.call_effects(name);
+    const perf_effectst effects = context.call_effects(t);
     if(effects.unknown)
     {
       for(const auto &argument : args)

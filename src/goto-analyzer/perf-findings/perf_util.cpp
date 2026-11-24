@@ -11,6 +11,7 @@ Author: Michael Tautschnig
 
 #include "perf_util.h"
 
+#include <util/arith_tools.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
 #include <util/pointer_expr.h>
@@ -174,5 +175,34 @@ bool perf_kills(
     return instruction.decl_symbol().identifier() == id;
   if(instruction.is_dead())
     return instruction.dead_symbol().identifier() == id;
+  return false;
+}
+
+bool perf_scales_variable(const exprt &expr)
+{
+  if(expr.id() == ID_mult || expr.id() == ID_shl)
+  {
+    bool has_variable = false;
+    bool has_factor = expr.id() == ID_shl;
+    for(const auto &op : expr.operands())
+    {
+      const exprt &o = skip_typecast(op);
+      if(o.is_constant())
+      {
+        const auto value = numeric_cast<mp_integer>(o);
+        has_factor |= value.has_value() && *value >= 2 && *value <= 4 &&
+                      o.find(ID_C_c_sizeof_type).is_nil();
+      }
+      else if(!find_symbols(o).empty())
+        has_variable = true;
+    }
+    if(has_variable && has_factor)
+      return true;
+  }
+  for(const auto &op : expr.operands())
+  {
+    if(perf_scales_variable(op))
+      return true;
+  }
   return false;
 }

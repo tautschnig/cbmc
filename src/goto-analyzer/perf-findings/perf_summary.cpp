@@ -8,12 +8,22 @@ Author: Michael Tautschnig
 
 /// \file
 /// Performance findings: function summaries
+///
+/// For each function with a body, perf_body_facts collects what the
+/// function does itself (writes, loops, calls with their arguments as access
+/// paths). Then, bottom-up over the strongly connected components of the
+/// call graph, summarise() combines these facts with the summaries of the
+/// callees, substituting the callers' arguments for the callees'
+/// parameters.
 
 #include "perf_summary.h"
 
+#include <util/arith_tools.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
+#include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
@@ -21,10 +31,16 @@ Author: Michael Tautschnig
 
 #include <analyses/natural_loops.h>
 
+#include "perf_body_facts.h"
 #include "perf_function_context.h"
 #include "perf_util.h"
 
+#include <algorithm>
 #include <functional>
+
+/// The suffix of the names under which libxml2 and libxslt define their
+/// exported functions.
+static const char *const internal_alias_suffix = "__internal_alias";
 
 bool perf_analysed(const goto_functiont &goto_function)
 {
@@ -33,444 +49,417 @@ bool perf_analysed(const goto_functiont &goto_function)
            perf_max_function_instructions;
 }
 
-/// Facts about one function body used to compute its summary.
-struct body_factst
+std::string as_string(perf_costt::classt cost_class)
 {
-  struct call_sitet
+  switch(cost_class)
   {
-    irep_idt callee;
-    /// The effect of writing through each argument.
-    std::vector<perf_effectst> argument_writes;
-    /// For each argument, the parameter whose object it points into, if it
-    /// is exactly one.
-    std::vector<std::optional<std::size_t>> pointer_parameter;
-    /// For each argument, the parameter it is, if it is one.
-    std::vector<std::optional<std::size_t>> value_parameter;
-  };
+  case perf_costt::classt::CONSTANT:
+    return "constant";
+  case perf_costt::classt::LINEAR:
+    return "linear";
+  case perf_costt::classt::UNKNOWN:
+    return "unknown";
+  }
+  UNREACHABLE;
+}
 
-  /// Where a returned pointer comes from.
-  struct return_sourcet
+void perf_costt::add(const perf_costt &other)
+{
+  if(cost_class == classt::UNKNOWN || other.cost_class == classt::UNKNOWN)
   {
-    enum class kindt
-    {
-      /// The unmodified value of a parameter.
-      PARAMETER,
-      /// A fresh allocation, or NULL.
-      FRESH,
-      /// The result of a call that is passed a parameter.
-      CALL,
-      /// Anything else.
-      OTHER
-    };
-    kindt kind = kindt::OTHER;
-    /// PARAMETER and CALL: the parameter.
-    std::size_t parameter = 0;
-    /// CALL: the callee and the index of the argument the parameter is
-    /// passed as.
-    irep_idt callee;
-    std::size_t argument = 0;
-  };
+    cost_class = classt::UNKNOWN;
+  }
+  else if(other.cost_class == classt::LINEAR)
+    cost_class = classt::LINEAR;
+  paths.insert(other.paths.begin(), other.paths.end());
+  parameters.insert(other.parameters.begin(), other.parameters.end());
+}
 
-  perf_effectst own_effects;
-  std::vector<return_sourcet> return_sources;
-  std::vector<call_sitet> calls;
-  /// Traversals by loops of the function itself.
-  perf_traversalt own_traversal;
+bool perf_accumulation_factt::operator<(
+  const perf_accumulation_factt &other) const
+{
+  if(kind != other.kind)
+    return kind < other.kind;
+  if(!(object == other.object))
+    return object < other.object;
+  if(!(link == other.link))
+    return link < other.link;
+  return counter < other.counter;
+}
+
+namespace
+{
+/// Combines the facts of a body with the summaries of its callees.
+class summarisert
+{
+public:
+  summarisert(
+    const goto_functionst &goto_functions,
+    const namespacet &ns,
+    const perf_type_factst &type_facts,
+    summariest &summaries)
+    : goto_functions{goto_functions},
+      ns{ns},
+      type_facts{type_facts},
+      summaries{summaries}
+  {
+  }
+
+  /// Compute the summary of \p function from \p facts and the current
+  /// summaries of its callees.
+  /// \return true if the effects changed
+  bool summarise(const irep_idt &function, const perf_body_factst &facts);
+
+  /// The strongly connected component being summarised. Facts of callees
+  /// in it are only used if the argument is a parameter itself: otherwise
+  /// the paths of recursive calls grow with each round.
+  std::set<irep_idt> component;
+
+private:
+  const goto_functionst &goto_functions;
+  const namespacet &ns;
+  const perf_type_factst &type_facts;
+  summariest &summaries;
+
+  perf_effectst callee_effects(const irep_idt &callee) const;
+  const function_summaryt *find_summary(const irep_idt &callee) const
+  {
+    const auto entry = summaries.find(callee);
+    return entry == summaries.end() ? nullptr : &entry->second;
+  }
+  /// \return true if the facts of \p callee about the object at
+  ///   \p argument may be substituted
+  bool substitutable(const irep_idt &callee, const perf_patht &argument) const
+  {
+    return argument.root == perf_patht::roott::PARAMETER &&
+           (argument.steps.empty() || component.count(callee) == 0);
+  }
+  void
+  traversals(const perf_body_factst &facts, function_summaryt &summary) const;
+  void accumulations(const perf_body_factst &facts, function_summaryt &summary)
+    const;
+  void cost(const perf_body_factst &facts, function_summaryt &summary) const;
+  void returns(const perf_body_factst &facts, function_summaryt &summary) const;
+  std::optional<perf_accumulatort>
+  wrapped_accumulator(const perf_body_factst &facts) const;
 };
+} // namespace
 
-/// Find the loops of \p context's function that traverse a parameter.
-static void
-find_own_traversals(const function_contextt &context, perf_traversalt &dest)
+perf_effectst summarisert::callee_effects(const irep_idt &callee) const
 {
-  natural_loopst loops;
-  loops(context.goto_function.body);
-  std::set<std::size_t> seen;
-  bool single_scan = false;
-  bool comparison_scan = false;
-
-  for(const auto &loop_entry : loops.loop_map)
-  {
-    const auto header = loop_entry.first;
-    const auto &loop = loop_entry.second;
-
-    std::set<irep_idt> assigned;
-    for(const auto &t : loop)
-    {
-      if(t->is_assign() && t->assign_lhs().id() == ID_symbol)
-        assigned.insert(to_symbol_expr(t->assign_lhs()).identifier());
-      else if(t->is_function_call() && t->call_lhs().id() == ID_symbol)
-        assigned.insert(to_symbol_expr(t->call_lhs()).identifier());
-    }
-
-    std::set<std::size_t> traversed;
-    std::set<std::size_t> walked;
-    for(const auto &t : loop)
-    {
-      // Array scans: reads through a pointer that changes in the loop and
-      // points into exactly one parameter's object.
-      std::vector<exprt> dereferences;
-      for(const auto &read : perf_read_expressions(*t))
-        perf_collect_dereferences(read, dereferences);
-      for(const auto &pointer : dereferences)
-      {
-        bool varies = false;
-        for(const auto &id : find_symbol_identifiers(pointer))
-          varies |= assigned.count(id) != 0;
-        if(!varies)
-          continue;
-        const pointer_targetst target = context.targets(t, pointer);
-        if(!target.unknown && target.parameters.size() == 1)
-          traversed.insert(*target.parameters.begin());
-      }
-
-      // List walks: q = q->next, where q starts as a parameter.
-      if(t->is_assign() && t->assign_lhs().id() == ID_symbol)
-      {
-        const symbol_exprt &q = to_symbol_expr(t->assign_lhs());
-        const exprt &rhs = skip_typecast(t->assign_rhs());
-        if(
-          q.type().id() == ID_pointer && rhs.id() == ID_member &&
-          to_member_expr(rhs).struct_op().id() == ID_dereference &&
-          skip_typecast(
-            to_dereference_expr(to_member_expr(rhs).struct_op()).pointer()) ==
-            q)
-        {
-          const pointer_targetst target = context.targets(header, q);
-          if(target.parameters.size() == 1)
-          {
-            traversed.insert(*target.parameters.begin());
-            walked.insert(*target.parameters.begin());
-          }
-        }
-      }
-    }
-
-    // A length parameter: an integer parameter in an exit condition.
-    std::set<std::size_t> length_parameters;
-    for(const auto &t : loop)
-    {
-      if(!t->is_goto() || !t->has_condition())
-        continue;
-      bool exits = false;
-      for(const auto &target : t->targets)
-        exits |= !loop.contains(target);
-      if(!exits)
-        continue;
-      for(const auto &id : find_symbol_identifiers(t->condition()))
-      {
-        const auto parameter = context.parameter_index.find(id);
-        if(
-          parameter != context.parameter_index.end() &&
-          context.ns.lookup(id).type.id() != ID_pointer)
-        {
-          length_parameters.insert(parameter->second);
-        }
-      }
-    }
-    std::optional<std::size_t> length;
-    if(length_parameters.size() == 1)
-      length = *length_parameters.begin();
-
-    for(const auto index : traversed)
-    {
-      const bool list = walked.count(index) != 0;
-      if(seen.insert(index).second)
-        dest.arguments.push_back({index, length, list});
-      else if(list)
-      {
-        for(auto &argument : dest.arguments)
-          argument.list |= argument.pointer == index;
-      }
-      dest.list |= list;
-    }
-    // A loop that scans two arguments in step is a comparison: it stops at
-    // the first difference.
-    if(traversed.size() == 1)
-      single_scan = true;
-    else if(traversed.size() >= 2)
-      comparison_scan = true;
-  }
-  dest.comparison = comparison_scan && !single_scan;
+  if(const auto library = perf_library_effects(callee))
+    return *library;
+  if(const auto *s = find_summary(callee))
+    return s->effects;
+  perf_effectst unknown;
+  unknown.unknown = true;
+  return unknown;
 }
 
-/// Compute the facts about the body of \p context's function.
-static body_factst compute_body_facts(const function_contextt &context)
+void summarisert::traversals(
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
 {
-  body_factst facts;
-  const goto_programt &body = context.goto_function.body;
-  forall_goto_program_instructions(t, body)
+  // Functions that scan a parameter in a loop, or pass it to a traversal.
+  // Only pure ones (or ones that do not write what they read) are redundant
+  // traversals (F2); others that also write through the traversed argument
+  // are appenders (F4).
+  summary.traversal = facts.own_traversal;
+  std::set<std::pair<std::size_t, std::vector<perf_path_stept>>> known;
+  for(const auto &argument : summary.traversal.arguments)
+    known.emplace(argument.pointer, argument.path);
+  bool any_comparison = summary.traversal.comparison;
+  bool any_scan =
+    !summary.traversal.arguments.empty() && !summary.traversal.comparison;
+  for(const auto &call : facts.calls)
   {
-    if(t->is_assign())
-      facts.own_effects.join(context.lhs_effect(t, t->assign_lhs()));
-    else if(t->is_function_call())
-    {
-      if(t->call_lhs().is_not_nil())
-        facts.own_effects.join(context.lhs_effect(t, t->call_lhs()));
-      body_factst::call_sitet call;
-      call.callee = perf_callee_name(t->call_function());
-      if(call.callee.empty())
-        facts.own_effects.unknown = true;
-      for(const auto &argument : t->call_arguments())
-      {
-        if(argument.type().id() == ID_pointer)
-        {
-          call.argument_writes.push_back(context.write_effect(t, argument));
-          const pointer_targetst target = context.targets(t, argument);
-          if(!target.unknown && target.parameters.size() == 1)
-            call.pointer_parameter.push_back(*target.parameters.begin());
-          else
-            call.pointer_parameter.push_back({});
-        }
-        else
-        {
-          call.argument_writes.emplace_back();
-          call.pointer_parameter.push_back({});
-        }
-        const exprt &value = skip_typecast(argument);
-        std::optional<std::size_t> value_parameter;
-        if(value.id() == ID_symbol)
-        {
-          const auto parameter =
-            context.parameter_index.find(to_symbol_expr(value).identifier());
-          if(parameter != context.parameter_index.end())
-            value_parameter = parameter->second;
-        }
-        call.value_parameter.push_back(value_parameter);
-      }
-      facts.calls.push_back(std::move(call));
-    }
-    else if(t->is_other())
-    {
-      const irep_idt &statement = t->get_other().get_statement();
-      if(statement == ID_printf || statement == ID_output)
-        facts.own_effects.io = true;
-      else if(
-        statement == ID_array_set || statement == ID_array_copy ||
-        statement == ID_array_replace)
-      {
-        facts.own_effects.join(
-          context.write_effect(t, t->get_other().operands().front()));
-      }
-      else if(statement != ID_fence && statement != ID_expression)
-        facts.own_effects.unknown = true;
-    }
-    else if(
-      t->is_start_thread() || t->is_end_thread() || t->is_throw() ||
-      t->is_catch())
-    {
-      facts.own_effects.unknown = true;
-    }
-  }
-  find_own_traversals(context, facts.own_traversal);
-
-  // Where returned pointers come from.
-  std::map<irep_idt, std::vector<goto_programt::const_targett>> definitions;
-  forall_goto_program_instructions(t, body)
-  {
-    const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
-                       : t->is_function_call() ? &t->call_lhs()
-                                               : nullptr;
-    if(lhs != nullptr && lhs->id() == ID_symbol)
-      definitions[to_symbol_expr(*lhs).identifier()].push_back(t);
-  }
-  using sourcet = body_factst::return_sourcet;
-  std::set<irep_idt> visiting;
-  std::function<void(const exprt &, std::size_t)> sources =
-    [&](const exprt &value_full, std::size_t depth)
-  {
-    const exprt &value = skip_typecast(value_full);
-    sourcet source;
-    if(value.is_constant())
-    {
-      source.kind = sourcet::kindt::FRESH;
-      facts.return_sources.push_back(source);
-      return;
-    }
-    if(value.id() != ID_symbol || depth > 4)
-    {
-      facts.return_sources.push_back(source);
-      return;
-    }
-    const irep_idt &id = to_symbol_expr(value).identifier();
-    const auto definition = definitions.find(id);
-    const auto parameter = context.parameter_index.find(id);
-    if(definition == definitions.end())
-    {
-      if(parameter != context.parameter_index.end())
-      {
-        source.kind = sourcet::kindt::PARAMETER;
-        source.parameter = parameter->second;
-      }
-      facts.return_sources.push_back(source);
-      return;
-    }
-    if(!visiting.insert(id).second)
-      return;
-    for(const auto &t : definition->second)
-    {
-      if(t->is_assign())
-      {
-        sources(t->assign_rhs(), depth + 1);
-        continue;
-      }
-      sourcet call_source;
-      const irep_idt callee = perf_callee_name(t->call_function());
-      const auto effects = perf_library_effects(callee);
-      if(
-        effects.has_value() && effects->allocates && !effects->unknown &&
-        effects->written_arguments.empty())
-      {
-        call_source.kind = sourcet::kindt::FRESH;
-      }
-      else
-      {
-        const auto &arguments = t->call_arguments();
-        for(std::size_t i = 0; i < arguments.size(); ++i)
-        {
-          const exprt &argument = skip_typecast(arguments[i]);
-          if(argument.id() != ID_symbol)
-            continue;
-          const auto p =
-            context.parameter_index.find(to_symbol_expr(argument).identifier());
-          if(p != context.parameter_index.end())
-          {
-            call_source.kind = sourcet::kindt::CALL;
-            call_source.parameter = p->second;
-            call_source.callee = callee;
-            call_source.argument = i;
-            break;
-          }
-        }
-      }
-      facts.return_sources.push_back(call_source);
-    }
-    visiting.erase(id);
-  };
-  forall_goto_program_instructions(t, body)
-  {
-    if(t->is_set_return_value() && t->return_value().type().id() == ID_pointer)
-    {
-      sources(t->return_value(), 0);
-    }
-  }
-  return facts;
-}
-
-summariest perf_compute_summaries(
-  const goto_functionst &goto_functions,
-  const namespacet &ns)
-{
-  summariest summaries;
-  std::map<irep_idt, body_factst> facts;
-  for(const auto &entry : goto_functions.function_map)
-  {
-    if(!perf_analysed(entry.second))
+    const perf_traversalt *callee = perf_library_traversal(call.callee);
+    if(callee == nullptr && perf_library_effects(call.callee).has_value())
       continue;
-    function_contextt context{entry.first, entry.second, ns, summaries};
-    facts.emplace(entry.first, compute_body_facts(context));
-    summaries[entry.first].effects = facts[entry.first].own_effects;
-  }
-
-  auto callee_effects = [&summaries](const irep_idt &callee)
-  {
-    if(const auto library = perf_library_effects(callee))
-      return *library;
-    const auto summary = summaries.find(callee);
-    if(summary != summaries.end())
-      return summary->second.effects;
-    perf_effectst unknown;
-    unknown.unknown = true;
-    return unknown;
-  };
-
-  // Effects: least fixpoint over the call graph.
-  for(bool changed = true; changed;)
-  {
-    changed = false;
-    for(const auto &entry : facts)
+    // A copy: the callee may be the function itself.
+    perf_traversalt callee_traversal;
+    if(callee == nullptr)
     {
-      perf_effectst &effects = summaries[entry.first].effects;
-      for(const auto &call : entry.second.calls)
+      const auto *s = find_summary(call.callee);
+      if(s == nullptr || s->traversal.arguments.empty())
+        continue;
+      callee_traversal = s->traversal;
+      callee = &callee_traversal;
+    }
+    for(const auto &argument : callee->arguments)
+    {
+      if(argument.pointer >= call.object.size())
+        continue;
+      const auto &object = call.object[argument.pointer];
+      if(!object.has_value() || !substitutable(call.callee, *object))
+        continue;
+      perf_patht callee_path;
+      callee_path.parameter = argument.pointer;
+      callee_path.steps = argument.path;
+      const auto path = perf_substitute(callee_path, *object);
+      if(
+        !path.has_value() ||
+        !known.emplace(path->parameter, path->steps).second)
+        continue;
+      perf_traversed_argumentt traversed = argument;
+      traversed.pointer = path->parameter;
+      traversed.path = path->steps;
+      traversed.length.reset();
+      if(
+        argument.length.has_value() &&
+        *argument.length < call.value_parameter.size())
       {
-        if(call.callee.empty())
-          continue;
-        const perf_effectst callee = callee_effects(call.callee);
-        perf_effectst effects_of_call;
-        effects_of_call.io = callee.io;
-        effects_of_call.allocates = callee.allocates;
-        effects_of_call.unknown = callee.unknown;
-        for(std::size_t i = 0; i < call.argument_writes.size(); ++i)
-        {
-          if(callee.writes_argument(i))
-            effects_of_call.join(call.argument_writes[i]);
-        }
-        changed |= effects.join(effects_of_call);
+        traversed.length = call.value_parameter[*argument.length];
       }
+      for(const auto &step : object->steps)
+      {
+        if(!step.field.tag.empty())
+          traversed.read_fields.insert(step.field);
+      }
+      if(traversed.read_fields.size() > perf_effectst::max_written_fields)
+        traversed.read_fields = {perf_fieldt::any()};
+      traversed.list = callee->list || argument.list;
+      summary.traversal.arguments.push_back(traversed);
+      summary.traversal.list |= traversed.list;
+      if(callee->comparison)
+        any_comparison = true;
+      else
+        any_scan = true;
     }
   }
+  summary.traversal.comparison = any_comparison && !any_scan;
+}
 
-  // Traversals: functions that scan a parameter in a loop, or pass it to a
-  // traversal. Wrappers of wrappers need more than one round. Only pure ones
-  // are redundant traversals (F2); impure ones that also write through the
-  // traversed argument are appenders (F4).
-  for(const auto &entry : facts)
-    summaries[entry.first].traversal = entry.second.own_traversal;
-  for(std::size_t round = 0; round < 3; ++round)
+void summarisert::accumulations(
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
+  std::set<perf_accumulation_factt> result{
+    facts.own_accumulations.begin(), facts.own_accumulations.end()};
+
+  // Reallocations of a parameter's block, to a size computed from a field
+  // without a geometric factor.
+  for(const auto &reallocation : facts.reallocations)
   {
-    for(const auto &entry : facts)
+    bool scaled = false;
+    for(const auto &path : reallocation.size.paths)
+      scaled |= facts.scaled_fields.count(path) != 0;
+    if(
+      reallocation.geometric || scaled || !reallocation.stored_back ||
+      reallocation.block.root != perf_patht::roott::PARAMETER ||
+      reallocation.size.paths.empty())
     {
-      function_summaryt &summary = summaries[entry.first];
-      std::set<std::size_t> known;
-      for(const auto &argument : summary.traversal.arguments)
-        known.insert(argument.pointer);
-      bool any_comparison = summary.traversal.comparison;
-      bool any_scan =
-        !summary.traversal.arguments.empty() && !summary.traversal.comparison;
-      for(const auto &call : entry.second.calls)
-      {
-        const perf_traversalt *callee = perf_library_traversal(call.callee);
-        if(callee == nullptr && perf_library_effects(call.callee).has_value())
-          continue;
-        if(callee == nullptr)
-        {
-          const auto s = summaries.find(call.callee);
-          if(s != summaries.end() && !s->second.traversal.arguments.empty())
-            callee = &s->second.traversal;
-        }
-        if(callee == nullptr)
-          continue;
-        for(const auto &argument : callee->arguments)
-        {
-          if(argument.pointer >= call.pointer_parameter.size())
-            continue;
-          const auto parameter = call.pointer_parameter[argument.pointer];
-          if(!parameter.has_value() || !known.insert(*parameter).second)
-            continue;
-          std::optional<std::size_t> length;
-          if(
-            argument.length.has_value() &&
-            *argument.length < call.value_parameter.size())
-          {
-            length = call.value_parameter[*argument.length];
-          }
-          const bool list = callee->list || argument.list;
-          summary.traversal.arguments.push_back({*parameter, length, list});
-          summary.traversal.list |= list;
-          if(callee->comparison)
-            any_comparison = true;
-          else
-            any_scan = true;
-        }
-      }
-      summary.traversal.comparison = any_comparison && !any_scan;
+      continue;
     }
+    perf_accumulation_factt fact;
+    fact.kind = perf_accumulationt::REALLOC;
+    fact.object = reallocation.block;
+    for(const auto &path : reallocation.size.paths)
+    {
+      const auto grown = facts.grown_fields.find(path);
+      if(grown != facts.grown_fields.end())
+      {
+        fact.counter = path;
+        fact.increment = grown->second;
+        break;
+      }
+    }
+    if(!fact.counter.has_value())
+      fact.counter = *reallocation.size.paths.begin();
+    result.insert(fact);
   }
 
+  // Accumulations of callees on a parameter's object.
+  for(const auto &call : facts.calls)
+  {
+    const auto *callee = find_summary(call.callee);
+    if(callee == nullptr)
+      continue;
+    const std::vector<perf_accumulation_factt> facts_of_callee =
+      callee->accumulations;
+    for(const auto &fact : facts_of_callee)
+    {
+      const std::size_t parameter = fact.object.parameter;
+      if(parameter >= call.object.size() || !call.object[parameter])
+        continue;
+      const auto &argument = *call.object[parameter];
+      if(!substitutable(call.callee, argument))
+        continue;
+      const auto object = perf_substitute(fact.object, argument);
+      if(!object.has_value())
+        continue;
+      perf_accumulation_factt substituted = fact;
+      substituted.object = *object;
+      if(substituted.via.empty())
+        substituted.via = call.callee;
+      if(fact.counter.has_value())
+      {
+        const std::size_t counter_parameter = fact.counter->parameter;
+        if(
+          counter_parameter >= call.object.size() ||
+          !call.object[counter_parameter])
+        {
+          continue;
+        }
+        const auto counter =
+          perf_substitute(*fact.counter, *call.object[counter_parameter]);
+        if(!counter.has_value())
+          continue;
+        substituted.counter = counter;
+        if(substituted.increment.empty())
+        {
+          const auto grown = facts.grown_fields.find(*counter);
+          if(grown != facts.grown_fields.end())
+            substituted.increment = grown->second;
+        }
+      }
+      result.insert(substituted);
+    }
+  }
+  summary.accumulations.assign(result.begin(), result.end());
+}
+
+void summarisert::cost(
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
+  summary.cost = facts.own_cost;
+  if(
+    !summary.cost.paths.empty() &&
+    summary.cost.cost_class == perf_costt::classt::CONSTANT)
+  {
+    summary.cost.cost_class = perf_costt::classt::LINEAR;
+  }
+  summary.grown_fields = facts.grown_fields;
+  for(const auto &call : facts.calls)
+  {
+    if(call.callee.empty())
+      continue;
+    const auto *callee = find_summary(call.callee);
+    if(callee == nullptr)
+    {
+      if(
+        !perf_library_effects(call.callee).has_value() &&
+        perf_library_traversal(call.callee) == nullptr &&
+        !perf_library_linear_cost_argument(call.callee).has_value() &&
+        perf_library_accumulator(call.callee) == nullptr)
+      {
+        summary.cost.cost_class = perf_costt::classt::UNKNOWN;
+      }
+      continue;
+    }
+    perf_costt substituted;
+    substituted.cost_class = callee->cost.cost_class;
+    const std::set<perf_patht> paths = callee->cost.paths;
+    for(const auto &path : paths)
+    {
+      if(path.parameter >= call.object.size() || !call.object[path.parameter])
+        continue;
+      const auto &argument = *call.object[path.parameter];
+      if(!substitutable(call.callee, argument))
+        continue;
+      if(const auto p = perf_substitute(path, argument))
+        substituted.paths.insert(*p);
+    }
+    for(const auto parameter : callee->cost.parameters)
+    {
+      if(parameter >= call.value.size())
+        continue;
+      const perf_value_termst &terms = call.value[parameter];
+      substituted.paths.insert(terms.paths.begin(), terms.paths.end());
+      substituted.parameters.insert(
+        terms.parameters.begin(), terms.parameters.end());
+    }
+    summary.cost.add(substituted);
+    // Fields that the callee increases (a copy: the callee may be the
+    // function itself).
+    const std::map<perf_patht, std::string> grown_fields = callee->grown_fields;
+    for(const auto &grown : grown_fields)
+    {
+      const std::size_t parameter = grown.first.parameter;
+      if(parameter >= call.object.size() || !call.object[parameter])
+        continue;
+      const auto &argument = *call.object[parameter];
+      if(!substitutable(call.callee, argument))
+        continue;
+      if(const auto p = perf_substitute(grown.first, argument))
+        summary.grown_fields.emplace(*p, grown.second);
+    }
+  }
+  if(
+    !summary.cost.paths.empty() &&
+    summary.cost.cost_class == perf_costt::classt::CONSTANT)
+  {
+    summary.cost.cost_class = perf_costt::classt::LINEAR;
+  }
+}
+
+std::optional<perf_accumulatort>
+summarisert::wrapped_accumulator(const perf_body_factst &facts) const
+{
+  // A function that returns the result of reallocating its argument, to a
+  // size given by its arguments.
+  std::optional<perf_accumulatort> result;
+  for(const auto &source : facts.return_sources)
+  {
+    if(source.kind == perf_return_sourcet::kindt::FRESH)
+      continue;
+    if(
+      source.kind != perf_return_sourcet::kindt::CALL ||
+      !source.call.has_value())
+      return {};
+    const perf_accumulatort *callee = perf_library_accumulator(source.callee);
+    if(callee == nullptr)
+    {
+      const auto *s = find_summary(source.callee);
+      if(s == nullptr || !s->accumulator.has_value())
+        return {};
+      callee = &*s->accumulator;
+    }
+    if(
+      callee->kind != perf_accumulationt::REALLOC ||
+      source.argument != callee->target)
+      return {};
+    perf_accumulatort wrapper{
+      perf_accumulationt::REALLOC, source.parameter, {}};
+    const auto &arguments = (*source.call)->call_arguments();
+    for(const auto i : callee->size_arguments)
+    {
+      if(i >= arguments.size())
+        return {};
+      const exprt &size = skip_typecast(arguments[i]);
+      bool found = false;
+      for(const auto &call : facts.calls)
+      {
+        if(call.instruction == *source.call && call.value_parameter[i])
+        {
+          wrapper.size_arguments.push_back(*call.value_parameter[i]);
+          found = true;
+        }
+      }
+      if(!found || size.id() != ID_symbol)
+        return {};
+    }
+    if(
+      result.has_value() && (result->target != wrapper.target ||
+                             result->size_arguments != wrapper.size_arguments))
+    {
+      return {};
+    }
+    result = wrapper;
+  }
+  return result;
+}
+
+void summarisert::returns(
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
   // Functions that return (the start of) the object an argument points to.
   // Library functions do so if they append to or copy into their first
   // argument.
   auto returns_argument =
-    [&summaries](const irep_idt &callee) -> std::optional<std::size_t>
+    [this](const irep_idt &callee) -> std::optional<std::size_t>
   {
     if(
       perf_library_accumulator(callee) != nullptr ||
@@ -478,53 +467,245 @@ summariest perf_compute_summaries(
     {
       return 0;
     }
-    const auto summary = summaries.find(callee);
-    if(summary == summaries.end())
+    const auto *s = find_summary(callee);
+    if(s == nullptr)
       return {};
-    return summary->second.returns_argument;
+    return s->returns_argument;
   };
-  using sourcet = body_factst::return_sourcet;
-  for(bool changed = true; changed;)
+  using sourcet = perf_return_sourcet;
+  std::optional<std::size_t> result;
+  bool valid = true;
+  bool fresh = !facts.return_sources.empty();
+  for(const auto &source : facts.return_sources)
   {
-    changed = false;
-    for(const auto &entry : facts)
+    if(source.kind == sourcet::kindt::FRESH)
+      continue;
+    if(source.kind == sourcet::kindt::CALL_FRESH)
     {
-      std::optional<std::size_t> result;
-      bool valid = true;
-      for(const auto &source : entry.second.return_sources)
+      const auto effects = perf_library_effects(source.callee);
+      const auto *s = find_summary(source.callee);
+      const bool allocator =
+        (effects.has_value() && effects->allocates && !effects->unknown &&
+         effects->written_arguments.empty()) ||
+        (s != nullptr && s->returns_fresh);
+      fresh &= allocator;
+      if(!allocator)
+        valid = false;
+      continue;
+    }
+    fresh = false;
+    std::optional<std::size_t> parameter;
+    if(source.kind == sourcet::kindt::PARAMETER)
+      parameter = source.parameter;
+    else if(
+      source.kind == sourcet::kindt::CALL &&
+      returns_argument(source.callee) == source.argument)
+    {
+      parameter = source.parameter;
+    }
+    if(!parameter.has_value() || (result.has_value() && result != parameter))
+      valid = false;
+    result = parameter;
+  }
+  if(!valid)
+    result.reset();
+  // Only grow from "unknown" to a parameter, to guarantee termination.
+  if(!summary.returns_argument.has_value())
+    summary.returns_argument = result;
+  summary.returns_fresh = fresh;
+  summary.returns_last = facts.returns_last;
+  summary.accumulator = wrapped_accumulator(facts);
+}
+
+bool summarisert::summarise(
+  const irep_idt &function,
+  const perf_body_factst &facts)
+{
+  function_summaryt &summary = summaries[function];
+  bool changed = summary.effects.join(facts.own_effects);
+  for(const auto &call : facts.calls)
+  {
+    if(call.targets.empty())
+      continue;
+    perf_effectst callee;
+    for(const auto &target : call.targets)
+      callee.join(callee_effects(target));
+    perf_effectst effects_of_call;
+    effects_of_call.io = callee.io;
+    effects_of_call.allocates = callee.allocates;
+    effects_of_call.unknown = callee.unknown;
+    effects_of_call.untyped_writes_anywhere = callee.untyped_writes_anywhere;
+    effects_of_call.written_fields = callee.written_fields;
+    effects_of_call.written_globals = callee.written_globals;
+    for(std::size_t i = 0; i < call.argument_writes.size(); ++i)
+    {
+      // (untyped_writes_anywhere is already in effects_of_call)
+      if(
+        callee.unknown || callee.written_arguments.count(i) != 0 ||
+        (callee.written_arguments_from.has_value() &&
+         i >= *callee.written_arguments_from))
       {
-        if(source.kind == sourcet::kindt::FRESH)
-          continue;
-        std::optional<std::size_t> parameter;
-        if(source.kind == sourcet::kindt::PARAMETER)
-          parameter = source.parameter;
-        else if(
-          source.kind == sourcet::kindt::CALL &&
-          returns_argument(source.callee) == source.argument)
-        {
-          parameter = source.parameter;
-        }
-        if(
-          !parameter.has_value() || (result.has_value() && result != parameter))
-        {
-          valid = false;
-          break;
-        }
-        result = parameter;
+        effects_of_call.join(call.argument_writes[i]);
       }
-      if(!valid)
-        result.reset();
-      auto &summary = summaries[entry.first];
-      if(summary.returns_argument != result)
+    }
+    changed |= summary.effects.join(effects_of_call);
+  }
+  traversals(facts, summary);
+  accumulations(facts, summary);
+  cost(facts, summary);
+  returns(facts, summary);
+  return changed;
+}
+
+/// \return the strongly connected components of the call graph \p callees,
+///   callees before callers (Tarjan's algorithm, iteratively)
+static std::vector<std::vector<irep_idt>>
+components(const std::map<irep_idt, std::set<irep_idt>> &callees)
+{
+  std::vector<std::vector<irep_idt>> result;
+  std::map<irep_idt, std::size_t> index;
+  std::map<irep_idt, std::size_t> low;
+  std::set<irep_idt> on_stack;
+  std::vector<irep_idt> stack;
+  std::size_t next = 0;
+  for(const auto &root : callees)
+  {
+    if(index.count(root.first) != 0)
+      continue;
+    // (node, iterator position into its callees)
+    std::vector<std::pair<irep_idt, std::set<irep_idt>::const_iterator>> work;
+    auto visit = [&](const irep_idt &node)
+    {
+      index[node] = low[node] = next++;
+      stack.push_back(node);
+      on_stack.insert(node);
+      work.emplace_back(node, callees.at(node).begin());
+    };
+    visit(root.first);
+    while(!work.empty())
+    {
+      const irep_idt node = work.back().first;
+      auto &it = work.back().second;
+      if(it != callees.at(node).end())
       {
-        // Only grow from "unknown" to a parameter, to guarantee termination.
-        if(!summary.returns_argument.has_value())
+        const irep_idt callee = *it;
+        ++it;
+        if(callees.count(callee) == 0)
+          continue;
+        if(index.count(callee) == 0)
+          visit(callee);
+        else if(on_stack.count(callee) != 0)
+          low[node] = std::min(low[node], index[callee]);
+        continue;
+      }
+      work.pop_back();
+      if(!work.empty())
+      {
+        const irep_idt &parent = work.back().first;
+        low[parent] = std::min(low[parent], low[node]);
+      }
+      if(low[node] == index[node])
+      {
+        std::vector<irep_idt> component;
+        irep_idt member;
+        do
         {
-          summary.returns_argument = result;
-          changed = true;
-        }
+          member = stack.back();
+          stack.pop_back();
+          on_stack.erase(member);
+          component.push_back(member);
+        } while(member != node);
+        result.push_back(std::move(component));
       }
     }
   }
+  return result;
+}
+
+summariest perf_compute_summaries(
+  const goto_functionst &goto_functions,
+  const namespacet &ns,
+  const perf_type_factst &type_facts)
+{
+  summariest summaries;
+
+  // The call graph of the functions to be analysed.
+  std::map<irep_idt, std::set<irep_idt>> callees;
+  for(const auto &entry : goto_functions.function_map)
+  {
+    if(!perf_analysed(entry.second))
+      continue;
+    std::set<irep_idt> &c = callees[entry.first];
+    for(const auto &instruction : entry.second.body.instructions)
+    {
+      if(!instruction.is_function_call())
+        continue;
+      const irep_idt callee = perf_callee_name(instruction.call_function());
+      if(!callee.empty())
+        c.insert(callee);
+    }
+    // (Summaries start empty: no effects, traversals or accumulations.)
+    summaries.emplace(entry.first, function_summaryt{});
+  }
+
+  // Bottom-up: the facts of a body are collected when the summaries of its
+  // callees (outside its component) are known.
+  summarisert summariser{goto_functions, ns, type_facts, summaries};
+  for(const auto &component : components(callees))
+  {
+    bool recursive = component.size() > 1;
+    for(const auto &member : component)
+      recursive |= callees.at(member).count(member) != 0;
+    summariser.component = {component.begin(), component.end()};
+    std::map<irep_idt, perf_body_factst> facts;
+    for(const auto &member : component)
+    {
+      function_contextt context{
+        member,
+        goto_functions.function_map.at(member),
+        ns,
+        summaries,
+        type_facts};
+      facts.emplace(member, perf_body_facts(context));
+    }
+    const std::size_t rounds = recursive ? 4 : 1;
+    bool changed = true;
+    for(std::size_t round = 0; round < rounds && changed; ++round)
+    {
+      changed = false;
+      for(const auto &member : component)
+        changed |= summariser.summarise(member, facts.at(member));
+    }
+    if(recursive && changed)
+    {
+      // Not converged: give up on the effects of the component.
+      for(const auto &member : component)
+        summaries[member].effects.unknown = true;
+    }
+  }
+
+  // libxml2 and libxslt define their functions as `name__internal_alias`
+  // and export `name` as an alias, which has no body in the goto program.
+  const std::string suffix{internal_alias_suffix};
+  std::vector<std::pair<irep_idt, function_summaryt>> aliases;
+  for(const auto &entry : summaries)
+  {
+    const std::string &name = id2string(entry.first);
+    if(
+      name.size() > suffix.size() &&
+      name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
+    {
+      const irep_idt alias = name.substr(0, name.size() - suffix.size());
+      const auto function = goto_functions.function_map.find(alias);
+      if(
+        summaries.count(alias) == 0 &&
+        (function == goto_functions.function_map.end() ||
+         !function->second.body_available()))
+      {
+        aliases.emplace_back(alias, entry.second);
+      }
+    }
+  }
+  summaries.insert(aliases.begin(), aliases.end());
   return summaries;
 }

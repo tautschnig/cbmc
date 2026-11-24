@@ -13,9 +13,11 @@ Author: Michael Tautschnig
 /// function, without the CPROVER library (so that calls to C library
 /// functions stay calls) and before return values are removed. It has three
 /// parts:
-/// 1. Function summaries (perf_summary.h): for every function with a body,
-///    its effects on the caller's memory and whether it is a traversal.
-///    Library functions are described by the tables in perf_library.cpp.
+/// 1. Function summaries (perf_summary.h), bottom-up over the call graph,
+///    from the facts about each body (perf_body_facts.h): effects on the
+///    caller's memory, traversals, accumulations and cost, in terms of the
+///    access paths of the parameters (perf_path.h). Library functions are
+///    described by the tables in perf_library.cpp.
 /// 2. Loop footprints (perf_detector.h): for each natural loop, the
 ///    variables and memory it writes and the calls it makes.
 /// 3. Detectors for F1, F2 and F4 (perf_detect_f1.cpp, perf_detect_f2.cpp,
@@ -94,6 +96,27 @@ static std::set<irep_idt> modified_globals(const goto_modelt &goto_model)
   return result;
 }
 
+/// Collect the field facts of \p goto_model into \p type_facts: the
+/// members whose address is taken and the struct types cast to each other.
+static void
+collect_type_facts(const goto_modelt &goto_model, perf_type_factst &type_facts)
+{
+  const namespacet ns{goto_model.symbol_table};
+  for(const auto &entry : goto_model.goto_functions.function_map)
+  {
+    for(const auto &instruction : entry.second.body.instructions)
+    {
+      for(const auto &e : perf_read_expressions(instruction))
+        type_facts.collect(e, ns);
+    }
+  }
+  for(const auto &entry : goto_model.symbol_table.symbols)
+  {
+    if(!entry.second.is_type && entry.second.type.id() != ID_code)
+      type_facts.collect(entry.second.value, ns);
+  }
+}
+
 int perf_findings(
   const goto_modelt &goto_model,
   const optionst &options,
@@ -103,8 +126,11 @@ int perf_findings(
   const namespacet ns{goto_model.symbol_table};
   const auto start = std::chrono::steady_clock::now();
 
+  perf_type_factst type_facts;
+  collect_type_facts(goto_model, type_facts);
+
   const summariest summaries =
-    perf_compute_summaries(goto_model.goto_functions, ns);
+    perf_compute_summaries(goto_model.goto_functions, ns, type_facts);
   const std::set<irep_idt> globals = modified_globals(goto_model);
 
   std::vector<perf_findingt> findings;
@@ -124,7 +150,8 @@ int perf_findings(
     }
     ++statistics.functions;
     const auto function_start = std::chrono::steady_clock::now();
-    function_contextt context{entry.first, entry.second, ns, summaries};
+    function_contextt context{
+      entry.first, entry.second, ns, summaries, type_facts};
     context.modified_globals = &globals;
     perf_detectort detector{
       goto_model, context, options, message_handler, findings, dropped};

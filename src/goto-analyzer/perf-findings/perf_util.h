@@ -69,4 +69,9 @@ bool perf_kills(
   const goto_programt::instructiont &instruction,
   const irep_idt &identifier);
 
+/// \param expr: an expression
+/// \return true if \p expr multiplies a variable by a small constant factor
+///   (not an element size) or shifts it left, as capacity doubling does
+bool perf_scales_variable(const exprt &expr);
+
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_UTIL_H

@@ -15,6 +15,8 @@ Author: Michael Tautschnig
 
 #include <util/irep.h>
 
+#include "perf_path.h"
+
 #include <cstddef>
 #include <optional>
 #include <set>
@@ -32,6 +34,21 @@ struct perf_traversed_argumentt
   std::optional<std::size_t> length;
   /// True if this argument is walked as a linked list.
   bool list = false;
+  /// For function summaries: the steps from the object the argument points
+  /// to, to the object traversed (empty: that object itself). For example,
+  /// a list walk from `p0->state.httphdrs.head` has the steps
+  /// `.state.httphdrs.head->*`.
+  std::vector<perf_path_stept> path;
+  /// For list walks found in function bodies: the link member (`next`).
+  perf_fieldt link;
+  /// For function summaries: the members the traversal reads (including
+  /// those on the path). The traversal's result can only change if one of
+  /// them, or (if reads_untyped) memory accessed through a pointer to a
+  /// non-struct type, is written.
+  std::set<perf_fieldt> read_fields;
+  /// True if the traversal reads memory through pointers to types other
+  /// than structs (string bytes, arrays of scalars).
+  bool reads_untyped = true;
 };
 
 /// How a function traverses its arguments.
@@ -59,23 +76,52 @@ struct perf_effectst
   /// The function may write anything: memory reachable from its arguments,
   /// global variables, or objects whose address escaped.
   bool unknown = false;
+  /// The function may write memory through pointers to types other than
+  /// structs (bytes, scalars, pointers) that may point anywhere, e.g. into
+  /// a block it loaded from a parameter's object. Its writes to members of
+  /// struct types are all in written_fields (unless `unknown`), so these
+  /// writes can only modify members whose address is taken.
+  bool untyped_writes_anywhere = false;
   /// Indices of pointer arguments through which the function may write.
   std::set<std::size_t> written_arguments;
   /// If set, the function may write through all pointer arguments from this
   /// index on (e.g. the variadic arguments of sscanf).
   std::optional<std::size_t> written_arguments_from;
+  /// Members of struct and union types that the function may write, through
+  /// any pointer (field-based). A write to a member whose address is not
+  /// taken anywhere is recorded only here, even if the pointer it is written
+  /// through may point anywhere (see perf_path.h).
+  std::set<perf_fieldt> written_fields;
+  /// Global variables that the function may assign by name (other than
+  /// members recorded in written_fields).
+  std::set<irep_idt> written_globals;
+
+  /// Functions that write more members than this are taken to write any
+  /// member (written_fields is then perf_fieldt::any()).
+  static const std::size_t max_written_fields = 400;
 
   /// True if the call has no effect visible to the caller.
   bool is_pure() const
   {
-    return !io && !allocates && !unknown && written_arguments.empty() &&
-           !written_arguments_from.has_value();
+    return !io && !allocates && !unknown && !untyped_writes_anywhere &&
+           written_arguments.empty() && !written_arguments_from.has_value() &&
+           written_fields.empty() && written_globals.empty();
+  }
+
+  /// True if the call writes no memory of the caller (it may perform
+  /// input/output and allocate or release memory).
+  bool writes_nothing() const
+  {
+    return !unknown && !untyped_writes_anywhere && written_arguments.empty() &&
+           !written_arguments_from.has_value() && written_fields.empty() &&
+           written_globals.empty();
   }
 
   /// True if the call may write through argument \p index.
   bool writes_argument(std::size_t index) const
   {
-    return unknown || written_arguments.count(index) != 0 ||
+    return unknown || untyped_writes_anywhere ||
+           written_arguments.count(index) != 0 ||
            (written_arguments_from.has_value() &&
             index >= *written_arguments_from);
   }
@@ -107,6 +153,10 @@ struct perf_accumulatort
   std::size_t target;
   /// For REALLOC: the size arguments (their product is the new size).
   std::vector<std::size_t> size_arguments;
+  /// For STRING_APPEND: true if the function appends in place and returns
+  /// its target (strcat), false if it may return a new block that the caller
+  /// must store (xmlStrcat).
+  bool in_place = false;
 };
 
 /// Information about the formatted-output functions that write a string
@@ -128,6 +178,12 @@ std::optional<perf_effectst> perf_library_effects(const irep_idt &name);
 
 /// \return the accumulation summary of library function \p name, or nullptr
 const perf_accumulatort *perf_library_accumulator(const irep_idt &name);
+
+/// \return the index of the argument of library function \p name whose
+///   value its cost is linear in (the length of memcpy, memmove, memset,
+///   ...), or an empty optional
+std::optional<std::size_t>
+perf_library_linear_cost_argument(const irep_idt &name);
 
 /// \return the formatted-output summary of library function \p name, or
 ///   nullptr

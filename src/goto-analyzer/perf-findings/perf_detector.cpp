@@ -108,7 +108,7 @@ void perf_detectort::compute_escaped()
     if(t->is_function_call())
     {
       const irep_idt callee = perf_callee_name(t->call_function());
-      const perf_effectst effects = context.call_effects(callee);
+      const perf_effectst effects = context.call_effects(t);
       const auto &arguments = t->call_arguments();
       const bool accumulating = perf_library_accumulator(callee) != nullptr;
       for(std::size_t i = 0; i < arguments.size(); ++i)
@@ -166,6 +166,190 @@ void perf_detectort::compute_escaped()
   }
 }
 
+/// \return the struct members of the object that \p pointer points to, if
+///   it points to a struct; empty for other objects
+static std::set<perf_fieldt>
+object_fields(const exprt &pointer, const namespacet &ns)
+{
+  const exprt &p = skip_typecast(pointer);
+  if(p.type().id() != ID_pointer)
+    return {};
+  return perf_whole_object_fields(to_pointer_type(p.type()).base_type(), ns);
+}
+
+bool perf_detectort::passes_object(
+  goto_programt::const_targett t,
+  const exprt &pointer) const
+{
+  // A pointer whose target is not known (loaded from memory, or returned by
+  // a call) may alias anything: passing it, or passing anything while the
+  // object's pointer is one, only makes the object reachable, like a global
+  // would.
+  const bool unknown = context.targets(t, pointer).unknown;
+  for(const auto &argument : t->call_arguments())
+  {
+    if(argument.type().id() != ID_pointer)
+      continue;
+    if(skip_typecast(argument) == skip_typecast(pointer))
+      return true;
+    if(
+      !unknown && context.local_may_alias.aliases(t, argument, pointer) &&
+      !context.targets(t, argument).unknown)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool perf_detectort::private_locals_only(
+  goto_programt::const_targett t,
+  const exprt &pointer) const
+{
+  const pointer_targetst target = context.targets(t, pointer);
+  if(
+    target.unknown || target.foreign || target.heap ||
+    !target.parameters.empty() || target.objects.empty())
+  {
+    return false;
+  }
+  for(const auto &object : target.objects)
+  {
+    if(context.is_global(object) || escaped.count(object) != 0)
+      return false;
+  }
+  return true;
+}
+
+bool perf_detectort::write_may_modify(
+  goto_programt::const_targett t,
+  const exprt &pointer,
+  const pointer_targetst &target,
+  const std::set<perf_fieldt> &fields,
+  bool &entry_alias_only) const
+{
+  entry_alias_only = false;
+  const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
+  const exprt &root = perf_lhs_root(lhs);
+  if(const auto field = context.typed_member(lhs))
+  {
+    // A member whose address is not taken can only modify an object of a
+    // struct type with that member.
+    bool overlaps = false;
+    for(const auto &f : fields)
+      overlaps |= context.type_facts.overlaps(*field, f);
+    if(!overlaps)
+      return false;
+  }
+  if(root.id() == ID_symbol)
+  {
+    const irep_idt &identifier = to_symbol_expr(root).identifier();
+    if(target.objects.count(identifier) != 0)
+      return true;
+    if(context.is_global(identifier))
+      return target.unknown || target.foreign;
+    return context.is_dirty(identifier) && target.unknown;
+  }
+  if(root.id() != ID_dereference)
+    return true;
+  const exprt &written = to_dereference_expr(root).pointer();
+  if(!context.may_alias(t, written, pointer))
+    return false;
+  entry_alias_only = !context.local_may_alias.aliases(t, written, pointer) &&
+                     !context.targets(t, written).unknown && !target.unknown;
+  return true;
+}
+
+void perf_detectort::call_interference(
+  goto_programt::const_targett t,
+  const exprt &pointer,
+  const pointer_targetst &target,
+  const std::set<perf_fieldt> &fields,
+  interferencet &result) const
+{
+  const irep_idt callee = perf_callee_name(t->call_function());
+  const perf_effectst effects = context.call_effects(t);
+  const std::string callee_text =
+    callee.empty() ? "a function pointer" : "`" + id2string(callee) + "`";
+  const std::string text = "`" + context.to_string(pointer) + "`";
+  // Untyped writes to unknown memory may modify an object of a type other
+  // than a struct, or a member whose address is taken.
+  bool untyped_target = fields.empty();
+  for(const auto &field : fields)
+    untyped_target |= context.type_facts.is_address_taken(field);
+  if(effects.unknown || (effects.untyped_writes_anywhere && untyped_target))
+  {
+    bool reachable = target.unknown || target.foreign || target.heap;
+    for(const auto &object : target.objects)
+      reachable |= context.is_global(object) || escaped.count(object) != 0;
+    // A callee that is passed a pointer that may point to the object is not
+    // assumed to leave it alone; only indirect reachability (through
+    // globals or escaped pointers) is.
+    const bool passed = passes_object(t, pointer);
+    if(!reachable && !passed)
+      return;
+    if(result.ignore_unknown_calls && !passed)
+    {
+      result.assumed_callees.insert(
+        callee.empty() ? "<function pointer>" : id2string(callee));
+    }
+    else
+    {
+      result.add(
+        "call to " + callee_text + perf_line_of(*t) +
+          (effects.unknown ? " with unknown effects"
+                           : " with writes through unknown pointers") +
+          " may modify the object " + text + " points to",
+        false);
+    }
+    return;
+  }
+  for(const auto &written : effects.written_fields)
+  {
+    for(const auto &field : fields)
+    {
+      if(context.type_facts.overlaps(written, field))
+      {
+        result.add(
+          callee_text + perf_line_of(*t) + " writes `" + written.to_string() +
+            "`, a member of the object " + text + " points to",
+          false);
+        return;
+      }
+    }
+  }
+  bool global_target = target.unknown || target.foreign;
+  for(const auto &object : target.objects)
+    global_target |= effects.written_globals.count(object) != 0;
+  if(global_target && !effects.written_globals.empty())
+  {
+    result.add(
+      callee_text + perf_line_of(*t) +
+        " writes global variables, which may include the object " + text +
+        " points to",
+      false);
+    return;
+  }
+  const auto &arguments = t->call_arguments();
+  for(std::size_t i = 0; i < arguments.size(); ++i)
+  {
+    const bool writes = effects.written_arguments.count(i) != 0 ||
+                        (effects.written_arguments_from.has_value() &&
+                         i >= *effects.written_arguments_from);
+    if(
+      writes && arguments[i].type().id() == ID_pointer &&
+      context.may_alias(t, arguments[i], pointer) &&
+      !private_locals_only(t, arguments[i]))
+    {
+      result.add(
+        callee_text + perf_line_of(*t) + " writes through argument " +
+          std::to_string(i + 1) + ", which may point to the object " + text +
+          " points to",
+        false);
+    }
+  }
+}
+
 void perf_detectort::object_interference(
   const loop_contextt &loop,
   goto_programt::const_targett at,
@@ -176,102 +360,134 @@ void perf_detectort::object_interference(
   const pointer_targetst target = context.targets(at, pointer);
   const std::optional<irep_idt> base = perf_pointer_base(pointer);
   const std::string text = "`" + context.to_string(pointer) + "`";
+  const std::set<perf_fieldt> fields = object_fields(pointer, context.ns);
+
+  for(const auto &t : loop.memory_writes)
+  {
+    if(t == skip)
+      continue;
+    bool entry_alias_only = false;
+    if(!write_may_modify(t, pointer, target, fields, entry_alias_only))
+      continue;
+    const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
+    const exprt &root = perf_lhs_root(lhs);
+    bool direct = false;
+    if(root.id() == ID_symbol)
+    {
+      direct = base.has_value() && *base == to_symbol_expr(root).identifier() &&
+               t->is_assign();
+    }
+    else if(root.id() == ID_dereference)
+    {
+      direct = t->is_assign() && base.has_value() &&
+               perf_pointer_base(to_dereference_expr(root).pointer()) == base;
+    }
+    result.add(
+      "`" + context.to_string(lhs) + "`" + perf_line_of(*t) +
+        " may modify the object " + text + " points to" +
+        (entry_alias_only ? " (if both pointed to the same object on entry)"
+                          : ""),
+      direct);
+  }
+
+  for(const auto &t : loop.calls)
+  {
+    if(t != skip)
+      call_interference(t, pointer, target, fields, result);
+  }
+}
+
+void perf_detectort::field_interference(
+  const loop_contextt &loop,
+  const std::set<perf_fieldt> &fields,
+  const exprt *pointer,
+  goto_programt::const_targett skip,
+  const std::set<irep_idt> &skip_callees,
+  interferencet &result) const
+{
+  bool address_taken = false;
+  for(const auto &field : fields)
+    address_taken |= context.type_facts.is_address_taken(field);
+  auto overlapping =
+    [&](const perf_fieldt &written) -> std::optional<perf_fieldt>
+  {
+    for(const auto &field : fields)
+    {
+      if(context.type_facts.overlaps(written, field))
+        return field;
+    }
+    return {};
+  };
 
   for(const auto &t : loop.memory_writes)
   {
     if(t == skip)
       continue;
     const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
-    const exprt &root = perf_lhs_root(lhs);
-    bool may_write = false;
-    bool direct = false;
-    bool entry_alias_only = false;
-    if(root.id() == ID_symbol)
-    {
-      const irep_idt &identifier = to_symbol_expr(root).identifier();
-      if(target.objects.count(identifier) != 0)
-        may_write = true;
-      else if(context.is_global(identifier))
-        may_write = target.unknown || target.foreign;
-      else if(context.is_dirty(identifier))
-        may_write = target.unknown;
-      direct = base.has_value() && *base == identifier && t->is_assign();
-    }
-    else if(root.id() == ID_dereference)
-    {
-      const exprt &written = to_dereference_expr(root).pointer();
-      may_write = context.may_alias(t, written, pointer);
-      entry_alias_only =
-        may_write && !context.local_may_alias.aliases(t, written, pointer) &&
-        !context.targets(t, written).unknown && !target.unknown;
-      direct = t->is_assign() && base.has_value() &&
-               perf_pointer_base(written) == base;
-    }
+    std::set<perf_fieldt> written;
+    bool untyped = false;
+    if(const auto field = context.typed_member(lhs))
+      written.insert(*field);
     else
-      may_write = true;
-
-    if(may_write)
+    {
+      written = perf_whole_object_fields(lhs.type(), context.ns);
+      const exprt &root = perf_lhs_root(lhs);
+      untyped = root.id() == ID_dereference &&
+                !private_locals_only(t, to_dereference_expr(root).pointer());
+    }
+    for(const auto &w : written)
+    {
+      if(const auto field = overlapping(w))
+      {
+        result.add(
+          "`" + context.to_string(lhs) + "`" + perf_line_of(*t) + " writes `" +
+            field->to_string() + "`",
+          false);
+        return;
+      }
+    }
+    if(untyped && address_taken)
     {
       result.add(
         "`" + context.to_string(lhs) + "`" + perf_line_of(*t) +
-          " may modify the object " + text + " points to" +
-          (entry_alias_only ? " (if both pointed to the same object on entry)"
-                            : ""),
-        direct);
+          " may write a member whose address is taken",
+        false);
+      return;
     }
   }
 
   for(const auto &t : loop.calls)
   {
-    if(t == skip)
-      continue;
     const irep_idt callee = perf_callee_name(t->call_function());
-    const perf_effectst effects = context.call_effects(callee);
+    if(t == skip || skip_callees.count(callee) != 0)
+      continue;
+    const perf_effectst effects = context.call_effects(t);
     const std::string callee_text =
       callee.empty() ? "a function pointer" : "`" + id2string(callee) + "`";
-    if(effects.unknown)
+    if(effects.unknown || (effects.untyped_writes_anywhere && address_taken))
     {
-      bool reachable = target.unknown || target.foreign || target.heap;
-      for(const auto &object : target.objects)
-        reachable |= context.is_global(object) || escaped.count(object) != 0;
-      // A callee that is passed a pointer that may point to the object is not
-      // assumed to leave it alone; only indirect reachability (through
-      // globals or escaped pointers) is.
-      bool passed = false;
-      for(const auto &argument : t->call_arguments())
-      {
-        if(argument.type().id() == ID_pointer)
-          passed |= context.local_may_alias.aliases(t, argument, pointer);
-      }
-      if(!reachable && !passed)
-        continue;
+      const bool passed = pointer != nullptr && passes_object(t, *pointer);
       if(result.ignore_unknown_calls && !passed)
       {
         result.assumed_callees.insert(
           callee.empty() ? "<function pointer>" : id2string(callee));
+        continue;
       }
-      else
-      {
-        result.add(
-          "call to " + callee_text + perf_line_of(*t) +
-            " with unknown effects may modify the object " + text +
-            " points to",
-          false);
-      }
-      continue;
+      result.add(
+        "call to " + callee_text + perf_line_of(*t) +
+          " with unknown effects may write the members involved",
+        false);
+      return;
     }
-    const auto &arguments = t->call_arguments();
-    for(std::size_t i = 0; i < arguments.size(); ++i)
+    for(const auto &w : effects.written_fields)
     {
-      if(
-        effects.writes_argument(i) && arguments[i].type().id() == ID_pointer &&
-        context.may_alias(t, arguments[i], pointer))
+      if(const auto field = overlapping(w))
       {
         result.add(
-          callee_text + perf_line_of(*t) + " writes through argument " +
-            std::to_string(i + 1) + ", which may point to the object " + text +
-            " points to",
+          callee_text + perf_line_of(*t) + " writes `" + field->to_string() +
+            "`",
           false);
+        return;
       }
     }
   }
@@ -389,6 +605,32 @@ bool perf_detectort::value_invariant(
   {
     result.add("non-deterministic value", false);
     return false;
+  }
+  if(expr.id() == ID_member)
+  {
+    // `p->a.b`, where member b's address is not taken: only writes of that
+    // member can change the value.
+    const exprt *object = &to_member_expr(expr).struct_op();
+    while(object->id() == ID_member)
+      object = &to_member_expr(*object).struct_op();
+    const auto field = context.typed_member(expr);
+    if(field.has_value() && object->id() == ID_dereference)
+    {
+      const exprt &pointer = to_dereference_expr(*object).pointer();
+      if(!value_invariant(loop, at, pointer, skip, result))
+        return false;
+      interferencet local;
+      local.ignore_unknown_calls = result.ignore_unknown_calls;
+      field_interference(loop, {*field}, &pointer, skip, {}, local);
+      result.assumed_callees.insert(
+        local.assumed_callees.begin(), local.assumed_callees.end());
+      if(local.found)
+      {
+        result.add(local.reason, local.direct_writes_only);
+        return false;
+      }
+      return true;
+    }
   }
   for(const auto &op : expr.operands())
   {
@@ -648,7 +890,7 @@ bool perf_detectort::compiler_may_hoist(const loop_contextt &loop) const
     return false;
   for(const auto &t : loop.calls)
   {
-    if(!context.call_effects(perf_callee_name(t->call_function())).is_pure())
+    if(!context.call_effects(t).is_pure())
       return false;
   }
   return true;
@@ -706,7 +948,7 @@ bool perf_detectort::assigned_only_from(
       skip_typecast(t->call_arguments().front()) == var)
     {
       const irep_idt name = perf_callee_name(t->call_function());
-      const perf_effectst effects = context.call_effects(name);
+      const perf_effectst effects = context.call_effects(t);
       if(
         perf_library_accumulator(name) != nullptr ||
         (effects.allocates && !effects.unknown && effects.writes_argument(0)))

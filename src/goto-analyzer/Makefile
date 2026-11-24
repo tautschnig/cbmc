@@ -10,6 +10,7 @@ SRC = goto_analyzer_languages.cpp \
       static_verifier.cpp \
       build_analyzer.cpp \
       perf-findings/perf_bmc_check.cpp \
+      perf-findings/perf_body_facts.cpp \
       perf-findings/perf_detect_f1.cpp \
       perf-findings/perf_detect_f2.cpp \
       perf-findings/perf_detect_f4.cpp \

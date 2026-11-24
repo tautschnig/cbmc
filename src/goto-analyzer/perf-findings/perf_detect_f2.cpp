@@ -89,7 +89,10 @@ void perf_detectort::detect_f2(
 
   for(const auto &traversed : traversal->arguments)
   {
-    if(traversed.pointer >= arguments.size())
+    // A traversal of an object reached through members of the argument's
+    // object (a list in a field) cannot be checked against the argument's
+    // object.
+    if(traversed.pointer >= arguments.size() || !traversed.path.empty())
       continue;
     const exprt &pointer = arguments[traversed.pointer];
     std::optional<exprt> length;
@@ -176,8 +179,7 @@ void perf_detectort::detect_f2(
     {
       if(t == call)
         continue;
-      const perf_effectst effects =
-        context.call_effects(perf_callee_name(t->call_function()));
+      const perf_effectst effects = context.call_effects(t);
       eligible &= !effects.unknown && effects.written_arguments.empty() &&
                   !effects.written_arguments_from.has_value();
     }
@@ -237,16 +239,19 @@ void perf_detectort::detect_f2(
   record.size_expression =
     "per iteration: O(size of the object `" + context.to_string(pointer) +
     "` points to); iterations: " + iterations(loop, call, record.operation);
-  record.compiler_may_hoist = all_invariant && compiler_may_hoist(loop);
+  // The callee may write memory other than what it traverses (a cache of
+  // its result, say): then the call cannot simply be hoisted.
+  const bool pure = context.call_effects(call).is_pure();
+  record.compiler_may_hoist = all_invariant && pure && compiler_may_hoist(loop);
   if(traversal->list)
   {
-    record.fix = all_invariant
+    record.fix = all_invariant && pure
                    ? "compute `" + record.operation + "` once before the loop"
                    : "keep the list in a structure with "
                      "constant-time access, or cache what the "
                      "loop looks up";
   }
-  else if(all_assumed_invariant)
+  else if(all_assumed_invariant && pure)
   {
     record.fix = "hoist `" + record.operation +
                  "` out of the loop: its result does not change between "

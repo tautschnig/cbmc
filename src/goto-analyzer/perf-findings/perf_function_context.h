@@ -7,14 +7,16 @@ Author: Michael Tautschnig
 \*******************************************************************/
 
 /// \file
-/// Performance findings: per-function alias information and effects of
-/// writes and calls, shared by the summaries and the detectors.
+/// Performance findings: per-function alias information, access paths and
+/// effects of writes and calls, shared by the summaries and the detectors.
 ///
 /// Aliasing: local_may_aliast treats the initial values of distinct pointer
 /// parameters (and global pointers) as distinct objects. To be conservative,
 /// this analysis also considers two pointers may-aliased if both may point
 /// to such "foreign" objects. A write through a pointer that
-/// local_may_aliast cannot resolve may modify anything (as in CARAMEL-C).
+/// local_may_aliast cannot resolve may modify anything (as in CARAMEL-C),
+/// unless it writes a member of a struct type whose address is not taken:
+/// such writes are described by the member (see perf_path.h).
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FUNCTION_CONTEXT_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FUNCTION_CONTEXT_H
@@ -58,21 +60,26 @@ public:
   /// \param goto_function: its body
   /// \param ns: the namespace of the model
   /// \param summaries: the summaries of the functions it may call
+  /// \param type_facts: field facts of the model
   function_contextt(
     const irep_idt &function_id,
     const goto_functiont &goto_function,
     const namespacet &ns,
-    const summariest &summaries);
+    const summariest &summaries,
+    const perf_type_factst &type_facts);
 
   const irep_idt function_id;
   const goto_functiont &goto_function;
   const namespacet &ns;
   const summariest &summaries;
+  const perf_type_factst &type_facts;
   local_may_aliast local_may_alias;
   std::map<irep_idt, std::size_t> parameter_index;
   /// Local pointers assigned the result of a call. local_may_aliast
   /// represents such a value by the variable alone, without any object.
   std::set<irep_idt> opaque_pointers;
+  /// The instructions that assign each symbol as a whole.
+  std::map<irep_idt, std::vector<goto_programt::const_targett>> definitions;
   /// Global variables that some function of the model assigns or takes the
   /// address of; nullptr means all.
   const std::set<irep_idt> *modified_globals = nullptr;
@@ -109,13 +116,29 @@ public:
   ///   from the summary of its body, else unknown
   perf_effectst call_effects(const irep_idt &callee) const;
 
+  /// \param call: a call instruction of the function
+  /// \return the functions \p call may call (its callee); empty if not
+  ///   known
+  std::vector<irep_idt> call_targets(goto_programt::const_targett call) const;
+
+  /// \param call: a call instruction of the function
+  /// \return the effects of \p call: those of its callee, if known, else
+  ///   unknown
+  perf_effectst call_effects(goto_programt::const_targett call) const;
+
   /// \param callee: the called function
   /// \return the traversal summary of \p callee if it is a read-only
   ///   traversal, or nullptr
   const perf_traversalt *call_traversal(const irep_idt &callee) const;
 
   /// \param callee: the called function
-  /// \return the summary of \p callee's body, or nullptr
+  /// \return what \p callee accumulates: from the library tables, or if it
+  ///   is a wrapper of such a function; nullptr otherwise
+  const perf_accumulatort *call_accumulator(const irep_idt &callee) const;
+
+  /// \param callee: the called function
+  /// \return the summary of \p callee's body (computed, or from a summary
+  ///   file), or nullptr
   const function_summaryt *body_summary(const irep_idt &callee) const
   {
     const auto summary = summaries.find(callee);
@@ -139,8 +162,8 @@ public:
 
   /// \param t: an instruction of the function
   /// \param pointer: a pointer-typed expression
-  /// \return the effect of a write through \p pointer, in terms of the
-  ///   caller
+  /// \return the effect of an untyped write through \p pointer (one that
+  ///   may write any byte of the object), in terms of the caller
   perf_effectst
   write_effect(goto_programt::const_targett t, const exprt &pointer) const;
 
@@ -149,6 +172,64 @@ public:
   /// \return the effect of assigning to \p lhs, in terms of the caller
   perf_effectst
   lhs_effect(goto_programt::const_targett t, const exprt &lhs) const;
+
+  /// \param lhs: an lvalue
+  /// \return the member that \p lhs writes, if it writes one member of a
+  ///   struct type whose address is not taken (only such writes can be
+  ///   described by the member alone)
+  std::optional<perf_fieldt> typed_member(const exprt &lhs) const;
+
+  /// \param pointer: a pointer-typed expression of the function
+  /// \param locals: allow paths rooted at local variables (as the objects
+  ///   they point to, or the variables themselves)
+  /// \param at: if given, the instruction where \p pointer is evaluated
+  /// \return the path of the object \p pointer points to, if it can be
+  ///   named: parameters must not be assigned in the function (or, if \p at
+  ///   is given, before \p at), and local variables are looked through if
+  ///   they have a single definition
+  std::optional<perf_patht> value_path(
+    const exprt &pointer,
+    bool locals = false,
+    std::optional<goto_programt::const_targett> at = {}) const;
+
+  /// \param lvalue: an lvalue of the function
+  /// \param locals: as for value_path
+  /// \return the path of \p lvalue, if it can be named
+  std::optional<perf_patht>
+  lvalue_path(const exprt &lvalue, bool locals = false) const;
+
+  /// \param identifier: a local variable
+  /// \return its single definition, if it has exactly one and it is an
+  ///   assignment (not a call) and its address is not taken
+  std::optional<goto_programt::const_targett>
+  single_definition(const irep_idt &identifier) const;
+
+private:
+  /// Add to \p result what local \p identifier, which is assigned the
+  /// results of calls, may point to: fresh memory for allocators, the block
+  /// reallocated for realloc-like functions, else anything.
+  void call_result_targets(const irep_idt &identifier, pointer_targetst &result)
+    const;
+  /// The locals call_result_targets is resolving (to stop at cycles).
+  mutable std::set<irep_idt> resolving;
+
+  std::optional<perf_patht> value_path(
+    const exprt &pointer,
+    bool locals,
+    std::optional<goto_programt::const_targett> at,
+    std::size_t depth) const;
+  /// \return true if no assignment to \p identifier reaches \p at
+  bool unassigned_before(
+    const irep_idt &identifier,
+    goto_programt::const_targett at) const;
+  /// For unassigned_before: the location numbers of the instructions that
+  /// an assignment to each symbol reaches.
+  mutable std::map<irep_idt, std::set<unsigned>> reached_by_assignment;
+  std::optional<perf_patht> lvalue_path(
+    const exprt &lvalue,
+    bool locals,
+    std::optional<goto_programt::const_targett> at,
+    std::size_t depth) const;
 };
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FUNCTION_CONTEXT_H

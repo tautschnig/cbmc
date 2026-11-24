@@ -39,8 +39,22 @@ bool perf_effectst::join(const perf_effectst &other)
   set(io, other.io);
   set(allocates, other.allocates);
   set(unknown, other.unknown);
+  set(untyped_writes_anywhere, other.untyped_writes_anywhere);
   for(const auto index : other.written_arguments)
     changed |= written_arguments.insert(index).second;
+  if(written_fields.count(perf_fieldt::any()) == 0)
+  {
+    for(const auto &field : other.written_fields)
+      changed |= written_fields.insert(field).second;
+    if(
+      written_fields.size() > max_written_fields ||
+      written_fields.count(perf_fieldt::any()) != 0)
+    {
+      written_fields = {perf_fieldt::any()};
+    }
+  }
+  for(const auto &global : other.written_globals)
+    changed |= written_globals.insert(global).second;
   if(
     other.written_arguments_from.has_value() &&
     (!written_arguments_from.has_value() ||
@@ -392,17 +406,17 @@ const perf_accumulatort *perf_library_accumulator(const irep_idt &name)
   using kindt = perf_accumulationt;
   // clang-format off
   static const std::map<irep_idt, perf_accumulatort> map = {
-    {"strcat", {kindt::STRING_APPEND, 0, {}}},
-    {"strncat", {kindt::STRING_APPEND, 0, {}}},
-    {"strlcat", {kindt::STRING_APPEND, 0, {}}},
-    {"wcscat", {kindt::STRING_APPEND, 0, {}}},
-    {"wcsncat", {kindt::STRING_APPEND, 0, {}}},
-    {"__builtin_strcat", {kindt::STRING_APPEND, 0, {}}},
-    {"__builtin_strncat", {kindt::STRING_APPEND, 0, {}}},
-    {"__builtin___strcat_chk", {kindt::STRING_APPEND, 0, {}}},
-    {"__builtin___strncat_chk", {kindt::STRING_APPEND, 0, {}}},
-    {"__strcat_chk", {kindt::STRING_APPEND, 0, {}}},
-    {"__strncat_chk", {kindt::STRING_APPEND, 0, {}}},
+    {"strcat", {kindt::STRING_APPEND, 0, {}, true}},
+    {"strncat", {kindt::STRING_APPEND, 0, {}, true}},
+    {"strlcat", {kindt::STRING_APPEND, 0, {}, true}},
+    {"wcscat", {kindt::STRING_APPEND, 0, {}, true}},
+    {"wcsncat", {kindt::STRING_APPEND, 0, {}, true}},
+    {"__builtin_strcat", {kindt::STRING_APPEND, 0, {}, true}},
+    {"__builtin_strncat", {kindt::STRING_APPEND, 0, {}, true}},
+    {"__builtin___strcat_chk", {kindt::STRING_APPEND, 0, {}, true}},
+    {"__builtin___strncat_chk", {kindt::STRING_APPEND, 0, {}, true}},
+    {"__strcat_chk", {kindt::STRING_APPEND, 0, {}, true}},
+    {"__strncat_chk", {kindt::STRING_APPEND, 0, {}, true}},
     {"xmlStrcat", {kindt::STRING_APPEND, 0, {}}},
     {"xmlStrncat", {kindt::STRING_APPEND, 0, {}}},
     {"g_strconcat", {kindt::STRING_CONCAT_NEW, 0, {}}},
@@ -433,6 +447,29 @@ const perf_accumulatort *perf_library_accumulator(const irep_idt &name)
   // clang-format on
   const auto entry = map.find(canonical(name));
   return entry == map.end() ? nullptr : &entry->second;
+}
+
+std::optional<std::size_t>
+perf_library_linear_cost_argument(const irep_idt &name)
+{
+  // clang-format off
+  static const std::map<irep_idt, std::size_t> map = {
+    {"memcpy", 2}, {"memmove", 2}, {"memset", 2}, {"memcmp", 2},
+    {"bcopy", 2}, {"bzero", 1}, {"explicit_bzero", 1}, {"mempcpy", 2},
+    {"strncpy", 2}, {"strndup", 1}, {"stpncpy", 2},
+    {"__builtin_memcpy", 2}, {"__builtin_memmove", 2},
+    {"__builtin_memset", 2}, {"__builtin_memcmp", 2},
+    {"__builtin___memcpy_chk", 2}, {"__builtin___memmove_chk", 2},
+    {"__builtin___memset_chk", 2}, {"__builtin___mempcpy_chk", 2},
+    {"__memcpy_chk", 2}, {"__memmove_chk", 2}, {"__memset_chk", 2},
+    {"__builtin___strncpy_chk", 2}, {"wmemcpy", 2}, {"wmemmove", 2},
+    {"wmemset", 2},
+  };
+  // clang-format on
+  const auto entry = map.find(name);
+  if(entry == map.end())
+    return {};
+  return entry->second;
 }
 
 const perf_formattert *perf_library_formatter(const irep_idt &name)

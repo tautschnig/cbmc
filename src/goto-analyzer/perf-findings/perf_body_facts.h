@@ -1,0 +1,129 @@
+/*******************************************************************\
+
+Module: Performance findings: facts about function bodies
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: the facts about one function body that its
+/// summary is computed from (perf_summary.cpp): its own writes, loops,
+/// accumulating calls and return values, and its calls with their arguments
+/// as access paths.
+
+#ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_BODY_FACTS_H
+#define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_BODY_FACTS_H
+
+#include <goto-programs/goto_program.h>
+
+#include "perf_summary.h"
+
+#include <map>
+#include <optional>
+#include <set>
+#include <vector>
+
+class function_contextt;
+
+/// The integer parameters and the fields reachable from parameters that an
+/// integer expression depends on.
+struct perf_value_termst
+{
+  std::set<perf_patht> paths;
+  std::set<std::size_t> parameters;
+  /// Depends on something else (a local computed in a loop, a global).
+  bool other = false;
+};
+
+/// A call in a function body, with its arguments in terms of the caller's
+/// parameters.
+struct perf_call_sitet
+{
+  goto_programt::const_targett instruction;
+  irep_idt callee;
+  /// The functions the call may call (the callee); empty if not known.
+  std::vector<irep_idt> targets;
+  /// The effect of an untyped write through each argument.
+  std::vector<perf_effectst> argument_writes;
+  /// For each argument, the parameter whose object it points into, if it
+  /// is exactly one.
+  std::vector<std::optional<std::size_t>> pointer_parameter;
+  /// For each argument, the parameter it is, if it is one.
+  std::vector<std::optional<std::size_t>> value_parameter;
+  /// For each pointer argument, the path of the object it points to.
+  std::vector<std::optional<perf_patht>> object;
+  /// For each integer argument, what its value depends on.
+  std::vector<perf_value_termst> value;
+};
+
+/// Where a returned pointer comes from.
+struct perf_return_sourcet
+{
+  enum class kindt
+  {
+    /// The unmodified value of a parameter.
+    PARAMETER,
+    /// A fresh allocation, or NULL.
+    FRESH,
+    /// The result of a call that is passed a parameter.
+    CALL,
+    /// The result of a call that may return fresh memory.
+    CALL_FRESH,
+    /// Anything else.
+    OTHER
+  };
+  kindt kind = kindt::OTHER;
+  /// PARAMETER and CALL: the parameter.
+  std::size_t parameter = 0;
+  /// CALL and CALL_FRESH: the callee; CALL: the index of the argument the
+  /// parameter is passed as.
+  irep_idt callee;
+  std::size_t argument = 0;
+  /// CALL: the call.
+  std::optional<goto_programt::const_targett> call;
+};
+
+/// Facts about one function body used to compute its summary.
+struct perf_body_factst
+{
+  perf_effectst own_effects;
+  std::vector<perf_return_sourcet> return_sources;
+  std::vector<perf_call_sitet> calls;
+  /// Traversals by loops of the function itself.
+  perf_traversalt own_traversal;
+  std::vector<perf_accumulation_factt> own_accumulations;
+  /// Cursors of the list walks of the function's loops: where the walk
+  /// starts (rooted at a parameter) and the link it follows.
+  std::map<irep_idt, std::pair<perf_patht, perf_fieldt>> cursors;
+  /// The list walk whose cursor the function returns (the last element).
+  std::optional<std::pair<perf_patht, perf_fieldt>> returns_last;
+  perf_costt own_cost;
+  std::map<perf_patht, std::string> grown_fields;
+  /// Integer fields that the function assigns a multiple of a value (a
+  /// capacity that grows geometrically).
+  std::set<perf_patht> scaled_fields;
+  /// For each realloc-like call (index in `calls`): the block's path, the
+  /// size terms, whether the size grows geometrically, and whether the
+  /// result is stored back to the block's holder.
+  struct reallocationt
+  {
+    std::size_t call;
+    perf_patht block;
+    perf_value_termst size;
+    bool geometric = false;
+    bool stored_back = false;
+  };
+  std::vector<reallocationt> reallocations;
+  /// For each call to a STRING_APPEND or LIST_APPEND function (index in
+  /// `calls`): whether its result is stored back to the target's holder.
+  std::map<std::size_t, bool> stored_back;
+};
+
+/// Compute the facts about the body of \p context's function, using the
+/// summaries of its callees that \p context has.
+/// \param context: the function
+/// \return the facts
+perf_body_factst perf_body_facts(const function_contextt &context);
+
+#endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_BODY_FACTS_H

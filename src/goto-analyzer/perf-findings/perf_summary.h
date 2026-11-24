@@ -7,20 +7,37 @@ Author: Michael Tautschnig
 \*******************************************************************/
 
 /// \file
-/// Performance findings: function summaries. For every function with a
-/// body, its effects on the caller's memory (pure, input/output, writes
-/// through some arguments, unknown) and whether it is a traversal (a
-/// read-only loop over an argument), computed as a fixpoint over the call
-/// graph from local_may_aliast results. Library functions are described by
-/// the tables in perf_library.cpp instead.
+/// Performance findings: function summaries.
+///
+/// For every function with a body, the summary describes, in terms of the
+/// objects its parameters point to:
+/// - its effects on the caller's memory: input/output, allocation, writes
+///   through arguments, writes to members of struct types (field-based,
+///   see perf_path.h) and to globals, or unknown;
+/// - its traversals: loops (or calls) that read an object reachable from a
+///   parameter in time linear in its size, as array scans or list walks;
+/// - its accumulations: appends to a string or list reachable from a
+///   parameter at a cost linear in its size, and reallocations of a block
+///   reachable from a parameter that grow it by an additive amount;
+/// - a cost class (constant, linear in the size of objects or the value of
+///   fields reachable from parameters, or unknown) and the fields whose
+///   value it increases;
+/// - whether it returns (the start of) an argument's object, or fresh
+///   memory.
+/// Summaries are computed bottom-up over the strongly connected components
+/// of the call graph. Library functions are described by the tables in
+/// perf_library.cpp instead.
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 
 #include "perf_library.h"
+#include "perf_path.h"
 
 #include <map>
 #include <optional>
+#include <string>
+#include <vector>
 
 class goto_functiont;
 class goto_functionst;
@@ -36,6 +53,54 @@ static const std::size_t perf_max_function_instructions = 10000;
 /// \return true if \p goto_function is analysed
 bool perf_analysed(const goto_functiont &goto_function);
 
+/// An accumulation that a function performs on an object reachable from one
+/// of its parameters, each time it is called.
+struct perf_accumulation_factt
+{
+  /// STRING_APPEND, LIST_APPEND or REALLOC.
+  perf_accumulationt kind = perf_accumulationt::STRING_APPEND;
+  /// The accumulated object (the string, the first node of the list, the
+  /// block), rooted at a parameter, e.g. `p0->content->*`.
+  perf_patht object;
+  /// LIST_APPEND: the link member that the walk follows.
+  perf_fieldt link;
+  /// REALLOC: the location of the size that the new size is computed from,
+  /// e.g. `p0->nfactors`.
+  std::optional<perf_patht> counter;
+  /// REALLOC: how much the function increases the counter, as source text;
+  /// empty if it does not (the caller may).
+  std::string increment;
+  /// The function the accumulation happens in, if not this one.
+  irep_idt via;
+
+  bool operator<(const perf_accumulation_factt &other) const;
+};
+
+/// The cost of a call, as a function of its arguments.
+struct perf_costt
+{
+  enum class classt
+  {
+    /// Independent of the arguments.
+    CONSTANT,
+    /// Linear in the size of the objects, or the value of the integer
+    /// fields, in `paths`, and in the value of the integer parameters in
+    /// `parameters`.
+    LINEAR,
+    /// Not known (loops that are not traversals, unknown callees).
+    UNKNOWN
+  };
+  classt cost_class = classt::CONSTANT;
+  std::set<perf_patht> paths;
+  std::set<std::size_t> parameters;
+
+  /// Join: the cost of doing this and \p other.
+  void add(const perf_costt &other);
+};
+
+/// \return "constant", "linear" or "unknown"
+std::string as_string(perf_costt::classt cost_class);
+
 /// Summary of a function with a body.
 struct function_summaryt
 {
@@ -45,16 +110,32 @@ struct function_summaryt
   /// with this index points to, or NULL, or a fresh object, but never a
   /// pointer it advanced (such as the end of the string it appended to).
   std::optional<std::size_t> returns_argument;
+  /// True if the function only returns fresh memory or NULL.
+  bool returns_fresh = false;
+  /// If set, the function walks the list that starts at this object (via
+  /// the link member) and returns its last element, or NULL.
+  std::optional<std::pair<perf_patht, perf_fieldt>> returns_last;
+  /// If set, the function is a wrapper of an accumulating library function
+  /// (e.g. a realloc that reports errors) and is treated like it.
+  std::optional<perf_accumulatort> accumulator;
+  std::vector<perf_accumulation_factt> accumulations;
+  perf_costt cost;
+  /// Integer fields (rooted at parameters) whose value the function may
+  /// increase, with the increment as source text.
+  std::map<perf_patht, std::string> grown_fields;
 };
 
 using summariest = std::map<irep_idt, function_summaryt>;
 
-/// Compute the summaries of all functions with a body.
+/// Compute the summaries of all functions with a body, bottom-up over the
+/// call graph.
 /// \param goto_functions: the functions of the model
 /// \param ns: the namespace of the model
+/// \param type_facts: field facts of the model
 /// \return the summaries, by function name
 summariest perf_compute_summaries(
   const goto_functionst &goto_functions,
-  const namespacet &ns);
+  const namespacet &ns,
+  const perf_type_factst &type_facts);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
