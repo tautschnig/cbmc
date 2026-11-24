@@ -42,7 +42,8 @@ struct perf_call_sitet
 {
   goto_programt::const_targett instruction;
   irep_idt callee;
-  /// The functions the call may call (the callee); empty if not known.
+  /// The functions the call may call: the callee, or the candidates of a
+  /// call through a function pointer; empty if not known.
   std::vector<irep_idt> targets;
   /// The effect of an untyped write through each argument.
   std::vector<perf_effectst> argument_writes;

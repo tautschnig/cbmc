@@ -129,8 +129,11 @@ int perf_findings(
   perf_type_factst type_facts;
   collect_type_facts(goto_model, type_facts);
 
-  const summariest summaries =
-    perf_compute_summaries(goto_model.goto_functions, ns, type_facts);
+  perf_function_pointerst function_pointers;
+  function_pointers.collect(goto_model);
+
+  const summariest summaries = perf_compute_summaries(
+    goto_model.goto_functions, ns, type_facts, function_pointers);
   const std::set<irep_idt> globals = modified_globals(goto_model);
 
   std::vector<perf_findingt> findings;
@@ -153,6 +156,7 @@ int perf_findings(
     function_contextt context{
       entry.first, entry.second, ns, summaries, type_facts};
     context.modified_globals = &globals;
+    context.function_pointers = &function_pointers;
     perf_detectort detector{
       goto_model, context, options, message_handler, findings, dropped};
     detector();

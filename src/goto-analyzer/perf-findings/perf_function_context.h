@@ -23,6 +23,7 @@ Author: Michael Tautschnig
 
 #include <analyses/local_may_alias.h>
 
+#include "perf_function_pointers.h"
 #include "perf_summary.h"
 
 #include <map>
@@ -83,6 +84,9 @@ public:
   /// Global variables that some function of the model assigns or takes the
   /// address of; nullptr means all.
   const std::set<irep_idt> *modified_globals = nullptr;
+  /// The candidates of calls through function pointers; nullptr means that
+  /// such calls are not resolved.
+  const perf_function_pointerst *function_pointers = nullptr;
 
   /// \param identifier: a global pointer variable
   /// \param limit: a size in bytes
@@ -117,13 +121,13 @@ public:
   perf_effectst call_effects(const irep_idt &callee) const;
 
   /// \param call: a call instruction of the function
-  /// \return the functions \p call may call (its callee); empty if not
-  ///   known
+  /// \return the functions \p call may call: the callee, or the candidates
+  ///   of a call through a function pointer; empty if not known
   std::vector<irep_idt> call_targets(goto_programt::const_targett call) const;
 
   /// \param call: a call instruction of the function
-  /// \return the effects of \p call: those of its callee, if known, else
-  ///   unknown
+  /// \return the effects of \p call: those of its callee, or the join of
+  ///   the effects of the candidates of a call through a function pointer
   perf_effectst call_effects(goto_programt::const_targett call) const;
 
   /// \param callee: the called function

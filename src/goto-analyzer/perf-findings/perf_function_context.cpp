@@ -114,6 +114,15 @@ function_contextt::call_targets(goto_programt::const_targett call) const
   {
     return {callee};
   }
+  if(function_pointers != nullptr)
+  {
+    if(
+      const auto targets =
+        function_pointers->candidates(call->call_function(), ns))
+    {
+      return *targets;
+    }
+  }
   return {};
 }
 

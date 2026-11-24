@@ -625,7 +625,8 @@ components(const std::map<irep_idt, std::set<irep_idt>> &callees)
 summariest perf_compute_summaries(
   const goto_functionst &goto_functions,
   const namespacet &ns,
-  const perf_type_factst &type_facts)
+  const perf_type_factst &type_facts,
+  const perf_function_pointerst &function_pointers)
 {
   summariest summaries;
 
@@ -643,6 +644,12 @@ summariest perf_compute_summaries(
       const irep_idt callee = perf_callee_name(instruction.call_function());
       if(!callee.empty())
         c.insert(callee);
+      if(
+        const auto targets =
+          function_pointers.candidates(instruction.call_function(), ns))
+      {
+        c.insert(targets->begin(), targets->end());
+      }
     }
     // (Summaries start empty: no effects, traversals or accumulations.)
     summaries.emplace(entry.first, function_summaryt{});
@@ -666,6 +673,7 @@ summariest perf_compute_summaries(
         ns,
         summaries,
         type_facts};
+      context.function_pointers = &function_pointers;
       facts.emplace(member, perf_body_facts(context));
     }
     const std::size_t rounds = recursive ? 4 : 1;

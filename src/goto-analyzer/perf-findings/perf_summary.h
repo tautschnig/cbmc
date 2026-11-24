@@ -31,6 +31,7 @@ Author: Michael Tautschnig
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 
+#include "perf_function_pointers.h"
 #include "perf_library.h"
 #include "perf_path.h"
 
@@ -132,10 +133,12 @@ using summariest = std::map<irep_idt, function_summaryt>;
 /// \param goto_functions: the functions of the model
 /// \param ns: the namespace of the model
 /// \param type_facts: field facts of the model
+/// \param function_pointers: candidates of calls through function pointers
 /// \return the summaries, by function name
 summariest perf_compute_summaries(
   const goto_functionst &goto_functions,
   const namespacet &ns,
-  const perf_type_factst &type_facts);
+  const perf_type_factst &type_facts,
+  const perf_function_pointerst &function_pointers);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
