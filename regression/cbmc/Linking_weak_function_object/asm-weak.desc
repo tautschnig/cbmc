@@ -1,0 +1,20 @@
+CORE gcc-only
+main.c
+object.c asm_weak_function.c --validate-goto-model
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 13 assertion .*: SUCCESS$
+^\[main\.assertion\.2\] line 14 assertion .*: SUCCESS$
+^\[main\.assertion\.3\] line 15 assertion .*: SUCCESS$
+^\[main\.assertion\.4\] line 16 assertion .*: SUCCESS$
+^\[main\.assertion\.5\] line 23 assertion 0: SUCCESS$
+^\[call_foo\.pointer_dereference\.\d+\] line 24 no candidates for dereferenced function pointer: FAILURE$
+^\*\* 1 of \d+ failed
+^VERIFICATION FAILED$
+the object definition overrides the function declaration or weak definition of 'foo'
+--
+^warning: ignoring
+conflicting definition for symbol
+--
+As test.desc, with the function made weak by a .weak directive in top-level
+assembler code instead of the attribute.
