@@ -639,7 +639,9 @@ void c_typecheck_baset::typecheck_function_body(symbolt &symbol)
   add_parameters_to_symbol_table(symbol);
 
   // typecheck the body code
+  function_type = code_type;
   typecheck_code(to_code(symbol.value));
+  function_type.reset();
 
   // check the labels
   for(const auto &label : labels_used)
