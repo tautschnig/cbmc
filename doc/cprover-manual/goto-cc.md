@@ -129,6 +129,31 @@ The default linker may need to be replaced by `goto-ld` or
 `goto-link.exe` in the build script, which can be achieved in much the
 same way as replacing the compiler.
 
+goto-cc, goto-gcc and goto-ld link archives (`.a` files, given as input
+files or found via `-l`) as the GNU linker does: the goto program of an
+archive member is linked only if the member defines a function or
+object that is undefined at the point at which the archive is
+processed. Inputs are processed in command-line order; an archive is
+searched repeatedly until no further member is needed, and the archives
+between `--start-group` and `--end-group` are searched repeatedly as a
+whole. When linking an executable, `main` (or the function given with
+`--function`) counts as undefined, and so does each symbol given with
+`-u`. `--whole-archive` links all members of the archives that follow,
+up to `--no-whole-archive`; goto-cc and goto-gcc accept these linker
+options after `-Wl,` or `-Xlinker`, as gcc does. For example, the goto
+program of a shared library built from a convenience archive contains
+all of the archive with
+
+```plaintext
+goto-gcc -shared -o libfoo.so -Wl,--whole-archive libfoo.a -Wl,--no-whole-archive
+```
+
+but none of it without `--whole-archive` (as the native library). If
+there is no input other than archives, goto-cc (but not goto-gcc and
+goto-ld, which match the native linker) links all their members, so
+that `goto-cc -o libfoo.gb libfoo.a` produces the goto program of the
+whole library.
+
 ## Architectural Settings
 
 The behavior of a C/C++ program depends on a number of parameters that
