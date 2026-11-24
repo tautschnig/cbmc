@@ -607,6 +607,59 @@ bool linkingt::adjust_object_type(
   return result;
 }
 
+/// \return true iff \p symbol, an object, is defined rather than only
+///   declared: it is not `extern`, or has an initializer
+static bool is_object_definition(const symbolt &symbol)
+{
+  return !symbol.is_extern || symbol.value.is_not_nil();
+}
+
+std::optional<bool> linkingt::reinterpret_object_type(
+  const symbolt &old_symbol,
+  const symbolt &new_symbol)
+{
+  // Two definitions conflict, as they do for a native linker (multiple
+  // definitions).
+  const bool old_is_definition = is_object_definition(old_symbol);
+  const bool new_is_definition = is_object_definition(new_symbol);
+  if(old_is_definition && new_is_definition)
+    return {};
+
+  const auto old_size = pointer_offset_size(old_symbol.type, ns);
+  const auto new_size = pointer_offset_size(new_symbol.type, ns);
+  if(!old_size.has_value() || !new_size.has_value())
+    return {};
+
+  // Accesses through a declaration must stay within the object.
+  bool use_new;
+  if(old_is_definition)
+  {
+    if(*new_size > *old_size)
+      return {};
+    use_new = false;
+  }
+  else if(new_is_definition)
+  {
+    if(*old_size > *new_size)
+      return {};
+    use_new = true;
+  }
+  else
+    use_new = *new_size > *old_size;
+
+  linking_diagnosticst diag{message_handler, ns};
+  diag.warning(
+    old_symbol,
+    new_symbol,
+    old_is_definition || new_is_definition
+      ? "conflicting types, accessing the bytes of the definition as "
+        "declared, for variable"
+      : "conflicting types, accessing the bytes of the larger declaration as "
+        "declared, for variable");
+
+  return use_new;
+}
+
 void linkingt::duplicate_object_symbol(
   symbolt &old_symbol,
   symbolt &new_symbol)
@@ -618,6 +671,18 @@ void linkingt::duplicate_object_symbol(
   {
     bool failed=
       adjust_object_type(old_symbol, new_symbol, set_to_new);
+
+    // The types are incompatible (C11 6.2.7), which makes the behaviour
+    // undefined, but native linkers do not check types: a translation unit
+    // then accesses the bytes of the one object as the type it declares.
+    if(failed)
+    {
+      if(const auto use_new = reinterpret_object_type(old_symbol, new_symbol))
+      {
+        set_to_new = *use_new;
+        failed = false;
+      }
+    }
 
     if(failed)
     {
