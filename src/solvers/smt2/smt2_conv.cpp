@@ -4415,8 +4415,7 @@ void smt2_convt::convert_plus(const plus_exprt &expr)
 
       auto element_size_opt = pointer_offset_size(base_type, ns);
       CHECK_RETURN(
-        element_size_opt.has_value() && *element_size_opt >= bytest{0});
-      bytest element_size = *element_size_opt;
+        !element_size_opt.has_value() || *element_size_opt >= bytest{0});
 
       // First convert the pointer operand
       out << "(let ((?pointerop ";
@@ -4433,11 +4432,24 @@ void smt2_convt::convert_plus(const plus_exprt &expr)
           << ") ?pointerop) ";
       out << "(bvadd ((_ extract " << offset_bits - 1 << " 0) ?pointerop) ";
 
-      if(element_size >= bytest{2})
+      if(!element_size_opt.has_value())
+      {
+        // The size of the base type need not be constant, as for a pointer
+        // to a variable length array.
+        const auto element_size_expr_opt = size_of_expr(base_type, ns);
+        CHECK_RETURN(element_size_expr_opt.has_value());
+        out << "(bvmul ((_ extract " << offset_bits - 1 << " 0) ";
+        convert_expr(i);
+        out << ") ((_ extract " << offset_bits - 1 << " 0) ";
+        convert_expr(
+          typecast_exprt::conditional_cast(*element_size_expr_opt, i.type()));
+        out << "))";
+      }
+      else if(*element_size_opt >= bytest{2})
       {
         out << "(bvmul ((_ extract " << offset_bits - 1 << " 0) ";
         convert_expr(i);
-        out << ") (_ bv" << element_size << " " << offset_bits << "))";
+        out << ") (_ bv" << *element_size_opt << " " << offset_bits << "))";
       }
       else
       {
@@ -4583,10 +4595,13 @@ void smt2_convt::convert_minus(const minus_exprt &expr)
         base_type.id() != ID_empty, "no pointer arithmetic over void pointers");
       auto element_size_opt = pointer_offset_size(base_type, ns);
       CHECK_RETURN(
-        element_size_opt.has_value() && *element_size_opt >= bytest{1});
-      bytest element_size = *element_size_opt;
+        !element_size_opt.has_value() || *element_size_opt >= bytest{1});
+      // The size of the base type need not be constant, as for a pointer to a
+      // variable length array.
+      const bool divide =
+        !element_size_opt.has_value() || *element_size_opt >= bytest{2};
 
-      if(element_size >= bytest{2})
+      if(divide)
         out << "(bvsdiv ";
 
       INVARIANT(
@@ -4600,8 +4615,17 @@ void smt2_convt::convert_minus(const minus_exprt &expr)
       convert_expr(expr.op1());
       out << ")";
 
-      if(element_size >= bytest{2})
-        out << " (_ bv" << element_size << " " << boolbv_width(expr.type())
+      if(!element_size_opt.has_value())
+      {
+        const auto element_size_expr_opt = size_of_expr(base_type, ns);
+        CHECK_RETURN(element_size_expr_opt.has_value());
+        out << ' ';
+        convert_expr(typecast_exprt::conditional_cast(
+          *element_size_expr_opt, expr.type()));
+        out << ')'; // bvsdiv
+      }
+      else if(divide)
+        out << " (_ bv" << *element_size_opt << " " << boolbv_width(expr.type())
             << "))";
     }
     else
@@ -5774,6 +5798,37 @@ exprt smt2_convt::prepare_for_convert_expr(const exprt &expr)
   return lowered_expr;
 }
 
+/// Size of the base type of the pointer operand of pointer arithmetic (pointer
+/// plus or minus integer, or pointer difference), if that size is not a
+/// constant, as for a pointer to a variable length array.
+/// \param expr: expression to check
+/// \param ns: namespace
+/// \return the size of the base type, or an empty optional if \p expr is not
+///   pointer arithmetic or the size is constant
+static std::optional<exprt>
+non_constant_element_size(const exprt &expr, const namespacet &ns)
+{
+  if(expr.id() != ID_plus && expr.id() != ID_minus)
+    return {};
+
+  for(const auto &op : expr.operands())
+  {
+    if(op.type().id() == ID_pointer)
+    {
+      const typet &base_type = to_pointer_type(op.type()).base_type();
+      if(
+        base_type.id() == ID_empty ||
+        pointer_offset_size(base_type, ns).has_value())
+      {
+        return {};
+      }
+      return size_of_expr(base_type, ns);
+    }
+  }
+
+  return {};
+}
+
 /// Find and declare symbols used in an expression
 /// This function traverses the expression tree and creates SMT2 declarations
 /// for all symbols (variables) found. Symbols are added to identifier_map to
@@ -5823,6 +5878,11 @@ void smt2_convt::find_symbols(const exprt &expr)
   // recursive call on operands
   for(const auto &op : expr.operands())
     find_symbols(op);
+
+  // Pointer arithmetic over a base type of non-constant size uses that size,
+  // which may refer to symbols that do not occur elsewhere in the formula.
+  if(const auto element_size = non_constant_element_size(expr, ns))
+    find_symbols(*element_size);
 
   if(expr.id()==ID_symbol ||
      expr.id()==ID_nondet_symbol)
