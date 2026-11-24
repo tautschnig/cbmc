@@ -212,24 +212,46 @@ void finalize_linking(
       {
         if(instruction.is_function_call())
         {
+          const code_typet declared_type =
+            to_code_type(instruction.call_function().type());
           const bool changed =
             !object_type_updates.replace(instruction.call_function());
+          const code_typet &linked_type =
+            to_code_type(instruction.call_function().type());
           if(instruction.call_lhs().is_not_nil())
           {
             object_type_updates(instruction.call_lhs());
             if(
               changed &&
-              instruction.call_lhs().type() !=
-                to_code_type(instruction.call_function().type()).return_type())
+              instruction.call_lhs().type() != linked_type.return_type())
             {
-              instruction.call_lhs() = typecast_exprt{
+              auto reinterpreted = reinterpret_call_result(
+                declared_type,
                 instruction.call_lhs(),
-                to_code_type(instruction.call_function().type()).return_type()};
+                linked_type.return_type());
+              if(reinterpreted.has_value())
+                instruction.call_lhs() = std::move(*reinterpreted);
+              else
+              {
+                instruction.call_lhs() = typecast_exprt{
+                  instruction.call_lhs(), linked_type.return_type()};
+              }
             }
           }
           // the arguments, too, may refer to objects whose types changed
-          for(auto &argument : instruction.call_arguments())
-            object_type_updates(argument);
+          exprt::operandst &arguments = instruction.call_arguments();
+          for(std::size_t i = 0; i < arguments.size(); ++i)
+          {
+            object_type_updates(arguments[i]);
+            if(!changed)
+              continue;
+            if(
+              auto reinterpreted = reinterpret_call_argument(
+                declared_type, linked_type, i, arguments[i]))
+            {
+              arguments[i] = std::move(*reinterpreted);
+            }
+          }
         }
         else
         {

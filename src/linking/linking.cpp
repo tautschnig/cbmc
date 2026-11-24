@@ -324,6 +324,28 @@ void linkingt::duplicate_code_symbol(
                      "declaration and definition";
           replace=new_symbol.value.is_not_nil();
         }
+        // Two definitions, at least one of them an inline definition, which
+        // is an alternative to the external definition for the calls in its
+        // own translation unit (C11 6.7.4p7). gsl's gsl_complex_rect, for
+        // example, returns a double _Complex where <complex.h> is included,
+        // and a struct of two doubles elsewhere (the same representation, C11
+        // 6.2.5p13). Keep the definition linked first; calls through the
+        // declaration of the other one pass arguments and results through a
+        // reinterpretation of their bytes (see reinterpret_call_value).
+        else if(
+          old_symbol.value.is_not_nil() && new_symbol.value.is_not_nil() &&
+          (old_t.get_inlined() || new_t.get_inlined()) &&
+          pointer_offset_bits(t1, ns).has_value() &&
+          pointer_offset_bits(t1, ns) == pointer_offset_bits(t2, ns))
+        {
+          if(warn_msg.empty())
+          {
+            warn_msg =
+              "parameter or return types of the same size differ between "
+              "definitions, at least one of them inline; using the old "
+              "definition of";
+          }
+        }
         else
           break;
 
@@ -391,6 +413,11 @@ void linkingt::duplicate_code_symbol(
                   << new_symbol.module
                   << "' is shadowed by a definition in module '"
                   << old_symbol.module << "'" << messaget::eom;
+    }
+    else if(to_code_type(new_symbol.type).get_inlined())
+    {
+      // an inline definition of another type of the same size (see above):
+      // keep the definition linked first
     }
     else
     {
