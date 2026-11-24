@@ -805,6 +805,21 @@ void linkingt::duplicate_type_symbol(
   }
 
   if(
+    old_symbol.type.id() == ID_c_enum && new_symbol.type.id() == ID_c_enum &&
+    to_c_enum_type(old_symbol.type).is_incomplete() !=
+      to_c_enum_type(new_symbol.type).is_incomplete())
+  {
+    // A forward-declared (incomplete) enum type is the same type as the
+    // complete one with the same tag (C11 6.2.7p1).
+    if(to_c_enum_type(old_symbol.type).is_incomplete())
+    {
+      old_symbol.type = new_symbol.type;
+      old_symbol.location = new_symbol.location;
+    }
+    return;
+  }
+
+  if(
     old_symbol.type.id() == ID_array && new_symbol.type.id() == ID_array &&
     to_array_type(old_symbol.type).element_type() ==
       to_array_type(new_symbol.type).element_type())
@@ -878,6 +893,14 @@ linkingt::renamingt linkingt::needs_renaming_type(
     !to_union_type(old_symbol.type).is_incomplete() &&
     new_symbol.type.id() == ID_union &&
     to_union_type(new_symbol.type).is_incomplete())
+  {
+    return renamingt::NO_RENAMING; // not different
+  }
+
+  if(
+    old_symbol.type.id() == ID_c_enum && new_symbol.type.id() == ID_c_enum &&
+    to_c_enum_type(old_symbol.type).is_incomplete() !=
+      to_c_enum_type(new_symbol.type).is_incomplete())
   {
     return renamingt::NO_RENAMING; // not different
   }
