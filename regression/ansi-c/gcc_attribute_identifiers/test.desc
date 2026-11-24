@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+An identifier in an attribute after "enum"/"struct"/"union" was looked up as
+the tag, and the actual tag then as an ordinary identifier; the mode name of a
+mode attribute was replaced by a local variable of the same name.

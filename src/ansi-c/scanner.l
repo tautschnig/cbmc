@@ -1765,7 +1765,15 @@ enable_or_disable ("enable"|"disable")
                 }
 {ws}            { /* ignore */ }
 {newline}       { /* ignore */ }
-{identifier}    { return make_identifier(); }
+{identifier}    { // An identifier in an attribute is not a tag, and the tag
+                  // may still follow the attribute, as in
+                  // enum __attribute__((mode(byte))) E { ... }
+                  const bool tag_following = PARSER.tag_following;
+                  PARSER.tag_following = false;
+                  int token = make_identifier();
+                  PARSER.tag_following = tag_following;
+                  return token;
+                }
 .               { loc(); return yytext[0]; }
 }
 
