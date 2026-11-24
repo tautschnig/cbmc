@@ -1,0 +1,11 @@
+CORE
+constant.c
+--verbosity 2
+^EXIT=0$
+^SIGNAL=0$
+incompatible pointer types
+--
+^CONVERSION ERROR$
+--
+Array types whose sizes are both constant are only compatible if the sizes are
+equal.
