@@ -1,0 +1,14 @@
+CORE
+test.sh
+
+^Failed to extract archive \./libbad\.a$
+^Failed to extract archive libbad\.a$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Failed to open
+^VERIFICATION FAILED$
+--
+After "ar x" failed, goto-cc stayed in the temporary directory that it had
+created for the members of the archive, and then failed to open main.o.

@@ -203,6 +203,34 @@ bool compilet::add_input_file(const std::string &file_name)
   UNREACHABLE;
 }
 
+namespace
+{
+/// Changes the current directory, and restores the previous one when it goes
+/// out of scope.
+class current_directory_changet
+{
+public:
+  explicit current_directory_changet(const std::string &directory)
+    : previous(std::filesystem::current_path())
+  {
+    std::filesystem::current_path(directory);
+  }
+
+  ~current_directory_changet()
+  {
+    std::error_code ignored;
+    std::filesystem::current_path(previous, ignored);
+  }
+
+  current_directory_changet(const current_directory_changet &) = delete;
+  current_directory_changet &
+  operator=(const current_directory_changet &) = delete;
+
+private:
+  std::filesystem::path previous;
+};
+} // namespace
+
 /// extracts goto binaries from AR archive and add them as input files.
 /// \return false on success, true on error.
 bool compilet::add_files_from_archive(
@@ -211,12 +239,16 @@ bool compilet::add_files_from_archive(
 {
   std::string tstr = working_directory;
 
+  // extract into a temporary directory; relative file names given later
+  // refer to the working directory, which must be restored on all paths
+  std::optional<current_directory_changet> in_temporary_directory;
+
   if(!thin_archive)
   {
     tstr = get_temporary_directory("goto-cc.XXXXXX");
 
     tmp_dirs.push_back(tstr);
-    std::filesystem::current_path(tmp_dirs.back());
+    in_temporary_directory.emplace(tmp_dirs.back());
 
     // unpack now
     int ret = run(
@@ -260,9 +292,6 @@ bool compilet::add_files_from_archive(
       log.debug() << "Object file is not a goto binary: " << line
                   << messaget::eom;
   }
-
-  if(!thin_archive)
-    std::filesystem::current_path(working_directory);
 
   return false;
 }
