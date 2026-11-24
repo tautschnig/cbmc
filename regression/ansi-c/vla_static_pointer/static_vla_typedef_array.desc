@@ -1,0 +1,13 @@
+CORE
+static_vla_typedef_array.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+array size of static symbol 'E' is not constant$
+--
+^warning: ignoring
+--
+An array of variable length arrays is a variable length array type (C11
+6.7.6.2p4), which an object with static storage duration may not have (C11
+6.7.6.2p2).
