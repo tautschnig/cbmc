@@ -36,7 +36,7 @@ typedef _Float32x f2;
 typedef _Float64 f3;
 typedef _Float64x f4;
 typedef _Float128 f5;
-typedef _Float128x f6;
+// _Float128x is a keyword, but GCC does not support it on any target
 #else
 typedef float _Float32;
 typedef double _Float32x;

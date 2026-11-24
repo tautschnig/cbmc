@@ -1,0 +1,10 @@
+CORE gcc-only
+main.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+(error: _Float128x is not supported on this target|_Float128x requires GCC)
+--
+^warning: ignoring
+--
+GCC rejects _Float128x, and the f128x suffix of floating constants.

@@ -29,6 +29,7 @@ static int isatty(int) { return 0; }
 #endif
 
 #include <util/string_constant.h>
+#include <util/suffix.h>
 #include <util/unicode.h>
 
 #include "preprocessor_line.h"
@@ -1552,6 +1553,12 @@ enable_or_disable ("enable"|"disable")
 {gcc_ext_float_s} { if(PARSER.mode!=configt::ansi_ct::flavourt::GCC)
                     {
                       yyansi_cerror("Floating-point constant with unsupported extension");
+                      return TOK_SCANNER_ERROR;
+                    }
+                    if(has_suffix(yytext, "128x"))
+                    {
+                      // _Float128x is not supported by GCC on any target
+                      yyansi_cerror("unsupported non-standard suffix on floating constant");
                       return TOK_SCANNER_ERROR;
                     }
                     newstack(yyansi_clval);
