@@ -68,3 +68,33 @@ TEST_CASE(
   REQUIRE(references[0].relative_path == "lib/libc.so.1");
   REQUIRE(references[0].absolute_path == reference.absolute_path);
 }
+
+TEST_CASE(
+  "shared library references in a symbol table can be rebased",
+  "[core][goto-programs][shared_libraries]")
+{
+  const std::filesystem::path base =
+    std::filesystem::weakly_canonical(std::filesystem::current_path()) /
+    "shared-libraries-test-tree";
+  const std::string library = (base / "lib" / "libc.so.1").string();
+  const std::string goto_binary = (base / "bin" / "main").string();
+
+  symbol_tablet symbol_table;
+  // nothing recorded: nothing to rebase, and no record is created
+  rebase_shared_library_references(
+    symbol_table, goto_binary, (base / "out" / "main").string());
+  REQUIRE(!symbol_table.has_symbol(SHARED_LIBRARIES_SYMBOL));
+
+  set_shared_library_references(
+    symbol_table, {make_shared_library_reference(library, goto_binary)});
+  rebase_shared_library_references(
+    symbol_table, goto_binary, (base / "out" / "sub" / "main").string());
+
+  const shared_library_referencest references =
+    get_shared_library_references(symbol_table);
+  REQUIRE(references.size() == 1);
+  REQUIRE(references[0].relative_path == "../../lib/libc.so.1");
+  REQUIRE(
+    references[0].absolute_path ==
+    (base / "lib" / "libc.so.1").lexically_normal().generic_string());
+}

@@ -178,6 +178,10 @@ int goto_harness_parse_optionst::doit()
   }
   else
   {
+    rebase_shared_library_references(
+      goto_model.symbol_table,
+      got_harness_config.in_file,
+      got_harness_config.out_file);
     write_goto_binary(
       got_harness_config.out_file, goto_model, log.get_message_handler());
   }
