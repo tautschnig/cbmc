@@ -1784,11 +1784,41 @@ so this needs the Go front-end to emit the same hooks).
          without the mutex runs a havoc function (`thpool_wait` reads
          the queue's `len` under another mutex, in a loop; the havocs of
          the three lock invariants are 300,000 of the 684,194 steps).
+         Measured since (`0a8c1b40f6`): neither. The runtime's check of
+         an access that the pass does not resolve statically found the
+         lock invariant by the owner in shadow memory, an entry that
+         symex does not know, and for a read without the mutex called
+         its havoc through the table's function pointer: every havoc,
+         each with the object of any entry, so that the heap havocs
+         wrote every field of every object of the table (one write of
+         thcount_lock's count became 710 writes, over the jobs, the
+         thread array, the semaphores' mutexes byte by byte), and the
+         pointers read from these objects pointed anywhere afterwards
+         (60% of the 610 MB of the equation's text were the three heap
+         havocs). Now such a read havocs the bytes it reads, and the
+         heap havocs are out of reach of function pointers (the table
+         has their kinds; a generated function calls them). 258,883
+         steps, symex 75 s, an equation of 224 MB; the conversion fits
+         (14-23 GB), and the Houdini rounds take more than 40 minutes
+         with MiniSat (one run of a variant completed in 22 minutes, 14
+         GB: the counters' overflows, `len - 1` and `len + 1` (the queue
+         is unbounded), and `done == 1` fail, no access does). The same
+         change: threadpool 278 s and 2.0 GB (413 s, 3.0 GB), zstd's
+         pool 392 s and 3.8 GB (509 s, 4.1 GB), the same failures;
+         SV-COMP's thread tasks the same verdicts. On the way: DFCC's
+         inference of loop assigns, which inlines the callees that it
+         cannot summarise, had to learn that the runtime's havoc of the
+         bytes at the checked pointer is another thread's write (else it
+         inlined the check at each call site in a loop: 9.4 GB rather
+         than 0.9 GB on `43_NetBSD_sysmon_power_sliced`).
        - A read of a node without its mutex sees the node's old value
          (the runtime havocs the protected object, not the node). The
          havoc of the bytes read (the checks given the access's size,
          and the heap's havocs out of the runtime's table) was tried: 6%
-         more steps on C-Thread-Pool, and no fewer havocs.
+         more steps on C-Thread-Pool, and no fewer havocs. (Steps were
+         the wrong measure: see the item above, which does this for the
+         runtime's check; the reads of protected fields that the pass
+         resolves statically still havoc the object.)
        - One list of a node type at a time per thread (the universe is
          per node type); doubly linked and intrusive lists (libuv's
          queue, Redis's `list`) are not lists here.
