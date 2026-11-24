@@ -29,6 +29,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <cpp/cpp_type2name.h>
 #include <cpp/expr2cpp.h>
 #include <linking/static_lifetime_init.h>
+#include <linking/symbol_alias.h>
 
 #include "goto_program2code.h"
 
@@ -148,6 +149,8 @@ void dump_ct::operator()(std::ostream &os)
   // add tags to anonymous union/struct/enum,
   // and prepare lexicographic order
   std::set<std::string> symbols_sorted;
+  // aliases, declared using GCC's __attribute__((alias("target")))
+  std::set<std::string> aliases_sorted;
   for(auto it = copied_symbol_table.begin(); it != copied_symbol_table.end();
       ++it)
   {
@@ -214,6 +217,14 @@ void dump_ct::operator()(std::ostream &os)
       symbol.name != goto_functions.entry_point() &&
       symbol.name != CPROVER_PREFIX "arg_string") // model for argc/argv
     {
+      continue;
+    }
+
+    // all references to aliases refer to their targets, they just need to be
+    // declared
+    if(is_alias(symbol))
+    {
+      aliases_sorted.insert(name_str);
       continue;
     }
 
@@ -298,6 +309,38 @@ void dump_ct::operator()(std::ostream &os)
         skip_function_main=true;
       }
     }
+  }
+
+  for(const auto &alias_name : aliases_sorted)
+  {
+    const symbolt &symbol = ns.lookup(alias_name);
+    const irep_idt target = alias_target(symbol, ns);
+    if(target.empty())
+      continue;
+
+    // main may be an alias of the function that the program starts with
+    if(
+      !harness && symbol.type.id() == ID_code &&
+      (symbol.name == ID_main ||
+       (config.main.has_value() && symbol.name == config.main.value())))
+    {
+      const auto func_entry = goto_functions.function_map.find(target);
+      if(
+        func_entry != goto_functions.function_map.end() &&
+        func_entry->second.body_available())
+      {
+        skip_function_main = true;
+      }
+    }
+
+    global_var_stream << "// " << symbol.name << '\n';
+    global_var_stream << "// " << symbol.location << '\n';
+    if(symbol.type.id() != ID_code && !symbol.is_extern)
+      global_var_stream << "extern ";
+    global_var_stream << make_decl(symbol.name, symbol.type)
+                      << " __attribute__((" << (symbol.is_weak ? "weak, " : "")
+                      << "alias(\"" << target << "\")));\n\n";
+    collect_typedefs(symbol.type, true);
   }
 
   // function declarations and definitions
