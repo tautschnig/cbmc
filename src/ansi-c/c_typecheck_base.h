@@ -275,8 +275,17 @@ protected:
   virtual void adjust_function_parameter(typet &type) const;
   virtual bool is_complete_type(const typet &type) const;
 
-  typet enum_constant_type(
-    const mp_integer &min, const mp_integer &max) const;
+  /// Determine the type of an enumeration constant of an enumeration without
+  /// fixed underlying type while its enumerator list is processed (C23
+  /// 6.7.2.2).
+  /// \param value: the value of the enumeration constant
+  /// \param type: the type of the integer constant expression that gives
+  ///   \p value, or, if there is none, the type of the previous enumeration
+  ///   constant (nil for the first one)
+  /// \return `int` if \p value is representable as `int`; otherwise \p type
+  ///   if \p value is representable in it, else `long` or `long long` with the
+  ///   signedness of \p type
+  typet enum_constant_type(const mp_integer &value, const typet &type) const;
 
   bitvector_typet enum_underlying_type(
     const mp_integer &min,
