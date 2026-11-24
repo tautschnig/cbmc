@@ -776,6 +776,8 @@ int gcc_modet::doit()
         if(language=="cpp-output" || language=="c++-cpp-output")
         {
           compiler.add_input_file(arg_it->arg);
+          compiler.source_file_modes[arg_it->arg] =
+            language == "cpp-output" ? ID_C : ID_cpp;
         }
         else if(
           language == "c" || language == "c++" ||
