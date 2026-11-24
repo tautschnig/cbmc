@@ -1,0 +1,13 @@
+CORE gnu-ld-only
+test.sh
+
+^Linked 3 goto programs from the goto-cc section of 'main'$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^unexpected data
+no body for callee
+--
+The goto programs in the goto-cc section of main are separated by zero bytes
+that align the sections of the objects.
