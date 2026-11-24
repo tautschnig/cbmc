@@ -1,0 +1,15 @@
+CORE
+client.c
+--perf-findings --perf-summaries lib.summaries
+^EXIT=0$
+^SIGNAL=0$
+^client.c:22: F4 \[proven\] in load: table_add\(t, .*\)$
+^  cost: each call walks the list `t->head` to its end \(via `next`\) to append: O\(n\^2\) steps for n elements$
+^client.c:29: F2 \[proven\] in count: table_find\(t, .*\)$
+^  cost: per iteration: O\(size of the list at `t->head`\); iterations: while i < n$
+--
+^warning
+--
+The callees have no body in client.c: their summaries (a list append, and a
+list walk that also writes another member) come from the summary file of the
+library.

@@ -445,6 +445,22 @@ do not use bounded model checking for side conditions of
 also list the candidates of \fB\-\-perf\-findings\fR that failed a side
 condition (text output)
 .TP
+\fB\-\-perf\-summaries\fR file[,file...]
+use the function summaries in the given files, written by
+\fB\-\-perf\-summaries\-out\fR for other models (e.g. the shared libraries
+a program uses), for functions without a body; functions whose code (by
+name and fingerprint) has a summary are not summarised again
+.TP
+\fB\-\-perf\-summaries\-out\fR file
+write the function summaries of the model to the given file (\fB\-\fR for
+standard output), as JSON
+.TP
+\fB\-\-perf\-skip\-summarised\fR
+do not report findings in functions whose code has a summary in a file given
+with \fB\-\-perf\-summaries\fR: goto-cc copies the code of a shared library
+into the libraries and programs linked with it, which were then analysed
+with the library already
+.TP
 \fB\-\-sarif\fR file_name
 write the findings of \fB\-\-perf\-findings\fR in SARIF 2.1.0 format to
 the given file (\fB\-\fR for standard output)

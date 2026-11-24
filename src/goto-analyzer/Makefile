@@ -22,6 +22,7 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_output.cpp \
       perf-findings/perf_path.cpp \
       perf-findings/perf_summary.cpp \
+      perf-findings/perf_summary_io.cpp \
       perf-findings/perf_util.cpp \
       # Empty last line
 

@@ -233,6 +233,8 @@ static json_objectt json_report(
   statistics["functions"] = json_numbert{std::to_string(run.functions)};
   statistics["skippedFunctions"] =
     json_numbert{std::to_string(run.skipped_functions)};
+  statistics["summarisedFunctions"] =
+    json_numbert{std::to_string(run.summarised_functions)};
   statistics["loops"] = json_numbert{std::to_string(run.loops)};
   statistics["seconds"] = json_numbert{std::to_string(run.seconds)};
   statistics["bmcChecks"] = json_numbert{std::to_string(run.bmc_checks)};

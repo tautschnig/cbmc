@@ -17,7 +17,8 @@ Author: Michael Tautschnig
 ///    from the facts about each body (perf_body_facts.h): effects on the
 ///    caller's memory, traversals, accumulations and cost, in terms of the
 ///    access paths of the parameters (perf_path.h). Library functions are
-///    described by the tables in perf_library.cpp.
+///    described by the tables in perf_library.cpp; summaries of other models
+///    are read from summary files (perf_summary_io.cpp).
 /// 2. Loop footprints (perf_detector.h): for each natural loop, the
 ///    variables and memory it writes and the calls it makes.
 /// 3. Detectors for F1, F2 and F4 (perf_detect_f1.cpp, perf_detect_f2.cpp,
@@ -29,6 +30,7 @@ Author: Michael Tautschnig
 #include <util/exit_codes.h>
 #include <util/message.h>
 #include <util/namespace.h>
+#include <util/options.h>
 #include <util/pointer_expr.h>
 #include <util/std_expr.h>
 
@@ -126,15 +128,31 @@ int perf_findings(
   const namespacet ns{goto_model.symbol_table};
   const auto start = std::chrono::steady_clock::now();
 
-  perf_type_factst type_facts;
+  perf_summary_databaset database;
+  for(const auto &file : options.get_list_option("perf-summaries"))
+  {
+    if(!database.load(file, log))
+      return CPROVER_EXIT_INCORRECT_TASK;
+  }
+  perf_type_factst type_facts = database.type_facts;
   collect_type_facts(goto_model, type_facts);
 
   perf_function_pointerst function_pointers;
   function_pointers.collect(goto_model);
 
   const summariest summaries = perf_compute_summaries(
-    goto_model.goto_functions, ns, type_facts, function_pointers);
+    goto_model.goto_functions, ns, type_facts, function_pointers, database);
   const std::set<irep_idt> globals = modified_globals(goto_model);
+  if(options.is_set("perf-summaries-out"))
+  {
+    const std::string file = options.get_option("perf-summaries-out");
+    if(!perf_write_summaries(file, summaries, type_facts))
+    {
+      log.error() << "failed to write summary file '" << file << "'"
+                  << messaget::eom;
+      return CPROVER_EXIT_INTERNAL_ERROR;
+    }
+  }
 
   std::vector<perf_findingt> findings;
   std::vector<perf_findingt> dropped;
@@ -149,6 +167,16 @@ int perf_findings(
       log.warning() << "perf-findings: skipping " << entry.first << " ("
                     << entry.second.body.instructions.size() << " instructions)"
                     << messaget::eom;
+      continue;
+    }
+    // Functions whose code was analysed in another model (a library whose
+    // code is copied into this one) are not analysed again.
+    const auto summary = summaries.find(entry.first);
+    if(
+      options.get_bool_option("perf-skip-summarised") &&
+      summary != summaries.end() && summary->second.from_file)
+    {
+      ++statistics.summarised_functions;
       continue;
     }
     ++statistics.functions;

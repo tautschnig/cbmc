@@ -2,6 +2,7 @@ analyses
 ansi-c # for the bounded checks
 goto-checker # for the bounded checks
 goto-programs
+json
 langapi # should go away
 linking
 util

@@ -87,6 +87,25 @@ bool perf_accumulation_factt::operator<(
   return counter < other.counter;
 }
 
+std::string perf_fingerprint(
+  const irep_idt &function_id,
+  const goto_functiont &goto_function)
+{
+  const auto &instructions = goto_function.body.instructions;
+  std::string result = std::to_string(instructions.size());
+  if(!instructions.empty())
+  {
+    const source_locationt &location = instructions.front().source_location();
+    result = id2string(location.get_file()) + ":" +
+             id2string(location.get_line()) + ":" + result;
+  }
+  // The number of each kind of instruction, as a cheap hash of the body.
+  std::size_t hash = 0;
+  for(const auto &instruction : instructions)
+    hash = hash * 31 + static_cast<std::size_t>(instruction.type());
+  return result + ":" + std::to_string(hash % 1000000007);
+}
+
 namespace
 {
 /// Combines the facts of a body with the summaries of its callees.
@@ -626,9 +645,25 @@ summariest perf_compute_summaries(
   const goto_functionst &goto_functions,
   const namespacet &ns,
   const perf_type_factst &type_facts,
-  const perf_function_pointerst &function_pointers)
+  const perf_function_pointerst &function_pointers,
+  const perf_summary_databaset &database)
 {
   summariest summaries;
+  // Functions without a body (or too large to analyse) are summarised by
+  // the summary files, if they have one.
+  for(const auto &entry : goto_functions.function_map)
+  {
+    if(perf_analysed(entry.second))
+      continue;
+    if(const auto *summary = database.find(entry.first))
+      summaries.emplace(entry.first, *summary);
+    else if(
+      const auto *alias = database.find(
+        id2string(entry.first) + std::string{internal_alias_suffix}))
+    {
+      summaries.emplace(entry.first, *alias);
+    }
+  }
 
   // The call graph of the functions to be analysed.
   std::map<irep_idt, std::set<irep_idt>> callees;
@@ -636,6 +671,12 @@ summariest perf_compute_summaries(
   {
     if(!perf_analysed(entry.second))
       continue;
+    const std::string fingerprint = perf_fingerprint(entry.first, entry.second);
+    if(const auto *summary = database.find(entry.first, fingerprint))
+    {
+      summaries.emplace(entry.first, *summary);
+      continue;
+    }
     std::set<irep_idt> &c = callees[entry.first];
     for(const auto &instruction : entry.second.body.instructions)
     {
@@ -651,8 +692,11 @@ summariest perf_compute_summaries(
         c.insert(targets->begin(), targets->end());
       }
     }
-    // (Summaries start empty: no effects, traversals or accumulations.)
-    summaries.emplace(entry.first, function_summaryt{});
+    function_summaryt &summary = summaries[entry.first];
+    summary.fingerprint = fingerprint;
+    const auto &instructions = entry.second.body.instructions;
+    if(!instructions.empty())
+      summary.file = instructions.front().source_location().get_file();
   }
 
   // Bottom-up: the facts of a body are collected when the summaries of its
@@ -711,6 +755,7 @@ summariest perf_compute_summaries(
          !function->second.body_available()))
       {
         aliases.emplace_back(alias, entry.second);
+        aliases.back().second.from_file = true;
       }
     }
   }

@@ -27,6 +27,9 @@ struct perf_statisticst
   std::size_t functions = 0;
   /// Functions not analysed because they are too large.
   std::size_t skipped_functions = 0;
+  /// Functions not analysed because a summary file has their summary (they
+  /// were analysed with another model).
+  std::size_t summarised_functions = 0;
   std::size_t loops = 0;
   /// Total analysis time, excluding loading the model.
   double seconds = 0;

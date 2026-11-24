@@ -155,11 +155,32 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("perf-show-dropped", cmdline.isset("perf-show-dropped"));
     if(cmdline.isset("sarif"))
       options.set_option("sarif", cmdline.get_value("sarif"));
+    if(cmdline.isset("perf-summaries"))
+    {
+      options.set_option(
+        "perf-summaries", cmdline.get_comma_separated_values("perf-summaries"));
+    }
+    if(cmdline.isset("perf-summaries-out"))
+    {
+      options.set_option(
+        "perf-summaries-out", cmdline.get_value("perf-summaries-out"));
+    }
+    options.set_option(
+      "perf-skip-summarised", cmdline.isset("perf-skip-summarised"));
   }
   else if(cmdline.isset("sarif"))
   {
     throw invalid_command_line_argument_exceptiont(
       "--sarif is only supported with --perf-findings", "--sarif");
+  }
+  else if(
+    cmdline.isset("perf-summaries") || cmdline.isset("perf-summaries-out") ||
+    cmdline.isset("perf-skip-summarised"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "summary files are only supported with --perf-findings",
+      cmdline.isset("perf-summaries") ? "--perf-summaries"
+                                      : "--perf-summaries-out");
   }
 
   // Output format choice
@@ -857,6 +878,14 @@ void goto_analyzer_parse_optionst::help()
     " conditions of {y--perf-findings}\n"
     " {y--perf-show-dropped} \t also list candidates that failed a side"
     " condition (text output; JSON always includes them)\n"
+    " {y--perf-summaries} {ufile}[,{ufile}...] \t use the function"
+    " summaries in the given files (written by {y--perf-summaries-out} for"
+    " other models, e.g. libraries); functions with the same code are not"
+    " analysed again\n"
+    " {y--perf-summaries-out} {ufile} \t write the function summaries of the"
+    " model to {ufile}\n"
+    " {y--perf-skip-summarised} \t do not report findings in functions whose"
+    " code is in a summary file (they were analysed with another model)\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

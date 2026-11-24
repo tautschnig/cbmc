@@ -26,7 +26,10 @@ Author: Michael Tautschnig
 ///   memory.
 /// Summaries are computed bottom-up over the strongly connected components
 /// of the call graph. Library functions are described by the tables in
-/// perf_library.cpp instead.
+/// perf_library.cpp instead. Summaries can be written to and read from JSON
+/// files, so that a library's summaries are available when analysing its
+/// clients, and functions whose code is copied into several models are
+/// analysed once.
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
@@ -42,6 +45,7 @@ Author: Michael Tautschnig
 
 class goto_functiont;
 class goto_functionst;
+class messaget;
 class namespacet;
 
 /// Functions with more instructions than this are not analysed: the memory
@@ -124,21 +128,78 @@ struct function_summaryt
   /// Integer fields (rooted at parameters) whose value the function may
   /// increase, with the increment as source text.
   std::map<perf_patht, std::string> grown_fields;
+  /// Identifies the code the summary was computed from: file, line, and
+  /// size of the body.
+  std::string fingerprint;
+  /// Source file of the function.
+  irep_idt file;
+  /// True if the summary was read from a summary file.
+  bool from_file = false;
 };
 
 using summariest = std::map<irep_idt, function_summaryt>;
 
+/// \param function_id: a function
+/// \param goto_function: its body
+/// \return the fingerprint of \p goto_function
+std::string perf_fingerprint(
+  const irep_idt &function_id,
+  const goto_functiont &goto_function);
+
+/// Summaries read from summary files.
+class perf_summary_databaset
+{
+public:
+  /// Read the summaries in \p file and add them.
+  /// \return false if the file cannot be read or is malformed
+  bool load(const std::string &file, messaget &log);
+
+  /// \return the summary of \p name with fingerprint \p fingerprint, or
+  ///   nullptr
+  const function_summaryt *
+  find(const irep_idt &name, const std::string &fingerprint) const;
+
+  /// \return the summary of \p name if all summaries of that name agree
+  ///   (otherwise the functions of that name in different models differ,
+  ///   and the one called is not known), else nullptr
+  const function_summaryt *find(const irep_idt &name) const;
+
+  /// The type facts of the models the summaries come from.
+  perf_type_factst type_facts;
+
+  std::size_t size() const
+  {
+    return summaries.size();
+  }
+
+private:
+  std::multimap<irep_idt, function_summaryt> summaries;
+};
+
+/// Write \p summaries and \p type_facts to \p file (standard output if
+/// \p file is "-"). Summaries that were read from summary files are not
+/// written.
+/// \return false if the file cannot be written
+bool perf_write_summaries(
+  const std::string &file,
+  const summariest &summaries,
+  const perf_type_factst &type_facts);
+
 /// Compute the summaries of all functions with a body, bottom-up over the
-/// call graph.
+/// call graph. Functions whose summary (with the same fingerprint) is in
+/// \p database are not analysed again; functions without a body get the
+/// summary of the same name from \p database, if there is one.
 /// \param goto_functions: the functions of the model
 /// \param ns: the namespace of the model
-/// \param type_facts: field facts of the model
+/// \param type_facts: field facts of the model and of \p database
 /// \param function_pointers: candidates of calls through function pointers
+/// \param database: summaries of other models
 /// \return the summaries, by function name
 summariest perf_compute_summaries(
   const goto_functionst &goto_functions,
   const namespacet &ns,
   const perf_type_factst &type_facts,
-  const perf_function_pointerst &function_pointers);
+  const perf_function_pointerst &function_pointers,
+  const perf_summary_databaset &database);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
