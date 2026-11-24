@@ -1,0 +1,12 @@
+CORE test-c++-front-end
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+sizeof and __alignof__ applied to a relational, equality or logical operator
+use int in C and bool in C++. The C++ front end also accepts __alignof__ of an
+expression, as GCC and Clang do.

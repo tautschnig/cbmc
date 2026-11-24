@@ -360,6 +360,11 @@ void cpp_typecheckt::typecheck_expr_alignof(exprt &expr)
   c_typecheck_baset::typecheck_expr_alignof(expr);
 }
 
+typet cpp_typecheckt::boolean_operator_result_type() const
+{
+  return c_bool_type();
+}
+
 void cpp_typecheckt::typecheck_expr_ptrmember(exprt &expr)
 {
   typecheck_expr_ptrmember(expr, cpp_typecheck_fargst());

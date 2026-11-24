@@ -1013,7 +1013,7 @@ void c_typecheck_baset::typecheck_expr_sizeof(exprt &expr)
     // that we are using "bool" for boolean operators instead
     // of "int". We convert for this reason.
     if(op.is_boolean())
-      type = signed_int_type();
+      type = boolean_operator_result_type();
     else
       type = op.type();
   }
@@ -1125,12 +1125,26 @@ void c_typecheck_baset::typecheck_expr_sizeof(exprt &expr)
   }
 }
 
+typet c_typecheck_baset::boolean_operator_result_type() const
+{
+  // C11 6.5.3.3p5, 6.5.8p6, 6.5.9p3, 6.5.13p3, 6.5.14p3
+  return signed_int_type();
+}
+
 void c_typecheck_baset::typecheck_expr_alignof(exprt &expr)
 {
   typet argument_type;
 
   if(expr.operands().size()==1)
-    argument_type = to_unary_expr(expr).op().type();
+  {
+    const exprt &op = to_unary_expr(expr).op();
+    // As in sizeof, the alignment of a relational, equality or logical
+    // operator is that of the type the language gives it, not that of bool.
+    if(op.is_boolean())
+      argument_type = boolean_operator_result_type();
+    else
+      argument_type = op.type();
+  }
   else
   {
     typet &op_type=static_cast<typet &>(expr.add(ID_type_arg));
