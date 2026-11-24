@@ -14,6 +14,13 @@ void c_typecheck_baset::implicit_typecast(
   exprt &expr,
   const typet &dest_type)
 {
+  // with GCC, conversions to types other than __bf16 use the value with
+  // excess precision
+  if(!is_gcc_bf16_type(dest_type) && gcc_bf16_excess_precision_in_conversions())
+  {
+    use_gcc_bf16_excess_precision(expr);
+  }
+
   c_typecastt c_typecast(*this);
 
   typet src_type=expr.type();
