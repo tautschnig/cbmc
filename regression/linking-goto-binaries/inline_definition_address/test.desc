@@ -1,0 +1,25 @@
+CORE
+main.c
+other.c
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 18 assertion addr_other\(\) == &list_tag: SUCCESS$
+^\[main\.assertion\.2\] line 19 assertion table_other\(\) == &list_tag: SUCCESS$
+^\[main\.assertion\.3\] line 22 assertion call_other\(l\) == 42: SUCCESS$
+^\[main\.assertion\.4\] line 23 assertion call_via_pointer_other\(l\) == 42: SUCCESS$
+^\[main\.assertion\.5\] line 24 assertion addr_other\(\)\(l\) == 42: SUCCESS$
+^\[main\.assertion\.6\] line 27 assertion addr_other\(\)\(&object\) == 1: SUCCESS$
+^\[main\.assertion\.7\] line 28 assertion addr_other\(\) != &list_tag: FAILURE$
+^\*\* 1 of \d+ failed
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+conflicting function declarations
+--
+main.c and other.c complete struct impl differently, and both include the
+inline definition of list_tag, whose parameter type refers to struct impl.
+Linking the goto binaries keeps the inline definition in other.c as a
+function local to other.c, which calls in other.c use (C11 6.7.4p7). Taking the
+address of list_tag in other.c, explicitly or by converting the function
+designator to a pointer, still yields the address of the one function list_tag
+with external linkage.

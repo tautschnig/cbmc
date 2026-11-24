@@ -1,0 +1,25 @@
+CORE
+main.c
+a.c b.c
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 13 assertion addr_a\(\) == &list_tag: SUCCESS$
+^\[main\.assertion\.2\] line 14 assertion addr_b\(\) == &list_tag: SUCCESS$
+^\[main\.assertion\.3\] line 15 assertion table_b\(\) == &list_tag: SUCCESS$
+^\[main\.assertion\.4\] line 18 assertion call_b\(l\) == 42: SUCCESS$
+^\[main\.assertion\.5\] line 19 assertion call_via_pointer_b\(l\) == 42: SUCCESS$
+^\[main\.assertion\.6\] line 20 assertion addr_b\(\)\(l\) == 42: SUCCESS$
+^\[main\.assertion\.7\] line 22 assertion addr_b\(\) != addr_a\(\): FAILURE$
+^\*\* 1 of \d+ failed
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+conflicting function declarations
+--
+a.c and b.c complete struct impl differently, and both include the inline
+definition of list_tag, whose parameter type refers to struct impl. Linking
+keeps the inline definition in b.c as a function local to b.c, which calls in
+b.c use (C11 6.7.4p7). Taking the address of list_tag in b.c, explicitly or by
+converting the function designator to a pointer, still yields the address of
+the one function list_tag with external linkage. gcc and clang compile the
+program (with -DNATIVE), and it exits 0.
