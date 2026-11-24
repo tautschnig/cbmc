@@ -11,10 +11,13 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "unescape_string.h"
 
-#include <cctype>
-
 #include <util/invariant.h>
 #include <util/unicode.h>
+
+#include <cctype>
+#include <optional>
+#include <type_traits>
+#include <utility>
 
 static void append_universal_char(
   unsigned int value,
@@ -29,9 +32,77 @@ static void append_universal_char(
 }
 
 static void
+append_universal_char(unsigned int value, std::basic_string<char16_t> &dest)
+{
+  // UTF-16 encodes a character beyond the Basic Multilingual Plane as a
+  // surrogate pair
+  if(value >= 0x10000 && value <= 0x10FFFF)
+  {
+    value -= 0x10000;
+    dest.push_back(static_cast<char16_t>(0xD800 + (value >> 10)));
+    dest.push_back(static_cast<char16_t>(0xDC00 + (value & 0x3FF)));
+  }
+  else
+    dest.push_back(static_cast<char16_t>(value));
+}
+
+static void
 append_universal_char(unsigned int value, std::basic_string<char32_t> &dest)
 {
   dest.push_back(value);
+}
+
+/// Decode the UTF-8 encoded character that starts at \p src[\p i].
+/// \param src: the body of a literal
+/// \param i: the position of the first byte of the character
+/// \return the code point and the number of bytes of its encoding, or an
+///   empty optional if the bytes are not a well-formed UTF-8 sequence of two
+///   or more bytes
+static std::optional<std::pair<char32_t, std::size_t>>
+decode_utf8(const std::string &src, std::size_t i)
+{
+  const unsigned char lead = src[i];
+  std::size_t length;
+  char32_t code_point;
+  if(lead >= 0xC2 && lead <= 0xDF)
+  {
+    length = 2;
+    code_point = lead & 0x1F;
+  }
+  else if(lead >= 0xE0 && lead <= 0xEF)
+  {
+    length = 3;
+    code_point = lead & 0x0F;
+  }
+  else if(lead >= 0xF0 && lead <= 0xF4)
+  {
+    length = 4;
+    code_point = lead & 0x07;
+  }
+  else
+    return {};
+
+  if(i + length > src.size())
+    return {};
+
+  for(std::size_t k = 1; k < length; ++k)
+  {
+    const unsigned char byte = src[i + k];
+    if((byte & 0xC0) != 0x80)
+      return {};
+    code_point = (code_point << 6) | (byte & 0x3F);
+  }
+
+  // overlong encodings, surrogates, and values beyond U+10FFFF
+  if(
+    (length == 3 && code_point < 0x800) ||
+    (length == 4 && code_point < 0x10000) ||
+    (code_point >= 0xD800 && code_point <= 0xDFFF) || code_point > 0x10FFFF)
+  {
+    return {};
+  }
+
+  return {{code_point, length}};
 }
 
 template<typename T>
@@ -140,6 +211,19 @@ std::basic_string<T> unescape_string_templ(const std::string &src)
         }
       }
     }
+    else if constexpr(!std::is_same_v<T, char>)
+    {
+      // The source is UTF-8 encoded, a character in a wide literal is a
+      // single code point. Bytes that are not part of a well-formed UTF-8
+      // sequence are taken as they are.
+      if(const auto decoded = decode_utf8(src, i))
+      {
+        append_universal_char(decoded->first, dest);
+        i += decoded->second - 1;
+      }
+      else
+        dest.push_back(ch);
+    }
     else
       dest.push_back(ch);
   }
@@ -155,6 +239,11 @@ std::string unescape_string(const std::string &src)
 std::basic_string<char32_t> unescape_wide_string(const std::string &src)
 {
   return unescape_string_templ<char32_t>(src);
+}
+
+std::basic_string<char16_t> unescape_utf16_string(const std::string &src)
+{
+  return unescape_string_templ<char16_t>(src);
 }
 
 unsigned hex_to_unsigned(const char *hex, std::size_t digits)

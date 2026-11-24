@@ -33,8 +33,17 @@ exprt convert_character_literal(
     PRECONDITION(src[1] == '\'');
     PRECONDITION(src[src.size() - 1] == '\'');
 
-    std::basic_string<char32_t> value =
-      unescape_wide_string(std::string(src, 2, src.size() - 3));
+    // UTF-16 encode u character constants and, where wchar_t has 16 bits,
+    // L ones: a character beyond U+FFFF does not fit a single code unit
+    const std::string body{src, 2, src.size() - 3};
+    std::basic_string<char32_t> value;
+    if(src[0] == 'u' || (src[0] == 'L' && config.ansi_c.wchar_t_width == 16))
+    {
+      const std::basic_string<char16_t> utf16 = unescape_utf16_string(body);
+      value.assign(utf16.begin(), utf16.end());
+    }
+    else
+      value = unescape_wide_string(body);
     // the parser rejects empty character constants
     CHECK_RETURN(!value.empty());
 
@@ -49,8 +58,9 @@ exprt convert_character_literal(
       type = char32_t_type();
 
     // C11 6.4.4.4p11: the value of a constant with more than one character
-    // is implementation-defined. GCC uses the last character, Visual Studio
-    // the first one; both warn.
+    // (or a character that needs more than one code unit) is
+    // implementation-defined. GCC uses the last code unit, Visual Studio the
+    // first one; both warn.
     const char32_t character =
       config.ansi_c.mode == configt::ansi_ct::flavourt::VISUAL_STUDIO
         ? value.front()
