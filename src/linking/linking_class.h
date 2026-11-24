@@ -19,6 +19,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "casting_replace_symbol.h"
 
+#include <optional>
 #include <unordered_set>
 
 class message_handlert;
@@ -88,6 +89,20 @@ protected:
     const symbolt &old_symbol,
     const symbolt &new_symbol,
     bool &set_to_new);
+
+  /// Accept two declarations of an object whose types \ref adjust_object_type
+  /// cannot reconcile, if at most one of them is a definition and each
+  /// declaration is no larger than the definition (or, without a definition,
+  /// the larger declaration). The linked program then has a single object of
+  /// the type of the definition, and the uses of the object where it is
+  /// declared with another type access its bytes as that type (see
+  /// \ref casting_replace_symbolt), as with a native linker.
+  /// \param old_symbol: the symbol in `main_symbol_table`
+  /// \param new_symbol: the symbol being linked in
+  /// \return whether to use the type of \p new_symbol, or an empty optional if
+  ///   the types cannot be reconciled
+  std::optional<bool>
+  reinterpret_object_type(const symbolt &old_symbol, const symbolt &new_symbol);
 
   struct adjust_type_infot
   {

@@ -1,0 +1,37 @@
+CORE
+main.c
+device.c fdset.c lbool.c scalars.c --little-endian
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+: conflicting types, accessing the bytes of the definition as declared, for variable 'svc_fdset'$
+: conflicting types, accessing the bytes of the definition as declared, for variable 'gs_png48_device'$
+: conflicting types, accessing the bytes of the definition as declared, for variable 'term_init_done'$
+^\[main.assertion.1\] line 35 assertion fd_is_set\(3\): SUCCESS$
+^\[main.assertion.2\] line 36 assertion fd_is_set\(64\): SUCCESS$
+^\[main.assertion.3\] line 37 assertion fd_is_set\(4\): FAILURE$
+^\[main.assertion.4\] line 39 assertion .*params_size > .*: SUCCESS$
+^\[main.assertion.5\] line 40 assertion .*dname\[4\] == '8': SUCCESS$
+^\[main.assertion.6\] line 41 assertion embed_profile\(.*\) == 1: SUCCESS$
+^\[main.assertion.7\] line 42 assertion .*dname\[4\] == '4': FAILURE$
+^\[main.assertion.8\] line 44 assertion term_init_done == 0: SUCCESS$
+^\[main.assertion.9\] line 46 assertion term_init_done == 1: SUCCESS$
+^\[main.assertion.10\] line 48 assertion !is_init_done\(\): SUCCESS$
+^\[main.assertion.11\] line 49 assertion term_init_done == 1: FAILURE$
+^\[main.assertion.12\] line 51 assertion one == 0x3f800000: SUCCESS$
+^\[main.assertion.13\] line 52 assertion low == 0x78: SUCCESS$
+^\[main.assertion.14\] line 53 assertion one == 1: FAILURE$
+^\*\* 4 of \d+ failed
+: conflicting types, accessing the bytes of the definition as declared, for variable 'one'$
+: conflicting types, accessing the bytes of the definition as declared, for variable 'low'$
+--
+^warning: ignoring
+conflicting types for variable
+--
+An object declared with a type in one translation unit and defined with
+another one in another unit: C11 6.2.7 makes this undefined, but native
+linkers do not check types, and the program accesses the bytes of the object
+as declared. The patterns are those of krb5 (glibc's fd_set has a member
+named differently with different feature macros), ghostscript (a device type
+whose members start with those of the type it is declared with) and less (an
+enum declared as int).
