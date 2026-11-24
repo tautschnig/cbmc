@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+With two operands of the same type, `c ? a : b` kept that type, so that with
+two unsigned char operands it had type unsigned char instead of int.

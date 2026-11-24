@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The conditional operator did not promote two operands of the same type, so
+`__typeof__(c ? a : b)` with unsigned char operands was unsigned char.
