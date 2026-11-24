@@ -1,0 +1,14 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+__auto_type took the type of the initializer as typeof does: arrays and
+function designators were not converted to pointers (initializing an object
+from an array was an "invalid array initializer", from a function an
+initialization of a function), and the initializer was type checked twice (a
+statement expression declaring an object was a redeclaration).
