@@ -129,6 +129,8 @@ decision_proceduret::resultt houdini_symex_checkert::solve_once(
   const decision_proceduret::resultt result = property_decider.solve();
   property_decider.update_properties_status_from_goals(
     properties, updated_properties, result, true);
+  if(result == decision_proceduret::resultt::D_ERROR)
+    solver_failed = true;
   pushed = true;
   // (the model stays for the trace until the next solve)
   if(result != decision_proceduret::resultt::D_SATISFIABLE)
@@ -170,18 +172,30 @@ void houdini_symex_checkert::houdini(propertiest &properties)
       log.debug() << "Houdini round " << round << ": " << property.first
                   << " fails, dropping " << candidate << messaget::eom;
     }
+    if(solver_failed)
+    {
+      // (the candidates found failing are dropped: they fail under fewer
+      // candidates too; the properties not found failing are errors, see
+      // update_properties_status_from_goals)
+      log.error() << "Houdini round " << round << ": the solver failed ("
+                  << dropped
+                  << " candidate invariants dropped), the properties not "
+                     "found failing are undecided"
+                  << messaget::eom;
+      break;
+    }
     log.status() << "Houdini round " << round << ": " << dropped
                  << " candidate invariants dropped" << messaget::eom;
     if(dropped == 0)
       break;
   }
-  if(options.get_bool_option("houdini-vacuity"))
+  if(!solver_failed && options.get_bool_option("houdini-vacuity"))
     decide_reachability(properties);
   for(const auto &id : goals)
   {
     // (the reachability goals are decided)
     const std::string &d = id2string(properties.at(id).description);
-    if(d.rfind(houdini_reachability_prefix, 0) != 0)
+    if(!solver_failed && d.rfind(houdini_reachability_prefix, 0) != 0)
       properties.at(id).status = property_statust::UNKNOWN;
   }
   std::size_t count = 0;
@@ -199,6 +213,10 @@ void houdini_symex_checkert::houdini(propertiest &properties)
     {
       property.second.description =
         "candidate invariant (dropped, not an invariant): " + candidate;
+      // (after a failed solve, which decides no more: what the solve
+      // under the kept candidates would find)
+      if(solver_failed)
+        property.second.status = property_statust::PASS;
     }
   }
 }
@@ -260,7 +278,7 @@ void houdini_symex_checkert::decide_properties(
       result, properties, solver_runtime);
     return;
   }
-  if(!has_properties_to_check(properties))
+  if(solver_failed || !has_properties_to_check(properties))
     return;
   if(
     solve_once(properties, result.updated_properties) ==
@@ -324,7 +342,10 @@ void houdini_symex_checkert::decide_reachability(propertiest &properties)
         }
       }
       solver.push(assumptions);
-      const bool sat = solver() == decision_proceduret::resultt::D_SATISFIABLE;
+      const decision_proceduret::resultt r = solver();
+      if(r == decision_proceduret::resultt::D_ERROR)
+        solver_failed = true;
+      const bool sat = r == decision_proceduret::resultt::D_SATISFIABLE;
       std::set<irep_idt> now;
       if(sat)
       {
@@ -358,6 +379,13 @@ void houdini_symex_checkert::decide_reachability(propertiest &properties)
       unreached.insert(id);
   }
   const std::set<irep_idt> without = reached(unreached, false);
+  if(solver_failed)
+  {
+    log.error() << "Houdini vacuity: the solver failed, which properties are "
+                   "reachable is undecided"
+                << messaget::eom;
+    return;
+  }
   std::size_t vacuous = 0;
   // (the goals that symex found no path to have no goal)
   for(auto &property : properties)
@@ -402,7 +430,7 @@ void houdini_symex_checkert::decide_reachability(propertiest &properties)
                     << messaget::eom;
       // which candidates (a minimal set, for the first properties: one
       // solve per candidate)
-      if(vacuous <= 5)
+      if(vacuous <= 5 && !solver_failed)
       {
         std::set<std::string> core{kept_set};
         for(const auto &c : kept_set)
@@ -410,7 +438,11 @@ void houdini_symex_checkert::decide_reachability(propertiest &properties)
           std::set<std::string> without_c{core};
           without_c.erase(c);
           if(reached_under({entry.first}, true, without_c).empty())
+          {
+            if(solver_failed)
+              break;
             core = std::move(without_c);
+          }
         }
         for(const auto &c : core)
           log.warning() << "  because of: " << c << messaget::eom;

@@ -60,6 +60,10 @@ protected:
   /// Whether the assumptions of a satisfiable solve are pushed (for its
   /// trace, until the next call).
   bool pushed = false;
+  /// Whether a solve failed (the solver ran out of memory, say): the
+  /// properties not decided before are errors, and the solver, which may
+  /// be in an invalid state, is not called again.
+  bool solver_failed = false;
 
   /// The candidates' variables in the equation.
   void find_candidates();
