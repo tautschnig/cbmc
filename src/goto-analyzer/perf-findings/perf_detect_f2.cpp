@@ -35,6 +35,159 @@ static const std::size_t max_bmc_loop_instructions = 300;
 /// bounded check.
 static const std::size_t bmc_object_size = 16;
 
+bool perf_detectort::arguments_invariant(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  interferencet &why) const
+{
+  bool result = true;
+  for(const auto &argument : call->call_arguments())
+  {
+    if(!value_invariant(loop, call, argument, call, why))
+      result = false;
+  }
+  return result;
+}
+
+perf_detectort::f2_searcht perf_detectort::f2_search(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_traversalt &traversal) const
+{
+  const auto &arguments = call->call_arguments();
+  f2_searcht search;
+  for(const auto &traversed : traversal.arguments)
+  {
+    if(traversed.pointer >= arguments.size())
+      continue;
+    const exprt &pointer = arguments[traversed.pointer];
+    std::optional<exprt> length;
+    if(traversed.length.has_value() && *traversed.length < arguments.size())
+      length = arguments[*traversed.length];
+    // A traversal of an object reached through members of the argument's
+    // object (a list in a field) is checked by the members it reads.
+    const bool by_fields =
+      !traversed.path.empty() || !traversed.link.tag.empty();
+    if(!by_fields && small_object(call, pointer, length).value_or(false))
+      continue;
+    search.any_large = true;
+
+    auto check = [&](interferencet &why)
+    {
+      if(by_fields)
+        return path_traversal_invariant(loop, call, traversed, pointer, why);
+      bool ok = value_invariant(loop, call, pointer, call, why);
+      if(ok && length.has_value())
+        ok = value_invariant(loop, call, *length, call, why);
+      if(ok)
+      {
+        object_interference(loop, call, pointer, call, why);
+        ok = !why.found;
+      }
+      return ok;
+    };
+
+    interferencet strict;
+    if(check(strict))
+    {
+      search.best = f2_candidatet{&traversed, perf_evidencet::PROVEN, {}};
+      break;
+    }
+    if(search.first_reason.empty())
+      search.first_reason = strict.reason;
+
+    interferencet assumed;
+    assumed.ignore_unknown_calls = true;
+    if(check(assumed))
+    {
+      if(!search.best.has_value())
+      {
+        search.best = f2_candidatet{
+          &traversed, perf_evidencet::ASSUMED, assumed.assumed_callees};
+      }
+      continue;
+    }
+    if(
+      strict.direct_writes_only && !traversed.length.has_value() &&
+      !search.bmc_argument.has_value())
+    {
+      search.bmc_argument = traversed.pointer;
+    }
+  }
+  return search;
+}
+
+std::optional<perf_detectort::f2_candidatet> perf_detectort::f2_bounded_check(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_traversalt &traversal,
+  const f2_searcht &search,
+  perf_findingt &record)
+{
+  // The only obstacles are writes into the traversed object itself. Check
+  // whether they change the result of the call.
+  // Keep the check cheap: innermost loops of moderate size only.
+  const auto &arguments = call->call_arguments();
+  bool eligible = !options.get_bool_option("perf-no-bmc") &&
+                  call->call_lhs().is_not_nil() && loop.unhandled.empty() &&
+                  loop.loop->size() <= max_bmc_loop_instructions;
+  for(const auto &other : natural_loops.loop_map)
+    eligible &= other.first == loop.header || !loop.contains(other.first);
+  const exprt &pointer = skip_typecast(arguments[*search.bmc_argument]);
+  eligible &= pointer.id() == ID_symbol;
+  for(const auto &t : loop.calls)
+  {
+    if(t == call)
+      continue;
+    const perf_effectst effects = context.call_effects(t);
+    eligible &= !effects.unknown && effects.written_arguments.empty() &&
+                !effects.written_arguments_from.has_value();
+  }
+  if(!eligible)
+  {
+    record.reason = search.first_reason;
+    return {};
+  }
+  perf_same_result_queryt query{
+    context.function_id,
+    loop.header,
+    {loop.loop->begin(), loop.loop->end()},
+    call,
+    to_symbol_expr(pointer),
+    bmc_object_size,
+    bmc_object_size + 2};
+  std::string detail;
+  const auto start = std::chrono::steady_clock::now();
+  const perf_bmc_resultt outcome =
+    perf_check_same_result(goto_model, query, message_handler, detail);
+  bmc_seconds +=
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+      .count();
+  ++bmc_checks;
+  if(outcome == perf_bmc_resultt::FAILS)
+  {
+    record.reason = search.first_reason + "; bounded check: " + detail;
+    return {};
+  }
+  const perf_traversed_argumentt *bmc_traversed = nullptr;
+  for(const auto &traversed : traversal.arguments)
+  {
+    if(traversed.pointer == *search.bmc_argument && bmc_traversed == nullptr)
+      bmc_traversed = &traversed;
+  }
+  record.notes.push_back(
+    "the loop writes to the traversed object: " + search.first_reason);
+  record.notes.push_back(
+    "bounded check (result equal in two consecutive iterations from an "
+    "arbitrary loop state, objects of up to " +
+    std::to_string(bmc_object_size - 1) + " elements): " + detail);
+  return f2_candidatet{
+    bmc_traversed,
+    outcome == perf_bmc_resultt::HOLDS ? perf_evidencet::BOUNDED
+                                       : perf_evidencet::UNKNOWN,
+    {}};
+}
+
 void perf_detectort::detect_f2(
   const loop_contextt &loop,
   goto_programt::const_targett call)
@@ -55,7 +208,6 @@ void perf_detectort::detect_f2(
     }
     return;
   }
-  const auto &arguments = call->call_arguments();
 
   perf_findingt record = make_record("F2", loop, call);
   auto drop = [this, &record](const std::string &reason)
@@ -75,94 +227,14 @@ void perf_detectort::detect_f2(
 
   // Are all arguments loop invariant (so that the call can be hoisted)?
   interferencet all_strict;
-  bool all_invariant = true;
-  for(const auto &argument : arguments)
-  {
-    if(!value_invariant(loop, call, argument, call, all_strict))
-      all_invariant = false;
-  }
+  const bool all_invariant = arguments_invariant(loop, call, all_strict);
   interferencet all_assumed;
   all_assumed.ignore_unknown_calls = true;
-  bool all_assumed_invariant = true;
-  for(const auto &argument : arguments)
-  {
-    if(!value_invariant(loop, call, argument, call, all_assumed))
-      all_assumed_invariant = false;
-  }
+  const bool all_assumed_invariant =
+    arguments_invariant(loop, call, all_assumed);
 
-  struct candidatet
-  {
-    const perf_traversed_argumentt *traversed;
-    perf_evidencet evidence;
-    std::set<std::string> assumed;
-  };
-  std::optional<candidatet> best;
-  std::string first_reason;
-  bool any_large = false;
-  std::optional<interferencet> bmc_candidate;
-  std::optional<std::size_t> bmc_argument;
-
-  for(const auto &traversed : traversal->arguments)
-  {
-    if(traversed.pointer >= arguments.size())
-      continue;
-    const exprt &pointer = arguments[traversed.pointer];
-    std::optional<exprt> length;
-    if(traversed.length.has_value() && *traversed.length < arguments.size())
-      length = arguments[*traversed.length];
-    // A traversal of an object reached through members of the argument's
-    // object (a list in a field) is checked by the members it reads.
-    const bool by_fields =
-      !traversed.path.empty() || !traversed.link.tag.empty();
-    if(!by_fields && small_object(call, pointer, length).value_or(false))
-      continue;
-    any_large = true;
-
-    auto check = [&](interferencet &why)
-    {
-      if(by_fields)
-        return path_traversal_invariant(loop, call, traversed, pointer, why);
-      bool ok = value_invariant(loop, call, pointer, call, why);
-      if(ok && length.has_value())
-        ok = value_invariant(loop, call, *length, call, why);
-      if(ok)
-      {
-        object_interference(loop, call, pointer, call, why);
-        ok = !why.found;
-      }
-      return ok;
-    };
-
-    interferencet strict;
-    if(check(strict))
-    {
-      best = candidatet{&traversed, perf_evidencet::PROVEN, {}};
-      break;
-    }
-    if(first_reason.empty())
-      first_reason = strict.reason;
-
-    interferencet assumed;
-    assumed.ignore_unknown_calls = true;
-    if(check(assumed))
-    {
-      if(!best.has_value())
-      {
-        best = candidatet{
-          &traversed, perf_evidencet::ASSUMED, assumed.assumed_callees};
-      }
-      continue;
-    }
-    if(
-      strict.direct_writes_only && !traversed.length.has_value() &&
-      !bmc_candidate.has_value())
-    {
-      bmc_candidate = strict;
-      bmc_argument = traversed.pointer;
-    }
-  }
-
-  if(!any_large)
+  f2_searcht search = f2_search(loop, call, *traversal);
+  if(!search.any_large)
   {
     drop("the traversed objects have a small constant size");
     return;
@@ -177,84 +249,50 @@ void perf_detectort::detect_f2(
       drop("comparison with an argument that varies: " + all_assumed.reason);
       return;
     }
-    if(best.has_value() && !all_invariant)
-      best->evidence = perf_evidencet::ASSUMED;
+    if(search.best.has_value() && !all_invariant)
+      search.best->evidence = perf_evidencet::ASSUMED;
   }
 
-  if(!best.has_value() && bmc_candidate.has_value() && all_assumed_invariant)
+  if(
+    !search.best.has_value() && search.bmc_argument.has_value() &&
+    all_assumed_invariant)
   {
-    // The only obstacles are writes into the traversed object itself. Check
-    // whether they change the result of the call.
-    // Keep the check cheap: innermost loops of moderate size only.
-    bool eligible = !options.get_bool_option("perf-no-bmc") &&
-                    call->call_lhs().is_not_nil() && loop.unhandled.empty() &&
-                    loop.loop->size() <= max_bmc_loop_instructions;
-    for(const auto &other : natural_loops.loop_map)
-      eligible &= other.first == loop.header || !loop.contains(other.first);
-    const exprt &pointer = skip_typecast(arguments[*bmc_argument]);
-    eligible &= pointer.id() == ID_symbol;
-    for(const auto &t : loop.calls)
+    search.best = f2_bounded_check(loop, call, *traversal, search, record);
+    if(!search.best.has_value())
     {
-      if(t == call)
-        continue;
-      const perf_effectst effects = context.call_effects(t);
-      eligible &= !effects.unknown && effects.written_arguments.empty() &&
-                  !effects.written_arguments_from.has_value();
-    }
-    if(!eligible)
-    {
-      drop(first_reason);
+      dropped.push_back(record);
       return;
     }
-    perf_same_result_queryt query{
-      context.function_id,
-      loop.header,
-      {loop.loop->begin(), loop.loop->end()},
-      call,
-      to_symbol_expr(pointer),
-      bmc_object_size,
-      bmc_object_size + 2};
-    std::string detail;
-    const auto start = std::chrono::steady_clock::now();
-    const perf_bmc_resultt outcome =
-      perf_check_same_result(goto_model, query, message_handler, detail);
-    bmc_seconds +=
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-        .count();
-    ++bmc_checks;
-    if(outcome == perf_bmc_resultt::FAILS)
-    {
-      drop(first_reason + "; bounded check: " + detail);
-      return;
-    }
-    const perf_traversed_argumentt *bmc_traversed = nullptr;
-    for(const auto &traversed : traversal->arguments)
-    {
-      if(traversed.pointer == *bmc_argument && bmc_traversed == nullptr)
-        bmc_traversed = &traversed;
-    }
-    best = candidatet{
-      bmc_traversed,
-      outcome == perf_bmc_resultt::HOLDS ? perf_evidencet::BOUNDED
-                                         : perf_evidencet::UNKNOWN,
-      {}};
-    record.notes.push_back(
-      "the loop writes to the traversed object: " + first_reason);
-    record.notes.push_back(
-      "bounded check (result equal in two consecutive iterations from an "
-      "arbitrary loop state, objects of up to " +
-      std::to_string(bmc_object_size - 1) + " elements): " + detail);
   }
 
-  if(!best.has_value())
+  if(!search.best.has_value())
   {
-    drop(first_reason);
+    drop(search.first_reason);
     return;
   }
 
-  const exprt &pointer = arguments[best->traversed->pointer];
-  record.evidence = best->evidence;
-  for(const auto &callee_name : best->assumed)
+  f2_report(
+    loop,
+    call,
+    *traversal,
+    *search.best,
+    all_invariant,
+    all_assumed_invariant,
+    record);
+}
+
+void perf_detectort::f2_report(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_traversalt &traversal,
+  const f2_candidatet &candidate,
+  bool all_invariant,
+  bool all_assumed_invariant,
+  perf_findingt &record)
+{
+  const exprt &pointer = call->call_arguments()[candidate.traversed->pointer];
+  record.evidence = candidate.evidence;
+  for(const auto &callee_name : candidate.assumed)
   {
     record.notes.push_back(
       "assumes that `" + callee_name + "` does not modify the object `" +
@@ -266,8 +304,8 @@ void perf_detectort::detect_f2(
   f2_texts(
     loop,
     call,
-    *traversal,
-    *best->traversed,
+    traversal,
+    *candidate.traversed,
     all_invariant,
     all_assumed_invariant,
     record);

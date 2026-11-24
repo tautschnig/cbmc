@@ -233,6 +233,60 @@ protected:
   /// F2: \p call (in every iteration of \p loop) traverses an object
   /// that the loop does not modify.
   void detect_f2(const loop_contextt &loop, goto_programt::const_targett call);
+  /// \return true if all arguments of \p call are invariant in \p loop;
+  ///   otherwise the reasons are in \p why
+  bool arguments_invariant(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    interferencet &why) const;
+  /// An argument traversed by an F2 candidate call that the loop does not
+  /// modify, and how that was established.
+  struct f2_candidatet
+  {
+    const perf_traversed_argumentt *traversed;
+    perf_evidencet evidence;
+    /// The callees assumed not to modify the traversed object.
+    std::set<std::string> assumed;
+  };
+  /// What f2_search found about the traversed arguments of a call.
+  struct f2_searcht
+  {
+    /// The first argument proven invariant, else the first assumed so.
+    std::optional<f2_candidatet> best;
+    /// Why the first argument checked is not proven invariant.
+    std::string first_reason;
+    /// True if some traversed object is not known to be small.
+    bool any_large = false;
+    /// An argument whose object only the loop's direct writes may modify
+    /// (a bounded check can decide whether they change the result).
+    std::optional<std::size_t> bmc_argument;
+  };
+  /// Check which arguments that \p call traverses according to
+  /// \p traversal are invariant in \p loop.
+  f2_searcht f2_search(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_traversalt &traversal) const;
+  /// Run a bounded check of whether the writes to the object
+  /// search.bmc_argument points to change the result of \p call.
+  /// \return the candidate, if the check is run and does not fail;
+  ///   otherwise record.reason says why the candidate is dropped
+  std::optional<f2_candidatet> f2_bounded_check(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_traversalt &traversal,
+    const f2_searcht &search,
+    perf_findingt &record);
+  /// Complete \p record, an F2 finding for \p candidate (evidence, notes,
+  /// cost and fix), and report it.
+  void f2_report(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_traversalt &traversal,
+    const f2_candidatet &candidate,
+    bool all_invariant,
+    bool all_assumed_invariant,
+    perf_findingt &record);
   /// F2: \p call walks a chain from the loop's cursor via the link that the
   /// loop follows itself.
   /// \return true if \p call was handled (reported or dropped)
