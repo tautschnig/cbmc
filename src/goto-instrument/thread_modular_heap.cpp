@@ -4135,11 +4135,14 @@ bool heap_protectiont::lock_functions(const exprt &mutex)
 
 std::optional<irep_idt> heap_protectiont::protecting_mutex(
   const irep_idt &tag,
-  const irep_idt &field) const
+  const irep_idt &field,
+  bool phases) const
 {
   const auto type = types.find(tag);
-  if(type == types.end() || type->second.phases.count(field) != 0)
+  if(type == types.end() || (!phases && type->second.phases.count(field) != 0))
+  {
     return {};
+  }
   const auto protection = type->second.fields.find(field);
   if(
     protection == type->second.fields.end() ||
@@ -4149,6 +4152,13 @@ std::optional<irep_idt> heap_protectiont::protecting_mutex(
     return {};
   }
   return protection->second.mutex;
+}
+
+bool heap_protectiont::has_phase(const irep_idt &tag, const irep_idt &field)
+  const
+{
+  const auto type = types.find(tag);
+  return type != types.end() && type->second.phases.count(field) != 0;
 }
 
 void heap_protectiont::add_candidate(

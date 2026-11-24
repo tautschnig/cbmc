@@ -283,6 +283,17 @@ private:
     std::set<std::size_t> mentions;
   };
   std::vector<ghost_candidatet> thread_invariants, global_invariants;
+  /// The end invariants "at its end, own(i) == own(j)" of the threads,
+  /// asserted where they end, and whether only main starts threads: then,
+  /// once main is alone (it joined all the threads it started), all other
+  /// threads have ended, and the sums of their contributions are equal
+  /// (total(i) - own(i) == total(j) - own(j), the end rule).
+  std::vector<ghost_candidatet> end_invariants;
+  bool ghost_end_rule = false;
+  /// The assertions of the end invariants (where a thread ends).
+  void assert_end_invariants(
+    const source_locationt &location,
+    goto_programt &dest) const;
   static constexpr std::size_t max_totals = 10;
   /// The global sites' totals (before the lock invariants' candidates of
   /// the global mutexes, which relate them).
@@ -2191,6 +2202,8 @@ void thread_modulart::fork_threads(
     }
     thread.add(goto_programt::make_function_call(
       code_function_callt{function, start_args}, location));
+    // (the ghost counts' end invariants, where the thread ends)
+    assert_end_invariants(location, thread);
     // (the candidates of the counters' values at the thread's end)
     const auto ends = end_candidates.find(start);
     if(ends != end_candidates.end())
@@ -6369,9 +6382,16 @@ void thread_modulart::add_heap_ghost_counts()
         to_struct_tag_type(to_member_expr(lhs).struct_op().type())
           .get_identifier();
       const irep_idt &field = to_member_expr(lhs).get_component_name();
-      const auto mutex = heap.protecting_mutex(tag, field);
-      if(!mutex.has_value())
+      // (of a field with a phase, which main writes without the mutex
+      // before the phase's flag is set: the threads' updates, under the
+      // mutex, only)
+      const auto mutex = heap.protecting_mutex(tag, field, true);
+      if(
+        !mutex.has_value() || (heap.has_phase(tag, field) &&
+                               ghost_runners.at(f.first).count("main") != 0))
+      {
         continue;
+      }
       const auto step = constant_step(lhs, instruction.assign_rhs());
       if(!step.has_value() || *step == 0)
         continue;
@@ -6425,9 +6445,14 @@ void thread_modulart::add_heap_ghost_counts()
     of_field;
   for(std::size_t i = 0; i < totals.size(); ++i)
   {
-    if(!totals[i].tag.empty())
+    // (not of a field with a phase: main's updates have no total)
+    if(
+      !totals[i].tag.empty() &&
+      !heap.has_phase(totals[i].tag, totals[i].location))
+    {
       of_field[{totals[i].tag, totals[i].mutex, totals[i].location}].push_back(
         i);
+    }
   }
   for(const auto &entry : of_field)
   {
@@ -6463,6 +6488,158 @@ void thread_modulart::add_heap_ghost_counts()
           notequal_exprt{self, object},
           equal_exprt{typecast_exprt{x, modulo}, sum}};
       });
+  }
+  // conditional candidates of the tracked object's mutexes: "once total(g)
+  // != 0, x == 0", for the totals g of the threads' updates (such as of
+  // the threads' leaving) and the counted fields x; "once total(g) != 0,
+  // f != 0", for the flags f (the fields that the program assigns only
+  // constants, such as the shutdown that the threads need to leave); and
+  // "while f is c, total(i) == 0", for the constants c other than 0
+  std::set<std::pair<irep_idt, irep_idt>> mutexes;
+  for(const auto &t : totals)
+  {
+    if(!t.tag.empty())
+      mutexes.emplace(t.tag, t.mutex);
+  }
+  auto constants = [this](const exprt &e, std::set<mp_integer> &dest)
+  {
+    std::vector<exprt> work{simplify_expr(e, ns)};
+    while(!work.empty())
+    {
+      exprt v = work.back();
+      work.pop_back();
+      while(v.id() == ID_typecast)
+        v = to_typecast_expr(v).op();
+      if(v.id() == ID_if)
+      {
+        work.push_back(to_if_expr(v).true_case());
+        work.push_back(to_if_expr(v).false_case());
+        continue;
+      }
+      const auto c = v.is_constant()
+                       ? numeric_cast<mp_integer>(to_constant_expr(v))
+                       : std::optional<mp_integer>{};
+      if(!c.has_value() || dest.size() >= 4)
+        return false;
+      dest.insert(*c);
+    }
+    return true;
+  };
+  for(const auto &[tag, mutex] : mutexes)
+  {
+    const struct_typet &type = ns.follow_tag(struct_tag_typet{tag});
+    const symbol_exprt object = tracked.at(tag);
+    const std::string prefix = id2string(ns.lookup(tag).base_name) + ".";
+    std::set<irep_idt> counted;
+    std::vector<std::size_t> of_mutex, of_threads;
+    for(std::size_t i = 0; i < totals.size(); ++i)
+    {
+      if(totals[i].tag != tag || totals[i].mutex != mutex)
+        continue;
+      counted.insert(totals[i].location);
+      of_mutex.push_back(i);
+      if(totals[i].runners.count("main") == 0)
+        of_threads.push_back(i);
+    }
+    std::map<irep_idt, std::set<mp_integer>> flags;
+    for(const auto &field : heap.fields_of(tag, mutex))
+    {
+      const typet &field_type = type.get_component(field).type();
+      if(
+        counted.count(field) != 0 ||
+        (field_type.id() != ID_signedbv && field_type.id() != ID_unsignedbv &&
+         field_type.id() != ID_c_bool))
+      {
+        continue;
+      }
+      std::set<mp_integer> values;
+      bool only_constants = true;
+      for(const auto &f : functions)
+      {
+        for(const auto &instruction : f.second.body.instructions)
+        {
+          if(!instruction.is_assign())
+            continue;
+          const exprt &lhs = instruction.assign_lhs();
+          if(
+            lhs.id() == ID_member &&
+            to_member_expr(lhs).get_component_name() == field &&
+            to_member_expr(lhs).struct_op().type() == struct_tag_typet{tag})
+          {
+            only_constants =
+              only_constants && constants(instruction.assign_rhs(), values);
+          }
+        }
+      }
+      if(only_constants && !values.empty())
+        flags.emplace(field, values);
+    }
+    auto member = [&type](const exprt &self, const irep_idt &field)
+    {
+      return member_exprt{
+        dereference_exprt{self}, field, type.get_component(field).type()};
+    };
+    for(const auto g : of_threads)
+    {
+      const totalt &t = totals[g];
+      const exprt zero = from_integer(0, t.total.type());
+      for(const auto &x : counted)
+      {
+        heap.add_candidate(
+          tag,
+          mutex,
+          "once total(" + t.name + ") != 0, " + prefix + id2string(x) + " == 0",
+          [&, x = x](const exprt &self)
+          {
+            const member_exprt field = member(self, x);
+            return disjunction(
+              {notequal_exprt{self, object},
+               equal_exprt{t.total, zero},
+               equal_exprt{field, from_integer(0, field.type())}});
+          });
+      }
+      for(const auto &flag : flags)
+      {
+        heap.add_candidate(
+          tag,
+          mutex,
+          "once total(" + t.name + ") != 0, " + prefix + id2string(flag.first) +
+            " != 0",
+          [&, f = flag.first](const exprt &self)
+          {
+            const member_exprt field = member(self, f);
+            return disjunction(
+              {notequal_exprt{self, object},
+               equal_exprt{t.total, zero},
+               notequal_exprt{field, from_integer(0, field.type())}});
+          });
+      }
+    }
+    for(const auto &flag : flags)
+    {
+      for(const auto &c : flag.second)
+      {
+        if(c == 0)
+          continue;
+        for(const auto i : of_mutex)
+        {
+          const totalt &t = totals[i];
+          heap.add_candidate(
+            tag,
+            mutex,
+            "while " + prefix + id2string(flag.first) + " is " +
+              integer2string(c) + ", total(" + t.name + ") == 0",
+            [&, f = flag.first, c = c](const exprt &self)
+            {
+              const member_exprt field = member(self, f);
+              return disjunction(
+                {notequal_exprt{self, object},
+                 notequal_exprt{field, from_integer(c, field.type())},
+                 equal_exprt{t.total, from_integer(0, t.total.type())}});
+            });
+        }
+      }
+    }
   }
 }
 
@@ -6510,6 +6687,19 @@ void thread_modulart::add_ghost_count_candidates()
   }
   const irep_idt key = "ghost_counts";
   const signedbv_typet type{ghost_width};
+  // (the end rule: only main starts threads)
+  ghost_end_rule = true;
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!is_program_function(f.first) || ghost_runners.count(f.first) == 0)
+      continue;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(
+        called_function(instruction) == "pthread_create" && !main_only(f.first))
+        ghost_end_rule = false;
+    }
+  }
   for(std::size_t i = 0; i < totals.size(); ++i)
   {
     for(std::size_t j = 0; j < totals.size(); ++j)
@@ -6535,6 +6725,18 @@ void thread_modulart::add_ghost_count_candidates()
              ID_ge,
              minus_exprt{a.own, b.own}},
            {i, j}});
+        if(ghost_end_rule && i < j)
+        {
+          const std::string end =
+            "at its end, own(" + a.name + ") == own(" + b.name + ")";
+          end_invariants.push_back(
+            {end,
+             candidate_symbol(key, end),
+             equal_exprt{a.own, b.own},
+             equal_exprt{
+               minus_exprt{a.snapshot, a.own}, minus_exprt{b.snapshot, b.own}},
+             {i, j}});
+        }
       }
       const std::string text = "total(" + a.name + ") <= total(" + b.name + ")";
       global_invariants.push_back(
@@ -6561,9 +6763,24 @@ void thread_modulart::add_ghost_count_candidates()
     of_main += t.main_only ? 1 : 0;
   log.status() << "--thread-modular-infer: ghost counts: " << totals.size()
                << " totals (" << of_main << " of main), "
-               << thread_invariants.size() << " thread and "
+               << thread_invariants.size() << " thread, "
+               << end_invariants.size() << " end and "
                << global_invariants.size() << " global candidate invariants"
                << messaget::eom;
+}
+
+void thread_modulart::assert_end_invariants(
+  const source_locationt &location,
+  goto_programt &dest) const
+{
+  for(const auto &c : end_invariants)
+  {
+    source_locationt property = location;
+    property.set_property_class("candidate");
+    property.set_comment("candidate invariant: " + c.text);
+    dest.add(goto_programt::make_assertion(
+      or_exprt{not_exprt{c.on}, c.condition}, property));
+  }
 }
 
 void thread_modulart::havoc_totals(
@@ -6673,7 +6890,6 @@ void thread_modulart::snapshot_facts(
         binary_relation_exprt{t.own, ID_le, t.snapshot}},
       location));
   }
-  dest.add(goto_programt::make_dead(alone.symbol_expr(), location));
   for(const auto &c : thread_invariants)
   {
     dest.add(goto_programt::make_assumption(
@@ -6684,6 +6900,18 @@ void thread_modulart::snapshot_facts(
     dest.add(goto_programt::make_assumption(
       or_exprt{not_exprt{c.on}, c.condition}, location));
   }
+  // (the end rule: alone, main has joined all other threads, which have
+  // ended)
+  for(const auto &c : end_invariants)
+  {
+    dest.add(goto_programt::make_assumption(
+      disjunction(
+        {not_exprt{typecast_exprt{alone.symbol_expr(), bool_typet{}}},
+         not_exprt{c.on},
+         c.sum}),
+      location));
+  }
+  dest.add(goto_programt::make_dead(alone.symbol_expr(), location));
 }
 
 void thread_modulart::update_total(
@@ -6732,6 +6960,18 @@ void thread_modulart::instrument_ghost_counts(
     return;
   for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
   {
+    // (the end invariants, where a thread ends)
+    if(
+      called_function(*it) == "pthread_exit" && !end_invariants.empty() &&
+      !main_only(function_id))
+    {
+      goto_programt end;
+      assert_end_invariants(it->source_location(), end);
+      const std::size_t n = end.instructions.size();
+      body.insert_before_swap(it, end);
+      std::advance(it, n);
+      continue;
+    }
     const irep_idt mark = it->source_location().get(total_site_mark);
     if(mark.empty())
       continue;

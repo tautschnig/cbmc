@@ -1,0 +1,22 @@
+CORE
+main.c
+--thread-modular-infer --signed-overflow-check --unwind 4 --no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: ghost counts: 5 totals \(2 of main\), 12 thread, 6 end and 35 global candidate invariants$
+^\[main\.candidate\.\d+\] line 66 candidate invariant: at its end, own\(done \+= 1\) == own\(pool\.count -= 1\): SUCCESS$
+^\[main\.candidate\.\d+\] line 66 candidate invariant: at its end, own\(pool\.left \+= 1\) == own\(start worker\): SUCCESS$
+^\[main\.candidate\.\d+\] line 72 candidate invariant: once total\(pool\.left \+= 1\) != 0, pool\.count == 0: SUCCESS$
+^\[main\.candidate\.\d+\] line 72 candidate invariant: once total\(pool\.left \+= 1\) != 0, pool\.shutdown != 0: SUCCESS$
+^\[main\.assertion\.1\] line 77 assertion done == added: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The ghost counts' end rule: once main has joined all the workers it
+started (and no worker starts threads), each has ended, where it had done
+every job it took and had left once; so the jobs taken are the jobs done,
+and the workers that left are the workers started. A worker leaves only if
+the queue is empty and the pool shut down, after which no job comes ("once
+total(pool.left += 1) != 0, pool.count == 0"): the jobs added were all
+taken. So all the jobs added were done.

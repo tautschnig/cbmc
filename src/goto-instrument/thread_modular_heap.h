@@ -143,10 +143,20 @@ public:
   /// field of an object of a struct type with a lock invariant.
   bool lock_functions(const exprt &mutex);
   /// The mutex field that protects \p field of the objects of \p tag (not
-  /// in a phase, see find_phases), if any, and whose lock invariant has
-  /// candidates.
-  std::optional<irep_idt>
-  protecting_mutex(const irep_idt &tag, const irep_idt &field) const;
+  /// in a phase, see find_phases, unless \p phases), if any, and whose
+  /// lock invariant has candidates.
+  std::optional<irep_idt> protecting_mutex(
+    const irep_idt &tag,
+    const irep_idt &field,
+    bool phases = false) const;
+  /// Whether \p field of \p tag has a phase (see find_phases).
+  bool has_phase(const irep_idt &tag, const irep_idt &field) const;
+  /// The fields of \p tag that \p mutex protects.
+  std::vector<irep_idt>
+  fields_of(const irep_idt &tag, const irep_idt &mutex) const
+  {
+    return protected_fields(tag, mutex);
+  }
   /// A candidate invariant of the mutex field \p mutex of the objects of
   /// \p tag, over the object that \p make's argument (a placeholder)
   /// points to, such as a relation of a field with the ghost counts of
