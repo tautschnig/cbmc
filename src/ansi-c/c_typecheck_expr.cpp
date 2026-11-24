@@ -1697,6 +1697,22 @@ void c_typecheck_baset::typecheck_expr_trinary(if_exprt &expr)
           operands[1].type().id()!=ID_pointer)
     implicit_typecast(operands[1], operands[2].type());
 
+  // C11 6.5.15p6: the result of a conditional expression with two pointer
+  // operands points to a type with all the type qualifiers of the types that
+  // the operands point to. Add those of the type that `other` points to, to
+  // the type that `pointer` points to.
+  const auto add_pointee_qualifiers = [](typet &pointer, const typet &other)
+  {
+    typet &base_type = to_pointer_type(pointer).base_type();
+    const typet &other_base_type = to_pointer_type(other).base_type();
+    for(const irep_idt &qualifier :
+        {ID_C_constant, ID_C_volatile, ID_C_restricted})
+    {
+      if(other_base_type.get_bool(qualifier))
+        base_type.set(qualifier, true);
+    }
+  };
+
   if(operands[1].type().id()==ID_pointer &&
      operands[2].type().id()==ID_pointer &&
      operands[1].type()!=operands[2].type())
@@ -1722,9 +1738,20 @@ void c_typecheck_baset::typecheck_expr_trinary(if_exprt &expr)
       to_pointer_type(operands[1].type()).base_type().id() != ID_code ||
       to_pointer_type(operands[2].type()).base_type().id() != ID_code)
     {
-      // Make it void *.
-      // gcc and clang issue a warning for this.
-      expr.type() = pointer_type(void_type());
+      // Make it void *. If one of the operands points to (qualified) void,
+      // the result points to void with the qualifiers of both pointed-to types
+      // (C11 6.5.15p6). Otherwise the pointed-to types are incompatible, which
+      // GCC reports as an error (a warning before GCC 14, and with Clang) and
+      // then gives an unqualified void *.
+      pointer_typet result_type = pointer_type(void_type());
+      if(
+        to_pointer_type(operands[1].type()).base_type().id() == ID_empty ||
+        to_pointer_type(operands[2].type()).base_type().id() == ID_empty)
+      {
+        add_pointee_qualifiers(result_type, operands[1].type());
+        add_pointee_qualifiers(result_type, operands[2].type());
+      }
+      expr.type() = result_type;
       implicit_typecast(operands[1], expr.type());
       implicit_typecast(operands[2], expr.type());
     }
@@ -1777,6 +1804,12 @@ void c_typecheck_baset::typecheck_expr_trinary(if_exprt &expr)
   if(operands[1].type() == operands[2].type())
   {
     expr.type()=operands[1].type();
+
+    // The comparison above ignores qualifiers, so pointers to differently
+    // qualified versions of a type compare equal: with `char *p` and
+    // `const char *cp`, `c ? p : cp` has type `const char *`.
+    if(expr.type().id() == ID_pointer)
+      add_pointee_qualifiers(expr.type(), operands[2].type());
 
     // GCC says: "A conditional expression is a valid lvalue
     // if its type is not void and the true and false branches
