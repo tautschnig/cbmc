@@ -125,4 +125,31 @@ protected:
   c_typet minimum_promotion(const typet &type) const;
 };
 
+/// GCC evaluates arithmetic on __bf16 in float and keeps the result in float
+/// until it is converted to __bf16 by an assignment, a cast, or as argument or
+/// return value; conversions to other types and further operations use the
+/// value in float (excess precision, C11 5.2.4.2.2p9, with float as the
+/// evaluation format of __bf16). We represent such a result of type __bf16 as
+/// a conversion to __bf16 of the result in float, marked with
+/// ID_C_bf16_excess_precision.
+/// \param type: a type
+/// \return whether \p type is __bf16
+bool is_gcc_bf16_type(const typet &type);
+
+/// \param expr: an expression
+/// \return whether \p expr is the result of an operation on __bf16 that has
+///   excess precision
+bool has_gcc_bf16_excess_precision(const exprt &expr);
+
+/// Replace \p expr by its value in float if it has excess precision.
+/// \param [in,out] expr: an expression
+void use_gcc_bf16_excess_precision(exprt &expr);
+
+/// GCC also uses the value with excess precision in comparisons and in
+/// conversions to types other than __bf16, while Clang rounds to __bf16
+/// first (and only keeps the excess precision in further arithmetic).
+/// \return whether to use the value with excess precision in comparisons and
+///   conversions
+bool gcc_bf16_excess_precision_in_conversions();
+
 #endif // CPROVER_ANSI_C_C_TYPECAST_H

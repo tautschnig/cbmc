@@ -1178,6 +1178,17 @@ void c_typecheck_baset::typecheck_expr_typecast(exprt &expr)
 
   const typet expr_type = expr.type();
 
+  // A cast to __bf16 removes the excess precision of the result of an
+  // operation on __bf16; with GCC, a cast to another type converts the value
+  // with excess precision.
+  if(has_gcc_bf16_excess_precision(op))
+  {
+    if(is_gcc_bf16_type(expr_type))
+      op.remove(ID_C_bf16_excess_precision);
+    else if(gcc_bf16_excess_precision_in_conversions())
+      use_gcc_bf16_excess_precision(op);
+  }
+
   if(
     expr_type.id() == ID_union_tag && expr_type != op.type() &&
     op.id() != ID_initializer_list)
@@ -1451,6 +1462,20 @@ void c_typecheck_baset::typecheck_expr_rel(
   }
 
   expr.type()=bool_typet();
+
+  // GCC compares the results of operations on __bf16 in float
+  if(
+    (has_gcc_bf16_excess_precision(op0) ||
+     has_gcc_bf16_excess_precision(op1)) &&
+    gcc_bf16_excess_precision_in_conversions())
+  {
+    use_gcc_bf16_excess_precision(op0);
+    use_gcc_bf16_excess_precision(op1);
+    implicit_typecast_arithmetic(op0, op1);
+    if(op0.type().id() == ID_floatbv)
+      adjust_float_rel(expr);
+    return;
+  }
 
   if(expr.id()==ID_equal || expr.id()==ID_notequal)
   {
@@ -4243,6 +4268,19 @@ void c_typecheck_baset::typecheck_expr_unary_arithmetic(exprt &expr)
     }
   }
 
+  // GCC evaluates operations on __bf16 in float
+  if(is_gcc_bf16_type(o_type))
+  {
+    const typet bf16_type = o_type;
+    use_gcc_bf16_excess_precision(operand);
+    operand = typecast_exprt::conditional_cast(operand, float_type());
+    expr.type() = operand.type();
+    exprt result = typecast_exprt{expr, bf16_type};
+    result.set(ID_C_bf16_excess_precision, true);
+    expr.swap(result);
+    return;
+  }
+
   implicit_typecast_arithmetic(operand);
 
   if(is_number(operand.type()))
@@ -4338,6 +4376,36 @@ void c_typecheck_baset::typecheck_expr_binary_arithmetic(exprt &expr)
     op0 = typecast_exprt(op0, o_type1);
     expr.type() = o_type1;
     return;
+  }
+
+  // GCC evaluates +, -, * and / on __bf16 and on __bf16 and an integer in
+  // float, and the result has type __bf16 with excess precision; with an
+  // operand of another floating type the result has that type, computed from
+  // the value with excess precision
+  if(
+    (expr.id() == ID_plus || expr.id() == ID_minus || expr.id() == ID_mult ||
+     expr.id() == ID_div) &&
+    (is_gcc_bf16_type(o_type0) || is_gcc_bf16_type(o_type1)))
+  {
+    const auto bf16_or_integer = [](const typet &type)
+    {
+      return is_gcc_bf16_type(type) || type.id() == ID_signedbv ||
+             type.id() == ID_unsignedbv || type.id() == ID_c_bool ||
+             type.id() == ID_c_enum_tag || type.id() == ID_c_bit_field;
+    };
+    const typet bf16_type = is_gcc_bf16_type(o_type0) ? o_type0 : o_type1;
+    use_gcc_bf16_excess_precision(op0);
+    use_gcc_bf16_excess_precision(op1);
+    if(bf16_or_integer(o_type0) && bf16_or_integer(o_type1))
+    {
+      implicit_typecast(op0, float_type());
+      implicit_typecast(op1, float_type());
+      expr.type() = float_type();
+      exprt result = typecast_exprt{expr, bf16_type};
+      result.set(ID_C_bf16_excess_precision, true);
+      expr.swap(result);
+      return;
+    }
   }
 
   if(expr.id() == ID_saturating_minus || expr.id() == ID_saturating_plus)

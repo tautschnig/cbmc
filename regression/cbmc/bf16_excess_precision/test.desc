@@ -1,0 +1,13 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+GCC computes 1 + 2^-8 + 2^-8 as 1 + 2^-7 in float, while rounding to __bf16
+after each operation gives 1. Clang 21 differs from GCC for comparisons
+and conversions to float of such results, which it rounds to __bf16 first,
+hence this test is for GCC only.
