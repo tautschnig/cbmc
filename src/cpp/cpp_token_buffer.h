@@ -45,6 +45,10 @@ public:
   int get_token();
   int LookAhead(unsigned offset, cpp_tokent &token);
 
+  /// \return The kind of the token \p offset tokens before the next one (1
+  ///   for the token read last), or 0 if there is no such token.
+  int LookBehind(unsigned offset) const;
+
   post Save();
   void Restore(post pos);
   void Replace(const cpp_tokent &token);

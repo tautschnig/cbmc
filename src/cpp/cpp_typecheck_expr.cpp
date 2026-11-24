@@ -890,6 +890,20 @@ void cpp_typecheckt::typecheck_expr_explicit_typecast(exprt &expr)
 
       if(symbol_expr.id()==ID_type)
         expr.type()=symbol_expr.type();
+      else if(expr.get_bool("#ambiguous_call"))
+      {
+        // The parser read `(f)(p).m' as a cast of `(p).m' (see
+        // Parser::rCastExpr), as it did not know whether f was a type.
+        const std::string name = to_cpp_name(expr.type()).to_string();
+        error().source_location = expr.find_source_location();
+        error() << quote_begin << '(' << name << ")(...)" << quote_end
+                << " is not a cast, as " << quote_begin << name << quote_end
+                << " is not a type, but the parser, which had not seen a "
+                << "declaration of " << quote_begin << name << quote_end
+                << ", cannot tell where the arguments of the call end; add "
+                << "parentheses" << eom;
+        throw 0;
+      }
       else
       {
         // It's really a function call. Note that multiple arguments
@@ -2288,6 +2302,11 @@ void cpp_typecheckt::explicit_typecast_ambiguity(exprt &expr)
 
   PRECONDITION(expr.operands().size() == 1);
 
+  // `(f)(*p)' is a call if f is not a type (see
+  // typecheck_expr_explicit_typecast), not `f * p'
+  if(expr.get_bool("#parenthesized_operand"))
+    return;
+
   irep_idt op0_id = to_unary_expr(expr).op().id();
 
   if(
@@ -2304,6 +2323,26 @@ void cpp_typecheckt::explicit_typecast_ambiguity(exprt &expr)
 
     if(resolve_result.id()!=ID_type)
     {
+      // The parser marks the casts for which the rewrite below would give an
+      // operator the wrong operands, as in `(T)(x) - y' or `(x) - y * z' (see
+      // Parser::rCastExpr). It did not know whether the name was a type.
+      if(expr.get_bool("#ambiguous_precedence"))
+      {
+        const std::string name = to_cpp_name(expr.type()).to_string();
+        const char op = op0_id == ID_unary_plus    ? '+'
+                        : op0_id == ID_unary_minus ? '-'
+                        : op0_id == ID_address_of  ? '&'
+                                                   : '*';
+        error().source_location = expr.find_source_location();
+        error() << quote_begin << '(' << name << ") " << op << quote_end
+                << " is not a cast, as " << quote_begin << name << quote_end
+                << " is not a type, but the parser, which had not seen a "
+                << "declaration of " << quote_begin << name << quote_end
+                << ", cannot tell the operands of " << quote_begin << op
+                << quote_end << " here; add parentheses" << eom;
+        throw 0;
+      }
+
       // need to re-write the expression
       // e.g., (ID) +expr  ->  ID+expr
       exprt new_binary_expr;

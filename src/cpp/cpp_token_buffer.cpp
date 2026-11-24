@@ -65,6 +65,14 @@ int cpp_token_buffert::LookAhead(unsigned offset, cpp_tokent &token)
   return token.kind;
 }
 
+int cpp_token_buffert::LookBehind(unsigned offset) const
+{
+  PRECONDITION(current_pos <= token_vector.size());
+  if(offset == 0 || offset > current_pos)
+    return 0;
+  return token_vector[current_pos - offset]->kind;
+}
+
 int yyansi_clex();
 extern char *yyansi_ctext;
 

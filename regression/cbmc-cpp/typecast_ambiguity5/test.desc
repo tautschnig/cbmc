@@ -1,0 +1,14 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 61 \(x\) - y: SUCCESS$
+^\[main\.assertion\.2\] line 62 \(twice\)\(\*p\) - 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+x and twice are members of the base class. `(x) - y' is rewritten into a
+difference, and `(twice)(*p)' into a call (rather than the product of twice
+and p).
