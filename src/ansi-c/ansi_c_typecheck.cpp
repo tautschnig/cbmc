@@ -19,8 +19,12 @@ void ansi_c_typecheckt::typecheck()
 {
   start_typecheck_code();
 
+  asm_indirect_functions = parse_tree.gnu_indirect_functions;
+
   for(auto &item : parse_tree.items)
     typecheck_declaration(item);
+
+  typecheck_indirect_functions();
 }
 
 bool ansi_c_typecheck(

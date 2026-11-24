@@ -13,6 +13,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "ansi_c_declaration.h"
 
 #include <list>
+#include <set>
 
 class ansi_c_parse_treet
 {
@@ -20,6 +21,14 @@ public:
   // the declarations
   typedef std::list<ansi_c_declarationt> itemst;
   itemst items;
+
+  /// Symbols that top-level assembler code declares to be GNU indirect
+  /// functions, as in `__asm__(".type foo, %gnu_indirect_function");`
+  std::set<irep_idt> gnu_indirect_functions;
+
+  /// Record the GNU indirect functions that the `.type` directives of the
+  /// top-level assembler code \p asm_code declare.
+  void read_toplevel_asm(const std::string &asm_code);
 
   void swap(ansi_c_parse_treet &other);
   void clear();

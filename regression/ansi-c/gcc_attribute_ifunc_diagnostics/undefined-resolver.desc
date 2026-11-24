@@ -1,0 +1,9 @@
+CORE gcc-only
+main.c
+-DUNDEFINED_RESOLVER
+^main\.c:2[0-9]:[0-9]+: error: resolver 'resolve' of indirect function 'f' is not defined in this file$
+^EXIT=(1|64)$
+^SIGNAL=0$
+--
+--
+As GCC and Clang, require the resolver to be defined in the same file.

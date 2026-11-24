@@ -39,6 +39,7 @@ public:
     is_weak=false;
     is_used = false;
     alias.clear();
+    ifunc.clear();
     asm_label.clear();
     section.clear();
   }
@@ -49,23 +50,22 @@ public:
   // __attribute__((alias("foo")))
   irep_idt alias;
 
+  // __attribute__((ifunc("resolver")))
+  irep_idt ifunc;
+
   // GCC asm labels __asm__("foo") - these change the symbol name
   irep_idt asm_label;
   irep_idt section;
 
   bool operator==(const c_storage_spect &other) const
   {
-    return is_typedef==other.is_typedef &&
-           is_extern==other.is_extern &&
-           is_static==other.is_static &&
-           is_register==other.is_register &&
-           is_thread_local==other.is_thread_local &&
-           is_inline==other.is_inline &&
-           is_weak==other.is_weak &&
-           is_used == other.is_used &&
-           alias==other.alias &&
-           asm_label==other.asm_label &&
-           section==other.section;
+    return is_typedef == other.is_typedef && is_extern == other.is_extern &&
+           is_static == other.is_static && is_register == other.is_register &&
+           is_thread_local == other.is_thread_local &&
+           is_inline == other.is_inline && is_weak == other.is_weak &&
+           is_used == other.is_used && alias == other.alias &&
+           ifunc == other.ifunc && asm_label == other.asm_label &&
+           section == other.section;
   }
 
   bool operator!=(const c_storage_spect &other) const
@@ -85,6 +85,8 @@ public:
     is_used         |=other.is_used;
     if(alias.empty())
       alias=other.alias;
+    if(ifunc.empty())
+      ifunc = other.ifunc;
     if(asm_label.empty())
       asm_label=other.asm_label;
     if(section.empty())

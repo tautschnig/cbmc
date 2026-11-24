@@ -55,6 +55,12 @@ void c_storage_spect::read(const typet &type)
     alias = to_string_constant(to_type_with_subtype(type).subtype()).value();
   }
   else if(
+    type.id() == ID_ifunc && type.has_subtype() &&
+    to_type_with_subtype(type).subtype().id() == ID_string_constant)
+  {
+    ifunc = to_string_constant(to_type_with_subtype(type).subtype()).value();
+  }
+  else if(
     type.id() == ID_asm && !to_type_with_subtypes(type).subtypes().empty() &&
     to_type_with_subtypes(type).subtypes()[0].id() == ID_string_constant)
   {

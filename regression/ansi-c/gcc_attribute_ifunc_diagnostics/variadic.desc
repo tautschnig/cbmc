@@ -1,0 +1,9 @@
+CORE gcc-only
+main.c
+-Wall -DVARIADIC
+warning: indirect function 'f' with a variable number of arguments is not supported: calls of 'f' have no body$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+Calls with variable arguments cannot be forwarded to the resolved function.

@@ -1,0 +1,12 @@
+CORE
+main.c
+f.c g.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+no body
+--
+Indirect functions called from another file; their resolvers and
+implementations are static functions of the same names in two files.
