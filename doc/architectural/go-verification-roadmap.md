@@ -1618,11 +1618,34 @@ so this needs the Go front-end to emit the same hooks).
    Not done: `fib_safe-*` (i += j: no linear bound), `butterfly`
    (success < 6 needs the order of the threads' writes), the ticket
    lock (mutual exclusion from unique tickets: a quantified invariant
-   over the threads' tickets), `queue*`'s no-overflow (amount + 1 and
-   amount - 1: amount == enqueues - dequeues holds, but the counter of
-   the enqueues lacks its bound 20, which needs "count <= i + 1" in the
-   enqueuing loop, and H1 relates counters to loop variables only by
-   <= and >=).
+   over the threads' tickets).
+   - H1 relates a thread's progress counters to the variables that a
+     loop assigns (`4597c785e2`): "count - i never grows (shrinks) from
+     its value at the loop's entry", which bounds a counter that the
+     iterations increment at most once each, under a condition. Proves
+     the no-overflow of `queue`, `queue_longer` and `queue_longest`
+     (amount == enqueues - dequeues, with the enqueues at most 20).
+   - Counters that hand out parts of arrays (item 3) are recognised in
+     atomic functions that give the index to the caller through a
+     pointer (`996562fb75`; `*curr = next_alloc_idx, next_alloc_idx +=
+     2`), under the atomic sections too: proves
+     `37_stack_lock_p0_vs_concur` (all three properties).
+   - A DFCC bug on the way (`e8d4bfb67e`): the check that a loop's (or
+     a replaced contract's) assigns clause is included in the write
+     set around it loops over the clause's targets, and --unwind, not
+     the largest clause, bounded it: an unwinding assertion of DFCC's
+     library failed at `--unwind 2` with 7 targets (and in
+     `36_stack_cas_p0_vs_concur` at 6).
+   SV-COMP's thread tasks then: 32 unreach-call, 31 no-overflow and 22
+   memory safety proofs (28, 21 and 21 with the fixed harness before
+   this list), 0 wrong, in 7,236 s; `26_stack_cas*` (still failing) take
+   55-95 s rather than 20-30 s, as DFCC's inclusion checks now unwind as
+   far as their clauses. Not done: `36_stack_cas_p0_vs_concur` (once
+   Houdini drops candidates, DFCC's check that the CAS loop may write
+   memory[newTop + 1] fails, although the loop's write set has that
+   element: not understood yet), `26_stack_cas*` (an emulated lock
+   through a pointer parameter is not recognised, and DFCC's write set
+   checks fail).
 6. Real C code with threads: the evaluation that reorders what is left.
 
    Done (2026-11): three thread pools, each with a harness of its own
@@ -1786,9 +1809,9 @@ so this needs the Go front-end to emit the same hooks).
    (d) Protection that changes with a phase: threadpool's `started`
        (written without the mutex before the shutdown, read after it).
        Done (`33443726df`): a protected field x that main writes
-       without its
-       mutex m while threads run (the threads access it under m) is
-       main's until a flag f of the object that m protects is not 0, if
+       without its mutex m while threads run (the threads access it
+       under m) is main's until a flag f of the object that m protects
+       is not 0, if
        the threads never write f and main, once threads run, assigns it
        only constants other than 0, while it holds m. The lock invariant
        of m gets "if f is not 0, m owns x" (over the owners in shadow
