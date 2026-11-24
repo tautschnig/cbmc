@@ -1577,6 +1577,13 @@ private:
   /// it); never-mutated globals keep their folding. Populated by
   /// collect_function_global_mutations before any call is converted.
   std::set<std::string> globals_mutated_in_functions;
+  /// Names some function of the module declares nonlocal (it can rebind
+  /// them in an enclosing function).
+  std::set<std::string> nonlocal_declared_names;
+  /// str variables that hold exactly one character where they are read:
+  /// the variable of a loop over a str, in a body that does not rebind it
+  /// (and that no function rebinds through global or nonlocal).
+  std::set<irep_idt> single_char_strings;
   /// Scan all function/method bodies in \p module_body and populate
   /// globals_mutated_in_functions.
   void collect_function_global_mutations(const jsont &module_body);

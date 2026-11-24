@@ -3396,10 +3396,29 @@ exprt python_convertert::convert_compare(const jsont &expr)
               }
               return bytes[j];
             };
+            // A single character is in C iff it is one of C's characters
+            // (the substrings of one character); any other str is in C iff
+            // it is one of C's substrings.
+            const bool one_char = item.id() == ID_symbol &&
+                                  single_char_strings.count(
+                                    to_symbol_expr(item).get_identifier()) > 0;
             std::set<std::string> subs;
-            for(std::size_t a = 0; a <= csv->size(); ++a)
-              for(std::size_t b = a; b <= csv->size(); ++b)
+            if(one_char)
+            {
+              for(std::size_t a = 0; a < csv->size();)
+              {
+                std::size_t b = a + 1;
+                while(b < csv->size() &&
+                      (static_cast<unsigned char>((*csv)[b]) & 0xC0) == 0x80)
+                  ++b;
                 subs.insert(csv->substr(a, b - a));
+                a = b;
+              }
+            }
+            else
+              for(std::size_t a = 0; a <= csv->size(); ++a)
+                for(std::size_t b = a; b <= csv->size(); ++b)
+                  subs.insert(csv->substr(a, b - a));
             // Group by length: len == k && OR(bytes match one of them).
             std::map<std::size_t, std::vector<std::string>> by_len;
             for(const auto &t : subs)

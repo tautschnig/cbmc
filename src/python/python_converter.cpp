@@ -2730,6 +2730,13 @@ void python_convertert::collect_function_global_mutations(
         for(const auto &n : to_json_array(names))
           globals_mutated_in_functions.insert(n.value);
     }
+    else if(nt == "Nonlocal")
+    {
+      const jsont &names = node["names"];
+      if(names.is_array())
+        for(const auto &n : to_json_array(names))
+          nonlocal_declared_names.insert(n.value);
+    }
     else if(nt == "Assign" || nt == "AnnAssign" || nt == "AugAssign")
     {
       auto note_target = [&](const jsont &t)

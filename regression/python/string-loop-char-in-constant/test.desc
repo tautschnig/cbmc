@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 8
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+`c in C` for a constant C is a test against C's substrings. When c is the
+variable of a loop over a str, in a body that does not rebind it (nor any
+function through global or nonlocal), c is one character, so only C's
+characters are compared. A rebound variable (c = c + c, or g rebound by a
+function declaring it global) keeps the substring test.

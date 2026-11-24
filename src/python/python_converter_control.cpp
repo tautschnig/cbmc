@@ -3060,6 +3060,18 @@ skip_string_unroll:;
 
   // user body
   const jsont &body = json_member(stmt, "body");
+  // PLR 8.3, library "Text Sequence Type": iterating a str yields its
+  // characters. In a body that does not rebind it, the loop variable is one
+  // character wherever it is read (see single_char_strings).
+  bool marked_single_char = false;
+  if(
+    is_string && !native_str_iter && iterable.type().id() != ID_string &&
+    is_node_type(target, "Name") &&
+    is_python_string_type(symbol_table.lookup_ref(var_id).type) &&
+    body.is_array() && !rebinds_name(body, var_name) &&
+    globals_mutated_in_functions.count(var_name) == 0 &&
+    nonlocal_declared_names.count(var_name) == 0)
+    marked_single_char = single_char_strings.insert(var_id).second;
   if(body.is_array())
   {
     loop_depth++;
@@ -3067,6 +3079,8 @@ skip_string_unroll:;
       body_block.add(convert_statement(s));
     loop_depth--;
   }
+  if(marked_single_char)
+    single_char_strings.erase(var_id);
 
   // C-style for with `__idx += 1` as the ITER expression (see the
   // constant-range variant's note: continue must reach the increment).
