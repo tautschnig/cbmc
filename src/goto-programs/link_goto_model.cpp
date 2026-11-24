@@ -70,6 +70,18 @@ static bool link_functions(
   for(auto &dest_entry : dest_functions.function_map)
     rename_symbols_in_function(dest_entry.second, rename_dest_symbol);
 
+  // drop functions that an object of the same name overrides (see
+  // linkingt::object_overrides_function)
+  for(auto it = dest_functions.function_map.begin();
+      it != dest_functions.function_map.end();)
+  {
+    const symbolt *symbol = dest_symbol_table.lookup(it->first);
+    if(symbol != nullptr && symbol->type.id() != ID_code)
+      it = dest_functions.function_map.erase(it);
+    else
+      ++it;
+  }
+
   // merge functions
   for(auto &gf_entry : src_functions.function_map)
   {
@@ -81,6 +93,11 @@ static bool link_functions(
 
     if(e_it != rename_src_symbol.expr_map.end())
       final_id=e_it->second;
+
+    // overridden by an object of the same name?
+    const symbolt *symbol = dest_symbol_table.lookup(final_id);
+    if(symbol != nullptr && symbol->type.id() != ID_code)
+      continue;
 
     // already there?
     goto_functionst::function_mapt::iterator dest_f_it=
