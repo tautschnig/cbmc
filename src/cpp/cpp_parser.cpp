@@ -36,8 +36,10 @@ bool cpp_parsert::parse()
   token_buffer.ansi_c_parser.cpp98 = true;
   token_buffer.ansi_c_parser.cpp11 =
     config.cpp.cpp_standard >= configt::cppt::cpp_standardt::CPP11;
-  token_buffer.ansi_c_parser.ts_18661_3_Floatn_types =
-    false; // these are still typedefs
+  // GCC 13 added _Float16 as well as _Float32, _Float64, _Float128,
+  // _Float32x and _Float64x to C++, as extended floating-point types
+  // (P1467R9); glibc's headers then use them instead of declaring typedefs.
+  token_buffer.ansi_c_parser.ts_18661_3_Floatn_types = *support_float16;
   token_buffer.ansi_c_parser.__float128_is_keyword = false;
   token_buffer.ansi_c_parser.float16_type = *support_float16;
   token_buffer.ansi_c_parser.bf16_type = *support_float16;

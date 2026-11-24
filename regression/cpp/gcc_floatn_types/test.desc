@@ -1,0 +1,11 @@
+CORE gcc-only
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+The declarations are only checked when the native compiler is GCC 13 or
+later.

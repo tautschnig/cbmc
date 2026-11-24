@@ -769,7 +769,9 @@ bool Parser::isTypeSpecifier()
          || t == TOK_SIGNED || t == TOK_UNSIGNED || t == TOK_FLOAT ||
          t == TOK_DOUBLE || t == TOK_INT8 || t == TOK_INT16 || t == TOK_INT32 ||
          t == TOK_INT64 || t == TOK_GCC_INT128 || t == TOK_PTR32 ||
-         t == TOK_PTR64 || t == TOK_GCC_FLOAT16 || t == TOK_GCC_FLOAT80 ||
+         t == TOK_PTR64 || t == TOK_GCC_FLOAT16 || t == TOK_GCC_FLOAT32 ||
+         t == TOK_GCC_FLOAT32X || t == TOK_GCC_FLOAT64 ||
+         t == TOK_GCC_FLOAT64X || t == TOK_GCC_FLOAT80 ||
          t == TOK_GCC_FLOAT128 || t == TOK_VOID || t == TOK_BOOL ||
          t == TOK_CPROVER_BOOL || t == TOK_CLASS || t == TOK_STRUCT ||
          t == TOK_UNION || t == TOK_ENUM || t == TOK_INTERFACE ||
@@ -2510,6 +2512,18 @@ bool Parser::optIntegralTypeOrClassSpec(typet &p)
     case TOK_GCC_INT128: type_id=ID_gcc_int128; break;
     case TOK_GCC_FLOAT16:
       type_id = ID_gcc_float16;
+      break;
+    case TOK_GCC_FLOAT32:
+      type_id = ID_gcc_float32;
+      break;
+    case TOK_GCC_FLOAT32X:
+      type_id = ID_gcc_float32x;
+      break;
+    case TOK_GCC_FLOAT64:
+      type_id = ID_gcc_float64;
+      break;
+    case TOK_GCC_FLOAT64X:
+      type_id = ID_gcc_float64x;
       break;
     case TOK_GCC_FLOAT80: type_id=ID_gcc_float80; break;
     case TOK_GCC_FLOAT128: type_id=ID_gcc_float128; break;
