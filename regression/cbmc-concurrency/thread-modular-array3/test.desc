@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer
+^EXIT=10$
+^SIGNAL=0$
+^--thread-modular-infer: m protects items$
+^\[main\.candidate\.\d+\] line \d+ candidate invariant: every element of items <= 1: SUCCESS$
+^\[main\.assertion\.1\] line 24 assertion seen < 4: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[.*candidate.*\] .*: FAILURE$
+--
+The invariant of an array's elements holds while its mutex is free; a
+read without the mutex (main's) sees an arbitrary value, which may be the
+one that the worker writes while it holds the mutex: the havoc of such a
+read does not assume the elements' candidates, even of an array of one
+element, where the witness index is the element read.

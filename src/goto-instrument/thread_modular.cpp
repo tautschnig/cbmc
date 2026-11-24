@@ -356,6 +356,9 @@ private:
   };
   std::map<irep_idt, std::vector<element_candidatet>> element_candidates;
   symbol_exprt element_placeholder(const irep_idt &array) const;
+  /// Whether the havoc is for a read without the mutex (the runtime's
+  /// flag, see __CPROVER_thread_modular_check).
+  symbol_exprt racy_read_flag(const source_locationt &location);
   symbol_exprt element_witness(const irep_idt &array);
   /// The condition of \p candidate for \p element.
   exprt element_condition(
@@ -3034,6 +3037,25 @@ static source_locationt ghost_location(source_locationt location)
   return location;
 }
 
+symbol_exprt thread_modulart::racy_read_flag(const source_locationt &location)
+{
+  const irep_idt id = CPROVER_PREFIX "thread_modular_racy_read";
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, c_bool_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_thread_local = true;
+    symbol.is_lvalue = true;
+    symbol.value = from_integer(0, c_bool_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  symbol_exprt result{id, c_bool_type()};
+  result.add_source_location() = location;
+  return result;
+}
+
 symbol_exprt thread_modulart::element_placeholder(const irep_idt &array) const
 {
   return symbol_exprt{
@@ -3817,24 +3839,33 @@ void thread_modulart::declare_invariants()
       const irep_idt &array = to_symbol_expr(variable).identifier();
       symbol_exprt k = element_witness(array);
       k.add_source_location() = location;
-      bool chosen = false;
+      goto_programt assumptions;
       for(const auto &candidate : elements->second)
       {
         if(candidate.array != array)
           continue;
-        if(!chosen)
+        if(assumptions.instructions.empty())
         {
-          havoc.body.add(goto_programt::make_assignment(
+          assumptions.add(goto_programt::make_assignment(
             k, side_effect_expr_nondett{k.type(), location}, location));
-          havoc.body.add(
+          assumptions.add(
             goto_programt::make_assumption(within_array(array, k), location));
-          chosen = true;
         }
-        havoc.body.add(goto_programt::make_assumption(
+        assumptions.add(goto_programt::make_assumption(
           or_exprt{
             not_exprt{candidate.on},
             element_condition(candidate, index_exprt{variable, k})},
           location));
+      }
+      // (not for a read without the mutex, see
+      // __CPROVER_thread_modular_check: a thread that holds it may have
+      // broken them)
+      if(!assumptions.instructions.empty())
+      {
+        auto skip = havoc.body.add(goto_programt::make_incomplete_goto(
+          typecast_exprt{racy_read_flag(location), bool_typet{}}, location));
+        havoc.body.destructive_append(assumptions);
+        skip->complete_goto(havoc.body.add(goto_programt::make_skip(location)));
       }
     }
     for(std::size_t k = 0; k < old.size(); ++k)
