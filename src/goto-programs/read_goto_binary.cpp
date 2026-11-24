@@ -293,7 +293,12 @@ bool read_objects_and_link(
     if(!updates_opt.has_value())
       return true;
 
-    object_type_updates.insert(updates_opt->begin(), updates_opt->end());
+    // a symbol's type may have changed again, keep its latest type
+    for(auto &update : *updates_opt)
+    {
+      object_type_updates.insert_or_assign(
+        update.first, std::move(update.second));
+    }
   }
 
   finalize_linking(dest, object_type_updates);
