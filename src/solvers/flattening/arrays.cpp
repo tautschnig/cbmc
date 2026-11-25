@@ -100,7 +100,10 @@ void arrayst::collect_indices()
 {
   for(std::size_t i=0; i<arrays.size(); i++)
   {
-    collect_indices(arrays[i]);
+    // take a copy: recording an index may number its array, which moves the
+    // elements of arrays when they are reallocated
+    const exprt a = arrays[i];
+    collect_indices(a);
   }
 }
 
