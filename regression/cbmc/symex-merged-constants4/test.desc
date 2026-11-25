@@ -1,0 +1,12 @@
+CORE
+main.c
+--verbosity 8
+^EXIT=0$
+^SIGNAL=0$
+^Generated 1 VCC\(s\), 0 remaining after simplification$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A value merged from constants whose condition is over a pointer is still
+propagated while the pointer is not assigned: n != 2 simplifies to true.
