@@ -4671,8 +4671,8 @@ exprt python_convertert::allocate_boxed_leaf(
   // a fixed nonzero size so each ID_allocate yields a DISTINCT dynamic object
   // (a zero size collapses them to one, re-introducing aliasing).
   auto computed = pointer_offset_size(leaf_type, ns);
-  std::size_t bytes = (computed.has_value() && *computed > 0)
-                        ? numeric_cast_v<std::size_t>(*computed)
+  std::size_t bytes = (computed.has_value() && *computed > bytest{0})
+                        ? numeric_cast_v<std::size_t>(computed->get())
                         : 16;
   exprt size = from_integer(bytes, size_type());
   side_effect_exprt alloc{

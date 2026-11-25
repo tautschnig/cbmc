@@ -2357,7 +2357,8 @@ codet python_convertert::convert_function_def(const jsont &stmt)
                 symbol_exprt hptr = symbol_table.lookup_ref(hid).symbol_expr();
                 namespacet ns_td{symbol_table};
                 exprt hsize = from_integer(
-                  pointer_offset_size(cont_t, ns_td).value_or(8), size_type());
+                  pointer_offset_size(cont_t, ns_td).value_or(bytest{8}).get(),
+                  size_type());
                 side_effect_exprt halloc{
                   ID_allocate, {hsize, false_exprt{}}, hpt, loc};
                 body_block.add(code_frontend_assignt{hptr, halloc});
@@ -3023,7 +3024,8 @@ codet python_convertert::convert_function_def(const jsont &stmt)
         if(cs == nullptr || cvs == nullptr)
           continue;
         exprt size = from_integer(
-          pointer_offset_size(valtype, ns).value_or(8), size_type());
+          pointer_offset_size(valtype, ns).value_or(bytest{8}).get(),
+          size_type());
         side_effect_exprt alloc{
           ID_allocate, {size, false_exprt{}}, cs->type, loc};
         cell_block.add(code_frontend_assignt{cs->symbol_expr(), alloc});

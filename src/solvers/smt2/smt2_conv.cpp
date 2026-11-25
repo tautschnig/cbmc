@@ -20,6 +20,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/exception_utils.h>
 #include <util/expr_iterator.h>
 #include <util/expr_util.h>
+#include <util/find_symbols.h>
 #include <util/fixedbv.h>
 #include <util/floatbv_expr.h>
 #include <util/format_expr.h>
@@ -838,6 +839,12 @@ void smt2_convt::walk_array_tree(
     // Recurse
     walk_array_tree(operands_map, src.get_sub()[1], type);
     const auto index_expr = parse_rec(src.get_sub()[2], type.size().type());
+    if(!index_expr.is_constant())
+      // The index in a (store array index value) term is not necessarily a
+      // constant: models for unbounded or non-integer-keyed arrays can carry
+      // a symbolic/non-constant index. Such an entry cannot be placed in the
+      // index-keyed operands map, so skip it during model reconstruction.
+      return;
     const constant_exprt index_constant = to_constant_expr(index_expr);
     mp_integer tempint;
     bool failure = to_integer(index_constant, tempint);
@@ -1021,7 +1028,8 @@ exprt smt2_convt::parse_rec(const irept &src, const typet &type)
 
     // split into object and offset
     mp_integer pow=power(2, width-config.bv_encoding.object_bits);
-    pointer_logict::pointert ptr{numeric_cast_v<std::size_t>(v / pow), v % pow};
+    pointer_logict::pointert ptr{
+      numeric_cast_v<std::size_t>(v / pow), bytest{v % pow}};
     return annotated_pointer_constant_exprt(
       bv_expr.get_value(),
       pointer_logic.pointer_expr(ptr, to_pointer_type(type)));
@@ -1131,7 +1139,7 @@ void smt2_convt::convert_address_of_rec(
     const irep_idt &component_name = member_expr.get_component_name();
 
     const auto offset = member_offset(struct_type, component_name, ns);
-    CHECK_RETURN(offset.has_value() && *offset >= 0);
+    CHECK_RETURN(offset.has_value() && *offset >= bytest{0});
 
     unsignedbv_typet index_type(boolbv_width(result_type));
 
@@ -1352,6 +1360,29 @@ std::string smt2_convt::convert_identifier(const irep_idt &identifier)
   result += '|';
 
   return result;
+}
+
+/// Build the name of the field selector for component \p component_name of
+/// the datatype named \p smt_typename. Component names may contain characters
+/// that are not permitted in SMT-LIB simple symbols (e.g., "::" in C++
+/// qualified names, which Z3 and cvc5 reject with a parse error), hence quote
+/// the name via convert_identifier as for any other identifier.
+std::string smt2_convt::datatype_selector_name(
+  const std::string &smt_typename,
+  const irep_idt &component_name)
+{
+  return convert_identifier(smt_typename + "." + id2string(component_name));
+}
+
+/// Build the name of the function that updates component \p component_name of
+/// a value of the datatype named \p smt_typename, quoted as in
+/// \ref datatype_selector_name.
+std::string smt2_convt::datatype_update_name(
+  const std::string &smt_typename,
+  const irep_idt &component_name)
+{
+  return convert_identifier(
+    "update-" + smt_typename + "." + id2string(component_name));
 }
 
 std::string smt2_convt::type2id(const typet &type) const
@@ -2073,8 +2104,8 @@ void smt2_convt::convert_expr(const exprt &expr)
       const auto &distance_type = shift_expr.distance().type();
       if(distance_type.id() == ID_integer || distance_type.id() == ID_natural)
       {
-        const mp_integer i =
-          numeric_cast_v<mp_integer>(to_constant_expr(shift_expr.distance()));
+        const auto i =
+          numeric_cast_v<bitst>(to_constant_expr(shift_expr.distance()));
 
         // shift distance must be bit vector
         std::size_t width_op0 = boolbv_width(shift_expr.op().type());
@@ -2138,7 +2169,7 @@ void smt2_convt::convert_expr(const exprt &expr)
 
       out << ' ';
 
-      auto distance_int_op = numeric_cast<mp_integer>(shift_expr.distance());
+      auto distance_int_op = numeric_cast<bitst>(shift_expr.distance());
 
       if(distance_int_op.has_value())
       {
@@ -2298,8 +2329,8 @@ void smt2_convt::convert_expr(const exprt &expr)
 
     if(extractbit_expr.index().is_constant())
     {
-      const mp_integer i =
-        numeric_cast_v<mp_integer>(to_constant_expr(extractbit_expr.index()));
+      const auto i =
+        numeric_cast_v<bitst>(to_constant_expr(extractbit_expr.index()));
 
       out << "(= ((_ extract " << i << " " << i << ") ";
       flatten2bv(extractbit_expr.src());
@@ -2307,13 +2338,29 @@ void smt2_convt::convert_expr(const exprt &expr)
     }
     else
     {
+      // Shift the source right by the index, then check bit 0. The index is
+      // a bit position: zero-extend both operands to the wider of the two
+      // widths rather than using a typecast to the type of the source, which
+      // would convert the value (e.g., scale for fixedbv, or map any non-zero
+      // value to 1 for c_bool). Out-of-range indices then yield false.
+      const std::size_t src_width = boolbv_width(extractbit_expr.src().type());
+      const std::size_t idx_width =
+        boolbv_width(extractbit_expr.index().type());
+      const std::size_t width = std::max(src_width, idx_width);
+
       out << "(= ((_ extract 0 0) ";
-      // the arguments of the shift need to have the same width
       out << "(bvlshr ";
+      if(src_width < width)
+        out << "((_ zero_extend " << width - src_width << ") ";
       flatten2bv(extractbit_expr.src());
+      if(src_width < width)
+        out << ')';
       out << ' ';
-      typecast_exprt tmp(extractbit_expr.index(), extractbit_expr.src().type());
-      convert_expr(tmp);
+      if(idx_width < width)
+        out << "((_ zero_extend " << width - idx_width << ") ";
+      convert_expr(extractbit_expr.index());
+      if(idx_width < width)
+        out << ')';
       out << ")) #b1)"; // bvlshr, extract, =
     }
   }
@@ -2332,10 +2379,11 @@ void smt2_convt::convert_expr(const exprt &expr)
 
     if(extractbits_expr.index().is_constant())
     {
-      mp_integer index_i =
-        numeric_cast_v<mp_integer>(to_constant_expr(extractbits_expr.index()));
+      auto index_i =
+        numeric_cast_v<bitst>(to_constant_expr(extractbits_expr.index()));
 
-      out << "((_ extract " << (width + index_i - 1) << " " << index_i << ") ";
+      out << "((_ extract " << (bitst{width} + index_i - bitst{1}) << " "
+          << index_i << ") ";
       flatten2bv(extractbits_expr.src());
       out << ")";
     }
@@ -2553,32 +2601,39 @@ void smt2_convt::convert_expr(const exprt &expr)
       out << " ((_ sign_extend 1) ";
       convert_expr(op1);
       out << ")))) "; // sign_extend, bvadd/sub
+
+      const std::string overflow_condition =
+        "(not (= ((_ extract " + std::to_string(width) + " " +
+        std::to_string(width) + ") ?sum) ((_ extract " +
+        std::to_string(width - 1) + " " + std::to_string(width - 1) +
+        ") ?sum)))";
+
       if(keep_result)
       {
+        const std::string result =
+          "((_ extract " + std::to_string(width - 1) + " 0) ?sum)";
+
         if(use_datatypes)
         {
           const std::string &smt_typename = datatype_map.at(expr.type());
 
           // use the constructor for the Z3 datatype
-          out << "(mk-" << smt_typename;
+          out << "(mk-" << smt_typename << ' ' << result << ' '
+              << overflow_condition << ')';
         }
         else
-          out << "(concat";
+        {
+          // The struct is flattened into a bit-vector. The first component
+          // (the result) occupies the least-significant bits, so the overflow
+          // flag is the first operand of the concatenation -- cf. flatten2bv,
+          // convert_struct and convert_member.
+          out << "(concat (ite " << overflow_condition << " #b1 #b0) " << result
+              << ')';
+        }
+      }
+      else
+        out << overflow_condition;
 
-        out << " ((_ extract " << width - 1 << " 0) ?sum) ";
-        if(!use_datatypes)
-          out << "(ite ";
-      }
-      out << "(not (= "
-                   "((_ extract " << width << " " << width << ") ?sum) "
-                   "((_ extract " << (width-1) << " " << (width-1) << ") ?sum)";
-      out << "))"; // =, not
-      if(keep_result)
-      {
-        if(!use_datatypes)
-          out << " #b1 #b0)";
-        out << ")"; // concat
-      }
       out << ")"; // let
     }
     else if(op_type.id()==ID_unsignedbv ||
@@ -2593,7 +2648,12 @@ void smt2_convt::convert_expr(const exprt &expr)
       convert_expr(op1);
       out << "))))"; // zero_extend, bvsub/bvadd
       if(keep_result && !use_datatypes)
+      {
+        // ?sum is already the correct flattening of the struct: the result
+        // occupies the least-significant `width` bits and the carry-out (the
+        // overflow flag) is the most-significant bit.
         out << " ?sum";
+      }
       else
       {
         if(keep_result && use_datatypes)
@@ -2646,33 +2706,39 @@ void smt2_convt::convert_expr(const exprt &expr)
       out << ") ((_ sign_extend " << width << ") ";
       convert_expr(op1);
       out << ")) )) ";
+
+      const std::string bound = "(_ bv" + integer2string(power(2, width - 1)) +
+                                " " + std::to_string(width * 2) + ")";
+      const std::string overflow_condition =
+        "(or (bvsge prod " + bound + ") (bvslt prod (bvneg " + bound + ")))";
+
       if(keep_result)
       {
+        const std::string result =
+          "((_ extract " + std::to_string(width - 1) + " 0) prod)";
+
         if(use_datatypes)
         {
           const std::string &smt_typename = datatype_map.at(expr.type());
 
           // use the constructor for the Z3 datatype
-          out << "(mk-" << smt_typename;
+          out << "(mk-" << smt_typename << ' ' << result << ' '
+              << overflow_condition << ')';
         }
         else
-          out << "(concat";
+        {
+          // The struct is flattened into a bit-vector. The first component
+          // (the result) occupies the least-significant bits, so the overflow
+          // flag is the first operand of the concatenation -- cf. flatten2bv,
+          // convert_struct and convert_member.
+          out << "(concat (ite " << overflow_condition << " #b1 #b0) " << result
+              << ')';
+        }
+      }
+      else
+        out << overflow_condition;
 
-        out << " ((_ extract " << width - 1 << " 0) prod) ";
-        if(!use_datatypes)
-          out << "(ite ";
-      }
-      out << "(or (bvsge prod (_ bv" << power(2, width-1) << " "
-          << width*2 << "))";
-      out << " (bvslt prod (bvneg (_ bv" << power(2, width - 1) << " "
-          << width * 2 << "))))";
-      if(keep_result)
-      {
-        if(!use_datatypes)
-          out << " #b1 #b0)";
-        out << ")"; // concat
-      }
-      out << ")";
+      out << ")"; // let
     }
     else if(op_type.id()==ID_unsignedbv)
     {
@@ -2681,30 +2747,38 @@ void smt2_convt::convert_expr(const exprt &expr)
       out << ") ((_ zero_extend " << width << ") ";
       convert_expr(op1);
       out << ")))) ";
+
+      const std::string overflow_condition =
+        "(bvuge prod (_ bv" + integer2string(power(2, width)) + " " +
+        std::to_string(width * 2) + "))";
+
       if(keep_result)
       {
+        const std::string result =
+          "((_ extract " + std::to_string(width - 1) + " 0) prod)";
+
         if(use_datatypes)
         {
           const std::string &smt_typename = datatype_map.at(expr.type());
 
           // use the constructor for the Z3 datatype
-          out << "(mk-" << smt_typename;
+          out << "(mk-" << smt_typename << ' ' << result << ' '
+              << overflow_condition << ')';
         }
         else
-          out << "(concat";
+        {
+          // The struct is flattened into a bit-vector. The first component
+          // (the result) occupies the least-significant bits, so the overflow
+          // flag is the first operand of the concatenation -- cf. flatten2bv,
+          // convert_struct and convert_member.
+          out << "(concat (ite " << overflow_condition << " #b1 #b0) " << result
+              << ')';
+        }
+      }
+      else
+        out << overflow_condition;
 
-        out << " ((_ extract " << width - 1 << " 0) prod) ";
-        if(!use_datatypes)
-          out << "(ite ";
-      }
-      out << "(bvuge prod (_ bv" << power(2, width) << " " << width * 2 << "))";
-      if(keep_result)
-      {
-        if(!use_datatypes)
-          out << " #b1 #b0)";
-        out << ")"; // concat
-      }
-      out << ")";
+      out << ")"; // let
     }
     else
       INVARIANT_WITH_DIAGNOSTICS(
@@ -3843,29 +3917,19 @@ void smt2_convt::convert_expr(const exprt &expr)
   }
   else if(expr.id() == ID_reduction_and)
   {
-    // This is true iff all bits in the operand are true
-    auto &op = to_reduction_and_expr(expr).op();
-    auto all_ones = to_bitvector_type(op.type()).all_ones_expr();
-    convert_expr(equal_exprt{op, all_ones});
+    convert_expr(to_reduction_and_expr(expr).lower());
   }
   else if(expr.id() == ID_reduction_nand)
   {
-    // This is the negation of "reduction and"
-    auto &op = to_reduction_nand_expr(expr).op();
-    convert_expr(not_exprt{reduction_and_exprt{op}});
+    convert_expr(to_reduction_nand_expr(expr).lower());
   }
   else if(expr.id() == ID_reduction_or)
   {
-    // This is true iff the operand is not zero
-    auto &op = to_reduction_or_expr(expr).op();
-    auto all_zeros = to_bitvector_type(op.type()).all_zeros_expr();
-    convert_expr(notequal_exprt{op, all_zeros});
+    convert_expr(to_reduction_or_expr(expr).lower());
   }
   else if(expr.id() == ID_reduction_nor)
   {
-    // This is the negation of "reduction or"
-    auto &op = to_reduction_nor_expr(expr).op();
-    convert_expr(not_exprt{reduction_or_exprt{op}});
+    convert_expr(to_reduction_nor_expr(expr).lower());
   }
   else if(expr.id() == ID_reduction_xor)
   {
@@ -4012,7 +4076,10 @@ void smt2_convt::convert_typecast(const typecast_exprt &expr)
         convert_expr(src); // ignore
       else if(from_width<to_width) // extend
       {
-        if(src_type.id()==ID_signedbv)
+        if(
+          src_type.id() == ID_signedbv ||
+          (src_type.id() == ID_c_enum &&
+           to_c_enum_type(src_type).underlying_type().id() == ID_signedbv))
           out << "((_ sign_extend ";
         else
           out << "((_ zero_extend ";
@@ -4066,8 +4133,13 @@ void smt2_convt::convert_typecast(const typecast_exprt &expr)
       out << " (ite (and ";
 
       // some fraction bit is not zero
-      out << "(not (= ((_ extract " << (from_fraction_bits-1) << " 0) ?tcop) "
-             "(_ bv0 " << from_fraction_bits << ")))";
+      if(from_fraction_bits == 0)
+        out << "false";
+      else
+      {
+        out << "(not (= ((_ extract " << (from_fraction_bits - 1)
+            << " 0) ?tcop) (_ bv0 " << from_fraction_bits << ")))";
+      }
 
       // number negative
       out << " (= ((_ extract " << (from_width-1) << " " << (from_width-1)
@@ -4327,13 +4399,13 @@ void smt2_convt::convert_typecast(const typecast_exprt &expr)
     std::size_t to_fraction_bits=fixedbv_type.get_fraction_bits();
     std::size_t to_integer_bits=fixedbv_type.get_integer_bits();
 
-    if(src_type.id()==ID_unsignedbv ||
-       src_type.id()==ID_signedbv ||
-       src_type.id()==ID_c_enum)
+    if(
+      src_type.id() == ID_unsignedbv || src_type.id() == ID_signedbv ||
+      src_type.id() == ID_c_enum || src_type.id() == ID_c_bool)
     {
       // integer to fixedbv
 
-      std::size_t from_width=to_bitvector_type(src_type).get_width();
+      std::size_t from_width = boolbv_width(src_type);
       out << "(concat ";
 
       if(from_width==to_integer_bits)
@@ -4352,10 +4424,12 @@ void smt2_convt::convert_typecast(const typecast_exprt &expr)
           from_width < to_integer_bits,
           "from_width should be smaller than to_integer_bits as other case "
           "have been handled above");
-        if(dest_type.id()==ID_unsignedbv)
+        if(
+          src_type.id() == ID_unsignedbv || src_type.id() == ID_c_bool ||
+          (src_type.id() == ID_c_enum &&
+           to_c_enum_type(src_type).underlying_type().id() == ID_unsignedbv))
         {
-          out << "(_ zero_extend "
-              << (to_integer_bits-from_width) << ") ";
+          out << "((_ zero_extend " << (to_integer_bits - from_width) << ") ";
           convert_expr(src);
           out << ")";
         }
@@ -4471,7 +4545,7 @@ void smt2_convt::convert_typecast(const typecast_exprt &expr)
       }
       else // from_width>to_width
       {
-        out << "((_ extract " << to_width << " 0) ";
+        out << "((_ extract " << to_width - 1 << " 0) ";
         convert_expr(src);
         out << ")"; // extract
       }
@@ -4485,23 +4559,47 @@ void smt2_convt::convert_typecast(const typecast_exprt &expr)
     const auto dest_width = address_bits(dest_range_type.size());
     if(src_type.id() == ID_range)
     {
+      // Range values are stored as (value - from). A cast between range
+      // types must add (src_from - dest_from) to adjust the offset,
+      // matching the SAT backend (boolbv_typecast.cpp).
       auto &src_range_type = to_integer_range_type(src_type);
       const auto src_width = address_bits(src_range_type.size());
-      if(src_width < dest_width)
+      const mp_integer offset = src_range_type.from() - dest_range_type.from();
+
+      // First, bring the source to dest_width.
+      const bool need_extend = src_width < dest_width;
+      const bool need_extract = src_width > dest_width;
+      const bool need_offset = offset != 0;
+
+      if(need_offset)
+        out << "(bvadd ";
+
+      if(need_extend)
       {
         out << "((_ zero_extend " << dest_width - src_width << ") ";
         convert_expr(src);
         out << ')'; // zero_extend
       }
-      else if(src_width > dest_width)
+      else if(need_extract)
       {
         out << "((_ extract " << dest_width - 1 << " 0) ";
         convert_expr(src);
         out << ')'; // extract
       }
-      else // src_width == dest_width
+      else
       {
         convert_expr(src);
+      }
+
+      if(need_offset)
+      {
+        // the offset may exceed the bit width, reduce it modulo 2^dest_width
+        const mp_integer modulus = power(2, dest_width);
+        mp_integer offset_bits = offset % modulus;
+        if(offset_bits < 0)
+          offset_bits += modulus;
+        out << " (_ bv" << integer2string(offset_bits) << " " << dest_width
+            << "))"; // bvadd
       }
     }
     else
@@ -5486,8 +5584,9 @@ void smt2_convt::convert_plus(const plus_exprt &expr)
         base_type.id() != ID_empty, "no pointer arithmetic over void pointers");
 
       auto element_size_opt = pointer_offset_size(base_type, ns);
-      CHECK_RETURN(element_size_opt.has_value() && *element_size_opt >= 0);
-      mp_integer element_size = *element_size_opt;
+      CHECK_RETURN(
+        element_size_opt.has_value() && *element_size_opt >= bytest{0});
+      bytest element_size = *element_size_opt;
 
       // First convert the pointer operand
       out << "(let ((?pointerop ";
@@ -5504,7 +5603,7 @@ void smt2_convt::convert_plus(const plus_exprt &expr)
           << ") ?pointerop) ";
       out << "(bvadd ((_ extract " << offset_bits - 1 << " 0) ?pointerop) ";
 
-      if(element_size >= 2)
+      if(element_size >= bytest{2})
       {
         out << "(bvmul ((_ extract " << offset_bits - 1 << " 0) ";
         convert_expr(i);
@@ -5653,10 +5752,11 @@ void smt2_convt::convert_minus(const minus_exprt &expr)
       DATA_INVARIANT(
         base_type.id() != ID_empty, "no pointer arithmetic over void pointers");
       auto element_size_opt = pointer_offset_size(base_type, ns);
-      CHECK_RETURN(element_size_opt.has_value() && *element_size_opt >= 1);
-      mp_integer element_size = *element_size_opt;
+      CHECK_RETURN(
+        element_size_opt.has_value() && *element_size_opt >= bytest{1});
+      bytest element_size = *element_size_opt;
 
-      if(element_size >= 2)
+      if(element_size >= bytest{2})
         out << "(bvsdiv ";
 
       INVARIANT(
@@ -5670,7 +5770,7 @@ void smt2_convt::convert_minus(const minus_exprt &expr)
       convert_expr(expr.op1());
       out << ")";
 
-      if(element_size >= 2)
+      if(element_size >= bytest{2})
         out << " (_ bv" << element_size << " " << boolbv_width(expr.type())
             << "))";
     }
@@ -6064,7 +6164,7 @@ void smt2_convt::convert_with(const with_exprt &expr)
     {
       const std::string &smt_typename = datatype_map.at(expr_type);
 
-      out << "(update-" << smt_typename << "." << component_name << " ";
+      out << "(" << datatype_update_name(smt_typename, component_name) << " ";
       convert_expr(expr.old());
       out << " ";
       convert_expr(value);
@@ -6289,8 +6389,9 @@ void smt2_convt::convert_member(const member_exprt &expr)
     {
       const std::string &smt_typename = datatype_map.at(struct_type);
 
-      out << "(" << smt_typename << "."
-          << struct_type.get_component(name).get_name()
+      out << "("
+          << datatype_selector_name(
+               smt_typename, struct_type.get_component(name).get_name())
           << " ";
       convert_expr(struct_op);
       out << ")";
@@ -6559,11 +6660,9 @@ void smt2_convt::unflatten(
 
         std::size_t offset=0;
 
-        std::size_t i=0;
-        for(struct_typet::componentst::const_iterator
-            it=components.begin();
-            it!=components.end();
-            it++, i++)
+        for(struct_typet::componentst::const_iterator it = components.begin();
+            it != components.end();
+            it++)
         {
           if(is_zero_width(it->type(), ns))
             continue;
@@ -6691,9 +6790,15 @@ void smt2_convt::set_to(const exprt &expr, bool value)
       const irep_idt &identifier =
         to_symbol_expr(equal_expr.lhs()).identifier();
 
+      // A symbol that is not yet declared and that is equated to an
+      // expression is defined by that expression. This is not possible
+      // when the expression refers to the symbol itself, e.g.,
+      // x == (x & y) | z: such an equality is a constraint on x, and is
+      // asserted below.
       if(
         identifier_map.find(identifier) == identifier_map.end() &&
-        equal_expr.lhs() != equal_expr.rhs())
+        equal_expr.lhs() != equal_expr.rhs() &&
+        !has_symbol_expr(equal_expr.rhs(), identifier, true))
       {
         auto id_entry = identifier_map.insert(
           {identifier, identifiert{equal_expr.lhs().type(), false}});
@@ -8188,8 +8293,8 @@ void smt2_convt::find_symbols_rec(
         if(is_zero_width(component.type(), ns))
           continue;
 
-        out << "(" << smt_typename << "." << component.get_name()
-                      << " ";
+        out << "(" << datatype_selector_name(smt_typename, component.get_name())
+            << " ";
         convert_type(component.type());
         out << ") ";
       }
@@ -8220,10 +8325,10 @@ void smt2_convt::find_symbols_rec(
           continue;
 
         const struct_union_typet::componentt &component=*it;
-        out << "(define-fun update-" << smt_typename << "."
-            << component.get_name() << " "
+        out << "(define-fun "
+            << datatype_update_name(smt_typename, component.get_name()) << " "
             << "((s " << smt_typename << ") "
-            <<  "(v ";
+            << "(v ";
         convert_type(component.type());
         out << ")) " << smt_typename << " "
             << "(mk-" << smt_typename
@@ -8238,8 +8343,8 @@ void smt2_convt::find_symbols_rec(
             out << "v ";
           else if(!is_zero_width(it2->type(), ns))
           {
-            out << "(" << smt_typename << "."
-                << it2->get_name() << " s) ";
+            out << "(" << datatype_selector_name(smt_typename, it2->get_name())
+                << " s) ";
           }
         }
 

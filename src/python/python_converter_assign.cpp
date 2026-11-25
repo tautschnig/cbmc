@@ -1567,7 +1567,8 @@ codet python_convertert::convert_assign(const jsont &stmt)
               const typet &obj_t = to_pointer_type(lhs.type()).base_type();
               namespacet ns_of{symbol_table};
               exprt osize = from_integer(
-                pointer_offset_size(obj_t, ns_of).value_or(16), size_type());
+                pointer_offset_size(obj_t, ns_of).value_or(bytest{16}).get(),
+                size_type());
               side_effect_exprt oalloc{
                 ID_allocate, {osize, false_exprt{}}, lhs.type(), loc};
               code_blockt resultp;
@@ -1712,7 +1713,8 @@ codet python_convertert::convert_assign(const jsont &stmt)
           symbol_exprt psym = symbol_table.lookup_ref(symbol_id).symbol_expr();
           namespacet ns_ri{symbol_table};
           exprt osize = from_integer(
-            pointer_offset_size(cls_type, ns_ri).value_or(16), size_type());
+            pointer_offset_size(cls_type, ns_ri).value_or(bytest{16}).get(),
+            size_type());
           side_effect_exprt oalloc{
             ID_allocate, {osize, false_exprt{}}, ptr_t, loc};
           result.add(code_frontend_assignt{psym, std::move(oalloc)});
@@ -1951,7 +1953,8 @@ codet python_convertert::convert_assign(const jsont &stmt)
             symbol_exprt psym = symbol_table.lookup_ref(tid0).symbol_expr();
             namespacet ns_rf{symbol_table};
             exprt osize = from_integer(
-              pointer_offset_size(rhs.type(), ns_rf).value_or(16), size_type());
+              pointer_offset_size(rhs.type(), ns_rf).value_or(bytest{16}).get(),
+              size_type());
             side_effect_exprt oalloc{
               ID_allocate, {osize, false_exprt{}}, ptr_t, loc};
             code_blockt blk;

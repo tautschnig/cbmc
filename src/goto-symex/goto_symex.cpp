@@ -59,7 +59,7 @@ void goto_symext::symex_assign(
     (lhs_type_id == ID_struct || lhs_type_id == ID_struct_tag ||
      lhs_type_id == ID_array) &&
     rhs.id() != ID_side_effect &&
-    pointer_offset_bits(lhs.type(), ns) == mp_integer{0})
+    pointer_offset_bits(lhs.type(), ns) == bitst{0})
   {
     return;
   }
@@ -88,8 +88,8 @@ void goto_symext::symex_assign(
     [this, &lhs](messaget::mstreamt &mstream)
     {
       mstream << "Assignment to " << format(lhs) << " ["
-              << pointer_offset_bits(lhs.type(), ns).value_or(0) << " bits]"
-              << messaget::eom;
+              << pointer_offset_bits(lhs.type(), ns).value_or(bitst{0})
+              << " bits]" << messaget::eom;
     });
 
   // rvalues present within the lhs (for example, "some_array[this_rvalue]" or

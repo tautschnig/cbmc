@@ -4021,7 +4021,8 @@ exprt python_convertert::wrap_value(const exprt &e)
     {
       namespacet ns{symbol_table};
       exprt size = from_integer(
-        pointer_offset_size(boxee.type(), ns).value_or(8), size_type());
+        pointer_offset_size(boxee.type(), ns).value_or(bytest{8}).get(),
+        size_type());
       side_effect_exprt alloc{
         ID_allocate, {size, false_exprt{}}, box_ptr_type, source_locationt{}};
       pending_checks.push_back(

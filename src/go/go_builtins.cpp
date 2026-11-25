@@ -1250,10 +1250,10 @@ exprt go_convertert::convert_unsafe_call(
     location);
   const typet &element = to_pointer_type(ptr.type()).base_type();
   const auto element_size = pointer_offset_size(element, ns);
-  if(element_size.has_value() && *element_size > 0)
+  if(element_size.has_value() && *element_size > bytest{0})
   {
     const mp_integer limit =
-      (power(2, config.ansi_c.pointer_width) - 1) / *element_size;
+      (power(2, config.ansi_c.pointer_width) - 1) / element_size->get();
     add_panic(
       block,
       binary_relation_exprt{len, ID_le, from_integer(limit, wide)},

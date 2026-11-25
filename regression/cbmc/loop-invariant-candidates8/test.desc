@@ -3,12 +3,12 @@ main.c
 --loop-invariant-candidates --unwinding-assertions --unwind 4 --no-standard-checks
 ^EXIT=0$
 ^SIGNAL=0$
-^\[__isoc99_vsscanf\.assigns\.\d+\] line \d+ Check that arg is assignable: SUCCESS$
+^\[__isoc99_vsscanf\.assigns\.\d+\] line \d+ Check that havoc_object\(a\) is allowed by the assigns clause: SUCCESS$
 ^VERIFICATION SUCCESSFUL$
 --
 --
 With a loop contract, DFCC checks the writes of the functions that main
 calls, among them the library's __isoc99_vsscanf, which has a variable
-number of arguments: its write set comes after the fixed parameters' (see
-contracts-dfcc/variadic-write-set1). Before, &n was taken as the write set,
-and vsscanf's writes failed their checks.
+number of arguments: the write set must not be taken from its variable
+arguments (see contracts-dfcc/variadic_callee_write_set). Before, &n was
+taken as the write set, and vsscanf's writes failed their checks.

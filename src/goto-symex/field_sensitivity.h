@@ -159,7 +159,7 @@ public:
   field_sensitivityt(
     std::size_t max_array_size,
     bool should_simplify,
-    const irep_idt &language_mode)
+    irep_idt language_mode)
     : max_field_sensitivity_array_size(max_array_size),
       should_simplify(should_simplify),
       language_mode(language_mode)
@@ -270,7 +270,7 @@ private:
   const std::size_t max_field_sensitivity_array_size;
 
   const bool should_simplify;
-  const irep_idt &language_mode;
+  const irep_idt language_mode;
 
   /// The number of fields of types, see fields_of.
   mutable std::unordered_map<typet, std::size_t, irep_hash> fields_cache;

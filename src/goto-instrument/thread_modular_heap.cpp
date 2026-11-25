@@ -2169,7 +2169,7 @@ symbol_exprt heap_protectiont::object_pointer(
     typecast_exprt{
       minus_exprt{
         typecast_exprt{object, pointer_type(char_type())},
-        from_integer(offset.value_or(0), signed_size_type())},
+        from_integer(offset.value_or(bytest{0}).get(), signed_size_type())},
       p.type},
     location));
   return p_expr;

@@ -4727,7 +4727,7 @@ int go_convertert::lock_invariant_region(const irept &argument)
       const auto field_offset = member_offset(s, component.get_name(), ns);
       if(!field_offset.has_value())
         return -1;
-      offset += *field_offset;
+      offset += field_offset->get();
       type = component.type();
     }
   }
@@ -4748,7 +4748,7 @@ int go_convertert::lock_invariant_region(const irept &argument)
     const exprt &r = regions.operands()[i];
     if(
       r.type() == object && r.get("lo") == integer2string(offset) &&
-      r.get("hi") == integer2string(offset + *size))
+      r.get("hi") == integer2string(offset + size->get()))
     {
       return static_cast<int>(i) + 1;
     }
@@ -4760,7 +4760,7 @@ int go_convertert::lock_invariant_region(const irept &argument)
   }
   exprt region{ID_nil, object};
   region.set("lo", integer2string(offset));
-  region.set("hi", integer2string(offset + *size));
+  region.set("hi", integer2string(offset + size->get()));
   region.add("field_type") = type;
   regions.add_to_operands(std::move(region));
   return static_cast<int>(regions.operands().size());
@@ -6085,7 +6085,7 @@ exprt go_convertert::equality(
     const auto size =
       pointer_offset_size(to_pointer_type(type).base_type(), ns);
     exprt same = equal_exprt{x, y};
-    if(size.has_value() && *size == 0)
+    if(size.has_value() && *size == bytest{0})
     {
       const null_pointer_exprt null{to_pointer_type(type)};
       same = or_exprt{

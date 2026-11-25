@@ -20,10 +20,12 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/simplify_expr.h>
 #include <util/symbol_table_base.h>
 
+#include "anonymous_tag.h"
 #include "ansi_c_convert_type.h"
 #include "ansi_c_declaration.h"
 #include "c_qualifiers.h"
 #include "c_typecheck_base.h"
+#include "gcc_conditional_expression.h"
 #include "gcc_types.h"
 #include "padding.h"
 #include "type2name.h"
@@ -619,6 +621,11 @@ void c_typecheck_baset::typecheck_array_type(array_typet &type)
     // We simplify it, for the benefit of array initialisation.
 
     exprt tmp_size=size;
+    // GCC's `a ? : b` is kept as a side effect for once-only evaluation; in
+    // this constant context there are no side effects, so lower it to an
+    // if-expression that the simplifier below can fold (e.g. a kernel array
+    // sized `(N + 0) ? : DEFAULT`).
+    lower_gcc_conditional_expressions(tmp_size);
     add_rounding_mode(tmp_size);
     simplify(tmp_size, *this);
 
@@ -817,9 +824,10 @@ void c_typecheck_baset::typecheck_compound_type(struct_union_typet &type)
 
     typecheck_compound_body(to_struct_union_type(compound_symbol.type));
 
-    std::string typestr = type2name(compound_symbol.type, *this);
-    compound_symbol.base_name = "#anon#" + typestr;
-    compound_symbol.name="tag-#anon#"+typestr;
+    const anonymous_tag_namet tag_name =
+      anonymous_tag_name(type2name(compound_symbol.type, *this));
+    compound_symbol.base_name = tag_name.base_name;
+    compound_symbol.name = tag_name.identifier;
     identifier=compound_symbol.name;
 
     // We might already have the same anonymous union/struct,
@@ -1306,6 +1314,10 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     {
       exprt tmp_v=v;
       typecheck_expr(tmp_v);
+      // GCC's `a ? : b` is kept as a side effect for once-only evaluation;
+      // in this constant context there are no side effects, so lower it to
+      // an if-expression that the simplifier below can fold.
+      lower_gcc_conditional_expressions(tmp_v);
       add_rounding_mode(tmp_v);
       simplify(tmp_v, *this);
       if(tmp_v == true)

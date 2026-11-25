@@ -246,7 +246,7 @@ exprt go_convertert::reflect_descriptor(
   number_value("align", number(entry, "align"));
   number_value("fieldAlign", number(entry, "falign"));
   const auto stride = pointer_offset_size(type, ns);
-  number_value("stride", stride.value_or(0));
+  number_value("stride", stride.has_value() ? stride->get() : mp_integer{0});
   values["comparable"] = from_integer(
     is_comparable(type) ? 1 : 0, component_type(rtype, "comparable", ns));
   values["elem"] = descriptor(under.get("elem"));
@@ -306,8 +306,8 @@ exprt go_convertert::reflect_descriptor(
       field["offset"] = from_integer(
         i < offsets.size() ? string2integer(offsets[i].id_string()) : 0,
         component_type(field_type, "offset", ns));
-      field["off"] =
-        from_integer(off.value_or(0), component_type(field_type, "off", ns));
+      field["off"] = from_integer(
+        off.value_or(bytest{0}).get(), component_type(field_type, "off", ns));
       field["embedded"] = from_integer(
         f.get_bool("embedded") ? 1 : 0,
         component_type(field_type, "embedded", ns));

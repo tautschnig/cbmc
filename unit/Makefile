@@ -50,6 +50,7 @@ SRC += analyses/ai/ai.cpp \
        analyses/variable-sensitivity/variable_sensitivity_test_helpers.cpp \
        ansi-c/allocate_objects.cpp \
        ansi-c/expr2c.cpp \
+       ansi-c/file_converter.cpp \
        ansi-c/type2name.cpp \
        ansi-c/c_typecheck_base.cpp \
        big-int/big-int.cpp \
@@ -72,6 +73,7 @@ SRC += analyses/ai/ai.cpp \
        goto-programs/goto_program_table_consistency.cpp \
        goto-programs/goto_program_validate.cpp \
        goto-programs/goto_trace_output.cpp \
+       goto-programs/if_conversion.cpp \
        goto-programs/is_goto_binary.cpp \
        goto-programs/label_function_pointer_call_sites.cpp \
        goto-programs/osx_fat_reader.cpp \
@@ -152,6 +154,7 @@ SRC += analyses/ai/ai.cpp \
        util/dense_integer_map.cpp \
        util/dstring.cpp \
        util/edit_distance.cpp \
+       util/exception_utils.cpp \
        util/expr_cast/expr_cast.cpp \
        util/expr_initializer.cpp \
        util/expr.cpp \

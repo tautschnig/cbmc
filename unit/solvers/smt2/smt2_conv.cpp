@@ -8,6 +8,7 @@
 #include <util/bitvector_types.h>
 #include <util/c_types.h>
 #include <util/ieee_float.h>
+#include <util/invariant.h>
 #include <util/mathematical_expr.h>
 #include <util/mathematical_types.h>
 #include <util/message.h>
@@ -74,9 +75,7 @@ TEST_CASE("smt2_convt reduction operators", "[core][solvers][smt2]")
 
   SECTION("reduction_nor")
   {
-    REQUIRE(
-      get_assert(reduction_nor_exprt{sym}) ==
-      "(assert (not (not (= x (_ bv0 2)))))");
+    REQUIRE(get_assert(reduction_nor_exprt{sym}) == "(assert (= x (_ bv0 2)))");
   }
 
   SECTION("reduction_xor")
@@ -113,6 +112,154 @@ TEST_CASE("smt2_convt reduction operators", "[core][solvers][smt2]")
     symbol_exprt sym1("y", unsignedbv_typet(1));
     REQUIRE(
       get_assert(reduction_or_exprt{sym1}) == "(assert (not (= y (_ bv0 1))))");
+  }
+}
+
+/// Helper: extract the "(assert ...)" line under a solver configuration that
+/// enables SMT-LIB datatypes (Z3/CVC5), so structs are *not* flattened.
+static std::string get_assert_with_datatypes(const exprt &expr)
+{
+  symbol_tablet symbol_table;
+  namespacet ns(symbol_table);
+  std::ostringstream out;
+  smt2_convt conv(ns, "test", "", "QF_BV", smt2_convt::solvert::Z3, out);
+  conv.set_to(expr, true);
+  std::string result = out.str();
+  auto pos = result.rfind("(assert ");
+  REQUIRE(pos != std::string::npos);
+  auto end = result.find_last_not_of('\n');
+  return result.substr(pos, end - pos + 1);
+}
+
+TEST_CASE(
+  "smt2_convt flattened overflow_result_exprt field order",
+  "[core][solvers][smt2]")
+{
+  // overflow_result_exprt has struct type { value, overflow-<kind> }. Under a
+  // solver without datatype support the struct is flattened into a bit-vector.
+  // convert_struct, flatten2bv and convert_member all agree that the *first*
+  // component -- "value" -- occupies the least-significant bits, so the
+  // overflow flag has to be the *first* (most-significant) operand of the
+  // concatenation. Getting this backwards makes ".value" read back as
+  // (result << 1) | overflow_flag and ".overflow-*" read back as the top bit
+  // of the truncated result, which is unsound in both directions.
+  const unsignedbv_typet u8{8};
+  const signedbv_typet s8{8};
+  const symbol_exprt ua{"ua", u8}, ub{"ub", u8};
+  const symbol_exprt sa{"sa", s8}, sb{"sb", s8};
+
+  // Wrap in a notequal_exprt so set_to emits a plain assertion rather than a
+  // definition, and so the emitted text covers the member accessor too.
+  auto value_of = [](const exprt &overflow_result)
+  {
+    const auto &struct_type = to_struct_type(overflow_result.type());
+    const auto &value = struct_type.components().front();
+    return notequal_exprt{
+      member_exprt{overflow_result, value.get_name(), value.type()},
+      from_integer(0, value.type())};
+  };
+
+  SECTION("unsigned mult")
+  {
+    REQUIRE(
+      get_assert(value_of(overflow_result_exprt{ua, ID_mult, ub})) ==
+      "(assert (not (= ((_ extract 7 0) (let ((prod (bvmul "
+      "((_ zero_extend 8) ua) ((_ zero_extend 8) ub)))) "
+      "(concat (ite (bvuge prod (_ bv256 16)) #b1 #b0) "
+      "((_ extract 7 0) prod)))) (_ bv0 8))))");
+  }
+
+  SECTION("signed mult")
+  {
+    REQUIRE(
+      get_assert(value_of(overflow_result_exprt{sa, ID_mult, sb})) ==
+      "(assert (not (= ((_ extract 7 0) (let ( (prod (bvmul "
+      "((_ sign_extend 8) sa) ((_ sign_extend 8) sb)) )) "
+      "(concat (ite (or (bvsge prod (_ bv128 16)) "
+      "(bvslt prod (bvneg (_ bv128 16)))) #b1 #b0) "
+      "((_ extract 7 0) prod)))) (_ bv0 8))))");
+  }
+
+  SECTION("signed plus")
+  {
+    REQUIRE(
+      get_assert(value_of(overflow_result_exprt{sa, ID_plus, sb})) ==
+      "(assert (not (= ((_ extract 7 0) (let ((?sum (bvadd "
+      "((_ sign_extend 1) sa) ((_ sign_extend 1) sb)))) "
+      "(concat (ite (not (= ((_ extract 8 8) ?sum) "
+      "((_ extract 7 7) ?sum))) #b1 #b0) "
+      "((_ extract 7 0) ?sum)))) (_ bv0 8))))");
+  }
+
+  SECTION("signed minus")
+  {
+    REQUIRE(
+      get_assert(value_of(overflow_result_exprt{sa, ID_minus, sb})) ==
+      "(assert (not (= ((_ extract 7 0) (let ((?sum (bvsub "
+      "((_ sign_extend 1) sa) ((_ sign_extend 1) sb)))) "
+      "(concat (ite (not (= ((_ extract 8 8) ?sum) "
+      "((_ extract 7 7) ?sum))) #b1 #b0) "
+      "((_ extract 7 0) ?sum)))) (_ bv0 8))))");
+  }
+
+  SECTION("unsigned plus already has the right layout")
+  {
+    // The extended sum is emitted as-is: the result is in the low `width` bits
+    // and the carry-out is the most-significant bit, which is exactly the
+    // flattening this back-end expects.
+    REQUIRE(
+      get_assert(value_of(overflow_result_exprt{ua, ID_plus, ub})) ==
+      "(assert (not (= ((_ extract 7 0) (let ((?sum (bvadd "
+      "((_ zero_extend 1) ua) ((_ zero_extend 1) ub))))"
+      " ?sum)) (_ bv0 8))))");
+  }
+
+  SECTION("unsigned minus already has the right layout")
+  {
+    REQUIRE(
+      get_assert(value_of(overflow_result_exprt{ua, ID_minus, ub})) ==
+      "(assert (not (= ((_ extract 7 0) (let ((?sum (bvsub "
+      "((_ zero_extend 1) ua) ((_ zero_extend 1) ub))))"
+      " ?sum)) (_ bv0 8))))");
+  }
+
+  SECTION("boolean-only overflow expressions are unaffected")
+  {
+    // The plain *_overflow_exprt variants carry no result, so no struct is
+    // built and no field order is involved. Pinned to show the refactoring of
+    // the keep_result branches left these outputs alone.
+    REQUIRE(
+      get_assert(mult_overflow_exprt{ua, ub}) ==
+      "(assert (let ((prod (bvmul ((_ zero_extend 8) ua) "
+      "((_ zero_extend 8) ub)))) (bvuge prod (_ bv256 16))))");
+    REQUIRE(
+      get_assert(mult_overflow_exprt{sa, sb}) ==
+      "(assert (let ( (prod (bvmul ((_ sign_extend 8) sa) "
+      "((_ sign_extend 8) sb)) )) (or (bvsge prod (_ bv128 16)) "
+      "(bvslt prod (bvneg (_ bv128 16))))))");
+    REQUIRE(
+      get_assert(plus_overflow_exprt{sa, sb}) ==
+      "(assert (let ((?sum (bvadd ((_ sign_extend 1) sa) "
+      "((_ sign_extend 1) sb)))) (not (= ((_ extract 8 8) ?sum) "
+      "((_ extract 7 7) ?sum)))))");
+    REQUIRE(
+      get_assert(minus_overflow_exprt{ua, ub}) ==
+      "(assert (let ((?sum (bvsub ((_ zero_extend 1) ua) "
+      "((_ zero_extend 1) ub))))(= ((_ extract 8 8) ?sum)#b1)))");
+  }
+
+  SECTION("datatypes encoding is unaffected")
+  {
+    // With datatypes the struct is built with a constructor and read with a
+    // selector, so no bit order is involved. Pinned here to make sure the
+    // refactoring of the flattened path did not disturb it.
+    REQUIRE(
+      get_assert_with_datatypes(
+        value_of(overflow_result_exprt{ua, ID_mult, ub})) ==
+      "(assert (not (= (struct.0.value (let ((prod (bvmul "
+      "((_ zero_extend 8) ua) ((_ zero_extend 8) ub)))) "
+      "(mk-struct.0 ((_ extract 7 0) prod) "
+      "(bvuge prod (_ bv256 16))))) (_ bv0 8))))");
   }
 }
 
@@ -589,4 +736,291 @@ TEST_CASE(
     string_builtin_app(ID_cprover_string_in_regex_func, {s, re}, bool_typet{});
   conv.set_to(in, true);
   REQUIRE(out.str().find("RegLan") != std::string::npos);
+}
+
+/// Subclass exposing the protected \ref smt2_convt::walk_array_tree method so
+/// the array-model parse direction can be exercised directly.
+class array_tree_smt2_convt : public smt2_convt
+{
+public:
+  using smt2_convt::smt2_convt;
+  using smt2_convt::walk_array_tree;
+};
+
+/// Helper: build an irept node carrying just an id.
+static irept smt_node(const irep_idt &id)
+{
+  irept node;
+  node.id(id);
+  return node;
+}
+
+TEST_CASE(
+  "smt2_convt::walk_array_tree skips non-constant store indices",
+  "[core][solvers][smt2]")
+{
+  // A solver may return an array model whose store term carries a
+  // non-constant index (e.g. for unbounded or non-integer-keyed arrays).
+  // walk_array_tree must skip such an entry rather than abort in
+  // to_constant_expr, while still collecting the well-formed entries.
+  //
+  // Put invariants into throwing mode: without the is_constant() guard,
+  // to_constant_expr fails via an INVARIANT that aborts the unit binary by
+  // default; throwing mode turns that into an exception REQUIRE_NOTHROW can
+  // report as a clean test failure.
+  const cbmc_invariants_should_throwt invariants_throw;
+
+  // The index is parsed against type.size().type(); a bool-typed size makes
+  // a plain symbol index parse to a non-constant (nil) expression, which is
+  // the case the guard handles. (parse_rec coerces arithmetic index types to
+  // constants, so a non-constant index can only arise from a non-arithmetic
+  // index type.)
+  const signedbv_typet element_type{32};
+  const array_typet array_type{element_type, symbol_exprt{"n", bool_typet{}}};
+
+  // (as const <type> 0): a well-formed default entry, collected at index -1
+  // without going through index parsing.
+  irept as_const_header;
+  as_const_header.get_sub().push_back(smt_node("as"));
+  as_const_header.get_sub().push_back(smt_node("const"));
+  as_const_header.get_sub().push_back(irept{}); // type info, unused here
+  irept as_const_node;
+  as_const_node.get_sub().push_back(as_const_header);
+  as_const_node.get_sub().push_back(smt_node("0")); // default value 0
+
+  // (store (as const <type> 0) x 7): the index "x" is a plain symbol, so it
+  // parses to a non-constant under the bool-typed index type and must be
+  // dropped.
+  irept store_node;
+  store_node.get_sub().push_back(smt_node("store"));
+  store_node.get_sub().push_back(as_const_node);
+  store_node.get_sub().push_back(smt_node("x")); // non-constant index
+  store_node.get_sub().push_back(smt_node("7")); // value, must not survive
+
+  symbol_tablet symbol_table;
+  namespacet ns{symbol_table};
+  std::ostringstream out;
+  array_tree_smt2_convt conv{
+    ns, "test", "", "QF_BV", smt2_convt::solvert::GENERIC, out};
+
+  std::unordered_map<int64_t, exprt> operands_map;
+  REQUIRE_NOTHROW(conv.walk_array_tree(&operands_map, store_node, array_type));
+
+  // The non-constant store was dropped; only the well-formed default remains.
+  REQUIRE(operands_map.size() == 1);
+  REQUIRE(operands_map.count(-1) == 1);
+}
+
+TEST_CASE(
+  "smt2_convt::set_to of a self-referential equality",
+  "[core][solvers][smt2]")
+{
+  // x == (x & y): a constraint on x, not a definition of x
+  unsignedbv_typet u2(2);
+  symbol_exprt x("x", u2), y("y", u2);
+
+  symbol_tablet symbol_table;
+  namespacet ns(symbol_table);
+  std::ostringstream out;
+  smt2_convt conv(ns, "test", "", "QF_BV", smt2_convt::solvert::GENERIC, out);
+  conv.set_to(equal_exprt{x, bitand_exprt{x, y}}, true);
+  std::string result = out.str();
+
+  // x must be declared, not defined in terms of itself
+  REQUIRE(result.find("(define-fun x ") == std::string::npos);
+  REQUIRE(result.find("(declare-fun x () (_ BitVec 2))") != std::string::npos);
+  REQUIRE(result.find("(assert (= x (bvand x y)))") != std::string::npos);
+
+  SECTION("an equality without self-reference is still a definition")
+  {
+    std::ostringstream out2;
+    smt2_convt conv2(
+      ns, "test", "", "QF_BV", smt2_convt::solvert::GENERIC, out2);
+    symbol_exprt z("z", u2);
+    conv2.set_to(equal_exprt{z, bitand_exprt{x, y}}, true);
+    REQUIRE(
+      out2.str().find("(define-fun z () (_ BitVec 2) (bvand x y))") !=
+      std::string::npos);
+  }
+}
+
+TEST_CASE(
+  "smt2_convt range-to-range typecast with offset",
+  "[core][solvers][smt2]")
+{
+  // Range values are stored as (value - from). A typecast between range
+  // types with different lower bounds must adjust by (src_from - dest_from).
+  // Without the fix, the offset is ignored.
+  symbol_tablet symbol_table;
+  namespacet ns{symbol_table};
+  null_message_handlert message_handler;
+  smt2_dect smt2_dec(
+    ns,
+    "unit test",
+    "",
+    "QF_AUFBV",
+    smt2_dect::solvert::Z3,
+    "",
+    message_handler);
+
+  SECTION("typecast preserves abstract value across different lower bounds")
+  {
+    // range[5,7] has 3 elements stored as {0,1,2} for values {5,6,7}.
+    // range[3,5] has 3 elements stored as {0,1,2} for values {3,4,5}.
+    // Casting value 5 from range[5,7] (stored as 0) to range[3,5] must
+    // yield stored representation 2 (= 5-3), not 0.
+    const integer_range_typet src_type{5, 7};
+    const integer_range_typet dest_type{3, 5};
+
+    const symbol_exprt a{"a", src_type};
+    smt2_dec << equal_exprt{a, from_integer(5, src_type)};
+
+    const symbol_exprt b{"b", dest_type};
+    smt2_dec << equal_exprt{b, typecast_exprt{a, dest_type}};
+
+    // b must equal 5 in dest_type. Assert b != 5 and expect UNSAT.
+    smt2_dec << notequal_exprt{b, from_integer(5, dest_type)};
+
+    REQUIRE(smt2_dec() == decision_proceduret::resultt::D_UNSATISFIABLE);
+  }
+
+  SECTION("typecast from higher-offset to zero-based range")
+  {
+    const integer_range_typet src_type{10, 12};
+    const integer_range_typet dest_type{0, 15};
+
+    const symbol_exprt a{"a", src_type};
+    smt2_dec << equal_exprt{a, from_integer(11, src_type)};
+
+    const symbol_exprt b{"b", dest_type};
+    smt2_dec << equal_exprt{b, typecast_exprt{a, dest_type}};
+
+    smt2_dec << notequal_exprt{b, from_integer(11, dest_type)};
+
+    REQUIRE(smt2_dec() == decision_proceduret::resultt::D_UNSATISFIABLE);
+  }
+
+  SECTION("typecast with offset exceeding the destination width")
+  {
+    // range[0,15] uses 4 bits, range[10,11] uses 1 bit; the offset of -10
+    // must be reduced modulo 2^1.
+    const integer_range_typet src_type{0, 15};
+    const integer_range_typet dest_type{10, 11};
+
+    const symbol_exprt a{"a", src_type};
+    smt2_dec << equal_exprt{a, from_integer(11, src_type)};
+
+    const symbol_exprt b{"b", dest_type};
+    smt2_dec << equal_exprt{b, typecast_exprt{a, dest_type}};
+
+    smt2_dec << notequal_exprt{b, from_integer(11, dest_type)};
+
+    REQUIRE(smt2_dec() == decision_proceduret::resultt::D_UNSATISFIABLE);
+  }
+}
+
+TEST_CASE(
+  "smt2_convt extractbit with non-constant index uses bit-vector widening",
+  "[core][solvers][smt2]")
+{
+  // extractbit(src, idx) shifts src right by idx and checks bit 0.
+  // The shift operands must have the same width. The old code typecast the
+  // index to the source TYPE (e.g. fixedbv), applying semantic conversion
+  // instead of plain bit-vector widening, and truncated wide indices. The
+  // fix zero-extends both operands to the wider of the two widths.
+
+  SECTION("narrow unsignedbv index zero-extended for wider source")
+  {
+    // src: 16-bit unsignedbv symbol, idx: 8-bit unsignedbv symbol.
+    // The index should be zero-extended from 8 to 16 bits.
+    const unsignedbv_typet u16{16};
+    const unsignedbv_typet u8{8};
+    const symbol_exprt src{"src", u16};
+    const symbol_exprt idx{"idx", u8};
+    const extractbit_exprt eb{src, idx};
+
+    const std::string smt = get_assert(eb);
+    // Must contain zero_extend of 8 bits (16-8=8).
+    CHECK(smt.find("zero_extend 8") != std::string::npos);
+  }
+
+  SECTION("fixedbv source with narrow index uses zero_extend, not typecast")
+  {
+    // src: 16-bit fixedbv (8 integer + 8 fraction), idx: 8-bit unsignedbv.
+    // Old code: typecast idx to fixedbv, which scales by 2^8 (the
+    // fraction bits), changing the bit pattern. New code: zero_extend
+    // from 8 to 16 bits, preserving the bit pattern.
+    fixedbv_typet fxtype;
+    fxtype.set_width(16);
+    fxtype.set_integer_bits(8);
+
+    const symbol_exprt src{"src", fxtype};
+    const symbol_exprt idx{"idx", unsignedbv_typet{8}};
+    const extractbit_exprt eb{src, idx};
+
+    const std::string smt = get_assert(eb);
+    // Must contain zero_extend of 8 bits.
+    CHECK(smt.find("zero_extend 8") != std::string::npos);
+    // Must NOT contain bvmul (which fixedbv typecast produces for
+    // fraction scaling).
+    CHECK(smt.find("bvmul") == std::string::npos);
+  }
+
+  SECTION("out-of-range index yields false")
+  {
+    // src: 8-bit, idx: 32-bit. Truncating the index to 8 bits would turn
+    // index 256 into index 0.
+    symbol_tablet symbol_table;
+    namespacet ns{symbol_table};
+    null_message_handlert message_handler;
+    smt2_dect smt2_dec(
+      ns,
+      "unit test",
+      "",
+      "QF_AUFBV",
+      smt2_dect::solvert::Z3,
+      "",
+      message_handler);
+
+    const symbol_exprt src{"src", unsignedbv_typet{8}};
+    const symbol_exprt idx{"idx", unsignedbv_typet{32}};
+    smt2_dec << equal_exprt{src, from_integer(255, src.type())};
+    smt2_dec << equal_exprt{idx, from_integer(256, idx.type())};
+    smt2_dec << extractbit_exprt{src, idx};
+
+    REQUIRE(smt2_dec() == decision_proceduret::resultt::D_UNSATISFIABLE);
+  }
+}
+
+TEST_CASE(
+  "smt2_convt quotes datatype selectors of qualified components",
+  "[core][solvers][smt2]")
+{
+  const struct_typet struct_type{
+    {{"S::x", unsignedbv_typet{8}}, {"S::y", unsignedbv_typet{8}}}};
+  const symbol_exprt s{"s", struct_type};
+  const constant_exprt one = from_integer(1, unsignedbv_typet{8});
+
+  symbol_tablet symbol_table;
+  namespacet ns{symbol_table};
+  std::ostringstream out;
+  smt2_convt conv{ns, "test", "", "QF_BV", smt2_convt::solvert::Z3, out};
+  conv.set_to_true(equal_exprt{
+    member_exprt{
+      with_exprt{s, member_designatort{"S::x"}, one},
+      "S::y",
+      unsignedbv_typet{8}},
+    one});
+  const std::string result = out.str();
+
+  // selector declaration
+  CHECK(result.find("(|struct.0.S::x| (_ BitVec 8))") != std::string::npos);
+  // update helper, which uses the selector of the retained component
+  CHECK(
+    result.find("(define-fun |update-struct.0.S::x| ") != std::string::npos);
+  CHECK(result.find("(|struct.0.S::y| s)") != std::string::npos);
+  // convert_member applied to convert_with
+  CHECK(
+    result.find("(|struct.0.S::y| (|update-struct.0.S::x| s ") !=
+    std::string::npos);
 }

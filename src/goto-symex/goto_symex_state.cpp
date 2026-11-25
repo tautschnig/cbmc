@@ -366,7 +366,8 @@ goto_symex_statet::rename(exprt expr, const namespacet &ns)
       byte_extract_exprt &be = to_byte_extract_expr(expr);
       be.offset() = rename<level>(std::move(be.offset()), ns).get();
       const mp_integer element =
-        *pointer_offset_size(to_array_type(be.op().type()).element_type(), ns);
+        pointer_offset_size(to_array_type(be.op().type()).element_type(), ns)
+          ->get();
       const exprt size = typecast_exprt::conditional_cast(
         *size_of_expr(expr.type(), ns), be.offset().type());
       exprt::operandst &elements = be.op().operands();

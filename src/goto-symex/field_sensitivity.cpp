@@ -114,8 +114,9 @@ static symbol_exprt bound_index(
   const irep_idt &mode)
 {
   const auto width = pointer_offset_bits(type, ns);
-  const irep_idt identifier = "field_sensitivity::index$" + type.id_string() +
-                              (width.has_value() ? integer2string(*width) : "");
+  const irep_idt identifier =
+    "field_sensitivity::index$" + type.id_string() +
+    (width.has_value() ? integer2string(width->get()) : "");
   const symbolt *existing;
   if(!ns.lookup(identifier, existing))
     return existing->symbol_expr();
@@ -382,23 +383,24 @@ static std::optional<exprt> member_array_offset(
   const auto element_size = pointer_offset_size(element_type, ns);
   const auto member_size = pointer_offset_size(component.type(), ns);
   if(
-    !element_size.has_value() || !member_size.has_value() || *element_size == 0)
+    !element_size.has_value() || !member_size.has_value() ||
+    *element_size == bytest{0})
     return {};
   const typet &type = offset.type();
   exprt element;
   if(const auto constant = numeric_cast<mp_integer>(offset))
   {
-    if(*constant % *element_size != 0)
+    if(*constant % element_size->get() != 0)
       return {};
-    element = from_integer(*constant / *element_size, type);
+    element = from_integer(*constant / element_size->get(), type);
   }
   else if(offset.id() == ID_mult && offset.operands().size() == 2)
   {
     const exprt &op0 = to_mult_expr(offset).op0();
     const exprt &op1 = to_mult_expr(offset).op1();
-    if(numeric_cast<mp_integer>(op0) == *element_size)
+    if(numeric_cast<mp_integer>(op0) == element_size->get())
       element = op1;
-    else if(numeric_cast<mp_integer>(op1) == *element_size)
+    else if(numeric_cast<mp_integer>(op1) == element_size->get())
       element = op0;
     else
       return {};
@@ -1108,7 +1110,7 @@ void field_sensitivityt::field_assignments_rec(
     const auto size = pointer_offset_size(lhs_fs.type(), ns);
     if(
       size.has_value() &&
-      (*offset + *size <= updated_bytes->first ||
+      (*offset + size->get() <= updated_bytes->first ||
        *offset >= updated_bytes->first + updated_bytes->second))
     {
       return;
@@ -1203,7 +1205,7 @@ void field_sensitivityt::field_assignments_rec(
       {
         const auto m = member_offset(type, comp.get_name(), ns);
         if(m.has_value())
-          member_offset_bytes = *offset + *m;
+          member_offset_bytes = *offset + m->get();
       }
       // the rhs is renamed already: reads of its fields are no accesses
       state.access_context.push_back(false_exprt{});
@@ -1350,7 +1352,7 @@ void field_sensitivityt::field_assignments_rec(
     {
       std::optional<mp_integer> element_offset;
       if(offset.has_value() && element_size.has_value())
-        element_offset = *offset + *element_size * i;
+        element_offset = *offset + element_size->get() * i;
       if(!updated_indices.empty())
       {
         exprt::operandst equal;

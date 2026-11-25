@@ -38,6 +38,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "c_typecast.h"
 #include "c_typecheck_base.h"
 #include "expr2c.h"
+#include "gcc_conditional_expression.h"
 #include "padding.h"
 #include "type2name.h"
 
@@ -1139,7 +1140,7 @@ void c_typecheck_baset::typecheck_expr_alignof(exprt &expr)
   }
 
   // we only care about the type
-  mp_integer a=alignment(argument_type, *this);
+  bytest a = alignment(argument_type, *this);
 
   exprt tmp=from_integer(a, size_type());
   tmp.add_source_location()=expr.source_location();
@@ -4441,6 +4442,25 @@ void c_typecheck_baset::typecheck_arithmetic_pointer(exprt &expr)
   }
 }
 
+/// GCC's arithmetic on `void *' (an extension, "Pointer Arith" in the GCC
+/// manual) computes with a size of 1, and the result has the pointer's type:
+/// `p + 8' for a `void *' p is a `void *'.  typecheck_arithmetic_pointer
+/// computes it on `char *'; cast the result \p expr of the pointer
+/// arithmetic back to \p pointer_type, the type of the pointer operand.  A
+/// compound assignment (`p += 8') is cast by the assignment itself.
+static void keep_void_pointer_type(exprt &expr, const typet &pointer_type)
+{
+  if(
+    expr.id() == ID_side_effect ||
+    to_pointer_type(pointer_type).base_type().id() != ID_empty ||
+    expr.type() == pointer_type)
+  {
+    return;
+  }
+  typecast_exprt result{expr, pointer_type};
+  expr.swap(result);
+}
+
 void c_typecheck_baset::typecheck_expr_pointer_arithmetic(exprt &expr)
 {
   auto &binary_expr = to_binary_expr(expr);
@@ -4475,9 +4495,11 @@ void c_typecheck_baset::typecheck_expr_pointer_arithmetic(exprt &expr)
         type1.id()==ID_c_bit_field ||
         type1.id()==ID_c_enum_tag))
     {
+      const typet pointer_type = type0;
       typecheck_arithmetic_pointer(op0);
       make_index_type(op1);
       expr.type() = op0.type();
+      keep_void_pointer_type(expr, pointer_type);
       return;
     }
   }
@@ -4511,9 +4533,11 @@ void c_typecheck_baset::typecheck_expr_pointer_arithmetic(exprt &expr)
        int_op_type.id()==ID_c_bit_field ||
        int_op_type.id()==ID_c_enum_tag)
     {
+      const typet pointer_type = p_op->type();
       typecheck_arithmetic_pointer(*p_op);
       make_index_type(*int_op);
       expr.type()=p_op->type();
+      keep_void_pointer_type(expr, pointer_type);
       return;
     }
   }
@@ -4868,6 +4892,14 @@ protected:
 void c_typecheck_baset::make_constant(exprt &expr)
 {
   source_locationt location = expr.find_source_location();
+
+  // GCC's `a ? : b` (omitted middle operand) is kept as a side-effect
+  // expression for goto-conversion (a is evaluated once).  In a constant
+  // context there are no side effects, so it is equivalent to
+  // `(a != 0) ? a : b`; lower it to an if-expression here so that the
+  // simplifier can fold it (e.g. the kernel's `__aligned((x + 0) ? :
+  // SMP_CACHE_BYTES)` cache-line alignment).
+  lower_gcc_conditional_expressions(expr);
 
   // Floating-point expressions may require a rounding mode.
   // ISO 9899:1999 F.7.2 says that the default is "round to nearest".

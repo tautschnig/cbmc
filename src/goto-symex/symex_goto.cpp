@@ -180,7 +180,7 @@ void goto_symext::symex_goto(statet &state)
       instruction.targets.size() > 0,
       "Instruction is an unconditional goto with no target: " +
         instruction.code().pretty());
-    symex_transition(state, instruction.get_target(), true);
+    symex_transition(state, instruction.get_target(), backward);
     return;
   }
 
@@ -343,7 +343,7 @@ void goto_symext::symex_goto(statet &state)
         [this, &new_lhs](messaget::mstreamt &mstream)
         {
           mstream << "Assignment to " << new_lhs.identifier() << " ["
-                  << pointer_offset_bits(new_lhs.type(), ns).value_or(0)
+                  << pointer_offset_bits(new_lhs.type(), ns).value_or(bitst{0})
                   << " bits]" << messaget::eom;
         });
 
@@ -693,8 +693,8 @@ static void merge_names(
     [ns, &new_lhs](messaget::mstreamt &mstream)
     {
       mstream << "Assignment to " << new_lhs.identifier() << " ["
-              << pointer_offset_bits(new_lhs.type(), ns).value_or(0) << " bits]"
-              << messaget::eom;
+              << pointer_offset_bits(new_lhs.type(), ns).value_or(bitst{0})
+              << " bits]" << messaget::eom;
     });
 
   target.assignment(

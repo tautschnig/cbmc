@@ -175,8 +175,8 @@ exprt python_convertert::box_closure(
   }
   symbol_exprt rec_ptr = symbol_table.lookup_ref(pid).symbol_expr();
   namespacet ns{symbol_table};
-  exprt size =
-    from_integer(pointer_offset_size(rec_type, ns).value_or(8), size_type());
+  exprt size = from_integer(
+    pointer_offset_size(rec_type, ns).value_or(bytest{8}).get(), size_type());
   side_effect_exprt alloc{ID_allocate, {size, false_exprt{}}, ptr_type, loc};
   out.push_back(code_frontend_assignt{rec_ptr, alloc});
   const auto &comps = rec_type.components();
@@ -1642,7 +1642,8 @@ exprt python_convertert::convert_call(const jsont &expr)
       symbol_exprt hp = symbol_table.lookup_ref(hp_id).symbol_expr();
       namespacet ns_ch{symbol_table};
       exprt osize = from_integer(
-        pointer_offset_size(cls_type, ns_ch).value_or(16), size_type());
+        pointer_offset_size(cls_type, ns_ch).value_or(bytest{16}).get(),
+        size_type());
       side_effect_exprt oalloc{
         ID_allocate, {osize, false_exprt{}}, hp_t, get_location(expr)};
       pending_checks.push_back(code_frontend_assignt{hp, std::move(oalloc)});

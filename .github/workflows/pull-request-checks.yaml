@@ -145,6 +145,10 @@ jobs:
           echo "CCACHE_DIR=$PWD/.ccache" >> $GITHUB_ENV
       - name: Zero ccache stats and limit in size
         run: ccache -z --max-size=500M
+      - name: Perform C/C++ library syntax check
+        run: |
+          make -C src/ansi-c library_check
+          make -C src/cpp library_check
       - name: Build with make
         run: |
           make -C src       -j${{env.linux-vcpus}} MINISAT2=../../minisat-2.2.1 CADICAL=../../cadical
@@ -202,6 +206,12 @@ jobs:
           cpanm Thread::Pool::Simple
       - name: Confirm z3 solver is available and log the version installed
         run: z3 --version
+      # Tests in regression/cbmc that pass --cvc5 run with cvc5 rather than Z3
+      # in the test-z3 step below, as --cvc5 takes precedence over --z3.
+      - name: Install cvc5
+        uses: ./.github/actions/install-cvc5
+        with:
+          version: ${{ env.cvc5-version }}
       - name: Restore ccache
         id: restore-ccache
         uses: actions/cache/restore@v6
@@ -779,8 +789,8 @@ jobs:
           path: .ccache
           key: ${{ steps.restore-ccache.outputs.cache-primary-key }}
   # This job takes approximately 36 to 85 minutes
-  check-macos-14-cmake-clang:
-    runs-on: macos-14
+  check-macos-26-cmake-clang:
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
         with:
@@ -798,10 +808,10 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .ccache
-          key: ${{ runner.os }}-Release-${{ github.ref }}-${{ github.sha }}-PR
+          key: ${{ runner.os }}-26-Release-${{ github.ref }}-${{ github.sha }}-PR
           restore-keys: |
-            ${{ runner.os }}-Release-${{ github.ref }}
-            ${{ runner.os }}-Release
+            ${{ runner.os }}-26-Release-${{ github.ref }}
+            ${{ runner.os }}-26-Release
       - name: ccache environment
         run: |
           echo "CCACHE_BASEDIR=$PWD" >> $GITHUB_ENV

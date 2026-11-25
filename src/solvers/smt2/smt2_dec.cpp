@@ -88,25 +88,31 @@ decision_proceduret::resultt smt2_dect::dec_solve(const exprt &assumption)
     break;
 
   case solvert::CVC5:
-    // --arrays-exp enables constant arrays (STORE_ALL), which the
-    // conversion emits for array_of expressions. --mbqi lets cvc5 find
-    // models of the quantified constraints that define arrays of symbolic
-    // size (array comprehensions, emitted without lambdas); without it,
-    // satisfiable formulas with them are often reported unknown.
-    // --ite-simp simplifies the nested conditional expressions of the
-    // encodings of program states (merged paths).
-    argv = {
-      solver_binary_name("cvc5"),
-      "--lang",
-      "smtlib",
-      "--arrays-exp",
-      "--mbqi",
-      "--ite-simp",
-      temp_file_problem()};
+    argv = {solver_binary_name("cvc5"), "--lang", "smtlib"};
     if(time_limit_seconds > 0)
-      argv.insert(
-        argv.begin() + 1,
-        "--tlimit=" + std::to_string(time_limit_seconds * 1000));
+      argv.push_back("--tlimit=" + std::to_string(time_limit_seconds * 1000));
+    // A user-supplied binary or wrapper (--external-smt2-solver) chooses its
+    // own options.
+    if(solver_binary_or_empty.empty())
+    {
+      // needed for (as const ...) arrays as of cvc5 1.3.4
+      argv.push_back("--arrays-exp");
+      // --arrays-exp implies --fmf-bound, which disables prenexing of nested
+      // quantifiers, leaving them without triggers
+      argv.push_back("--no-fmf-bound");
+      // needed for floating-point formats other than Float32 and Float64,
+      // such as x86's 80-bit long double
+      argv.push_back("--fp-exp");
+      // --mbqi lets cvc5 find models of the quantified constraints that
+      // define arrays of symbolic size (array comprehensions, emitted
+      // without lambdas); without it, satisfiable formulas with them are
+      // often reported unknown. --ite-simp simplifies the nested
+      // conditional expressions of the encodings of program states (merged
+      // paths).
+      argv.push_back("--mbqi");
+      argv.push_back("--ite-simp");
+    }
+    argv.push_back(temp_file_problem());
     break;
 
   case solvert::MATHSAT:

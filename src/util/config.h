@@ -11,6 +11,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "ieee_float.h"
 #include "irep.h"
+#include "mp_arith.h"
 
 #include <list>
 #include <optional>
@@ -149,7 +150,7 @@ class configt
 public:
   struct ansi_ct
   {
-    // for ANSI-C
+    // for ANSI-C, measured in bits (using bitst would add some type safety)
     std::size_t int_width;
     std::size_t long_int_width;
     std::size_t bool_width;
@@ -223,11 +224,11 @@ public:
     void set_LP32();  // int=16, long=32, pointer=32
 
     // minimum alignment (in structs) measured in bytes
-    std::size_t alignment;
+    bytest alignment = bytest{0};
 
     // maximum minimum size of the operands for a machine
     // instruction (in bytes)
-    std::size_t memory_operand_size;
+    bytest memory_operand_size = bytest{0};
 
     enum class endiannesst
     {
@@ -276,6 +277,10 @@ public:
     static ost string_to_os(const std::string &);
 
     irep_idt arch;
+
+    /// The operating system as configured by configt::set (e.g., "netbsd"),
+    /// which is more specific than \ref os.
+    irep_idt os_name;
 
     // architecture-specific integer value of null pointer constant
     bool NULL_is_zero;
@@ -457,6 +462,13 @@ public:
 
   void set_arch(const irep_idt &);
 
+  /// Apply the settings that depend on the combination of operating system
+  /// (ansi_c.os_name) and architecture (ansi_c.arch), and which override the
+  /// architecture's defaults. As \ref set_arch and the
+  /// ansi_ct::set_arch_spec_* methods restore those defaults, call this method
+  /// again after changing the architecture.
+  void set_os_arch_overrides();
+
   void set_from_symbol_table(const symbol_table_baset &);
 
   bool set(const cmdlinet &cmdline);
@@ -467,6 +479,10 @@ public:
 
   static irep_idt this_architecture();
   static irep_idt this_operating_system();
+
+  /// Return the identifier of the program symbol used to
+  /// store the current rounding mode.
+  static irep_idt rounding_mode_identifier();
 
 private:
   void set_classpath(const std::string &cp);

@@ -126,7 +126,7 @@ static void positions_of(
     {
       const auto o = member_offset(to_struct_type(w), c.get_name(), ns);
       if(o.has_value())
-        positions_of(ns, type, c.type(), offset + *o, positions);
+        positions_of(ns, type, c.type(), offset + o->get(), positions);
     }
   }
   else if(w.id() == ID_array)
@@ -138,7 +138,7 @@ static void positions_of(
       return;
     for(mp_integer i = 0; i < *n && positions.size() <= 64; ++i)
       positions_of(
-        ns, type, array.element_type(), offset + i * *size, positions);
+        ns, type, array.element_type(), offset + i * size->get(), positions);
   }
 }
 
@@ -157,7 +157,7 @@ static const exprt *access_range(
     if(!size.has_value())
       return nullptr;
     lo = 0;
-    hi = *size;
+    hi = size->get();
     return &lvalue;
   }
   if(lvalue.id() == ID_member)
@@ -171,8 +171,8 @@ static const exprt *access_range(
       member_offset(to_struct_type(compound), member.get_component_name(), ns);
     if(!o.has_value())
       return nullptr;
-    lo += *o;
-    hi = lo + *size;
+    lo += o->get();
+    hi = lo + size->get();
     return root;
   }
   if(lvalue.id() == ID_index)
@@ -184,8 +184,8 @@ static const exprt *access_range(
       return nullptr;
     if(i.has_value())
     {
-      lo += *i * *size;
-      hi = lo + *size;
+      lo += *i * size->get();
+      hi = lo + size->get();
     }
     return root;
   }

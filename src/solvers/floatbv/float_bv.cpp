@@ -8,13 +8,15 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "float_bv.h"
 
-#include <algorithm>
-
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
 #include <util/floatbv_expr.h>
 #include <util/std_expr.h>
+
+#include "float_utils.h"
+
+#include <algorithm>
 
 exprt float_bvt::convert(const exprt &expr) const
 {
@@ -326,10 +328,8 @@ exprt float_bvt::from_signed_integer(
     typecast_exprt(abs_exprt(src), unsignedbv_typet(src_width));
 
   // build an exponent (unbiased) -- this is signed!
-  result.exponent=
-    from_integer(
-      src_width-1,
-      signedbv_typet(address_bits(src_width - 1) + 1));
+  result.exponent =
+    from_integer(src_width - 1, signedbv_typet(address_bits(src_width) + 1));
 
   return rounder(result, rm, spec);
 }
@@ -346,10 +346,8 @@ exprt float_bvt::from_unsigned_integer(
   std::size_t src_width=to_unsignedbv_type(src.type()).get_width();
 
   // build an exponent (unbiased) -- this is signed!
-  result.exponent=
-    from_integer(
-      src_width-1,
-      signedbv_typet(address_bits(src_width - 1) + 1));
+  result.exponent =
+    from_integer(src_width - 1, signedbv_typet(address_bits(src_width) + 1));
 
   result.sign=false_exprt();
 
@@ -784,13 +782,35 @@ exprt float_bvt::div(
   const unbiased_floatt unpacked1=unpack(src1, spec);
   const unbiased_floatt unpacked2=unpack(src2, spec);
 
-  std::size_t fraction_width=
-    to_unsignedbv_type(unpacked1.fraction.type()).get_width();
-  std::size_t div_width=fraction_width*2+1;
+  // The quotient needs spec.f + 2 significant bits (the significand plus a
+  // guard bit) above the remainder, which provides the sticky bit.  Padding
+  // the dividend with spec.f + 2 zeros achieves this for a normal dividend.
+  // A subnormal dividend, however, has up to spec.f leading zeros, each of
+  // which would cost one significant bit of the quotient. Rather than
+  // padding with spec.f more zeros, which makes every division more
+  // expensive, normalize the dividend: normalization_shift shifts out all
+  // leading zeros of the fraction, keeping its width, and decreases the
+  // exponent accordingly, which preserves the value. The divisor need not be
+  // normalized, as a subnormal divisor only makes the quotient larger.
+  // The exponent of a normalized subnormal can be as small as
+  // 1 - bias - spec.f, which needs to remain representable once we have
+  // subtracted the exponents and added spec.f below. Hence first extend the
+  // exponent to at least the width needed for that exponent arithmetic.
+  exprt dividend_fraction = unpacked1.fraction;
+  exprt dividend_exponent = typecast_exprt{
+    unpacked1.exponent, signedbv_typet{float_div_exponent_width(spec)}};
+  normalization_shift(dividend_fraction, dividend_exponent);
+  const std::size_t fraction_width =
+    to_unsignedbv_type(dividend_fraction.type()).get_width();
+  INVARIANT(
+    fraction_width == to_unsignedbv_type(unpacked1.fraction.type()).get_width(),
+    "normalization_shift keeps the width of the fraction");
+
+  std::size_t div_width = fraction_width * 2 + 1;
 
   // pad fraction1 with zeros
   const concatenation_exprt fraction1(
-    unpacked1.fraction,
+    dividend_fraction,
     from_integer(0, unsignedbv_typet(div_width - fraction_width)),
     unsignedbv_typet(div_width));
 
@@ -814,12 +834,13 @@ exprt float_bvt::div(
     concatenation_exprt(
       result.fraction, have_remainder, unsignedbv_typet(div_width+1));
 
-  // We will subtract the exponents;
-  // to account for overflow, we add a bit.
-  const typecast_exprt exponent1(
-    unpacked1.exponent, signedbv_typet(spec.e + 1));
-  const typecast_exprt exponent2(
-    unpacked2.exponent, signedbv_typet(spec.e + 1));
+  // We will subtract the exponents and then add spec.f, see
+  // float_div_exponent_width; normalization_shift has extended the exponent
+  // of the dividend to at least that width.
+  const signedbv_typet &exponent_type =
+    to_signedbv_type(dividend_exponent.type());
+  const exprt &exponent1 = dividend_exponent;
+  const typecast_exprt exponent2{unpacked2.exponent, exponent_type};
 
   // subtract exponents
   const minus_exprt added_exponent(exponent1, exponent2);
@@ -895,6 +916,18 @@ exprt float_bvt::fma(
     typecast_exprt(unpacked_rhs.exponent, wide_exp_type));
   prod_exponent = plus_exprt(prod_exponent, from_integer(1, wide_exp_type));
 
+  // When either multiplicand is zero, the product fraction is all zeros
+  // but prod_exponent is still the sum of the operand exponents, which can
+  // be very large.  During alignment the addend would then be treated as
+  // the smaller operand and shifted out, losing its bits.  Force
+  // prod_exponent to the minimum representable value in that case so the
+  // addend always dominates.
+  exprt product_is_zero = or_exprt{unpacked_lhs.zero, unpacked_rhs.zero};
+  prod_exponent = if_exprt{
+    product_is_zero,
+    from_integer(-(mp_integer(1) << (spec.e)), wide_exp_type),
+    prod_exponent};
+
   exprt prod_sign = notequal_exprt(unpacked_lhs.sign, unpacked_rhs.sign);
 
   // Align addend fraction to product width (pad on the right)
@@ -958,11 +991,6 @@ exprt float_bvt::fma(
     typecast_exprt(bigger_exp, signedbv_typet(spec.e + 3)),
     from_integer(2, signedbv_typet(spec.e + 3)));
 
-  // Sign
-  exprt add_sub_sign = notequal_exprt(
-    if_exprt(c_bigger, unpacked_add.sign, prod_sign), fraction_sign);
-  result.sign = add_sub_sign;
-
   // NaN
   exprt prod_inf = or_exprt(unpacked_lhs.infinity, unpacked_rhs.infinity);
   result.NaN = disjunction(
@@ -978,6 +1006,28 @@ exprt float_bvt::fma(
   // Infinity
   result.infinity =
     and_exprt(not_exprt(result.NaN), or_exprt(prod_inf, unpacked_add.infinity));
+
+  // An exact zero result: as in add_sub, this can be decided before rounding.
+  result.zero = and_exprt{
+    not_exprt{or_exprt{result.infinity, result.NaN}},
+    equal_exprt{result.fraction, from_integer(0, result.fraction.type())}};
+
+  // Sign. As for addition, an infinite result takes the sign of the infinite
+  // operand, and an exact zero result is negative only if both the product
+  // and the addend are, or, when rounding towards minus infinity, if either
+  // of them is.
+  exprt add_sub_sign = notequal_exprt(
+    if_exprt(c_bigger, unpacked_add.sign, prod_sign), fraction_sign);
+  exprt infinity_sign = if_exprt{prod_inf, prod_sign, unpacked_add.sign};
+  rounding_mode_bitst rounding_mode_bits{rm};
+  exprt zero_sign = if_exprt{
+    rounding_mode_bits.round_to_minus_inf,
+    or_exprt{prod_sign, unpacked_add.sign},
+    and_exprt{prod_sign, unpacked_add.sign}};
+  result.sign = if_exprt{
+    result.infinity,
+    infinity_sign,
+    if_exprt{result.zero, zero_sign, add_sub_sign}};
 
   return rounder(result, rm, spec);
 }
@@ -1117,10 +1167,14 @@ void float_bvt::normalization_shift(
   std::size_t exponent_bits=to_signedbv_type(exponent.type()).get_width();
   PRECONDITION(fraction_bits != 0);
 
-  std::size_t depth = address_bits(fraction_bits - 1);
+  // Shifting by up to fraction_bits - 1 needs address_bits(fraction_bits)
+  // stages.
+  std::size_t depth = address_bits(fraction_bits);
 
-  exponent = typecast_exprt(
-    exponent, signedbv_typet(std::max(depth, exponent_bits + 1)));
+  // sign-extend to ensure the arithmetic below cannot result in
+  // overflow/underflow
+  const std::size_t extended_exponent_bits = std::max(depth, exponent_bits + 1);
+  exponent = typecast_exprt{exponent, signedbv_typet{extended_exponent_bits}};
 
   exprt exponent_delta=from_integer(0, exponent.type());
 
@@ -1145,7 +1199,7 @@ void float_bvt::normalization_shift(
 
     // add corresponding weight to exponent
     INVARIANT(
-      d < (signed int)exponent_bits,
+      d < (signed int)extended_exponent_bits,
       "depth must be smaller than exponent bits");
 
     exponent_delta=
@@ -1442,7 +1496,8 @@ void float_bvt::round_fraction(
     result.fraction=bitor_exprt(
       result.fraction,
       if_exprt(overflow,
-               from_integer(1<<(fraction_size-1), result.fraction.type()),
+               from_integer(
+                 power(2, fraction_size - 1), result.fraction.type()),
                from_integer(0, result.fraction.type())));
 #endif
   }

@@ -2872,7 +2872,8 @@ codet python_convertert::convert_return(const jsont &stmt)
           namespacet ns_rp{symbol_table};
           const typet &ot = to_pointer_type(rt_p).base_type();
           exprt osize = from_integer(
-            pointer_offset_size(ot, ns_rp).value_or(16), size_type());
+            pointer_offset_size(ot, ns_rp).value_or(bytest{16}).get(),
+            size_type());
           static unsigned retbox_ctr = 0;
           const std::string bn = "__retbox_" + std::to_string(retbox_ctr++);
           const irep_idt bid{qualify_name(bn)};

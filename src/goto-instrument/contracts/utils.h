@@ -18,6 +18,8 @@ Date: September 2021
 #include <goto-instrument/havoc_utils.h>
 #include <goto-instrument/loop_utils.h>
 
+#include <optional>
+#include <utility>
 #include <vector>
 
 #define IN_BASE_CASE "__in_base_case"
@@ -294,6 +296,17 @@ goto_programt::const_targett get_loop_end_from_loop_head_and_content(
     goto_programt::const_targett,
     goto_programt::target_less_than> &loop);
 
+/// Find the natural loop numbered \p loop_number in \p function. A natural
+/// loop is numbered by its last back edge, i.e., the backward goto to the
+/// loop head with the greatest location number.
+/// \return the loop head and the last back edge of the loop, or an empty
+///   optional if \p function has no such loop (loops that consist of a single
+///   instruction jumping to itself are not considered)
+std::optional<std::pair<goto_programt::targett, goto_programt::targett>>
+find_loop_head_and_end(
+  const unsigned int loop_number,
+  goto_functiont &function);
+
 /// Return loop head if `finding_head` is true,
 /// Otherwise return loop end.
 goto_programt::targett get_loop_head_or_end(
@@ -313,7 +326,7 @@ get_loop_head(const unsigned int loop_number, goto_functiont &function);
 
 /// Extract loop invariants from annotated loop end.
 /// Will check if the loop invariant is side-effect free if
-/// \p check_side_effect` is set.
+/// \p check_side_effect is set.
 exprt get_loop_invariants(
   const goto_programt::const_targett &loop_end,
   const bool check_side_effect = true);
@@ -323,7 +336,7 @@ exprt get_loop_assigns(const goto_programt::const_targett &loop_end);
 
 /// Extract loop decreases from annotated loop end.
 /// Will check if the loop decreases is side-effect free if
-/// \p check_side_effect` is set.
+/// \p check_side_effect is set.
 exprt get_loop_decreases(
   const goto_programt::const_targett &loop_end,
   const bool check_side_effect = true);

@@ -217,7 +217,7 @@ updated_bytes(const ssa_exprt &lhs, const exprt &rhs, const namespacet &ns)
   const auto size = pointer_offset_size(bu.value().type(), ns);
   if(!offset.has_value() || !size.has_value() || *offset < 0)
     return {};
-  return std::pair<mp_integer, mp_integer>{*offset, *size};
+  return std::pair<mp_integer, mp_integer>{*offset, size->get()};
 }
 
 void symex_assignt::assign_non_struct_symbol(
