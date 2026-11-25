@@ -42,6 +42,7 @@ Author: Remi Delmas, delmarsd@amazon.com
 #include "dfcc_spec_functions.h"
 #include "dfcc_utils.h"
 
+#include <algorithm>
 #include <memory>
 
 std::set<irep_idt> dfcc_instrumentt::function_cache;
@@ -315,6 +316,32 @@ dfcc_instrumentt::get_local_statics(const irep_idt &function_id)
   return local_statics;
 }
 
+/// In a function with a variable number of arguments, the write set is the
+/// last of the fixed parameters (see add_write_set_argument): the variable
+/// arguments, which va_start(ap, p) gives from the parameter after p on,
+/// start after the write set, rather than after the former last fixed
+/// parameter p.
+static void
+va_start_after_write_set(goto_programt &body, const symbol_exprt &write_set)
+{
+  for(auto &instruction : body.instructions)
+  {
+    if(
+      !instruction.is_assign() ||
+      instruction.assign_rhs().id() != ID_side_effect ||
+      to_side_effect_expr(instruction.assign_rhs()).get_statement() !=
+        ID_va_start ||
+      instruction.assign_rhs().operands().size() != 1)
+    {
+      continue;
+    }
+    exprt &parameter =
+      to_side_effect_expr(instruction.assign_rhs_nonconst()).operands().front();
+    parameter = typecast_exprt::conditional_cast(
+      address_of_exprt{write_set}, parameter.type());
+  }
+}
+
 void dfcc_instrumentt::instrument_function(
   const irep_idt &function_id,
   const loop_contract_configt &loop_contract_config,
@@ -340,6 +367,8 @@ void dfcc_instrumentt::instrument_function(
   std::set<symbol_exprt> local_statics = get_local_statics(function_id);
 
   goto_functiont &goto_function = found->second;
+  if(to_code_type(ns.lookup(function_id).type).has_ellipsis())
+    va_start_after_write_set(goto_function.body, write_set);
 
   instrument_goto_function(
     function_id,
@@ -378,6 +407,8 @@ void dfcc_instrumentt::instrument_wrapped_function(
   std::set<symbol_exprt> local_statics = get_local_statics(initial_function_id);
 
   goto_functiont &goto_function = found->second;
+  if(to_code_type(ns.lookup(wrapped_function_id).type).has_ellipsis())
+    va_start_after_write_set(goto_function.body, write_set);
 
   instrument_goto_function(
     wrapped_function_id,
@@ -789,6 +820,32 @@ void dfcc_instrumentt::instrument_assign(
   }
 }
 
+/// Passes \p write_set in \p arguments of a call of a function of type
+/// \p type: as the last argument, or, if the function takes a variable
+/// number of arguments, after the arguments of its fixed parameters (the
+/// write set is the last of them, see instrument_function), so that the
+/// other arguments stay the variable ones.
+static void add_write_set_argument(
+  const exprt &write_set,
+  const code_typet &type,
+  exprt::operandst &arguments)
+{
+  if(!type.has_ellipsis())
+  {
+    arguments.push_back(write_set);
+    return;
+  }
+  // (the type may have the write set parameter already)
+  const auto &parameters = type.parameters();
+  std::size_t fixed = parameters.size();
+  if(fixed != 0 && parameters.back().get_base_name() == "__write_set_to_check")
+  {
+    --fixed;
+  }
+  arguments.insert(
+    arguments.begin() + std::min(fixed, arguments.size()), write_set);
+}
+
 void dfcc_instrumentt::instrument_fptr_call_instruction_dynamic_lookup(
   const exprt &write_set,
   goto_programt::targett &target,
@@ -823,7 +880,8 @@ void dfcc_instrumentt::instrument_fptr_call_instruction_dynamic_lookup(
     payload.add(goto_programt::make_incomplete_goto(cond, target_location));
   code_function_callt call_inst(
     target->call_lhs(), target->call_function(), target->call_arguments());
-  call_inst.arguments().push_back(write_set);
+  add_write_set_argument(
+    write_set, to_code_type(callf.type()), call_inst.arguments());
   payload.add(goto_programt::make_function_call(call_inst, target_location));
   auto goto_end_inst = payload.add(
     goto_programt::make_incomplete_goto(true_exprt(), target_location));
@@ -853,7 +911,13 @@ void dfcc_instrumentt::instrument_call_instruction(
            to_symbol_expr(target->call_function()).identifier()))
       {
         // pass write set argument only if function is known to be instrumented
-        target->call_arguments().push_back(write_set);
+        // (after the fixed parameters' arguments of a function with a
+        // variable number of arguments: the type in the symbol table, which
+        // the function's instrumentation gives the write set parameter)
+        const symbolt &callee =
+          ns.lookup(to_symbol_expr(target->call_function()).identifier());
+        add_write_set_argument(
+          write_set, to_code_type(callee.type), target->call_arguments());
       }
     }
     else

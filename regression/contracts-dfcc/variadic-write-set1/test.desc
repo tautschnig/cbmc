@@ -1,0 +1,15 @@
+CORE dfcc-only
+main.c
+--dfcc main --enforce-contract foo _ --unwind 3 --unwinding-assertions
+^\[set_all.assigns.\d+\] line 13 Check that \*p is assignable: SUCCESS$
+^\[main.assertion.1\] line 27 assertion a == 1 && b == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+A function with a variable number of arguments gets the write set as the
+last of its fixed parameters: the calls pass it after the fixed parameters'
+arguments (before, after the variable ones, so that the write set parameter
+was the first variable argument, and the write set one of them), and
+va_start gives the variable arguments after it.

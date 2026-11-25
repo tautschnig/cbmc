@@ -1,0 +1,13 @@
+CORE dfcc-only
+main.c
+--dfcc main --enforce-contract foo _ --unwind 3 --unwinding-assertions
+^\[set_all.assigns.\d+\] line 13 Check that \*p is assignable: FAILURE$
+^\[__CPROVER_contracts_write_set_check_assignment.unwind.\d+\] .*: SUCCESS$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+As variadic-write-set1, but foo's assigns clause leaves out *y, which
+set_all writes through its variable arguments: only that write fails its
+check, against the write set that foo passes.
