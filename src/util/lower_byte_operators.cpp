@@ -901,6 +901,83 @@ static array_exprt unpack_complex(
     array_typet{bv_typet{bits_per_byte}, from_integer(size, size_type())}};
 }
 
+/// Rewrite an array whose elements do not have a constant size, such as an
+/// array of variable-length arrays, into its individual bytes: byte `j` is
+/// byte `j % s` of element `j / s`, where `s` is the size of an element.
+/// \param src: array to unpack
+/// \param little_endian: true, iff assumed endianness is little-endian
+/// \param bits_per_byte: number of bits that make up a byte
+/// \param ns: namespace for type lookups
+/// \return Array comprehension yielding the bytes of \p src
+static exprt unpack_array_non_constant_element_size(
+  const exprt &src,
+  bool little_endian,
+  const std::size_t bits_per_byte,
+  const namespacet &ns)
+{
+  const array_typet &array_type = to_array_type(src.type());
+  const typet &index_type = array_type.index_type();
+
+  auto element_size_opt = size_of_expr(array_type.element_type(), ns);
+  CHECK_RETURN(element_size_opt.has_value());
+  const exprt element_size = simplify_expr(
+    typecast_exprt::conditional_cast(*element_size_opt, index_type), ns);
+
+  // TODO we either need a symbol table here or make array comprehensions
+  // introduce a scope
+  static std::size_t array_comprehension_index_counter = 0;
+  ++array_comprehension_index_counter;
+  symbol_exprt array_comprehension_index{
+    "$array_comprehension_index_a_ncs" +
+      std::to_string(array_comprehension_index_counter),
+    index_type};
+
+  const div_exprt element_index{array_comprehension_index, element_size};
+  auto byte_of_element = [&](const exprt &element)
+  {
+    return lower_byte_extract(
+      byte_extract_exprt{
+        little_endian ? ID_byte_extract_little_endian
+                      : ID_byte_extract_big_endian,
+        element,
+        mod_exprt{array_comprehension_index, element_size},
+        bits_per_byte,
+        bv_typet{bits_per_byte}},
+      ns);
+  };
+
+  exprt body;
+  if(src.id() == ID_array && !src.operands().empty())
+  {
+    // The elements are given individually (as symex does for arrays of
+    // constant size): select the element by comparing its index with
+    // constants rather than indexing the array of arrays at a non-constant
+    // index, which keeps the elements apart.
+    const exprt::operandst &elements = src.operands();
+    body = byte_of_element(elements.back());
+    for(std::size_t i = elements.size() - 1; i > 0; --i)
+    {
+      body = if_exprt{
+        equal_exprt{element_index, from_integer(i - 1, index_type)},
+        byte_of_element(elements[i - 1]),
+        std::move(body)};
+    }
+  }
+  else
+    body = byte_of_element(index_exprt{src, element_index});
+
+  const exprt &array_size = array_type.size();
+  return array_comprehension_exprt{
+    std::move(array_comprehension_index),
+    std::move(body),
+    array_typet{
+      bv_typet{bits_per_byte},
+      mult_exprt{
+        array_size,
+        typecast_exprt::conditional_cast(
+          *element_size_opt, array_size.type())}}};
+}
+
 /// Rewrite an object into its individual bytes.
 /// \param src: object to unpack
 /// \param little_endian: true, iff assumed endianness is little-endian
@@ -928,7 +1005,11 @@ static exprt unpack_rec(
     const typet &subtype = array_type.element_type();
 
     auto element_bits = pointer_offset_bits(subtype, ns);
-    CHECK_RETURN(element_bits.has_value());
+    if(!element_bits.has_value())
+    {
+      return unpack_array_non_constant_element_size(
+        src, little_endian, bits_per_byte, ns);
+    }
 
     if(
       !unpack_byte_array && *element_bits == bitst{bits_per_byte} &&
@@ -2137,6 +2218,53 @@ static exprt lower_byte_update_single_element(
   return lower_byte_update(bu, new_value, update_bound, ns);
 }
 
+/// Apply a byte update \p src to an array expression whose elements do not
+/// have a constant size, such as an array of variable-length arrays that symex
+/// has expanded into its elements. Each element is updated separately, at the
+/// offset of the update relative to that element; an element that the update
+/// does not overlap is left unchanged. Unlike a `with` expression at a
+/// non-constant index, the result keeps the elements apart.
+/// \param src: Original byte-update expression, with an array expression as
+///   operand
+/// \param subtype: Array element type
+/// \param ns: Namespace
+/// \return Array expression reflecting all updates.
+static exprt lower_byte_update_array_non_constant_element_size(
+  const byte_update_exprt &src,
+  const typet &subtype,
+  const namespacet &ns)
+{
+  PRECONDITION(src.op().id() == ID_array);
+  const typet &offset_type = src.offset().type();
+
+  auto element_size_opt = size_of_expr(subtype, ns);
+  CHECK_RETURN(element_size_opt.has_value());
+  const exprt element_size =
+    typecast_exprt::conditional_cast(*element_size_opt, offset_type);
+
+  exprt::operandst elements;
+  elements.reserve(src.op().operands().size());
+  for(const auto &element : src.op().operands())
+  {
+    exprt element_offset = simplify_expr(
+      minus_exprt{
+        src.offset(),
+        mult_exprt{from_integer(elements.size(), offset_type), element_size}},
+      ns);
+    elements.push_back(lower_byte_update(
+      byte_update_exprt{
+        src.id(),
+        element,
+        std::move(element_offset),
+        src.value(),
+        src.get_bits_per_byte()},
+      ns));
+  }
+
+  return simplify_expr(
+    array_exprt{std::move(elements), to_array_type(src.type())}, ns);
+}
+
 /// Apply a byte update \p src to an array/vector typed operand using the byte
 /// array \p value_as_byte_array as update value.
 /// \param src: Original byte-update expression
@@ -2168,6 +2296,9 @@ static exprt lower_byte_update_array_vector(
     size = to_vector_type(src.type()).size();
     index_type = to_vector_type(src.type()).index_type();
   }
+
+  if(is_array && !subtype_bits.has_value() && src.op().id() == ID_array)
+    return lower_byte_update_array_non_constant_element_size(src, subtype, ns);
 
   // fall back to bytewise updates in all non-constant or dubious cases
   if(
@@ -2714,6 +2845,24 @@ exprt lower_byte_operators(const exprt &src, const namespacet &ns)
     src.id() == ID_byte_extract_big_endian)
   {
     return lower_byte_extract(to_byte_extract_expr(tmp), ns);
+  }
+  else if(
+    src.id() == ID_index &&
+    (to_index_expr(src).array().id() == ID_byte_update_little_endian ||
+     to_index_expr(src).array().id() == ID_byte_update_big_endian) &&
+    to_index_expr(tmp).array().id() == ID_array &&
+    to_index_expr(tmp).index().is_constant())
+  {
+    // An update of an array whose elements do not have a constant size yields
+    // an array expression (lower_byte_update_array_non_constant_element_size).
+    // Select the element rather than indexing an array of arrays, which the
+    // array theory of the SAT back end does not support.
+    const exprt::operandst &elements = to_index_expr(tmp).array().operands();
+    const auto index =
+      numeric_cast<std::size_t>(to_constant_expr(to_index_expr(tmp).index()));
+    if(index.has_value() && *index < elements.size())
+      return elements[*index];
+    return tmp;
   }
   else
     return tmp;

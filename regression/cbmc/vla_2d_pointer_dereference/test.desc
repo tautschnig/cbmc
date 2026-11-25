@@ -1,0 +1,16 @@
+CORE no-new-smt thorough-cprover-smt-backend
+main.c
+
+^\[main\.assertion\.\d+\] line 32 assertion \*r == 39: FAILURE$
+^\*\* 1 of \d+ failed
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Dereferencing a pointer into an array of variable-length arrays at an offset
+that is not constant gives a byte_extract or byte_update of the array of
+arrays. Lowering the former failed an invariant (the elements have no constant
+size); the update of the latter was lost in the SAT back end. The incremental
+SMT back end does not support the non-constant extractbits this needs; the
+CPROVER SMT2 solver takes about 30 seconds.
