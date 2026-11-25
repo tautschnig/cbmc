@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.3\] .* Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[assertion\.[1245]\] .*: FAILURE$
+uncaught exception: FAILURE
+--
+Twin of raise-instance-value: b is a Busy, not a Slow.

@@ -172,6 +172,45 @@ codet python_convertert::convert_raise(const jsont &stmt)
 
   code_blockt block;
 
+  // PLR 7.8: an expression other than an exception class (or a call of one)
+  // or a caught exception is evaluated first -- a call may have effects of
+  // its own, or raise. An instance of a user class has the class of its
+  // run-time tag. (Exception objects are not otherwise constructed.)
+  exprt raised_value_code = nil_exprt{};
+  code_blockt evaluation;
+  if(
+    !exc.is_null() && group_types.empty() &&
+    !raised_exception_class(exc).has_value() &&
+    caught_exception(exc) == nullptr)
+  {
+    const std::size_t pc0 = pending_checks.size();
+    const exprt v = convert_expression(exc);
+    for(std::size_t i = pc0; i < pending_checks.size(); ++i)
+      evaluation.add(std::move(pending_checks[i]));
+    pending_checks.erase(pending_checks.begin() + pc0, pending_checks.end());
+    if(v.is_not_nil() && v.type().id() != ID_empty)
+    {
+      // The value, with the calls in it, before the flag is set.
+      static unsigned ctr = 0;
+      const std::string nm = "__raised_" + std::to_string(ctr++);
+      const irep_idt id{qualify_name(nm)};
+      if(symbol_table.lookup(id) == nullptr)
+      {
+        symbolt ts{id, v.type(), "python"};
+        ts.base_name = nm;
+        ts.is_lvalue = true;
+        ts.is_state_var = true;
+        ts.is_static_lifetime = current_function.empty();
+        symbol_table.add(ts);
+      }
+      const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
+      code_frontend_assignt set{t, v};
+      set.add_source_location() = loc;
+      evaluation.add(std::move(set));
+      raised_value_code = exception_code_of_instance(t);
+    }
+  }
+
   // Set the exception flag and type
   irep_idt exc_id{"python::__exception_active"};
   const symbolt *exc_sym = symbol_table.lookup(exc_id);
@@ -263,6 +302,8 @@ codet python_convertert::convert_raise(const jsont &stmt)
         code = from_integer(exception_type_hash(*cls), python_int_type());
       else if(const caught_exceptiont *ce = caught_exception(exc))
         code = ce->type;
+      else if(raised_value_code.is_not_nil())
+        code = raised_value_code;
       else
         code = side_effect_expr_nondett{python_int_type(), loc};
       code_frontend_assignt set_type{exc_type_sym->symbol_expr(), code};
@@ -361,7 +402,19 @@ codet python_convertert::convert_raise(const jsont &stmt)
   // set; sequence_exceptions guards the rest of the function, which falls
   // through to its end, where the exception leaves the function (an early
   // return here gave every raise site its own path to the function end).
-  return std::move(block);
+  // When the expression was evaluated first, an exception raised by that is
+  // the one that propagates: the raise happens only without one.
+  const symbolt *active = symbol_table.lookup("python::__exception_active");
+  if(!evaluation.statements().empty() && active != nullptr)
+  {
+    code_ifthenelset raise{not_exprt{active->symbol_expr()}, std::move(block)};
+    raise.add_source_location() = loc;
+    evaluation.add(std::move(raise));
+    return std::move(evaluation);
+  }
+  for(auto &st : block.statements())
+    evaluation.add(std::move(st));
+  return std::move(evaluation);
 }
 
 // PLR §8.5: The with statement
@@ -2352,4 +2405,37 @@ exprt python_convertert::caught_exception_cause_is_none(
   if(negated)
     return notequal_exprt{cc->cause, none};
   return equal_exprt{cc->cause, none};
+}
+
+exprt python_convertert::exception_code_of_instance(const exprt &v)
+{
+  const typet &it = python_int_type();
+  // exception_type_hash of a user class: its tag plus 10000.
+  auto from_tag = [&](const exprt &tag)
+  {
+    return plus_exprt{
+      typecast_exprt::conditional_cast(tag, it), from_integer(10000, it)};
+  };
+  exprt obj = v;
+  if(
+    obj.type().id() == ID_pointer &&
+    to_pointer_type(obj.type()).base_type().id() == ID_struct)
+    obj = dereference_exprt{obj};
+  if(
+    obj.type().id() == ID_struct &&
+    to_struct_type(obj.type()).has_component("__class_tag"))
+    return from_tag(member_exprt{obj, "__class_tag", signedbv_typet{32}});
+  if(is_python_value_type(obj.type()))
+  {
+    const pointer_typet i32_ptr{signedbv_typet{32}, 64};
+    const exprt tag = dereference_exprt{
+      typecast_exprt{python_value_class_ptr(obj), i32_ptr}, signedbv_typet{32}};
+    // Not an instance of a class: no exception (a TypeError in Python);
+    // any code.
+    return if_exprt{
+      python_value_is(obj, python_type_tagt::CLASS),
+      from_tag(tag),
+      side_effect_expr_nondett{it, source_locationt{}}};
+  }
+  return nil_exprt{};
 }

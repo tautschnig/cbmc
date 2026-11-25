@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+PLR 7.8: `raise e` and `raise f(...)` for an exception instance: the
+expression is evaluated first (once; an exception it raises propagates
+instead), and the exception has the class of the instance's run-time tag, so
+handlers match it by class, subclasses included. Before, the call was not made
+and the class was unknown.

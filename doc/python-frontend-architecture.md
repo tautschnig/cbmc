@@ -709,9 +709,11 @@ Exceptions use four globals:
 - `__exception_payload` (string) — message, optional.
 
 `raise X("msg")` sets them. The type code is that of the class
-named or called, that of the caught exception for `raise e`, or
-unconstrained when the class is unknown (a variable, a call of a
-function). `from Y` sets the cause (None, a caught exception, or
+named or called, that of the caught exception for `raise e`, or, for
+any other operand (a variable, a call of a function), which is
+evaluated first, that of the run-time class tag of the user-class
+instance it yields (unconstrained for other values, such as built-in
+exception instances, which are not modelled as values). `from Y` sets the cause (None, a caught exception, or
 the class Y); a new instance has none, `raise e` keeps e's. Bare
 `raise` restores the type and cause of the exception its handler
 caught. Runtime checks (KeyError, IndexError, TypeError, etc.)

@@ -2945,6 +2945,10 @@ private:
   /// Does \p body rebind (assign, delete, bind in a handler, declare global
   /// or nonlocal) the name \p n?
   bool rebinds_name(const jsont &body, const std::string &n) const;
+  /// The exception type code of the instance \p v (of a user class, by
+  /// reference or boxed), from its run-time class tag; nil when \p v is no
+  /// such instance.
+  exprt exception_code_of_instance(const exprt &v);
   /// A fresh exception type code variable (a local inside functions).
   symbol_exprt exception_code_temp(const std::string &stem);
   /// Location of the statement being converted (for properties emitted by
