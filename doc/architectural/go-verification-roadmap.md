@@ -1645,7 +1645,19 @@ so this needs the Go front-end to emit the same hooks).
    memory[newTop + 1] fails, although the loop's write set has that
    element: not understood yet), `26_stack_cas*` (an emulated lock
    through a pointer parameter is not recognised, and DFCC's write set
-   checks fail).
+   checks fail). Tried since: an atomic function of at most two steps
+   whose only pointer parameter it only dereferences gets a copy for each
+   global variable whose address a call passes, which find_emulated_locks
+   then recognises (the patch is kept apart, not committed). Then
+   `26_stack_cas`'s only failure is that of `36`, DFCC's check of
+   memory[newTop + 1] in the CAS loop, but all `26_stack_cas*` tasks time
+   out at 120 s (failing in 50-100 s before; the bugs of the `-1` tasks
+   are no longer found in time). In the failing trace, the loop's write
+   set has the element when the loop is entered (the base case's write
+   passes its check), its inclusion check passes, and then its havoc
+   finds the element's entry not writable and the step's check fails,
+   with no write of the set's entries in between that the trace shows:
+   still not understood.
 6. Real C code with threads: the evaluation that reorders what is left.
 
    Done (2026-11): three thread pools, each with a harness of its own
@@ -1825,7 +1837,17 @@ so this needs the Go front-end to emit the same hooks).
          runs out of the 6 GB on `25_stack_longest-*` (MiniSat proves
          `25_stack_longest-1`'s unreach-call and memory safety in 557-584
          s), `reorder_*` and `twostage_3*`. No solver is better on all;
-         the memory is CaDiCaL's limit.
+         the memory is CaDiCaL's limit. MiniSat without its simplifier
+         (`--no-sat-preprocessor`) on the same tasks (300 s): 31 proofs
+         rather than 29, in 3,739 s rather than 4,968 s; the first solve
+         of Houdini, with the simplifier's elimination, took most of the
+         time (85 of 100 s on `25_stack_longer-2`): `triangular-longer-1`
+         2 s rather than 61-76 s, `08_rand_cas` 11 s rather than 75-110 s,
+         `43_NetBSD_sysmon_power_sliced` 40 s rather than 161 s,
+         `25_stack_longest-*` proved in 134-194 s (time-outs before), but
+         `queue_longer`'s three tasks time out (44-65 s with it), and
+         threadpool's harness takes 941 s rather than 459 s (1.5 GB
+         rather than 2.4 GB). Not a default either.
        - A read of a node without its mutex sees the node's old value
          (the runtime havocs the protected object, not the node). The
          havoc of the bytes read (the checks given the access's size,
