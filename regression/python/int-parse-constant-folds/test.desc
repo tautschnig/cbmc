@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 17 --verbosity 9
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^Passing problem to
+--
+int() of a constant numeral is folded (here the loop bound), so symbolic
+execution decides everything. The validity test with a maximum length (third
+argument) used not to fold, which left the value symbolic.

@@ -1,0 +1,10 @@
+CORE smt-backend
+main.py
+--python-unbounded-ints --python-smt-strings --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+With --python-unbounded-ints the base 16 is a mathematical-integer constant;
+it was not recognised as a constant, so int(s, 16) parsed s in base 10.

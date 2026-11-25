@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 20
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+int() of the numeral of the smallest 64-bit value, and of a numeral with a
+'+' sign. The parse used Java's parseLong validity, whose range test treated
+the minimum's magnitude as an overflow, so the value was unconstrained.

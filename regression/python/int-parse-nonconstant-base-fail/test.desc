@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+int("10", b) is 16 for b == 16. A base that is not a constant used to be
+taken as 10, which proved this assertion (a false proof).

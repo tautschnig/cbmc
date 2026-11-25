@@ -1,0 +1,9 @@
+CORE smt-backend
+main.py
+--unwind 20 --python-smt-strings --cvc5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The native SMT-string parse excluded the minimum, too.

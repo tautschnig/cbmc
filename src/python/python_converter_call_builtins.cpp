@@ -1246,7 +1246,12 @@ std::optional<exprt> python_convertert::try_builtin_call(
         {
           exprt b_arg = convert_expression(*std::next(as_array(args).begin()));
           has_base_arg_nonconst = true;
-          if(b_arg.is_constant() && b_arg.type().id() == ID_signedbv)
+          // A constant of the int model (a bit-vector, or a mathematical
+          // integer with --python-unbounded-ints).
+          if(
+            b_arg.is_constant() && (b_arg.type().id() == ID_signedbv ||
+                                    b_arg.type().id() == ID_unsignedbv ||
+                                    b_arg.type().id() == ID_integer))
           {
             mp_integer bv;
             if(!to_integer(to_constant_expr(b_arg), bv))
@@ -6903,7 +6908,7 @@ exprt python_convertert::emit_int_parse(
   // function symbol has the same arity. A base the solver cannot
   // take (0 = auto-detect, or non-constant) yields an
   // unconstrained int: sound, imprecise.
-  if(base != 10 && (base < 2 || base > 36 || base_nonconst))
+  if(base_nonconst || base < 2 || base > 36)
   {
     log_overapprox(
       "int() of a symbolic string in base 0 or a non-constant base: "
@@ -6958,20 +6963,26 @@ exprt python_convertert::emit_int_parse(
   // is-valid-number test). Every other accepted spelling (whitespace, '_'
   // separators, a 0x/0o/0b prefix) gets an unconstrained value: before, it
   // got the wrong one (`int(s, 16) != 31` was proved for s == "0x1f").
+  // Whether str is an optional sign and digits of the base, at most as long
+  // as the longest 64-bit numeral (the format only; longer numerals, with
+  // leading zeros, get an unconstrained value). The value is exact for
+  // those: within the 128-bit parse.
   const irep_idt vid{ID_cprover_string_is_valid_long_func};
   if(symbol_table.lookup(vid) == nullptr)
   {
     symbolt vs{
       vid,
       mathematical_function_typet(
-        {str.type(), signedbv_typet{64}}, bool_typet{}),
+        {str.type(), signedbv_typet{64}, signedbv_typet{64}}, bool_typet{}),
       "python"};
     vs.base_name = id2string(vid);
     symbol_table.add(vs);
   }
   function_application_exprt valid_app{
     symbol_table.lookup_ref(vid).symbol_expr(),
-    {str, from_integer(base, signedbv_typet{64})}};
+    {str,
+     from_integer(base, signedbv_typet{64}),
+     from_integer(native_parse_max_digits(base) + 1, signedbv_typet{64})}};
   valid_app.type() = bool_typet{};
   const std::string vn = "__str_parse_valid_" + std::to_string(parse_ctr);
   const irep_idt vrid{"python::" + vn};
@@ -6994,7 +7005,19 @@ exprt python_convertert::emit_int_parse(
   pending_checks.push_back(
     code_frontend_assignt{any, side_effect_expr_nondett{wide, loc}});
   const typet &it = python_int_type();
-  return typecast_exprt{if_exprt{valid, res, any}, it};
+  // The value is exact for a numeral the int model holds: within 64 bits
+  // in the default model (the minimum included), any such numeral with
+  // unbounded ints. Any other value is unconstrained there, like the
+  // overflows of other symbolic arithmetic.
+  exprt exact = valid;
+  if(it.id() == ID_signedbv)
+    exact = and_exprt{
+      valid,
+      binary_relation_exprt{
+        res, ID_ge, from_integer(to_signedbv_type(it).smallest(), wide)},
+      binary_relation_exprt{
+        res, ID_le, from_integer(to_signedbv_type(it).largest(), wide)}};
+  return typecast_exprt{if_exprt{exact, res, any}, it};
 }
 
 std::pair<exprt, exprt> python_convertert::native_digit_string(
@@ -7125,16 +7148,23 @@ exprt python_convertert::emit_native_int_parse(
     str};
   const auto [valid, magnitude] = native_digit_string(digits, base, 0);
   const exprt val = if_exprt{minus, unary_minus_exprt{magnitude}, magnitude};
-  // Unbounded ints: every K-digit value is exact; the 64-bit model:
-  // values beyond it are unconstrained (they wrap in that model).
+  // Unbounded ints: every K-digit value is exact; the 64-bit model: those
+  // within it (the minimum included); values beyond it are unconstrained,
+  // like the overflows of other symbolic arithmetic.
   const exprt fits =
     it.id() == ID_signedbv
       ? exprt{and_exprt{
           valid,
-          binary_relation_exprt{
-            magnitude,
-            ID_le,
-            from_integer(to_signedbv_type(it).largest(), magnitude.type())}}}
+          if_exprt{
+            minus,
+            binary_relation_exprt{
+              magnitude,
+              ID_le,
+              from_integer(-to_signedbv_type(it).smallest(), magnitude.type())},
+            binary_relation_exprt{
+              magnitude,
+              ID_le,
+              from_integer(to_signedbv_type(it).largest(), magnitude.type())}}}}
       : valid;
   return if_exprt{
     fits, typecast_exprt{val, it}, side_effect_expr_nondett{it, loc}};

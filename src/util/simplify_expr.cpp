@@ -901,13 +901,13 @@ static simplify_exprt::resultt<> simplify_string_is_valid_int(
   const namespacet &ns,
   std::size_t target_bits)
 {
-  if(expr.arguments().empty() || expr.arguments().size() > 2)
+  if(expr.arguments().empty() || expr.arguments().size() > 3)
     return simplify_exprt::unchanged(expr);
   const auto chars = try_get_constant_string_chars(expr.arguments()[0], ns);
   if(!chars.has_value())
     return simplify_exprt::unchanged(expr);
   mp_integer radix = 10;
-  if(expr.arguments().size() == 2)
+  if(expr.arguments().size() >= 2)
   {
     const auto r = numeric_cast<mp_integer>(expr.arguments()[1]);
     if(!r.has_value() || *r < 2 || *r > 36)
@@ -929,7 +929,18 @@ static simplify_exprt::resultt<> simplify_string_is_valid_int(
       static_cast<double>(target_bits - 1) /
       std::log2(static_cast<double>(radix_ul))) +
     2.0);
-  bool valid = !chars->empty() && chars->size() <= max_len;
+  // A third argument caps the length (the format check of the string
+  // solver's is_valid_int with a maximum length).
+  std::size_t len_cap = max_len;
+  if(expr.arguments().size() == 3)
+  {
+    const auto cap = numeric_cast<mp_integer>(expr.arguments()[2]);
+    if(!cap.has_value() || *cap < 1)
+      return simplify_exprt::unchanged(expr);
+    if(*cap < len_cap)
+      len_cap = numeric_cast_v<std::size_t>(*cap);
+  }
+  bool valid = !chars->empty() && chars->size() <= len_cap;
   for(std::size_t i = 0; valid && i < chars->size(); ++i)
   {
     const auto c = numeric_cast<mp_integer>((*chars)[i]);

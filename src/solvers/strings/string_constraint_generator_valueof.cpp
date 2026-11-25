@@ -606,6 +606,24 @@ string_constraint_generatort::add_axioms_for_is_valid_int(
   const typecast_exprt radix_as_char(args.radix, char_type);
   const bool strict_formatting = false;
 
+  // With a third argument n: whether the string is a sign and digits of at
+  // most n characters, the format only. The caller decides about the range
+  // (Python's int has none; for its 64-bit model the caller compares the
+  // value with that range).
+  if(f.arguments().size() == 3)
+  {
+    return {
+      typecast_exprt{
+        conjunction(get_conjuncts_for_correct_number_format(
+          args.str,
+          radix_as_char,
+          args.radix_ul,
+          args.constrained_length,
+          strict_formatting)),
+        f.type()},
+      {}};
+  }
+
   /// \note the only thing stopping us from taking longer strings with many
   /// leading zeros is the axioms for correct number format
   auto conjuncts = get_conjuncts_for_correct_number_format(
