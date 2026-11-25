@@ -50,6 +50,15 @@ class namespacet;
 ///   `gcc_decimal32`, `gcc_decimal64` or `gcc_decimal128`
 bool is_decimal_floating_point_type(const typet &type);
 
+/// \return true if and only if \p type is a `bv` of width 32, 64 or 128.
+///   Operations on decimal floating-point numbers (see the file comment) take
+///   operands of such types as decimal floating-point numbers of that width,
+///   also without the `ID_C_c_type` annotation, which is a comment and thus
+///   may be lost when expressions that only differ in comments are merged
+///   (e.g., by letify or hash-consing); no other operation of these
+///   identifiers has `bv` operands or results.
+bool is_decimal_floating_point_operand_type(const typet &type);
+
 /// \return true if and only if \p expr is an operation on decimal
 ///   floating-point numbers that lower_decimal_floating_point() lowers (see
 ///   the file comment); its operands need not be lowered

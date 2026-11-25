@@ -1235,7 +1235,7 @@ irep_idt smt2_convt::decimal_floating_point_function(const exprt &expr) const
 {
   auto type_name = [this](const typet &type)
   {
-    if(is_decimal_floating_point_type(type))
+    if(is_decimal_floating_point_operand_type(type))
       return "d" + std::to_string(to_bv_type(type).get_width());
     else
       return type2id(type);

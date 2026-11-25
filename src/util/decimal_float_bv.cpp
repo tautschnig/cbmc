@@ -37,6 +37,15 @@ bool is_decimal_floating_point_type(const typet &type)
          (c_type == ID_gcc_decimal128 && width == 128);
 }
 
+bool is_decimal_floating_point_operand_type(const typet &type)
+{
+  if(type.id() != ID_bv)
+    return false;
+
+  const std::size_t width = to_bv_type(type).get_width();
+  return width == 32 || width == 64 || width == 128;
+}
+
 bool is_decimal_floating_point_operation(const exprt &expr)
 {
   const irep_idt &id = expr.id();
@@ -46,26 +55,29 @@ bool is_decimal_floating_point_operation(const exprt &expr)
     id == ID_floatbv_div)
   {
     return expr.operands().size() == 3 &&
-           is_decimal_floating_point_type(expr.type());
+           is_decimal_floating_point_operand_type(expr.type());
   }
   else if(id == ID_floatbv_typecast)
   {
     return expr.operands().size() == 2 &&
-           (is_decimal_floating_point_type(expr.type()) ||
-            is_decimal_floating_point_type(to_binary_expr(expr).op0().type()));
+           (is_decimal_floating_point_operand_type(expr.type()) ||
+            is_decimal_floating_point_operand_type(
+              to_binary_expr(expr).op0().type()));
   }
   else if(
     id == ID_ieee_float_equal || id == ID_ieee_float_notequal || id == ID_lt ||
     id == ID_le || id == ID_gt || id == ID_ge)
   {
     return expr.operands().size() == 2 &&
-           is_decimal_floating_point_type(to_binary_expr(expr).op0().type());
+           is_decimal_floating_point_operand_type(
+             to_binary_expr(expr).op0().type());
   }
   else if(
     id == ID_isnan || id == ID_isinf || id == ID_isfinite || id == ID_isnormal)
   {
     return expr.operands().size() == 1 &&
-           is_decimal_floating_point_type(to_unary_expr(expr).op().type());
+           is_decimal_floating_point_operand_type(
+             to_unary_expr(expr).op().type());
   }
 
   return false;
@@ -113,7 +125,7 @@ struct decimal_formatt
   explicit decimal_formatt(const typet &type)
     : decimal_formatt(to_bv_type(type).get_width())
   {
-    PRECONDITION(is_decimal_floating_point_type(type));
+    PRECONDITION(is_decimal_floating_point_operand_type(type));
   }
 
   std::size_t width;
@@ -243,6 +255,14 @@ private:
     const exprt &divisor,
     std::size_t quotient_bits) const;
   exprt digits(const exprt &value) const;
+  exprt
+  pow5(const exprt &index, std::size_t max_index, std::size_t width) const;
+  exprt bit_length(const exprt &value) const;
+  exprt trailing_zeros(const exprt &value) const;
+  exprt floor_scaled(const exprt &value, const mp_integer &factor) const;
+  exprt shift_left(const exprt &value, const exprt &distance) const;
+  std::pair<exprt, exprt>
+  shift_right(const exprt &value, const exprt &distance) const;
 
   // the encoding
   unpackedt unpack(const exprt &src, const decimal_formatt &format) const;
@@ -302,6 +322,14 @@ private:
     const constant_exprt &src,
     const floatbv_typet &dest_type,
     const exprt &rm) const;
+  exprt binary_to_decimal(
+    const exprt &src,
+    const typet &dest_type,
+    const rounding_modet &rm) const;
+  exprt decimal_to_binary(
+    const exprt &src,
+    const floatbv_typet &dest_type,
+    const rounding_modet &rm) const;
 };
 
 exprt decimal_float_bvt::fold(exprt expr) const
@@ -396,6 +424,78 @@ exprt decimal_float_bvt::pow10(
   for(std::size_t i = max_index; i-- > 0;)
     result = ite(equal(index, e(i)), u(power(10, i), width), result);
   return result;
+}
+
+/// \return 5^\p index as an unsigned bit-vector of \p width bits, where
+///   \p index is of exponent type and at most \p max_index (or larger, which
+///   gives 5^\p max_index)
+exprt decimal_float_bvt::pow5(
+  const exprt &index,
+  std::size_t max_index,
+  std::size_t width) const
+{
+  PRECONDITION(bits_for(power(5, max_index)) <= width);
+
+  exprt result = u(power(5, max_index), width);
+  for(std::size_t i = max_index; i-- > 0;)
+    result = ite(equal(index, e(i)), u(power(5, i), width), result);
+  return result;
+}
+
+/// \return the number of bits of \p value, an unsigned bit-vector, without
+///   leading zeros, as an expression of exponent type
+exprt decimal_float_bvt::bit_length(const exprt &value) const
+{
+  const std::size_t width = to_unsignedbv_type(value.type()).get_width();
+  exprt result = e(0);
+  for(std::size_t i = 0; i < width; ++i)
+    result = ite(bit(value, i), e(i + 1), result);
+  return result;
+}
+
+/// \return the number of trailing zero bits of \p value, an unsigned
+///   bit-vector, as an expression of exponent type (its width if it is zero)
+exprt decimal_float_bvt::trailing_zeros(const exprt &value) const
+{
+  const std::size_t width = to_unsignedbv_type(value.type()).get_width();
+  exprt result = e(width);
+  for(std::size_t i = width; i-- > 0;)
+    result = ite(bit(value, i), e(i), result);
+  return result;
+}
+
+/// \return floor(\p value * \p factor / 2^32), for \p value of exponent
+///   type, as an expression of exponent type
+exprt decimal_float_bvt::floor_scaled(
+  const exprt &value,
+  const mp_integer &factor) const
+{
+  const signedbv_typet wide{64};
+  const exprt product =
+    mult(fold(typecast_exprt{value, wide}), from_integer(factor, wide));
+  return fold(typecast_exprt{fold(ashr_exprt{product, 32}), exponent_type()});
+}
+
+/// \return \p value, an unsigned bit-vector, shifted left by \p distance
+///   bits, a non-negative value of exponent type
+exprt decimal_float_bvt::shift_left(const exprt &value, const exprt &distance)
+  const
+{
+  return fold(shl_exprt{
+    value, fold(typecast_exprt{distance, unsignedbv_typet{exponent_width}})});
+}
+
+/// \return \p value, an unsigned bit-vector, shifted right by \p distance
+///   bits, a non-negative value of exponent type, and whether any of the bits
+///   shifted out is set
+std::pair<exprt, exprt>
+decimal_float_bvt::shift_right(const exprt &value, const exprt &distance) const
+{
+  const exprt d =
+    fold(typecast_exprt{distance, unsignedbv_typet{exponent_width}});
+  const exprt shifted = fold(lshr_exprt{value, d});
+  const exprt back = fold(shl_exprt{shifted, d});
+  return {shifted, lnot(equal(back, value))};
 }
 
 /// Unsigned division of \p dividend by \p divisor, both of the same width, as
@@ -1386,6 +1486,317 @@ exprt decimal_float_bvt::decimal_to_binary_constant(
   return result.to_expr();
 }
 
+/// The largest absolute value of a decimal exponent that the conversions
+/// between the binary format \p spec and the decimal format \p f use, and
+/// whether the tables of powers of 5 that it requires are small enough to
+/// build a circuit (for binary formats of at most 64 bits).
+static std::optional<std::size_t>
+max_power_of_five(const ieee_float_spect &spec, const decimal_formatt &f)
+{
+  if(spec.x86_extended || spec.e > 11)
+    return {};
+  // the binary exponents range over about +-(2^(e-1) + f), which are
+  // log10(2) ~ 0.30103 as many decimal ones; add the precision and slack
+  const mp_integer binary = power(2, spec.e - 1) + spec.f + 2;
+  return numeric_cast_v<std::size_t>(
+    binary * 30103 / 100000 + 2 * f.precision + 4);
+}
+
+/// floor(log10(2) * 2^32) and floor(log2(10) * 2^32)
+static const mp_integer log10_2_scaled = 1292913986;
+static const mp_integer log2_10_scaled = string2integer("14267572527");
+
+/// Convert \p src, of a binary floating-point type of at most 64 bits, to
+/// \p dest_type, a decimal type: exactly, from the integer significand m and
+/// exponent t of src, by m * 2^t * 5^-q * 2^-q for a q such that the result
+/// has p + 1 to p + 4 digits, and with a sticky digit; an exact result has the
+/// exponent closest to 0, as libgcc's conversions have.
+exprt decimal_float_bvt::binary_to_decimal(
+  const exprt &src,
+  const typet &dest_type,
+  const rounding_modet &rm) const
+{
+  const decimal_formatt f{dest_type};
+  const ieee_float_spect spec{to_floatbv_type(src.type())};
+  const auto max_q = max_power_of_five(spec, f);
+  if(!max_q.has_value())
+  {
+    throw unsupported_operation_exceptiont{
+      "conversion of a non-constant binary floating-point number wider than "
+      "64 bits to a decimal floating-point type is not supported"};
+  }
+
+  const std::size_t p = f.precision;
+  const std::size_t width = spec.width();
+  const mp_integer bias = power(2, spec.e - 1) - 1;
+  const exprt bits = fold(typecast_exprt{
+    fold(typecast_exprt{src, bv_typet{width}}), unsignedbv_typet{width}});
+  const exprt sign = bit(bits, width - 1);
+  const exprt biased_exponent = extract(bits, spec.f, spec.e);
+  const exprt fraction = extract(bits, 0, spec.f);
+  const exprt exponent_zero = equal(biased_exponent, u(0, spec.e));
+  const exprt exponent_ones =
+    equal(biased_exponent, u(power(2, spec.e) - 1, spec.e));
+  const exprt fraction_zero = equal(fraction, u(0, spec.f));
+
+  // the value is m * 2^t
+  const std::size_t mw = spec.f + 1;
+  const exprt m = ite(
+    exponent_zero,
+    resize(fraction, mw),
+    plus(resize(fraction, mw), u(power(2, spec.f), mw)));
+  const exprt t = minus(
+    ite(exponent_zero, e(1), to_exponent(biased_exponent)), e(bias + spec.f));
+
+  // 2^(L-1) <= m * 2^t < 2^L; N = m * 2^t / 10^q has p + 1 to p + 4 digits
+  const exprt l = plus(t, bit_length(m));
+  const exprt q = minus(floor_scaled(minus(l, e(1)), log10_2_scaled), e(p + 1));
+  const std::size_t n_width = bits_for(2 * power(10, p + 3));
+  const std::size_t five_width = bits_for(power(5, *max_q));
+  const exprt q_negative = rel(q, ID_le, e(0));
+  const exprt power_of_five = pow5(
+    min(ite(q_negative, minus(e(0), q), q), e(*max_q)), *max_q, five_width);
+  const exprt shift = minus(t, q);
+  const exprt shift_left_by = ite(rel(shift, ID_ge, e(0)), shift, e(0));
+  const exprt shift_right_by =
+    ite(rel(shift, ID_ge, e(0)), e(0), minus(e(0), shift));
+
+  // q <= 0: N = m * 5^-q * 2^(t - q)
+  const std::size_t x_width = std::max(mw + five_width, n_width) + 1;
+  const exprt x = mult(resize(m, x_width), resize(power_of_five, x_width));
+  const auto [x_right, x_sticky] = shift_right(x, shift_right_by);
+  const exprt n_small = resize(shift_left(x_right, shift_left_by), n_width);
+
+  // q > 0: N = m * 2^(t - q) / 5^q
+  const std::size_t y_width = five_width + n_width + 1;
+  const auto [y_right, y_sticky] =
+    shift_right(resize(m, y_width), shift_right_by);
+  const exprt y = shift_left(y_right, shift_left_by);
+  const auto [n_large, n_remainder] =
+    divide(y, resize(power_of_five, y_width), n_width);
+
+  const exprt n = ite(q_negative, n_small, n_large);
+  const exprt sticky = ite(
+    q_negative,
+    x_sticky,
+    lor(y_sticky, lnot(equal(n_remainder, u(0, y_width)))));
+
+  // an exact result has the exponent min(0, t + trailing zeros of m)
+  const exprt smallest_exponent = min(plus(t, trailing_zeros(m)), e(0));
+  const exprt min_drop =
+    ite(sticky, e(0), max(minus(smallest_exponent, q), e(0)));
+  const std::size_t c_width = bits_for(2 * power(10, p + 4));
+  const exprt coefficient = ite(
+    sticky,
+    plus(mult(resize(n, c_width), u(10, c_width)), u(1, c_width)),
+    resize(n, c_width));
+  const exprt finite = round_and_pack(
+    sign,
+    coefficient,
+    ite(sticky, minus(q, e(1)), q),
+    rm,
+    min_drop,
+    true,
+    dest_type);
+
+  // NaNs keep their sign and the most significant bits of the payload
+  const std::size_t payload_bits = spec.f - 1;
+  const exprt binary_payload = extract(bits, 0, payload_bits);
+  const exprt aligned_payload =
+    f.payload_bits >= payload_bits
+      ? shift_left(
+          resize(binary_payload, f.payload_bits),
+          e(f.payload_bits - payload_bits))
+      : resize(
+          extract(
+            binary_payload, payload_bits - f.payload_bits, f.payload_bits),
+          f.payload_bits);
+  const exprt payload = ite(
+    rel(aligned_payload, ID_lt, u(power(10, p - 1), f.payload_bits)),
+    aligned_payload,
+    u(0, f.payload_bits));
+
+  return ite(
+    land(exponent_ones, lnot(fraction_zero)),
+    quiet_nan(sign, payload, dest_type),
+    ite(
+      exponent_ones,
+      infinity(sign, dest_type),
+      ite(
+        land(exponent_zero, fraction_zero),
+        pack(sign, u(0, 1), e(0), f, dest_type),
+        finite)));
+}
+
+/// Convert \p src, of decimal type, to \p dest_type, a binary floating-point
+/// type of at most 64 bits, correctly rounded according to \p rm: from the
+/// coefficient C and exponent q of src, exactly, by C * 5^q * 2^q * 2^-t for a
+/// t such that the result M has P + 2 to P + 5 bits, with a sticky bit, and
+/// IEEE 754 rounding to the precision P, with subnormal results and
+/// overflow.
+exprt decimal_float_bvt::decimal_to_binary(
+  const exprt &src,
+  const floatbv_typet &dest_type,
+  const rounding_modet &rm) const
+{
+  const decimal_formatt f{src.type()};
+  const ieee_float_spect spec{dest_type};
+  const auto max_q = max_power_of_five(spec, f);
+  if(!max_q.has_value())
+  {
+    throw unsupported_operation_exceptiont{
+      "conversion of a non-constant decimal floating-point number to a "
+      "binary floating-point type wider than 64 bits is not supported"};
+  }
+
+  const std::size_t width = spec.width();
+  const std::size_t precision = spec.f + 1;
+  const mp_integer bias = power(2, spec.e - 1) - 1;
+  const mp_integer emin = 1 - bias;
+  const mp_integer emax = bias;
+  const unpackedt a = unpack(src, f);
+
+  // 10^ad <= value < 10^(ad + 1)
+  const exprt adjusted = minus(plus(a.exponent, digits(a.coefficient)), e(1));
+  // 10^above > 2^(emax + 1), 10^below <= 2^(emin - P - 1)
+  const mp_integer above = (emax + 1) * 30103 / 100000 + 1;
+  const mp_integer below = -((precision + 1 - emin) * 30103 / 100000) - 1;
+  const exprt too_large = rel(adjusted, ID_ge, e(above));
+  const exprt too_small = rel(plus(adjusted, e(1)), ID_le, e(below));
+
+  const exprt q = max(min(a.exponent, e(*max_q)), e(-mp_integer{*max_q}));
+  // M = C * 10^q / 2^t has P + 2 to P + 5 bits
+  const exprt t = minus(
+    plus(bit_length(a.coefficient), floor_scaled(q, log2_10_scaled)),
+    e(precision + 3));
+  const std::size_t m_width = precision + 6;
+  const std::size_t five_width = bits_for(power(5, *max_q));
+  const exprt q_negative = rel(q, ID_lt, e(0));
+  const exprt power_of_five = pow5(
+    min(ite(q_negative, minus(e(0), q), q), e(*max_q)), *max_q, five_width);
+  const exprt shift = minus(q, t);
+  const exprt shift_left_by = ite(rel(shift, ID_ge, e(0)), shift, e(0));
+  const exprt shift_right_by =
+    ite(rel(shift, ID_ge, e(0)), e(0), minus(e(0), shift));
+  const std::size_t cw = f.coefficient_width;
+
+  // q >= 0: M = C * 5^q * 2^(q - t)
+  const std::size_t x_width = std::max(cw + five_width, m_width) + 1;
+  const exprt x =
+    mult(resize(a.coefficient, x_width), resize(power_of_five, x_width));
+  const auto [x_right, x_sticky] = shift_right(x, shift_right_by);
+  const exprt m_large = resize(shift_left(x_right, shift_left_by), m_width);
+
+  // q < 0: M = C * 2^(q - t) / 5^-q
+  const std::size_t y_width = five_width + m_width + 1;
+  const auto [y_right, y_sticky] =
+    shift_right(resize(a.coefficient, y_width), shift_right_by);
+  const exprt y = shift_left(y_right, shift_left_by);
+  const auto [m_small, m_remainder] =
+    divide(y, resize(power_of_five, y_width), m_width);
+
+  const exprt m = ite(q_negative, m_small, m_large);
+  const exprt sticky = ite(
+    q_negative,
+    lor(y_sticky, lnot(equal(m_remainder, u(0, y_width)))),
+    x_sticky);
+
+  // remove d bits: down to the precision, and more for subnormal results
+  const exprt length = bit_length(m);
+  const exprt leading_exponent = minus(plus(t, length), e(1));
+  const exprt drop = plus(
+    minus(length, e(precision)), max(minus(e(emin), leading_exponent), e(0)));
+  const exprt drop_capped = min(drop, e(m_width + 1));
+  const std::size_t r_width = m_width + 2;
+  const exprt mr = resize(m, r_width);
+  const exprt d =
+    fold(typecast_exprt{drop_capped, unsignedbv_typet{exponent_width}});
+  const exprt kept = fold(lshr_exprt{mr, d});
+  const exprt dropped = minus(mr, fold(shl_exprt{kept, d}));
+  const exprt half = fold(lshr_exprt{fold(shl_exprt{u(1, r_width), d}), 1});
+
+  const exprt inexact = lor(lnot(equal(dropped, u(0, r_width))), sticky);
+  const exprt at_half_bits = equal(dropped, half);
+  const exprt above_half =
+    lor(rel(dropped, ID_gt, half), land(at_half_bits, sticky));
+  const exprt tie = land(at_half_bits, lnot(sticky));
+  const exprt round_up = lor(
+    lor(
+      land(rm.to_even, lor(above_half, land(tie, bit(kept, 0)))),
+      land(rm.to_away, lor(above_half, tie))),
+    lor(
+      land(rm.upward, land(inexact, lnot(a.sign))),
+      land(rm.downward, land(inexact, a.sign))));
+
+  const exprt rounded = plus(kept, ite(round_up, u(1, r_width), u(0, r_width)));
+  const exprt carry = equal(rounded, u(power(2, precision), r_width));
+  const exprt significand =
+    ite(carry, u(power(2, precision - 1), r_width), rounded);
+  const exprt lowest_exponent =
+    plus(plus(t, drop_capped), ite(carry, e(1), e(0)));
+  const exprt normal =
+    rel(significand, ID_ge, u(power(2, precision - 1), r_width));
+  const exprt result_exponent = plus(lowest_exponent, e(precision - 1));
+  const exprt overflow =
+    lor(too_large, land(normal, rel(result_exponent, ID_gt, e(emax))));
+  const exprt biased = ite(normal, plus(result_exponent, e(bias)), e(0));
+
+  auto pack_binary = [&](const exprt &sign, const exprt &exp, const exprt &frac)
+  {
+    const exprt packed = fold(concatenation_exprt{
+      {fold(typecast_exprt{sign, unsignedbv_typet{1}}),
+       resize(
+         fold(typecast_exprt{exp, unsignedbv_typet{exponent_width}}), spec.e),
+       resize(frac, spec.f)},
+      unsignedbv_typet{width}});
+    return fold(
+      typecast_exprt{fold(typecast_exprt{packed, bv_typet{width}}), dest_type});
+  };
+
+  const exprt finite = pack_binary(a.sign, biased, significand);
+  const exprt infinite =
+    pack_binary(a.sign, e(power(2, spec.e) - 1), u(0, spec.f));
+  const exprt largest = pack_binary(
+    a.sign, e(power(2, spec.e) - 2), u(power(2, spec.f) - 1, spec.f));
+  const exprt to_infinity = lor(
+    lor(rm.to_even, rm.to_away),
+    lor(land(rm.upward, lnot(a.sign)), land(rm.downward, a.sign)));
+  // a tiny value rounds to zero, or away from zero to the smallest
+  // subnormal number
+  const exprt away_from_zero =
+    lor(land(rm.upward, lnot(a.sign)), land(rm.downward, a.sign));
+  const exprt tiny =
+    pack_binary(a.sign, e(0), ite(away_from_zero, u(1, spec.f), u(0, spec.f)));
+
+  // NaNs keep their sign and the most significant bits of the payload
+  const std::size_t payload_bits = spec.f - 1;
+  const exprt aligned_payload =
+    payload_bits >= f.payload_bits
+      ? shift_left(
+          resize(a.payload, payload_bits), e(payload_bits - f.payload_bits))
+      : resize(
+          extract(a.payload, f.payload_bits - payload_bits, payload_bits),
+          payload_bits);
+  const exprt nan = pack_binary(
+    a.sign,
+    e(power(2, spec.e) - 1),
+    plus(u(power(2, spec.f - 1), spec.f), resize(aligned_payload, spec.f)));
+
+  return ite(
+    a.is_nan,
+    nan,
+    ite(
+      a.is_infinity,
+      infinite,
+      ite(
+        a.is_zero,
+        pack_binary(a.sign, e(0), u(0, spec.f)),
+        ite(
+          overflow,
+          ite(to_infinity, infinite, largest),
+          ite(too_small, tiny, finite)))));
+}
+
 exprt decimal_float_bvt::typecast(const floatbv_typecast_exprt &expr) const
 {
   const exprt &src = expr.op();
@@ -1393,13 +1804,14 @@ exprt decimal_float_bvt::typecast(const floatbv_typecast_exprt &expr) const
   const typet &dest_type = expr.type();
   const rounding_modet rm = decode_rounding_mode(expr.rounding_mode());
 
-  const bool src_is_decimal = is_decimal_floating_point_type(src_type);
-  const bool dest_is_decimal = is_decimal_floating_point_type(dest_type);
+  const bool src_is_decimal = is_decimal_floating_point_operand_type(src_type);
+  const bool dest_is_decimal =
+    is_decimal_floating_point_operand_type(dest_type);
 
   if(src_is_decimal && dest_is_decimal)
   {
-    if(src_type.get(ID_C_c_type) == dest_type.get(ID_C_c_type))
-      return src;
+    if(to_bv_type(src_type).get_width() == to_bv_type(dest_type).get_width())
+      return fold(typecast_exprt{src, dest_type});
     else
       return decimal_to_decimal(src, dest_type, rm);
   }
@@ -1413,9 +1825,7 @@ exprt decimal_float_bvt::typecast(const floatbv_typecast_exprt &expr) const
           to_constant_expr(src), dest_type, expr.rounding_mode());
       }
 
-      throw unsupported_operation_exceptiont{
-        "conversion of a non-constant binary floating-point number to a "
-        "decimal floating-point type is not supported"};
+      return binary_to_decimal(src, dest_type, rm);
     }
     else if(src_type.id() == ID_c_enum_tag)
     {
@@ -1447,9 +1857,7 @@ exprt decimal_float_bvt::typecast(const floatbv_typecast_exprt &expr) const
           expr.rounding_mode());
       }
 
-      throw unsupported_operation_exceptiont{
-        "conversion of a non-constant decimal floating-point number to a "
-        "binary floating-point type is not supported"};
+      return decimal_to_binary(src, to_floatbv_type(dest_type), rm);
     }
     else if(dest_type.id() == ID_c_enum_tag)
     {
