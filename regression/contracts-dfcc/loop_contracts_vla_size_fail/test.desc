@@ -1,0 +1,13 @@
+CORE dfcc-only
+main.c
+--dfcc main --apply-loop-contracts _ --no-standard-checks
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assigns\.\d+\] line 15 Check that x is assignable: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[main\.assigns\.\d+\] line 14 Check that a\[.*\] is assignable: FAILURE$
+^\[__CPROVER_contracts_car_set_insert\.assertion\.\d+\] .*: FAILURE$
+--
+As loop_contracts_vla_size, with a write of x, which the assigns clause
+does not contain: that write still fails, and only it.

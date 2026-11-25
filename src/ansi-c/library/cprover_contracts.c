@@ -544,11 +544,18 @@ void __CPROVER_contracts_write_set_insert_object_whole(
   void *ptr)
 {
 __CPROVER_HIDE:;
+  // An object larger than __CPROVER_max_malloc_size, such as a
+  // variable-length array that is declared with a negative size, cannot be
+  // accessed beyond that size: the pointer offsets of its further bytes are
+  // negative. The range covers the bytes that can be accessed.
+  __CPROVER_size_t size = __CPROVER_OBJECT_SIZE(ptr);
+  if(size > __CPROVER_max_malloc_size)
+    size = __CPROVER_max_malloc_size;
   __CPROVER_contracts_car_set_insert(
     &(set->contract_assigns),
     idx,
     ((unsigned char *)ptr) - __CPROVER_POINTER_OFFSET(ptr),
-    __CPROVER_OBJECT_SIZE(ptr));
+    size);
 }
 
 /// \brief Inserts a snapshot of the range of bytes starting at \p ptr and

@@ -1,0 +1,17 @@
+CORE dfcc-only
+main.c
+--dfcc main --apply-loop-contracts _ --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[__CPROVER_contracts_car_set_insert\.assertion\.\d+\] .*: FAILURE$
+--
+The arrays' size n may be negative (a variable-length array declared with
+a non-positive size is undefined behaviour, which CBMC does not check), and
+then their object size, (size_t)n * 4, exceeds __CPROVER_max_malloc_size.
+The loops' write sets contain the whole arrays (inferred for a, given for
+b), whose ranges failed "CAR size is less than __CPROVER_max_malloc_size",
+although the loops do not run. The range of a whole object now covers at
+most __CPROVER_max_malloc_size bytes: the pointer offsets of any further
+bytes are negative, so no access reaches them.

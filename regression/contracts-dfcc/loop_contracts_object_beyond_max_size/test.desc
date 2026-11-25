@@ -1,0 +1,15 @@
+CORE dfcc-only
+main.c
+--dfcc main --apply-loop-contracts _ --no-standard-checks
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assigns\.\d+\] line 12 Check that a\[.*\] is assignable: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+The array is larger than __CPROVER_max_malloc_size (2^55 bytes on 64-bit
+targets with 8 object bits). The range of the whole array in the loop's
+write set covers its first __CPROVER_max_malloc_size bytes only, so the
+write beyond them is not assignable. Before, the range covered the whole
+array, failed "CAR size is less than __CPROVER_max_malloc_size", and the
+write passed the check.
