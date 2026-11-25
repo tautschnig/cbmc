@@ -1,0 +1,14 @@
+CORE
+main.c
+--32 --verbosity 8
+^EXIT=0$
+^SIGNAL=0$
+^Generated 3 VCC\(s\), 0 remaining after simplification$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A cast to an integer type and back through one of the other signedness and
+at least the same width is the identity: (int)(unsigned)x is x, and the
+differences simplify to 0. With 32-bit size_t, (size_t)(int)(size_t)x is
+(size_t)x.

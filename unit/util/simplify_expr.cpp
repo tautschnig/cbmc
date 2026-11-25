@@ -497,6 +497,45 @@ TEST_CASE("Simplifying cast expressions", "[core][util]")
 
     REQUIRE(simp == true_exprt{});
   }
+
+  SECTION("Simplifying casts through types of other signedness")
+  {
+    const unsignedbv_typet unsigned_type{32};
+    const unsignedbv_typet unsigned_long_type{64};
+    const unsignedbv_typet unsigned_short_type{16};
+    const exprt i = i_symbol.symbol_expr();
+
+    // (signed int)(unsigned int)i ---> i
+    REQUIRE(
+      simplify_expr(
+        typecast_exprt{typecast_exprt{i, unsigned_type}, int_type}, ns) == i);
+    // (signed int)(unsigned long)i ---> i
+    REQUIRE(
+      simplify_expr(
+        typecast_exprt{typecast_exprt{i, unsigned_long_type}, int_type}, ns) ==
+      i);
+    // (unsigned int)(signed int)(unsigned int)i ---> (unsigned int)i
+    REQUIRE(
+      simplify_expr(
+        typecast_exprt{
+          typecast_exprt{typecast_exprt{i, unsigned_type}, int_type},
+          unsigned_type},
+        ns) == typecast_exprt{i, unsigned_type});
+    // (signed short)(unsigned int)i ---> (signed short)i
+    REQUIRE(
+      simplify_expr(
+        typecast_exprt{typecast_exprt{i, unsigned_type}, short_type}, ns) ==
+      typecast_exprt{i, short_type});
+
+    // casts through a narrower type truncate: they stay
+    const typecast_exprt through_short{
+      typecast_exprt{i, unsigned_short_type}, int_type};
+    REQUIRE(simplify_expr(through_short, ns) == through_short);
+    // (signed long)(unsigned int)i zero-extends what (signed long)i would
+    // sign-extend: it stays
+    const typecast_exprt widening{typecast_exprt{i, unsigned_type}, long_type};
+    REQUIRE(simplify_expr(widening, ns) == widening);
+  }
 }
 
 TEST_CASE("Simplify bitor", "[core][util]")

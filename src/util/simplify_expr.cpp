@@ -1402,10 +1402,17 @@ simplify_exprt::simplify_typecast(const typecast_exprt &expr)
   {
     // (T1)(T2)x ---> (T1)
     // where T1 has fewer bits than T2
+    // This also holds for signed and unsigned T1, T2 and x mixed: extending
+    // or truncating x to T2 and then truncating to T1 keeps the bits that
+    // converting x to T1 gives, as in (int)(unsigned)x ---> x.
+    const auto is_integer = [](const irep_idt &id)
+    { return id == ID_unsignedbv || id == ID_signedbv; };
     if(
-      op_type_id == expr_type_id &&
-      (expr_type_id == ID_unsignedbv || expr_type_id == ID_signedbv ||
-       expr_type_id == ID_bv) &&
+      ((op_type_id == expr_type_id &&
+        (expr_type_id == ID_unsignedbv || expr_type_id == ID_signedbv ||
+         expr_type_id == ID_bv)) ||
+       (is_integer(expr_type_id) && is_integer(op_type_id) &&
+        is_integer(to_typecast_expr(operand).op().type().id()))) &&
       to_bitvector_type(expr_type).get_width() <=
         to_bitvector_type(operand.type()).get_width())
     {
