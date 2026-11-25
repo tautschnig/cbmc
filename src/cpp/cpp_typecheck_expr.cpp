@@ -830,22 +830,6 @@ void cpp_typecheckt::typecheck_expr_new(exprt &expr)
   }
 }
 
-static exprt collect_comma_expression(const exprt &src)
-{
-  exprt result;
-
-  if(src.id()==ID_comma)
-  {
-    PRECONDITION(src.operands().size() == 2);
-    result = collect_comma_expression(to_binary_expr(src).op0());
-    result.copy_to_operands(to_binary_expr(src).op1());
-  }
-  else
-    result.copy_to_operands(src);
-
-  return result;
-}
-
 void cpp_typecheckt::typecheck_expr_explicit_typecast(exprt &expr)
 {
   // these can have 0 or 1 arguments
@@ -872,10 +856,6 @@ void cpp_typecheckt::typecheck_expr_explicit_typecast(exprt &expr)
     auto &op = to_unary_expr(expr).op();
 
     // Explicitly given value, e.g., int(1).
-    // There is an expr-vs-type ambiguity, as it is possible to write
-    // (f)(1), where 'f' is a function symbol and not a type.
-    // This also exists with a "comma expression", e.g.,
-    // (f)(1, 2, 3)
 
     if(expr.type().id()==ID_cpp_name)
     {
@@ -892,18 +872,23 @@ void cpp_typecheckt::typecheck_expr_explicit_typecast(exprt &expr)
         expr.type()=symbol_expr.type();
       else
       {
-        // It's really a function call. Note that multiple arguments
-        // become a comma expression, and that these are already typechecked.
-        side_effect_expr_function_callt f_call(
-          static_cast<const exprt &>(static_cast<const irept &>(expr.type())),
-          collect_comma_expression(op).operands(),
-          uninitialized_typet{},
-          expr.source_location());
-
-        typecheck_side_effect_function_call(f_call);
-
-        expr.swap(f_call);
-        return;
+        // The parser has read `(N) ...' as a cast because it found that N
+        // denotes a type, or because no other reading is valid (see
+        // Parser::rResolveCastAmbiguities).
+        const std::string name =
+          to_cpp_name(static_cast<const irept &>(expr.type())).to_string();
+        error().source_location = expr.find_source_location();
+        error() << quote_begin << name << quote_end
+                << " does not denote a type, but is used as the type of a cast";
+        if(expr.get_bool(ID_C_cpp_cast_only))
+        {
+          error() << "; the parser did not try to read " << quote_begin << '('
+                  << name << ')' << quote_end
+                  << " as an expression, as the expression has too many "
+                  << "parenthesised names that may or may not denote types";
+        }
+        error() << eom;
+        throw 0;
       }
     }
     else
@@ -2258,7 +2243,7 @@ void cpp_typecheckt::typecheck_expr(exprt &expr)
 
   // We take care of an ambiguity in the C++ grammar.
   // Needs to be done before the operands!
-  explicit_typecast_ambiguity(expr);
+  resolve_cast_ambiguity(expr);
 
   // cpp_name uses get_sub, which can get confused with expressions.
   if(expr.id()==ID_cpp_name)
@@ -2273,60 +2258,28 @@ void cpp_typecheckt::typecheck_expr(exprt &expr)
     expr.type().set(ID_C_constant, false);
 }
 
-void cpp_typecheckt::explicit_typecast_ambiguity(exprt &expr)
+/// The parser keeps both readings of `(N) ...` if it does not know whether N
+/// denotes a type: a cast, and an expression in which `(N)` is a
+/// parenthesised name followed by a binary operator or a function call (see
+/// Parser::rResolveCastAmbiguities). C++20 [expr.cast]: it is a cast if and
+/// only if N denotes a type.
+/// \param [in,out] expr: an expression, which is replaced by the chosen
+///   reading if it is an ID_cpp_cast_ambiguity expression
+void cpp_typecheckt::resolve_cast_ambiguity(exprt &expr)
 {
-  // There is an ambiguity in the C++ grammar as follows:
-  // (TYPENAME) + expr   (typecast of unary plus)  vs.
-  // (expr) + expr       (sum of two expressions)
-  // Same issue with the operators & and - and *
-
-  // We figure this out by resolving the type argument
-  // and re-writing if needed
-
-  if(expr.id()!="explicit-typecast")
-    return;
-
-  PRECONDITION(expr.operands().size() == 1);
-
-  irep_idt op0_id = to_unary_expr(expr).op().id();
-
-  if(
-    expr.type().id() == ID_cpp_name &&
-    to_unary_expr(expr).op().operands().size() == 1 &&
-    (op0_id == ID_unary_plus || op0_id == ID_unary_minus ||
-     op0_id == ID_address_of || op0_id == ID_dereference))
+  while(expr.id() == ID_cpp_cast_ambiguity)
   {
-    exprt resolve_result=
-      resolve(
-        to_cpp_name(expr.type()),
-        cpp_typecheck_resolvet::wantt::BOTH,
-        cpp_typecheck_fargst());
+    PRECONDITION(expr.operands().size() == 2);
 
-    if(resolve_result.id()!=ID_type)
-    {
-      // need to re-write the expression
-      // e.g., (ID) +expr  ->  ID+expr
-      exprt new_binary_expr;
+    const exprt resolved = resolve(
+      to_cpp_name(expr.type()),
+      cpp_typecheck_resolvet::wantt::BOTH,
+      cpp_typecheck_fargst(),
+      false); // fail silently
 
-      new_binary_expr.operands().resize(2);
-      to_binary_expr(new_binary_expr).op0().swap(expr.type());
-      to_binary_expr(new_binary_expr)
-        .op1()
-        .swap(to_unary_expr(to_unary_expr(expr).op()).op());
-
-      if(op0_id==ID_unary_plus)
-        new_binary_expr.id(ID_plus);
-      else if(op0_id==ID_unary_minus)
-        new_binary_expr.id(ID_minus);
-      else if(op0_id==ID_address_of)
-        new_binary_expr.id(ID_bitand);
-      else if(op0_id==ID_dereference)
-        new_binary_expr.id(ID_mult);
-
-      new_binary_expr.add_source_location() =
-        to_unary_expr(expr).op().source_location();
-      expr.swap(new_binary_expr);
-    }
+    exprt reading = resolved.id() == ID_type ? to_binary_expr(expr).op0()
+                                             : to_binary_expr(expr).op1();
+    expr.swap(reading);
   }
 }
 

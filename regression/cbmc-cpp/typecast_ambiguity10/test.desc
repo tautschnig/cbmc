@@ -1,0 +1,14 @@
+CORE
+main.cpp
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.cpp line 18 function f: 'b7' does not denote a type, but is used as the type of a cast; the parser did not try to read '\(b7\)' as an expression, as the expression has too many parenthesised names that may or may not denote types$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+^VERIFICATION
+--
+This documents a bound on the number of readings the parser tries: the program
+is valid C++ (g++ and clang++ compile it and the assertion holds), but the
+front end rejects it rather than risk verifying a different expression.
