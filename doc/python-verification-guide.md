@@ -71,6 +71,12 @@ Each flag's role:
   matching `except T`. For static API-misuse verification it is
   noise.
 
+- `--assert-to-assume`: treat Python `assert` statements as
+  assumptions. An assert then has no property and raises no
+  `AssertionError`; only the paths where its condition holds continue
+  (the condition is still evaluated, and may raise). Use it to check a
+  property that should follow from a checker's asserts.
+
 - `--python-required-kwarg-checks` (Tier 1B): emit a
   `required-kwarg` property at each call site whose stub-recorded
   TypedDict / `Unpack[Args]` schema declares a `Required[X]` kwarg

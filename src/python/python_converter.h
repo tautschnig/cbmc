@@ -336,6 +336,12 @@ public:
   {
     python_no_exception_checks = v;
   }
+  /// --assert-to-assume: Python asserts are assumptions (no property, no
+  /// AssertionError).
+  void set_python_assert_to_assume(bool v)
+  {
+    python_assert_to_assume = v;
+  }
 
   void set_python_check_missing_methods(bool v)
   {
@@ -396,6 +402,7 @@ private:
   /// whose bug-detection criterion is assertion-failure only,
   /// not exception-propagation.
   bool python_no_exception_checks = false;
+  bool python_assert_to_assume = false;
   /// Emit key-presence assertions for Required fields of
   /// Unpack[TypedDict] kwargs in imported stub methods.
   /// Catches 'missing required argument' bugs at the stub-skip

@@ -1,0 +1,11 @@
+CORE
+main.py
+--assert-to-assume
+^EXIT=10$
+^SIGNAL=0$
+^\[exception\.[0-9]+\] file main.py line 13 uncaught exception: FAILURE$
+^VERIFICATION FAILED$
+--
+Python assertion
+--
+Twin of assert-to-assume: level 1 satisfies the assumed asserts and raises.

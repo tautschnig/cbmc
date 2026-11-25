@@ -1,0 +1,13 @@
+CORE
+main.py
+--assert-to-assume
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+Python assertion
+--
+--assert-to-assume converts user assertions to assumptions: a Python assert
+has no property and raises no AssertionError, and only the paths where its
+condition holds continue. Evaluating the condition still happens, and an
+exception raised by that (IndexError here) propagates.

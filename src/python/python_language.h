@@ -96,6 +96,7 @@ protected:
   /// Controlled by the --python-lazy-stubs command line flag.
   bool python_lazy_stubs = false;
   bool python_no_exception_checks = false;
+  bool python_assert_to_assume = false;
   bool python_required_kwarg_checks = false;
   bool python_check_missing_methods = false;
   bool python_check_typeddict_fields = false;

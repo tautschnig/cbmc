@@ -54,6 +54,17 @@ codet python_convertert::convert_assert(const jsont &stmt)
   if(test.type() != bool_typet{})
     test = safe_typecast(test, bool_typet{});
 
+  // --assert-to-assume ("convert user assertions to assumptions"): the
+  // condition is evaluated as before (its evaluation may raise), and only
+  // the paths where it holds continue; there is no property and no
+  // AssertionError.
+  if(python_assert_to_assume)
+  {
+    code_assumet assume{test};
+    assume.add_source_location() = get_location(stmt);
+    return std::move(assume);
+  }
+
   // PLR §7.3: `assert e` is `if __debug__ and not e: raise
   // AssertionError` (__debug__ is True). When the AssertionError can be
   // caught (the code is inside a try body or a with body, or in a

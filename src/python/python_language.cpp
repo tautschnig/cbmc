@@ -59,6 +59,7 @@ void python_languaget::set_language_options(
   python_lazy_stubs = options.get_bool_option("python-lazy-stubs");
   python_no_exception_checks =
     options.get_bool_option("python-no-exception-checks");
+  python_assert_to_assume = options.get_bool_option("assert-to-assume");
   python_required_kwarg_checks =
     options.get_bool_option("python-required-kwarg-checks");
   python_check_missing_methods =
@@ -420,6 +421,7 @@ bool python_languaget::typecheck(
   converter.set_python_strict_warnings(python_strict_warnings);
   converter.set_python_lazy_stubs(python_lazy_stubs);
   converter.set_python_no_exception_checks(python_no_exception_checks);
+  converter.set_python_assert_to_assume(python_assert_to_assume);
   converter.set_python_required_kwarg_checks(python_required_kwarg_checks);
   converter.set_python_check_missing_methods(python_check_missing_methods);
   converter.set_python_check_typeddict_fields(python_check_typeddict_fields);
