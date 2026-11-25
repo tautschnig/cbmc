@@ -1,0 +1,13 @@
+CORE
+main.cpp
+--show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^\s+0: -$
+--
+^warning: ignoring
+explicit-typecast
+cpp_cast_ambiguity
+--
+`(T::value) - y' is a difference: T::value depends on T and is not preceded by
+`typename'.

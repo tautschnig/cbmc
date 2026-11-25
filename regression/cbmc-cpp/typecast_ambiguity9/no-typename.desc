@@ -1,0 +1,13 @@
+CORE
+no_typename.cpp
+
+^EXIT=6$
+^SIGNAL=0$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+^VERIFICATION
+--
+`(tbase<T>::type) - y' is a difference, as tbase<T>::type depends on T and is
+not preceded by `typename'. As tbase<int>::type is a type, the program is
+ill-formed; g++ and clang++ reject it, too.
