@@ -54,12 +54,40 @@ void cpp_typecheckt::convert_initializer(symbolt &symbol)
               << "' is declared as reference but is not initialized" << eom;
       throw 0;
     }
+    else if(has_auto(symbol.type))
+    {
+      error().source_location = symbol.location;
+      error() << "declaration of '" << symbol.base_name
+              << "' with type auto has no initializer" << eom;
+      throw 0;
+    }
 
     // done
     return;
   }
 
   // we do have an initializer
+
+  if(
+    !is_reference(symbol.type) && has_auto(symbol.type) &&
+    symbol.value.id() != ID_initializer_list)
+  {
+    // Deduce the type before choosing between initialization and a
+    // constructor call. [dcl.type.auto.deduct], [temp.deduct.call]p2: arrays
+    // and functions decay to pointers, and the top-level cv-qualifiers of the
+    // initializer's type are ignored.
+    typecheck_expr(symbol.value);
+    typet deduced_type = symbol.value.type();
+    if(deduced_type.id() == ID_array)
+      deduced_type = pointer_type(to_array_type(deduced_type).element_type());
+    else if(deduced_type.id() == ID_code)
+      deduced_type = pointer_type(deduced_type);
+    deduced_type.remove(ID_C_constant);
+    deduced_type.remove(ID_C_volatile);
+    cpp_convert_auto(symbol.type, deduced_type, get_message_handler());
+    typecheck_type(symbol.type);
+    already_typechecked_exprt::make_already_typechecked(symbol.value);
+  }
 
   if(is_reference(symbol.type))
   {
@@ -156,12 +184,6 @@ void cpp_typecheckt::convert_initializer(symbolt &symbol)
 
       if(symbol.type.find(ID_size).is_nil())
         symbol.type=symbol.value.type();
-    }
-    else if(has_auto(symbol.type))
-    {
-      cpp_convert_auto(symbol.type, symbol.value.type(), get_message_handler());
-      typecheck_type(symbol.type);
-      implicit_typecast(symbol.value, symbol.type);
     }
     else
       implicit_typecast(symbol.value, symbol.type);

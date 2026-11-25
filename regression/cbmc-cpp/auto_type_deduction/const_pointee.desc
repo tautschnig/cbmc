@@ -1,0 +1,12 @@
+CORE
+const_pointee.cpp
+--cpp11
+^file const_pointee\.cpp line 6 function main: '\*q' is constant$
+^CONVERSION ERROR$
+^EXIT=(6|70)$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+auto deduces const int * from a pointer to const: the qualifiers of the type
+pointed to are part of the deduced type.
