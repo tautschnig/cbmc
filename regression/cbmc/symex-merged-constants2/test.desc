@@ -1,0 +1,13 @@
+CORE
+main.c
+
+^EXIT=10$
+^SIGNAL=0$
+^\[main.assertion.1\] line 16 b was flipped: SUCCESS$
+^\[main.assertion.2\] line 17 b is not true any more: FAILURE$
+--
+^warning: ignoring
+--
+The propagated value of x after the merge refers to b as it was before the
+assignment to b. The condition x == 1 is about that earlier b, and must not be
+taken to say that b (now) is true.

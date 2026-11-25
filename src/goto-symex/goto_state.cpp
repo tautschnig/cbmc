@@ -99,14 +99,24 @@ void goto_statet::apply_condition(
         !ssa_lhs.get_level_2().empty(),
         "apply_condition operand should be L2 renamed");
 
+      const ssa_exprt l1_lhs = remove_level_2(ssa_lhs);
+      const irep_idt &l1_identifier = l1_lhs.identifier();
+
+      // The condition may be about an earlier generation of the symbol, which
+      // a propagated value (such as `b#2 ? 1 : 2` after a merge) still refers
+      // to: it then says nothing about the current value.
+      if(
+        id2string(ssa_lhs.get_level_2()) !=
+        std::to_string(level2.latest_index(l1_identifier)))
+      {
+        return;
+      }
+
       if(
         previous_state.threads.size() == 1 ||
         previous_state.write_is_shared(ssa_lhs, ns) !=
           goto_symex_statet::write_is_shared_resultt::SHARED)
       {
-        const ssa_exprt l1_lhs = remove_level_2(ssa_lhs);
-        const irep_idt &l1_identifier = l1_lhs.identifier();
-
         level2.increase_generation(
           l1_identifier, l1_lhs, previous_state.get_l2_name_provider());
 

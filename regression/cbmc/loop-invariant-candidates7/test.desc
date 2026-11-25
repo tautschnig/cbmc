@@ -1,0 +1,16 @@
+CORE
+main.c
+--loop-invariant-candidates --unwinding-assertions --unwind 3 --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^\[push\.assigns\.2\] line 17 Check that memory\[\(signed long int\)\(newTop \+ 1\)\] is assignable: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The inner loop's write set has an element whose is_writable is propagated as
+(ptr != NULL ? 1 : 0), ptr being a parameter of the library function that
+inserted the element, which has returned. Checking that this write set is
+included in the outer loop's, the branch for !is_writable took ptr == NULL as
+a fact about ptr, and after the merge ptr was NULL (it was dead on the other
+branch). Reading is_writable to havoc the inner loop's write set then gave 0,
+and the assignment to memory[newTop + 1] was reported as not assignable.
