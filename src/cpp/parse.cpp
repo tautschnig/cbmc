@@ -21,6 +21,7 @@ Author: Daniel Kroening, kroening@cs.cmu.edu
 #include "cpp_token_buffer.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 #include <vector>
@@ -423,6 +424,53 @@ protected:
   ///   not know it for certain.
   const new_scopet *lookup_namespace(const cpp_namet &name) const;
 
+  /// How rCastExpr reads `(N) ...' if the parser does not know whether N
+  /// denotes a type (see rResolveCastAmbiguities).
+  enum class cast_readingt
+  {
+    /// as a cast
+    CAST,
+    /// as a cast, without having tried to read it as an expression
+    CAST_ONLY,
+    /// as a parenthesised expression
+    EXPRESSION
+  };
+  /// Orders names regardless of their source locations.
+  struct name_ordert
+  {
+    bool operator()(const irept &a, const irept &b) const
+    {
+      return a.compare(b) < 0;
+    }
+  };
+  using cast_readingst = std::map<irept, cast_readingt, name_ordert>;
+  /// A cast whose type is a name that may not denote a type.
+  struct ambiguous_castt
+  {
+    /// the name
+    typet name;
+    source_locationt source_location;
+  };
+  /// A conditional-expression being parsed (see rResolveCastAmbiguities).
+  struct cast_framet
+  {
+    /// how to read the casts of the names given
+    cast_readingst readings;
+    /// the ambiguous casts of other names found
+    std::vector<ambiguous_castt> casts;
+  };
+  std::vector<cast_framet> cast_frames;
+  /// The number of re-parses of conditional-expressions being done to find
+  /// other readings of ambiguous casts.
+  std::size_t active_cast_explorations = 0;
+  /// The number of ambiguous casts explored within the exploration of another
+  /// one, which bounds the number of parses of an expression.
+  std::size_t nested_cast_explorations = 0;
+  bool rResolveCastAmbiguities(
+    exprt &exp,
+    const std::function<bool(exprt &)> &parse,
+    const cast_readingst &readings);
+
   enum DeclKind { kDeclarator, kArgDeclarator, kCastDeclarator };
   enum TemplateDeclKind { tdk_unknown, tdk_decl, tdk_instantiation,
                           tdk_specialization, num_tdks };
@@ -515,6 +563,7 @@ protected:
 
   bool rExpression(exprt &, bool);
   bool rConditionalExpr(exprt &, bool);
+  bool rConditionalExpr2(exprt &, bool);
   bool rLogicalOrExpr(exprt &, bool);
   bool rLogicalAndExpr(exprt &, bool);
   bool rInclusiveOrExpr(exprt &, bool);
@@ -5764,6 +5813,125 @@ bool Parser::rExpression(exprt &exp, bool template_args)
 */
 bool Parser::rConditionalExpr(exprt &exp, bool template_args)
 {
+  return rResolveCastAmbiguities(
+    exp,
+    [this, template_args](exprt &e)
+    { return rConditionalExpr2(e, template_args); },
+    {});
+}
+
+/// The maximum number of ambiguous casts explored within the exploration of
+/// another one (see Parser::rResolveCastAmbiguities): each may double the
+/// number of parses of an expression.
+static const std::size_t max_nested_cast_explorations = 64;
+
+/// Parses \p exp, a conditional-expression, with \p parse. If rCastExpr finds
+/// casts `(N) ...' where the parser does not know whether N denotes a type,
+/// the tokens may also be an expression in which `(N)' is a parenthesised
+/// name followed by a binary operator, as in `(x) - y', by a function call,
+/// as in `(f)(y)', or by an increment or decrement (C++20 [expr.cast]). The
+/// two readings may differ beyond the cast: `(T)(x) - y' is a difference
+/// if x is a variable, and the cast of a cast of -y if x is a type. So the
+/// conditional-expression is parsed again, with the casts of the first such
+/// name read as expressions. If both readings end at the same token, \p exp
+/// becomes an ID_cpp_cast_ambiguity expression, whose type is the name and
+/// whose operands are the cast reading and the expression reading; the type
+/// checker picks one once name lookup tells whether the name denotes a type
+/// (see cpp_typecheckt::resolve_cast_ambiguity). Further names within each
+/// reading are handled in the same way. If the expression reading is not
+/// valid or ends elsewhere, the cast reading is the only one.
+/// \param [out] exp: the expression parsed
+/// \param parse: parses a conditional-expression
+/// \param readings: how to read the casts of the names given
+/// \return Whether the tokens are a conditional-expression
+bool Parser::rResolveCastAmbiguities(
+  exprt &exp,
+  const std::function<bool(exprt &)> &parse,
+  const cast_readingst &readings)
+{
+  const cpp_token_buffert::post start = lex.Save();
+
+  cast_frames.push_back({readings, {}});
+  const bool parsed = parse(exp);
+  std::vector<ambiguous_castt> casts;
+  casts.swap(cast_frames.back().casts);
+  cast_frames.pop_back();
+
+  if(!parsed || casts.empty())
+    return parsed;
+
+  // All casts of the same name within a conditional-expression are read in
+  // the same way: the name is looked up in the same scope.
+  const ambiguous_castt &cast = casts.front();
+  const cpp_token_buffert::post end = lex.Save();
+
+  // An exploration within another one doubles the number of parses.
+  if(active_cast_explorations == 0)
+    nested_cast_explorations = 0;
+  const bool explore = active_cast_explorations == 0 ||
+                       nested_cast_explorations < max_nested_cast_explorations;
+  if(active_cast_explorations != 0 && explore)
+    ++nested_cast_explorations;
+
+  cast_readingst new_readings = readings;
+
+  exprt expression_reading;
+  bool have_expression_reading = false;
+  if(explore)
+  {
+    new_readings[cast.name] = cast_readingt::EXPRESSION;
+    lex.Restore(start);
+    ++active_cast_explorations;
+    have_expression_reading =
+      rResolveCastAmbiguities(expression_reading, parse, new_readings) &&
+      lex.Save() == end;
+    --active_cast_explorations;
+  }
+
+  exprt cast_reading;
+  cpp_token_buffert::post cast_reading_end = end;
+  const bool only_this_name = std::all_of(
+    casts.begin(),
+    casts.end(),
+    [&cast](const ambiguous_castt &c)
+    { return c.name.compare(cast.name) == 0; });
+  if(explore && only_this_name)
+  {
+    // the first parse read the casts of this name, and no others, as casts
+    cast_reading.swap(exp);
+  }
+  else
+  {
+    new_readings[cast.name] =
+      explore ? cast_readingt::CAST : cast_readingt::CAST_ONLY;
+    lex.Restore(start);
+    ++active_cast_explorations;
+    const bool have_cast_reading =
+      rResolveCastAmbiguities(cast_reading, parse, new_readings);
+    --active_cast_explorations;
+    if(!have_cast_reading)
+      return false;
+    cast_reading_end = lex.Save();
+  }
+
+  lex.Restore(cast_reading_end);
+
+  if(have_expression_reading && cast_reading_end == end)
+  {
+    exp = exprt{ID_cpp_cast_ambiguity, cast.name};
+    exp.add_to_operands(std::move(cast_reading), std::move(expression_reading));
+    exp.add_source_location() = cast.source_location;
+  }
+  else
+    exp.swap(cast_reading);
+
+  return true;
+}
+
+/// Parses a conditional-expression, leaving ambiguous casts to
+/// rConditionalExpr.
+bool Parser::rConditionalExpr2(exprt &exp, bool template_args)
+{
 #ifdef DEBUG
   indenter _i;
   std::cout << std::string(__indent, ' ') << "Parser::rConditionalExpr 0\n";
@@ -6302,12 +6470,11 @@ bool Parser::rCastExpr(exprt &exp)
   // There is an ambiguity in the C++ grammar as follows:
   // (TYPENAME) + expr   (typecast of unary plus)  vs.
   // (expr) + expr       (sum of two expressions)
-  // Same issue with the operators & and - and *, and with (f)(expr), a
-  // typecast or a function call. C++20 [expr.cast]: it is a typecast if and
-  // only if the name denotes a type. Names that the recorded declarations
-  // show to be variables, functions or enumerators are handled here; for
-  // others, cpp_typecheckt::explicit_typecast_ambiguity rewrites the cast if
-  // the name turns out not to be a type.
+  // Same issue with the operators & and - and *, ++ and --, and with
+  // (f)(expr), a typecast or a function call. C++20 [expr.cast]: it is a
+  // typecast if and only if the name denotes a type. If the declarations
+  // that the parser has recorded do not tell, rResolveCastAmbiguities parses
+  // both readings, and the type checker chooses.
 
   cpp_tokent tk1, tk2;
   typet tname;
@@ -6323,13 +6490,40 @@ bool Parser::rCastExpr(exprt &exp)
 
   if(rTypeName(tname) && lex.get_token(tk2) == ')')
   {
-    if(
-      tname.id() == ID_cpp_name && !has_typename &&
-      name_kind(to_cpp_name(tname)) == name_kindt::NON_TYPE)
+    bool is_ambiguous = false;
+
+    if(tname.id() == ID_cpp_name && !has_typename)
     {
-      // `(x) - y', `(x) * y', `(x) & y' and `(f) (y)' are not casts: x and
-      // f are operands of the binary operator or the function call that
-      // follows.
+      const name_kindt kind = name_kind(to_cpp_name(tname));
+
+      if(kind == name_kindt::NON_TYPE)
+      {
+        // `(x) - y', `(x) * y', `(x) & y' and `(f) (y)' are not casts: x and
+        // f are operands of the binary operator or the function call that
+        // follows.
+        lex.Restore(pos);
+        return rUnaryExpr(exp);
+      }
+
+      // the tokens that may begin the operand of a cast, but also follow a
+      // parenthesised expression
+      const int t = lex.LookAhead(0);
+      is_ambiguous = kind == name_kindt::UNKNOWN &&
+                     (t == '+' || t == '-' || t == '*' || t == '&' ||
+                      t == '(' || t == TOK_INCR || t == TOK_DECR);
+    }
+
+    std::optional<cast_readingt> reading;
+    if(is_ambiguous && !cast_frames.empty())
+    {
+      const cast_readingst &readings = cast_frames.back().readings;
+      const auto entry = readings.find(tname);
+      if(entry != readings.end())
+        reading = entry->second;
+    }
+
+    if(reading == cast_readingt::EXPRESSION)
+    {
       lex.Restore(pos);
       return rUnaryExpr(exp);
     }
@@ -6345,9 +6539,22 @@ bool Parser::rCastExpr(exprt &exp)
       op.swap(exp);
 
       exp = exprt("explicit-typecast");
-      exp.type().swap(tname);
+      exp.type() = tname;
       exp.add_to_operands(std::move(op));
       set_location(exp, tk1);
+
+      if(is_ambiguous && !reading.has_value())
+      {
+        if(cast_frames.empty())
+          exp.set(ID_C_cpp_cast_only, true);
+        else
+        {
+          cast_frames.back().casts.push_back(
+            {std::move(tname), exp.source_location()});
+        }
+      }
+      else if(reading == cast_readingt::CAST_ONLY)
+        exp.set(ID_C_cpp_cast_only, true);
 
       return true;
     }

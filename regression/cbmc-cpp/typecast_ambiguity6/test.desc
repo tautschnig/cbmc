@@ -1,0 +1,16 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+The parser does not know the members that a class declares later or inherits
+from a base class, so it keeps both readings of `(N) ...', a cast and a
+parenthesised expression, and the type checker picks one once it has looked up
+N. g++ and clang++ compile the program, and all assertions hold. Before, the
+type checker rewrote a cast into a binary expression, which gave operators the
+wrong operands (as in `(signed char)(count) - y'), or reported an error.
