@@ -1,0 +1,14 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+An "enum", "struct" or "union" keyword in an attribute, as in
+aligned(sizeof(struct X)), is followed by a tag, also when the attribute comes
+between the keyword and the tag of a declaration (whose tag is still looked up
+as a tag after the attribute). The identifier was looked up as an ordinary
+identifier, so that "struct X" named a new, incomplete type.
