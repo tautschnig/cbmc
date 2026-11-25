@@ -450,6 +450,15 @@ protected:
   ///   in C++ ([expr.rel], [expr.eq], [expr.log.and], [expr.log.or],
   ///   [expr.unary.op])
   typet boolean_operator_result_type() const override;
+  /// The type checker gives relational, equality and logical operators the
+  /// type bool_typet; this is the type that C++ gives \p expr, as needed to
+  /// declare an object of that type (`__typeof__`, `decltype`, `auto`) or to
+  /// deduce a template argument from it.
+  /// \param expr: a type-checked expression
+  /// \return boolean_operator_result_type() for a relational, equality or
+  ///   logical operator, the type of \p expr otherwise (also for an object of
+  ///   type `__CPROVER_bool`)
+  typet language_type(const exprt &expr) const;
   void typecheck_expr_delete(exprt &);
   void typecheck_expr_side_effect(side_effect_exprt &) override;
   void typecheck_side_effect_assignment(side_effect_exprt &) override;

@@ -77,7 +77,7 @@ void cpp_typecheckt::convert_initializer(symbolt &symbol)
     // and functions decay to pointers, and the top-level cv-qualifiers of the
     // initializer's type are ignored.
     typecheck_expr(symbol.value);
-    typet deduced_type = symbol.value.type();
+    typet deduced_type = language_type(symbol.value);
     if(deduced_type.id() == ID_array)
       deduced_type = pointer_type(to_array_type(deduced_type).element_type());
     else if(deduced_type.id() == ID_code)
@@ -95,7 +95,8 @@ void cpp_typecheckt::convert_initializer(symbolt &symbol)
 
     if(has_auto(symbol.type))
     {
-      cpp_convert_auto(symbol.type, symbol.value.type(), get_message_handler());
+      cpp_convert_auto(
+        symbol.type, language_type(symbol.value), get_message_handler());
       typecheck_type(symbol.type);
       implicit_typecast(symbol.value, symbol.type);
     }

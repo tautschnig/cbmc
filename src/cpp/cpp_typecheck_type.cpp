@@ -252,7 +252,7 @@ void cpp_typecheckt::typecheck_type(typet &type)
     else
     {
       typecheck_expr(e);
-      type=e.type();
+      type = language_type(e);
     }
   }
   else if(type.id()==ID_decltype)
@@ -263,7 +263,7 @@ void cpp_typecheckt::typecheck_type(typet &type)
     if(e.type().id() == ID_c_bit_field)
       type = to_c_bit_field_type(e.type()).underlying_type();
     else
-      type = e.type();
+      type = language_type(e);
   }
   else if(type.id()==ID_unassigned)
   {

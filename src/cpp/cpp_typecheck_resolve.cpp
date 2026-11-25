@@ -1996,7 +1996,7 @@ exprt cpp_typecheck_resolvet::guess_function_template_args(
       // sorts of trouble.
       cpp_convert_plain_type(arg_type, cpp_typecheck.get_message_handler());
 
-      guess_template_args(arg_type, it->type());
+      guess_template_args(arg_type, cpp_typecheck.language_type(*it));
     }
 
     ++it;

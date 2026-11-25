@@ -27,6 +27,13 @@ int main()
   auto ll = 1LL;
   __CPROVER_assert(sizeof(ll) == sizeof(long long), "long long");
 
+  // relational, equality and logical operators have type bool
+  int x = 1;
+  auto b = x > 0;
+  __CPROVER_assert(sizeof(b) == sizeof(bool), "comparison");
+  const auto nb = !x;
+  __CPROVER_assert(sizeof(nb) == sizeof(bool), "logical negation");
+
   // top-level qualifiers are dropped
   const int ci = 3;
   auto a = ci;
