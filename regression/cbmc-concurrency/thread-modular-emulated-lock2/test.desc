@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2 --no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular: __VERIFIER_atomic_acquire\$lock acquires the lock lock$
+^--thread-modular: __VERIFIER_atomic_release\$lock releases the lock lock$
+^\[thr\.assertion\.1\] line 27 assertion x == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A lock that the program implements itself through a pointer parameter:
+the atomic functions get a copy for the global variable whose address the
+calls pass, which acquires and releases that variable's lock, so that the
+lock protects x.

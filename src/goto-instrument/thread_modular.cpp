@@ -453,6 +453,14 @@ private:
   /// the variable, which serves as the mutex.
   std::map<irep_idt, std::pair<lock_operationt, irep_idt>> emulated_locks;
   void find_emulated_locks();
+  /// Before find_emulated_locks: the locks that the program implements
+  /// through a pointer parameter (26_stack_cas's
+  /// __VERIFIER_atomic_acquire(int *m): atomically, assume(*m == 0); *m =
+  /// 1): an atomic function of at most two steps between the atomic
+  /// section's ends, whose only pointer parameter it only dereferences,
+  /// gets a copy for each global variable g whose address a call passes
+  /// (with g for the dereference), which these calls call instead.
+  void specialise_pointer_locks();
   /// Parts of arrays handed out by a counter (under its mutex, i = next;
   /// next = next + k, the only write of next): the thread that takes i
   /// owns the elements i to i + k - 1 of the arrays that no mutex
@@ -5376,6 +5384,155 @@ void thread_modulart::own_counted_parts()
                << " arrays that no mutex protects" << messaget::eom;
 }
 
+void thread_modulart::specialise_pointer_locks()
+{
+  auto &functions = goto_model.goto_functions.function_map;
+  // the atomic functions of at most two steps with one pointer parameter,
+  // which they only dereference
+  std::map<irep_idt, std::pair<std::size_t, symbol_exprt>> parameter_of;
+  for(const auto &f : functions)
+  {
+    if(!is_program_function(f.first) || !f.second.body_available())
+      continue;
+    const auto &parameters = f.second.parameter_identifiers;
+    std::optional<std::pair<std::size_t, symbol_exprt>> pointer;
+    std::size_t pointers = 0;
+    for(std::size_t i = 0; i < parameters.size(); ++i)
+    {
+      const symbolt *p = goto_model.symbol_table.lookup(parameters[i]);
+      if(p != nullptr && p->type.id() == ID_pointer)
+      {
+        pointer = std::make_pair(i, p->symbol_expr());
+        ++pointers;
+      }
+    }
+    if(pointers != 1)
+      continue;
+    std::vector<const goto_programt::instructiont *> steps;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(
+        !instruction.is_decl() && !instruction.is_dead() &&
+        !instruction.is_skip() && !instruction.is_location() &&
+        !instruction.is_end_function())
+      {
+        steps.push_back(&instruction);
+      }
+    }
+    if(
+      steps.size() < 3 || steps.size() > 4 ||
+      !steps.front()->is_atomic_begin() || !steps.back()->is_atomic_end())
+    {
+      continue;
+    }
+    // (the parameter only under dereferences)
+    std::size_t uses = 0, dereferences = 0;
+    const symbol_exprt &parameter = pointer->second;
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      auto count = [&](const exprt &e)
+      {
+        e.visit_pre(
+          [&](const exprt &x)
+          {
+            if(
+              x.id() == ID_symbol &&
+              to_symbol_expr(x).identifier() == parameter.identifier())
+            {
+              ++uses;
+            }
+            else if(
+              x.id() == ID_dereference &&
+              to_dereference_expr(x).pointer().id() == ID_symbol &&
+              to_symbol_expr(to_dereference_expr(x).pointer()).identifier() ==
+                parameter.identifier())
+            {
+              ++dereferences;
+            }
+          });
+      };
+      for(const auto &op : instruction.code().operands())
+        count(op);
+      if(instruction.has_condition())
+        count(instruction.condition());
+    }
+    if(uses != dereferences)
+      continue;
+    parameter_of.emplace(f.first, *pointer);
+  }
+  if(parameter_of.empty())
+    return;
+  // the calls that pass &g
+  std::vector<std::pair<irep_idt, irep_idt>> copies;
+  for(auto &f : functions)
+  {
+    if(!is_program_function(f.first) || !f.second.body_available())
+      continue;
+    for(auto &instruction : f.second.body.instructions)
+    {
+      const auto p = parameter_of.find(called_function(instruction));
+      if(
+        p == parameter_of.end() ||
+        instruction.call_arguments().size() <= p->second.first)
+      {
+        continue;
+      }
+      const exprt *argument = &instruction.call_arguments()[p->second.first];
+      while(argument->id() == ID_typecast)
+        argument = &to_typecast_expr(*argument).op();
+      if(
+        argument->id() != ID_address_of ||
+        to_address_of_expr(*argument).object().id() != ID_symbol)
+      {
+        continue;
+      }
+      const symbol_exprt &g =
+        to_symbol_expr(to_address_of_expr(*argument).object());
+      if(
+        !is_global(g.identifier()) ||
+        g.type() != to_pointer_type(p->second.second.type()).base_type())
+      {
+        continue;
+      }
+      const irep_idt copy = id2string(p->first) + "$" +
+                            id2string(ns.lookup(g.identifier()).base_name);
+      if(!goto_model.symbol_table.has_symbol(copy))
+        copies.emplace_back(p->first, g.identifier());
+      symbolt symbol = ns.lookup(p->first);
+      symbol.name = copy;
+      symbol.base_name = copy;
+      symbol.pretty_name = copy;
+      goto_model.symbol_table.insert(symbol);
+      symbol_exprt function{copy, symbol.type};
+      function.add_source_location() = instruction.source_location();
+      instruction.call_function() = function;
+    }
+  }
+  for(const auto &c : copies)
+  {
+    const irep_idt copy =
+      id2string(c.first) + "$" + id2string(ns.lookup(c.second).base_name);
+    goto_functiont &function = functions[copy];
+    function.copy_from(functions.at(c.first));
+    const symbol_exprt &parameter = parameter_of.at(c.first).second;
+    const symbol_exprt g = ns.lookup(c.second).symbol_expr();
+    const dereference_exprt pointee{parameter};
+    for(auto &instruction : function.body.instructions)
+    {
+      instruction.transform(
+        [&pointee, &g](exprt e) -> std::optional<exprt>
+        {
+          if(replace_expr(pointee, g, e))
+            return {};
+          return e;
+        });
+    }
+    function.body.update();
+    log.debug() << "--thread-modular: " << copy << " is " << c.first << " of "
+                << ns.lookup(c.second).base_name << messaget::eom;
+  }
+}
+
 void thread_modulart::find_emulated_locks()
 {
   const auto &functions = goto_model.goto_functions.function_map;
@@ -7141,6 +7298,7 @@ void thread_modulart::operator()(bool modular, bool infer)
   {
     sequentialise_create_join();
     goto_model.goto_functions.update();
+    specialise_pointer_locks();
     find_emulated_locks();
     find_thread_functions();
     if(infer)
