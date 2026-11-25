@@ -340,6 +340,12 @@ private:
     const irep_idt &mutex,
     const source_locationt &location,
     goto_programt &dest);
+  /// The havoc of the view of total \p t: a value that the total had, at
+  /// least the view before (as the total never decreases), with its bounds.
+  void havoc_total(
+    const totalt &t,
+    const source_locationt &location,
+    goto_programt &dest) const;
   /// The bounds "total(i) <= c" of total \p t, over its view: any value
   /// that it had keeps them (after its havoc, which gives the view a value
   /// that the total had).
@@ -7144,14 +7150,27 @@ void thread_modulart::havoc_totals(
       t.main_only ? exprt{typecast_exprt{main_flag(), bool_typet{}}}
                   : exprt{false_exprt{}},
       location));
-    dest.add(goto_programt::make_assignment(
-      t.total, side_effect_expr_nondett{t.total.type(), location}, location));
-    // (a total is never below the thread's contribution)
-    dest.add(goto_programt::make_assumption(
-      binary_relation_exprt{t.total, ID_ge, t.own}, location));
-    assume_total_bounds(t, location, dest);
+    havoc_total(t, location, dest);
     skip->complete_goto(dest.add(goto_programt::make_skip(location)));
   }
+}
+
+void thread_modulart::havoc_total(
+  const totalt &t,
+  const source_locationt &location,
+  goto_programt &dest) const
+{
+  // (a total never decreases: the thread's view, which the total was when
+  // the thread last saw it, plus the thread's contributions since, is at
+  // most the total; the snapshot holds the view meanwhile, and the new view
+  // after)
+  dest.add(goto_programt::make_assignment(t.snapshot, t.total, location));
+  dest.add(goto_programt::make_assignment(
+    t.total, side_effect_expr_nondett{t.total.type(), location}, location));
+  dest.add(goto_programt::make_assumption(
+    binary_relation_exprt{t.total, ID_ge, t.snapshot}, location));
+  assume_total_bounds(t, location, dest);
+  dest.add(goto_programt::make_assignment(t.snapshot, t.total, location));
 }
 
 void thread_modulart::assume_total_bounds(
@@ -7187,12 +7206,7 @@ void thread_modulart::havoc_heap_totals(
       kept.push_back(typecast_exprt{main_flag(), bool_typet{}});
     auto skip = dest.add(
       goto_programt::make_incomplete_goto(disjunction(kept), location));
-    dest.add(goto_programt::make_assignment(
-      t.total, side_effect_expr_nondett{t.total.type(), location}, location));
-    // (a total is never below the thread's contribution)
-    dest.add(goto_programt::make_assumption(
-      binary_relation_exprt{t.total, ID_ge, t.own}, location));
-    assume_total_bounds(t, location, dest);
+    havoc_total(t, location, dest);
     skip->complete_goto(dest.add(goto_programt::make_skip(location)));
   }
 }
@@ -7259,10 +7273,13 @@ void thread_modulart::snapshot_facts(
     skip->complete_goto(dest.add(goto_programt::make_skip(location)));
     if(kept.has_value())
       dest.add(goto_programt::make_dead(*kept, location));
+    // (where the view is not exact, the total is at least the view, a value
+    // that it had, see havoc_total)
     dest.add(goto_programt::make_assumption(
       and_exprt{
         binary_relation_exprt{t.own, ID_ge, from_integer(0, t.own.type())},
-        binary_relation_exprt{t.own, ID_le, t.snapshot}},
+        binary_relation_exprt{t.own, ID_le, t.snapshot},
+        binary_relation_exprt{t.total, ID_le, t.snapshot}},
       location));
   }
   for(const auto &c : thread_invariants)
