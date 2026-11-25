@@ -6,7 +6,10 @@ Python front-end's branch, which contains upstream `develop` up to
 `f71fdad8e4` (July 2026). The Go work was first developed on the older
 base of `py` (the local branch named `develop`, `afd934b212`) and
 transplanted onto `py`; tag `archive/go-frontend-on-develop` keeps the
-branch before the transplant.
+branch before the transplant. `7fbb0f349e` (2026-11-25) merges upstream
+`develop` up to `553097ad9d`; tag
+`archive/go-frontend-before-develop-merge-2026-11-25` keeps the branch
+before that merge.
 
 This file lists the commits of `tautschnig/py..go-frontend` that change
 code outside `src/go`, `regression/go` and the Go documents, so that
@@ -14,9 +17,9 @@ upstreaming starts here rather than from branch names. Keep it up to date
 when such a commit is added, or a PR is opened or merged.
 
 "Alone" says whether the commit applies on its own to upstream `develop`
-(`826c1c7390`, checked with `git cherry-pick`); "no" means it textually
-depends on earlier commits of this branch or of `py`. Applying is not
-building or passing the tests.
+(`826c1c7390`, checked with `git cherry-pick`, unless the entry names
+another commit); "no" means it textually depends on earlier commits of
+this branch or of `py`. Applying is not building or passing the tests.
 
 PR branches are prepared in a separate clone (`~/cbmc-upstream`, remotes
 `origin` = diffblue/cbmc and `fork` = tautschnig/cbmc).
@@ -29,6 +32,12 @@ PR branches are prepared in a separate clone (`~/cbmc-upstream`, remotes
 | `7f1a574da9` | Shadow memory: character pointers may access objects of pointer type | #9401 |
 | `c058d1f1da` | Shadow memory: arrays of characters may access objects of pointer type | #9401 (adapted to `develop`) |
 | `9ed1698060` | lower_byte_update: the last element of an update of symbolic size | not ours: #9380 fixes the same bug |
+| `1ac56d4446` | Contracts: --no-assertions keeps the checks of contracts | #9576 |
+| `e8d4bfb67e` | DFCC: unwind the inclusion check of a loop's assigns clause to its size | #9577 (for the assigns clauses of contracts too; frees clauses not yet) |
+
+Replaced by upstream: `8e5d75e059` (DFCC: the write set of functions with
+a variable number of arguments), reverted in `7c0a65c002` for #9452,
+which passes the write set as the first argument.
 
 ## Prepared, not pushed
 
@@ -49,6 +58,13 @@ tests). Tag `archive/symex-guard-perf-v1` in that clone keeps the branch
 with the Go work's versions.
 
 ## Candidates, independent of Go
+
+DFCC and contracts (applying to `develop` at `4265f46ec1`):
+
+| Commit | Subject | Alone |
+|---|---|---|
+| `2c17c8665c` | DFCC: match write set arguments to parameters when inferring loop assigns | yes (fixes an abort that #9452 brought; branch `kiro/dfcc-infer-write-set-args` in `~/cbmc-dfcc-up3`) |
+| `d92aa08f05` | DFCC: inferred loop write sets include globals that only callees write | not checked (upstream reports a false failure of the callee's write without it) |
 
 Memory model:
 
@@ -95,7 +111,10 @@ Nested arrays and byte operators:
 | `0bd7255060` | expr_initializer: bound flattening by the elements of nested arrays | yes |
 | `34ce0a3bf3` | field_sensitivity: bound the number of fields that an array divides into | no (earlier field-sensitivity changes of this branch) |
 | `a077adf29b` | value_sett::assign: skip array elements that equal their predecessor | yes |
-| `00965f5aa8` | Lower byte operators between arrays of the same element type by element | yes |
+| `00965f5aa8` | Lower byte operators between arrays of the same element type by element | yes (goes with `45841eaa75`) |
+| `45841eaa75` | lower_byte_update: compare with the size of the update in its own type | no (`00965f5aa8`) |
+| `175e56d528` | Array theory: do not hold a reference into the arrays while collecting | not checked (the dangling reference is upstream's; only nested arrays in the theory, `004eb4fb75`, are known to reach it) |
+| `c65bcd78dd` | Simplify casts through integer types of the other signedness | not checked |
 | `477838724c` | Lower byte operators by element also for one array of constant size | no (`00965f5aa8`) |
 | `f687b9f608` | simplify_byte_update: no update of empty arrays, no long with chains | no |
 | `9b83a2ce0e` | Array theory: add Ackermann constraints only where they are not implied | yes |
@@ -112,7 +131,9 @@ Symex, sequential:
 
 | Commit | Subject | Alone |
 |---|---|---|
-| `b2d7c8bb5d` | goto-symex: propagate values merged from constants | yes |
+| `b2d7c8bb5d` | goto-symex: propagate values merged from constants | yes (goes with `ce4d3dc799` and `bc5a986a98`) |
+| `ce4d3dc799` | goto-symex: do not apply conditions about earlier generations | no (`b2d7c8bb5d`) |
+| `bc5a986a98` | goto-symex: do not use propagated values with outdated pointers | no (`b2d7c8bb5d`; test `4f69b2d740`) |
 | `f53a9159ef` | goto-symex: assignments of values of size zero have no effect | yes |
 | `d78f0368f3` | goto-symex: check for zero-size assignments only of aggregates | no (`f53a9159ef`) |
 | `3cf1097930` | goto-symex: do not divide arrays of const-qualified elements | yes |
