@@ -28,11 +28,12 @@ class goto_modelt;
 /// condition is `!on || c`). The variables of the candidates are those
 /// whose names start with candidate_symbol_prefix (`__CPROVER_candidate$`,
 /// from the builtin `__CPROVER_candidate("c")` of C or cprover.Candidate of
-/// Go), whose pretty names are the candidates. A round solves all properties with each kept candidate's
-/// variable assumed true and each other's false; the candidates whose
-/// properties fail are dropped, until none fails. The properties are then
-/// decided (with their traces) under the kept candidates, and the
-/// properties of the dropped ones are reported as such.
+/// Go), whose pretty names are the candidates. The properties are solved
+/// with each kept candidate's variable assumed true and each other's
+/// false; the candidates whose properties fail in a model are dropped
+/// before the next solve, until a solve finds no property that fails. The
+/// properties are then decided (with their traces) under the kept
+/// candidates, and the properties of the dropped ones are reported as such.
 class houdini_symex_checkert : public multi_path_symex_checkert
 {
 public:
@@ -67,7 +68,7 @@ protected:
 
   /// The candidates' variables in the equation.
   void find_candidates();
-  /// The Houdini rounds, until no kept candidate fails.
+  /// Houdini: the solves, until no kept candidate fails.
   void houdini(propertiest &properties);
   /// Solves the properties to check under the current candidates: \return
   /// the result; if satisfiable, the contexts stay pushed (see pushed).

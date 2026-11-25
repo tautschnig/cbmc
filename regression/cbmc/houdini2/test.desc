@@ -1,11 +1,20 @@
 CORE
 main.c
-
-^EXIT=10$
+--houdini
+^EXIT=0$
 ^SIGNAL=0$
-^\[main\.assertion\.1\] .* candidate invariant: x > 0: FAILURE$
-^VERIFICATION FAILED$
+^Houdini: 2 candidate invariants dropped in 3 solves$
+^Houdini: 1 of 3 candidate invariants kept$
+^\[main\.assertion\.\d+\] .* candidate invariant: n <= 10: SUCCESS$
+^\[main\.assertion\.\d+\] .* candidate invariant \(dropped, not an invariant\): i == 0: SUCCESS$
+^\[main\.assertion\.\d+\] .* candidate invariant \(dropped, not an invariant\): j == 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
 --
-Without --houdini, __CPROVER_candidate is an arbitrary (static) Boolean.
+j == 0 fails only once i == 0 is dropped. Houdini drops the candidates
+that fail in a solve's model before the next solve: the first solve drops
+i == 0, the second j == 0, and the third finds no more failing property.
+Rounds that decided all properties again after their drops took five
+solves: two rounds that dropped one candidate each, and one that dropped
+none.

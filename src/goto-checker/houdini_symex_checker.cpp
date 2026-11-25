@@ -142,52 +142,58 @@ void houdini_symex_checkert::houdini(propertiest &properties)
 {
   messaget log(ui_message_handler);
   const std::vector<irep_idt> goals = property_decider.goal_property_ids();
-  for(std::size_t round = 1;; ++round)
+  for(const auto &id : goals)
+    properties.at(id).status = property_statust::UNKNOWN;
+  // After each solve, the candidates whose properties fail in its model are
+  // dropped, and the next solve assumes only the others. A property that
+  // fails under more candidates fails under fewer too: the properties found
+  // failing stay failed, and the next solves look for the others only. Once
+  // a solve finds none, each kept candidate holds wherever it is asserted,
+  // assuming the kept candidates: they are the greatest fixpoint, which
+  // rounds that decided all properties again after their drops found too,
+  // with solves that found the same failures again.
+  std::unordered_set<irep_idt> updated;
+  std::size_t dropped = 0;
+  std::size_t solves = 0;
+  const auto drop_failed = [&]()
   {
-    // All properties with goals are decided again: with fewer candidates
-    // assumed, a property that held may fail.
-    for(const auto &id : goals)
-      properties.at(id).status = property_statust::UNKNOWN;
-    std::unordered_set<irep_idt> updated;
-    while(solve_once(properties, updated) ==
-          decision_proceduret::resultt::D_SATISFIABLE)
+    for(const auto &entry : properties)
     {
-      pop_if_pushed();
-    }
-    std::size_t dropped = 0;
-    for(const auto &property : properties)
-    {
-      const std::string candidate = candidate_of(property.second);
-      const auto entry = kept.find(candidate);
-      if(
-        property.second.status != property_statust::FAIL || entry == kept.end())
-      {
+      if(entry.second.status != property_statust::FAIL)
         continue;
-      }
-      if(entry->second)
-      {
-        entry->second = false;
-        ++dropped;
-      }
-      log.debug() << "Houdini round " << round << ": " << property.first
-                  << " fails, dropping " << candidate << messaget::eom;
+      const auto candidate = kept.find(candidate_of(entry.second));
+      if(candidate == kept.end() || !candidate->second)
+        continue;
+      candidate->second = false;
+      ++dropped;
+      log.debug() << "Houdini, solve " << solves << ": " << entry.first
+                  << " fails, dropping " << candidate->first << messaget::eom;
     }
-    if(solver_failed)
-    {
-      // (the candidates found failing are dropped: they fail under fewer
-      // candidates too; the properties not found failing are errors, see
-      // update_properties_status_from_goals)
-      log.error() << "Houdini round " << round << ": the solver failed ("
-                  << dropped
-                  << " candidate invariants dropped), the properties not "
-                     "found failing are undecided"
-                  << messaget::eom;
+  };
+  while(true)
+  {
+    ++solves;
+    const auto result = solve_once(properties, updated);
+    drop_failed();
+    if(result != decision_proceduret::resultt::D_SATISFIABLE)
       break;
-    }
-    log.status() << "Houdini round " << round << ": " << dropped
-                 << " candidate invariants dropped" << messaget::eom;
-    if(dropped == 0)
-      break;
+    pop_if_pushed();
+  }
+  if(solver_failed)
+  {
+    // (the candidates found failing are dropped: they fail under fewer
+    // candidates too; the properties not found failing are errors, see
+    // update_properties_status_from_goals)
+    log.error() << "Houdini: the solver failed (" << dropped
+                << " candidate invariants dropped), the properties not "
+                   "found failing are undecided"
+                << messaget::eom;
+  }
+  else
+  {
+    log.status() << "Houdini: " << dropped
+                 << " candidate invariants dropped in " << solves << " solves"
+                 << messaget::eom;
   }
   if(!solver_failed && options.get_bool_option("houdini-vacuity"))
     decide_reachability(properties);
