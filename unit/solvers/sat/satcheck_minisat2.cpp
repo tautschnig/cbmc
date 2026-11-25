@@ -82,6 +82,38 @@ SCENARIO("satcheck_minisat2", "[core][solvers][sat][satcheck_minisat2]")
         satcheck.prop_solve(assumptions) == propt::resultt::P_SATISFIABLE);
     }
   }
+
+  GIVEN("A formula solved repeatedly, simplifying on the first solve only")
+  {
+    satcheck_minisat_simplifiert satcheck(message_handler);
+    satcheck.set_simplify_once(true);
+    // (a || b) && (!a || c), with a, b, c the variables that the solves
+    // after the first use
+    literalt a = satcheck.new_variable();
+    literalt b = satcheck.new_variable();
+    literalt c = satcheck.new_variable();
+    literalt d = satcheck.new_variable();
+    for(const literalt l : {a, b, c})
+      satcheck.set_frozen(l);
+    satcheck.lcnf({a, b});
+    satcheck.lcnf({!a, c});
+    // (d only in clauses that the simplification may eliminate)
+    satcheck.lcnf({d, b});
+
+    THEN("each solve gives the result for its assumptions")
+    {
+      REQUIRE(satcheck.prop_solve() == propt::resultt::P_SATISFIABLE);
+      REQUIRE(satcheck.prop_solve({!b, !c}) == propt::resultt::P_UNSATISFIABLE);
+      REQUIRE(satcheck.prop_solve({!b}) == propt::resultt::P_SATISFIABLE);
+      REQUIRE(satcheck.l_get(a).is_true());
+      REQUIRE(satcheck.l_get(c).is_true());
+      // a clause added after the simplification was turned off
+      satcheck.lcnf({!c, !b});
+      REQUIRE(satcheck.prop_solve({a}) == propt::resultt::P_SATISFIABLE);
+      REQUIRE(satcheck.l_get(b).is_false());
+      REQUIRE(satcheck.prop_solve({a, b}) == propt::resultt::P_UNSATISFIABLE);
+    }
+  }
 }
 
 #endif

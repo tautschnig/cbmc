@@ -362,6 +362,10 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("houdini", true);
   if(cmdline.isset("houdini-vacuity"))
     options.set_option("houdini-vacuity", true);
+  // Houdini solves one formula many times, under different assumptions:
+  // MiniSat's simplifier then pays off on the first solve only
+  if(options.get_bool_option("houdini") || options.get_bool_option("go-infer"))
+    options.set_option("sat-preprocessor-once", true);
   if(cmdline.isset("go-map-index"))
     options.set_option("go-map-index", true);
   if(cmdline.isset("go-no-regexp-dfa"))

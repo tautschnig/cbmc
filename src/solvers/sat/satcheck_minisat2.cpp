@@ -13,13 +13,14 @@ Author: Daniel Kroening, kroening@kroening.com
 #  include <unistd.h>
 #endif
 
-#include <limits>
-
 #include <util/invariant.h>
 #include <util/threeval.h>
 
 #include <minisat/core/Solver.h>
 #include <minisat/simp/SimpSolver.h>
+
+#include <limits>
+#include <type_traits>
 
 #ifndef l_False
 #  define l_False Minisat::l_False
@@ -254,7 +255,15 @@ propt::resultt satcheck_minisat2_baset<T>::do_prop_solve(const bvt &assumptions)
         alarm(time_limit_seconds);
     }
 
-    lbool solver_result = solver->solveLimited(solver_assumptions);
+    lbool solver_result;
+    if constexpr(std::is_same<T, Minisat::SimpSolver>::value)
+    {
+      // (turning the simplification off after this solve, if only once)
+      solver_result =
+        solver->solveLimited(solver_assumptions, true, simplify_once);
+    }
+    else
+      solver_result = solver->solveLimited(solver_assumptions);
 
     if(old_handler != SIG_ERR)
     {
@@ -271,7 +280,12 @@ propt::resultt satcheck_minisat2_baset<T>::do_prop_solve(const bvt &assumptions)
                     << messaget::eom;
     }
 
-    lbool solver_result = solver->solve(solver_assumptions) ? l_True : l_False;
+    bool solved;
+    if constexpr(std::is_same<T, Minisat::SimpSolver>::value)
+      solved = solver->solve(solver_assumptions, true, simplify_once);
+    else
+      solved = solver->solve(solver_assumptions);
+    lbool solver_result = solved ? l_True : l_False;
 
 #endif
 

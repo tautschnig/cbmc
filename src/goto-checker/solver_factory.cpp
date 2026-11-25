@@ -207,7 +207,29 @@ make_satcheck_prop(message_handlert &message_handler, const optionst &options)
 }
 
 static std::unique_ptr<propt>
+make_sat_solver(message_handlert &message_handler, const optionst &options);
+
+/// The SAT solver of \p options, with MiniSat's simplifier for its first
+/// solve only if the option sat-preprocessor-once is set (as for Houdini,
+/// which solves one formula many times)
+static std::unique_ptr<propt>
 get_sat_solver(message_handlert &message_handler, const optionst &options)
+{
+  auto solver = make_sat_solver(message_handler, options);
+#if defined SATCHECK_MINISAT2
+  if(
+    auto simplifier =
+      dynamic_cast<satcheck_minisat_simplifiert *>(solver.get()))
+  {
+    simplifier->set_simplify_once(
+      options.get_bool_option("sat-preprocessor-once"));
+  }
+#endif
+  return solver;
+}
+
+static std::unique_ptr<propt>
+make_sat_solver(message_handlert &message_handler, const optionst &options)
 {
   const bool no_simplifier = options.get_bool_option("beautify") ||
                              !options.get_bool_option("sat-preprocessor") ||

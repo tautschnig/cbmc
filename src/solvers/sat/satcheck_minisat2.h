@@ -72,6 +72,9 @@ protected:
 
   std::unique_ptr<T> solver;
   uint32_t time_limit_seconds;
+  /// With the simplifier: whether to simplify only on the first solve (see
+  /// satcheck_minisat_simplifiert::set_simplify_once)
+  bool simplify_once = false;
 
   void add_variables();
 };
@@ -92,6 +95,15 @@ public:
   std::string solver_text() const override final;
   void set_frozen(literalt a) override final;
   bool is_eliminated(literalt a) const;
+
+  /// Simplify (eliminate variables) on the first solve only, rather than on
+  /// each: for many solves of one formula under different assumptions (as
+  /// Houdini's), whose simplifications after the first cost more than they
+  /// save.
+  void set_simplify_once(bool value)
+  {
+    simplify_once = value;
+  }
 };
 
 #endif // CPROVER_SOLVERS_SAT_SATCHECK_MINISAT2_H
