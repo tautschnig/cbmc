@@ -2094,6 +2094,58 @@ so this needs the Go front-end to emit the same hooks).
        3,205 s rather than 862 s (zp1, which asserts nothing: 2,800 s
        rather than 605 s, 1,919 s with fewer global candidates; CaDiCaL
        1,991 s).
+       Done since (2026-11-25), and zp2 is proved: "the jobs all ran"
+       and done's overflow hold (0 of 2,698 properties fail; 1,248 s,
+       4.7 GB; without the ghost counts, side by side, 443 s and both
+       fail). Four pieces, each needed (on a ring-buffer pool like
+       zstd's, three jobs and two workers, without any one of the first
+       three done == 3 fails):
+       - The ring's indices count (`236c1ce7ff`): p->x = (p->x + 1) %
+         p->n has a total if another field wraps around the same size
+         under the same mutex. Such a total has no lock relation (x is
+         no multiple of it); the lock invariants' candidates relate the
+         indices: "t == h + (T - H) around n" and "0 <= T - H < n" (or
+         <= n). With them, h == t means T == H, and h != t means T > H.
+       - Equal totals as lock invariants (`1bb6c86cd1`): "total(i) ==
+         total(j)" for the totals of a mutex whose sites are in the same
+         functions (the head's advance and numThreadsBusy++), asserted
+         at releases; the global candidates, asserted after each update,
+         cannot say it.
+       - Totals never decrease (`f8f0f661af`): the havoc of a view keeps
+         it at least what it was, and a snapshot that is not exact is at
+         least the view. Main sees numThreadsBusy's decrements under the
+         pool's mutex, and needs them under done_lock.
+       - Main keeps the pool fields that no thread writes
+         (`0557d50395`): shutdown, which POOL_add checks before it
+         queues; its havoc made main skip jobs.
+       Also cheaper, for all Houdini runs (`bba19eefc3`): the candidates
+       that fail in a model are dropped before the next solve, rather
+       than at the end of a round that the next round repeats: threadpool
+       takes 44 solves rather than 116, and 262 s rather than 414 s side
+       by side, with the same result. Not taken: totals of the counted
+       locations' width plus 2 (34 bits for ints) gave threadpool the
+       same result about 30% faster, but the facts over the totals
+       (total >= own, the sums, never decreasing) hold only if the
+       totals do not wrap around, and a total grows with each update
+       even where the field stays small (busy++ and busy--): 2^33
+       updates are minutes of a busy pool, 2^65 are out of reach.
+       Whether to count (the policy): threadpool and zp2 both need the
+       ghost counts (threadpool without them: 185 s, 3 false failures;
+       with them: 286 s, only its real bug), so they stay on wherever
+       they apply; a run without them first, then with them on failure,
+       would have cost both the sum of the two.
+       SV-COMP's thread tasks after the merge of develop (with
+       `fff808d2fc`, which summarises the thread-modular runtime in the
+       inference of loop assigns again: without it, 46 of the 176 runs
+       ran out of memory): 37 proofs of unreach-call, 30 of memory
+       safety and 39 of no-overflow, 0 wrong, 31 bugs found, 4 timeouts,
+       2,586 s. Lost: the no-overflow proofs of reorder_2, reorder_5 and
+       twostage_3. Upstream's DFCC counts as loop locals only the
+       variables declared in the loop, so it now checks the write of a
+       thread's identity into `pthread_t setPool[iSet]` (a VLA of the
+       input's size), the inferred object_whole(setPool) enters the
+       loop's write set, and for a negative iSet the library's "CAR size
+       is less than __CPROVER_max_malloc_size" fails.
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.
