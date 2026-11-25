@@ -63,8 +63,10 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 
 | Commit | Subject | Alone |
 |---|---|---|
-| `2c17c8665c` | DFCC: match write set arguments to parameters when inferring loop assigns | yes (fixes an abort that #9452 brought; branch `kiro/dfcc-infer-write-set-args` in `~/cbmc-dfcc-up3`) |
+| `2c17c8665c` | DFCC: match write set arguments to parameters when inferring loop assigns | #9578 (fixes an abort that #9452 brought) |
 | `d92aa08f05` | DFCC: inferred loop write sets include globals that only callees write | not checked (upstream reports a false failure of the callee's write without it) |
+| `32f647ff17` | DFCC: whole-object ranges cover at most __CPROVER_max_malloc_size bytes | yes (its tests fail on develop; branch `kiro/dfcc-object-whole-max-size` in `~/cbmc-dfcc-up4`, suites pass) |
+| `fff808d2fc` | DFCC: summarise the functions of CPROVER's runtimes when inferring loop assigns | no (the thread-modular runtime is this branch's) |
 
 Memory model:
 

@@ -2139,13 +2139,18 @@ so this needs the Go front-end to emit the same hooks).
        inference of loop assigns again: without it, 46 of the 176 runs
        ran out of memory): 37 proofs of unreach-call, 30 of memory
        safety and 39 of no-overflow, 0 wrong, 31 bugs found, 4 timeouts,
-       2,586 s. Lost: the no-overflow proofs of reorder_2, reorder_5 and
-       twostage_3. Upstream's DFCC counts as loop locals only the
-       variables declared in the loop, so it now checks the write of a
-       thread's identity into `pthread_t setPool[iSet]` (a VLA of the
-       input's size), the inferred object_whole(setPool) enters the
-       loop's write set, and for a negative iSet the library's "CAR size
-       is less than __CPROVER_max_malloc_size" fails.
+       2,586 s. Lost were the no-overflow proofs of reorder_2, reorder_5
+       and twostage_3: upstream's DFCC counts as loop locals only the
+       variables declared in the loop (#9185: the others are not fresh
+       in each iteration), so it checks the write of a thread's identity
+       into `pthread_t setPool[iSet]` (a VLA of the input's size), the
+       inferred object_whole(setPool) enters the loop's write set, and
+       for a negative iSet the library's "CAR size is less than
+       __CPROVER_max_malloc_size" failed. With `32f647ff17` (a whole
+       object's range covers at most __CPROVER_max_malloc_size bytes,
+       beyond which pointer offsets are negative), all 176 verdicts are
+       those of before the merge: 37/30/42 proofs, 0 wrong, 31 bugs
+       found, 4 timeouts, 2,444 s.
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.
