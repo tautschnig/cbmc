@@ -2204,14 +2204,14 @@ void thread_modulart::fork_threads(
           counter.count, from_integer(0, counter.count.type()), location));
       }
     }
-    // (the ghost counts: the thread is not main, its contributions are 0,
-    // but 1 to the starts of its start routine, which its thread
-    // invariants hold for)
+    // (the thread is not main, see main_flag)
+    thread.add(goto_programt::make_assignment(
+      main_flag(), from_integer(0, c_bool_type()), ghost_location(location)));
+    // (the ghost counts: its contributions are 0, but 1 to the starts of
+    // its start routine, which its thread invariants hold for)
     if(!totals.empty())
     {
       const source_locationt ghost = ghost_location(location);
-      thread.add(goto_programt::make_assignment(
-        main_flag(), from_integer(0, c_bool_type()), ghost));
       for(const auto &t : totals)
       {
         thread.add(goto_programt::make_assignment(
@@ -6326,19 +6326,7 @@ void thread_modulart::add_progress_counters()
 
 symbol_exprt thread_modulart::main_flag()
 {
-  const irep_idt id = CPROVER_PREFIX "thread_modular_is_main";
-  if(!goto_model.symbol_table.has_symbol(id))
-  {
-    symbolt symbol{id, c_bool_type(), ID_C};
-    symbol.base_name = id;
-    symbol.pretty_name = id;
-    symbol.is_static_lifetime = true;
-    symbol.is_lvalue = true;
-    symbol.is_thread_local = true;
-    symbol.value = from_integer(1, c_bool_type());
-    goto_model.symbol_table.add(symbol);
-  }
-  return symbol_exprt{id, c_bool_type()};
+  return thread_modular_main_flag(goto_model.symbol_table);
 }
 
 void thread_modulart::add_ghost_counts()

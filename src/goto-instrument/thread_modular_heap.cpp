@@ -2333,6 +2333,23 @@ void heap_protectiont::finish()
   body.update();
 }
 
+symbol_exprt thread_modular_main_flag(symbol_table_baset &symbol_table)
+{
+  const irep_idt id = CPROVER_PREFIX "thread_modular_is_main";
+  if(!symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, c_bool_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_lvalue = true;
+    symbol.is_thread_local = true;
+    symbol.value = from_integer(1, c_bool_type());
+    symbol_table.add(symbol);
+  }
+  return symbol_exprt{id, c_bool_type()};
+}
+
 irep_idt heap_protectiont::havoc_function(
   const irep_idt &tag,
   const irep_idt &mutex,
@@ -2373,8 +2390,22 @@ irep_idt heap_protectiont::havoc_function(
     }
     const auto &component = struct_type.get_component(field);
     const member_exprt lvalue{self, field, component.type()};
+    // (a field that no thread writes, only main, such as a pool's
+    // shutdown, keeps its value in main, which no other thread changes)
+    const auto access = field_accesses.find({tag, field});
+    std::optional<goto_programt::targett> in_main;
+    if(access == field_accesses.end() || !access->second.written)
+    {
+      in_main = body.add(goto_programt::make_incomplete_goto(
+        typecast_exprt{
+          at(thread_modular_main_flag(goto_model.symbol_table), location),
+          bool_typet{}},
+        location));
+    }
     body.add(goto_programt::make_assignment(
       lvalue, side_effect_expr_nondett{component.type(), location}, location));
+    if(in_main.has_value())
+      (*in_main)->complete_goto(body.add(goto_programt::make_skip(location)));
   }
   // (a field with a phase, given its flag: kept if the thread owns it,
   // else the mutex's, with an arbitrary value, if the flag is not 0, else

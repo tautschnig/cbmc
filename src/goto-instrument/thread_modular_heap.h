@@ -49,6 +49,13 @@ enum class lock_operationt
 /// What a call of \p callee does with its lock.
 lock_operationt lock_operation(const irep_idt &callee);
 
+class symbol_table_baset;
+
+/// The thread-local flag that is 1 in main and 0 in the threads that the
+/// thread-modular instrumentation starts (`__CPROVER_thread_modular_is_main`),
+/// added to \p symbol_table if missing.
+symbol_exprt thread_modular_main_flag(symbol_table_baset &symbol_table);
+
 /// The protection of the fields of struct types whose objects threads
 /// reach through pointers (--thread-modular-infer). A field is protected
 /// by a mutex field of the same object if the threads access it only
