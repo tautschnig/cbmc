@@ -6738,6 +6738,9 @@ void thread_modulart::add_ghost_count_candidates()
              {i, j}});
         }
       }
+      // (not a start's total below another: rarely an invariant)
+      if(a.step == 0)
+        continue;
       const std::string text = "total(" + a.name + ") <= total(" + b.name + ")";
       global_invariants.push_back(
         {text,
@@ -6746,9 +6749,13 @@ void thread_modulart::add_ghost_count_candidates()
          nil_exprt{},
          {i, j}});
     }
+    // (the bounds of main's totals and of the starts': those of the threads'
+    // totals follow from the pairs)
     for(const auto &c : ghost_bounds)
     {
       const totalt &a = totals[i];
+      if(!a.main_only && a.step != 0)
+        continue;
       const std::string text = "total(" + a.name + ") <= " + integer2string(c);
       global_invariants.push_back(
         {text,

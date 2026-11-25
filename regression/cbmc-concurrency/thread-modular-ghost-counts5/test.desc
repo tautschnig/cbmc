@@ -3,7 +3,7 @@ main.c
 --thread-modular-infer --signed-overflow-check --unwind 4 --no-unwinding-assertions
 ^EXIT=0$
 ^SIGNAL=0$
-^--thread-modular-infer: ghost counts: 5 totals \(2 of main\), 12 thread, 6 end and 35 global candidate invariants$
+^--thread-modular-infer: ghost counts: 5 totals \(2 of main\), 12 thread, 6 end and 22 global candidate invariants$
 ^\[main\.candidate\.\d+\] line 66 candidate invariant: at its end, own\(done \+= 1\) == own\(pool\.count -= 1\): SUCCESS$
 ^\[main\.candidate\.\d+\] line 66 candidate invariant: at its end, own\(pool\.left \+= 1\) == own\(start worker\): SUCCESS$
 ^\[main\.candidate\.\d+\] line 72 candidate invariant: once total\(pool\.left \+= 1\) != 0, pool\.count == 0: SUCCESS$
