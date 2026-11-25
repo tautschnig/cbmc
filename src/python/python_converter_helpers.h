@@ -690,6 +690,77 @@ is_python_builtin_name(const std::string &id)
   }
 }
 
+/// Names that \p node (a function body) binds or unbinds other than as the
+/// direct Name target of an Assign: for targets, unpacking targets, with ...
+/// as, except ... as, :=, import, del, match captures. Nested function and
+/// class scopes are skipped. Such names must not be bit-tracked by the
+/// unbound-local check, which sets the is-bound flag only at plain Assigns.
+[[maybe_unused]] static inline void
+collect_other_bindings(const jsont &node, std::set<std::string> &out)
+{
+  if(node.is_array())
+  {
+    for(const auto &elem : to_json_array(node))
+      collect_other_bindings(elem, out);
+    return;
+  }
+  if(!node.is_object())
+    return;
+  const jsont &type_node = node["_type"];
+  const std::string t = type_node.is_string() ? type_node.value : "";
+  if(
+    t == "FunctionDef" || t == "AsyncFunctionDef" || t == "ClassDef" ||
+    t == "Lambda")
+    return; // separate scope
+  auto add_string = [&](const jsont &n)
+  {
+    if(n.is_string() && !n.value.empty())
+      out.insert(n.value);
+  };
+  if(t == "Name")
+  {
+    const jsont &ctx = node["ctx"];
+    const std::string c =
+      ctx.is_object() && ctx["_type"].is_string() ? ctx["_type"].value : "";
+    if(c == "Store" || c == "Del")
+      add_string(node["id"]);
+    return;
+  }
+  if(t == "ExceptHandler" || t == "MatchAs" || t == "MatchStar")
+    add_string(node["name"]);
+  if(t == "MatchMapping")
+    add_string(node["rest"]);
+  if(t == "Import" || t == "ImportFrom")
+  {
+    const jsont &names = node["names"];
+    if(names.is_array())
+      for(const auto &al : to_json_array(names))
+      {
+        if(!al.is_object())
+          continue;
+        if(al["asname"].is_string())
+          add_string(al["asname"]);
+        else if(al["name"].is_string())
+          out.insert(al["name"].value.substr(0, al["name"].value.find('.')));
+      }
+  }
+  for(const auto &kv : to_json_object(node))
+  {
+    if(kv.first == "_type")
+      continue;
+    // The direct Name targets of an Assign are the plain bindings.
+    if(t == "Assign" && kv.first == "targets" && kv.second.is_array())
+    {
+      for(const auto &tg : to_json_array(kv.second))
+        if(!(tg.is_object() && tg["_type"].is_string() &&
+             tg["_type"].value == "Name"))
+          collect_other_bindings(tg, out);
+      continue;
+    }
+    collect_other_bindings(kv.second, out);
+  }
+}
+
 /// Collect parameter names from a FunctionDef's args.
 [[maybe_unused]] static inline std::set<std::string>
 collect_param_names(const jsont &func_def)

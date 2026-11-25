@@ -1,0 +1,14 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+UnboundLocalError\): FAILURE
+--
+A name that a plain assignment binds is tracked by an is-bound flag, set at
+each plain assignment. When the name was also bound otherwise (a for target,
+unpacking, except ... as, :=), reads after that binding were reported as
+UnboundLocalError. Such names are now checked by the conversion-time test
+only, as names bound only by those forms already were.

@@ -1822,6 +1822,10 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     std::set<std::string> assigned, excluded, non_plain;
     collect_assigned_locals(
       json_member(stmt, "body"), assigned, excluded, non_plain);
+    // Names also bound other than by a plain Assign (a for target, say)
+    // are not bit-tracked: the is-bound flag is set only at plain Assigns,
+    // so a read after the other binding was reported as UnboundLocalError.
+    collect_other_bindings(json_member(stmt, "body"), non_plain);
     for(const std::string &p : collect_param_names(stmt))
       excluded.insert(p);
     current_function_locals.clear();
