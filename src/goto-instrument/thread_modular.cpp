@@ -6783,6 +6783,8 @@ void thread_modulart::add_heap_ghost_counts()
   std::
     map<std::tuple<irep_idt, irep_idt, mp_integer, bool, irep_idt>, std::size_t>
       total_of;
+  // the functions of each total's sites
+  std::map<std::size_t, std::set<irep_idt>> site_functions;
   for(const auto &site : sites)
   {
     if(
@@ -6838,6 +6840,7 @@ void thread_modulart::add_heap_ghost_counts()
     t.main_only = t.main_only && main_only(site.function);
     const auto &r = ghost_runners.at(site.function);
     t.runners.insert(r.begin(), r.end());
+    site_functions[found->second].insert(site.function);
     site.instruction->source_location_nonconst().set(
       total_site_mark, std::to_string(found->second));
   }
@@ -7119,6 +7122,34 @@ void thread_modulart::add_heap_ghost_counts()
                     difference, relation, field(self, ta.modulus)}}};
             });
         }
+      }
+    }
+    // "total(i) == total(j)" of the totals of the mutex whose sites the
+    // threads may run in the same critical sections (such as a ring
+    // buffer's head's advance and the count of busy threads: their sites
+    // are in the same functions), which the global candidates cannot say:
+    // they are asserted after each update, between which the totals differ
+    for(std::size_t x = 0; x < of_mutex.size(); ++x)
+    {
+      for(std::size_t y = x + 1; y < of_mutex.size(); ++y)
+      {
+        const totalt &ti = totals[of_mutex[x]];
+        const totalt &tj = totals[of_mutex[y]];
+        if(
+          ti.unlocked || tj.unlocked ||
+          site_functions[of_mutex[x]] != site_functions[of_mutex[y]])
+        {
+          continue;
+        }
+        heap.add_candidate(
+          tag,
+          mutex,
+          "total(" + ti.name + ") == total(" + tj.name + ")",
+          [&](const exprt &self)
+          {
+            return or_exprt{
+              notequal_exprt{self, object}, equal_exprt{ti.total, tj.total}};
+          });
       }
     }
   }
