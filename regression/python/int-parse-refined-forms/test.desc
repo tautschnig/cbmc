@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 20
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+int(s, base) of refined strings: a sign, upper and lower case letters,
+leading zeros, bases 2 and 36. The
+parse constrains strings up to the length of the longest 64-bit numeral (the
+others are not valid longs, whose values are not used) and negates the
+selected magnitude once.

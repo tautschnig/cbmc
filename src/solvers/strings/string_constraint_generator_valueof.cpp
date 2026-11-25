@@ -421,8 +421,14 @@ static std::vector<exprt> integer_string_prefixes(
   const std::size_t max_string_length,
   const exprt &radix,
   const unsigned long radix_ul,
-  std::vector<std::optional<exprt>> &no_overflow)
+  std::vector<std::optional<exprt>> &no_overflow,
+  std::size_t constrained_length = 0)
 {
+  // The prefixes are built up to constrained_length (by default
+  // max_string_length); where an overflow can happen depends on
+  // max_string_length.
+  if(constrained_length == 0 || constrained_length > max_string_length)
+    constrained_length = max_string_length;
   const typet &char_type = to_type_with_subtype(str.content().type()).subtype();
   const equal_exprt starts_with_minus(str[0], from_integer('-', char_type));
   const exprt min_value =
@@ -430,8 +436,8 @@ static std::vector<exprt> integer_string_prefixes(
   std::vector<exprt> sums;
   sums.push_back(get_numeric_value_from_character(
     str[0], char_type, type, strict_formatting, radix_ul));
-  no_overflow.assign(max_string_length + 1, std::nullopt);
-  for(std::size_t size = 2; size <= max_string_length; ++size)
+  no_overflow.assign(constrained_length + 1, std::nullopt);
+  for(std::size_t size = 2; size <= constrained_length; ++size)
   {
     const exprt &sum = sums.back();
     const mult_exprt radix_sum(sum, radix);
@@ -486,8 +492,11 @@ string_constraint_generatort::add_axioms_for_characters_in_integer_string(
   const array_string_exprt &str,
   const std::size_t max_string_length,
   const exprt &radix,
-  const unsigned long radix_ul)
+  const unsigned long radix_ul,
+  std::size_t constrained_length)
 {
+  if(constrained_length == 0 || constrained_length > max_string_length)
+    constrained_length = max_string_length;
   string_constraintst constraints;
   const typet &char_type = to_type_with_subtype(str.content().type()).subtype();
 
@@ -507,17 +516,21 @@ string_constraint_generatort::add_axioms_for_characters_in_integer_string(
     max_string_length,
     radix,
     radix_ul,
-    no_overflow);
+    no_overflow,
+    constrained_length);
 
-  /// Deal with size==1 case separately. There are axioms from
-  /// add_axioms_for_correct_number_format which say that the string must
-  /// contain at least one digit, so we don't have to worry about "+" or "-".
+  // The value is the prefix sum of the string's length, negated when the
+  // string starts with '-' (for a string of one character, there are axioms
+  // from add_axioms_for_correct_number_format which say that it must be a
+  // digit, and the sum of '-' is 0 anyway). The sum is selected first and
+  // negated once, rather than negating each prefix sum.
+  const symbol_exprt magnitude = fresh_symbol("parsed_magnitude", type);
   constraints.existential.push_back(implies_exprt(
     equal_to(array_pool.get_or_create_length(str), 1),
-    equal_exprt(input_int, sums[0])));
+    equal_exprt(magnitude, sums[0])));
 
   const exprt length_expr = array_pool.get_or_create_length(str);
-  for(size_t size = 2; size <= max_string_length; size++)
+  for(size_t size = 2; size <= constrained_length; size++)
   {
     const exprt &sum = sums[size - 1];
     if(no_overflow[size].has_value())
@@ -528,14 +541,12 @@ string_constraint_generatort::add_axioms_for_characters_in_integer_string(
         implies_exprt(string_length_ge_size, *no_overflow[size]));
     }
 
-    const equal_exprt string_length_equals_size = equal_to(length_expr, size);
-    constraints.existential.push_back(implies_exprt(
-      and_exprt(string_length_equals_size, not_exprt(starts_with_minus)),
-      equal_exprt(input_int, sum)));
-    constraints.existential.push_back(implies_exprt(
-      and_exprt(string_length_equals_size, starts_with_minus),
-      equal_exprt(input_int, unary_minus_exprt(sum))));
+    constraints.existential.push_back(
+      implies_exprt(equal_to(length_expr, size), equal_exprt(magnitude, sum)));
   }
+  constraints.existential.push_back(equal_exprt(
+    input_int,
+    if_exprt{starts_with_minus, unary_minus_exprt{magnitude}, magnitude}));
   return constraints;
 }
 
@@ -544,7 +555,7 @@ string_constraint_generatort::unpack_parseint_arguments(
   const function_application_exprt &f,
   const typet &target_int_type)
 {
-  PRECONDITION(f.arguments().size() == 1 || f.arguments().size() == 2);
+  PRECONDITION(f.arguments().size() >= 1 && f.arguments().size() <= 3);
   PRECONDITION(target_int_type.id() == ID_signedbv);
   const array_string_exprt str = get_string_expr(array_pool, f.arguments()[0]);
 
@@ -559,8 +570,16 @@ string_constraint_generatort::unpack_parseint_arguments(
 
   const std::size_t max_string_length =
     max_printed_string_length(target_int_type, radix_ul);
+  std::size_t constrained_length = max_string_length;
+  if(f.arguments().size() == 3)
+  {
+    const auto cap = numeric_cast<mp_integer>(f.arguments()[2]);
+    PRECONDITION(cap.has_value() && *cap >= 1);
+    if(*cap < constrained_length)
+      constrained_length = numeric_cast_v<std::size_t>(*cap);
+  }
 
-  return {str, radix, radix_ul, max_string_length};
+  return {str, radix, radix_ul, max_string_length, constrained_length};
 }
 
 /// Check a string is a valid integer, using the same rules as Java
@@ -658,7 +677,8 @@ string_constraint_generatort::add_axioms_for_parse_int(
     args.str,
     args.max_string_length,
     args.radix,
-    args.radix_ul);
+    args.radix_ul,
+    args.constrained_length);
 
   return {input_int, std::move(constraints2)};
 }

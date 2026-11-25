@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 20
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[assertion\.[2-9]\] .*: FAILURE$
+--
+Twin of int-parse-refined-forms.

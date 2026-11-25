@@ -6880,6 +6880,14 @@ std::optional<exprt> python_convertert::try_builtin_call(
   return std::nullopt;
 }
 
+static std::size_t native_parse_max_digits(int base)
+{
+  std::size_t k = 0;
+  for(mp_integer v = (mp_integer{1} << 63) - 1; v > 0; v /= base)
+    ++k;
+  return k;
+}
+
 exprt python_convertert::emit_int_parse(
   const exprt &str,
   int base,
@@ -6916,13 +6924,21 @@ exprt python_convertert::emit_int_parse(
   if(symbol_table.lookup(fid) == nullptr)
   {
     symbolt fs{
-      fid, mathematical_function_typet({str.type(), wide}, wide), "python"};
+      fid,
+      mathematical_function_typet({str.type(), wide, wide}, wide),
+      "python"};
     fs.base_name = id2string(fid);
     symbol_table.add(fs);
   }
+  // The value is used only for the strings is_valid_long accepts (below),
+  // of at most a sign and the digits of the largest 64-bit value: the parse
+  // need not constrain longer strings (and the solver's axioms for each
+  // longer one are wasted).
   function_application_exprt app{
     symbol_table.lookup_ref(fid).symbol_expr(),
-    {str, from_integer(base, wide)}};
+    {str,
+     from_integer(base, wide),
+     from_integer(native_parse_max_digits(base) + 1, wide)}};
   app.type() = wide;
   static unsigned parse_ctr = 0;
   const std::string rn = "__str_parse_" + std::to_string(parse_ctr++);
@@ -6979,14 +6995,6 @@ exprt python_convertert::emit_int_parse(
     code_frontend_assignt{any, side_effect_expr_nondett{wide, loc}});
   const typet &it = python_int_type();
   return typecast_exprt{if_exprt{valid, res, any}, it};
-}
-
-static std::size_t native_parse_max_digits(int base)
-{
-  std::size_t k = 0;
-  for(mp_integer v = (mp_integer{1} << 63) - 1; v > 0; v /= base)
-    ++k;
-  return k;
 }
 
 std::pair<exprt, exprt> python_convertert::native_digit_string(

@@ -368,6 +368,8 @@ public:
   std::pair<exprt, string_constraintst>
   add_axioms_for_offset_by_code_point(const function_application_exprt &f);
 
+  /// \param constrained_length: the length up to which the value is
+  ///   constrained (0: \p max_string_length)
   string_constraintst add_axioms_for_characters_in_integer_string(
     const exprt &input_int,
     const typet &type,
@@ -375,7 +377,8 @@ public:
     const array_string_exprt &str,
     const std::size_t max_string_length,
     const exprt &radix,
-    const unsigned long radix_ul);
+    const unsigned long radix_ul,
+    std::size_t constrained_length = 0);
   std::vector<exprt> get_conjuncts_for_correct_number_format(
     const array_string_exprt &str,
     const exprt &radix_as_char,
@@ -407,6 +410,10 @@ public:
     // (or pessimistic assumption of base-2 if unknown) and result type. For
     // example, the longest possible decimal int64 is 16 characters long in hex.
     std::size_t max_string_length;
+    /// The length up to which the value is constrained: max_string_length,
+    /// or less when parseInt is given a third argument (strings that are
+    /// longer get an unconstrained value).
+    std::size_t constrained_length;
   };
 
   parseint_argumentst unpack_parseint_arguments(

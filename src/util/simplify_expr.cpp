@@ -838,14 +838,14 @@ static simplify_exprt::resultt<> simplify_string_parse_int(
   const namespacet &ns)
 {
   if(
-    expr.arguments().empty() || expr.arguments().size() > 2 ||
+    expr.arguments().empty() || expr.arguments().size() > 3 ||
     expr.type().id() != ID_signedbv)
     return simplify_exprt::unchanged(expr);
   const auto chars = try_get_constant_string_chars(expr.arguments()[0], ns);
   if(!chars.has_value() || chars->empty())
     return simplify_exprt::unchanged(expr);
   mp_integer radix = 10;
-  if(expr.arguments().size() == 2)
+  if(expr.arguments().size() >= 2)
   {
     const auto r = numeric_cast<mp_integer>(expr.arguments()[1]);
     if(!r.has_value() || *r < 2 || *r > 36)
