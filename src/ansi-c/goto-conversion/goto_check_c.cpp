@@ -996,32 +996,19 @@ void goto_check_ct::integer_overflow_check(
 
       const exprt op_ext_shifted = shl_exprt(op_ext, distance);
 
-      // The semantics of signed left shifts are contentious for the case
-      // that a '1' is shifted into the signed bit.
-      // Assuming 32-bit integers, 1<<31 is implementation-defined
-      // in ANSI C and C++98, but is explicitly undefined by C99,
-      // C11 and C++11.
-      bool allow_shift_into_sign_bit = true;
-
-      if(mode == ID_C)
-      {
-        if(
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C99 ||
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C11)
-        {
-          allow_shift_into_sign_bit = false;
-        }
-      }
-      else if(mode == ID_cpp)
-      {
-        if(
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP11 ||
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP14 ||
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP17)
-        {
-          allow_shift_into_sign_bit = false;
-        }
-      }
+      // Whether a '1' may be shifted into the sign bit depends on the
+      // language standard. Assuming 32-bit integers, 1<<31 is
+      // implementation-defined in ANSI C and C++98. C99 to C23 (6.5.7p4) make
+      // it undefined, as E1 * 2^E2 has to be representable in the result
+      // type. C++11 to C++17 ([expr.shift]p2 as amended by CWG 1457, a defect
+      // report against C++11, which GCC and Clang also apply to C++11) only
+      // require it to be representable in the corresponding unsigned type,
+      // which allows shifting into, but not past, the sign bit. C++20, which
+      // defines all left shifts of signed values, is not one of configt's
+      // standards yet.
+      const bool allow_shift_into_sign_bit =
+        mode != ID_C ||
+        config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C89;
 
       const unsigned number_of_top_bits =
         allow_shift_into_sign_bit ? op_width : op_width + 1;
