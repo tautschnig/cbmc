@@ -1811,6 +1811,21 @@ so this needs the Go front-end to emit the same hooks).
          bytes at the checked pointer is another thread's write (else it
          inlined the check at each call site in a loop: 9.4 GB rather
          than 0.9 GB on `43_NetBSD_sysmon_power_sliced`).
+         CaDiCaL (`--sat-solver cadical`, CaDiCaL 3.0.0) rather than
+         MiniSat: on C-Thread-Pool, it ran out of memory at 37 GB while
+         it took the 48 million variables and 229 million clauses
+         (MiniSat: 14-23 GB), which showed that Houdini took a solver's
+         error for unsatisfiability (`cacf1ef1ab`). On SV-COMP's thread
+         tasks near the time limit (600 s and 6 GB each): CaDiCaL is 2
+         to 6 times faster on `04_incdec_cas` (10 s against 34-40 s),
+         `08_rand_cas` (15 s, 70-94 s), `stack-1` (5 s, 21-25 s),
+         `26_stack_cas` (17 s, 67-70 s), `43_NetBSD_sysmon_power_sliced`
+         (90 s, 170 s) and `queue_ok_longer` (82-89 s, 116-244 s), 4 to 5
+         times slower on `25_stack_longer-*` (362-542 s, 99-103 s), and
+         runs out of the 6 GB on `25_stack_longest-*` (MiniSat proves
+         `25_stack_longest-1`'s unreach-call and memory safety in 557-584
+         s), `reorder_*` and `twostage_3*`. No solver is better on all;
+         the memory is CaDiCaL's limit.
        - A read of a node without its mutex sees the node's old value
          (the runtime havocs the protected object, not the node). The
          havoc of the bytes read (the checks given the access's size,
@@ -1887,6 +1902,116 @@ so this needs the Go front-end to emit the same hooks).
    (f) The harnesses' functional assertions (all jobs ran) need ghost
        counts of the queue's operations; the counters' overflow is the
        same problem.
+       Design (2026-11). The progress counters of item 5 count the
+       increments of one thread that the program starts once; a pool's
+       workers are started in a loop, and done's overflow in threadpool
+       needs "done <= the jobs taken <= the jobs added <= 3", over
+       counters of many threads and two mutexes. Ghost counts:
+       - Totals: each counted site s (x = x + k, of a global x or of a
+         protected field of a pool object, any thread) gets a total
+         A_s, a ghost global incremented with x, and a contribution
+         a_s, a thread-local ghost incremented with it: A_s is the sum
+         of all threads' a_s. A pthread_create of start routine f
+         counts too (A_f, incremented where it starts the thread; the
+         new thread's a_f is 1). The totals are not program variables
+         (no access checks, no candidates of add_candidates).
+       - Views: a thread's value of a total is exact while it holds the
+         total's mutex (that of x), or if only it runs s (main's adds).
+         The views change with the mutex's objects (where the thread
+         acquires the mutex, with the havoc of its objects, before its
+         invariant is assumed; before a join), so that the lock
+         invariants see the objects and the totals of one moment.
+       - Snapshot: the facts below are assumed over a snapshot of the
+         totals (after each acquisition, before each update, after a
+         join), whose values are the views where these are exact, else
+         arbitrary.
+       - Thread invariants (Houdini candidates): "a_i >= a_j" (taken >=
+         done, started >= exited), asserted after each update of a_i or
+         a_j (only the thread changes them). If every thread keeps
+         one, so does the sum of the other threads': A_i - A_j >= a_i -
+         a_j, a fact (the sum rule).
+       - Global invariants (Houdini candidates) over the totals: "A_i <=
+         A_j" and "A_i <= c" (the constants of main's conditions),
+         asserted (over the snapshot) after each update of a total that
+         they mention, and facts. They hold at all times, not only
+         while a mutex is free, and relate totals of different mutexes:
+         done's thread, which holds done's mutex, knows the jobs taken
+         (the pool's mutex) through them.
+       - Lock invariants (Houdini candidates) relate x to its totals: "x
+         == c + k1*A_1 + ...", as for item 5's counters; of a pool
+         object's field, of one object (the tracked object, the first
+         that pthread_create publishes, before threads run; only its
+         updates count), so that the totals of several objects do not
+         mix.
+       Then threadpool: at done++, done == A_done (done_lock), A_take -
+       A_done >= 1 (the sum rule: the thread has taken a job it has not
+       done), A_take <= A_add (checked at the take: count == A_add -
+       A_take > 0 under the pool's mutex), A_add <= 3 (main's: only main
+       adds, its value is exact). Later: when main is alone (it joined
+       all the threads it started, and threads start none), every other
+       thread has ended: the threads' end invariants ("a_take == a_done"
+       at the end) give the totals' (A_take == A_done); with "once a
+       thread has exited, count == 0" (a conditional candidate over a
+       total), done == added. zstd's pool needs its ring buffer's
+       relation to the totals; C-Thread-Pool reads the queue's length
+       under the other mutex (a race).
+       Done, the totals, the sum rule and the global invariants: the
+       totals of global locations, of the fields of pool objects (of the
+       tracked object; a lock through a pointer that the pass does not
+       know turns the ghost counts off, but a lock of a struct type's
+       mutex field, which is a global variable's only if it has that
+       type), and of the starts of threads. Their type is two bits wider
+       than the counted locations (at least 66 bits): a narrower one
+       bounded the totals by its range, which proved, wrongly, that a
+       thread that counts jobs that it did not take, of which main
+       starts unboundedly many, does not overflow done
+       (`thread-modular-ghost-counts3`). The ghost counts are off where
+       the loops get contracts (`--loop-invariant-candidates`): the
+       contracts havoc the threads' contributions, which no loop
+       candidate relates yet (a small pool went from 6 to 86 seconds,
+       with no more proved; SV-COMP's thread tasks went from 2 to 120
+       seconds on stateful01-2, and queue's tasks timed out). Threadpool
+       at `--unwind 3 --unwindset main.0:4`: done++ no longer overflows
+       (4 totals; 449 s on a loaded host, 2.3 GB); what fails is the
+       real bug, `started - 1` (a field with a phase: main's writes
+       without the mutex have no total, and the relation needs the
+       starts' total), and `done == added` (the end rule, and "count ==
+       0 once a thread has left": next). On the way (`161aa256d8`): the
+       progress relations multiplied a decrement's counter by 2^w - 1.
+       Done too, the end rule: end invariants "at its end, own(i) ==
+       own(j)", asserted where a thread ends (where its start routine
+       returns, and before pthread_exit); once main is alone (it joined
+       as many threads as it started: the runtime's count, which the
+       accesses of objects that no lock invariant protects rely on too)
+       and only main starts threads, every other thread has ended, so
+       total(i) - own(i) == total(j) - own(j), a fact. And conditional
+       candidates of the tracked object's mutex: "once total(g) != 0, x
+       == 0" and "once total(g) != 0, f != 0" for the totals g of the
+       threads' updates (not main's), the counted fields x and the flags
+       f (fields that the program assigns only constants, or choices of
+       constants), and "while f is c, total(i) == 0" (c not 0). The
+       threads' updates of a field with a phase count too (they hold the
+       mutex; main's do not, and the field has no relation to its
+       totals). Threadpool's `done == added` is proved (528 s and 2.4
+       GB, against 282 s and 2.0 GB without the ghost counts, side by
+       side on a loaded host; 434 s with fewer global candidates,
+       `ae2bc6fca7`): at its end, a worker has done the jobs it took
+       and decremented started once; so when main is alone, the jobs
+       taken are the jobs done and every worker has decremented started,
+       which a worker does only once the queue is empty for good ("once
+       total(started -= 1) != 0, count == 0", with "while shutdown is 1
+       (the immediate shutdown of threadpool_create's failure), total(
+       count += 1) == 0"): the jobs added were all taken. What fails:
+       the real bug and `started - 1`. zstd's harness asserted nothing:
+       zstd's debug.h makes assert nothing (DEBUGLEVEL 0); with
+       `__CPROVER_assert` (harness zp2) and `--unwindset main.0:4` (as
+       threadpool's, to reach POOL_joinJobs), "the jobs all ran" and
+       done's overflow fail with and without the ghost counts: they need
+       the ring buffer's relation to the totals (its enqueue is no
+       counted step). The ghost counts cost there: zstd's pool takes
+       3,205 s rather than 862 s (zp1, which asserts nothing: 2,800 s
+       rather than 605 s, 1,919 s with fewer global candidates; CaDiCaL
+       1,991 s).
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.
