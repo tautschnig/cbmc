@@ -1,0 +1,21 @@
+CORE broken-cprover-smt-backend
+main.c
+
+^\[main\.assertion\.1\] line 19 assertion i == j \|\| m\[i\]\[1\] == 5: SUCCESS$
+^\[main\.assertion\.2\] line 20 assertion m\[j\]\[k\] == 9: SUCCESS$
+^\[main\.assertion\.3\] line 21 assertion k == 0 \|\| m\[j\]\[0\] == 7: SUCCESS$
+^\[main\.assertion\.4\] line 22 assertion m\[i\]\[1\] == 5 \|\| \(i == j && k == 1\): SUCCESS$
+^\[main\.assertion\.5\] line 27 assertion m\[0\]\[0\] == 11: SUCCESS$
+^\[main\.assertion\.6\] line 28 assertion \*p == 11: SUCCESS$
+^\[main\.assertion\.7\] line 30 assertion m\[i\]\[1\] == 5: FAILURE$
+^\*\* 1 of \d+ failed
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Writes to an element of an array of variable-length arrays were lost in the
+SAT back end, which saw two different arrays for the same SSA symbol: the
+expression that a field-sensitive SSA symbol records had the type of the
+array renamed to L1 or to L2, depending on whether the element was reached
+directly or through a pointer whose value constant propagation knew.

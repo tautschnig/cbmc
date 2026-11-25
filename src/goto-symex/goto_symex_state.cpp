@@ -19,6 +19,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/expr_iterator.h>
 #include <util/expr_util.h>
 #include <util/invariant.h>
+#include <util/pointer_expr.h>
 #include <util/std_expr.h>
 
 #include <analyses/dirty.h>
@@ -92,6 +93,7 @@ renamedt<ssa_exprt, L2> goto_symex_statet::assignment(
   if(rhs_is_simplified)
     simplify_expr_with_value_sett{value_set, language_mode, ns}.simplify(lhs);
   lhs.update_type();
+  rename_field_expression_types(lhs, ns);
   if(run_validation_checks)
   {
     DATA_INVARIANT(!check_renaming_l1(lhs), "lhs renaming failed on l1");
@@ -189,6 +191,8 @@ goto_symex_statet::rename(exprt expr, const namespacet &ns)
       ssa = set_indices<L1>(std::move(ssa), ns).get();
       rename<level>(expr.type(), ssa.identifier(), ns);
       ssa.update_type();
+      if(level == L2)
+        rename_field_expression_types(ssa, ns);
 
       // renaming taken care of by l2_thread_encoding, or already at L2
       if(l2_thread_read_encoding(ssa, ns) || !ssa.get_level_2().empty())
@@ -773,6 +777,66 @@ void goto_symex_statet::rename(
   if(level==L2 &&
      !l1_identifier.empty())
     l1_type_entry.first->second=type;
+}
+
+/// Set the type of the symbol at the root of \p expr, a nest of index and
+/// member expressions over a symbol, to \p root_type, and the types of the
+/// index and member expressions to those that follow from it.
+static void set_types_from_root(exprt &expr, const typet &root_type)
+{
+  if(expr.id() == ID_symbol)
+    expr.type() = root_type;
+  else if(expr.id() == ID_index)
+  {
+    index_exprt &index_expr = to_index_expr(expr);
+    set_types_from_root(index_expr.array(), root_type);
+    const typet &array_type = index_expr.array().type();
+    if(array_type.id() == ID_array)
+      expr.type() = to_array_type(array_type).element_type();
+  }
+  else if(expr.id() == ID_member)
+  {
+    member_exprt &member_expr = to_member_expr(expr);
+    set_types_from_root(member_expr.compound(), root_type);
+    const typet &compound_type = member_expr.compound().type();
+    if(compound_type.id() == ID_struct || compound_type.id() == ID_union)
+    {
+      const auto &component =
+        to_struct_union_type(compound_type)
+          .get_component(member_expr.get_component_name());
+      if(component.is_not_nil())
+        expr.type() = component.type();
+    }
+  }
+}
+
+void goto_symex_statet::rename_field_expression_types(
+  ssa_exprt &ssa,
+  const namespacet &ns)
+{
+  const exprt &original_expr = ssa.get_original_expr();
+  // for a symbol, update_type() has set the only type there is
+  if(original_expr.id() == ID_symbol)
+    return;
+
+  // Only arrays can have elements of a type that contains symbols (struct
+  // members cannot have a variably modified type, C11 6.7.2.1p9).
+  const exprt &root = object_descriptor_exprt::root_object(original_expr);
+  if(
+    root.id() != ID_symbol || root.type().id() != ID_array ||
+    !requires_renaming(root.type(), ns))
+  {
+    return;
+  }
+
+  typet root_type = root.type();
+  rename<L2>(root_type, ssa.get_l1_object().identifier(), ns);
+
+  exprt new_expr = original_expr;
+  set_types_from_root(new_expr, root_type);
+  // the type of ssa itself was renamed (and cached) separately
+  if(new_expr.type() == ssa.type())
+    ssa.set_expression(std::move(new_expr));
 }
 
 /// Dumps the current state of symex, printing the function name and location
