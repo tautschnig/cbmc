@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^\[.*assigns.*\] .*: FAILURE$
+--
+pthread_create in a loop writes the new thread's identity into t[i]: in
+the program's function (not in the runtime's, through its parameter),
+where DFCC infers the loop's write set from the writes it sees, so that
+the loop's contract allows the write.

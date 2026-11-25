@@ -432,26 +432,22 @@ __CPROVER_HIDE:;
 
 /* FUNCTION: __CPROVER_thread_modular_create */
 
-#ifndef __CPROVER_PTHREAD_H_INCLUDED
-#  include <pthread.h>
-#  define __CPROVER_PTHREAD_H_INCLUDED
-#endif
-
 unsigned long __CPROVER_next_thread_id;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
 
 // pthread_create(thread, ...) in the creating thread (with
-// --thread-modular; the new thread runs in a branch of its own).
-int __CPROVER_thread_modular_create(void *thread)
+// --thread-modular; the new thread runs in a branch of its own): \return
+// the new thread's identity, which the caller writes into *thread (in the
+// program's function, where the loops' contracts see the write).
+unsigned long __CPROVER_thread_modular_create(void)
 {
 __CPROVER_HIDE:;
   unsigned long id;
   __CPROVER_atomic_begin();
   id = ++__CPROVER_next_thread_id;
   __CPROVER_atomic_end();
-  *(pthread_t *)thread = (pthread_t)id;
   __CPROVER_thread_modular_children++;
-  return 0;
+  return id;
 }
 
 /* FUNCTION: __CPROVER_thread_modular_join */

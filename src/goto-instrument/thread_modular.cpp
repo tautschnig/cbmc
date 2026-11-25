@@ -2230,15 +2230,50 @@ void thread_modulart::fork_threads(
       }
     }
     thread.add(goto_programt::make_assumption(false_exprt{}, location));
-    // the creating thread
+    // the creating thread: the new thread's identity, which pthread_create
+    // writes into *args[0] (here, in the program's function, rather than
+    // in the runtime's: DFCC's loop contracts infer the write sets of
+    // loops from such writes), and 0
     const symbol_exprt create = runtime_function(
-      "thread_modular_create",
-      signed_int_type(),
-      {code_typet::parametert{void_pointer}},
-      location);
+      "thread_modular_create", unsigned_long_int_type(), {}, location);
+    const exprt result = it->call_lhs();
+    const typet &handle =
+      args[0].type().id() == ID_pointer &&
+          to_pointer_type(args[0].type()).base_type().id() != ID_empty
+        ? to_pointer_type(args[0].type()).base_type()
+        : typet{unsigned_long_int_type()};
+    const dereference_exprt handle_lvalue{
+      typecast_exprt::conditional_cast(args[0], pointer_type(handle))};
     it->call_function() = create;
-    it->call_arguments() = {
-      typecast_exprt::conditional_cast(args[0], void_pointer)};
+    it->call_arguments().clear();
+    {
+      goto_programt after;
+      const source_locationt ghost = ghost_location(location);
+      // (into the handle directly, if of the identity's type)
+      if(handle == unsigned_long_int_type())
+        it->call_lhs() = handle_lvalue;
+      else
+      {
+        const symbolt &id = get_fresh_aux_symbol(
+          unsigned_long_int_type(),
+          id2string(function_id),
+          "thread_id",
+          location,
+          ID_C,
+          goto_model.symbol_table);
+        it->call_lhs() = id.symbol_expr();
+        after.add(goto_programt::make_assignment(
+          handle_lvalue,
+          typecast_exprt::conditional_cast(id.symbol_expr(), handle),
+          ghost));
+      }
+      if(result.is_not_nil())
+      {
+        after.add(goto_programt::make_assignment(
+          result, from_integer(0, result.type()), ghost));
+      }
+      body.destructive_insert(std::next(it), after);
+    }
     const std::size_t n = thread.instructions.size();
     body.insert_before_swap(it, thread);
     // (it is the branch now)
