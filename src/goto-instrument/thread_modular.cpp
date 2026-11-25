@@ -268,6 +268,10 @@ private:
     /// field with a phase, before the phase's flag is set): its view is
     /// not exact where the thread holds the mutex.
     bool unlocked = false;
+    /// Of a field of a pool object whose sites wrap around a size (p->x =
+    /// (p->x + k) % p->n, a ring buffer's index): the field n. Its total
+    /// counts the sites' runs, which x is not a multiple of.
+    irep_idt modulus = irep_idt{};
   };
   std::vector<totalt> totals;
   /// The counted assignments have the index of their total in their
@@ -5922,6 +5926,37 @@ constant_step(const exprt &lhs, const exprt &rhs)
   return {};
 }
 
+/// The constant k > 0 and the field n of \p rhs == (lhs + k) % p->n, where
+/// \p lhs is a field p->x of the same object, if it is one: the update of
+/// a ring buffer's index.
+static std::optional<std::pair<mp_integer, irep_idt>>
+modular_step(const exprt &lhs, const exprt &rhs)
+{
+  auto strip = [](const exprt &e) -> const exprt &
+  {
+    const exprt *p = &e;
+    while(p->id() == ID_typecast)
+      p = &to_typecast_expr(*p).op();
+    return *p;
+  };
+  const exprt &value = strip(rhs);
+  if(
+    lhs.id() != ID_member || value.id() != ID_mod ||
+    value.operands().size() != 2)
+  {
+    return {};
+  }
+  const auto k = constant_step(lhs, strip(value.operands()[0]));
+  const exprt &n = strip(value.operands()[1]);
+  if(
+    !k.has_value() || *k <= 0 || n.id() != ID_member ||
+    to_member_expr(n).struct_op() != to_member_expr(lhs).struct_op())
+  {
+    return {};
+  }
+  return {{*k, to_member_expr(n).get_component_name()}};
+}
+
 /// The location y and the constant d of \p rhs == y + d (or y - d, or y),
 /// if it is one (without casts).
 static std::optional<std::pair<exprt, mp_integer>> offset_of(const exprt &rhs)
@@ -6680,6 +6715,8 @@ void thread_modulart::add_heap_ghost_counts()
     irep_idt mutex;
     irep_idt function;
     bool unlocked;
+    /// (see totalt::modulus)
+    irep_idt modulus;
   };
   std::vector<sitet> sites;
   for(auto &f : functions)
@@ -6717,19 +6754,45 @@ void thread_modulart::add_heap_ghost_counts()
       {
         continue;
       }
-      const auto step = constant_step(lhs, instruction.assign_rhs());
+      auto step = constant_step(lhs, instruction.assign_rhs());
+      irep_idt modulus;
+      if(!step.has_value())
+      {
+        const auto modular = modular_step(lhs, instruction.assign_rhs());
+        if(modular.has_value())
+        {
+          step = modular->first;
+          modulus = modular->second;
+        }
+      }
       if(!step.has_value() || *step == 0)
         continue;
       sites.push_back(
-        {&instruction, tag, field, *step, *mutex, f.first, unlocked});
+        {&instruction, tag, field, *step, *mutex, f.first, unlocked, modulus});
     }
   }
-  std::map<std::tuple<irep_idt, irep_idt, mp_integer, bool>, std::size_t>
-    total_of;
+  // (the advances of a ring buffer's index count only with another index
+  // that wraps around the same size: the ring's relation relates them)
+  std::map<std::tuple<irep_idt, irep_idt, irep_idt>, std::set<irep_idt>>
+    wrapping_fields;
   for(const auto &site : sites)
   {
-    auto found =
-      total_of.find({site.tag, site.field, site.step, site.unlocked});
+    if(!site.modulus.empty())
+      wrapping_fields[{site.tag, site.mutex, site.modulus}].insert(site.field);
+  }
+  std::
+    map<std::tuple<irep_idt, irep_idt, mp_integer, bool, irep_idt>, std::size_t>
+      total_of;
+  for(const auto &site : sites)
+  {
+    if(
+      !site.modulus.empty() &&
+      wrapping_fields.at({site.tag, site.mutex, site.modulus}).size() < 2)
+    {
+      continue;
+    }
+    auto found = total_of.find(
+      {site.tag, site.field, site.step, site.unlocked, site.modulus});
     if(found == total_of.end())
     {
       if(totals.size() >= max_totals)
@@ -6750,14 +6813,17 @@ void thread_modulart::add_heap_ghost_counts()
         goto_model.symbol_table.add(symbol);
         tracked.emplace(site.tag, symbol.symbol_expr());
       }
+      const std::string prefix = id2string(ns.lookup(site.tag).base_name) + ".";
       const std::string name =
-        id2string(ns.lookup(site.tag).base_name) + "." + id2string(site.field) +
-        (site.step > 0 ? " += " : " -= ") +
-        integer2string(site.step > 0 ? site.step : -site.step);
+        prefix + id2string(site.field) + (site.step > 0 ? " += " : " -= ") +
+        integer2string(site.step > 0 ? site.step : -site.step) +
+        (site.modulus.empty() ? ""
+                              : " around " + prefix + id2string(site.modulus));
       found =
         total_of
           .emplace(
-            std::make_tuple(site.tag, site.field, site.step, site.unlocked),
+            std::make_tuple(
+              site.tag, site.field, site.step, site.unlocked, site.modulus),
             new_total(
               name + (site.unlocked ? " by main" : ""),
               site.field,
@@ -6766,6 +6832,7 @@ void thread_modulart::add_heap_ghost_counts()
               site.tag))
           .first;
       totals[found->second].unlocked = site.unlocked;
+      totals[found->second].modulus = site.modulus;
     }
     totalt &t = totals[found->second];
     t.main_only = t.main_only && main_only(site.function);
@@ -6775,17 +6842,24 @@ void thread_modulart::add_heap_ghost_counts()
       total_site_mark, std::to_string(found->second));
   }
   // the lock invariants' candidates: of the tracked object, x == 0 + k1*A1
-  // + ... (in unsigned arithmetic of x's width: modulo, as the updates)
+  // + ... (in unsigned arithmetic of x's width: modulo, as the updates;
+  // not of the fields that wrap around a size)
   std::map<std::tuple<irep_idt, irep_idt, irep_idt>, std::vector<std::size_t>>
     of_field;
+  std::set<std::tuple<irep_idt, irep_idt, irep_idt>> wrapping;
   for(std::size_t i = 0; i < totals.size(); ++i)
   {
     if(!totals[i].tag.empty())
     {
-      of_field[{totals[i].tag, totals[i].mutex, totals[i].location}].push_back(
-        i);
+      const auto key =
+        std::make_tuple(totals[i].tag, totals[i].mutex, totals[i].location);
+      of_field[key].push_back(i);
+      if(!totals[i].modulus.empty())
+        wrapping.insert(key);
     }
   }
+  for(const auto &key : wrapping)
+    of_field.erase(key);
   for(const auto &entry : of_field)
   {
     const auto &[tag, mutex, field] = entry.first;
@@ -6983,6 +7057,66 @@ void thread_modulart::add_heap_ghost_counts()
                 {notequal_exprt{self, object},
                  notequal_exprt{field, from_integer(c, field.type())},
                  equal_exprt{t.total, from_integer(0, t.total.type())}});
+            });
+        }
+      }
+    }
+    // of a ring buffer, the indices t and h that wrap around the same size
+    // n, with the totals T and H of their advances by 1: "t == h + (T - H)
+    // around n" (t == h + d or t + n == h + d, with d = T - H), and "0 <= T
+    // - H < n" (or <= n, as some rings fill all n elements). With both,
+    // h == t means T == H, and h != t means T > H (as when a flag says that
+    // the ring is not empty).
+    for(const auto a : of_mutex)
+    {
+      for(const auto b : of_mutex)
+      {
+        const totalt &ta = totals[a];
+        const totalt &tb = totals[b];
+        if(
+          ta.modulus.empty() || ta.modulus != tb.modulus ||
+          ta.location == tb.location || ta.step != 1 || tb.step != 1 ||
+          ta.unlocked || tb.unlocked)
+        {
+          continue;
+        }
+        const std::string d = "total(" + ta.name + ") - total(" + tb.name + ")";
+        const typet &wide = ta.total.type();
+        auto field = [&](const exprt &self, const irep_idt &name)
+        { return typecast_exprt::conditional_cast(member(self, name), wide); };
+        heap.add_candidate(
+          tag,
+          mutex,
+          prefix + id2string(ta.location) + " == " + prefix +
+            id2string(tb.location) + " + (" + d + ") around " + prefix +
+            id2string(ta.modulus),
+          [&](const exprt &self)
+          {
+            const exprt end = plus_exprt{
+              field(self, tb.location), minus_exprt{ta.total, tb.total}};
+            const exprt t = field(self, ta.location);
+            return disjunction(
+              {notequal_exprt{self, object},
+               equal_exprt{t, end},
+               equal_exprt{plus_exprt{t, field(self, ta.modulus)}, end}});
+          });
+        for(const irep_idt &relation : {ID_lt, ID_le})
+        {
+          heap.add_candidate(
+            tag,
+            mutex,
+            "0 <= " + d + (relation == ID_lt ? " < " : " <= ") + prefix +
+              id2string(ta.modulus),
+            [&](const exprt &self)
+            {
+              const minus_exprt difference{ta.total, tb.total};
+              return or_exprt{
+                notequal_exprt{self, object},
+                and_exprt{
+                  binary_relation_exprt{
+                    difference, ID_ge, from_integer(0, wide)},
+                  binary_relation_exprt{
+                    difference, relation, field(self, ta.modulus)}}};
             });
         }
       }
@@ -7370,12 +7504,19 @@ void thread_modulart::instrument_ghost_counts(
     it->source_location_nonconst().remove(total_site_mark);
     const std::size_t i = std::stoul(id2string(mark));
     // (not a copy of its location)
-    if(
-      !it->is_assign() ||
-      constant_step(it->assign_lhs(), it->assign_rhs()) != totals.at(i).step)
+    const auto step = [&]() -> std::optional<mp_integer>
     {
+      if(!totals.at(i).modulus.empty())
+      {
+        const auto modular = modular_step(it->assign_lhs(), it->assign_rhs());
+        if(!modular.has_value() || modular->second != totals.at(i).modulus)
+          return {};
+        return modular->first;
+      }
+      return constant_step(it->assign_lhs(), it->assign_rhs());
+    };
+    if(!it->is_assign() || step() != totals.at(i).step)
       continue;
-    }
     const source_locationt location = ghost_location(it->source_location());
     goto_programt before, after;
     update_total(i, true, function_id, location, before, after);

@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2 --no-unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line \d+ assertion done <= 1: SUCCESS$
+^\[main\.assertion\.2\] line \d+ assertion done == 0: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The head and the tail of the ring wrap around its size, and their totals
+count their advances: tail == head + (total(tail) - total(head)) around
+size, and 0 <= total(tail) - total(head) < size. The flag says that the
+ring is empty if head == tail, so a worker takes a job only when
+total(head) < total(tail), and main adds one job: done <= 1. Before, the
+advances of a ring's indices had no totals, and done <= 1 failed, as the
+worker's loop may run again.
