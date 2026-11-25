@@ -2002,8 +2002,18 @@ so this needs the Go front-end to emit the same hooks).
        total(started -= 1) != 0, count == 0", with "while shutdown is 1
        (the immediate shutdown of threadpool_create's failure), total(
        count += 1) == 0"): the jobs added were all taken. What fails:
-       the real bug and `started - 1`. zstd's harness asserted nothing:
-       zstd's debug.h makes assert nothing (DEBUGLEVEL 0); with
+       the real bug and `started - 1`. Done since (`84f945714c`):
+       main's updates of a field with a phase have a total of their own
+       (never exact where a thread holds the mutex), related to the
+       field while the phase's flag is not 0 ("while shutdown != 0,
+       started == 0 + main's increments - the threads' decrements"), and
+       the havoc of a total's view keeps the bounds that Houdini keeps
+       (else main's count was any value in a worker's view, and the
+       relation, modulo 32 bits, bounded nothing). A worker decrements
+       started once, so `started - 1` no longer overflows: threadpool's
+       only failure is its real bug (481 s, 2.4 GB). zstd's harness
+       asserted nothing: zstd's debug.h makes assert nothing
+       (DEBUGLEVEL 0); with
        `__CPROVER_assert` (harness zp2) and `--unwindset main.0:4` (as
        threadpool's, to reach POOL_joinJobs), "the jobs all ran" and
        done's overflow fail with and without the ghost counts: they need
