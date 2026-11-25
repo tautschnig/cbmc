@@ -1,0 +1,20 @@
+CORE
+main.c
+--thread-modular-infer --signed-overflow-check --unwind 3 --no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^\[worker\.candidate\.\d+\] line 19 candidate invariant: own\(start worker\) >= own\(pool\.started -= 1\): SUCCESS$
+^\[worker\.candidate\.\d+\] line 20 candidate invariant: while pool\.shutdown != 0, pool\.started == 0 \+ 1\*pool\.started \+= 1 by main \+ -1\*pool\.started -= 1: SUCCESS$
+^\[worker\.overflow\.\d+\] line 19 arithmetic overflow on signed - in pool->started - 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The ghost counts of a field with a phase (thread-modular-phase1's started,
+as threadpool's): main's updates, without the mutex before the flag is
+set, have a total of their own, which the lock invariant relates to the
+field while the flag is not 0 (when main no longer updates it). A thread
+counts itself down at most once, so the threads' decrements are fewer
+than the threads started, of which main starts at most 2: started - 1
+does not overflow. (The views of the totals that the havocs give keep the
+totals' bounds: main's count is at most 2 in the worker's view too.)

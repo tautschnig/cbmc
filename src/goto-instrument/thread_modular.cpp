@@ -23,6 +23,7 @@ Author: Kiro
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
 #include <util/prefix.h>
+#include <util/replace_expr.h>
 #include <util/replace_symbol.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
@@ -263,6 +264,10 @@ private:
     irep_idt tag = irep_idt{};
     /// The roots (main, start routines) that run its sites.
     std::set<irep_idt> runners = {};
+    /// Whether its sites may run without the mutex (main's updates of a
+    /// field with a phase, before the phase's flag is set): its view is
+    /// not exact where the thread holds the mutex.
+    bool unlocked = false;
   };
   std::vector<totalt> totals;
   /// The counted assignments have the index of their total in their
@@ -335,6 +340,13 @@ private:
     const irep_idt &mutex,
     const source_locationt &location,
     goto_programt &dest);
+  /// The bounds "total(i) <= c" of total \p t, over its view: any value
+  /// that it had keeps them (after its havoc, which gives the view a value
+  /// that the total had).
+  void assume_total_bounds(
+    const totalt &t,
+    const source_locationt &location,
+    goto_programt &dest) const;
   /// The views of the totals of the pool objects' mutex at \p mutex (the
   /// argument of an acquisition, as void *) get arbitrary values, if it is
   /// the tracked object's.
@@ -6358,6 +6370,7 @@ void thread_modulart::add_heap_ghost_counts()
     mp_integer step;
     irep_idt mutex;
     irep_idt function;
+    bool unlocked;
   };
   std::vector<sitet> sites;
   for(auto &f : functions)
@@ -6383,25 +6396,31 @@ void thread_modulart::add_heap_ghost_counts()
           .get_identifier();
       const irep_idt &field = to_member_expr(lhs).get_component_name();
       // (of a field with a phase, which main writes without the mutex
-      // before the phase's flag is set: the threads' updates, under the
-      // mutex, only)
+      // before the phase's flag is set: main's updates, which have totals
+      // of their own, and the threads', under the mutex; not those of
+      // functions that both run)
       const auto mutex = heap.protecting_mutex(tag, field, true);
-      if(
-        !mutex.has_value() || (heap.has_phase(tag, field) &&
-                               ghost_runners.at(f.first).count("main") != 0))
+      if(!mutex.has_value())
+        continue;
+      const bool phase = heap.has_phase(tag, field);
+      const bool unlocked = phase && main_only(f.first);
+      if(phase && !unlocked && ghost_runners.at(f.first).count("main") != 0)
       {
         continue;
       }
       const auto step = constant_step(lhs, instruction.assign_rhs());
       if(!step.has_value() || *step == 0)
         continue;
-      sites.push_back({&instruction, tag, field, *step, *mutex, f.first});
+      sites.push_back(
+        {&instruction, tag, field, *step, *mutex, f.first, unlocked});
     }
   }
-  std::map<std::tuple<irep_idt, irep_idt, mp_integer>, std::size_t> total_of;
+  std::map<std::tuple<irep_idt, irep_idt, mp_integer, bool>, std::size_t>
+    total_of;
   for(const auto &site : sites)
   {
-    auto found = total_of.find({site.tag, site.field, site.step});
+    auto found =
+      total_of.find({site.tag, site.field, site.step, site.unlocked});
     if(found == total_of.end())
     {
       if(totals.size() >= max_totals)
@@ -6426,11 +6445,18 @@ void thread_modulart::add_heap_ghost_counts()
         id2string(ns.lookup(site.tag).base_name) + "." + id2string(site.field) +
         (site.step > 0 ? " += " : " -= ") +
         integer2string(site.step > 0 ? site.step : -site.step);
-      found = total_of
-                .emplace(
-                  std::make_tuple(site.tag, site.field, site.step),
-                  new_total(name, site.field, site.step, site.mutex, site.tag))
-                .first;
+      found =
+        total_of
+          .emplace(
+            std::make_tuple(site.tag, site.field, site.step, site.unlocked),
+            new_total(
+              name + (site.unlocked ? " by main" : ""),
+              site.field,
+              site.step,
+              site.mutex,
+              site.tag))
+          .first;
+      totals[found->second].unlocked = site.unlocked;
     }
     totalt &t = totals[found->second];
     t.main_only = t.main_only && main_only(site.function);
@@ -6445,10 +6471,7 @@ void thread_modulart::add_heap_ghost_counts()
     of_field;
   for(std::size_t i = 0; i < totals.size(); ++i)
   {
-    // (not of a field with a phase: main's updates have no total)
-    if(
-      !totals[i].tag.empty() &&
-      !heap.has_phase(totals[i].tag, totals[i].location))
+    if(!totals[i].tag.empty())
     {
       of_field[{totals[i].tag, totals[i].mutex, totals[i].location}].push_back(
         i);
@@ -6457,8 +6480,13 @@ void thread_modulart::add_heap_ghost_counts()
   for(const auto &entry : of_field)
   {
     const auto &[tag, mutex, field] = entry.first;
-    std::string text =
-      id2string(ns.lookup(tag).base_name) + "." + id2string(field) + " == 0";
+    const std::string prefix = id2string(ns.lookup(tag).base_name) + ".";
+    // (of a field with a phase: while its flag is not 0, after which main
+    // no longer updates it)
+    const irep_idt flag = heap.phase_flag(tag, field);
+    std::string text = prefix + id2string(field) + " == 0";
+    if(!flag.empty())
+      text = "while " + prefix + id2string(flag) + " != 0, " + text;
     for(const auto i : entry.second)
       text += " + " + integer2string(totals[i].step) + "*" + totals[i].name;
     const symbol_exprt object = tracked.at(tag);
@@ -6467,7 +6495,7 @@ void thread_modulart::add_heap_ghost_counts()
       tag,
       mutex,
       text,
-      [this, tag = tag, field = field, object, terms](const exprt &self)
+      [this, tag = tag, field = field, flag, object, terms](const exprt &self)
       {
         const struct_typet &type = ns.follow_tag(struct_tag_typet{tag});
         const member_exprt x{
@@ -6484,9 +6512,16 @@ void thread_modulart::add_heap_ghost_counts()
           sum = t.step < 0 ? exprt{minus_exprt{sum, product}}
                            : exprt{plus_exprt{sum, product}};
         }
-        return or_exprt{
+        exprt::operandst disjuncts{
           notequal_exprt{self, object},
           equal_exprt{typecast_exprt{x, modulo}, sum}};
+        if(!flag.empty())
+        {
+          const member_exprt f{
+            dereference_exprt{self}, flag, type.get_component(flag).type()};
+          disjuncts.push_back(equal_exprt{f, from_integer(0, f.type())});
+        }
+        return disjunction(disjuncts);
       });
   }
   // conditional candidates of the tracked object's mutexes: "once total(g)
@@ -6624,6 +6659,9 @@ void thread_modulart::add_heap_ghost_counts()
         for(const auto i : of_mutex)
         {
           const totalt &t = totals[i];
+          // (not of main's updates without the mutex)
+          if(t.unlocked)
+            continue;
           heap.add_candidate(
             tag,
             mutex,
@@ -6805,7 +6843,30 @@ void thread_modulart::havoc_totals(
       location));
     dest.add(goto_programt::make_assignment(
       t.total, side_effect_expr_nondett{t.total.type(), location}, location));
+    // (a total is never below the thread's contribution)
+    dest.add(goto_programt::make_assumption(
+      binary_relation_exprt{t.total, ID_ge, t.own}, location));
+    assume_total_bounds(t, location, dest);
     skip->complete_goto(dest.add(goto_programt::make_skip(location)));
+  }
+}
+
+void thread_modulart::assume_total_bounds(
+  const totalt &t,
+  const source_locationt &location,
+  goto_programt &dest) const
+{
+  for(const auto &c : global_invariants)
+  {
+    if(c.mentions.size() != 1)
+      continue;
+    const totalt &bounded = totals[*c.mentions.begin()];
+    if(bounded.total != t.total)
+      continue;
+    exprt condition = c.condition;
+    replace_expr(t.snapshot, t.total, condition);
+    dest.add(goto_programt::make_assumption(
+      or_exprt{not_exprt{c.on}, condition}, location));
   }
 }
 
@@ -6825,6 +6886,10 @@ void thread_modulart::havoc_heap_totals(
       goto_programt::make_incomplete_goto(disjunction(kept), location));
     dest.add(goto_programt::make_assignment(
       t.total, side_effect_expr_nondett{t.total.type(), location}, location));
+    // (a total is never below the thread's contribution)
+    dest.add(goto_programt::make_assumption(
+      binary_relation_exprt{t.total, ID_ge, t.own}, location));
+    assume_total_bounds(t, location, dest);
     skip->complete_goto(dest.add(goto_programt::make_skip(location)));
   }
 }
@@ -6859,7 +6924,7 @@ void thread_modulart::snapshot_facts(
     if(t.main_only)
       exact.push_back(typecast_exprt{main_flag(), bool_typet{}});
     std::optional<symbol_exprt> kept;
-    if(!t.mutex.empty())
+    if(!t.mutex.empty() && !t.unlocked)
     {
       const symbolt &k = get_fresh_aux_symbol(
         c_bool_type(),

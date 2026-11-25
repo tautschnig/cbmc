@@ -4161,6 +4161,16 @@ bool heap_protectiont::has_phase(const irep_idt &tag, const irep_idt &field)
   return type != types.end() && type->second.phases.count(field) != 0;
 }
 
+irep_idt
+heap_protectiont::phase_flag(const irep_idt &tag, const irep_idt &field) const
+{
+  const auto type = types.find(tag);
+  if(type == types.end())
+    return {};
+  const auto phase = type->second.phases.find(field);
+  return phase == type->second.phases.end() ? irep_idt{} : phase->second;
+}
+
 void heap_protectiont::add_candidate(
   const irep_idt &tag,
   const irep_idt &mutex,

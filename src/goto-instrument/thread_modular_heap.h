@@ -151,6 +151,9 @@ public:
     bool phases = false) const;
   /// Whether \p field of \p tag has a phase (see find_phases).
   bool has_phase(const irep_idt &tag, const irep_idt &field) const;
+  /// The flag of the phase of \p field of \p tag (see find_phases), or
+  /// empty.
+  irep_idt phase_flag(const irep_idt &tag, const irep_idt &field) const;
   /// The fields of \p tag that \p mutex protects.
   std::vector<irep_idt>
   fields_of(const irep_idt &tag, const irep_idt &mutex) const

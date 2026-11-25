@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --signed-overflow-check --unwind 3 --no-unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[worker\.candidate\.\d+\] line 21 candidate invariant \(dropped, not an invariant\): own\(start worker\) >= own\(pool\.started -= 1\): SUCCESS$
+^\[worker\.overflow\.\d+\] line 21 arithmetic overflow on signed - in pool->started - 1: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+thread-modular-ghost-counts8's pool, whose threads count themselves down
+again and again: no thread invariant bounds the decrements, and started
+- 1 may overflow.
