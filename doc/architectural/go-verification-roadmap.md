@@ -1693,6 +1693,21 @@ so this needs the Go front-end to emit the same hooks).
    `--unwind 6`: the harness's fixed bound), and timeouts
    (`queue_ok_longer`, `reorder_2`/`_5`, `43_NetBSD_sysmon_power_sliced`,
    `28_buggy_simple_loop1_vf`).
+   Since: mutexes that global pointers point to (`b527c9165d`, for
+   `twostage_3`), whose lock invariants the first pthread_create
+   declares; DFCC passed the write set of a function with a variable
+   number of arguments (sscanf) as one of the variable ones, so that its
+   writes failed their checks (`8e5d75e059`); and Houdini's MiniSat
+   simplifies on the first solve only (`ce385480e0`; on 49 tasks and
+   properties 2,745 s before, 1,562 s, the same results, where
+   --no-sat-preprocessor timed out on the queue tasks). Then (`e16e`): 37
+   unreach-call, 42 no-overflow and 30 memory safety proofs, 0 wrong, 31
+   bugs found, 4 timeouts, in 2,486 s. `twostage_3`'s no-overflow is
+   proved; its memory safety (and `reorder_2`/`_5`'s) fails on CBMC's
+   models, not on the threads: argv's strings are arbitrary pointers, and
+   --memory-leak-check reports memory that a global still points to at
+   the end. `28_buggy_simple_loop1_vf`'s overflow of `i + 1` looks real
+   (with x > INT_MAX), though SV-COMP expects none.
 6. Real C code with threads: the evaluation that reorders what is left.
 
    Done (2026-11): three thread pools, each with a harness of its own
