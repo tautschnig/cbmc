@@ -1,0 +1,10 @@
+CORE gcc-only
+const_object.c
+-std=c2x
+^.*: 't' is constant$
+^EXIT=(1|64)$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+GCC: "assignment of read-only variable 't'"; t has type const int.

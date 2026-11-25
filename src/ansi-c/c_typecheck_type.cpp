@@ -1631,6 +1631,13 @@ void c_typecheck_baset::typecheck_typeof_type(typet &type)
   c_qualifierst c_qualifiers;
   c_qualifiers.read(type);
 
+  // C23 6.7.3.6p4 and p5: typeof yields the type of its operand and preserves
+  // all qualifiers, as GCC's __typeof__ does. Only lvalues have qualified
+  // types: the value of an expression that is not an lvalue, such as a cast or
+  // a function call, has the unqualified type (C23 6.3.2.1p2, 6.5.5p6, and
+  // 6.7.7.4 for the return type).
+  bool keep_operand_qualifiers = type.id() == ID_typeof;
+
   const auto &as_expr = (const exprt &)type;
 
   if(!as_expr.has_operands())
@@ -1651,8 +1658,21 @@ void c_typecheck_baset::typecheck_typeof_type(typet &type)
       expr = to_address_of_expr(expr).object();
     }
 
+    // The type checker also marks conditional and comma expressions, and
+    // casts to pointer types, as lvalues when their operands are (old GCC
+    // extensions); in C, they are not.
+    if(
+      !expr.get_bool(ID_C_lvalue) || expr.id() == ID_if ||
+      expr.id() == ID_comma || expr.id() == ID_typecast)
+    {
+      keep_operand_qualifiers = false;
+    }
+
     type.swap(expr.type());
   }
+
+  if(keep_operand_qualifiers)
+    c_qualifiers += c_qualifierst{type};
 
   type.add_source_location()=source_location;
   c_qualifiers.write(type);
