@@ -348,6 +348,8 @@ private:
   const namespacet &ns;
   std::vector<irep_idt> functions;
   std::map<irep_idt, write_summaryt> summaries;
+  /// The function that analyze looks at.
+  irep_idt analyzed;
   std::unordered_map<typet, bool, irep_hash> pointer_types;
 
   // State of the function being analyzed.
@@ -377,6 +379,7 @@ private:
   write_summaryt analyze(const irep_idt &id)
   {
     const goto_functiont &function = goto_functions.function_map.at(id);
+    analyzed = id;
     variables.clear();
     parameter_index.clear();
     current = write_summaryt();
@@ -407,9 +410,13 @@ private:
     {
       const codet &code = instruction.get_other();
       const irep_idt &statement = code.get_statement();
+      // (not the havocs of the runtime of --thread-modular, of what a read
+      // without the mutex sees: other threads' writes, which each access of
+      // the thread checks or havocs again)
       if(
-        statement == ID_array_set || statement == ID_array_copy ||
-        statement == ID_array_replace || statement == ID_havoc_object)
+        (statement == ID_array_set || statement == ID_array_copy ||
+         statement == ID_array_replace || statement == ID_havoc_object) &&
+        !analyzed.starts_with(CPROVER_PREFIX "thread_modular_"))
       {
         originst content;
         content.unknown = true;
@@ -617,8 +624,12 @@ public:
     std::vector<irep_idt> roots;
     for(const auto &entry : goto_functions.function_map)
     {
+      // (and the functions of CPROVER's runtimes, such as that of
+      // --thread-modular, whose checks at each access and tables of lock
+      // invariants made the inlined copy of a thread's function too large)
       if(
-        dfcc_is_cprover_function_symbol(entry.first) &&
+        (dfcc_is_cprover_function_symbol(entry.first) ||
+         entry.first.starts_with(CPROVER_PREFIX)) &&
         entry.second.body_available())
       {
         roots.push_back(entry.first);
