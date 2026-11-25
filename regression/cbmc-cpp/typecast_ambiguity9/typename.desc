@@ -1,0 +1,13 @@
+CORE
+main.cpp
+--show-parse-tree -DTYPENAME
+^EXIT=0$
+^SIGNAL=0$
+explicit-typecast
+^\s+0: unary-$
+--
+^warning: ignoring
+^\s+\d+: -$
+cpp_cast_ambiguity
+--
+`(typename T::type) - y' is a cast of -y.
