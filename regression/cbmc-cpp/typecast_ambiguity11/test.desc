@@ -1,0 +1,14 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+`(data[i])' and `(twice(x))' are also type-ids, of an array and a function
+type, if data and twice denote types; casts to such types are ill-formed, so
+they are expressions. g++ and clang++ compile the program, and all assertions
+hold.

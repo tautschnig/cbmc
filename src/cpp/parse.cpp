@@ -6492,6 +6492,33 @@ bool Parser::rCastExpr(exprt &exp)
   {
     bool is_ambiguous = false;
 
+    // Casts to function types are ill-formed, and so are casts to array types
+    // up to C++17 (C++17 [expr.cast]/4), (T[]){...} being a compound
+    // literal, a GCC extension. So `(N[i]) - y' and `(N(x)) - y' are read as
+    // expressions if N may be a variable or function; the type checker
+    // rejects them if N denotes a type.
+    if(
+      (tname.id() == ID_array || tname.id() == ID_function_type) &&
+      lex.LookAhead(0) != '{')
+    {
+      const typet *specifier = &tname;
+      while((specifier->id() == ID_array ||
+             specifier->id() == ID_function_type ||
+             specifier->id() == ID_pointer) &&
+            specifier->has_subtype())
+      {
+        specifier = &to_type_with_subtype(*specifier).subtype();
+      }
+
+      if(
+        specifier->id() == ID_cpp_name && !has_typename &&
+        name_kind(to_cpp_name(*specifier)) == name_kindt::UNKNOWN)
+      {
+        lex.Restore(pos);
+        return rUnaryExpr(exp);
+      }
+    }
+
     if(tname.id() == ID_cpp_name && !has_typename)
     {
       const name_kindt kind = name_kind(to_cpp_name(tname));
