@@ -1,0 +1,12 @@
+CORE
+main.c
+
+^EXIT=10$
+^SIGNAL=0$
+^\[main.assertion.1\] line 9 fails when malloc succeeded: FAILURE$
+--
+^warning: ignoring
+--
+y must not be propagated as (p != NULL ? 1 : 0): when read after p = NULL,
+simplification would evaluate p != NULL with the value set of the new p,
+giving 0.

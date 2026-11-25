@@ -297,6 +297,14 @@ public:
   write_is_shared_resultt
   write_is_shared(const ssa_exprt &expr, const namespacet &ns) const;
 
+  /// Whether the pointers (L2-renamed symbols of pointer type) in \p value,
+  /// a value from the propagation map, are of their latest generation. A
+  /// value merged from constants, such as `p#2 != NULL ? 1 : 0`, may be
+  /// read after `p = NULL`: value-set based simplification, which
+  /// interprets a pointer by the value set that it has now, would then
+  /// wrongly simplify the value to 0.
+  bool pointers_are_current(const exprt &value) const;
+
   std::stack<bool> record_events;
 
   const incremental_dirtyt *dirty = nullptr;

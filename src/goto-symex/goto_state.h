@@ -67,7 +67,11 @@ public:
   //
   // "constants" can include symbols, but only in the context of an address-of
   // op (i.e. &x can be propagated), and an address-taken thing should only be
-  // L1.
+  // L1. Values merged from constants (`c ? c1 : c2`, see
+  // goto_symex_can_forward_propagatet) are an exception: their conditions
+  // are L2 expressions, whose symbols may no longer be of their latest
+  // generation when the value is read (see
+  // goto_symex_statet::pointers_are_current and apply_condition).
   sharing_mapt<irep_idt, exprt> propagation;
 
   void output_propagation_map(std::ostream &);

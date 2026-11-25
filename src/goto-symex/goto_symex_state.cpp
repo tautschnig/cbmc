@@ -30,6 +30,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "simplify_expr_with_value_set.h"
 #include "symex_target_equation.h"
 
+#include <algorithm>
 #include <unordered_set>
 
 goto_symex_statet::goto_symex_statet(
@@ -238,7 +239,7 @@ goto_symex_statet::rename(exprt expr, const namespacet &ns)
         // L1 identifiers are used for propagation!
         auto p_it = propagation.find(ssa.identifier());
 
-        if(p_it.has_value())
+        if(p_it.has_value() && pointers_are_current(*p_it))
         {
           return renamedt<exprt, level>(*p_it); // already L2
         }
@@ -557,6 +558,27 @@ exprt goto_symex_statet::l2_rename_rvalues(exprt lvalue, const namespacet &ns)
 template renamedt<exprt, L1>
 goto_symex_statet::rename<L1>(exprt expr, const namespacet &ns);
 
+bool goto_symex_statet::pointers_are_current(const exprt &value) const
+{
+  if(value.is_constant())
+    return true;
+
+  return std::none_of(
+    value.depth_cbegin(),
+    value.depth_cend(),
+    [this](const exprt &e)
+    {
+      if(!is_ssa_expr(e) || e.type().id() != ID_pointer)
+        return false;
+      const ssa_exprt &ssa = to_ssa_expr(e);
+      if(ssa.get_level_2().empty())
+        return false;
+      const unsigned latest =
+        level2.latest_index(remove_level_2(ssa).identifier());
+      return id2string(ssa.get_level_2()) != std::to_string(latest);
+    });
+}
+
 /// thread encoding
 bool goto_symex_statet::l2_thread_read_encoding(
   ssa_exprt &expr,
@@ -635,7 +657,9 @@ bool goto_symex_statet::l2_thread_read_encoding(
     if(!write_guard.is_false())
     {
       auto p_it = propagation.find(ssa_l1.identifier());
-      written = p_it.has_value() ? *p_it : set_indices<L2>(ssa_l1, ns).get();
+      written = p_it.has_value() && pointers_are_current(*p_it)
+                  ? *p_it
+                  : set_indices<L2>(ssa_l1, ns).get();
     }
 
     // All reads within the atomic section that do not follow a write in it
