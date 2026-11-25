@@ -5708,90 +5708,6 @@ bool Parser::rPmExpr(exprt &exp)
   return true;
 }
 
-/// \return The precedence of the binary operator that \p token denotes, from 2
-///   (`||') to 12 (`.*', `->*'), or 0 if \p token cannot be a binary operator
-///   at the level of the cast expressions (N5008 [expr.mptr.oper] to
-///   [expr.log.or]).
-static int binary_operator_precedence(int token)
-{
-  switch(token)
-  {
-  case TOK_DOTPM:
-  case TOK_ARROWPM:
-    return 12;
-  case '*':
-  case '/':
-  case '%':
-    return 11;
-  case '+':
-  case '-':
-    return 10;
-  case TOK_SHIFTLEFT:
-  case TOK_SHIFTRIGHT:
-    return 9;
-  case '<':
-  case '>':
-  case TOK_LE:
-  case TOK_GE:
-    return 8;
-  case TOK_EQ:
-  case TOK_NE:
-    return 7;
-  case '&':
-    return 6;
-  case '^':
-    return 5;
-  case '|':
-    return 4;
-  case TOK_ANDAND:
-    return 3;
-  case TOK_OROR:
-    return 2;
-  default:
-    return 0;
-  }
-}
-
-/// \return True if \p token certainly ends an operand of a binary operator.
-static bool ends_operand(int token)
-{
-  return is_identifier(token) || token == TOK_INTEGER ||
-         token == TOK_FLOATING || token == TOK_CHARACTER ||
-         token == TOK_STRING || token == ']' || token == TOK_THIS ||
-         token == TOK_TRUE || token == TOK_FALSE || token == TOK_NULLPTR;
-}
-
-/// \return True if \p previous_token, which precedes an expression (and
-///   follows \p token_before), may be a prefix operator, the end of a cast,
-///   or a binary operator that binds at least as tightly as a binary operator
-///   of precedence \p precedence that follows this expression.
-static bool
-may_bind_left_operand(int token_before, int previous_token, int precedence)
-{
-  switch(previous_token)
-  {
-  case '+':
-  case '-':
-  case '*':
-  case '&':
-    // a binary operator if it follows an operand, else a prefix operator
-    return !ends_operand(token_before) ||
-           binary_operator_precedence(previous_token) >= precedence;
-  case ')':
-  case '!':
-  case '~':
-  case TOK_INCR:
-  case TOK_DECR:
-  case TOK_SIZEOF:
-  case TOK_ALIGNOF:
-  case TOK_REAL:
-  case TOK_IMAG:
-    return true;
-  default:
-    return binary_operator_precedence(previous_token) >= precedence;
-  }
-}
-
 /*
   cast.expr
   : unary.expr
@@ -5832,40 +5748,12 @@ bool Parser::rCastExpr(exprt &exp)
 #endif
 
     cpp_token_buffert::post pos=lex.Save();
-    const int token_before = lex.LookBehind(2);
-    const int previous_token = lex.LookBehind(1);
     lex.get_token(tk1);
 
     if(rTypeName(tname))
     {
       if(lex.get_token(tk2)==')')
       {
-        // the type checker resolves a name, which may turn out not to be a
-        // type
-        const bool parenthesized_name = tname.id() == ID_cpp_name;
-        const int operand_token = lex.LookAhead(0);
-
-        // the position after the parentheses that begin the operand, for
-        // `(f)(...)'
-        cpp_token_buffert::post end_of_parentheses = 0;
-        if(parenthesized_name && operand_token == '(')
-        {
-          int depth = 0;
-          for(unsigned i = 0;; ++i)
-          {
-            const int t = lex.LookAhead(i);
-            if(t == 0) // end of input
-              break;
-            else if(t == '(')
-              ++depth;
-            else if(t == ')' && --depth == 0)
-            {
-              end_of_parentheses = lex.Save() + i + 1;
-              break;
-            }
-          }
-        }
-
         if(lex.LookAhead(0)=='&' &&
            lex.LookAhead(1)==TOK_INTEGER)
         {
@@ -5881,32 +5769,6 @@ bool Parser::rCastExpr(exprt &exp)
           exp.type().swap(tname);
           exp.add_to_operands(std::move(op));
           set_location(exp, tk1);
-
-          // If the name turns out not to be a type,
-          // cpp_typecheckt::explicit_typecast_ambiguity rewrites `(x) - y'
-          // into a binary expression, which is right only if no operator
-          // binds x or y more tightly. Mark the cases where one may.
-          if(parenthesized_name && operand_token == '(')
-          {
-            // `(f)(...)' is a function call; the parentheses are not part of
-            // a unary operand
-            exp.set("#parenthesized_operand", true);
-            if(lex.Save() != end_of_parentheses)
-              exp.set("#ambiguous_call", true);
-          }
-          else if(
-            parenthesized_name &&
-            (operand_token == '+' || operand_token == '-' ||
-             operand_token == '*' || operand_token == '&'))
-          {
-            const int precedence = binary_operator_precedence(operand_token);
-            if(
-              may_bind_left_operand(token_before, previous_token, precedence) ||
-              binary_operator_precedence(lex.LookAhead(0)) > precedence)
-            {
-              exp.set("#ambiguous_precedence", true);
-            }
-          }
 
           return true;
         }
