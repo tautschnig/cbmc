@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+-std=c2x
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+typeof dropped the qualifiers of its operand: typeof(ci) for a const int ci
+was int.
