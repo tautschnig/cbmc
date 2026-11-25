@@ -1,0 +1,13 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+Names made visible by using-directives and using-declarations may or may not
+denote types; the type checker decides how to read `(N) ...'. g++ and clang++
+compile the program, and all assertions hold.

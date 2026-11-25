@@ -1,0 +1,14 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+Dependent names in class templates: `tbase<T>::x' is not a type, but
+`typename tbase<T>::type' is; members declared later in the class template are
+visible in member function bodies. g++ and clang++ compile the program, and all
+assertions hold.
