@@ -1,0 +1,15 @@
+CORE
+main.c
+--no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line \d+ copied: SUCCESS$
+^\[main\.assertion\.2\] line \d+ last copied: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+--
+memcpy replaces the bytes of b by an array of unsigned char of size bytes,
+an update of arrays of the same element type, which is lowered element by
+element: an index is in the update if it is less than size. That comparison
+was in the (signed) index type of the array, in which a size of 2^63 or more
+is negative, so that no index was in the update.

@@ -1357,10 +1357,6 @@ lower_byte_update_elements(const byte_update_exprt &src, const namespacet &ns)
     "$array_comprehension_index_ue" + std::to_string(++counter), index_type};
   const exprt first =
     typecast_exprt::conditional_cast(index_offset, index_type);
-  const exprt end = simplify_expr(
-    plus_exprt{
-      first, typecast_exprt::conditional_cast(value_type.size(), index_type)},
-    ns);
   // At offset 0, the indices of value are those of the result (see
   // lower_byte_extract_elements).
   const exprt value_index = simplify_expr(
@@ -1368,7 +1364,16 @@ lower_byte_update_elements(const byte_update_exprt &src, const namespacet &ns)
       first.is_zero() ? exprt{index} : exprt{minus_exprt{index, first}},
       value_type.index_type()),
     ns);
-  exprt in_value = binary_relation_exprt{index, ID_lt, end};
+  // The index is in value if it is first or more, and its distance from
+  // first is less than the size of value. Compare that distance in the type
+  // of the size: the index type may be signed, and then a size of 2^63 or
+  // more is negative in it.
+  const exprt distance = simplify_expr(
+    typecast_exprt::conditional_cast(
+      first.is_zero() ? exprt{index} : exprt{minus_exprt{index, first}},
+      value_type.size().type()),
+    ns);
+  exprt in_value = binary_relation_exprt{distance, ID_lt, value_type.size()};
   if(!first.is_zero())
     in_value = and_exprt{binary_relation_exprt{index, ID_ge, first}, in_value};
   return elementwise_array(
