@@ -1,0 +1,16 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+The parser must not treat a name as a variable when a declaration it has not
+recorded hides the variable. Before, the template parameter T remained visible
+after its template, so `(signed char)(T) - y' was verified as
+`(signed char)(T - y)', and the other functions were rejected because the
+parser read the parenthesised type as a variable. g++ and clang++ compile the
+program, and all assertions hold.
