@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2 --no-unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.thread-modular\.\d+\] line 37 write of lock1: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+main changes lock1 while a thread runs, which may hold the mutex lock1
+pointed to: the write fails its check.

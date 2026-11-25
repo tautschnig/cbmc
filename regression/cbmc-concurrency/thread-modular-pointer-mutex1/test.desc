@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2 --no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: \*lock1 protects x$
+^--thread-modular-infer: \*lock2 protects y$
+^\[main\.lock-invariant\.\d+\] line 36 the mutex \*lock1 is none of the other lock invariants' mutexes: SUCCESS$
+^\[thr\.assertion\.1\] line 15 assertion x == 1: SUCCESS$
+^\[thr\.assertion\.2\] line 21 assertion y >= 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Mutexes that global pointers point to, which the threads do not change: the
+pointers' targets are the mutexes of lock invariants, declared at the first
+pthread_create, once the pointers have their values.

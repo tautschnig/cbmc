@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.assertion\.1\] line 15 assertion x == 1: SUCCESS$
+^\[thr\.assertion\.2\] line 21 assertion y >= 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[__CPROVER_lock_invariant\.assigns\.\d+\] .*: FAILURE$
+^warning: ignoring
+--
+As test.desc, with DFCC's loop contracts: the declarations at the
+pthread_create in the loop write the runtime's table of lock invariants,
+which DFCC does not check against the loop's write set.

@@ -447,6 +447,11 @@ private:
   bool atomic_used = false;
 
   std::optional<irep_idt> mutex_of(const exprt &argument) const;
+  std::optional<irep_idt> pointer_mutex(const irep_idt &pointer) const;
+  /// The declarations of the lock invariants of mutexes that global
+  /// pointers point to (see pointer_mutex), which the first pthread_create
+  /// makes, once the pointers have their values.
+  goto_programt pointer_mutex_declarations;
   /// Locks that the program implements itself (SV-COMP's
   /// __VERIFIER_atomic_acquire: atomically, assume(m == 0); m = 1; and
   /// the release: assume(m == 1); m = 0): by function, the operation and
@@ -2033,6 +2038,25 @@ void thread_modulart::fork_threads(
     // protected fields are their lock invariants', and their read-only
     // fields read-only (see heap_protectiont)
     goto_programt prologue;
+    // (the lock invariants of the mutexes that global pointers point to,
+    // at the first pthread_create)
+    if(!pointer_mutex_declarations.instructions.empty())
+    {
+      goto_programt declarations;
+      declarations.copy_from(pointer_mutex_declarations);
+      for(auto &instruction : declarations.instructions)
+      {
+        source_locationt here = location;
+        if(instruction.is_assert())
+        {
+          here.set_property_class(
+            instruction.source_location().get_property_class());
+          here.set_comment(instruction.source_location().get_comment());
+        }
+        instruction.source_location_nonconst() = here;
+      }
+      prologue.destructive_append(declarations);
+    }
     // (the ghost counts' tracked objects: the first that pthread_create
     // publishes before threads run, before its invariants are asserted)
     {
@@ -2559,13 +2583,17 @@ void thread_modulart::check_accesses(
   }
 }
 
-/// The mutex (a global variable) that \p argument (of
-/// pthread_mutex_lock) points to, if it is constant.
+/// The mutex that \p argument (of pthread_mutex_lock) points to, if it is
+/// constant: a global variable (or a field of one), or the object that a
+/// global pointer that the threads do not change points to (its key
+/// "*<pointer>", see pointer_mutex).
 std::optional<irep_idt> thread_modulart::mutex_of(const exprt &argument) const
 {
   const exprt *e = &argument;
   while(e->id() == ID_typecast)
     e = &to_typecast_expr(*e).op();
+  if(e->id() == ID_symbol)
+    return pointer_mutex(to_symbol_expr(*e).identifier());
   if(e->id() != ID_address_of)
     return {};
   const exprt &object = to_address_of_expr(*e).object();
@@ -2583,8 +2611,40 @@ std::optional<irep_idt> thread_modulart::mutex_of(const exprt &argument) const
   return id;
 }
 
+/// The key of the mutex that the global pointer \p pointer points to, if
+/// the threads do not change the pointer (nor does the program through
+/// pointers): "*<pointer>". The creating thread's writes of the pointer
+/// while threads run fail their checks (see check_accesses), so that it
+/// points to the same mutex from the first pthread_create on, where the
+/// mutex's lock invariants are declared (see declare_invariants).
+std::optional<irep_idt>
+thread_modulart::pointer_mutex(const irep_idt &pointer) const
+{
+  const symbolt *symbol = goto_model.symbol_table.lookup(pointer);
+  if(
+    symbol == nullptr || !is_global(pointer) ||
+    symbol->type.id() != ID_pointer || thread_writes.count(pointer) != 0 ||
+    written_through_pointers.count(pointer) != 0)
+  {
+    return {};
+  }
+  return "*" + id2string(pointer);
+}
+
+/// Whether the mutex \p key is one that a global pointer points to (see
+/// pointer_mutex), and, if so, the pointer.
+static std::optional<irep_idt> mutex_pointer(const irep_idt &key)
+{
+  const std::string &k = id2string(key);
+  if(k.empty() || k.front() != '*')
+    return {};
+  return irep_idt{k.substr(1)};
+}
+
 exprt thread_modulart::key_lvalue(const irep_idt &key) const
 {
+  if(const auto pointer = mutex_pointer(key))
+    return dereference_exprt{ns.lookup(*pointer).symbol_expr()};
   const auto [variable, field] = split_key(key);
   const symbol_exprt symbol = ns.lookup(variable).symbol_expr();
   if(field.empty())
@@ -2597,6 +2657,8 @@ std::string thread_modulart::key_name(const irep_idt &key) const
 {
   if(key == atomic_mutex)
     return "the atomic sections";
+  if(const auto pointer = mutex_pointer(key))
+    return "*" + id2string(ns.lookup(*pointer).base_name);
   const auto [variable, field] = split_key(key);
   const std::string name = id2string(ns.lookup(variable).base_name);
   return field.empty() ? name : name + "." + id2string(field);
@@ -4498,8 +4560,14 @@ void thread_modulart::declare_invariants()
      code_typet::parametert{size_type()}},
     location);
   goto_programt declarations;
+  // (of mutexes that global pointers point to: by mutex, made at the first
+  // pthread_create)
+  std::map<irep_idt, goto_programt> pointer_declarations;
   for(const auto &entry : protected_by)
   {
+    goto_programt &dest = mutex_pointer(entry.second).has_value()
+                            ? pointer_declarations[entry.second]
+                            : declarations;
     exprt mutex = key_lvalue(entry.second);
     mutex.add_source_location() = location;
     exprt variable = key_lvalue(entry.first);
@@ -4507,7 +4575,7 @@ void thread_modulart::declare_invariants()
     const auto size = size_of_expr(variable.type(), ns);
     if(!size.has_value())
       continue;
-    declarations.add(goto_programt::make_function_call(
+    dest.add(goto_programt::make_function_call(
       code_function_callt{
         declare,
         {typecast_exprt{address_of_exprt{mutex}, void_pointer},
@@ -4756,7 +4824,7 @@ void thread_modulart::declare_invariants()
     havoc.body.update();
     symbol_exprt havoc_expr{havoc_id, havoc_type};
     havoc_expr.add_source_location() = location;
-    declarations.add(goto_programt::make_function_call(
+    dest.add(goto_programt::make_function_call(
       code_function_callt{
         runtime_function(
           "lock_invariant_havoc",
@@ -4769,6 +4837,49 @@ void thread_modulart::declare_invariants()
       location));
   }
   body.insert_before_swap(body.instructions.begin(), declarations);
+  // (the mutex that a pointer points to: if any, once, and none of the
+  // other lock invariants' mutexes, which the static dispatch of the
+  // acquisitions keeps apart)
+  pointer_mutex_declarations.clear();
+  if(pointer_declarations.empty())
+    return;
+  const auto end =
+    pointer_mutex_declarations.add(goto_programt::make_incomplete_goto(
+      typecast_exprt{started_flag(), bool_typet{}}, location));
+  for(auto &entry : pointer_declarations)
+  {
+    const exprt pointer =
+      typecast_exprt{address_of_exprt{key_lvalue(entry.first)}, void_pointer};
+    const auto skip =
+      pointer_mutex_declarations.add(goto_programt::make_incomplete_goto(
+        equal_exprt{pointer, null_pointer_exprt{to_pointer_type(void_pointer)}},
+        location));
+    exprt::operandst distinct;
+    for(const auto &other : functions)
+    {
+      if(other.first == entry.first)
+        continue;
+      distinct.push_back(notequal_exprt{
+        pointer,
+        typecast_exprt{
+          address_of_exprt{key_lvalue(other.first)}, void_pointer}});
+    }
+    if(!distinct.empty())
+    {
+      source_locationt property = location;
+      property.set_property_class("lock-invariant");
+      property.set_comment(
+        "the mutex " + key_name(entry.first) +
+        " is none of the other lock invariants' mutexes");
+      pointer_mutex_declarations.add(
+        goto_programt::make_assertion(conjunction(distinct), property));
+    }
+    pointer_mutex_declarations.destructive_append(entry.second);
+    skip->complete_goto(
+      pointer_mutex_declarations.add(goto_programt::make_skip(location)));
+  }
+  end->complete_goto(
+    pointer_mutex_declarations.add(goto_programt::make_skip(location)));
 }
 
 /// Before each write of a variable with two-state candidates: the

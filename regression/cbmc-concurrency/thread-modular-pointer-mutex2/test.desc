@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer --unwind 2 --no-unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.lock-invariant\.\d+\] line 37 the mutex \*lock1 is none of the other lock invariants' mutexes: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The two pointers point to the same mutex, which the lock invariants of
+*lock1 and *lock2 would treat as two: their declaration fails.

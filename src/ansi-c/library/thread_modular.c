@@ -61,14 +61,16 @@ __CPROVER_HIDE:;
   __CPROVER_assert(
     __CPROVER_lock_invariant_count < 8, "at most 8 lock invariants");
   __CPROVER_assume(__CPROVER_lock_invariant_count < 8);
-  struct __CPROVER_lock_invariantt *entry =
-    &__CPROVER_lock_invariants[__CPROVER_lock_invariant_count];
-  entry->mutex = mutex;
-  entry->inv = inv;
-  entry->object = object;
-  entry->size = size;
-  entry->havoc = 0;
-  entry->heap_kind = 0;
+  // (writes of the table, not through a pointer, which DFCC would check
+  // against the write set of a loop that declares lock invariants, see
+  // thread_modular.cpp's declarations at the first pthread_create)
+  int i = __CPROVER_lock_invariant_count;
+  __CPROVER_lock_invariants[i].mutex = mutex;
+  __CPROVER_lock_invariants[i].inv = inv;
+  __CPROVER_lock_invariants[i].object = object;
+  __CPROVER_lock_invariants[i].size = size;
+  __CPROVER_lock_invariants[i].havoc = 0;
+  __CPROVER_lock_invariants[i].heap_kind = 0;
   __CPROVER_lock_invariant_count++;
   if(object)
     __CPROVER_set_field(
