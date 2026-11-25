@@ -1658,6 +1658,41 @@ so this needs the Go front-end to emit the same hooks).
    finds the element's entry not writable and the step's check fails,
    with no write of the set's entries in between that the trace shows:
    still not understood.
+   Found since: symex propagated the entry's is_writable as `ptr#2 !=
+   NULL ? 1 : 0`, a value merged from constants (`b2d7c8bb5d`), ptr
+   being a parameter of the library function that inserted the entry.
+   The inclusion check's branch for !is_writable took ptr == NULL as a
+   fact about the (by then dead) ptr, after the merge ptr was NULL, and
+   the havoc's read of is_writable simplified to 0 with ptr's new value
+   set. Such values refer to their symbols' generations at the time they
+   were stored: conditions on earlier generations are no longer applied
+   (`ce4d3dc799`), and a propagated value is used only while the
+   pointers in it are of their latest generation (`bc5a986a98`; it also
+   proved `y = p != NULL; p = NULL; assert(y == 0)`). That proves
+   `36_stack_cas_p0_vs_concur` (all three properties) and removes the
+   failure from `26_stack_cas*`: 33 unreach-call, 32 no-overflow and 23
+   memory safety proofs, 0 wrong, in 6,979 s. With the copies of the
+   lock functions committed (`581429915c`), `26_stack_cas*` then took
+   100-210 s: 5M variables, most from the array theory's constraints on
+   the shadow memory of `memory` (its lock owners). The checks read the
+   owner of the whole object at `(char *)p - __CPROVER_POINTER_OFFSET(p)`,
+   whose offset `(size_t)i * 4 - (size_t)(int)(size_t)i * 4` the
+   simplifier did not reduce to 0, so the byte extract lowered the
+   641-element shadow to its 2,564 bytes, read at every index. The
+   simplifier now removes casts through integer types of the other
+   signedness (`c65bcd78dd`): 1M variables and 62 s for
+   `26_stack_cas_longer-1` (23 s without MiniSat's simplifier).
+   SV-COMP's thread tasks then (`e16c`): 37 unreach-call, 39 no-overflow
+   and 30 memory safety proofs, 0 wrong, 26 bugs found, 14 timeouts, in
+   6,080 s. All `26_stack_cas*` properties are right (65-114 s each), and
+   the `25_stack_longest*` tasks, which timed out, take 22-27 s. Left
+   among the tasks that hold: `fib_safe*`/`fib_unsafe*` (no-overflow),
+   `fib_safe*` (unreach-call), `butterfly`, `48_ticket_lock`,
+   `singleton*`, `twostage_3` (mutexes through global pointers; DFCC's
+   checks in `__isoc99_vsscanf`), `bigshot_s` (strcpy of 8 bytes at
+   `--unwind 6`: the harness's fixed bound), and timeouts
+   (`queue_ok_longer`, `reorder_2`/`_5`, `43_NetBSD_sysmon_power_sliced`,
+   `28_buggy_simple_loop1_vf`).
 6. Real C code with threads: the evaluation that reorders what is left.
 
    Done (2026-11): three thread pools, each with a harness of its own
