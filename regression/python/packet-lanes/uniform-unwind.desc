@@ -1,0 +1,13 @@
+FUTURE
+main.py
+--unwind 17
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+test.desc with one --unwind for all loops instead of an unwindset: symbolic
+execution does not finish in 3600 s. The drain loops (while lanes[lane]) are
+unrolled to the bound for every lane and round, as symbolic execution does
+not decide the lengths after the dispatch on the symbolic lane
+(while-pop-after-symbolic-append-knownbug shows the mechanism).

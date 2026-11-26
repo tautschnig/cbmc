@@ -1,0 +1,11 @@
+FUTURE
+two_rows.py
+--unwind 4 --unwindset python::accept.2:9,python::reference.1:9,python::reference.3:9,python::reference.4:9,__CPROVER__start.0:17,__CPROVER__start.1:17
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Two rows with symbolic lanes: 2169 s with MiniSat (symbolic execution 369 s,
+3.9 GB). With the lanes fixed (two-rows-fixed.desc) it takes 10 s: the
+dispatch on the symbolic lane index merges all lanes' contents.

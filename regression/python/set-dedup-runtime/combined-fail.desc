@@ -1,0 +1,11 @@
+FUTURE
+combined_fail.py
+--unwind 6
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.[0-9]+\] file combined_fail.py line 34 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+combined.py (now quick) with the assertion of line 34 negated: the
+counterexample is not found in 300 s (the same with line 39 negated).

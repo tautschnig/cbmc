@@ -1,0 +1,10 @@
+CORE
+two_rows_fixed.py
+--unwind 4 --unwindset python::accept.2:9,python::reference.1:9,python::reference.3:9,python::reference.4:9,__CPROVER__start.0:17,__CPROVER__start.1:17
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Two rows in lanes 0 and 1 (10 s). Its symbolic-lane variants are FUTURE
+(test.desc, two-rows.desc).

@@ -1,0 +1,12 @@
+FUTURE smt-backend
+main.py
+--python-unbounded-ints --python-smt-strings --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The values of 16 hex digits beyond the 64-bit model, with unbounded ints
+(which need an SMT back-end): does not finish in 300 s with z3 or cvc5
+(cvc5.desc). Without --python-smt-strings the refined string functions are
+uninterpreted on SMT back-ends (smt-backend-refined-string-int-knownbug).

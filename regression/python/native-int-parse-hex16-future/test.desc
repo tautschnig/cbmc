@@ -1,0 +1,11 @@
+FUTURE smt-backend
+main.py
+--python-smt-strings --cvc5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+int(s, 16) of a 16-digit hex string with native SMT strings: neither cvc5
+nor z3 (z3.desc) finishes in 300 s; with 2 digits cvc5 takes about 20 s.
+The default refined strings prove it in a few seconds.

@@ -1,0 +1,9 @@
+FUTURE smt-backend
+main.py
+--python-smt-strings --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+See test.desc.

@@ -1,0 +1,14 @@
+FUTURE
+main.py
+--unwind 3 --unwindset python::accept.2:9,python::reference.1:9,python::reference.3:9,python::reference.4:9,__CPROVER__start.0:17
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A lane scheduler (accept) checked against a reference model of it on a table
+of rows: each row's 16-hex-digit word is parsed with int(_, 16) and its
+fields go to one of 8 lanes; the lanes are drained round by round with
+pop(0). One row, its lane symbolic: 215 s with MiniSat (symbolic execution
+135 s, 1.7 GB), too slow for CI. The models agree on 20000 random tables in
+CPython. wrong.desc negates the property (fails in 173 s).

@@ -1,0 +1,15 @@
+FUTURE smt-backend
+main.py
+--python-smt-strings --cvc5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+format(v, "016x") and back through int(_, 16), with native SMT strings: cvc5
+(1.2.1) does not finish in 300 s, nor z3 (z3.desc); with two digits ("02x",
+v < 256) cvc5 takes 20 s and z3 3 s. The default refined strings prove it in
+6 s. Both directions are encoded through the digits of a 128-bit numeral
+(native_digit_string); the solvers do poorly with that arithmetic next to
+strings (encodings from the bits and Int-domain lengths were tried: each
+helped one solver and slowed the other).

@@ -1,0 +1,10 @@
+FUTURE smt-backend
+main.py
+--python-smt-strings --cvc5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Only the length of format(v, "016x"): cvc5 does not finish in 300 s; z3
+(5.4.1) takes about 45 s.
