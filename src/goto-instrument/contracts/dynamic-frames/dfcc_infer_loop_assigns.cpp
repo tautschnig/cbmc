@@ -447,8 +447,12 @@ static assignst dfcc_infer_loop_assigns_for_loop(
   assignst assigns;
   for(const auto &expr : inferred)
   {
-    for(const auto &target : visible(expr))
+    for(exprt target : visible(expr))
+    {
+      // (such as p->threads[i] for *(&p->threads[i]))
+      simplify_dereferences(target);
       assigns.insert(target);
+    }
   }
   // (the whole objects: as dereferences, which the widening below turns
   // into them)
@@ -499,8 +503,37 @@ static assignst dfcc_infer_loop_assigns_for_loop(
       // with constant address.
       if(expr.id() == ID_dereference || !is_constant(address_of_expr))
       {
-        // Target address is not constant, widening to the whole object
-        result.emplace(make_object_whole_call_expr(address_of_expr, ns));
+        // (but a target at a non-constant index of an array whose address
+        // is constant, such as p->threads[i], to the array, p->threads,
+        // rather than the whole object, *p; of an array of a constant size,
+        // which DFCC havocs as a whole)
+        auto fixed_array = [](const exprt &e)
+        {
+          return e.type().id() == ID_array &&
+                 to_array_type(e.type()).size().is_constant();
+        };
+        const exprt *array = &expr;
+        while(array->id() == ID_member || array->id() == ID_index)
+        {
+          array = &array->operands().front();
+          if(
+            array->id() != ID_dereference && fixed_array(*array) &&
+            is_constant(address_of_exprt{*array}))
+          {
+            break;
+          }
+        }
+        if(
+          expr.id() != ID_dereference && array->id() != ID_dereference &&
+          fixed_array(*array) && array != &expr)
+        {
+          result.emplace(*array);
+        }
+        else
+        {
+          // Target address is not constant, widening to the whole object
+          result.emplace(make_object_whole_call_expr(address_of_expr, ns));
+        }
       }
       else
       {

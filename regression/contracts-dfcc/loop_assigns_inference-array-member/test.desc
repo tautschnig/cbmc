@@ -1,0 +1,13 @@
+CORE dfcc-only
+main.c
+--dfcc main --apply-loop-contracts
+^EXIT=0$
+^SIGNAL=0$
+^\[main.assertion.\d+\] line \d+ s.b unchanged: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*assigns.*\] .*: FAILURE$
+--
+The loop writes s.a[i], at an index that the loop changes: the loop assigns
+inference widens the target to the array s.a, whose address is constant,
+rather than to the whole object s, so that the loop does not havoc s.b.
