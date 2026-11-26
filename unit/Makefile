@@ -152,6 +152,7 @@ SRC += analyses/ai/ai.cpp \
        util/arith_tools.cpp \
        util/bitvector_expr.cpp \
        util/cmdline.cpp \
+       util/decimal_float_wide_conversion.cpp \
        util/dense_integer_map.cpp \
        util/dstring.cpp \
        util/edit_distance.cpp \

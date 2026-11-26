@@ -74,7 +74,8 @@ bool is_decimal_floating_point_operation(const exprt &expr);
 ///   constants
 /// \throws unsupported_operation_exceptiont for conversions between
 ///   _Decimal128 and a binary floating-point type wider than 64 bits of an
-///   operand that is not a constant
+///   operand that is not a constant, unless is_wide_decimal_conversion()
+///   holds (see decimal_float_wide_conversion.h)
 exprt lower_decimal_floating_point(const exprt &expr, const namespacet &ns);
 
 #endif // CPROVER_UTIL_DECIMAL_FLOAT_BV_H
