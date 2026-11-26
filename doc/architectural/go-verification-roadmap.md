@@ -2151,6 +2151,70 @@ so this needs the Go front-end to emit the same hooks).
        beyond which pointer offsets are negative), all 176 verdicts are
        those of before the merge: 37/30/42 proofs, 0 wrong, 31 bugs
        found, 4 timeouts, 2,444 s.
+       Unbounded, with loop contracts (2026-11-26, `8f4a4b35a8` ..
+       `3bbb40aeae`): the ghost counts are on in the SV-COMP mode
+       (`--loop-invariant-candidates --unwinding-assertions`), and zp2
+       is proved for all iterations of the workers' and main's loops
+       (0 of 100,590 properties fail, 1,924 s, 6.9 GB, no vacuity; the
+       results above unroll the workers' loops 3 times and are bounded).
+       What it took, each step measured on the harnesses in that mode
+       (threadpool / zp2 failures, from 101 / 80):
+       - DFCC's loop assigns inference, more precise and still sound (its
+         checks of all writes stay): writes through inlined callees'
+         parameters as the caller's arguments (*mutex is p->m, not all
+         of *p), through pointers of unknown aliases, summaries as whole
+         objects, an assigned member makes an address non-constant
+         (`8f4a4b35a8` .. `e4fdb2d537`); the runtime's havoc functions
+         count field by field, its own state not (`b886449a96`): 51 /
+         29. A version that skipped the runtime's writes altogether gave
+         6 / 2, but was unsound (its havocs in later iterations went
+         unchecked) and was replaced before it was used.
+       - The heap's lock invariants as candidates of the loops that hold
+         an object's mutex at their heads, the loops that wait
+         (`eea6659e6c`): 15 / 6; main's acquisitions keep the fields that
+         only main writes (`1dd7fc6520`); the havocs of joins and atomic
+         sections, which the runtime does through its tables, on a path
+         that never runs for the inference (`1b3e948cd3`); an index into
+         an array widens to the array (`c297a5bbff`): 11 / 2.
+       - Candidates of loops over the fields of objects behind pointers
+         (`580a50e6b3`, `3341b79683`), the ghost counts with candidates
+         of the loops that update totals (`f164013b0e`: totals and
+         contributions never decrease, contributions grow alike and as
+         the loops' integers, main's totals as its loops' integers; sums
+         in types where they do not overflow, as the program's overflow
+         checks see the invariants' evaluation), and the owners of the
+         fields with phases at the heads of held loops (`1d68355be4`):
+         2 / 0. Threadpool's failures are its real bug and `done ==
+         added`, which the bounded mode proves.
+       - A soundness bug of the loop mode, also before (`eae9ba70f4`):
+         the runtime's count of the threads that a thread started and
+         has not joined was DFCC's ghost state, which the loops'
+         contracts do not havoc, so after a loop that starts two
+         threads it was 1, and after one join main was alone while the
+         other thread ran (an assertion that the other thread can break
+         held). The count is now a target of the loops that start or
+         join threads, with candidates (it grows or shrinks as the
+         loops' integers), and the ghost counts' facts are assumed at
+         the acquisitions where no other thread runs too. SV-COMP's
+         thread tasks: the same 176 verdicts (no proof relied on it).
+       - What loops that join threads leave known (`3bbb40aeae`): the
+         candidates of the lock invariants of the objects that the
+         function's pointer parameters point to, at the heads of loops
+         that do not hold their mutexes, and the ghost counts' facts at
+         the heads of the loops that start or join threads, after their
+         contracts' havocs (the end rule after the loop). Threadpool:
+         only its real bug fails, `done == added` holds for all
+         iterations (587 s, 2.9 GB, no vacuity). Both pools' harnesses
+         are now proved unboundedly (threadpool up to its real bug).
+       On the way, a bug of the candidates' labelling: an enclosing
+       loop's contract copies an inner loop's instrumentation, and the
+       candidates were checked in the first copy only, so the second's
+       base case failed (`352c3fc68e`). SV-COMP's thread tasks: the same
+       176 verdicts as before (37/30/42 proofs, 0 wrong, 31 bugs found,
+       4 timeouts), 2,787 s rather than 2,346 s (on a loaded host).
+       Houdini still keeps all candidates under `--property`, whose
+       filter disables their assertions: not to be used to check
+       soundness.
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.

@@ -67,6 +67,11 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 | `d92aa08f05` | DFCC: inferred loop write sets include globals that only callees write | not checked (upstream reports a false failure of the callee's write without it) |
 | `32f647ff17` | DFCC: whole-object ranges cover at most __CPROVER_max_malloc_size bytes | yes (its tests fail on develop; branch `kiro/dfcc-object-whole-max-size` in `~/cbmc-dfcc-up4`, suites pass) |
 | `fff808d2fc` | DFCC: summarise the functions of CPROVER's runtimes when inferring loop assigns | no (the thread-modular runtime is this branch's) |
+| `8f4a4b35a8` | Loop assigns: an assigned member makes an address non-constant | likely (its test fails on develop, with and without DFCC; not yet applied to develop) |
+| `db10e1ac43` | DFCC loop assigns inference: writes through inlined callees' parameters | likely (its test fails on develop; not yet applied) |
+| `78a15e8fa3` | DFCC loop assigns inference: writes through pointers of unknown aliases | no (`db10e1ac43`; its test fails on develop) |
+| `e4fdb2d537` | DFCC loop assigns inference: summaries write whole objects | no (`db10e1ac43`, the summaries of `d92aa08f05`) |
+| `c297a5bbff` | DFCC loop assigns inference: an index into an array widens to the array | no (`db10e1ac43`; its test fails on develop) |
 
 Checks (applying to `develop` at `4265f46ec1`):
 
