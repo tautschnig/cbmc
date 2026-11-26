@@ -1,6 +1,6 @@
 # Set operations on a variable holding a set of strings, which the refined
-# string solver does not finish (test.desc, FUTURE); native SMT strings
-# prove it in seconds (native.desc).
+# string solver did not finish (it now takes about a second, test.desc);
+# native SMT strings prove it in seconds (native.desc).
 #
 # Analysis (refined strings, cbmc 6.10 + plan item 12):
 # - The program is small: symex takes 0.3 s and --show-vcc prints 4 MB

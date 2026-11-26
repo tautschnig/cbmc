@@ -1,4 +1,4 @@
-FUTURE
+CORE
 combined.py
 --unwind 6
 ^EXIT=0$
@@ -7,7 +7,9 @@ combined.py
 --
 Invariant check failed
 --
-main.py, ints.py, comprehension.py and concat.py in one program. Each part
+main.py, ints.py, comprehension.py and concat.py in one program. It takes
+about a second now (2026-11); the counterexample of a negated assertion is
+not found in 300 s (combined-fail.desc, FUTURE). Earlier analysis: each part
 takes about a second; together they did not finish in 300 s (4 s before
 asserts became `assert; assume`, PLR 7.3). The assumed conditions of
 `x in s` (line 19), `len(t) == 2` (line 25) and `d == {"a1", "b1"}`
