@@ -1,0 +1,9 @@
+CORE gcc-only
+main.c
+-DWITH_BODY
+error: 'f' is defined both normally and as an indirect function$
+^EXIT=(1|64)$
+^SIGNAL=0$
+--
+--
+GCC and Clang report a redefinition.

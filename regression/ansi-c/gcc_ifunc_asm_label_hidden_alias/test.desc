@@ -1,0 +1,13 @@
+CORE gcc-only
+main.c
+-Wall
+^main\.c:[0-9]+:[0-9]+: warning: the type of indirect function 'library_func2' \(resolver 'library_func2_ifunc'\) is not declared in this file: calls of 'library_func2' have no body$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+redefined with a different type
+--
+The declarations of the resolver and of library_func2 must not clash. The C
+identifier library_func2 has the assembler name __GI_library_func2, so this
+file does not declare the type of the indirect function library_func2.

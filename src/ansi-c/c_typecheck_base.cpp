@@ -1038,6 +1038,39 @@ void c_typecheck_baset::typecheck_declaration(
         symbol.is_macro=true;
       }
 
+      if(!full_spec.ifunc.empty())
+      {
+        if(symbol.type.id() != ID_code)
+        {
+          warning().source_location = symbol.location;
+          warning() << "'ifunc' attribute ignored" << eom;
+          full_spec.ifunc.clear();
+        }
+        else if(symbol.value.is_not_nil())
+        {
+          error().source_location = symbol.location;
+          error() << "ifunc attribute cannot be used with a body" << eom;
+          throw 0;
+        }
+      }
+
+      // The resolver of a GNU indirect function that top-level assembler code
+      // declares (`.type foo, %gnu_indirect_function`) is defined with the
+      // assembler name of the indirect function, as in
+      // `void *foo_resolver(void) __asm__("foo");`, while other declarations
+      // of `foo` give the type of the indirect function. Keep the resolver's
+      // C name, as it has no assembler name of its own.
+      if(
+        !full_spec.asm_label.empty() && symbol.type.id() == ID_code &&
+        asm_indirect_functions.count(full_spec.asm_label) != 0)
+      {
+        indirect_functions.emplace(
+          full_spec.asm_label,
+          indirect_functiont{symbol.name, symbol.location});
+        full_spec.asm_label.clear();
+        symbol.is_file_local = true;
+      }
+
       if(full_spec.is_used && symbol.is_file_local)
       {
         // GCC __attribute__((__used__)) - do not treat those as file-local, but
@@ -1088,6 +1121,12 @@ void c_typecheck_baset::typecheck_declaration(
         throw errort().with_location(symbol.location)
           << "redeclaration of '" << symbol.base_name
           << "' as a 'constexpr' object";
+      }
+
+      if(!full_spec.ifunc.empty())
+      {
+        indirect_functions[identifier] =
+          indirect_functiont{full_spec.ifunc, symbol.location};
       }
 
       typecheck_symbol(symbol);
@@ -1251,5 +1290,157 @@ void c_typecheck_baset::add_parameters_to_symbol_table(symbolt &symbol)
 
     symbolt *new_p_symbol;
     move_symbol(p_symbol, new_p_symbol);
+  }
+}
+
+void c_typecheck_baset::typecheck_indirect_functions()
+{
+  // GCC's ifunc attribute and the STT_GNU_IFUNC symbol type: calls of an
+  // indirect function go to the function that its resolver returns. The
+  // dynamic loader (or, in a static executable, the start-up code) calls the
+  // resolver once, when relocating the program, which is after loading its
+  // static data and before running any constructor.
+  for(const auto &entry : indirect_functions)
+  {
+    const irep_idt &name = entry.first;
+    const indirect_functiont &indirect_function = entry.second;
+    const source_locationt &source_location = indirect_function.source_location;
+
+    // A symbol `name` that stems from declarations of the C identifier `name`
+    // before an asm label gave that identifier another assembler name, as in
+    // `int f(int); extern __typeof(f) f __asm__("g");`, does not declare
+    // the symbol `name`.
+    const auto relabelled = asm_label_map.find(name);
+    symbolt *ifunc_symbol =
+      relabelled != asm_label_map.end() && relabelled->second != name
+        ? nullptr
+        : symbol_table.get_writeable(name);
+    if(ifunc_symbol == nullptr || ifunc_symbol->type.id() != ID_code)
+    {
+      // only top-level assembler code declares this indirect function
+      warning().source_location = source_location;
+      warning() << "the type of indirect function '" << name << "' (resolver '"
+                << indirect_function.resolver
+                << "') is not declared in this file: calls of '" << name
+                << "' have no body" << eom;
+      continue;
+    }
+
+    if(ifunc_symbol->value.is_not_nil())
+    {
+      error().source_location = ifunc_symbol->location;
+      error() << "'" << name
+              << "' is defined both normally and as an indirect function"
+              << eom;
+      throw 0;
+    }
+
+    const symbolt *resolver = symbol_table.lookup(indirect_function.resolver);
+    if(resolver == nullptr)
+    {
+      const auto renamed = asm_label_map.find(indirect_function.resolver);
+      if(renamed != asm_label_map.end())
+        resolver = symbol_table.lookup(renamed->second);
+    }
+
+    if(
+      resolver == nullptr || resolver->type.id() != ID_code ||
+      resolver->value.is_nil())
+    {
+      error().source_location = source_location;
+      error() << "resolver '" << indirect_function.resolver
+              << "' of indirect function '" << name
+              << "' is not defined in this file" << eom;
+      throw 0;
+    }
+
+    const code_typet &resolver_type = to_code_type(resolver->type);
+    if(resolver_type.return_type().id() != ID_pointer)
+    {
+      error().source_location = source_location;
+      error() << "resolver '" << indirect_function.resolver
+              << "' of indirect function '" << name << "' must return a pointer"
+              << eom;
+      throw 0;
+    }
+
+    code_typet &ifunc_type = to_code_type(ifunc_symbol->type);
+    if(ifunc_type.has_ellipsis())
+    {
+      if(!ifunc_type.parameters().empty())
+      {
+        warning().source_location = source_location;
+        warning() << "indirect function '" << name
+                  << "' with a variable number of arguments is not "
+                     "supported: calls of '"
+                  << name << "' have no body" << eom;
+        continue;
+      }
+
+      // `int f();` without parameters, as in a definition
+      ifunc_type.remove_ellipsis();
+    }
+
+    add_parameters_to_symbol_table(*ifunc_symbol);
+
+    // the address of the function that the resolver returns, set by
+    // static_lifetime_init; resolvers that take arguments (such as the
+    // hardware capabilities on some architectures) get nondeterministic ones
+    const pointer_typet target_type = pointer_type(ifunc_type);
+    exprt::operandst resolver_arguments;
+    for(const auto &parameter : resolver_type.parameters())
+    {
+      resolver_arguments.push_back(
+        side_effect_expr_nondett{parameter.type(), source_location});
+    }
+
+    symbolt target{
+      CPROVER_PREFIX "ifunc_target_" + id2string(name), target_type, ID_C};
+    target.base_name = target.name;
+    target.location = source_location;
+    target.module = module;
+    target.is_static_lifetime = true;
+    target.is_file_local = true;
+    target.is_lvalue = true;
+    target.value = typecast_exprt::conditional_cast(
+      side_effect_expr_function_callt{
+        resolver->symbol_expr(),
+        std::move(resolver_arguments),
+        resolver_type.return_type(),
+        source_location},
+      target_type);
+    const symbol_exprt target_expr = target.symbol_expr();
+
+    symbolt *new_target;
+    if(symbol_table.move(target, new_target))
+    {
+      error().source_location = source_location;
+      error() << "failed to add the target of indirect function '" << name
+              << "'" << eom;
+      throw 0;
+    }
+
+    exprt::operandst arguments;
+    for(const auto &parameter : ifunc_type.parameters())
+    {
+      arguments.push_back(
+        symbol_exprt{parameter.get_identifier(), parameter.type()});
+    }
+
+    side_effect_expr_function_callt call{
+      dereference_exprt{target_expr},
+      std::move(arguments),
+      ifunc_type.return_type(),
+      source_location};
+
+    code_blockt body;
+    if(ifunc_type.return_type().id() == ID_empty)
+      body.add(code_expressiont{std::move(call)});
+    else
+      body.add(code_frontend_returnt{std::move(call)});
+    body.add_source_location() = source_location;
+
+    ifunc_symbol->value = std::move(body);
+    ifunc_symbol->is_extern = false;
   }
 }

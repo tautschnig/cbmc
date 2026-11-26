@@ -2352,6 +2352,26 @@ bool Parser::rGCCAttribute(typet &t)
       break;
     }
 
+    case TOK_GCC_ATTRIBUTE_IFUNC:
+    {
+      cpp_tokent tk2, tk3, tk4;
+
+      if(lex.get_token(tk2) != '(')
+        return false;
+
+      if(!rAttributeString(tk3))
+        return false;
+
+      if(lex.get_token(tk4) != ')')
+        return false;
+
+      typet attr(ID_ifunc);
+      set_location(attr, tk);
+      attr.move_to_sub(tk3.data);
+      merge_types(attr, t);
+      break;
+    }
+
   case TOK_GCC_ATTRIBUTE_SECTION:
     {
       cpp_tokent tk2, tk3, tk4;

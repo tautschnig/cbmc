@@ -40,6 +40,7 @@ public:
     is_used = false;
     is_constexpr = false;
     alias.clear();
+    ifunc.clear();
     asm_label.clear();
     section.clear();
   }
@@ -53,6 +54,9 @@ public:
   // __attribute__((alias("foo")))
   irep_idt alias;
 
+  // __attribute__((ifunc("resolver")))
+  irep_idt ifunc;
+
   // GCC asm labels __asm__("foo") - these change the symbol name
   irep_idt asm_label;
   irep_idt section;
@@ -64,8 +68,8 @@ public:
            is_thread_local == other.is_thread_local &&
            is_inline == other.is_inline && is_weak == other.is_weak &&
            is_used == other.is_used && is_constexpr == other.is_constexpr &&
-           alias == other.alias && asm_label == other.asm_label &&
-           section == other.section;
+           alias == other.alias && ifunc == other.ifunc &&
+           asm_label == other.asm_label && section == other.section;
   }
 
   bool operator!=(const c_storage_spect &other) const
@@ -86,6 +90,8 @@ public:
     is_constexpr |= other.is_constexpr;
     if(alias.empty())
       alias=other.alias;
+    if(ifunc.empty())
+      ifunc = other.ifunc;
     if(asm_label.empty())
       asm_label=other.asm_label;
     if(section.empty())

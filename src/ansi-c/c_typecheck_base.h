@@ -21,6 +21,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "designator.h"
 
 #include <map>
+#include <set>
 #include <unordered_set>
 
 class ansi_c_declarationt;
@@ -443,6 +444,28 @@ protected:
   asm_label_mapt asm_label_map;
 
   void apply_asm_label(const irep_idt &asm_label, symbolt &symbol);
+
+  /// Symbols that the top-level assembler code of the translation unit
+  /// declares to be GNU indirect functions, as in
+  /// `.type foo, %gnu_indirect_function`
+  std::set<irep_idt> asm_indirect_functions;
+
+  struct indirect_functiont
+  {
+    /// name of the resolver function
+    irep_idt resolver;
+    source_locationt source_location;
+  };
+
+  /// GNU indirect functions, declared with `__attribute__((ifunc("resolver")))`
+  /// or by top-level assembler code, by name
+  std::map<irep_idt, indirect_functiont> indirect_functions;
+
+  /// Give each indirect function in \ref indirect_functions a body that calls
+  /// the function that its resolver returns. The resolver is called once,
+  /// after all other static initialization and before constructors, as the
+  /// dynamic loader or the start-up code of a static executable does.
+  void typecheck_indirect_functions();
 };
 
 class already_typechecked_exprt : public expr_protectedt

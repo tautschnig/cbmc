@@ -1806,6 +1806,9 @@ enable_or_disable ("enable"|"disable")
 "alias" |
 "__alias__"          { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_ALIAS; }
 
+"ifunc" |
+"__ifunc__"         { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_IFUNC; }
+
 "section" |
 "__section__"       { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_SECTION; }
 

@@ -1,0 +1,9 @@
+CORE gcc-only
+main.c
+-Wall -DOBJECT
+warning: 'ifunc' attribute ignored$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+GCC ignores the attribute on objects, with a warning.

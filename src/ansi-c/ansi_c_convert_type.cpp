@@ -254,6 +254,13 @@ void ansi_c_convert_typet::read_rec(const typet &type)
     c_storage_spec.alias =
       to_string_constant(to_type_with_subtype(type).subtype()).value();
   }
+  else if(
+    type.id() == ID_ifunc && type.has_subtype() &&
+    to_type_with_subtype(type).subtype().id() == ID_string_constant)
+  {
+    c_storage_spec.ifunc =
+      to_string_constant(to_type_with_subtype(type).subtype()).value();
+  }
   else if(type.id()==ID_frontend_pointer)
   {
     // We turn ID_frontend_pointer to ID_pointer
