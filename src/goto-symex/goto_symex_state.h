@@ -150,6 +150,21 @@ protected:
   ///   size of a dynamic object never changes)
   irep_idt l1_type_identifier(const ssa_exprt &ssa) const;
 
+  /// A field-sensitive SSA expression such as `a!0@1#2[[1]]` stores the
+  /// expression it denotes (`a[1]`), whose operands keep the types they had
+  /// when the SSA expression was created. When the type of the root object
+  /// contains symbols (array sizes that are not constant), those types depend
+  /// on how the object was reached: L1-renamed for `a[1]` in the program,
+  /// L2-renamed for the object of a pointer whose value constant propagation
+  /// knows. Expressions that denote the same L2 symbol then differ, and the
+  /// array theory of the SAT back end treats them as different arrays. Give
+  /// the root object the type that L2 renaming gives it (\ref l1_types), and
+  /// the index and member expressions the types that follow from it.
+  /// \param [in,out] ssa: field-sensitive SSA expression whose type has been
+  ///   renamed to L2
+  /// \param ns: namespace
+  void rename_field_expression_types(ssa_exprt &ssa, const namespacet &ns);
+
 public:
   // guards
   static irep_idt guard_identifier()
