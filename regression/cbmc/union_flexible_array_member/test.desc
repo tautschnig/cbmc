@@ -1,0 +1,14 @@
+CORE broken-smt-backend
+main.c
+--bounds-check --pointer-check --little-endian
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Flexible array members in unions (a GCC and Clang extension) as used by
+systemd: the values read through the members and memory-safety checks of
+accesses within the object.
+The SMT back-ends cannot encode the zero-width type of the union in struct
+EntryArrayObject (as for zero-width structs).
