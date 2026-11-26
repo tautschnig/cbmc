@@ -1,0 +1,14 @@
+FUTURE smt-backend
+minimal_test.py
+--python-smt-strings --cvc5
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+A 1-minimal Doppelgaenger of test.desc: delta debugging over the
+AST and the options, with a 300 s limit. It times out in the solver, as
+the original does; every one-step reduction finishes (the three slowest
+in 0.1, 0.1 and 51 s).
+The same Doppelgaenger as native-format-int-length-future/minimal-test:
+the round trip reduces to the length of format(v, 'x').

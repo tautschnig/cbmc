@@ -1,0 +1,13 @@
+FUTURE smt-backend
+minimal_test.py
+--python-unbounded-ints --python-smt-strings --z3 --unwind 1
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+A 1-minimal Doppelgaenger of test.desc: delta debugging over the
+AST and the options, with a 300 s limit. It times out in the solver, as
+the original does; every one-step reduction finishes (the three slowest
+in 0.1, 0.1 and 0.1 s).
+As native-int-parse-hex16-future/minimal-z3, with unbounded ints.

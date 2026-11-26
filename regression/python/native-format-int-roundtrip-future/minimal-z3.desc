@@ -1,0 +1,15 @@
+FUTURE smt-backend
+minimal_z3.py
+--python-smt-strings --z3
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+A 1-minimal Doppelgaenger of z3.desc: delta debugging over the
+AST and the options, with a 300 s limit. It times out in the solver, as
+the original does; every one-step reduction finishes (the three slowest
+in 0.2, 16.2 and 16.2 s).
+format(v, '') is str(v); int(str(v), 2) raises ValueError for v = 2
+(PLR), and the assertion fails with the default model of int(); z3 does
+not decide it in 600 s.
