@@ -44,6 +44,187 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <sstream>
 
+/// Architecturally similar to \ref can_forward_propagatet, but specialized for
+/// what is an expression that can be fully evaluated at compile time within
+/// the limits of what the C standard permits. See 6.6 Constant expressions in
+/// C11.
+class is_compile_time_constantt
+{
+public:
+  explicit is_compile_time_constantt(const namespacet &ns) : ns(ns)
+  {
+  }
+
+  /// returns true iff the expression can be considered constant
+  bool operator()(const exprt &e) const
+  {
+    return is_constant(e);
+  }
+
+  virtual ~is_compile_time_constantt() = default;
+
+protected:
+  const namespacet &ns;
+
+  /// This function determines what expressions are to be propagated as
+  /// "constants"
+  virtual bool is_constant(const exprt &e) const
+  {
+    // non-standard numeric constant
+    if(e.id() == ID_infinity)
+      return true;
+
+    // numeric, character, or pointer-typed constant.  A string literal is a
+    // legitimate (address) constant per C11 6.6, so -- unlike the arithmetic
+    // operators that are confined to clang_is_constant_foldedt below --
+    // accepting ID_string_constant here is intentional and shared with
+    // make_constant.  (Non-integer contexts such as `int a["abc"];` are still
+    // rejected, by the index-type conversion.)
+    if(e.is_constant() || e.id() == ID_string_constant)
+      return true;
+
+    // possibly an address constant
+    if(e.id() == ID_address_of)
+    {
+      return is_constant_address_of(to_address_of_expr(e).object());
+    }
+    // For these expressions constancy is exactly the constancy of all
+    // operands, so recurse below.  This covers the aggregates
+    // (ID_struct/ID_union/ID_array) and, likewise, a compound literal, whose
+    // constancy is that of its single initializer operand.
+    else if(
+      e.id() == ID_typecast || e.id() == ID_array_of || e.id() == ID_plus ||
+      e.id() == ID_mult || e.id() == ID_array || e.id() == ID_with ||
+      e.id() == ID_struct || e.id() == ID_union || e.id() == ID_empty_union ||
+      e.id() == ID_equal || e.id() == ID_notequal || e.id() == ID_lt ||
+      e.id() == ID_le || e.id() == ID_gt || e.id() == ID_ge ||
+      e.id() == ID_if || e.id() == ID_not || e.id() == ID_and ||
+      e.id() == ID_or || e.id() == ID_bitnot || e.id() == ID_bitand ||
+      e.id() == ID_bitor || e.id() == ID_bitxor || e.id() == ID_vector ||
+      e.id() == ID_compound_literal)
+    {
+      return std::all_of(
+        e.operands().begin(),
+        e.operands().end(),
+        [this](const exprt &op) { return is_constant(op); });
+    }
+
+    return false;
+  }
+
+  /// this function determines which reference-typed expressions are constant
+  bool is_constant_address_of(const exprt &e) const
+  {
+    if(e.id() == ID_symbol)
+    {
+      return e.type().id() == ID_code ||
+             ns.lookup(to_symbol_expr(e).identifier()).is_static_lifetime;
+    }
+    else if(e.id() == ID_array && e.get_bool(ID_C_string_constant))
+      return true;
+    else if(e.id() == ID_label)
+      return true;
+    else if(e.id() == ID_index)
+    {
+      const index_exprt &index_expr = to_index_expr(e);
+
+      return is_constant_address_of(index_expr.array()) &&
+             is_constant(index_expr.index());
+    }
+    else if(e.id() == ID_member)
+    {
+      return is_constant_address_of(to_member_expr(e).compound());
+    }
+    else if(e.id() == ID_dereference)
+    {
+      const dereference_exprt &deref = to_dereference_expr(e);
+
+      return is_constant(deref.pointer());
+    }
+    else if(e.id() == ID_string_constant)
+      return true;
+
+    return false;
+  }
+};
+
+/// Whether a simplified, constant condition is "true".  The condition may be a
+/// numeric non-zero or a bool-typed "true" constant: implicit_typecast_bool
+/// rewrites e.g. 0 to 0!=0, which simplifies to a bool "false"/"true", and
+/// is_zero() does not handle ID_bool, so is_false() is also consulted.
+static bool is_constant_true(const exprt &cond)
+{
+  return !cond.is_zero() && !cond.is_false();
+}
+
+/// Clang appears to have a somewhat different idea of what is/isn't to be
+/// considered a constant at compile time.
+class clang_is_constant_foldedt : public is_compile_time_constantt
+{
+public:
+  explicit clang_is_constant_foldedt(const namespacet &ns)
+    : is_compile_time_constantt(ns)
+  {
+  }
+
+protected:
+  /// This function determines what expressions are constant folded by clang
+  bool is_constant(const exprt &e) const override
+  {
+    // we need to adhere to short-circuit semantics for the following
+    if(e.id() == ID_if)
+    {
+      const if_exprt &if_expr = to_if_expr(e);
+      if(!is_constant(if_expr.cond()))
+        return false;
+      exprt const_cond = simplify_expr(if_expr.cond(), ns);
+      // A constant accepted by is_constant (e.g. a string literal or an
+      // infinity) need not simplify to a constant_exprt; if it does not we
+      // cannot decide the branch at compile time, so it is not constant folded.
+      if(!const_cond.is_constant())
+        return false;
+      if(is_constant_true(const_cond))
+        return is_constant(if_expr.true_case());
+      else
+        return is_constant(if_expr.false_case());
+    }
+    else if(e.id() == ID_and || e.id() == ID_or)
+    {
+      for(const auto &op : e.operands())
+      {
+        if(!is_constant(op))
+          return false;
+        exprt const_cond = simplify_expr(op, ns);
+        if(!const_cond.is_constant())
+          return false;
+        // stop when we hit false (for an and) or true (for an or)
+        if(is_constant_true(const_cond) == (e.id() == ID_or))
+          break;
+      }
+      return true;
+    }
+    else if(e.id() == ID_address_of)
+      return false;
+    else if(
+      e.id() == ID_minus || e.id() == ID_unary_minus || e.id() == ID_div ||
+      e.id() == ID_mod || e.id() == ID_shl || e.id() == ID_lshr ||
+      e.id() == ID_ashr)
+    {
+      // In addition to the operators accepted by
+      // is_compile_time_constantt::is_constant, clang constant-folds these
+      // arithmetic operators.  They are kept out of the shared base predicate
+      // so that make_constant's behaviour is unchanged; the full set of
+      // clang-folded operators is the union of the two lists.
+      return std::all_of(
+        e.operands().begin(),
+        e.operands().end(),
+        [this](const exprt &op) { return is_constant(op); });
+    }
+    else
+      return is_compile_time_constantt::is_constant(e);
+  }
+};
+
 void c_typecheck_baset::typecheck_expr(exprt &expr)
 {
   if(expr.id()==ID_already_typechecked)
@@ -94,6 +275,44 @@ void c_typecheck_baset::add_rounding_mode(exprt &expr)
   }
 }
 
+/// \return \p type without its top-level const, volatile, restrict and
+///   _Atomic qualifiers.
+static typet unqualified_type(const typet &type)
+{
+  typet result = type;
+  result.remove(ID_C_constant);
+  result.remove(ID_C_volatile);
+  result.remove(ID_C_restricted);
+  result.remove(ID_C_atomic);
+  return result;
+}
+
+/// In C, `wchar_t`, `char16_t` and `char32_t` are typedefs for integer types,
+/// but CBMC gives wide character and string literals a distinct
+/// `ID_C_c_type`. Map those to the C type of the integer type with the same
+/// representation so that type compatibility treats them alike.
+/// \return The `ID_C_c_type` to use for compatibility checks.
+static irep_idt c_type_for_compatibility(const typet &type)
+{
+  const irep_idt &c_type = type.get(ID_C_c_type);
+  if(c_type != ID_wchar_t && c_type != ID_char16_t && c_type != ID_char32_t)
+    return c_type;
+
+  for(const typet &candidate : std::initializer_list<typet>{
+        signed_int_type(),
+        unsigned_int_type(),
+        signed_short_int_type(),
+        unsigned_short_int_type(),
+        signed_long_int_type(),
+        unsigned_long_int_type()})
+  {
+    if(candidate == type)
+      return candidate.get(ID_C_c_type);
+  }
+
+  return c_type;
+}
+
 bool c_typecheck_baset::gcc_types_compatible_p(
   const typet &type1,
   const typet &type2)
@@ -101,8 +320,13 @@ bool c_typecheck_baset::gcc_types_compatible_p(
   // read
   // http://gcc.gnu.org/onlinedocs/gcc-3.3.6/gcc/Other-Builtins.html
 
-  // check qualifiers first
-  if(c_qualifierst(type1)!=c_qualifierst(type2))
+  // check qualifiers first; _Noreturn is a function specifier (C11 6.7.4)
+  // and nodiscard an attribute, neither is part of the type
+  c_qualifierst qualifiers1{type1};
+  c_qualifierst qualifiers2{type2};
+  qualifiers1.is_noreturn = qualifiers2.is_noreturn = false;
+  qualifiers1.is_nodiscard = qualifiers2.is_nodiscard = false;
+  if(qualifiers1 != qualifiers2)
     return false;
 
   if(type1.id()==ID_c_enum_tag)
@@ -131,9 +355,21 @@ bool c_typecheck_baset::gcc_types_compatible_p(
   else if(type1.id()==ID_array &&
           type2.id()==ID_array)
   {
-    return gcc_types_compatible_p(
-      to_array_type(type1).element_type(),
-      to_array_type(type2).element_type()); // ignore size
+    // C11 6.2.7 and 6.7.6.2p6: array types are compatible if their element
+    // types are compatible and, when both sizes are integer constant
+    // expressions, those sizes are equal.
+    const array_typet &a_type1 = to_array_type(type1);
+    const array_typet &a_type2 = to_array_type(type2);
+
+    if(!gcc_types_compatible_p(a_type1.element_type(), a_type2.element_type()))
+      return false;
+
+    // An absent size (incomplete array) or a non-constant size (VLA) is
+    // compatible with any size.
+    if(!a_type1.size().is_constant() || !a_type2.size().is_constant())
+      return true;
+
+    return a_type1.size() == a_type2.size();
   }
   else if(type1.id()==ID_code &&
           type2.id()==ID_code)
@@ -146,13 +382,31 @@ bool c_typecheck_baset::gcc_types_compatible_p(
         c_type2.return_type()))
       return false;
 
+    // The C front end represents `T f()` (no prototype) as a variadic
+    // function without parameters. C11 6.7.6.3p15: such a type is compatible
+    // with any prototype that has no ellipsis (modulo default argument
+    // promotions, which are not checked here).
+    const bool no_prototype1 =
+      c_type1.has_ellipsis() && c_type1.parameters().empty();
+    const bool no_prototype2 =
+      c_type2.has_ellipsis() && c_type2.parameters().empty();
+    if(no_prototype1 || no_prototype2)
+    {
+      return (no_prototype1 && no_prototype2) ||
+             !(no_prototype1 ? c_type2 : c_type1).has_ellipsis();
+    }
+
+    if(c_type1.has_ellipsis() != c_type2.has_ellipsis())
+      return false;
+
     if(c_type1.parameters().size()!=c_type2.parameters().size())
       return false;
 
+    // C11 6.7.6.3p15: compare the unqualified parameter types
     for(std::size_t i=0; i<c_type1.parameters().size(); i++)
       if(!gcc_types_compatible_p(
-          c_type1.parameters()[i].type(),
-          c_type2.parameters()[i].type()))
+           unqualified_type(c_type1.parameters()[i].type()),
+           unqualified_type(c_type2.parameters()[i].type())))
         return false;
 
     return true;
@@ -165,7 +419,12 @@ bool c_typecheck_baset::gcc_types_compatible_p(
       // long long int from long int.
       // The rules appear to match those of C++.
 
-      if(type1.get(ID_C_c_type)==type2.get(ID_C_c_type))
+      if(mode == ID_C)
+      {
+        if(c_type_for_compatibility(type1) == c_type_for_compatibility(type2))
+          return true;
+      }
+      else if(type1.get(ID_C_c_type) == type2.get(ID_C_c_type))
         return true;
     }
   }
@@ -468,19 +727,64 @@ void c_typecheck_baset::typecheck_expr_main(exprt &expr)
       }
     }
 
-    // first try non-default match
-    exprt default_match=nil_exprt();
-    exprt assoc_match=nil_exprt();
+    // C11 6.5.1.1p2: no two generic associations shall specify compatible
+    // types, and there is at most one default association.
+    exprt default_match = nil_exprt();
+    for(auto it = generic_associations.begin();
+        it != generic_associations.end();
+        ++it)
+    {
+      if(it->get(ID_type_arg) == ID_default)
+      {
+        if(default_match.is_not_nil())
+        {
+          throw errort().with_location(expr.source_location())
+            << "generic selection has more than one default association";
+        }
+        default_match = static_cast<const exprt &>(it->find(ID_value));
+        continue;
+      }
 
+      const typet &type = static_cast<const typet &>(it->find(ID_type_arg));
+      for(auto it2 = std::next(it); it2 != generic_associations.end(); ++it2)
+      {
+        if(it2->get(ID_type_arg) == ID_default)
+          continue;
+        const typet &type2 = static_cast<const typet &>(it2->find(ID_type_arg));
+        if(gcc_types_compatible_p(type, type2))
+        {
+          throw errort().with_location(expr.source_location())
+            << "generic association type '" << to_string(type2)
+            << "' is compatible with previous association type '"
+            << to_string(type) << "'";
+        }
+      }
+    }
+
+    // C11 6.5.1.1p2: the controlling expression undergoes lvalue conversion
+    // (6.3.2.1p2-4), in the type domain only: array-to-pointer and
+    // function-to-pointer conversion and removal of qualifiers.
     const typet &op_type = op.type();
+    typet adjusted_op_type;
+    if(op_type.id() == ID_array)
+      adjusted_op_type = pointer_type(to_array_type(op_type).element_type());
+    else if(op_type.id() == ID_code)
+      adjusted_op_type = pointer_type(op_type);
+    else
+      adjusted_op_type = unqualified_type(op_type);
 
+    // C11 6.5.1.1p3: select the (unique) association whose type is
+    // compatible with the controlling type
+    exprt assoc_match = nil_exprt();
     for(const auto &irep : generic_associations)
     {
-      if(irep.get(ID_type_arg) == ID_default)
-        default_match = static_cast<const exprt &>(irep.find(ID_value));
-      else if(op_type == static_cast<const typet &>(irep.find(ID_type_arg)))
+      if(
+        irep.get(ID_type_arg) != ID_default &&
+        gcc_types_compatible_p(
+          adjusted_op_type, static_cast<const typet &>(irep.find(ID_type_arg))))
       {
         assoc_match = static_cast<const exprt &>(irep.find(ID_value));
+        break;
       }
     }
 
@@ -491,8 +795,8 @@ void c_typecheck_baset::typecheck_expr_main(exprt &expr)
       else
       {
         error().source_location = expr.source_location();
-        error() << "unmatched generic selection: " << to_string(op.type())
-                << eom;
+        error() << "unmatched generic selection: "
+                << to_string(adjusted_op_type) << eom;
         throw 0;
       }
     }
@@ -3283,10 +3587,12 @@ exprt c_typecheck_baset::do_special_functions(
     identifier == CPROVER_PREFIX "inf" || identifier == "__builtin_inf" ||
     identifier == "__builtin_huge_val")
   {
-    constant_exprt inf_expr=
-      ieee_floatt::plus_infinity(
-        ieee_float_spect::double_precision()).to_expr();
-    inf_expr.add_source_location()=source_location;
+    constant_exprt inf_expr =
+      ieee_floatt::plus_infinity(ieee_float_spect{double_type()}).to_expr();
+    // to_expr() yields a floatbv type without the C type that distinguishes
+    // double from other floating-point types of the same format
+    inf_expr.type() = double_type();
+    inf_expr.add_source_location() = source_location;
 
     return std::move(inf_expr);
   }
@@ -3294,10 +3600,10 @@ exprt c_typecheck_baset::do_special_functions(
     identifier == CPROVER_PREFIX "inff" || identifier == "__builtin_inff" ||
     identifier == "__builtin_huge_valf")
   {
-    constant_exprt inff_expr=
-      ieee_floatt::plus_infinity(
-        ieee_float_spect::single_precision()).to_expr();
-    inff_expr.add_source_location()=source_location;
+    constant_exprt inff_expr =
+      ieee_floatt::plus_infinity(ieee_float_spect{float_type()}).to_expr();
+    inff_expr.type() = float_type();
+    inff_expr.add_source_location() = source_location;
 
     return std::move(inff_expr);
   }
@@ -3308,6 +3614,7 @@ exprt c_typecheck_baset::do_special_functions(
     floatbv_typet type=to_floatbv_type(long_double_type());
     constant_exprt infl_expr=
       ieee_floatt::plus_infinity(ieee_float_spect(type)).to_expr();
+    infl_expr.type() = type;
     infl_expr.add_source_location()=source_location;
 
     return std::move(infl_expr);
@@ -3749,8 +4056,11 @@ exprt c_typecheck_baset::do_special_functions(
   }
   else if(identifier=="__builtin_constant_p")
   {
-    // this is a gcc extension to tell whether the argument
-    // is known to be a compile-time constant
+    // This is a gcc/clang extension to tell whether the argument
+    // is known to be a compile-time constant. The behavior of these two
+    // compiler families, however, is quite different, which we need to take
+    // care of in the below config-dependent branches.
+
     if(expr.arguments().size()!=1)
     {
       error().source_location = f_op.source_location();
@@ -3758,30 +4068,35 @@ exprt c_typecheck_baset::do_special_functions(
       throw 0;
     }
 
-    // do not typecheck the argument - it is never evaluated, and thus side
-    // effects must not show up either
-
-    // try to produce constant
-    exprt tmp1=expr.arguments().front();
-    simplify(tmp1, *this);
-
-    bool is_constant=false;
-
-    // Need to do some special treatment for string literals,
-    // which are (void *)&("lit"[0])
-    if(
-      tmp1.id() == ID_typecast &&
-      to_typecast_expr(tmp1).op().id() == ID_address_of &&
-      to_address_of_expr(to_typecast_expr(tmp1).op()).object().id() ==
-        ID_index &&
-      to_index_expr(to_address_of_expr(to_typecast_expr(tmp1).op()).object())
-          .array()
-          .id() == ID_string_constant)
+    bool is_constant = false;
+    if(config.ansi_c.mode == configt::ansi_ct::flavourt::CLANG)
     {
-      is_constant=true;
+      is_constant = clang_is_constant_foldedt(*this)(expr.arguments().front());
     }
     else
-      is_constant=tmp1.is_constant();
+    {
+      // try to produce constant
+      exprt tmp1 = expr.arguments().front();
+      simplify(tmp1, *this);
+
+      // Need to do some special treatment for string literals,
+      // which are (void *)&("lit"[0])
+      if(
+        tmp1.id() == ID_typecast &&
+        to_typecast_expr(tmp1).op().id() == ID_address_of &&
+        to_address_of_expr(to_typecast_expr(tmp1).op()).object().id() ==
+          ID_index &&
+        to_index_expr(to_address_of_expr(to_typecast_expr(tmp1).op()).object())
+            .array()
+            .id() == ID_string_constant)
+      {
+        is_constant = true;
+      }
+      else if(tmp1.id() == ID_string_constant)
+        is_constant = true;
+      else
+        is_constant = tmp1.is_constant();
+    }
 
     exprt tmp2=from_integer(is_constant, expr.type());
     tmp2.add_source_location()=source_location;
@@ -4751,99 +5066,6 @@ void c_typecheck_baset::typecheck_side_effect_assignment(
 
   throw 0;
 }
-
-/// Architecturally similar to \ref can_forward_propagatet, but specialized for
-/// what is a constexpr, i.e., an expression that can be fully evaluated at
-/// compile time.
-class is_compile_time_constantt
-{
-public:
-  explicit is_compile_time_constantt(const namespacet &ns) : ns(ns)
-  {
-  }
-
-  /// returns true iff the expression can be considered constant
-  bool operator()(const exprt &e) const
-  {
-    return is_constant(e);
-  }
-
-protected:
-  const namespacet &ns;
-
-  /// This function determines what expressions are to be propagated as
-  /// "constants"
-  bool is_constant(const exprt &e) const
-  {
-    if(e.id() == ID_infinity)
-      return true;
-
-    if(e.is_constant())
-      return true;
-
-    if(e.id() == ID_address_of)
-    {
-      return is_constant_address_of(to_address_of_expr(e).object());
-    }
-    // For these expressions constancy is exactly the constancy of all
-    // operands, so recurse below.  This covers the aggregates
-    // (ID_struct/ID_union/ID_array) and, likewise, a compound literal, whose
-    // constancy is that of its single initializer operand.
-    else if(
-      e.id() == ID_typecast || e.id() == ID_array_of || e.id() == ID_plus ||
-      e.id() == ID_mult || e.id() == ID_array || e.id() == ID_with ||
-      e.id() == ID_struct || e.id() == ID_union || e.id() == ID_empty_union ||
-      e.id() == ID_equal || e.id() == ID_notequal || e.id() == ID_lt ||
-      e.id() == ID_le || e.id() == ID_gt || e.id() == ID_ge ||
-      e.id() == ID_if || e.id() == ID_not || e.id() == ID_and ||
-      e.id() == ID_or || e.id() == ID_bitnot || e.id() == ID_bitand ||
-      e.id() == ID_bitor || e.id() == ID_bitxor || e.id() == ID_vector ||
-      e.id() == ID_compound_literal)
-    {
-      return std::all_of(
-        e.operands().begin(), e.operands().end(), [this](const exprt &op) {
-          return is_constant(op);
-        });
-    }
-
-    return false;
-  }
-
-  /// this function determines which reference-typed expressions are constant
-  bool is_constant_address_of(const exprt &e) const
-  {
-    if(e.id() == ID_symbol)
-    {
-      return e.type().id() == ID_code ||
-             ns.lookup(to_symbol_expr(e).identifier()).is_static_lifetime;
-    }
-    else if(e.id() == ID_array && e.get_bool(ID_C_string_constant))
-      return true;
-    else if(e.id() == ID_label)
-      return true;
-    else if(e.id() == ID_index)
-    {
-      const index_exprt &index_expr = to_index_expr(e);
-
-      return is_constant_address_of(index_expr.array()) &&
-             is_constant(index_expr.index());
-    }
-    else if(e.id() == ID_member)
-    {
-      return is_constant_address_of(to_member_expr(e).compound());
-    }
-    else if(e.id() == ID_dereference)
-    {
-      const dereference_exprt &deref = to_dereference_expr(e);
-
-      return is_constant(deref.pointer());
-    }
-    else if(e.id() == ID_string_constant)
-      return true;
-
-    return false;
-  }
-};
 
 void c_typecheck_baset::make_constant(exprt &expr)
 {
