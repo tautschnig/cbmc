@@ -1313,9 +1313,9 @@ basic_type_specifier:
         {
           $$=merge($1, merge($2, $3));
         }
-        | basic_type_specifier type_qualifier
+        | basic_type_specifier type_qualifier gcc_type_attribute_opt
         {
-          $$=merge($1, $2);
+          $$=merge($1, merge($2, $3));
         }
         | basic_type_specifier basic_type_name gcc_type_attribute_opt
         {
@@ -1458,18 +1458,17 @@ atomic_specifier:
         ;
 
 atomic_type_specifier:
-          atomic_specifier
-        | type_qualifier_list atomic_specifier
+          atomic_specifier gcc_type_attribute_opt
         {
           $$=merge($1, $2);
         }
-        | type_qualifier_list atomic_specifier type_qualifier_list
+        | type_qualifier_list atomic_specifier gcc_type_attribute_opt
         {
           $$=merge($1, merge($2, $3));
         }
-        | atomic_specifier type_qualifier_list
+        | atomic_type_specifier type_qualifier gcc_type_attribute_opt
         {
-          $$=merge($1, $2);
+          $$=merge($1, merge($2, $3));
         }
         ;
 
