@@ -107,6 +107,15 @@ Write snapshot to \fIfile_name\fR.
 .TP
 \fB\-\-json\-ui\fR
 Output snapshot in JSON format.
+.TP
+\fB\-\-no\-load\-shared\-libraries\fR
+do not load the GOTO programs of the shared libraries that GOTO binaries were
+linked against (see \fBgoto\-cc\fR(1), SHARED LIBRARIES); by default, these
+are loaded and linked into the program
+.TP
+\fB\-\-shared\-library\-path\fR \fIdir\fR
+search \fIdir\fR first for those shared libraries, by file name, before their
+recorded relative and absolute paths (can be repeated)
 .SH ENVIRONMENT
 All tools honor the TMPDIR environment variable when generating temporary
 files and directories.

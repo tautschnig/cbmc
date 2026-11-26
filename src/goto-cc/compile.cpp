@@ -17,6 +17,7 @@ Date: June 2006
 #include <util/config.h>
 #include <util/get_base_name.h>
 #include <util/run.h>
+#include <util/suffix.h>
 #include <util/symbol_table_builder.h>
 #include <util/tempdir.h>
 #include <util/tempfile.h>
@@ -25,6 +26,7 @@ Date: June 2006
 
 #include <goto-programs/name_mangler.h>
 #include <goto-programs/read_goto_binary.h>
+#include <goto-programs/shared_libraries.h>
 #include <goto-programs/write_goto_binary.h>
 
 #include <ansi-c/ansi_c_entry_point.h>
@@ -75,7 +77,7 @@ bool compilet::doit()
 
   // Work through the given source files
 
-  if(source_files.empty() && object_files.empty())
+  if(source_files.empty() && object_files.empty() && shared_libraries.empty())
   {
     log.error() << "no input files" << messaget::eom;
     return true;
@@ -120,8 +122,40 @@ enum class file_typet
   NORMAL_ARCHIVE,
   THIN_ARCHIVE,
   GOTO_BINARY,
+  GOTO_SHARED_LIBRARY,
   ELF_OBJECT
 };
+
+/// Determine whether the goto binary \p file_name is a shared library: an ELF
+/// shared object, or, for other formats, a file whose name ends in `.so` or
+/// `.dylib`, or in `.so` and a version number of digits and dots, such as
+/// `.so.1.2`.
+static bool is_shared_library(const std::string &file_name)
+{
+  std::ifstream in(file_name, std::ios::binary);
+  unsigned char header[18];
+  if(
+    in.read(reinterpret_cast<char *>(header), sizeof(header)) &&
+    header[0] == 0x7f && header[1] == 'E' && header[2] == 'L' &&
+    header[3] == 'F')
+  {
+    // e_type, in the byte order that EI_DATA (header[5]) specifies
+    const unsigned e_type = header[5] == 2 ? (header[16] << 8) | header[17]
+                                           : (header[17] << 8) | header[16];
+    const unsigned elf_shared_object = 3; // ET_DYN
+    return e_type == elf_shared_object;
+  }
+
+  const std::string base_name =
+    std::filesystem::path{file_name}.filename().string();
+  if(has_suffix(base_name, ".so") || has_suffix(base_name, ".dylib"))
+    return true;
+
+  const std::string::size_type so = base_name.rfind(".so.");
+  return so != std::string::npos && so + 4 < base_name.size() &&
+         base_name.find_first_not_of("0123456789.", so + 4) ==
+           std::string::npos;
+}
 
 static file_typet detect_file_type(
   const std::string &file_name,
@@ -154,7 +188,10 @@ static file_typet detect_file_type(
     return file_typet::NORMAL_ARCHIVE;
 
   if(is_goto_binary(file_name, message_handler))
-    return file_typet::GOTO_BINARY;
+  {
+    return is_shared_library(file_name) ? file_typet::GOTO_SHARED_LIBRARY
+                                        : file_typet::GOTO_BINARY;
+  }
 
   if(hdr[0] == 0x7f && memcmp(hdr + 1, "ELF", 3) == 0)
     return file_typet::ELF_OBJECT;
@@ -197,6 +234,10 @@ bool compilet::add_input_file(const std::string &file_name)
 
   case file_typet::GOTO_BINARY:
     object_files.push_back(file_name);
+    return false;
+
+  case file_typet::GOTO_SHARED_LIBRARY:
+    shared_libraries.push_back(file_name);
     return false;
   }
 
@@ -267,49 +308,96 @@ bool compilet::add_files_from_archive(
   return false;
 }
 
-/// tries to find a library object file that matches the given library name.
+/// Tries to find a library that matches the given library name, searching
+/// the library paths in order. As with the GNU linker, a shared library
+/// (`lib<name>.so`) takes precedence over an archive (`lib<name>.a`) in the
+/// same directory unless \ref static_linking is set. Unlike the GNU linker,
+/// an archive is preferred over a shared library without a goto program.
 /// \par parameters: library name
 /// \return true if found, false otherwise
 bool compilet::find_library(const std::string &name)
 {
-  std::string library_file_name;
-
   for(const auto &library_path : library_paths)
   {
-    library_file_name =
+    const std::string shared_library_file_name =
+      std::filesystem::path(library_path).append("lib" + name + ".so").string();
+    const file_typet shared_library_type =
+      static_linking
+        ? file_typet::FAILED_TO_OPEN_FILE
+        : detect_file_type(shared_library_file_name, log.get_message_handler());
+
+    if(
+      shared_library_type == file_typet::GOTO_SHARED_LIBRARY ||
+      shared_library_type == file_typet::GOTO_BINARY)
+    {
+      return !add_input_file(shared_library_file_name);
+    }
+
+    const std::string archive_file_name =
       std::filesystem::path(library_path).append("lib" + name + ".a").string();
 
-    std::ifstream in(library_file_name);
+    std::ifstream in(archive_file_name);
 
     if(in.is_open())
-      return !add_input_file(library_file_name);
-    else
+      return !add_input_file(archive_file_name);
+
+    switch(shared_library_type)
     {
-      library_file_name = std::filesystem::path(library_path)
-                            .append("lib" + name + ".so")
-                            .string();
+    case file_typet::ELF_OBJECT:
+      log.warning() << "Warning: Cannot read ELF library "
+                    << shared_library_file_name << messaget::eom;
+      return warning_is_fatal;
 
-      switch(detect_file_type(library_file_name, log.get_message_handler()))
-      {
-      case file_typet::GOTO_BINARY:
-        return !add_input_file(library_file_name);
-
-      case file_typet::ELF_OBJECT:
-        log.warning() << "Warning: Cannot read ELF library "
-                      << library_file_name << messaget::eom;
-        return warning_is_fatal;
-
-      case file_typet::THIN_ARCHIVE:
-      case file_typet::NORMAL_ARCHIVE:
-      case file_typet::SOURCE_FILE:
-      case file_typet::FAILED_TO_OPEN_FILE:
-      case file_typet::UNKNOWN:
-        break;
-      }
+    case file_typet::GOTO_SHARED_LIBRARY:
+    case file_typet::GOTO_BINARY:
+    case file_typet::THIN_ARCHIVE:
+    case file_typet::NORMAL_ARCHIVE:
+    case file_typet::SOURCE_FILE:
+    case file_typet::FAILED_TO_OPEN_FILE:
+    case file_typet::UNKNOWN:
+      break;
     }
   }
 
   return false;
+}
+
+/// Record references to \ref shared_libraries in \p goto_model, which is
+/// written to \ref output_file_executable, and, if
+/// \ref embed_shared_libraries is set, link their goto programs into
+/// \p goto_model.
+/// \return true on error, false otherwise
+bool compilet::record_shared_libraries(goto_modelt &goto_model)
+{
+  shared_library_referencest references =
+    get_shared_library_references(goto_model.symbol_table);
+
+  if(references.empty() && shared_libraries.empty())
+    return false;
+
+  // read_objects_and_link made the references that object files carry
+  // relative to the first of them
+  if(!object_files.empty())
+  {
+    rebase_shared_library_references(
+      references, object_files.front(), output_file_executable);
+  }
+
+  for(const auto &shared_library : shared_libraries)
+  {
+    log.debug() << "Recording shared library '" << shared_library << "'"
+                << messaget::eom;
+    references.push_back(
+      make_shared_library_reference(shared_library, output_file_executable));
+  }
+
+  set_shared_library_references(goto_model.symbol_table, references);
+
+  if(!embed_shared_libraries)
+    return false;
+
+  return link_shared_libraries(
+    goto_model, output_file_executable, {}, log.get_message_handler());
 }
 
 /// parses object files and links them
@@ -325,6 +413,9 @@ bool compilet::link(std::optional<symbol_tablet> &&symbol_table)
 
   // parse object files
   if(read_objects_and_link(object_files, goto_model, log.get_message_handler()))
+    return true;
+
+  if(record_shared_libraries(goto_model))
     return true;
 
   // produce entry point?
@@ -655,6 +746,7 @@ compilet::compilet(cmdlinet &_cmdline, message_handlert &mh, bool Werror)
       cmdline.isset("mangle-suffix") ? cmdline.get_value("mangle-suffix") : "")
 {
   mode=COMPILE_LINK_EXECUTABLE;
+  embed_shared_libraries = cmdline.isset("embed-shared-libraries");
   echo_file_name=false;
   wrote_object=false;
   working_directory = std::filesystem::current_path().string();

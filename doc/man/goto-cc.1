@@ -109,6 +109,33 @@ files.
 .TP
 \fB\-\-print\-rejected\-preprocessed\-source\fR \fIfile\fR
 Copy failing (preprocessed) source to \fIfile\fR.
+.TP
+\fB\-\-embed\-shared\-libraries\fR
+Copy the GOTO programs of the shared libraries that the output is linked
+against, and of the shared libraries that those record, into the output. By
+default, the output only records references to these shared libraries, and
+\fBcbmc\fR(1), \fBgoto\-analyzer\fR(1), \fBgoto\-instrument\fR(1),
+\fBgoto\-diff\fR(1), \fBgoto\-harness\fR(1), \fBgoto\-synthesizer\fR(1) and
+\fBmemory\-analyzer\fR(1) load them when reading the output (see SHARED
+LIBRARIES).
+.SH SHARED LIBRARIES
+A shared library is a GOTO binary that is an \fBelf\fR(5) shared object, or
+whose file name ends in \fI.so\fR or \fI.dylib\fR, or in \fI.so.\fR followed by
+a version number such as \fI1.2.3\fR.
+When \fBgoto\-cc\fR links against such a library, given as an input file or
+found via \fB\-l\fR, it does not copy the library's GOTO program into the
+output. Instead, the output records the library's path relative to the output's
+directory and its absolute path, after resolving symbolic links, much like the
+dynamic linker's \fBDT_NEEDED\fR entries. As with \fBld\fR(1), \fB\-l\fIname\fR
+prefers \fBlib\fIname\fB.so\fR over \fBlib\fIname\fB.a\fR in the same
+directory unless \fB\-static\fR is given; a \fBlib\fIname\fB.so\fR without a
+GOTO program does not take precedence over an archive.
+.PP
+The analysis tools load the recorded libraries, and the libraries those record,
+breadth first, and link their GOTO programs into the program; definitions in
+the program take precedence, as with symbol interposition. Linking with
+\fB\-Bsymbolic\fR, hidden symbol visibility, version scripts and symbol
+versioning are not modelled.
 .SH BACKWARD COMPATIBILITY
 .B goto\-cc
 will warn and ignore the use of \fB\-\-object\-bits\fR, which previous versions

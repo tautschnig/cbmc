@@ -13,6 +13,7 @@ Author: Diffblue Ltd.
 #include <util/exit_codes.h>
 #include <util/help_formatter.h>
 #include <util/invariant.h>
+#include <util/options.h>
 #include <util/suffix.h>
 #include <util/version.h>
 
@@ -122,6 +123,20 @@ int goto_harness_parse_optionst::doit()
                                      got_harness_config.in_file + "'"};
   }
   auto goto_model = std::move(read_goto_binary_result.value());
+
+  optionst shared_library_options;
+  parse_shared_library_options(cmdline, shared_library_options);
+  if(link_shared_libraries(
+       goto_model,
+       got_harness_config.in_file,
+       shared_library_options,
+       ui_message_handler))
+  {
+    throw deserialization_exceptiont{
+      "failed to read the shared libraries that '" +
+      got_harness_config.in_file + "' records"};
+  }
+
   auto const goto_model_without_harness_symbols =
     get_symbol_names_from_goto_model(goto_model);
 
@@ -163,6 +178,10 @@ int goto_harness_parse_optionst::doit()
   }
   else
   {
+    rebase_shared_library_references(
+      goto_model.symbol_table,
+      got_harness_config.in_file,
+      got_harness_config.out_file);
     write_goto_binary(
       got_harness_config.out_file, goto_model, log.get_message_handler());
   }
@@ -195,6 +214,7 @@ void goto_harness_parse_optionst::help()
     " {y--harness-function-name} {uname} \t the name of the harness function to"
     " generate\n"
     " {y--harness-type} {utype} \t one of the harness types listed below\n"
+    HELP_SHARED_LIBRARIES
     "\n"
     FUNCTION_HARNESS_GENERATOR_HELP
     "\n"
@@ -272,10 +292,12 @@ goto_harness_generator_factoryt goto_harness_parse_optionst::make_factory()
 goto_harness_generator_factoryt::generator_optionst
 goto_harness_parse_optionst::collect_generate_factory_options()
 {
-  auto const common_options =
-    std::set<std::string>{"version",
-                          GOTO_HARNESS_GENERATOR_TYPE_OPT,
-                          GOTO_HARNESS_GENERATOR_HARNESS_FUNCTION_NAME_OPT};
+  auto const common_options = std::set<std::string>{
+    "version",
+    GOTO_HARNESS_GENERATOR_TYPE_OPT,
+    GOTO_HARNESS_GENERATOR_HARNESS_FUNCTION_NAME_OPT,
+    "no-load-shared-libraries",
+    "shared-library-path"};
 
   auto factory_options = goto_harness_generator_factoryt::generator_optionst{};
 

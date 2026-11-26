@@ -1,0 +1,15 @@
+CORE gnu-ld-only
+test.sh
+
+^Generating the entry point, as a shared library defines main$
+^\[main\.assertion\.1\] line 8 assertion initialized == 41: SUCCESS$
+^\[main\.assertion\.2\] line 9 assertion helper\(\) == 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+no entry point
+--
+goto-cc does not generate an entry point for exe, which does not define main.
+When cbmc loads libmain.so, which does, it generates the entry point, as
+goto-cc did when it copied libmain.so into exe.

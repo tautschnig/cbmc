@@ -1,0 +1,18 @@
+CORE
+test.sh
+
+^dynamic: b_get /\* b_get, body not available \*/$
+^static: a_helper /\* a_helper \*/$
+^static: b_get /\* b_get \*/$
+^archive: a_helper /\* a_helper \*/$
+^archive: b_get /\* b_get \*/$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^dynamic: a_helper
+^Reading GOTO program of shared library
+--
+As with the GNU linker, -lab picks libab.so over libab.a in the same
+directory, unless -static is given. Without libab.so, -lab links the goto
+programs of the archive members into main, as before.

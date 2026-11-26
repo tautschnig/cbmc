@@ -79,6 +79,7 @@ SRC += analyses/ai/ai.cpp \
        goto-programs/osx_fat_reader.cpp \
        goto-programs/restore_argument_evaluation_order.cpp \
        goto-programs/restrict_function_pointers.cpp \
+       goto-programs/shared_library_references.cpp \
        goto-programs/structured_trace_util.cpp \
        goto-programs/remove_returns.cpp \
        goto-programs/xml_expr.cpp \

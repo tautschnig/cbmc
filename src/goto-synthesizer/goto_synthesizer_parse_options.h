@@ -14,6 +14,7 @@ Author: Qinheping Hu
 #include <util/parse_options.h>
 
 #include <goto-programs/goto_model.h>
+#include <goto-programs/shared_libraries.h>
 
 #include <goto-checker/solver_factory.h>
 #include <goto-instrument/contracts/contracts.h>
@@ -24,6 +25,7 @@ Author: Qinheping Hu
 #define GOTO_SYNTHESIZER_OPTIONS \
   OPT_DUMP_LOOP_CONTRACTS \
   "(" FLAG_LOOP_CONTRACTS_NO_UNWIND ")" \
+  OPT_SHARED_LIBRARIES \
   OPT_CONFIG_BACKEND \
   OPT_SOLVER \
   "(arrays-uf-always)(arrays-uf-never)" \

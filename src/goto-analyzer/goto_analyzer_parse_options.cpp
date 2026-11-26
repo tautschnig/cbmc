@@ -396,6 +396,8 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
   {
     options.set_option("validate-goto-model", true);
   }
+
+  parse_shared_library_options(cmdline, options);
 }
 
 /// invoke main modules
@@ -840,6 +842,7 @@ void goto_analyzer_parse_optionst::help()
     " {y--show-symbol-table} \t show loaded symbol table\n"
     HELP_SHOW_GOTO_FUNCTIONS
     HELP_SHOW_PROPERTIES
+    HELP_SHARED_LIBRARIES
     "\n"
     "Program instrumentation options:\n"
     " {y--property} {uid} \t enable selected properties only\n"

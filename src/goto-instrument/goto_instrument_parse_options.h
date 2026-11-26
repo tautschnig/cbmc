@@ -22,6 +22,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-programs/remove_calls_no_body.h>
 #include <goto-programs/remove_const_function_pointers.h>
 #include <goto-programs/restrict_function_pointers.h>
+#include <goto-programs/shared_libraries.h>
 #include <goto-programs/show_goto_functions.h>
 #include <goto-programs/show_properties.h>
 #include <goto-programs/unwindset.h>
@@ -123,6 +124,7 @@ Author: Daniel Kroening, kroening@kroening.com
   OPT_REPLACE_CALLS \
   "(validate-goto-binary)" \
   OPT_VALIDATE \
+  OPT_SHARED_LIBRARIES \
   OPT_ANSI_C_LANGUAGE \
   OPT_RESTRICT_FUNCTION_POINTER \
   OPT_NONDET_VOLATILE \

@@ -74,6 +74,9 @@ void goto_cc_modet::help()
     "symbols\n"
     " {y--print-rejected-preprocessed-source} {ufile} \t "
     "copy failing (preprocessed) source to file\n"
+    " {y--embed-shared-libraries} \t "
+    "copy the goto programs of linked shared libraries into the output "
+    "instead of recording references to them\n"
     "\n");
 }
 

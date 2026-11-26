@@ -25,6 +25,15 @@ dump the synthesized loop contracts as JSON
 .TP
 \fB\-\-json-\output\fR \fIfile\fR
 specify the output destination of the loop-contracts JSON
+.TP
+\fB\-\-no\-load\-shared\-libraries\fR
+do not load the GOTO programs of the shared libraries that GOTO binaries were
+linked against (see \fBgoto\-cc\fR(1), SHARED LIBRARIES); by default, these
+are loaded and linked into the program
+.TP
+\fB\-\-shared\-library\-path\fR \fIdir\fR
+search \fIdir\fR first for those shared libraries, by file name, before their
+recorded relative and absolute paths (can be repeated)
 .SS "Accepts all of cbmc's options plus the following backend options:"
 .TP
 \fB\-\-object\-bits\fR n

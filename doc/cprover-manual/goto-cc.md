@@ -141,6 +141,69 @@ The default linker may need to be replaced by `goto-ld` or
 `goto-link.exe` in the build script, which can be achieved in much the
 same way as replacing the compiler.
 
+### Shared Libraries
+
+When goto-cc links an executable or a shared library against a shared
+library that carries a goto program, it does not copy that goto program
+into its output. Instead, as the native linker does with `DT_NEEDED`
+entries, the output records a reference to the shared library: its path
+relative to the directory of the output and its absolute path, both after
+resolving symbolic links. A shared library is a goto binary that is an ELF
+shared object (as `goto-gcc -shared` builds), or whose file name ends in
+`.so`, `.so.<version>` or `.dylib` (as `goto-cc -shared -o libfoo.so`
+builds). As with `ld`, `-lfoo` picks `libfoo.so` over `libfoo.a` in the
+same directory, unless `-static` is given; a `libfoo.so` without a goto
+program does not take precedence over an archive with goto programs.
+
+For example,
+
+```plaintext
+goto-gcc -fPIC -shared -o liba.so a.c
+goto-gcc -fPIC -shared -o libb.so b.c -L. -la
+goto-gcc -o main main.c -L. -lb -la
+```
+
+yields a `libb.so` that only contains the functions of `b.c`, and a `main`
+that only contains those of `main.c`. When `cbmc`, `goto-analyzer`,
+`goto-instrument`, `goto-diff`, `goto-harness`, `goto-synthesizer` or
+`memory-analyzer` read `main`, they load `libb.so` and `liba.so` and link
+their goto programs into the program, so that `cbmc main` analyses the
+whole program; `goto-inspect` shows a goto binary by itself. The tools
+load the libraries that a library records, too, breadth first and each
+library once, and initialise the libraries' static objects and run their
+constructors. If the executable does not define `main` but a library does,
+they generate the entry point. Definitions that come first take precedence,
+as with the dynamic linker's symbol interposition: the executable's
+definition of a function replaces the library's, also for calls from within
+the library. Linking with `-Bsymbolic`, hidden symbol visibility, version
+scripts and symbol versioning (`.symver`) are not modelled.
+
+The analysis tools look for each library in the directories given with
+`--shared-library-path` (by file name), then at its path relative to the
+goto binary that records it (so that a whole build tree can be moved), and
+then at its absolute path. A library that is not found is reported, and
+its functions have no body. As the libraries are loaded at analysis time,
+the analysis uses the libraries as they are then, like the dynamic linker
+at run time, not as they were when the executable was linked.
+
+The options of the analysis tools are:
+
+- `--no-load-shared-libraries`: analyse the goto binary without the shared
+  libraries it records, for example to analyse a single library or
+  executable by itself. Calls to library functions then have no body.
+- `--shared-library-path dir`: search `dir` first (can be repeated).
+
+`goto-instrument in out`, `goto-harness` and `goto-synthesizer` write the
+whole program, with the shared libraries linked in. With
+`--no-load-shared-libraries`, they keep the record, and make its relative
+paths relative to the directory of the file they write.
+
+To make goto-cc copy the goto programs of the shared libraries into its
+output, as earlier versions of goto-cc did, pass `--embed-shared-libraries`
+to goto-cc (or goto-gcc, goto-ld). The output then contains the goto
+programs of all shared libraries it depends on, also those recorded by the
+libraries it is linked against, and works without them.
+
 ## Architectural Settings
 
 The behavior of a C/C++ program depends on a number of parameters that

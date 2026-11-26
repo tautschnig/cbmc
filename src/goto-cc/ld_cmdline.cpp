@@ -26,6 +26,12 @@ const char *goto_ld_options_with_argument[]=
   nullptr
 };
 
+const char *goto_ld_options_without_argument[]=
+{
+  "--embed-shared-libraries",
+  nullptr
+};
+
 const char *ld_options_with_argument[]=
 {
   "-a",
@@ -277,6 +283,17 @@ bool ld_cmdlinet::parse(int argc, const char **argv)
     }
 
     bool found=false;
+
+    for(const char **o = goto_ld_options_without_argument;
+        *o != nullptr && !found;
+        ++o)
+    {
+      if(argv_i == *o)
+      {
+        found = true;
+        set(argv_i);
+      }
+    }
 
     for(const char **o=goto_ld_options_with_argument;
         *o!=nullptr && !found;

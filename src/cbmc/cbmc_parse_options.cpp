@@ -481,6 +481,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("validate-goto-model", true);
   }
 
+  parse_shared_library_options(cmdline, options);
+
   if(cmdline.isset("show-goto-symex-steps"))
     options.set_option("show-goto-symex-steps", true);
 
@@ -1068,6 +1070,7 @@ void cbmc_parse_optionst::help()
     " {y--show-symbol-table} \t show loaded symbol table\n"
     HELP_SHOW_GOTO_FUNCTIONS
     HELP_VALIDATE
+    HELP_SHARED_LIBRARIES
     " {y--export-symex-ready-goto} {uf} \t "
     "serialise goto-program in symex-ready-goto form in {uf}\n"
     "\n"

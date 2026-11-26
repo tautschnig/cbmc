@@ -22,6 +22,7 @@ Author:
 #include "link_goto_model.h"
 #include "osx_fat_reader.h"
 #include "read_bin_goto_object.h"
+#include "shared_library_references.h"
 
 #include <fstream>
 
@@ -259,11 +260,15 @@ bool is_goto_binary(
 /// \brief reads an object file, and also updates config
 /// \param file_name: file name of the goto binary
 /// \param dest: the goto model returned
+/// \param first_file_name: file name of the first goto binary linked into
+///   \p dest; shared libraries recorded in \p dest are relative to its
+///   directory
 /// \param message_handler: for diagnostics
 /// \return nullopt on error, type replacements to be applied otherwise
 static std::optional<replace_symbolt::expr_mapt> read_object_and_link(
   const std::string &file_name,
   goto_modelt &dest,
+  const std::string &first_file_name,
   message_handlert &message_handler)
 {
   messaget(message_handler).status()
@@ -274,7 +279,25 @@ static std::optional<replace_symbolt::expr_mapt> read_object_and_link(
   if(!temp_model.has_value())
     return {};
 
-  return link_goto_model(dest, std::move(*temp_model), message_handler);
+  // The lists of shared libraries are merged rather than linked.
+  shared_library_referencest shared_libraries =
+    get_shared_library_references(temp_model->symbol_table);
+  temp_model->symbol_table.remove(SHARED_LIBRARIES_SYMBOL);
+
+  auto result = link_goto_model(dest, std::move(*temp_model), message_handler);
+
+  if(result.has_value() && !shared_libraries.empty())
+  {
+    rebase_shared_library_references(
+      shared_libraries, file_name, first_file_name);
+    shared_library_referencest merged =
+      get_shared_library_references(dest.symbol_table);
+    merged.insert(
+      merged.end(), shared_libraries.begin(), shared_libraries.end());
+    set_shared_library_references(dest.symbol_table, merged);
+  }
+
+  return result;
 }
 
 bool read_objects_and_link(
@@ -289,7 +312,8 @@ bool read_objects_and_link(
 
   for(const auto &file_name : file_names)
   {
-    auto updates_opt = read_object_and_link(file_name, dest, message_handler);
+    auto updates_opt = read_object_and_link(
+      file_name, dest, file_names.front(), message_handler);
     if(!updates_opt.has_value())
       return true;
 
