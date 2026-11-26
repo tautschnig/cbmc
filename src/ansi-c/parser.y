@@ -1553,6 +1553,7 @@ storage_class:
         | TOK_REGISTER     { $$=$1; set($$, ID_register); }
         | TOK_INLINE       { $$=$1; set($$, ID_inline); }
         | TOK_THREAD_LOCAL { $$=$1; set($$, ID_thread_local); }
+        | TOK_CONSTEXPR    { $$=$1; set($$, ID_constexpr); }
         | TOK_GCC_ASM      { $$=$1; set($$, ID_asm); }
         | msc_declspec     { $$=$1; }
         | TOK_MSC_FORCEINLINE

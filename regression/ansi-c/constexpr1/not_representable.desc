@@ -1,0 +1,11 @@
+CORE
+not_representable.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: 'constexpr' initializer '-1' is not representable in type 'const unsigned int'
+--
+^warning: ignoring
+--
+C23 6.7.2p5: the value of the initializer must be representable in the type of the object; -1U would be fine.

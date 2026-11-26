@@ -21,6 +21,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "designator.h"
 
 #include <map>
+#include <unordered_set>
 
 class ansi_c_declarationt;
 class bitvector_typet;
@@ -278,6 +279,36 @@ protected:
   /// Objects whose address is taken are kept.
   /// \param [in,out] expr: expression to rewrite
   void replace_const_objects(exprt &expr) const;
+
+  /// Identifiers of the C23 constexpr objects (C23 6.7.2) defined so far.
+  /// Their values are constant expressions (C23 6.6p7).
+  std::unordered_set<irep_idt> constexpr_objects;
+
+  /// Whether the initializer of a C23 constexpr object is being converted to
+  /// the object's type, see \ref check_constexpr_conversion.
+  bool in_constexpr_initializer = false;
+
+  /// Replace each use of the value of a C23 constexpr object in \p expr by
+  /// the object's value, including members and elements of such objects.
+  /// Uses of objects whose address is taken are kept.
+  /// \param [in,out] expr: expression to rewrite
+  void replace_constexpr_objects(exprt &expr) const;
+
+  /// Check the declaration of a C23 constexpr object (C23 6.7.2p2, p5, p6)
+  /// and type check its initializer \p initializer, which must be a constant
+  /// expression. On success, \p symbol's value is the constant value of the
+  /// object and \p symbol is added to \ref constexpr_objects.
+  /// \param [in,out] symbol: the object, whose type is type checked
+  /// \param initializer: the initializer, not yet type checked
+  void typecheck_constexpr_object(symbolt &symbol, exprt initializer);
+
+  /// Check that the value of \p initializer, a constant expression of scalar
+  /// type that initializes a C23 constexpr object of type \p type, is exactly
+  /// representable in \p type, and that an object of integer type is
+  /// initialized with an integer constant expression (C23 6.7.2p5, p6).
+  /// \param initializer: type-checked initializer, before conversion
+  /// \param type: type of the object
+  void check_constexpr_conversion(const exprt &initializer, const typet &type);
 
   virtual bool gcc_types_compatible_p(const typet &, const typet &);
 

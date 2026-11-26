@@ -46,6 +46,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "padding.h"
 #include "type2name.h"
 
+#include <functional>
+#include <optional>
 #include <sstream>
 
 /// Architecturally similar to \ref can_forward_propagatet, but specialized for
@@ -5445,9 +5447,118 @@ void c_typecheck_baset::typecheck_side_effect_assignment(
   throw 0;
 }
 
+/// Replace each subexpression of \p expr that uses the value of an object for
+/// which \p value_of returns a value by that value. Objects whose address is
+/// taken are kept, as is the array or struct of whose element or member the
+/// address is taken.
+/// \param [in,out] expr: expression to rewrite
+/// \param is_lvalue: whether \p expr designates an object whose address is
+///   taken rather than a value
+/// \param value_of: returns the value of the object that a symbol expression
+///   refers to, if it is to be replaced
+/// \param ns: namespace
+/// \return true iff \p expr was changed
+static bool replace_object_values(
+  exprt &expr,
+  bool is_lvalue,
+  const std::function<std::optional<exprt>(const symbol_exprt &)> &value_of,
+  const namespacet &ns)
+{
+  // side effects (including statement expressions) are not constant anyway
+  if(expr.id() == ID_side_effect || expr.id() == ID_code)
+    return false;
+
+  if(expr.id() == ID_address_of)
+  {
+    return replace_object_values(
+      to_address_of_expr(expr).object(), true, value_of, ns);
+  }
+
+  if(is_lvalue)
+  {
+    if(expr.id() == ID_symbol)
+      return false;
+    else if(expr.id() == ID_index)
+    {
+      index_exprt &index_expr = to_index_expr(expr);
+      const bool array_changed =
+        replace_object_values(index_expr.array(), true, value_of, ns);
+      const bool index_changed =
+        replace_object_values(index_expr.index(), false, value_of, ns);
+      return array_changed || index_changed;
+    }
+    else if(expr.id() == ID_member)
+    {
+      return replace_object_values(
+        to_member_expr(expr).compound(), true, value_of, ns);
+    }
+    else if(expr.id() == ID_dereference)
+    {
+      return replace_object_values(
+        to_dereference_expr(expr).pointer(), false, value_of, ns);
+    }
+  }
+
+  if(expr.id() == ID_symbol)
+  {
+    std::optional<exprt> value = value_of(to_symbol_expr(expr));
+    if(!value.has_value())
+      return false;
+
+    const source_locationt source_location = expr.source_location();
+    expr = std::move(*value);
+    expr.add_source_location() = source_location;
+    return true;
+  }
+
+  bool changed = false;
+  for(auto &op : expr.operands())
+  {
+    if(replace_object_values(op, false, value_of, ns))
+      changed = true;
+  }
+
+  // pick the element or member right away rather than keeping a copy of the
+  // whole array or struct value
+  if(changed && (expr.id() == ID_index || expr.id() == ID_member))
+    simplify(expr, ns);
+
+  return changed;
+}
+
+void c_typecheck_baset::replace_constexpr_objects(exprt &expr) const
+{
+  if(constexpr_objects.empty())
+    return;
+
+  // C23 6.6p7: a constexpr object is a named constant, which is a constant
+  // expression with the type and value of the object
+  auto value_of =
+    [this](const symbol_exprt &symbol_expr) -> std::optional<exprt>
+  {
+    if(
+      constexpr_objects.find(symbol_expr.identifier()) ==
+      constexpr_objects.end())
+    {
+      return {};
+    }
+
+    const symbolt &symbol = lookup(symbol_expr.identifier());
+    if(symbol.value.type() != symbol_expr.type())
+      return {};
+
+    return symbol.value;
+  };
+
+  replace_object_values(expr, false, value_of, *this);
+}
+
 void c_typecheck_baset::make_constant(exprt &expr)
 {
   source_locationt location = expr.find_source_location();
+
+  // C23 constexpr objects are constant expressions
+  replace_constexpr_objects(expr);
 
   // GCC's `a ? : b` (omitted middle operand) is kept as a side-effect
   // expression for goto-conversion (a is evaluated once).  In a constant

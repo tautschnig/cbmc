@@ -1,0 +1,11 @@
+CORE
+no_initializer.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: 'constexpr' requires an initialized data declaration
+--
+^warning: ignoring
+--
+C23 6.7.2p5: the declaration of a constexpr object shall have an initializer.

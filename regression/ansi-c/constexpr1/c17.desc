@@ -1,0 +1,11 @@
+CORE
+c17.c
+-std=c17
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+^PARSING ERROR$
+--
+constexpr is a keyword from C23 on only.

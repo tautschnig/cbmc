@@ -1,0 +1,11 @@
+CORE
+integer.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: 'constexpr' integer initializer is not an integer constant expression
+--
+^warning: ignoring
+--
+C23 6.7.2p6: integer elements of a constexpr object require integer constant expressions.

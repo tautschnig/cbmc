@@ -1,0 +1,11 @@
+CORE
+redeclaration.c
+-std=c2x
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: redeclaration of 'x' as a 'constexpr' object
+--
+^warning: ignoring
+--
+GCC and Clang reject a constexpr definition of an identifier that is already declared in the same scope (implementation-defined behavior, C23 6.7p12).
