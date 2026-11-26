@@ -13,7 +13,6 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
-#include <util/unicode.h>
 #include <util/string_constant.h>
 
 #include "unescape_string.h"
@@ -27,16 +26,18 @@ std::basic_string<char32_t> convert_one_string_literal(const std::string &src)
     PRECONDITION(src[src.size() - 1] == '"');
     PRECONDITION(src[2] == '"');
 
-    std::basic_string<char32_t> value =
-      unescape_wide_string(std::string(src, 3, src.size() - 4));
-
-    // turn into utf-8
-    const std::string utf8_value = utf32_native_endian_to_utf8(value);
+    // An octal or hexadecimal escape sequence denotes a single code unit,
+    // i.e., byte (C11 6.4.5p4, 6.4.4.4p9), whereas universal character names
+    // are UTF-8 encoded, and the source characters are UTF-8 already. That is
+    // what unescape_string does for unprefixed string literals.
+    const std::string utf8_value =
+      unescape_string(std::string(src, 3, src.size() - 4));
 
     // pad into wide string
-    value.resize(utf8_value.size());
-    for(std::size_t i=0; i<utf8_value.size(); i++)
-      value[i]=utf8_value[i];
+    std::basic_string<char32_t> value;
+    value.reserve(utf8_value.size());
+    for(const char c : utf8_value)
+      value.push_back(static_cast<unsigned char>(c));
 
     return value;
   }
@@ -65,7 +66,7 @@ std::basic_string<char32_t> convert_one_string_literal(const std::string &src)
   }
 }
 
-exprt convert_string_literal(const std::string &src)
+exprt convert_string_literal(const std::string &src, bool utf8_char8_t)
 {
   // note that 'src' could be a concatenation of string literals,
   // e.g., something like "asd" "xyz".
@@ -74,6 +75,7 @@ exprt convert_string_literal(const std::string &src)
   std::basic_string<char32_t> value;
 
   char wide=0;
+  bool utf8 = false;
 
   for(std::size_t i=0; i<src.size(); i++)
   {
@@ -87,6 +89,8 @@ exprt convert_string_literal(const std::string &src)
       wide=ch;
     if((ch=='u' || ch=='U') && i+1<src.size() && src[i+1]=='"')
       wide=ch;
+    if(ch == 'u' && i + 1 < src.size() && src[i + 1] == '8')
+      utf8 = true;
 
     // find start of sequence
     std::size_t j=src.find('"', i);
@@ -146,6 +150,13 @@ exprt convert_string_literal(const std::string &src)
       char_value[i]=value[i];
     }
 
-    return string_constantt(char_value);
+    string_constantt result{char_value};
+
+    // C23 6.4.5p6: if any of the string literals is a UTF-8 string literal,
+    // the elements have type char8_t, which is unsigned char (C23 7.30)
+    if(utf8 && utf8_char8_t)
+      result.type().element_type() = unsigned_char_type();
+
+    return std::move(result);
   }
 }

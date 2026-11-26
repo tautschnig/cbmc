@@ -1,0 +1,10 @@
+CORE gcc-only
+element-type.c
+-std=c2x -fsigned-char
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+--
+In C23 the elements of a UTF-8 string literal have type char8_t, which is
+unsigned char; -fsigned-char makes sure that this differs from char.
