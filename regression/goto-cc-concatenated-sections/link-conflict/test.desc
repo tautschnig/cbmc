@@ -1,0 +1,14 @@
+CORE gnu-ld-only
+test.sh
+
+conflicting parameter counts of function declarations 'g'$
+^failed to link goto program 2 of the goto-cc section of 'main'$
+^EXIT=6$
+^SIGNAL=0$
+--
+^VERIFICATION
+--
+The declaration and the definition of g have different numbers of parameters.
+The native linker accepts this, but goto-cc's linking does not, so neither
+does reading the goto programs that the native linker concatenated. The readers
+used to read just the goto program of main.o.

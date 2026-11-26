@@ -28,8 +28,7 @@ Author:
 
 static bool read_goto_binary(
   const std::string &filename,
-  symbol_tablet &,
-  goto_functionst &,
+  goto_modelt &,
   message_handlert &);
 
 /// \brief Read a goto binary from a file, but do not update \ref config
@@ -41,8 +40,7 @@ read_goto_binary(const std::string &filename, message_handlert &message_handler)
 {
   goto_modelt dest;
 
-  if(read_goto_binary(
-       filename, dest.symbol_table, dest.goto_functions, message_handler))
+  if(read_goto_binary(filename, dest, message_handler))
   {
     return {};
   }
@@ -50,16 +48,134 @@ read_goto_binary(const std::string &filename, message_handlert &message_handler)
     return std::move(dest);
 }
 
+/// \brief Read the goto programs in the section of \p size bytes at
+/// \p offset of the object file or executable \p filename.
+///
+/// goto-cc stores one goto program in the section. A linker other than
+/// goto-cc, however, concatenates the sections of its inputs: the native
+/// linker does so when it links object files that goto-cc compiled, for
+/// example because a build invokes it directly. Each of the programs then
+/// starts with the goto binary magic number, possibly preceded by zero bytes
+/// that align the section of an input. All of them are read and linked, as
+/// goto-cc would have linked the object files.
+/// \param in: stream of the object file or executable
+/// \param offset: offset of the section in \p in
+/// \param size: size of the section in bytes
+/// \param filename: the file name of the object file or executable
+/// \param dest: the goto model to read into, which must be empty
+/// \param message_handler: for diagnostics
+/// \return true on failure, false on success
+static bool read_goto_binary_section(
+  std::istream &in,
+  std::streampos offset,
+  std::size_t size,
+  const std::string &filename,
+  goto_modelt &dest,
+  message_handlert &message_handler)
+{
+  in.seekg(offset);
+  if(read_bin_goto_object(
+       in, filename, dest.symbol_table, dest.goto_functions, message_handler))
+  {
+    return true;
+  }
+
+  const std::streampos end = offset + static_cast<std::streamoff>(size);
+  std::size_t number_of_programs = 1;
+  replace_symbolt::expr_mapt type_updates;
+  messaget message{message_handler};
+
+  while(true)
+  {
+    // skip the zero bytes that align the section of the next input
+    while(in.tellg() < end && in.peek() == 0)
+      in.get();
+
+    if(!in || in.tellg() >= end)
+      break;
+
+    const std::streampos program_offset = in.tellg();
+    char hdr[4];
+    in.read(hdr, sizeof(hdr));
+    if(
+      !in || in.tellg() > end || hdr[0] != 0x7f || hdr[1] != 'G' ||
+      hdr[2] != 'B' || hdr[3] != 'F')
+    {
+      message.error() << "unexpected data at offset "
+                      << static_cast<std::streamoff>(program_offset - offset)
+                      << " of the goto-cc section of '" << filename
+                      << "', following goto program " << number_of_programs
+                      << messaget::eom;
+      return true;
+    }
+    in.seekg(program_offset);
+
+    if(number_of_programs == 1)
+    {
+      message.warning() << "the goto-cc section of '" << filename
+                        << "' holds more than one goto program, as a linker "
+                        << "other than goto-cc concatenated the sections of "
+                        << "its inputs; linking them" << messaget::eom;
+    }
+    ++number_of_programs;
+
+    goto_modelt program;
+    if(read_bin_goto_object(
+         in,
+         filename,
+         program.symbol_table,
+         program.goto_functions,
+         message_handler))
+    {
+      return true;
+    }
+
+    // The lists of shared libraries are merged rather than linked, as in
+    // read_object_and_link. Their relative paths are relative to the
+    // directories of the files that the linker read, which are not known.
+    shared_library_referencest shared_libraries =
+      get_shared_library_references(program.symbol_table);
+    program.symbol_table.remove(SHARED_LIBRARIES_SYMBOL);
+
+    auto updates = link_goto_model(dest, std::move(program), message_handler);
+    if(!updates.has_value())
+    {
+      message.error() << "failed to link goto program " << number_of_programs
+                      << " of the goto-cc section of '" << filename << "'"
+                      << messaget::eom;
+      return true;
+    }
+    type_updates.insert(updates->begin(), updates->end());
+
+    if(!shared_libraries.empty())
+    {
+      shared_library_referencest merged =
+        get_shared_library_references(dest.symbol_table);
+      merged.insert(
+        merged.end(), shared_libraries.begin(), shared_libraries.end());
+      set_shared_library_references(dest.symbol_table, merged);
+    }
+  }
+
+  if(number_of_programs > 1)
+  {
+    finalize_linking(dest, type_updates);
+    message.status() << "Linked " << number_of_programs
+                     << " goto programs from the goto-cc section of '"
+                     << filename << "'" << messaget::eom;
+  }
+
+  return false;
+}
+
 /// \brief Read a goto binary from a file, but do not update \ref config
 /// \param filename: the file name of the goto binary
-/// \param symbol_table: the symbol table from the goto binary
-/// \param goto_functions: the goto functions from the goto binary
+/// \param dest: the goto model to read into, which must be empty
 /// \param message_handler: for diagnostics
 /// \return true on failure, false on success
 static bool read_goto_binary(
   const std::string &filename,
-  symbol_tablet &symbol_table,
-  goto_functionst &goto_functions,
+  goto_modelt &dest,
   message_handlert &message_handler)
 {
   std::ifstream in(widen_if_needed(filename), std::ios::binary);
@@ -86,7 +202,7 @@ static bool read_goto_binary(
   if(hdr[0]==0x7f && hdr[1]=='G' && hdr[2]=='B' && hdr[3]=='F')
   {
     return read_bin_goto_object(
-      in, filename, symbol_table, goto_functions, message_handler);
+      in, filename, dest.symbol_table, dest.goto_functions, message_handler);
   }
   else if(hdr[0]==0x7f && hdr[1]=='E' && hdr[2]=='L' && hdr[3]=='F')
   {
@@ -99,9 +215,13 @@ static bool read_goto_binary(
       for(unsigned i=0; i<elf_reader.number_of_sections; i++)
         if(elf_reader.section_name(i)=="goto-cc")
         {
-          in.seekg(elf_reader.section_offset(i));
-          return read_bin_goto_object(
-            in, filename, symbol_table, goto_functions, message_handler);
+          return read_goto_binary_section(
+            in,
+            elf_reader.section_offset(i),
+            elf_reader.section_size(i),
+            filename,
+            dest,
+            message_handler);
         }
 
       // section not found
@@ -136,7 +256,11 @@ static bool read_goto_binary(
         message.error() << "failed to read temp binary" << messaget::eom;
 
       const bool read_err = read_bin_goto_object(
-        temp_in, filename, symbol_table, goto_functions, message_handler);
+        temp_in,
+        filename,
+        dest.symbol_table,
+        dest.goto_functions,
+        message_handler);
       temp_in.close();
 
       return read_err;
@@ -159,9 +283,13 @@ static bool read_goto_binary(
         mach_o_reader.sections.find("goto-cc");
       if(entry != mach_o_reader.sections.end())
       {
-        in.seekg(entry->second.offset);
-        return read_bin_goto_object(
-          in, filename, symbol_table, goto_functions, message_handler);
+        return read_goto_binary_section(
+          in,
+          entry->second.offset,
+          entry->second.size,
+          filename,
+          dest,
+          message_handler);
       }
 
       // section not found
