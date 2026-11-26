@@ -174,6 +174,9 @@ int make_identifier()
   }
 }
 
+// defined after the rules, which define the start conditions
+static void set_tag_following();
+
 int MSC_Keyword(int token)
 {
   if(PARSER.mode==configt::ansi_ct::flavourt::VISUAL_STUDIO)
@@ -564,7 +567,7 @@ enable_or_disable ("enable"|"disable")
 "do"            { loc(); return TOK_DO; }
 "double"        { loc(); return TOK_DOUBLE; }
 "else"          { loc(); return TOK_ELSE; }
-"enum"          { loc(); PARSER.tag_following=true; return TOK_ENUM; }
+"enum"          { loc(); set_tag_following(); return TOK_ENUM; }
 "extern"        { loc(); return TOK_EXTERN; }
 "float"         { loc(); return TOK_FLOAT; }
 "for"           { loc(); return TOK_FOR; }
@@ -580,10 +583,10 @@ enable_or_disable ("enable"|"disable")
 "signed"        { loc(); return TOK_SIGNED; }
 "sizeof"        { loc(); return TOK_SIZEOF; }
 "static"        { loc(); return TOK_STATIC; }
-"struct"        { loc(); PARSER.tag_following=true; return TOK_STRUCT; }
+"struct"        { loc(); set_tag_following(); return TOK_STRUCT; }
 "switch"        { loc(); return TOK_SWITCH; }
 "typedef"       { loc(); return TOK_TYPEDEF; }
-"union"         { loc(); PARSER.tag_following=true; return TOK_UNION; }
+"union"         { loc(); set_tag_following(); return TOK_UNION; }
 "unsigned"      { loc(); return TOK_UNSIGNED; }
 "void"          { loc(); return TOK_VOID; }
 "volatile"      { loc(); return TOK_VOLATILE; }
@@ -1851,8 +1854,22 @@ enable_or_disable ("enable"|"disable")
                 }
 {ws}            { /* ignore */ }
 {newline}       { /* ignore */ }
-{identifier}    { return make_identifier(); }
-.               { loc(); return yytext[0]; }
+{identifier}    { // An identifier in an attribute is not a tag, and the tag
+                  // may still follow the attribute, as in
+                  // enum __attribute__((mode(byte))) E { ... },
+                  // unless the attribute has the keyword before it, as in
+                  // aligned(sizeof(struct X))
+                  const bool tag_following = PARSER.tag_following;
+                  PARSER.tag_following = PARSER.tag_following_in_attribute;
+                  PARSER.tag_following_in_attribute = false;
+                  int token = make_identifier();
+                  PARSER.tag_following = tag_following;
+                  return token;
+                }
+.               { loc();
+                  PARSER.tag_following_in_attribute = false;
+                  return yytext[0];
+                }
 }
 
 <GCC_ATTRIBUTE4>{ // an attribute we just ignore
@@ -1893,6 +1910,18 @@ enable_or_disable ("enable"|"disable")
                 }
 
 %%
+
+/// After "enum", "struct" or "union", the next identifier is a tag. In an
+/// attribute that is processed (GCC_ATTRIBUTE3), only an identifier that
+/// follows the keyword in the attribute is, so that a pending tag lookup of
+/// the declaration is kept (see the rule for identifiers in attributes).
+static void set_tag_following()
+{
+  if(YY_START == GCC_ATTRIBUTE3)
+    PARSER.tag_following_in_attribute = true;
+  else
+    PARSER.tag_following = true;
+}
 
 /// Determine whether \p token can begin an `enum_underlying_type` in the
 /// grammar, i.e., is a basic type name or a typedef name. This needs to be

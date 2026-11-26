@@ -1734,7 +1734,12 @@ gcc_type_attribute:
         | TOK_GCC_ATTRIBUTE_ALIGNED '(' comma_expression ')'
         { $$=$1; set($$, ID_aligned); parser_stack($$).set(ID_size, parser_stack($3)); }
         | TOK_GCC_ATTRIBUTE_MODE '(' identifier ')'
-        { $$=$1; set($$, ID_gcc_attribute_mode); parser_stack($$).set(ID_size, parser_stack($3).get(ID_identifier)); }
+        {
+          $$=$1;
+          set($$, ID_gcc_attribute_mode);
+          // the mode name is not looked up: use the name as written
+          parser_stack($$).set(ID_size, parser_stack($3).get(ID_C_base_name));
+        }
         | TOK_GCC_ATTRIBUTE_GNU_INLINE
         { $$=$1; set($$, ID_static); } /* GCC extern inline - cleanup in ansi_c_declarationt::to_symbol */
         | TOK_GCC_ATTRIBUTE_WEAK
@@ -1980,6 +1985,8 @@ enum_name:
           gcc_type_attribute_opt
         {
           parser_stack($1).operands().swap(parser_stack($6).operands());
+          move_enum_mode_attribute(parser_stack($1), parser_stack($2));
+          move_enum_mode_attribute(parser_stack($1), parser_stack($8));
           $$=merge($1, merge($2, $8)); // throw in the gcc attributes
         }
         | enum_key
@@ -2011,6 +2018,8 @@ enum_name:
           if(parser_stack($7).is_not_nil())
           {
             parser_stack($1).operands().swap(parser_stack($7).operands());
+            move_enum_mode_attribute(parser_stack($1), parser_stack($2));
+            move_enum_mode_attribute(parser_stack($1), parser_stack($8));
           }
           else
           {

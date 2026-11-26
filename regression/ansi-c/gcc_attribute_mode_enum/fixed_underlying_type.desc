@@ -1,0 +1,11 @@
+CORE gcc-only
+fixed_underlying_type.c
+-std=c23 --verbosity 2
+^EXIT=0$
+^SIGNAL=0$
+^fixed_underlying_type.c:3:\d+: warning: mode attribute ignored for an enumeration with a fixed underlying type$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+The mode used to make the enumerated type 1 byte wide.

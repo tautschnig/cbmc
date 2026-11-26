@@ -30,6 +30,7 @@ public:
   explicit ansi_c_parsert(message_handlert &message_handler)
     : parsert(message_handler),
       tag_following(false),
+      tag_following_in_attribute(false),
       enum_tag_seen(false),
       asm_block_following(false),
       parenthesis_counter(0),
@@ -57,6 +58,10 @@ public:
 
   // internal state of the scanner
   bool tag_following;
+  /// An "enum", "struct" or "union" keyword in a GCC attribute: the next
+  /// identifier in the attribute is a tag (\ref tag_following is the tag
+  /// lookup of the declaration that the attribute is part of).
+  bool tag_following_in_attribute;
   /// Set by the parser after the tag of an enum specifier: the scanner then
   /// returns a ':' that is followed by a type as TOK_ENUM_TYPE_COLON.
   bool enum_tag_seen;
