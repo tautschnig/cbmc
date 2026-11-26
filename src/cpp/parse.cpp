@@ -6066,6 +6066,7 @@ bool Parser::rSizeofExpr(exprt &exp)
 /*
   alignof.expr
   | ALIGNOF '(' type.name ')'
+  | ALIGNOF unary.expr
 */
 
 bool Parser::rAlignofExpr(exprt &exp)
@@ -6075,19 +6076,37 @@ bool Parser::rAlignofExpr(exprt &exp)
   if(lex.get_token(tk)!=TOK_ALIGNOF)
     return false;
 
-  typet tname;
-  cpp_tokent op, cp;
+  if(lex.LookAhead(0) == '(')
+  {
+    typet tname;
+    cpp_tokent op, cp;
 
-  lex.get_token(op);
+    cpp_token_buffert::post pos = lex.Save();
+    lex.get_token(op);
 
-  if(!rTypeName(tname))
+    if(rTypeName(tname))
+    {
+      if(lex.get_token(cp) == ')')
+      {
+        exp = exprt(ID_alignof);
+        exp.add(ID_type_arg).swap(tname);
+        set_location(exp, tk);
+        return true;
+      }
+    }
+
+    lex.Restore(pos);
+  }
+
+  // The alignment of an expression is a GCC extension, which GCC and Clang
+  // accept with both alignof and __alignof__.
+  exprt unary;
+
+  if(!rUnaryExpr(unary))
     return false;
 
-  if(lex.get_token(cp)!=')')
-    return false;
-
-  exp=exprt(ID_alignof);
-  exp.add(ID_type_arg).swap(tname);
+  exp = exprt(ID_alignof);
+  exp.add_to_operands(std::move(unary));
   set_location(exp, tk);
   return true;
 }

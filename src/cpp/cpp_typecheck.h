@@ -439,7 +439,17 @@ protected:
   void typecheck_expr_reference_to(exprt &);
   void typecheck_expr_this(exprt &);
   void typecheck_expr_new(exprt &);
+  /// sizeof(X) and alignof(X), with X an object, or X[i] with X an array
+  /// object, can be parsed as applied to a type: turn \p expr into the form
+  /// that applies to an expression when X does not name a type.
+  /// \param [in,out] expr: the sizeof or alignof expression
+  void type_arg_to_expression_operand(exprt &expr);
   void typecheck_expr_sizeof(exprt &) override;
+  void typecheck_expr_alignof(exprt &) override;
+  /// \return `bool`, the type of relational, equality and logical operators
+  ///   in C++ ([expr.rel], [expr.eq], [expr.log.and], [expr.log.or],
+  ///   [expr.unary.op])
+  typet boolean_operator_result_type() const override;
   void typecheck_expr_delete(exprt &);
   void typecheck_expr_side_effect(side_effect_exprt &) override;
   void typecheck_side_effect_assignment(side_effect_exprt &) override;

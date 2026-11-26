@@ -293,10 +293,10 @@ void cpp_typecheckt::typecheck_expr_member(exprt &expr)
     cpp_typecheck_fargst());
 }
 
-void cpp_typecheckt::typecheck_expr_sizeof(exprt &expr)
+void cpp_typecheckt::type_arg_to_expression_operand(exprt &expr)
 {
-  // We need to overload, "sizeof-expression" can be mis-parsed
-  // as a type.
+  // "sizeof-expression" and "alignof-expression" can be mis-parsed
+  // as applied to a type.
 
   if(expr.operands().empty())
   {
@@ -305,8 +305,8 @@ void cpp_typecheckt::typecheck_expr_sizeof(exprt &expr)
 
     if(type.id()==ID_cpp_name)
     {
-      // sizeof(X) may be ambiguous -- X can be either a type or
-      // an expression.
+      // sizeof(X) and alignof(X) may be ambiguous -- X can be either a
+      // type or an expression.
 
       cpp_typecheck_fargst fargs;
 
@@ -323,7 +323,8 @@ void cpp_typecheckt::typecheck_expr_sizeof(exprt &expr)
     }
     else if(type.id()==ID_array)
     {
-      // sizeof(expr[index]) can be parsed as an array type!
+      // sizeof(expr[index]) and alignof(expr[index]) can be parsed as an
+      // array type!
 
       if(to_array_type(type).element_type().id() == ID_cpp_name)
       {
@@ -345,8 +346,23 @@ void cpp_typecheckt::typecheck_expr_sizeof(exprt &expr)
       }
     }
   }
+}
 
+void cpp_typecheckt::typecheck_expr_sizeof(exprt &expr)
+{
+  type_arg_to_expression_operand(expr);
   c_typecheck_baset::typecheck_expr_sizeof(expr);
+}
+
+void cpp_typecheckt::typecheck_expr_alignof(exprt &expr)
+{
+  type_arg_to_expression_operand(expr);
+  c_typecheck_baset::typecheck_expr_alignof(expr);
+}
+
+typet cpp_typecheckt::boolean_operator_result_type() const
+{
+  return c_bool_type();
 }
 
 void cpp_typecheckt::typecheck_expr_ptrmember(exprt &expr)
