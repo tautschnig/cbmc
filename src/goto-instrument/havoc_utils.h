@@ -42,6 +42,17 @@ public:
     if(expr.id() == ID_symbol && assigns.find(expr) == assigns.end())
       return true;
 
+    // and the modified locations, such as a member s.i in {s.i, s.a[s.i]}, as
+    // non-constant (else their reads, such as the index s.i, would be
+    // constant if s is not modified as a whole)
+    if(
+      (expr.id() == ID_member || expr.id() == ID_index ||
+       expr.id() == ID_dereference) &&
+      assigns.find(expr) != assigns.end())
+    {
+      return false;
+    }
+
     return can_forward_propagatet::is_constant(expr);
   }
 

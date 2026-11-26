@@ -1,0 +1,14 @@
+CORE
+main.c
+--dfcc main --apply-loop-contracts
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*assigns.*\] .*: FAILURE$
+--
+The loop assigns s.i and s.a[s.i], whose index is the member s.i: the address
+of s.a[s.i] is not constant, as the loop changes s.i (though not s as a whole),
+so the loop assigns inference (with and without DFCC) widens the target to the
+whole object s, which the loop havocs, and the assignment s.a[s.i] = 1 is
+allowed in each iteration.
