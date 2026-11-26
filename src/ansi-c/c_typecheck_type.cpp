@@ -2220,6 +2220,8 @@ void c_typecheck_baset::typecheck_typeof_type(typet &type)
   // save location
   source_locationt source_location=type.source_location();
 
+  const bool unqualified = type.id() == ID_c_typeof_unqual;
+
   // retain the qualifiers as is
   c_qualifierst c_qualifiers;
   c_qualifiers.read(type);
@@ -2282,6 +2284,24 @@ void c_typecheck_baset::typecheck_typeof_type(typet &type)
 
   if(keep_operand_qualifiers)
     c_qualifiers += c_qualifierst{type};
+
+  if(unqualified)
+  {
+    // C23 6.7.3.6p5: typeof_unqual yields the non-atomic unqualified version
+    // of the type; an array and its element type are identically qualified
+    // (C23 6.2.5p31), so the qualifiers of the element type go as well
+    typet *t = &type;
+    while(true)
+    {
+      t->remove(ID_C_constant);
+      t->remove(ID_C_volatile);
+      t->remove(ID_C_restricted);
+      t->remove(ID_C_atomic);
+      if(t->id() != ID_array)
+        break;
+      t = &to_array_type(*t).element_type();
+    }
+  }
 
   type.add_source_location()=source_location;
   c_qualifiers.write(type);

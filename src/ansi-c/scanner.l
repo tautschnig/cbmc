@@ -871,7 +871,7 @@ enable_or_disable ("enable"|"disable")
 "_BitInt"       { // C23, and an extension of GCC and Clang
                   return conditional_keyword(!PARSER.cpp98, TOK_BITINT);
                 }
-"_typeof_unqual" { return conditional_keyword(PARSER.c23, TOK_TYPEOF_UNQUAL); }
+"typeof_unqual" { return conditional_keyword(PARSER.c23, TOK_TYPEOF_UNQUAL); }
 
 %{
 /* C2y Keywords */
@@ -1321,6 +1321,18 @@ enable_or_disable ("enable"|"disable")
                 }
 
 "__typeof__"    { loc(); return TOK_TYPEOF; }
+
+"__typeof_unqual" { return conditional_keyword(
+                    !PARSER.cpp98 &&
+                    (PARSER.mode==configt::ansi_ct::flavourt::GCC ||
+                     PARSER.mode==configt::ansi_ct::flavourt::CLANG ||
+                     PARSER.mode==configt::ansi_ct::flavourt::ARM),
+                    TOK_TYPEOF_UNQUAL);
+                }
+
+"__typeof_unqual__" { return conditional_keyword(
+                        !PARSER.cpp98, TOK_TYPEOF_UNQUAL);
+                    }
 
 "__forceinline" { return conditional_keyword(
                     PARSER.mode==configt::ansi_ct::flavourt::VISUAL_STUDIO ||
