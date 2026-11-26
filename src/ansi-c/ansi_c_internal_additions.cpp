@@ -16,6 +16,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "ansi_c_parser.h"
 
 #include <sstream>
+#include <utility>
 
 const char gcc_builtin_headers_types[] =
 #include "compiler_headers/gcc_builtin_headers_types.inc" // IWYU pragma: keep
@@ -49,37 +50,26 @@ const char gcc_builtin_headers_ubsan[] =
 const char gcc_builtin_headers_ia32[] =
 #include "compiler_headers/gcc_builtin_headers_ia32.inc" // IWYU pragma: keep
   ; // NOLINT(whitespace/semicolon)
-const char gcc_builtin_headers_ia32_2[] =
-#include "compiler_headers/gcc_builtin_headers_ia32-2.inc" // IWYU pragma: keep
-  ; // NOLINT(whitespace/semicolon)
-const char gcc_builtin_headers_ia32_3[] =
-#include "compiler_headers/gcc_builtin_headers_ia32-3.inc" // IWYU pragma: keep
-  ; // NOLINT(whitespace/semicolon)
-const char gcc_builtin_headers_ia32_4[] =
-#include "compiler_headers/gcc_builtin_headers_ia32-4.inc" // IWYU pragma: keep
-  ; // NOLINT(whitespace/semicolon)
-const char gcc_builtin_headers_ia32_5[] =
-#include "compiler_headers/gcc_builtin_headers_ia32-5.inc" // IWYU pragma: keep
-  ; // NOLINT(whitespace/semicolon)
-const char gcc_builtin_headers_ia32_6[] =
-#include "compiler_headers/gcc_builtin_headers_ia32-6.inc" // IWYU pragma: keep
-  ; // NOLINT(whitespace/semicolon)
-const char gcc_builtin_headers_ia32_7[] =
-#include "compiler_headers/gcc_builtin_headers_ia32-7.inc" // IWYU pragma: keep
-  ; // NOLINT(whitespace/semicolon)
-const char gcc_builtin_headers_ia32_8[] =
-#include "compiler_headers/gcc_builtin_headers_ia32-8.inc" // IWYU pragma: keep
-  ; // NOLINT(whitespace/semicolon)
-const char gcc_builtin_headers_ia32_9[] =
-#include "compiler_headers/gcc_builtin_headers_ia32-9.inc" // IWYU pragma: keep
-  ; // NOLINT(whitespace/semicolon)
-
 const char gcc_builtin_headers_alpha[] =
 #include "compiler_headers/gcc_builtin_headers_alpha.inc" // IWYU pragma: keep
   ; // NOLINT(whitespace/semicolon)
 
 const char gcc_builtin_headers_arm[] =
 #include "compiler_headers/gcc_builtin_headers_arm.inc" // IWYU pragma: keep
+  ; // NOLINT(whitespace/semicolon)
+
+const char gcc_builtin_headers_aarch64[] =
+#include "compiler_headers/gcc_builtin_headers_aarch64.inc" // IWYU pragma: keep
+  ; // NOLINT(whitespace/semicolon)
+
+const char gcc_builtin_headers_aarch64_gcc[] =
+// NOLINTNEXTLINE(whitespace/line_length)
+#include "compiler_headers/gcc_builtin_headers_aarch64_gcc.inc" // IWYU pragma: keep
+  ; // NOLINT(whitespace/semicolon)
+
+const char gcc_builtin_headers_aarch64_types[] =
+// NOLINTNEXTLINE(whitespace/line_length)
+#include "compiler_headers/gcc_builtin_headers_aarch64_types.inc" // IWYU pragma: keep
   ; // NOLINT(whitespace/semicolon)
 
 const char gcc_builtin_headers_mips[] =
@@ -281,6 +271,16 @@ void ansi_c_internal_additions(std::string &code, bool support_float16_type)
             "typedef unsigned __int128 __uint128_t;\n";
     }
 
+    if(config.ansi_c.arch == "arm64")
+    {
+      // The ACLE 8-bit floating-point type (GCC 15, Clang 20), which has no
+      // arithmetic or conversions in GCC and Clang.
+      code += "typedef unsigned char __mfp8;\n";
+
+      if(config.ansi_c.mode == configt::ansi_ct::flavourt::GCC)
+        code += gcc_builtin_headers_aarch64_types;
+    }
+
     if(
       config.ansi_c.arch == "arm64" &&
       config.ansi_c.os != configt::ansi_ct::ost::OS_MACOS)
@@ -346,4 +346,40 @@ void ansi_c_architecture_strings(std::string &code)
   code+=architecture_string(id2string(config.ansi_c.arch), "arch");
   code+=architecture_string(configt::ansi_ct::os_to_string(config.ansi_c.os), "os"); // NOLINT(whitespace/line_length)
   code+=architecture_string(config.ansi_c.NULL_is_zero, "NULL_is_zero");
+}
+
+void gcc_aarch64_neon_tuple_types(std::string &code)
+{
+  // The vector types that have tuple types, and the built-in types that
+  // arm_neon.h defines them as (it may define the latter after the pragma).
+  static const std::pair<const char *, const char *> vector_types[] = {
+    {"int8x8", "__Int8x8_t"},         {"int8x16", "__Int8x16_t"},
+    {"int16x4", "__Int16x4_t"},       {"int16x8", "__Int16x8_t"},
+    {"int32x2", "__Int32x2_t"},       {"int32x4", "__Int32x4_t"},
+    {"int64x1", "__Int64x1_t"},       {"int64x2", "__Int64x2_t"},
+    {"uint8x8", "__Uint8x8_t"},       {"uint8x16", "__Uint8x16_t"},
+    {"uint16x4", "__Uint16x4_t"},     {"uint16x8", "__Uint16x8_t"},
+    {"uint32x2", "__Uint32x2_t"},     {"uint32x4", "__Uint32x4_t"},
+    {"uint64x1", "__Uint64x1_t"},     {"uint64x2", "__Uint64x2_t"},
+    {"float16x4", "__Float16x4_t"},   {"float16x8", "__Float16x8_t"},
+    {"float32x2", "__Float32x2_t"},   {"float32x4", "__Float32x4_t"},
+    {"float64x1", "__Float64x1_t"},   {"float64x2", "__Float64x2_t"},
+    {"poly8x8", "__Poly8x8_t"},       {"poly8x16", "__Poly8x16_t"},
+    {"poly16x4", "__Poly16x4_t"},     {"poly16x8", "__Poly16x8_t"},
+    {"poly64x1", "__Poly64x1_t"},     {"poly64x2", "__Poly64x2_t"},
+    {"bfloat16x4", "__Bfloat16x4_t"}, {"bfloat16x8", "__Bfloat16x8_t"},
+    {"mfloat8x8", "__Mfloat8x8_t"},   {"mfloat8x16", "__Mfloat8x16_t"}};
+
+  // As in GCC's aarch64-builtins.cc: a struct with a single array member
+  // `val`, for 2, 3 and 4 vectors, with the struct tag as the typedef name.
+  for(const auto &vector_type : vector_types)
+  {
+    for(int n = 2; n <= 4; ++n)
+    {
+      const std::string name =
+        std::string{vector_type.first} + 'x' + std::to_string(n) + "_t";
+      code += "typedef struct " + name + " { " + vector_type.second + " val[" +
+              std::to_string(n) + "]; } " + name + ";\n";
+    }
+  }
 }

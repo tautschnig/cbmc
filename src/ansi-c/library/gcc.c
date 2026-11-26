@@ -169,6 +169,21 @@ __CPROVER_HIDE:;
   return size <= sizeof(__CPROVER_size_t);
 }
 
+/* FUNCTION: __builtin_aarch64_im_lane_boundsi */
+
+void __builtin_aarch64_im_lane_boundsi(
+  __CPROVER_size_t vector_size,
+  __CPROVER_size_t element_size,
+  int lane)
+{
+__CPROVER_HIDE:;
+  // GCC's arm_neon.h uses this to check lane numbers, which GCC requires to
+  // be constants in range.
+  __CPROVER_precondition(
+    lane >= 0 && (__CPROVER_size_t)lane < vector_size / element_size,
+    "lane number in range");
+}
+
 /* FUNCTION: __builtin_ia32_vec_ext_v4hi */
 
 typedef short __gcc_v4hi __attribute__((__vector_size__(8)));
