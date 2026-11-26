@@ -1514,6 +1514,45 @@ static bool has_non_constant_array_size(const typet &type)
          has_non_constant_array_size(array_type.element_type());
 }
 
+/// GCC's static initialization of a flexible array member gives the object a
+/// type of its own, in which the member has as many elements as the
+/// initializer (see c_typecheck_baset::do_initializer_list), so that the
+/// object holds them. `sizeof` does not include these elements ("Arrays of
+/// Length Zero" in the GCC manual): return the type with an empty flexible
+/// array member, or \p type itself if it is not such a type.
+/// \param type: type of the operand of `sizeof`
+/// \param ns: namespace
+/// \return The type whose size `sizeof` yields.
+static typet
+without_initialized_flexible_array(const typet &type, const namespacet &ns)
+{
+  if(type.id() != ID_struct_tag)
+    return type;
+
+  struct_typet struct_type = ns.follow_tag(to_struct_tag_type(type));
+  for(auto it = struct_type.components().rbegin();
+      it != struct_type.components().rend();
+      ++it)
+  {
+    if(it->get_is_padding())
+      continue;
+
+    if(
+      it->type().id() == ID_array &&
+      it->type().get_bool(ID_C_flexible_array_member) &&
+      to_array_type(it->type()).size() != 0)
+    {
+      array_typet &array_type = to_array_type(it->type());
+      array_type.size() = from_integer(0, array_type.index_type());
+      return std::move(struct_type);
+    }
+
+    break;
+  }
+
+  return type;
+}
+
 void c_typecheck_baset::typecheck_expr_sizeof(exprt &expr)
 {
   typet type;
@@ -1611,7 +1650,8 @@ void c_typecheck_baset::typecheck_expr_sizeof(exprt &expr)
       throw 0;
     }
 
-    auto size_of_opt = size_of_expr(type, *this);
+    auto size_of_opt =
+      size_of_expr(without_initialized_flexible_array(type, *this), *this);
 
     if(!size_of_opt.has_value())
     {

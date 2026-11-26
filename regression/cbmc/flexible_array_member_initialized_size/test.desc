@@ -1,0 +1,12 @@
+CORE
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+An object whose flexible array member is initialized holds the initialized
+elements: accesses to them through pointers are within the bounds of the
+object, while sizeof yields the size of the declared type.

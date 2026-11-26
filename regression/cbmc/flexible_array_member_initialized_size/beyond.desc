@@ -1,0 +1,13 @@
+CORE broken-cprover-smt-backend
+beyond.c
+
+^\[main\.pointer_dereference\.\d+\] line 13 dereference failure: pointer outside object bounds in p\[.*3\]: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+An access beyond the initialized elements of a flexible array member is
+outside the object. CBMC's SMT2 solver reports an error for this property
+(also on develop, before the object size included the elements).
