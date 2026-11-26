@@ -1,0 +1,12 @@
+CORE
+c23.i
+/std:clatest --verbosity 2 /c /Foclatest.obj
+^EXIT=0$
+^SIGNAL=0$
+--
+^unknown language standard
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+/std:clatest selects C23, whose keywords bool, true, nullptr and static_assert
+are identifiers in C11, CBMC's default.

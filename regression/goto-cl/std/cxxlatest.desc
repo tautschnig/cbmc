@@ -1,0 +1,12 @@
+CORE
+main.ii
+/std:c++latest --verbosity 2 /c /Focxxlatest.obj
+^EXIT=0$
+^SIGNAL=0$
+--
+^unknown language standard
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+/std:c++latest selects C++23, the draft of the next standard as implemented by
+Visual Studio 2022 17.13 (it used to select C++14).
