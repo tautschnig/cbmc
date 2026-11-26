@@ -2435,10 +2435,26 @@ void c_typecheck_baset::typecheck_expr_trinary(if_exprt &expr)
     return;
   }
 
+  // C11 6.5.15p5: if both operands have arithmetic type, the result has the
+  // type that the usual arithmetic conversions (C11 6.3.1.8p1) yield. These
+  // include the integer promotions (C11 6.3.1.1p2) also for two operands of
+  // the same type: with two unsigned char operands, `c ? a : b` has type int,
+  // as with GCC and Clang. The promotions apply to integer, _Bool, enumerated
+  // and bit-field types, but not to CBMC's bool, the type of relational and
+  // logical operators, which stands for their int results, nor to bit-precise
+  // integer types (C23 6.3.1.1p2). For two operands of the same floating-point
+  // type the conversions do not change the type.
+  const typet &type1 =
+    operands[1].type().id() == ID_c_bit_field
+      ? to_c_bit_field_type(operands[1].type()).underlying_type()
+      : operands[1].type();
   if(
-    operands[1].type() != operands[2].type() ||
-    needs_bitint_conversion(operands[1].type(), operands[2].type()))
+    operands[1].type() != operands[2].type() || type1.id() == ID_signedbv ||
+    type1.id() == ID_unsignedbv || type1.id() == ID_c_bool ||
+    type1.id() == ID_c_enum || type1.id() == ID_c_enum_tag)
+  {
     implicit_typecast_arithmetic(operands[1], operands[2]);
+  }
 
   if(operands[1].type() == operands[2].type())
   {
