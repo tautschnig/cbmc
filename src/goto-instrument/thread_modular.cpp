@@ -677,6 +677,16 @@ private:
   /// (addresses), on a path that never runs. The loop assigns inference of
   /// DFCC does not follow the tables, but counts the writes of these calls
   /// as the loops' (and DFCC checks the runtime's writes).
+  /// The runtime's count of the threads that the thread started and has
+  /// not joined (library/thread_modular.c).
+  symbol_exprt children_count();
+  /// With loop contracts, a write of children_count on a path that never
+  /// runs, where pthread_create or pthread_join changes the count (in the
+  /// runtime, which the loop assigns inference of DFCC does not count):
+  /// the contracts of the loops that start or join threads then havoc it
+  /// (see dfcc_add_loop_target_symbol and add_loop_ghost_invariants).
+  void
+  inference_children(const source_locationt &location, goto_programt &dest);
   void inference_havocs(
     const irep_idt &function_id,
     const std::optional<irep_idt> &mutex_id,
@@ -1765,6 +1775,37 @@ goto_programt::targett thread_modulart::after_acquisition(
   return std::prev(next);
 }
 
+symbol_exprt thread_modulart::children_count()
+{
+  const irep_idt id = CPROVER_PREFIX "thread_modular_children";
+  if(!goto_model.symbol_table.has_symbol(id))
+  {
+    symbolt symbol{id, unsigned_int_type(), ID_C};
+    symbol.base_name = id;
+    symbol.pretty_name = id;
+    symbol.is_static_lifetime = true;
+    symbol.is_thread_local = true;
+    symbol.is_lvalue = true;
+    symbol.value = from_integer(0, unsigned_int_type());
+    goto_model.symbol_table.add(symbol);
+  }
+  return goto_model.symbol_table.lookup_ref(id).symbol_expr();
+}
+
+void thread_modulart::inference_children(
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  if(!loop_contracts)
+    return;
+  const symbol_exprt children = children_count();
+  // (never: the runtime does it)
+  auto skip = dest.add(goto_programt::make_incomplete_goto(location));
+  dest.add(goto_programt::make_assignment(
+    children, side_effect_expr_nondett{children.type(), location}, location));
+  skip->complete_goto(dest.add(goto_programt::make_skip(location)));
+}
+
 void thread_modulart::inference_havocs(
   const irep_idt &function_id,
   const std::optional<irep_idt> &mutex_id,
@@ -1910,8 +1951,6 @@ bool thread_modulart::static_acquisition(
     heap.invariant_code(function_id, mutex, location, assume);
   if(heap_holds.has_value())
     assume.add(goto_programt::make_assumption(*heap_holds, location));
-  // (and the ghost counts' facts)
-  snapshot_facts(function_id, ghost_location(location), assume);
   if(!assume.empty())
   {
     auto skip = dest.add(
@@ -1919,6 +1958,10 @@ bool thread_modulart::static_acquisition(
     dest.destructive_append(assume);
     skip->complete_goto(dest.add(goto_programt::make_skip(location)));
   }
+  // (and the ghost counts' facts, also where no other thread runs: then
+  // those of the end rule, which the loops' contracts that join threads
+  // do not keep)
+  snapshot_facts(function_id, ghost_location(location), dest);
   dest.add(goto_programt::make_dead(others.symbol_expr(), location));
   return true;
 }
@@ -2092,6 +2135,7 @@ void thread_modulart::fork_threads(
         }
         inference_havocs(
           function_id, {}, heap_mutexes, ghost_location(location), before);
+        inference_children(ghost_location(location), before);
       }
       const std::size_t n = before.instructions.size();
       body.insert_before_swap(it, before);
@@ -2399,6 +2443,7 @@ void thread_modulart::fork_threads(
         after.add(goto_programt::make_assignment(
           result, from_integer(0, result.type()), ghost));
       }
+      inference_children(ghost, after);
       body.destructive_insert(std::next(it), after);
     }
     const std::size_t n = thread.instructions.size();
@@ -7852,7 +7897,7 @@ static exprt without_overflow(const exprt &expr)
 
 void thread_modulart::add_loop_ghost_invariants()
 {
-  if(!loop_contracts || totals.empty())
+  if(!loop_contracts)
     return;
   auto &functions = goto_model.goto_functions.function_map;
   // the totals that each function updates, itself or in its callees (a
@@ -7885,6 +7930,14 @@ void thread_modulart::add_loop_ghost_invariants()
       result.insert(address_taken.begin(), address_taken.end());
     return result;
   };
+  // (and the functions that start or join threads, themselves or in their
+  // callees: they change the runtime's count of the children)
+  auto starts_or_joins = [](const irep_idt &callee)
+  {
+    return callee == CPROVER_PREFIX "thread_modular_create" ||
+           callee == CPROVER_PREFIX "thread_modular_join";
+  };
+  std::set<irep_idt> spawning;
   for(const auto &f : functions)
   {
     for(const auto &instruction : f.second.body.instructions)
@@ -7893,8 +7946,36 @@ void thread_modulart::add_loop_ghost_invariants()
         direct[f.first].insert(*i);
       const auto c = called(instruction);
       callees[f.first].insert(c.begin(), c.end());
+      if(starts_or_joins(called_function(instruction)))
+        spawning.insert(f.first);
     }
   }
+  std::map<irep_idt, bool> spawns_memo;
+  auto spawns = [&](const irep_idt &root)
+  {
+    auto found = spawns_memo.find(root);
+    if(found != spawns_memo.end())
+      return found->second;
+    bool result = false;
+    std::set<irep_idt> seen{root};
+    std::vector<irep_idt> work{root};
+    while(!work.empty() && !result)
+    {
+      const irep_idt id = work.back();
+      work.pop_back();
+      result = spawning.count(id) != 0;
+      const auto c = callees.find(id);
+      if(c == callees.end())
+        continue;
+      for(const auto &callee : c->second)
+      {
+        if(seen.insert(callee).second)
+          work.push_back(callee);
+      }
+    }
+    spawns_memo[root] = result;
+    return result;
+  };
   std::map<irep_idt, std::set<std::size_t>> reached;
   auto touched = [&](const irep_idt &root)
   {
@@ -7945,14 +8026,17 @@ void thread_modulart::add_loop_ghost_invariants()
       std::set<std::size_t> in_loop;
       std::map<irep_idt, symbol_exprt> integers;
       std::set<irep_idt> declared_in_loop;
+      bool threads_change = false;
       for(auto i = head;; ++i)
       {
         if(const auto t = updated(*i))
           in_loop.insert(*t);
+        threads_change |= starts_or_joins(called_function(*i));
         for(const auto &callee : called(*i))
         {
           const auto t = touched(callee);
           in_loop.insert(t.begin(), t.end());
+          threads_change |= spawns(callee);
         }
         if(i->is_decl())
           declared_in_loop.insert(i->decl_symbol().identifier());
@@ -7979,7 +8063,9 @@ void thread_modulart::add_loop_ghost_invariants()
           (declared.count(v->first) != 0 || ns.lookup(v->first).is_parameter);
         v = in_scope ? std::next(v) : integers.erase(v);
       }
-      if(in_loop.empty() || in_loop.size() > 16)
+      if(in_loop.size() > 16)
+        in_loop.clear();
+      if(in_loop.empty() && !threads_change)
         continue;
       exprt::operandst clauses;
       auto add = [&](const std::string &what, const exprt &condition)
@@ -8045,6 +8131,35 @@ void thread_modulart::add_loop_ghost_invariants()
             equal_exprt{
               minus_exprt{t.own, u.own},
               minus_exprt{entry(t.own), entry(u.own)}});
+        }
+      }
+      // (the runtime's count of the children, in the loops that start or
+      // join threads: it grows, or shrinks, as the loop's integers)
+      if(threads_change)
+      {
+        const signedbv_typet wide{65};
+        const symbol_exprt children = children_count();
+        const minus_exprt grown{
+          typecast_exprt{children, wide},
+          typecast_exprt{entry(children), wide}};
+        add(
+          "the count of the children never decreases",
+          binary_relation_exprt{children, ID_ge, entry(children)});
+        add(
+          "the count of the children never increases",
+          binary_relation_exprt{children, ID_le, entry(children)});
+        for(const auto &v : integers)
+        {
+          const minus_exprt counted{
+            typecast_exprt{v.second, wide},
+            typecast_exprt{entry(v.second), wide}};
+          const std::string name = id2string(ns.lookup(v.first).base_name);
+          add(
+            "the count of the children grows as " + name,
+            equal_exprt{grown, counted});
+          add(
+            "the count of the children shrinks as " + name + " grows",
+            equal_exprt{grown, unary_minus_exprt{counted}});
         }
       }
       added += clauses.size();

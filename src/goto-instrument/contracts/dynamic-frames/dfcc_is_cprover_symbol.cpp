@@ -174,6 +174,22 @@ void dfcc_add_ghost_static_symbol(const irep_idt &id)
   ghost_static_symbols().insert(id);
 }
 
+static std::unordered_set<irep_idt> &loop_target_symbols()
+{
+  static std::unordered_set<irep_idt> symbols;
+  return symbols;
+}
+
+void dfcc_add_loop_target_symbol(const irep_idt &id)
+{
+  loop_target_symbols().insert(id);
+}
+
+bool dfcc_is_loop_target_symbol(const irep_idt &id)
+{
+  return loop_target_symbols().count(id) != 0;
+}
+
 bool dfcc_is_cprover_static_symbol(const irep_idt &id)
 {
   std::unordered_set<irep_idt> static_symbols;

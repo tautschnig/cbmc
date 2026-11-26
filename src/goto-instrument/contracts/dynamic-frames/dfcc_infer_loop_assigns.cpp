@@ -357,11 +357,14 @@ static void infer_targets(
   assignst &wholes)
 {
   // (as infer_loop_assigns: not CPROVER's own variables)
+  // (but the runtimes' state that the loops change, see
+  // dfcc_add_loop_target_symbol)
   auto not_cprover = [](const exprt &e)
   {
     return e.id() != ID_symbol ||
            !has_prefix(
-             id2string(to_symbol_expr(e).identifier()), CPROVER_PREFIX);
+             id2string(to_symbol_expr(e).identifier()), CPROVER_PREFIX) ||
+           dfcc_is_loop_target_symbol(to_symbol_expr(e).identifier());
   };
   for(const auto &instruction : loop.instructions)
   {
@@ -1148,6 +1151,7 @@ static void remove_dead_object_assignment(goto_functiont &goto_function)
         (to_symbol_expr(lhs).identifier() == CPROVER_PREFIX "dead_object" ||
          (dfcc_is_thread_modular_runtime_symbol(
             to_symbol_expr(lhs).identifier()) &&
+          !dfcc_is_loop_target_symbol(to_symbol_expr(lhs).identifier()) &&
           id2string(to_symbol_expr(lhs).identifier()).find("::") ==
             std::string::npos)))
       {
@@ -1307,7 +1311,9 @@ void dfcc_infer_loop_assigns_for_function(
   // would widen to whole objects)
   for(auto it = candidate_targets.begin(); it != candidate_targets.end();)
   {
-    if(dfcc_is_thread_modular_runtime_symbol(*it))
+    if(
+      dfcc_is_thread_modular_runtime_symbol(*it) &&
+      !dfcc_is_loop_target_symbol(*it))
       it = candidate_targets.erase(it);
     else
       ++it;
@@ -1366,7 +1372,8 @@ void dfcc_infer_loop_assigns_for_function(
     const symbolt *symbol = ns.get_symbol_table().lookup(id);
     if(
       symbol != nullptr && symbol->is_static_lifetime && !symbol->is_type &&
-      symbol->type.id() != ID_code && !id.starts_with(CPROVER_PREFIX) &&
+      symbol->type.id() != ID_code &&
+      (!id.starts_with(CPROVER_PREFIX) || dfcc_is_loop_target_symbol(id)) &&
       !dfcc_is_cprover_static_symbol(id))
     {
       candidate_targets.insert(id);

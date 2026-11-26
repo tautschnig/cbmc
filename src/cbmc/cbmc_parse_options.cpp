@@ -1281,7 +1281,6 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
        CPROVER_PREFIX "lock_invariant_count",
        CPROVER_PREFIX "lock_invariant_object",
        CPROVER_PREFIX "thread_modular_child",
-       CPROVER_PREFIX "thread_modular_children",
        CPROVER_PREFIX "thread_modular_acquiring",
        CPROVER_PREFIX "thread_modular_atomic_section",
        CPROVER_PREFIX "next_thread_id",
@@ -1292,6 +1291,15 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
   {
     if(goto_model.symbol_table.has_symbol(ghost))
       dfcc_add_ghost_static_symbol(ghost);
+  }
+  // (but the count of the threads that the thread started and has not
+  // joined, which the loops that start or join threads change, and whose
+  // value after such a loop says whether other threads may run: their
+  // contracts havoc it, see thread_modular.cpp's candidates of the loops)
+  if(goto_model.symbol_table.has_symbol(CPROVER_PREFIX
+                                        "thread_modular_children"))
+  {
+    dfcc_add_loop_target_symbol(CPROVER_PREFIX "thread_modular_children");
   }
   // (and the ghost progress state of the threads, thread_modular.cpp)
   for(const auto &entry : goto_model.symbol_table.symbols)

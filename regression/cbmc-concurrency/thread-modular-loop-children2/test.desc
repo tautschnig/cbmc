@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 23 assertion done == 2: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Main starts two workers in a loop and joins both in another. After the
+loops, the runtime's count of the threads that main started and has not
+joined is 0 (it grows as the first loop's index, and shrinks as the second's
+grows): main is alone, and at its acquisition of the mutex the ghost counts'
+end rule gives total(done += 1) == total(start worker), so done == 2.

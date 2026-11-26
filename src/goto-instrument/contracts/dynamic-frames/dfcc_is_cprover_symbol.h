@@ -38,6 +38,16 @@ bool dfcc_is_cprover_static_symbol(const irep_idt &id);
 /// may update whatever the write set.
 void dfcc_add_ghost_static_symbol(const irep_idt &id);
 
+/// Make \p id, a CPROVER static symbol of a runtime's state that the
+/// program's loops change, such as the count of the threads that the
+/// runtime of --thread-modular started and has not joined, a target of
+/// the loops whose writes the loop assigns inference finds (see
+/// dfcc_is_loop_target_symbol): their contracts havoc it.
+void dfcc_add_loop_target_symbol(const irep_idt &id);
+
+/// Returns `true` iff \p id is a symbol of dfcc_add_loop_target_symbol.
+bool dfcc_is_loop_target_symbol(const irep_idt &id);
+
 /// Returns `true` iff the symbol is one of the CPROVER pointer predicates
 bool dfcc_is_cprover_pointer_predicate(const irep_idt &id);
 

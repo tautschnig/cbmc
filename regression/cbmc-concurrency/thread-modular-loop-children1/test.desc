@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 26 assertion x == 0: FAILURE$
+^VERIFICATION FAILED$
+--
+assigns.*: FAILURE$
+^warning: ignoring
+--
+Main starts two workers in a loop and joins one: the other may write x
+between main's write of x and its read. The runtime's count of the threads
+that main started and has not joined decides whether other threads may run
+(and so whether the acquisitions havoc x): the loop's contract must havoc it,
+else it kept its value after the loop's first iteration, 1, the join made it
+0, and the assertion held. The count's candidates of the loop: it grows as
+the loop's index.
