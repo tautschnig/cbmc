@@ -1,0 +1,10 @@
+CORE gcc-only
+multi-character.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+--
+GCC (which warns) uses the last character of a wide character constant with
+several characters; Visual Studio uses the first one. Clang rejects them.

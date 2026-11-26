@@ -11,12 +11,13 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "convert_character_literal.h"
 
-#include <climits>
-
 #include <util/arith_tools.h>
 #include <util/c_types.h>
+#include <util/config.h>
 
 #include "unescape_string.h"
+
+#include <climits>
 
 exprt convert_character_literal(
   const std::string &src,
@@ -60,39 +61,39 @@ exprt convert_character_literal(
     PRECONDITION(src[1] == '\'');
     PRECONDITION(src[src.size() - 1] == '\'');
 
-    std::basic_string<char32_t> value =
-      unescape_wide_string(std::string(src, 2, src.size() - 3));
+    // UTF-16 encode u character constants and, where wchar_t has 16 bits,
+    // L ones: a character beyond U+FFFF does not fit a single code unit
+    const std::string body{src, 2, src.size() - 3};
+    std::basic_string<char32_t> value;
+    if(src[0] == 'u' || (src[0] == 'L' && config.ansi_c.wchar_t_width == 16))
+    {
+      const std::basic_string<char16_t> utf16 = unescape_utf16_string(body);
+      value.assign(utf16.begin(), utf16.end());
+    }
+    else
+      value = unescape_wide_string(body);
     // the parser rejects empty character constants
     CHECK_RETURN(!value.empty());
 
-    // L is wchar_t, u is char16_t, U is char32_t
-    typet type=wchar_t_type();
-
-    if(value.size() == 1)
-    {
-      result=from_integer(value[0], type);
-    }
-    else if(value.size()>=2 && value.size()<=4)
-    {
-      // TODO: need to double-check. GCC seems to say that each
-      // character is wchar_t wide.
-      mp_integer x=0;
-
-      for(unsigned i=0; i<value.size(); i++)
-      {
-        mp_integer z=(unsigned char)(value[i]);
-        z = z << ((value.size() - i - 1) * CHAR_BIT);
-        x+=z;
-      }
-
-      // always wchar_t
-      result=from_integer(x, type);
-    }
+    // C11 6.4.4.4p9: L'x' has type wchar_t, u'x' has type char16_t, and U'x'
+    // has type char32_t
+    typet type;
+    if(src[0] == 'L')
+      type = wchar_t_type();
+    else if(src[0] == 'u')
+      type = char16_t_type();
     else
-      throw invalid_source_file_exceptiont{
-        "wide literals with " + std::to_string(value.size()) +
-          " characters are not supported",
-        source_location};
+      type = char32_t_type();
+
+    // C11 6.4.4.4p11: the value of a constant with more than one character
+    // (or a character that needs more than one code unit) is
+    // implementation-defined. GCC uses the last code unit, Visual Studio the
+    // first one; both warn.
+    const char32_t character =
+      config.ansi_c.mode == configt::ansi_ct::flavourt::VISUAL_STUDIO
+        ? value.front()
+        : value.back();
+    result = from_integer(character, type);
   }
   else
   {

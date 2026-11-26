@@ -13,6 +13,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
+#include <util/config.h>
 #include <util/string_constant.h>
 
 #include "unescape_string.h"
@@ -46,7 +47,18 @@ std::basic_string<char32_t> convert_one_string_literal(const std::string &src)
     PRECONDITION(src[src.size() - 1] == '"');
     PRECONDITION(src[1] == '"');
 
-    return unescape_wide_string(std::string(src, 2, src.size()-3));
+    const std::string body{src, 2, src.size() - 3};
+
+    // C11 6.4.5p6: u string literals are UTF-16 encoded (char16_t), U ones
+    // UTF-32 (char32_t). Wide (L) string literals are UTF-16 encoded where
+    // wchar_t has 16 bits (Windows, -fshort-wchar), and UTF-32 otherwise.
+    if(src[0] == 'u' || (src[0] == 'L' && config.ansi_c.wchar_t_width == 16))
+    {
+      const std::basic_string<char16_t> utf16 = unescape_utf16_string(body);
+      return std::basic_string<char32_t>{utf16.begin(), utf16.end()};
+    }
+    else
+      return unescape_wide_string(body);
   }
   else
   {
