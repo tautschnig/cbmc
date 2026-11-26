@@ -8169,6 +8169,16 @@ void thread_modulart::add_loop_ghost_invariants()
         invariant = exprt{irep_idt{}};
       for(auto &clause : clauses)
         invariant.add_to_operands(std::move(clause));
+      // (and the ghost counts' facts at the head of a loop that starts or
+      // joins threads, after its contract's havoc: those of the end rule,
+      // where no other thread runs after the loop, say what the joined
+      // threads did)
+      if(threads_change && !totals.empty())
+      {
+        goto_programt facts;
+        snapshot_facts(f.first, ghost_location(head->source_location()), facts);
+        body.insert_before_swap(head, facts);
+      }
     }
   }
   if(added != 0)

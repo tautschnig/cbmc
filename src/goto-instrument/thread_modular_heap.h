@@ -163,6 +163,16 @@ public:
   /// of the loop's own (see thread_modulart::add_loop_lock_invariants).
   std::map<std::size_t, std::vector<std::pair<std::string, exprt>>>
   loop_candidates(const irep_idt &function_id, const goto_programt &body);
+  /// Appends to \p clauses the candidates of the lock invariant of the
+  /// mutex field \p name of the objects of \p tag, and of the elements of
+  /// the arrays it protects (at their witnesses), for the object at
+  /// \p pointer, with texts after \p prefix.
+  void add_object_candidates(
+    const irep_idt &tag,
+    const irep_idt &name,
+    const exprt &pointer,
+    const std::string &prefix,
+    std::vector<std::pair<std::string, exprt>> &clauses);
 
   /// Whether \p mutex (the argument of a lock, cast to void *) is a mutex
   /// field of an object of a struct type with a lock invariant.

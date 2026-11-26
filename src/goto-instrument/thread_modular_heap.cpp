@@ -1966,42 +1966,99 @@ heap_protectiont::loop_candidates(
       const exprt &object = lvalue.struct_op();
       const irep_idt &tag = to_struct_tag_type(object.type()).get_identifier();
       const irep_idt &name = lvalue.get_component_name();
-      const address_of_exprt pointer{object};
-      const std::string held_text =
-        tag_name(tag) + "." + id2string(name) + " held";
-      auto &clauses = result[index];
-      const auto found = candidates.find({tag, name});
-      if(found != candidates.end())
+      add_object_candidates(
+        tag,
+        name,
+        address_of_exprt{object},
+        tag_name(tag) + "." + id2string(name) + " held",
+        result[index]);
+    }
+  }
+  // (and of the objects that the function's pointer parameters point to,
+  // at the heads of the loops that do not hold their mutexes: the
+  // thread's view of what a mutex protects changes where it acquires the
+  // mutex, after which the invariant holds, where it joins a thread,
+  // after which it holds too, and where it writes the objects, while it
+  // holds the mutex, until it releases it, where the invariant holds)
+  const auto &function = goto_model.goto_functions.function_map.at(function_id);
+  index = 0;
+  for(auto it = copy.instructions.begin(); it != copy.instructions.end();
+      ++it, ++index)
+  {
+    if(!it->is_backwards_goto())
+      continue;
+    const auto at_head = held.find(it->get_target()->location_number);
+    for(const auto &parameter : function.parameter_identifiers)
+    {
+      const symbol_exprt p = ns.lookup(parameter).symbol_expr();
+      if(
+        p.type().id() != ID_pointer ||
+        to_pointer_type(p.type()).base_type().id() != ID_struct_tag)
       {
-        for(const auto &candidate : found->second)
-        {
-          clauses.emplace_back(
-            held_text + ": " + candidate.text,
-            instantiate(tag, candidate.condition, pointer));
-        }
+        continue;
       }
+      const irep_idt &tag =
+        to_struct_tag_type(to_pointer_type(p.type()).base_type())
+          .get_identifier();
       const auto type = types.find(tag);
       if(type == types.end())
         continue;
-      for(const auto &pointee : type->second.pointees)
+      for(const auto &name : type->second.mutexes)
       {
-        const auto elements = element_candidates.find({tag, pointee.first});
-        if(pointee.second.mutex != name || elements == element_candidates.end())
+        const member_exprt mutex{
+          dereference_exprt{p},
+          name,
+          ns.follow_tag(struct_tag_typet{tag}).get_component(name).type()};
+        if(at_head != held.end() && at_head->second.count(mutex) != 0)
           continue;
-        const symbol_exprt k = witness(tag, pointee.first);
-        const exprt in_array = within(tag, pointee.first, pointer, k);
-        for(const auto &candidate : elements->second)
-        {
-          clauses.emplace_back(
-            held_text + ": " + candidate.text,
-            or_exprt{
-              not_exprt{in_array},
-              instantiate_element(tag, candidate.condition, pointer, k)});
-        }
+        add_object_candidates(
+          tag,
+          name,
+          p,
+          tag_name(tag) + "." + id2string(name) + " free",
+          result[index]);
       }
     }
   }
   return result;
+}
+
+void heap_protectiont::add_object_candidates(
+  const irep_idt &tag,
+  const irep_idt &name,
+  const exprt &pointer,
+  const std::string &prefix,
+  std::vector<std::pair<std::string, exprt>> &clauses)
+{
+  const auto found = candidates.find({tag, name});
+  if(found != candidates.end())
+  {
+    for(const auto &candidate : found->second)
+    {
+      clauses.emplace_back(
+        prefix + ": " + candidate.text,
+        instantiate(tag, candidate.condition, pointer));
+    }
+  }
+  const auto type = types.find(tag);
+  if(type == types.end())
+    return;
+  for(const auto &pointee : type->second.pointees)
+  {
+    const auto elements = element_candidates.find({tag, pointee.first});
+    if(pointee.second.mutex != name || elements == element_candidates.end())
+      continue;
+    const symbol_exprt k = witness(tag, pointee.first);
+    const exprt in_array = within(tag, pointee.first, pointer, k);
+    for(const auto &candidate : elements->second)
+    {
+      clauses.emplace_back(
+        prefix + ": " + candidate.text,
+        or_exprt{
+          not_exprt{in_array},
+          instantiate_element(tag, candidate.condition, pointer, k)});
+    }
+  }
 }
 
 irep_idt heap_protectiont::pointee_tag(

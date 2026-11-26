@@ -1,0 +1,20 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2 --signed-overflow-check
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 77 assertion done == added: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As mbrossard/threadpool's: workers take jobs until a graceful shutdown finds
+the queue empty, count themselves out (p->exited), and destroy joins them in
+a loop; then main reads done without a lock. After the loop that joins the
+workers, which its contract havocs, main is alone (the runtime's count of
+its children shrinks as the loop's index grows): the ghost counts' facts at
+the loop's head give the end rule (each worker did the jobs it took, and
+counted itself out), and the loop's candidates for the pool that destroy's
+parameter points to, whose mutex the loop does not hold, give its lock
+invariant ("once total(exited += 1) != 0, count == 0", count == total(count
++= 1) - total(count -= 1)): the jobs added were all taken and done.
