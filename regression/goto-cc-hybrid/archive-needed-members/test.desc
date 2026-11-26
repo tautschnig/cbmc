@@ -1,0 +1,22 @@
+CORE gnu-ld-only
+test.sh
+
+^main: native exit code 1$
+^main: main$
+^main: util$
+^main: util2$
+^main: util3$
+^main: choose$
+^main2: native exit code 2$
+^\[main.assertion.2\] line 12 assertion choose\(\) == CHOICE: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^main: helper$
+conflicting
+^VERIFICATION FAILED$
+--
+goto-cc linked all goto members of an archive, so that the main function of
+other.o (from an example program in the archive) conflicted with that of
+main.c, and the two definitions of choose() conflicted.

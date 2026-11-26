@@ -102,8 +102,8 @@ int ld_modet::doit()
     compiler.library_paths = cmdline.get_values('L');
   // Don't add the system paths!
 
-  if(cmdline.isset('l'))
-    compiler.libraries = cmdline.get_values('l');
+  // -l options are handled below, in command-line order, as the order of
+  // libraries and archives determines which archive members are linked
 
   if(cmdline.isset("static"))
   {
@@ -124,11 +124,25 @@ int ld_modet::doit()
     compiler.output_file_executable = "a.out";
   }
 
-  // We now iterate over any input files
+  // We now iterate over any input files, and the options that determine
+  // which archive members are linked
 
-  for(const auto &arg : cmdline.parsed_argv)
-    if(arg.is_infile_name)
-      compiler.add_input_file(arg.arg);
+  for(auto it = cmdline.parsed_argv.begin(); it != cmdline.parsed_argv.end();
+      ++it)
+  {
+    if(it->is_infile_name)
+    {
+      compiler.add_input_file(it->arg);
+      continue;
+    }
+
+    const auto next = std::next(it);
+    std::optional<std::string> next_arg;
+    if(next != cmdline.parsed_argv.end() && !next->is_infile_name)
+      next_arg = next->arg;
+    if(compiler.add_linker_option(it->arg, next_arg) == 2)
+      ++it;
+  }
 
   // Revert to gcc in case there is no source to compile
   // and no binary to link.

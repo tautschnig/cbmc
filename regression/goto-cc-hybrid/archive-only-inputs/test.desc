@@ -1,0 +1,15 @@
+CORE
+test.sh
+
+^lib: w1$
+^lib: w2$
+^main: main$
+^main: w1$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^main: w2$
+^VERIFICATION FAILED$
+--
+goto-cc keeps linking all archive members when there is no other input.
