@@ -45,6 +45,18 @@ public:
   rename_symbolt rename_main_symbol, rename_new_symbol;
   casting_replace_symbolt object_type_updates;
 
+  /// Inline definitions are renamed when they collide with a definition that
+  /// refers to differently defined struct or union tags (see
+  /// \ref rename_inline_definitions), so that calls in their translation unit
+  /// use them. The address of the function is the address of the one function
+  /// with external linkage, though (C11 6.2.2p2, 6.5.9p6). Replace each
+  /// address of a renamed inline definition in \p expr, to which
+  /// \ref rename_new_symbol has been applied, by the address of the function
+  /// with the original name, cast to the original pointer type.
+  /// \param [in,out] expr: expression of the symbol table being linked in
+  /// \return True if, and only if, \p expr was not modified.
+  bool restore_inline_definition_addresses(exprt &expr) const;
+
 protected:
   enum renamingt
   {
@@ -87,6 +99,11 @@ protected:
   void rename_inline_definitions(
     const symbol_table_baset &src_symbol_table,
     std::unordered_map<irep_idt, irep_idt> &new_identifiers);
+
+  /// The original identifiers of the inline definitions renamed by
+  /// \ref rename_inline_definitions, by their new identifiers
+  std::unordered_map<irep_idt, irep_idt> renamed_inline_definitions;
+
   void copy_symbols(
     const symbol_table_baset &,
     const std::unordered_map<irep_idt, irep_idt> &);
