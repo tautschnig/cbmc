@@ -1,0 +1,13 @@
+CORE
+main.c
+--c23
+^\[main\.assertion\.8\] line 22 assertion .*: FAILURE$
+^\*\* 1 of 8 failed
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[main\.assertion\.[1-7]\] .*: FAILURE$
+--
+C23 adds UTF-8 character constants (u8'x'), which have type unsigned char.
