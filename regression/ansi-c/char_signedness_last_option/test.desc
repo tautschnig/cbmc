@@ -1,0 +1,9 @@
+CORE gcc-only
+main.c
+-fsigned-char -funsigned-char
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+--
+goto-cc made -fsigned-char take precedence regardless of the order.

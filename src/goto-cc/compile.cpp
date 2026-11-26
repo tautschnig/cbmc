@@ -504,13 +504,15 @@ bool compilet::parse(
 
     if(cmdline.isset('o'))
     {
-      ofs.open(cmdline.get_value('o'));
+      // as with gcc, the last -o option takes effect
+      const std::string &output_file = cmdline.get_values('o').back();
+      ofs.open(output_file);
       os = &ofs;
 
       if(!ofs.is_open())
       {
-        log.error() << "failed to open output file '" << cmdline.get_value('o')
-                    << "'" << messaget::eom;
+        log.error() << "failed to open output file '" << output_file << "'"
+                    << messaget::eom;
         return true;
       }
     }
@@ -546,13 +548,15 @@ bool compilet::parse_stdin(languaget &language)
 
     if(cmdline.isset('o'))
     {
-      ofs.open(cmdline.get_value('o'));
+      // as with gcc, the last -o option takes effect
+      const std::string &output_file = cmdline.get_values('o').back();
+      ofs.open(output_file);
       os = &ofs;
 
       if(!ofs.is_open())
       {
-        log.error() << "failed to open output file '" << cmdline.get_value('o')
-                    << "'" << messaget::eom;
+        log.error() << "failed to open output file '" << output_file << "'"
+                    << messaget::eom;
         return true;
       }
     }
