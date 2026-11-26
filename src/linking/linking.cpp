@@ -22,6 +22,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <ansi-c/anonymous_tag.h>
 #include <langapi/language_util.h>
 
+#include "anonymous_tag_equivalence.h"
 #include "linking_diagnostics.h"
 
 #include <deque>
@@ -891,7 +892,8 @@ void linkingt::duplicate_type_symbol(
 
 linkingt::renamingt linkingt::needs_renaming_type(
   const symbolt &old_symbol,
-  const symbolt &new_symbol)
+  const symbolt &new_symbol,
+  anonymous_tag_equivalencet &tag_equivalence)
 {
   PRECONDITION(new_symbol.is_type);
 
@@ -968,6 +970,17 @@ linkingt::renamingt linkingt::needs_renaming_type(
     {
       return renamingt::NO_RENAMING; // not different
     }
+  }
+
+  // The tags may differ only in the names of the anonymous tags they refer
+  // to, which the C front-end derives from the state of the translation unit
+  // where the anonymous type is declared (see anonymous_tag_equivalencet).
+  if(
+    (new_symbol.type.id() == ID_struct || new_symbol.type.id() == ID_union ||
+     new_symbol.type.id() == ID_c_enum) &&
+    tag_equivalence(new_symbol.name))
+  {
+    return renamingt::NO_RENAMING; // not different
   }
 
   return renamingt::RENAME_NEW; // different
@@ -1307,6 +1320,9 @@ bool linkingt::link(const symbol_table_baset &src_symbol_table)
 
   std::unordered_set<irep_idt> needs_to_be_renamed;
 
+  const namespacet src_ns{src_symbol_table};
+  anonymous_tag_equivalencet tag_equivalence{main_symbol_table, ns, src_ns};
+
   for(const auto &symbol_pair : src_symbol_table.symbols)
   {
     symbol_table_baset::symbolst::const_iterator m_it =
@@ -1315,7 +1331,7 @@ bool linkingt::link(const symbol_table_baset &src_symbol_table)
     if(m_it != main_symbol_table.symbols.end())
     {
       // duplicate
-      switch(needs_renaming(m_it->second, symbol_pair.second))
+      switch(needs_renaming(m_it->second, symbol_pair.second, tag_equivalence))
       {
       case renamingt::NO_RENAMING:
         break;
@@ -1365,6 +1381,19 @@ bool linkingt::link(const symbol_table_baset &src_symbol_table)
   // PHASE 2: actually rename them
   auto new_identifiers = rename_symbols(src_symbol_table, needs_to_be_renamed);
   rename_inline_definitions(src_symbol_table, new_identifiers);
+
+  // Anonymous tags that are the same type as an anonymous tag of the main
+  // symbol table with another name take that name, unless they depend on a
+  // type that is renamed (then the types that were found to be the same as a
+  // type of the main symbol table because of them are renamed, too).
+  for(const auto &tag_pair : tag_equivalence.tag_map())
+  {
+    if(needs_to_be_renamed.find(tag_pair.first) != needs_to_be_renamed.end())
+      continue;
+
+    new_identifiers.emplace(tag_pair.first, tag_pair.second);
+    rename_new_symbol.insert_type(tag_pair.first, tag_pair.second);
+  }
 
   // PHASE 3: copy new symbols to main table
   copy_symbols(src_symbol_table, new_identifiers);

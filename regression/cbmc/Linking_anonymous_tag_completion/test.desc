@@ -1,0 +1,19 @@
+CORE
+main.c
+module.c --validate-goto-model
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+error: unexpected difference between type symbols
+warning: pointer parameter types differ
+^Invariant check failed
+--
+The two files define the same types, but name the anonymous union in struct H
+differently. Linking must find that the two struct H are the same type, and
+take the anonymous union of main.c for that of module.c. Otherwise struct H of
+module.c is renamed, and thus so are the types that depend on it, such as the
+anonymous struct A. A's new name is then its old name, which the anonymous
+struct of main.c has, too, but with a different type (it refers to the struct
+H of main.c), an "unexpected difference between type symbols".
