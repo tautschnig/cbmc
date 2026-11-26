@@ -698,25 +698,28 @@ void dump_ct::convert_compound_enum(
     return;
 
   c_enum_typet enum_type=to_c_enum_type(type);
-  c_enum_typet::memberst &members=
-    (c_enum_typet::memberst &)(enum_type.add(ID_body).get_sub());
-  for(c_enum_typet::memberst::iterator
-      it=members.begin();
-      it!=members.end();
-      ++it)
+  // An enumerated type with a fixed underlying type may have been declared
+  // without enumerators (C23 `enum tag : type;`).
+  if(enum_type.find(ID_body).is_not_nil())
   {
-    const irep_idt bn=it->get_base_name();
-
-    if(declared_enum_constants.find(bn)!=
-       declared_enum_constants.end() ||
-       copied_symbol_table.has_symbol(bn))
+    c_enum_typet::memberst &members =
+      (c_enum_typet::memberst &)(enum_type.add(ID_body).get_sub());
+    for(c_enum_typet::memberst::iterator it = members.begin();
+        it != members.end();
+        ++it)
     {
-      std::string new_bn=id2string(name)+"$$"+id2string(bn);
-      it->set_base_name(new_bn);
-    }
+      const irep_idt bn = it->get_base_name();
 
-    declared_enum_constants.insert(
-      std::make_pair(bn, it->get_base_name()));
+      if(
+        declared_enum_constants.find(bn) != declared_enum_constants.end() ||
+        copied_symbol_table.has_symbol(bn))
+      {
+        std::string new_bn = id2string(name) + "$$" + id2string(bn);
+        it->set_base_name(new_bn);
+      }
+
+      declared_enum_constants.insert(std::make_pair(bn, it->get_base_name()));
+    }
   }
 
   os << type_to_string(enum_type);

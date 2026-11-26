@@ -409,7 +409,15 @@ std::string expr2ct::convert_rec(
       result+=tag.get_string(ID_C_base_name);
     }
 
-    result+=' ';
+    // C23 enum type specifier: the fixed underlying type, which we print
+    // without typedef names so that it does not depend on other declarations
+    const typet &fixed_underlying_type = src.find_type(ID_enum_underlying_type);
+    if(fixed_underlying_type.is_not_nil())
+    {
+      typet underlying_type = fixed_underlying_type;
+      underlying_type.remove(ID_C_typedef);
+      result += " : " + convert(underlying_type);
+    }
 
     // An enumerated type with a fixed underlying type may have been declared
     // without enumerators (C23 `enum tag : type;`).
@@ -420,7 +428,7 @@ std::string expr2ct::convert_rec(
       const auto width =
         to_bitvector_type(c_enum_type.underlying_type()).get_width();
 
-      result += '{';
+      result += " {";
 
       // add members
       const c_enum_typet::memberst &members = c_enum_type.members();
