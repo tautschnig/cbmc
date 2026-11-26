@@ -1,0 +1,12 @@
+CORE
+main.cpp
+--cpp17
+^\[.*overflow\.\d+\] line 9 arithmetic overflow on signed shl in one << 31: SUCCESS$
+^\[.*undefined-shift\.\d+\] line 10 shift operand is negative in minus << 1: FAILURE$
+^\[.*overflow\.\d+\] line 11 arithmetic overflow on signed shl in two << 31: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+C++14 and C++17 allow shifting a 1 into the sign bit, not out of it.

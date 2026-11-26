@@ -600,6 +600,15 @@ void goto_check_ct::enum_range_check(
     guard);
 }
 
+/// \return true iff the current C++ standard is C++20 or later, in which
+///   `E1 << E2` with a signed `E1` is the value congruent to `E1 * 2^E2`
+///   modulo `2^N`, for any value of `E1` ([expr.shift]p2), and thus neither
+///   overflows nor is undefined for negative values of `E1`
+static bool cpp20_or_later()
+{
+  return config.cpp.cpp_standard >= configt::cppt::cpp_standardt::CPP20;
+}
+
 void goto_check_ct::undefined_shift_check(
   const shift_exprt &expr,
   const guardt &guard)
@@ -643,7 +652,11 @@ void goto_check_ct::undefined_shift_check(
       expr,
       guard);
 
-    if(op_type.id() == ID_signedbv && expr.id() == ID_shl)
+    // C99 to C23 6.5.7p4 and C++11 to C++17 [expr.shift] make a left shift of
+    // a negative value undefined; C++20 defines it
+    if(
+      op_type.id() == ID_signedbv && expr.id() == ID_shl &&
+      !(mode == ID_cpp && cpp20_or_later()))
     {
       binary_relation_exprt inequality(
         expr.op(), ID_ge, from_integer(0, op_type));
@@ -1012,7 +1025,7 @@ void goto_check_ct::integer_overflow_check(
   }
   else if(expr.id() == ID_shl)
   {
-    if(type.id() == ID_signedbv)
+    if(type.id() == ID_signedbv && !(mode == ID_cpp && cpp20_or_later()))
     {
       const auto &shl_expr = to_shl_expr(expr);
       const auto &op = shl_expr.op();
@@ -1057,32 +1070,18 @@ void goto_check_ct::integer_overflow_check(
 
       const exprt op_ext_shifted = shl_exprt(op_ext, distance);
 
-      // The semantics of signed left shifts are contentious for the case
-      // that a '1' is shifted into the signed bit.
-      // Assuming 32-bit integers, 1<<31 is implementation-defined
-      // in ANSI C and C++98, but is explicitly undefined by C99,
-      // C11 and C++11 to C++17. C++20 defines it ([expr.shift]).
-      bool allow_shift_into_sign_bit = true;
-
-      if(mode == ID_C)
-      {
-        if(
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C99 ||
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C11)
-        {
-          allow_shift_into_sign_bit = false;
-        }
-      }
-      else if(mode == ID_cpp)
-      {
-        if(
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP11 ||
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP14 ||
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP17)
-        {
-          allow_shift_into_sign_bit = false;
-        }
-      }
+      // Whether a '1' may be shifted into the sign bit depends on the
+      // language standard. Assuming 32-bit integers, 1<<31 is
+      // implementation-defined in ANSI C and C++98. C99 to C23 (6.5.7p4) make
+      // it undefined, as E1 * 2^E2 has to be representable in the result
+      // type. C++11 to C++17 ([expr.shift]p2 as amended by CWG 1457, a defect
+      // report against C++11, which GCC and Clang also apply to C++11) only
+      // require it to be representable in the corresponding unsigned type,
+      // which allows shifting into, but not past, the sign bit. C++20 defines
+      // all left shifts of signed values (no check above).
+      const bool allow_shift_into_sign_bit =
+        mode != ID_C ||
+        config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C89;
 
       const unsigned number_of_top_bits =
         allow_shift_into_sign_bit ? op_width : op_width + 1;

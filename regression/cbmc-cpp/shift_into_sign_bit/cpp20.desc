@@ -1,0 +1,12 @@
+CORE
+main.cpp
+--cpp20
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+arithmetic overflow on signed shl
+shift operand is negative
+--
+C++20 defines the left shift of any signed value.
