@@ -17,6 +17,8 @@ Author: Michael Tautschnig, Daniel Kroening
 #include <util/std_code.h>
 #include <util/symbol.h>
 
+#include <linking/symbol_alias.h>
+
 #include "goto_model.h"
 
 #include <unordered_set>
@@ -162,6 +164,41 @@ std::optional<replace_symbolt::expr_mapt> link_goto_model(
   return linking.object_type_updates.get_expr_map();
 }
 
+void apply_aliases(goto_modelt &goto_model)
+{
+  const namespacet ns{goto_model.symbol_table};
+  rename_symbolt alias_application;
+
+  for(const auto &symbol_pair : goto_model.symbol_table.symbols)
+  {
+    if(is_alias(symbol_pair.second))
+    {
+      const irep_idt target = alias_target(symbol_pair.second, ns);
+      if(!target.empty())
+        alias_application.insert_expr(symbol_pair.first, target);
+    }
+  }
+
+  if(alias_application.expr_map.empty())
+    return;
+
+  for(auto &gf_entry : goto_model.goto_functions.function_map)
+    rename_symbols_in_function(gf_entry.second, alias_application);
+
+  // function bodies not yet converted, and initializers
+  for(auto it = goto_model.symbol_table.begin();
+      it != goto_model.symbol_table.end();
+      ++it)
+  {
+    if(
+      !it->second.is_type && !it->second.is_macro &&
+      it->second.value.is_not_nil())
+    {
+      alias_application(it.get_writeable_symbol().value);
+    }
+  }
+}
+
 void finalize_linking(
   goto_modelt &dest,
   const replace_symbolt::expr_mapt &type_updates)
@@ -171,39 +208,8 @@ void finalize_linking(
     type_updates.begin(), type_updates.end());
 
   goto_functionst &dest_functions = dest.goto_functions;
-  symbol_tablet &dest_symbol_table = dest.symbol_table;
 
-  // apply macros
-  rename_symbolt macro_application;
-
-  for(const auto &symbol_pair : dest_symbol_table.symbols)
-  {
-    if(symbol_pair.second.is_macro && !symbol_pair.second.is_type)
-    {
-      const symbolt &symbol = symbol_pair.second;
-
-      INVARIANT(symbol.value.id() == ID_symbol, "must have symbol");
-      const irep_idt &id = to_symbol_expr(symbol.value).identifier();
-
-#if 0
-      if(!base_type_eq(symbol.type, ns.lookup(id).type, ns))
-      {
-        std::cerr << symbol << '\n';
-        std::cerr << ns.lookup(id) << '\n';
-      }
-      INVARIANT(base_type_eq(symbol.type, ns.lookup(id).type, ns),
-                "type matches");
-#endif
-
-      macro_application.insert_expr(symbol.name, id);
-    }
-  }
-
-  if(!macro_application.expr_map.empty())
-  {
-    for(auto &gf_entry : dest_functions.function_map)
-      rename_symbols_in_function(gf_entry.second, macro_application);
-  }
+  apply_aliases(dest);
 
   if(!object_type_updates.empty())
   {

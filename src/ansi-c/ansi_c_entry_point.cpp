@@ -20,6 +20,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <linking/function_priority_order.h>
 #include <linking/static_lifetime_init.h>
+#include <linking/symbol_alias.h>
 
 #include "c_nondet_symbol_factory.h"
 #include "expr2c.h"
@@ -386,6 +387,25 @@ void record_function_outputs(
   #endif
 }
 
+/// Generate a _start function for a specific function
+/// \param symbol: The symbol for the function that should be
+///   used as the entry point
+/// \param is_main: whether \p symbol is the function `main` (or the function
+///   that `main` is an alias of), whose parameters are `argc`, `argv` and,
+///   optionally, `envp`
+/// \param symbol_table: The symbol table for the program. The new _start
+///   function symbol will be added to this table
+/// \param message_handler: The message handler
+/// \param object_factory_parameters: configuration parameters for the object
+///   factory
+/// \return Returns false if the _start method was generated correctly
+static bool generate_start_function(
+  const symbolt &symbol,
+  bool is_main,
+  symbol_table_baset &symbol_table,
+  message_handlert &message_handler,
+  const c_object_factory_parameterst &object_factory_parameters);
+
 bool ansi_c_entry_point(
   symbol_table_baset &symbol_table,
   message_handlert &message_handler,
@@ -439,6 +459,24 @@ bool ansi_c_entry_point(
   if(s_it==symbol_table.symbols.end())
     return false; // give up silently
 
+  // an alias, such as `int main(int, char **) __attribute__((alias("run")));`:
+  // the program starts with the function it names
+  if(is_alias(s_it->second))
+  {
+    const irep_idt alias_of = to_symbol_expr(s_it->second.value).identifier();
+    s_it = symbol_table.symbols.find(
+      alias_target(s_it->second, namespacet{symbol_table}));
+
+    if(s_it == symbol_table.symbols.end() || s_it->second.type.id() != ID_code)
+    {
+      messaget message(message_handler);
+      message.error() << "main symbol '" << id2string(main_symbol)
+                      << "' is an alias of '" << id2string(alias_of)
+                      << "', which is not a function" << messaget::eom;
+      return true;
+    }
+  }
+
   const symbolt &symbol=s_it->second;
 
   // check if it has a body
@@ -452,8 +490,12 @@ bool ansi_c_entry_point(
 
   static_lifetime_init(symbol_table, symbol.location);
 
-  return generate_ansi_c_start_function(
-    symbol, symbol_table, message_handler, object_factory_parameters);
+  return generate_start_function(
+    symbol,
+    main_symbol == ID_main,
+    symbol_table,
+    message_handler,
+    object_factory_parameters);
 }
 
 /// Generate a _start function for a specific function
@@ -467,6 +509,21 @@ bool ansi_c_entry_point(
 /// \return Returns false if the _start method was generated correctly
 bool generate_ansi_c_start_function(
   const symbolt &symbol,
+  symbol_table_baset &symbol_table,
+  message_handlert &message_handler,
+  const c_object_factory_parameterst &object_factory_parameters)
+{
+  return generate_start_function(
+    symbol,
+    symbol.name == ID_main,
+    symbol_table,
+    message_handler,
+    object_factory_parameters);
+}
+
+static bool generate_start_function(
+  const symbolt &symbol,
+  bool is_main,
   symbol_table_baset &symbol_table,
   message_handlert &message_handler,
   const c_object_factory_parameterst &object_factory_parameters)
@@ -519,7 +576,7 @@ bool generate_ansi_c_start_function(
   const code_typet::parameterst &parameters=
     to_code_type(symbol.type).parameters();
 
-  if(symbol.name==ID_main)
+  if(is_main)
   {
     if(generate_main_arguments(
          symbol,

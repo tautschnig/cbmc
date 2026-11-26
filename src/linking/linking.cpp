@@ -24,6 +24,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "anonymous_tag_equivalence.h"
 #include "linking_diagnostics.h"
+#include "symbol_alias.h"
 
 #include <deque>
 
@@ -409,9 +410,11 @@ void linkingt::duplicate_code_symbol(
 
   if(!new_symbol.value.is_nil())
   {
-    if(old_symbol.value.is_nil())
+    if(
+      old_symbol.value.is_nil() ||
+      (is_alias(old_symbol) && old_symbol.is_weak && !new_symbol.is_weak))
     {
-      // the one with body wins!
+      // the one with body wins, and so does a definition over a weak alias
       rename_new_symbol(new_symbol.value);
       rename_new_symbol(new_symbol.type);
       old_symbol.value=new_symbol.value;

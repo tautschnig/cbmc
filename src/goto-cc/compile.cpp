@@ -1089,6 +1089,10 @@ bool compilet::link(std::optional<symbol_tablet> &&symbol_table)
   if(record_shared_libraries(goto_model))
     return true;
 
+  // references to aliases in other source files (linking object files
+  // already did so)
+  apply_aliases(goto_model);
+
   // produce entry point?
 
   if(mode==COMPILE_LINK_EXECUTABLE)

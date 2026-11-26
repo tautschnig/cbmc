@@ -5,6 +5,7 @@ SRC = anonymous_tag_equivalence.cpp \
       linking_diagnostics.cpp \
       remove_internal_symbols.cpp \
       static_lifetime_init.cpp \
+      symbol_alias.cpp \
       # Empty last line
 
 INCLUDES= -I ..

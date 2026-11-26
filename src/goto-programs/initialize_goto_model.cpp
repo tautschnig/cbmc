@@ -27,6 +27,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <langapi/mode.h>
 #include <linking/static_lifetime_init.h>
 
+#include "link_goto_model.h"
 #include "read_goto_binary.h"
 #include "shared_libraries.h"
 
@@ -213,6 +214,10 @@ goto_modelt initialize_goto_model(
     throw incorrect_goto_program_exceptiont{
       "failed to read/link shared libraries"};
   }
+
+  // references to aliases in other source files (linking goto binaries
+  // already did so)
+  apply_aliases(goto_model);
 
   set_up_custom_entry_point(
     language_files,
