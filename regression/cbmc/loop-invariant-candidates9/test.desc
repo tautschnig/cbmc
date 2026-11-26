@@ -1,0 +1,17 @@
+CORE
+main.c
+--loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.candidate\.\d+\] line 8 candidate invariant \(dropped, not an invariant\): main\.1: x <= 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[main\.loop_invariant_base\.\d+\] .*: FAILURE$
+^\[main\.candidate\.\d+\] line 8 candidate invariant: main\.1: x <= 0: SUCCESS$
+--
+The contract of the outer loop copies its body, and with it the inner loop's
+instrumentation: the inner loop's invariant is evaluated where it starts in
+both copies. The candidate x <= 0 holds where the inner loop starts in the
+first iteration of the outer loop only, so Houdini must check it in both
+copies and drop it, rather than leave the base case of the second copy to
+fail.

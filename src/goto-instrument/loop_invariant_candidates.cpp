@@ -464,10 +464,13 @@ void label_loop_invariant_candidates(goto_modelt &goto_model)
         it->condition().id() == ID_symbol)
       {
         // assert(init) of `init := invariant` on entry: the candidates'
-        // values there, in variables of their own
+        // values there, in variables of their own (of the definition that
+        // comes last before the assertion: the loop's instrumentation is
+        // there twice where an enclosing loop's contract copies its body)
         const irep_idt init = to_symbol_expr(it->condition()).identifier();
-        for(auto def = body.instructions.begin(); def != it; ++def)
+        for(auto def = it; def != body.instructions.begin();)
         {
+          --def;
           if(
             !def->is_assign() || def->assign_lhs().id() != ID_symbol ||
             to_symbol_expr(def->assign_lhs()).identifier() != init)
