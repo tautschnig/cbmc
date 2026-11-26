@@ -1,6 +1,6 @@
 FUTURE smt-backend
 main.py
---python-unbounded-ints --python-smt-strings --z3
+--unwind 17 --python-unbounded-ints --python-smt-strings --z3
 ^EXIT=0$
 ^SIGNAL=0$
 ^VERIFICATION SUCCESSFUL$

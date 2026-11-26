@@ -1,6 +1,6 @@
 FUTURE smt-backend
 main.py
---python-smt-strings --cvc5
+--unwind 17 --python-smt-strings --cvc5
 ^EXIT=0$
 ^SIGNAL=0$
 ^VERIFICATION SUCCESSFUL$
