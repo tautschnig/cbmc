@@ -459,7 +459,7 @@ bvt bv_pointerst::convert_pointer_type(const exprt &expr)
 
     bvt bv;
 
-    std::optional<bytest> size;
+    const typet *pointer_base_type = nullptr;
 
     for(const auto &op : plus_expr.operands())
     {
@@ -468,22 +468,19 @@ bvt bv_pointerst::convert_pointer_type(const exprt &expr)
         bv = convert_bv(op);
         CHECK_RETURN(bv.size() == bits);
 
-        typet pointer_base_type = to_pointer_type(op.type()).base_type();
-        DATA_INVARIANT(
-          pointer_base_type.id() != ID_empty,
-          "no pointer arithmetic over void pointers");
-        auto size_opt = pointer_offset_size(pointer_base_type, ns);
-        CHECK_RETURN(size_opt.has_value() && *size_opt >= bytest{0});
         INVARIANT(
-          !size.has_value(),
+          pointer_base_type == nullptr,
           "there should be exactly one pointer-type operand in a pointer-type "
           "sum");
-        size = std::move(size_opt);
+        pointer_base_type = &to_pointer_type(op.type()).base_type();
+        DATA_INVARIANT(
+          pointer_base_type->id() != ID_empty,
+          "no pointer arithmetic over void pointers");
       }
     }
 
     INVARIANT(
-      size.has_value(),
+      pointer_base_type != nullptr,
       "there should be exactly one pointer-type operand in a pointer-type sum");
 
     const std::size_t offset_bits = get_offset_width(type);
@@ -513,7 +510,23 @@ bvt bv_pointerst::convert_pointer_type(const exprt &expr)
       sum = bv_utils.add(sum, op);
     }
 
-    return offset_arithmetic(type, bv, *size, sum);
+    auto size_opt = pointer_offset_size(*pointer_base_type, ns);
+    if(size_opt.has_value())
+    {
+      CHECK_RETURN(*size_opt >= bytest{0});
+      return offset_arithmetic(type, bv, *size_opt, sum);
+    }
+
+    // The size of the base type need not be constant, as for a pointer to a
+    // variable length array. The product is taken modulo 2^offset_bits, so
+    // an unsigned multiplication also covers a negative sum.
+    const bvt size_bv =
+      convert_non_constant_size(*pointer_base_type, offset_bits);
+    return offset_arithmetic(
+      type,
+      bv,
+      bytest{1},
+      bv_utils.multiplier(sum, size_bv, bv_utilst::representationt::UNSIGNED));
   }
   else if(expr.id() == ID_minus)
   {
@@ -542,8 +555,17 @@ bvt bv_pointerst::convert_pointer_type(const exprt &expr)
       pointer_base_type.id() != ID_empty,
       "no pointer arithmetic over void pointers");
     auto element_size_opt = pointer_offset_size(pointer_base_type, ns);
-    CHECK_RETURN(element_size_opt.has_value() && *element_size_opt > bytest{0});
-    return offset_arithmetic(type, bv, *element_size_opt, neg_op1);
+    if(element_size_opt.has_value())
+    {
+      CHECK_RETURN(*element_size_opt > bytest{0});
+      return offset_arithmetic(type, bv, *element_size_opt, neg_op1);
+    }
+
+    // The size of the base type need not be constant, as for a pointer to a
+    // variable length array.
+    auto element_size_expr_opt = size_of_expr(pointer_base_type, ns);
+    CHECK_RETURN(element_size_expr_opt.has_value());
+    return offset_arithmetic(type, bv, *element_size_expr_opt, neg_op1);
   }
   else if(expr.id()==ID_byte_extract_little_endian ||
           expr.id()==ID_byte_extract_big_endian)
@@ -659,11 +681,18 @@ bvt bv_pointerst::convert_bitvector(const exprt &expr)
         lhs_pt.base_type().id() != ID_empty,
         "no pointer arithmetic over void pointers");
       auto element_size_opt = pointer_offset_size(lhs_pt.base_type(), ns);
-      CHECK_RETURN(
-        element_size_opt.has_value() && *element_size_opt > bytest{0});
-
-      if(*element_size_opt != bytest{1})
+      if(!element_size_opt.has_value())
       {
+        // The size of the base type need not be constant, as for a pointer to
+        // a variable length array.
+        difference = bv_utils.divider(
+          difference,
+          convert_non_constant_size(lhs_pt.base_type(), width),
+          bv_utilst::representationt::SIGNED);
+      }
+      else if(*element_size_opt != bytest{1})
+      {
+        CHECK_RETURN(*element_size_opt > bytest{0});
         bvt element_size_bv =
           bv_utils.build_constant(element_size_opt->get(), width);
         difference = bv_utils.divider(
@@ -879,6 +908,15 @@ bvt bv_pointerst::offset_arithmetic(
   bvt bv_tmp = bv_utils.add(offset_bv, bv_index);
 
   return object_offset_encoding(object_literals(bv, type), bv_tmp);
+}
+
+bvt bv_pointerst::convert_non_constant_size(
+  const typet &type,
+  std::size_t width)
+{
+  auto size_opt = size_of_expr(type, ns);
+  CHECK_RETURN(size_opt.has_value());
+  return bv_utils.zero_extension(convert_bv(*size_opt), width);
 }
 
 bvt bv_pointerst::add_addr(const exprt &expr)
