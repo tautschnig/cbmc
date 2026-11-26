@@ -897,6 +897,13 @@ void c_typecheck_baset::typecheck_inferred_type(
     // type
     type = signed_int_type();
   }
+  else if(is_bitint_type(type))
+  {
+    // the value of an expression of bit-precise integer type may have the
+    // type of the value (see bitint_value_type), objects have the type of
+    // objects
+    type = bitint_object_type(type);
+  }
 
   c_qualifierst::clear(type);
   type.remove(ID_C_atomic);

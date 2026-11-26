@@ -28,7 +28,7 @@ exprt convert_integer_literal(const std::string &literal)
   std::string src = literal;
   src.erase(std::remove(src.begin(), src.end(), '\''), src.end());
 
-  bool is_unsigned=false, is_imaginary=false;
+  bool is_unsigned = false, is_imaginary = false, is_bitint = false;
   unsigned long_cnt=0;
   unsigned width_suffix=0;
   unsigned base=10;
@@ -53,6 +53,8 @@ exprt convert_integer_literal(const std::string &literal)
     }
     else if(ch=='j' || ch=='J')
       is_imaginary=true;
+    else if(ch == 'w' || ch == 'W')
+      is_bitint = true; // C23 wb or WB suffix
   }
 
   mp_integer value;
@@ -103,6 +105,23 @@ exprt convert_integer_literal(const std::string &literal)
     exprt result=from_integer(value, type);
 
     return result;
+  }
+
+  if(is_bitint)
+  {
+    // C23 6.4.4.1p6: the type is _BitInt(N) (unsigned _BitInt(N) with the
+    // u suffix), for the smallest N greater than 1 (0 for unsigned) that can
+    // hold the value (and the sign bit)
+    std::size_t width = 0;
+    while(power(2, width) <= value)
+      ++width;
+    if(is_unsigned)
+      width = std::max(width, std::size_t{1});
+    else
+      width = std::max(width + 1, std::size_t{2});
+
+    return from_integer(
+      value, bitint_value_type(bitint_type(width, !is_unsigned)));
   }
 
   mp_integer value_abs=value;

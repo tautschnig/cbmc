@@ -402,6 +402,15 @@ bool c_typecheck_baset::gcc_types_compatible_p(
   if(qualifiers1 != qualifiers2)
     return false;
 
+  // irept::operator== ignores the annotations that distinguish bit-precise
+  // integer types from other integer types
+  if(
+    is_bitint_type(type1) != is_bitint_type(type2) ||
+    (is_bitint_type(type1) && bitint_width(type1) != bitint_width(type2)))
+  {
+    return false;
+  }
+
   // The qualifiers are the same, compare the unqualified types. C11 6.7.2.2p4:
   // each enumerated type is compatible with an implementation-defined integer
   // type, which is the underlying type of a c_enum.
@@ -850,8 +859,12 @@ void c_typecheck_baset::typecheck_expr_main(exprt &expr)
 
     // C11 6.5.1.1p2: the controlling expression undergoes lvalue conversion
     // (6.3.2.1p2-4), in the type domain only: array-to-pointer and
-    // function-to-pointer conversion and removal of qualifiers.
-    const typet &op_type = op.type();
+    // function-to-pointer conversion and removal of qualifiers. The value of
+    // an expression of bit-precise integer type may have the type of the
+    // value (see bitint_value_type); use the type of objects.
+    const typet op_type = is_bitint_type(op.type())
+                            ? typet{bitint_object_type(op.type())}
+                            : op.type();
     typet adjusted_op_type;
     if(op_type.id() == ID_array)
       adjusted_op_type = pointer_type(to_array_type(op_type).element_type());
@@ -1407,6 +1420,11 @@ void c_typecheck_baset::typecheck_expr_sizeof(exprt &expr)
       type = signed_int_type();
     else
       type = op.type();
+
+    // the value of an expression of bit-precise integer type may have the
+    // type of the value (see bitint_value_type)
+    if(is_bitint_type(type))
+      type = bitint_object_type(type);
   }
 
   exprt new_expr;
@@ -1521,7 +1539,11 @@ void c_typecheck_baset::typecheck_expr_alignof(exprt &expr)
   typet argument_type;
 
   if(expr.operands().size()==1)
+  {
     argument_type = to_unary_expr(expr).op().type();
+    if(is_bitint_type(argument_type))
+      argument_type = bitint_object_type(argument_type);
+  }
   else
   {
     typet &op_type=static_cast<typet &>(expr.add(ID_type_arg));
@@ -1742,7 +1764,7 @@ void c_typecheck_baset::typecheck_expr_typecast(exprt &expr)
   }
 
   // cast to same type?
-  if(expr_type == op_type)
+  if(expr_type == op_type && !needs_bitint_conversion(op_type, expr_type))
     return; // it's ok
 
   // vectors?
@@ -1838,6 +1860,15 @@ void c_typecheck_baset::typecheck_expr_typecast(exprt &expr)
     error() << "type cast from '" << to_string(op_type) << "' not permitted"
             << eom;
     throw 0;
+  }
+
+  // conversions from and to bit-precise integer types with padding
+  if(needs_bitint_conversion(op_type, expr_type))
+  {
+    exprt result = bitint_typecast(op, expr_type);
+    result.add_source_location() = expr.source_location();
+    expr.swap(result);
+    return;
   }
 
   // The new thing is an lvalue if the previous one is
@@ -2290,7 +2321,9 @@ void c_typecheck_baset::typecheck_expr_trinary(if_exprt &expr)
     return;
   }
 
-  if(operands[1].type() != operands[2].type())
+  if(
+    operands[1].type() != operands[2].type() ||
+    needs_bitint_conversion(operands[1].type(), operands[2].type()))
     implicit_typecast_arithmetic(operands[1], operands[2]);
 
   if(operands[1].type() == operands[2].type())
@@ -2511,8 +2544,11 @@ void c_typecheck_baset::typecheck_expr_side_effect(side_effect_exprt &expr)
       typecast_exprt result{expr, type_before};
       expr.swap(result);
     }
-    else if(type0.id() == ID_bool || type0.id() == ID_c_bool)
+    else if(
+      type0.id() == ID_bool || type0.id() == ID_c_bool || is_bitint_type(type0))
     {
+      // bit-precise integers: increment/decrement the value (see
+      // bitint_value_type)
       implicit_typecast_arithmetic(to_unary_expr(expr).op());
       expr.type() = op0.type();
     }
