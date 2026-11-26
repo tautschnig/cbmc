@@ -7760,6 +7760,8 @@ void thread_modulart::operator()(bool modular, bool infer)
       heap.instantiate_reads(f.first, body);
       heap.instrument_handovers(f.first, body);
       heap.instrument_phases(f.first, body);
+      if(infer && loop_contracts)
+        heap.instrument_loop_phases(f.first, body);
       if(infer)
         instrument_ghost_counts(f.first, body);
     }

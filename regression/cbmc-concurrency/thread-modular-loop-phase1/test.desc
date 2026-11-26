@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2 --signed-overflow-check
+^EXIT=0$
+^SIGNAL=0$
+^\[worker\.thread-modular\.\d+\] line 24 write of p->started: .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+p->started has a phase (main's until p->shutdown is not 0, then the mutex's):
+the mutex's havoc gives it the mutex's owner where the flag is not 0. The
+worker's loop that waits holds the mutex at its head; the loop's contract
+havocs the flag, which main sets meanwhile, but not the owners of the fields,
+which the pass sets at the head as the havoc does. With the ghost counts, main
+started at most two workers (total(start worker) grows as main's loop's
+index), and the decrement does not overflow.

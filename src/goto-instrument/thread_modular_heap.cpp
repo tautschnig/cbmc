@@ -2421,6 +2421,199 @@ symbol_exprt thread_modular_main_flag(symbol_table_baset &symbol_table)
   return symbol_exprt{id, c_bool_type()};
 }
 
+void heap_protectiont::phase_owners(
+  const irep_idt &id,
+  const irep_idt &tag,
+  const irep_idt &mutex,
+  const irep_idt &anchor,
+  const exprt &self,
+  const exprt &p,
+  bool havoc,
+  const source_locationt &location,
+  goto_programt &body)
+{
+  const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{tag});
+  for(const auto &phase : types.at(tag).phases)
+  {
+    if(types.at(tag).fields.at(phase.first).mutex != mutex)
+      continue;
+    const member_exprt field{
+      self, phase.first, struct_type.get_component(phase.first).type()};
+    const member_exprt anchor_field{
+      self, anchor, struct_type.get_component(anchor).type()};
+    const symbol_exprt owner =
+      ghost_local(id, signed_int_type(), "owner", location, body);
+    const symbol_exprt anchor_owner =
+      ghost_local(id, signed_int_type(), "anchor_owner", location, body);
+    body.add(shadow_call(
+      goto_model.symbol_table,
+      CPROVER_PREFIX "get_field",
+      owner,
+      typecast_exprt{address_of_exprt{field}, pointer_type(char_type())},
+      {},
+      location));
+    const auto keep = body.add(goto_programt::make_incomplete_goto(
+      equal_exprt{
+        owner,
+        typecast_exprt{
+          plus_exprt{
+            from_integer(128, unsigned_long_int_type()),
+            at(thread_id(), location)},
+          signed_int_type()}},
+      location));
+    const auto away = body.add(goto_programt::make_incomplete_goto(
+      not_exprt{phase_condition(tag, phase.second, p)}, location));
+    if(havoc)
+    {
+      body.add(goto_programt::make_assignment(
+        field, side_effect_expr_nondett{field.type(), location}, location));
+    }
+    body.add(shadow_call(
+      goto_model.symbol_table,
+      CPROVER_PREFIX "get_field",
+      anchor_owner,
+      typecast_exprt{address_of_exprt{anchor_field}, pointer_type(char_type())},
+      {},
+      location));
+    body.add(shadow_call(
+      goto_model.symbol_table,
+      CPROVER_PREFIX "set_field",
+      nil_exprt{},
+      address_of_exprt{field},
+      exprt{anchor_owner},
+      location));
+    const auto given = body.add(goto_programt::make_incomplete_goto(location));
+    away->complete_goto(body.add(shadow_call(
+      goto_model.symbol_table,
+      CPROVER_PREFIX "set_field",
+      nil_exprt{},
+      address_of_exprt{field},
+      from_integer(126, signed_int_type()),
+      location)));
+    const auto end = body.add(goto_programt::make_skip(location));
+    keep->complete_goto(end);
+    given->complete_goto(end);
+    body.add(goto_programt::make_dead(anchor_owner, location));
+    body.add(goto_programt::make_dead(owner, location));
+  }
+}
+
+irep_idt heap_protectiont::phase_function(
+  const irep_idt &tag,
+  const irep_idt &mutex,
+  const irep_idt &anchor)
+{
+  const auto &phases = types.at(tag).phases;
+  if(std::none_of(
+       phases.begin(),
+       phases.end(),
+       [&](const std::pair<const irep_idt, irep_idt> &phase)
+       { return types.at(tag).fields.at(phase.first).mutex == mutex; }))
+  {
+    return {};
+  }
+  const irep_idt id = CPROVER_PREFIX "thread_modular_phases$heap$" +
+                      tag_name(tag) + "." + id2string(mutex);
+  if(goto_model.symbol_table.has_symbol(id))
+    return id;
+  new_function(id, empty_typet{}, true);
+  goto_programt &body = goto_model.goto_functions.function_map[id].body;
+  const source_locationt location = generated_location(ns, tag, id);
+  const symbol_exprt p_expr = object_pointer(
+    id,
+    tag,
+    anchor,
+    location,
+    body,
+    at(
+      symbol_exprt{id2string(id) + "::self", pointer_type(empty_typet{})},
+      location));
+  phase_owners(
+    id,
+    tag,
+    mutex,
+    anchor,
+    dereference_exprt{p_expr},
+    p_expr,
+    false,
+    location,
+    body);
+  body.add(goto_programt::make_dead(p_expr, location));
+  body.add(goto_programt::make_end_function(location));
+  body.update();
+  return id;
+}
+
+void heap_protectiont::instrument_loop_phases(
+  const irep_idt &function_id,
+  goto_programt &body)
+{
+  if(threads.count(function_id) == 0)
+    return;
+  bool any = false;
+  for(const auto &type : types)
+    any |= !type.second.phases.empty();
+  if(!any)
+    return;
+  // (on a copy, as loop_candidates)
+  goto_programt copy;
+  copy.copy_from(body);
+  copy.compute_location_numbers();
+  const auto entry = entries.find(function_id);
+  const auto held = held_mutexes(
+    copy, entry == entries.end() ? std::set<exprt>{} : entry->second);
+  std::vector<goto_programt::targett> latches;
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+    latches.push_back(it);
+  std::size_t index = 0;
+  std::vector<std::pair<goto_programt::targett, std::set<exprt>>> heads;
+  for(auto it = copy.instructions.begin(); it != copy.instructions.end();
+      ++it, ++index)
+  {
+    if(!it->is_backwards_goto())
+      continue;
+    const auto at_head = held.find(it->get_target()->location_number);
+    if(at_head != held.end() && !at_head->second.empty())
+      heads.emplace_back(latches[index]->get_target(), at_head->second);
+  }
+  for(auto &head : heads)
+  {
+    goto_programt code;
+    for(const auto &mutex : head.second)
+    {
+      const auto lock = lock_object(address_of_exprt{mutex});
+      if(!lock.has_value())
+        continue;
+      const irep_idt phases =
+        phase_function(lock->tag, lock->mutex, lock->anchor);
+      if(phases.empty())
+        continue;
+      const source_locationt ghost = unchecked(head.first->source_location());
+      const exprt is_published = published(function_id, *lock, ghost, code);
+      const struct_typet &struct_type =
+        ns.follow_tag(struct_tag_typet{lock->tag});
+      auto skip = code.add(
+        goto_programt::make_incomplete_goto(not_exprt{is_published}, ghost));
+      code.add(goto_programt::make_function_call(
+        code_function_callt{
+          at(
+            symbol_exprt{
+              phases, goto_model.symbol_table.lookup_ref(phases).type},
+            ghost),
+          {typecast_exprt{
+            address_of_exprt{member_exprt{
+              lock->object,
+              lock->anchor,
+              struct_type.get_component(lock->anchor).type()}},
+            pointer_type(empty_typet{})}}},
+        ghost));
+      skip->complete_goto(code.add(goto_programt::make_skip(ghost)));
+    }
+    if(!code.empty())
+      body.insert_before_swap(head.first, code);
+  }
+}
+
 irep_idt heap_protectiont::havoc_function(
   const irep_idt &tag,
   const irep_idt &mutex,
@@ -2485,66 +2678,7 @@ irep_idt heap_protectiont::havoc_function(
   // (a field with a phase, given its flag: kept if the thread owns it,
   // else the mutex's, with an arbitrary value, if the flag is not 0, else
   // one that none of the thread's accesses may touch)
-  for(const auto &phase : phases)
-  {
-    if(types.at(tag).fields.at(phase.first).mutex != mutex)
-      continue;
-    const member_exprt field{
-      self, phase.first, struct_type.get_component(phase.first).type()};
-    const member_exprt anchor_field{
-      self, anchor, struct_type.get_component(anchor).type()};
-    const symbol_exprt owner =
-      ghost_local(id, signed_int_type(), "owner", location, body);
-    const symbol_exprt anchor_owner =
-      ghost_local(id, signed_int_type(), "anchor_owner", location, body);
-    body.add(shadow_call(
-      goto_model.symbol_table,
-      CPROVER_PREFIX "get_field",
-      owner,
-      typecast_exprt{address_of_exprt{field}, pointer_type(char_type())},
-      {},
-      location));
-    const auto keep = body.add(goto_programt::make_incomplete_goto(
-      equal_exprt{
-        owner,
-        typecast_exprt{
-          plus_exprt{
-            from_integer(128, unsigned_long_int_type()),
-            at(thread_id(), location)},
-          signed_int_type()}},
-      location));
-    const auto away = body.add(goto_programt::make_incomplete_goto(
-      not_exprt{phase_condition(tag, phase.second, p_expr)}, location));
-    body.add(goto_programt::make_assignment(
-      field, side_effect_expr_nondett{field.type(), location}, location));
-    body.add(shadow_call(
-      goto_model.symbol_table,
-      CPROVER_PREFIX "get_field",
-      anchor_owner,
-      typecast_exprt{address_of_exprt{anchor_field}, pointer_type(char_type())},
-      {},
-      location));
-    body.add(shadow_call(
-      goto_model.symbol_table,
-      CPROVER_PREFIX "set_field",
-      nil_exprt{},
-      address_of_exprt{field},
-      exprt{anchor_owner},
-      location));
-    const auto given = body.add(goto_programt::make_incomplete_goto(location));
-    away->complete_goto(body.add(shadow_call(
-      goto_model.symbol_table,
-      CPROVER_PREFIX "set_field",
-      nil_exprt{},
-      address_of_exprt{field},
-      from_integer(126, signed_int_type()),
-      location)));
-    const auto end = body.add(goto_programt::make_skip(location));
-    keep->complete_goto(end);
-    given->complete_goto(end);
-    body.add(goto_programt::make_dead(anchor_owner, location));
-    body.add(goto_programt::make_dead(owner, location));
-  }
+  phase_owners(id, tag, mutex, anchor, self, p_expr, true, location, body);
   // (and the objects that its read-only pointers point to, which the mutex
   // protects)
   for(const auto &pointee : types.at(tag).pointees)

@@ -128,6 +128,13 @@ public:
   /// to their mutex.
   void instrument_phases(const irep_idt &function_id, goto_programt &body);
 
+  /// With loop contracts, at the heads of the loops of \p function_id that
+  /// hold a mutex field of an object with fields with phases: the owners of
+  /// those fields, as the mutex's havoc gives them for the flags (see
+  /// havoc_function). The loop's contract havocs the flags, which other
+  /// threads change while the loop waits, but not the owners.
+  void instrument_loop_phases(const irep_idt &function_id, goto_programt &body);
+
   /// Before the release of the mutex \p mutex (see havoc_code): the nodes
   /// of the lists that it protects that are no longer reachable become the
   /// thread's, the others the mutex's of the past (see list_release).
@@ -578,6 +585,27 @@ private:
     const irep_idt &mutex,
     const irep_idt &anchor,
     bool for_main = false);
+  /// In the function \p id, for the object \p self (at \p p): the owners of
+  /// the fields with phases of \p tag that \p mutex protects, given their
+  /// flags: kept if the thread owns them, else the mutex's (with an
+  /// arbitrary value, if \p havoc) if the flag is not 0, else none of the
+  /// thread's accesses'.
+  void phase_owners(
+    const irep_idt &id,
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const irep_idt &anchor,
+    const exprt &self,
+    const exprt &p,
+    bool havoc,
+    const source_locationt &location,
+    goto_programt &body);
+  /// The function of the address of the anchor that sets the owners of
+  /// phase_owners (without havoc), or empty if there are no such fields.
+  irep_idt phase_function(
+    const irep_idt &tag,
+    const irep_idt &mutex,
+    const irep_idt &anchor);
   std::map<irep_idt, int> havoc_kinds;
   exprt havoc_kind(
     const irep_idt &tag,
