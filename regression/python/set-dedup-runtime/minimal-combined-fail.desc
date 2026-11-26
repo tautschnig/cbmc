@@ -1,0 +1,16 @@
+FUTURE
+minimal_combined_fail.py
+--unwind 1
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.3\] file minimal_combined_fail.py line 10 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+A 1-minimal Doppelgaenger of combined-fail.desc: delta debugging over the
+AST and the options, with a 300 s limit. It times out in the solver, as
+the original does (also at 600 s, with 3fd21f03a7a and with 9a0eb080317);
+every one-step reduction finishes (the three slowest in 1.8, 3.2 and
+6.2 s). d is {'', 'a'}, so the assertion fails. The set c is not used,
+but the time-out needs it: the refined string solver sees the string
+equalities of every set built by deduplication.
