@@ -1447,20 +1447,41 @@ void goto_convertt::do_function_call_symbol(
     // (libstdc++'s <cmath> calls them for float, double and long double).
     // They do not raise the invalid floating-point exception for unordered
     // arguments, which CBMC does not model; so they are the relations.
+    // GCC and Clang also accept one argument of integer type, as in
+    // `isless(d, 0)`, and convert it to the floating type of the other one,
+    // as the usual arithmetic conversions do (C17 6.3.1.8); two integer
+    // arguments are an error.
+    const auto is_float = [](const exprt &e)
+    { return e.type().id() == ID_floatbv; };
+    const auto is_integer = [](const exprt &e)
+    {
+      const irep_idt &id = e.type().id();
+      return id == ID_signedbv || id == ID_unsignedbv || id == ID_c_bool ||
+             id == ID_bool || id == ID_c_enum || id == ID_c_enum_tag ||
+             id == ID_c_bit_field;
+    };
     if(
-      arguments.size() != 2 || arguments[0].type().id() != ID_floatbv ||
-      arguments[1].type().id() != ID_floatbv)
+      arguments.size() != 2 ||
+      !(is_float(arguments[0]) || is_float(arguments[1])) ||
+      !(is_float(arguments[0]) || is_integer(arguments[0])) ||
+      !(is_float(arguments[1]) || is_integer(arguments[1])))
     {
       error().source_location = function.find_source_location();
       error() << "'" << identifier
-              << "' expected to have two floating-point arguments" << eom;
+              << "' expected to have two floating-point arguments, or one "
+                 "floating-point and one integer argument"
+              << eom;
       throw 0;
     }
 
     exprt x = arguments[0];
     exprt y = arguments[1];
+    if(!is_float(x))
+      x = typecast_exprt{x, y.type()};
+    else if(!is_float(y))
+      y = typecast_exprt{y, x.type()};
     // the usual arithmetic conversions: to the wider of the two types
-    if(x.type() != y.type())
+    else if(x.type() != y.type())
     {
       if(
         to_floatbv_type(x.type()).get_width() >=

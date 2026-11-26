@@ -1,0 +1,10 @@
+CORE gcc-only
+integer_only.c
+
+^file integer_only\.c line \d+ function main: '__builtin_isless' expected to have two floating-point arguments, or one floating-point and one integer argument$
+^EXIT=6$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+GCC and Clang reject the comparison macros with two integer arguments.
