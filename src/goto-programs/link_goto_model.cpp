@@ -227,12 +227,12 @@ void finalize_linking(
         {
           const bool changed =
             !object_type_updates.replace(instruction.call_function());
-          if(changed && instruction.call_lhs().is_not_nil())
+          if(instruction.call_lhs().is_not_nil())
           {
             object_type_updates(instruction.call_lhs());
             const typet &return_type =
               to_code_type(instruction.call_function().type()).return_type();
-            if(return_type.id() == ID_empty)
+            if(changed && return_type.id() == ID_empty)
             {
               // The function was declared with a non-void return type where
               // this call is, but is defined to return void: the value is
@@ -248,12 +248,15 @@ void finalize_linking(
                   std::move(lhs), std::move(nondet), source_location));
               body_changed = true;
             }
-            else if(instruction.call_lhs().type() != return_type)
+            else if(changed && instruction.call_lhs().type() != return_type)
             {
               instruction.call_lhs() =
                 typecast_exprt{instruction.call_lhs(), return_type};
             }
           }
+          // the arguments, too, may refer to objects whose types changed
+          for(auto &argument : instruction.call_arguments())
+            object_type_updates(argument);
         }
         else
         {

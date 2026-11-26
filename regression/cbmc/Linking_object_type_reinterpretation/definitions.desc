@@ -1,0 +1,12 @@
+CORE
+definition.c
+small.c
+^EXIT=6$
+^CONVERSION ERROR$
+^SIGNAL=0$
+: conflicting types for variable 'object'$
+--
+accessing the bytes
+--
+Two definitions of an object with different types are an error, as they are
+for a native linker (multiple definition).

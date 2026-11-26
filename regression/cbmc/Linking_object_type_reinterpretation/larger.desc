@@ -1,0 +1,12 @@
+CORE
+larger.c
+small.c
+^EXIT=6$
+^CONVERSION ERROR$
+^SIGNAL=0$
+: conflicting types for variable 'object'$
+--
+accessing the bytes
+--
+A declaration larger than the definition would access bytes beyond the
+object: still an error.
