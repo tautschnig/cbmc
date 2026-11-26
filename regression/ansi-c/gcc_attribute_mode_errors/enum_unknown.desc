@@ -1,0 +1,11 @@
+CORE gcc-only
+enum_unknown.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^enum_unknown.c:\d+:\d+: error: unknown machine mode 'OI'$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+An unknown mode on an enum definition used to be ignored.

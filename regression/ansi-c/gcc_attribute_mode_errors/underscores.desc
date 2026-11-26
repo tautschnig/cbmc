@@ -1,0 +1,11 @@
+CORE gcc-only
+underscores.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^underscores.c:\d+:\d+: error: unknown machine mode '__QI'$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+Only a surrounding pair of double underscores is stripped.

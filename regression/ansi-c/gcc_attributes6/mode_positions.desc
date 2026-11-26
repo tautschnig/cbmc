@@ -1,0 +1,12 @@
+CORE gcc-only
+mode_positions.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+GCC's machine modes in all positions. unwind_word, HF, the complex modes other
+than SC, DC and TC, and vector modes other than V2SI, V4SI, V2SF, V4SF, V2DF and
+V4DF used to be ignored silently.
