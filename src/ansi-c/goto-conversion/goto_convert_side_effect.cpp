@@ -15,6 +15,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/bitvector_expr.h>
 #include <util/c_types.h>
 #include <util/expr_util.h>
+#include <util/floatbv_expr.h>
 #include <util/fresh_symbol.h>
 #include <util/mathematical_types.h>
 #include <util/std_expr.h>
@@ -22,6 +23,8 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <ansi-c/c_expr.h>
 #include <ansi-c/c_typecast.h>
+#include <ansi-c/decimal_floating_point.h>
+#include <ansi-c/gcc_types.h>
 
 #include "destructor.h"
 
@@ -109,11 +112,31 @@ goto_convertt::clean_expr_resultt goto_convertt::remove_assignment(
     exprt new_lhs = skip_typecast(binary_expr.op0());
     const typet &op0_type = binary_expr.op0().type();
 
-    PRECONDITION(
-      op0_type.id() != ID_c_enum_tag && op0_type.id() != ID_c_enum &&
-      op0_type.id() != ID_c_bool && op0_type.id() != ID_bool);
+    exprt rhs;
+    if(
+      is_gcc_decimal_floating_point_type(op0_type) ||
+      is_gcc_decimal_floating_point_type(binary_expr.op1().type()))
+    {
+      // the type checker leaves the operands unconverted
+      auto result = decimal_floating_point_arithmetic(
+        binary_expr.op0(), new_id, binary_expr.op1(), ns);
+      CHECK_RETURN(result.has_value());
+      rhs = *result;
+      if(!is_gcc_decimal_floating_point_type(op0_type))
+      {
+        auto converted = decimal_floating_point_typecast(rhs, op0_type, ns);
+        CHECK_RETURN(converted.has_value());
+        rhs = *converted;
+      }
+    }
+    else
+    {
+      PRECONDITION(
+        op0_type.id() != ID_c_enum_tag && op0_type.id() != ID_c_enum &&
+        op0_type.id() != ID_c_bool && op0_type.id() != ID_bool);
 
-    exprt rhs = binary_exprt{binary_expr.op0(), new_id, binary_expr.op1()};
+      rhs = binary_exprt{binary_expr.op0(), new_id, binary_expr.op1()};
+    }
     rhs.add_source_location() = expr.source_location();
 
     // The operands may have been converted to a common type (the usual
@@ -187,6 +210,48 @@ goto_convertt::clean_expr_resultt goto_convertt::remove_assignment(
   return side_effects;
 }
 
+/// \return \p op + 1 (if \p id is ID_plus) or \p op - 1 (if \p id is
+///   ID_minus), for an operand \p op of pointer or arithmetic type
+static exprt increment_or_decrement(const exprt &op, const irep_idt &id)
+{
+  const typet &op_type = op.type();
+
+  if(is_gcc_decimal_floating_point_type(op_type))
+  {
+    exprt one = bid_decimal_floating_point_from_integer(1, to_bv_type(op_type));
+    one.type() = op_type;
+    return ieee_float_op_exprt{
+      op,
+      id == ID_plus ? ID_floatbv_plus : ID_floatbv_minus,
+      std::move(one),
+      decimal_rounding_mode_symbol()};
+  }
+
+  typet constant_type;
+
+  if(op_type.id() == ID_pointer)
+    constant_type = c_index_type();
+  else if(is_number(op_type))
+    constant_type = op_type;
+  else
+  {
+    UNREACHABLE;
+  }
+
+  exprt constant;
+
+  if(constant_type.id() == ID_complex)
+  {
+    exprt real = from_integer(1, to_complex_type(constant_type).subtype());
+    exprt imag = from_integer(0, to_complex_type(constant_type).subtype());
+    constant = complex_exprt(real, imag, to_complex_type(constant_type));
+  }
+  else
+    constant = from_integer(1, constant_type);
+
+  return binary_exprt{op, id, std::move(constant)};
+}
+
 goto_convertt::clean_expr_resultt goto_convertt::remove_pre(
   side_effect_exprt &expr,
   bool result_is_used,
@@ -211,30 +276,8 @@ goto_convertt::clean_expr_resultt goto_convertt::remove_pre(
     op_type.id() != ID_c_enum_tag && op_type.id() != ID_c_enum &&
     op_type.id() != ID_c_bool && op_type.id() != ID_bool);
 
-  typet constant_type;
-
-  if(op_type.id() == ID_pointer)
-    constant_type = c_index_type();
-  else if(is_number(op_type))
-    constant_type = op_type;
-  else
-  {
-    UNREACHABLE;
-  }
-
-  exprt constant;
-
-  if(constant_type.id() == ID_complex)
-  {
-    exprt real = from_integer(1, to_complex_type(constant_type).subtype());
-    exprt imag = from_integer(0, to_complex_type(constant_type).subtype());
-    constant = complex_exprt(real, imag, to_complex_type(constant_type));
-  }
-  else
-    constant = from_integer(1, constant_type);
-
-  exprt rhs = binary_exprt{
-    op, statement == ID_preincrement ? ID_plus : ID_minus, std::move(constant)};
+  exprt rhs = increment_or_decrement(
+    op, statement == ID_preincrement ? ID_plus : ID_minus);
   rhs.add_source_location() = expr.source_location();
 
   // Is there a typecast, e.g., for _Bool? If so, transform
@@ -309,32 +352,8 @@ goto_convertt::clean_expr_resultt goto_convertt::remove_post(
     op_type.id() != ID_c_enum_tag && op_type.id() != ID_c_enum &&
     op_type.id() != ID_c_bool && op_type.id() != ID_bool);
 
-  typet constant_type;
-
-  if(op_type.id() == ID_pointer)
-    constant_type = c_index_type();
-  else if(is_number(op_type))
-    constant_type = op_type;
-  else
-  {
-    UNREACHABLE;
-  }
-
-  exprt constant;
-
-  if(constant_type.id() == ID_complex)
-  {
-    exprt real = from_integer(1, to_complex_type(constant_type).subtype());
-    exprt imag = from_integer(0, to_complex_type(constant_type).subtype());
-    constant = complex_exprt(real, imag, to_complex_type(constant_type));
-  }
-  else
-    constant = from_integer(1, constant_type);
-
-  binary_exprt rhs{
-    op,
-    statement == ID_postincrement ? ID_plus : ID_minus,
-    std::move(constant)};
+  exprt rhs = increment_or_decrement(
+    op, statement == ID_postincrement ? ID_plus : ID_minus);
   rhs.add_source_location() = expr.source_location();
 
   code_assignt assignment(op, rhs);

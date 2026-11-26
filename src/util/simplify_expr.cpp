@@ -8,12 +8,11 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "simplify_expr.h"
 
-#include <algorithm>
-
 #include "bitvector_expr.h"
 #include "byte_operators.h"
 #include "c_types.h"
 #include "config.h"
+#include "decimal_float_bv.h"
 #include "expr_util.h"
 #include "fixedbv.h"
 #include "floatbv_expr.h"
@@ -28,6 +27,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "simplify_utils.h"
 #include "std_expr.h"
 #include "string_expr.h"
+
+#include <algorithm>
 
 // #define DEBUGX
 
@@ -3125,7 +3126,11 @@ simplify_exprt::resultt<> simplify_exprt::simplify_node(const exprt &node)
 
   resultt<> r = unchanged(expr);
 
-  if(expr.id()==ID_typecast)
+  if(is_decimal_floating_point_operation(expr))
+  {
+    r = simplify_decimal_floating_point(expr);
+  }
+  else if(expr.id() == ID_typecast)
   {
     r = simplify_typecast(to_typecast_expr(expr));
   }

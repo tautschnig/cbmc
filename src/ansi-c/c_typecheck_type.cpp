@@ -27,6 +27,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "ansi_c_declaration.h"
 #include "c_qualifiers.h"
 #include "c_typecheck_base.h"
+#include "decimal_floating_point.h"
 #include "gcc_conditional_expression.h"
 #include "gcc_types.h"
 #include "padding.h"
@@ -203,6 +204,8 @@ void c_typecheck_baset::typecheck_type(typet &type)
     type.id(decimal_type.id());
     type.set(ID_width, decimal_type.get(ID_width));
     type.set(ID_C_c_type, decimal_type.get(ID_C_c_type));
+    // conversions to this type use the decimal rounding mode
+    add_decimal_rounding_mode_symbol(symbol_table);
   }
   else if(type.id()==ID_gcc_attribute_mode)
   {

@@ -7,11 +7,11 @@ Author: Michael Tautschnig
 \*******************************************************************/
 
 /// \file
-/// Constants of the decimal floating-point types _Decimal32, _Decimal64 and
-/// _Decimal128 (ISO/IEC TS 18661-2, C23), encoded in the binary integer
-/// decimal (BID) interchange formats of IEEE 754-2008 that GCC uses on x86
-/// and AArch64. CBMC does not model decimal floating-point arithmetic; these
-/// functions only build, negate and print constants.
+/// Constants, conversions and arithmetic of the decimal floating-point types
+/// _Decimal32, _Decimal64 and _Decimal128 (ISO/IEC TS 18661-2, C23), encoded
+/// in the binary integer decimal (BID) interchange formats of IEEE 754-2008
+/// that GCC uses on x86 and AArch64. The operations are expressions that
+/// util/decimal_float_bv.h describes and lowers.
 
 #ifndef CPROVER_ANSI_C_DECIMAL_FLOATING_POINT_H
 #define CPROVER_ANSI_C_DECIMAL_FLOATING_POINT_H
@@ -24,6 +24,7 @@ Author: Michael Tautschnig
 
 class bv_typet;
 class namespacet;
+class symbol_table_baset;
 
 /// Convert the decimal number \p coefficient * 10^\p exponent to the BID
 /// encoding of \p type, rounding to nearest, ties to even, as IEEE 754-2008
@@ -78,5 +79,51 @@ constant_exprt decimal_floating_point_negate(const constant_exprt &constant);
 /// \return a C expression denoting \p constant
 std::string
 bid_decimal_floating_point_to_string(const constant_exprt &constant);
+
+/// \return the identifier of the variable that holds the decimal rounding
+///   mode, `__CPROVER_decimal_rounding_mode`, which uses the numbering of
+///   ieee_floatt::rounding_modet (as libgcc's `__dfp_set_round` does)
+irep_idt decimal_rounding_mode_identifier();
+
+/// \return the variable that holds the decimal rounding mode
+symbol_exprt decimal_rounding_mode_symbol();
+
+/// Add the variable that holds the decimal rounding mode to \p symbol_table,
+/// unless it is there already. The C front-end adds it to translation units
+/// that use decimal floating-point types only (rather than declaring it in
+/// all of them, as it does `__CPROVER_rounding_mode`): it is a global
+/// variable that is initialised to 0, rounding to nearest, ties to even.
+void add_decimal_rounding_mode_symbol(symbol_table_baset &symbol_table);
+
+/// Convert \p expr to \p dest_type, as C converts values (C23 6.3.1.4,
+/// 6.3.1.5 and 6.3.1.2 for `_Bool`), where the type of \p expr or
+/// \p dest_type (or both) is a decimal floating-point type and the other one
+/// is a decimal floating-point type, an integer, Boolean or enumerated type,
+/// a bit-field or a binary floating-point type. Integer constants are
+/// converted to constants.
+/// \return the conversion, or an empty optional if the types cannot be
+///   converted
+std::optional<exprt> decimal_floating_point_typecast(
+  const exprt &expr,
+  const typet &dest_type,
+  const namespacet &ns);
+
+/// The usual arithmetic conversions (C23 6.3.1.8) when \p type0 or \p type1
+/// is a decimal floating-point type: the other one must be a decimal
+/// floating-point type (the result is the wider one) or an integer, Boolean or
+/// enumerated type, or a bit-field (the result is the decimal type).
+/// \return the common type, or an empty optional if there is none
+std::optional<typet>
+decimal_floating_point_common_type(const typet &type0, const typet &type1);
+
+/// \return \p op0 \p id \p op1, where \p id is ID_plus, ID_minus, ID_mult
+///   or ID_div, after converting \p op0 and \p op1 to their common type
+///   (decimal_floating_point_common_type()), or an empty optional if they do
+///   not have one; the operation rounds according to the decimal rounding mode
+std::optional<exprt> decimal_floating_point_arithmetic(
+  const exprt &op0,
+  const irep_idt &id,
+  const exprt &op1,
+  const namespacet &ns);
 
 #endif // CPROVER_ANSI_C_DECIMAL_FLOATING_POINT_H

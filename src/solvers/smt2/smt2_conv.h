@@ -209,6 +209,8 @@ protected:
   void convert_floatbv(const exprt &expr);
   std::string type2id(const typet &) const;
   std::string floatbv_suffix(const exprt &) const;
+  irep_idt decimal_floating_point_function(const exprt &) const;
+  void define_decimal_floating_point_function(const exprt &);
   std::set<irep_idt> bvfp_set; // already converted
 
   // conversion for ID_evaluate, ID_update_state,

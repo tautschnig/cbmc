@@ -17,6 +17,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/byte_operators.h>
 #include <util/c_types.h>
 #include <util/config.h>
+#include <util/decimal_float_bv.h>
 #include <util/exception_utils.h>
 #include <util/expr_iterator.h>
 #include <util/expr_util.h>
@@ -1226,6 +1227,58 @@ std::string smt2_convt::floatbv_suffix(const exprt &expr) const
          type2id(expr.type());
 }
 
+/// \return the name of the SMT-LIB function that
+///   define_decimal_floating_point_function() defines for \p expr, an
+///   operation on decimal floating-point numbers, from the operation and the
+///   types of its operands and result
+irep_idt smt2_convt::decimal_floating_point_function(const exprt &expr) const
+{
+  auto type_name = [this](const typet &type)
+  {
+    if(is_decimal_floating_point_operand_type(type))
+      return "d" + std::to_string(to_bv_type(type).get_width());
+    else
+      return type2id(type);
+  };
+
+  std::string name = "decimal_bv." + expr.id_string();
+  for(const auto &op : expr.operands())
+    name += "_" + type_name(op.type());
+  name += "->" + type_name(expr.type());
+  return convert_identifier(name);
+}
+
+/// Define an SMT-LIB function that computes \p expr, an operation on decimal
+/// floating-point numbers, from its operands, by lowering it to bit-vector
+/// arithmetic, unless such a function has been defined already.
+void smt2_convt::define_decimal_floating_point_function(const exprt &expr)
+{
+  const irep_idt function = decimal_floating_point_function(expr);
+  if(!bvfp_set.insert(function).second)
+    return;
+
+  out << "; this is a model for " << expr.id() << "\n"
+      << "(define-fun " << function << " (";
+
+  exprt parameters = expr;
+  for(std::size_t i = 0; i < expr.operands().size(); i++)
+  {
+    if(i != 0)
+      out << " ";
+    const typet &type = expr.operands()[i].type();
+    out << "(op" << i << ' ';
+    convert_type(type);
+    out << ')';
+    parameters.operands()[i] = smt2_symbolt{"op" + std::to_string(i), type};
+  }
+
+  out << ") ";
+  convert_type(expr.type());
+  out << ' ';
+  convert_expr(letify(lower_decimal_floating_point(parameters, ns)));
+  out << ")\n"; // define-fun
+}
+
 void smt2_convt::convert_floatbv(const exprt &expr)
 {
   PRECONDITION(!use_FPA_theory);
@@ -1275,6 +1328,19 @@ void smt2_convt::convert_string_literal(const std::string &s)
 
 void smt2_convt::convert_expr(const exprt &expr)
 {
+  // see define_decimal_floating_point_function
+  if(is_decimal_floating_point_operation(expr))
+  {
+    out << '(' << decimal_floating_point_function(expr);
+    for(const auto &op : expr.operands())
+    {
+      out << ' ';
+      convert_expr(op);
+    }
+    out << ')';
+    return;
+  }
+
   // try hash table first
   auto converter_result = converters.find(expr.id());
   if(converter_result != converters.end())
@@ -5853,8 +5919,9 @@ void smt2_convt::find_symbols(const exprt &expr)
   for(const auto &op : expr.operands())
     find_symbols(op);
 
-  if(expr.id()==ID_symbol ||
-     expr.id()==ID_nondet_symbol)
+  if(is_decimal_floating_point_operation(expr))
+    define_decimal_floating_point_function(expr);
+  else if(expr.id() == ID_symbol || expr.id() == ID_nondet_symbol)
   {
     // we don't track function-typed symbols
     if(expr.type().id()==ID_code)
