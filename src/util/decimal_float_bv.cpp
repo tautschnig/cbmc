@@ -15,13 +15,13 @@ Author: Michael Tautschnig
 #include "bitvector_expr.h"
 #include "bitvector_types.h"
 #include "c_types.h"
+#include "decimal_float_bv_builder.h"
 #include "decimal_float_wide_conversion.h"
 #include "exception_utils.h"
 #include "floatbv_expr.h"
 #include "ieee_float.h"
 #include "invariant.h"
 #include "namespace.h"
-#include "simplify_expr.h"
 #include "std_expr.h"
 
 #include <algorithm>
@@ -148,22 +148,17 @@ struct decimal_formatt
 /// Builds bit-vector expressions for decimal floating-point operations.
 /// Nodes all of whose operands are constants are simplified as they are
 /// built, so that the result for constant operands is a constant.
-class decimal_float_bvt
+class decimal_float_bvt : private decimal_float_bv_buildert
 {
 public:
-  explicit decimal_float_bvt(const namespacet &_ns) : ns(_ns)
+  explicit decimal_float_bvt(const namespacet &_ns)
+    : decimal_float_bv_buildert(_ns)
   {
   }
 
   exprt convert(const exprt &expr);
 
 private:
-  const namespacet &ns;
-
-  /// Exponents, digit counts and shift distances are signed bit-vectors of
-  /// this width.
-  static constexpr std::size_t exponent_width = 24;
-
   /// A decoded decimal floating-point number.
   struct unpackedt
   {
@@ -199,82 +194,14 @@ private:
     exprt payload;
   };
 
-  // expression construction, with constant folding
-  exprt fold(exprt expr) const;
-  static typet exponent_type()
-  {
-    return signedbv_typet{exponent_width};
-  }
-  exprt u(const mp_integer &value, std::size_t width) const
-  {
-    return from_integer(value, unsignedbv_typet{width});
-  }
-  exprt e(const mp_integer &value) const
-  {
-    return from_integer(value, exponent_type());
-  }
-  exprt resize(const exprt &expr, std::size_t width) const;
-  exprt to_exponent(const exprt &expr) const;
-  exprt ite(const exprt &cond, const exprt &t, const exprt &f) const;
-  exprt land(const exprt &a, const exprt &b) const;
-  exprt lor(const exprt &a, const exprt &b) const;
-  exprt lnot(const exprt &a) const;
-  exprt equal(const exprt &a, const exprt &b) const
-  {
-    return fold(equal_exprt{a, b});
-  }
-  exprt rel(const exprt &a, const irep_idt &id, const exprt &b) const
-  {
-    return fold(binary_relation_exprt{a, id, b});
-  }
-  exprt plus(const exprt &a, const exprt &b) const
-  {
-    return fold(plus_exprt{a, b});
-  }
-  exprt minus(const exprt &a, const exprt &b) const
-  {
-    return fold(minus_exprt{a, b});
-  }
-  exprt mult(const exprt &a, const exprt &b) const
-  {
-    return fold(mult_exprt{a, b});
-  }
-  exprt div(const exprt &a, const exprt &b) const
-  {
-    return fold(div_exprt{a, b});
-  }
-  exprt mod(const exprt &a, const exprt &b) const
-  {
-    return fold(mod_exprt{a, b});
-  }
-  exprt max(const exprt &a, const exprt &b) const
-  {
-    return ite(rel(a, ID_ge, b), a, b);
-  }
-  exprt min(const exprt &a, const exprt &b) const
-  {
-    return ite(rel(a, ID_le, b), a, b);
-  }
-  exprt extract(const exprt &src, std::size_t lowest, std::size_t width) const
-  {
-    return fold(extractbits_exprt{src, lowest, unsignedbv_typet{width}});
-  }
-  exprt bit(const exprt &src, std::size_t index) const
-  {
-    return fold(extractbit_exprt{src, index});
-  }
+  // expression construction, with constant folding (see also
+  // decimal_float_bv_buildert)
   exprt
   pow10(const exprt &index, std::size_t max_index, std::size_t width) const;
-  std::pair<exprt, exprt> divide(
-    const exprt &dividend,
-    const exprt &divisor,
-    std::size_t quotient_bits) const;
+  using decimal_float_bv_buildert::divide;
   exprt digits(const exprt &value) const;
   exprt
   pow5(const exprt &index, std::size_t max_index, std::size_t width) const;
-  exprt bit_length(const exprt &value) const;
-  exprt trailing_zeros(const exprt &value) const;
-  exprt floor_scaled(const exprt &value, const mp_integer &factor) const;
   exprt shift_left(const exprt &value, const exprt &distance) const;
   std::pair<exprt, exprt>
   shift_right(const exprt &value, const exprt &distance) const;
@@ -355,84 +282,6 @@ private:
     const rounding_modet &rm) const;
 };
 
-exprt decimal_float_bvt::fold(exprt expr) const
-{
-  for(const auto &op : expr.operands())
-  {
-    if(!op.is_constant())
-      return expr;
-  }
-
-  return simplify_expr(std::move(expr), ns);
-}
-
-exprt decimal_float_bvt::resize(const exprt &expr, std::size_t width) const
-{
-  const std::size_t old_width = to_bitvector_type(expr.type()).get_width();
-  if(expr.type().id() == ID_unsignedbv && old_width == width)
-    return expr;
-  // zero extension or truncation
-  return fold(typecast_exprt{expr, unsignedbv_typet{width}});
-}
-
-exprt decimal_float_bvt::to_exponent(const exprt &expr) const
-{
-  PRECONDITION(expr.type().id() == ID_unsignedbv);
-  PRECONDITION(to_unsignedbv_type(expr.type()).get_width() < exponent_width);
-  return fold(typecast_exprt{expr, exponent_type()});
-}
-
-exprt decimal_float_bvt::ite(const exprt &cond, const exprt &t, const exprt &f)
-  const
-{
-  if(cond.is_true())
-    return t;
-  else if(cond.is_false())
-    return f;
-  else if(t.is_constant() && f.is_constant() && t == f)
-    return t;
-  else if(t.is_true() && f.is_false())
-    return cond;
-  else
-    return if_exprt{cond, t, f};
-}
-
-exprt decimal_float_bvt::land(const exprt &a, const exprt &b) const
-{
-  if(a.is_false() || b.is_false())
-    return false_exprt{};
-  else if(a.is_true())
-    return b;
-  else if(b.is_true())
-    return a;
-  else
-    return and_exprt{a, b};
-}
-
-exprt decimal_float_bvt::lor(const exprt &a, const exprt &b) const
-{
-  if(a.is_true() || b.is_true())
-    return true_exprt{};
-  else if(a.is_false())
-    return b;
-  else if(b.is_false())
-    return a;
-  else
-    return or_exprt{a, b};
-}
-
-exprt decimal_float_bvt::lnot(const exprt &a) const
-{
-  if(a.is_true())
-    return false_exprt{};
-  else if(a.is_false())
-    return true_exprt{};
-  else if(a.id() == ID_not)
-    return to_not_expr(a).op();
-  else
-    return not_exprt{a};
-}
-
 /// \return 10^\p index as an unsigned bit-vector of \p width bits, where
 ///   \p index is of exponent type and at most \p max_index (or larger, which
 ///   gives 10^\p max_index)
@@ -465,40 +314,6 @@ exprt decimal_float_bvt::pow5(
   return result;
 }
 
-/// \return the number of bits of \p value, an unsigned bit-vector, without
-///   leading zeros, as an expression of exponent type
-exprt decimal_float_bvt::bit_length(const exprt &value) const
-{
-  const std::size_t width = to_unsignedbv_type(value.type()).get_width();
-  exprt result = e(0);
-  for(std::size_t i = 0; i < width; ++i)
-    result = ite(bit(value, i), e(i + 1), result);
-  return result;
-}
-
-/// \return the number of trailing zero bits of \p value, an unsigned
-///   bit-vector, as an expression of exponent type (its width if it is zero)
-exprt decimal_float_bvt::trailing_zeros(const exprt &value) const
-{
-  const std::size_t width = to_unsignedbv_type(value.type()).get_width();
-  exprt result = e(width);
-  for(std::size_t i = width; i-- > 0;)
-    result = ite(bit(value, i), e(i), result);
-  return result;
-}
-
-/// \return floor(\p value * \p factor / 2^32), for \p value of exponent
-///   type, as an expression of exponent type
-exprt decimal_float_bvt::floor_scaled(
-  const exprt &value,
-  const mp_integer &factor) const
-{
-  const signedbv_typet wide{64};
-  const exprt product =
-    mult(fold(typecast_exprt{value, wide}), from_integer(factor, wide));
-  return fold(typecast_exprt{fold(ashr_exprt{product, 32}), exponent_type()});
-}
-
 /// \return \p value, an unsigned bit-vector, shifted left by \p distance
 ///   bits, a non-negative value of exponent type
 exprt decimal_float_bvt::shift_left(const exprt &value, const exprt &distance)
@@ -519,54 +334,6 @@ decimal_float_bvt::shift_right(const exprt &value, const exprt &distance) const
   const exprt shifted = fold(lshr_exprt{value, d});
   const exprt back = fold(shl_exprt{shifted, d});
   return {shifted, lnot(equal(back, value))};
-}
-
-/// Unsigned division of \p dividend by \p divisor, both of the same width, as
-/// a restoring division with \p quotient_bits steps: the quotient must be
-/// less than 2^\p quotient_bits. Unlike that of div_exprt and mod_exprt,
-/// whose bit-blasting constrains a free quotient by a multiplication, the
-/// result of this circuit follows from the operands by propagation, and it
-/// is smaller if the quotient has fewer bits than the operands.
-/// \return the quotient, of \p quotient_bits bits, and the remainder, of the
-///   width of the operands
-std::pair<exprt, exprt> decimal_float_bvt::divide(
-  const exprt &dividend,
-  const exprt &divisor,
-  std::size_t quotient_bits) const
-{
-  const std::size_t width = to_unsignedbv_type(dividend.type()).get_width();
-  PRECONDITION(to_unsignedbv_type(divisor.type()).get_width() == width);
-  quotient_bits = std::min(quotient_bits, width);
-
-  if(dividend.is_constant() && divisor.is_constant())
-  {
-    return {
-      resize(div(dividend, divisor), quotient_bits), mod(dividend, divisor)};
-  }
-
-  // the partial remainder is less than twice the divisor
-  const unsignedbv_typet wide_type{width + 1};
-  const exprt d = resize(divisor, width + 1);
-  exprt remainder =
-    resize(fold(lshr_exprt{dividend, quotient_bits}), width + 1);
-  exprt::operandst quotient;
-  for(std::size_t i = quotient_bits; i-- > 0;)
-  {
-    remainder = fold(concatenation_exprt{
-      {extract(remainder, 0, width),
-       fold(typecast_exprt{bit(dividend, i), unsignedbv_typet{1}})},
-      wide_type});
-    const exprt fits = rel(remainder, ID_ge, d);
-    quotient.push_back(fold(typecast_exprt{fits, unsignedbv_typet{1}}));
-    remainder = ite(fits, minus(remainder, d), remainder);
-  }
-
-  return {
-    quotient_bits == 1
-      ? quotient.front()
-      : fold(concatenation_exprt{
-          std::move(quotient), unsignedbv_typet{quotient_bits}}),
-    resize(remainder, width)};
 }
 
 /// \return the number of decimal digits of \p value, an unsigned
