@@ -16,6 +16,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 class exprt;
 class namespacet;
+class struct_typet;
 class typet;
 
 // try a type cast from expr.type() to type
@@ -52,6 +53,13 @@ bool needs_bitint_conversion(const typet &src_type, const typet &dest_type);
 /// bit-precise integer type first converts to the type of the value
 /// (bitint_value_type), then sign- or zero-extends to the type of objects.
 exprt bitint_typecast(exprt expr, const typet &dest_type);
+
+/// \return true iff \p new_type is \p old_type with a size for its flexible
+///   array member, as is the type of an object whose flexible array member is
+///   initialized (a GCC extension)
+bool is_instantiation_of_flexible_array(
+  const struct_typet &old_type,
+  const struct_typet &new_type);
 
 class c_typecastt
 {

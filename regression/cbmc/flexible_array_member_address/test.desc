@@ -1,0 +1,21 @@
+CORE
+main.c
+--no-bounds-check
+^EXIT=10$
+^SIGNAL=0$
+^\[check.assertion.1\] line 24 assertion p->filters\[1\].type == 1: SUCCESS$
+^\[main.assertion.1\] line 30 assertion f == &filter: SUCCESS$
+^\[main.assertion.2\] line 31 assertion table == f: SUCCESS$
+^\[main.assertion.3\] line 33 assertion f->nr == 2: SUCCESS$
+^\[main.assertion.4\] line 35 assertion filter.filters\[0\].subtype == 3: SUCCESS$
+^\[main.assertion.5\] line 36 assertion filter.filters\[0\].subtype == 2: FAILURE$
+^\*\* 1 of \d+ failed
+^VERIFICATION FAILED$
+--
+incompatible pointer types
+^warning: ignoring
+--
+Pointers to an object whose flexible array member is initialised, converted to
+pointers to the struct the object is declared with, access the object.
+The bounds checks of the initialised elements are not checked here: they fail,
+as the object size used for them does not include the initialised elements.
