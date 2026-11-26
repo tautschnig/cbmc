@@ -1637,21 +1637,32 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
         lo = convert_expression(lower_json);
       if(!upper_json.is_null())
         hi = convert_expression(upper_json);
-      const exprt sliced = python_string_slice(value, lo, hi);
-      // A refined string's positions count bytes: beyond ASCII, the slice
-      // at character positions is nondet.
+      // A refined string's positions count bytes. When it may hold
+      // characters beyond ASCII, the bounds (code points) map to byte
+      // offsets through the code-point view (the identity for ASCII), so
+      // one substring serves both; beyond ASCII and 32 bytes the slice is
+      // some string.
       if(value.type().id() != ID_string && (lo.has_value() || hi.has_value()))
       {
         const exprt ascii = refined_is_ascii(value);
         if(!ascii.is_true())
         {
+          const exprt by_cp =
+            refined_cp_slice(value, lo, hi, get_location(expr));
+          const signedbv_typet i64{64};
+          const exprt exact = or_exprt{
+            ascii,
+            binary_relation_exprt{
+              member_exprt{string_struct_view(value), "length", i64},
+              ID_le,
+              from_integer(32, i64)}};
           const exprt any = bounded_nondet_string(get_location(expr));
-          if(ascii.is_false() || any.type() != sliced.type())
+          if(any.type() != by_cp.type())
             return any;
-          return if_exprt{ascii, sliced, any};
+          return if_exprt{exact, by_cp, any};
         }
       }
-      return sliced;
+      return python_string_slice(value, lo, hi);
     }
 
     const auto &st = to_struct_type(value.type());

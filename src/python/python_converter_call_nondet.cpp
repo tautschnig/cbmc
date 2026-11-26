@@ -405,6 +405,9 @@ std::optional<exprt> python_convertert::try_nondet_call(
     // the OOB check fails on safe accesses.
     pending_checks.push_back(code_assumet{equal_exprt{
       member_exprt{tmp, "length", signedbv_typet{64}}, len_intr}});
+    // The bytes 0..31, read once for the character count and the UTF-8
+    // well-formedness.
+    std::vector<exprt> nondet_bytes;
     // If size argument provided, constrain length == size
     if(args.is_array() && !as_array(args).empty())
     {
@@ -423,7 +426,9 @@ std::optional<exprt> python_convertert::try_nondet_call(
           equal_exprt{len_intr, size_i64},
           binary_relation_exprt{len_intr, ID_le, from_integer(32, i64)}}}});
       pending_checks.push_back(code_assumet{equal_exprt{
-        refined_code_point_count(tmp, get_location(expr)), size_i64}});
+        refined_code_point_count(
+          tmp, get_location(expr), nullptr, &nondet_bytes),
+        size_i64}});
     }
     else
     {
@@ -444,6 +449,8 @@ std::optional<exprt> python_convertert::try_nondet_call(
     pending_checks.push_back(code_assumet{notequal_exprt{
       member_exprt{tmp, "data", pointer_typet{unsignedbv_typet{8}, 64}},
       null_pointer_exprt{pointer_typet{unsignedbv_typet{8}, 64}}}});
+    // A str holds code points: its UTF-8 bytes are well formed.
+    refined_assume_valid_utf8(tmp, get_location(expr), nondet_bytes);
     return std::move(tmp);
   }
   else if(func_name == "nondet_list")

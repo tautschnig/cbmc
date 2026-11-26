@@ -7,4 +7,4 @@ main.py
 ^VERIFICATION FAILED$
 --
 --
-Twin of string-find-beyond-ascii-knownbug.
+Twin of string-nondet-utf8.

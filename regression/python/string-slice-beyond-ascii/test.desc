@@ -1,0 +1,10 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A slice's bounds count code points (PLR 6.3.3), refined strings hold UTF-8
+bytes: up to 32 bytes the code-point view maps the bounds to byte offsets.

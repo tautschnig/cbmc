@@ -3685,7 +3685,62 @@ private:
   exprt refined_code_point_count(
     const exprt &s,
     const source_locationt &loc,
-    std::vector<exprt> *starts_out = nullptr);
+    std::vector<exprt> *starts_out = nullptr,
+    std::vector<exprt> *bytes_out = nullptr);
+  /// The code-point view of a refined string (PLR 3.2: a str is a sequence
+  /// of code points; refined strings hold UTF-8 bytes). It maps code-point
+  /// indices to byte offsets and back, exactly when the string is ASCII or
+  /// has at most 32 bytes (the characters counted by
+  /// refined_code_point_count).
+  struct refined_cp_viewt
+  {
+    exprt bytes;
+    exprt ascii;
+    exprt count;
+    /// ascii, or at most 32 bytes: the maps below are exact.
+    exprt exact;
+    /// starts[k]: byte k starts a character (k < 32).
+    std::vector<exprt> starts;
+    /// bytes_at[k]: byte k (k < 32; any value at and beyond the length).
+    std::vector<exprt> bytes_at;
+    /// before[k]: the characters starting before byte k (k <= 32).
+    std::vector<exprt> before;
+  };
+  refined_cp_viewt refined_cp_view(const exprt &s, const source_locationt &loc);
+  /// The byte offset of code point \p j (in [0, count]; count gives the
+  /// byte length).
+  exprt refined_cp_to_byte(const refined_cp_viewt &v, const exprt &j);
+  /// The code-point index of byte offset \p b (in [0, bytes], at a
+  /// character start or the end).
+  exprt refined_byte_to_cp(const refined_cp_viewt &v, const exprt &b);
+  /// str.find/rfind (PLR 4.10.3) of the constant, non-empty \p needle in
+  /// the code-point view \p v, between the code-point positions \p start
+  /// and \p end (python_adjusted_indices). Matches at character starts
+  /// only, which for well-formed UTF-8 are the matches of code points.
+  exprt refined_cp_find(
+    const refined_cp_viewt &v,
+    const std::string &needle,
+    bool forward,
+    const std::optional<exprt> &start,
+    const std::optional<exprt> &end);
+  /// s[lo:hi] (step 1) of a refined string, its bounds in code points
+  /// (PLR 6.3.3); exact when the view is exact.
+  exprt refined_cp_slice(
+    const exprt &s,
+    const std::optional<exprt> &lo,
+    const std::optional<exprt> &hi,
+    const source_locationt &loc);
+  /// Assume that the first 32 bytes of the refined string \p s are valid
+  /// UTF-8 of a str (PLR 3.2: a str holds code points, which encode as well
+  /// formed UTF-8: no stray continuation byte, no overlong form, no
+  /// surrogate, nothing beyond U+10FFFF). For strings the model makes up
+  /// (nondet strings).
+  /// \p bytes: the bytes 0..31 of \p s, if already read (for example by
+  /// refined_code_point_count).
+  void refined_assume_valid_utf8(
+    const exprt &s,
+    const source_locationt &loc,
+    const std::vector<exprt> &bytes = {});
 
   /// Concatenation a + b (returns a string of the active representation).
   exprt string_concat(const exprt &a, const exprt &b);

@@ -1,0 +1,10 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+find of a needle that is not a constant in a refined string beyond ASCII:
+the byte position found maps back to a code-point position.

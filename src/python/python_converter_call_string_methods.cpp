@@ -4263,15 +4263,68 @@ std::optional<exprt> python_convertert::try_string_method(
               int_type);
           }
 
-          // A refined string's positions count bytes. Beyond ASCII the
-          // position found is some position, and with a start or end the
-          // search is of some part of the string.
+          // A refined string's positions count bytes. Beyond ASCII and up
+          // to 32 bytes, the code-point view maps the positions: start and
+          // end (code points, PLR 4.10.3 str.find) to byte offsets, and the
+          // byte offset found back. (In UTF-8 a well-formed needle matches
+          // only at character starts.) Beyond 32 bytes the position found
+          // is some position.
           if(!native)
           {
             const exprt ascii = refined_is_ascii(obj);
             if(!ascii.is_true())
             {
               const bool positioned = start.has_value() || end.has_value();
+              const refined_cp_viewt v =
+                refined_cp_view(obj, get_location(expr));
+              const exprt n = v.count;
+              exprt cp_found;
+              const auto ndl_val = extract_string_value(needle);
+              if(
+                ndl_val.has_value() && !ndl_val->empty() &&
+                v.bytes_at.size() == 32 && v.before.size() == 33)
+                // A constant needle: compared with the view's bytes, at
+                // each character start.
+                cp_found = refined_cp_find(v, *ndl_val, is_forward, start, end);
+              else if(!positioned)
+                cp_found = if_exprt{
+                  equal_exprt{found, minus_one},
+                  minus_one,
+                  refined_byte_to_cp(v, found)};
+              else
+              {
+                const auto [start_c, end_c] =
+                  python_adjusted_indices(n, start, end);
+                const exprt sc =
+                  typecast_exprt::conditional_cast(start_c, int_type);
+                const exprt ec =
+                  typecast_exprt::conditional_cast(end_c, int_type);
+                const exprt lo_c =
+                  if_exprt{binary_relation_exprt{sc, ID_gt, n}, n, sc};
+                const exprt hi_c =
+                  if_exprt{binary_relation_exprt{ec, ID_lt, lo_c}, lo_c, ec};
+                const exprt lo_b = refined_cp_to_byte(v, lo_c);
+                const exprt hi_b = refined_cp_to_byte(v, hi_c);
+                const exprt part = emit_string_function(
+                  ID_cprover_string_substring_func,
+                  {string_struct_view(obj), lo_b, hi_b},
+                  symbol_table,
+                  pending_checks,
+                  loop_depth > 0,
+                  current_function);
+                const exprt in_part =
+                  is_forward ? forward_search(part, from_integer(0, int_type))
+                             : backward_search(part);
+                const exprt ndl_cp =
+                  refined_code_point_count(needle, get_location(expr));
+                cp_found = if_exprt{
+                  binary_relation_exprt{minus_exprt{ec, sc}, ID_lt, ndl_cp},
+                  minus_one,
+                  if_exprt{
+                    equal_exprt{in_part, minus_one},
+                    minus_one,
+                    refined_byte_to_cp(v, plus_exprt{in_part, lo_b})}};
+              }
               static unsigned na_ctr = 0;
               const std::string nn =
                 "__index_of_beyond_ascii_" + std::to_string(na_ctr++);
@@ -4295,7 +4348,8 @@ std::optional<exprt> python_convertert::try_string_method(
                 positioned ? exprt{any}
                            : exprt{if_exprt{
                                equal_exprt{found, minus_one}, minus_one, any}};
-              found = if_exprt{ascii, found, beyond};
+              found =
+                if_exprt{ascii, found, if_exprt{v.exact, cp_found, beyond}};
             }
           }
 

@@ -1,0 +1,8 @@
+__assert_k = nondet_int()
+s = nondet_string(3)
+__CPROVER_assume(s[0] == "é" and s[1] == "a" and s[2] == "b")
+n = nondet_string(1)
+__CPROVER_assume(n == "b" or n == "a")
+r = s.find(n)
+assert __assert_k != 0 or not (r == 1 or r == 2)
+assert __assert_k != 1 or not ((r == 2) == (n == "b"))

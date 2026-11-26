@@ -1,0 +1,13 @@
+CORE
+wrong.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 5 Python assertion: FAILURE$
+^\[assertion\.2\] .* line 6 Python assertion: FAILURE$
+^\[assertion\.3\] .* line 8 Python assertion: FAILURE$
+^\[assertion\.4\] .* line 9 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Each assertion of main.py negated: each fails, at its line.

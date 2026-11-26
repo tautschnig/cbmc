@@ -3744,7 +3744,8 @@ python_convertert::refined_utf8_step(const exprt &s, const exprt &start)
 exprt python_convertert::refined_code_point_count(
   const exprt &s,
   const source_locationt &loc,
-  std::vector<exprt> *starts_out)
+  std::vector<exprt> *starts_out,
+  std::vector<exprt> *bytes_out)
 {
   const signedbv_typet i64{64};
   if(const auto sv = extract_string_value(s))
@@ -3819,6 +3820,8 @@ exprt python_convertert::refined_code_point_count(
       app.type() = u8;
       const symbol_exprt b = fresh("__cp_byte_", u8);
       pending_checks.push_back(code_frontend_assignt{b, std::move(app)});
+      if(bytes_out != nullptr)
+        bytes_out->push_back(b);
       continues.push_back(equal_exprt{
         bitand_exprt{b, from_integer(0xC0, u8)}, from_integer(0x80, u8)});
       const exprt in_string =
@@ -3861,6 +3864,287 @@ exprt python_convertert::refined_code_point_count(
   bounds.add_source_location() = loc;
   pending_checks.push_back(std::move(bounds));
   return if_exprt{ascii, bytes, n};
+}
+
+python_convertert::refined_cp_viewt
+python_convertert::refined_cp_view(const exprt &s, const source_locationt &loc)
+{
+  const signedbv_typet i64{64};
+  refined_cp_viewt v;
+  if(const auto sv = extract_string_value(s))
+  {
+    // A constant: the maps are constants.
+    long long cp = 0;
+    bool ascii = true;
+    for(std::size_t k = 0; k < sv->size(); ++k)
+    {
+      const unsigned char uc = static_cast<unsigned char>((*sv)[k]);
+      const bool start = uc < 0x80 || uc >= 0xC0;
+      ascii = ascii && uc < 0x80;
+      if(k < 32)
+      {
+        v.before.push_back(from_integer(cp, i64));
+        v.starts.push_back(start ? exprt{true_exprt{}} : exprt{false_exprt{}});
+        v.bytes_at.push_back(from_integer(uc, unsignedbv_typet{8}));
+      }
+      if(start)
+        ++cp;
+    }
+    for(std::size_t k = sv->size(); k < 32; ++k)
+    {
+      v.before.push_back(from_integer(cp, i64));
+      v.starts.push_back(false_exprt{});
+      v.bytes_at.push_back(from_integer(0, unsignedbv_typet{8}));
+    }
+    v.before.push_back(from_integer(cp, i64));
+    v.bytes = from_integer(sv->size(), i64);
+    v.ascii = ascii ? exprt{true_exprt{}} : exprt{false_exprt{}};
+    v.count = from_integer(cp, i64);
+    v.exact =
+      sv->size() <= 32 || ascii ? exprt{true_exprt{}} : exprt{false_exprt{}};
+    return v;
+  }
+  v.bytes = member_exprt{string_struct_view(s), "length", i64};
+  v.ascii = refined_is_ascii(s);
+  v.count = refined_code_point_count(s, loc, &v.starts, &v.bytes_at);
+  v.exact = or_exprt{
+    v.ascii, binary_relation_exprt{v.bytes, ID_le, from_integer(32, i64)}};
+  if(v.ascii.is_true())
+    return v;
+  static unsigned ctr = 0;
+  exprt acc = from_integer(0, i64);
+  for(std::size_t k = 0; k <= 32; ++k)
+  {
+    const std::string nm = "__cp_index_" + std::to_string(ctr++);
+    const irep_idt id{qualify_name(nm)};
+    symbolt sy{id, i64, "python"};
+    sy.base_name = nm;
+    sy.is_lvalue = true;
+    sy.is_state_var = true;
+    symbol_table.add(sy);
+    const symbol_exprt b = symbol_table.lookup_ref(id).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{b, acc});
+    v.before.push_back(b);
+    if(k < 32 && k < v.starts.size())
+      acc = plus_exprt{
+        b, if_exprt{v.starts[k], from_integer(1, i64), from_integer(0, i64)}};
+  }
+  return v;
+}
+
+exprt python_convertert::refined_cp_to_byte(
+  const refined_cp_viewt &v,
+  const exprt &j)
+{
+  const signedbv_typet i64{64};
+  const exprt jj = typecast_exprt::conditional_cast(j, i64);
+  if(v.ascii.is_true() || v.starts.size() != 32 || v.before.size() != 33)
+    return jj;
+  exprt pos = v.bytes; // j == count (and anything else)
+  for(std::size_t k = 32; k-- > 0;)
+    pos = if_exprt{
+      and_exprt{v.starts[k], equal_exprt{v.before[k], jj}},
+      from_integer(k, i64),
+      pos};
+  return simplify_expr(if_exprt{v.ascii, jj, pos}, namespacet{symbol_table});
+}
+
+exprt python_convertert::refined_byte_to_cp(
+  const refined_cp_viewt &v,
+  const exprt &b)
+{
+  const signedbv_typet i64{64};
+  const exprt bb = typecast_exprt::conditional_cast(b, i64);
+  if(v.ascii.is_true() || v.before.size() != 33)
+    return bb;
+  exprt cp = v.count;
+  for(std::size_t k = 33; k-- > 0;)
+    cp = if_exprt{equal_exprt{bb, from_integer(k, i64)}, v.before[k], cp};
+  return simplify_expr(if_exprt{v.ascii, bb, cp}, namespacet{symbol_table});
+}
+
+exprt python_convertert::refined_cp_find(
+  const refined_cp_viewt &v,
+  const std::string &needle,
+  bool forward,
+  const std::optional<exprt> &start,
+  const std::optional<exprt> &end)
+{
+  const signedbv_typet i64{64};
+  const unsignedbv_typet u8{8};
+  PRECONDITION(!needle.empty());
+  PRECONDITION(v.bytes_at.size() == 32 && v.before.size() == 33);
+  long long m = 0;
+  for(char c : needle)
+    if(
+      static_cast<unsigned char>(c) < 0x80 ||
+      static_cast<unsigned char>(c) >= 0xC0)
+      ++m;
+  const exprt n = typecast_exprt::conditional_cast(v.count, i64);
+  const auto [start_c, end_c] = python_adjusted_indices(n, start, end);
+  const exprt sc = typecast_exprt::conditional_cast(start_c, i64);
+  const exprt ec = typecast_exprt::conditional_cast(end_c, i64);
+  const std::size_t nb = needle.size();
+  exprt result = from_integer(-1, i64);
+  auto candidate = [&](std::size_t k) -> exprt
+  {
+    if(k + nb > 32)
+      return false_exprt{};
+    exprt::operandst c{
+      v.starts[k],
+      binary_relation_exprt{from_integer(k + nb, i64), ID_le, v.bytes},
+      binary_relation_exprt{v.before[k], ID_ge, sc},
+      binary_relation_exprt{
+        plus_exprt{v.before[k], from_integer(m, i64)}, ID_le, ec}};
+    for(std::size_t i = 0; i < nb; ++i)
+      c.push_back(equal_exprt{
+        v.bytes_at[k + i],
+        from_integer(static_cast<unsigned char>(needle[i]), u8)});
+    return conjunction(c);
+  };
+  if(forward)
+    for(std::size_t k = 32; k-- > 0;)
+      result = if_exprt{candidate(k), v.before[k], result};
+  else
+    for(std::size_t k = 0; k < 32; ++k)
+      result = if_exprt{candidate(k), v.before[k], result};
+  return simplify_expr(result, namespacet{symbol_table});
+}
+
+exprt python_convertert::refined_cp_slice(
+  const exprt &s,
+  const std::optional<exprt> &lo,
+  const std::optional<exprt> &hi,
+  const source_locationt &loc)
+{
+  const signedbv_typet i64{64};
+  const refined_cp_viewt v = refined_cp_view(s, loc);
+  const exprt n = typecast_exprt::conditional_cast(v.count, i64);
+  auto [start_n, end_n] = python_adjusted_indices(n, lo, hi);
+  const exprt a = typecast_exprt::conditional_cast(
+    if_exprt{binary_relation_exprt{start_n, ID_gt, n}, n, start_n}, i64);
+  const exprt e = typecast_exprt::conditional_cast(end_n, i64);
+  const exprt z = if_exprt{binary_relation_exprt{e, ID_lt, a}, a, e};
+  auto fresh = [&](const exprt &value)
+  {
+    static unsigned ctr = 0;
+    const std::string nm = "__cp_slice_" + std::to_string(ctr++);
+    const irep_idt id{qualify_name(nm)};
+    symbolt sy{id, i64, "python"};
+    sy.base_name = nm;
+    sy.is_lvalue = true;
+    sy.is_state_var = true;
+    symbol_table.add(sy);
+    const symbol_exprt r = symbol_table.lookup_ref(id).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{r, value});
+    return r;
+  };
+  const exprt a_b = fresh(refined_cp_to_byte(v, fresh(a)));
+  const exprt z_b = fresh(refined_cp_to_byte(v, fresh(z)));
+  return emit_string_function(
+    ID_cprover_string_substring_func,
+    {string_struct_view(s), a_b, z_b},
+    symbol_table,
+    pending_checks,
+    loop_depth > 0,
+    current_function);
+}
+
+void python_convertert::refined_assume_valid_utf8(
+  const exprt &s,
+  const source_locationt &loc,
+  const std::vector<exprt> &bytes_read)
+{
+  const signedbv_typet i64{64};
+  const unsignedbv_typet u8{8};
+  const exprt view = string_struct_view(s);
+  const exprt bytes = member_exprt{view, "length", i64};
+  const irep_idt char_at{ID_cprover_string_char_at_func};
+  if(symbol_table.lookup(char_at) == nullptr)
+  {
+    symbolt fs{
+      char_at, mathematical_function_typet({view.type(), i64}, u8), "python"};
+    fs.base_name = id2string(char_at);
+    symbol_table.add(fs);
+  }
+  static unsigned ctr = 0;
+  auto fresh = [&](const std::string &stem, const typet &t)
+  {
+    const std::string nm = "__utf8v_" + stem + "_" + std::to_string(ctr++);
+    const irep_idt id{qualify_name(nm)};
+    symbolt sy{id, t, "python"};
+    sy.base_name = nm;
+    sy.is_lvalue = true;
+    sy.is_state_var = true;
+    symbol_table.add(sy);
+    return symbol_table.lookup_ref(id).symbol_expr();
+  };
+  auto byte = [&](unsigned v) { return from_integer(v, u8); };
+  auto in = [&](const exprt &b, unsigned lo, unsigned hi)
+  {
+    return and_exprt{
+      binary_relation_exprt{b, ID_ge, byte(lo)},
+      binary_relation_exprt{b, ID_le, byte(hi)}};
+  };
+  // need: the continuation bytes still due at byte k (0..3); prev: the
+  // byte before (for the restricted second bytes of E0, ED, F0, F4).
+  const unsignedbv_typet u2{2};
+  exprt need = from_integer(0, u2);
+  exprt prev = byte(0);
+  exprt::operandst ok;
+  for(int k = 0; k < 32; ++k)
+  {
+    const exprt pos = from_integer(k, i64);
+    const exprt here = binary_relation_exprt{pos, ID_lt, bytes};
+    exprt b;
+    if(bytes_read.size() == 32)
+      b = bytes_read[k];
+    else
+    {
+      function_application_exprt app{
+        symbol_table.lookup_ref(char_at).symbol_expr(), {view, pos}};
+      app.type() = u8;
+      b = fresh("byte", u8);
+      pending_checks.push_back(code_frontend_assignt{b, std::move(app)});
+    }
+    const exprt due = notequal_exprt{need, from_integer(0, u2)};
+    // A continuation byte, in the narrower range after some leads.
+    const exprt cont = conjunction(
+      {in(b, 0x80, 0xBF),
+       implies_exprt{equal_exprt{prev, byte(0xE0)}, in(b, 0xA0, 0xBF)},
+       implies_exprt{equal_exprt{prev, byte(0xED)}, in(b, 0x80, 0x9F)},
+       implies_exprt{equal_exprt{prev, byte(0xF0)}, in(b, 0x90, 0xBF)},
+       implies_exprt{equal_exprt{prev, byte(0xF4)}, in(b, 0x80, 0x8F)}});
+    const exprt lead = or_exprt{
+      binary_relation_exprt{b, ID_lt, byte(0x80)},
+      in(b, 0xC2, 0xDF),
+      in(b, 0xE0, 0xEF),
+      in(b, 0xF0, 0xF4)};
+    // At the end, no character is cut short.
+    ok.push_back(implies_exprt{equal_exprt{bytes, pos}, not_exprt{due}});
+    ok.push_back(implies_exprt{here, if_exprt{due, cont, lead}});
+    const exprt next = if_exprt{
+      due,
+      minus_exprt{need, from_integer(1, u2)},
+      if_exprt{
+        in(b, 0xC2, 0xDF),
+        from_integer(1, u2),
+        if_exprt{
+          in(b, 0xE0, 0xEF),
+          from_integer(2, u2),
+          if_exprt{
+            in(b, 0xF0, 0xF4), from_integer(3, u2), from_integer(0, u2)}}}};
+    const symbol_exprt nn = fresh("need", u2);
+    pending_checks.push_back(code_frontend_assignt{nn, next});
+    need = nn;
+    prev = b;
+  }
+  ok.push_back(implies_exprt{
+    equal_exprt{bytes, from_integer(32, i64)},
+    equal_exprt{need, from_integer(0, u2)}});
+  code_assumet a{conjunction(ok)};
+  a.add_source_location() = loc;
+  pending_checks.push_back(std::move(a));
 }
 
 exprt python_convertert::string_concat(const exprt &a, const exprt &b)

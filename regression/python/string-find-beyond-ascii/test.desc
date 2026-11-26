@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+str.find counts code points (PLR 4.10.3), refined strings hold UTF-8 bytes:
+up to 32 bytes the code-point view maps the byte position found back to a
+character position.

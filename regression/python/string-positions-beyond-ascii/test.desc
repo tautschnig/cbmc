@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+find/rfind/index/rindex with and without start and end, and slices, of a
+refined string beyond ASCII (PLR 4.10.3, 6.3.3: positions count code points;
+refined strings hold UTF-8 bytes).

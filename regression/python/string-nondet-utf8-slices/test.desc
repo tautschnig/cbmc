@@ -1,0 +1,10 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Nondet strings hold well-formed UTF-8: the rest of a 2-character string
+after "é" is one character.
