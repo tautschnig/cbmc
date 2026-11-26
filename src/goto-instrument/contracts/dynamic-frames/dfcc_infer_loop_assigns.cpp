@@ -337,12 +337,15 @@ static std::optional<irep_idt> dereferenced_symbol(const exprt &lvalue)
 ///   `(p->q + i)->f`, with p->q loaded from memory), or at a dereference
 ///   within members or indices (such as `p->a.b`), which infer_loop_assigns
 ///   leaves out:
-/// whose targets are their left-hand sides, as they are.
+/// whose targets are their left-hand sides, as they are. In \p wholes: the
+/// objects that the havoc_object statements of \p loop (such as those of
+/// the summaries, see write_summary_bodiest) havoc whole, as *(char *)p.
 static void infer_targets(
   const local_may_aliast &local_may_alias,
   const dfcc_loop_nesting_graph_nodet &loop,
   const std::map<irep_idt, std::set<exprt>> &values,
-  assignst &assigns)
+  assignst &assigns,
+  assignst &wholes)
 {
   // (as infer_loop_assigns: not CPROVER's own variables)
   auto not_cprover = [](const exprt &e)
@@ -353,6 +356,17 @@ static void infer_targets(
   };
   for(const auto &instruction : loop.instructions)
   {
+    // (the whole object of a havoc_object, as *(char *)p, see
+    // dfcc_infer_loop_assigns_for_loop)
+    if(
+      instruction->is_other() &&
+      instruction->get_other().get_statement() == ID_havoc_object &&
+      instruction->get_other().operands().size() == 1)
+    {
+      wholes.insert(dereference_exprt{typecast_exprt::conditional_cast(
+        instruction->get_other().op0(), pointer_type(char_type()))});
+      continue;
+    }
     const exprt *lhs = nullptr;
     if(instruction->is_assign())
       lhs = &instruction->assign_lhs();
@@ -413,18 +427,26 @@ static assignst dfcc_infer_loop_assigns_for_loop(
   // visible ones, see visible_targets)
   const auto values =
     invisible_pointer_values(goto_function.body, loop, candidate_targets);
-  assignst inferred;
-  infer_targets(local_may_alias, loop, values, inferred);
+  assignst inferred, wholes;
+  infer_targets(local_may_alias, loop, values, inferred, wholes);
+  auto visible = [&](const exprt &expr)
+  {
+    return depends_on(expr, candidate_targets)
+             ? std::set<exprt>{expr}
+             : visible_targets(expr, values, candidate_targets);
+  };
   assignst assigns;
   for(const auto &expr : inferred)
   {
-    if(depends_on(expr, candidate_targets))
-      assigns.insert(expr);
-    else
-    {
-      for(const auto &target : visible_targets(expr, values, candidate_targets))
-        assigns.insert(target);
-    }
+    for(const auto &target : visible(expr))
+      assigns.insert(target);
+  }
+  // (the whole objects: as dereferences, which the widening below turns
+  // into them)
+  for(const auto &expr : wholes)
+  {
+    for(const auto &target : visible(expr))
+      assigns.insert(dereference_exprt{address_of_exprt{target}});
   }
 
   // compute locals
@@ -942,9 +964,11 @@ private:
   goto_functionst &goto_functions;
   std::vector<std::pair<irep_idt, goto_programt>> saved;
 
-  /// Appends a write of a nondeterministic value to the object \p pointer
-  /// points to, for each pointer in the value of \p value. Returns false if
-  /// it cannot find them all.
+  /// Appends a write of a nondeterministic value to the whole object
+  /// \p pointer points to, for each pointer in the value of \p value: a
+  /// havoc_object, which the inference counts as the whole object (see
+  /// infer_targets), also where it replaces an inlined callee's parameter
+  /// by the caller's argument. Returns false if it cannot find them all.
   static bool write_through(
     const exprt &value,
     write_summariest &summaries,
@@ -955,15 +979,9 @@ private:
     const typet &type = value.type();
     if(type.id() == ID_pointer)
     {
-      const typet &pointee = to_pointer_type(type).base_type();
-      const bool sized = pointee.id() != ID_empty && pointee.id() != ID_code &&
-                         !(pointee.id() == ID_struct_tag &&
-                           follow_tags(pointee, ns).get_bool(ID_incomplete));
-      const exprt pointer =
-        sized ? value : exprt(typecast_exprt(value, pointer_type(char_type())));
-      const dereference_exprt target(pointer);
-      body.add(goto_programt::make_assignment(
-        target, side_effect_expr_nondett(target.type(), location), location));
+      codet havoc{ID_havoc_object};
+      havoc.add_to_operands(value);
+      body.add(goto_programt::make_other(havoc, location));
       return true;
     }
     if(!summaries.has_pointers(type))
