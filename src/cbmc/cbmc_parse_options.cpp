@@ -1306,6 +1306,9 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
       id.rfind("thread_modular$ghost_count$snapshot$", 0) == 0 ||
       id.rfind(CPROVER_PREFIX "thread_modular_joined$", 0) == 0 ||
       id.rfind(CPROVER_PREFIX "thread_modular_witness$", 0) == 0 ||
+      // (the pool objects of the ghost counts, which the first start of a
+      // thread sets, in a loop's first iteration)
+      id.rfind(CPROVER_PREFIX "thread_modular_tracked$", 0) == 0 ||
       id.rfind(CPROVER_PREFIX "thread_modular_ghost$", 0) == 0)
     {
       dfcc_add_ghost_static_symbol(entry.first);

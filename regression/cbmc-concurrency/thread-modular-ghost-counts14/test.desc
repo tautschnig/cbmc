@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2 --signed-overflow-check
+^EXIT=0$
+^SIGNAL=0$
+^\[worker\.overflow\.\d+\] line 22 arithmetic overflow on signed \+ in done \+ 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+thread-modular-ghost-counts1 with loop contracts, for all iterations of the
+workers' loop and of main's: the contracts havoc the ghost counts' totals and
+contributions, which get candidates of the loops (main's own(count += 1)
+grows as its loop's index, a worker's own(count -= 1) - own(done += 1) stays
+as on entry, the totals never decrease).

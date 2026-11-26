@@ -1,0 +1,24 @@
+THOROUGH
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line \d+ assertion done == 2: SUCCESS$
+^\[main\.assertion\.2\] line \d+ assertion done == 1: FAILURE$
+^\[worker\.overflow\.\d+\] line \d+ arithmetic overflow on signed \+ in done \+ 1: SUCCESS$
+^VERIFICATION FAILED$
+--
+^\[.*\] .*overflow.*: FAILURE$
+^\[.*loop_invariant.*\] .*: FAILURE$
+^warning: ignoring
+--
+thread-modular-ghost-counts12 with loop contracts (THOROUGH: about 2 minutes,
+as Houdini solves 50 times): the proof holds for all
+iterations of the workers' loops and of main's. The ghost counts' totals and
+the thread's contributions, which the loops' contracts havoc, get candidates
+of the loops: they never decrease, the contributions of a worker's
+iteration stay equal (own(head += 1) - own(busy += 1) as on entry), main's
+grow as its loop's index (own(tail += 1) - i as on entry), and main's totals
+as its contributions. The loops that wait while they hold the pool's mutex
+get its lock invariant's candidates, with the ring's totals; their sums are
+evaluated in types where they do not overflow.

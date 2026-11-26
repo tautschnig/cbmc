@@ -31,6 +31,7 @@ Author: Kiro
 
 #include <goto-programs/goto_model.h>
 
+#include <ansi-c/c_expr.h>
 #include <langapi/language_util.h>
 
 #include "thread_modular_heap.h"
@@ -518,6 +519,13 @@ private:
   /// location number), from access_locksets.
   std::map<unsigned, std::set<irep_idt>> held_at;
   void add_loop_lock_invariants();
+  /// With loop contracts, the candidates of the loops whose iterations
+  /// update the ghost counts' totals (their sites in the loop or in the
+  /// functions it calls): the totals and the thread's contributions never
+  /// decrease, the differences of the contributions stay as on entry
+  /// (each iteration updates them alike), the contributions grow as the
+  /// loop's integers, and those of main as main's totals.
+  void add_loop_ghost_invariants();
   void infer_invariants();
   void
   add_candidates(const irep_idt &mutex, const std::vector<irep_idt> &variables);
@@ -4457,6 +4465,8 @@ void thread_modulart::instantiate_element_reads(
 /// the inferred lock invariants of the mutexes that the thread does not
 /// hold at the loop's head: the loop's step, which gives what the loop
 /// writes arbitrary values, then keeps them for the protected objects.
+static exprt without_overflow(const exprt &expr);
+
 void thread_modulart::add_loop_lock_invariants()
 {
   // (the guards of guarded candidates: what a thread saw of them stays
@@ -4505,7 +4515,7 @@ void thread_modulart::add_loop_lock_invariants()
                                    clause.first;
           clauses.push_back(or_exprt{
             not_exprt{candidate_symbol("loop$" + id2string(f.first), text)},
-            clause.second});
+            without_overflow(clause.second)});
         }
       }
       for(const auto &entry : candidates)
@@ -6427,8 +6437,8 @@ void thread_modulart::add_ghost_counts()
 {
   auto &functions = goto_model.goto_functions.function_map;
   if(
-    loop_contracts || program_invariants || functions.count("main") == 0 ||
-    starts.empty() || starts.count("main") != 0)
+    program_invariants || functions.count("main") == 0 || starts.empty() ||
+    starts.count("main") != 0)
   {
     return;
   }
@@ -7759,10 +7769,297 @@ void thread_modulart::operator()(bool modular, bool infer)
       fork_threads(f.first, body);
     body.update();
   }
+  if(infer)
+    add_loop_ghost_invariants();
   // (the havocs of the objects that threads reach through pointers, by
   // their kinds, for the runtime)
   if(modular)
     heap.finish();
+}
+
+/// \p expr with its signed additions, subtractions, negations and
+/// multiplications in types wide enough for their exact values, and the
+/// operations on their results in common types (signed, wide enough for
+/// their operands): for the candidates of loops, whose evaluation where a
+/// loop starts the program's overflow checks see. (Their values on the
+/// variables that a loop's contract havocs may be any.)
+static exprt without_overflow(const exprt &expr)
+{
+  if(expr.operands().empty())
+    return expr;
+  exprt result = expr;
+  bool changed = false;
+  for(auto &op : result.operands())
+  {
+    exprt wide = without_overflow(op);
+    changed |= wide.type() != op.type();
+    op = std::move(wide);
+  }
+  const irep_idt &id = result.id();
+  const bool exact = (id == ID_plus || id == ID_minus || id == ID_mult ||
+                      id == ID_unary_minus) &&
+                     result.type().id() == ID_signedbv;
+  const bool relation = id == ID_equal || id == ID_notequal || id == ID_lt ||
+                        id == ID_le || id == ID_gt || id == ID_ge;
+  const bool arithmetic = id == ID_plus || id == ID_minus || id == ID_mult ||
+                          id == ID_unary_minus || id == ID_mod || id == ID_div;
+  if(id == ID_if && changed)
+  {
+    if_exprt &if_expr = to_if_expr(result);
+    if(if_expr.true_case().type() == if_expr.false_case().type())
+      return result;
+    exprt::operandst cases{if_expr.true_case(), if_expr.false_case()};
+    std::size_t width = 0;
+    for(const auto &c : cases)
+    {
+      if(c.type().id() != ID_signedbv && c.type().id() != ID_unsignedbv)
+        return expr;
+      width = std::max(
+        width,
+        to_bitvector_type(c.type()).get_width() +
+          (c.type().id() == ID_unsignedbv ? 1 : 0));
+    }
+    const signedbv_typet wide{width};
+    if_expr.true_case() =
+      typecast_exprt::conditional_cast(if_expr.true_case(), wide);
+    if_expr.false_case() =
+      typecast_exprt::conditional_cast(if_expr.false_case(), wide);
+    result.type() = wide;
+    return result;
+  }
+  if(!exact && !((arithmetic || relation) && changed))
+    return result;
+  std::size_t width = 0;
+  for(const auto &op : result.operands())
+  {
+    if(op.type().id() != ID_signedbv && op.type().id() != ID_unsignedbv)
+      return expr;
+    const std::size_t w = to_bitvector_type(op.type()).get_width() +
+                          (op.type().id() == ID_unsignedbv ? 1 : 0);
+    width = exact && id == ID_mult ? width + w : std::max(width, w);
+  }
+  if(exact)
+    ++width;
+  const signedbv_typet wide{width};
+  for(auto &op : result.operands())
+    op = typecast_exprt::conditional_cast(op, wide);
+  if(!relation)
+    result.type() = wide;
+  return result;
+}
+
+void thread_modulart::add_loop_ghost_invariants()
+{
+  if(!loop_contracts || totals.empty())
+    return;
+  auto &functions = goto_model.goto_functions.function_map;
+  // the totals that each function updates, itself or in its callees (a
+  // call through a pointer may call any function whose address the
+  // program takes)
+  std::map<irep_idt, std::set<std::size_t>> direct;
+  std::map<irep_idt, std::set<irep_idt>> callees;
+  auto updated = [&](const goto_programt::instructiont &instruction)
+  {
+    std::optional<std::size_t> result;
+    if(!instruction.is_assign() || instruction.assign_lhs().id() != ID_symbol)
+      return result;
+    const irep_idt &id = to_symbol_expr(instruction.assign_lhs()).identifier();
+    for(std::size_t i = 0; i < totals.size(); ++i)
+    {
+      if(totals[i].own.identifier() == id || totals[i].total.identifier() == id)
+        result = i;
+    }
+    return result;
+  };
+  auto called = [&](const goto_programt::instructiont &instruction)
+  {
+    std::set<irep_idt> result;
+    if(!instruction.is_function_call())
+      return result;
+    const irep_idt callee = called_function(instruction);
+    if(!callee.empty())
+      result.insert(callee);
+    else
+      result.insert(address_taken.begin(), address_taken.end());
+    return result;
+  };
+  for(const auto &f : functions)
+  {
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      if(const auto i = updated(instruction))
+        direct[f.first].insert(*i);
+      const auto c = called(instruction);
+      callees[f.first].insert(c.begin(), c.end());
+    }
+  }
+  std::map<irep_idt, std::set<std::size_t>> reached;
+  auto touched = [&](const irep_idt &root)
+  {
+    auto found = reached.find(root);
+    if(found != reached.end())
+      return found->second;
+    std::set<std::size_t> result;
+    std::set<irep_idt> seen{root};
+    std::vector<irep_idt> work{root};
+    while(!work.empty())
+    {
+      const irep_idt id = work.back();
+      work.pop_back();
+      const auto d = direct.find(id);
+      if(d != direct.end())
+        result.insert(d->second.begin(), d->second.end());
+      const auto c = callees.find(id);
+      if(c == callees.end())
+        continue;
+      for(const auto &callee : c->second)
+      {
+        if(seen.insert(callee).second)
+          work.push_back(callee);
+      }
+    }
+    reached[root] = result;
+    return result;
+  };
+  const signedbv_typet type{ghost_width};
+  std::size_t added = 0;
+  for(auto &f : functions)
+  {
+    if(!is_program_function(f.first) || !f.second.body_available())
+      continue;
+    goto_programt &body = f.second.body;
+    // (the variables in scope at the loops' heads: declared before them)
+    std::set<irep_idt> declared;
+    std::size_t loop_number = 0;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      if(it->is_decl())
+        declared.insert(it->decl_symbol().identifier());
+      if(!it->is_backwards_goto())
+        continue;
+      ++loop_number;
+      const auto head = it->get_target();
+      std::set<std::size_t> in_loop;
+      std::map<irep_idt, symbol_exprt> integers;
+      std::set<irep_idt> declared_in_loop;
+      for(auto i = head;; ++i)
+      {
+        if(const auto t = updated(*i))
+          in_loop.insert(*t);
+        for(const auto &callee : called(*i))
+        {
+          const auto t = touched(callee);
+          in_loop.insert(t.begin(), t.end());
+        }
+        if(i->is_decl())
+          declared_in_loop.insert(i->decl_symbol().identifier());
+        if(i->is_assign() && i->assign_lhs().id() == ID_symbol)
+        {
+          const symbol_exprt &v = to_symbol_expr(i->assign_lhs());
+          const symbolt *s = goto_model.symbol_table.lookup(v.identifier());
+          if(
+            s != nullptr && !s->is_static_lifetime &&
+            (v.type().id() == ID_signedbv || v.type().id() == ID_unsignedbv) &&
+            id2string(s->base_name).find('$') == std::string::npos &&
+            integers.size() < 4)
+          {
+            integers.emplace(v.identifier(), v);
+          }
+        }
+        if(i == it)
+          break;
+      }
+      for(auto v = integers.begin(); v != integers.end();)
+      {
+        const bool in_scope =
+          declared_in_loop.count(v->first) == 0 &&
+          (declared.count(v->first) != 0 || ns.lookup(v->first).is_parameter);
+        v = in_scope ? std::next(v) : integers.erase(v);
+      }
+      if(in_loop.empty() || in_loop.size() > 16)
+        continue;
+      exprt::operandst clauses;
+      auto add = [&](const std::string &what, const exprt &condition)
+      {
+        const std::string text =
+          id2string(f.first) + "." + std::to_string(loop_number) + ": " + what;
+        clauses.push_back(or_exprt{
+          not_exprt{candidate_symbol("loop$" + id2string(f.first), text)},
+          without_overflow(condition)});
+      };
+      auto entry = [](const exprt &e) {
+        return history_exprt{e, ID_loop_entry};
+      };
+      for(const auto i : in_loop)
+      {
+        const totalt &t = totals[i];
+        add(
+          "total(" + t.name + ") never decreases",
+          binary_relation_exprt{t.total, ID_ge, entry(t.total)});
+        add(
+          "own(" + t.name + ") never decreases",
+          binary_relation_exprt{t.own, ID_ge, entry(t.own)});
+        // (main's totals, which only main updates)
+        if(t.main_only)
+        {
+          add(
+            "total(" + t.name + ") grows as own(" + t.name + ")",
+            equal_exprt{
+              minus_exprt{t.total, t.own},
+              minus_exprt{entry(t.total), entry(t.own)}});
+        }
+        for(const auto &v : integers)
+        {
+          add(
+            "own(" + t.name + ") grows as " +
+              id2string(ns.lookup(v.first).base_name),
+            equal_exprt{
+              minus_exprt{t.own, entry(t.own)},
+              minus_exprt{
+                typecast_exprt{v.second, type},
+                typecast_exprt{entry(v.second), type}}});
+          // (main's, which only main updates, also where its own
+          // contribution is not counted, as main's starts of threads)
+          if(t.main_only)
+          {
+            add(
+              "total(" + t.name + ") grows as " +
+                id2string(ns.lookup(v.first).base_name),
+              equal_exprt{
+                minus_exprt{t.total, entry(t.total)},
+                minus_exprt{
+                  typecast_exprt{v.second, type},
+                  typecast_exprt{entry(v.second), type}}});
+          }
+        }
+        for(const auto j : in_loop)
+        {
+          if(j <= i)
+            continue;
+          const totalt &u = totals[j];
+          add(
+            "own(" + t.name + ") grows as own(" + u.name + ")",
+            equal_exprt{
+              minus_exprt{t.own, u.own},
+              minus_exprt{entry(t.own), entry(u.own)}});
+        }
+      }
+      added += clauses.size();
+      exprt &invariant = static_cast<exprt &>(
+        it->condition_nonconst().add(ID_C_spec_loop_invariant));
+      if(invariant.is_nil())
+        invariant = exprt{irep_idt{}};
+      for(auto &clause : clauses)
+        invariant.add_to_operands(std::move(clause));
+    }
+  }
+  if(added != 0)
+  {
+    log.status() << "--thread-modular-infer: " << added
+                 << " candidate loop invariants of the ghost counts"
+                 << messaget::eom;
+  }
 }
 } // namespace
 
