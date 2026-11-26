@@ -19,6 +19,8 @@ Author: Daniel Kroening, kroening@cs.cmu.edu
 #include <util/std_expr.h>
 #include <util/symbol.h>
 
+#include "gcc_types.h"
+
 #include <regex>
 
 typedef std::unordered_map<irep_idt, std::pair<size_t, bool>> symbol_numbert;
@@ -249,6 +251,12 @@ static std::string type2name(
     const constant_exprt &size = to_vector_type(type).size();
     const auto size_int = numeric_cast_v<mp_integer>(size);
     result += "VEC" + integer2string(size_int);
+  }
+  else if(type.id() == ID_bv)
+  {
+    // the decimal floating-point types and _BitInt
+    result += (is_gcc_decimal_floating_point_type(type) ? "DF" : "BV") +
+              pointer_offset_bits_as_string(type, ns);
   }
   else
     throw "unknown type '"+type.id_string()+"' encountered";

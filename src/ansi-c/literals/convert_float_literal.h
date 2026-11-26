@@ -16,6 +16,10 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <util/expr.h>
 
-exprt convert_float_literal(const std::string &src);
+class source_locationt;
+
+exprt convert_float_literal(
+  const std::string &src,
+  const source_locationt &source_location);
 
 #endif // CPROVER_ANSI_C_LITERALS_CONVERT_FLOAT_LITERAL_H

@@ -13,18 +13,55 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <util/c_types.h>
 #include <util/config.h>
+#include <util/exception_utils.h>
 #include <util/ieee_float.h>
 #include <util/std_expr.h>
 
+#include <ansi-c/decimal_floating_point.h>
 #include <ansi-c/gcc_types.h>
 
 #include "parse_float.h"
 
+/// Build a constant of a decimal floating-point type from a literal with
+/// suffix DF, DD or DL (ISO/IEC TS 18661-2, C23 6.4.4.2).
+static constant_exprt convert_decimal_float_literal(
+  const parse_floatt &parsed_float,
+  const source_locationt &source_location)
+{
+  if(parsed_float.exponent_base != 10)
+  {
+    throw invalid_source_file_exceptiont{
+      "hexadecimal floating constants cannot have a decimal suffix",
+      source_location};
+  }
+
+  if(!decimal_floating_point_encoding_is_bid())
+  {
+    throw invalid_source_file_exceptiont{
+      "decimal floating constants are not supported for " +
+        id2string(config.ansi_c.arch) + ", which uses the DPD encoding",
+      source_location};
+  }
+
+  const bv_typet type = parsed_float.is_float  ? gcc_decimal32_type()
+                        : parsed_float.is_long ? gcc_decimal128_type()
+                                               : gcc_decimal64_type();
+  constant_exprt result = bid_decimal_floating_point_constant(
+    parsed_float.significand, parsed_float.exponent, type);
+  result.add_source_location() = source_location;
+  return result;
+}
+
 /// build an expression from a floating-point literal
 /// \return either a constant_exprt or a complex_exprt
-exprt convert_float_literal(const std::string &src)
+exprt convert_float_literal(
+  const std::string &src,
+  const source_locationt &source_location)
 {
   parse_floatt parsed_float(src);
+
+  if(parsed_float.is_decimal)
+    return convert_decimal_float_literal(parsed_float, source_location);
 
   // In ANSI-C, float literals are double by default,
   // unless marked with 'f' (this can be overridden with
@@ -65,12 +102,6 @@ exprt convert_float_literal(const std::string &src)
       type = double_type(); // default
   }
 
-  if(parsed_float.is_decimal)
-  {
-    // TODO - should set ID_gcc_decimal32/ID_gcc_decimal64/ID_gcc_decimal128,
-    // but these aren't handled anywhere
-  }
-
   // This may require rounding.
   auto rm = ieee_floatt::rounding_modet::ROUND_TO_EVEN;
   ieee_floatt a(type, rm);
@@ -96,8 +127,11 @@ exprt convert_float_literal(const std::string &src)
     // As above, ensure we preserve the exact type of the literal:
     zero_real_component.type() = type;
 
-    return complex_exprt(zero_real_component, result, complex_type);
+    complex_exprt complex{zero_real_component, result, complex_type};
+    complex.add_source_location() = source_location;
+    return std::move(complex);
   }
 
+  result.add_source_location() = source_location;
   return std::move(result);
 }

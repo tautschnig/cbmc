@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+GCC 16 on AArch64 gives these encodings. Decimal literals used to be binary
+floating-point constants, and _Decimal64 objects had no size.

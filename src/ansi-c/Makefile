@@ -30,6 +30,7 @@ SRC = allocate_objects.cpp \
       c_typecheck_type.cpp \
       c_typecheck_typecast.cpp \
       cprover_library.cpp \
+      decimal_floating_point.cpp \
       designator.cpp \
       expr2c.cpp \
       gcc_types.cpp \
