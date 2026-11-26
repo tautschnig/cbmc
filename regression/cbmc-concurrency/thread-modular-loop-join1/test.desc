@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+assigns.*: FAILURE$
+^warning: ignoring
+--
+join_all joins the pool's workers in a loop. The runtime's join havocs the
+fields that the pool's mutex protects (p->count), through its table of lock
+invariants, which the loop assigns inference of DFCC does not follow: the
+pass adds calls of the havoc functions of the objects that the function's
+pointer parameters point to on a path that never runs, whose writes the
+inference counts as the loop's, so that DFCC's check of the runtime's writes
+holds. The loop in main that starts the workers writes p->threads only.

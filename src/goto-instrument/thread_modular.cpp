@@ -662,6 +662,20 @@ private:
   bool static_dispatch = false;
   /// Whether the program declares lock invariants of its own.
   bool program_invariants = false;
+  /// With loop contracts, the calls of the havoc functions that the runtime
+  /// may call through its tables where it acquires \p mutex_id (all if
+  /// none) or where a thread is joined: of the globals that the mutex
+  /// protects, and of the objects whose mutex fields \p heap_mutexes are
+  /// (addresses), on a path that never runs. The loop assigns inference of
+  /// DFCC does not follow the tables, but counts the writes of these calls
+  /// as the loops' (and DFCC checks the runtime's writes).
+  void inference_havocs(
+    const irep_idt &function_id,
+    const std::optional<irep_idt> &mutex_id,
+    const std::vector<exprt> &heap_mutexes,
+    const source_locationt &location,
+    goto_programt &dest);
+
   /// The acquisition of \p mutex (of the global mutex \p mutex_id, or a
   /// mutex field of an object, see heap_protectiont): the thread holds it,
   /// its objects get arbitrary values (if other threads may run) and its
@@ -1732,6 +1746,8 @@ goto_programt::targett thread_modulart::after_acquisition(
          from_integer(modular ? 1 : 0, c_bool_type()),
          from_integer(read ? 1 : 0, c_bool_type())}},
       location));
+    if(modular)
+      inference_havocs(function_id, mutex_id, {mutex}, location, after);
   }
   skip = after.add(goto_programt::make_skip(location));
   if(attempt)
@@ -1739,6 +1755,41 @@ goto_programt::targett thread_modulart::after_acquisition(
   const auto next = std::next(it);
   body.destructive_insert(next, after);
   return std::prev(next);
+}
+
+void thread_modulart::inference_havocs(
+  const irep_idt &function_id,
+  const std::optional<irep_idt> &mutex_id,
+  const std::vector<exprt> &heap_mutexes,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  if(!loop_contracts)
+    return;
+  goto_programt havocs;
+  const code_typet havoc_type{{}, empty_typet{}};
+  for(const auto &entry : protected_by)
+  {
+    const irep_idt id =
+      CPROVER_PREFIX "thread_modular_havoc$" + id2string(entry.first);
+    if(
+      (!mutex_id.has_value() || entry.second == *mutex_id) &&
+      goto_model.symbol_table.has_symbol(id))
+    {
+      symbol_exprt havoc{id, havoc_type};
+      havoc.add_source_location() = location;
+      havocs.add(goto_programt::make_function_call(
+        code_function_callt{havoc, {}}, location));
+    }
+  }
+  for(const auto &mutex : heap_mutexes)
+    heap.havoc_code(function_id, mutex, location, havocs);
+  if(havocs.empty())
+    return;
+  // (never: the runtime does them)
+  auto skip = dest.add(goto_programt::make_incomplete_goto(location));
+  dest.destructive_append(havocs);
+  skip->complete_goto(dest.add(goto_programt::make_skip(location)));
 }
 
 bool thread_modulart::static_acquisition(
@@ -2008,6 +2059,32 @@ void thread_modulart::fork_threads(
       it->call_arguments().clear();
       // (the ghost counts' totals, with the objects)
       havoc_totals(irep_idt{}, ghost_location(location), before);
+      // (the objects that the function's pointer parameters point to, of
+      // those that the runtime's join havocs, see inference_havocs)
+      {
+        std::vector<exprt> heap_mutexes;
+        const auto &function =
+          goto_model.goto_functions.function_map.at(function_id);
+        for(const auto &parameter : function.parameter_identifiers)
+        {
+          const symbol_exprt pointer = ns.lookup(parameter).symbol_expr();
+          if(
+            pointer.type().id() != ID_pointer ||
+            to_pointer_type(pointer.type()).base_type().id() != ID_struct_tag)
+          {
+            continue;
+          }
+          const dereference_exprt object{pointer};
+          for(const auto &component :
+              ns.follow_tag(to_struct_tag_type(object.type())).components())
+          {
+            heap_mutexes.push_back(address_of_exprt{
+              member_exprt{object, component.get_name(), component.type()}});
+          }
+        }
+        inference_havocs(
+          function_id, {}, heap_mutexes, ghost_location(location), before);
+      }
       const std::size_t n = before.instructions.size();
       body.insert_before_swap(it, before);
       std::advance(it, n);
