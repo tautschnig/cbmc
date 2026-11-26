@@ -1336,27 +1336,26 @@ exprt decimal_float_bvt::decimal_to_integer(
 
 /// \return \p src, a constant of a binary floating-point type, converted to
 ///   \p dest_type, a decimal type, correctly rounded according to the
-///   rounding mode \p rm
+///   rounding mode \p rm; \p src is decoded as binary_to_decimal() decodes
+///   it
 exprt decimal_float_bvt::binary_to_decimal_constant(
   const constant_exprt &src,
   const typet &dest_type,
   const exprt &rm) const
 {
   const decimal_formatt f{dest_type};
-  const ieee_float_valuet value{src};
+  const ieee_float_spect spec{to_floatbv_type(src.type())};
+  const binary_unpackedt value = unpack_binary(src, spec);
   const rounding_modet rounding = decode_rounding_mode(rm);
+  const exprt &sign = value.sign;
 
-  const exprt sign = value.get_sign() ? static_cast<exprt>(true_exprt{})
-                                      : static_cast<exprt>(false_exprt{});
-
-  if(value.is_NaN())
+  if(value.is_nan.is_true())
   {
     // libgcc keeps the sign and aligns the most significant bits of the
     // payloads (the trailing significand without the quiet bit)
-    const std::size_t width = value.spec.width();
-    const std::size_t payload_bits = value.spec.f - 1;
+    const std::size_t payload_bits = spec.f - 1;
     const mp_integer payload =
-      bvrep2integer(src.get_value(), width, false) % power(2, payload_bits);
+      numeric_cast_v<mp_integer>(to_constant_expr(value.payload));
     mp_integer result = f.payload_bits >= payload_bits
                           ? payload * power(2, f.payload_bits - payload_bits)
                           : payload / power(2, payload_bits - f.payload_bits);
@@ -1365,14 +1364,16 @@ exprt decimal_float_bvt::binary_to_decimal_constant(
     return quiet_nan(sign, u(result, f.payload_bits), dest_type);
   }
 
-  if(value.is_infinity())
+  if(value.is_infinity.is_true())
     return infinity(sign, dest_type);
-  if(value.is_zero())
+  if(value.is_zero.is_true())
     return pack(sign, u(0, 1), e(0), f, dest_type);
 
-  // the value is fraction * 2^(exponent - f), exactly
-  const mp_integer fraction = value.get_fraction();
-  const mp_integer exponent = value.get_exponent() - value.spec.f;
+  // the value is fraction * 2^exponent, exactly
+  const mp_integer fraction =
+    numeric_cast_v<mp_integer>(to_constant_expr(value.significand));
+  const mp_integer exponent =
+    numeric_cast_v<mp_integer>(to_constant_expr(value.exponent));
 
   // a decimal coefficient with at least p + 1 digits and a sticky digit
   mp_integer numerator = fraction, denominator = 1;
@@ -1416,7 +1417,8 @@ exprt decimal_float_bvt::binary_to_decimal_constant(
 
 /// \return \p src, a constant of decimal type, converted to the binary
 ///   floating-point type \p dest_type, correctly rounded according to the
-///   (decimal) rounding mode \p rm, which libgcc uses for these conversions
+///   (decimal) rounding mode \p rm, which libgcc uses for these conversions;
+///   the result is encoded as decimal_to_binary() encodes it
 exprt decimal_float_bvt::decimal_to_binary_constant(
   const constant_exprt &src,
   const floatbv_typet &dest_type,
@@ -1434,11 +1436,21 @@ exprt decimal_float_bvt::decimal_to_binary_constant(
       : ieee_floatt::ROUND_TO_EVEN;
   ieee_floatt result{spec, mode};
 
+  // the significands have P bits, the leading one is the integer bit
+  const std::size_t precision = spec.f + 1;
+  const mp_integer exponent_ones = power(2, spec.e) - 1;
+  auto encode = [&](const mp_integer &biased, const mp_integer &significand)
+  {
+    return pack_binary(
+      a.sign, e(biased), u(significand, precision), spec, dest_type);
+  };
+
   const bool sign = a.sign.is_true();
   if(a.is_nan.is_true())
   {
     // libgcc keeps the sign and aligns the most significant bits of the
-    // payloads (the trailing significand without the quiet bit)
+    // payloads (the trailing significand without the quiet bit); the integer
+    // bit and the quiet bit are set
     const std::size_t payload_bits = spec.f - 1;
     const mp_integer payload =
       numeric_cast_v<mp_integer>(to_constant_expr(a.payload));
@@ -1446,24 +1458,12 @@ exprt decimal_float_bvt::decimal_to_binary_constant(
       payload_bits >= f.payload_bits
         ? payload * power(2, payload_bits - f.payload_bits)
         : payload / power(2, f.payload_bits - payload_bits);
-    // all exponent bits, the quiet bit (and the explicit integer bit of x86's
-    // extended precision) are set
-    const std::size_t exponent_position = spec.f + (spec.x86_extended ? 1 : 0);
-    mp_integer bits = (power(2, spec.e) - 1) * power(2, exponent_position) +
-                      power(2, spec.f - 1) + binary_payload;
-    if(spec.x86_extended)
-      bits += power(2, spec.f);
-    if(sign)
-      bits += power(2, spec.width() - 1);
-    return constant_exprt{integer2bvrep(bits, spec.width()), dest_type};
+    return encode(
+      exponent_ones,
+      power(2, precision - 1) + power(2, spec.f - 1) + binary_payload);
   }
   else if(a.is_infinity.is_true())
-  {
-    result.make_plus_infinity();
-    if(sign)
-      result.negate();
-    return result.to_expr();
-  }
+    return encode(exponent_ones, power(2, precision - 1));
 
   const mp_integer coefficient =
     numeric_cast_v<mp_integer>(to_constant_expr(a.coefficient));
@@ -1471,12 +1471,7 @@ exprt decimal_float_bvt::decimal_to_binary_constant(
     numeric_cast_v<mp_integer>(to_constant_expr(a.exponent));
 
   if(coefficient == 0)
-  {
-    result.make_zero();
-    if(sign)
-      result.negate();
-    return result.to_expr();
-  }
+    return encode(0, 0);
 
   // a binary fraction with at least f + 3 bits and a sticky bit, times a
   // power of two
@@ -1505,7 +1500,14 @@ exprt decimal_float_bvt::decimal_to_binary_constant(
   }
 
   result.build(sign ? -fraction : fraction, binary_exponent);
-  return result.to_expr();
+  if(result.is_infinity())
+    return encode(exponent_ones, power(2, precision - 1));
+  // a normal number has the integer bit, and a subnormal one the biased
+  // exponent 0
+  const mp_integer &significand = result.get_fraction();
+  return encode(
+    significand >= power(2, spec.f) ? result.get_exponent() + spec.bias() : 0,
+    significand);
 }
 
 /// Whether the conversions between the binary format \p spec and the decimal
@@ -1551,8 +1553,14 @@ decimal_float_bvt::binary_unpackedt decimal_float_bvt::unpack_binary(
   const std::size_t width = to_floatbv_type(src.type()).get_width();
   const std::size_t integer_bit = spec.x86_extended ? 1 : 0;
   const mp_integer bias = power(2, spec.e - 1) - 1;
-  const exprt bits = fold(typecast_exprt{
-    fold(typecast_exprt{src, bv_typet{width}}), unsignedbv_typet{width}});
+  // the bits of a constant are taken as they are: the simplifier converts
+  // floatbv constants to bv ones via ieee_floatt, which loses NaN payloads
+  const exprt bits =
+    src.is_constant()
+      ? static_cast<exprt>(constant_exprt{
+          to_constant_expr(src).get_value(), unsignedbv_typet{width}})
+      : fold(typecast_exprt{
+          fold(typecast_exprt{src, bv_typet{width}}), unsignedbv_typet{width}});
   const exprt biased_exponent = extract(bits, spec.f + integer_bit, spec.e);
   const exprt fraction = extract(bits, 0, spec.f);
   const exprt exponent_zero = equal(biased_exponent, u(0, spec.e));
@@ -1612,6 +1620,9 @@ exprt decimal_float_bvt::pack_binary(
   fields.push_back(resize(significand, significand_bits));
   const exprt packed =
     fold(concatenation_exprt{std::move(fields), unsignedbv_typet{width}});
+  // as in unpack_binary, a constant is built from its bits
+  if(packed.is_constant())
+    return constant_exprt{to_constant_expr(packed).get_value(), type};
   return fold(
     typecast_exprt{fold(typecast_exprt{packed, bv_typet{width}}), type});
 }
