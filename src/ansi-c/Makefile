@@ -74,6 +74,7 @@ BUILTIN_FILES = \
   compiler_headers/gcc_builtin_headers_arm.inc \
   compiler_headers/gcc_builtin_headers_aarch64.inc \
   compiler_headers/gcc_builtin_headers_aarch64_gcc.inc \
+  compiler_headers/gcc_builtin_headers_aarch64_sve.inc \
   compiler_headers/gcc_builtin_headers_aarch64_types.inc \
   compiler_headers/gcc_builtin_headers_generic.inc \
   compiler_headers/gcc_builtin_headers_ia32.inc \

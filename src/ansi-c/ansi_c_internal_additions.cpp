@@ -67,6 +67,11 @@ const char gcc_builtin_headers_aarch64_gcc[] =
 #include "compiler_headers/gcc_builtin_headers_aarch64_gcc.inc" // IWYU pragma: keep
   ; // NOLINT(whitespace/semicolon)
 
+const char gcc_builtin_headers_aarch64_sve[] =
+// NOLINTNEXTLINE(whitespace/line_length)
+#include "compiler_headers/gcc_builtin_headers_aarch64_sve.inc" // IWYU pragma: keep
+  ; // NOLINT(whitespace/semicolon)
+
 const char gcc_builtin_headers_aarch64_types[] =
 // NOLINTNEXTLINE(whitespace/line_length)
 #include "compiler_headers/gcc_builtin_headers_aarch64_types.inc" // IWYU pragma: keep
@@ -113,6 +118,41 @@ static std::string architecture_string(T value, const char *s)
   os << "const " << CPROVER_PREFIX "integer " << CPROVER_PREFIX "architecture_"
      << s << '=' << value << ";\n";
   return os.str();
+}
+
+/// Append to \p code the declarations of the SVE types that GCC's and Clang's
+/// AArch64 back ends provide (`__SVInt8_t`, ..., `__SVBool_t`).
+static void gcc_aarch64_sve_builtin_types(std::string &code)
+{
+  // These are sizeless types, whose size is the vector length of the
+  // processor that runs the program (128 to 2048 bits, or an eighth of that
+  // for predicates). CBMC has no such types: these are structs that can hold a
+  // vector of the largest length, so that values can be copied, but neither
+  // operators nor subscripts apply to them (GCC and Clang support some), and
+  // the ACLE intrinsics, which builtin_factory declares, have no body.
+  static const char *const vector_types[] = {
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Uint8",
+    "Uint16",
+    "Uint32",
+    "Uint64",
+    "Float16",
+    "Float32",
+    "Float64",
+    "Bfloat16",
+    "Mfloat8"};
+  for(const char *vector_type : vector_types)
+  {
+    code += "typedef struct " CPROVER_PREFIX "SV" + std::string{vector_type} +
+            "_t { unsigned char __data[256]; } __SV" + vector_type + "_t;\n";
+  }
+  code += "typedef struct " CPROVER_PREFIX
+          "SVBool_t { unsigned char __data[32]; } __SVBool_t;\n"
+          "typedef struct " CPROVER_PREFIX
+          "SVCount_t { unsigned char __data[32]; } __SVCount_t;\n";
 }
 
 void ansi_c_internal_additions(std::string &code, bool support_float16_type)
@@ -277,6 +317,9 @@ void ansi_c_internal_additions(std::string &code, bool support_float16_type)
       // arithmetic or conversions in GCC and Clang.
       code += "typedef unsigned char __mfp8;\n";
 
+      // The SVE types (GCC 10, Clang 11), which glibc's math.h uses, too.
+      gcc_aarch64_sve_builtin_types(code);
+
       if(config.ansi_c.mode == configt::ansi_ct::flavourt::GCC)
         code += gcc_builtin_headers_aarch64_types;
     }
@@ -387,4 +430,62 @@ void gcc_aarch64_neon_tuple_types(std::string &code)
               std::to_string(n) + "]; } " + name + ";\n";
     }
   }
+}
+
+void gcc_aarch64_sve_types(std::string &code)
+{
+  // The SVE vector types, which have tuple types, with the name of the
+  // built-in type (see gcc_aarch64_sve_builtin_types).
+  static const std::pair<const char *, const char *> vector_types[] = {
+    {"int8", "__SVInt8_t"},
+    {"int16", "__SVInt16_t"},
+    {"int32", "__SVInt32_t"},
+    {"int64", "__SVInt64_t"},
+    {"uint8", "__SVUint8_t"},
+    {"uint16", "__SVUint16_t"},
+    {"uint32", "__SVUint32_t"},
+    {"uint64", "__SVUint64_t"},
+    {"float16", "__SVFloat16_t"},
+    {"float32", "__SVFloat32_t"},
+    {"float64", "__SVFloat64_t"},
+    {"bfloat16", "__SVBfloat16_t"},
+    {"mfloat8", "__SVMfloat8_t"}};
+
+  code +=
+    "typedef __SVBool_t svbool_t;\n"
+    "typedef __SVCount_t svcount_t;\n";
+
+  // As in GCC's aarch64-sve-builtins.cc, tuples of 2, 3 and 4 vectors (which
+  // are sizeless types, too, accessed with svget, svset and svcreate), and of
+  // 2 and 4 predicates. CBMC's structs have a member `__val` that is an array
+  // of the vectors.
+  const auto tuple =
+    [&code](const std::string &name, const char *element, int n)
+  {
+    const std::string tuple_name = name + 'x' + std::to_string(n);
+    code += "typedef struct " CPROVER_PREFIX "sv" + tuple_name + "_t { " +
+            element + " __val[" + std::to_string(n) + "]; } sv" + tuple_name +
+            "_t;\n";
+  };
+  for(const auto &vector_type : vector_types)
+  {
+    code += "typedef " + std::string{vector_type.second} + " sv" +
+            vector_type.first + "_t;\n";
+    for(int n = 2; n <= 4; ++n)
+      tuple(vector_type.first, vector_type.second, n);
+  }
+  tuple("bool", "__SVBool_t", 2);
+  tuple("bool", "__SVBool_t", 4);
+
+  // the operands of svptrue_pat, svcnt*_pat, svprf* and others
+  code +=
+    "enum svpattern { SV_POW2 = 0, SV_VL1 = 1, SV_VL2 = 2, SV_VL3 = 3, "
+    "SV_VL4 = 4, SV_VL5 = 5, SV_VL6 = 6, SV_VL7 = 7, SV_VL8 = 8, "
+    "SV_VL16 = 9, SV_VL32 = 10, SV_VL64 = 11, SV_VL128 = 12, "
+    "SV_VL256 = 13, SV_MUL4 = 29, SV_MUL3 = 30, SV_ALL = 31 };\n"
+    "enum svprfop { SV_PLDL1KEEP = 0, SV_PLDL1STRM = 1, "
+    "SV_PLDL2KEEP = 2, SV_PLDL2STRM = 3, SV_PLDL3KEEP = 4, "
+    "SV_PLDL3STRM = 5, SV_PSTL1KEEP = 8, SV_PSTL1STRM = 9, "
+    "SV_PSTL2KEEP = 10, SV_PSTL2STRM = 11, SV_PSTL3KEEP = 12, "
+    "SV_PSTL3STRM = 13 };\n";
 }
