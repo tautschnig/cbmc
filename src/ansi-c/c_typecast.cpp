@@ -183,17 +183,19 @@ bool check_c_implicit_typecast(
   else if(src_type_id==ID_floatbv ||
           src_type_id==ID_fixedbv)
   {
-    if(dest_type.id()==ID_bool ||
-       dest_type.id()==ID_c_bool ||
-       dest_type.id()==ID_integer ||
-       dest_type.id()==ID_real ||
-       dest_type.id()==ID_rational ||
-       dest_type.id()==ID_signedbv ||
-       dest_type.id()==ID_unsignedbv ||
-       dest_type.id()==ID_floatbv ||
-       dest_type.id()==ID_fixedbv ||
-       dest_type.id()==ID_complex)
+    // C11 6.2.5p17-18: enumerated types are integer types and thus
+    // arithmetic types, which can be converted to one another implicitly
+    // (C11 6.5.16.1p1); the conversion is as for the compatible integer type.
+    if(
+      dest_type.id() == ID_bool || dest_type.id() == ID_c_bool ||
+      dest_type.id() == ID_integer || dest_type.id() == ID_real ||
+      dest_type.id() == ID_rational || dest_type.id() == ID_signedbv ||
+      dest_type.id() == ID_unsignedbv || dest_type.id() == ID_floatbv ||
+      dest_type.id() == ID_fixedbv || dest_type.id() == ID_c_enum ||
+      dest_type.id() == ID_c_enum_tag || dest_type.id() == ID_complex)
+    {
       return false;
+    }
   }
   else if(src_type_id==ID_complex)
   {
