@@ -883,6 +883,35 @@ void c_typecheck_baset::typecheck_inferred_type(
   already_typechecked_typet::make_already_typechecked(auto_type);
 }
 
+/// Check whether \p type is a variable length array type (C11 6.7.6.2p4): an
+/// array type whose size, or the size of one of whose element types, is not a
+/// constant. \ref c_typecheck_baset::typecheck_array_type replaces such a size
+/// by an auxiliary symbol, which is assigned the size when the declaration is
+/// reached.
+/// \param type: type to check, already type checked
+/// \param ns: namespace to look up array size symbols
+/// \return true if \p type is a variable length array type
+static bool
+is_variable_length_array_type(const typet &type, const namespacet &ns)
+{
+  if(type.id() != ID_array)
+    return false;
+
+  const array_typet &array_type = to_array_type(type);
+  if(const auto size = expr_try_dynamic_cast<symbol_exprt>(array_type.size()))
+  {
+    const symbolt *size_symbol = nullptr;
+    if(
+      !ns.lookup(size->get_identifier(), size_symbol) &&
+      size_symbol->is_auxiliary)
+    {
+      return true;
+    }
+  }
+
+  return is_variable_length_array_type(array_type.element_type(), ns);
+}
+
 void c_typecheck_baset::typecheck_declaration(
   ansi_c_declarationt &declaration)
 {
@@ -958,6 +987,20 @@ void c_typecheck_baset::typecheck_declaration(
         throw errort().with_location(symbol.location)
           << "variably modified type of '" << symbol.base_name
           << "' at file scope";
+      }
+
+      // C11 6.7.6.2p2: an object with static or thread storage duration
+      // shall not have a variable length array type. typecheck_array_type
+      // rejects array declarators of non-constant size for such an object,
+      // but a typedef name or typeof can also denote a variable length array
+      // type, which was type checked before.
+      if(
+        symbol.is_static_lifetime &&
+        is_variable_length_array_type(symbol.type, *this))
+      {
+        throw errort().with_location(symbol.location)
+          << "array size of static symbol '" << symbol.base_name
+          << "' is not constant";
       }
 
       // The initializer of a C23 constexpr object is type checked once the
