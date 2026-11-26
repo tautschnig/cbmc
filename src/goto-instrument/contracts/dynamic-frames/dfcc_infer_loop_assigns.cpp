@@ -11,9 +11,11 @@ Author: Remi Delmas, delmasrd@amazon.com
 #include <util/cprover_prefix.h>
 #include <util/find_symbols.h>
 #include <util/pointer_expr.h>
+#include <util/prefix.h>
 #include <util/std_code.h>
 
 #include <goto-programs/goto_inline.h>
+#include <goto-programs/pointer_arithmetic.h>
 
 #include <analyses/local_may_alias.h>
 #include <goto-instrument/contracts/utils.h>
@@ -22,6 +24,7 @@ Author: Remi Delmas, delmasrd@amazon.com
 #include "dfcc_loop_nesting_graph.h"
 #include "dfcc_root_object.h"
 #include "dfcc_utils.h"
+
 
 /// Builds a call expression `object_whole(expr)`
 static exprt
@@ -129,6 +132,239 @@ find_symbol_identifiers(const goto_programt &src)
   return identifiers;
 }
 
+/// The values that the instructions of \p loop assign to the pointers that
+/// are not in \p visible: the parameters (and locals) of the inlined
+/// callees, such as `x := &p->b` for an inlined call set(&p->b). (Those of
+/// the loop only: the inlined calls elsewhere in \p program assign the same
+/// parameters, with values that the loop does not see; \p program's for
+/// the pointers that the loop does not assign.)
+static std::map<irep_idt, std::set<exprt>> invisible_pointer_values(
+  const goto_programt &program,
+  const dfcc_loop_nesting_graph_nodet &loop,
+  const std::unordered_set<irep_idt> &visible)
+{
+  auto collect = [&visible](
+                   const goto_programt::instructiont &instruction,
+                   std::map<irep_idt, std::set<exprt>> &values)
+  {
+    if(
+      instruction.is_assign() && instruction.assign_lhs().id() == ID_symbol &&
+      instruction.assign_lhs().type().id() == ID_pointer)
+    {
+      const irep_idt &id =
+        to_symbol_expr(instruction.assign_lhs()).identifier();
+      if(visible.count(id) == 0)
+        values[id].insert(instruction.assign_rhs());
+    }
+  };
+  std::map<irep_idt, std::set<exprt>> values;
+  for(const auto &instruction : loop.instructions)
+    collect(*instruction, values);
+  std::map<irep_idt, std::set<exprt>> elsewhere;
+  for(const auto &instruction : program.instructions)
+    collect(instruction, elsewhere);
+  for(auto &entry : elsewhere)
+    values.emplace(entry.first, std::move(entry.second));
+  return values;
+}
+
+/// \p expr with each dereference of the address of an object of its type
+/// (through casts) replaced by that object: `(*&q).tail` is `q.tail`.
+static void simplify_dereferences(exprt &expr)
+{
+  for(auto &op : expr.operands())
+    simplify_dereferences(op);
+  if(expr.id() != ID_dereference)
+    return;
+  const exprt *pointer = &to_dereference_expr(expr).pointer();
+  while(pointer->id() == ID_typecast)
+    pointer = &to_typecast_expr(*pointer).op();
+  if(
+    pointer->id() == ID_address_of &&
+    to_address_of_expr(*pointer).object().type() == expr.type())
+  {
+    expr = exprt{to_address_of_expr(*pointer).object()};
+  }
+}
+
+/// \p lvalue with each dereference of the address of an lvalue (through
+/// casts) replaced by that lvalue: `*(T *)&p->m` is `p->m`. Where a cast
+/// changes the type, the whole lvalue replaces the access (a superset of
+/// the bytes written).
+static exprt dereference_addresses(const exprt &lvalue)
+{
+  if(lvalue.id() == ID_dereference)
+  {
+    const exprt *pointer = &to_dereference_expr(lvalue).pointer();
+    while(pointer->id() == ID_typecast)
+      pointer = &to_typecast_expr(*pointer).op();
+    if(pointer->id() == ID_address_of)
+      return dereference_addresses(to_address_of_expr(*pointer).object());
+    return lvalue;
+  }
+  if(lvalue.id() == ID_member || lvalue.id() == ID_index)
+  {
+    exprt result = lvalue;
+    exprt &compound = result.operands().front();
+    const exprt simplified = dereference_addresses(compound);
+    if(simplified.type() == compound.type())
+      compound = simplified;
+    else if(simplified != compound)
+      return simplified;
+    return result;
+  }
+  return lvalue;
+}
+
+/// Whether \p lvalue is (a part of) the object at a dereference, such as `*x`
+/// or `x->f[i]`, rather than (a part of) a variable.
+static bool is_dereference_rooted(const exprt &lvalue)
+{
+  const exprt *e = &lvalue;
+  while(e->id() == ID_member || e->id() == ID_index || e->id() == ID_typecast)
+    e = &e->operands().front();
+  return e->id() == ID_dereference;
+}
+
+/// \p expr with the symbol \p id replaced by \p value (once: \p value, such
+/// as `p->next` for `p`, may contain the symbol).
+static void substitute(exprt &expr, const irep_idt &id, const exprt &value)
+{
+  if(expr.id() == ID_symbol && to_symbol_expr(expr).identifier() == id)
+  {
+    expr = typecast_exprt::conditional_cast(value, expr.type());
+    return;
+  }
+  for(auto &op : expr.operands())
+    substitute(op, id, value);
+}
+
+/// The targets that \p expr, which depends on no identifier in \p visible,
+/// stands for in terms of the visible identifiers: with the pointers that
+/// are not visible replaced by the values assigned to them (see
+/// invisible_pointer_values), so that what a callee writes through its
+/// parameters is what the caller passes. Nothing if that takes more than a
+/// few values or steps, or if \p expr is not the object at a dereference
+/// (the callee's variables themselves, such as its parameters, are not the
+/// caller's).
+static std::set<exprt> visible_targets(
+  const exprt &expr,
+  const std::map<irep_idt, std::set<exprt>> &values,
+  const std::unordered_set<irep_idt> &visible)
+{
+  if(!is_dereference_rooted(expr))
+    return {};
+  std::set<exprt> current{expr};
+  for(std::size_t step = 0; step < 3; ++step)
+  {
+    std::set<exprt> next;
+    bool all_visible = true;
+    for(const auto &e : current)
+    {
+      std::optional<irep_idt> invisible;
+      for(const auto &id : find_symbol_identifiers(e))
+      {
+        if(visible.count(id) == 0 && values.count(id) != 0)
+        {
+          invisible = id;
+          break;
+        }
+      }
+      if(!invisible.has_value())
+      {
+        next.insert(e);
+        continue;
+      }
+      all_visible = false;
+      const auto &assigned = values.at(*invisible);
+      if(assigned.size() > 4)
+        return {};
+      for(const auto &value : assigned)
+      {
+        exprt replaced = e;
+        substitute(replaced, *invisible, value);
+        simplify_dereferences(replaced);
+        next.insert(dereference_addresses(replaced));
+      }
+    }
+    if(next.size() > 8)
+      return {};
+    current = std::move(next);
+    if(all_visible)
+      break;
+  }
+  std::set<exprt> result;
+  for(const auto &e : current)
+  {
+    // (lvalues only, such as done_lock for *(char *)&done_lock)
+    if(
+      depends_on(e, visible) &&
+      (e.id() == ID_symbol || e.id() == ID_member || e.id() == ID_index ||
+       e.id() == ID_dereference))
+    {
+      result.insert(e);
+    }
+  }
+  return result;
+}
+
+/// The pointer symbol that \p lvalue writes through, if it is (a part of) the
+/// object at a dereference of a symbol (with offset, through casts), such as
+/// `x` for `x->m` or `*((T *)x + i)`.
+static std::optional<irep_idt> dereferenced_symbol(const exprt &lvalue)
+{
+  const exprt *e = &lvalue;
+  while(e->id() == ID_member || e->id() == ID_index || e->id() == ID_typecast)
+    e = &e->operands().front();
+  if(e->id() != ID_dereference)
+    return {};
+  const pointer_arithmetict ptr{to_dereference_expr(*e).pointer()};
+  const exprt *pointer = &ptr.pointer;
+  while(pointer->id() == ID_typecast)
+    pointer = &to_typecast_expr(*pointer).op();
+  if(pointer->id() != ID_symbol)
+    return {};
+  return to_symbol_expr(*pointer).identifier();
+}
+
+/// The targets of the writes of \p loop: as infer_loop_assigns, from the
+/// aliases that \p local_may_alias knows, except for the writes through the
+/// pointers of \p values (the inlined callees' parameters, which
+/// visible_targets replaces by what the caller passes: the aliases lose the
+/// offsets, such as of &p->m for p), whose targets are their left-hand
+/// sides, as they are.
+static void infer_targets(
+  const local_may_aliast &local_may_alias,
+  const dfcc_loop_nesting_graph_nodet &loop,
+  const std::map<irep_idt, std::set<exprt>> &values,
+  assignst &assigns)
+{
+  // (as infer_loop_assigns: not CPROVER's own variables)
+  auto not_cprover = [](const exprt &e)
+  {
+    return e.id() != ID_symbol ||
+           !has_prefix(
+             id2string(to_symbol_expr(e).identifier()), CPROVER_PREFIX);
+  };
+  for(const auto &instruction : loop.instructions)
+  {
+    const exprt *lhs = nullptr;
+    if(instruction->is_assign())
+      lhs = &instruction->assign_lhs();
+    else if(instruction->is_function_call())
+      lhs = &instruction->call_lhs();
+    if(lhs == nullptr || lhs->is_nil())
+      continue;
+    const auto pointer = dereferenced_symbol(*lhs);
+    if(pointer.has_value() && values.count(*pointer) != 0)
+    {
+      assigns.insert(*lhs);
+      continue;
+    }
+    get_assigns_lhs(local_may_alias, instruction, *lhs, assigns, not_cprover);
+  }
+}
+
 /// Infer loop assigns in the given `loop`. Loop assigns should depend
 /// on some identifiers in `candidate_targets`. `function_assigns_map`
 /// contains the function contracts used to infer loop assigns of
@@ -141,9 +377,24 @@ static assignst dfcc_infer_loop_assigns_for_loop(
   message_handlert &message_handler,
   const namespacet &ns)
 {
-  // infer
+  // infer (the targets that depend on no visible identifier, such as those
+  // that inlined callees write through their parameters, in terms of the
+  // visible ones, see visible_targets)
+  const auto values =
+    invisible_pointer_values(goto_function.body, loop, candidate_targets);
+  assignst inferred;
+  infer_targets(local_may_alias, loop, values, inferred);
   assignst assigns;
-  infer_loop_assigns(local_may_alias, loop.instructions, assigns);
+  for(const auto &expr : inferred)
+  {
+    if(depends_on(expr, candidate_targets))
+      assigns.insert(expr);
+    else
+    {
+      for(const auto &target : visible_targets(expr, values, candidate_targets))
+        assigns.insert(target);
+    }
+  }
 
   // compute locals
   std::unordered_set<irep_idt> loop_locals =

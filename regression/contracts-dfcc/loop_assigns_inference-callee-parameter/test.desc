@@ -1,0 +1,15 @@
+CORE dfcc-only
+main.c
+--dfcc main --apply-loop-contracts
+^EXIT=0$
+^SIGNAL=0$
+^\[set.assigns.\d+\] line \d+ Check that \*x is assignable: SUCCESS$
+^\[main.assertion.\d+\] line \d+ a unchanged: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The loop assigns inference inlines the callee `set` into a copy of `main`, where
+the target `*x` that it writes through its parameter depends on no identifier
+that is visible in the loop. The inference expresses it in terms of the value
+passed for the parameter, `x := &p->b`, as `p->b`: the loop havocs that field
+alone, so that `set` may assign `*x` and `p->a` keeps its value.
