@@ -15,6 +15,7 @@ Author: Michael Tautschnig
 #include "bitvector_expr.h"
 #include "bitvector_types.h"
 #include "c_types.h"
+#include "decimal_float_wide_conversion.h"
 #include "exception_utils.h"
 #include "floatbv_expr.h"
 #include "ieee_float.h"
@@ -1716,6 +1717,14 @@ exprt decimal_float_bvt::binary_to_decimal(
   const ieee_float_spect spec{to_floatbv_type(src.type())};
   if(!has_conversion_circuit(spec, f))
   {
+    if(is_wide_decimal_conversion(spec, f.width))
+    {
+      return wide_binary_to_decimal(
+        src,
+        dest_type,
+        {rm.to_even, rm.to_away, rm.upward, rm.downward, rm.toward_zero},
+        ns);
+    }
     throw unsupported_operation_exceptiont{
       "conversion of a non-constant binary floating-point number wider than "
       "64 bits to _Decimal128 is not supported"};
@@ -1832,6 +1841,14 @@ exprt decimal_float_bvt::decimal_to_binary(
   const ieee_float_spect spec{dest_type};
   if(!has_conversion_circuit(spec, f))
   {
+    if(is_wide_decimal_conversion(spec, f.width))
+    {
+      return wide_decimal_to_binary(
+        src,
+        dest_type,
+        {rm.to_even, rm.to_away, rm.upward, rm.downward, rm.toward_zero},
+        ns);
+    }
     throw unsupported_operation_exceptiont{
       "conversion of a non-constant _Decimal128 number to a binary "
       "floating-point type wider than 64 bits is not supported"};

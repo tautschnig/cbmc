@@ -13,6 +13,7 @@ SRC = \
       console.cpp \
       cout_message.cpp \
       decimal_float_bv.cpp \
+      decimal_float_wide_conversion.cpp \
       dstring.cpp \
       endianness_map.cpp \
       edit_distance.cpp \
