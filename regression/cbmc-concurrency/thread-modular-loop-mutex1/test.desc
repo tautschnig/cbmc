@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[pthread_mutex_unlock\.assertion\.1\] line \d+ must hold lock upon unlock: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+unwinding assertion loop \d+: FAILURE
+^warning: ignoring
+--
+The worker holds the mutex `s->m`, on the heap, at the head of the loop that
+waits on the condition variable. The wait releases and reacquires the mutex in
+the runtime of --thread-modular, whose state is its own; at the reacquisition
+it havocs `s->ready`, the field that the mutex protects. The loop's inferred
+assigns are the condition variable's word and that field (not all of `*s`,
+through the runtime's pointer to the object of the lock invariant), so the
+mutex stays held and the unlock after the loop holds.

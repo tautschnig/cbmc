@@ -1,0 +1,24 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[worker\.division-by-zero\.1\] line 21 division by zero in .*: SUCCESS$
+^\[worker\.division-by-zero\.2\] line 21 division by zero in .*: SUCCESS$
+^\[pthread_mutex_unlock\.assertion\.1\] line \d+ must hold lock upon unlock: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+division-by-zero.*: FAILURE$
+assigns.*: FAILURE$
+^warning: ignoring
+--
+The inner loop of the worker waits on the condition variable: the runtime of
+--thread-modular releases the mutex there, and at the reacquisition havocs the
+fields that the mutex protects (p->head, p->empty), which other threads write.
+The loop assigns inference counts these writes field by field, from the body
+of the havoc function, rather than all of `*p` through the runtime's pointer
+to the object of the lock invariant: `p->size`, which no thread writes, keeps
+its value (not 0 at the division), and so does the mutex, which the worker
+holds at the head of the inner loop (the unlock after it holds). The inferred
+targets include the writes of the inlined lock functions through their
+parameters (`*mutex` with `mutex := &p->m`), which must be assignable.

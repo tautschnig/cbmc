@@ -27,6 +27,15 @@ Author: Remi Delmas, delmasrd@amazon.com
 
 #include <algorithm>
 
+/// Whether \p id is a havoc function of --thread-modular (the writes of
+/// other threads to the objects that a mutex protects, which the thread's
+/// acquisitions of the mutex call): unlike the rest of the runtime, see
+/// dfcc_is_thread_modular_runtime_symbol, its writes are a loop's.
+static bool is_havoc_function(const irep_idt &id)
+{
+  return id.starts_with(CPROVER_PREFIX "thread_modular_havoc$");
+}
+
 /// Builds a call expression `object_whole(expr)`
 static exprt
 make_object_whole_call_expr(const exprt &expr, const namespacet &ns)
@@ -687,6 +696,13 @@ private:
     variables.clear();
     parameter_index.clear();
     current = write_summaryt();
+    // (the runtime of --thread-modular writes no object of the caller's:
+    // its havocs are other threads' writes, see
+    // dfcc_is_thread_modular_runtime_symbol; but for the havoc functions
+    // that the acquisitions call directly, which keep their bodies, see
+    // write_summary_bodiest)
+    if(dfcc_is_thread_modular_runtime_symbol(id) && !is_havoc_function(id))
+      return current;
     for(std::size_t i = 0; i < function.parameter_identifiers.size(); ++i)
     {
       const irep_idt &parameter = function.parameter_identifiers[i];
@@ -930,11 +946,14 @@ public:
     {
       // (and the functions of CPROVER's runtimes, such as that of
       // --thread-modular, whose checks at each access and tables of lock
-      // invariants made the inlined copy of a thread's function too large)
+      // invariants made the inlined copy of a thread's function too large;
+      // not its havoc functions, the writes of other threads that the
+      // acquisitions of the thread's loops call directly: field by field,
+      // as their loops' write sets must name them)
       if(
         (dfcc_is_cprover_function_symbol(entry.first) ||
          entry.first.starts_with(CPROVER_PREFIX)) &&
-        entry.second.body_available())
+        !is_havoc_function(entry.first) && entry.second.body_available())
       {
         roots.push_back(entry.first);
       }
@@ -1086,9 +1105,18 @@ static void remove_dead_object_assignment(goto_functiont &goto_function)
     {
       auto &lhs = i_it->assign_lhs();
 
+      // (and to the runtime state of --thread-modular, such as the pointer
+      // to the object of the lock invariant that it evaluates, which the
+      // program's pointers would alias likewise; its globals, not the
+      // locals of its functions, such as the havoc functions' pointers to
+      // the objects they havoc)
       if(
         lhs.id() == ID_symbol &&
-        to_symbol_expr(lhs).identifier() == CPROVER_PREFIX "dead_object")
+        (to_symbol_expr(lhs).identifier() == CPROVER_PREFIX "dead_object" ||
+         (dfcc_is_thread_modular_runtime_symbol(
+            to_symbol_expr(lhs).identifier()) &&
+          id2string(to_symbol_expr(lhs).identifier()).find("::") ==
+            std::string::npos)))
       {
         i_it->turn_into_skip();
       }
@@ -1240,6 +1268,17 @@ void dfcc_infer_loop_assigns_for_function(
 
   // Collect all candidate targets---identifiers visible in `goto_function`.
   auto candidate_targets = find_symbol_identifiers(goto_function.body);
+  // (but not the runtime state of --thread-modular, such as the pointer to
+  // the object of the lock invariant that it evaluates: an alias of the
+  // program's pointers that the runtime reassigns, through which targets
+  // would widen to whole objects)
+  for(auto it = candidate_targets.begin(); it != candidate_targets.end();)
+  {
+    if(dfcc_is_thread_modular_runtime_symbol(*it))
+      it = candidate_targets.erase(it);
+    else
+      ++it;
+  }
 
   // We infer loop assigns based on the copy of `goto_function`.
   goto_functiont goto_function_copy;

@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 39 assertion p->count == before: FAILURE$
+^\[pthread_mutex_unlock\.assertion\.1\] line \d+ must hold lock upon unlock: SUCCESS$
+^VERIFICATION FAILED$
+--
+assigns.*: FAILURE$
+^warning: ignoring
+--
+While main waits on the condition variable, the worker writes p->count: the
+havoc that the runtime of --thread-modular does at each reacquisition, in the
+havoc function of the mutex's protected fields, is a write of the loop, which
+the loop assigns inference counts field by field (p->count, p->ready, not the
+mutex) and DFCC checks against the loop's write set. The assertion that main
+saw no change fails.

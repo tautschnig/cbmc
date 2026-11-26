@@ -156,6 +156,13 @@ bool dfcc_is_cprover_function_symbol(const irep_idt &id)
          has_prefix(str, "nondet");
 }
 
+bool dfcc_is_thread_modular_runtime_symbol(const irep_idt &id)
+{
+  const std::string &name = id2string(id);
+  return has_prefix(name, CPROVER_PREFIX "thread_modular_") ||
+         has_prefix(name, CPROVER_PREFIX "lock_");
+}
+
 static std::unordered_set<irep_idt> &ghost_static_symbols()
 {
   static std::unordered_set<irep_idt> symbols;
