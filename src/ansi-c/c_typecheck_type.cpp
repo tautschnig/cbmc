@@ -1487,6 +1487,44 @@ void c_typecheck_baset::typecheck_compound_body(
   }
 }
 
+/// The integer types, in the order of increasing rank, that GCC and Clang use
+/// for the enumeration constants and enumerated types whose values cannot be
+/// represented as `int` (C23 6.7.2.2). GCC picks the first type with the
+/// precision that the values require (c_common_type_for_size in
+/// build_enumerator and finish_enum, gcc/c/c-decl.cc), which includes
+/// `__int128` on targets that support it; Clang uses at most `long long`, its
+/// "largest integer type" (Sema::ActOnEnumBody).
+/// \param is_signed: whether to return signed types
+/// \return `long` and `long long`, and with GCC on a 64-bit target `__int128`,
+///   with the given signedness
+static std::vector<integer_bitvector_typet> wide_enum_types(bool is_signed)
+{
+  std::vector<integer_bitvector_typet> result;
+  if(is_signed)
+  {
+    result.push_back(signed_long_int_type());
+    result.push_back(signed_long_long_int_type());
+  }
+  else
+  {
+    result.push_back(unsigned_long_int_type());
+    result.push_back(unsigned_long_long_int_type());
+  }
+
+  // GCC supports __int128 on 64-bit targets only
+  if(
+    config.ansi_c.mode == configt::ansi_ct::flavourt::GCC &&
+    config.ansi_c.long_int_width >= 64)
+  {
+    if(is_signed)
+      result.push_back(gcc_signed_int128_type());
+    else
+      result.push_back(gcc_unsigned_int128_type());
+  }
+
+  return result;
+}
+
 typet c_typecheck_baset::enum_constant_type(
   const mp_integer &value,
   const typet &type) const
@@ -1513,79 +1551,64 @@ typet c_typecheck_baset::enum_constant_type(
   }
 
   // ... unless adding one overflows, in which case C23 uses "a suitably
-  // sized" type of the same signedness, which GCC picks from long and
-  // long long. If neither is wide enough, there is no type for the
-  // enumeration (and we use long long).
-  const bool is_signed = type.id() != ID_unsignedbv;
-  const typet long_type =
-    is_signed ? typet{signed_long_int_type()} : typet{unsigned_long_int_type()};
-  const auto &long_integer_type = to_integer_bitvector_type(long_type);
-  if(
-    value >= long_integer_type.smallest() &&
-    value <= long_integer_type.largest())
-    return long_type;
-  else if(is_signed)
-    return signed_long_long_int_type();
-  else
-    return unsigned_long_long_int_type();
+  // sized" type of the same signedness, which GCC picks from long, long long
+  // and __int128.
+  for(const auto &candidate : wide_enum_types(type.id() != ID_unsignedbv))
+  {
+    if(value >= candidate.smallest() && value <= candidate.largest())
+      return candidate;
+  }
+
+  // there is no type for the enumeration constant
+  return typet{ID_nil};
 }
 
 bitvector_typet c_typecheck_baset::enum_underlying_type(
   const mp_integer &min_value,
   const mp_integer &max_value,
-  bool is_packed) const
+  bool is_packed,
+  const source_locationt &source_location) const
 {
   if(config.ansi_c.mode==configt::ansi_ct::flavourt::VISUAL_STUDIO)
   {
     return signed_int_type();
   }
-  else
+
+  // We want a signed type if there is a negative value.
+  const bool is_signed = min_value < 0;
+
+  if(is_packed)
   {
-    if(min_value<0)
+    // If packed, there are smaller options.
+    for(const integer_bitvector_typet &candidate :
+        {is_signed ? integer_bitvector_typet{signed_char_type()}
+                   : integer_bitvector_typet{unsigned_char_type()},
+         is_signed ? integer_bitvector_typet{signed_short_int_type()}
+                   : integer_bitvector_typet{unsigned_short_int_type()}})
     {
-      // We'll want a signed type.
-
-      if(is_packed)
-      {
-        // If packed, there are smaller options.
-        if(max_value<(mp_integer(1)<<(config.ansi_c.char_width-1)) &&
-           min_value>=-(mp_integer(1)<<(config.ansi_c.char_width-1)))
-          return signed_char_type();
-        else if(max_value<(mp_integer(1)<<(config.ansi_c.short_int_width-1)) &&
-                min_value>=-(mp_integer(1)<<(config.ansi_c.short_int_width-1)))
-          return signed_short_int_type();
-      }
-
-      if(max_value<(mp_integer(1)<<(config.ansi_c.int_width-1)) &&
-         min_value>=-(mp_integer(1)<<(config.ansi_c.int_width-1)))
-        return signed_int_type();
-      else if(max_value<(mp_integer(1)<<(config.ansi_c.long_int_width-1)) &&
-              min_value>=-(mp_integer(1)<<(config.ansi_c.long_int_width-1)))
-        return signed_long_int_type();
-      else
-        return signed_long_long_int_type();
-    }
-    else
-    {
-      // We'll want an unsigned type.
-
-      if(is_packed)
-      {
-        // If packed, there are smaller options.
-        if(max_value<(mp_integer(1)<<config.ansi_c.char_width))
-          return unsigned_char_type();
-        else if(max_value<(mp_integer(1)<<config.ansi_c.short_int_width))
-          return unsigned_short_int_type();
-      }
-
-      if(max_value<(mp_integer(1)<<config.ansi_c.int_width))
-        return unsigned_int_type();
-      else if(max_value<(mp_integer(1)<<config.ansi_c.long_int_width))
-        return unsigned_long_int_type();
-      else
-        return unsigned_long_long_int_type();
+      if(min_value >= candidate.smallest() && max_value <= candidate.largest())
+        return candidate;
     }
   }
+
+  const integer_bitvector_typet int_type =
+    is_signed ? integer_bitvector_typet{signed_int_type()}
+              : integer_bitvector_typet{unsigned_int_type()};
+  if(min_value >= int_type.smallest() && max_value <= int_type.largest())
+    return int_type;
+
+  const auto wide_types = wide_enum_types(is_signed);
+  for(const auto &candidate : wide_types)
+  {
+    if(min_value >= candidate.smallest() && max_value <= candidate.largest())
+      return candidate;
+  }
+
+  // As GCC and Clang do, warn and use the largest integer type; the values
+  // wrap around.
+  warning().source_location = source_location;
+  warning() << "enumeration values exceed range of largest integer" << eom;
+  return wide_types.back();
 }
 
 /// Determine whether \p type is an enumerated type that has been declared with
@@ -1795,11 +1818,6 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
       }
     }
 
-    if(value<min_value)
-      min_value=value;
-    if(value>max_value)
-      max_value=value;
-
     typet constant_type;
 
     if(have_underlying_type)
@@ -1817,8 +1835,37 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     else
     {
       constant_type = enum_constant_type(value, value_type);
+      if(constant_type.is_nil())
+      {
+        // Only the implicit value of a constant without "= value", the
+        // previous value plus one, can exceed all types.
+        INVARIANT(v.is_nil(), "a given value is representable in its own type");
+        const auto largest_type =
+          wide_enum_types(value_type.id() != ID_unsignedbv).back();
+        const source_locationt &location =
+          declaration.declarator().source_location();
+        if(config.ansi_c.mode == configt::ansi_ct::flavourt::GCC)
+        {
+          throw errort().with_location(location)
+            << "overflow in enumeration values";
+        }
+        // Clang warns and wraps around.
+        warning().source_location = location;
+        warning() << "incremented enumerator value " << value
+                  << " is not representable in the largest integer type" << eom;
+        constant_type = largest_type;
+        value = bvrep2integer(
+          integer2bvrep(value, largest_type.get_width()),
+          largest_type.get_width(),
+          largest_type.id() == ID_signedbv);
+      }
       previous_constant_type = constant_type;
     }
+
+    if(value < min_value)
+      min_value = value;
+    if(value > max_value)
+      max_value = value;
 
     v=from_integer(value, constant_type);
 
@@ -1900,7 +1947,10 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     underlying_type = *mode_type;
   }
   else
-    underlying_type = enum_underlying_type(min_value, max_value, is_packed);
+  {
+    underlying_type =
+      enum_underlying_type(min_value, max_value, is_packed, source_location);
+  }
 
   // Get the width to make the values have a bitvector type
   std::size_t width = underlying_type.get_width();

@@ -586,7 +586,15 @@ void c_typecastt::implicit_typecast_arithmetic(
   case FIXEDBV:
   case LARGE_UNSIGNED_INT:
   case LARGE_SIGNED_INT:
-    return; // do nothing
+    // An enumerated type converts to its underlying type, other types stay
+    // as they are.
+    if(expr.type().id() == ID_c_enum_tag)
+    {
+      new_type =
+        ns.follow_tag(to_c_enum_tag_type(expr.type())).underlying_type();
+      break;
+    }
+    return;
   }
 
   if(new_type != expr.type())
@@ -962,6 +970,12 @@ void c_typecastt::implicit_typecast_arithmetic(
   {
     // produce type
     typet result_type = (max_type == c_type1) ? type1 : type2;
+    // an enumerated type converts to its underlying type
+    if(result_type.id() == ID_c_enum_tag)
+    {
+      result_type =
+        ns.follow_tag(to_c_enum_tag_type(result_type)).underlying_type();
+    }
 
     do_typecast(expr1, result_type);
     do_typecast(expr2, result_type);
