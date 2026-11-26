@@ -453,43 +453,54 @@ void ms_cl_cmdlinet::process_cl_option(const std::string &s)
     }
   }
 
-  for(std::size_t j=0; ms_cl_prefixes[j]!=nullptr; j++)
+  // Several prefixes may match, such as W, Wall and WX for /WX: use the
+  // longest one.
+  std::optional<std::string> longest_prefix;
+  for(std::size_t j = 0; ms_cl_prefixes[j] != nullptr; j++)
   {
-    std::string ms_cl_prefix=ms_cl_prefixes[j];
-
-    if(std::string(s, 1, ms_cl_prefix.size())==ms_cl_prefix)
+    const std::string ms_cl_prefix = ms_cl_prefixes[j];
+    if(
+      std::string(s, 1, ms_cl_prefix.size()) == ms_cl_prefix &&
+      (!longest_prefix.has_value() ||
+       ms_cl_prefix.size() > longest_prefix->size()))
     {
-      cmdlinet::optiont option;
-
-      std::optional<std::size_t> optnr;
-
-      if(ms_cl_prefix.size()==1)
-      {
-        option.islong=false;
-        option.optstring.clear();
-        option.optchar=ms_cl_prefix[0];
-        optnr=getoptnr(option.optchar);
-      }
-      else
-      {
-        option.islong=true;
-        option.optstring=ms_cl_prefix;
-        option.optchar=0;
-        optnr=getoptnr(option.optstring);
-      }
-
-      if(!optnr.has_value())
-      {
-        options.push_back(option);
-        optnr=options.size()-1;
-      }
-
-      options[*optnr].isset=true;
-      options[*optnr].values.push_back(
-        std::string(s, ms_cl_prefix.size()+1, std::string::npos));
-
-      return;
+      longest_prefix = ms_cl_prefix;
     }
+  }
+
+  if(longest_prefix.has_value())
+  {
+    const std::string &ms_cl_prefix = *longest_prefix;
+    cmdlinet::optiont option;
+
+    std::optional<std::size_t> optnr;
+
+    if(ms_cl_prefix.size() == 1)
+    {
+      option.islong = false;
+      option.optstring.clear();
+      option.optchar = ms_cl_prefix[0];
+      optnr = getoptnr(option.optchar);
+    }
+    else
+    {
+      option.islong = true;
+      option.optstring = ms_cl_prefix;
+      option.optchar = 0;
+      optnr = getoptnr(option.optstring);
+    }
+
+    if(!optnr.has_value())
+    {
+      options.push_back(option);
+      optnr = options.size() - 1;
+    }
+
+    options[*optnr].isset = true;
+    options[*optnr].values.push_back(
+      std::string(s, ms_cl_prefix.size() + 1, std::string::npos));
+
+    return;
   }
 
   // unrecognized option

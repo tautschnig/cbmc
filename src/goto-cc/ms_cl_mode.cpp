@@ -48,20 +48,28 @@ int ms_cl_modet::doit()
     return EX_OK;
   }
 
-  compilet compiler(cmdline, message_handler, cmdline.isset("WX"));
+  // /WX treats warnings as errors, /WX- does not
+  const bool warnings_as_errors =
+    cmdline.isset("WX") && cmdline.get_values("WX").back() != "-";
 
-  #if 0
+  compilet compiler(cmdline, message_handler, warnings_as_errors);
+
+#if 0
   bool act_as_ld=
     has_prefix(base_name, "link") ||
     has_prefix(base_name, "goto-link");
-  #endif
+#endif
 
-  const auto default_verbosity = (cmdline.isset("Wall") || cmdline.isset("W4"))
-                                   ? messaget::M_WARNING
-                                   : messaget::M_ERROR;
+  // Show warnings for /Wall and for the highest warning level, /W4 (the
+  // last /W<n> option takes effect), as goto-gcc does for -Wall.
+  const bool all_warnings =
+    cmdline.isset("Wall") ||
+    (cmdline.isset('W') && cmdline.get_values('W').back() == "4");
+  const auto default_verbosity =
+    all_warnings ? messaget::M_WARNING : messaget::M_ERROR;
   const auto verbosity = messaget::eval_verbosity(
     cmdline.get_value("verbosity"), default_verbosity, message_handler);
-  message_handler.print_warnings_as_errors(cmdline.isset("WX"));
+  message_handler.print_warnings_as_errors(warnings_as_errors);
 
   ms_cl_versiont ms_cl_version;
   ms_cl_version.get("cl.exe");
@@ -90,7 +98,7 @@ int ms_cl_modet::doit()
 
   // determine actions to be undertaken
 
-  if(cmdline.isset('E') || cmdline.isset('P'))
+  if(cmdline.isset('E') || cmdline.isset("EP") || cmdline.isset('P'))
     compiler.mode=compilet::PREPROCESS_ONLY;
   else if(cmdline.isset('c'))
     compiler.mode=compilet::COMPILE_ONLY;
