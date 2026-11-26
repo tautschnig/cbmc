@@ -220,12 +220,21 @@ bool casting_replace_symbolt::replace_symbol_expr(symbol_exprt &s) const
     previous_source_location.is_not_nil(),
     "front-ends should construct symbol expressions with source locations",
     s.pretty());
+  if(s.type().id() == ID_code && e.type().id() != ID_code)
+  {
+    // A function declared here was linked to an object of the same name (see
+    // linkingt::object_overrides_function): as natively, calls and the
+    // address of the function use the address of the object.
+    const typet function_type = s.type();
+    static_cast<exprt &>(s) = dereference_exprt{
+      typecast_exprt{address_of_exprt{e}, pointer_type(function_type)}};
+  }
   // Array types may differ in their sizes, and an array may be declared as a
   // pointer elsewhere. Otherwise, access the object as the type of this use:
   // the declarations and the definition of an object may differ in pointer
   // types, or in any other way (see linkingt::reinterpret_object_type), and
   // a translation unit accesses the object as it declares it.
-  if(
+  else if(
     e.type() == s.type() || e.type().id() == ID_code ||
     (e.type().id() == ID_array &&
      (s.type().id() == ID_array || s.type().id() == ID_pointer)))

@@ -14,6 +14,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <list>
 #include <set>
+#include <string>
 
 class ansi_c_parse_treet
 {
@@ -26,8 +27,13 @@ public:
   /// functions, as in `__asm__(".type foo, %gnu_indirect_function");`
   std::set<irep_idt> gnu_indirect_functions;
 
-  /// Record the GNU indirect functions that the `.type` directives of the
-  /// top-level assembler code \p asm_code declare.
+  /// Symbols that top-level assembler code declares weak, as in
+  /// `__asm__(".weak foo");`
+  std::set<irep_idt> weak_symbols;
+
+  /// Record the GNU indirect functions that the `.type` directives, and the
+  /// weak symbols that the `.weak` directives of the top-level assembler code
+  /// \p asm_code declare.
   void read_toplevel_asm(const std::string &asm_code);
 
   void swap(ansi_c_parse_treet &other);

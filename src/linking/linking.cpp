@@ -926,6 +926,51 @@ void linkingt::duplicate_object_symbol(
   }
 }
 
+bool linkingt::object_overrides_function(
+  const symbolt &old_symbol,
+  const symbolt &new_symbol)
+{
+  const bool function_is_old = old_symbol.type.id() == ID_code;
+  const symbolt &function = function_is_old ? old_symbol : new_symbol;
+  const symbolt &object = function_is_old ? new_symbol : old_symbol;
+
+  // An object that is only declared would be resolved to the function, and an
+  // alias to another object; neither is supported.
+  if((object.is_extern && object.value.is_nil()) || object.is_macro)
+    return false;
+
+  // Two definitions, unless the function is weak. Of two weak definitions,
+  // the linker keeps the one linked first.
+  if(
+    function.value.is_not_nil() &&
+    (!function.is_weak || (object.is_weak && function_is_old)))
+  {
+    return false;
+  }
+
+  linking_diagnosticst diag{message_handler, ns};
+  diag.warning(
+    old_symbol,
+    new_symbol,
+    "the object definition overrides the function declaration or weak "
+    "definition of");
+
+  // Uses of the function access the object (see
+  // casting_replace_symbolt::replace_symbol_expr).
+  const symbol_exprt object_expr = object.symbol_expr();
+  object_type_updates.insert(object_expr, object_expr);
+
+  if(function_is_old)
+  {
+    // Replace the function by the object. This invalidates old_symbol.
+    symbolt object_symbol = new_symbol;
+    main_symbol_table.remove(object_symbol.name);
+    main_symbol_table.insert(std::move(object_symbol));
+  }
+
+  return true;
+}
+
 void linkingt::duplicate_non_type_symbol(
   symbolt &old_symbol,
   symbolt &new_symbol)
@@ -948,6 +993,9 @@ void linkingt::duplicate_non_type_symbol(
 
   if(is_code_old_symbol!=is_code_new_symbol)
   {
+    if(object_overrides_function(old_symbol, new_symbol))
+      return;
+
     linking_diagnosticst diag{message_handler, ns};
     diag.error(old_symbol, new_symbol, "conflicting definition for symbol");
 

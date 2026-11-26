@@ -25,6 +25,15 @@ void ansi_c_typecheckt::typecheck()
     typecheck_declaration(item);
 
   typecheck_indirect_functions();
+
+  // `.weak` directives in top-level assembler code; the GNU assembler would
+  // also make a static symbol a weak global one, which is not modelled
+  for(const irep_idt &name : parse_tree.weak_symbols)
+  {
+    symbolt *symbol = symbol_table.get_writeable(name);
+    if(symbol != nullptr && !symbol->is_type && !symbol->is_file_local)
+      symbol->is_weak = true;
+  }
 }
 
 bool ansi_c_typecheck(

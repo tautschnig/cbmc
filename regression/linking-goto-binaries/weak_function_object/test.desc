@@ -1,0 +1,20 @@
+CORE
+function.c
+object.c
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 24 assertion .*: SUCCESS$
+^\[main\.assertion\.2\] line 25 assertion .*: SUCCESS$
+^\[main\.assertion\.3\] line 26 assertion .*: SUCCESS$
+^\[main\.assertion\.4\] line 27 assertion .*: SUCCESS$
+^\[main\.assertion\.5\] line 28 assertion .*: SUCCESS$
+^\[main\.assertion\.6\] line 35 assertion 0: SUCCESS$
+^\[main\.pointer_dereference\.\d+\] line 34 no candidates for dereferenced function pointer: FAILURE$
+^\*\* 1 of \d+ failed
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+conflicting definition for symbol
+--
+The goto binary with the functions is linked first: the linked function foo
+(with its goto program) is replaced by the object.

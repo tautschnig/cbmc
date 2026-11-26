@@ -3274,7 +3274,7 @@ asm_definition:
           TOK_GCC_ASM_PAREN '(' string ')' ';'
         {
           // Not obvious what to do with this, except for declarations of
-          // GNU indirect functions.
+          // GNU indirect functions and directives that make symbols weak.
           if(parser_stack($3).id() == ID_string_constant)
           {
             PARSER.parse_tree.read_toplevel_asm(

@@ -103,6 +103,20 @@ protected:
     symbolt &old_symbol,
     symbolt &new_symbol);
 
+  /// One of \p old_symbol and \p new_symbol is a function, the other one an
+  /// object. A native linker resolves the symbol to the object if the object
+  /// is defined and the function is only declared or weakly defined; of two
+  /// weak definitions, it keeps the one linked first. In those cases, replace
+  /// a function in the main symbol table by the object (which invalidates
+  /// \p old_symbol), and have the uses of the function access the object (see
+  /// casting_replace_symbolt).
+  /// \param old_symbol: the symbol in the main symbol table
+  /// \param new_symbol: the symbol of the same name being linked
+  /// \return True, iff the object overrides the function.
+  bool object_overrides_function(
+    const symbolt &old_symbol,
+    const symbolt &new_symbol);
+
   bool adjust_object_type(
     const symbolt &old_symbol,
     const symbolt &new_symbol,
