@@ -21,9 +21,8 @@ STATIC_ASSERT(__builtin_types_compatible_p(_Float64, __typeof(1.0f64)));
 STATIC_ASSERT(__builtin_types_compatible_p(_Float128, __typeof(1.0f128)));
 STATIC_ASSERT(__builtin_types_compatible_p(_Float32x, __typeof(1.0f32x)));
 STATIC_ASSERT(__builtin_types_compatible_p(_Float64x, __typeof(1.0f64x)));
-// f128x should be supported by GCC >= 7 (and for C++ in GCC >=13), but there
-// are no current GCC target architectures that actually support such types
-STATIC_ASSERT(__builtin_types_compatible_p(_Float128x, __typeof(1.0f128x)));
+// GCC >= 7 knows f128x, but no GCC target architecture supports _Float128x,
+// see float128x_unsupported
 #endif
 
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13

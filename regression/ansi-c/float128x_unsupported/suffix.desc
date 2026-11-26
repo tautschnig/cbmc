@@ -1,0 +1,10 @@
+CORE gcc-only
+suffix.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+(error: unsupported non-standard suffix on floating constant|_Float128x requires GCC)
+--
+^warning: ignoring
+--
+GCC rejects the f128x suffix of floating constants.

@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+_Float32x and _Float64x used to have the formats of _Float32 and _Float64, and
+glibc's HUGE_VAL_F32X and HUGE_VAL_F64X (__builtin_huge_valf32x() etc.) were
+implicitly declared functions returning int.

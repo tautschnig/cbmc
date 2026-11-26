@@ -3658,6 +3658,40 @@ static std::optional<exprt> decimal_floating_point_classification(
   return {};
 }
 
+/// The type of the result of GCC's built-in functions that return infinity
+/// of a _FloatN or _FloatNx type.
+/// \param identifier: name of the function
+/// \return the type, or an empty optional if \p identifier is not one of
+///   __builtin_inffN, __builtin_huge_valfN, __builtin_inffNx and
+///   __builtin_huge_valfNx for a type that we support
+static std::optional<floatbv_typet>
+gcc_floatn_builtin_inf_type(const irep_idt &identifier)
+{
+  const std::string &name = id2string(identifier);
+  std::string suffix;
+  if(has_prefix(name, "__builtin_inff"))
+    suffix = name.substr(std::string{"__builtin_inff"}.size());
+  else if(has_prefix(name, "__builtin_huge_valf"))
+    suffix = name.substr(std::string{"__builtin_huge_valf"}.size());
+  else
+    return {};
+
+  if(suffix == "16")
+    return gcc_float16_type();
+  else if(suffix == "32")
+    return gcc_float32_type();
+  else if(suffix == "64")
+    return gcc_float64_type();
+  else if(suffix == "128")
+    return gcc_float128_type();
+  else if(suffix == "32x")
+    return gcc_float32x_type();
+  else if(suffix == "64x")
+    return gcc_float64x_type();
+  else
+    return {};
+}
+
 exprt c_typecheck_baset::do_special_functions(
   side_effect_expr_function_callt &expr)
 {
@@ -4343,6 +4377,17 @@ exprt c_typecheck_baset::do_special_functions(
     infl_expr.add_source_location()=source_location;
 
     return std::move(infl_expr);
+  }
+  else if(auto floatn_type = gcc_floatn_builtin_inf_type(identifier))
+  {
+    // GCC's __builtin_inffN, __builtin_huge_valfN, __builtin_inffNx and
+    // __builtin_huge_valfNx, which glibc's math.h uses for HUGE_VAL_F32X etc.
+    constant_exprt inf_expr =
+      ieee_floatt::plus_infinity(ieee_float_spect{*floatn_type}).to_expr();
+    inf_expr.type() = *floatn_type;
+    inf_expr.add_source_location() = source_location;
+
+    return std::move(inf_expr);
   }
   else if(
     identifier == CPROVER_PREFIX "round_to_integralf" ||
