@@ -343,6 +343,40 @@ void loop_candidatest::add(
       candidates.push_back(binary_relation_exprt{f, ID_le, entry});
     }
   }
+  // (and the other integer fields of the objects that the loop's pointers
+  // point to, against their values on entry: the loop may pass the pointer
+  // to functions that write some fields, where the loop's contract havocs
+  // the others too, such as the fields that a pool's mutex protects, which
+  // its acquisitions in the functions havoc where other threads may change
+  // them, but which main keeps)
+  std::size_t others = 0;
+  for(const auto &p : pointers)
+  {
+    if(
+      assigned.count(p.identifier()) != 0 ||
+      to_pointer_type(p.type()).base_type().id() != ID_struct_tag)
+    {
+      continue;
+    }
+    const struct_tag_typet &tag =
+      to_struct_tag_type(to_pointer_type(p.type()).base_type());
+    const symbolt *s = goto_model.symbol_table.lookup(tag.get_identifier());
+    if(s == nullptr || s->type.id() != ID_struct)
+      continue;
+    for(const auto &component : to_struct_type(s->type).components())
+    {
+      if(!is_integer(component.type()) || others >= 8)
+        continue;
+      const member_exprt f{
+        dereference_exprt{p}, component.get_name(), component.type()};
+      if(fields.count(f) != 0)
+        continue;
+      ++others;
+      const history_exprt entry{f, ID_loop_entry};
+      candidates.push_back(binary_relation_exprt{f, ID_ge, entry});
+      candidates.push_back(binary_relation_exprt{f, ID_le, entry});
+    }
+  }
   // (a progress counter of the thread, against a variable that the loop
   // assigns: their difference never grows, or never shrinks, such as a
   // count of the increments under a condition and the loop's index)

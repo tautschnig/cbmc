@@ -1,0 +1,18 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2 --signed-overflow-check
+^EXIT=0$
+^SIGNAL=0$
+^\[worker\.overflow\.\d+\] line 27 arithmetic overflow on signed - in p->started - 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As mbrossard/threadpool: main's loop adds jobs, in add, whose acquisitions of
+the pool's mutex havoc its protected fields; the loop's contract then havocs
+p->started too, which main keeps until it sets p->shutdown (a phase). The
+candidates of the loop compare the integer fields of the objects that its
+pointers point to with their values on entry, p->started == its value on
+entry among them, so that the lock invariant "while p->shutdown != 0,
+p->started == total(started += 1 by main) - total(started -= 1)" holds where
+main releases the mutex after it sets the flag.
