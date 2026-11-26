@@ -68,6 +68,12 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 | `32f647ff17` | DFCC: whole-object ranges cover at most __CPROVER_max_malloc_size bytes | yes (its tests fail on develop; branch `kiro/dfcc-object-whole-max-size` in `~/cbmc-dfcc-up4`, suites pass) |
 | `fff808d2fc` | DFCC: summarise the functions of CPROVER's runtimes when inferring loop assigns | no (the thread-modular runtime is this branch's) |
 
+Checks (applying to `develop` at `4265f46ec1`):
+
+| Commit | Subject | Alone |
+|---|---|---|
+| `3c68ada99b` | Bounds check: the sizes of variable-length arrays are not negative | yes (its test fails on develop; branch `kiro/vla-size-check` in `~/cbmc-vla-up`, suites pass) |
+
 Memory model:
 
 | Commit | Subject | Alone |
