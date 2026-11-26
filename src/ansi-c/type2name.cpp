@@ -153,7 +153,12 @@ static std::string type2name(
   else if(type.id()==ID_complex)
     result+='C';
   else if(type.id()==ID_floatbv)
+  {
     result+="F" + pointer_offset_bits_as_string(type, ns);
+    // distinguish bfloat16 from IEEE binary16
+    if(type.get(ID_C_c_type) == ID_gcc_bf16)
+      result += "bf";
+  }
   else if(type.id()==ID_fixedbv)
     result+="X" + pointer_offset_bits_as_string(type, ns);
   else if(type.id()==ID_natural)

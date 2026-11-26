@@ -21,6 +21,14 @@ floatbv_typet gcc_float16_type()
   return result;
 }
 
+floatbv_typet gcc_bf16_type()
+{
+  // bfloat16: the 8 exponent bits of binary32 and 7 fraction bits
+  floatbv_typet result = ieee_float_spect{7, 8}.to_type();
+  result.set(ID_C_c_type, ID_gcc_bf16);
+  return result;
+}
+
 floatbv_typet gcc_float32_type()
 {
   // not same as float!

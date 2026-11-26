@@ -1179,3 +1179,27 @@ c_typecastt::check_address_can_be_taken(const typet &type)
 
   return {}; // ok
 }
+
+bool is_gcc_bf16_type(const typet &type)
+{
+  return type.id() == ID_floatbv && type.get(ID_C_c_type) == ID_gcc_bf16;
+}
+
+bool has_gcc_bf16_excess_precision(const exprt &expr)
+{
+  return expr.id() == ID_typecast && expr.get_bool(ID_C_bf16_excess_precision);
+}
+
+bool gcc_bf16_excess_precision_in_conversions()
+{
+  return config.ansi_c.mode != configt::ansi_ct::flavourt::CLANG;
+}
+
+void use_gcc_bf16_excess_precision(exprt &expr)
+{
+  if(has_gcc_bf16_excess_precision(expr))
+  {
+    exprt value = to_typecast_expr(expr).op();
+    expr.swap(value);
+  }
+}

@@ -76,6 +76,8 @@ exprt convert_float_literal(
     type = long_double_type();
   else if(parsed_float.is_float16)
     type = gcc_float16_type();
+  else if(parsed_float.is_bf16)
+    type = gcc_bf16_type();
   else if(parsed_float.is_float32)
     type = gcc_float32_type();
   else if(parsed_float.is_float32x)

@@ -361,6 +361,8 @@ std::string c_type_as_string(const irep_idt &c_type)
     return "long double";
   else if(c_type==ID_gcc_float128)
     return "__float128";
+  else if(c_type == ID_gcc_bf16)
+    return "__bf16";
   else if(c_type==ID_unsigned_int128)
     return "unsigned __int128";
   else if(c_type==ID_signed_int128)

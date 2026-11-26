@@ -632,7 +632,11 @@ enable_or_disable ("enable"|"disable")
                   loc(); return TOK_GCC_FLOAT16;
                 }
 
-"__bf16"        { return conditional_keyword(PARSER.bf16_type, TOK_GCC_FLOAT16); }
+"__bf16"        { return conditional_keyword(PARSER.bf16_type, TOK_GCC_BF16); }
+
+{CPROVER_PREFIX}"BFloat16" {
+                  loc(); return TOK_GCC_BF16;
+                }
 "__fp16"        { return conditional_keyword(PARSER.fp16_type, TOK_GCC_FLOAT16); }
 "_Float32"      { return conditional_keyword(PARSER.ts_18661_3_Floatn_types, TOK_GCC_FLOAT32); }
 "_Float32x"     { return conditional_keyword(PARSER.ts_18661_3_Floatn_types, TOK_GCC_FLOAT32X); }

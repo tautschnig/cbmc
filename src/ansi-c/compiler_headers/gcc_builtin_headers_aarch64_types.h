@@ -12,9 +12,10 @@ typedef int __builtin_aarch64_simd_si;
 typedef long __builtin_aarch64_simd_di;
 typedef float __builtin_aarch64_simd_sf;
 typedef double __builtin_aarch64_simd_df;
-// __fp16 and __bf16 are both __CPROVER_Float16 (IEEE binary16) in CBMC.
+// __fp16 is IEEE binary16, __bf16 is bfloat16 (__CPROVER_BFloat16, as
+// __bf16 is a keyword only for some compiler versions).
 typedef __CPROVER_Float16 __builtin_aarch64_simd_hf;
-typedef __CPROVER_Float16 __builtin_aarch64_simd_bf;
+typedef __CPROVER_BFloat16 __builtin_aarch64_simd_bf;
 typedef signed char __Int8x8_t __attribute__((__vector_size__(8)));
 typedef short __Int16x4_t __attribute__((__vector_size__(8)));
 typedef int __Int32x2_t __attribute__((__vector_size__(8)));
@@ -29,7 +30,7 @@ typedef double __Float64x1_t __attribute__((__vector_size__(8)));
 typedef __Poly8_t __Poly8x8_t __attribute__((__vector_size__(8)));
 typedef __Poly16_t __Poly16x4_t __attribute__((__vector_size__(8)));
 typedef __Poly64_t __Poly64x1_t __attribute__((__vector_size__(8)));
-typedef __CPROVER_Float16 __Bfloat16x4_t __attribute__((__vector_size__(8)));
+typedef __CPROVER_BFloat16 __Bfloat16x4_t __attribute__((__vector_size__(8)));
 typedef __mfp8 __Mfloat8x8_t __attribute__((__vector_size__(8)));
 typedef signed char __Int8x16_t __attribute__((__vector_size__(16)));
 typedef short __Int16x8_t __attribute__((__vector_size__(16)));
@@ -44,7 +45,7 @@ typedef __CPROVER_Float16 __Float16x8_t __attribute__((__vector_size__(16)));
 typedef __Poly8_t __Poly8x16_t __attribute__((__vector_size__(16)));
 typedef __Poly16_t __Poly16x8_t __attribute__((__vector_size__(16)));
 typedef __Poly64_t __Poly64x2_t __attribute__((__vector_size__(16)));
-typedef __CPROVER_Float16 __Bfloat16x8_t __attribute__((__vector_size__(16)));
+typedef __CPROVER_BFloat16 __Bfloat16x8_t __attribute__((__vector_size__(16)));
 typedef __mfp8 __Mfloat8x16_t __attribute__((__vector_size__(16)));
 // LS64 data (GCC 12 and later)
 typedef struct __arm_data512_t { unsigned long val[8]; } __arm_data512_t;
