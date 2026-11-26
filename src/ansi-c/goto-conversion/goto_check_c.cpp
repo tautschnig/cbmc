@@ -181,6 +181,12 @@ protected:
   void bounds_check(const exprt &, const guardt &);
   void bounds_check_index(const index_exprt &, const guardt &);
   void bounds_check_bit_count(const unary_exprt &, const guardt &);
+  /// The sizes of the variable-length arrays in the type of the variable
+  /// that \p decl declares are not negative. (C11 6.7.6.2(5) requires them
+  /// to be positive; as for arrays of constant size, which the C front end
+  /// rejects only if their size is negative, a size of 0 is accepted, as
+  /// GCC does.)
+  void vla_bound_check(const goto_programt::instructiont &decl);
   void div_by_zero_check(const div_exprt &, const guardt &);
   void float_div_by_zero_check(const div_exprt &, const guardt &);
   void mod_by_zero_check(const mod_exprt &, const guardt &);
@@ -1581,6 +1587,79 @@ void goto_check_ct::bounds_check(const exprt &expr, const guardt &guard)
   }
 }
 
+void goto_check_ct::vla_bound_check(const goto_programt::instructiont &decl)
+{
+  if(!enable_bounds_check)
+    return;
+
+  const symbol_exprt &variable = decl.decl_symbol();
+  // (of the program's C and C++ declarations: not of the temporaries of
+  // the conversion, such as __CPROVER_havoc_slice's array of its size)
+  const symbolt *symbol = nullptr;
+  if(
+    ns.lookup(variable.identifier(), symbol) || symbol->is_auxiliary ||
+    (symbol->mode != ID_C && symbol->mode != ID_cpp))
+  {
+    return;
+  }
+  std::size_t dimensions = 0;
+  for(const typet *type = &variable.type(); type->id() == ID_array;
+      type = &to_array_type(*type).element_type())
+  {
+    ++dimensions;
+  }
+  std::size_t dimension = 0;
+  for(const typet *type = &variable.type(); type->id() == ID_array;
+      type = &to_array_type(*type).element_type())
+  {
+    ++dimension;
+    const exprt &size = to_array_type(*type).size();
+    if(size.is_nil() || size.is_constant() || size.id() == ID_infinity)
+      continue;
+    // The C front end assigns the size, of size_t, the bound converted to
+    // the index type: a bound of an unsigned type is never negative.
+    const symbolt *size_symbol = nullptr;
+    if(
+      size.id() == ID_symbol &&
+      !ns.lookup(to_symbol_expr(size).identifier(), size_symbol))
+    {
+      // (the conversions of the front end: to size_t, of the bound converted
+      // to the index type)
+      const exprt *original = &size_symbol->value;
+      if(original->id() == ID_typecast)
+        original = &to_typecast_expr(*original).op();
+      if(original->id() == ID_typecast && original->type() == c_index_type())
+        original = &to_typecast_expr(*original).op();
+      if(
+        original->is_not_nil() && original->type().id() != ID_signedbv &&
+        original->type().id() != ID_c_enum_tag)
+      {
+        continue;
+      }
+    }
+    // A negative bound, of a signed type, is the size as a signed number of
+    // the same width.
+    exprt bound = size;
+    if(size.type().id() == ID_unsignedbv)
+    {
+      bound = typecast_exprt{
+        size, signedbv_typet{to_unsignedbv_type(size.type()).get_width()}};
+    }
+    else if(size.type().id() != ID_signedbv)
+      continue;
+    add_guarded_property(
+      binary_relation_exprt{bound, ID_ge, from_integer(0, bound.type())},
+      array_name(variable) +
+        (dimensions > 1 ? " dimension " + std::to_string(dimension) : "") +
+        " size is not negative",
+      "array bounds",
+      false, // fatal
+      decl.source_location(),
+      variable,
+      identity);
+  }
+}
+
 void goto_check_ct::bounds_check_index(
   const index_exprt &expr,
   const guardt &guard)
@@ -2261,6 +2340,10 @@ void goto_check_ct::goto_check(
       {
         memory_leak_check(function_identifier);
       }
+    }
+    else if(i.is_decl())
+    {
+      vla_bound_check(i);
     }
     else if(i.is_dead())
     {

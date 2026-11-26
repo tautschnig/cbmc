@@ -121,7 +121,7 @@ The goto-instrument program supports these checks:
 |Flag                          |  Check                                               |
 |------------------------------|------------------------------------------------------|
 | `--no-assertions`            |  ignore user assertions                              |
-| `--bounds-check`             |  add array bounds checks                             |
+| `--bounds-check`             |  add array bounds checks (and that variable-length arrays' sizes are not negative) |
 | `--div-by-zero-check`        |  add division by zero checks                         |
 | `--pointer-check`            |  add pointer checks                                  |
 | `--pointer-primitive-check`  |  add pointer primitive checks                        |

@@ -1,0 +1,25 @@
+CORE
+main.c
+
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.array_bounds\.\d+\] line 7 array 'a' size is not negative in a: FAILURE$
+^\[main\.array_bounds\.\d+\] line 10 array 'b' size is not negative in b: SUCCESS$
+^\[main\.array_bounds\.\d+\] line 13 array 'c' dimension 1 size is not negative in c: SUCCESS$
+^\[main\.array_bounds\.\d+\] line 13 array 'c' dimension 2 size is not negative in c: FAILURE$
+^\[main\.array_bounds\.\d+\] line 16 array 'e' size is not negative in e: FAILURE$
+^\[main\.array_bounds\.\d+\] line 18 array 'f' size is not negative in f: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+array 'd'
+array 'g'
+--
+A variable-length array whose size is negative has undefined behaviour
+(C11 6.7.6.2(5) requires sizes greater than zero; as for arrays of
+constant size, a size of 0 is accepted, as GCC does). The C front end
+computes the size in size_t, where a negative bound is a huge size. The
+bounds check now checks the sizes where the array is declared, for each
+of its dimensions: n is any int, and k may be -1, (int)u may be negative;
+u, of an unsigned type, is never negative, and the pragma disables the
+check of g.
