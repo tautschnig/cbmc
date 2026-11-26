@@ -660,6 +660,13 @@ int gcc_modet::doit()
   else
     compiler.object_file_extension="o";
 
+  // The native compiler's defaults, unless -std selects a standard: like
+  // GCC, which warns about and otherwise ignores a -std option for the
+  // other language, a C standard leaves the C++ default in place and vice
+  // versa.
+  config.ansi_c.c_standard = gcc_version.default_c_standard;
+  config.cpp.cpp_standard = gcc_version.default_cxx_standard;
+
   if(cmdline.isset("std"))
   {
     std::string std_string=cmdline.get_value("std");
@@ -689,22 +696,57 @@ int gcc_modet::doit()
       config.ansi_c.set_c23();
     }
 
-    if(std_string=="c++11" || std_string=="c++1x" ||
-       std_string=="gnu++11" || std_string=="gnu++1x" ||
-       std_string=="c++1y" ||
-       std_string=="gnu++1y")
+    // The C++ standards and their (deprecated) aliases as documented in
+    // https://gcc.gnu.org/onlinedocs/gcc/C-Dialect-Options.html
+    if(
+      std_string == "c++98" || std_string == "gnu++98" ||
+      std_string == "c++03" || std_string == "gnu++03")
+    {
+      config.cpp.set_cpp98();
+    }
+
+    if(
+      std_string == "c++11" || std_string == "c++0x" || std_string == "c++1x" ||
+      std_string == "gnu++11" || std_string == "gnu++0x" ||
+      std_string == "gnu++1x")
+    {
       config.cpp.set_cpp11();
+    }
 
-    if(std_string=="gnu++14" || std_string=="c++14")
+    if(
+      std_string == "c++14" || std_string == "c++1y" ||
+      std_string == "gnu++14" || std_string == "gnu++1y")
+    {
       config.cpp.set_cpp14();
+    }
 
-    if(std_string == "gnu++17" || std_string == "c++17")
+    if(
+      std_string == "c++17" || std_string == "c++1z" ||
+      std_string == "gnu++17" || std_string == "gnu++1z")
+    {
       config.cpp.set_cpp17();
-  }
-  else
-  {
-    config.ansi_c.c_standard = gcc_version.default_c_standard;
-    config.cpp.cpp_standard = gcc_version.default_cxx_standard;
+    }
+
+    if(
+      std_string == "c++20" || std_string == "c++2a" ||
+      std_string == "gnu++20" || std_string == "gnu++2a")
+    {
+      config.cpp.set_cpp20();
+    }
+
+    if(
+      std_string == "c++23" || std_string == "c++2b" ||
+      std_string == "gnu++23" || std_string == "gnu++2b")
+    {
+      config.cpp.set_cpp23();
+    }
+
+    if(
+      std_string == "c++26" || std_string == "c++2c" ||
+      std_string == "gnu++26" || std_string == "gnu++2c")
+    {
+      config.cpp.set_cpp26();
+    }
   }
 
   // gcc's default is 32 bits for wchar_t

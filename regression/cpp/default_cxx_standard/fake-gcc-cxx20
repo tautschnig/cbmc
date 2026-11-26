@@ -1,0 +1,24 @@
+#!/bin/sh
+
+# A compiler whose C++ default is C++20, as GCC 16 has: C++ input is
+# preprocessed with -std=gnu++2a, and -std options naming C standards are
+# dropped for C++ input (GCC ignores them with a warning).
+cxx=no
+for a in "$@"; do
+  case "$a" in
+    c++|*.cpp) cxx=yes ;;
+  esac
+done
+
+if [ $cxx = yes ]; then
+  for a in "$@"; do
+    shift
+    case "$a" in
+      -std=*) ;;
+      *) set -- "$@" "$a" ;;
+    esac
+  done
+  exec gcc -std=gnu++2a "$@"
+fi
+
+exec gcc "$@"

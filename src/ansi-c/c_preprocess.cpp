@@ -555,6 +555,34 @@ bool c_preprocess_gcc_clang(
 #endif
         argv.push_back("-std=gnu++17");
       break;
+
+    case configt::cppt::cpp_standardt::CPP20:
+#if defined(__OpenBSD__)
+      if(preprocessor == configt::ansi_ct::preprocessort::CLANG)
+        argv.push_back("-std=c++20");
+      else
+#endif
+        argv.push_back("-std=gnu++20");
+      break;
+
+    case configt::cppt::cpp_standardt::CPP23:
+      // GCC 11 and Clang 12 only accept the draft name c++2b
+#if defined(__OpenBSD__)
+      if(preprocessor == configt::ansi_ct::preprocessort::CLANG)
+        argv.push_back("-std=c++2b");
+      else
+#endif
+        argv.push_back("-std=gnu++2b");
+      break;
+
+    case configt::cppt::cpp_standardt::CPP26:
+#if defined(__OpenBSD__)
+      if(preprocessor == configt::ansi_ct::preprocessort::CLANG)
+        argv.push_back("-std=c++2c");
+      else
+#endif
+        argv.push_back("-std=gnu++2c");
+      break;
     }
   }
   else

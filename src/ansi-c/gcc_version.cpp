@@ -14,6 +14,44 @@ Author: Daniel Kroening, 2018
 #include <util/tempfile.h>
 
 #include <fstream>
+#include <optional>
+
+/// Map a value of `__cplusplus` to the C++ standard it denotes. Compilers
+/// report values between those of two published standards for their modes
+/// implementing a draft of the next standard, e.g., GCC 9 reports 201709L
+/// for `-std=c++2a`, GCC 12 reports 202100L for `-std=c++2b`, and GCC 16
+/// reports 202400L for `-std=c++26`. Values beyond the newest standard that
+/// CBMC knows about map to that standard.
+/// \param value: the expansion of `__cplusplus`, e.g., "202002L"
+/// \return the C++ standard, or an empty optional if \p value is not a
+///   number with suffix L
+static std::optional<configt::cppt::cpp_standardt>
+cpp_standard_from_cplusplus(const std::string &value)
+{
+  if(value.size() < 2 || value.back() != 'L')
+    return {};
+
+  const auto number = string2optional_unsigned(
+    std::string_view{value}.substr(0, value.size() - 1));
+  if(!number.has_value())
+    return {};
+
+  using cpp_standardt = configt::cppt::cpp_standardt;
+  if(*number > 202302)
+    return cpp_standardt::CPP26;
+  else if(*number > 202002)
+    return cpp_standardt::CPP23;
+  else if(*number > 201703)
+    return cpp_standardt::CPP20;
+  else if(*number > 201402)
+    return cpp_standardt::CPP17;
+  else if(*number > 201103)
+    return cpp_standardt::CPP14;
+  else if(*number > 199711)
+    return cpp_standardt::CPP11;
+  else
+    return cpp_standardt::CPP98;
+}
 
 void gcc_versiont::get(const std::string &executable)
 {
@@ -118,14 +156,9 @@ void gcc_versiont::get(const std::string &executable)
 
           if(split.size() == 2 && split[0] == "default_cxx_standard")
           {
-            if(split[1] == "199711L")
-              default_cxx_standard = configt::cppt::cpp_standardt::CPP98;
-            else if(split[1] == "201103L")
-              default_cxx_standard = configt::cppt::cpp_standardt::CPP11;
-            else if(split[1] == "201402L")
-              default_cxx_standard = configt::cppt::cpp_standardt::CPP14;
-            else if(split[1] == "201703L")
-              default_cxx_standard = configt::cppt::cpp_standardt::CPP17;
+            auto standard = cpp_standard_from_cplusplus(split[1]);
+            if(standard.has_value())
+              default_cxx_standard = *standard;
           }
         }
       }

@@ -1,0 +1,10 @@
+CORE
+main.cpp
+-std=c++2b
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+c++2b is the draft name of c++23, the only one GCC 11 and Clang 12 accept.

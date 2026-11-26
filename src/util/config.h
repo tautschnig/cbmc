@@ -369,7 +369,10 @@ public:
       CPP03,
       CPP11,
       CPP14,
-      CPP17
+      CPP17,
+      CPP20,
+      CPP23,
+      CPP26
     } cpp_standard;
     static cpp_standardt default_cpp_standard();
 
@@ -392,6 +395,18 @@ public:
     void set_cpp17()
     {
       cpp_standard = cpp_standardt::CPP17;
+    }
+    void set_cpp20()
+    {
+      cpp_standard = cpp_standardt::CPP20;
+    }
+    void set_cpp23()
+    {
+      cpp_standard = cpp_standardt::CPP23;
+    }
+    void set_cpp26()
+    {
+      cpp_standard = cpp_standardt::CPP26;
     }
 
     static const std::size_t default_object_bits = 8;
