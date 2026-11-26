@@ -1250,35 +1250,46 @@ void c_typecheck_baset::typecheck_compound_body(
 }
 
 typet c_typecheck_baset::enum_constant_type(
-  const mp_integer &min_value,
-  const mp_integer &max_value) const
+  const mp_integer &value,
+  const typet &type) const
 {
-  if(config.ansi_c.mode==configt::ansi_ct::flavourt::VISUAL_STUDIO)
+  // C23 6.7.2.2 uses int for a value given as "= value" that is representable
+  // as int, and for a constant without "= value" that follows one of type
+  // int. GCC uses int for any value that is representable as int. Visual
+  // Studio always uses int.
+  const signedbv_typet int_type = signed_int_type();
+  if(
+    config.ansi_c.mode == configt::ansi_ct::flavourt::VISUAL_STUDIO ||
+    (value >= int_type.smallest() && value <= int_type.largest()))
   {
-    return signed_int_type();
+    return int_type;
   }
+
+  // Otherwise, the type of the given value, or that of the previous constant
+  // plus one, ...
+  if(can_cast_type<integer_bitvector_typet>(type))
+  {
+    const auto &integer_type = to_integer_bitvector_type(type);
+    if(value >= integer_type.smallest() && value <= integer_type.largest())
+      return type;
+  }
+
+  // ... unless adding one overflows, in which case C23 uses "a suitably
+  // sized" type of the same signedness, which GCC picks from long and
+  // long long. If neither is wide enough, there is no type for the
+  // enumeration (and we use long long).
+  const bool is_signed = type.id() != ID_unsignedbv;
+  const typet long_type =
+    is_signed ? typet{signed_long_int_type()} : typet{unsigned_long_int_type()};
+  const auto &long_integer_type = to_integer_bitvector_type(long_type);
+  if(
+    value >= long_integer_type.smallest() &&
+    value <= long_integer_type.largest())
+    return long_type;
+  else if(is_signed)
+    return signed_long_long_int_type();
   else
-  {
-    // enum constants are at least 'int', but may be made larger.
-    // 'Packing' has no influence.
-    if(max_value<(mp_integer(1)<<(config.ansi_c.int_width-1)) &&
-       min_value>=-(mp_integer(1)<<(config.ansi_c.int_width-1)))
-      return signed_int_type();
-    else if(max_value<(mp_integer(1)<<config.ansi_c.int_width) &&
-            min_value>=0)
-      return unsigned_int_type();
-    else if(max_value<(mp_integer(1)<<config.ansi_c.long_int_width) &&
-            min_value>=0)
-      return unsigned_long_int_type();
-    else if(max_value<(mp_integer(1)<<config.ansi_c.long_long_int_width) &&
-            min_value>=0)
-      return unsigned_long_long_int_type();
-    else if(max_value<(mp_integer(1)<<(config.ansi_c.long_int_width-1)) &&
-            min_value>=-(mp_integer(1)<<(config.ansi_c.long_int_width-1)))
-      return signed_long_int_type();
-    else
-      return signed_long_long_int_type();
-  }
+    return unsigned_long_long_int_type();
 }
 
 bitvector_typet c_typecheck_baset::enum_underlying_type(
@@ -1419,6 +1430,24 @@ void c_typecheck_baset::declare_c_enum_with_fixed_underlying_type(
   }
 }
 
+/// Give the enumeration constant \p identifier in \p symbol_table the
+/// enumerated type \p enum_tag_type, with value \p value.
+/// \param symbol_table: symbol table containing the enumeration constant
+/// \param identifier: identifier of the enumeration constant
+/// \param enum_tag_type: the enumerated type
+/// \param value: the value as a bit-vector representation for the underlying
+///   type of \p enum_tag_type
+static void set_enumerated_type(
+  symbol_table_baset &symbol_table,
+  const irep_idt &identifier,
+  const c_enum_tag_typet &enum_tag_type,
+  const irep_idt &value)
+{
+  symbolt &constant = symbol_table.get_writeable_ref(identifier);
+  constant.type = enum_tag_type;
+  constant.value = constant_exprt{value, enum_tag_type};
+}
+
 void c_typecheck_baset::typecheck_c_enum_type(typet &type)
 {
   // These come with the declarations
@@ -1457,6 +1486,10 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
   // we also track min and max to find a nice base type
   mp_integer value=0, min_value=0, max_value=0;
 
+  // Without fixed underlying type: the type of the previous enumeration
+  // constant (C23 6.7.2.2).
+  typet previous_constant_type = typet{ID_nil};
+
   std::vector<c_enum_typet::c_enum_membert> enum_members;
   enum_members.reserve(as_expr.operands().size());
 
@@ -1471,10 +1504,25 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     ansi_c_declarationt &declaration=to_ansi_c_declaration(op);
     exprt &v=declaration.declarator().value();
 
+    // the type of the integer constant expression that gives the value, or
+    // that of the previous constant plus one
+    typet value_type = previous_constant_type;
+
     if(v.is_not_nil()) // value given?
     {
       exprt tmp_v=v;
       typecheck_expr(tmp_v);
+      // Convert a value of enumerated type, such as an enumeration constant,
+      // to the underlying type, which is compatible with it, so that it
+      // simplifies to an integer constant.
+      if(tmp_v.type().id() == ID_c_enum_tag)
+      {
+        const c_enum_typet &c_enum_type =
+          follow_tag(to_c_enum_tag_type(tmp_v.type()));
+        if(!c_enum_type.is_incomplete())
+          tmp_v = typecast_exprt{tmp_v, c_enum_type.underlying_type()};
+      }
+      value_type = tmp_v.type();
       // GCC's `a ? : b` is kept as a side effect for once-only evaluation;
       // in this constant context there are no side effects, so lower it to
       // an if-expression that the simplifier below can fold.
@@ -1517,7 +1565,8 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
     }
     else
     {
-      constant_type = enum_constant_type(min_value, max_value);
+      constant_type = enum_constant_type(value, value_type);
+      previous_constant_type = constant_type;
     }
 
     v=from_integer(value, constant_type);
@@ -1530,6 +1579,18 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
 
     irep_idt identifier=
       declaration.declarator().get_name();
+
+    // C23 6.7.2.2: with a fixed underlying type, the enumeration constants
+    // have the enumerated type, also within the enumerator list. An anonymous
+    // enumeration gets its tag only once all enumerators are known.
+    if(have_underlying_type && type.find(ID_tag).is_not_nil())
+    {
+      set_enumerated_type(
+        symbol_table,
+        identifier,
+        c_enum_tag_typet{type.find(ID_tag).get(ID_identifier)},
+        integer2bvrep(value, to_bitvector_type(constant_type).get_width()));
+    }
 
     // store
     c_enum_typet::c_enum_membert member;
@@ -1656,6 +1717,28 @@ void c_typecheck_baset::typecheck_c_enum_type(typet &type)
   {
     symbolt *new_symbol;
     move_symbol(enum_tag_symbol, new_symbol);
+  }
+
+  // C23 6.7.2.2: "The enumeration member type upon completion is: int if all
+  // the values of the enumeration are representable in an int; or, the
+  // enumerated type." GCC does so in all C modes; Visual Studio always uses
+  // int.
+  const signedbv_typet int_type = signed_int_type();
+  if(
+    have_underlying_type ||
+    (config.ansi_c.mode != configt::ansi_ct::flavourt::VISUAL_STUDIO &&
+     (min_value < int_type.smallest() || max_value > int_type.largest())))
+  {
+    const c_enum_tag_typet enum_tag_type{identifier};
+    for(const auto &member :
+        to_c_enum_type(symbol_table.lookup_ref(identifier).type).members())
+    {
+      set_enumerated_type(
+        symbol_table,
+        member.get_identifier(),
+        enum_tag_type,
+        member.get_value());
+    }
   }
 
   // We produce a c_enum_tag as the resulting type. The underlying type is
