@@ -875,6 +875,9 @@ void c_typecheck_baset::typecheck_inferred_type(
 
   c_qualifierst::clear(type);
   type.remove(ID_C_atomic);
+  // an alignment that the declaration of the initializer (an object or a
+  // member) requests is not part of its type, as for typeof
+  remove_declaration_alignment(type);
   type.add_source_location() = source_location;
 
   already_typechecked_exprt::make_already_typechecked(initializer);
@@ -976,6 +979,7 @@ void c_typecheck_baset::typecheck_declaration(
       vla_of_static_symbol_is_error = true;
       typecheck_type(symbol.type);
       vla_of_static_symbol_is_error = old_vla_is_error;
+      apply_declaration_alignment(symbol.type, full_spec.is_typedef);
 
       // C11 6.7.6.2p2: an identifier with a variably modified type shall
       // have block scope or function prototype scope. At file scope, there
