@@ -2424,10 +2424,12 @@ symbol_exprt thread_modular_main_flag(symbol_table_baset &symbol_table)
 irep_idt heap_protectiont::havoc_function(
   const irep_idt &tag,
   const irep_idt &mutex,
-  const irep_idt &anchor)
+  const irep_idt &anchor,
+  bool for_main)
 {
   const irep_idt id = CPROVER_PREFIX "thread_modular_havoc$heap$" +
-                      tag_name(tag) + "." + id2string(mutex);
+                      tag_name(tag) + "." + id2string(mutex) +
+                      (for_main ? "$main" : "");
   if(goto_model.symbol_table.has_symbol(id))
     return id;
   new_function(id, empty_typet{}, true);
@@ -2467,6 +2469,8 @@ irep_idt heap_protectiont::havoc_function(
     std::optional<goto_programt::targett> in_main;
     if(access == field_accesses.end() || !access->second.written)
     {
+      if(for_main)
+        continue;
       in_main = body.add(goto_programt::make_incomplete_goto(
         typecast_exprt{
           at(thread_modular_main_flag(goto_model.symbol_table), location),
@@ -4346,7 +4350,9 @@ void heap_protectiont::havoc_code(
   const struct_typet &struct_type = ns.follow_tag(struct_tag_typet{lock->tag});
   auto skip = dest.add(
     goto_programt::make_incomplete_goto(not_exprt{is_published}, ghost));
-  const irep_idt havoc = havoc_function(lock->tag, lock->mutex, lock->anchor);
+  // (in a function that only main runs, see havoc_function)
+  const irep_idt havoc = havoc_function(
+    lock->tag, lock->mutex, lock->anchor, threads.count(function_id) == 0);
   dest.add(goto_programt::make_function_call(
     code_function_callt{
       at(

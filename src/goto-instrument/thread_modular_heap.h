@@ -569,10 +569,15 @@ private:
     const exprt &from = nil_exprt{});
   /// The havoc of the fields of \p tag that \p mutex protects, a function
   /// of the address of the object's anchor, and its kind (see finish).
+  /// With \p for_main, for the acquisitions of the functions that only main
+  /// runs: without the fields that no thread writes, which main keeps
+  /// (rather than skipping them where the runtime's flag says that main
+  /// runs, which the loop assigns inference of DFCC does not see).
   irep_idt havoc_function(
     const irep_idt &tag,
     const irep_idt &mutex,
-    const irep_idt &anchor);
+    const irep_idt &anchor,
+    bool for_main = false);
   std::map<irep_idt, int> havoc_kinds;
   exprt havoc_kind(
     const irep_idt &tag,
