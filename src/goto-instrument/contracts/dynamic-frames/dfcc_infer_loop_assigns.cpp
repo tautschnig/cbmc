@@ -25,6 +25,7 @@ Author: Remi Delmas, delmasrd@amazon.com
 #include "dfcc_root_object.h"
 #include "dfcc_utils.h"
 
+#include <algorithm>
 
 /// Builds a call expression `object_whole(expr)`
 static exprt
@@ -328,11 +329,15 @@ static std::optional<irep_idt> dereferenced_symbol(const exprt &lvalue)
 }
 
 /// The targets of the writes of \p loop: as infer_loop_assigns, from the
-/// aliases that \p local_may_alias knows, except for the writes through the
-/// pointers of \p values (the inlined callees' parameters, which
-/// visible_targets replaces by what the caller passes: the aliases lose the
-/// offsets, such as of &p->m for p), whose targets are their left-hand
-/// sides, as they are.
+/// aliases that \p local_may_alias knows, except for
+/// - the writes through the pointers of \p values (the inlined callees'
+///   parameters, which visible_targets replaces by what the caller passes:
+///   the aliases lose the offsets, such as of &p->m for p),
+/// - the writes through pointers whose aliases it does not know (such as
+///   `(p->q + i)->f`, with p->q loaded from memory), or at a dereference
+///   within members or indices (such as `p->a.b`), which infer_loop_assigns
+///   leaves out:
+/// whose targets are their left-hand sides, as they are.
 static void infer_targets(
   const local_may_aliast &local_may_alias,
   const dfcc_loop_nesting_graph_nodet &loop,
@@ -355,13 +360,39 @@ static void infer_targets(
       lhs = &instruction->call_lhs();
     if(lhs == nullptr || lhs->is_nil())
       continue;
+    if(!is_dereference_rooted(*lhs))
+    {
+      // (variables and their parts)
+      get_assigns_lhs(local_may_alias, instruction, *lhs, assigns, not_cprover);
+      continue;
+    }
     const auto pointer = dereferenced_symbol(*lhs);
     if(pointer.has_value() && values.count(*pointer) != 0)
     {
       assigns.insert(*lhs);
       continue;
     }
-    get_assigns_lhs(local_may_alias, instruction, *lhs, assigns, not_cprover);
+    // (infer_loop_assigns knows *v and v->m, with the aliases of v)
+    if(
+      lhs->id() == ID_dereference ||
+      (lhs->id() == ID_member &&
+       to_member_expr(*lhs).struct_op().id() == ID_dereference))
+    {
+      const exprt &dereference =
+        lhs->id() == ID_dereference ? *lhs : to_member_expr(*lhs).struct_op();
+      const pointer_arithmetict ptr{to_dereference_expr(dereference).pointer()};
+      const auto aliases = local_may_alias.get(instruction, ptr.pointer);
+      if(std::any_of(
+           aliases.begin(),
+           aliases.end(),
+           [](const exprt &e) { return e.id() == ID_unknown; }))
+      {
+        assigns.insert(*lhs);
+      }
+      get_assigns_lhs(local_may_alias, instruction, *lhs, assigns, not_cprover);
+    }
+    else
+      assigns.insert(*lhs);
   }
 }
 

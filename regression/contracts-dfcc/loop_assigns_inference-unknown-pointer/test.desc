@@ -1,0 +1,16 @@
+CORE dfcc-only
+main.c
+--dfcc main --apply-loop-contracts
+^EXIT=0$
+^SIGNAL=0$
+^\[main.assigns.\d+\] line 29 Check that \(q->tasks \+ \(signed long int\)q->tail\)->function is assignable: SUCCESS$
+^\[main.assigns.\d+\] line 30 Check that \(q->tasks \+ \(signed long int\)q->tail\)->argument is assignable: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*assigns.*\] .*: FAILURE$
+--
+The loop writes through q->tasks, a pointer that the loop reads from memory,
+whose aliases the local alias analysis does not know. The loop assigns
+inference must still count the writes: as the targets (q->tasks + q->tail)->m,
+which depend on q->tail, which the loop assigns, and so are widened to the
+whole object that q->tasks points to at the loop's head.
