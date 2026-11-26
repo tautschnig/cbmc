@@ -1,0 +1,12 @@
+CORE
+main.c
+--loop-invariant-candidates --unwinding-assertions --unwind 2 --property main.assertion.1
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 6 x is 0: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+--property keeps the assertions of Houdini's candidates (x <= 0 and x >= 0
+among them): without them, Houdini saw none fail, kept them all and assumed
+them, so that x == 0 held after the loop.

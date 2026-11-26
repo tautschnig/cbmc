@@ -1116,7 +1116,26 @@ bool cbmc_parse_optionst::set_properties()
     ::set_properties(goto_model, cmdline.get_values("claim"));
 
   if(cmdline.isset("property")) // use this one
-    ::set_properties(goto_model, cmdline.get_values("property"));
+  {
+    // (and Houdini's candidates: their assertions are how Houdini drops
+    // those that fail, without which it keeps all of them, and assumes
+    // them, see houdini_symex_checker)
+    std::list<std::string> properties = cmdline.get_values("property");
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      for(const auto &instruction : f.second.body.instructions)
+      {
+        if(
+          instruction.is_assert() &&
+          instruction.source_location().get_property_class() == "candidate")
+        {
+          properties.push_back(
+            id2string(instruction.source_location().get_property_id()));
+        }
+      }
+    }
+    ::set_properties(goto_model, properties);
+  }
 
   return false;
 }
