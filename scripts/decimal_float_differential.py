@@ -3,11 +3,13 @@
 
 Generates random and edge-case operands of _Decimal32, _Decimal64 and
 _Decimal128 (BID encoding), computes the results of GCC's implementation
-(libgcc) by compiling and running a native program, and checks that CBMC
-computes the same bit patterns:
+(libgcc) by compiling and running a native program, checks them against exact
+results (an oracle in Python, see "Exact results" below), and checks that CBMC
+computes the exact results, bit for bit:
 
   decimal_float_differential.py generate --seed 1 --count 200 --out DIR
-      writes DIR/cases.txt
+      writes DIR/cases.txt, with, after the random and edge cases, cases of
+      the known libgcc bugs (see below)
   decimal_float_differential.py generate-wide --seed 1 --count 200 --out DIR
       [--binary f128,f80] [--widths 32,64]
       writes DIR/cases.txt with the conversions between _Decimal32/_Decimal64
@@ -25,20 +27,23 @@ computes the same bit patterns:
       x86_64-linux-gnu-gcc -static); cases of the x87 format give "x" on other
       targets
   decimal_float_differential.py oracle --out DIR [--expected FILE]
-      compares the results of the conversions between binary and decimal
-      formats with exact ones (rational arithmetic), and lists the cases
-      where libgcc's results differ
+      compares libgcc's results of all cases with the exact ones, and lists
+      the cases where they differ, by known libgcc bug (LIBGCC) or as
+      differences without a known cause (DIFF, exit status 1)
   decimal_float_differential.py regression --out DIR --dest TESTDIR
-      [--ops add,sub] [--max-per-group N] [--sample --seed S]
+      [--ops add,sub] [--max-per-group N] [--sample --seed S] [--libgcc-bugs]
       writes a regression test (TESTDIR/main.c, TESTDIR/test.desc) with at
       most N cases of each operation, format and type (the first ones, or,
-      with --sample, a random choice)
+      with --sample, a random choice), with the exact results; it leaves out
+      the cases where libgcc's result is not the exact one (so that a native
+      build of the test passes), unless --libgcc-bugs is given
   decimal_float_differential.py unit-table --out DIR [options of regression]
       prints such cases as C++ tables for unit tests
   decimal_float_differential.py cbmc --out DIR --cbmc PATH [--symbolic]
       [--chunk N] [--jobs J] [--preprocessed] [--cbmc-options OPTIONS]
-      writes one C file per operation and format, with the operands and
-      GCC's results, and runs CBMC on each; with --symbolic, the operands
+      writes one C file per operation and format, with the operands and the
+      exact results (including the cases where libgcc's result differs), and
+      runs CBMC on each; with --symbolic, the operands
       are chosen by a nondeterministic index, so that the solver, rather
       than constant propagation, computes the results (conversions of binary
       types wider than --max-symbolic-binary bits are left out); with
@@ -52,21 +57,31 @@ to _Float16, float, double and _Float128, and, with generate-wide, the x87
 format). Each case uses one of the five decimal rounding modes of libgcc
 (__dfp_set_round).
 
-Conversions of out-of-range values to integer types are undefined in C; the
-cases include them, with libgcc's results. libgcc's conversions to 32- and
-64-bit unsigned types give 0 for 2^31 and 2^63, and its conversion of INT_MIN
-(as int) to _Decimal32 and _Decimal64 gives a NaN or garbage; these are bugs
-(the values are in range), CBMC gives the correct values, and such cases are
-excluded. libgcc converts decimal numbers to _Float16 via float; CBMC does so,
-too, but does not model the payloads of NaNs that the conversion from float to
-_Float16 gives, so such cases are excluded as well. libgcc's conversions of x87
-unnormals and pseudo-zeros (a clear integer bit with an exponent that is
-neither zero nor all ones) assume a set integer bit and do not give their
-values; CBMC uses their values, and such cases are excluded, too.
+Exact results: Python's decimal module (IEEE 754-2008 decimal arithmetic) for
+the operations on and the conversions between decimal numbers and from
+integers, and rational arithmetic for the conversions between binary and
+decimal numbers, with libgcc's conventions where IEEE 754 and C leave a choice
+(see exact_result). Conversions of out-of-range values to integer types are
+undefined in C; the cases include them, and their exact results are libgcc's.
+Every difference between libgcc's result and the exact one is either a known
+libgcc bug (LIBGCC_BUGS: GCC PR 128624, conversions of 2^31 and 2^63 to 32- and
+64-bit unsigned types; PR 128634, double rounding of 64-bit integers converted
+to _Decimal32; (_Decimal32)INT_MIN and (_Decimal64)INT_MIN of an int, not yet
+reported; and, not yet reported, binary to _Decimal128 of exact integers above
+10^34 with truncating rounding, and _Decimal128 to binary128 with subnormal
+results in [2^-16446, 2^-16445) rounded to nearest) or a difference without a
+known cause, which the oracle command reports and the cbmc, regression and
+unit-table commands refuse. libgcc's conversions of x87 unnormals and pseudo-
+zeros (a clear integer bit with an exponent that is neither zero nor all ones)
+assume a set integer bit and do not give their values; CBMC, and the oracle,
+use their values. libgcc converts decimal numbers to _Float16 via float; CBMC
+does so, too, but does not model the payloads of NaNs that the conversion from
+float to _Float16 gives, so such cases are excluded.
 """
 
 import argparse
 import concurrent.futures
+import decimal
 import math
 import os
 import random
@@ -382,6 +397,10 @@ def generate(args):
                               for _ in range(args.count)]:
                 add('toflt', width, rm(), '%x' % a, name)
 
+    # after the other cases, which therefore do not depend on these
+    for fields in libgcc_bug_cases(random.Random('libgcc %d' % args.seed)):
+        add(*fields)
+
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, 'cases.txt'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
@@ -621,6 +640,306 @@ def oracle_to_binary(width, rm, bits, name):
     return binary_from_rational('f16', sign, n, d, 0)
 
 
+# Exact results of the operations on decimal numbers, with Python's decimal
+# module (an implementation of IEEE 754-2008 decimal arithmetic) for the
+# finite numbers, and libgcc's conventions where IEEE 754 or C leave a choice:
+# a NaN result is the first NaN operand, quieted, with its sign and its payload
+# if canonical (0 otherwise); invalid operations give the positive quiet NaN
+# with payload 0; conversions between decimal formats scale NaN payloads by the
+# power of ten of the difference in precision; conversions to integer types
+# truncate, convert to 32, 64 or 128 bits and then to the destination type,
+# and give INT_MIN of that width (signed) or 0 (unsigned) for NaNs and values
+# out of range of 32 and 64 bits, and saturate (NaNs by their sign) for 128.
+
+ROUNDING = [decimal.ROUND_HALF_EVEN, decimal.ROUND_FLOOR,
+            decimal.ROUND_CEILING, decimal.ROUND_DOWN, decimal.ROUND_HALF_UP]
+
+
+def context(width, rm):
+    """The decimal context of the format width and the rounding mode rm
+    (libgcc's numbering)."""
+    f = FORMATS[width]
+    return decimal.Context(prec=f['p'], rounding=ROUNDING[rm],
+                           Emax=f['emax'], Emin=1 - f['emax'], clamp=1,
+                           traps=[])
+
+
+def nan_payload(width, bits):
+    """The payload of a NaN, 0 if not canonical."""
+    f = FORMATS[width]
+    payload = bits & ((1 << f['payload_bits']) - 1)
+    return payload if payload < 10 ** (f['p'] - 1) else 0
+
+
+def is_nan(width, bits):
+    return (bits >> (width - 6)) & 0x1f == 0x1f
+
+
+def quiet_nan(width, bits):
+    """bits, a NaN, quieted, with its payload made canonical."""
+    return nan(width, bits >> (width - 1), 0, nan_payload(width, bits))
+
+
+def to_decimal(width, bits):
+    """The value of the encoding bits, which is not a NaN, as a Decimal."""
+    sign = bits >> (width - 1)
+    d = decode(width, bits)
+    if d is None:
+        return decimal.Decimal('-Infinity' if sign else 'Infinity')
+    return decimal.Decimal((sign, tuple(int(x) for x in str(d[1])), d[2]))
+
+
+def from_decimal(width, value):
+    """The encoding of value, a Decimal in the range of the format width; a
+    NaN (of an invalid operation) is the positive quiet NaN."""
+    if value.is_nan():
+        return nan(width, 0, 0, 0)
+    sign = 1 if value.is_signed() else 0
+    if value.is_infinite():
+        return infinity(width, sign)
+    _, digits, exponent = value.as_tuple()
+    return encode(width, sign, int(''.join(map(str, digits))), exponent)
+
+
+def exact_arith(op, width, rm, a, b):
+    """a op b, rounded in the format width by the rounding mode rm."""
+    if is_nan(width, a):
+        return quiet_nan(width, a)
+    if is_nan(width, b):
+        return quiet_nan(width, b)
+    ctx = context(width, rm)
+    x, y = to_decimal(width, a), to_decimal(width, b)
+    r = {'add': ctx.add, 'sub': ctx.subtract, 'mul': ctx.multiply,
+         'div': ctx.divide}[op](x, y)
+    return from_decimal(width, r)
+
+
+def exact_relation(op, width, a, b):
+    """a op b (0 or 1); NaNs are unordered."""
+    if is_nan(width, a) or is_nan(width, b):
+        return 1 if op == 'ne' else 0
+    c = to_decimal(width, a).compare(to_decimal(width, b))
+    return int({'eq': c == 0, 'ne': c != 0, 'lt': c < 0, 'le': c <= 0,
+                'gt': c > 0, 'ge': c >= 0}[op])
+
+
+def exact_conversion(width, rm, a, dest):
+    """a, of format width, converted to the decimal format dest."""
+    p, p_dest = FORMATS[width]['p'], FORMATS[dest]['p']
+    if is_nan(width, a):
+        payload = nan_payload(width, a)
+        payload = payload * 10 ** (p_dest - p) if p_dest >= p else \
+            payload // 10 ** (p - p_dest)
+        return nan(dest, a >> (width - 1), 0, payload)
+    return from_decimal(dest, context(dest, rm).create_decimal(
+        to_decimal(width, a)))
+
+
+def exact_to_integer(width, a, name):
+    """a converted to the integer type name, as an unsigned number of the
+    width of the type."""
+    bits, signed, _ = INT_TYPES[name]
+    sign = a >> (width - 1)
+    if name == 'bool':
+        return 0 if not is_nan(width, a) and decode(width, a) is not None \
+            and decode(width, a)[1] == 0 else 1
+    libgcc_bits = 32 if bits <= 32 else 64 if bits <= 64 else 128
+    low = -(1 << (libgcc_bits - 1)) if signed else 0
+    high = (1 << (libgcc_bits - (1 if signed else 0))) - 1
+    d = None if is_nan(width, a) else decode(width, a)
+    value = None
+    if d is not None:
+        _, c, q = d
+        magnitude = c * 10 ** q if q >= 0 else c // 10 ** -q
+        value = -magnitude if sign else magnitude
+    if value is None or not low <= value <= high:
+        if libgcc_bits == 128:
+            value = low if sign else high
+        else:
+            value = low
+    return value % (1 << bits)
+
+
+def exact_from_integer(width, rm, a, name):
+    """a, the bits of a value of the integer type name, converted to the
+    format width."""
+    bits, signed, _ = INT_TYPES[name]
+    value = a % (1 << bits)
+    if name == 'bool':
+        value = int(value != 0)
+    elif signed and value >> (bits - 1):
+        value -= 1 << bits
+    return from_decimal(width, context(width, rm).create_decimal(value))
+
+
+def exact_result(op, width, rm, a, arg):
+    """The correct result of a case (see generate), or None if it is not
+    modelled (the payloads of NaNs converted to _Float16)."""
+    if op in ARITH:
+        return exact_arith(op, width, rm, a, int(arg, 16))
+    if op in REL:
+        return exact_relation(op, width, a, int(arg, 16))
+    if op == 'conv':
+        return exact_conversion(width, rm, a, int(arg))
+    if op == 'toint':
+        return exact_to_integer(width, a, arg)
+    if op == 'fromint':
+        return exact_from_integer(width, rm, a, arg)
+    if op == 'fromflt':
+        return oracle_from_binary(width, rm, a, arg)
+    if op == 'toflt':
+        if arg == 'f16' and is_nan(width, a):
+            return None
+        return oracle_to_binary(width, rm, a, arg)
+    raise ValueError(op)
+
+
+# Known causes of differences between libgcc's results and the exact ones. The
+# draft reports of the bugs that are not yet reported are in
+# doc/perf-analysis/upstream-reports/ (gcc-libbid-int-min-to-decimal.md,
+# gcc-libbid-binary128-to-decimal128-directed-rounding.md and
+# gcc-libbid-decimal128-to-binary128-subnormal-rounding.md) on the branch
+# perf-analysis/docs of the repository this script was developed in.
+LIBGCC_BUGS = {
+    'pr128624': 'GCC PR 128624: 2^31 and 2^63 converted to 0 for 32- and '
+                '64-bit unsigned types',
+    'pr128634': 'GCC PR 128634: 64-bit integers rounded twice when converted '
+                'to _Decimal32 (via _Decimal64)',
+    'int-min': 'libgcc bug (not yet reported): (_Decimal32)INT_MIN and '
+               '(_Decimal64)INT_MIN of an int are NaNs (signed overflow in '
+               'bid64_from_int32)',
+    'd128-exact-integer': 'libgcc bug (not yet reported): float, double, '
+                          'x87 or binary128 to _Decimal128, an exact integer '
+                          'above 10^34 rounded toward zero (directed '
+                          'rounding) is one ulp too small in magnitude',
+    'd128-subnormal': 'libgcc bug (not yet reported): _Decimal128 to '
+                      'binary128, a subnormal result in [2^-16446, '
+                      '2^-16445) rounded to nearest is the wrong '
+                      'neighbour',
+    'x87-noncanonical': 'not a rounding bug: libgcc assumes that x87 '
+                        'unnormals and pseudo-zeros (which x87 hardware '
+                        'rejects as operands) have a set integer bit; the '
+                        'exact result is that of their value',
+}
+
+
+def libgcc_bug_cases(rng):
+    """Cases (lists of the fields of a line of cases.txt) for the known libgcc
+    bugs of LIBGCC_BUGS that the random cases rarely meet, in all rounding
+    modes; libgcc gets some of them wrong."""
+    cases = []
+    # 64-bit integers just below and above a _Decimal32 tie, which _Decimal64
+    # rounds to the tie (PR 128634): c * 10^k + 5 * 10^(k - 1) +- j with c of
+    # 7 digits, of 19 and 20 digits
+    for name, k in (('i64', 12), ('u64', 12), ('u64', 13)):
+        high = (1 << 63 if name == 'i64' else 1 << 64) - 1
+        for _ in range(4):
+            c = rng.randrange(10 ** 6, min(10 ** 7, (high - 10 ** k) //
+                                           10 ** k))
+            # the digits that the rounding to _Decimal64 removes
+            j = rng.randrange(1, 10 ** (k - 9) // 2)
+            for v in (c * 10 ** k + 5 * 10 ** (k - 1) - j,
+                      c * 10 ** k + 5 * 10 ** (k - 1) + j):
+                if name == 'i64' and rng.randrange(2):
+                    v = (1 << 64) - v
+                for rm in range(5):
+                    cases.append(['fromint', 32, rm, '%x' % v, name])
+    # the examples of float and double of the description of the bug of
+    # exact integers above 10^34
+    for name, n in (('f32', 0x10dec << 103), ('f64', 0x1115ff51f5fb << 92)):
+        a = binary_from_rational(name, rng.randrange(2), n, 1, 0)
+        for rm in range(5):
+            cases.append(['fromflt', 128, rm, '%x' % a, name])
+    # binary128 integers above 10^34 that are exact 34-digit decimals, n =
+    # k * 2^s * 10^j with k * 5^j < 2^113 and k * 2^s < 10^34, of 114 to 127
+    # bits (libgcc fails for about a third of them, those of 117, 120, 123
+    # or 127 bits), and the example of the description of the bug
+    integers = [0x10763048d9f80d935e1aa77e1d95f << 7]
+    while len(integers) < 13:
+        bits, j, s = rng.randint(114, 127), rng.randint(1, 4), rng.randint(
+            0, 14)
+        unit = 2 ** s * 10 ** j
+        low = max(-(-(1 << (bits - 1)) // unit), -(-10 ** 34 // unit))
+        high = min(((1 << bits) - 1) // unit, ((1 << 113) - 1) // 5 ** j,
+                   (10 ** 34 - 1) // 2 ** s)
+        if low <= high:
+            integers.append(rng.randint(low, high) * unit)
+    for n in integers:
+        a = binary_from_rational('f128', rng.randrange(2), n, 1, 0)
+        for rm in range(5):
+            cases.append(['fromflt', 128, rm, '%x' % a, 'f128'])
+    # the examples of the description of the bug of subnormal results (one
+    # rounded down, one up), and the 34-digit decimal numbers around random
+    # subnormal binary128 numbers
+    for c in (2535293258477612123583382583422255,
+              2054114851702009675624553072449140):
+        for rm in range(5):
+            cases.append(['toflt', 128, rm, '%x' % encode(128, 0, c, -4984),
+                          'f128'])
+    for _ in range(6):
+        bits = rng.randint(1, 112)
+        m = rng.randrange(1 << (bits - 1), 1 << bits)
+        m &= ~((1 << rng.randrange(bits)) - 1)
+        d = 1 << 16494
+        q = floor_log(m, d, 10) - 33
+        c = m * 10 ** -q // d
+        sign = rng.randrange(2)
+        for k in (c - 1, c, c + 1, c + 2):
+            if not 0 < k < 10 ** 34:
+                continue
+            a = encode(128, sign, k, q)
+            for rm in range(5):
+                cases.append(['toflt', 128, rm, '%x' % a, 'f128'])
+    return cases
+
+
+def libgcc_bug(op, width, rm, a, arg, got, expected):
+    """The key in LIBGCC_BUGS of the known cause of libgcc's result got where
+    the exact result is expected, or None if the difference is not known."""
+    if op == 'toint' and arg in ('u32', 'u64'):
+        d = None if is_nan(width, a) else decode(width, a)
+        bits = 32 if arg == 'u32' else 64
+        if d is not None and not d[0] and got == 0:
+            _, c, q = d
+            value = c * 10 ** q if q >= 0 else c // 10 ** -q
+            if value == 1 << (bits - 1):
+                return 'pr128624'
+    if op == 'fromint':
+        bits, signed, _ = INT_TYPES[arg]
+        value = a % (1 << bits)
+        if arg == 'i32' and value == 1 << 31 and width in (32, 64):
+            return 'int-min'
+        if arg in ('i64', 'u64') and width == 32:
+            if signed and value >> 63:
+                value -= 1 << 64
+            twice = context(32, rm).create_decimal(
+                context(64, rm).create_decimal(value))
+            if got == from_decimal(32, twice):
+                return 'pr128634'
+    if op == 'fromflt' and arg == X87 and x87_noncanonical(a):
+        return 'x87-noncanonical'
+    if op == 'fromflt' and width == 128:
+        v = binary_unpack(arg, a)
+        if v[0] == 'finite':
+            n, d = scaled(v[2], 1, v[3], 2)
+            exact = to_decimal(128, expected)
+            toward_zero = rm == 3 or rm == 1 + v[1]
+            if d == 1 and n >= 10 ** 34 and exact == n * (-1) ** v[1] and \
+                    toward_zero and not is_nan(128, got) and \
+                    to_decimal(128, got) == context(128, 3).next_toward(
+                        exact, 0):
+                return 'd128-exact-integer'
+    if op == 'toflt' and width == 128 and arg == 'f128' and rm in (0, 4):
+        # the subnormal numbers m * 2^-16494 with a significand m of 49 bits
+        ordinals = sorted((binary_ordinal(arg, got),
+                           binary_ordinal(arg, expected)))
+        if got >> 127 == expected >> 127 and \
+                ordinals[1] - ordinals[0] == 1 and \
+                1 << 48 <= ordinals[0] < 1 << 49:
+            return 'd128-subnormal'
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Cases of the conversions between wide binary formats (binary128, x87
 # extended) and _Decimal32/_Decimal64 (generate-wide).
@@ -841,44 +1160,59 @@ def generate_wide(args):
     print('%d cases' % len(lines))
 
 
-def oracle_check(args):
-    """Compares libgcc's results of the conversions between binary and
-    decimal formats with the exact oracle, and lists the differences."""
-    counts = {}
-    differences = []
+def read_cases(args):
+    """The cases of args.out/cases.txt with libgcc's results (args.expected)
+    and the exact ones: tuples (op, width, rm, a, arg, libgcc, exact, bug),
+    where libgcc is None if there is no native result (x87 cases on other
+    hosts), exact is None if the oracle does not model the case, and bug is
+    None if the two agree, the key in LIBGCC_BUGS of the known cause of the
+    difference, or 'unknown'."""
     with open(os.path.join(args.out, 'cases.txt')) as f1, \
             open(os.path.join(args.out, args.expected)) as f2:
         for line, result in zip(f1, f2):
             op, width, rm, a, arg = line.split()
-            if op not in ('fromflt', 'toflt') or result.strip() == 'x':
-                continue
             width, rm, a = int(width), int(rm), int(a, 16)
-            if op == 'fromflt':
-                expected = oracle_from_binary(width, rm, a, arg)
-            else:
-                if arg == 'f16' and (a >> (width - 6)) & 0x1f == 0x1f:
-                    # the payloads of NaNs converted from float to _Float16
-                    # are not modelled
-                    continue
-                expected = oracle_to_binary(width, rm, a, arg)
-            key = (op, width, arg)
-            counts.setdefault(key, [0, 0])
-            counts[key][0] += 1
-            if expected != int(result, 16):
-                counts[key][1] += 1
-                note = ''
-                if op == 'fromflt' and arg == X87 and x87_noncanonical(a):
-                    note = 'x87 unnormal or pseudo-zero'
-                differences.append((op, width, rm, a, arg, int(result, 16),
-                                    expected, note))
-    for (op, width, arg), (n, bad) in sorted(counts.items()):
-        print('%s %d %s: %d cases, %d differ from the exact result' %
-              (op, width, arg, n, bad))
-    for op, width, rm, a, arg, got, expected, note in differences:
-        print('DIFF %s %d rm=%d %x %s: libgcc %x, exact %x%s' %
-              (op, width, rm, a, arg, got, expected,
-               ' (%s)' % note if note else ''))
-    return 1 if differences else 0
+            libgcc = None if result.strip() == 'x' else int(result, 16)
+            exact = exact_result(op, width, rm, a, arg)
+            bug = None
+            if libgcc is not None and exact is not None and libgcc != exact:
+                bug = libgcc_bug(op, width, rm, a, arg, libgcc, exact) or \
+                    'unknown'
+            yield op, width, rm, a, arg, libgcc, exact, bug
+
+
+def oracle_check(args):
+    """Compares libgcc's results with the exact ones, and lists the
+    differences, by known cause; the exit status is 1 if a difference has no
+    known cause."""
+    counts = {}
+    differences = []
+    for op, width, rm, a, arg, libgcc, exact, bug in read_cases(args):
+        if libgcc is None or exact is None:
+            continue
+        key = (op, width, arg if op not in ARITH + REL else '')
+        counts.setdefault(key, {})
+        counts[key][bug] = counts[key].get(bug, 0) + 1
+        if bug:
+            differences.append((bug, op, width, rm, a, arg, libgcc, exact))
+    for (op, width, arg), n in sorted(counts.items()):
+        print('%s %d%s: %d cases, %d differ from the exact result%s' %
+              (op, width, ' ' + arg if arg else '', sum(n.values()),
+               sum(k for bug, k in n.items() if bug),
+               ''.join(', %d %s' % (k, bug) for bug, k in sorted(
+                   n.items(), key=lambda x: str(x[0])) if bug)))
+    for bug, op, width, rm, a, arg, libgcc, exact in sorted(
+            differences, key=lambda d: d[0] != 'unknown'):
+        print('%s %s %d rm=%d %x %s: libgcc %x, exact %x' %
+              ('DIFF' if bug == 'unknown' else 'LIBGCC ' + bug, op, width, rm,
+               a, arg, libgcc, exact))
+    total = {}
+    for bug, *_ in differences:
+        total[bug] = total.get(bug, 0) + 1
+    for bug, n in sorted(total.items()):
+        print('%d: %s' % (n, LIBGCC_BUGS.get(
+            bug, 'differences without a known cause (DIFF)')))
+    return 1 if 'unknown' in total else 0
 
 
 NATIVE = r'''
@@ -1066,30 +1400,6 @@ def c_literal(value, width):
                                                  value & ((1 << 64) - 1))
 
 
-def skip_case(op, width, a, arg):
-    """libgcc bugs and CBMC limitations, see the module documentation."""
-    if op == 'fromflt' and arg == X87:
-        # libgcc's results for these encodings are not their values
-        return x87_noncanonical(a)
-    if op == 'toflt' and arg == 'f16':
-        # CBMC does not model the payloads of binary NaNs that a conversion
-        # from float to _Float16 gives
-        return (a >> (width - 6)) & 0x1f == 0x1f
-    if op == 'fromint':
-        # INT_MIN gives a NaN (_Decimal32) or garbage (_Decimal64)
-        return arg == 'i32' and a == 1 << 31 and width != 128
-    if op != 'toint' or arg not in ('u32', 'u64'):
-        return False
-    d = decode(width, a)
-    if d is None or d[0]:
-        return False
-    _, c, q = d
-    bits = 32 if arg == 'u32' else 64
-    # the truncated value
-    value = c * 10 ** q if q >= 0 else c // 10 ** (-q)
-    return value == 1 << (bits - 1)
-
-
 HEADER = r"""// Generated by scripts/decimal_float_differential.py; the expected results
 // are GCC's (libgcc's).
 #include <assert.h>
@@ -1166,12 +1476,8 @@ def expression(op, width, arg):
     raise ValueError(op)
 
 
-def selected(args, op, width, arg, result):
-    """Whether a case is selected by --ops, --widths and --binary, and has a
-    native result."""
-    if result.strip() == 'x':
-        # no native result (x87 cases on other hosts)
-        return False
+def selected(args, op, width, arg):
+    """Whether a case is selected by --ops, --widths and --binary."""
     if args.ops and op not in args.ops.split(','):
         return False
     if args.widths and str(width) not in args.widths.split(','):
@@ -1180,30 +1486,69 @@ def selected(args, op, width, arg, result):
                 arg not in args.binary.split(','))
 
 
-def header(arg):
-    return HEADER + (HEADER_X87 if arg == X87 else '')
+def header(arg, libgcc_bugs=False):
+    """The beginning of a C file of cases; with libgcc_bugs, some of their
+    expected results are not libgcc's."""
+    text = HEADER
+    if libgcc_bugs:
+        text = text.replace(
+            "// are GCC's (libgcc's).\n",
+            "// are the exact ones, which are GCC's (libgcc's) except for "
+            "known libgcc bugs.\n")
+    return text + (HEADER_X87 if arg == X87 else '')
+
+
+def compared_cases(args, libgcc_bugs=True):
+    """The cases selected by --ops, --widths and --binary that have a native
+    and an exact result, in their order: tuples (key, (rm, a, b, exact
+    result), bug) with key (op, width, arg or ''), and bug as in read_cases;
+    without the cases whose libgcc result differs from the exact one, and
+    the conversions of x87 unnormals and pseudo-zeros, unless libgcc_bugs
+    holds. Exits if libgcc's result and the exact one of a case
+    differ without a known cause, for which the oracle command gives
+    details."""
+    cases = []
+    unknown = 0
+    for op, width, rm, a, arg, libgcc, exact, bug in read_cases(args):
+        # no native result (x87 cases on other hosts), or not modelled (the
+        # payloads of NaNs converted from float to _Float16)
+        if libgcc is None or exact is None or \
+                not selected(args, op, width, arg):
+            continue
+        if bug == 'unknown':
+            unknown += 1
+            print('libgcc and the exact result differ without a known cause: '
+                  '%s %d %d %x %s: libgcc %x, exact %x' %
+                  (op, width, rm, a, arg, libgcc, exact), file=sys.stderr)
+            continue
+        # libgcc's results for x87 unnormals and pseudo-zeros are mostly not
+        # their values, even where they happen to be
+        if not libgcc_bugs and (bug or op == 'fromflt' and arg == X87 and
+                                x87_noncanonical(a)):
+            continue
+        key = (op, width, arg if op not in ARITH + REL else '')
+        b = int(arg, 16) if op in ARITH + REL else 0
+        cases.append((key, (rm, a, b, exact), bug))
+    if unknown:
+        sys.exit('%d cases where libgcc and the exact result differ without '
+                 'a known cause (see the oracle command)' % unknown)
+    return cases
 
 
 def write_cbmc_files(args):
+    """Writes the C files of the cases, with their exact results, and returns
+    their paths and numbers of cases, and the numbers of cases with known
+    libgcc bugs (by key of LIBGCC_BUGS)."""
     cases = {}
-    with open(os.path.join(args.out, 'cases.txt')) as f1, \
-            open(os.path.join(args.out, args.expected)) as f2:
-        for line, result in zip(f1, f2):
-            op, width, rm, a, arg = line.split()
-            width = int(width)
-            if not selected(args, op, width, arg, result):
-                continue
-            a = int(a, 16)
-            if skip_case(op, width, a, arg):
-                continue
-            if args.symbolic and op in ('fromflt', 'toflt') and \
-                    binary_format(arg)[0] > args.max_symbolic_binary:
-                continue
-            key = (op, width, arg if op in ('conv', 'toint', 'fromint',
-                                            'fromflt', 'toflt') else '')
-            b = int(arg, 16) if op in ARITH + REL else 0
-            cases.setdefault(key, []).append(
-                (int(rm), a, b, int(result, 16)))
+    bugs = {}
+    for key, entry, bug in compared_cases(args):
+        op, _, arg = key
+        if args.symbolic and op in ('fromflt', 'toflt') and \
+                binary_format(arg)[0] > args.max_symbolic_binary:
+            continue
+        cases.setdefault(key, []).append(entry)
+        if bug:
+            bugs[bug] = bugs.get(bug, 0) + 1
 
     files = []
     chunks = []
@@ -1217,7 +1562,7 @@ def write_cbmc_files(args):
         path = os.path.join(args.out, name)
         expr = expression(op, width, arg)
         with open(path, 'w') as f:
-            text = header(arg)
+            text = header(arg, True)
             if args.preprocessed:
                 # without system headers and CBMC's library, which cbmc
                 # --arch cannot preprocess on a host of another architecture
@@ -1261,28 +1606,18 @@ def write_cbmc_files(args):
                            check=True)
             path = path[:-1] + 'i'
         files.append((path, len(entries)))
-    return files
+    return files, bugs
 
 
 def regression_cases(args):
-    """Up to args.max_per_group cases per operation, format and type."""
+    """Up to args.max_per_group cases per operation, format and type, with
+    their exact results; with --libgcc-bugs, also those where libgcc's result
+    is not the exact one (so that a native build of the test fails)."""
     cases = {}
-    with open(os.path.join(args.out, 'cases.txt')) as f1, \
-            open(os.path.join(args.out, args.expected)) as f2:
-        for line, result in zip(f1, f2):
-            op, width, rm, a, arg = line.split()
-            width = int(width)
-            if not selected(args, op, width, arg, result):
-                continue
-            a = int(a, 16)
-            if skip_case(op, width, a, arg):
-                continue
-            key = (op, width, arg if op in ('conv', 'toint', 'fromint',
-                                            'fromflt', 'toflt') else '')
-            b = int(arg, 16) if op in ARITH + REL else 0
-            entries = cases.setdefault(key, [])
-            if args.sample or len(entries) < args.max_per_group:
-                entries.append((int(rm), a, b, int(result, 16)))
+    for key, entry, bug in compared_cases(args, args.libgcc_bugs):
+        entries = cases.setdefault(key, [])
+        if args.sample or len(entries) < args.max_per_group:
+            entries.append(entry)
     if args.sample:
         # a random choice of the cases of each group, in their order
         rng = random.Random(args.seed)
@@ -1302,12 +1637,13 @@ def write_unit_table(args):
     with open(os.path.join(args.out, 'generate.txt')) as g:
         generate_args = g.read().strip()
     for command in (generate_args,
-                    'unit-table --ops %s --max-per-group %d%s%s%s' %
+                    'unit-table --ops %s --max-per-group %d%s%s%s%s' %
                     (args.ops, args.max_per_group,
                      ' --widths ' + args.widths if args.widths else '',
                      ' --binary ' + args.binary if args.binary else '',
                      ' --sample --seed %d' % args.seed
-                     if args.sample else '')):
+                     if args.sample else '',
+                     ' --libgcc-bugs' if args.libgcc_bugs else '')):
         # at most 80 columns
         for line in textwrap.wrap('decimal_float_differential.py ' + command,
                                   77, subsequent_indent='  '):
@@ -1332,13 +1668,15 @@ def write_regression_test(args):
             generate_args = g.read().strip()
         f.write('// decimal_float_differential.py %s\n' % generate_args)
         f.write('// decimal_float_differential.py regression --ops %s '
-                '--max-per-group %d%s%s%s%s\n' %
+                '--max-per-group %d%s%s%s%s%s\n' %
                 (args.ops, args.max_per_group,
                  ' --widths ' + args.widths if args.widths else '',
                  ' --binary ' + args.binary if args.binary else '',
                  ' --sample --seed %d' % args.seed if args.sample else '',
-                 ' --symbolic' if args.symbolic else ''))
-        f.write(header(X87 if any(key[2] == X87 for key in cases) else ''))
+                 ' --symbolic' if args.symbolic else '',
+                 ' --libgcc-bugs' if args.libgcc_bugs else ''))
+        f.write(header(X87 if any(key[2] == X87 for key in cases) else '',
+                       args.libgcc_bugs))
         if args.symbolic:
             # each group's operands are chosen by a nondeterministic index
             f.write('unsigned nondet_unsigned(void);\n')
@@ -1399,7 +1737,7 @@ def write_regression_test(args):
 
 
 def run_cbmc(args):
-    files = write_cbmc_files(args)
+    files, bugs = write_cbmc_files(args)
     total = 0
     failed_files = 0
 
@@ -1437,6 +1775,9 @@ def run_cbmc(args):
         sys.stdout.flush()
     print('%d cases in %d files, %d files with failures' %
           (total, len(files), failed_files))
+    for bug, n in sorted(bugs.items()):
+        print('of which %d with the exact result, not libgcc\'s: %s' %
+              (n, LIBGCC_BUGS[bug]))
     return 1 if failed_files else 0
 
 
@@ -1475,6 +1816,9 @@ def main():
     parser.add_argument('--sample', action='store_true',
                         help='choose the cases of each group of the '
                         'regression test at random (with --seed)')
+    parser.add_argument('--libgcc-bugs', action='store_true',
+                        help='regression, unit-table: include the cases of '
+                        'known libgcc bugs (with the exact results)')
     parser.add_argument('--chunk', type=int, default=0,
                         help='at most this many cases per CBMC file')
     parser.add_argument('--preprocessed', action='store_true',
