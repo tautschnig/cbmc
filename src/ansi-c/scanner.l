@@ -42,6 +42,9 @@ static int isatty(int) { return 0; }
 
 #define PARSER (*ansi_c_parser)
 #define YYSTYPE unsigned
+// The parser calls yyansi_clex, which is defined after the rules and calls
+// the scanner generated from the rules.
+#define YY_DECL int ansi_c_scan_token()
 #undef  ECHO
 #define ECHO
 
@@ -89,6 +92,8 @@ void ansi_c_scanner_init(ansi_c_parsert &_ansi_c_parser)
   while(end_of_inserted_text())
   {
   }
+  ansi_c_parser->enum_tag_seen = false;
+  ansi_c_parser->lookahead_token.reset();
   YY_FLUSH_BUFFER;
   BEGIN(0);
 }
@@ -1878,3 +1883,85 @@ enable_or_disable ("enable"|"disable")
                   if(!end_of_inserted_text())
                     yyterminate(); /* done! */
                 }
+
+%%
+
+/// Determine whether \p token can begin an `enum_underlying_type` in the
+/// grammar, i.e., is a basic type name or a typedef name. This needs to be
+/// kept in sync with the `basic_type_name` rule in parser.y.
+static bool begins_enum_underlying_type(int token)
+{
+  switch(token)
+  {
+  case TOK_BITINT:
+  case TOK_BOOL:
+  case TOK_CHAR:
+  case TOK_COMPLEX:
+  case TOK_CPROVER_BITVECTOR:
+  case TOK_CPROVER_BOOL:
+  case TOK_CPROVER_FIXEDBV:
+  case TOK_CPROVER_FLOATBV:
+  case TOK_DOUBLE:
+  case TOK_FLOAT:
+  case TOK_GCC_DECIMAL128:
+  case TOK_GCC_DECIMAL32:
+  case TOK_GCC_DECIMAL64:
+  case TOK_GCC_FLOAT128:
+  case TOK_GCC_FLOAT128X:
+  case TOK_GCC_FLOAT16:
+  case TOK_GCC_FLOAT32:
+  case TOK_GCC_FLOAT32X:
+  case TOK_GCC_FLOAT64:
+  case TOK_GCC_FLOAT64X:
+  case TOK_GCC_FLOAT80:
+  case TOK_GCC_INT128:
+  case TOK_INT:
+  case TOK_INT16:
+  case TOK_INT32:
+  case TOK_INT64:
+  case TOK_INT8:
+  case TOK_LONG:
+  case TOK_SHORT:
+  case TOK_SIGNED:
+  case TOK_UNSIGNED:
+  case TOK_VOID:
+  case TOK_TYPEDEFNAME:
+    return true;
+  default:
+    return false;
+  }
+}
+
+/// Return the next token to the parser. This is the next token from the
+/// scanner, except that after the tag of an enum specifier (see
+/// ansi_c_parsert::enum_tag_seen) we read one more token ahead to decide what
+/// a ':' is.
+int yyansi_clex()
+{
+  if(PARSER.lookahead_token.has_value())
+  {
+    const auto [token, value] = *PARSER.lookahead_token;
+    PARSER.lookahead_token.reset();
+    yyansi_clval = value;
+    return token;
+  }
+
+  const bool enum_tag_seen = PARSER.enum_tag_seen;
+  PARSER.enum_tag_seen = false;
+
+  const int token = ansi_c_scan_token();
+
+  if(!enum_tag_seen || token != ':')
+    return token;
+
+  // In `enum identifier :`, the colon begins an enum type specifier (C23
+  // 6.7.2.2) if the next token begins a type name, as GCC and Clang decide.
+  // Otherwise, as in `enum e : 3;` (a bit-field) or `_Generic(x, enum e: 1)`,
+  // the enum specifier ends before the colon.
+  const unsigned colon_value = yyansi_clval;
+  const int next_token = ansi_c_scan_token();
+  PARSER.lookahead_token = {next_token, yyansi_clval};
+  yyansi_clval = colon_value;
+
+  return begins_enum_underlying_type(next_token) ? TOK_ENUM_TYPE_COLON : ':';
+}
