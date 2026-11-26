@@ -1,0 +1,14 @@
+CORE
+main.c
+other.c
+^EXIT=0$
+^SIGNAL=0$
+^\[main.assertion.1\] line 6 real part: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Linking renames the typedef number of other.c, as it differs from that of
+main.c; its name is then no longer its base name, which a type symbol may only
+have if its type records the typedef name. remove_complex must keep it when it
+replaces the complex type.

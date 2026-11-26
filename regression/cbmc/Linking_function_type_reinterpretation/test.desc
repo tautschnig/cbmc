@@ -1,0 +1,21 @@
+CORE no-new-smt
+c11_test.c
+inline.c math.c --validate-goto-model
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+: parameter or return types of the same size differ between definitions, at least one of them inline; using the old definition of 'gsl_complex_rect'$
+^\[main.assertion.1\] line 10 assertion GSL_REAL\(z\) == 3.0 && GSL_IMAG\(z\) == 4.0: SUCCESS$
+^\[main.assertion.2\] line 11 assertion gsl_complex_abs2\(z\) == 25.0: SUCCESS$
+^\[main.assertion.3\] line 13 assertion GSL_REAL\(c\) == 3.0 && GSL_IMAG\(c\) == -4.0: SUCCESS$
+^\[main.assertion.4\] line 14 assertion GSL_IMAG\(c\) == 4.0: FAILURE$
+^\*\* 1 of \d+ failed
+--
+^warning: ignoring
+conflicting function declarations
+--
+gsl's test_c11 uses double _Complex where the library uses a struct of two
+doubles. Files are linked in alphabetical order: the inline definition of
+gsl_complex_rect in c11_test.c first, then the external definition (inline.c)
+and another inline definition (math.c), both returning the struct. The calls
+pass arguments and results through a reinterpretation of their bytes.

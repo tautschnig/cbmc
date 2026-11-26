@@ -1,0 +1,15 @@
+CORE no-new-smt
+main.c
+--validate-goto-model
+^EXIT=10$
+^SIGNAL=0$
+^\[main.assertion.1\] line 14 assertion __real__ w == 1.0: SUCCESS$
+^\[main.assertion.2\] line 15 assertion __imag__ w == 2.0: SUCCESS$
+^\[main.assertion.3\] line 16 assertion __imag__ w == 1.0: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+remove_complex replaces complex types by structs; it must do so in the return
+and parameter types of functions as well, as goto-symex takes the type of the
+return value from the function's type.
