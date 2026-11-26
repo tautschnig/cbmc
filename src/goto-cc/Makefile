@@ -17,6 +17,7 @@ SRC = armcc_cmdline.cpp \
       hybrid_binary.cpp \
       ld_cmdline.cpp \
       ld_mode.cpp \
+      linker_script_inputs.cpp \
       linker_script_merge.cpp \
       ms_cl_cmdline.cpp \
       ms_cl_mode.cpp \

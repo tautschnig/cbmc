@@ -166,6 +166,17 @@ goto-ld, which match the native linker) links all their members, so
 that `goto-cc -o libfoo.gb libfoo.a` produces the goto program of the
 whole library.
 
+As with the GNU linker, an input file or a library found via `-l` that is
+a linker script rather than an object file or archive (for example,
+glibc's `libc.so` and `libm.a`) stands for the files that the script's
+`INPUT` and `GROUP` commands name; goto-cc links the goto programs of
+those. A relative file name in such a script is searched for in the
+directory of the script, then in the current directory, then in the
+library search path (`-L`). The archives named in a `GROUP` command are
+searched repeatedly, as those between `--start-group` and `--end-group`
+are. A `lib<name>.so` that is a linker script takes precedence over
+`lib<name>.a` in the same directory, as a shared library does.
+
 ### Shared Libraries
 
 When goto-cc links an executable or a shared library against a shared

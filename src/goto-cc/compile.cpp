@@ -40,6 +40,8 @@ Date: June 2006
 #include <linking/linking.h>
 #include <linking/static_lifetime_init.h>
 
+#include "linker_script_inputs.h"
+
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -122,7 +124,8 @@ enum class file_typet
   THIN_ARCHIVE,
   GOTO_BINARY,
   GOTO_SHARED_LIBRARY,
-  ELF_OBJECT
+  ELF_OBJECT,
+  LINKER_SCRIPT
 };
 
 /// Determine whether the goto binary \p file_name is a shared library: an ELF
@@ -156,6 +159,15 @@ static bool is_shared_library(const std::string &file_name)
            std::string::npos;
 }
 
+/// Determine whether \p file_name is a GNU ld linker script that names input
+/// files, as glibc's `libc.so` and `libm.a` do. The GNU linker reads any input
+/// file whose format it does not recognise as a linker script.
+static bool is_linker_script(const std::string &file_name)
+{
+  std::ifstream in(file_name, std::ios::binary);
+  return in && parse_linker_script_inputs(in).has_value();
+}
+
 static file_typet detect_file_type(
   const std::string &file_name,
   message_handlert &message_handler)
@@ -183,7 +195,8 @@ static file_typet detect_file_type(
   if((ext == "a" || ext == "o") && strncmp(hdr, "!<thin>", 8) == 0)
     return file_typet::THIN_ARCHIVE;
 
-  if(ext == "a")
+  // a file named lib<name>.a may also be a linker script
+  if(ext == "a" && strncmp(hdr, "!<arch>", 8) == 0)
     return file_typet::NORMAL_ARCHIVE;
 
   if(is_goto_binary(file_name, message_handler))
@@ -194,6 +207,9 @@ static file_typet detect_file_type(
 
   if(hdr[0] == 0x7f && memcmp(hdr + 1, "ELF", 3) == 0)
     return file_typet::ELF_OBJECT;
+
+  if(is_linker_script(file_name))
+    return file_typet::LINKER_SCRIPT;
 
   return file_typet::UNKNOWN;
 }
@@ -241,10 +257,41 @@ bool compilet::add_input_file(const std::string &file_name)
     link_inputs.push_back(
       link_inputt{file_name, 0, current_group, false, true});
     return false;
+
+  case file_typet::LINKER_SCRIPT:
+    return add_files_from_linker_script(file_name);
   }
 
   UNREACHABLE;
 }
+
+namespace
+{
+/// Changes the current directory, and restores the previous one when it goes
+/// out of scope.
+class current_directory_changet
+{
+public:
+  explicit current_directory_changet(const std::string &directory)
+    : previous(std::filesystem::current_path())
+  {
+    std::filesystem::current_path(directory);
+  }
+
+  ~current_directory_changet()
+  {
+    std::error_code ignored;
+    std::filesystem::current_path(previous, ignored);
+  }
+
+  current_directory_changet(const current_directory_changet &) = delete;
+  current_directory_changet &
+  operator=(const current_directory_changet &) = delete;
+
+private:
+  std::filesystem::path previous;
+};
+} // namespace
 
 /// extracts goto binaries from AR archive and add them as input files.
 /// \return false on success, true on error.
@@ -254,12 +301,16 @@ bool compilet::add_files_from_archive(
 {
   std::string tstr = working_directory;
 
+  // extract into a temporary directory; relative file names given later
+  // refer to the working directory, which must be restored on all paths
+  std::optional<current_directory_changet> in_temporary_directory;
+
   if(!thin_archive)
   {
     tstr = get_temporary_directory("goto-cc.XXXXXX");
 
     tmp_dirs.push_back(tstr);
-    std::filesystem::current_path(tmp_dirs.back());
+    in_temporary_directory.emplace(tmp_dirs.back());
 
     // unpack now
     int ret = run(
@@ -314,10 +365,124 @@ bool compilet::add_files_from_archive(
                   << messaget::eom;
   }
 
-  if(!thin_archive)
-    std::filesystem::current_path(working_directory);
-
   return false;
+}
+
+/// Adds the input files that the linker script \p file_name names in its
+/// `INPUT` and `GROUP` commands, which GNU ld links as though they were
+/// named on the command line. As with GNU ld, a relative file name is
+/// searched for in the directory of the linker script, then in the current
+/// directory, then in the library search paths; `-l<name>` is searched for
+/// as the `-l` option is. A sysroot prefix (`=` or `$SYSROOT`) is ignored.
+/// \return false on success, true on error.
+bool compilet::add_files_from_linker_script(const std::string &file_name)
+{
+  std::error_code error_code;
+  std::string canonical_name =
+    std::filesystem::weakly_canonical(file_name, error_code).string();
+  if(error_code)
+    canonical_name = file_name;
+  if(!linker_scripts_being_read.insert(canonical_name).second)
+  {
+    log.warning() << "linker script '" << file_name
+                  << "' includes itself, ignoring" << messaget::eom;
+    return warning_is_fatal;
+  }
+
+  std::ifstream in(file_name, std::ios::binary);
+  const auto inputs = parse_linker_script_inputs(in);
+  if(!inputs.has_value())
+  {
+    // the file changed since detect_file_type read it
+    log.debug() << "unknown file type in '" << file_name << "'"
+                << messaget::eom;
+    linker_scripts_being_read.erase(canonical_name);
+    return false;
+  }
+
+  log.debug() << "Reading input files named in linker script '" << file_name
+              << "'" << messaget::eom;
+
+  const std::filesystem::path script_directory =
+    std::filesystem::path{file_name}.parent_path();
+
+  bool error = false;
+
+  // The inputs of a GROUP command form a group, whose archives are searched
+  // repeatedly (see start_group). GNU ld does not nest groups: within a group
+  // of the command line (or of a linker script that names this one), the
+  // inputs belong to that group. Consecutive GROUP commands become one group.
+  const bool make_groups = current_group == 0;
+  bool in_group = false;
+
+  for(const auto &input : *inputs)
+  {
+    if(make_groups && input.in_group != in_group)
+    {
+      if(input.in_group)
+        start_group();
+      else
+        end_group();
+      in_group = input.in_group;
+    }
+
+    if(input.is_library)
+    {
+      if(!find_library(input.name))
+      {
+        log.debug() << "Library not found: " << input.name
+                    << " (named in linker script '" << file_name
+                    << "', ignoring)" << messaget::eom;
+      }
+      continue;
+    }
+
+    std::string name = input.name;
+    if(name.compare(0, 1, "=") == 0)
+      name.erase(0, 1);
+    else if(name.compare(0, 8, "$SYSROOT") == 0)
+      name.erase(0, 8);
+
+    std::list<std::filesystem::path> candidates;
+    if(std::filesystem::path{name}.is_absolute())
+      candidates.push_back(name);
+    else
+    {
+      candidates.push_back(script_directory / name);
+      candidates.push_back(name);
+      for(const auto &library_path : library_paths)
+        candidates.push_back(std::filesystem::path{library_path} / name);
+    }
+
+    bool found = false;
+    for(const auto &candidate : candidates)
+    {
+      if(std::filesystem::is_regular_file(candidate, error_code))
+      {
+        found = true;
+        error = add_input_file(candidate.string());
+        break;
+      }
+    }
+
+    if(error)
+      break;
+
+    if(!found)
+    {
+      // the native linker will complain if this doesn't exist
+      log.debug() << "File not found: " << input.name
+                  << " (named in linker script '" << file_name << "', ignoring)"
+                  << messaget::eom;
+    }
+  }
+
+  if(in_group)
+    end_group();
+
+  linker_scripts_being_read.erase(canonical_name);
+
+  return error;
 }
 
 /// Tries to find a library that matches the given library name, searching
@@ -338,9 +503,12 @@ bool compilet::find_library(const std::string &name)
         ? file_typet::FAILED_TO_OPEN_FILE
         : detect_file_type(shared_library_file_name, log.get_message_handler());
 
+    // a lib<name>.so that is a linker script, as glibc's libc.so and libm.so
+    // are, takes precedence over lib<name>.a, as with ld
     if(
       shared_library_type == file_typet::GOTO_SHARED_LIBRARY ||
-      shared_library_type == file_typet::GOTO_BINARY)
+      shared_library_type == file_typet::GOTO_BINARY ||
+      shared_library_type == file_typet::LINKER_SCRIPT)
     {
       return !add_input_file(shared_library_file_name);
     }
@@ -362,6 +530,7 @@ bool compilet::find_library(const std::string &name)
 
     case file_typet::GOTO_SHARED_LIBRARY:
     case file_typet::GOTO_BINARY:
+    case file_typet::LINKER_SCRIPT:
     case file_typet::THIN_ARCHIVE:
     case file_typet::NORMAL_ARCHIVE:
     case file_typet::SOURCE_FILE:
