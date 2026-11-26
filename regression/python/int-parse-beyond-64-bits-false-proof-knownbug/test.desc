@@ -1,0 +1,15 @@
+KNOWNBUG
+main.py
+--unwind 20
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+A false proof in the default 64-bit int model. PLR: int("8000000000000000",
+16) is 2**63, so the assertion fails. The model cannot represent the value,
+which is then unconstrained (like other symbolic overflows, which are not
+reported), so every value satisfies the assertion. --python-unbounded-ints
+is exact (and slow: see int-parse-hex16-unbounded-future). Reporting every
+int() that may exceed the model would also flag int() of any unconstrained
+string; whether to report it (opt-in) is open.

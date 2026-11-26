@@ -1,0 +1,11 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+str.find of a refined string that may hold characters beyond ASCII returns
+an unconstrained position there (positions count characters, the solver's
+count bytes), so the position of "x" after "é" is not known.

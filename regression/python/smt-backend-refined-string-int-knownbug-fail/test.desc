@@ -1,0 +1,9 @@
+CORE smt-backend
+main.py
+--z3
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+Twin of smt-backend-refined-string-int-knownbug.

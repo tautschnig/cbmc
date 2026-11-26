@@ -1,0 +1,12 @@
+KNOWNBUG smt-backend
+main.py
+--z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Refined strings (the default) with an SMT back-end: the string solver is not
+used, the string functions are uninterpreted, so int() of a string has an
+unconstrained value even when the string is known. --python-smt-strings is
+the string representation for SMT back-ends.

@@ -1,0 +1,11 @@
+KNOWNBUG
+main.py
+--unwind 20
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The other side of int-parse-beyond-64-bits-false-proof-knownbug: int() of 16
+hex digits is never negative, but the values the 64-bit model cannot hold
+are unconstrained, so the assertion fails for them.

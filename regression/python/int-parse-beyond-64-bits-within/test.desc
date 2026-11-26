@@ -1,0 +1,10 @@
+CORE
+main.py
+--unwind 20
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Companion of int-parse-beyond-64-bits-false-proof-knownbug: within the
+64-bit model the value is exact.

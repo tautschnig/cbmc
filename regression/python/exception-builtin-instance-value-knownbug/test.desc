@@ -1,0 +1,12 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+An instance of a built-in exception class as a value (err = ValueError("x"),
+then raise err, isinstance(err, ...)) is not modelled: the call is reported
+as "no body for callee ValueError", and the raise has an unknown class.
+Instances of user exception classes work (raise-instance-value).

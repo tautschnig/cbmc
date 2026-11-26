@@ -1,0 +1,17 @@
+KNOWNBUG
+main.py
+--unwind 8 --verbosity 9
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^Unwinding loop python::drain\.0 iteration [3-9] 
+--
+After the append to bins[k] for a symbolic k, the length of bins[b] is
+`k == b ? 1 : 0`. Each `while bins[b]` loop runs at most once, but symbolic
+execution unrolls it to the --unwind bound (7 times here, for each of the 16
+bins): it does not use the loop condition (length != 0) to work out that the
+length is 0 after the pop. The verdict is right, the cost grows with the
+bound; in larger programs a uniform --unwind does not finish (see
+packet-lanes/uniform-unwind.desc). The same happens in C:
+  int len = e == 1 ? 1 : 0; while(len != 0) len--;
