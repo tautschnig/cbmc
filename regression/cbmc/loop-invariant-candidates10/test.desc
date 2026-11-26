@@ -1,0 +1,13 @@
+CORE
+main.c
+--loop-invariant-candidates --unwinding-assertions --unwind 2 --signed-overflow-check
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 26 count is n: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The loop counts in fields of an object that a pointer points to, which the
+loop does not change: the candidates compare the fields with the loop's
+integers (p->count <= i and p->count >= i hold) and with the constants, so
+that the increments do not overflow and the count is n after the loop.

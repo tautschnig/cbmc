@@ -174,6 +174,32 @@ void loop_candidatest::add(
         }
       });
   };
+  // (the integer fields of the objects that pointers in scope point to,
+  // such as a pool's count, and whether the loop writes them)
+  std::map<exprt, bool> fields;
+  std::set<irep_idt> pointers_assigned;
+  auto add_fields = [&](const exprt &expr, bool written)
+  {
+    expr.visit_pre(
+      [&](const exprt &e)
+      {
+        if(
+          e.id() == ID_member && is_integer(e.type()) &&
+          to_member_expr(e).struct_op().id() == ID_dereference)
+        {
+          const exprt *pointer =
+            &to_dereference_expr(to_member_expr(e).struct_op()).pointer();
+          while(pointer->id() == ID_typecast)
+            pointer = &to_typecast_expr(*pointer).op();
+          if(
+            pointer->id() == ID_symbol && in_scope(to_symbol_expr(*pointer)) &&
+            (fields.count(e) != 0 || fields.size() < 6))
+          {
+            fields[e] |= written && &e == &expr;
+          }
+        }
+      });
+  };
   for(auto it = head;; ++it)
   {
     if(
@@ -184,13 +210,17 @@ void loop_candidatest::add(
       const symbol_exprt *root = root_of(lhs);
       if(root != nullptr && lhs.id() == ID_symbol && in_scope(*root))
         assigned.emplace(root->identifier(), *root);
+      if(lhs.id() == ID_symbol)
+        pointers_assigned.insert(to_symbol_expr(lhs).identifier());
       if(lhs.id() != ID_symbol)
         add_used(lhs);
+      add_fields(lhs, true);
     }
     if(it->is_assign())
     {
       add_constants(it->assign_rhs());
       add_used(it->assign_rhs());
+      add_fields(it->assign_rhs(), false);
     }
     if(it->is_function_call())
     {
@@ -201,9 +231,26 @@ void loop_candidatest::add(
     {
       add_constants(it->condition());
       add_used(it->condition());
+      add_fields(it->condition(), false);
     }
     if(it == latch)
       break;
+  }
+  // (not of the pointers that the loop changes)
+  for(auto it = fields.begin(); it != fields.end();)
+  {
+    bool changed = false;
+    it->first.visit_pre(
+      [&](const exprt &e)
+      {
+        if(
+          e.id() == ID_symbol &&
+          pointers_assigned.count(to_symbol_expr(e).identifier()) != 0)
+        {
+          changed = true;
+        }
+      });
+    it = changed ? fields.erase(it) : std::next(it);
   }
 
   std::vector<symbol_exprt> integers, pointers;
@@ -267,6 +314,33 @@ void loop_candidatest::add(
       const object_size_exprt size{p, size_type()};
       candidates.push_back(compare(v, ID_lt, size));
       candidates.push_back(compare(v, ID_le, size));
+    }
+  }
+  // (the fields of objects, against the constants and the integers, such
+  // as a pool's count of threads against the index of the loop that
+  // starts them; and against their values on entry if the loop writes
+  // them)
+  for(const auto &field : fields)
+  {
+    const exprt &f = field.first;
+    for(const auto &c : constants)
+    {
+      const constant_exprt value = from_integer(c, f.type());
+      if(numeric_cast<mp_integer>(value) != c)
+        continue;
+      candidates.push_back(binary_relation_exprt{f, ID_ge, value});
+      candidates.push_back(binary_relation_exprt{f, ID_le, value});
+    }
+    for(const auto &v : integers)
+    {
+      candidates.push_back(compare(f, ID_le, v));
+      candidates.push_back(compare(f, ID_ge, v));
+    }
+    if(field.second)
+    {
+      const history_exprt entry{f, ID_loop_entry};
+      candidates.push_back(binary_relation_exprt{f, ID_ge, entry});
+      candidates.push_back(binary_relation_exprt{f, ID_le, entry});
     }
   }
   // (a progress counter of the thread, against a variable that the loop
