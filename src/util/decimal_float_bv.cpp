@@ -322,6 +322,12 @@ private:
     const constant_exprt &src,
     const floatbv_typet &dest_type,
     const exprt &rm) const;
+  exprt pack_binary(
+    const exprt &sign,
+    const exprt &biased_exponent,
+    const exprt &significand,
+    const ieee_float_spect &spec,
+    const floatbv_typet &type) const;
   exprt binary_to_decimal(
     const exprt &src,
     const typet &dest_type,
@@ -1502,6 +1508,65 @@ max_power_of_five(const ieee_float_spect &spec, const decimal_formatt &f)
     binary * 30103 / 100000 + 2 * f.precision + 4);
 }
 
+/// Whether the conversions between the binary format \p spec and the decimal
+/// format \p f of non-constant operands have circuits: all but those between
+/// _Decimal128 and binary formats with more than 11 exponent bits (binary128,
+/// x87 extended), for which the tables of powers of 5 would be too large, and
+/// those with binary formats whose exponents do not fit the exponent type.
+static bool
+has_conversion_circuit(const ieee_float_spect &spec, const decimal_formatt &f)
+{
+  if(spec.e > 20)
+    return false;
+  return f.width != 128 || (!spec.x86_extended && spec.e <= 11);
+}
+
+/// The largest absolute value of the exponent q of a number of the decimal
+/// format \p f that a conversion to the binary format \p spec computes with:
+/// the exponents of the format, but no more than those beyond which the
+/// result certainly overflows or is less than the smallest subnormal number.
+static std::size_t
+decimal_to_binary_max_q(const ieee_float_spect &spec, const decimal_formatt &f)
+{
+  // the binary exponents range over about +-(2^(e-1) + f), which are
+  // log10(2) ~ 0.30103 as many decimal ones; add the precision and slack
+  const mp_integer binary =
+    (power(2, spec.e - 1) + spec.f + 2) * 30103 / 100000 + 2 * f.precision + 4;
+  const mp_integer decimal = std::max(-f.q_min, f.q_max);
+  return numeric_cast_v<std::size_t>(std::min(binary, decimal));
+}
+
+/// \return the number of type \p type, of the binary floating-point format
+///   \p spec, with the given \p sign (Boolean), \p biased_exponent (of
+///   exponent type) and \p significand (unsigned), of which the f bits of
+///   the trailing significand are used, and, for the x87 extended format,
+///   also the integer bit; padding bits are zero
+exprt decimal_float_bvt::pack_binary(
+  const exprt &sign,
+  const exprt &biased_exponent,
+  const exprt &significand,
+  const ieee_float_spect &spec,
+  const floatbv_typet &type) const
+{
+  const std::size_t width = type.get_width();
+  const std::size_t significand_bits = spec.f + (spec.x86_extended ? 1 : 0);
+  const std::size_t value_width = 1 + spec.e + significand_bits;
+  PRECONDITION(width >= value_width);
+
+  exprt::operandst fields;
+  if(width > value_width)
+    fields.push_back(u(0, width - value_width));
+  fields.push_back(fold(typecast_exprt{sign, unsignedbv_typet{1}}));
+  fields.push_back(resize(
+    fold(typecast_exprt{biased_exponent, unsignedbv_typet{exponent_width}}),
+    spec.e));
+  fields.push_back(resize(significand, significand_bits));
+  const exprt packed =
+    fold(concatenation_exprt{std::move(fields), unsignedbv_typet{width}});
+  return fold(
+    typecast_exprt{fold(typecast_exprt{packed, bv_typet{width}}), type});
+}
+
 /// floor(log10(2) * 2^32) and floor(log2(10) * 2^32)
 static const mp_integer log10_2_scaled = 1292913986;
 static const mp_integer log2_10_scaled = string2integer("14267572527");
@@ -1629,11 +1694,13 @@ exprt decimal_float_bvt::binary_to_decimal(
 }
 
 /// Convert \p src, of decimal type, to \p dest_type, a binary floating-point
-/// type of at most 64 bits, correctly rounded according to \p rm: from the
-/// coefficient C and exponent q of src, exactly, by C * 5^q * 2^q * 2^-t for a
-/// t such that the result M has P + 2 to P + 5 bits, with a sticky bit, and
-/// IEEE 754 rounding to the precision P, with subnormal results and
-/// overflow.
+/// type, correctly rounded according to \p rm: from the coefficient C and
+/// exponent q of src, exactly, by C * 5^q * 2^q * 2^-t for a t such that the
+/// result M has P + 2 to P + 5 bits, with a sticky bit, and IEEE 754 rounding
+/// to the precision P, with subnormal results and overflow. The numbers of
+/// _Decimal32 and _Decimal64 are within the range of normal numbers of the
+/// binary formats with 15 exponent bits (binary128 and x87 extended), which
+/// thus need powers of 5 up to those of the decimal exponents only.
 exprt decimal_float_bvt::decimal_to_binary(
   const exprt &src,
   const floatbv_typet &dest_type,
@@ -1641,15 +1708,14 @@ exprt decimal_float_bvt::decimal_to_binary(
 {
   const decimal_formatt f{src.type()};
   const ieee_float_spect spec{dest_type};
-  const auto max_q = max_power_of_five(spec, f);
-  if(!max_q.has_value())
+  if(!has_conversion_circuit(spec, f))
   {
     throw unsupported_operation_exceptiont{
-      "conversion of a non-constant decimal floating-point number to a "
-      "binary floating-point type wider than 64 bits is not supported"};
+      "conversion of a non-constant _Decimal128 number to a binary "
+      "floating-point type wider than 64 bits is not supported"};
   }
+  const std::size_t max_q = decimal_to_binary_max_q(spec, f);
 
-  const std::size_t width = spec.width();
   const std::size_t precision = spec.f + 1;
   const mp_integer bias = power(2, spec.e - 1) - 1;
   const mp_integer emin = 1 - bias;
@@ -1658,22 +1724,26 @@ exprt decimal_float_bvt::decimal_to_binary(
 
   // 10^ad <= value < 10^(ad + 1)
   const exprt adjusted = minus(plus(a.exponent, digits(a.coefficient)), e(1));
-  // 10^above > 2^(emax + 1), 10^below <= 2^(emin - P - 1)
+  // 10^above > 2^(emax + 1), 10^below <= 2^(emin - P - 1); the adjusted
+  // exponents of the decimal format are between q_min and emax
   const mp_integer above = (emax + 1) * 30103 / 100000 + 1;
   const mp_integer below = -((precision + 1 - emin) * 30103 / 100000) - 1;
-  const exprt too_large = rel(adjusted, ID_ge, e(above));
-  const exprt too_small = rel(plus(adjusted, e(1)), ID_le, e(below));
+  const exprt too_large =
+    f.emax >= above ? rel(adjusted, ID_ge, e(above)) : false_exprt{};
+  const exprt too_small = f.q_min + 1 <= below
+                            ? rel(plus(adjusted, e(1)), ID_le, e(below))
+                            : false_exprt{};
 
-  const exprt q = max(min(a.exponent, e(*max_q)), e(-mp_integer{*max_q}));
+  const exprt q = max(min(a.exponent, e(max_q)), e(-mp_integer{max_q}));
   // M = C * 10^q / 2^t has P + 2 to P + 5 bits
   const exprt t = minus(
     plus(bit_length(a.coefficient), floor_scaled(q, log2_10_scaled)),
     e(precision + 3));
   const std::size_t m_width = precision + 6;
-  const std::size_t five_width = bits_for(power(5, *max_q));
+  const std::size_t five_width = bits_for(power(5, max_q));
   const exprt q_negative = rel(q, ID_lt, e(0));
-  const exprt power_of_five = pow5(
-    min(ite(q_negative, minus(e(0), q), q), e(*max_q)), *max_q, five_width);
+  const exprt power_of_five =
+    pow5(min(ite(q_negative, minus(e(0), q), q), e(max_q)), max_q, five_width);
   const exprt shift = minus(q, t);
   const exprt shift_left_by = ite(rel(shift, ID_ge, e(0)), shift, e(0));
   const exprt shift_right_by =
@@ -1741,23 +1811,21 @@ exprt decimal_float_bvt::decimal_to_binary(
     lor(too_large, land(normal, rel(result_exponent, ID_gt, e(emax))));
   const exprt biased = ite(normal, plus(result_exponent, e(bias)), e(0));
 
-  auto pack_binary = [&](const exprt &sign, const exprt &exp, const exprt &frac)
-  {
-    const exprt packed = fold(concatenation_exprt{
-      {fold(typecast_exprt{sign, unsignedbv_typet{1}}),
-       resize(
-         fold(typecast_exprt{exp, unsignedbv_typet{exponent_width}}), spec.e),
-       resize(frac, spec.f)},
-      unsignedbv_typet{width}});
-    return fold(
-      typecast_exprt{fold(typecast_exprt{packed, bv_typet{width}}), dest_type});
-  };
-
-  const exprt finite = pack_binary(a.sign, biased, significand);
-  const exprt infinite =
-    pack_binary(a.sign, e(power(2, spec.e) - 1), u(0, spec.f));
+  const exprt finite =
+    pack_binary(a.sign, biased, significand, spec, dest_type);
+  // the significands have P bits, the leading one is the integer bit
+  const exprt infinite = pack_binary(
+    a.sign,
+    e(power(2, spec.e) - 1),
+    u(power(2, precision - 1), precision),
+    spec,
+    dest_type);
   const exprt largest = pack_binary(
-    a.sign, e(power(2, spec.e) - 2), u(power(2, spec.f) - 1, spec.f));
+    a.sign,
+    e(power(2, spec.e) - 2),
+    u(power(2, precision) - 1, precision),
+    spec,
+    dest_type);
   const exprt to_infinity = lor(
     lor(rm.to_even, rm.to_away),
     lor(land(rm.upward, lnot(a.sign)), land(rm.downward, a.sign)));
@@ -1765,10 +1833,15 @@ exprt decimal_float_bvt::decimal_to_binary(
   // subnormal number
   const exprt away_from_zero =
     lor(land(rm.upward, lnot(a.sign)), land(rm.downward, a.sign));
-  const exprt tiny =
-    pack_binary(a.sign, e(0), ite(away_from_zero, u(1, spec.f), u(0, spec.f)));
+  const exprt tiny = pack_binary(
+    a.sign,
+    e(0),
+    ite(away_from_zero, u(1, precision), u(0, precision)),
+    spec,
+    dest_type);
 
-  // NaNs keep their sign and the most significant bits of the payload
+  // NaNs keep their sign and the most significant bits of the payload; the
+  // integer bit and the quiet bit are set
   const std::size_t payload_bits = spec.f - 1;
   const exprt aligned_payload =
     payload_bits >= f.payload_bits
@@ -1780,7 +1853,11 @@ exprt decimal_float_bvt::decimal_to_binary(
   const exprt nan = pack_binary(
     a.sign,
     e(power(2, spec.e) - 1),
-    plus(u(power(2, spec.f - 1), spec.f), resize(aligned_payload, spec.f)));
+    plus(
+      u(power(2, precision - 1) + power(2, spec.f - 1), precision),
+      resize(aligned_payload, precision)),
+    spec,
+    dest_type);
 
   return ite(
     a.is_nan,
@@ -1790,7 +1867,7 @@ exprt decimal_float_bvt::decimal_to_binary(
       infinite,
       ite(
         a.is_zero,
-        pack_binary(a.sign, e(0), u(0, spec.f)),
+        pack_binary(a.sign, e(0), u(0, 1), spec, dest_type),
         ite(
           overflow,
           ite(to_infinity, infinite, largest),

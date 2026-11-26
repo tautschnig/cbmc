@@ -72,9 +72,9 @@ bool is_decimal_floating_point_operation(const exprt &expr);
 /// \return an expression of the same type as \p expr that does not contain
 ///   the operation, and that is a constant if all operands of \p expr are
 ///   constants
-/// \throws unsupported_operation_exceptiont for conversions between a
-///   decimal and a binary floating-point type of an operand that is not a
-///   constant, when the binary type is wider than 64 bits
+/// \throws unsupported_operation_exceptiont for conversions of an operand
+///   that is not a constant from a binary floating-point type wider than 64
+///   bits to a decimal type, and from _Decimal128 to such a binary type
 exprt lower_decimal_floating_point(const exprt &expr, const namespacet &ns);
 
 #endif // CPROVER_UTIL_DECIMAL_FLOAT_BV_H
