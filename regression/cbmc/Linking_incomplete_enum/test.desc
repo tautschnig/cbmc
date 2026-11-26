@@ -1,0 +1,12 @@
+CORE
+main.c
+module.c is_set.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A forward-declared enum type is the same type as the complete one with the
+same tag. Linking renamed the incomplete type, and then failed with
+"conflicting types for variable 'x'".

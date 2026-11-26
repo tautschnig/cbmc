@@ -845,6 +845,21 @@ void linkingt::duplicate_type_symbol(
   }
 
   if(
+    old_symbol.type.id() == ID_c_enum && new_symbol.type.id() == ID_c_enum &&
+    to_c_enum_type(old_symbol.type).is_incomplete() !=
+      to_c_enum_type(new_symbol.type).is_incomplete())
+  {
+    // A forward-declared (incomplete) enum type is the same type as the
+    // complete one with the same tag (C11 6.2.7p1).
+    if(to_c_enum_type(old_symbol.type).is_incomplete())
+    {
+      old_symbol.type = new_symbol.type;
+      old_symbol.location = new_symbol.location;
+    }
+    return;
+  }
+
+  if(
     old_symbol.type.id() == ID_array && new_symbol.type.id() == ID_array &&
     to_array_type(old_symbol.type).element_type() ==
       to_array_type(new_symbol.type).element_type())
@@ -925,6 +940,14 @@ linkingt::renamingt linkingt::needs_renaming_type(
   if(
     is_c_enum_declaration_of(old_symbol.type, new_symbol.type) ||
     is_c_enum_declaration_of(new_symbol.type, old_symbol.type))
+  {
+    return renamingt::NO_RENAMING; // not different
+  }
+
+  if(
+    old_symbol.type.id() == ID_c_enum && new_symbol.type.id() == ID_c_enum &&
+    to_c_enum_type(old_symbol.type).is_incomplete() !=
+      to_c_enum_type(new_symbol.type).is_incomplete())
   {
     return renamingt::NO_RENAMING; // not different
   }
@@ -1031,7 +1054,16 @@ std::unordered_map<irep_idt, irep_idt> linkingt::rename_symbols(
             .identifier;
       }
       else
-        new_identifier = type_to_name(src_ns, id, new_symbol.type);
+      {
+        // type_to_name describes the body of a struct, union or enum type,
+        // but not its tag: it yields ST[S32'x'] for both struct A { int x; }
+        // and struct B { int x; }, and EN?{S32} for every incomplete enum
+        // type. Include the original identifier, so that different tag types
+        // get different names, while the same type renamed in different
+        // linking steps still gets the same name.
+        new_identifier =
+          id2string(id) + "$" + type_to_name(src_ns, id, new_symbol.type);
+      }
     }
     else
       new_identifier = rename(src_symbol_table, id);
