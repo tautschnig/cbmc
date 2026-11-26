@@ -1,0 +1,12 @@
+CORE gcc-only
+thread_local_address.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+error: initializer element is not constant$
+--
+^warning: ignoring
+--
+GCC and Clang reject this initializer of an object with static storage
+duration, as it is not constant (C11 6.7.9p4).

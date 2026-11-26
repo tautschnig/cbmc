@@ -1,0 +1,13 @@
+CORE broken-cprover-smt-backend
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Initializers of objects with static storage duration that are constant,
+including address constants and the values of const objects, do not depend on
+the order in which the objects are initialized. CBMC's SMT2 solver does not
+support the conversion of pointers to integers.

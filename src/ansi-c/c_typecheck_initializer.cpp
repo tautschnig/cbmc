@@ -441,14 +441,17 @@ void c_typecheck_baset::do_initializer(symbolt &symbol)
     // right away, which also makes the initializer independent of the order
     // in which objects are initialized.
     if(symbol.is_static_lifetime)
+    {
       replace_const_objects(symbol.value);
 
-    // The initializer of an object with static storage duration is evaluated
-    // before the program starts: use the values of C23 constexpr objects,
-    // which also makes the initializer independent of the order in which
-    // objects are initialized.
-    if(symbol.is_static_lifetime)
+      // The values of C23 constexpr objects as well.
       replace_constexpr_objects(symbol.value);
+
+      // C11 6.7.9p4: the initializer must be constant (C++ permits dynamic
+      // initialization)
+      if(mode == ID_C)
+        check_static_initializer(symbol.value, symbol.location);
+    }
 
     // A flexible array may have been initialized, which entails a type change.
     // Note that the type equality test is important: we want to preserve

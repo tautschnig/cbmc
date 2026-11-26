@@ -3,7 +3,7 @@ main.c
 
 ^EXIT=(64|1)$
 ^SIGNAL=0$
-error: expected constant expression
+error: initializer element is not constant$
 --
 ^VERIFICATION SUCCESSFUL$
 --

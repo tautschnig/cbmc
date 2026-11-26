@@ -1,8 +1,14 @@
 CORE
 main.c
 
-^EXIT=0$
+^EXIT=(1|6)$
 ^SIGNAL=0$
-^VERIFICATION SUCCESSFUL$
+^CONVERSION ERROR$
+initializer element is not constant$
 --
 ^warning: ignoring
+--
+The initializer of an object with static storage duration must be constant
+(C11 6.7.9p4), and GCC and Clang reject function calls there. CBMC used to
+accept them and call the functions in __CPROVER_initialize, in the order of
+the names of the objects.

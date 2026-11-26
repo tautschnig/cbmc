@@ -4,7 +4,7 @@ non_const.c
 ^EXIT=(1|64)$
 ^SIGNAL=0$
 ^CONVERSION ERROR$
-expected constant expression, but got 'a'$
+initializer element is not constant$
 --
 ^warning: ignoring
 --
