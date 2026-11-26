@@ -1,0 +1,12 @@
+CORE
+main.c
+--verbosity 2
+^EXIT=0$
+^SIGNAL=0$
+--
+incompatible pointer types
+pointer subtraction over different types
+^CONVERSION ERROR$
+--
+Pointers to variable length arrays from separate declarations have compatible
+types, even though each declaration has its own array size symbol.

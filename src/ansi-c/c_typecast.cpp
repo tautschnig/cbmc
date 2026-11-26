@@ -143,6 +143,43 @@ bool has_a_void_pointer(const typet &type)
     return false;
 }
 
+bool equal_up_to_non_constant_array_sizes(
+  const typet &type1,
+  const typet &type2)
+{
+  if(type1.id() == ID_array && type2.id() == ID_array)
+  {
+    const array_typet &array_type1 = to_array_type(type1);
+    const array_typet &array_type2 = to_array_type(type2);
+
+    if(!equal_up_to_non_constant_array_sizes(
+         array_type1.element_type(), array_type2.element_type()))
+    {
+      return false;
+    }
+
+    const auto size1 = numeric_cast<mp_integer>(array_type1.size());
+    const auto size2 = numeric_cast<mp_integer>(array_type2.size());
+    return !size1.has_value() || !size2.has_value() || *size1 == *size2;
+  }
+  else if(type1.id() == ID_pointer && type2.id() == ID_pointer)
+  {
+    if(!equal_up_to_non_constant_array_sizes(
+         to_pointer_type(type1).base_type(),
+         to_pointer_type(type2).base_type()))
+    {
+      return false;
+    }
+
+    // compare the remaining attributes, such as the width
+    pointer_typet pointer_type1 = to_pointer_type(type1);
+    pointer_type1.base_type() = to_pointer_type(type2).base_type();
+    return pointer_type1 == type2;
+  }
+  else
+    return type1 == type2;
+}
+
 bool check_c_implicit_typecast(
   const typet &src_type,
   const typet &dest_type)
@@ -788,7 +825,7 @@ void c_typecastt::implicit_typecast_followed(
         // very generous:
         // between any two function pointers it's ok
       }
-      else if(src_sub == dest_sub)
+      else if(equal_up_to_non_constant_array_sizes(src_sub, dest_sub))
       {
         // ok
       }
@@ -804,8 +841,9 @@ void c_typecastt::implicit_typecast_followed(
       }
       else if(
         src_sub.id() == ID_array && dest_sub.id() == ID_array &&
-        to_array_type(src_sub).element_type() ==
-          to_array_type(dest_sub).element_type())
+        equal_up_to_non_constant_array_sizes(
+          to_array_type(src_sub).element_type(),
+          to_array_type(dest_sub).element_type()))
       {
         // we ignore the size of the top-level array
         // in the case of pointers to arrays
