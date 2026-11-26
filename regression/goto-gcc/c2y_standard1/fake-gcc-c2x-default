@@ -1,0 +1,14 @@
+#!/bin/sh
+
+# A compiler whose default is the draft of C23 that GCC 9 to 13 (-std=gnu2x)
+# and Clang 9 to 17 implement: __STDC_VERSION__ is 202000L.
+for a in "$@"; do
+  shift
+  case "$a" in
+    -std=*) ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done
+
+exec gcc -std=gnu2x -Wno-builtin-macro-redefined -U__STDC_VERSION__ \
+  -D__STDC_VERSION__=202000L "$@"

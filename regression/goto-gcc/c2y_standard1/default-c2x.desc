@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+--native-compiler ./fake-gcc-c2x-default -c -o main.gb
+^EXIT=0$
+^SIGNAL=0$
+--
+^PARSING ERROR$
+^CONVERSION ERROR$
+--
+The native compiler's default standard is the draft of C23 that GCC 9 to 13
+implement (__STDC_VERSION__ 202000L).

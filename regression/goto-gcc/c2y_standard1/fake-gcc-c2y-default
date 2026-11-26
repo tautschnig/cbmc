@@ -1,0 +1,15 @@
+#!/bin/sh
+
+# A compiler whose default is a draft of C2y: __STDC_VERSION__ is 202500L, the
+# value of GCC 15 and 16 with -std=gnu2y. It accepts (and ignores) any -std
+# option, as a compiler that knows more standards than goto-gcc would.
+for a in "$@"; do
+  shift
+  case "$a" in
+    -std=*) ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done
+
+exec gcc -std=gnu2x -Wno-builtin-macro-redefined -U__STDC_VERSION__ \
+  -D__STDC_VERSION__=202500L "$@"
