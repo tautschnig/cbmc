@@ -1,0 +1,12 @@
+CORE
+no_initializer.cpp
+--cpp11
+^file no_initializer\.cpp line 3 function main: declaration of 'x' with type auto has no initializer$
+^CONVERSION ERROR$
+^EXIT=(6|70)$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+The type of an object declared with auto is deduced from its initializer;
+there is none here.

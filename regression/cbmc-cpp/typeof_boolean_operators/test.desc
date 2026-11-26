@@ -1,0 +1,12 @@
+CORE
+main.cpp
+--cpp11
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The type checker gives these operators an internal one-bit Boolean type, which
+decltype, __typeof__ and template argument deduction passed on: sizeof failed
+("sizeof cannot be applied to single bits") and size_of<T> did not compile.

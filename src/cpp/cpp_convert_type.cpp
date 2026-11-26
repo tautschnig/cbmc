@@ -15,6 +15,7 @@ Author: Daniel Kroening, kroening@cs.cmu.edu
 #include <util/config.h>
 #include <util/invariant.h>
 #include <util/message.h>
+#include <util/pointer_expr.h>
 #include <util/std_types.h>
 
 #include <ansi-c/ansi_c_convert_type.h>
@@ -110,6 +111,13 @@ void cpp_convert_typet::read_rec(const typet &type)
   }
   else if(type.id() == ID_frontend_vector)
     vector_size = static_cast<const exprt &>(type.find(ID_size));
+  else if(type.id() == ID_auto)
+  {
+    // The C++11 auto type specifier, replaced by the deduced type in
+    // cpp_convert_auto. (The C front end ignores auto, a storage-class
+    // specifier in C and C++98.)
+    other.push_back(type);
+  }
   else
   {
     ansi_c_convert_typet::read_rec(type);
@@ -351,15 +359,39 @@ void cpp_convert_auto(
 {
   if(dest.id() != ID_merged_type && dest.has_subtype())
   {
+    // For `auto *p = &x;`, auto is deduced from the type pointed to
+    // ([temp.deduct.call]); for a reference, from the type of the initializer.
+    const bool deduce_from_pointee =
+      (dest.id() == ID_frontend_pointer || dest.id() == ID_pointer) &&
+      !dest.get_bool(ID_C_reference) && !dest.get_bool(ID_C_rvalue_reference) &&
+      src.id() == ID_pointer;
     cpp_convert_auto(
-      to_type_with_subtype(dest).subtype(), src, message_handler);
+      to_type_with_subtype(dest).subtype(),
+      deduce_from_pointee ? to_pointer_type(src).base_type() : src,
+      message_handler);
     return;
   }
 
   cpp_convert_typet cpp_convert_type(message_handler, dest);
+  bool is_auto = false;
   for(auto &t : cpp_convert_type.other)
+  {
     if(t.id() == ID_auto)
+    {
       t = src;
+      is_auto = true;
+    }
+  }
+
+  // The deduced type keeps the cv-qualifiers of the initializer, in addition
+  // to those given with auto. (Callers remove top-level qualifiers where the
+  // deduction rules ignore them.)
+  if(is_auto)
+  {
+    const c_qualifierst src_qualifiers{src};
+    cpp_convert_type.c_qualifiers.is_constant |= src_qualifiers.is_constant;
+    cpp_convert_type.c_qualifiers.is_volatile |= src_qualifiers.is_volatile;
+  }
 
   cpp_convert_type.write(dest);
 }

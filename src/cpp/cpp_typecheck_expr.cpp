@@ -365,6 +365,14 @@ typet cpp_typecheckt::boolean_operator_result_type() const
   return c_bool_type();
 }
 
+typet cpp_typecheckt::language_type(const exprt &expr) const
+{
+  if(expr.is_boolean() && !expr.get_bool(ID_C_lvalue))
+    return boolean_operator_result_type();
+  else
+    return expr.type();
+}
+
 void cpp_typecheckt::typecheck_expr_ptrmember(exprt &expr)
 {
   typecheck_expr_ptrmember(expr, cpp_typecheck_fargst());
