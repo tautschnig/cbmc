@@ -147,7 +147,11 @@ static bool link_shared_library(
   if(!updates.has_value())
     return true;
 
-  linking.type_updates.insert(updates->begin(), updates->end());
+  for(auto &update : *updates)
+  {
+    linking.type_updates.insert_or_assign(
+      update.first, std::move(update.second));
+  }
   linking.linked_any = true;
   return false;
 }

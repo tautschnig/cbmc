@@ -1,0 +1,17 @@
+CORE
+main.c
+large.c small-init.c -DSIZE=1 --bounds-check --pointer-check
+: using the array size of the initialized definition, not that of a tentative definition, of variable 'foo'$
+^\[main.assertion.1\] line 6 object size: SUCCESS$
+^\[main.assertion.2\] line 7 one object: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+conflicting
+FAILURE
+--
+A linker resolves common symbols (here, gcc -fcommon makes the tentative
+definition of foo in large.c one) to an initialized definition, whatever their
+sizes: foo has one element, so that writing foo[7] in large_foo's module would
+be out of bounds.

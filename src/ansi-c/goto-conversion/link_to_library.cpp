@@ -162,7 +162,12 @@ void link_to_library(
                         << messaget::eom;
           continue;
         }
-        object_type_updates.insert(updates_opt->begin(), updates_opt->end());
+        // a symbol's type may have changed again, keep its latest type
+        for(auto &update : *updates_opt)
+        {
+          object_type_updates.insert_or_assign(
+            update.first, std::move(update.second));
+        }
       }
     }
 
