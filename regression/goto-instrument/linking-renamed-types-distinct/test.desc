@@ -1,0 +1,19 @@
+CORE
+main.c
+module_c.c module_b.c base.c --show-symbol-table _ --validate-goto-model
+activate-multi-line-match
+^Symbol\.+: tag-X\$[0-9a-f]{16}\n(.*\n)*Symbol\.+: tag-X\$[0-9a-f]{16}\n
+^Symbol\.+: tag-Y\$[0-9a-f]{16}\n(.*\n)*Symbol\.+: tag-Y\$[0-9a-f]{16}\n
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Symbol\.+: tag-X\$.*\n(.*\n)*Symbol\.+: tag-X\$.*\n(.*\n)*Symbol\.+: tag-X\$
+^Symbol\.+: tag-Y\$.*\n(.*\n)*Symbol\.+: tag-Y\$.*\n(.*\n)*Symbol\.+: tag-Y\$
+^warning: ignoring
+--
+base.c is linked first, then module_b.c, module_c.c and main.c, which define
+struct X differently from base.c: module_b.c and main.c in the same way,
+module_c.c in another. struct X and struct Y, which refers to it, are renamed
+in each of these files; the types of module_b.c and main.c must be merged, and
+those of module_c.c must be kept apart from them.

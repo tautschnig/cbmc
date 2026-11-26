@@ -1,0 +1,26 @@
+CORE
+main.c
+tu1.c tu2.c tu3.c base.c --show-symbol-table _ --validate-goto-model
+activate-multi-line-match
+^Symbol\.+: tag-X\$[0-9a-f]{16}$
+^Symbol\.+: tag-Y1\$[0-9a-f]{16}$
+^Symbol\.+: tag-Y2\$[0-9a-f]{16}$
+^Symbol\.+: tag-Y3\$[0-9a-f]{16}$
+^Symbol\.+: tag-Y4\$[0-9a-f]{16}$
+^Symbol\.+: tag-Y5\$[0-9a-f]{16}$
+^Symbol\.+: tag-Y6\$[0-9a-f]{16}$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Symbol\.+: (tag-[XY][0-9]*)\$.*\n(.*\n)*Symbol\.+: \1\$
+^Symbol\.+: tag-[XY][0-9]*\$(?![0-9a-f]{16}$)
+^warning: ignoring
+--
+The renamed struct X and the renamed structs Y1 to Y6 are the same types in
+all files but base.c, and each must be one symbol. Their identifiers are the
+original ones followed by a hash; they used to describe the whole type,
+including the bodies of the structs Z1 to Z3 as far as the file completes
+them, so that each file gave the renamed types different identifiers. With 3
+files and 6 structs Y, there were 25 renamed types instead of 7, and the
+identifier of the renamed struct Y6 had 213 characters.

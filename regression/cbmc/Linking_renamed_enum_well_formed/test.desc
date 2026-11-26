@@ -1,0 +1,14 @@
+CORE
+main.c
+module.c --validate-goto-model
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+Symbol is malformed
+^warning: ignoring
+--
+main.c and module.c define enum E differently, and linking renames that of
+the file linked second. The renamed enum tag (its identifier is tag-E followed
+by $ and a hash) is a well-formed symbol, although its identifier does not end
+in its base name E.

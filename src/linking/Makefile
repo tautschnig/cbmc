@@ -4,6 +4,7 @@ SRC = anonymous_tag_equivalence.cpp \
       linking.cpp \
       linking_diagnostics.cpp \
       remove_internal_symbols.cpp \
+      renamed_type_identifiers.cpp \
       static_lifetime_init.cpp \
       symbol_alias.cpp \
       # Empty last line

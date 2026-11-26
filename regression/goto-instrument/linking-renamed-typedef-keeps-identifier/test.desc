@@ -1,0 +1,20 @@
+CORE
+main.c
+module1.c module2.c base.c --show-symbol-table _ --validate-goto-model
+^Symbol\.+: V_t$
+^Symbol\.+: tag-V\$[0-9a-f]{16}$
+^Symbol\.+: tag-X\$[0-9a-f]{16}$
+^Symbol\.+: tag-Y\$[0-9a-f]{16}$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Symbol\.+: V_t\$
+^warning: ignoring
+--
+Linking module2.c, the typedef V_t refers to the renamed struct V, but no
+file linked before has a symbol V_t: it need not be renamed. Linking
+module1.c and main.c, V_t is the same as the one of module2.c once struct V
+is renamed, and need not be renamed either. When V_t was renamed, the program
+had no symbol V_t, and --validate-goto-model failed with "V_t not found": the
+C front-end records typedef names in the types spelled with them.

@@ -104,6 +104,7 @@ SRC += analyses/ai/ai.cpp \
        json/json_parser.cpp \
        json_symbol_table.cpp \
        linking/function_priority_order.cpp \
+       linking/renamed_type_identifiers.cpp \
        path_strategies.cpp \
        pointer-analysis/value_set.cpp \
        solvers/bdd/miniBDD/miniBDD.cpp \

@@ -8,11 +8,12 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "symbol.h"
 
-#include <ostream>
-
 #include "source_location.h"
 #include "std_expr.h"
 #include "suffix.h"
+
+#include <algorithm>
+#include <ostream>
 
 /// Dump the state of a symbol object to a given output stream.
 /// \param out: The stream to output object state to.
@@ -162,6 +163,30 @@ bool symbolt::is_well_formed() const
 
       // Tag types
       if(type.find(ID_tag).is_not_nil() && type.find(ID_tag).id() == base_name)
+      {
+        criterion_must_hold = false;
+      }
+    }
+
+    // Linking renames a type that differs from the type of the same name
+    // linked so far by appending `$` and 16 hexadecimal digits (see
+    // renamed_type_identifiers). For struct and union tags, the tag exception
+    // above applies, but not for enum tags or typedefs.
+    if(is_type)
+    {
+      const std::string &identifier = id2string(name);
+      const std::size_t suffix_length = 17;
+      if(
+        identifier.size() > suffix_length &&
+        identifier[identifier.size() - suffix_length] == '$' &&
+        std::all_of(
+          identifier.end() - (suffix_length - 1),
+          identifier.end(),
+          [](char c)
+          { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) &&
+        has_suffix(
+          identifier.substr(0, identifier.size() - suffix_length),
+          id2string(base_name)))
       {
         criterion_must_hold = false;
       }
