@@ -480,6 +480,10 @@ exprt python_convertert::convert_if_exp(const jsont &expr)
 // "The primary must evaluate to an object that supports subscription."
 exprt python_convertert::convert_subscript(const jsont &expr)
 {
+  // PLR: e.args[i], the constructor's i-th argument.
+  if(auto args = exception_args_node(json_member(expr, "value")))
+    return convert_subscript_of(expr, *args);
+
   // SPIKE structure-of-arrays: `a['f']` where `a` is a bound SoA ROW
   // (an INDEX into per-field parallel arrays -- see soa_row_bindings)
   // resolves to `f_data[a]`: a pure array select, no box, no deref,

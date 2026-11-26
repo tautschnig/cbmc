@@ -358,6 +358,82 @@ exprt python_convertert::convert_compare(const jsont &expr)
         return r;
     }
   }
+  // PLR: e.args == (a, b) compares the tuple of the constructor's arguments
+  // with a tuple display: element by element, as the lists they are held
+  // in compare.
+  if(
+    exception_args_observable && ops.is_array() && as_array(ops).size() == 1 &&
+    comparators.is_array() && as_array(comparators).size() == 1 &&
+    (is_node_type(*as_array(ops).begin(), "Eq") ||
+     is_node_type(*as_array(ops).begin(), "NotEq")))
+  {
+    const jsont &l = json_member(expr, "left");
+    const jsont &r = *as_array(comparators).begin();
+    const bool args_left = is_node_type(r, "Tuple");
+    const jsont &a = args_left ? l : r;
+    const jsont &t = args_left ? r : l;
+    if(is_node_type(t, "Tuple"))
+      if(auto ea = exception_args_node(a))
+      {
+        const jsont &elts = json_member(t, "elts");
+        const signedbv_typet i64{64};
+        const struct_typet &lt = to_struct_type(ea->type());
+        const auto &data_t = to_array_type(lt.components()[1].type());
+        const auto cap = numeric_cast<mp_integer>(data_t.size());
+        const std::size_t n = elts.is_array() ? as_array(elts).size() : 0;
+        bool starred = false;
+        if(elts.is_array())
+          for(const auto &e : as_array(elts))
+            starred = starred || is_node_type(e, "Starred");
+        exprt eq;
+        if(starred || !cap.has_value() || n > *cap)
+          eq = side_effect_expr_nondett{bool_typet{}, get_location(expr)};
+        else
+        {
+          // Each element bound to a temporary, compared as Python compares
+          // it (PLR 6.10.1).
+          exprt::operandst conj{equal_exprt{
+            member_exprt{*ea, "length", i64}, from_integer(n, i64)}};
+          std::size_t i = 0;
+          for(const auto &e : as_array(elts))
+          {
+            static unsigned ctr = 0;
+            const std::string nm = "__exc_arg_" + std::to_string(ctr++);
+            const irep_idt id{qualify_name(nm)};
+            symbolt sy{id, python_value_type(), "python"};
+            sy.base_name = nm;
+            sy.is_lvalue = true;
+            sy.is_state_var = true;
+            sy.is_static_lifetime = current_function.empty();
+            symbol_table.add(sy);
+            pending_checks.push_back(code_frontend_assignt{
+              symbol_table.lookup_ref(id).symbol_expr(),
+              index_exprt{
+                member_exprt{*ea, "data", data_t}, from_integer(i++, i64)}});
+            json_objectt name;
+            name["_type"] = json_stringt{"Name"};
+            name["id"] = json_stringt{nm};
+            json_objectt cmp = to_json_object(expr);
+            cmp["left"] = name;
+            json_arrayt cops;
+            json_objectt eqop;
+            eqop["_type"] = json_stringt{"Eq"};
+            cops.push_back(eqop);
+            cmp["ops"] = cops;
+            json_arrayt comps;
+            comps.push_back(e);
+            cmp["comparators"] = comps;
+            synthetic_nodes.push_back(std::move(cmp));
+            conj.push_back(typecast_exprt::conditional_cast(
+              convert_expression(synthetic_nodes.back()), bool_typet{}));
+          }
+          eq = conjunction(conj);
+        }
+        return is_node_type(*as_array(ops).begin(), "Eq")
+                 ? eq
+                 : exprt{not_exprt{eq}};
+      }
+  }
   exprt left = convert_expression(json_member(expr, "left"));
 
   if(

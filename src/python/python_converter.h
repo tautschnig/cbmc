@@ -2911,6 +2911,70 @@ private:
   exception_is_subclass(const std::string &sub, const std::string &super) const;
   /// Is \p name a built-in exception class or a user class deriving from one?
   bool is_exception_class(const std::string &name) const;
+  /// Exception objects (PLR 7.8, library "Built-in Exceptions"): the
+  /// built-in exception classes a program names are ordinary classes of
+  /// the class model, registered before any module is converted. Their
+  /// instances have the layout {__class_tag, __exc_str} (str(e) as
+  /// BaseException.__str__ computes it); classes deriving from them inherit
+  /// that prefix. The tag of a built-in class is 990000 plus its position
+  /// in the built-in hierarchy, so its type code (tag + 10000) is the code
+  /// exception_type_hash gives it.
+  std::set<std::string> builtin_exception_classes;
+  /// Register \p name (and its bases) as a built-in exception class.
+  bool register_builtin_exception_class(const std::string &name);
+  /// Register the built-in exception classes that \p bodies name, and
+  /// BaseException.
+  void
+  register_builtin_exception_classes(const std::vector<const jsont *> &bodies);
+  /// Whether the program can see the object of a raised exception (a
+  /// handler binds it, or a context manager's __exit__ receives it). If not,
+  /// raising a built-in exception class does not build the object.
+  bool exception_objects_observable = false;
+  /// Whether the program reads an attribute `args` (PLR: BaseException.args,
+  /// the tuple of the constructor's arguments). If so, exception objects
+  /// hold the arguments (__exc_args, a list of python_values).
+  bool exception_args_observable = false;
+  /// Set the __exc_args of the exception object \p obj to the positional
+  /// arguments \p args (a JSON array) of its constructor call.
+  void set_exception_args(
+    const exprt &obj,
+    const jsont &args,
+    const source_locationt &loc,
+    std::vector<codet> &out);
+  /// `X.args` of an exception object: the list of its arguments, if \p obj
+  /// (an exception object or pointer to one) holds them.
+  std::optional<exprt> exception_args_of(const exprt &obj);
+  /// The arguments list of `X.args` (the JSON node \p n, X without calls)
+  /// for an exception object X that holds them. Used where a list and the
+  /// tuple PLR specifies behave alike: len(), subscripts, == and != with a
+  /// tuple display.
+  std::optional<exprt> exception_args_node(const jsont &n);
+  /// The next tag of a user class (user classes are numbered from 1,
+  /// whatever built-in classes are registered).
+  int next_user_class_tag() const;
+  /// Pointer to an exception object of any class (the layout prefix).
+  pointer_typet exception_object_type();
+  /// Does the struct \p t (of a class) have the exception-object prefix?
+  static bool is_exception_object_struct(const typet &t);
+  /// str(args) as BaseException.__str__ computes it, for an instance of
+  /// \p cls constructed with the positional arguments \p call_args (repr
+  /// of the one argument for KeyError). Unconstrained where not known
+  /// exactly (e.g. an argument with calls, which are not evaluated twice).
+  exprt exception_args_str(
+    const std::string &cls,
+    const jsont &call_args,
+    const source_locationt &loc);
+  /// str(obj) of an exception object \p obj (a struct lvalue): the
+  /// __str__ of its run-time class where one is defined, else __exc_str.
+  exprt exception_object_str(const exprt &obj, const source_locationt &loc);
+  /// str(v) of a runtime-typed value \p v (python_value), by its tag: a
+  /// str, int, bool, None, an exception object, an instance whose class
+  /// defines __str__; unconstrained for other values (floats, containers).
+  exprt python_value_to_str(const exprt &v, const source_locationt &loc);
+  /// Set the __exc_str of the exception object \p obj to \p str.
+  codet set_exception_str(const exprt &obj, const exprt &str);
+  /// JSON nodes the converter synthesises (kept alive while converting).
+  std::list<jsont> synthetic_nodes;
   /// Every exception class an exception type code can name: the built-in
   /// ones and the user classes deriving from them.
   std::vector<std::string> known_exception_classes() const;
@@ -2932,7 +2996,12 @@ private:
     std::string function;
     exprt type;
     exprt cause;
+    /// The exception object (exception_object_type), nil if not bound.
+    exprt object = nil_exprt{};
   };
+  /// A pointer (exception_object_type) to the exception object that the
+  /// converted expression \p v denotes, nil if \p v is none.
+  exprt exception_object_pointer(const exprt &v);
   /// The exceptions bound by the handlers being converted, by name. An
   /// entry is valid in the handler body of the function it was made in and
   /// only when that body does not rebind the name.

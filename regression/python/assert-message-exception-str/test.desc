@@ -1,0 +1,10 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+PLR 7.3: `assert e, m` raises AssertionError(m), m evaluated only when e is
+false; str() of the caught object is m.

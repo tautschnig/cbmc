@@ -1,0 +1,10 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Exceptions raised by user code and by an operation (IndexError) caught by
+class and base class; isinstance() of the bound name.

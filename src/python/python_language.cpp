@@ -652,6 +652,11 @@ bool python_languaget::generate_support_functions(
     code_frontend_assignt init_exc{exc_sym->symbol_expr(), false_exprt{}};
     start_body.statements().insert(
       start_body.statements().begin(), std::move(init_exc));
+    if(const symbolt *v = symbol_table.lookup("python::__exception_value"))
+      start_body.statements().insert(
+        start_body.statements().begin(),
+        code_frontend_assignt{
+          v->symbol_expr(), null_pointer_exprt{to_pointer_type(v->type)}});
     if(const symbolt *cause = symbol_table.lookup("python::__exception_cause"))
       start_body.statements().insert(
         start_body.statements().begin(),

@@ -1468,6 +1468,26 @@ bool python_convertert::convert()
     };
     add_imports(body);
     collect_assert_raise_functions(bodies);
+    // Exception objects: the built-in exception classes the program names
+    // become classes before any class or module is converted.
+    register_builtin_exception_classes(bodies);
+  }
+  // PLR 7.8: the exception object of the active exception (NULL for one an
+  // operation raised, whose object is created where it is bound). NULL
+  // whenever no exception is active.
+  {
+    irep_idt exc_value_id{"python::__exception_value"};
+    if(symbol_table.lookup(exc_value_id) == nullptr)
+    {
+      const pointer_typet pt = exception_object_type();
+      symbolt vs{exc_value_id, pt, "python"};
+      vs.base_name = "__exception_value";
+      vs.is_static_lifetime = true;
+      vs.is_state_var = true;
+      vs.is_lvalue = true;
+      vs.value = null_pointer_exprt{pt};
+      symbol_table.add(vs);
+    }
   }
 
   // Pass 0.1: resolve imports so module symbols are available.
@@ -1741,7 +1761,7 @@ bool python_convertert::convert()
           struct_typet placeholder{comps};
           placeholder.set_tag("python_class_" + name);
           class_types[name] = placeholder;
-          class_tag_ids[name] = static_cast<int>(class_tag_ids.size()) + 1;
+          class_tag_ids[name] = next_user_class_tag();
         }
         // Record the BASES here too: convert_type_annotation's PEP 589
         // TypedDict resolution (annotation -> canonical dict layout)

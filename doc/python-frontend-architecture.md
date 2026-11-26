@@ -257,7 +257,7 @@ by qualified function id:
   - `__str_int_<N>`, `__str_eq_<N>` — string-solver result temps.
   - `__shadow_<name>__vN` — name-shadow rewrite for imported-function collisions.
   - `__nondet_object_<N>` — fresh class-instance allocation.
-  - `__exception_active`, `__exception_type`, `__exception_payload` — exception model.
+  - `__exception_active`, `__exception_type`, `__exception_cause`, `__exception_value` — exception model.
   - `__for_idx_<var>`, `__iter_ctr_<N>`, `__for_skip_<N>`, `__for_once_<N>` — for-loop machinery.
   - `__dict_found_<N>` — dict-subscript-assign existence flag.
 
@@ -706,14 +706,37 @@ Exceptions use four globals:
 - `__exception_cause` (int) — the type code of the exception's
   `__cause__` (PLR 7.8), 0 for None. It is 0 whenever no
   exception is active: every place that clears the flag resets it.
-- `__exception_payload` (string) — message, optional.
+- `__exception_value` (pointer to the BaseException layout) — the
+  exception object (PLR 7.8), NULL while no exception is active or
+  for one raised by an operation, which has no object until a
+  handler binds it.
+
+Exception objects. Built-in exception classes are classes of the
+class model (`register_builtin_exception_classes`, before any
+conversion): each has a struct type, a tag (990000 plus its position
+in the built-in hierarchy, so its type code is the one above), bases
+and a C3 MRO. The layout is `{__class_tag, __exc_str[, __exc_args]}`;
+user exception classes inherit that prefix, so a pointer to any
+exception object reads the fields at the same place. `__exc_str` is
+str() of the object as BaseException computes it from the
+constructor's arguments (the repr of the argument for KeyError, the
+tuple's repr for several); a user `__str__` first in the MRO takes
+precedence (`exception_object_str`). `__exc_args` (a list of
+python_values, PLR: the tuple of the constructor's arguments) is
+present only if the program reads an attribute `args`; `len()`,
+subscripts and `==`/`!=` with a tuple display read it. A constructor
+argument with a call is evaluated once, into a temporary. An object
+is built at a raise only if a handler binds a name or a context
+manager has `__exit__` (`exception_objects_observable`); otherwise a
+raise of a built-in class only evaluates its arguments' calls.
+`assert e, m` raises `AssertionError(m)`, m evaluated only when e is
+false.
 
 `raise X("msg")` sets them. The type code is that of the class
 named or called, that of the caught exception for `raise e`, or, for
 any other operand (a variable, a call of a function), which is
-evaluated first, that of the run-time class tag of the user-class
-instance it yields (unconstrained for other values, such as built-in
-exception instances, which are not modelled as values). `from Y` sets the cause (None, a caught exception, or
+evaluated first, that of the run-time class tag of the exception
+object it yields. `from Y` sets the cause (None, a caught exception, or
 the class Y); a new instance has none, `raise e` keeps e's. Bare
 `raise` restores the type and cause of the exception its handler
 caught. Runtime checks (KeyError, IndexError, TypeError, etc.)
@@ -725,8 +748,11 @@ emit the same record via `raise_if` / `pending_checks`.
 the matching codes, or the non-matching ones when fewer. An
 unconstrained code may match or not. A handler naming no known
 exception class matches nondeterministically. A handler copies
-the type and cause codes (`__caught_type_N`, `__caught_cause_N`);
-in its body, `isinstance(e, C)`, `isinstance(e.__cause__, C)` and
+the type and cause codes (`__caught_type_N`, `__caught_cause_N`)
+and the object (`__caught_object_N`; for an exception raised by an
+operation, a new object of the class of the code, with an unknown
+str()). The bound name is a per-handler symbol (`e$excN`), a
+pointer to the handler's class if it names one class. In its body, `isinstance(e, C)`, `isinstance(e.__cause__, C)` and
 `e.__cause__ is None` for the bound name `e` read them, as long
 as the body does not rebind `e`. `except*` (PEP 654) iterates
 over the active type set.

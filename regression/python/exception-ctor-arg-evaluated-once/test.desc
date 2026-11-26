@@ -1,0 +1,10 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+An exception constructor's argument with a call is evaluated once (PLR
+6.3.4), and str() and args see its value.

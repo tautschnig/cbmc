@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+str() of exception objects: a user __str__ (first in the MRO), the
+constructor's argument, the repr for KeyError, a tuple for several
+arguments; a caught object saved and raised again; a list of instances.

@@ -735,6 +735,34 @@ std::optional<exprt> python_convertert::try_method_call(
           base_class.empty() && class_bases.count(current_class) &&
           !class_bases[current_class].empty())
           base_class = class_bases[current_class][0];
+        // BaseException.__init__ (a built-in base): the arguments replace
+        // the ones str(self) is computed from.
+        if(
+          !base_class.empty() && method_name == "__init__" &&
+          builtin_exception_classes.count(base_class) > 0 &&
+          !current_function.empty())
+        {
+          const symbolt *self_sym = symbol_table.lookup(
+            irep_idt{"python::" + current_function + "::self"});
+          if(
+            self_sym != nullptr && self_sym->type.id() == ID_pointer &&
+            is_exception_object_struct(
+              to_pointer_type(self_sym->type).base_type()))
+          {
+            const exprt self_obj = dereference_exprt{self_sym->symbol_expr()};
+            const exprt str = exception_args_str(
+              base_class, json_member(expr, "args"), get_location(expr));
+            codet set = set_exception_str(self_obj, str);
+            set.add_source_location() = get_location(expr);
+            pending_checks.push_back(std::move(set));
+            std::vector<codet> sets;
+            set_exception_args(
+              self_obj, json_member(expr, "args"), get_location(expr), sets);
+            for(auto &c : sets)
+              pending_checks.push_back(std::move(c));
+            return from_integer(0, python_int_type());
+          }
+        }
         if(!base_class.empty())
         {
           // PLR §3.3.2.1: for value-returning super().method(),

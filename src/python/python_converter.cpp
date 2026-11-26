@@ -4522,6 +4522,10 @@ exprt python_convertert::wrap_value(const exprt &e)
   if(is_python_none_constant(e))
     return python_none_value();
 
+  // An instance held by reference: the pointer is its identity.
+  if(is_instance_pointer(e.type()))
+    return make_python_value(python_type_tagt::CLASS, e);
+
   python_type_tagt tag = python_type_tagt::INT;
   if(e.type().id() == ID_floatbv)
     tag = python_type_tagt::FLOAT;
@@ -5543,6 +5547,10 @@ exprt python_convertert::coerce_to_typed_slot(
   // throwaway __class_val copy -- callee mutations were lost (a false proof:
   // a2_narrowing_alias). RVALUE structs (a fresh `V()`) are NOT lvalues here,
   // so they keep the copy path (a new object, identity irrelevant).
+  // An instance held by reference (a pointer to its object): box the
+  // pointer itself, which is the object's identity.
+  if(is_python_value_type(target_type) && is_instance_pointer(expr.type()))
+    return make_python_value(python_type_tagt::CLASS, expr);
   if(
     (expr.id() == ID_symbol || expr.id() == ID_dereference ||
      expr.id() == ID_member || expr.id() == ID_index) &&
@@ -6407,9 +6415,93 @@ std::vector<codet> python_convertert::build_class_construction(
       out.push_back(std::move(stamp));
     }
   }
+  // PLR 7.8, library "Built-in Exceptions": BaseException.__new__ keeps the
+  // constructor arguments (str(e) is computed from them), whatever __init__
+  // the class has; a super().__init__(...) to a built-in class replaces
+  // them (see the super() dispatch).
+  // An argument with a call is evaluated once (PLR 6.3.4), into a
+  // temporary that the arguments, str() and __init__ then read.
+  const jsont *call = &call_node;
+  if(
+    is_exception_object_struct(self_lvalue.type()) &&
+    is_exception_class(class_name) && json_member(call_node, "args").is_array())
+  {
+    json_arrayt new_args;
+    bool changed = false;
+    for(const auto &a : as_array(json_member(call_node, "args")))
+    {
+      if(!json_has_call(a) || is_node_type(a, "Starred"))
+      {
+        new_args.push_back(a);
+        continue;
+      }
+      const std::size_t pca = pending_checks.size();
+      const exprt av = convert_expression(a);
+      if(av.is_nil() || av.type().id() == ID_empty || av.type().id() == ID_code)
+      {
+        pending_checks.erase(
+          pending_checks.begin() + pca, pending_checks.end());
+        new_args.push_back(a);
+        continue;
+      }
+      for(std::size_t i = pca; i < pending_checks.size(); ++i)
+        out.push_back(std::move(pending_checks[i]));
+      pending_checks.erase(pending_checks.begin() + pca, pending_checks.end());
+      static unsigned ctr = 0;
+      const std::string an = "__carg_" + std::to_string(ctr++);
+      const irep_idt aid{qualify_name(an)};
+      symbolt as{aid, av.type(), "python"};
+      as.base_name = an;
+      as.is_lvalue = true;
+      as.is_state_var = true;
+      as.is_static_lifetime = current_function.empty();
+      symbol_table.add(as);
+      code_frontend_assignt aset{
+        symbol_table.lookup_ref(aid).symbol_expr(), av};
+      aset.add_source_location() = loc;
+      out.push_back(std::move(aset));
+      json_objectt name;
+      name["_type"] = json_stringt{"Name"};
+      name["id"] = json_stringt{an};
+      json_objectt ctx;
+      ctx["_type"] = json_stringt{"Load"};
+      name["ctx"] = ctx;
+      for(const char *k :
+          {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+        if(!json_member(a, k).is_null())
+          name[k] = json_member(a, k);
+      new_args.push_back(name);
+      changed = true;
+    }
+    if(changed)
+    {
+      json_objectt c = to_json_object(call_node);
+      c["args"] = new_args;
+      synthetic_nodes.push_back(std::move(c));
+      call = &synthetic_nodes.back();
+    }
+  }
+  const jsont &call_args_node = *call;
+  if(
+    is_exception_object_struct(self_lvalue.type()) &&
+    is_exception_class(class_name))
+  {
+    code_blockt b;
+    const std::size_t pc0 = pending_checks.size();
+    const exprt str =
+      exception_args_str(class_name, json_member(call_args_node, "args"), loc);
+    for(std::size_t i = pc0; i < pending_checks.size(); ++i)
+      out.push_back(std::move(pending_checks[i]));
+    pending_checks.erase(pending_checks.begin() + pc0, pending_checks.end());
+    codet set = set_exception_str(self_lvalue, str);
+    set.add_source_location() = loc;
+    out.push_back(std::move(set));
+    set_exception_args(
+      self_lvalue, json_member(call_args_node, "args"), loc, out);
+  }
   if(
     auto init_call =
-      build_class_init_call(class_name, self_lvalue, call_node, loc))
+      build_class_init_call(class_name, self_lvalue, call_args_node, loc))
   {
     code_expressiont c{*init_call};
     c.add_source_location() = loc;
@@ -6419,7 +6511,7 @@ std::vector<codet> python_convertert::build_class_construction(
   // No explicit/inherited __init__: a @dataclass binds its fields here.
   if(
     auto dc =
-      build_dataclass_init_block(class_name, self_lvalue, call_node, loc))
+      build_dataclass_init_block(class_name, self_lvalue, call_args_node, loc))
     for(auto &s : dc->statements())
       out.push_back(std::move(s));
   return out;
@@ -6637,6 +6729,554 @@ long python_convertert::exception_type_hash(const std::string &type_name) const
   return hash;
 }
 
+/// C3 linearization of \p name with the given bases (PLR 3.3.2.1).
+static std::vector<std::string> c3_linearization(
+  const std::string &name,
+  const std::vector<std::string> &bases,
+  const std::map<std::string, std::vector<std::string>> &mros)
+{
+  std::vector<std::vector<std::string>> seqs;
+  for(const auto &b : bases)
+  {
+    auto it = mros.find(b);
+    seqs.push_back(it != mros.end() ? it->second : std::vector<std::string>{b});
+  }
+  seqs.push_back(bases);
+  std::vector<std::string> out{name};
+  while(true)
+  {
+    seqs.erase(
+      std::remove_if(
+        seqs.begin(),
+        seqs.end(),
+        [](const std::vector<std::string> &v) { return v.empty(); }),
+      seqs.end());
+    if(seqs.empty())
+      return out;
+    bool found = false;
+    for(const auto &sq : seqs)
+    {
+      const std::string head = sq.front();
+      bool in_tail = false;
+      for(const auto &other : seqs)
+        for(std::size_t k = 1; k < other.size(); ++k)
+          in_tail = in_tail || other[k] == head;
+      if(in_tail)
+        continue;
+      out.push_back(head);
+      for(auto &o : seqs)
+        if(!o.empty() && o.front() == head)
+          o.erase(o.begin());
+      found = true;
+      break;
+    }
+    if(!found)
+      return out; // inconsistent hierarchy (not for the built-in one)
+  }
+}
+
+bool python_convertert::register_builtin_exception_class(const std::string &n0)
+{
+  const std::string &name = builtin_exception_name(n0);
+  const auto &bases = builtin_exception_bases();
+  const auto b = bases.find(name);
+  if(b == bases.end())
+    return false;
+  if(builtin_exception_classes.count(name) == 0)
+  {
+    // A user class of that name shadows the built-in one.
+    if(class_types.count(name) > 0)
+      return false;
+    for(const auto &p : b->second)
+      register_builtin_exception_class(p);
+    struct_typet::componentst comps;
+    comps.push_back(
+      struct_typet::componentt{"__class_tag", signedbv_typet{32}});
+    comps.push_back(struct_typet::componentt{
+      "__exc_str",
+      python_smt_string_native_flag() ? typet{python_string_handle_type()}
+                                      : typet{python_string_type()}});
+    if(exception_args_observable)
+      comps.push_back(struct_typet::componentt{
+        "__exc_args",
+        pointer_typet{python_list_type(python_value_type()), 64}});
+    struct_typet st{comps};
+    st.set_tag("python_class_" + name);
+    class_types[name] = st;
+    class_tag_ids[name] =
+      990000 + static_cast<int>(std::distance(bases.begin(), b));
+    class_bases[name] = b->second;
+    class_mro[name] = c3_linearization(name, b->second, class_mro);
+    builtin_exception_classes.insert(name);
+  }
+  // Other names of the class (IOError, EnvironmentError: OSError).
+  if(n0 != name && class_types.count(n0) == 0)
+  {
+    class_types[n0] = class_types[name];
+    class_tag_ids[n0] = class_tag_ids[name];
+    class_bases[n0] = class_bases[name];
+    class_mro[n0] = class_mro[name];
+    builtin_exception_classes.insert(n0);
+  }
+  return true;
+}
+
+void python_convertert::register_builtin_exception_classes(
+  const std::vector<const jsont *> &bodies)
+{
+  std::set<std::string> user_classes, named;
+  std::function<void(const jsont &)> scan = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &c : as_array(n))
+        scan(c);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    if(is_node_type(n, "ClassDef"))
+      user_classes.insert(json_string(json_member(n, "name")));
+    else if(is_node_type(n, "Name"))
+      named.insert(json_string(json_member(n, "id")));
+    // Where a raised exception's object can be seen: a handler that binds
+    // it, a context manager's __exit__, which receives it.
+    if(
+      (is_node_type(n, "ExceptHandler") && !json_member(n, "name").is_null()) ||
+      ((is_node_type(n, "FunctionDef") ||
+        is_node_type(n, "AsyncFunctionDef")) &&
+       (json_string(json_member(n, "name")) == "__exit__" ||
+        json_string(json_member(n, "name")) == "__aexit__")))
+      exception_objects_observable = true;
+    if(
+      is_node_type(n, "Attribute") &&
+      json_string(json_member(n, "attr")) == "args")
+      exception_args_observable = true;
+    for(const auto &kv : to_json_object(n))
+      if(kv.first != "_type")
+        scan(kv.second);
+  };
+  for(const jsont *b : bodies)
+    scan(*b);
+  if(user_classes.count("BaseException") == 0)
+    register_builtin_exception_class("BaseException");
+  for(const auto &n : named)
+    if(user_classes.count(n) == 0)
+      register_builtin_exception_class(n);
+}
+
+int python_convertert::next_user_class_tag() const
+{
+  int n = 0;
+  for(const auto &c : class_tag_ids)
+    if(builtin_exception_classes.count(c.first) == 0)
+      ++n;
+  return n + 1;
+}
+
+pointer_typet python_convertert::exception_object_type()
+{
+  register_builtin_exception_class("BaseException");
+  return pointer_typet{class_types.at("BaseException"), 64};
+}
+
+bool python_convertert::is_exception_object_struct(const typet &t)
+{
+  if(t.id() != ID_struct)
+    return false;
+  const auto &c = to_struct_type(t).components();
+  return c.size() >= 2 && c[0].get_name() == "__class_tag" &&
+         c[1].get_name() == "__exc_str";
+}
+
+/// Python's repr of a str constant (ASCII only); nullopt otherwise.
+static std::optional<std::string> py_str_repr(const std::string &s)
+{
+  for(unsigned char c : s)
+    if(c >= 0x80)
+      return std::nullopt;
+  const char q =
+    s.find('\'') != std::string::npos && s.find('"') == std::string::npos
+      ? '"'
+      : '\'';
+  std::string r(1, q);
+  for(unsigned char c : s)
+  {
+    if(c == '\\' || c == static_cast<unsigned char>(q))
+    {
+      r += '\\';
+      r += static_cast<char>(c);
+    }
+    else if(c == '\t')
+      r += "\\t";
+    else if(c == '\n')
+      r += "\\n";
+    else if(c == '\r')
+      r += "\\r";
+    else if(c < 0x20 || c == 0x7f)
+    {
+      static const char *hex = "0123456789abcdef";
+      r += "\\x";
+      r += hex[c >> 4];
+      r += hex[c & 15];
+    }
+    else
+      r += static_cast<char>(c);
+  }
+  r += q;
+  return r;
+}
+
+exprt python_convertert::exception_args_str(
+  const std::string &cls,
+  const jsont &call_args,
+  const source_locationt &loc)
+{
+  if(!call_args.is_array() || as_array(call_args).empty())
+    return python_string_literal("");
+  const auto &args = as_array(call_args);
+  for(const auto &a : args)
+    if(json_has_call(a) || is_node_type(a, "Starred"))
+      return bounded_nondet_string(loc);
+  // repr of a constant: str, int, bool, None.
+  auto const_repr = [&](const jsont &a) -> std::optional<std::string>
+  {
+    if(!is_node_type(a, "Constant"))
+      return std::nullopt;
+    const jsont &v = json_member(a, "value");
+    if(v.is_string())
+      return py_str_repr(v.value);
+    if(v.is_true())
+      return std::string{"True"};
+    if(v.is_false())
+      return std::string{"False"};
+    if(v.is_null())
+      return std::string{"None"};
+    if(
+      v.is_number() && !v.value.empty() &&
+      v.value.find_first_not_of("-0123456789") == std::string::npos)
+      return v.value;
+    return std::nullopt;
+  };
+  if(args.size() > 1)
+  {
+    // str(args): the repr of the tuple.
+    std::string r = "(";
+    bool first = true;
+    for(const auto &a : args)
+    {
+      const auto ar = const_repr(a);
+      if(!ar.has_value())
+        return bounded_nondet_string(loc);
+      if(!first)
+        r += ", ";
+      r += *ar;
+      first = false;
+    }
+    return python_string_literal(r + ")");
+  }
+  const jsont &arg = *args.begin();
+  // KeyError.__str__ is the repr of its one argument.
+  if(exception_is_subclass(cls, "KeyError"))
+  {
+    const auto ar = const_repr(arg);
+    return ar.has_value() ? exprt{python_string_literal(*ar)}
+                          : exprt{bounded_nondet_string(loc)};
+  }
+  json_objectt name;
+  name["_type"] = json_stringt{"Name"};
+  name["id"] = json_stringt{"str"};
+  json_objectt ctx;
+  ctx["_type"] = json_stringt{"Load"};
+  name["ctx"] = ctx;
+  json_objectt call;
+  call["_type"] = json_stringt{"Call"};
+  call["func"] = name;
+  json_arrayt cargs;
+  cargs.push_back(arg);
+  call["args"] = cargs;
+  call["keywords"] = json_arrayt{};
+  for(const char *k : {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+    if(!json_member(arg, k).is_null())
+    {
+      call[k] = json_member(arg, k);
+      name[k] = json_member(arg, k);
+    }
+  call["func"] = name;
+  synthetic_nodes.push_back(std::move(call));
+  exprt r = convert_expression(synthetic_nodes.back());
+  if(r.is_nil() || !is_python_string_type(r.type()))
+    return bounded_nondet_string(loc);
+  return r;
+}
+
+exprt python_convertert::python_value_to_str(
+  const exprt &v,
+  const source_locationt &loc)
+{
+  exprt result = bounded_nondet_string(loc);
+  const exprt ptr = python_value_class_ptr(v);
+  // Instances: exception objects (through the generic prefix), and classes
+  // defining __str__ (each by its tag).
+  {
+    exprt::operandst exc_tags;
+    for(const auto &c : class_tag_ids)
+    {
+      auto ct = class_types.find(c.first);
+      if(ct == class_types.end())
+        continue;
+      if(is_exception_object_struct(ct->second))
+      {
+        exc_tags.push_back(from_integer(c.second, signedbv_typet{32}));
+        continue;
+      }
+      const symbolt *f =
+        symbol_table.lookup("python::" + c.first + "::__str__");
+      if(f == nullptr || f->type.id() != ID_code)
+        continue;
+      const auto &params = to_code_type(f->type).parameters();
+      if(
+        params.empty() ||
+        !is_python_string_type(to_code_type(f->type).return_type()))
+        continue;
+      const exprt tag = dereference_exprt{
+        typecast_exprt{ptr, pointer_typet{signedbv_typet{32}, 64}}};
+      side_effect_expr_function_callt call{
+        f->symbol_expr(),
+        {typecast_exprt{ptr, params.front().type()}},
+        to_code_type(f->type).return_type(),
+        loc};
+      result = if_exprt{
+        and_exprt{
+          python_value_is(v, python_type_tagt::CLASS),
+          equal_exprt{tag, from_integer(c.second, signedbv_typet{32})}},
+        call,
+        result};
+    }
+    if(!exc_tags.empty())
+    {
+      const pointer_typet gen = exception_object_type();
+      const exprt obj = dereference_exprt{typecast_exprt{ptr, gen}};
+      exprt::operandst is_exc;
+      const exprt tag = member_exprt{obj, "__class_tag", signedbv_typet{32}};
+      for(const auto &t : exc_tags)
+        is_exc.push_back(equal_exprt{tag, t});
+      result = if_exprt{
+        and_exprt{
+          python_value_is(v, python_type_tagt::CLASS), disjunction(is_exc)},
+        exception_object_str(obj, loc),
+        result};
+    }
+  }
+  result = if_exprt{
+    python_value_is(v, python_type_tagt::NONE),
+    python_string_literal("None"),
+    result};
+  result = if_exprt{
+    python_value_is(v, python_type_tagt::BOOL),
+    if_exprt{
+      notequal_exprt{python_value_bool(v), from_integer(0, signedbv_typet{32})},
+      python_string_literal("True"),
+      python_string_literal("False")},
+    result};
+  if(!python_unbounded_ints_flag())
+    result = if_exprt{
+      python_value_is(v, python_type_tagt::INT),
+      python_string_of_int(python_value_int(v), loc),
+      result};
+  result = if_exprt{
+    python_value_is(v, python_type_tagt::STR), python_value_str(v), result};
+  return result;
+}
+
+codet python_convertert::set_exception_str(const exprt &obj, const exprt &str)
+{
+  const auto &comps = to_struct_type(obj.type()).components();
+  const typet &ft = comps[1].type();
+  exprt v = str;
+  if(python_smt_string_native_flag() && ft != str.type())
+    v = string_to_handle(str);
+  return code_frontend_assignt{member_exprt{obj, "__exc_str", ft}, v};
+}
+
+void python_convertert::set_exception_args(
+  const exprt &obj,
+  const jsont &args,
+  const source_locationt &loc,
+  std::vector<codet> &out)
+{
+  const auto &comps = to_struct_type(obj.type()).components();
+  if(comps.size() < 3 || comps[2].get_name() != "__exc_args")
+    return;
+  const pointer_typet pt = to_pointer_type(comps[2].type());
+  const struct_typet lt = python_list_type(python_value_type());
+  const signedbv_typet i64{64};
+  static unsigned ctr = 0;
+  const std::string nm = "__exc_args_" + std::to_string(ctr++);
+  const irep_idt id{qualify_name(nm)};
+  symbolt sy{id, pt, "python"};
+  sy.base_name = nm;
+  sy.is_lvalue = true;
+  sy.is_state_var = true;
+  sy.is_static_lifetime = current_function.empty();
+  symbol_table.add(sy);
+  const symbol_exprt p = symbol_table.lookup_ref(id).symbol_expr();
+  namespacet ns{symbol_table};
+  const exprt size = from_integer(
+    pointer_offset_size(lt, ns).value_or(bytest{1024}), size_type());
+  out.push_back(code_frontend_assignt{
+    p, side_effect_exprt{ID_allocate, {size, false_exprt{}}, pt, loc}});
+  const exprt list = dereference_exprt{p};
+  const auto &data_t = to_array_type(lt.components()[1].type());
+  const auto cap = numeric_cast<mp_integer>(data_t.size());
+  // The arguments' values: each is evaluated by the constructor call; one
+  // with a call is not evaluated again here, its value is unknown.
+  std::vector<std::optional<exprt>> vals;
+  bool known = args.is_array();
+  if(known)
+    for(const auto &a : as_array(args))
+    {
+      if(is_node_type(a, "Starred"))
+      {
+        known = false;
+        break;
+      }
+      if(json_has_call(a))
+      {
+        vals.push_back(std::nullopt);
+        continue;
+      }
+      const std::size_t pc0 = pending_checks.size();
+      const exprt v = convert_expression(a);
+      for(std::size_t i = pc0; i < pending_checks.size(); ++i)
+        out.push_back(std::move(pending_checks[i]));
+      pending_checks.erase(pending_checks.begin() + pc0, pending_checks.end());
+      vals.push_back(wrap_value(v));
+    }
+  if(!known || !cap.has_value() || vals.size() > *cap)
+  {
+    // Some arguments: a list of unknown length and values.
+    out.push_back(
+      code_frontend_assignt{list, side_effect_expr_nondett{lt, loc}});
+    out.push_back(code_assumet{and_exprt{
+      binary_relation_exprt{
+        member_exprt{list, "length", i64}, ID_ge, from_integer(0, i64)},
+      binary_relation_exprt{
+        member_exprt{list, "length", i64},
+        ID_le,
+        from_integer(cap.value_or(0), i64)}}});
+  }
+  else
+  {
+    out.push_back(code_frontend_assignt{
+      member_exprt{list, "length", i64}, from_integer(vals.size(), i64)});
+    for(std::size_t i = 0; i < vals.size(); ++i)
+    {
+      const exprt slot =
+        index_exprt{member_exprt{list, "data", data_t}, from_integer(i, i64)};
+      out.push_back(code_frontend_assignt{
+        slot,
+        vals[i].has_value()
+          ? *vals[i]
+          : exprt{side_effect_expr_nondett{python_value_type(), loc}}});
+    }
+  }
+  out.push_back(code_frontend_assignt{member_exprt{obj, "__exc_args", pt}, p});
+}
+
+std::optional<exprt> python_convertert::exception_args_node(const jsont &n)
+{
+  if(
+    !exception_args_observable || !is_node_type(n, "Attribute") ||
+    json_string(json_member(n, "attr")) != "args")
+    return std::nullopt;
+  // The object is converted here and, if it is not an exception object
+  // holding its arguments, again by the caller: only an object without
+  // calls, or a call of an exception class (which gives an exception
+  // object), is converted here.
+  const jsont &v = json_member(n, "value");
+  if(json_has_call(v))
+  {
+    const auto rc = raised_exception_class(v);
+    if(
+      !is_node_type(v, "Call") || !rc.has_value() ||
+      class_types.count(*rc) == 0 ||
+      !is_exception_object_struct(class_types.at(*rc)))
+      return std::nullopt;
+  }
+  const std::size_t pc0 = pending_checks.size();
+  const exprt o = convert_expression(v);
+  auto r = exception_args_of(o);
+  if(!r.has_value())
+    pending_checks.erase(pending_checks.begin() + pc0, pending_checks.end());
+  return r;
+}
+
+std::optional<exprt> python_convertert::exception_args_of(const exprt &obj)
+{
+  exprt o = obj;
+  if(o.type().id() == ID_pointer)
+    o = dereference_exprt{o};
+  if(!is_exception_object_struct(o.type()))
+    return std::nullopt;
+  const auto &comps = to_struct_type(o.type()).components();
+  if(comps.size() < 3 || comps[2].get_name() != "__exc_args")
+    return std::nullopt;
+  return dereference_exprt{member_exprt{o, "__exc_args", comps[2].type()}};
+}
+
+exprt python_convertert::exception_object_str(
+  const exprt &obj,
+  const source_locationt &loc)
+{
+  const struct_typet &st = to_struct_type(obj.type());
+  const typet &ft = st.components()[1].type();
+  exprt result = member_exprt{obj, "__exc_str", ft};
+  if(python_smt_string_native_flag() && !is_python_string_type(ft))
+    result = string_handle_to_string(result);
+  const std::string tag = id2string(st.get_tag());
+  const std::string cls =
+    tag.rfind("python_class_", 0) == 0 ? tag.substr(13) : std::string{};
+  if(cls.empty())
+    return result;
+  // The __str__ that str() calls for an instance of class d: the first in
+  // its MRO (BaseException's is __exc_str).
+  auto str_of = [&](const std::string &d) -> const symbolt *
+  {
+    auto mit = class_mro.find(d);
+    const std::vector<std::string> mro =
+      mit != class_mro.end() ? mit->second : std::vector<std::string>{d};
+    for(const auto &m : mro)
+      if(const symbolt *f = symbol_table.lookup("python::" + m + "::__str__"))
+        if(f->type.id() == ID_code)
+          return f;
+    return nullptr;
+  };
+  const exprt tag_e = member_exprt{obj, "__class_tag", signedbv_typet{32}};
+  for(const auto &c : class_tag_ids)
+  {
+    if(!exception_is_subclass(c.first, cls) || class_types.count(c.first) == 0)
+      continue;
+    const symbolt *f = str_of(c.first);
+    if(f == nullptr)
+      continue;
+    const auto &params = to_code_type(f->type).parameters();
+    if(params.empty())
+      continue;
+    exprt self = typecast_exprt::conditional_cast(
+      address_of_exprt{obj}, params.front().type());
+    side_effect_expr_function_callt call{
+      f->symbol_expr(), {self}, to_code_type(f->type).return_type(), loc};
+    if(!is_python_string_type(call.type()))
+      continue;
+    result = if_exprt{
+      equal_exprt{tag_e, from_integer(c.second, signedbv_typet{32})},
+      call,
+      result};
+  }
+  return result;
+}
+
 bool python_convertert::exception_is_subclass(
   const std::string &sub,
   const std::string &super) const
@@ -6675,8 +7315,11 @@ std::vector<std::string> python_convertert::known_exception_classes() const
   std::vector<std::string> r;
   for(const auto &b : builtin_exception_bases())
     r.push_back(b.first);
+  // (built-in classes are in class_tag_ids too, once registered)
   for(const auto &c : class_tag_ids)
-    if(is_exception_class(c.first))
+    if(
+      is_exception_class(c.first) &&
+      builtin_exception_classes.count(c.first) == 0)
       r.push_back(c.first);
   return r;
 }

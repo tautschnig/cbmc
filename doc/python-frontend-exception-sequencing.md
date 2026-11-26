@@ -1,7 +1,7 @@
 # Structured exception propagation
 
 Exceptions are modelled by `__exception_active` / `__exception_type` /
-`__exception_payload` (see "Exception model" in
+`__exception_cause` / `__exception_value` (see "Exception model" in
 python-frontend-architecture.md). This document describes how the code after
 a possible raise is sequenced so that PLR 8.4 holds, and why it is cheap.
 

@@ -90,6 +90,24 @@ codet python_convertert::convert_assert(const jsont &stmt)
     json_objectt raise_node;
     raise_node["_type"] = json_stringt{"Raise"};
     raise_node["exc"] = exc_name;
+    // PLR 7.3: `assert e, m` raises AssertionError(m), m evaluated when e
+    // is false.
+    const jsont &msg = json_member(stmt, "msg");
+    if(!msg.is_null())
+    {
+      json_objectt call;
+      call["_type"] = json_stringt{"Call"};
+      call["func"] = exc_name;
+      json_arrayt cargs;
+      cargs.push_back(msg);
+      call["args"] = cargs;
+      call["keywords"] = json_arrayt{};
+      for(const char *k :
+          {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+        if(!json_member(stmt, k).is_null())
+          call[k] = json_member(stmt, k);
+      raise_node["exc"] = call;
+    }
     raise_node["lineno"] = json_member(stmt, "lineno");
     raise_node["col_offset"] = json_member(stmt, "col_offset");
     codet raise_code = convert_raise(raise_node);
@@ -2561,6 +2579,10 @@ skip_string_unroll:;
               symbol_table.lookup("python::__exception_cause"))
             result.add(code_frontend_assignt{
               cause->symbol_expr(), from_integer(0, cause->type)});
+          if(
+            const symbolt *v = symbol_table.lookup("python::__exception_value"))
+            result.add(code_frontend_assignt{
+              v->symbol_expr(), null_pointer_exprt{to_pointer_type(v->type)}});
         }
 
         return finalize_for(std::move(result));

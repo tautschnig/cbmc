@@ -845,6 +845,10 @@ std::optional<exprt> python_convertert::try_builtin_call(
     // PLib builtins: len(s) returns the length of s
     if(args.is_array() && !as_array(args).empty())
     {
+      // PLR: len(e.args), the number of the constructor's arguments.
+      if(as_array(args).size() == 1)
+        if(auto ea = exception_args_node(*as_array(args).begin()))
+          return member_exprt{*ea, "length", signedbv_typet{64}};
       // SPIKE structure-of-arrays provenance: len() of a value the
       // provenance chain knows to be a BOXED SoA list (a Name bound
       // from a List[TD-SoA] dict field, or the inline
@@ -4263,6 +4267,20 @@ std::optional<exprt> python_convertert::try_builtin_call(
           return python_string_literal("True");
         if(arg.is_false())
           return python_string_literal("False");
+      }
+      // str() of a runtime-typed value: by its run-time type.
+      if(is_python_value_type(arg.type()))
+        return python_value_to_str(arg, get_location(expr));
+      // str(exception object): its class's __str__, else BaseException's
+      // (PLR 7.8, library "Built-in Exceptions").
+      {
+        exprt obj = arg;
+        if(
+          obj.type().id() == ID_pointer &&
+          is_exception_object_struct(to_pointer_type(obj.type()).base_type()))
+          obj = dereference_exprt{obj};
+        if(is_exception_object_struct(obj.type()))
+          return exception_object_str(obj, get_location(expr));
       }
       // str(class_instance) — call __str__ if available
       if(arg.type().id() == ID_struct)

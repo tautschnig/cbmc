@@ -12,6 +12,7 @@
 #include <util/expr_util.h>
 #include <util/json.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
@@ -172,46 +173,102 @@ codet python_convertert::convert_raise(const jsont &stmt)
 
   code_blockt block;
 
-  // PLR 7.8: an expression other than an exception class (or a call of one)
-  // or a caught exception is evaluated first -- a call may have effects of
-  // its own, or raise. An instance of a user class has the class of its
-  // run-time tag. (Exception objects are not otherwise constructed.)
+  // PLR 7.8: the expression is evaluated first (a call may have effects of
+  // its own, or raise): an exception class is instantiated (`raise C` is
+  // `raise C()`), any other operand is the exception object. The object's
+  // class gives the type code (a constant for a class named here). Only
+  // an exception group with several classes has no object here.
   exprt raised_value_code = nil_exprt{};
+  exprt raised_object = nil_exprt{};
   code_blockt evaluation;
-  if(
-    !exc.is_null() && group_types.empty() &&
-    !raised_exception_class(exc).has_value() &&
-    caught_exception(exc) == nullptr)
+  if(!exc.is_null() && group_types.size() <= 1)
   {
-    const std::size_t pc0 = pending_checks.size();
-    const exprt v = convert_expression(exc);
-    for(std::size_t i = pc0; i < pending_checks.size(); ++i)
-      evaluation.add(std::move(pending_checks[i]));
-    pending_checks.erase(pending_checks.begin() + pc0, pending_checks.end());
-    if(v.is_not_nil() && v.type().id() != ID_empty)
+    const caught_exceptiont *ce = caught_exception(exc);
+    if(ce != nullptr && ce->object.is_not_nil())
+      raised_object = ce->object;
+    else if(ce == nullptr)
     {
-      // The value, with the calls in it, before the flag is set.
-      static unsigned ctr = 0;
-      const std::string nm = "__raised_" + std::to_string(ctr++);
-      const irep_idt id{qualify_name(nm)};
-      if(symbol_table.lookup(id) == nullptr)
+      const jsont *operand = &exc;
+      // A built-in class the program does not name (raised by an assert):
+      // its codes do not depend on the registration.
+      if(const auto rc = raised_exception_class(exc))
+        register_builtin_exception_class(*rc);
+      if(raised_exception_class(exc).has_value() && !is_node_type(exc, "Call"))
       {
-        symbolt ts{id, v.type(), "python"};
-        ts.base_name = nm;
-        ts.is_lvalue = true;
-        ts.is_state_var = true;
-        ts.is_static_lifetime = current_function.empty();
-        symbol_table.add(ts);
+        json_objectt call;
+        call["_type"] = json_stringt{"Call"};
+        call["func"] = exc;
+        call["args"] = json_arrayt{};
+        call["keywords"] = json_arrayt{};
+        for(const char *k :
+            {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+          if(!json_member(exc, k).is_null())
+            call[k] = json_member(exc, k);
+        synthetic_nodes.push_back(std::move(call));
+        operand = &synthetic_nodes.back();
       }
-      const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
-      code_frontend_assignt set{t, v};
-      set.add_source_location() = loc;
-      evaluation.add(std::move(set));
-      raised_value_code = exception_code_of_instance(t);
+      const std::size_t pc0 = pending_checks.size();
+      // A built-in class's object that nothing can see is not built: the
+      // arguments with calls are still evaluated (PLR 6.3.4), the
+      // constructor itself has no effect.
+      const auto rc = raised_exception_class(exc);
+      const bool unseen_builtin =
+        !exception_objects_observable && rc.has_value() &&
+        builtin_exception_classes.count(*rc) != 0 &&
+        (!is_node_type(exc, "Call") ||
+         (json_member(exc, "args").is_array() &&
+          (json_member(exc, "keywords").is_null() ||
+           as_array(json_member(exc, "keywords")).empty())));
+      exprt v = nil_exprt{};
+      if(unseen_builtin)
+      {
+        if(is_node_type(exc, "Call"))
+          for(const auto &a : as_array(json_member(exc, "args")))
+            if(json_has_call(a) || is_node_type(a, "Starred"))
+            {
+              const exprt e = convert_expression(a);
+              if(has_subexpr(e, ID_side_effect))
+                pending_checks.push_back(code_expressiont{e});
+            }
+      }
+      else
+        v = convert_expression(*operand);
+      for(std::size_t i = pc0; i < pending_checks.size(); ++i)
+        evaluation.add(std::move(pending_checks[i]));
+      pending_checks.erase(pending_checks.begin() + pc0, pending_checks.end());
+      const exprt p =
+        v.is_nil() ? exprt{nil_exprt{}} : exception_object_pointer(v);
+      if(p.is_not_nil())
+      {
+        static unsigned ctr = 0;
+        const std::string nm = "__raised_" + std::to_string(ctr++);
+        const irep_idt id{qualify_name(nm)};
+        if(symbol_table.lookup(id) == nullptr)
+        {
+          symbolt ts{id, p.type(), "python"};
+          ts.base_name = nm;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          ts.is_static_lifetime = current_function.empty();
+          symbol_table.add(ts);
+        }
+        const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
+        code_frontend_assignt set{t, p};
+        set.add_source_location() = loc;
+        evaluation.add(std::move(set));
+        raised_object = t;
+        raised_value_code = plus_exprt{
+          typecast_exprt{
+            member_exprt{
+              dereference_exprt{t}, "__class_tag", signedbv_typet{32}},
+            python_int_type()},
+          from_integer(10000, python_int_type())};
+      }
+      else if(v.is_not_nil() && v.type().id() != ID_empty)
+        raised_value_code = exception_code_of_instance(v);
     }
   }
 
-  // Set the exception flag and type
   irep_idt exc_id{"python::__exception_active"};
   const symbolt *exc_sym = symbol_table.lookup(exc_id);
   if(exc_sym != nullptr)
@@ -222,9 +279,7 @@ codet python_convertert::convert_raise(const jsont &stmt)
   }
 
   // PLR §7.8: bare `raise` re-raises the currently active
-  // exception without changing its type or payload. Only set
-  // __exception_type / __exception_payload when the raise has
-  // an operand.
+  // exception: its type, cause and object.
   const symbolt *cause_sym = symbol_table.lookup("python::__exception_cause");
   if(exc.is_null())
   {
@@ -240,6 +295,10 @@ codet python_convertert::convert_raise(const jsont &stmt)
         type_sym->symbol_expr(), handler_exceptions.back().type});
       block.add(code_frontend_assignt{
         cause_sym->symbol_expr(), handler_exceptions.back().cause});
+      if(const symbolt *vs = symbol_table.lookup("python::__exception_value"))
+        if(handler_exceptions.back().object.is_not_nil())
+          block.add(code_frontend_assignt{
+            vs->symbol_expr(), handler_exceptions.back().object});
     }
     else if(cause_sym != nullptr)
       block.add(code_frontend_assignt{
@@ -342,32 +401,17 @@ codet python_convertert::convert_raise(const jsont &stmt)
     block.add(std::move(set_cause));
   }
 
-  // Exception payload: first positional arg (typically a message
-  // string). Register a global '__exception_payload' string symbol
-  // on first use so 'except T as e: str(e)' can read it back.
-  if(is_node_type(exc, "Call"))
+  // The exception object (none for an exception group of several
+  // classes: it is created where it is bound).
+  if(const symbolt *vs = symbol_table.lookup("python::__exception_value"))
   {
-    const jsont &exc_args = json_member(exc, "args");
-    if(exc_args.is_array() && !as_array(exc_args).empty())
-    {
-      irep_idt payload_id{"python::__exception_payload"};
-      if(symbol_table.lookup(payload_id) == nullptr)
-      {
-        symbolt ps{payload_id, python_string_type(), "python"};
-        ps.base_name = "__exception_payload";
-        ps.is_lvalue = true;
-        ps.is_state_var = true;
-        symbol_table.add(ps);
-      }
-      exprt arg0 = convert_expression(*as_array(exc_args).begin());
-      if(is_python_string_type(arg0.type()))
-      {
-        code_frontend_assignt set_payload{
-          symbol_table.lookup_ref(payload_id).symbol_expr(), arg0};
-        set_payload.add_source_location() = loc;
-        block.add(std::move(set_payload));
-      }
-    }
+    const exprt obj =
+      raised_object.is_not_nil()
+        ? typecast_exprt::conditional_cast(raised_object, vs->type)
+        : exprt{null_pointer_exprt{to_pointer_type(vs->type)}};
+    code_frontend_assignt set_obj{vs->symbol_expr(), obj};
+    set_obj.add_source_location() = loc;
+    block.add(std::move(set_obj));
   }
 
   // Add a failing assertion for uncaught exceptions only at top level
@@ -984,6 +1028,9 @@ codet python_convertert::convert_with(const jsont &stmt)
         const symbolt *cause = symbol_table.lookup("python::__exception_cause"))
         suppress.add(code_frontend_assignt{
           cause->symbol_expr(), from_integer(0, cause->type)});
+      if(const symbolt *v = symbol_table.lookup("python::__exception_value"))
+        suppress.add(code_frontend_assignt{
+          v->symbol_expr(), null_pointer_exprt{to_pointer_type(v->type)}});
       exit_code.add(code_ifthenelset{
         and_exprt{was_expr, python_truthiness(ret_expr)}, std::move(suppress)});
     }
@@ -1340,44 +1387,108 @@ codet python_convertert::convert_try(const jsont &stmt)
           cause_sym->symbol_expr(), from_integer(0, cause_sym->type)});
       }
 
-      // Handle "except Type as name:" — create the name variable
-      const jsont &handler_name = json_member(handler, "name");
+      // PLR 8.4: `except T as name` binds the exception object. One raised
+      // by an operation has no object yet: it is created here, of the
+      // class the type code names, with an unknown str().
+      std::optional<std::pair<std::string, irep_idt>> redirect;
+      std::optional<irep_idt> shadowed_redirect;
+      const symbolt *value_sym =
+        symbol_table.lookup("python::__exception_value");
       if(
-        !handler_name.is_null() && handler_name.is_string() &&
-        !handler_name.value.empty())
+        caught.type.is_not_nil() && value_sym != nullptr &&
+        exc_type_sym != nullptr && exception_objects_observable)
       {
-        std::string ename = handler_name.value;
-        std::string eqname = qualify_name(ename);
-        irep_idt eid{eqname};
-        // Exception-bound name is typed as python_string so
-        // 'except T as e: str(e)' can return the payload
-        // registered by raise (or an empty string if no
-        // payload was set).
-        if(symbol_table.lookup(eid) == nullptr)
+        const pointer_typet gen = exception_object_type();
+        const symbol_exprt obj = exception_code_temp("__caught_object_");
+        symbol_table.get_writeable_ref(obj.get_identifier()).type = gen;
+        const symbol_exprt objp{obj.get_identifier(), gen};
+        except_block.add(code_frontend_assignt{objp, value_sym->symbol_expr()});
+        code_blockt make;
+        namespacet ns_e{symbol_table};
+        const exprt osize = from_integer(
+          pointer_offset_size(gen.base_type(), ns_e).value_or(bytest{32}),
+          size_type());
+        make.add(code_frontend_assignt{
+          objp,
+          side_effect_exprt{
+            ID_allocate, {osize, false_exprt{}}, gen, get_location(handler)}});
+        make.add(code_frontend_assignt{
+          member_exprt{
+            dereference_exprt{objp}, "__class_tag", signedbv_typet{32}},
+          typecast_exprt{
+            minus_exprt{
+              exc_type_sym->symbol_expr(),
+              from_integer(10000, exc_type_sym->type)},
+            signedbv_typet{32}}});
+        make.add(set_exception_str(
+          dereference_exprt{objp},
+          bounded_nondet_string(get_location(handler))));
+        for(auto &c : pending_checks)
+          make.add(std::move(c));
+        pending_checks.clear();
+        except_block.add(code_ifthenelset{
+          equal_exprt{objp, null_pointer_exprt{gen}}, std::move(make)});
+        caught.object = objp;
+      }
+      if(!bound.empty() && caught.object.is_not_nil() && value_sym != nullptr)
+      {
+        const pointer_typet gen = exception_object_type();
+        const exprt objp = caught.object;
+        // The name's type: a pointer to the handler's class, if it names
+        // one class (its fields are then readable), else any exception.
+        typet nt = gen;
+        if(is_node_type(handler_type, "Name"))
         {
-          symbolt esym{eid, python_string_type(), "python"};
-          esym.base_name = ename;
-          esym.is_lvalue = true;
-          esym.is_state_var = true;
-          symbol_table.add(esym);
+          const std::string hn = json_string(json_member(handler_type, "id"));
+          auto ct = class_types.find(hn);
+          if(ct != class_types.end() && is_exception_object_struct(ct->second))
+            nt = pointer_typet{ct->second, 64};
         }
-        // If __exception_payload exists, copy it; otherwise
-        // assign an empty string.
-        irep_idt payload_id{"python::__exception_payload"};
-        const symbolt *payload_sym = symbol_table.lookup(payload_id);
-        if(payload_sym != nullptr)
+        const jsont &hbody = json_member(handler, "body");
+        if(!rebinds_name(hbody, bound))
         {
+          // A symbol of this handler (another handler may bind the name to
+          // an object of another class); reads of the name in the body go
+          // to it.
+          static unsigned hctr = 0;
+          const std::string nm = bound + "$exc" + std::to_string(hctr++);
+          const irep_idt id{qualify_name(nm)};
+          symbolt es{id, nt, "python"};
+          es.base_name = nm;
+          es.is_lvalue = true;
+          es.is_state_var = true;
+          es.is_static_lifetime = current_function.empty();
+          symbol_table.add(es);
           except_block.add(code_frontend_assignt{
-            symbol_table.lookup_ref(eid).symbol_expr(),
-            payload_sym->symbol_expr()});
+            symbol_table.lookup_ref(id).symbol_expr(),
+            typecast_exprt::conditional_cast(objp, nt)});
+          redirect = std::make_pair(bound, id);
         }
         else
         {
+          const irep_idt eid{qualify_name(bound)};
+          if(symbol_table.lookup(eid) == nullptr)
+          {
+            symbolt esym{eid, gen, "python"};
+            esym.base_name = bound;
+            esym.is_lvalue = true;
+            esym.is_state_var = true;
+            symbol_table.add(esym);
+          }
+          const symbol_exprt e = symbol_table.lookup_ref(eid).symbol_expr();
           except_block.add(code_frontend_assignt{
-            symbol_table.lookup_ref(eid).symbol_expr(),
-            python_string_literal("")});
+            e,
+            e.type().id() == ID_pointer
+              ? exprt{typecast_exprt::conditional_cast(objp, e.type())}
+              : exprt{
+                  side_effect_expr_nondett{e.type(), get_location(handler)}}});
         }
       }
+      // The object is the handler's now; no exception is active.
+      if(value_sym != nullptr)
+        except_block.add(code_frontend_assignt{
+          value_sym->symbol_expr(),
+          null_pointer_exprt{to_pointer_type(value_sym->type)}});
 
       const jsont &handler_body = json_member(handler, "body");
       if(handler_body.is_array())
@@ -1399,10 +1510,24 @@ codet python_convertert::convert_try(const jsont &stmt)
         }
         if(caught.type.is_not_nil())
           handler_exceptions.push_back(caught);
+        if(redirect.has_value())
+        {
+          auto r = comprehension_var_redirect.find(redirect->first);
+          if(r != comprehension_var_redirect.end())
+            shadowed_redirect = r->second;
+          comprehension_var_redirect[redirect->first] = redirect->second;
+        }
         if_else_depth++;
         for(const auto &s : as_array(handler_body))
           except_block.add(convert_statement(s));
         if_else_depth--;
+        if(redirect.has_value())
+        {
+          if(shadowed_redirect.has_value())
+            comprehension_var_redirect[redirect->first] = *shadowed_redirect;
+          else
+            comprehension_var_redirect.erase(redirect->first);
+        }
         if(caught.type.is_not_nil())
           handler_exceptions.pop_back();
         if(!bound.empty())
@@ -1581,7 +1706,7 @@ codet python_convertert::convert_try(const jsont &stmt)
     {
       static unsigned finally_ctr = 0;
       const std::string suffix = std::to_string(finally_ctr++);
-      for(const char *field : {"active", "type", "cause"})
+      for(const char *field : {"active", "type", "cause", "value"})
       {
         const symbolt *f =
           symbol_table.lookup("python::__exception_" + std::string{field});
@@ -1616,6 +1741,9 @@ codet python_convertert::convert_try(const jsont &stmt)
         const symbolt *cause = symbol_table.lookup("python::__exception_cause"))
         set_aside.add(code_frontend_assignt{
           cause->symbol_expr(), from_integer(0, cause->type)});
+      if(const symbolt *v = symbol_table.lookup("python::__exception_value"))
+        set_aside.add(code_frontend_assignt{
+          v->symbol_expr(), null_pointer_exprt{to_pointer_type(v->type)}});
       set_aside.set(ID_python_exc_opaque, true);
       block.add(std::move(set_aside));
       block.add(finally_code);
@@ -2438,4 +2566,24 @@ exprt python_convertert::exception_code_of_instance(const exprt &v)
       side_effect_expr_nondett{it, source_locationt{}}};
   }
   return nil_exprt{};
+}
+
+exprt python_convertert::exception_object_pointer(const exprt &v)
+{
+  exprt p;
+  if(v.id() == ID_dereference)
+    p = to_dereference_expr(v).pointer();
+  else if(v.type().id() == ID_pointer)
+    p = v;
+  else if(
+    v.type().id() == ID_struct &&
+    (v.id() == ID_symbol || v.id() == ID_member || v.id() == ID_index))
+    p = address_of_exprt{v};
+  else
+    return nil_exprt{};
+  if(
+    p.type().id() != ID_pointer ||
+    !is_exception_object_struct(to_pointer_type(p.type()).base_type()))
+    return nil_exprt{};
+  return typecast_exprt::conditional_cast(p, exception_object_type());
 }

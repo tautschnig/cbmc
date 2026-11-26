@@ -271,9 +271,12 @@ CBMC will:
   / `cprover_string_parse_int_func` / `cprover_string_concat_func`
   paths. `str.format()` and f-strings with format specs (`:d`,
   `:.2f`) or conversions (`!r`, `!s`) fall back to nondet.
-- **Exception types**: `except` dispatches on exception-type hash; a
-  single-string `__exception_payload` reaches `except T as e: str(e)`.
-  Multi-arg exception payloads and `e.args` tuple are not yet tracked.
+- **Exception objects**: `except` dispatches on the exception's class
+  (built-in and user hierarchies). An exception object is a value:
+  `err = ValueError("x"); raise err`, `str(e)`, `e.args` (its length,
+  elements and `==` with a tuple display), `isinstance(e, C)`. str() of
+  an exception raised by an operation (an IndexError of `xs[k]`, say)
+  is unknown, as are arguments given with `*`.
 
 ## Architecture Notes
 

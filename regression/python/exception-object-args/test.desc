@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+PLR, built-in exceptions: BaseException.args is the tuple of the
+constructor's arguments, also when a user class passes them on with
+super().__init__; len(), subscripts and == with a tuple display.

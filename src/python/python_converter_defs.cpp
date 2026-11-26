@@ -4377,6 +4377,27 @@ codet python_convertert::convert_class_def(const jsont &stmt)
   }
   for(auto &c : components)
     tagged_components.push_back(std::move(c));
+  // Exception objects: __exc_str (inherited from a built-in exception base)
+  // follows __class_tag, wherever the base is in the bases list, so a
+  // pointer to any exception object reads it at the same place.
+  for(std::size_t k = 2; k < tagged_components.size(); ++k)
+    if(tagged_components[k].get_name() == "__exc_str")
+    {
+      auto c = tagged_components[k];
+      tagged_components.erase(tagged_components.begin() + k);
+      tagged_components.insert(tagged_components.begin() + 1, std::move(c));
+      break;
+    }
+  // ... and __exc_args (if exception objects hold their arguments) follows
+  // __exc_str.
+  for(std::size_t k = 3; k < tagged_components.size(); ++k)
+    if(tagged_components[k].get_name() == "__exc_args")
+    {
+      auto c = tagged_components[k];
+      tagged_components.erase(tagged_components.begin() + k);
+      tagged_components.insert(tagged_components.begin() + 2, std::move(c));
+      break;
+    }
 
   // Native SMT-String backend: str fields become STRING-ID HANDLES
   // (fixed-width; see python_string_handle_type). An inline smt_string
@@ -4738,7 +4759,7 @@ codet python_convertert::convert_class_def(const jsont &stmt)
         class_len_negative.insert(class_name);
     }
   if(!class_tag_ids.count(class_name))
-    class_tag_ids[class_name] = static_cast<int>(class_tag_ids.size()) + 1;
+    class_tag_ids[class_name] = next_user_class_tag();
 
   // Record base classes for isinstance checks
   if(bases.is_array())

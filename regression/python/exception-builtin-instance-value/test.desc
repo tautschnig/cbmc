@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+An instance of a built-in exception class is a value (PLR 7.8): it can be
+raised from a variable, and isinstance() sees its class and the class's
+bases (built-in exception classes are classes of the class model).
