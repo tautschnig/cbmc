@@ -1,0 +1,16 @@
+CORE
+main.cpp
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+Whether `(x) op y' is a cast of `op y' or a binary expression depends on
+whether x names a type (N5008 [expr.cast]); `(f)(y)' is a call if f is a
+function. The parser records the names that declarations introduce, so that a
+parenthesized variable, function or enumerator is not read as a type. g++ and
+clang++ compile the program, with __CPROVER_assert replaced by an assertion,
+and all assertions hold.

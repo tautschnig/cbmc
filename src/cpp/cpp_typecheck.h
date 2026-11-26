@@ -419,7 +419,7 @@ protected:
   cpp_destructor(const source_locationt &source_location, const exprt &object);
 
   // expressions
-  void explicit_typecast_ambiguity(exprt &);
+  void resolve_cast_ambiguity(exprt &);
   void typecheck_expr_main(exprt &) override;
   void typecheck_expr_member(exprt &) override;
   void typecheck_expr_ptrmember(exprt &) override;
