@@ -4406,14 +4406,31 @@ void thread_modulart::add_loop_lock_invariants()
     // such as where the function holds the mutex)
     if(!is_program_function(f.first) || !f.second.body_available())
       continue;
+    // (of the mutexes of objects, see heap_protectiont::loop_candidates)
+    const auto heap_clauses = heap.loop_candidates(f.first, f.second.body);
     std::size_t loop_number = 0;
+    std::size_t index = 0;
     for(auto &instruction : f.second.body.instructions)
     {
+      const std::size_t latch = index++;
       if(!instruction.is_backwards_goto())
         continue;
       ++loop_number;
       const auto held = held_at.find(instruction.get_target()->location_number);
       exprt::operandst clauses;
+      const auto heap_held = heap_clauses.find(latch);
+      if(heap_held != heap_clauses.end())
+      {
+        for(const auto &clause : heap_held->second)
+        {
+          const std::string text = id2string(f.first) + "." +
+                                   std::to_string(loop_number) + ", " +
+                                   clause.first;
+          clauses.push_back(or_exprt{
+            not_exprt{candidate_symbol("loop$" + id2string(f.first), text)},
+            clause.second});
+        }
+      }
       for(const auto &entry : candidates)
       {
         // (of a mutex that the loop holds at its head: the thread may

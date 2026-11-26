@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2 --bounds-check --signed-overflow-check
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.array_bounds\.\d+\] line 42 .* upper bound in q->items\[\(signed long int\)q->n\]: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Main waits on push while it holds the mutex q->m, on the heap. At each
+reacquisition the worker may have changed q->n, which the loop's contract
+havocs: after the loop, q->n is within the items (and its increment does not
+overflow) by the lock invariant only, 0 <= q->n <= 4. The pass offers the
+candidates of the lock invariant of the object's mutex, for the object, as
+the loop's own candidates where the loop holds the mutex at its head.

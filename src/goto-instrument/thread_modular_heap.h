@@ -146,6 +146,17 @@ public:
     const source_locationt &location,
     goto_programt &dest);
 
+  /// The candidate invariants of the mutexes of objects that \p body (of
+  /// \p function_id) holds at the heads of its loops, by the index of the
+  /// loop's backward jump in \p body: of the lock invariant, and of the
+  /// elements of the arrays it protects (at their witnesses), for the
+  /// object (texts and conditions). The loop's contract havocs what the
+  /// mutex protects where the loop waits on a condition variable, and the
+  /// thread may break the invariant while it holds the mutex: candidates
+  /// of the loop's own (see thread_modulart::add_loop_lock_invariants).
+  std::map<std::size_t, std::vector<std::pair<std::string, exprt>>>
+  loop_candidates(const irep_idt &function_id, const goto_programt &body);
+
   /// Whether \p mutex (the argument of a lock, cast to void *) is a mutex
   /// field of an object of a struct type with a lock invariant.
   bool lock_functions(const exprt &mutex);
