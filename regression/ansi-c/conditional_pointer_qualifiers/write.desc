@@ -1,0 +1,12 @@
+CORE
+write.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^CONVERSION ERROR$
+'\*\(argc > 1 \? p : cp\)' is constant$
+--
+^warning: ignoring
+--
+A write through the result of a conditional expression whose operands point
+to char and to const char is a write to a const-qualified object.
