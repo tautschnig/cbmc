@@ -45,6 +45,10 @@ public:
 
   std::list<std::string> library_paths;
   std::list<std::string> source_files;
+  /// Modes (ID_C or ID_cpp) of those source files whose language is not the
+  /// one implied by their file name extension, such as with gcc's
+  /// `-x c++-cpp-output file.i`
+  std::map<std::string, irep_idt> source_file_modes;
   std::list<std::string> object_files;
   std::list<std::string> libraries;
 
@@ -102,7 +106,6 @@ public:
 
 protected:
   std::string working_directory;
-  std::string override_language;
 
   std::list<std::string> tmp_dirs;
   std::list<irep_idt> seen_modes;

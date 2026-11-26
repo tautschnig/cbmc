@@ -30,6 +30,7 @@ Executable    | Environment                                                     
 --------------|-------------------------------------------------------------------------|-------
   goto-cc     | [gcc](http://gcc.gnu.org/) (control-flow graph only)                    | gcc -E
   goto-gcc    | [gcc](http://gcc.gnu.org/) ("hybrid" executable)                        | gcc -E
+  goto-g++    | [g++](http://gcc.gnu.org/) ("hybrid" executable)                        | g++ -E
   goto-armcc  | [ARM RVDS](http://arm.com/products/tools/software-tools/rvds/index.php) | armcc -E
   goto-cl     | [Visual Studio](http://www.microsoft.com/visualstudio/)                 | cl /E
   goto-cw     | [Freescale CodeWarrior](http://www.freescale.com/webapp/sps/site/homepage.jsp?code=CW_HOME) | mwcceppc
@@ -47,6 +48,11 @@ native gcc, ld and as print when asked for `--version`, `--help` or `-v`,
 as configure scripts parse this output (for example, to determine the
 version of the linker). Run `goto-cc --version` or `goto-cc --help` to see
 goto-cc's own version and options.
+
+As `g++` does, `goto-g++` compiles files named `*.c` as C++ and files
+named `*.i` as preprocessed C++, unless `-x` gives their language. The same
+holds for any variant whose native compiler (`--native-compiler`) has a name
+containing `++`, such as `goto-gcc --native-compiler g++`.
 
 ### Example: Building wu-ftpd
 

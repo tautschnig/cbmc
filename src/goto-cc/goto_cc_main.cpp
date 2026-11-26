@@ -103,9 +103,11 @@ int main(int argc, const char **argv)
     return armcc_mode.main(argc, argv);
   }
   // handle GCC names like x86_64-apple-darwin14-llvm-gcc-4.2
-  // via x86_64-apple-darwin14-llvm-goto-gcc-4.2
-  else if(base_name=="goto-clang" ||
-          base_name.find("goto-gcc")!=std::string::npos)
+  // via x86_64-apple-darwin14-llvm-goto-gcc-4.2, and likewise for g++
+  else if(
+    base_name == "goto-clang" ||
+    base_name.find("goto-gcc") != std::string::npos ||
+    base_name.find("goto-g++") != std::string::npos)
   {
     // this produces ELF/Mach-O "hybrid binaries",
     // with a GCC-style command-line interface,

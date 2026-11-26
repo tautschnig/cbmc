@@ -6,6 +6,8 @@ goto\-cc \- C/C++ to goto compiler
 
 .B goto-gcc [options]
 
+.B goto-g++ [options]
+
 .B goto-ld [options]
 
 .B goto-as [options]
@@ -35,6 +37,12 @@ builds a GOTO binary.
 \fBgoto-gcc\fR: invokes \fBgcc\fR(1) as preprocessor and builds an \fBelf\fR(5)
 object file including an additional \fIgoto-cc\fR section that holds the GOTO
 binary.
+.IP
+\fBgoto-g++\fR: like \fBgoto-gcc\fR, but invokes \fBg++\fR(1), and, as
+\fBg++\fR(1) does, compiles files named \fI*.c\fR as C++ and files named
+\fI*.i\fR as preprocessed C++ unless \fB\-x\fR gives their language. Any
+variant whose native compiler (see \fB\-\-native\-compiler\fR) has a name
+containing \fB++\fR does the same.
 .IP
 \fBgoto-ld\fR: only performs linking, and also builds an \fBelf\fR(5) object as
 above.
