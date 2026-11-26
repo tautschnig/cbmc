@@ -1011,6 +1011,89 @@ void c_typecheck_baset::typecheck_expr_builtin_va_arg(exprt &expr)
   symbol_table.insert(std::move(symbol));
 }
 
+void c_typecheck_baset::typecheck_va_start(
+  side_effect_expr_function_callt &expr)
+{
+  // GCC (since version 15) and Clang (since version 21) define va_start(...)
+  // as __builtin_c23_va_start(__VA_ARGS__) in C23 mode, as the second
+  // parameter of va_start is optional in C23 (7.16.1.4): only the first
+  // argument is evaluated, and va_start always initializes the va_list for
+  // the arguments after the last named parameter. GCC ignores any further
+  // arguments, with a -Wvarargs warning unless they are just the identifier
+  // of the last named parameter.
+  // __builtin_va_start(ap, parmN) takes exactly two arguments. GCC and Clang
+  // also start after the last named parameter when parmN is another
+  // expression (warning that it is not the last named parameter); in C23
+  // mode, the <stdarg.h> of GCC 13 and 14 and of Clang 18 to 20 define
+  // va_start(ap, ...) as __builtin_va_start(ap, 0).
+  const bool is_c23 =
+    to_symbol_expr(expr.function()).identifier() == "__builtin_c23_va_start";
+  exprt::operandst &arguments = expr.arguments();
+  const source_locationt &source_location = expr.function().source_location();
+
+  if(is_c23 && arguments.empty())
+  {
+    throw invalid_source_file_exceptiont{
+      "'va_start' expects at least one argument", source_location};
+  }
+  else if(!is_c23 && arguments.size() != 2)
+  {
+    throw invalid_source_file_exceptiont{
+      "'__builtin_va_start' expected to have two arguments", source_location};
+  }
+
+  if(!arguments.front().get_bool(ID_C_lvalue))
+  {
+    throw invalid_source_file_exceptiont{
+      "va_start argument expected to be lvalue",
+      arguments.front().find_source_location()};
+  }
+
+  if(!function_type.has_value() || !function_type->has_ellipsis())
+  {
+    throw invalid_source_file_exceptiont{
+      "'va_start' used in function with fixed arguments", source_location};
+  }
+
+  const code_typet::parameterst &parameters = function_type->parameters();
+  if(parameters.empty())
+  {
+    // C23 permits variadic functions without named parameters, which the
+    // parser does not support yet.
+    throw invalid_source_file_exceptiont{
+      "'va_start' in a function without named parameters is not supported",
+      source_location};
+  }
+
+  symbol_exprt last_parameter =
+    lookup(parameters.back().get_identifier()).symbol_expr();
+  last_parameter.set(ID_C_lvalue, true);
+  last_parameter.add_source_location() = source_location;
+
+  if(arguments.size() > 2)
+  {
+    warning().source_location = arguments[1].find_source_location();
+    warning() << "'va_start' ignores its arguments after the first one" << eom;
+  }
+  else if(
+    arguments.size() == 2 &&
+    (arguments[1].id() != ID_symbol ||
+     to_symbol_expr(arguments[1]).identifier() !=
+       last_parameter.identifier()) &&
+    (is_c23 || arguments[1] != 0))
+  {
+    warning().source_location = arguments[1].find_source_location();
+    warning() << "second argument of 'va_start' is not the last named "
+              << "parameter '" << parameters.back().get_base_name()
+              << "' and is ignored" << eom;
+  }
+
+  exprt::operandst new_arguments{
+    std::move(arguments.front()), std::move(last_parameter)};
+  arguments.swap(new_arguments);
+  to_symbol_expr(expr.function()).identifier("__builtin_va_start");
+}
+
 void c_typecheck_baset::typecheck_expr_cw_va_arg_typeof(exprt &expr)
 {
   // used in Code Warrior via
@@ -2739,6 +2822,14 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
       asm_label_map.find(identifier);
     if(entry!=asm_label_map.end())
       identifier=entry->second;
+
+    if(
+      identifier == "__builtin_c23_va_start" ||
+      identifier == "__builtin_va_start")
+    {
+      typecheck_va_start(expr);
+      identifier = to_symbol_expr(f_op).identifier();
+    }
 
     if(symbol_table.symbols.find(identifier)==symbol_table.symbols.end())
     {

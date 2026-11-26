@@ -1,0 +1,15 @@
+CORE
+main.i
+--arch i386 --os linux
+^\[main.assertion.1\] line 61 one argument: SUCCESS$
+^\[main.assertion.2\] line 62 two arguments: SUCCESS$
+^\[main.assertion.3\] line 63 second argument ignored: SUCCESS$
+^\[main.assertion.4\] line 66 store through a pointer argument: SUCCESS$
+^\[main.assertion.5\] line 67 va_start after va_end: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+no body for callee
+second argument of 'va_start'

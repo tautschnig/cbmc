@@ -1,0 +1,11 @@
+CORE gcc-only
+builtin_va_start.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^builtin_va_start.c:5:\d+: error: 'va_start' used in function with fixed arguments$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+va_start is only permitted in functions with variable arguments.

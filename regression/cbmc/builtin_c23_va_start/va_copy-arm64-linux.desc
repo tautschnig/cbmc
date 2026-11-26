@@ -1,0 +1,13 @@
+KNOWNBUG
+va_copy.i
+--arch arm64 --os linux
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+no body for callee
+--
+On arm64 Linux, __builtin_va_copy assigns the source va_list struct, converted
+to a pointer, to the position member of the destination, so va_arg on the copy
+fails (independent of how va_start is spelled).

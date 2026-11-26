@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^main.c:5:\d+: error: 'va_start' used in function with fixed arguments$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+va_start (in C23: __builtin_c23_va_start) is only permitted in functions with
+variable arguments.

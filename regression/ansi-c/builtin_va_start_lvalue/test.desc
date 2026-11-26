@@ -1,4 +1,4 @@
-KNOWNBUG gcc-only
+CORE gcc-only
 main.c
 
 ^EXIT=1$
@@ -6,5 +6,5 @@ main.c
 argument expected to be lvalue
 --
 --
-The C front-end should catch the problem during type checking, and not leave it
-to goto-program conversion to detect the problem.
+The C front-end catches the problem during type checking, not only goto-program
+conversion.

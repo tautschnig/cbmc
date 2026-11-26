@@ -185,6 +185,9 @@ protected:
   bool case_is_allowed;
   typet switch_op_type;
   typet return_type;
+  /// Type of the function whose body is being type checked, with parameter
+  /// identifiers; empty outside function bodies.
+  std::optional<code_typet> function_type;
 
   // to check that all labels used are also defined
   std::map<irep_idt, source_locationt> labels_defined, labels_used;
@@ -262,6 +265,15 @@ protected:
   ///   function
   exprt
   typecheck_gcc_aarch64_neon_intrinsic(side_effect_expr_function_callt &expr);
+
+  /// Rewrite a call of `__builtin_c23_va_start(ap, ...)` (the expansion of
+  /// `va_start` in C23) or `__builtin_va_start(ap, x)` into a call of
+  /// `__builtin_va_start(ap, parmN)`, where parmN is the last named parameter
+  /// of the enclosing function.
+  /// \param [in,out] expr: function call whose arguments have been type
+  ///   checked, and whose function is `__builtin_c23_va_start` or
+  ///   `__builtin_va_start`
+  void typecheck_va_start(side_effect_expr_function_callt &expr);
   void disallow_subexpr_by_id(
     const exprt &,
     const irep_idt &,
