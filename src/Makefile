@@ -2,6 +2,7 @@ DIRS = analyses \
        ansi-c \
        assembler \
        big-int \
+       bound-analysis \
        cbmc \
        cpp \
        cprover \
@@ -31,7 +32,8 @@ DIRS = analyses \
        xmllang \
        # Empty last line
 
-all: cbmc.dir \
+all: bound-analysis.dir \
+     cbmc.dir \
      cprover.dir \
      crangler.dir \
      goto-analyzer.dir \
@@ -89,8 +91,11 @@ goto-harness.dir: util.dir goto-programs.dir langapi.dir linking.dir \
                   json.dir json-symtab-language.dir \
                   goto-instrument.dir
 
+bound-analysis.dir: goto-programs.dir analyses.dir langapi.dir
+
 goto-instrument.dir: languages goto-programs.dir pointer-analysis.dir \
-                     goto-symex.dir linking.dir analyses.dir solvers.dir
+                     goto-symex.dir linking.dir analyses.dir solvers.dir \
+                     bound-analysis.dir
 
 goto-inspect.dir: util.dir goto-programs.dir languages linking.dir
 

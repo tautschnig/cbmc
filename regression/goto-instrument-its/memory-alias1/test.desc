@@ -1,0 +1,13 @@
+CORE
+main.c
+--show-its --its-function f
+^EXIT=0$
+^SIGNAL=0$
+^    control loss: memory write, assignment to t->n may modify s->n at .*main.c:14$
+^  loops: 1 \(0 exact\)$
+--
+^warning: ignoring
+assignment to s->c may modify
+--
+t may point to the same object as s, so the write to t->n makes s->n unknown;
+the write to another member of s does not.

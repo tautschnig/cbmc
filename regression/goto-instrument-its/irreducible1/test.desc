@@ -1,0 +1,11 @@
+CORE
+main.c
+--show-its --its-function f
+^EXIT=6$
+^SIGNAL=0$
+irreducible control flow in function 'f'
+--
+^warning: ignoring
+--
+The loop has two entries, so it has no single header; the translation fails
+instead of producing an unsound ITS.

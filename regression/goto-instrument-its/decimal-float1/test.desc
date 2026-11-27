@@ -1,0 +1,15 @@
+CORE
+main.c
+--show-its --its-function count
+^EXIT=0$
+^SIGNAL=0$
+^    dropped condition: float, d < limit at .*main.c:13$
+^    control loss: float, d < limit at .*main.c:13$
+--
+^warning: ignoring
+unsupported
+--
+Decimal floating-point values (bit vectors annotated as _Decimal64) are
+floating-point values for the ITS translation: their comparisons are
+dropped with the reason "float", as those of binary floating-point values
+are, rather than as unsupported expressions.

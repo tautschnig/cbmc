@@ -1,0 +1,11 @@
+CORE
+main.c
+--export-its-ari main.ari
+^EXIT=1$
+^SIGNAL=0$
+--export-its-ari and --export-its-koat require --its-function
+--
+^warning: ignoring
+^=== main.ari
+--
+Exporting needs one function.

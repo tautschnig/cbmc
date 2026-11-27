@@ -1,0 +1,14 @@
+CORE
+main.c
+--show-its
+^EXIT=0$
+^SIGNAL=0$
+^ITS for function count$
+^ITS for function irreducible: translation failed: irreducible control flow
+^  loops: 1 \(1 exact\)$
+--
+^warning: ignoring
+^ITS for function __CPROVER
+--
+Without --its-function all functions are shown; a function that cannot be
+translated does not stop the others.

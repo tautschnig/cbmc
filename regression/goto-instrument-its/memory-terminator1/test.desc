@@ -1,0 +1,16 @@
+CORE
+main.c
+--its-function length --export-its-koat main.koat --show-its
+^EXIT=0$
+^SIGNAL=0$
+^  term\(s\)#entry \(entry value of term\(s\)\) range .*$
+^    update: p := s, term\(p\) := term\(s\), .*$
+^    assumes valid pointer: p is valid \(zero test of \*p\) at .*main.c:4$
+^  h\d+\(.*\) -> h\d+\(s,p \+ 1,.*\) :\|: .*p - term_p_ <= -1.*$
+^  loops: 1 \(1 exact\)$
+--
+^warning: ignoring
+--
+A scan to the terminating zero of a string: term(p), the address of the
+first zero at or after p, is a variable, so the loop guard is p < term(p) and
+KoAT can bound the loop by the length of the string.

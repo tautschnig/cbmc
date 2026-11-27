@@ -19,6 +19,7 @@ DIRS = cbmc-shadow-memory \
        cbmc-with-incr \
        array-refinement-with-incr \
        goto-instrument-chc \
+       goto-instrument-its \
        goto-instrument-json \
        goto-instrument-wmm-core \
        goto-instrument-typedef \

@@ -1,0 +1,11 @@
+CORE
+main.c
+--show-its --its-function f --its-inline-limit 0
+^EXIT=0$
+^SIGNAL=0$
+^  tmp\d+: call \(loss\), return value of dec at .*main.c:9$
+^  loops: 1 \(0 exact\)$
+--
+^warning: ignoring
+--
+Without inlining, the return value of dec is unknown.

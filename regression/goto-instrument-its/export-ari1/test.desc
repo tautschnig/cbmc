@@ -1,0 +1,16 @@
+CORE
+main.c
+--its-function tarjan --export-its-ari main.ari
+^EXIT=0$
+^SIGNAL=0$
+^=== main.ari$
+^\(format LCTRS\)$
+^\(theory Ints\)$
+^\(fun start \(-> Int Int Int Int Int\)\)$
+^\(entrypoint start\)$
+^\(rule \(start n i j n_entry\) \(h\d+ n n 0 n\) :guard \(and \(>= n 0\) \(>= i 0\) \(>= j 0\) \(>= n_entry 0\)\)\)$
+^\(rule \(h\d+ n i j n_entry\) \(h\d+ n \(\+ i \(- 1\)\) \(\+ j 1\) n_entry\) :guard \(and \(>= n 0\) \(>= i 1\) \(>= j 0\) \(>= n_entry 0\)\)\)$
+--
+^warning: ignoring
+--
+Export of the tarjan example in the ARI format of termCOMP.

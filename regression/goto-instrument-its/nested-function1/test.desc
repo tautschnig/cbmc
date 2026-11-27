@@ -1,0 +1,14 @@
+CORE
+main.c
+--show-its --its-function f
+^EXIT=0$
+^SIGNAL=0$
+^  tmp\d+: call \(loss\), call to f::1::reset may modify i at .*main.c:15$
+^    control loss: call, call to f::1::reset may modify i at .*main.c:15$
+^  loops: 1 \(0 exact\)$
+--
+^warning: ignoring
+--
+A nested function accesses the variables of its enclosing function
+directly, so the write summary of reset includes its write to f's local i,
+which is not a variable of static lifetime, and the call makes i unknown.

@@ -1,0 +1,13 @@
+CORE
+main.c
+--show-its --its-function f --its-inline-limit 0
+^EXIT=0$
+^SIGNAL=0$
+^    control loss: call, call to reset may modify s->n at .*main.c:28$
+^  loops: 2 \(1 exact\)$
+--
+^warning: ignoring
+call to touch may modify
+--
+Calls that are not inlined only make the locations unknown that the callee's
+write summary may write: touch writes p->c, reset writes p->n.

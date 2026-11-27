@@ -1,0 +1,15 @@
+CORE
+main.c
+--its-function tarjan --export-its-koat main.koat
+^EXIT=0$
+^SIGNAL=0$
+^=== main.koat$
+^\(GOAL COMPLEXITY\)$
+^\(STARTTERM \(FUNCTIONSYMBOLS start\)\)$
+^\(VAR n i j n_entry\)$
+^  start\(n,i,j,n_entry\) -> h\d+\(n,n,0,n\) :\|: n >= 0 && i >= 0 && j >= 0 && n_entry >= 0$
+^  h\d+\(n,i,j,n_entry\) -> h\d+\(n,i,j - 1,n_entry\) :\|: n >= 0 && i >= 0 && j >= 1 && n_entry >= 0$
+--
+^warning: ignoring
+--
+Export of the tarjan example in the KoAT format.
