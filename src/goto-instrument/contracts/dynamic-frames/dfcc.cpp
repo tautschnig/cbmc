@@ -9,7 +9,9 @@ Author: Remi Delmas, delmarsd@amazon.com
 #include "dfcc.h"
 
 #include <util/config.h>
+#include <util/pointer_expr.h>
 #include <util/prefix.h>
+#include <util/std_expr.h>
 #include <util/string_utils.h>
 
 #include <goto-programs/remove_skip.h>
@@ -525,6 +527,127 @@ void dfcct::instrument_other_functions()
   goto_model.goto_functions.update();
 }
 
+/// The type of the function that \p expr denotes in the symbol table, if
+/// \p expr is a symbol of code type with another type.
+static const typet *new_function_type(const exprt &expr, const namespacet &ns)
+{
+  if(expr.id() != ID_symbol || expr.type().id() != ID_code)
+    return nullptr;
+  const symbolt *symbol;
+  if(
+    ns.lookup(to_symbol_expr(expr).identifier(), symbol) ||
+    symbol->type.id() != ID_code || symbol->type == expr.type())
+  {
+    return nullptr;
+  }
+  return &symbol->type;
+}
+
+/// Whether \p new_type is \p old_type with a first parameter added, as DFCC
+/// adds a write set to the functions it instruments (the test for calls with
+/// other numbers of arguments than parameters: of variadic functions, and of
+/// functions declared without prototypes).
+static bool
+has_added_parameter(const code_typet &old_type, const code_typet &new_type)
+{
+  const auto &old_parameters = old_type.parameters();
+  const auto &new_parameters = new_type.parameters();
+  if(
+    new_parameters.size() != old_parameters.size() + 1 ||
+    old_type.return_type() != new_type.return_type() ||
+    old_type.has_ellipsis() != new_type.has_ellipsis())
+  {
+    return false;
+  }
+  for(std::size_t i = 0; i < old_parameters.size(); ++i)
+  {
+    if(new_parameters[i + 1].type() != old_parameters[i].type())
+      return false;
+  }
+  return true;
+}
+
+/// Gives the addresses of functions in \p expr that DFCC changed the types
+/// of (it adds write set parameters, and replaces built-in predicates by
+/// its library's functions) their new types, keeping their pointer types
+/// through a cast.
+/// \return whether \p expr changed
+static bool update_function_addresses(exprt &expr, const namespacet &ns)
+{
+  if(expr.id() == ID_address_of)
+  {
+    if(
+      const typet *type =
+        new_function_type(to_address_of_expr(expr).object(), ns))
+    {
+      const typet pointer = expr.type();
+      exprt object = to_address_of_expr(expr).object();
+      object.type() = *type;
+      expr = typecast_exprt{address_of_exprt{object}, pointer};
+      return true;
+    }
+  }
+  bool changed = false;
+  for(auto &op : expr.operands())
+    changed |= update_function_addresses(op, ns);
+  return changed;
+}
+
+/// Gives the symbols of the functions that DFCC changed the types of their
+/// new types in the instructions of \p goto_model: where they are called
+/// with the arguments of the new type, which DFCC added, and where their
+/// addresses are taken (see update_function_addresses), also in the values
+/// of the symbol table, such as static initialisers. (Else the symbols'
+/// types are those of before, which --validate-goto-model rejects, and an
+/// address taken with the old type is another object than one taken later
+/// with the symbol table's type, such as the address that the map of
+/// instrumented functions or the removal of function pointers compares
+/// with.)
+static void update_function_types(goto_modelt &goto_model)
+{
+  const namespacet ns{goto_model.symbol_table};
+  std::vector<irep_idt> with_addresses;
+  for(const auto &entry : goto_model.symbol_table)
+  {
+    exprt value = entry.second.value;
+    if(value.is_not_nil() && update_function_addresses(value, ns))
+      with_addresses.push_back(entry.first);
+  }
+  for(const auto &id : with_addresses)
+  {
+    symbolt &symbol = goto_model.symbol_table.get_writeable_ref(id);
+    update_function_addresses(symbol.value, ns);
+  }
+  for(auto &entry : goto_model.goto_functions.function_map)
+  {
+    for(auto &instruction : entry.second.body.instructions)
+    {
+      if(instruction.is_function_call())
+      {
+        exprt &function = instruction.call_function();
+        if(const typet *type = new_function_type(function, ns))
+        {
+          if(
+            to_code_type(*type).parameters().size() ==
+              instruction.call_arguments().size() ||
+            has_added_parameter(
+              to_code_type(function.type()), to_code_type(*type)))
+          {
+            function.type() = *type;
+          }
+        }
+      }
+      instruction.transform(
+        [&](exprt expr) -> std::optional<exprt>
+        {
+          if(update_function_addresses(expr, ns))
+            return expr;
+          return {};
+        });
+    }
+  }
+}
+
 void dfcct::transform_goto_model()
 {
   check_transform_goto_model_preconditions();
@@ -547,6 +670,8 @@ void dfcct::transform_goto_model()
   library.specialize(max_assigns_clause_size);
 
   library.inhibit_front_end_builtins();
+
+  update_function_types(goto_model);
 
   goto_model.goto_functions.update();
 
