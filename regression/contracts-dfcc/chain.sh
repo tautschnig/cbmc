@@ -107,4 +107,9 @@ then
   rm "${name}-default.txt" "${name}-uchar.txt"
 fi
 $goto_instrument --show-goto-functions "${name}${dfcc_suffix}-mod.gb"
-$cbmc --sat-solver cadical "${name}${dfcc_suffix}-mod.gb" ${args_cbmc}
+# The models that DFCC instrumented are well-formed.
+validate=""
+if [[ "${use_dfcc}" == "true" && " ${args_inst} " == *" --dfcc "* ]]; then
+  validate="--validate-goto-model --validate-ssa-equation"
+fi
+$cbmc --sat-solver cadical "${name}${dfcc_suffix}-mod.gb" ${validate} ${args_cbmc}
