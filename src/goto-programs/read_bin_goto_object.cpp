@@ -81,7 +81,9 @@ static void copy_parameter_identifiers(
   for(const auto &name_symbol : symbol_table)
   {
     const auto &symbol = name_symbol.second;
-    if(symbol.is_type)
+    // (contracts are no functions: those of declarations name parameters
+    // that only definitions introduce)
+    if(symbol.is_type || symbol.is_property)
       continue;
 
     const auto code_type = type_try_dynamic_cast<code_typet>(symbol.type);

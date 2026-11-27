@@ -37,8 +37,11 @@ void goto_convert_functionst::goto_convert(goto_functionst &functions)
 
   for(const auto &symbol_pair : symbol_table.symbols)
   {
+    // (not the contracts, which are no functions: those of declarations
+    // name parameters that only definitions introduce)
     if(
       !symbol_pair.second.is_type && !symbol_pair.second.is_macro &&
+      !symbol_pair.second.is_property &&
       symbol_pair.second.type.id() == ID_code &&
       (symbol_pair.second.mode == ID_C || symbol_pair.second.mode == ID_cpp ||
        symbol_pair.second.mode == ID_java ||
