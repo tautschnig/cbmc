@@ -12,6 +12,7 @@ main.c
 ^Loop bounds of function clear$
 ^    bound: floor\(\(max\(-a \+ end, 0\) \+ 3\) / 4\) \[O\(n\)\]$
 ^    valid pointer: p and end point into the same object \(comparison\) at .*main.c:28$
+^    valid pointer: the write of \*p stays within its object at .*main.c:29$
 --
 ^warning: ignoring
 ^    no alias:
@@ -21,4 +22,6 @@ With the memory abstraction of the ITS translation, pointers are addresses,
 the field b->n is a variable with a value at entry, and the scan to the
 terminating zero is bounded by the terminator variable term(s), the address
 of the first zero at or after s. Each bound lists the pointer-validity
-assumptions it relies on; no optimistic assumption is made by default.
+assumptions it relies on, including that the write through p stays within
+its object (otherwise it could modify p or end); no optimistic assumption
+is made by default.

@@ -19,6 +19,7 @@ Author: Michael Tautschnig
 #include <testing-utils/use_catch.h>
 
 #include <regex>
+#include <set>
 #include <sstream>
 
 /// Translates \p function of the C program \p code.
@@ -796,6 +797,52 @@ int main() { return 0; }
 }
 
 TEST_CASE(
+  "ITS translation assumes that writes stay within their objects",
+  "[core][bound-analysis][its]")
+{
+  // the alias analysis decides that the writes leave i and n unchanged,
+  // which relies on each write staying within its object; the assumption
+  // must survive slicing although the written locations are not tracked
+  const char *code = R"(
+struct s
+{
+  int a[4];
+};
+void f(int *dst, int n)
+{
+  struct s local;
+  int buffer[8];
+  for(int i = 0; i < n; i++)
+  {
+    dst[i] = 0;
+    buffer[i] = 0;
+    local.a[2] = 0;
+  }
+}
+int main() { return 0; }
+)";
+  const itst its = translate(code, "f");
+  INFO(print(its));
+  REQUIRE(its.check_well_formed().empty());
+  std::set<std::string> writes;
+  for(const auto &t : its.transitions())
+  {
+    for(const auto &a : t.assumptions)
+    {
+      if(a.all_variables)
+      {
+        REQUIRE(a.kind == its_assumptiont::kindt::VALID_POINTER);
+        writes.insert(a.description);
+      }
+    }
+  }
+  // dst[i] and buffer[i] may be out of bounds; local.a[2] is not
+  REQUIRE(writes.size() == 2);
+  for(const auto &w : writes)
+    REQUIRE(w.find("a[") == std::string::npos);
+}
+
+TEST_CASE(
   "ITS translation does not compute values that reach no condition",
   "[core][bound-analysis][its]")
 {
@@ -819,7 +866,10 @@ int main() { return 0; }
   REQUIRE(its.check_well_formed().empty());
   REQUIRE(its.statistics().transitions == 3);
   REQUIRE(its.statistics().exact_loops == 1);
-  REQUIRE(!contains(s, "*p"));
+  REQUIRE_FALSE(its.find_variable("*p").has_value());
+  // the write is still assumed to stay within its object, as the counter
+  // n is unchanged only if it does
+  REQUIRE(contains(s, "assumes valid pointer: the write of *p stays within"));
 
   // without slicing, all values are computed
   goto_to_its_optionst options;

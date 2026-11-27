@@ -47,7 +47,11 @@ Author: Michael Tautschnig
 ///   following the write summary of the callee or the library table of
 ///   its_library.h. Reads and writes through pointers record the
 ///   assumption that the pointer is valid (its_assumptiont::VALID_POINTER),
-///   as do relational comparisons and differences of pointers.
+///   as do relational comparisons and differences of pointers. For a write
+///   through a pointer or at a variable array index, the assumption that it
+///   stays within its object concerns every variable (the alias analysis
+///   relies on it for all variables that the write leaves unchanged), so
+///   slicing keeps it (its_assumptiont::all_variables).
 /// - Everything else (values read from untracked memory, floating-point
 ///   values, other bit-wise operations, return values of calls that were
 ///   not inlined) becomes a fresh temporary whose reason is recorded. A

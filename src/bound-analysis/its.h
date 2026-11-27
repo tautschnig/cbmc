@@ -576,8 +576,14 @@ struct its_assumptiont
   std::optional<unsigned> goto_location_number;
   /// The variables of the transition whose values or constraints depend on
   /// the assumption. Slicing removes the assumption when it removes all of
-  /// them.
+  /// them, unless all_variables is set.
   std::set<its_vart> variables;
+  /// Whether every variable depends on the assumption, as for the
+  /// assumption that a write through a pointer or at a variable index stays
+  /// within its object: the alias analysis relies on it for each variable
+  /// that the write leaves unchanged, and an invalid write could modify any
+  /// of them. Slicing keeps such an assumption.
+  bool all_variables = false;
 
   /// True for the assumptions that no check of the program discharges
   /// (STRICT_ALIASING, NO_ALIAS).
@@ -779,7 +785,7 @@ public:
   /// Temporaries that no longer occur are removed, as are side conditions
   /// mentioning a removed variable (they concern computations whose results
   /// do not reach a relevant variable) and assumptions all of whose
-  /// variables are removed.
+  /// variables are removed (unless its_assumptiont::all_variables is set).
   void remove_irrelevant_variables();
 
   /// Merges transitions with equal source, target, guard, update and cost.

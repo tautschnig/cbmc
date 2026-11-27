@@ -55,12 +55,13 @@ Author: Michael Tautschnig
 /// --unsigned-overflow-check, --conversion-check, --pointer-check and
 /// --pointer-primitive-check can discharge them. The premises that the
 /// translation does not record per transition also apply: pointer
-/// arithmetic stays within its object, and functions without a body have
-/// the memory effects that its_library.h describes. No optimistic
-/// assumption in the sense of [T] Sect. 5.1.1 is made unless requested by
-/// goto_to_its_optionst::assume_no_alias (loopus's "pointers do not
-/// alias") or goto_to_its_optionst::assume_strict_aliasing; each use is
-/// then listed with the bound. Values that the ITS cannot represent
+/// arithmetic stays within its object, callees that are not inlined access
+/// memory validly (their write summaries rely on it), and functions without
+/// a body have the memory effects that its_library.h describes. No
+/// optimistic assumption in the sense of [T] Sect. 5.1.1 is made unless
+/// requested by goto_to_its_optionst::assume_no_alias (loopus's "pointers
+/// do not alias") or goto_to_its_optionst::assume_strict_aliasing; each use
+/// is then listed with the bound. Values that the ITS cannot represent
 /// (memory that is not tracked, results of calls) are non-deterministic.
 ///
 /// Per-entry bounds: optionally, each loop is also analysed on its own,
