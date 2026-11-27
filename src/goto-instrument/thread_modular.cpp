@@ -8024,7 +8024,13 @@ void thread_modulart::add_loop_ghost_invariants()
       ++loop_number;
       const auto head = it->get_target();
       std::set<std::size_t> in_loop;
-      std::map<irep_idt, symbol_exprt> integers;
+      // (the loop's integers: locals and parameters that the loop assigns,
+      // and the fields that it assigns through pointers that it does not,
+      // such as ctx->threadCapacity, the counter of zstd's loop that starts
+      // its pool's threads; by name)
+      std::map<std::string, exprt> integers;
+      std::map<std::string, irep_idt> integer_roots;
+      std::set<irep_idt> assigned_in_loop;
       std::set<irep_idt> declared_in_loop;
       bool threads_change = false;
       for(auto i = head;; ++i)
@@ -8041,16 +8047,41 @@ void thread_modulart::add_loop_ghost_invariants()
         if(i->is_decl())
           declared_in_loop.insert(i->decl_symbol().identifier());
         if(i->is_assign() && i->assign_lhs().id() == ID_symbol)
+          assigned_in_loop.insert(to_symbol_expr(i->assign_lhs()).identifier());
+        if(
+          i->is_assign() && (i->assign_lhs().type().id() == ID_signedbv ||
+                             i->assign_lhs().type().id() == ID_unsignedbv))
         {
-          const symbol_exprt &v = to_symbol_expr(i->assign_lhs());
-          const symbolt *s = goto_model.symbol_table.lookup(v.identifier());
+          // (the root: the local or parameter, or the pointer to the
+          // object of the field)
+          const exprt *root = &i->assign_lhs();
+          bool through_pointer = false;
+          while(root->id() == ID_member)
+          {
+            root = &to_member_expr(*root).compound();
+            if(root->id() == ID_dereference)
+            {
+              root = &to_dereference_expr(*root).pointer();
+              through_pointer = true;
+              break;
+            }
+          }
+          const symbolt *s = root->id() == ID_symbol
+                               ? goto_model.symbol_table.lookup(
+                                   to_symbol_expr(*root).identifier())
+                               : nullptr;
           if(
             s != nullptr && !s->is_static_lifetime &&
-            (v.type().id() == ID_signedbv || v.type().id() == ID_unsignedbv) &&
+            (through_pointer ? i->assign_lhs().id() == ID_member
+                             : i->assign_lhs().id() == ID_symbol) &&
             id2string(s->base_name).find('$') == std::string::npos &&
             integers.size() < 4)
           {
-            integers.emplace(v.identifier(), v);
+            const std::string name = through_pointer
+                                       ? from_expr(ns, f.first, i->assign_lhs())
+                                       : id2string(s->base_name);
+            integers.emplace(name, i->assign_lhs());
+            integer_roots.emplace(name, s->name);
           }
         }
         if(i == it)
@@ -8058,9 +8089,12 @@ void thread_modulart::add_loop_ghost_invariants()
       }
       for(auto v = integers.begin(); v != integers.end();)
       {
+        const irep_idt &root = integer_roots.at(v->first);
+        const bool through_pointer = v->second.id() != ID_symbol;
         const bool in_scope =
-          declared_in_loop.count(v->first) == 0 &&
-          (declared.count(v->first) != 0 || ns.lookup(v->first).is_parameter);
+          declared_in_loop.count(root) == 0 &&
+          (declared.count(root) != 0 || ns.lookup(root).is_parameter) &&
+          (!through_pointer || assigned_in_loop.count(root) == 0);
         v = in_scope ? std::next(v) : integers.erase(v);
       }
       if(in_loop.size() > 16)
@@ -8100,8 +8134,7 @@ void thread_modulart::add_loop_ghost_invariants()
         for(const auto &v : integers)
         {
           add(
-            "own(" + t.name + ") grows as " +
-              id2string(ns.lookup(v.first).base_name),
+            "own(" + t.name + ") grows as " + v.first,
             equal_exprt{
               minus_exprt{t.own, entry(t.own)},
               minus_exprt{
@@ -8112,8 +8145,7 @@ void thread_modulart::add_loop_ghost_invariants()
           if(t.main_only)
           {
             add(
-              "total(" + t.name + ") grows as " +
-                id2string(ns.lookup(v.first).base_name),
+              "total(" + t.name + ") grows as " + v.first,
               equal_exprt{
                 minus_exprt{t.total, entry(t.total)},
                 minus_exprt{
@@ -8153,7 +8185,7 @@ void thread_modulart::add_loop_ghost_invariants()
           const minus_exprt counted{
             typecast_exprt{v.second, wide},
             typecast_exprt{entry(v.second), wide}};
-          const std::string name = id2string(ns.lookup(v.first).base_name);
+          const std::string &name = v.first;
           add(
             "the count of the children grows as " + name,
             equal_exprt{grown, counted});

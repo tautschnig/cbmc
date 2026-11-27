@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.candidate\.\d+\] line 37 candidate invariant: main\.1: the count of the children grows as p->n: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The loop that starts the pool's threads counts them in a field through a
+pointer, p->n, as zstd's pool does (ctx->threadCapacity): its contract havocs
+the runtime's count of the children, and the candidate that the count grows as
+p->n keeps main from being alone after the loop, where its acquisitions would
+not give it the lock invariants (zstd's pool harness failed so).
