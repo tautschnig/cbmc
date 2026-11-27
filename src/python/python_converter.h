@@ -3637,6 +3637,10 @@ private:
   /// (smt_string) this emits cprover_string_length_func (→ str.len); otherwise
   /// it reads the struct's .length member.
   exprt native_or_member_string_length(const exprt &s);
+  /// len(s) as a Python int. A native string's length is an SMT Int: with
+  /// unbounded ints it is that Int, without a conversion to 64 bits and
+  /// back (pairs of theory conversions that solvers handle poorly).
+  exprt python_int_string_length(const exprt &s);
 
   /// A fresh nondet native SMT String whose length is constrained to
   /// [0, PYTHON_MAX_STRING_LENGTH]. The bound keeps len() of a nondet string

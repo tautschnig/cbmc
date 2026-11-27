@@ -1,0 +1,10 @@
+CORE smt-backend
+wrong.py
+--python-smt-strings --z3 --unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 7 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+"y" is not in "é€x".

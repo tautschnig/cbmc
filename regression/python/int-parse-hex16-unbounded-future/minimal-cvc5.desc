@@ -1,4 +1,4 @@
-FUTURE smt-backend
+CORE smt-backend
 minimal_cvc5.py
 --python-unbounded-ints --python-smt-strings --cvc5 --unwind 1
 ^EXIT=10$
@@ -6,9 +6,8 @@ minimal_cvc5.py
 ^VERIFICATION FAILED$
 --
 --
-A 1-minimal Doppelgaenger of cvc5.desc: delta debugging over the
-AST and the options, with a 300 s limit. It times out in the solver, as
-the original does; every one-step reduction finishes (the three slowest
-in 0.1, 0.1 and 0.1 s).
-As minimal-test with cvc5: with unbounded ints cvc5 does not finish either
-(without them it answers in 0.4 s).
+int(nondet_string(0), 2) with unbounded ints: int('', 2) raises
+ValueError (PLR), so with the default model of int() the assertion fails.
+It was a 1-minimal Doppelgaenger of a time-out of the cvc5 run (the
+lengths crossed from SMT Int to 64 bits and back); with no crossings it
+finishes at once.

@@ -1,0 +1,10 @@
+CORE smt-backend
+wrong.py
+--python-unbounded-ints --python-smt-strings --unwind 17 --z3
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 5 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+"f" * 16 parses to 16**16 - 1.

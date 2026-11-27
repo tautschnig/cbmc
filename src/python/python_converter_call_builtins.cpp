@@ -972,6 +972,13 @@ std::optional<exprt> python_convertert::try_builtin_call(
             }
             return from_integer(cp, python_int_type());
           }
+          // A native string's length is an SMT Int: with unbounded ints it is
+          // the Python int as it is (through 64 bits and back it was a pair
+          // of theory conversions, which solvers handle poorly).
+          if(
+            arg.type().id() == ID_string &&
+            python_int_type().id() == ID_integer)
+            return python_int_string_length(arg);
           exprt result = emit_string_int_function(
             ID_cprover_string_length_func, arg, symbol_table, pending_checks);
           // A refined string counts bytes: beyond ASCII, fewer characters.
@@ -7076,7 +7083,11 @@ std::pair<exprt, exprt> python_convertert::native_digit_string(
     return symbol_table.lookup_ref(id).symbol_expr();
   };
   const std::size_t K = native_parse_max_digits(base);
-  const signedbv_typet W{128};
+  // With unbounded ints the value is an SMT Int; it is accumulated as one,
+  // as a 128-bit bit-vector it was converted twice (bv2int).
+  const typet W = python_int_type().id() == ID_integer
+                    ? typet{integer_typet{}}
+                    : typet{signedbv_typet{128}};
   auto zw = [&](long long v) { return from_integer(v, W); };
   std::vector<std::pair<long long, long long>> digit_codes;
   for(int d = 0; d < base; ++d)

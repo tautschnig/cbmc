@@ -2822,7 +2822,7 @@ skip_string_unroll:;
   // real type, then coerce to the loop-index domain.
   exprt length =
     native_str_iter
-      ? safe_typecast(native_or_member_string_length(iterable), int_type)
+      ? safe_typecast(python_int_string_length(iterable), int_type)
       : exprt(member_exprt{iterable, "length", signedbv_typet{64}});
   if(length.type() != int_type)
     length = safe_typecast(length, int_type);
@@ -3098,8 +3098,7 @@ skip_string_unroll:;
   // character wherever it is read (see single_char_strings).
   bool marked_single_char = false;
   if(
-    is_string && !native_str_iter && iterable.type().id() != ID_string &&
-    is_node_type(target, "Name") &&
+    is_string && is_node_type(target, "Name") &&
     is_python_string_type(symbol_table.lookup_ref(var_id).type) &&
     body.is_array() && !rebinds_name(body, var_name) &&
     globals_mutated_in_functions.count(var_name) == 0 &&

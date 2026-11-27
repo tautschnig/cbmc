@@ -383,7 +383,15 @@ std::optional<exprt> python_convertert::try_nondet_call(
       if(args.is_array() && !as_array(args).empty())
       {
         exprt size = convert_expression(*as_array(args).begin());
-        exprt len = native_or_member_string_length(s);
+        // With unbounded ints the size is an SMT Int, and so is the length
+        // len() reads: they are compared as Ints.
+        exprt len = python_int_type().id() == ID_integer
+                      ? native_string_app(
+                          ID_cprover_string_length_func,
+                          {string_typet{}},
+                          {s},
+                          integer_typet{})
+                      : native_or_member_string_length(s);
         exprt size_t = safe_typecast(size, len.type());
         pending_checks.push_back(code_assumet{equal_exprt{len, size_t}});
       }

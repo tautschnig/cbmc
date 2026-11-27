@@ -3404,6 +3404,53 @@ exprt python_convertert::convert_compare(const jsont &expr)
             }
           }
         }
+        // A constant container C and a native str item that is one character
+        // (a loop variable over a str, see single_char_strings): PLR 6.10.2,
+        // it is in C iff it is one of C's characters, which is a test of its
+        // code. The quantified str.contains, for each character of a
+        // 16-character string, timed out on z3 and cvc5.
+        {
+          std::optional<std::string> csv = extract_string_value(container);
+          if(!csv.has_value() && container.id() == ID_symbol)
+          {
+            auto it =
+              string_constants.find(to_symbol_expr(container).get_identifier());
+            if(it != string_constants.end())
+              csv = it->second;
+          }
+          if(
+            csv.has_value() && csv->size() <= 256 &&
+            item.type().id() == ID_string && item.id() == ID_symbol &&
+            single_char_strings.count(to_symbol_expr(item).get_identifier()) >
+              0)
+          {
+            const integer_typet Z;
+            const exprt code = native_string_app(
+              ID_cprover_string_to_code_func, {string_typet{}}, {item}, Z);
+            // The code points of C (UTF-8 decoded).
+            std::set<long long> codes;
+            for(std::size_t a = 0; a < csv->size();)
+            {
+              const unsigned char b0 = static_cast<unsigned char>((*csv)[a]);
+              std::size_t n = b0 < 0x80 ? 1 : b0 < 0xE0 ? 2 : b0 < 0xF0 ? 3 : 4;
+              long long cp = n == 1   ? b0
+                             : n == 2 ? (b0 & 0x1F)
+                             : n == 3 ? (b0 & 0x0F)
+                                      : (b0 & 0x07);
+              for(std::size_t k = 1; k < n && a + k < csv->size(); ++k)
+                cp = (cp << 6) |
+                     (static_cast<unsigned char>((*csv)[a + k]) & 0x3F);
+              codes.insert(cp);
+              a += n;
+            }
+            exprt::operandst eqs;
+            for(const long long c : codes)
+              eqs.push_back(equal_exprt{code, from_integer(c, Z)});
+            const exprt in_expr = disjunction(eqs);
+            cmp = (op == "In") ? in_expr : exprt{not_exprt{in_expr}};
+            goto done_cmp;
+          }
+        }
         // A constant container C of modest size and a (refined) str item:
         // `item in C` holds iff item equals one of C's substrings (PLR
         // 6.10.2). Encoded as a disjunction over the distinct substrings,

@@ -3422,6 +3422,14 @@ exprt python_convertert::native_or_member_string_length(const exprt &s)
   return member_exprt{s, "length", signedbv_typet{64}};
 }
 
+exprt python_convertert::python_int_string_length(const exprt &s)
+{
+  if(s.type().id() == ID_string && python_int_type().id() == ID_integer)
+    return native_string_app(
+      ID_cprover_string_length_func, {string_typet{}}, {s}, integer_typet{});
+  return safe_typecast(native_or_member_string_length(s), python_int_type());
+}
+
 std::pair<exprt, exprt> python_convertert::python_adjusted_indices(
   const exprt &len,
   const std::optional<exprt> &start,
@@ -3586,6 +3594,10 @@ exprt python_convertert::bounded_nondet_string(const source_locationt &loc)
     ID_cprover_string_length_func, {string_typet{}}, {sym}, integer_typet{});
   pending_checks.push_back(code_assumet{binary_relation_exprt{
     len_int, ID_le, from_integer(PYTHON_MAX_STRING_LENGTH, integer_typet{})}});
+  // With unbounded ints lengths are read as SMT Ints (len()): the bound on
+  // the Int is all that is needed.
+  if(python_int_type().id() == ID_integer)
+    return sym;
   const exprt len = native_or_member_string_length(sym);
   const typet lt = len.type();
   pending_checks.push_back(code_assumet{and_exprt{

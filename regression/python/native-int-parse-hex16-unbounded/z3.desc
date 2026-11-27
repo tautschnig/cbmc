@@ -1,0 +1,13 @@
+CORE smt-backend
+main.py
+--python-unbounded-ints --python-smt-strings --unwind 17 --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+int() of a 16-digit native string with unbounded ints. Python ints are then
+SMT Ints, as native string lengths and codes are: len(), the length of
+nondet_string(n), the loop bound and the digit accumulator stay Ints (no
+int2bv/bv2nat pair), and a loop character's membership in a constant is a
+test of its code. Before, both solvers timed out at 300 s.

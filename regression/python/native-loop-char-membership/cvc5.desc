@@ -1,0 +1,10 @@
+CORE smt-backend
+main.py
+--python-smt-strings --cvc5 --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A loop character of a native string in a constant beyond ASCII (PLR 6.10.2):
+the test of its code is exact for 2- and 3-byte characters.

@@ -10,3 +10,7 @@ The values of 16 hex digits beyond the 64-bit model, with unbounded ints
 (which need an SMT back-end): does not finish in 300 s with z3 or cvc5
 (cvc5.desc). Without --python-smt-strings the refined string functions are
 uninterpreted on SMT back-ends (smt-backend-refined-string-int-knownbug).
+With unbounded ints the lengths and digits no longer cross between SMT Ints
+and bit-vectors (native-int-parse-hex16-unbounded verifies in seconds); the
+assertion relating a & 0xf to int(s[15], 16) still times out with both
+solvers.
