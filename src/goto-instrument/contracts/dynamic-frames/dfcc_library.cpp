@@ -599,6 +599,11 @@ void dfcc_libraryt::add_instrumented_functions_map_init_instructions(
 
   for(const auto &[_, function_id] : sorted_instrumented_functions)
   {
+    // (remove_unused_functions removed those that nothing calls or takes
+    // the address of, such as the library's free in programs without
+    // free)
+    if(goto_model.goto_functions.function_map.count(function_id) == 0)
+      continue;
     auto object_id = pointer_object(address_of_exprt(
       dfcc_utilst::get_function_symbol(goto_model.symbol_table, function_id)
         .symbol_expr()));
