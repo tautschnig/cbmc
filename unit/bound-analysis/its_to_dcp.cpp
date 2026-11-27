@@ -19,6 +19,7 @@ Author: Michael Tautschnig
 #include <testing-utils/get_goto_model_from_c.h>
 #include <testing-utils/use_catch.h>
 
+#include <set>
 #include <sstream>
 
 /// Translates \p function of the C program \p code into an ITS.
@@ -335,4 +336,72 @@ void f(int limit)
 
   // too large
   REQUIRE_FALSE(contextualize(its, solver, 1).has_value());
+}
+
+TEST_CASE(
+  "Abstraction: norms that print alike get distinct atoms",
+  "[core][bound-analysis][its-to-dcp]")
+{
+  // x is reset to its entry value in the loop, so the norm x - i derives
+  // the norm x#entry - i, which name_of prints like x - i (as the memory
+  // abstraction produces for locations that are reloaded)
+  itst its;
+  its_variable_infot info;
+  info.range = its_intervalt{mp_integer{-1000}, mp_integer{1000}};
+  info.name = "i";
+  const its_vart i = its.add_variable(info);
+  info.name = "x";
+  const its_vart x = its.add_variable(info);
+  info.kind = its_variable_infot::kindt::ENTRY_VALUE;
+  info.name = "x#entry";
+  info.entry_value_of = x;
+  const its_vart x_entry = its.add_variable(info);
+
+  its_location_infot location;
+  location.kind = its_location_infot::kindt::ENTRY;
+  location.name = "start";
+  const its_locationt start = its.add_location(location);
+  location.kind = its_location_infot::kindt::EXIT;
+  location.name = "exit";
+  const its_locationt exit = its.add_location(location);
+  location.kind = its_location_infot::kindt::LOOP_HEADER;
+  location.name = "h";
+  const its_locationt h = its.add_location(location);
+  its.location(h).loops = {h};
+  its.set_entry(start);
+  its.set_exit(exit);
+
+  const auto var = [](its_vart v) { return its_polynomialt::variable(v); };
+  const auto constant = [](int c)
+  { return its_polynomialt::constant(mp_integer{c}); };
+  its_transition_infot t;
+  t.source = start;
+  t.target = h;
+  t.update = {{i, constant(0)}, {x_entry, var(x)}};
+  its.add_transition(t);
+  t = its_transition_infot{};
+  t.source = h;
+  t.target = h;
+  t.guard.add(its_constraintt::gt(var(x), var(i)));
+  t.update = {{i, var(i) + constant(1)}, {x, var(x_entry)}};
+  its.add_transition(t);
+  t = its_transition_infot{};
+  t.source = h;
+  t.target = exit;
+  t.guard.add(its_constraintt::le(var(x), var(i)));
+  its.add_transition(t);
+  REQUIRE(its.check_well_formed().empty());
+
+  null_message_handlert message_handler;
+  const its_to_dcp_resultt result = its_to_dcp(its, {}, message_handler);
+  REQUIRE(result.dcp.check_well_formed().empty());
+  // both norms are variables of the DCP, under distinct names
+  std::set<std::string> names;
+  for(dcp_atomt a = 0; a < result.dcp.number_of_atoms(); ++a)
+    REQUIRE(names.insert(id2string(result.dcp.atom(a).name)).second);
+  std::ostringstream out;
+  result.dcp.output(out);
+  INFO(out.str());
+  REQUIRE(names.count("[-i + x]") == 1);
+  REQUIRE(names.count("[-i + x#entry]") == 1);
 }

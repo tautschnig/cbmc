@@ -27,6 +27,15 @@ const its_normt *its_to_dcp_resultt::find_norm(const irep_idt &name) const
 
 namespace
 {
+/// \return \p name, or \p name followed by primes, whichever is not yet the
+///   name of an atom of \p dcp
+std::string unique_atom_name(const dcpt &dcp, std::string name)
+{
+  while(dcp.find_atom(name).has_value())
+    name += "'";
+  return name;
+}
+
 /// An ITS transition after normalisation (step 1 of the file documentation
 /// of its_to_dcp.h).
 struct normal_transitiont
@@ -1038,13 +1047,28 @@ its_to_dcp_resultt its_to_dcp_convertert::build_dcp()
       continue;
     its_normt &norm = norms[i];
     if(norm.is_constant)
+    {
+      // bounds name their symbolic constants by the display
+      norm.display = unique_atom_name(dcp, norm.display);
       norm.atom = dcp.add_symbolic_constant(norm.display);
+    }
     else
     {
-      norm.atom = dcp.add_variable(
+      // name_of prints an entry value like the variable it copies, so a norm
+      // over x and one over x's entry value may print alike; then the entry
+      // values keep their own names
+      std::string name =
         "[" +
         norm.polynomial.to_string([this](its_vart v) { return name_of(v); }) +
-        "]");
+        "]";
+      if(dcp.find_atom(name).has_value())
+      {
+        name = "[" +
+               norm.polynomial.to_string([this](its_vart v)
+                                         { return its.variable_name(v); }) +
+               "]";
+      }
+      norm.atom = dcp.add_variable(unique_atom_name(dcp, name));
     }
     result.norm_of_atom.emplace(norm.atom, i);
   }
