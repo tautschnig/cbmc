@@ -213,6 +213,7 @@ SRC += analyses/ai/ai.cpp \
        util/memory_info.cpp \
        util/message.cpp \
        util/ui_message.cpp \
+       util/union_find.cpp \
        util/optional_utils.cpp \
        util/output_file.cpp \
        util/parse_options.cpp \

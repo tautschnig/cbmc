@@ -1,0 +1,15 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^main.c:20: F2 \[proven\] in count_x: strlen\(s\)$
+^main.c:30: dropped F2 candidate in count_y: strlen\(s\)$
+^  reason: `modify` \(line 34\) writes through argument 1, which may point to the object `s` points to$
+--
+^main.c:[0-9]+: F2 .* in count_y:
+^warning
+--
+Calls through function pointers are resolved to the functions of matching
+type whose address the program takes: is_x writes nothing, so the loop in
+count_x does not modify the string; clear_first writes through its argument.

@@ -432,19 +432,16 @@ void cfg_baset<T, P, I>::compute_edges_function_call(
     this->add_edge(entry, entry_map[next_PC]);
 }
 
-template<class T, typename P, typename I>
+template <class T, typename P, typename I>
 void procedure_local_cfg_baset<T, P, I>::compute_edges_function_call(
   const goto_functionst &,
   const goto_programt &goto_program,
-  const goto_programt::instructiont &instruction,
+  const goto_programt::instructiont &,
   goto_programt::const_targett next_PC,
   typename cfg_baset<T, P, I>::entryt &entry)
 {
-  const exprt &function = instruction.call_function();
-
-  if(function.id()!=ID_symbol)
-    return;
-
+  // Within a procedure, a call returns to the next instruction, whether the
+  // callee is named or called through a function pointer.
   if(next_PC!=goto_program.instructions.end())
     this->add_edge(entry, this->entry_map[next_PC]);
 }

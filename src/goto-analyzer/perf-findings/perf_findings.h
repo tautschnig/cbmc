@@ -1,0 +1,110 @@
+/*******************************************************************\
+
+Module: Performance findings
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: detectors for loops whose result can be computed
+/// with asymptotically less work, with the expensive operation in the loop
+/// or in a function it calls.
+///
+/// The detectors implement three classes of the finding model in
+/// doc/perf-analysis/plan.md (branch perf-analysis/docs), section 4:
+/// - F1 resultless iterations: a search loop keeps iterating after its only
+///   result (a flag set to a constant) is fixed, so a `break` can be added
+///   (CARAMEL's "Type 3" loops, Nistor et al., ICSE 2015).
+/// - F2 redundant traversal: a loop calls, in every iteration, a function
+///   whose cost is linear in the size of an object that the loop does not
+///   modify (CLARITY's redundant traversals, Olivo et al., PLDI 2015), e.g.
+///   `for(i = 0; i < strlen(s); ++i)`, or a function that walks the rest of
+///   the chain the loop climbs.
+/// - F4 quadratic accumulation: each iteration appends to a buffer at a cost
+///   linear in the current size of the buffer (strcat into the same buffer,
+///   `realloc` growing by a constant, a callee that walks a list to append
+///   to it, or inserts into a sorted array).
+///
+/// Each finding records the side conditions that make it valid and how they
+/// were established: by a sound static footprint analysis (`proven`), by a
+/// bounded model check of two consecutive iterations (`bounded`), or only
+/// under the assumption that calls with unknown effects do not interfere
+/// (`assumed`). Candidates that fail a side condition are reported as
+/// dropped, with the reason.
+
+#ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
+#define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
+
+#include <util/source_location.h>
+
+#include <string>
+#include <vector>
+
+class goto_modelt;
+class message_handlert;
+class optionst;
+
+/// How a side condition of a finding was established.
+enum class perf_evidencet
+{
+  /// Static footprint analysis, sound up to the library effect tables and in
+  /// the absence of concurrent writers.
+  PROVEN,
+  /// Bounded model check over two consecutive loop iterations from an
+  /// arbitrary loop state (with bounded object sizes).
+  BOUNDED,
+  /// Valid only if calls with unknown effects do not modify the objects
+  /// involved; the calls are listed in the finding.
+  ASSUMED,
+  /// A bounded check was attempted but was inconclusive.
+  UNKNOWN
+};
+
+/// \return the name used in reports for \p evidence
+std::string as_string(perf_evidencet evidence);
+
+/// One finding or one dropped candidate.
+struct perf_findingt
+{
+  /// F1, F2 or F4.
+  std::string finding_class;
+  /// The function containing the loop.
+  irep_idt function;
+  /// The header of the loop.
+  source_locationt loop_location;
+  /// The expensive call, the accumulation, or the result assignment.
+  source_locationt site_location;
+  /// The called function, if any.
+  irep_idt callee;
+  /// The expensive operation as source text, e.g. `strlen(s)`.
+  std::string operation;
+  /// Work per iteration and number of iterations, if known.
+  std::string size_expression;
+  /// The proposed rewrite.
+  std::string fix;
+  perf_evidencet evidence = perf_evidencet::PROVEN;
+  /// Assumptions and other details (e.g. calls assumed not to interfere).
+  std::vector<std::string> notes;
+  /// True if an optimising compiler can probably perform the rewrite itself
+  /// (the loop contains no calls other than pure ones, and no writes to
+  /// memory), so the saving may already be realised in the binary.
+  bool compiler_may_hoist = false;
+  /// For dropped candidates: why the candidate was dropped.
+  std::string reason;
+};
+
+/// Run the detectors on all functions of \p goto_model and write findings
+/// in the format selected by \p options: `json` (with `outfile`), `sarif`
+/// (file name in `sarif`), or text on standard output.
+/// \param goto_model: the goto model, as read (before the CPROVER library is
+///   linked and before return values are removed)
+/// \param options: the command-line options
+/// \param message_handler: for status and error messages
+/// \return a CPROVER exit code
+int perf_findings(
+  const goto_modelt &goto_model,
+  const optionst &options,
+  message_handlert &message_handler);
+
+#endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H

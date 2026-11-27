@@ -1,0 +1,17 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^main.c:10: F2 \[bounded\] in upcase: strlen\(s\)$
+^  note: bounded check .*: holds$
+^main.c:17: dropped F2 candidate in trim: strlen\(s\)$
+^main.c:28: dropped F2 candidate in cut_at_comma: strlen\(s\)$
+^  reason: .*; bounded check: counterexample: the result differs between iterations$
+^main.c:44: dropped F2 candidate in strip_in_suffixes: strlen\(s\)$
+--
+^main.c:[0-9]+: F2 .* in (trim|cut_at_comma|strip_in_suffixes)
+--
+F2 with a loop that writes to the traversed object: the bounded check keeps
+the candidate if the call returns the same value in two consecutive
+iterations, and drops it if it finds a counterexample.

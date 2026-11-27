@@ -1,0 +1,10 @@
+CORE
+client.c
+--perf-findings
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 0 findings, 0 dropped candidates
+--
+^client.c:[0-9]+: F[124]
+--
+Without the library's summaries the callees' effects are unknown.

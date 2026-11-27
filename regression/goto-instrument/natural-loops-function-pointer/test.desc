@@ -1,0 +1,13 @@
+CORE
+main.c
+--show-natural-loops
+^\*\*\* main$
+^[0-9]+ is head of \{ [0-9, ]+\(backedge\) \}$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+A call through a function pointer returns to the next instruction: the loop
+after it is reachable in the procedure-local control-flow graph, so it is a
+natural loop.

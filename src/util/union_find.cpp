@@ -63,6 +63,14 @@ void unsigned_union_find::isolate(size_type a)
   // get its root
   size_type r=find(a);
 
+  // Other nodes may have 'a' as their parent: attach them to the root, so
+  // that they stay in the set that 'a' leaves.
+  for(size_type i = 0; i < size(); i++)
+  {
+    if(i != a && nodes[i].parent == a)
+      nodes[i].parent = r;
+  }
+
   nodes[r].count--;
   nodes[a].parent=a;
   nodes[a].count=1;

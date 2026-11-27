@@ -7,5 +7,6 @@ goto-checker
 goto-programs
 java_bytecode # will go away
 langapi # should go away
+perf-findings
 json
 util

@@ -1,0 +1,11 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-no-bmc
+^EXIT=0$
+^SIGNAL=0$
+^main.c:10: dropped F2 candidate in upcase: strlen\(s\)$
+--
+^main.c:[0-9]+: F2 \[
+--
+Without the bounded check, writes into the traversed object drop the
+candidate.

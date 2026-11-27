@@ -414,6 +414,56 @@ perform procedure\-local bitvector analysis
 .TP
 \fB\-\-show\-local\-may\-alias\fR
 perform procedure\-local may alias analysis
+.TP
+\fB\-\-perf\-findings\fR
+report loops whose result could be computed with asymptotically less work:
+F1 resultless iterations (a search loop that keeps iterating after its result
+flag is set; fix: add a \fBbreak\fR), F2 redundant traversals (a call such as
+\fBstrlen\fR(s) in every iteration on an object the loop does not modify; fix:
+hoist the call or precompute an index), and F4 quadratic accumulation
+(\fBstrcat\fR into the same buffer, \fBrealloc\fR growing by a constant;
+fix: keep an end pointer, grow geometrically). Each finding states whether its
+side conditions were \fIproven\fR by a static footprint analysis,
+\fIbounded\fR (checked with symbolic execution over two consecutive
+iterations), or \fIassumed\fR (calls with unknown effects are assumed not to
+interfere); assumed findings are reported separately, with the calls they
+depend on. The detectors use function summaries (effects on the members of
+struct types, traversals, accumulations and cost, in terms of the objects the
+parameters point to) computed bottom-up over the call graph, so that the
+traversal or accumulation may happen in a callee. Calls through function
+pointers are resolved to the functions of matching type whose address the
+program takes. The analysis runs on the program as compiled (without the
+CPROVER library). Results are printed as text, or with \fB\-\-json\fR
+file_name (including dropped candidates and the reason for dropping them) or
+\fB\-\-sarif\fR file_name
+.TP
+\fB\-\-perf\-no\-bmc\fR
+do not use bounded model checking for side conditions of
+\fB\-\-perf\-findings\fR
+.TP
+\fB\-\-perf\-show\-dropped\fR
+also list the candidates of \fB\-\-perf\-findings\fR that failed a side
+condition (text output)
+.TP
+\fB\-\-perf\-summaries\fR file[,file...]
+use the function summaries in the given files, written by
+\fB\-\-perf\-summaries\-out\fR for other models (e.g. the shared libraries
+a program uses), for functions without a body; functions whose code (by
+name and fingerprint) has a summary are not summarised again
+.TP
+\fB\-\-perf\-summaries\-out\fR file
+write the function summaries of the model to the given file (\fB\-\fR for
+standard output), as JSON
+.TP
+\fB\-\-perf\-skip\-summarised\fR
+do not report findings in functions whose code has a summary in a file given
+with \fB\-\-perf\-summaries\fR: goto-cc copies the code of a shared library
+into the libraries and programs linked with it, which were then analysed
+with the library already
+.TP
+\fB\-\-sarif\fR file_name
+write the findings of \fB\-\-perf\-findings\fR in SARIF 2.1.0 format to
+the given file (\fB\-\fR for standard output)
 .SS "C/C++ frontend options:"
 .TP
 \fB\-I\fR path

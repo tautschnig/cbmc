@@ -1,0 +1,582 @@
+/*******************************************************************\
+
+Module: Performance findings: summary files
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: reading and writing summary files.
+///
+/// A summary file is a JSON object
+/// `{"format": "cbmc-perf-summaries", "version": 1, "fields": [...],
+/// "addressTakenFields": [...], "mergedTags": [...], "functions": [...]}`.
+/// `fields` lists the struct members (`[tag, member]` pairs) that the rest
+/// of the file refers to by index. Each function has its name, the
+/// fingerprint of the code it was computed from, and the facts of
+/// function_summaryt; access paths are objects
+/// `{"root": k, "steps": [[dereference, field], ...], "text": ...}`.
+
+#include <util/json.h>
+#include <util/message.h>
+
+#include <json/json_parser.h>
+
+#include "perf_summary.h"
+
+#include <fstream>
+#include <iostream>
+#include <map>
+
+static const char *const format_name = "cbmc-perf-summaries";
+static const int format_version = 1;
+
+namespace
+{
+/// The fields of a summary file, by index.
+struct field_tablet
+{
+  std::map<perf_fieldt, std::size_t> index;
+  std::vector<perf_fieldt> fields;
+
+  std::size_t operator()(const perf_fieldt &field)
+  {
+    const auto entry = index.emplace(field, fields.size());
+    if(entry.second)
+      fields.push_back(field);
+    return entry.first->second;
+  }
+};
+} // namespace
+
+static json_numbert json_index(std::size_t i)
+{
+  return json_numbert{std::to_string(i)};
+}
+
+static json_arrayt json_pair(const perf_fieldt &field)
+{
+  json_arrayt result;
+  result.push_back(json_stringt{field.tag});
+  result.push_back(json_stringt{field.member});
+  return result;
+}
+
+static json_arrayt
+json_fields(const std::set<perf_fieldt> &fields, field_tablet &table)
+{
+  json_arrayt result;
+  for(const auto &field : fields)
+    result.push_back(json_index(table(field)));
+  return result;
+}
+
+static json_arrayt
+json_steps(const std::vector<perf_path_stept> &steps, field_tablet &table)
+{
+  json_arrayt result;
+  for(const auto &step : steps)
+  {
+    json_arrayt s;
+    s.push_back(jsont::json_boolean(step.dereference));
+    s.push_back(json_index(table(step.field)));
+    result.push_back(std::move(s));
+  }
+  return result;
+}
+
+static json_objectt json_path(const perf_patht &path, field_tablet &table)
+{
+  json_objectt result;
+  result["root"] = json_index(path.parameter);
+  result["steps"] = json_steps(path.steps, table);
+  result["text"] = json_stringt{path.to_string()};
+  return result;
+}
+
+static json_arrayt json_indices(const std::set<std::size_t> &indices)
+{
+  json_arrayt result;
+  for(const auto i : indices)
+    result.push_back(json_index(i));
+  return result;
+}
+
+static const char *kind_name(perf_accumulationt kind)
+{
+  switch(kind)
+  {
+  case perf_accumulationt::STRING_APPEND:
+    return "stringAppend";
+  case perf_accumulationt::STRING_CONCAT_NEW:
+    return "stringConcatNew";
+  case perf_accumulationt::LIST_APPEND:
+    return "listAppend";
+  case perf_accumulationt::REALLOC:
+    return "realloc";
+  }
+  UNREACHABLE;
+}
+
+static json_objectt
+json_effects(const perf_effectst &effects, field_tablet &table)
+{
+  json_objectt result;
+  result["io"] = jsont::json_boolean(effects.io);
+  result["allocates"] = jsont::json_boolean(effects.allocates);
+  result["unknown"] = jsont::json_boolean(effects.unknown);
+  result["untypedWritesAnywhere"] =
+    jsont::json_boolean(effects.untyped_writes_anywhere);
+  result["writesArguments"] = json_indices(effects.written_arguments);
+  if(effects.written_arguments_from.has_value())
+    result["writesArgumentsFrom"] = json_index(*effects.written_arguments_from);
+  result["writesFields"] = json_fields(effects.written_fields, table);
+  json_arrayt globals;
+  for(const auto &global : effects.written_globals)
+    globals.push_back(json_stringt{global});
+  result["writesGlobals"] = std::move(globals);
+  return result;
+}
+
+static json_objectt
+json_traversal(const perf_traversalt &traversal, field_tablet &table)
+{
+  json_objectt result;
+  result["comparison"] = jsont::json_boolean(traversal.comparison);
+  result["list"] = jsont::json_boolean(traversal.list);
+  json_arrayt arguments;
+  for(const auto &argument : traversal.arguments)
+  {
+    json_objectt a;
+    a["argument"] = json_index(argument.pointer);
+    if(argument.length.has_value())
+      a["length"] = json_index(*argument.length);
+    a["list"] = jsont::json_boolean(argument.list);
+    a["steps"] = json_steps(argument.path, table);
+    if(!argument.link.tag.empty())
+      a["link"] = json_index(table(argument.link));
+    a["readsFields"] = json_fields(argument.read_fields, table);
+    a["readsUntyped"] = jsont::json_boolean(argument.reads_untyped);
+    arguments.push_back(std::move(a));
+  }
+  result["arguments"] = std::move(arguments);
+  return result;
+}
+
+/// \return \p summary as JSON, with fields as indices into \p table
+static json_objectt
+to_json(const function_summaryt &summary, field_tablet &table)
+{
+  const auto &returns_last = summary.returns_last;
+  const auto &accumulator = summary.accumulator;
+  json_objectt result;
+  result["fingerprint"] = json_stringt{summary.fingerprint};
+  result["file"] = json_stringt{summary.file};
+  result["effects"] = json_effects(summary.effects, table);
+  result["traversal"] = json_traversal(summary.traversal, table);
+  if(summary.returns_argument.has_value())
+    result["returnsArgument"] = json_index(*summary.returns_argument);
+  result["returnsFresh"] = jsont::json_boolean(summary.returns_fresh);
+  if(returns_last.has_value())
+  {
+    json_objectt last;
+    last["start"] = json_path(returns_last->first, table);
+    last["link"] = json_index(table(returns_last->second));
+    result["returnsLast"] = std::move(last);
+  }
+  if(accumulator.has_value())
+  {
+    json_objectt a;
+    a["kind"] = json_stringt{kind_name(accumulator->kind)};
+    a["target"] = json_index(accumulator->target);
+    json_arrayt sizes;
+    for(const auto i : accumulator->size_arguments)
+      sizes.push_back(json_index(i));
+    a["sizeArguments"] = std::move(sizes);
+    a["inPlace"] = jsont::json_boolean(accumulator->in_place);
+    result["accumulator"] = std::move(a);
+  }
+  json_arrayt facts;
+  for(const auto &fact : summary.accumulations)
+  {
+    json_objectt a;
+    a["kind"] = json_stringt{kind_name(fact.kind)};
+    a["object"] = json_path(fact.object, table);
+    if(!fact.link.tag.empty())
+      a["link"] = json_index(table(fact.link));
+    if(fact.counter.has_value())
+      a["counter"] = json_path(*fact.counter, table);
+    a["increment"] = json_stringt{fact.increment};
+    a["via"] = json_stringt{fact.via};
+    facts.push_back(std::move(a));
+  }
+  result["accumulations"] = std::move(facts);
+  json_objectt c;
+  c["class"] = json_stringt{as_string(summary.cost.cost_class)};
+  json_arrayt paths;
+  for(const auto &path : summary.cost.paths)
+    paths.push_back(json_path(path, table));
+  c["paths"] = std::move(paths);
+  c["parameters"] = json_indices(summary.cost.parameters);
+  result["cost"] = std::move(c);
+  json_arrayt grown;
+  for(const auto &entry : summary.grown_fields)
+  {
+    json_objectt g;
+    g["path"] = json_path(entry.first, table);
+    g["by"] = json_stringt{entry.second};
+    grown.push_back(std::move(g));
+  }
+  result["grownFields"] = std::move(grown);
+  return result;
+}
+
+namespace
+{
+/// Thrown when a summary file is malformed.
+struct malformedt
+{
+};
+
+const jsont &member(const jsont &json, const std::string &key)
+{
+  if(!json.is_object())
+    throw malformedt{};
+  return to_json_object(json)[key];
+}
+
+std::size_t index_of(const jsont &json)
+{
+  if(!json.is_number())
+    throw malformedt{};
+  return std::stoul(json.value);
+}
+
+bool boolean_of(const jsont &json)
+{
+  if(json.is_true())
+    return true;
+  if(json.is_false() || json.is_null())
+    return false;
+  throw malformedt{};
+}
+
+const json_arrayt &array_of(const jsont &json)
+{
+  if(!json.is_array())
+    throw malformedt{};
+  return to_json_array(json);
+}
+
+std::optional<std::size_t> optional_index(const jsont &json)
+{
+  if(json.is_null())
+    return {};
+  return index_of(json);
+}
+
+perf_fieldt pair_of(const jsont &json)
+{
+  const json_arrayt &a = array_of(json);
+  if(
+    a.size() != 2 || !a.begin()->is_string() ||
+    !std::next(a.begin())->is_string())
+  {
+    throw malformedt{};
+  }
+  return perf_fieldt{a.begin()->value, std::next(a.begin())->value};
+}
+
+/// The fields of the file being read.
+const std::vector<perf_fieldt> *fields_read = nullptr;
+
+perf_fieldt field_of(const jsont &json)
+{
+  const std::size_t i = index_of(json);
+  if(fields_read == nullptr || i >= fields_read->size())
+    throw malformedt{};
+  return (*fields_read)[i];
+}
+
+std::set<perf_fieldt> fields_of(const jsont &json)
+{
+  std::set<perf_fieldt> result;
+  for(const auto &f : array_of(json))
+    result.insert(field_of(f));
+  return result;
+}
+
+std::set<std::size_t> indices_of(const jsont &json)
+{
+  std::set<std::size_t> result;
+  for(const auto &i : array_of(json))
+    result.insert(index_of(i));
+  return result;
+}
+
+std::vector<perf_path_stept> steps_of(const jsont &json)
+{
+  std::vector<perf_path_stept> result;
+  for(const auto &s : array_of(json))
+  {
+    const json_arrayt &a = array_of(s);
+    if(a.size() != 2)
+      throw malformedt{};
+    perf_path_stept step;
+    step.dereference = boolean_of(*a.begin());
+    step.field = field_of(*std::next(a.begin()));
+    result.push_back(step);
+  }
+  return result;
+}
+
+perf_patht path_of(const jsont &json)
+{
+  perf_patht result;
+  result.parameter = index_of(member(json, "root"));
+  result.steps = steps_of(member(json, "steps"));
+  return result;
+}
+
+perf_accumulationt kind_of(const jsont &json)
+{
+  for(const auto kind :
+      {perf_accumulationt::STRING_APPEND,
+       perf_accumulationt::STRING_CONCAT_NEW,
+       perf_accumulationt::LIST_APPEND,
+       perf_accumulationt::REALLOC})
+  {
+    if(json.value == kind_name(kind))
+      return kind;
+  }
+  throw malformedt{};
+}
+
+perf_effectst effects_of(const jsont &json)
+{
+  perf_effectst result;
+  result.io = boolean_of(member(json, "io"));
+  result.allocates = boolean_of(member(json, "allocates"));
+  result.unknown = boolean_of(member(json, "unknown"));
+  result.untyped_writes_anywhere =
+    boolean_of(member(json, "untypedWritesAnywhere"));
+  result.written_arguments = indices_of(member(json, "writesArguments"));
+  result.written_arguments_from =
+    optional_index(member(json, "writesArgumentsFrom"));
+  result.written_fields = fields_of(member(json, "writesFields"));
+  for(const auto &g : array_of(member(json, "writesGlobals")))
+    result.written_globals.insert(g.value);
+  return result;
+}
+
+perf_traversalt traversal_of(const jsont &json)
+{
+  perf_traversalt result;
+  result.comparison = boolean_of(member(json, "comparison"));
+  result.list = boolean_of(member(json, "list"));
+  for(const auto &a : array_of(member(json, "arguments")))
+  {
+    perf_traversed_argumentt argument{index_of(member(a, "argument"))};
+    argument.length = optional_index(member(a, "length"));
+    argument.list = boolean_of(member(a, "list"));
+    argument.path = steps_of(member(a, "steps"));
+    if(!member(a, "link").is_null())
+      argument.link = field_of(member(a, "link"));
+    argument.read_fields = fields_of(member(a, "readsFields"));
+    argument.reads_untyped = boolean_of(member(a, "readsUntyped"));
+    result.arguments.push_back(argument);
+  }
+  return result;
+}
+} // namespace
+
+/// \return the summary in \p json, or an empty optional if \p json is
+///   malformed
+static std::optional<function_summaryt> from_json(const jsont &json)
+{
+  try
+  {
+    function_summaryt result;
+    result.fingerprint = member(json, "fingerprint").value;
+    result.file = member(json, "file").value;
+    result.effects = effects_of(member(json, "effects"));
+    result.traversal = traversal_of(member(json, "traversal"));
+    result.returns_argument = optional_index(member(json, "returnsArgument"));
+    result.returns_fresh = boolean_of(member(json, "returnsFresh"));
+    const jsont &last = member(json, "returnsLast");
+    if(!last.is_null())
+    {
+      result.returns_last = std::make_pair(
+        path_of(member(last, "start")), field_of(member(last, "link")));
+    }
+    const jsont &accumulator = member(json, "accumulator");
+    if(!accumulator.is_null())
+    {
+      perf_accumulatort a{
+        kind_of(member(accumulator, "kind")),
+        index_of(member(accumulator, "target")),
+        {}};
+      for(const auto &i : array_of(member(accumulator, "sizeArguments")))
+        a.size_arguments.push_back(index_of(i));
+      a.in_place = boolean_of(member(accumulator, "inPlace"));
+      result.accumulator = a;
+    }
+    for(const auto &a : array_of(member(json, "accumulations")))
+    {
+      perf_accumulation_factt fact;
+      fact.kind = kind_of(member(a, "kind"));
+      fact.object = path_of(member(a, "object"));
+      if(!member(a, "link").is_null())
+        fact.link = field_of(member(a, "link"));
+      if(!member(a, "counter").is_null())
+        fact.counter = path_of(member(a, "counter"));
+      fact.increment = member(a, "increment").value;
+      fact.via = member(a, "via").value;
+      result.accumulations.push_back(fact);
+    }
+    const jsont &cost = member(json, "cost");
+    const std::string &cost_class = member(cost, "class").value;
+    result.cost.cost_class =
+      cost_class == "constant" ? perf_costt::classt::CONSTANT
+      : cost_class == "linear" ? perf_costt::classt::LINEAR
+                               : perf_costt::classt::UNKNOWN;
+    for(const auto &p : array_of(member(cost, "paths")))
+      result.cost.paths.insert(path_of(p));
+    result.cost.parameters = indices_of(member(cost, "parameters"));
+    for(const auto &g : array_of(member(json, "grownFields")))
+      result.grown_fields[path_of(member(g, "path"))] = member(g, "by").value;
+    result.from_file = true;
+    return result;
+  }
+  catch(const malformedt &)
+  {
+    return {};
+  }
+}
+
+bool perf_summary_databaset::load(const std::string &file, messaget &log)
+{
+  jsont json;
+  if(parse_json(file, log.get_message_handler(), json))
+  {
+    log.error() << "failed to read summary file '" << file << "'"
+                << messaget::eom;
+    return false;
+  }
+  try
+  {
+    if(
+      member(json, "format").value != format_name ||
+      index_of(member(json, "version")) != format_version)
+    {
+      throw malformedt{};
+    }
+    std::vector<perf_fieldt> fields;
+    for(const auto &f : array_of(member(json, "fields")))
+      fields.push_back(pair_of(f));
+    fields_read = &fields;
+    type_facts.address_taken.merge(
+      fields_of(member(json, "addressTakenFields")));
+    for(const auto &pair : array_of(member(json, "mergedTags")))
+    {
+      const perf_fieldt tags = pair_of(pair);
+      type_facts.merge(tags.tag, tags.member);
+    }
+    std::size_t malformed = 0;
+    for(const auto &f : array_of(member(json, "functions")))
+    {
+      auto summary = from_json(f);
+      if(!summary.has_value() || !member(f, "name").is_string())
+      {
+        ++malformed;
+        continue;
+      }
+      summaries.emplace(member(f, "name").value, std::move(*summary));
+    }
+    fields_read = nullptr;
+    if(malformed != 0)
+    {
+      log.warning() << "summary file '" << file << "': ignoring " << malformed
+                    << " malformed summaries" << messaget::eom;
+    }
+  }
+  catch(const malformedt &)
+  {
+    fields_read = nullptr;
+    log.error() << "summary file '" << file << "' is malformed"
+                << messaget::eom;
+    return false;
+  }
+  return true;
+}
+
+const function_summaryt *perf_summary_databaset::find(
+  const irep_idt &name,
+  const std::string &fingerprint) const
+{
+  const auto range = summaries.equal_range(name);
+  for(auto it = range.first; it != range.second; ++it)
+  {
+    if(it->second.fingerprint == fingerprint)
+      return &it->second;
+  }
+  return nullptr;
+}
+
+const function_summaryt *
+perf_summary_databaset::find(const irep_idt &name) const
+{
+  const auto range = summaries.equal_range(name);
+  if(range.first == range.second)
+    return nullptr;
+  // Copies of the same code (in several libraries) have the same
+  // fingerprint; different code of the same name is ambiguous.
+  for(auto it = std::next(range.first); it != range.second; ++it)
+  {
+    if(it->second.fingerprint != range.first->second.fingerprint)
+      return nullptr;
+  }
+  return &range.first->second;
+}
+
+bool perf_write_summaries(
+  const std::string &file,
+  const summariest &summaries,
+  const perf_type_factst &type_facts)
+{
+  field_tablet table;
+  json_arrayt functions;
+  for(const auto &entry : summaries)
+  {
+    // Summaries read from other files are not repeated.
+    if(entry.second.from_file)
+      continue;
+    json_objectt f = to_json(entry.second, table);
+    f["name"] = json_stringt{entry.first};
+    functions.push_back(std::move(f));
+  }
+  json_objectt report;
+  report["format"] = json_stringt{format_name};
+  report["version"] = json_numbert{std::to_string(format_version)};
+  report["addressTakenFields"] = json_fields(type_facts.address_taken, table);
+  json_arrayt merged;
+  for(const auto &entry : type_facts.merged())
+    merged.push_back(json_pair(perf_fieldt{entry.first, entry.second}));
+  report["mergedTags"] = std::move(merged);
+  json_arrayt fields;
+  for(const auto &field : table.fields)
+    fields.push_back(json_pair(field));
+  report["fields"] = std::move(fields);
+  report["functions"] = std::move(functions);
+  if(file == "-")
+  {
+    std::cout << report << '\n';
+    return true;
+  }
+  std::ofstream out{file};
+  if(!out)
+    return false;
+  out << report << '\n';
+  return static_cast<bool>(out);
+}

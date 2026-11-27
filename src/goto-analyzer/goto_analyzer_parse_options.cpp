@@ -46,6 +46,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <iostream>
 #include <memory>
 
+#include "perf-findings/perf_findings.h"
+
 goto_analyzer_parse_optionst::goto_analyzer_parse_optionst(
   int argc,
   const char **argv)
@@ -144,6 +146,41 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
   {
     options.set_option("show-local-bitvector", true);
     options.set_option("specific-analysis", true);
+  }
+  if(cmdline.isset("perf-findings"))
+  {
+    options.set_option("perf-findings", true);
+    options.set_option("specific-analysis", true);
+    options.set_option("perf-no-bmc", cmdline.isset("perf-no-bmc"));
+    options.set_option("perf-show-dropped", cmdline.isset("perf-show-dropped"));
+    if(cmdline.isset("sarif"))
+      options.set_option("sarif", cmdline.get_value("sarif"));
+    if(cmdline.isset("perf-summaries"))
+    {
+      options.set_option(
+        "perf-summaries", cmdline.get_comma_separated_values("perf-summaries"));
+    }
+    if(cmdline.isset("perf-summaries-out"))
+    {
+      options.set_option(
+        "perf-summaries-out", cmdline.get_value("perf-summaries-out"));
+    }
+    options.set_option(
+      "perf-skip-summarised", cmdline.isset("perf-skip-summarised"));
+  }
+  else if(cmdline.isset("sarif"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "--sarif is only supported with --perf-findings", "--sarif");
+  }
+  else if(
+    cmdline.isset("perf-summaries") || cmdline.isset("perf-summaries-out") ||
+    cmdline.isset("perf-skip-summarised"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "summary files are only supported with --perf-findings",
+      cmdline.isset("perf-summaries") ? "--perf-summaries"
+                                      : "--perf-summaries-out");
   }
 
   // Output format choice
@@ -431,6 +468,12 @@ int goto_analyzer_parse_optionst::doit()
   }
 
   goto_model = initialize_goto_model(cmdline.args, ui_message_handler, options);
+
+  // The performance detectors need the program as compiled: calls to C
+  // library functions must stay calls (the CPROVER library is not linked),
+  // and call sites must keep their left-hand sides (returns not removed).
+  if(options.get_bool_option("perf-findings"))
+    return perf_findings(goto_model, options, ui_message_handler);
 
   // Preserve backwards compatibility in processing
   options.set_option("partial-inline", true);
@@ -829,6 +872,22 @@ void goto_analyzer_parse_optionst::help()
     " {y--show-taint} \t print taint analysis results on stdout\n"
     " {y--show-local-bitvector} \t perform procedure-local bitvector analysis\n"
     " {y--show-local-may-alias} \t perform procedure-local may alias analysis\n"
+    " {y--perf-findings} \t report loops whose result could be computed with"
+    " asymptotically less work (F1 resultless iterations, F2 redundant"
+    " traversals, F4 quadratic accumulation); use with {y--json},"
+    " {y--sarif} {ufile_name}, or text output\n"
+    " {y--perf-no-bmc} \t do not use bounded model checking for side"
+    " conditions of {y--perf-findings}\n"
+    " {y--perf-show-dropped} \t also list candidates that failed a side"
+    " condition (text output; JSON always includes them)\n"
+    " {y--perf-summaries} {ufile}[,{ufile}...] \t use the function"
+    " summaries in the given files (written by {y--perf-summaries-out} for"
+    " other models, e.g. libraries); functions with the same code are not"
+    " analysed again\n"
+    " {y--perf-summaries-out} {ufile} \t write the function summaries of the"
+    " model to {ufile}\n"
+    " {y--perf-skip-summarised} \t do not report findings in functions whose"
+    " code is in a summary file (they were analysed with another model)\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

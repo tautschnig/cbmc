@@ -1,0 +1,15 @@
+CORE
+lib.c
+--perf-findings --perf-summaries-out -
+^EXIT=0$
+^SIGNAL=0$
+"format": "cbmc-perf-summaries"
+"name": "table_add"
+"kind": "listAppend"
+"text": "\*p0->head"
+"name": "table_find"
+--
+^warning
+--
+The summary file of the library: table_add appends to the list at
+p0->head, table_find walks it.

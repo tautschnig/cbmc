@@ -1,0 +1,12 @@
+CORE
+lib.c
+--perf-findings --perf-summaries lib.summaries --perf-skip-summarised --json -
+^EXIT=0$
+^SIGNAL=0$
+"summarisedFunctions": 2
+"functions": 0
+--
+^warning
+--
+With --perf-skip-summarised, functions whose code is in a summary file (here
+all of them) are not analysed again.
