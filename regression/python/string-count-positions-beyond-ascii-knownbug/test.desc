@@ -1,0 +1,12 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+str.count with a start or end (PLR 4.10.3: positions count code points) of a
+refined string that may hold characters beyond ASCII is some non-negative
+number: count does not use the code-point view that find and slices use
+(string-positions-beyond-ascii).

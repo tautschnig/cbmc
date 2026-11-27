@@ -1,0 +1,11 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+BaseException.args is the tuple of the constructor's arguments, also when
+they are passed with * (PLR 6.3.4). With a starred argument the arguments,
+and so args and str(), are unknown.

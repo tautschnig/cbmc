@@ -1,0 +1,11 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+str.startswith and str.endswith with a start or end (positions count code
+points) of a refined string that may hold characters beyond ASCII are some
+bool: they do not use the code-point view that find and slices use.

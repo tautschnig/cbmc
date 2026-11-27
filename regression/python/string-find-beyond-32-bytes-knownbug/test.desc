@@ -1,0 +1,10 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Positions in a refined string beyond ASCII are exact up to 32 bytes (the
+code-point view); s has 34 bytes, so the position found is some position.

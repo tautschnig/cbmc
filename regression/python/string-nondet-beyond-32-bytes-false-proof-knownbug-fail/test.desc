@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 2 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Twin of string-nondet-beyond-32-bytes-false-proof-knownbug: 8 characters of
+4 bytes are 32 bytes, which nondet_string(8) can hold, so the assertion
+fails.

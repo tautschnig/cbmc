@@ -1,0 +1,14 @@
+KNOWNBUG
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+A false proof: the assertion fails for s = "€" * 11 (PLR 3.2: a str is any
+sequence of code points), but nondet_string(n) holds at most 32 bytes when
+it is not ASCII, and "€" * 11 has 33. The bound keeps the character count
+exact (refined_code_point_count reads 32 bytes); beyond it the count is
+only bounded, which nondet_string(n), whose length must be n, cannot use.
+nondet_string(8) can be 8 characters of 4 bytes (32 bytes); 9 cannot.

@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 4 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Twin of string-find-beyond-32-bytes-knownbug: a wrong value, which must keep failing once that is
+fixed.

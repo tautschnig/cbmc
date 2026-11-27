@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 3 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Twin of string-count-positions-beyond-ascii-knownbug: a wrong value, which must keep failing once that is
+fixed.

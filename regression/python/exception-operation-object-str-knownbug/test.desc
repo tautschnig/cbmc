@@ -1,0 +1,12 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The object of an exception raised by an operation (here d[k]) has an
+unknown str() and args. CPython raises KeyError(k): args is (k,) and str()
+is the repr of k. Exceptions raised by a raise statement are exact
+(exception-object-str, exception-object-args).
