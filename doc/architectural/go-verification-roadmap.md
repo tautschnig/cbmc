@@ -2228,13 +2228,27 @@ so this needs the Go front-end to emit the same hooks).
    the queue's bounds (`queueTail < queueSize`, ...) are lost, so the
    accesses `ctx->queue[ctx->queueTail]` and the job's function pointer
    fail, and with them "the jobs that POOL_add queued all ran". The proof
-   relied on the stale children count. With it fixed, Houdini drops the
-   lock invariant's `queueEmpty >= 0` in POOL_add (solve 28 of a debug
-   run), and then the bounds; why the lock invariant fails there is
-   open. The two restrictions (free clauses only at loops that join,
+   relied on the stale children count. With it fixed, Houdini dropped
+   the lock invariant's `queueEmpty >= 0`, then the bounds. Why (a trace
+   of the dropping solve, from a spike that prints the traces of chosen
+   dropped candidates): the loop that starts the pool's threads counts
+   them in a field, `ctx->threadCapacity`, and the candidates "the count
+   of the children grows as" a loop integer covered locals and
+   parameters only; so after the loop the count could be 0, main's
+   acquisitions (`__CPROVER_lock_static`: no other thread) kept main's
+   view, which its own loop's contract had havocked (`queueEmpty` was
+   -2147483646), and the release in POOL_joinJobs failed the invariant.
+   The loops' integers now include the integer fields that a loop
+   assigns through pointers that it does not assign (`ba34ab1915`), and
+   zp2 is proved again for all iterations (1,738 s user, 6.8 GB, no
+   vacuity, 74 Houdini solves; with the DFCC fixes below too, the same
+   817 of 1,316 candidates kept, 3,729 s, of which one solve took
+   1,599 s: the solves' times vary that much between runs of formulas
+   that differ in 0.04 % of their variables); threadpool fails only its
+   real bug (411 s). The two restrictions (free clauses only at loops that join,
    pointee-field candidates only of pointers that the loop passes to
-   calls) change none of the failures and stay uncommitted until zp2 is
-   proved again. What the "slowdown" at HEAD was: more Houdini solves
+   calls) changed none of the failures and stay uncommitted (patches in
+   `~/bench/patches`), as they are not needed. What the "slowdown" at HEAD was: more Houdini solves
    (280 at `3bbb40aeae` rather than 176), for the dropped candidates.
    Houdini's solver now prefers models that fail properties
    (`a0c7afd4fc`): each solve drops the candidates of every property its
@@ -2260,9 +2274,21 @@ so this needs the Go front-end to emit the same hooks).
    after inserting them into the symbol table (whose module map then
    misses them; `symbol_table_baset::validate` checks this only for the
    module that sorts last, as it compares `find_if`'s result with the
-   map's end rather than the range's). Not yet fixed: a spike that
-   inserts the symbols with their modules is
-   `~/bench/patches/V2-dfcc-symbol-module.patch`.
+   map's end rather than the range's). Also contracts of functions that
+   are only declared got empty goto functions whose parameters have no
+   symbols. Fixed in `11f4ec4b0b` .. `d8741a381a` (the module map's check;
+   symbols inserted with their modules; the map of instrumented
+   functions only for functions the model still has; the havoc target of
+   the hook's return type; the functions DFCC changes get their new types
+   at calls and addresses, also in static initialisers, as an address of
+   the old type was another object; no goto functions for contracts), and
+   `regression/contracts-dfcc` now validates the models that `--dfcc`
+   instrumented (`523f26f509`). All suites pass with CI's flags (cbmc,
+   cbmc-concurrency with both profiles, contracts-dfcc with both
+   profiles, contracts, goto-instrument, go; the two `array_struct_smt`
+   tests of contracts-dfcc fail before and after, on
+   `--cprover-smt2`). SV-COMP's thread tasks after these and
+   `ba34ab1915` (`e22`): the same 176 verdicts, 2,627 s.
    Triage of SV-COMP's thread tasks (2026-11-27, `e20`: 32 false alarms
    and 4 timeouts on expected-true properties; per-property logs
    `~/bench/e20b/logs`, plain BMC in `e20b/sel-ua.txt` and

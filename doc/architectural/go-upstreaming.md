@@ -73,6 +73,13 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 | `e4fdb2d537` | DFCC loop assigns inference: summaries write whole objects | no (`db10e1ac43`, the summaries of `d92aa08f05`) |
 | `c297a5bbff` | DFCC loop assigns inference: an index into an array widens to the array | no (`db10e1ac43`; its test fails on develop) |
 | `a0c7afd4fc` | Houdini: the solver's decisions try to fail each property first | no (Houdini's checker is this branch's; the hint `propt::set_polarity` and the sign of MiniSat's and Glucose's `set_polarity` would apply alone) |
+| `11f4ec4b0b` | Symbol table validation: check the module map for every module | yes (cherry-picks onto `da924fd0d3`; its unit test fails on develop) |
+| `d9ab7a4886` | DFCC: insert new symbols with their module | yes (cherry-picks onto `da924fd0d3`) |
+| `e7d001db5e` | DFCC: map only the instrumented functions that the model still has | yes (cherry-picks onto `da924fd0d3`) |
+| `9360a03209` | DFCC: the havoc target has the type of the hook that returns it | yes (cherry-picks onto `da924fd0d3`) |
+| `104c28a3ac` | DFCC: give the functions it changes their new types at their uses | yes (cherry-picks onto `da924fd0d3`) |
+| `d8741a381a` | Contracts are no functions: no goto functions for them | yes (cherry-picks onto `da924fd0d3`) |
+| `523f26f509` | contracts-dfcc tests: validate the models that DFCC instrumented | yes textually; needs the five before (develop's other DFCC models not checked) |
 
 Checks (applying to `develop` at `4265f46ec1`):
 
