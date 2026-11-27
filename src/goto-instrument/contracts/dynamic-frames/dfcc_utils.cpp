@@ -78,6 +78,28 @@ symbolt &dfcc_utilst::get_function_symbol(
   return function_symbol;
 }
 
+/// A fresh auxiliary symbol (see get_fresh_aux_symbol) of module \p module.
+/// (The symbol goes into the table with its module: the table's module map
+/// does not see later changes of the module.)
+static symbolt &fresh_symbol_of_module(
+  const typet &type,
+  const std::string &name_prefix,
+  const std::string &basename_prefix,
+  const source_locationt &source_location,
+  const irep_idt &mode,
+  const irep_idt &module,
+  symbol_table_baset &symbol_table)
+{
+  symbolt &fresh = get_fresh_aux_symbol(
+    type, name_prefix, basename_prefix, source_location, mode, symbol_table);
+  if(fresh.module == module)
+    return fresh;
+  symbolt symbol = fresh;
+  symbol.module = module;
+  symbol_table.erase(symbol_table.symbols.find(symbol.name));
+  return symbol_table.insert(std::move(symbol)).first;
+}
+
 symbol_exprt dfcc_utilst::create_symbol(
   symbol_table_baset &symbol_table,
   const typet &type,
@@ -88,14 +110,14 @@ symbol_exprt dfcc_utilst::create_symbol(
   const symbolt &function_symbol =
     get_function_symbol(symbol_table, function_id);
 
-  symbolt &symbol = get_fresh_aux_symbol(
+  symbolt &symbol = fresh_symbol_of_module(
     type,
     id2string(function_id),
     base_name,
     source_location,
     function_symbol.mode,
+    function_symbol.module,
     symbol_table);
-  symbol.module = function_symbol.module;
 
   return symbol.symbol_expr();
 }
@@ -111,9 +133,8 @@ const symbolt &dfcc_utilst::create_static_symbol(
   const exprt &initial_value,
   const bool no_nondet_initialization)
 {
-  symbolt &symbol = get_fresh_aux_symbol(
-    type, prefix, base_name, source_location, mode, symbol_table);
-  symbol.module = module;
+  symbolt &symbol = fresh_symbol_of_module(
+    type, prefix, base_name, source_location, mode, module, symbol_table);
   symbol.is_static_lifetime = true;
   symbol.value = initial_value;
   symbol.value.set(ID_C_no_nondet_initialization, no_nondet_initialization);
@@ -133,15 +154,15 @@ const symbolt &dfcc_utilst::create_new_parameter_symbol(
   const symbolt &function_symbol =
     get_function_symbol(symbol_table, function_id);
 
-  symbolt &symbol = get_fresh_aux_symbol(
+  symbolt &symbol = fresh_symbol_of_module(
     type,
     id2string(function_id),
     base_name,
     function_symbol.location,
     function_symbol.mode,
+    function_symbol.module,
     symbol_table);
   symbol.is_parameter = true;
-  symbol.module = function_symbol.module;
   return symbol;
 }
 
