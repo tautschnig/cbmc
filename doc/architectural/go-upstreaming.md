@@ -80,12 +80,26 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 | `104c28a3ac` | DFCC: give the functions it changes their new types at their uses | yes (cherry-picks onto `da924fd0d3`) |
 | `d8741a381a` | Contracts are no functions: no goto functions for them | yes (cherry-picks onto `da924fd0d3`) |
 | `523f26f509` | contracts-dfcc tests: validate the models that DFCC instrumented | yes textually; needs the five before (develop's other DFCC models not checked) |
+| `38e59a24b3` | cbmc: reject the options Houdini's candidates do not support | no (Houdini is this branch's) |
 
 Checks (applying to `develop` at `4265f46ec1`):
 
 | Commit | Subject | Alone |
 |---|---|---|
 | `3c68ada99b` | Bounds check: the sizes of variable-length arrays are not negative | yes (its test fails on develop; branch `kiro/vla-size-check` in `~/cbmc-vla-up`, suites pass) |
+| `3703b90d0b` | --memory-leak-check: memory that globals still point to is no leak | yes (cherry-picks onto `da924fd0d3`) |
+
+C entry point:
+
+| Commit | Subject | Alone |
+|---|---|---|
+| `3976c6e4f4` | C entry point: argv's members point to strings | yes (cherry-picks onto `da924fd0d3`) |
+
+SMT2 back end:
+
+| Commit | Subject | Alone |
+|---|---|---|
+| `7418c5e2e4` | SMT2 back end: separate the literals of check-sat-assuming | yes for `smt2_conv.cpp` and its unit test (onto `da924fd0d3`); the test changes are Houdini's |
 
 Memory model:
 
@@ -140,7 +154,7 @@ Nested arrays and byte operators:
 | `f687b9f608` | simplify_byte_update: no update of empty arrays, no long with chains | no |
 | `9b83a2ce0e` | Array theory: add Ackermann constraints only where they are not implied | yes |
 | `05551c420c` | SAT back end: arrays of constant size in the theory next to bit vectors | no (`9b83a2ce0e`) |
-| `5182a8a177` | SAT back end: --arrays-uf auto uses the array theory for wide arrays | no (`05551c420c`); decided: `auto` stays CBMC's default, which changes upstream's behaviour (arrays of constant size wider than 16,384 bits go to the array theory) |
+| `5182a8a177` | SAT back end: --arrays-uf auto uses the array theory for wide arrays | no (`05551c420c`); decided: `auto` stays CBMC's default, which changes upstream's behaviour (arrays of constant size wider than 16,384 bits go to the array theory); open: its test `arrays-uf-auto1` does not finish in `regression/cbmc`'s z3 profile (`make test-z3`, which CI runs): the SMT2 conversion of the program runs for more than 20 minutes and 4 to 25 GB, also with upstream's `smt2_conv` (`2c585e2e9dd`); 64 s with `--cprover-smt2` |
 | `fb8f21463b` | SMT2 back end: run z3 with rewriter.blast_select_store=true | yes |
 | `004eb4fb75` | Array theory: nested arrays get constraints of their own | yes (fixes a false failure of upstream, `regression/cbmc/Array_UF24`) |
 | `30acb7dead` | Array theory: an element of an array literal at a constant index is its operand | yes |

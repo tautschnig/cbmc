@@ -2332,6 +2332,38 @@ so this needs the Go front-end to emit the same hooks).
    alarms into unknown (the 4 left are the models' and the wrong
    verdict), but confirms only 9 of the 31 bugs found (8 need deeper
    unwinding, 10 time out, 4 run out of memory).
+   The models' part (2026-11-27): argv's first 8 members point to
+   strings of arbitrary length (`3976c6e4f4`), and memory that a global
+   pointer (or a pointer field of a global struct) still points to at
+   the end of main is no leak (`3703b90d0b`; `--memory-cleanup-check`
+   still reports it). `reorder_2`, `reorder_5` and `twostage_3` (memory
+   safety) then fail only the VLA size check: `atoi` of argv may be
+   negative, `int pool[n]` with n < 0 is undefined behaviour, which the
+   check reports (`3c68ada99b`, kept under `--bounds-check`). SV-COMP's
+   expected verdict (true) is then a benchmark bug, as is
+   `28_buggy_simple_loop1_vf`'s, to be reported eventually. With these,
+   the Houdini option check and the SMT2 fix below (`e24`): the same 176
+   verdicts as `e22` (2,714 s).
+   CI's other profiles of `regression/cbmc` (2026-11-27): the Houdini
+   tests failed with `--paths lifo` (the single-path checker checks the
+   candidates as plain assertions; loop-invariant-candidates12 ran for
+   more than 50 minutes), with `--incremental-smt2-solver` (no pushed
+   assumptions) and with every SMT2 solver: `check-sat-assuming`'s
+   literals had no separators, so that two assumptions were one unknown
+   name. Now cbmc rejects `--paths`, `--stop-on-fail`,
+   `--graphml-witness`, `--localize-faults`, `--incremental-loop` and
+   `--incremental-smt2-solver` with Houdini (`38e59a24b3`; the tests are
+   tagged for the paths-lifo and new-smt-backend profiles), and the
+   SMT2 back end separates the literals (`7418c5e2e4`): the Houdini
+   tests pass with `--cprover-smt2`, `--z3` and `--cvc5`, keeping the
+   same candidates (only the numbers of solves differ, as the SAT
+   solver's decisions are MiniSat's). SV-COMP witnesses
+   (`--graphml-witness`) with Houdini are not supported. Open:
+   `arrays-uf-auto1` (from `5182a8a177`) does not finish in the z3
+   profile, which CI's `make test-z3` job runs: cbmc's SMT2 conversion
+   (`unflatten` of a 2,100-element char array under nested `with`s)
+   runs for more than 20 minutes and 4 to 25 GB, also with upstream's
+   `smt2_conv`; 64 s with `--cprover-smt2`.
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.
