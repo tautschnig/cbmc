@@ -399,7 +399,12 @@ struct its_reasont
     UNINITIALISED,
     /// Non-deterministic value in the program (nondet function, input)
     NONDET,
-    /// Auxiliary variable of an exact encoding (division, modulo, shifts)
+    /// Auxiliary variable of an exact encoding (division, modulo, shifts,
+    /// bit-wise operations). An equation of a guard that mentions an
+    /// auxiliary variable must be satisfiable, with the bounds that the
+    /// guard puts on the auxiliary variables alone, for all values of the
+    /// other variables (as `x = 2*q + r, 0 <= r <= 1` is); slicing
+    /// (itst::remove_irrelevant_variables) relies on this.
     AUXILIARY,
     /// Return value of a call to a function without body (an input from
     /// the environment)
@@ -526,6 +531,53 @@ struct its_side_conditiont
 /// \return a short name of \p kind, such as "signed overflow"
 std::string to_string(its_side_conditiont::kindt kind);
 
+/// An assumption, other than a side condition, under which a transition is
+/// a sound abstraction of the program it was derived from: that a pointer
+/// operation is defined, or that a write does not modify a memory location
+/// that the translation keeps track of.
+struct its_assumptiont
+{
+  enum class kindt
+  {
+    /// A pointer operation has defined behaviour: a dereferenced pointer
+    /// points into a live object and the access stays within its bounds,
+    /// pointer arithmetic stays within the object (or one past its end),
+    /// and pointers that are compared by <, <=, >, >= or subtracted point
+    /// into the same object. These are obligations that CBMC's
+    /// --pointer-check, --pointer-overflow-check and
+    /// --pointer-primitive-check can discharge at the recorded instruction.
+    VALID_POINTER,
+    /// The program obeys the effective-type rule of C11 6.5p7 (strict
+    /// aliasing): a write of an lvalue of scalar type T does not modify an
+    /// object of a scalar type incompatible with T, unless T is a character
+    /// type. Programs compiled with -fno-strict-aliasing may violate it.
+    STRICT_ALIASING,
+    /// Pointers of distinct origin (distinct parameters, values read from
+    /// distinct memory locations, results of distinct calls) point to
+    /// distinct objects. This is loopus's optimistic assumption "pointers do
+    /// not alias" (loopus-spec Sect. 2.10); no check establishes it.
+    NO_ALIAS
+  };
+
+  kindt kind;
+  std::string description;
+  source_locationt source_location;
+  std::optional<unsigned> goto_location_number;
+  /// The variables of the transition whose values or constraints depend on
+  /// the assumption. Slicing removes the assumption when it removes all of
+  /// them.
+  std::set<its_vart> variables;
+
+  /// True for the assumptions that no check of the program discharges
+  /// (STRICT_ALIASING, NO_ALIAS).
+  bool is_optimistic() const;
+
+  bool operator<(const its_assumptiont &other) const;
+};
+
+/// \return a short name of \p kind, such as "valid pointer"
+std::string to_string(its_assumptiont::kindt kind);
+
 /// A transition of an ITS.
 struct its_transition_infot
 {
@@ -537,6 +589,8 @@ struct its_transition_infot
   std::map<its_vart, its_polynomialt> update;
   its_polynomialt cost = its_polynomialt::constant(1);
   std::vector<its_side_conditiont> side_conditions;
+  /// Assumptions other than side conditions (pointer validity, aliasing)
+  std::vector<its_assumptiont> assumptions;
   /// Conditions of the source program that were dropped
   std::vector<its_reasont> dropped_conditions;
   /// Name of the GOTO function the transition was derived from
@@ -566,7 +620,17 @@ struct its_statisticst
   /// Loops all of whose transitions (source and target in the loop) are
   /// exact
   std::size_t exact_loops = 0;
+  /// Loops without control losses (itst::loop_control_losses)
+  std::size_t control_exact_loops = 0;
+  /// Loops without control losses whose sliced transitions (see
+  /// itst::loop_control_losses) rely on an optimistic assumption
+  std::size_t control_exact_loops_with_optimistic_assumptions = 0;
+  /// Exact loops some of whose transitions (source and target in the loop)
+  /// rely on an optimistic assumption (its_assumptiont::is_optimistic)
+  std::size_t exact_loops_with_optimistic_assumptions = 0;
   std::size_t side_conditions = 0;
+  /// Number of assumptions, summed over the transitions
+  std::size_t assumptions = 0;
   /// Number of temporaries and dropped conditions per kind of reason,
   /// counting only those occurring in some transition
   std::map<its_reasont::kindt, std::size_t> reasons;
@@ -685,25 +749,33 @@ public:
   }
 
   /// Checks the invariants: the entry is set and has no incoming
-  /// transitions, all transitions refer to existing locations and
-  /// variables, no temporary is updated, and no guard is trivially false.
+  /// transitions, all transitions (including their side conditions and
+  /// assumptions) refer to existing locations and variables, no temporary
+  /// is updated, and no guard is trivially false.
   /// \return a description of each violation; empty if all checks pass
   std::vector<std::string> check_well_formed() const;
 
   /// Removes variables that cannot influence the guards or costs of any
   /// transition: the relevant variables are those occurring in a guard or
   /// a cost, closed under "occurs in the update of a relevant variable".
+  /// A definition, an equation that mentions AUXILIARY temporaries which
+  /// occur in no other constraint of the guard except bounds within their
+  /// range (such as `x = 2*q + r` with `0 <= r <= 1` for x / 2), only makes
+  /// its variables relevant if one of its auxiliary temporaries is
+  /// relevant; otherwise it is removed with the bounds, which is an exact
+  /// projection (see its_reasont::kindt::AUXILIARY).
   /// An ENTRY_VALUE is kept if the variable it copies is relevant.
   /// Temporaries that no longer occur are removed, as are side conditions
   /// mentioning a removed variable (they concern computations whose results
-  /// do not reach a relevant variable).
+  /// do not reach a relevant variable) and assumptions all of whose
+  /// variables are removed.
   void remove_irrelevant_variables();
 
   /// Merges transitions with equal source, target, guard, update and cost.
-  /// The merged transition keeps all side conditions, GOTO paths and
-  /// dropped conditions, except that a dropped branch condition that occurs
-  /// with both branch directions is removed: the merged transition covers
-  /// both branches, so the condition did not matter.
+  /// The merged transition keeps all side conditions, assumptions, GOTO
+  /// paths and dropped conditions, except that a dropped branch condition
+  /// that occurs with both branch directions is removed: the merged
+  /// transition covers both branches, so the condition did not matter.
   void merge_duplicate_transitions();
 
   /// Adds the constraint `v >= l` for every non-temporary variable v whose
@@ -729,12 +801,46 @@ public:
   /// that loses precision.
   bool is_exact(its_transitiont t) const;
 
+  /// The reasons why the loop with header \p header is not exact: the
+  /// dropped conditions and the reasons of the temporaries that lose
+  /// precision, of all transitions whose source and target are in the loop.
+  /// \param header: a LOOP_HEADER location
+  /// \return the reasons, without duplicates, ordered by its_reasont; empty
+  ///   if the loop is exact
+  std::vector<its_reasont> loop_losses(its_locationt header) const;
+
+  /// The reasons why the number of iterations of the loop with header
+  /// \p header may not be represented exactly: the losses that remain when
+  /// the ITS is restricted to the transitions inside the loop, constraints
+  /// that only restate the range of a variable are removed from their
+  /// guards, and the result is sliced with respect to the guards and costs
+  /// (remove_irrelevant_variables, project_temporaries,
+  /// merge_duplicate_transitions). Unlike loop_losses, this ignores losses
+  /// in variables that the loop does not use for its own control flow, but
+  /// it also ignores losses in the values the loop is entered with.
+  /// \param header: a LOOP_HEADER location
+  /// \return the reasons, without duplicates, ordered by its_reasont; a
+  ///   subset of loop_losses(header)
+  std::vector<its_reasont> loop_control_losses(its_locationt header) const;
+
+  /// The ITS restricted to the transitions inside the loop with header
+  /// \p header and sliced, as described at loop_control_losses.
+  itst loop_control_its(its_locationt header) const;
+
   its_statisticst statistics() const;
 
   /// Prints the ITS in a human-readable form (not meant to be parsed).
   void output(std::ostream &out) const;
 
 private:
+  /// The reasons of all lossy dropped conditions and temporaries of all
+  /// transitions.
+  std::vector<its_reasont> all_losses() const;
+
+  /// Whether \p constraint bounds an AUXILIARY temporary within its
+  /// range, and thus only restates part of its definition.
+  bool is_range_bound(const its_constraintt &constraint) const;
+
   std::vector<its_location_infot> location_infos;
   std::map<irep_idt, its_locationt> location_index;
   std::vector<its_variable_infot> variable_infos;

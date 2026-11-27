@@ -1,0 +1,14 @@
+CORE
+main.c
+--show-its --its-function f --its-assume-no-alias
+^EXIT=0$
+^SIGNAL=0$
+^    assumes no alias: assignment to t->n does not modify s->n at .*main.c:12$
+^  loops: 1 \(1 exact\)$
+^  exact loops with optimistic assumptions: 1$
+--
+^warning: ignoring
+may modify s->n
+--
+Under the optimistic no-alias assumption, distinct parameters point to
+distinct objects; each use of the assumption is recorded.

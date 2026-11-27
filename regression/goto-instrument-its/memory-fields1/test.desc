@@ -1,0 +1,17 @@
+CORE
+main.c
+--show-its --its-function f
+^EXIT=0$
+^SIGNAL=0$
+^  s->i \(f::s\) range \[0, 4294967295\]$
+^  s->n#entry \(entry value of s->n\) range \[0, 4294967295\]$
+^    update: s->i := s->i \+ 1$
+^    assumes valid pointer: s is valid \(read of s->n\) at .*main.c:9$
+^  loops: 1 \(1 exact\)$
+--
+^warning: ignoring
+loss
+--
+A member reached through a pointer parameter that the loop does not
+reassign is an ITS variable; the validity of the pointer is recorded as an
+assumption that CBMC's pointer checks can discharge.

@@ -30,14 +30,29 @@ Author: Michael Tautschnig
 /// - Comparisons and the Boolean connectives are translated into
 ///   disjunctive normal form; `!=` and the conditional operator split the
 ///   path.
-/// - Everything else (values read through pointers or from arrays,
-///   floating-point values, other bit-wise operations, return values of
-///   calls that were not inlined, struct members) becomes a fresh temporary
-///   whose reason is recorded. A condition that cannot be translated is
-///   dropped, again with a recorded reason. A write through a pointer, and a
-///   call that is not inlined, makes all variables that may be modified
-///   (variables with static lifetime and variables whose address is taken)
-///   non-deterministic.
+/// - Memory (unless goto_to_its_optionst::track_memory is off): pointers
+///   are ITS variables holding addresses in a flat address space, so that
+///   pointer arithmetic, comparisons and differences are exact; the address
+///   of a variable is a ghost variable `&x` that is constant while the
+///   variable is live. Integer- and pointer-valued memory locations reached
+///   through a fixed access path are ITS variables as well: members and
+///   array elements at constant indices of variables (`s.f`, `a[2]`), and
+///   locations reached through tracked pointers (`*p`, `p->f`, `p[3]`,
+///   `p->q->f`, up to max_dereferences dereferences). Such a variable
+///   denotes the location given by the current values of the pointers on
+///   its access path: when one of them changes, the variable becomes
+///   unknown. A write updates the location it writes, and makes every
+///   other tracked variable that it may modify unknown, as decided by the
+///   alias analysis of its_memory.h; so does a call that is not inlined,
+///   following the write summary of the callee or the library table of
+///   its_library.h. Reads and writes through pointers record the
+///   assumption that the pointer is valid (its_assumptiont::VALID_POINTER),
+///   as do relational comparisons and differences of pointers.
+/// - Everything else (values read from untracked memory, floating-point
+///   values, other bit-wise operations, return values of calls that were
+///   not inlined) becomes a fresh temporary whose reason is recorded. A
+///   condition that cannot be translated is dropped, again with a recorded
+///   reason.
 ///
 /// Path explosion policy: if more than max_paths paths start at one
 /// location, the join points (instructions with more than one predecessor)
@@ -63,6 +78,7 @@ Author: Michael Tautschnig
 #include <util/irep.h>
 
 #include "its.h"
+#include "its_memory.h"
 
 #include <cstddef>
 
@@ -82,6 +98,32 @@ struct goto_to_its_optionst
   bool slice = true;
   /// Whether to introduce entry-value ghost variables
   bool entry_values = true;
+  /// Whether to track pointers and memory locations reached through fixed
+  /// access paths as ITS variables; if not, all memory reads are
+  /// temporaries (writes and calls still use the alias analysis)
+  bool track_memory = true;
+  /// Maximum number of pointer dereferences in a tracked access path
+  std::size_t max_dereferences = 2;
+  /// Whether to make the optimistic NO_ALIAS assumption
+  /// (its_assumptiont::kindt::NO_ALIAS) where it avoids a precision loss
+  bool assume_no_alias = false;
+  /// Whether to make the optimistic STRICT_ALIASING assumption
+  /// (its_assumptiont::kindt::STRICT_ALIASING) where it avoids a precision
+  /// loss
+  bool assume_strict_aliasing = false;
+};
+
+/// Analyses of a whole goto model that the translations of its functions
+/// share: model-wide facts and the write summaries of all functions. They
+/// stay valid when callees are inlined (its_inline_callees), as inlining
+/// does not change what a function writes.
+class its_translation_contextt
+{
+public:
+  explicit its_translation_contextt(const goto_modelt &goto_model);
+
+  const its_model_factst facts;
+  const its_write_summariest summaries;
 };
 
 /// Translates the body of \p function in \p goto_model into an ITS.
@@ -97,6 +139,15 @@ itst goto_to_its(
   const goto_modelt &goto_model,
   const irep_idt &function,
   const goto_to_its_optionst &options,
+  message_handlert &message_handler);
+
+/// As above, with the model-wide analyses \p context, which must have been
+/// computed for \p goto_model (before or after inlining).
+itst goto_to_its(
+  const goto_modelt &goto_model,
+  const irep_idt &function,
+  const goto_to_its_optionst &options,
+  const its_translation_contextt &context,
   message_handlert &message_handler);
 
 /// Inlines the calls in \p function to callees that have a body, contain

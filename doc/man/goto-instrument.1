@@ -930,10 +930,15 @@ edges don't affect the natural-ness of a loop.
 Show the integer transition system (ITS) of each function, or of the function
 given by \fB\-\-its\-function\fR. The locations of the ITS are the function
 entry, the function exit and the loop headers; each transition is a loop-free
-path. Values that cannot be expressed over the integers become temporary
+path. Pointers are variables holding addresses, and integer- and
+pointer-valued memory locations reached through a fixed access path (such as
+\fCs.f\fR, \fCa[2]\fR, \fCp\->f\fR or \fC*p\fR) are variables as well; writes
+and calls make the variables they may modify unknown, according to an alias
+analysis and to summaries of what callees and library functions write.
+Values that cannot be expressed over the integers become temporary
 variables, with the reason recorded; transitions record the no-overflow side
-conditions under which they abstract the bit-vector semantics soundly.
-Irreducible control flow is rejected.
+conditions and the pointer-validity assumptions under which they abstract
+the bit-vector semantics soundly. Irreducible control flow is rejected.
 .TP
 \fB\-\-export\-its\-ari\fR \fIfile\fR
 Write the ITS of the function given by \fB\-\-its\-function\fR in the ARI
@@ -956,6 +961,22 @@ points of the paths become additional locations.
 .TP
 \fB\-\-its\-no\-slice\fR
 Keep variables that do not affect any guard.
+.TP
+\fB\-\-its\-no\-memory\fR
+Do not track pointers and memory locations; every value read from memory is
+unknown.
+.TP
+\fB\-\-its\-assume\-no\-alias\fR
+Assume that pointers of distinct origin (distinct parameters, or a parameter
+and a pointer read from memory or returned by a call) point to distinct
+objects. Each use of this optimistic assumption is recorded on the
+transition.
+.TP
+\fB\-\-its\-assume\-strict\-aliasing\fR
+Assume that the program obeys the effective-type rule of C11 6.5p7: a write
+of a scalar type other than a character type does not modify an object of
+an incompatible scalar type. Each use of this optimistic assumption is
+recorded on the transition.
 .SS "Memory model instrumentations:"
 .\" more information at http://www.cprover.org/wmm/esop13/manual.shtml
 .TP

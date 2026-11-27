@@ -8,6 +8,8 @@ SRC = bound_algorithm.cpp \
       its.cpp \
       its_contextualize.cpp \
       its_export.cpp \
+      its_library.cpp \
+      its_memory.cpp \
       its_solver.cpp \
       its_to_dcp.cpp \
       local_bounds.cpp \

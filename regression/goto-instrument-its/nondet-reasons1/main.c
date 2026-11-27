@@ -6,7 +6,7 @@ void f(int n, int *p)
   while(i < n)
   {
     i = i + a[i % 10] + 1;
-    if(*p > 0)
+    if(p[i % 4] > 0)
       n--;
   }
 }

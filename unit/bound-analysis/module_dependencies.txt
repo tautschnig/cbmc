@@ -1,3 +1,5 @@
 bound-analysis
+goto-programs
+langapi
 testing-utils
 util
