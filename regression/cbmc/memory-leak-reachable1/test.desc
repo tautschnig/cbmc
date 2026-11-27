@@ -1,0 +1,12 @@
+CORE
+main.c
+--memory-leak-check
+^EXIT=10$
+^SIGNAL=0$
+^\[__CPROVER__start\.memory-leak\.1\] dynamically allocated memory never freed in __CPROVER_memory_leak == NULL: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Memory that a global pointer (or a pointer field of a global struct) still points
+to at the end is no leak: only l's allocation is one (the trace shows it).

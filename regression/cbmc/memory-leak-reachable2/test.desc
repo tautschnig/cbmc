@@ -1,0 +1,13 @@
+CORE
+main.c
+--memory-leak-check
+^EXIT=0$
+^SIGNAL=0$
+^\[__CPROVER__start\.memory-leak\.1\] dynamically allocated memory never freed in __CPROVER_memory_leak == NULL: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Memory that global pointers (and pointer fields of global structs) still point
+to at the end is no leak (as Valgrind's "still reachable", and SV-COMP's
+valid-memtrack). It was reported as one before.

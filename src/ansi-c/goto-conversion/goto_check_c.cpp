@@ -41,6 +41,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <langapi/mode.h>
 
 #include <algorithm>
+#include <set>
 
 class goto_check_ct
 {
@@ -195,7 +196,11 @@ protected:
   void undefined_shift_check(const shift_exprt &, const guardt &);
   void pointer_rel_check(const binary_exprt &, const guardt &);
   void pointer_overflow_check(const exprt &, const guardt &);
-  void memory_leak_check(const irep_idt &function_id);
+  /// \param still_reachable: memory that a global pointer still points
+  ///   to is no leak (the end of the program, rather than an exit that the
+  ///   cleanup check looks at, where all memory must have been freed)
+  void
+  memory_leak_check(const irep_idt &function_id, bool still_reachable = false);
 
   /// Generates VCCs for the validity of the given dereferencing operation.
   /// \param expr the expression to be checked
@@ -2165,10 +2170,66 @@ void goto_check_ct::check(const exprt &expr, bool is_assigned)
   check_rec(expr, identity, is_assigned);
 }
 
-void goto_check_ct::memory_leak_check(const irep_idt &function_id)
+/// The pointers of \p expr's type, of a global variable (or its fields), in
+/// \p dest.
+static void
+global_pointers(const exprt &expr, const namespacet &ns, exprt::operandst &dest)
+{
+  if(expr.type().id() == ID_pointer)
+  {
+    if(to_pointer_type(expr.type()).base_type().id() != ID_code)
+      dest.push_back(expr);
+  }
+  else if(expr.type().id() == ID_struct_tag)
+  {
+    for(const auto &component :
+        ns.follow_tag(to_struct_tag_type(expr.type())).components())
+    {
+      if(!component.get_is_padding())
+        global_pointers(member_exprt{expr, component}, ns, dest);
+    }
+  }
+}
+
+void goto_check_ct::memory_leak_check(
+  const irep_idt &function_id,
+  bool still_reachable)
 {
   const symbolt &leak = ns.lookup(CPROVER_PREFIX "memory_leak");
   const symbol_exprt leak_expr = leak.symbol_expr();
+
+  // Memory that a global pointer still points to at the end of the
+  // program is no leak (Valgrind's "still reachable", SV-COMP's
+  // valid-memtrack; the cleanup check, at exit, asks for all memory to be
+  // freed). Memory reachable only through other objects is still reported:
+  // an over-approximation.
+  if(still_reachable)
+  {
+    std::set<irep_idt> globals;
+    for(const auto &entry : ns.get_symbol_table())
+    {
+      const symbolt &symbol = entry.second;
+      if(
+        symbol.is_static_lifetime && !symbol.is_type && !symbol.is_macro &&
+        symbol.is_lvalue && (symbol.mode == ID_C || symbol.mode == ID_cpp) &&
+        !symbol.name.starts_with(CPROVER_PREFIX))
+      {
+        globals.insert(symbol.name);
+      }
+    }
+    exprt::operandst pointers;
+    for(const auto &id : globals)
+      global_pointers(ns.lookup(id).symbol_expr(), ns, pointers);
+    for(const auto &pointer : pointers)
+    {
+      new_code.add(goto_programt::make_assignment(
+        leak_expr,
+        if_exprt{
+          same_object(pointer, leak_expr),
+          null_pointer_exprt{to_pointer_type(leak.type)},
+          leak_expr}));
+    }
+  }
 
   // add self-assignment to get helpful counterexample output
   new_code.add(goto_programt::make_assignment(leak_expr, leak_expr));
@@ -2374,7 +2435,7 @@ void goto_check_ct::goto_check(
         function_identifier == goto_functionst::entry_point() &&
         enable_memory_leak_check)
       {
-        memory_leak_check(function_identifier);
+        memory_leak_check(function_identifier, true);
       }
     }
 

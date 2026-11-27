@@ -52,7 +52,10 @@ dynamically allocated objects have not yet been deallocated.
 Furthermore, the CPROVER tools check that dynamically allocated memory
 is not deallocated twice. The goto-instrument tool is also able to add
 checks for memory leaks, that is, it detects dynamically allocated objects
-that are not deallocated once the program terminates.
+that are not deallocated once the program terminates, and that no global
+pointer (or pointer field of a global structure) still points to then;
+`--memory-cleanup-check` checks that all of them are deallocated at the
+calls of `exit` and `abort`.
 
 The CPROVER tools support pointer typecasts. Most casts are supported,
 with the following exceptions:
