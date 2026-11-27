@@ -20,8 +20,10 @@
 #include <util/json.h>
 #include <util/mathematical_expr.h>
 #include <util/mathematical_types.h>
+#include <util/mp_arith.h>
 #include <util/pointer_expr.h>
 #include <util/replace_expr.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
@@ -46,6 +48,132 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+
+namespace
+{
+/// Python's round() (library "Built-in Functions", float.__round__ and
+/// int.__round__), evaluated exactly on the binary value of a double:
+/// halfway cases go to the even neighbour.
+
+mp_integer pow_int(const mp_integer &b, long e)
+{
+  mp_integer r = 1;
+  for(long i = 0; i < e; ++i)
+    r *= b;
+  return r;
+}
+
+std::size_t bit_length(const mp_integer &x)
+{
+  return x == 0 ? 0 : integer2string(x < 0 ? -x : x, 2).size();
+}
+
+/// num / den rounded to an integer, ties to even (den > 0).
+mp_integer round_half_even(const mp_integer &num, const mp_integer &den)
+{
+  const bool neg = num < 0;
+  const mp_integer a = neg ? -num : num;
+  mp_integer q = a / den;
+  const mp_integer r = a - q * den;
+  if(r * 2 > den || (r * 2 == den && q % 2 != 0))
+    q += 1;
+  return neg ? -q : q;
+}
+
+/// A finite double as m * 2^e, m an integer.
+void double_parts(double x, mp_integer &m, long &e)
+{
+  int ex;
+  const double f = std::frexp(x, &ex);
+  m = mp_integer{static_cast<long long>(std::ldexp(f, 53))};
+  e = ex - 53;
+}
+
+/// The double nearest to num / den (den > 0), ties to even; nullopt if it
+/// overflows.
+std::optional<double> rational_to_double(mp_integer num, const mp_integer &den)
+{
+  if(num == 0)
+    return 0.0;
+  const bool neg = num < 0;
+  if(neg)
+    num = -num;
+  // 2^e <= num / den < 2^(e + 1)
+  long e =
+    static_cast<long>(bit_length(num)) - static_cast<long>(bit_length(den));
+  auto below = [&](long k)
+  { return k >= 0 ? num < den * pow_int(2, k) : num * pow_int(2, -k) < den; };
+  if(below(e))
+    --e;
+  const long u = std::max(e - 52, -1074L);
+  mp_integer n2 = num, d2 = den;
+  if(u >= 0)
+    d2 = den * pow_int(2, u);
+  else
+    n2 = num * pow_int(2, -u);
+  const mp_integer q = round_half_even(n2, d2);
+  if(static_cast<long>(bit_length(q)) + u > 1024)
+    return std::nullopt;
+  const double r =
+    std::ldexp(static_cast<double>(q.to_long()), static_cast<int>(u));
+  if(std::isinf(r))
+    return std::nullopt;
+  return neg ? -r : r;
+}
+
+/// round(x, n) of a finite double x (float.__round__ with ndigits): the
+/// float nearest to the exact decimal rounding; nullopt if it overflows
+/// (OverflowError).
+std::optional<double> python_round_float(double x, long n)
+{
+  // CPython's NDIGITS_MAX and NDIGITS_MIN.
+  if(n > 323)
+    return x;
+  if(n < -308 || x == 0.0)
+    return 0.0 * x;
+  mp_integer m;
+  long e;
+  double_parts(x, m, e);
+  mp_integer num = m, den = 1;
+  if(e >= 0)
+    num *= pow_int(2, e);
+  else
+    den *= pow_int(2, -e);
+  if(n >= 0)
+    num *= pow_int(10, n);
+  else
+    den *= pow_int(10, -n);
+  const mp_integer k = round_half_even(num, den);
+  if(k == 0)
+    return std::copysign(0.0, x);
+  if(n >= 0)
+    return rational_to_double(k, pow_int(10, n));
+  return rational_to_double(k * pow_int(10, -n), 1);
+}
+
+/// round(x) of a finite double x: the nearest integer, ties to even.
+mp_integer python_round_float_to_int(double x)
+{
+  mp_integer m;
+  long e;
+  double_parts(x, m, e);
+  if(e >= 0)
+    return m * pow_int(2, e);
+  return round_half_even(m, pow_int(2, -e));
+}
+
+/// round(x, n) of an int x: x for n >= 0, else the nearest multiple of
+/// 10^-n, ties to even.
+mp_integer python_round_int(const mp_integer &x, long n)
+{
+  if(n >= 0)
+    return x;
+  if(n < -4000)
+    return 0;
+  const mp_integer q = pow_int(10, -n);
+  return round_half_even(x, q) * q;
+}
+} // namespace
 
 // Decide hasattr(obj, name) for a built-in (non-class) receiver from
 // the fixed protocol-attribute set of its type. Returns nullopt when
@@ -4150,38 +4278,139 @@ std::optional<exprt> python_convertert::try_builtin_call(
   // PLib builtins: round(number) → nearest integer
   else if(func_name == "round")
   {
-    if(args.is_array() && !as_array(args).empty())
+    // Library "Built-in Functions": round(number, ndigits=None). Without
+    // ndigits (or with None) the result is an int; with ndigits it has the
+    // type of number (float.__round__ returns a float, int.__round__ an
+    // int). Halfway cases are rounded to even, on the exact binary value of
+    // a float: round(2.5) == 2, round(0.125, 2) == 0.12.
+    if(!args.is_array() || as_array(args).empty())
+      return side_effect_expr_nondett{python_int_type(), get_location(expr)};
+    const source_locationt loc = get_location(expr);
+    auto ait = as_array(args).begin();
+    exprt arg = convert_expression(*ait);
+    // PLR §6.10: round(x) requires a number (or a __round__ method). A str
+    // operand raises TypeError ('type str doesn't define __round__ method').
+    if(is_python_string_type(arg.type()))
     {
-      auto ait = as_array(args).begin();
-      exprt arg = convert_expression(*ait);
-      // PLR §6.10: round(x) requires a number (or a __round__ method). A str
-      // operand raises TypeError ('type str doesn't define __round__ method').
-      if(is_python_string_type(arg.type()))
+      emit_conditional_exception(true_exprt{}, "TypeError");
+      return side_effect_expr_nondett{python_int_type(), loc};
+    }
+    std::optional<exprt> nd;
+    if(++ait != as_array(args).end())
+    {
+      const jsont &j = *ait;
+      if(!(is_node_type(j, "Constant") && json_member(j, "value").is_null()))
+        nd = convert_expression(j);
+    }
+    const bool is_float = arg.type().id() == ID_floatbv;
+    const bool is_int =
+      arg.type().id() == ID_signedbv || arg.type().id() == ID_unsignedbv ||
+      arg.type().id() == ID_integer || arg.type().id() == ID_bool;
+    const typet result_type =
+      nd.has_value() && is_float ? typet{double_type()} : python_int_type();
+    if(!is_float && !is_int)
+      return side_effect_expr_nondett{result_type, loc};
+    // ndigits must be an int ('float' object cannot be interpreted as an
+    // integer).
+    std::optional<mp_integer> ndv;
+    if(nd.has_value())
+    {
+      if(nd->type().id() == ID_floatbv)
       {
         emit_conditional_exception(true_exprt{}, "TypeError");
-        return side_effect_expr_nondett{python_int_type(), get_location(expr)};
+        return side_effect_expr_nondett{result_type, loc};
       }
-      auto eval_val = try_eval_double(arg);
-      if(eval_val.has_value())
+      const exprt nds = simplify_expr(*nd, namespacet{symbol_table});
+      if(nds.is_constant())
       {
-        double val = eval_val.value();
-        int ndigits = 0;
-        ++ait;
-        if(ait != as_array(args).end())
-        {
-          exprt nd = convert_expression(*ait);
-          auto nev = try_eval_double(nd);
-          if(nev.has_value())
-            ndigits = static_cast<int>(nev.value());
-        }
-        double factor = std::pow(10.0, ndigits);
-        double rounded = std::round(val * factor) / factor;
-        if(ndigits > 0)
-          return double_to_floatbv(rounded);
-        return from_integer(static_cast<long long>(rounded), python_int_type());
+        mp_integer v;
+        if(nds.type().id() == ID_bool)
+          ndv = mp_integer{nds.is_true() ? 1 : 0};
+        else if(!to_integer(to_constant_expr(nds), v))
+          ndv = v;
       }
     }
-    return side_effect_expr_nondett{python_int_type(), get_location(expr)};
+    const long n = ndv.has_value() ? (*ndv > 100000    ? 100000
+                                      : *ndv < -100000 ? -100000
+                                                       : ndv->to_long())
+                                   : 0;
+    // An int value of the model: exact, or the definite-overflow report.
+    auto int_result = [&](const mp_integer &k) -> exprt
+    {
+      const typet &it = python_int_type();
+      if(it.id() == ID_signedbv)
+      {
+        const auto &bt = to_signedbv_type(it);
+        if(k < bt.smallest() || k > bt.largest())
+        {
+          emit_int_overflow_guard(false_exprt{}, loc);
+          return from_integer(0, it);
+        }
+      }
+      return from_integer(k, it);
+    };
+    if(is_float)
+    {
+      const auto xv = try_eval_double(arg);
+      if(xv.has_value() && (!nd.has_value() || ndv.has_value()))
+      {
+        const double x = *xv;
+        if(!nd.has_value())
+        {
+          if(std::isnan(x))
+          {
+            emit_conditional_exception(true_exprt{}, "ValueError");
+            return side_effect_expr_nondett{python_int_type(), loc};
+          }
+          if(std::isinf(x))
+          {
+            emit_conditional_exception(true_exprt{}, "OverflowError");
+            return side_effect_expr_nondett{python_int_type(), loc};
+          }
+          return int_result(python_round_float_to_int(x));
+        }
+        if(!std::isfinite(x))
+          return double_to_floatbv(x);
+        const auto r = python_round_float(x, n);
+        if(!r.has_value())
+        {
+          // 'rounded value too large to represent'
+          emit_conditional_exception(true_exprt{}, "OverflowError");
+          return side_effect_expr_nondett{double_type(), loc};
+        }
+        return double_to_floatbv(*r);
+      }
+      if(!nd.has_value())
+      {
+        // A float value: the integral value nearest to it, ties to even
+        // (an infinity raises OverflowError, a NaN ValueError).
+        emit_conditional_exception(isinf_exprt{arg}, "OverflowError");
+        emit_conditional_exception(isnan_exprt{arg}, "ValueError");
+        const exprt r = floatbv_round_to_integral_exprt{
+          arg,
+          from_integer(
+            ieee_floatt::rounding_modet::ROUND_TO_EVEN, signed_int_type())};
+        return typecast_exprt{r, python_int_type()};
+      }
+      return side_effect_expr_nondett{double_type(), loc};
+    }
+    // An int (or bool): itself, unless ndigits is negative.
+    exprt xi = arg.type().id() == ID_bool
+                 ? exprt{if_exprt{
+                     arg,
+                     from_integer(1, python_int_type()),
+                     from_integer(0, python_int_type())}}
+                 : typecast_exprt::conditional_cast(arg, python_int_type());
+    if(!nd.has_value() || (ndv.has_value() && *ndv >= 0))
+      return xi;
+    if(ndv.has_value())
+    {
+      const exprt xs = simplify_expr(xi, namespacet{symbol_table});
+      mp_integer xv;
+      if(xs.is_constant() && !to_integer(to_constant_expr(xs), xv))
+        return int_result(python_round_int(xv, n));
+    }
+    return side_effect_expr_nondett{python_int_type(), loc};
   }
   // PLib builtins: divmod(a, b) returns (a // b, a % b)
   else if(func_name == "divmod")

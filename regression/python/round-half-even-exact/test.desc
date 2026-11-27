@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+round() as CPython computes it: ties to even on the exact binary value of a
+float, the result type (int without ndigits, the number's type with it),
+the sign of a zero result, CPython's ndigits limits, and a symbolic float
+(round-to-integral, ValueError for a NaN and OverflowError for an
+infinity). It folded with C's round() before: round(2.5) == 3 verified.
