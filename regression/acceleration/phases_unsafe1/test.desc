@@ -1,6 +1,7 @@
-KNOWNBUG
+CORE
 main.c
 --no-unwinding-assertions
+^Added 2 accelerator\(s\)$
 ^EXIT=10$
 ^SIGNAL=0$
 ^VERIFICATION FAILED$

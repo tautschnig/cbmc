@@ -1,0 +1,18 @@
+CORE
+main.c
+--cost-instrument --no-malloc-may-fail --cost-loop-counters --cost-assert steps:11 --cost-assert loop:main.0:3 --cost-assert peak-live-bytes:16 --cost-assert allocated-bytes:32 _ --unwind 5
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_loop_main_0 does not exceed 3: FAILURE$
+^\[malloc\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_peak_live_bytes does not exceed 16: FAILURE$
+^\[malloc\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_allocated_bytes does not exceed 32: SUCCESS$
+^\[main\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_steps does not exceed 11: SUCCESS$
+^\[free\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_steps does not exceed 11: SUCCESS$
+--
+^\[.*\] .* cost counter __CPROVER_cost_steps does not exceed 11: FAILURE$
+^\[.*\.unwind\.\d+\] .*: FAILURE$
+--
+With at most four iterations, the steps counter is at most 11 (1 for main, 4
+back-edges, 4 malloc and 2 free entries), the loop counter reaches 4, and the
+peak of the live bytes is 24 (the objects of iterations 0, 2 and 3 are live
+at the end of iteration 3, before it frees its object).

@@ -1,8 +1,14 @@
-KNOWNBUG
+CORE
 main.c
 --no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
 ^EXIT=10$
 ^SIGNAL=0$
 ^VERIFICATION FAILED$
 --
-The result spuriously is VERIFICATION SUCCESSFUL.
+--
+The outer loop terminates with x == 0x0ffffffe (even), so assert(x % 2) fails.
+Reaching it within the unwinding bound requires accelerating the outer loop,
+which contains the inner loop: the outer accelerator runs the inner loop
+through its summary.

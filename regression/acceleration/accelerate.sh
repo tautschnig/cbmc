@@ -17,6 +17,7 @@ shift 4
 
 cfile=""
 cbmcargs=""
+accargs=""
 
 # create the temporary directory relative to the current directory, thus
 # avoiding file names that start with a "/", which confuses goto-cl (Windows)
@@ -30,11 +31,14 @@ accfile="$target_dir/accelerated.gb"
 for a in "$@"
 do
 case $a in
-  --*)
-    cbmcargs="$cbmcargs $a"
+  *.c)
+    cfile=$a
+    ;;
+  --accelerate-*)
+    accargs="$accargs $a"
     ;;
   *)
-    cfile=$a
+    cbmcargs="$cbmcargs $a"
    ;;
 esac
 done
@@ -46,5 +50,6 @@ else
 fi
 
 "$goto_instrument" --inline --remove-pointers "$ofile" "$instrfile"
-"$goto_instrument" --accelerate "$instrfile" "$accfile"
-"$cbmc" --unwind 5 $cbmcargs "$accfile"
+"$goto_instrument" --accelerate $accargs "$instrfile" "$accfile"
+# The first --unwind wins, so test.desc may choose a smaller bound.
+"$cbmc" $cbmcargs --unwind 5 "$accfile"

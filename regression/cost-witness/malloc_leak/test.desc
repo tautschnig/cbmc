@@ -1,0 +1,12 @@
+CORE
+main.c
+--counter peak-live-bytes --sizes 1-4 --no-inputs
+^EXIT=0$
+^SIGNAL=0$
+^n=1: max peak-live-bytes = 16 \(unwind 3, .*\)$
+^n=4: max peak-live-bytes = 64 \(unwind 6, .*\)$
+^growth: O\(n\) \(coefficient 16\)$
+--
+lower bound
+--
+Peak live bytes grow linearly when the allocations are not freed.

@@ -1,0 +1,13 @@
+CORE
+main.c
+--no-unwinding-assertions
+^\[.*assertion\.1\] .* y reaches 7 after 8 iterations: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+y is nonrecursive (its value at the end of an iteration does not depend on its
+own previous value), but the path condition reads it before the path assigns
+it, i.e., it reads the value of the previous iteration. The accelerator used to
+evaluate the condition of the last iteration with the final value of y, which
+admitted more than 8 iterations. Such paths are no longer accelerated.

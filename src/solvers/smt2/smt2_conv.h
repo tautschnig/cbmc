@@ -18,6 +18,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <map>
 #include <set>
 #include <sstream>
+#include <unordered_map>
+#include <vector>
 
 #if !HASH_CODE
 #  include <util/irep_hash_container.h>
@@ -33,6 +35,7 @@ Author: Daniel Kroening, kroening@kroening.com
 class floatbv_fma_exprt;
 class floatbv_typecast_exprt;
 class ieee_float_op_exprt;
+class quantifier_exprt;
 class floatbv_round_to_integral_exprt;
 class union_typet;
 class update_bit_exprt;
@@ -174,6 +177,7 @@ protected:
 
   // auxiliary methods
   exprt prepare_for_convert_expr(const exprt &expr);
+  literalt lift_quantifier(const quantifier_exprt &quantifier);
   exprt lower_byte_operators(const exprt &expr);
   void find_symbols(const exprt &expr);
   void find_symbols(const typet &type);
@@ -287,6 +291,38 @@ protected:
 
   typedef std::map<exprt, irep_idt> defined_expressionst;
   defined_expressionst defined_expressions;
+
+  /// With Z3, the Boolean variables that replace quantifiers, see
+  /// \ref lift_quantifier.
+  std::map<exprt, literalt> lifted_quantifiers;
+
+  /// Polarities of the occurrences of a Boolean variable, as a bit set.
+  static constexpr unsigned POSITIVE = 1;
+  static constexpr unsigned NEGATIVE = 2;
+  static constexpr unsigned BOTH = POSITIVE | NEGATIVE;
+
+  /// With Z3, the variables (by number) that are defined by a quantifier,
+  /// with the quantifier. Their definitions are emitted lazily, see
+  /// \ref require_polarity.
+  std::unordered_map<literalt::var_not, exprt> quantifier_definitions;
+  /// For each Boolean variable defined by `define-fun` while
+  /// \ref quantifier_definitions is non-empty: the variables that occur in its
+  /// definition, with the polarities of their occurrences.
+  std::
+    unordered_map<literalt::var_not, std::vector<std::pair<literalt, unsigned>>>
+      literal_dependencies;
+  /// The polarities for which \ref require_polarity has been called, by
+  /// variable number.
+  std::unordered_map<literalt::var_not, unsigned> required_polarities;
+
+  /// The variables occurring in \p expr, each with the polarities of all its
+  /// occurrences, when \p expr occurs with the polarities \p polarity.
+  static std::vector<std::pair<literalt, unsigned>>
+  literal_polarities(const exprt &expr, unsigned polarity);
+  void require_polarity(literalt literal, unsigned polarity);
+  void require_polarities(const exprt &expr, unsigned polarity);
+  void define_quantifier(literalt literal, unsigned polarity);
+
   /// The values which boolean identifiers have been `smt2_convt::set_to` or
   /// in other words those which are asserted as true / false in the output
   /// smt2 formula.

@@ -1,0 +1,16 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* shifted: SUCCESS$
+^\[.*assertion\.2\] .* first element kept: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+After the shift loop of insertion sort ran to j == -1, the element a[0] is
+unchanged and a[1] holds its old value, which is greater than x. The guard of
+iteration k reads a[j0 - k] before the loop: the accelerator assumes its
+conditions after it has assigned the array its final value, where
+a[j0 - k] holds the value shifted there by iteration k + 1, so the reads in
+these conditions are redirected to the array before the loop.

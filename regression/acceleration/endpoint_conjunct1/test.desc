@@ -1,0 +1,13 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* deep state reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The guard reads the array, so the accelerator quantifies over the
+iterations. The conjuncts i < 1000 and c <= 1500 are monotone in the
+iteration and are assumed at the first and the last iteration only. The exit
+at i == 700 (a[700] == 0, c == 1400) is reachable with --unwind 3.

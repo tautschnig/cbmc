@@ -1,0 +1,15 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^\[.*assertion\.1\] .* sum: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+s += i widens the 32-bit i to 64 bits. The closed form s0 + i0 n + C(n, 2) is
+exact only while i does not wrap around, which the accelerator assumes for the
+first and the last iteration (i is monotone). Here i wraps after 16 of the 32
+iterations, so the accelerator covers the iterations before and after the wrap,
+but not both at once, and the final value of s is right.

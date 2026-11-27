@@ -1,0 +1,14 @@
+CORE
+main.c
+--no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^Invariant check failed
+^Added [0-9]+ accelerator
+--
+The polynomial fitting used to accept the pointer p as a target and then failed
+a precondition of from_integer when building the closed form 1 * p. Recursively
+updated pointers now make the path under-approximate, so no accelerator is
+inserted.

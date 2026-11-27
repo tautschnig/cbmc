@@ -1,0 +1,14 @@
+CORE
+main.c
+--counter steps --sizes 200 --accelerate --replay --no-inputs
+^EXIT=0$
+^SIGNAL=0$
+^n=200: max steps = 201 \(lower bound: accelerated, [1-9][0-9]* accelerator\(s\)\) \(unwind 3, .*\)$
+^  replay on the un-accelerated program: confirmed \(1 pinned input values, .*\)$
+--
+quantifiers ignored
+--
+With --unwind 3 the loop runs at most twice without acceleration, so the
+maximum of 1 + 200 steps (the entry of main and one per iteration) is only
+found through the accelerator, which updates the counter by its closed form.
+The witness (n = 200) is confirmed on the un-accelerated program.

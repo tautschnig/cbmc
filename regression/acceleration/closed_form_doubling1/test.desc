@@ -1,0 +1,14 @@
+CORE
+main.c
+--no-unwinding-assertions
+^\[.*assertion\.1\] .* holds: SUCCESS$
+^\[.*assertion\.2\] .* unreachable within the bound: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^Added [0-9]+ accelerator
+--
+x *= 2 has no polynomial closed form, so the path is under-approximate and
+no accelerator is inserted. The second assertion is violated only after 32
+or more iterations (x wraps to 0), which the unwinding bound does not reach.

@@ -1,0 +1,16 @@
+CORE
+main.c
+--cost-instrument _ --unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] .* main entry: SUCCESS$
+^\[main\.assertion\.2\] .* f\(3\): SUCCESS$
+^\[main\.assertion\.3\] .* do-while: SUCCESS$
+^\[main\.assertion\.4\] .* empty loop: SUCCESS$
+^\[main\.assertion\.5\] .* goto loop: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The steps counter is incremented at function entries and at taken loop
+back-edges.

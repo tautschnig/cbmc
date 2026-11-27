@@ -1,0 +1,13 @@
+CORE smt-backend
+main.c
+--no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 2 accelerator\(s\)$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+The accelerator models the array writes of the loop, which start at a
+non-zero index, by a quantified assumption. The array must keep its values
+at the indices the loop does not write to, including those just past the
+written range.

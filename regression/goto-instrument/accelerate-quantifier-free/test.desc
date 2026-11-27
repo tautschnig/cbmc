@@ -1,0 +1,15 @@
+CORE
+main.c
+--accelerate --accelerate-quantifier-free _ --unwind 3 --no-unwinding-assertions --no-standard-checks
+^Added 1 accelerator\(s\)$
+^\[main\.assertion\.1\] .* reachable after 2\^27 iterations: FAILURE$
+^\[main\.assertion\.2\] .* i is at most 8: SUCCESS$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+With --accelerate-quantifier-free, only the first loop is accelerated. The
+accelerator of the second loop assumes a quantified formula, which cbmc's SAT
+back-end ignores ("warning: ignoring forall"), so that i could take any value
+after the loop and the second assertion would fail.

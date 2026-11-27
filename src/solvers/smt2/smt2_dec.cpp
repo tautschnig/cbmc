@@ -43,7 +43,10 @@ decision_proceduret::resultt smt2_dect::dec_solve(const exprt &assumption)
 
   const auto write_problem_to_file = [&](std::ofstream problem_out) {
     if(assumption.is_not_nil())
+    {
       assumptions.push_back(convert(assumption));
+      require_polarity(assumptions.back(), POSITIVE);
+    }
 
     cached_output << stringstream.str();
     stringstream.str(std::string{});

@@ -1,0 +1,14 @@
+CORE
+main.c
+--cost-instrument
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] .* known cost: SUCCESS$
+^\[main\.assertion\.2\] .* unknown cost: SUCCESS$
+^\[main\.assertion\.3\] .* unknown calls counted: SUCCESS$
+^\[main\.no-body\.external\] .*: FAILURE$
+^\*\* 1 of \d+ failed
+--
+--
+Calls of functions that have neither a body nor a cost summary increment the
+unknown-cost counter, so that results can report the cost as unknown.

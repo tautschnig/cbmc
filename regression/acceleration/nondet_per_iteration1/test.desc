@@ -1,0 +1,15 @@
+CORE smt-backend
+main.c
+--unwind 3 --no-unwinding-assertions --z3 --no-bounds-check --no-signed-overflow-check
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* decreasing contents reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The accelerated initialisation loop writes a nondet value to each of 1000
+elements. Each iteration reads a value of its own, so the accelerator models
+the value read in iteration k as values[k] for a fresh array of values. With
+one value for all iterations, all elements were equal, and the decreasing
+contents that the assertion excludes were unreachable within the unwinding
+bound of 3.

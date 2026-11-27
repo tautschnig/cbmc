@@ -1,0 +1,12 @@
+CORE
+main.c
+--counter loop:main.1 --sizes 1-5 --no-inputs
+^EXIT=0$
+^SIGNAL=0$
+^n=1: max loop:main\.1 = 1 \(unwind 3, .*\)$
+^n=5: max loop:main\.1 = 5 \(unwind 7, .*\)$
+^growth: O\(n\) \(coefficient 1\)$
+--
+lower bound
+--
+The search loop runs N times when the key is not found.

@@ -1,0 +1,13 @@
+CORE
+main.c
+--no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^Added [0-9]+ accelerator
+--
+z is not defined recursively, but it reads y before y is assigned on the path,
+i.e., the value of y from the previous iteration. The accelerator computed z
+from the value of y before the loop instead, which made the assertion
+spuriously fail. Such paths are no longer accelerated.

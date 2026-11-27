@@ -60,6 +60,12 @@ public:
 
   bool accelerate(path_acceleratort &accelerator);
 
+  /// See polynomial_acceleratort::legacy_arrays.
+  void set_legacy_arrays(bool legacy_arrays)
+  {
+    polynomial_accelerator.legacy_arrays = legacy_arrays;
+  }
+
 protected:
   symbol_tablet &symbol_table;
   goto_functionst &goto_functions;

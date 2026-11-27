@@ -1,0 +1,14 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^\[.*assertion\.1\] .* holds: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+s += i * i has a closed form of degree 3: s + i^2 n + (2 i + 1) C(n, 2)
++ 2 C(n, 3) in the binomial basis. The second assertion needs 1000
+iterations.

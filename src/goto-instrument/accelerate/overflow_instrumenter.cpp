@@ -13,10 +13,13 @@ Author: Matt Lewis
 
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
+#include <util/bitvector_types.h>
 
 #include <goto-programs/goto_program.h>
 
 #include "util.h"
+
+#include <optional>
 
 /*
  * This code is copied wholesale from analyses/goto_check.cpp.
@@ -104,6 +107,16 @@ void overflow_instrumentert::overflow_expr(
       return;
 
     const typet &old_type = typecast_expr.op().type();
+
+    // Only conversions between signed and unsigned integers are checked
+    // below. Other types, such as bool, need not even be bit-vector types.
+    if(
+      (type.id() != ID_signedbv && type.id() != ID_unsignedbv) ||
+      (old_type.id() != ID_signedbv && old_type.id() != ID_unsignedbv))
+    {
+      return;
+    }
+
     const std::size_t new_width = to_bitvector_type(expr.type()).get_width();
     const std::size_t old_width = to_bitvector_type(old_type).get_width();
 
@@ -156,7 +169,7 @@ void overflow_instrumentert::overflow_expr(
           cases.insert(binary_relation_exprt(
             typecast_expr.op(),
             ID_gt,
-            from_integer(power(2, new_width - 1) - 1, old_type)));
+            from_integer(power(2, new_width) - 1, old_type)));
         }
       }
       else if(old_type.id()==ID_unsignedbv)
@@ -171,7 +184,7 @@ void overflow_instrumentert::overflow_expr(
         cases.insert(binary_relation_exprt(
           typecast_expr.op(),
           ID_gt,
-          from_integer(power(2, new_width - 1) - 1, old_type)));
+          from_integer(power(2, new_width) - 1, old_type)));
       }
     }
   }
@@ -220,7 +233,64 @@ void overflow_instrumentert::overflow_expr(
         tmp.operands().resize(i);
       }
 
-      binary_overflow_exprt overflow{tmp, expr.id(), expr.operands()[i]};
+      exprt rhs = expr.operands()[i];
+      irep_idt kind = expr.id();
+
+      // The simplifier turns x - c into x + (2^w - c) for unsigned x, as do
+      // the closed forms of loops that count down. The wrap-around in this
+      // addition is not an overflow of the original subtraction, so check
+      // the subtraction instead. Otherwise each accelerator that contains
+      // such an expression, e.g. an inner-loop summary in the guard of an
+      // enclosing loop's accelerator, is infeasible.
+      if(expr.id() == ID_plus && expr.type().id() == ID_unsignedbv)
+      {
+        const std::size_t width = to_unsignedbv_type(expr.type()).get_width();
+        const mp_integer half = power(2, width - 1);
+        const auto as_negative = [&](const exprt &e) -> std::optional<exprt>
+        {
+          if(!e.is_constant() || e.type() != expr.type())
+            return {};
+          const auto value = numeric_cast<mp_integer>(to_constant_expr(e));
+          if(!value.has_value() || *value < half)
+            return {};
+          return from_integer(power(2, width) - *value, expr.type());
+        };
+
+        if(auto negated = as_negative(rhs))
+        {
+          rhs = *negated;
+          kind = ID_minus;
+        }
+        else if(i == 1)
+        {
+          if(auto negated_lhs = as_negative(tmp))
+          {
+            tmp = rhs;
+            rhs = *negated_lhs;
+            kind = ID_minus;
+          }
+        }
+      }
+
+      // Multiplying by 0 or 1 and adding 0 cannot overflow; the closed
+      // forms contain many such operations, e.g. 1 * x for a monomial x.
+      const auto is_value = [](const exprt &e, int value)
+      {
+        if(!e.is_constant())
+          return false;
+        const auto v = numeric_cast<mp_integer>(to_constant_expr(e));
+        return v.has_value() && *v == value;
+      };
+      if(
+        (kind == ID_mult && (is_value(tmp, 0) || is_value(tmp, 1) ||
+                             is_value(rhs, 0) || is_value(rhs, 1))) ||
+        ((kind == ID_plus || kind == ID_minus) && is_value(rhs, 0)) ||
+        (kind == ID_plus && is_value(tmp, 0)))
+      {
+        continue;
+      }
+
+      binary_overflow_exprt overflow{tmp, kind, rhs};
 
       fix_types(overflow);
 

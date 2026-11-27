@@ -1,0 +1,14 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^\[.*assertion\.1\] .* holds: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+Two interdependent triangular updates: t reads s before s is updated, and
+s reads i, so t = n * (n - 1) * (n - 2) / 6 for initial values 0. The
+second assertion needs 1000 iterations.

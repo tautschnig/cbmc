@@ -1,0 +1,14 @@
+CORE
+main.c
+--cost-instrument _ --unwind 12 --bounds-check --pointer-check --memory-leak-check --div-by-zero-check --signed-overflow-check --unsigned-overflow-check --pointer-overflow-check --conversion-check --undefined-shift-check --float-overflow-check --nan-check --pointer-primitive-check --enum-range-check
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.precondition_instance\.\d+\] .* double free: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .*: FAILURE$
+--
+The instrumentation must not add properties: all its instructions disable the
+automatic checks, and the steps counted at function entries are placed after
+the preconditions of library models so that these are still instantiated at
+the call sites.

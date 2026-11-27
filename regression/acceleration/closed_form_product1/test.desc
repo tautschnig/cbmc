@@ -1,0 +1,13 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^\[.*assertion\.1\] .* holds: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+Products with the loop-invariant m: s = s + m * n is linear in n with a
+symbolic coefficient, t = t + m * i * n + m * n * (n - 1) / 2 has degree 2.

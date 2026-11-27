@@ -1,0 +1,17 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^Added 1 inner-loop summary\(s\)$
+^\[.*assertion\.1\] .* steps: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+A triangular nest with a 64-bit step counter, as cost instrumentation adds it.
+The summary of the inner loop adds its 32-bit trip count i - j0, widened to 64
+bits, to the counter. The exact closed-form solver accepts the widening cast
+because the trip count is monotone in the outer iterations and the accelerator
+assumes that it is in the range of its type at the first and the last one, so
+the outer loop is accelerated and n = 100 is reachable with --unwind 5.

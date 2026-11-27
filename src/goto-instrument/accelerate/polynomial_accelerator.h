@@ -12,15 +12,17 @@ Author: Matt Lewis
 #ifndef CPROVER_GOTO_INSTRUMENT_ACCELERATE_POLYNOMIAL_ACCELERATOR_H
 #define CPROVER_GOTO_INSTRUMENT_ACCELERATE_POLYNOMIAL_ACCELERATOR_H
 
-#include <map>
-#include <set>
+#include <util/replace_expr.h>
 
 #include <goto-programs/goto_program.h>
 
-#include "polynomial.h"
-#include "path.h"
 #include "acceleration_utils.h"
 #include "cone_of_influence.h"
+#include "path.h"
+#include "polynomial.h"
+
+#include <map>
+#include <set>
 
 class path_acceleratort;
 class overflow_instrumentert;
@@ -60,6 +62,13 @@ public:
   }
 
   bool accelerate(patht &loop, path_acceleratort &accelerator);
+
+  /// Accelerate as before per-iteration nondet values and reads of written
+  /// arrays were supported: each nondet value is chosen once for all
+  /// iterations, and paths whose assignments read an array that the path
+  /// writes are not accelerated. This gives fewer and smaller quantified
+  /// accelerators.
+  bool legacy_arrays = false;
 
   bool fit_polynomial(
     goto_programt::instructionst &loop_body,
@@ -101,6 +110,57 @@ protected:
   bool check_inductive(
     std::map<exprt, polynomialt> polynomials,
     goto_programt::instructionst &body);
+
+  /// Copy \p path into \p storage, replacing each nondeterministic scalar
+  /// value that an instruction of the path reads (a nondet side effect, or
+  /// the value of a variable declared on the path) by a fresh symbol, one per
+  /// occurrence on the path.
+  ///
+  /// precondition and do_nonrecursive copy right-hand sides textually, so
+  /// that each copy of a nondet side effect would become an independent
+  /// value: e.g. `x = nondet(); assume(x > 0); y = x;` would constrain one
+  /// copy and assign another to y. With the fresh symbols, the accelerator
+  /// chooses each value once, and every iteration that it summarises uses
+  /// the same value. This is an under-approximation: iterations that read
+  /// different values are not covered, unless per_iteration_values finds
+  /// that the value may be chosen per iteration.
+  /// \param path: the loop path
+  /// \param [out] storage: holds the copies of the instructions
+  /// \param [out] nondet_values: the fresh symbols
+  /// \return the path through the copies
+  patht bind_nondet_values(
+    const patht &path,
+    goto_programt &storage,
+    std::vector<symbol_exprt> &nondet_values);
+
+  /// Find the values among \p nondet_values that the accelerator may choose
+  /// afresh for each iteration, and give each of them an array of values
+  /// indexed by the iteration.
+  ///
+  /// bind_nondet_values gives every iteration the same value, which rules
+  /// out, e.g., an initialisation loop `a[i] = nondet()` that writes
+  /// different values. In iteration t, the path reads the value in iteration
+  /// t afresh, so modelling it as values[t] for an unconstrained array
+  /// `values` is exact, where the accelerator describes one iteration: in
+  /// the quantified guard of iteration k, in the value written to an array
+  /// element in iteration k, and in the final value of a nonrecursive
+  /// variable, which is assigned in the last iteration. This requires that
+  /// the value does not flow into what the accelerator describes for all
+  /// iterations at once: the closed forms of recursive variables (they would
+  /// sum values of all iterations), a guard that is assumed only at the first
+  /// and the last iteration (\p fixed), and the indices of written array
+  /// elements, whose closed forms must be polynomials in the iteration.
+  /// \param path: the loop path with the values bound
+  /// \param nondet_values: the values that bind_nondet_values introduced
+  /// \param polynomials: the closed forms of the recursive variables
+  /// \param fixed: the conditions that the accelerator assumes for all
+  ///   iterations at once
+  /// \return a map from each such value to values[loop_counter]
+  replace_mapt per_iteration_values(
+    const patht &path,
+    const std::vector<symbol_exprt> &nondet_values,
+    std::map<exprt, polynomialt> &polynomials,
+    const exprt &fixed);
   void stash_polynomials(
     scratch_programt &program,
     std::map<exprt, polynomialt> &polynomials,

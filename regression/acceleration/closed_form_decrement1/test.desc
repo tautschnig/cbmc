@@ -1,0 +1,18 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^\[.*assertion\.1\] .* holds: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+s = s + x * n - n * (n - 1) / 2 is not monotone in n for all values of x.
+Its forward difference x - n is affine, so the accelerator assumes it to
+have the same sign at the first and the last iteration, which makes the
+closed forms and the path condition monotone on the accelerated iterations
+and avoids a quantifier. The closed form x - n of the decremented
+variable must be computed as x - n, not -n + x, which overflows for
+unsigned x.

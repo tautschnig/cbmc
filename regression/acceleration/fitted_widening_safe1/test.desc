@@ -1,0 +1,17 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 1 accelerator\(s\)$
+^\[.*assertion\.1\] .* holds: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+s += i widens i. The exact closed-form solver accepts the widening cast under
+the condition that i stays in range, which the accelerator assumes, and finds
+s = s0 + i0 * n + n * (n - 1) / 2. Before it supported widening casts, the
+polynomial of s was fitted: the fit s + i * n is wrong (i changes), but
+check_inductive accepted it, as it assumed the polynomials with the variables
+equal to their stashed values, which only holds for an iteration count of 0.
+The accelerator then made the first assertion fail spuriously.

@@ -1,0 +1,16 @@
+CORE
+main.c
+--accelerate _ --unwind 3 --no-unwinding-assertions
+^Added 1 accelerator\(s\)$
+^\[main\.assertion\.1\] .* reachable after 2\^27 iterations: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+--accelerate performs inlining and removes calls of functions without a body
+itself. Both insert instructions without renumbering them, and the natural-loop
+analysis then failed on duplicate location numbers (dense_integer_map.h:
+"keys for use in dense_integer_mapt must be unique"). The assertion can only be
+violated after 2^27 iterations, so it fails within --unwind 3 only if the loop
+is accelerated.

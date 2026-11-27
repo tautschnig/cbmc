@@ -1,0 +1,15 @@
+CORE
+main.c
+--no-standard-checks
+^Added 2 accelerator\(s\)$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+Both loops access an array of 2^20 + 1 bytes. The accelerator's SAT queries
+used to encode every array bit by bit (boolbvt's default for arrays), which
+took 35 s and 16.7 GB here, and the path enumeration query of the second loop
+then hit the 10 s solver time limit, so only one accelerator was added. With
+the array theory for large arrays, as cbmc itself uses, the accelerate step
+takes about 3 s.

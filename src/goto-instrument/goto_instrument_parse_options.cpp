@@ -871,10 +871,21 @@ int goto_instrument_parse_optionst::doit()
       remove_calls_no_bodyt remove_calls_no_body;
       remove_calls_no_body(goto_model.goto_functions, ui_message_handler);
 
+      // Inlining and the removal of calls insert instructions without
+      // renumbering them, while the natural-loop analysis used by
+      // accelerate_functions requires unique location numbers.
+      goto_model.goto_functions.update();
+
       log.status() << "Accelerating" << messaget::eom;
       guard_managert guard_manager;
       accelerate_functions(
-        goto_model, ui_message_handler, cmdline.isset("z3"), guard_manager);
+        goto_model,
+        ui_message_handler,
+        cmdline.isset("z3"),
+        guard_manager,
+        cmdline.isset("accelerate-quantifier-free"),
+        cmdline.isset("accelerate-drop-unused-inner"),
+        cmdline.isset("accelerate-legacy-arrays"));
       remove_skip(goto_model);
     }
 
@@ -1078,7 +1089,7 @@ void goto_instrument_parse_optionst::instrument_goto_program()
 
   if(
     cmdline.isset("add-library") || cmdline.isset("mm") ||
-    cmdline.isset("reachability-slice") ||
+    cmdline.isset("cost-instrument") || cmdline.isset("reachability-slice") ||
     cmdline.isset("reachability-slice-fb") ||
     cmdline.isset("fp-reachability-slice"))
   {
@@ -1492,6 +1503,15 @@ void goto_instrument_parse_optionst::instrument_goto_program()
     stack_depth(
       goto_model,
       safe_string2size_t(cmdline.get_value("stack-depth")),
+      ui_message_handler);
+  }
+
+  if(cmdline.isset("cost-instrument"))
+  {
+    do_indirect_call_and_rtti_removal();
+    cost_instrument(
+      goto_model,
+      cost_instrument_options_from_cmdline(cmdline),
       ui_message_handler);
   }
 
@@ -1954,6 +1974,9 @@ void goto_instrument_parse_optionst::help()
     " functions never exceeds {un}\n"
     " {y--race-check} \t add floating-point data race checks\n"
     "\n"
+    "Performance analysis:\n"
+    HELP_COST_INSTRUMENT
+    "\n"
     "Semantic transformations:\n"
     HELP_NONDET_VOLATILE
     " {y--isr} {ufunction} \t instruments an interrupt service routine\n"
@@ -2025,6 +2048,13 @@ void goto_instrument_parse_optionst::help()
     " {y--base-case} \t k-induction: do base-case\n"
     " {y--havoc-loops} \t over-approximate all loops\n"
     " {y--accelerate} \t add loop accelerators\n"
+    " {y--accelerate-quantifier-free} \t only add accelerators without"
+    " quantifiers (for cbmc's SAT back-end, which ignores quantifiers)\n"
+    " {y--accelerate-drop-unused-inner} \t disable quantified accelerators"
+    " of inner loops that the enclosing loop's accelerators do not use\n"
+    " {y--accelerate-legacy-arrays} \t choose each nondet value once per"
+    " accelerated execution, and do not accelerate paths that read arrays"
+    " they write in assignments\n"
     " {y--z3} \t use Z3 when computing loop accelerators\n"
     " {y--skip-loops {uloop-ids} \t add gotos to skip selected loops during"
     " execution\n"

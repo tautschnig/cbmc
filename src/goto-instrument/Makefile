@@ -1,9 +1,12 @@
 SRC = accelerate/accelerate.cpp \
       accelerate/acceleration_utils.cpp \
       accelerate/all_paths_enumerator.cpp \
+      accelerate/closed_form_solver.cpp \
       accelerate/cone_of_influence.cpp \
       accelerate/disjunctive_polynomial_acceleration.cpp \
       accelerate/enumerating_loop_acceleration.cpp \
+      accelerate/inner_loop_summary.cpp \
+      accelerate/newton_polynomial.cpp \
       accelerate/overflow_instrumenter.cpp \
       accelerate/path.cpp \
       accelerate/polynomial.cpp \
@@ -49,6 +52,8 @@ SRC = accelerate/accelerate.cpp \
       contracts/utils.cpp \
       contracts/inlining_decorator.cpp \
       concurrency.cpp \
+      cost_instrument.cpp \
+      cost_library_summaries.cpp \
       count_eloc.cpp \
       cover.cpp \
       cover_basic_blocks.cpp \

@@ -1,0 +1,18 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^\[.*assertion\.1\] .* sum: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The closed form of s is quadratic in the number of iterations. The fitted
+polynomial template cannot express it, but the exact closed-form solver finds
+s = s0 + i0 * n + n * (n - 1) / 2. The inductiveness check of fitted closed
+forms used to check only the first iteration, which accepted s = s0 + i0 * n
+because the cone of influence of s omits the update of i, and a target whose
+closed form failed the check kept its value in the accelerator. The first
+assertion then spuriously failed. The second accelerator is for the path on
+which an addition overflows; its guard is quantified.

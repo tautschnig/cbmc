@@ -1,0 +1,10 @@
+CORE
+syntax.c
+--cost-instrument --cost-assert steps
+^EXIT=1$
+^SIGNAL=0$
+expected <counter>:<bound> with a non-negative decimal bound
+--
+^VERIFICATION
+--
+The argument of --cost-assert must have the form <counter>:<bound>.

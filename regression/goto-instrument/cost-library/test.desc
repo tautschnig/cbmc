@@ -1,0 +1,29 @@
+CORE
+main.c
+--cost-instrument --no-malloc-may-fail _ --unwind 17
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.\d+\] .* memcpy: SUCCESS$
+^\[main\.assertion\.\d+\] .* memmove: SUCCESS$
+^\[main\.assertion\.\d+\] .* memset: SUCCESS$
+^\[main\.assertion\.\d+\] .* qsort: SUCCESS$
+^\[main\.assertion\.\d+\] .* bsearch: SUCCESS$
+^\[main\.assertion\.\d+\] .* __builtin_strlen: SUCCESS$
+^\[main\.assertion\.\d+\] .* __builtin_memcmp: SUCCESS$
+^\[main\.assertion\.\d+\] .* strstr: SUCCESS$
+^\[main\.assertion\.\d+\] .* calloc: SUCCESS$
+^\[main\.assertion\.\d+\] .* realloc: SUCCESS$
+^\[main\.assertion\.\d+\] .* no unknown calls: SUCCESS$
+^\[main\.no-body\.qsort\] .*: FAILURE$
+^\[main\.no-body\.bsearch\] .*: FAILURE$
+^\[main\.no-body\.__builtin_strlen\] .*: FAILURE$
+^\[main\.no-body\.__builtin_memcmp\] .*: FAILURE$
+^\*\* 4 of \d+ failed
+--
+^\[.*\.unwind\.\d+\] .*: FAILURE$
+--
+Library functions whose model cost differs from their real cost are charged
+according to the cost summaries in cost_library_summaries.cpp.
+The functions without a body (qsort, bsearch, and the two built-ins) make
+cbmc report "no body for callee" failures, as they do without
+instrumentation.

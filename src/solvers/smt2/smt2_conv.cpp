@@ -50,6 +50,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <cstdint>
 #include <map>
+#include <unordered_set>
 
 // Mark different kinds of error conditions
 
@@ -296,6 +297,7 @@ decision_proceduret::resultt smt2_convt::dec_solve(const exprt &assumption)
   else
   {
     assumptions.push_back(convert(assumption));
+    require_polarity(assumptions.back(), POSITIVE);
     write_footer();
     assumptions.pop_back();
   }
@@ -990,17 +992,44 @@ literalt smt2_convt::convert(const exprt &expr)
   // Note that here we are always converting, so we do not need to consider
   // other literal kinds, only "|B###|"
 
-  // Z3 refuses get-value when a defined symbol contains a quantifier.
+  // Z3 refuses get-value when a defined symbol contains a quantifier, so we
+  // declare the symbol and constrain it separately rather than using
+  // define-fun.
   if(has_quantifier(prepared_expr))
   {
     out << "(declare-fun ";
     convert_literal(l);
     out << " () Bool)\n";
-    out << "(assert (= ";
-    convert_literal(l);
-    out << ' ';
-    convert_expr(prepared_expr);
-    out << "))\n";
+    if(solver == solvert::Z3 && can_cast_expr<quantifier_exprt>(prepared_expr))
+    {
+      // Z3's solve_eqs would eliminate B from (assert (= B <quantifier>)) and
+      // then return the quantifier from get-value (Z3Prover/z3#7743), which
+      // implications avoid. They are emitted when B is found to occur in the
+      // formula, and only for the polarities of its occurrences, see
+      // require_polarity.
+      quantifier_definitions.emplace(l.var_no(), prepared_expr);
+    }
+    else if(solver == solvert::Z3)
+    {
+      // Z3's solve_eqs would eliminate B from (assert (= B <expr>)) and then
+      // return the quantified <expr> from get-value (Z3Prover/z3#7743), which
+      // two implications avoid. The let-binding emits <expr> only once.
+      out << "(assert (let ((?def ";
+      convert_expr(prepared_expr);
+      out << ")) (and (=> ";
+      convert_literal(l);
+      out << " ?def) (=> ?def ";
+      convert_literal(l);
+      out << "))))\n";
+    }
+    else
+    {
+      out << "(assert (= ";
+      convert_literal(l);
+      out << ' ';
+      convert_expr(prepared_expr);
+      out << "))\n";
+    }
   }
   else
   {
@@ -1011,9 +1040,178 @@ literalt smt2_convt::convert(const exprt &expr)
     out << "(define-fun " << identifier << " () Bool ";
     convert_expr(prepared_expr);
     out << ")\n";
+
+    // The definition is an equivalence, so the polarities of the variables
+    // occurring in it depend on those of the occurrences of the new variable.
+    if(!quantifier_definitions.empty())
+    {
+      auto dependencies = literal_polarities(prepared_expr, POSITIVE);
+      if(!dependencies.empty())
+        literal_dependencies.emplace(l.var_no(), std::move(dependencies));
+    }
   }
 
   return l;
+}
+
+/// The polarities \p polarity with positive and negative swapped.
+static unsigned flip_polarities(unsigned polarity)
+{
+  return ((polarity & 1u) << 1) | ((polarity & 2u) >> 1);
+}
+
+std::vector<std::pair<literalt, unsigned>>
+smt2_convt::literal_polarities(const exprt &expr, unsigned polarity)
+{
+  // The polarities of each variable, combining all its occurrences, so that a
+  // variable occurring with both polarities is defined by one equivalence.
+  std::map<literalt::var_not, unsigned> polarities;
+  // Shared subexpressions are visited once per polarity.
+  std::set<std::pair<const void *, unsigned>> visited;
+  std::vector<std::pair<const exprt *, unsigned>> stack{{&expr, polarity}};
+
+  while(!stack.empty())
+  {
+    const exprt &node = *stack.back().first;
+    const unsigned p = stack.back().second;
+    stack.pop_back();
+
+    if(!visited.emplace(&node.read(), p).second)
+      continue;
+
+    if(node.id() == ID_literal)
+    {
+      const literalt literal = to_literal_expr(node).get_literal();
+      if(!literal.is_constant())
+        polarities[literal.var_no()] |= literal.sign() ? flip_polarities(p) : p;
+    }
+    else if(node.id() == ID_not)
+      stack.emplace_back(&to_not_expr(node).op(), flip_polarities(p));
+    else if(node.id() == ID_and || node.id() == ID_or)
+    {
+      for(const auto &op : node.operands())
+        stack.emplace_back(&op, p);
+    }
+    else if(node.id() == ID_implies)
+    {
+      stack.emplace_back(&to_implies_expr(node).lhs(), flip_polarities(p));
+      stack.emplace_back(&to_implies_expr(node).rhs(), p);
+    }
+    else
+    {
+      // Equalities, if-then-else, non-Boolean operators, ...
+      for(const auto &op : node.operands())
+        stack.emplace_back(&op, BOTH);
+    }
+  }
+
+  std::vector<std::pair<literalt, unsigned>> result;
+  result.reserve(polarities.size());
+  for(const auto &entry : polarities)
+    result.emplace_back(literalt{entry.first, false}, entry.second);
+  return result;
+}
+
+/// Record that \p literal occurs in the formula with the polarities
+/// \p polarity. With Z3, a variable B that stands for a quantifier Q (see
+/// \ref lift_quantifier) is defined by (=> B Q) only once it occurs
+/// positively, and by (=> Q B) only once it occurs negatively. This is
+/// equisatisfiable with the equivalence (Plaisted-Greenbaum), but avoids
+/// negative occurrences of quantifiers that are only assumed: Z3 skolemizes
+/// those, and E-matching instantiates the positive occurrences of all
+/// quantifiers with the Skolem terms and the terms the instances create, which
+/// made Z3 time out on loop accelerators. The value that the model assigns to
+/// B may differ from that of Q where this does not affect the formula.
+void smt2_convt::require_polarity(literalt literal, unsigned polarity)
+{
+  if(quantifier_definitions.empty())
+    return;
+
+  std::vector<std::pair<literalt, unsigned>> work{{literal, polarity}};
+  while(!work.empty())
+  {
+    const literalt l = work.back().first;
+    unsigned p = work.back().second;
+    work.pop_back();
+
+    if(l.is_constant())
+      continue;
+    if(l.sign())
+      p = flip_polarities(p);
+
+    unsigned &required = required_polarities[l.var_no()];
+    p &= ~required;
+    if(p == 0)
+      continue;
+    required |= p;
+
+    if(quantifier_definitions.find(l.var_no()) != quantifier_definitions.end())
+      define_quantifier(literalt{l.var_no(), false}, p);
+
+    const auto dependencies = literal_dependencies.find(l.var_no());
+    if(dependencies != literal_dependencies.end())
+    {
+      for(const auto &dependency : dependencies->second)
+      {
+        // An occurrence with polarity d within a definition that occurs with
+        // polarities p.
+        const unsigned d = dependency.second;
+        work.emplace_back(
+          dependency.first,
+          ((d & POSITIVE) ? p : 0u) |
+            ((d & NEGATIVE) ? flip_polarities(p) : 0u));
+      }
+    }
+  }
+}
+
+/// Call \ref require_polarity for the variables occurring in \p expr, which
+/// itself occurs in the formula with the polarities \p polarity.
+void smt2_convt::require_polarities(const exprt &expr, unsigned polarity)
+{
+  if(quantifier_definitions.empty())
+    return;
+
+  for(const auto &entry : literal_polarities(expr, polarity))
+    require_polarity(entry.first, entry.second);
+}
+
+/// Emit the implications defining the variable \p literal by its quantifier
+/// (see \ref quantifier_definitions) for the polarities \p polarity.
+void smt2_convt::define_quantifier(literalt literal, unsigned polarity)
+{
+  const exprt &quantifier = quantifier_definitions.at(literal.var_no());
+
+  out << "; definition of ";
+  convert_literal(literal);
+  out << " for polarity " << polarity << "\n";
+  if(polarity == BOTH)
+  {
+    // The let-binding emits the quantifier only once.
+    out << "(assert (let ((?def ";
+    convert_expr(quantifier);
+    out << ")) (and (=> ";
+    convert_literal(literal);
+    out << " ?def) (=> ?def ";
+    convert_literal(literal);
+    out << "))))\n";
+  }
+  else if(polarity == POSITIVE)
+  {
+    out << "(assert (=> ";
+    convert_literal(literal);
+    out << ' ';
+    convert_expr(quantifier);
+    out << "))\n";
+  }
+  else
+  {
+    out << "(assert (=> ";
+    convert_expr(quantifier);
+    out << ' ';
+    convert_literal(literal);
+    out << "))\n";
+  }
 }
 
 exprt smt2_convt::handle(const exprt &expr)
@@ -1059,7 +1257,10 @@ void smt2_convt::push(const std::vector<exprt> &_assumptions)
 
   assumptions.reserve(_assumptions.size());
   for(auto &assumption : _assumptions)
+  {
     assumptions.push_back(convert(assumption));
+    require_polarity(assumptions.back(), POSITIVE);
+  }
 }
 
 void smt2_convt::pop()
@@ -5664,7 +5865,17 @@ void smt2_convt::set_to(const exprt &expr, bool value)
         CHECK_RETURN(id_entry.second);
 
         find_symbols(id_entry.first->second.type);
-        exprt prepared_rhs = prepare_for_convert_expr(equal_expr.rhs());
+        // With Z3, prepare_for_convert_expr replaces each quantifier by a
+        // Boolean variable, except for a quantifier at the top level (see
+        // there). Z3's solve_eqs would eliminate a symbol defined by such a
+        // quantifier just like any other (see convert(const exprt &)), so
+        // define the symbol via a Boolean variable for the quantifier.
+        exprt prepared_rhs =
+          solver == solvert::Z3 &&
+              can_cast_expr<quantifier_exprt>(equal_expr.rhs())
+            ? literal_exprt{lift_quantifier(
+                to_quantifier_expr(equal_expr.rhs()))}
+            : prepare_for_convert_expr(equal_expr.rhs());
 
         std::string smt2_identifier=convert_identifier(identifier);
         smt2_identifiers.insert(smt2_identifier);
@@ -5752,6 +5963,9 @@ void smt2_convt::set_to(const exprt &expr, bool value)
           out << ')' << '\n';
         }
 
+        // The uses of the symbol are not tracked.
+        require_polarities(prepared_rhs, BOTH);
+
         return; // done
       }
     }
@@ -5787,7 +6001,8 @@ void smt2_convt::set_to(const exprt &expr, bool value)
     out << ")";
   }
   out << ")\n";
-  return;
+
+  require_polarities(prepared_expr, value ? POSITIVE : NEGATIVE);
 }
 
 /// Lower byte_update and byte_extract operations within \p expr. Return an
@@ -5821,6 +6036,55 @@ exprt smt2_convt::lower_byte_operators(const exprt &expr)
   return lowered_expr;
 }
 
+/// The identifiers of the variables bound by binders other than quantifiers
+/// (let, lambda, array comprehension) in \p expr.
+static std::unordered_set<irep_idt>
+non_quantifier_bound_variables(const exprt &expr)
+{
+  std::unordered_set<irep_idt> result;
+  expr.visit_pre(
+    [&result](const exprt &node)
+    {
+      if(can_cast_expr<let_exprt>(node))
+      {
+        for(const auto &variable : to_let_expr(node).variables())
+          result.insert(variable.get_identifier());
+      }
+      else if(
+        can_cast_expr<binding_exprt>(node) &&
+        !can_cast_expr<quantifier_exprt>(node))
+      {
+        for(const auto &variable : to_binding_expr(node).variables())
+          result.insert(variable.get_identifier());
+      }
+    });
+  return result;
+}
+
+/// True if \p expr has a free occurrence of one of \p identifiers.
+static bool has_free_variable_in(
+  const exprt &expr,
+  const std::unordered_set<irep_idt> &identifiers)
+{
+  for(const auto &identifier : identifiers)
+  {
+    if(has_symbol_expr(expr, identifier, false))
+      return true;
+  }
+  return false;
+}
+
+/// A Boolean variable that is equivalent to \p quantifier, defined using the
+/// encoding of \ref convert(const exprt &). The same variable is used for all
+/// occurrences of \p quantifier.
+literalt smt2_convt::lift_quantifier(const quantifier_exprt &quantifier)
+{
+  auto entry = lifted_quantifiers.find(quantifier);
+  if(entry == lifted_quantifiers.end())
+    entry = lifted_quantifiers.emplace(quantifier, convert(quantifier)).first;
+  return entry->second;
+}
+
 /// Perform steps necessary before an expression is passed to \ref convert_expr
 /// 1. Replace byte operators (byte_extract, _update) with equivalent
 ///    expressions
@@ -5837,10 +6101,38 @@ exprt smt2_convt::prepare_for_convert_expr(const exprt &expr)
     !has_byte_operator(lowered_expr),
     "lower_byte_operators should remove all byte operators");
 
+  // With Z3, quantifiers that are not nested within another quantifier are
+  // replaced by a Boolean variable (see below), unless the expression itself
+  // is a quantifier, which is the case when we are asked to define such a
+  // variable (set_to separately handles a symbol defined by a quantifier).
+  const bool lift_quantifiers =
+    solver == solvert::Z3 && !can_cast_expr<quantifier_exprt>(lowered_expr);
+  // A quantifier that refers to a variable bound by an enclosing binder other
+  // than a quantifier (let, lambda, array comprehension) cannot be replaced
+  // by a variable of its own, as that would unbind the variable.
+  const std::unordered_set<irep_idt> binder_variables =
+    lift_quantifiers ? non_quantifier_bound_variables(lowered_expr)
+                     : std::unordered_set<irep_idt>{};
+
   // Perform rewrites that may introduce new symbols
   for(auto it = lowered_expr.depth_begin(), itend = lowered_expr.depth_end();
       it != itend;) // no ++it
   {
+    if(lift_quantifiers && can_cast_expr<quantifier_exprt>(*it))
+    {
+      // Z3 may report a quantified formula rather than a value for symbols
+      // whose definition contains a quantifier, see convert(const exprt &).
+      // Defining a Boolean variable per quantifier, using the encoding that
+      // works around this, keeps all other definitions quantifier-free.
+      // Quantifiers nested in this one are not lifted, as they may refer to
+      // its bound variables.
+      if(!has_free_variable_in(*it, binder_variables))
+      {
+        it.mutate() = literal_exprt{lift_quantifier(to_quantifier_expr(*it))};
+      }
+      it.next_sibling_or_parent();
+      continue;
+    }
     if(
       auto prophecy_r_or_w_ok =
         expr_try_dynamic_cast<prophecy_r_or_w_ok_exprt>(*it))

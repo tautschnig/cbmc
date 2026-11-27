@@ -1,0 +1,20 @@
+CORE
+main.c
+--cost-instrument --no-malloc-may-fail _ --unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.\d+\] .* allocated in loop: SUCCESS$
+^\[main\.assertion\.\d+\] .* live after loop: SUCCESS$
+^\[main\.assertion\.\d+\] .* peak after loop: SUCCESS$
+^\[main\.assertion\.\d+\] .* free\(NULL\): SUCCESS$
+^\[main\.assertion\.\d+\] .* two objects live: SUCCESS$
+^\[main\.assertion\.\d+\] .* allocated after realloc: SUCCESS$
+^\[main\.assertion\.\d+\] .* live after realloc: SUCCESS$
+^\[main\.assertion\.\d+\] .* peak after realloc: SUCCESS$
+^\[main\.assertion\.\d+\] .* all freed: SUCCESS$
+^\[main\.assertion\.\d+\] .* __CPROVER_allocate: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Allocated, live and peak live bytes are updated by the allocation and
+deallocation models (__CPROVER_allocate and __CPROVER_deallocate).

@@ -1,0 +1,18 @@
+CORE
+main.c
+--no-unwinding-assertions
+^Added 2 accelerator\(s\)$
+^\[.*assertion\.1\] .* holds: SUCCESS$
+^\[.*assertion\.2\] .* reachable: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+The closed form of s, s + i * n + n * (n - 1) / 2, has degree 2 in the
+iteration count n and a coefficient 1/2 in the power basis; the accelerator
+computes it exactly in the binomial basis. Without it, the second assertion
+is not violated within the unwinding bound; with the wrong closed form
+s + i * n, which the SAT-based fit used to accept, the first one fails.
+The path's feasibility is shown symbolically to need no quantifier. The
+second accelerator is for iterations that overflow.
