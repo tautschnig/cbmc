@@ -12,3 +12,10 @@ the original does; every one-step reduction finishes (the three slowest
 in 0.1, 0.1 and 35.3 s).
 format(v, 'x') is never empty, so the assertion fails for every v; cvc5
 does not find a counterexample in 600 s.
+The digits are a fresh string constrained to be the numeral of |v|
+(native_digit_string). Building the numeral from the bit fields of |v|
+instead (power-of-two bases: one literal per digit, concatenated) makes
+cvc5 answer in 9 s, but z3 5.4.1 then answers "unknown" on most format()
+properties, so it is not applied. Accumulating the digits as an SMT Int
+makes cvc5 answer in 1.5 s, but slows native-format-int-hex from 8 s to
+over 600 s. With --python-unbounded-ints it finishes at once.

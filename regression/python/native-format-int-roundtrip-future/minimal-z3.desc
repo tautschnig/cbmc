@@ -13,3 +13,5 @@ in 0.2, 16.2 and 16.2 s).
 format(v, '') is str(v); int(str(v), 2) raises ValueError for v = 2
 (PLR), and the assertion fails with the default model of int(); z3 does
 not decide it in 600 s.
+With --python-unbounded-ints it finishes at once (no Int/bit-vector
+crossings, see native-int-parse-hex16-unbounded).

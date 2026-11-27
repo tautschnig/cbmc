@@ -14,3 +14,9 @@ every one-step reduction finishes (the three slowest in 1.8, 3.2 and
 6.2 s). d is {'', 'a'}, so the assertion fails. The set c is not used,
 but the time-out needs it: the refined string solver sees the string
 equalities of every set built by deduplication.
+The formula is small (963 steps); the string solver's refinement loop
+reaches a SAT instance of 130 K variables and 555 K clauses, on which
+MiniSat (and Glucose) do not finish in 600 s. CaDiCaL solves this
+Doppelgaenger in 1 s and combined-fail.desc in 4 s, with the same binary
+(--sat-solver cadical). CaDiCaL is not better throughout, though: on
+other harnesses it was 20-40% slower than MiniSat.
