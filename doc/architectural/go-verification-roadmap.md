@@ -2364,6 +2364,31 @@ so this needs the Go front-end to emit the same hooks).
    (`unflatten` of a 2,100-element char array under nested `with`s)
    runs for more than 20 minutes and 4 to 25 GB, also with upstream's
    `smt2_conv`; 64 s with `--cprover-smt2`.
+   Publication (2026-11-27): main's writes before it starts its first
+   thread are no interference (`89ee409608`: a forward analysis from
+   main of the instructions that run before any pthread_create; the
+   threads see the values main gave), so `singleton`'s v keeps its value
+   in the threads; and the atomic sections protect the heap objects that
+   such fixed global pointers point to when the threads access them
+   through the pointers only in atomic sections (`75013cfea9`: a lock
+   invariant of the atomic sections for the object, declared at the
+   first pthread_create, whose havoc is havoc_object). `singleton` and
+   `singleton_with-uninit-problems` (memory safety) are proved (`e25`:
+   proofs 37/32/42, 31 bugs, 30 false alarms, 4 timeouts; the other 174
+   verdicts as `e24`); zp2 and tp1 unchanged (817 of 1,316 kept, proved,
+   3,732 s; tp1's real bug, 404 s). Not done: mutexes rather than the
+   atomic sections for such objects (their acquisitions havoc directly,
+   static dispatch; `thread-modular-atomic-pointee2`, KNOWNBUG), and
+   `singleton_with-uninit-problems`'s unreach-call (v[0] is 'X' or 'Y'
+   at the end: a candidate of the object would need "once written",
+   as the object is uninitialised at the first pthread_create).
+   The 30 false alarms left (`e25`): `fib_safe-*` (12) and
+   `fib_unsafe-*`'s no-overflow (6), `48_ticket_lock_low_contention_vs`
+   (3), the VLA sizes of `reorder_2`, `reorder_5`, `twostage_3` (3,
+   SV-COMP's), `bigshot_s` (2), `butterfly` (2),
+   `singleton_with-uninit-problems`'s unreach-call and
+   `28_buggy_simple_loop1_vf` (SV-COMP's); the timeouts:
+   `queue_ok_longer` (3) and `43_NetBSD_sysmon_power_sliced`.
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.
