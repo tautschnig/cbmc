@@ -3,16 +3,14 @@ main.c
 --loop-invariant-candidates --unwinding-assertions --unwind 2
 ^EXIT=0$
 ^SIGNAL=0$
-^Houdini: \d+ candidate invariants dropped in 1?\d solves$
+^Houdini: \d+ candidate invariants dropped in \d+ solves$
 ^Houdini: 46 of 258 candidate invariants kept$
 ^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
 --
 Each solve of Houdini drops the candidates whose assertions its model fails.
-Here each variable's candidates fail independently of the others', and the
-solver's decisions try to fail each property first, so that a model fails the
-candidates of all variables at once: 10 solves (46 when the solver's own
-choices, which fail few properties, decided).
+The candidates kept do not depend on the back end; the number of solves does,
+see solves.desc.
 Not run in the --paths and --incremental-smt2-solver profiles: Houdini
 rejects these options (see houdini-unsupported-options1).

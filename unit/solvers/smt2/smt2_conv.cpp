@@ -1024,3 +1024,25 @@ TEST_CASE(
     result.find("(|struct.0.S::y| (|update-struct.0.S::x| s ") !=
     std::string::npos);
 }
+
+TEST_CASE(
+  "smt2_convt separates the literals of check-sat-assuming",
+  "[core][solvers][smt2]")
+{
+  symbol_tablet symbol_table;
+  namespacet ns{symbol_table};
+  std::ostringstream out;
+  smt2_convt conv{ns, "test", "", "QF_BV", smt2_convt::solvert::Z3, out};
+  const symbol_exprt a{"a", bool_typet{}};
+  const symbol_exprt b{"b", bool_typet{}};
+  const symbol_exprt c{"c", bool_typet{}};
+  conv.push({a, not_exprt{b}, c});
+  // writes the footer (smt2_convt does not run a solver)
+  REQUIRE(conv() == decision_proceduret::resultt::D_ERROR);
+  conv.pop();
+  const std::string result = out.str();
+
+  // one literal per assumption, separated by spaces
+  CHECK(
+    result.find("\n(check-sat-assuming (B0 B1 B2))\n") != std::string::npos);
+}

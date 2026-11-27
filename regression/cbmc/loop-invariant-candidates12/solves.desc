@@ -1,0 +1,19 @@
+CORE paths-lifo-expected-failure no-new-smt broken-smt-backend
+main.c
+--loop-invariant-candidates --unwinding-assertions --unwind 2
+^EXIT=0$
+^SIGNAL=0$
+^Houdini: \d+ candidate invariants dropped in 1?\d solves$
+^Houdini: 46 of 258 candidate invariants kept$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Each solve of Houdini drops the candidates whose assertions its model fails.
+Here each variable's candidates fail independently of the others', and the
+SAT solver's decisions try to fail each property first, so that a model fails
+the candidates of all variables at once: 12 solves with MiniSat (46 when the
+solver's own choices, which fail few properties, decided).
+The SMT back ends do not set these decisions (47 solves with --cprover-smt2):
+tagged broken-smt-backend. Not run in the --paths and --incremental-smt2-solver
+profiles: Houdini rejects these options (see houdini-unsupported-options1).

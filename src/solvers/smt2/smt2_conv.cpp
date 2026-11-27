@@ -406,8 +406,15 @@ void smt2_convt::write_footer()
   if(use_check_sat_assuming && !assumptions.empty())
   {
     out << "(check-sat-assuming (";
+    bool first = true;
     for(const auto &assumption : assumptions)
+    {
+      // the literals are separate terms
+      if(!first)
+        out << ' ';
+      first = false;
       convert_literal(assumption);
+    }
     out << "))\n";
   }
   else
