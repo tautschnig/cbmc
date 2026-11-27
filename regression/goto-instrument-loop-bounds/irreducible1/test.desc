@@ -1,0 +1,14 @@
+CORE
+main.c
+--show-loop-bounds
+^EXIT=0$
+^SIGNAL=0$
+^Loop bounds of function irreducible$
+^  not analysed: irreducible control flow in function 'irreducible'
+^Loop bounds of function reducible$
+^    bound: max\(n, 0\) \[O\(n\)\]$
+--
+^warning: ignoring
+--
+Without --its-function, all functions are analysed; a function with
+irreducible control flow is reported as not analysed.

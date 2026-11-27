@@ -54,6 +54,14 @@ TEST_CASE("Reset chains of Fig. 3.7", "[core][bound-analysis]")
     optimal_chains(dcp, "p") ==
     std::set<std::string>{"0 -t4-> r -t2-> p", "n -t0-> r -t2-> p"});
   REQUIRE(optimal_chains(dcp, "x") == std::set<std::string>{"n -t0-> x"});
+
+  // with a limit, the enumeration stops and reports that it is incomplete
+  const dcp_updatest updates{dcp};
+  bool complete = true;
+  optimal_reset_chains(dcp, updates, graph, atom(dcp, "p"), 1, &complete);
+  REQUIRE_FALSE(complete);
+  optimal_reset_chains(dcp, updates, graph, atom(dcp, "p"), 2, &complete);
+  REQUIRE(complete);
 }
 
 TEST_CASE("Unsound reset chains are not extended", "[core][bound-analysis]")

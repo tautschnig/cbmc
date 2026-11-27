@@ -61,7 +61,10 @@ SRC += analyses/ai/ai.cpp \
        bound-analysis/its.cpp \
        bound-analysis/its_export.cpp \
        bound-analysis/its_memory.cpp \
+       bound-analysis/its_solver.cpp \
+       bound-analysis/its_to_dcp.cpp \
        bound-analysis/local_bounds.cpp \
+       bound-analysis/loop_bounds.cpp \
        bound-analysis/paper_examples.cpp \
        bound-analysis/reset_graph.cpp \
        compound_block_locations.cpp \

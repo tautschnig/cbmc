@@ -72,6 +72,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <assembler/remove_asm.h>
 #include <bound-analysis/goto_to_its.h>
 #include <bound-analysis/its_export.h>
+#include <bound-analysis/loop_bounds.h>
 #include <cpp/cprover_library.h>
 #include <pointer-analysis/add_failed_symbols.h>
 #include <pointer-analysis/show_value_sets.h>
@@ -686,6 +687,12 @@ int goto_instrument_parse_optionst::doit()
       return show_its();
     }
 
+    if(cmdline.isset("show-loop-bounds"))
+    {
+      do_indirect_call_and_rtti_removal();
+      return show_loop_bounds();
+    }
+
     if(cmdline.isset("show-lexical-loops"))
     {
       show_lexical_loops(goto_model, std::cout);
@@ -1071,6 +1078,85 @@ int goto_instrument_parse_optionst::show_its()
       output_its_koat(*its, out);
     }
   }
+  return CPROVER_EXIT_SUCCESS;
+}
+
+int goto_instrument_parse_optionst::show_loop_bounds()
+{
+  std::vector<irep_idt> functions;
+  if(cmdline.isset("its-function"))
+  {
+    const irep_idt function = cmdline.get_value("its-function");
+    const auto f = goto_model.goto_functions.function_map.find(function);
+    if(
+      f == goto_model.goto_functions.function_map.end() ||
+      !f->second.body_available())
+    {
+      log.error() << "function '" << function << "' has no body"
+                  << messaget::eom;
+      return CPROVER_EXIT_USAGE_ERROR;
+    }
+    functions.push_back(function);
+  }
+  else
+  {
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      if(
+        f.second.body_available() &&
+        id2string(f.first).rfind(CPROVER_PREFIX, 0) != 0)
+      {
+        functions.push_back(f.first);
+      }
+    }
+    std::sort(
+      functions.begin(),
+      functions.end(),
+      [](const irep_idt &a, const irep_idt &b)
+      { return id2string(a) < id2string(b); });
+  }
+
+  loop_bound_optionst options;
+  if(cmdline.isset("its-max-paths"))
+    options.its.max_paths = std::max<std::size_t>(
+      1, unsafe_string2size_t(cmdline.get_value("its-max-paths")));
+  options.its.slice = !cmdline.isset("its-no-slice");
+  options.its.track_memory = !cmdline.isset("its-no-memory");
+  options.its.assume_no_alias = cmdline.isset("its-assume-no-alias");
+  options.its.assume_strict_aliasing =
+    cmdline.isset("its-assume-strict-aliasing");
+  if(cmdline.isset("its-inline-limit"))
+    options.inline_limit =
+      unsafe_string2size_t(cmdline.get_value("its-inline-limit"));
+  options.complete_runs_only = cmdline.isset("loop-bounds-complete-runs");
+  options.per_entry_bounds = !cmdline.isset("loop-bounds-no-per-entry");
+  options.record_dcp = cmdline.isset("loop-bounds-show-dcp");
+  options.contextualize = !cmdline.isset("loop-bounds-no-contextualize");
+  if(cmdline.isset("loop-bounds-time-budget"))
+  {
+    options.time_budget_seconds =
+      unsafe_string2unsigned(cmdline.get_value("loop-bounds-time-budget"));
+  }
+
+  goto_model.goto_functions.update();
+  loop_bound_analysist analysis{goto_model, options, ui_message_handler};
+  const bool json_ui =
+    ui_message_handler.get_ui() == ui_message_handlert::uit::JSON_UI;
+  json_objectt json_result;
+  json_arrayt &json_functions = json_result["loopBounds"].make_array();
+  for(const auto &function : functions)
+  {
+    const function_boundst &result = analysis.analyse(function);
+    if(json_ui)
+      json_functions.push_back(to_json(result));
+    else
+    {
+      output_function_bounds(std::cout, result);
+      std::cout << '\n';
+    }
+  }
+  if(json_ui)
+    std::cout << ",\n" << json_result;
   return CPROVER_EXIT_SUCCESS;
 }
 
@@ -2196,6 +2282,19 @@ void goto_instrument_parse_optionst::help()
     " do not alias (recorded as an assumption)\n"
     " {y--its-assume-strict-aliasing} \t assume that the program obeys the"
     " strict-aliasing rule (recorded as an assumption)\n"
+    " {y--show-loop-bounds} \t show symbolic loop bounds of each function"
+    " (or of {y--its-function}) by difference-constraint bound analysis;"
+    " use {y--json-ui} for JSON\n"
+    " {y--loop-bounds-complete-runs} \t bound only runs that return from"
+    " the function (enables path-sensitive bounds)\n"
+    " {y--loop-bounds-no-per-entry} \t do not compute bounds per entry of"
+    " each loop\n"
+    " {y--loop-bounds-show-dcp} \t also show the difference constraint"
+    " program and its local bounds\n"
+    " {y--loop-bounds-no-contextualize} \t do not split loop headers by"
+    " their incoming transitions\n"
+    " {y--loop-bounds-time-budget} {us} \t skip the optional parts of the"
+    " analysis of a function after {us} seconds\n"
     "\n"
     "Memory model instrumentations:\n"
     HELP_WMM_FULL

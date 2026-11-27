@@ -1,0 +1,16 @@
+CORE
+main.c
+--show-loop-bounds --its-function fig1_5
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^  loop fig1_5\.1 at file .*main\.c line 8 function fig1_5\n    bound: max\(n, 0\) \[O\(n\)\]\n
+^  loop fig1_5\.0 at file .*main\.c line 11 function fig1_5\n    bound: 2 \* max\(n, 0\) \+ 1 \[O\(n\)\]\n
+--
+^warning: ignoring
+inf
+--
+loopus-spec Sect. 5.1 E7: i is decremented after the inner loop, so the
+outer loop needs guard propagation (i > 0 holds at the inner loop header).
+[T] p. 17 states n for the inner loop; Def. 40 gives n + 1 (loopus-spec
+Q12); we get 2n + 1.

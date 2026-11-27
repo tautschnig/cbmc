@@ -1,0 +1,15 @@
+CORE
+main.c
+--show-loop-bounds --its-function s_SFD_process --loop-bounds-complete-runs
+^EXIT=0$
+^SIGNAL=0$
+^    bound: 3 \* n \[O\(n\)\]$
+^    bound: n \[O\(n\)\]$
+^    complete runs: the bound holds for runs that return from s_SFD_process$
+--
+^warning: ignoring
+inf
+--
+Bounds for complete runs only (loopus-spec Q24): local bound sets need not
+contain the constant 1 and the path-sensitive variants run on the DCP
+itself; the outer loop gets 3n instead of 4n. The assumption is reported.

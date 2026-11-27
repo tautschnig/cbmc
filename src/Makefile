@@ -91,7 +91,7 @@ goto-harness.dir: util.dir goto-programs.dir langapi.dir linking.dir \
                   json.dir json-symtab-language.dir \
                   goto-instrument.dir
 
-bound-analysis.dir: goto-programs.dir analyses.dir langapi.dir
+bound-analysis.dir: goto-programs.dir analyses.dir langapi.dir solvers.dir
 
 goto-instrument.dir: languages goto-programs.dir pointer-analysis.dir \
                      goto-symex.dir linking.dir analyses.dir solvers.dir \

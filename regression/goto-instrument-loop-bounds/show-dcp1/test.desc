@@ -1,0 +1,22 @@
+CORE
+main.c
+--show-loop-bounds --its-function tarjan --loop-bounds-show-dcp --loop-bounds-no-per-entry --loop-bounds-no-contextualize
+^EXIT=0$
+^SIGNAL=0$
+^  difference constraint program:$
+^// not contextualized$
+^var \[i\] \[j\]
+^const n$
+^t0: start -> h\d+ \{ \[i\]' <= n, \[j\]' <= 0
+^t1: h\d+ -> h\d+ \{ \[i\]' <= \[i\] - 1, \[j\]' <= \[j\] \+ 1
+^t4: h\d+ -> h\d+ \{ \[i\]' <= \[i\], \[j\]' <= \[j\] - 1
+^// t1: local bound \{\[i\]\}, bound n$
+^// t3: local bound \{\[i\], 1\}, bound n$
+^// t4: local bound \{\[j\]\}, bound n$
+--
+^warning: ignoring
+^// contextualized$
+--
+The DCP of tarjan as in loopus-spec Sect. 5.1 E1 (with large-block
+encoding, the inner loop exit has two transitions t3 and t5). The local
+bound sets of t3 and t5 contain the constant 1, as bounds hold for all runs.

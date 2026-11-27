@@ -1,0 +1,16 @@
+CORE
+main.c
+--show-loop-bounds --its-function count
+^EXIT=0$
+^SIGNAL=0$
+^    bound: inf \[unbounded\]$
+^    precision losses: float \(1\)$
+^      float: d < limit at .*main.c:13$
+--
+^warning: ignoring
+unsupported
+--
+Decimal floating-point values (bit vectors annotated as _Decimal64) are
+floating-point values for the ITS translation: their comparisons are
+dropped as floating-point losses, as those of binary floating-point values
+are, rather than as unsupported expressions.

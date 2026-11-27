@@ -911,6 +911,8 @@ bool its_assumptiont::operator<(const its_assumptiont &other) const
     return kind < other.kind;
   if(description != other.description)
     return description < other.description;
+  if(all_variables != other.all_variables)
+    return all_variables < other.all_variables;
   return variables < other.variables;
 }
 
@@ -1291,7 +1293,7 @@ void itst::remove_irrelevant_variables()
       for(const auto v : assumption.variables)
         if(renaming[v].has_value())
           renamed.variables.insert(*renaming[v]);
-      if(!renamed.variables.empty())
+      if(!renamed.variables.empty() || renamed.all_variables)
         new_assumptions.push_back(std::move(renamed));
     }
     info.assumptions = std::move(new_assumptions);

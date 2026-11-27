@@ -348,6 +348,10 @@ private:
     its_assumptiont::kindt kind,
     const std::string &description,
     std::set<its_vart> variables) const;
+  /// Records that the write to \p lhs stays within its object, if it is a
+  /// write through a pointer or at an index that may be out of bounds (see
+  /// its_assumptiont::all_variables).
+  void add_write_assumption(const path_statet &state, const exprt &lhs) const;
   its_vart address_ghost(const exprt &object);
   std::optional<mp_integer> element_size(const typet &pointer_type) const;
 
@@ -737,6 +741,7 @@ void goto_to_its_convertert::collect_variables()
     info.name = unique_name(
       id2string(symbol.base_name.empty() ? symbol.name : symbol.base_name));
     info.origin = identifier;
+    info.expression = symbol.symbol_expr();
     info.range = type_range(symbol.type);
     const its_vart v = its.add_variable(info);
     tracked.emplace(identifier, v);
@@ -1208,6 +1213,7 @@ void goto_to_its_convertert::collect_locations()
       root = p->through_pointer ? its_pointer_base(p->root, ns).first : p->root;
     }
     info.origin = to_symbol_expr(root).get_identifier();
+    info.expression = lvalue;
     info.range = type_range(lvalue.type());
     const its_vart v = its.add_variable(info);
     tracked_locations.emplace(lvalue, v);
@@ -1447,6 +1453,50 @@ void goto_to_its_convertert::add_assumption(
   state.assumptions.insert(std::move(assumption));
 }
 
+/// Whether a write to \p lhs, were it invalid, could write outside the
+/// object that \p lhs denotes: \p lhs contains a dereference, or an index
+/// that is not a constant within the size of its array.
+static bool may_write_out_of_bounds(const exprt &lhs, const namespacet &ns)
+{
+  bool result = false;
+  lhs.visit_pre(
+    [&result, &ns](const exprt &e)
+    {
+      if(e.id() == ID_dereference)
+        result = true;
+      else if(e.id() == ID_index)
+      {
+        const index_exprt &index = to_index_expr(e);
+        const auto i =
+          numeric_cast<mp_integer>(simplify_expr(index.index(), ns));
+        const typet &array = index.array().type();
+        const auto size = array.id() == ID_array
+                            ? numeric_cast<mp_integer>(
+                                simplify_expr(to_array_type(array).size(), ns))
+                            : std::optional<mp_integer>{};
+        if(!i.has_value() || !size.has_value() || *i < 0 || *i >= *size)
+          result = true;
+      }
+    });
+  return result;
+}
+
+void goto_to_its_convertert::add_write_assumption(
+  const path_statet &state,
+  const exprt &lhs) const
+{
+  if(!may_write_out_of_bounds(lhs, ns))
+    return;
+  its_assumptiont assumption;
+  assumption.kind = its_assumptiont::kindt::VALID_POINTER;
+  assumption.description =
+    "the write of " + describe(ns, function, lhs) + " stays within its object";
+  assumption.source_location = state.pc->source_location();
+  assumption.goto_location_number = state.pc->location_number;
+  assumption.all_variables = true;
+  state.assumptions.insert(std::move(assumption));
+}
+
 const instruction_effectst &goto_to_its_convertert::effects(targett instruction)
 {
   auto cached = effects_cache.find(instruction->location_number);
@@ -1628,6 +1678,7 @@ its_vart goto_to_its_convertert::address_ghost(const exprt &object)
   }
   else
     info.name = unique_name("&literal");
+  info.expression = address_of_exprt{object};
   // objects have non-null addresses
   info.range =
     its_intervalt{mp_integer{1}, type_range(pointer_type(empty_typet{})).upper};
@@ -2960,6 +3011,9 @@ void goto_to_its_convertert::execute_assign(
   const exprt lvalue =
     lhs.id() == ID_symbol ? lhs : its_normalise_lvalue(lhs, ns);
   const auto target = tracked_variable(lvalue);
+  // the alias analysis decides which variables the write leaves unchanged
+  // on the assumption that it stays within its object
+  add_write_assumption(state, lhs);
   if(target.has_value() && options.slice && relevant.count(*target) == 0)
   {
     // the value cannot reach a condition, so it is not computed; slicing
@@ -2987,16 +3041,6 @@ void goto_to_its_convertert::execute_assign(
       state.forget_reads_of(identifier);
     if(!is_direct_lvalue(lhs))
       state.memory_reads.clear();
-    const auto &path = tracked_infos.at(*target).path;
-    if(path.through_pointer)
-    {
-      add_assumption(
-        state,
-        its_assumptiont::kindt::VALID_POINTER,
-        describe(ns, function, path.root) + " is valid (write of " +
-          its.variable_name(*target) + ")",
-        {*target});
-    }
     // the source of the terminator of a pointer, before the assignment
     std::optional<std::pair<its_polynomialt, its_polynomialt>> source;
     if(terminators.count(*target) != 0)
@@ -3084,6 +3128,7 @@ void goto_to_its_convertert::execute_call(
   std::optional<its_vart> target;
   if(lhs.is_not_nil())
   {
+    add_write_assumption(state, lhs);
     target = tracked_variable(
       lhs.id() == ID_symbol ? lhs : its_normalise_lvalue(lhs, ns));
     for(const auto &identifier : find_symbol_identifiers(lhs))

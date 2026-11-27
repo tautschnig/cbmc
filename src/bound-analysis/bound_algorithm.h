@@ -75,6 +75,33 @@ struct bound_algorithm_optionst
   /// affected increment or variable bound is infinity.
   std::size_t max_paths = 10000;
 
+  /// Maximum number of optimal reset chains per variable; if exceeded, the
+  /// context-free term of [T] Def. 27 is used for that variable.
+  std::size_t max_reset_chains = 1000;
+
+  /// Bounds involving integer division ([T] Sect. 4.2.3, Improvement I of
+  /// JAR'17): if ζ(τ) = {v} and τ itself carries `v' <= v - k` with
+  /// k >= 2, every execution of τ decreases v by at least k, so the total
+  /// amount TB(v) by which v can increase (its resets and increments) is
+  /// consumed after floor(TB(v) / k) executions of τ.
+  bool integer_division = false;
+
+  /// Joint bounds of several transitions (our extension, a form of [T]
+  /// Sect. 4.2.2, Improvement II of JAR'17): in sums Σ TB(τ) × w over
+  /// increments, resets and the transitions of a loop, transitions are
+  /// grouped
+  /// - by local bound: if ζ(τ) = {v} and τ decrements v, every execution of
+  ///   τ is a decrease of v, so all such τ together execute at most as often
+  ///   as v decreases, which is bounded by the right-hand side of TB for v
+  ///   (the precondition "τ1 and τ2 cannot be executed without decreasing
+  ///   the common local bound twice" of [T] p. 101 holds trivially);
+  /// - by source location: the transitions leaving a location that is on
+  ///   no cycle (such as the entry) together execute at most once.
+  /// A group contributes the minimum of the separate sum and the joint
+  /// count times the largest weight. Only for the path-insensitive variants:
+  /// the path-sensitive Incr does not bound the number of decreases.
+  bool joint_bounds = false;
+
   static bound_algorithm_optionst definition_27()
   {
     return {};
@@ -123,6 +150,11 @@ public:
   /// The sum of the transition bounds of \p transitions, e.g. the back
   /// edges of a loop.
   bound_exprt transition_bound(const std::vector<dcp_transitiont> &transitions);
+
+  /// A bound on the total number of executions of \p transitions, which
+  /// must be distinct; with bound_algorithm_optionst::joint_bounds possibly
+  /// smaller than the sum of their transition bounds.
+  bound_exprt joint_bound(const std::vector<dcp_transitiont> &transitions);
 
   /// VB(a): a bound on the value of \p atom at every location where it is
   /// defined. In the path-sensitive variant this is the maximum of
@@ -174,6 +206,12 @@ private:
   bound_exprt reset_chain_term(dcp_atomt v);
   /// TB of a set of transitions: the minimum ([T] Def. 29)
   bound_exprt minimum_bound(const std::set<dcp_transitiont> &transitions);
+  /// A bound on Σ #τ × w over \p terms, for weights w >= 0 and distinct
+  /// transitions τ; see bound_algorithm_optionst::joint_bounds
+  bound_exprt weighted_bound(
+    const std::vector<std::pair<dcp_transitiont, bound_exprt>> &terms);
+  /// per location: whether it is on a cycle, computed on demand
+  std::optional<std::vector<bool>> location_on_cycle;
   bound_exprt variable_bound_impl(const vb_keyt &key);
   /// Incr(v) of [T] Defs. 27 and 40
   bound_exprt increments(dcp_atomt v);

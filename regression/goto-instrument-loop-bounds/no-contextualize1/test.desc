@@ -1,0 +1,11 @@
+CORE
+main.c
+--show-loop-bounds --its-function s_SFD_process --loop-bounds-no-contextualize --loop-bounds-no-per-entry
+^EXIT=0$
+^SIGNAL=0$
+^    bound: 4 \* n \[O\(n\)\]$
+^    bound: n \[O\(n\)\]$
+--
+^warning: ignoring
+per entry
+--

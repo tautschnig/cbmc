@@ -1,0 +1,17 @@
+CORE
+main.c
+--show-loop-bounds --its-function xnuSimple
+^EXIT=0$
+^SIGNAL=0$
+^    bound: n \[O\(n\)\]$
+^    bound: 2 \* n \+ min\(n, 1\) \[O\(n\)\]$
+^  cost \(back edges\): 3 \* n \+ min\(n, 1\) \[O\(n\)\]$
+--
+^warning: ignoring
+inf
+n\^2
+--
+loopus-spec Sect. 5.1 E3: with reset chains ([T] Def. 31) the inner loop is
+linear (the context-free Def. 27 gives n^2). [T] Table 3.6 has [n]; large-
+block encoding merges r++ into the reset of p (p' <= r + 1), which costs a
+constant per reset.

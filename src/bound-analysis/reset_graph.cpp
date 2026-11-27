@@ -154,11 +154,15 @@ std::vector<reset_chaint> optimal_reset_chains(
   const dcpt &dcp,
   const dcp_updatest &updates,
   const reset_grapht &graph,
-  dcp_atomt v)
+  dcp_atomt v,
+  std::size_t limit,
+  bool *complete)
 {
   PRECONDITION(graph.is_dag());
   PRECONDITION(dcp.is_variable(v));
 
+  if(complete != nullptr)
+    *complete = true;
   std::vector<reset_chaint> result;
   std::vector<reset_chaint> work;
   for(const auto &edge : graph.edges_into(v))
@@ -166,6 +170,13 @@ std::vector<reset_chaint> optimal_reset_chains(
 
   while(!work.empty())
   {
+    if(result.size() + work.size() > limit)
+    {
+      if(complete != nullptr)
+        *complete = false;
+      break;
+    }
+
     reset_chaint chain = std::move(work.back());
     work.pop_back();
 

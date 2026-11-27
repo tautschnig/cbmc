@@ -1,0 +1,16 @@
+CORE
+main.c
+--show-loop-bounds --its-function twoSCCs
+^EXIT=0$
+^SIGNAL=0$
+^    bound: n \[O\(n\)\]$
+^    bound: 2 \* n \+ max\(m1, m2\) \[O\(n\)\]$
+^    conversion: n <= 2147483647 \(\(signed int\)n \(signed 32 bit\)\)
+^    signed overflow: x <= 2147483645 \(x \+ 2 \(signed 32 bit\)\)
+--
+^warning: ignoring
+inf
+--
+loopus-spec Sect. 5.1 E2: VB([x]) = 2[n] + max([m1], [m2]) bounds the second
+loop (precise, [T] Table 3.3). The alternative entry paths reset y twice;
+as both leave the entry location, which is visited once, they count once.

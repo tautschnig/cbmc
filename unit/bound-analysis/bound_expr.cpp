@@ -118,6 +118,27 @@ TEST_CASE("bound_exprt max and min", "[core][bound-analysis]")
     REQUIRE(min(inf, inf).is_infinity());
     REQUIRE((inf - n).is_infinity());
   }
+
+  SECTION("domination through max, min, floor division and powers")
+  {
+    // max(m1, m2) <= m1 + m2 + 2n (each operand is)
+    REQUIRE(min(m1 + m2 + c(2) * n, max(m1, m2)) == max(m1, m2));
+    // n <= max(n - 1, 0) + 1 = max(n, 1)
+    REQUIRE(min(max(n - c(1), c(0)) + c(1), n) == n);
+    REQUIRE(max(max(n - c(1), c(0)) + c(1), n) == max(n - c(1), c(0)) + c(1));
+    // min(n, 1) <= n
+    REQUIRE(max(min(n, c(1)), n) == n);
+    // floor((n + 2) / 3) <= n for natural n
+    const bound_exprt third = floor_div(n + c(2), mp_integer{3});
+    REQUIRE(min(n, third) == third);
+    // n <= n^2 and 3 * n <= n^2 + 2 * n^2 for natural n; n <= n * m1 does
+    // not hold for m1 = 0
+    REQUIRE(min(n, n * n) == n);
+    REQUIRE(min(c(3) * n, c(3) * n * n) == c(3) * n);
+    REQUIRE(min(n, n * m1).to_string() == "min(m1 * n, n)");
+    // a constant is not dominated by a symbol
+    REQUIRE(min(c(1), n).to_string() == "min(n, 1)");
+  }
 }
 
 TEST_CASE("bound_exprt floor division", "[core][bound-analysis]")

@@ -1,0 +1,22 @@
+CORE
+main.c
+--show-loop-bounds --its-function tarjan --json-ui
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"loopBounds": \[
+"analysed": true
+"cost": \{\n\s*"bound": "2 \* n",\n\s*"bounded": true,\n\s*"class": "O\(n\)"\n\s*\}
+"bound": "n",\n\s*"bounded": true,\n\s*"class": "O\(n\)",\n\s*"controlLosses": \[ \],\n\s*"exact": true,\n\s*"loopIds": \[ "tarjan\.1" \]
+"loopIds": \[ "tarjan\.0" \]
+"perEntry": \{\n\s*"bound": "i",
+"kind": "unsigned overflow"
+"description": "j <= 4294967294 \(j \+ 1u \(unsigned 32 bit\)\)"
+"statistics": \{
+--
+^warning: ignoring
+"bounded": false
+--
+JSON output of --show-loop-bounds: per loop the bound with its class, the
+loop ids, the precision losses in its control (none), the per-entry bound
+and the assumptions.

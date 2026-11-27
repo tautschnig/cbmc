@@ -25,8 +25,15 @@ Author: Michael Tautschnig
 /// rules of arithmetic", p. 46):
 /// - Products are expanded into sums of monomials.
 /// - max and min are flattened, deduplicated, and an operand is dropped if
-///   it is syntactically dominated by another operand (the difference is a
-///   polynomial with non-negative coefficients over non-negative factors).
+///   it is syntactically dominated by another operand: the difference is a
+///   polynomial with non-negative coefficients over non-negative factors;
+///   or the rules a <= max(.., a, ..), min(.., a, ..) <= a, max(a1, a2)
+///   <= b if a1 <= b and a2 <= b, and a <= min(b1, b2) if a <= b1 and
+///   a <= b2 apply (also with a common summand: a <= max(b1, b2) + r if
+///   a <= b1 + r); or floor(e / k) <= b because e <= k * b + k - 1; or
+///   every term c * m of one operand is covered by terms c' * m' of the
+///   other with m' = m times factors of m (so n <= n^2 for a natural number
+///   n).
 ///   A common part with positive coefficients is moved out:
 ///   max(a + g, b + g) = g + max(a, b).
 /// - min(1, f) * f = f for a non-negative factor f (used in [T] Table 3.5).

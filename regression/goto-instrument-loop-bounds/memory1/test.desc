@@ -1,0 +1,27 @@
+CORE
+main.c
+--show-loop-bounds
+^EXIT=0$
+^SIGNAL=0$
+^Loop bounds of function length$
+^    bound: max\(-s \+ term\(s\), 0\) \[O\(n\)\]$
+^    valid pointer: p is valid \(zero test of \*p\) at .*main.c:13$
+^Loop bounds of function sum$
+^    bound: max\(b->n, 0\) \[O\(n\)\]$
+^    valid pointer: b is valid \(read of b->n\) at .*main.c:21$
+^Loop bounds of function clear$
+^    bound: floor\(\(max\(-a \+ end, 0\) \+ 3\) / 4\) \[O\(n\)\]$
+^    valid pointer: p and end point into the same object \(comparison\) at .*main.c:28$
+^    valid pointer: the write of \*p stays within its object at .*main.c:29$
+--
+^warning: ignoring
+^    no alias:
+^    strict aliasing:
+--
+With the memory abstraction of the ITS translation, pointers are addresses,
+the field b->n is a variable with a value at entry, and the scan to the
+terminating zero is bounded by the terminator variable term(s), the address
+of the first zero at or after s. Each bound lists the pointer-validity
+assumptions it relies on, including that the write through p stays within
+its object (otherwise it could modify p or end); no optimistic assumption
+is made by default.

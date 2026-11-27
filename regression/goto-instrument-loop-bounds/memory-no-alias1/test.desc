@@ -1,0 +1,16 @@
+CORE
+main.c
+--show-loop-bounds --its-function zero --its-assume-no-alias
+^EXIT=0$
+^SIGNAL=0$
+^    bound: max\(\*count, 0\) \[O\(n\)\]$
+^    no alias: assignment to dst\[.*i\] does not modify \*count at .*main.c:6$
+^    valid pointer: count is valid \(read of \*count\) at .*main.c:5$
+--
+^warning: ignoring
+^    strict aliasing:
+--
+--its-assume-no-alias makes loopus's optimistic assumption that pointers of
+distinct origin do not alias, which bounds the loop by *count; the bound
+lists each use of the assumption. Without the option, the loop has no bound
+(test memory-strict-aliasing1 shows the sound result).

@@ -1,0 +1,16 @@
+CORE
+main.c
+--show-loop-bounds --its-function f
+^EXIT=0$
+^SIGNAL=0$
+^    bound: inf \[unbounded\]$
+^      call: call to f::1::reset may modify i at .*main.c:15$
+--
+^warning: ignoring
+^    bound: max\(n, 0\)
+--
+A nested function accesses the variables of its enclosing function
+directly, so the write summary of reset must include its write to f's local
+i; it is not a variable of static lifetime. Otherwise the call would be
+assumed to leave i unchanged, and the loop would get the unsound bound
+max(n, 0).

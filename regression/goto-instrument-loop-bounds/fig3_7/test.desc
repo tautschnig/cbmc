@@ -1,0 +1,15 @@
+CORE
+main.c
+--show-loop-bounds --its-function fig3_7
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^  loop fig3_7\.1 at file .*main\.c line 9 function fig3_7\n    bound: n \[O\(n\)\]\n
+^  loop fig3_7\.0 at file .*main\.c line 15 function fig3_7\n    bound: n \[O\(n\)\]\n
+^  cost \(back edges\): 2 \* n \[O\(n\)\]$
+--
+^warning: ignoring
+inf
+--
+loopus-spec Sect. 5.1 E4: TB(τ3) = [n] by reset chains, [T] Table 3.5
+(min(1, [n]) x [n] = [n]); Def. 27 alone gives [n] x [n].

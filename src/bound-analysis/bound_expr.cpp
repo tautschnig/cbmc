@@ -364,9 +364,159 @@ flatten(std::vector<bound_exprt> operands, bound_factort::kindt kind)
   return result;
 }
 
+/// Whether monomial \p small is at most monomial \p large for all values of
+/// the factors: \p large is \p small times factors that all occur in
+/// \p small, and all these factors are non-negative integers (if one of
+/// them is 0, \p small is 0; otherwise each is at least 1).
+static bool monomial_le(
+  const bound_exprt::monomialt &small,
+  const bound_exprt::monomialt &large)
+{
+  for(const auto &factor : large)
+  {
+    if(!factor.first.is_non_negative())
+      return false;
+    const auto it = small.find(factor.first);
+    if(it == small.end() || it->second > factor.second)
+      return false;
+  }
+  for(const auto &factor : small)
+  {
+    if(large.find(factor.first) == large.end())
+      return false;
+  }
+  return true;
+}
+
+/// Whether \p a <= \p b holds for all values of the symbols, by syntactic
+/// rules: the difference is non-negative; max(a1, ..., ak) <= b if all
+/// ai <= b; a <= min(b1, ..., bk) if a <= all bi; a <= max(b1, ..., bk) if
+/// a <= some bi; min(a1, ..., ak) <= b if some ai <= b; and monomial-wise
+/// domination of polynomials with non-negative coefficients (monomial_le).
+static bool known_le(const bound_exprt &a, const bound_exprt &b)
+{
+  if(b.is_infinity())
+    return true;
+  if(a.is_infinity())
+    return false;
+  if((b - a).is_non_negative())
+    return true;
+  if(const bound_factort *f = as_factor(a, bound_factort::kindt::MAX))
+  {
+    return std::all_of(
+      f->operands().begin(),
+      f->operands().end(),
+      [&b](const bound_exprt &op) { return known_le(op, b); });
+  }
+  if(const bound_factort *f = as_factor(b, bound_factort::kindt::MIN))
+  {
+    return std::all_of(
+      f->operands().begin(),
+      f->operands().end(),
+      [&a](const bound_exprt &op) { return known_le(a, op); });
+  }
+  if(const bound_factort *f = as_factor(b, bound_factort::kindt::MAX))
+  {
+    if(std::any_of(
+         f->operands().begin(),
+         f->operands().end(),
+         [&a](const bound_exprt &op) { return known_le(a, op); }))
+    {
+      return true;
+    }
+  }
+  if(const bound_factort *f = as_factor(a, bound_factort::kindt::MIN))
+  {
+    if(std::any_of(
+         f->operands().begin(),
+         f->operands().end(),
+         [&b](const bound_exprt &op) { return known_le(op, b); }))
+    {
+      return true;
+    }
+  }
+  // floor(e / k) <= b if e <= k * b + (k - 1)
+  if(const bound_factort *f = as_factor(a, bound_factort::kindt::FLOOR_DIV))
+  {
+    if(known_le(f->operands().front(), f->divisor() * b + (f->divisor() - 1)))
+    {
+      return true;
+    }
+  }
+
+  // max(b1, ..., bk) + r, with r free of that max: a <= bi + r for some i;
+  // max(a1, ..., ak) + r <= b if ai + r <= b for all i
+  const auto split_max = [](const bound_exprt &e)
+    -> std::optional<std::pair<const bound_factort *, bound_exprt>>
+  {
+    std::optional<std::pair<const bound_factort *, bound_exprt>> result;
+    for(const auto &term : e.polynomial())
+    {
+      if(
+        term.second == 1 && term.first.size() == 1 &&
+        term.first.begin()->second == 1 &&
+        term.first.begin()->first.kind() == bound_factort::kindt::MAX)
+      {
+        if(result.has_value())
+          return {};
+        bound_exprt rest = e;
+        rest -= bound_exprt::from_polynomial({{term.first, mp_integer{1}}});
+        result = std::make_pair(&term.first.begin()->first, rest);
+      }
+    }
+    if(result.has_value() && result->second.is_zero())
+      return {};
+    return result;
+  };
+  if(const auto split = split_max(b))
+  {
+    if(std::any_of(
+         split->first->operands().begin(),
+         split->first->operands().end(),
+         [&](const bound_exprt &op)
+         { return known_le(a, op + split->second); }))
+    {
+      return true;
+    }
+  }
+  if(const auto split = split_max(a))
+  {
+    if(std::all_of(
+         split->first->operands().begin(),
+         split->first->operands().end(),
+         [&](const bound_exprt &op)
+         { return known_le(op + split->second, b); }))
+    {
+      return true;
+    }
+  }
+
+  // monomial-wise: every term of a is covered by a term of b
+  if(!a.is_non_negative() || !b.is_non_negative())
+    return false;
+  bound_exprt::polynomialt budget = b.polynomial();
+  for(const auto &term : a.polynomial())
+  {
+    mp_integer needed = term.second;
+    for(auto &candidate : budget)
+    {
+      if(needed == 0)
+        break;
+      if(candidate.second == 0 || !monomial_le(term.first, candidate.first))
+        continue;
+      const mp_integer used = std::min(needed, candidate.second);
+      candidate.second -= used;
+      needed -= used;
+    }
+    if(needed > 0)
+      return false;
+  }
+  return true;
+}
+
 /// Removes each operand \p a for which another operand \p b exists such that
-/// \p a is syntactically dominated, i.e., `b - a` (for \p keep_larger) or
-/// `a - b` (otherwise) is non-negative.
+/// \p a is syntactically dominated, i.e., `a <= b` (for \p keep_larger) or
+/// `b <= a` (otherwise) by known_le.
 static void
 remove_dominated(std::vector<bound_exprt> &operands, bool keep_larger)
 {
@@ -377,10 +527,12 @@ remove_dominated(std::vector<bound_exprt> &operands, bool keep_larger)
     {
       if(i == j || removed[j])
         continue;
-      const bound_exprt diff =
-        keep_larger ? operands[j] - operands[i] : operands[i] - operands[j];
-      if(diff.is_non_negative())
+      if(
+        keep_larger ? known_le(operands[i], operands[j])
+                    : known_le(operands[j], operands[i]))
+      {
         removed[i] = true;
+      }
     }
   }
 

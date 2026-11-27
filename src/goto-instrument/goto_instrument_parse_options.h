@@ -101,6 +101,9 @@ Author: Daniel Kroening, kroening@kroening.com
   "(show-its)(export-its-ari):(export-its-koat):(its-function):" \
   "(its-inline-limit):(its-max-paths):(its-no-slice)(its-no-memory)" \
   "(its-assume-no-alias)(its-assume-strict-aliasing)" \
+  "(show-loop-bounds)(loop-bounds-complete-runs)(loop-bounds-no-per-entry)" \
+  "(loop-bounds-show-dcp)(loop-bounds-no-contextualize)" \
+  "(loop-bounds-time-budget):" \
   "(verbosity):(version)(xml-ui)(json-ui)" \
   "(accelerate)(constant-propagator)" \
   "(k-induction):(step-case)(base-case)" \
@@ -171,6 +174,10 @@ protected:
   /// Implements --show-its, --export-its-ari and --export-its-koat.
   /// \return the exit code
   int show_its();
+
+  /// Implements --show-loop-bounds.
+  /// \return a CPROVER exit code
+  int show_loop_bounds();
   void do_remove_const_function_pointers_only();
   void do_partial_inlining();
   void do_remove_returns();

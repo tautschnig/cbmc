@@ -1,0 +1,12 @@
+CORE
+main.c
+--show-loop-bounds --its-function shifted
+^EXIT=0$
+^SIGNAL=0$
+^    bound: floor\(\(max\(n, 0\) \+ 2\) / 3\) \[O\(n\)\]$
+--
+^warning: ignoring
+--
+The shifted norm [i + 2] decreases by 3 on each iteration (loopus-spec Sect.
+2.7), which yields the precise bound with integer division ([T] Sect.
+4.2.3).
