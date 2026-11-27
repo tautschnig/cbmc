@@ -149,7 +149,13 @@ __CPROVER_HIDE:;
     entry->havoc();
   }
   else if(entry->object)
-    __CPROVER_havoc_slice(entry->object, entry->size);
+  {
+    // (the size of the array of new values that havoc_slice declares
+    // must not read shared memory, which symex renames in expressions
+    // only, not in types: a local copy)
+    __CPROVER_size_t object_size = entry->size;
+    __CPROVER_havoc_slice(entry->object, object_size);
+  }
 }
 
 static void __CPROVER_lock_assume(void *mutex, int i)
@@ -515,7 +521,13 @@ __CPROVER_HIDE:;
     entry->havoc();
   }
   else if(entry->object)
-    __CPROVER_havoc_slice(entry->object, entry->size);
+  {
+    // (the size of the array of new values that havoc_slice declares
+    // must not read shared memory, which symex renames in expressions
+    // only, not in types: a local copy)
+    __CPROVER_size_t object_size = entry->size;
+    __CPROVER_havoc_slice(entry->object, object_size);
+  }
 }
 
 static void __CPROVER_join_assume(int i)
@@ -616,7 +628,13 @@ __CPROVER_HIDE:;
     entry->havoc();
   }
   else if(entry->object)
-    __CPROVER_havoc_slice(entry->object, entry->size);
+  {
+    // (the size of the array of new values that havoc_slice declares
+    // must not read shared memory, which symex renames in expressions
+    // only, not in types: a local copy)
+    __CPROVER_size_t object_size = entry->size;
+    __CPROVER_havoc_slice(entry->object, object_size);
+  }
 }
 
 static void __CPROVER_thread_modular_read_assume(void *mutex, int i)
@@ -704,7 +722,11 @@ __CPROVER_HIDE:;
       __CPROVER_thread_modular_racy_read = 0;
     }
     else
-      __CPROVER_havoc_slice(entry->object, entry->size);
+    {
+      // (a local copy of the size, see __CPROVER_lock_havoc)
+      __CPROVER_size_t object_size = entry->size;
+      __CPROVER_havoc_slice(entry->object, object_size);
+    }
     return 1;
   }
   // (the atomic sections' changes are whole: all their objects get values
