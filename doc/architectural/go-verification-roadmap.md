@@ -2197,6 +2197,8 @@ so this needs the Go front-end to emit the same hooks).
          loops' integers), and the ghost counts' facts are assumed at
          the acquisitions where no other thread runs too. SV-COMP's
          thread tasks: the same 176 verdicts (no proof relied on it).
+         zp2's proof did (2026-11-27): it fails from this commit on, see
+         below.
        - What loops that join threads leave known (`3bbb40aeae`): the
          candidates of the lock invariants of the objects that the
          function's pointer parameters point to, at the heads of loops
@@ -2204,8 +2206,9 @@ so this needs the Go front-end to emit the same hooks).
          the heads of the loops that start or join threads, after their
          contracts' havocs (the end rule after the loop). Threadpool:
          only its real bug fails, `done == added` holds for all
-         iterations (587 s, 2.9 GB, no vacuity). Both pools' harnesses
-         are now proved unboundedly (threadpool up to its real bug).
+         iterations (587 s, 2.9 GB, no vacuity). zp2 was not run to the
+         end at this commit then (it timed out at 4,000 s on a loaded
+         host).
        On the way, a bug of the candidates' labelling: an enclosing
        loop's contract copies an inner loop's instrumentation, and the
        candidates were checked in the first copy only, so the second's
@@ -2215,6 +2218,94 @@ so this needs the Go front-end to emit the same hooks).
        Houdini still keeps all candidates under `--property`, whose
        filter disables their assertions: not to be used to check
        soundness.
+   Correction (2026-11-27): zp2 is not proved from `eae9ba70f4` on.
+   Each run to the end (7,000 s limit, `--houdini-vacuity`, user times,
+   up to six runs at a time; logs `~/bench/real/harness/zp2/out-*`):
+   `f164013b0e` and `3341b79683` verify (2,949 s and 2,866 s, 176 and 167
+   Houdini solves); `eae9ba70f4` (with the polarity hint below, 3,495 s),
+   `3bbb40aeae` (5,783 s) and HEAD with two uncommitted restrictions of
+   the candidates (`~/bench/patches/J4-*`, `K-*`: 5,188 s) fail alike:
+   the queue's bounds (`queueTail < queueSize`, ...) are lost, so the
+   accesses `ctx->queue[ctx->queueTail]` and the job's function pointer
+   fail, and with them "the jobs that POOL_add queued all ran". The proof
+   relied on the stale children count. With it fixed, Houdini drops the
+   lock invariant's `queueEmpty >= 0` in POOL_add (solve 28 of a debug
+   run), and then the bounds; why the lock invariant fails there is
+   open. The two restrictions (free clauses only at loops that join,
+   pointee-field candidates only of pointers that the loop passes to
+   calls) change none of the failures and stay uncommitted until zp2 is
+   proved again. What the "slowdown" at HEAD was: more Houdini solves
+   (280 at `3bbb40aeae` rather than 176), for the dropped candidates.
+   Houdini's solver now prefers models that fail properties
+   (`a0c7afd4fc`): each solve drops the candidates of every property its
+   model fails, and MiniSat's default polarity gave models failing few.
+   Same kept candidates and verdicts everywhere; zp2 (HEAD with the two
+   restrictions) 276 to 116 Houdini solves and 96 to 31 vacuity solves,
+   5,188 to 3,381 s; threadpool 112 to 68 solves, 503 to 474 s; 44
+   regression tests 686 to 564 solves; SV-COMP's thread tasks the same
+   176 verdicts, 2,955 to 2,890 s (`~/bench/e21a`, `e21b`).
+   CI's validation (2026-11-27): `regression/cbmc-concurrency` and
+   `regression/cbmc` run with `--validate-goto-model
+   --validate-ssa-equation` in CI, and 38 resp. 13 of this work's tests
+   failed there (the runs above used no validation flags). Five were the
+   runtime's `__CPROVER_havoc_slice` sizes, read from shared memory, which
+   symex renames in expressions only (`eb68cd6ac3`). The other 33 and 13
+   all use `--loop-invariant-candidates`, hence DFCC, whose output does
+   not validate upstream either (`regression/contracts-dfcc` runs without
+   the flags; a plain `--dfcc main --enforce-contract foo` model fails):
+   function symbols at call sites keep their types from before DFCC adds
+   the write set parameter ("type inconsistency"), DFCC registers `free`
+   and `malloc` as instrumented without bodies in the function map, a
+   return value of the wrong type, and parameters whose module DFCC sets
+   after inserting them into the symbol table (whose module map then
+   misses them; `symbol_table_baset::validate` checks this only for the
+   module that sorts last, as it compares `find_if`'s result with the
+   map's end rather than the range's). Not yet fixed: a spike that
+   inserts the symbols with their modules is
+   `~/bench/patches/V2-dfcc-symbol-module.patch`.
+   Triage of SV-COMP's thread tasks (2026-11-27, `e20`: 32 false alarms
+   and 4 timeouts on expected-true properties; per-property logs
+   `~/bench/e20b/logs`, plain BMC in `e20b/sel-ua.txt` and
+   `sel-bmc.txt`), by what fails:
+   - Only the abstraction's own checks (a wrapper could report unknown):
+     `bigshot_s` (2, the unwinding assertion of the library's `strcpy`:
+     library loops get no candidates, and the string is 8 characters
+     long at `--unwind 6`), `butterfly`'s no-overflow (the thread-modular
+     checks of its `atomic_int` accesses), `48_ticket_lock_low_contention_vs`
+     (3, a ticket lock is no lock the inference knows).
+   - Interleavings that the lock invariants cannot express, in programs
+     that plain BMC unwinds completely: `butterfly`'s unreach-call (a
+     litmus test without loops) and `singleton_with-uninit-problems`'s
+     unreach-call; plain BMC with `--unwinding-assertions` proves both.
+   - Values that follow from the numbers of iterations: `fib_safe-*`
+     (12) and `fib_unsafe-*`'s no-overflow (6). Plain BMC needs the loops
+     unwound completely (`fib_safe-5` with `--unwind 13`: proved in 20 s).
+   - Publication through creates and joins: in `singleton` and
+     `singleton_with-uninit-problems` (memory safety) a thread that its
+     creator joins writes `v`, and the threads created after the join use
+     `*v`; the atomic sections are taken to protect `v` but not `*v`, and
+     `v`'s validity is no candidate. The writes through the unknown `v`
+     also reach the runtime's tables, so the runtime's own pointer checks
+     fail too.
+   - CBMC's models (plain BMC fails the same way): `reorder_2`,
+     `reorder_5`, `twostage_3` (memory safety): argv's strings are
+     arbitrary pointers (`vsscanf`'s `*s`), the VLA size check
+     (`3c68ada99b`) reports the negative sizes that `sscanf` may return
+     (undefined behaviour, but not in SV-COMP's memory safety), and
+     `--memory-leak-check` reports memory that a global still points to
+     at the end (`twostage_3`, `singleton`).
+   - A wrong expected verdict: `28_buggy_simple_loop1_vf`'s no-overflow
+     (`i + 1` overflows for x = UINT_MAX; the thread's loops alone under
+     `gcc -fsanitize=signed-integer-overflow` report 2147483647 + 1,
+     `~/bench/e20b/witness/loop1.c`).
+   - Timeouts: `queue_ok_longer` (3; 400-element loops; plain BMC times
+     out too) and `43_NetBSD_sysmon_power_sliced` (its first solve takes
+     122 s; proved in 160 s).
+   Confirming failures by plain bounded BMC (`--unwind 6`, no unwinding
+   assertions: its failures are real) would turn 28 of the 32 false
+   alarms into unknown (the 4 left are the models' and the wrong
+   verdict), but confirms only 9 of the 31 bugs found (8 need deeper
+   unwinding, 10 time out, 4 run out of memory).
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.

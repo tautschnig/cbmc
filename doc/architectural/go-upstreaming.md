@@ -72,6 +72,7 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 | `78a15e8fa3` | DFCC loop assigns inference: writes through pointers of unknown aliases | no (`db10e1ac43`; its test fails on develop) |
 | `e4fdb2d537` | DFCC loop assigns inference: summaries write whole objects | no (`db10e1ac43`, the summaries of `d92aa08f05`) |
 | `c297a5bbff` | DFCC loop assigns inference: an index into an array widens to the array | no (`db10e1ac43`; its test fails on develop) |
+| `a0c7afd4fc` | Houdini: the solver's decisions try to fail each property first | no (Houdini's checker is this branch's; the hint `propt::set_polarity` and the sign of MiniSat's and Glucose's `set_polarity` would apply alone) |
 
 Checks (applying to `develop` at `4265f46ec1`):
 
