@@ -182,9 +182,8 @@ void symbol_tablet::validate(const validation_modet vm) const
         std::find_if(
           module_map_search.first,
           module_map_search.second,
-          [&symbol_key](const symbol_module_mapt::value_type &match) {
-            return match.second == symbol_key;
-          }) != symbol_module_map.end();
+          [&symbol_key](const symbol_module_mapt::value_type &match)
+          { return match.second == symbol_key; }) != module_map_search.second;
 
       DATA_CHECK_WITH_DIAGNOSTICS(
         vm,

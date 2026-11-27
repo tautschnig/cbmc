@@ -129,6 +129,32 @@ SCENARIO(
           incorrect_goto_program_exceptiont);
       }
     }
+    WHEN(
+      "A symbol's module is changed to another symbol's, whose module is not "
+      "the last in the mapping, without updating the mapping")
+    {
+      // (the check must not depend on the module's place in the mapping)
+      const irep_idt module_a = "symbol_table_validity_module_a";
+      const irep_idt module_b = "symbol_table_validity_module_b";
+      const irep_idt &low = module_a < module_b ? module_a : module_b;
+      const irep_idt &high = module_a < module_b ? module_b : module_a;
+      symbolt in_low{"Test_InLow", typet{}, ID_C};
+      in_low.base_name = "InLow";
+      in_low.module = low;
+      symbol_table.insert(in_low);
+      symbolt in_high{"Test_InHigh", typet{}, ID_C};
+      in_high.base_name = "InHigh";
+      in_high.module = high;
+      symbol_table.insert(in_high);
+      symbol_table.get_writeable_ref(symbol_name).module = low;
+
+      THEN("validate() should throw an exception")
+      {
+        REQUIRE_THROWS_AS(
+          symbol_table.validate(validation_modet::EXCEPTION),
+          incorrect_goto_program_exceptiont);
+      }
+    }
   }
 }
 
