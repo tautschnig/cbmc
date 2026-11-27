@@ -78,7 +78,9 @@ void satcheck_glucose_baset<T>::set_polarity(literalt a, bool value)
   try
   {
     add_variables();
-    solver->setPolarity(a.var_no(), value);
+    // (Glucose's polarity is the sign that its decisions give the
+    // variable: true makes them assign false)
+    solver->setPolarity(a.var_no(), value == a.sign());
   }
   catch(Glucose::OutOfMemoryException)
   {

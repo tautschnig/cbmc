@@ -22,6 +22,8 @@ Author: Kiro
 #include <goto-programs/goto_model.h>
 
 #include <goto-symex/ssa_step.h>
+#include <solvers/prop/literal_expr.h>
+#include <solvers/prop/prop_conv_solver.h>
 
 const char *const houdini_symex_checkert::candidate_prefix =
   "candidate invariant: ";
@@ -144,6 +146,24 @@ void houdini_symex_checkert::houdini(propertiest &properties)
   const std::vector<irep_idt> goals = property_decider.goal_property_ids();
   for(const auto &id : goals)
     properties.at(id).status = property_statust::UNKNOWN;
+  // Each solve drops the candidates of all the properties that its model
+  // fails, and the solves that follow look for the others' failures: the
+  // fewer properties a model fails, the more solves Houdini needs. The
+  // solver's decisions therefore try to fail each property first (a
+  // heuristic only: which candidates Houdini keeps, the greatest
+  // fixpoint, does not depend on the models; this also applies to the
+  // reachability goals of --houdini-vacuity).
+  if(
+    auto *const prop_conv = dynamic_cast<prop_conv_solvert *>(
+      &property_decider.get_decision_procedure()))
+  {
+    for(const auto &id : goals)
+    {
+      const exprt goal = property_decider.goal_condition(id);
+      if(goal.id() == ID_literal)
+        prop_conv->set_polarity(to_literal_expr(goal).get_literal(), true);
+    }
+  }
   // After each solve, the candidates whose properties fail in its model are
   // dropped, and the next solve assumes only the others. A property that
   // fails under more candidates fails under fewer too: the properties found

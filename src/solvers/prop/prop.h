@@ -116,6 +116,13 @@ public:
   // an incremental solver may remove any variables that aren't frozen
   virtual void set_frozen(literalt) { }
 
+  /// Ask the solver to try \p value for \p a first when it decides the
+  /// value of \p a's variable (a hint, which solvers without such
+  /// heuristics ignore).
+  virtual void set_polarity(literalt, bool)
+  {
+  }
+
   // Resource limits:
   virtual void set_time_limit_seconds(uint32_t)
   {

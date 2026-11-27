@@ -41,8 +41,7 @@ public:
   void lcnf(const bvt &bv) override;
   void set_assignment(literalt a, bool value) override;
 
-  // extra MiniSat feature: default branching decision
-  void set_polarity(literalt a, bool value);
+  void set_polarity(literalt a, bool value) override;
 
   bool is_in_conflict(literalt a) const override;
   bool has_assumptions() const override

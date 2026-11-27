@@ -43,8 +43,7 @@ public:
   void lcnf(const bvt &bv) override final;
   void set_assignment(literalt a, bool value) override;
 
-  // extra MiniSat feature: default branching decision
-  void set_polarity(literalt a, bool value);
+  void set_polarity(literalt a, bool value) override;
 
   // extra MiniSat feature: interrupt running SAT query
   void interrupt();

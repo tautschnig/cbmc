@@ -83,6 +83,32 @@ SCENARIO("satcheck_minisat2", "[core][solvers][sat][satcheck_minisat2]")
     }
   }
 
+  GIVEN("A formula a || b with values that the decisions should try first")
+  {
+    satcheck_minisat_no_simplifiert satcheck(message_handler);
+    literalt a = satcheck.new_variable();
+    literalt b = satcheck.new_variable();
+    satcheck.lcnf({a, b});
+
+    THEN("the model has the preferred values (MiniSat's would be a false)")
+    {
+      satcheck.set_polarity(a, true);
+      // (through a negated literal: b false)
+      satcheck.set_polarity(!b, true);
+      REQUIRE(satcheck.prop_solve() == propt::resultt::P_SATISFIABLE);
+      REQUIRE(satcheck.l_get(a).is_true());
+      REQUIRE(satcheck.l_get(b).is_false());
+    }
+    THEN("the model has the other preferred values")
+    {
+      satcheck.set_polarity(!a, true);
+      satcheck.set_polarity(b, true);
+      REQUIRE(satcheck.prop_solve() == propt::resultt::P_SATISFIABLE);
+      REQUIRE(satcheck.l_get(a).is_false());
+      REQUIRE(satcheck.l_get(b).is_true());
+    }
+  }
+
   GIVEN("A formula solved repeatedly, simplifying on the first solve only")
   {
     satcheck_minisat_simplifiert satcheck(message_handler);

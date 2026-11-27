@@ -56,6 +56,13 @@ public:
   void set_frozen(const bvt &);
   void set_all_frozen();
 
+  /// See propt::set_polarity.
+  void set_polarity(literalt a, bool value)
+  {
+    if(!a.is_constant())
+      prop.set_polarity(a, value);
+  }
+
   literalt convert(const exprt &expr) override;
   bool is_in_conflict(const exprt &expr) const override;
 

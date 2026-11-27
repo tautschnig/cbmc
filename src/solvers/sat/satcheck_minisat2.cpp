@@ -96,7 +96,9 @@ void satcheck_minisat2_baset<T>::set_polarity(literalt a, bool value)
   try
   {
     add_variables();
-    solver->setPolarity(a.var_no(), value ? l_True : l_False);
+    // (MiniSat's polarity is the sign that its decisions give the
+    // variable: l_True makes them assign false)
+    solver->setPolarity(a.var_no(), value != a.sign() ? l_False : l_True);
   }
   catch(Minisat::OutOfMemoryException)
   {
