@@ -201,9 +201,11 @@ void dfcc_spec_functionst::generate_havoc_instructions(
         // declare a local var to store targets havoced via nondet assignment
         auto &target_type = get_target_type(ins_it->call_arguments().at(0));
 
+        // (of the hook's return type, the uses cast it to target_type's
+        // pointer type)
         const auto target_expr = dfcc_utilst::create_symbol(
           goto_model.symbol_table,
-          pointer_type(target_type),
+          to_code_type(library.dfcc_fun_symbol.at(hook).type).return_type(),
           function_id,
           "__havoc_target",
           location);
