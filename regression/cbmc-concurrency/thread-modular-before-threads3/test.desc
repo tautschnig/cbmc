@@ -1,14 +1,18 @@
-KNOWNBUG
+CORE
 main.c
 --thread-modular-infer --pointer-check
 ^EXIT=0$
 ^SIGNAL=0$
+^--thread-modular-infer: the atomic sections protect \*v$
+^\[set\.thread-modular\.\d+\] line 15 write of \*v \+ .*: SUCCESS$
 ^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
 --
 v keeps the value that main gave it before the threads start (see
-thread-modular-before-threads1), but the object it points to, which main
-allocated and the threads write in atomic sections, has no lock invariant:
-the threads' writes fail their checks ("the thread owns the object ..., or a
-lock invariant protects it").
+thread-modular-before-threads1), and the threads write the object that it
+points to, which main allocated, only in atomic sections: from the first
+pthread_create on, the atomic sections' lock invariant protects the object,
+whose acquisitions give it arbitrary values. Without that, the threads' writes
+failed their checks ("the thread owns the object ..., or a lock invariant
+protects it").

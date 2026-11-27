@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --pointer-check
+^EXIT=10$
+^SIGNAL=0$
+^\[reset\.thread-modular\.\d+\] line 17 write of \*v \+ .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^--thread-modular-infer: the atomic sections protect \*v$
+^warning: ignoring
+--
+One thread writes the object that v points to outside the atomic sections:
+they do not protect it, and the write without a lock fails its check (the
+threads race on it).

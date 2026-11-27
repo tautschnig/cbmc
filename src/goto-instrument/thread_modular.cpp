@@ -163,6 +163,16 @@ private:
   /// (find_thread_accesses), and need no atomic sections.
   std::set<unsigned> before_threads;
   void find_before_threads();
+  /// The global pointers that no thread changes while threads run (see
+  /// before_threads) whose objects (of a scalar or array type) the threads
+  /// access, through them, only in atomic sections: those sections
+  /// protect the object, from the first pthread_create on (when the
+  /// pointer has its value; see declare_pointee_invariants).
+  std::set<irep_idt> atomic_pointees;
+  void find_atomic_pointees(const std::set<irep_idt> &shared);
+  /// The declarations of the lock invariants of atomic_pointees, at the
+  /// first pthread_create, and their havoc functions.
+  void declare_pointee_invariants(const source_locationt &location);
   /// Whether threads write through pointers (which is not checked).
   bool writes_through_pointers = false;
   /// The start routines of the threads.
@@ -1954,6 +1964,20 @@ void thread_modulart::inference_havocs(
       goto_model.symbol_table.has_symbol(id))
     {
       symbol_exprt havoc{id, havoc_type};
+      havoc.add_source_location() = location;
+      havocs.add(goto_programt::make_function_call(
+        code_function_callt{havoc, {}}, location));
+    }
+  }
+  if(!mutex_id.has_value() || *mutex_id == atomic_mutex)
+  {
+    for(const auto &id : atomic_pointees)
+    {
+      const irep_idt havoc_id =
+        CPROVER_PREFIX "thread_modular_havoc$*" + id2string(id);
+      if(!goto_model.symbol_table.has_symbol(havoc_id))
+        continue;
+      symbol_exprt havoc{havoc_id, havoc_type};
       havoc.add_source_location() = location;
       havocs.add(goto_programt::make_function_call(
         code_function_callt{havoc, {}}, location));
@@ -3873,8 +3897,11 @@ void thread_modulart::infer_invariants()
                     << messaget::eom;
     }
   }
+  find_atomic_pointees(shared);
+  if(!atomic_pointees.empty())
+    candidates[atomic_mutex];
   if(
-    protects.count(atomic_mutex) != 0 &&
+    (protects.count(atomic_mutex) != 0 || !atomic_pointees.empty()) &&
     !goto_model.symbol_table.has_symbol(atomic_mutex))
   {
     atomic_used = true;
@@ -4792,12 +4819,197 @@ void thread_modulart::add_loop_lock_invariants()
 /// The lock invariants inferred, declared at the start of main: of each
 /// mutex, the conjunction of its candidates (each guarded by its
 /// variable, which Houdini decides).
+/// The global pointer that \p address (of an access through a pointer)
+/// is an offset of, if any.
+static std::optional<irep_idt> pointer_root(const exprt &address)
+{
+  const exprt *e = &address;
+  while(true)
+  {
+    if(e->id() == ID_typecast)
+      e = &to_typecast_expr(*e).op();
+    else if(
+      e->id() == ID_address_of &&
+      to_address_of_expr(*e).object().id() == ID_dereference)
+    {
+      e = &to_dereference_expr(to_address_of_expr(*e).object()).pointer();
+    }
+    else if(e->id() == ID_plus || e->id() == ID_minus)
+    {
+      const exprt *pointer = nullptr;
+      for(const auto &op : e->operands())
+      {
+        if(op.type().id() == ID_pointer)
+          pointer = &op;
+      }
+      if(
+        pointer == nullptr ||
+        (e->id() == ID_minus && pointer != &e->operands().front()))
+      {
+        return {};
+      }
+      e = pointer;
+    }
+    else
+      break;
+  }
+  if(e->id() != ID_symbol)
+    return {};
+  return to_symbol_expr(*e).identifier();
+}
+
+void thread_modulart::find_atomic_pointees(const std::set<irep_idt> &shared)
+{
+  // by pointer: whether every access of the threads through it is in an
+  // atomic section (of the threads' functions)
+  std::map<irep_idt, bool> atomic_only;
+  const auto &functions = goto_model.goto_functions.function_map;
+  for(const auto &id : thread_functions)
+  {
+    const auto f = functions.find(id);
+    if(f == functions.end())
+      continue;
+    for(const auto &instruction : f->second.body.instructions)
+    {
+      bool through_pointer = false;
+      for(const auto &access : accesses(instruction, through_pointer))
+      {
+        if(!access.via_pointer || access.library || access.address.is_nil())
+          continue;
+        const auto root = pointer_root(access.address);
+        if(!root.has_value() || !is_global(*root) || shared.count(*root) != 0)
+          continue;
+        const typet &type = ns.lookup(*root).type;
+        if(type.id() != ID_pointer)
+          continue;
+        // (only to objects on the heap: a global variable has a lock
+        // invariant of its own, if any)
+        if(
+          pointer_targets(ns.lookup(*root).symbol_expr()) !=
+          std::set<irep_idt>{heap_target})
+        {
+          continue;
+        }
+        const typet &base = to_pointer_type(type).base_type();
+        if(
+          base.id() == ID_struct || base.id() == ID_struct_tag ||
+          base.id() == ID_union || base.id() == ID_union_tag ||
+          base.id() == ID_code || base.id() == ID_empty)
+        {
+          continue;
+        }
+        const auto held = held_at.find(instruction.location_number);
+        const bool in_atomic =
+          held != held_at.end() && held->second.count(atomic_mutex) != 0;
+        auto entry = atomic_only.emplace(*root, in_atomic);
+        entry.first->second = entry.first->second && in_atomic;
+      }
+    }
+  }
+  for(const auto &entry : atomic_only)
+  {
+    if(!entry.second)
+      continue;
+    atomic_pointees.insert(entry.first);
+    log.status() << "--thread-modular-infer: the atomic sections protect *"
+                 << ns.lookup(entry.first).base_name << messaget::eom;
+  }
+}
+
+/// The havoc of the object that the global \p pointer points to.
+static goto_programt::instructiont
+havoc_pointee(const symbol_exprt &pointer, const source_locationt &location)
+{
+  codet havoc{ID_havoc_object};
+  havoc.add_source_location() = location;
+  havoc.add_to_operands(
+    typecast_exprt::conditional_cast(pointer, pointer_type(empty_typet{})));
+  return goto_programt::make_other(havoc, location);
+}
+
+void thread_modulart::declare_pointee_invariants(
+  const source_locationt &location)
+{
+  if(atomic_pointees.empty())
+    return;
+  const typet void_pointer = pointer_type(empty_typet{});
+  const code_typet inv_type{{}, c_bool_type()};
+  const code_typet havoc_type{{}, empty_typet{}};
+  const symbol_exprt declare = runtime_function(
+    "lock_invariant",
+    empty_typet{},
+    {code_typet::parametert{void_pointer},
+     code_typet::parametert{pointer_type(inv_type)},
+     code_typet::parametert{void_pointer},
+     code_typet::parametert{size_type()}},
+    location);
+  const symbol_exprt set_havoc = runtime_function(
+    "lock_invariant_havoc",
+    empty_typet{},
+    {code_typet::parametert{void_pointer},
+     code_typet::parametert{pointer_type(havoc_type)}},
+    location);
+  symbol_exprt invariant{
+    CPROVER_PREFIX "thread_modular_invariant$atomic", inv_type};
+  invariant.add_source_location() = location;
+  exprt mutex = ns.lookup(atomic_mutex).symbol_expr();
+  for(const auto &id : atomic_pointees)
+  {
+    const symbol_exprt pointer = ns.lookup(id).symbol_expr();
+    const exprt as_void = typecast_exprt{pointer, void_pointer};
+    // the object's start and size (from the pointer's value, which no
+    // thread changes from here on)
+    const exprt base = minus_exprt{
+      typecast_exprt{pointer, pointer_type(char_type())},
+      pointer_offset_exprt{as_void, signed_size_type()}};
+    const exprt size = typecast_exprt::conditional_cast(
+      object_size_exprt{as_void, size_type()}, size_type());
+    // the havoc of the object
+    const irep_idt havoc_id =
+      CPROVER_PREFIX "thread_modular_havoc$*" + id2string(id);
+    symbolt havoc_symbol{havoc_id, havoc_type, ID_C};
+    havoc_symbol.base_name = havoc_id;
+    havoc_symbol.pretty_name = havoc_id;
+    havoc_symbol.location = location;
+    goto_model.symbol_table.insert(havoc_symbol);
+    goto_functiont &havoc = goto_model.goto_functions.function_map[havoc_id];
+    havoc.body.clear();
+    havoc.body.add(havoc_pointee(pointer, location));
+    havoc.body.add(goto_programt::make_end_function(location));
+    havoc.set_parameter_identifiers(havoc_type);
+    havoc.body.update();
+    symbol_exprt havoc_expr{havoc_id, havoc_type};
+    havoc_expr.add_source_location() = location;
+    // (if the pointer points to an object)
+    auto skip =
+      pointer_mutex_declarations.add(goto_programt::make_incomplete_goto(
+        equal_exprt{as_void, null_pointer_exprt{to_pointer_type(void_pointer)}},
+        location));
+    pointer_mutex_declarations.add(goto_programt::make_function_call(
+      code_function_callt{
+        declare,
+        {typecast_exprt{address_of_exprt{mutex}, void_pointer},
+         address_of_exprt{invariant},
+         typecast_exprt{base, void_pointer},
+         size}},
+      location));
+    pointer_mutex_declarations.add(goto_programt::make_function_call(
+      code_function_callt{
+        set_havoc,
+        {typecast_exprt{base, void_pointer}, address_of_exprt{havoc_expr}}},
+      location));
+    skip->complete_goto(
+      pointer_mutex_declarations.add(goto_programt::make_skip(location)));
+  }
+}
+
 void thread_modulart::declare_invariants()
 {
   auto main = goto_model.goto_functions.function_map.find("main");
   if(
     main == goto_model.goto_functions.function_map.end() ||
-    !main->second.body_available() || protected_by.empty())
+    !main->second.body_available() ||
+    (protected_by.empty() && atomic_pointees.empty()))
   {
     return;
   }
@@ -5128,11 +5340,12 @@ void thread_modulart::declare_invariants()
   // other lock invariants' mutexes, which the static dispatch of the
   // acquisitions keeps apart)
   pointer_mutex_declarations.clear();
-  if(pointer_declarations.empty())
+  if(pointer_declarations.empty() && atomic_pointees.empty())
     return;
   const auto end =
     pointer_mutex_declarations.add(goto_programt::make_incomplete_goto(
       typecast_exprt{started_flag(), bool_typet{}}, location));
+  declare_pointee_invariants(location);
   for(auto &entry : pointer_declarations)
   {
     const exprt pointer =

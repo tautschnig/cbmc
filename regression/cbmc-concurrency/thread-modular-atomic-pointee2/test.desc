@@ -1,0 +1,14 @@
+KNOWNBUG
+main.c
+--thread-modular-infer --pointer-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+v keeps the value that main gave it before the threads start, and the threads
+write the object it points to only while they hold m; but only the atomic
+sections protect such objects (thread-modular-before-threads3), not mutexes,
+whose acquisitions havoc the objects they protect directly (static dispatch):
+the writes fail their checks.
