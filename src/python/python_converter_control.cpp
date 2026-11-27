@@ -2878,6 +2878,11 @@ skip_string_unroll:;
   // Whether a refined string iterated over is ASCII (see below).
   exprt iter_ascii = true_exprt{};
   std::vector<codet> iter_ascii_code;
+  // A refined string iterated over by characters (see below): the number of
+  // characters visited, and the bound on it.
+  std::vector<codet> iter_count_code;
+  exprt iter_chars = nil_exprt{};
+  exprt iter_count_bound = nil_exprt{};
   // x = iterable.data[__idx] (typecast if needed). For native string
   // iteration this placeholder is overwritten by the str.substr branch below.
   exprt elem_val =
@@ -3042,6 +3047,45 @@ skip_string_unroll:;
             const symbol_exprt step = refined_utf8_step(src_struct, start64);
             end64 = plus_exprt{start64, step};
             idx_step = typecast_exprt::conditional_cast(step, int_type);
+            // PLR 8.3: the loop runs once per character, len(s) times. When
+            // the character count is exact (ASCII, or at most 32 bytes: the
+            // walk above and refined_code_point_count start characters at
+            // the same bytes) the count bounds the iterations as well; that
+            // is implied, and it lets the unwinding check end at the count
+            // instead of proving that the walk agrees with it. That is what
+            // an SMT back-end, which receives the string functions as
+            // uninterpreted functions, did not manage beyond 8 characters
+            // (z3); the string-refinement solver relates them itself, and
+            // the second count only made it slower (a harness: 217 s ->
+            // 267 s).
+            if(!refined_strings_solved)
+            {
+              const std::size_t pv = pending_checks.size();
+              const signedbv_typet i64{64};
+              const exprt count =
+                refined_code_point_count(src_struct, get_location(stmt));
+              const exprt exact = or_exprt{
+                refined_is_ascii(src_struct),
+                binary_relation_exprt{
+                  member_exprt{src_struct, "length", i64},
+                  ID_le,
+                  from_integer(32, i64)}};
+              for(std::size_t k = pv; k < pending_checks.size(); ++k)
+                iter_count_code.push_back(std::move(pending_checks[k]));
+              pending_checks.erase(
+                pending_checks.begin() + pv, pending_checks.end());
+              const std::string cn =
+                "__for_chars_" + std::to_string(symbol_table.symbols.size());
+              symbolt cs{irep_idt{qualify_name(cn)}, i64, "python"};
+              cs.base_name = cn;
+              cs.is_lvalue = true;
+              cs.is_state_var = true;
+              symbol_table.add(cs);
+              iter_chars =
+                symbol_table.lookup_ref(qualify_name(cn)).symbol_expr();
+              iter_count_bound = implies_exprt{
+                exact, binary_relation_exprt{iter_chars, ID_lt, count}};
+            }
           }
           elem_val = emit_string_function(
             ID_cprover_string_substring_func,
@@ -3138,6 +3182,21 @@ skip_string_unroll:;
   }
   // Beyond ASCII a refined string has fewer characters than bytes: the
   // loop may end after any iteration.
+  for(auto &c : iter_count_code)
+    result.add(std::move(c));
+  if(iter_chars.is_not_nil())
+  {
+    result.add(
+      code_frontend_assignt{iter_chars, from_integer(0, iter_chars.type())});
+    for_cond = and_exprt{for_cond, iter_count_bound};
+    // First in the body, so that a `continue` does not skip it.
+    auto &stmts = body_block.statements();
+    stmts.insert(
+      stmts.begin(),
+      code_frontend_assignt{
+        iter_chars,
+        plus_exprt{iter_chars, from_integer(1, iter_chars.type())}});
+  }
   for(auto &c : iter_ascii_code)
     result.add(std::move(c));
   if(!iter_ascii.is_true())

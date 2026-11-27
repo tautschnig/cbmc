@@ -1,0 +1,11 @@
+CORE smt-backend
+hex16.py
+--unwind 20 --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Iterating a 16-character refined string with z3 (string functions
+uninterpreted): under a second with the loop bounded by the character count;
+it timed out at 600 s before (formerly smt-backend-refined-string-loop-future).

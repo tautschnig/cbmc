@@ -1,0 +1,14 @@
+CORE smt-backend
+main.py
+--z3 --unwind 11
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Iterating a nondet refined string of 10 characters with z3, where string
+functions are uninterpreted. The loop is also bounded by the character
+count (implied: the byte walk and the count start characters at the same
+bytes), so the unwinding check does not need the solver to relate the
+walk's byte reads to the count's. Before, z3 took 57 s for 8 characters
+and timed out for 10.

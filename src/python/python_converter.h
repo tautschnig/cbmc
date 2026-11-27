@@ -342,6 +342,13 @@ public:
   {
     python_assert_to_assume = v;
   }
+  /// Whether refined strings go to the string-refinement solver (SAT), as
+  /// opposed to an SMT back-end that receives the string functions as
+  /// uninterpreted functions.
+  void set_refined_strings_solved(bool v)
+  {
+    refined_strings_solved = v;
+  }
 
   void set_python_check_missing_methods(bool v)
   {
@@ -403,6 +410,7 @@ private:
   /// not exception-propagation.
   bool python_no_exception_checks = false;
   bool python_assert_to_assume = false;
+  bool refined_strings_solved = true;
   /// Emit key-presence assertions for Required fields of
   /// Unpack[TypedDict] kwargs in imported stub methods.
   /// Catches 'missing required argument' bugs at the stub-skip

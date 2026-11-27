@@ -1,0 +1,10 @@
+CORE smt-backend
+main.py
+--z3 --unwind 9
+^EXIT=10$
+^SIGNAL=0$
+^\[\.unwind\.0\] .* unwinding assertion loop 0: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Ten characters need ten iterations: unwinding nine times is not enough.

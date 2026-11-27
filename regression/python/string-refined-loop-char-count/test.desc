@@ -1,0 +1,10 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A loop over a refined string beyond ASCII runs once per character (PLR
+8.3), also with a continue in the body.
