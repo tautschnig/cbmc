@@ -1067,6 +1067,24 @@ void dump_ct::cleanup_harness(code_blockt &b)
     code_declt d(argv);
     decls.add(d);
   }
+  // (the strings of argv, see ansi_c_entry_point.cpp: argv'<i>'size and
+  // argv'<i>'string become locals argv<i>_size and argv<i>_string, the
+  // sizes first, as the strings' types use them)
+  for(const char *const what : {"size", "string"})
+  {
+    for(std::size_t i = 0;; ++i)
+    {
+      const std::string prefix = "argv'" + std::to_string(i) + "'";
+      const symbolt *string_sym = nullptr;
+      if(ns.lookup(prefix + what, string_sym))
+        break;
+      symbol_exprt local(
+        "argv" + std::to_string(i) + "_" + what, string_sym->type);
+      replace(local);
+      replace.insert(symbol_exprt(string_sym->name, local.type()), local);
+      decls.add(code_declt(local));
+    }
+  }
   const symbolt *return_sym=nullptr;
   if(!ns.lookup("return'", return_sym))
   {

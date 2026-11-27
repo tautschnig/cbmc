@@ -138,6 +138,12 @@ void remove_internal_symbols(
   find_symbols_sett special;
   special.insert("argc'");
   special.insert("argv'");
+  // (the strings of argv, see ansi_c_entry_point.cpp)
+  for(const auto &entry : symbol_table.symbols)
+  {
+    if(entry.first.starts_with("argv'"))
+      special.insert(entry.first);
+  }
   special.insert("envp'");
   special.insert("envp_size'");
   special.insert(CPROVER_PREFIX "memory");

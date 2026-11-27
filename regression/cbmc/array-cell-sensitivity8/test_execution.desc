@@ -1,4 +1,4 @@
-CORE
+CORE no-new-smt
 test.c
 --no-pointer-check
 ^VERIFICATION FAILED$
@@ -9,4 +9,6 @@ test.c
 --
 --
 The real test is in test.desc; this is a companion to check that the program under
-test actually behaves as expected.
+test actually behaves as expected. (With the strings of argv in the formula,
+the incremental SMT back end reaches its unimplemented extractbits of a
+non-constant index here, also when main does not use argv.)

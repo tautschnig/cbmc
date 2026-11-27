@@ -263,14 +263,13 @@ bool system_library_symbolst::is_symbol_internal_symbol(
 {
   const std::string &name_str=id2string(symbol.name);
 
-  if(has_prefix(name_str, CPROVER_PREFIX) ||
-     name_str=="__func__" ||
-     name_str=="__FUNCTION__" ||
-     name_str=="__PRETTY_FUNCTION__" ||
-     name_str=="argc'" ||
-     name_str=="argv'" ||
-     name_str=="envp'" ||
-     name_str=="envp_size'")
+  if(
+    has_prefix(name_str, CPROVER_PREFIX) || name_str == "__func__" ||
+    name_str == "__FUNCTION__" || name_str == "__PRETTY_FUNCTION__" ||
+    name_str == "argc'" ||
+    // (also the strings of argv, see ansi_c_entry_point.cpp)
+    has_prefix(name_str, "argv'") || name_str == "envp'" ||
+    name_str == "envp_size'")
     return true;
 
   if(has_suffix(name_str, "$object"))

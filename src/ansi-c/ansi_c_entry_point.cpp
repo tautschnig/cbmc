@@ -374,24 +374,79 @@ bool generate_ansi_c_start_function(
       }
 
       {
-        /* zero_string doesn't work yet */
+        // C11 5.1.2.2.1p2: "If the value of argc is greater than zero, the
+        // array members argv[0] through argv[argc-1] inclusive shall contain
+        // pointers to strings", which "shall be modifiable by the program".
+        // Each of the first argv_strings members (where argc says so)
+        // points to an array of its own, of chars of nondeterministic values
+        // (no initialisation, see static_lifetime_init) and size, the last of
+        // which is the terminating zero (as getenv's model's buffers; the
+        // program's own objects, not freeable). The
+        // members beyond remain arbitrary pointers, as all were before: an
+        // over-approximation, for programs with that many arguments.
+        const std::size_t argv_strings = 8;
+        const typet &index_type = argv_array_type.index_type();
+        for(std::size_t i = 0; i < argv_strings; ++i)
+        {
+          const std::string prefix = "argv'" + std::to_string(i);
+          symbolt size_symbol{prefix + "'size", size_type(), ID_C};
+          size_symbol.base_name = size_symbol.name;
+          size_symbol.is_static_lifetime = true;
+          size_symbol.is_lvalue = true;
+          const symbol_exprt size = size_symbol.symbol_expr();
+          symbolt string_symbol{
+            prefix + "'string", array_typet{char_type(), size}, ID_C};
+          string_symbol.base_name = string_symbol.name;
+          string_symbol.is_static_lifetime = true;
+          string_symbol.is_lvalue = true;
+          const symbol_exprt string = string_symbol.symbol_expr();
+          // (the symbols exist already where the entry point is generated
+          // again, as DFCC does)
+          const auto size_entry = symbol_table.insert(size_symbol);
+          const auto string_entry = symbol_table.insert(string_symbol);
+          if(
+            (!size_entry.second && size_entry.first != size_symbol) ||
+            (!string_entry.second && string_entry.first != string_symbol))
+          {
+            messaget message(message_handler);
+            message.error()
+              << "argv[" << i << "]'s symbols exist already but are not usable"
+              << messaget::eom;
+            return true;
+          }
 
-        /*
-        exprt zero_string(ID_zero_string, array_typet());
-        zero_string.type().subtype()=char_type();
-        zero_string.type().set(ID_size, "infinity");
-        const index_exprt index(zero_string, from_integer(0, uint_type()));
-        exprt address_of =
-          typecast_exprt::conditional_cast(
-            address_of_exprt(index, pointer_type(char_type())),
-            argv_symbol.type.subtype());
-
-        // assign argv[*] to the address of a string-object
-        array_of_exprt array_of(address_of, argv_symbol.type);
-
-        init_code.copy_to_operands(
-          code_assignt(argv_symbol.symbol_expr(), array_of));
-        */
+          // (without branches: the size and the terminator of each string,
+          // whether it is an argument or not, and argv[i] is the string where
+          // i < argc, as the value sets of argv's members need an assignment)
+          init_code.add(code_assumet{and_exprt{
+            binary_relation_exprt{size, ID_ge, from_integer(1, size_type())},
+            binary_relation_exprt{
+              size,
+              ID_le,
+              from_integer(config.max_malloc_size(), size_type())}}});
+          init_code.add(code_frontend_assignt{
+            index_exprt{
+              string, minus_exprt{size, from_integer(1, size.type())}},
+            from_integer(0, char_type())});
+          // (in bounds: the sizes are at least 1)
+          init_code.statements().back().add_source_location().add_pragma(
+            "disable:bounds-check");
+          const index_exprt member{
+            argv_symbol.symbol_expr(), from_integer(i, index_type)};
+          init_code.add(code_frontend_assignt{
+            member,
+            if_exprt{
+              binary_relation_exprt{
+                from_integer(i, argc_symbol.type),
+                ID_lt,
+                argc_symbol.symbol_expr()},
+              address_of_exprt{
+                index_exprt{string, from_integer(0, size.type())}},
+              member}});
+          // (in bounds where it changes argv: i < argc)
+          init_code.statements().back().add_source_location().add_pragma(
+            "disable:bounds-check");
+        }
       }
 
       {
