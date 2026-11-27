@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --houdini
 ^EXIT=0$
@@ -18,3 +18,5 @@ i == 0, the second j == 0, and the third finds no more failing property.
 Rounds that decided all properties again after their drops took five
 solves: two rounds that dropped one candidate each, and one that dropped
 none.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

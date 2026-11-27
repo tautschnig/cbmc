@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates
 ^EXIT=10$
@@ -13,3 +13,5 @@ main.c
 The kept candidates (i <= n) prove i == n after the loop; sum == 2 * i is
 not a candidate, so the first assertion is not proved (a failure of the
 abstraction, not of the program).
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

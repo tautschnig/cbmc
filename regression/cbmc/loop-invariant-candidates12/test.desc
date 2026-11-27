@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates --unwinding-assertions --unwind 2
 ^EXIT=0$
@@ -14,3 +14,5 @@ Here each variable's candidates fail independently of the others', and the
 solver's decisions try to fail each property first, so that a model fails the
 candidates of all variables at once: 10 solves (46 when the solver's own
 choices, which fail few properties, decided).
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

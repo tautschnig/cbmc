@@ -1,0 +1,11 @@
+CORE
+main.c
+--houdini --localize-faults
+^EXIT=1$
+^SIGNAL=0$
+^--localize-faults is not supported with Houdini's candidate invariants
+--
+^VERIFICATION
+--
+Fault localisation does not use Houdini's checker: --localize-faults is
+rejected.

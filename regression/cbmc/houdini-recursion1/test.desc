@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates --unwind 2 --unwinding-assertions
 ^EXIT=10$
@@ -11,3 +11,5 @@ main.c
 Houdini (here for the loop's candidates) looks at each failing property
 for its candidate: a recursion unwinding assertion, whose instruction is
 the call, has no condition, and is no candidate.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

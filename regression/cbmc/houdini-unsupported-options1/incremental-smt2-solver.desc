@@ -1,0 +1,11 @@
+CORE
+main.c
+--thread-modular-infer --incremental-smt2-solver 'z3 --smt2 -in'
+^EXIT=1$
+^SIGNAL=0$
+^--incremental-smt2-solver is not supported with Houdini's candidate invariants
+--
+^VERIFICATION
+--
+The incremental SMT back end cannot solve under assumptions, which
+Houdini needs: --incremental-smt2-solver is rejected (exits before z3 runs).

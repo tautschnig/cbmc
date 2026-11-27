@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates --unwinding-assertions
 ^EXIT=0$
@@ -8,3 +8,5 @@ main.c
 --
 --
 H1's candidates compare variables with constants by x != c too.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

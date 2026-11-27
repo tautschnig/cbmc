@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --pointer-check --no-malloc-may-fail --no-standard-checks --loop-invariant-candidates
 ^EXIT=0$
@@ -13,3 +13,5 @@ main.c
 A loop without an invariant (goto-synthesizer's loop_contracts_synthesis_02):
 Houdini keeps the candidates that are inductive together, among them i < len,
 which proves the accesses in bounds for all lengths (DFCC's loop contracts).
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

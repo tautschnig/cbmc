@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates
 ^\[main.assertion.1\] .* assertion x == 10: SUCCESS$
@@ -9,3 +9,5 @@ main.c
 --
 With x arbitrary on entry (as DFCC makes static-lifetime variables for a
 proof harness), the loop may not run and the assertion fails.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

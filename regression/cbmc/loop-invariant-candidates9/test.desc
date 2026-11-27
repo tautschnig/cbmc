@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates --unwinding-assertions --unwind 2
 ^EXIT=0$
@@ -15,3 +15,5 @@ both copies. The candidate x <= 0 holds where the inner loop starts in the
 first iteration of the outer loop only, so Houdini must check it in both
 copies and drop it, rather than leave the base case of the second copy to
 fail.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

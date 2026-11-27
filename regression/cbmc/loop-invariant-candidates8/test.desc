@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates --unwinding-assertions --unwind 4 --no-standard-checks
 ^EXIT=0$
@@ -12,3 +12,5 @@ calls, among them the library's __isoc99_vsscanf, which has a variable
 number of arguments: the write set must not be taken from its variable
 arguments (see contracts-dfcc/variadic_callee_write_set). Before, &n was
 taken as the write set, and vsscanf's writes failed their checks.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

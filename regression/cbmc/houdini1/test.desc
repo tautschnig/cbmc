@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --houdini
 ^EXIT=0$
@@ -12,3 +12,5 @@ main.c
 --
 --houdini keeps the candidates (__CPROVER_candidate) that hold together
 and drops the others.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

@@ -735,6 +735,36 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
   options.set_option(
     "symex-cache-dereferences", cmdline.isset("symex-cache-dereferences"));
 
+  // Houdini decides its candidates by solving the formula of all paths
+  // again and again under assumptions (houdini_symex_checkert): the other
+  // checkers would check the candidates as plain assertions, and the
+  // incremental SMT back end has no assumptions.
+  if(options.get_bool_option("houdini") || options.get_bool_option("go-infer"))
+  {
+    bool unsupported = false;
+    for(const char *const option :
+        {"paths",
+         "stop-on-fail",
+         "graphml-witness",
+         "localize-faults",
+         "incremental-loop",
+         "incremental-smt2-solver"})
+    {
+      if(cmdline.isset(option))
+      {
+        log.error()
+          << "--" << option
+          << " is not supported with Houdini's candidate invariants"
+             " (--houdini, --loop-invariant-candidates,"
+             " --function-contract-candidates, --thread-modular-infer)"
+          << messaget::eom;
+        unsupported = true;
+      }
+    }
+    if(unsupported)
+      exit(CPROVER_EXIT_USAGE_ERROR);
+  }
+
   if(cmdline.isset("incremental-loop"))
   {
     options.set_option(
@@ -1608,7 +1638,9 @@ void cbmc_parse_optionst::help()
     " ({y__CPROVER_candidate}) that hold together: each candidate {uc} is"
     " assumed as {y!__CPROVER_candidate}(\"{uc}\") || {uc} and asserted"
     " so, with description \"candidate invariant: {uc}\"; the others are"
-    " dropped (Houdini)\n"
+    " dropped (Houdini); not with {y--paths}, {y--stop-on-fail},"
+    " {y--graphml-witness}, {y--localize-faults}, {y--incremental-loop} or"
+    " {y--incremental-smt2-solver}\n"
     " {y--stop-on-fail} \t stop analysis once a failed property is detected"
     " (implies {y--trace})\n"
     " {y--localize-faults} \t localize faults (experimental)\n"

@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates --unwinding-assertions --unwind 3 --no-standard-checks
 ^EXIT=0$
@@ -14,3 +14,5 @@ included in the outer loop's, the branch for !is_writable took ptr == NULL as
 a fact about ptr, and after the merge ptr was NULL (it was dead on the other
 branch). Reading is_writable to havoc the inner loop's write set then gave 0,
 and the assignment to memory[newTop + 1] was reported as not assignable.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

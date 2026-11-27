@@ -1,0 +1,11 @@
+CORE
+main.c
+--function-contract-candidates --graphml-witness witness.graphml
+^EXIT=1$
+^SIGNAL=0$
+^--graphml-witness is not supported with Houdini's candidate invariants
+--
+^VERIFICATION
+--
+--graphml-witness implies --stop-on-fail, whose verifier does not use
+Houdini's checker: it is rejected.

@@ -1,0 +1,11 @@
+CORE
+main.c
+--houdini --incremental-loop main.0
+^EXIT=1$
+^SIGNAL=0$
+^--incremental-loop is not supported with Houdini's candidate invariants
+--
+^VERIFICATION
+--
+The incremental-loop checker does not use Houdini's checker:
+--incremental-loop is rejected.

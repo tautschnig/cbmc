@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --pointer-check --no-malloc-may-fail --no-standard-checks --loop-invariant-candidates
 ^EXIT=0$
@@ -12,3 +12,5 @@ main.c
 --
 A loop over a pointer (goto-synthesizer's loop_contracts_synthesis_08): the
 candidates of pointers (same object, order of offsets) prove the accesses.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

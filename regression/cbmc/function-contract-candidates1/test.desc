@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --function-contract-candidates --unwind 5
 ^EXIT=0$
@@ -16,3 +16,5 @@ main.c
 Likely contracts: the candidate pre- and postconditions that hold together
 in the bounded executions of the program (the preconditions at the calls,
 the postconditions at the returns).
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

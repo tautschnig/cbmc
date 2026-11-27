@@ -1,0 +1,11 @@
+CORE
+main.c
+--loop-invariant-candidates --stop-on-fail
+^EXIT=1$
+^SIGNAL=0$
+^--stop-on-fail is not supported with Houdini's candidate invariants
+--
+^VERIFICATION
+--
+The stop-on-fail verifier does not use Houdini's checker: --stop-on-fail
+is rejected.

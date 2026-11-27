@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --houdini --houdini-vacuity
 ^EXIT=0$
@@ -15,3 +15,5 @@ A candidate that is assumed on paths where it is not checked: Houdini keeps
 it, and the assertion on the paths that the assumption cuts off holds
 vacuously, which --houdini-vacuity reports (by a reachability goal per
 assertion, decided under the kept candidates and without them).
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

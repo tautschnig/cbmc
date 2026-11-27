@@ -1,4 +1,4 @@
-CORE
+CORE paths-lifo-expected-failure no-new-smt
 main.c
 --loop-invariant-candidates --unwinding-assertions --unwind 2 --property main.assertion.1
 ^EXIT=10$
@@ -10,3 +10,5 @@ main.c
 --property keeps the assertions of Houdini's candidates (x <= 0 and x >= 0
 among them): without them, Houdini saw none fail, kept them all and assumed
 them, so that x == 0 held after the loop.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

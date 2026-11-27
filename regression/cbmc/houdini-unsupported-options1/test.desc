@@ -1,0 +1,11 @@
+CORE
+main.c
+--houdini --paths lifo
+^EXIT=1$
+^SIGNAL=0$
+^--paths is not supported with Houdini's candidate invariants
+--
+^VERIFICATION
+--
+The single-path checker would check Houdini's candidates as plain
+assertions: --paths is rejected.
