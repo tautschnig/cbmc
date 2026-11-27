@@ -7,7 +7,7 @@ activate-multi-line-match
 "loopBounds": \[
 "analysed": true
 "cost": \{\n\s*"bound": "2 \* n",\n\s*"bounded": true,\n\s*"class": "O\(n\)"\n\s*\}
-"bound": "n",\n\s*"bounded": true,\n\s*"class": "O\(n\)",\n\s*"exact": true,\n\s*"loopIds": \[ "tarjan\.1" \]
+"bound": "n",\n\s*"bounded": true,\n\s*"class": "O\(n\)",\n\s*"controlLosses": \[ \],\n\s*"exact": true,\n\s*"loopIds": \[ "tarjan\.1" \]
 "loopIds": \[ "tarjan\.0" \]
 "perEntry": \{\n\s*"bound": "i",
 "kind": "unsigned overflow"
@@ -18,4 +18,5 @@ activate-multi-line-match
 "bounded": false
 --
 JSON output of --show-loop-bounds: per loop the bound with its class, the
-loop ids, the per-entry bound and the assumptions.
+loop ids, the precision losses in its control (none), the per-entry bound
+and the assumptions.

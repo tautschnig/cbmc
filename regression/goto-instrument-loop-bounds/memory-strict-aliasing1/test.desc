@@ -1,0 +1,19 @@
+CORE
+main.c
+--show-loop-bounds --its-assume-strict-aliasing
+^EXIT=0$
+^SIGNAL=0$
+^Loop bounds of function zero$
+^    bound: inf \[unbounded\]$
+^      memory write: assignment to dst\[.*i\] may modify \*count at .*main.c:12$
+^Loop bounds of function zero_long$
+^    bound: max\(\*count, 0\) \[O\(n\)\]$
+^    strict aliasing: assignment to dst\[.*i\] does not modify \*count at .*main.c:6$
+--
+^warning: ignoring
+^    no alias:
+--
+With --its-assume-strict-aliasing, the write of a long through dst does not
+modify the int *count, so zero_long is bounded, and the bound lists the
+assumption. The int write in zero may still modify *count, so zero stays
+unbounded, with the control loss shown.

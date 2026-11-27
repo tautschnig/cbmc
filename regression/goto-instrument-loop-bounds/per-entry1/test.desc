@@ -10,6 +10,7 @@ main.c
 --
 ^warning: ignoring
 --
-The counter starts from a value read through a pointer, which the integer
-transition system does not know, so there is no bound over the inputs of
-f; per entry of the loop, it iterates at most max(n - i, 0) times.
+The counter starts from a value read through a pointer at a variable
+offset, which the integer transition system does not know, so there is no
+bound over the inputs of f; per entry of the loop, it iterates at most
+max(n - i, 0) times.

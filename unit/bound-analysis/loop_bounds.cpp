@@ -15,13 +15,16 @@ Author: Michael Tautschnig
 #include <util/json.h>
 #include <util/message.h>
 #include <util/namespace.h>
+#include <util/pointer_expr.h>
 #include <util/replace_symbol.h>
 #include <util/simplify_expr.h>
+#include <util/std_expr.h>
 
 #include <bound-analysis/loop_bounds.h>
 #include <testing-utils/get_goto_model_from_c.h>
 #include <testing-utils/use_catch.h>
 
+#include <algorithm>
 #include <sstream>
 
 static const char *examples = R"(
@@ -151,9 +154,9 @@ void fig1_5(int n)
   }
 }
 
-void unknown_start(int *p)
+void unknown_start(int *p, int k)
 {
-  int n = *p;
+  int n = p[k];
   for(int i = 0; i < n; i++)
     ;
 }
@@ -251,8 +254,8 @@ TEST_CASE(
 
   SECTION("A bound over values at loop entry")
   {
-    // n is read through a pointer, so the loop has no bound over the
-    // function's inputs, but one per entry of the loop
+    // n is read through a pointer at a variable offset, so the loop has no
+    // bound over the function's inputs, but one per entry of the loop
     const function_boundst &r = analysis.analyse("unknown_start");
     REQUIRE(r.loops.size() == 1);
     const loop_boundt &loop = r.loops.front();
@@ -332,6 +335,132 @@ TEST_CASE(
   REQUIRE(numeric_cast<mp_integer>(simplify_expr(value, ns)) == mp_integer{5});
   // no expression for an unknown bound
   REQUIRE_FALSE(bound_to_expr(bound_exprt::infinity(), {}).has_value());
+}
+
+static const char *memory_examples = R"(
+struct buffer
+{
+  int n;
+  int *data;
+};
+
+unsigned long length(const char *s)
+{
+  const char *p = s;
+  while(*p != 0)
+    p++;
+  return p - s;
+}
+
+int sum(struct buffer *b)
+{
+  int total = 0;
+  for(int i = 0; i < b->n; i++)
+    total += b->data[i];
+  return total;
+}
+
+void clear(int *a, int *end)
+{
+  for(int *p = a; p < end; p++)
+    *p = 0;
+}
+
+void zero(int *count, int *dst)
+{
+  for(int i = 0; i < *count; i++)
+    dst[i] = 0;
+}
+
+int main()
+{
+  return 0;
+}
+)";
+
+/// Whether \p loop lists an assumption of category \p category.
+static bool has_assumption(const loop_boundt &loop, const std::string &category)
+{
+  return std::any_of(
+    loop.assumptions.begin(),
+    loop.assumptions.end(),
+    [&category](const bound_assumptiont &a)
+    {
+      return a.kind == bound_assumptiont::kindt::MEMORY &&
+             a.category == category;
+    });
+}
+
+TEST_CASE(
+  "Loop bounds with the memory abstraction",
+  "[core][bound-analysis][loop-bounds]")
+{
+  const goto_modelt goto_model = get_goto_model_from_c(memory_examples);
+  null_message_handlert message_handler;
+
+  SECTION("Sound mode")
+  {
+    loop_bound_analysist analysis{goto_model, {}, message_handler};
+
+    // a scan to the terminating zero is bounded by the distance of the
+    // pointer from its terminator; that bound has no C expression
+    const function_boundst &l = analysis.analyse("length");
+    REQUIRE(l.loops.size() == 1);
+    const loop_boundt &scan = l.loops.front();
+    REQUIRE(scan.bound.to_string() == "max(-s + term(s), 0)");
+    REQUIRE(has_assumption(scan, "valid pointer"));
+    REQUIRE_FALSE(has_assumption(scan, "no alias"));
+    REQUIRE_FALSE(has_assumption(scan, "strict aliasing"));
+    REQUIRE_FALSE(bound_to_expr(scan.bound, l.symbols).has_value());
+
+    // a counter bounded by a field read through a parameter; its expression
+    // is the field
+    const function_boundst &s = analysis.analyse("sum");
+    REQUIRE(s.loops.size() == 1);
+    const loop_boundt &field = s.loops.front();
+    REQUIRE(field.bound.to_string() == "max(b->n, 0)");
+    REQUIRE(has_assumption(field, "valid pointer"));
+    const auto expr = bound_to_expr(field.bound, s.symbols);
+    REQUIRE(expr.has_value());
+    bool mentions_field = false;
+    expr->visit_pre(
+      [&mentions_field](const exprt &e)
+      {
+        if(e.id() == ID_member && to_member_expr(e).get_component_name() == "n")
+          mentions_field = true;
+      });
+    REQUIRE(mentions_field);
+
+    // pointers are addresses: (end - a) / sizeof(int) iterations
+    const function_boundst &c = analysis.analyse("clear");
+    REQUIRE(c.loops.size() == 1);
+    REQUIRE(
+      c.loops.front().bound.to_string() == "floor((max(-a + end, 0) + 3) / 4)");
+    REQUIRE(has_assumption(c.loops.front(), "valid pointer"));
+
+    // the write through dst may modify *count
+    const function_boundst &z = analysis.analyse("zero");
+    REQUIRE(z.loops.size() == 1);
+    const loop_boundt &unbounded = z.loops.front();
+    REQUIRE_FALSE(unbounded.is_bounded());
+    REQUIRE(unbounded.control_losses.size() == 1);
+    REQUIRE(
+      unbounded.control_losses.front().kind ==
+      its_reasont::kindt::MEMORY_WRITE);
+    REQUIRE_FALSE(has_assumption(unbounded, "no alias"));
+  }
+
+  SECTION("Optimistic no-alias assumption")
+  {
+    loop_bound_optionst options;
+    options.its.assume_no_alias = true;
+    loop_bound_analysist analysis{goto_model, options, message_handler};
+    const function_boundst &z = analysis.analyse("zero");
+    REQUIRE(z.loops.size() == 1);
+    REQUIRE(z.loops.front().bound.to_string() == "max(*count, 0)");
+    REQUIRE(has_assumption(z.loops.front(), "no alias"));
+    REQUIRE(z.loops.front().control_losses.empty());
+  }
 }
 
 TEST_CASE("Loop bounds as text and JSON", "[core][bound-analysis][loop-bounds]")

@@ -977,6 +977,33 @@ Assume that the program obeys the effective-type rule of C11 6.5p7: a write
 of a scalar type other than a character type does not modify an object of
 an incompatible scalar type. Each use of this optimistic assumption is
 recorded on the transition.
+.TP
+\fB\-\-show\-loop\-bounds\fR
+Show symbolic bounds on the number of iterations of each loop of each function,
+or of the function given by \fB\-\-its\-function\fR, over the values of the
+function's inputs at entry and, optionally, over the values at loop entry, by
+difference-constraint bound analysis of the integer transition system (see
+\fB\-\-show\-its\fR; the \fB\-\-its\-\fR options above apply). Each bound
+lists the assumptions it relies on: the no-overflow side conditions and the
+pointer-validity assumptions of the transitions that can reach the loop, and
+the optimistic assumptions of \fB\-\-its\-assume\-no\-alias\fR and
+\fB\-\-its\-assume\-strict\-aliasing\fR where they were used. Use
+\fB\-\-json\-ui\fR for JSON output.
+.TP
+\fB\-\-loop\-bounds\-complete\-runs\fR
+Bound only runs that return from the function.
+.TP
+\fB\-\-loop\-bounds\-no\-per\-entry\fR
+Do not compute bounds per entry of each loop.
+.TP
+\fB\-\-loop\-bounds\-show\-dcp\fR
+Also show the difference constraint program and its local bounds.
+.TP
+\fB\-\-loop\-bounds\-no\-contextualize\fR
+Do not split loop headers by their incoming transitions.
+.TP
+\fB\-\-loop\-bounds\-time\-budget\fR \fIs\fR
+Skip the optional parts of the analysis of a function after \fIs\fR seconds.
 .SS "Memory model instrumentations:"
 .\" more information at http://www.cprover.org/wmm/esop13/manual.shtml
 .TP

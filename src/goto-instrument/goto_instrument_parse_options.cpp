@@ -1107,6 +1107,10 @@ int goto_instrument_parse_optionst::show_loop_bounds()
     options.its.max_paths = std::max<std::size_t>(
       1, unsafe_string2size_t(cmdline.get_value("its-max-paths")));
   options.its.slice = !cmdline.isset("its-no-slice");
+  options.its.track_memory = !cmdline.isset("its-no-memory");
+  options.its.assume_no_alias = cmdline.isset("its-assume-no-alias");
+  options.its.assume_strict_aliasing =
+    cmdline.isset("its-assume-strict-aliasing");
   if(cmdline.isset("its-inline-limit"))
     options.inline_limit =
       unsafe_string2size_t(cmdline.get_value("its-inline-limit"));

@@ -237,13 +237,14 @@ TEST_CASE(
   "Abstraction: clean-up for well-definedness",
   "[core][bound-analysis][its-to-dcp]")
 {
-  // n is read through a pointer, so [n - i] gets no constraint on entry
-  // and its constraints in the loop are removed ([T] p. 32)
+  // n is read through a pointer at a variable offset, so [n - i] gets no
+  // constraint on entry and its constraints in the loop are removed ([T]
+  // p. 32)
   const abstractiont a{
     std::string{declarations} + R"(
-void f(int *p)
+void f(int *p, int k)
 {
-  int n = *p;
+  int n = p[k];
   for(int i = 0; i < n; i++) ;
 })",
     "f"};

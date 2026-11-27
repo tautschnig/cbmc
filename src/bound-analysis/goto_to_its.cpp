@@ -728,6 +728,7 @@ void goto_to_its_convertert::collect_variables()
     info.name = unique_name(
       id2string(symbol.base_name.empty() ? symbol.name : symbol.base_name));
     info.origin = identifier;
+    info.expression = symbol.symbol_expr();
     info.range = type_range(symbol.type);
     const its_vart v = its.add_variable(info);
     tracked.emplace(identifier, v);
@@ -1199,6 +1200,7 @@ void goto_to_its_convertert::collect_locations()
       root = p->through_pointer ? its_pointer_base(p->root, ns).first : p->root;
     }
     info.origin = to_symbol_expr(root).get_identifier();
+    info.expression = lvalue;
     info.range = type_range(lvalue.type());
     const its_vart v = its.add_variable(info);
     tracked_locations.emplace(lvalue, v);
@@ -1619,6 +1621,7 @@ its_vart goto_to_its_convertert::address_ghost(const exprt &object)
   }
   else
     info.name = unique_name("&literal");
+  info.expression = address_of_exprt{object};
   // objects have non-null addresses
   info.range =
     its_intervalt{mp_integer{1}, type_range(pointer_type(empty_typet{})).upper};

@@ -12,12 +12,13 @@ Author: Michael Tautschnig
 #include "loop_bounds.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/exception_utils.h>
 #include <util/json.h>
 #include <util/json_irep.h>
 #include <util/mathematical_types.h>
 #include <util/message.h>
-#include <util/namespace.h>
+#include <util/pointer_expr.h>
 #include <util/std_expr.h>
 
 #include "bound_algorithm.h"
@@ -37,7 +38,11 @@ bool bound_assumptiont::operator<(const bound_assumptiont &other) const
     return kind < other.kind;
   if(description != other.description)
     return description < other.description;
-  return category < other.category;
+  if(category != other.category)
+    return category < other.category;
+  // one assumption per source location: several instructions of one
+  // expression may record the same assumption
+  return source_location.as_string() < other.source_location.as_string();
 }
 
 namespace
@@ -330,11 +335,28 @@ std::set<its_locationt> reaching(const itst &its, its_locationt header)
   return result;
 }
 
-/// \return \p p as an expression of type integer over the program symbols
-exprt polynomial_to_expr(
-  const its_polynomialt &p,
-  const itst &its,
-  const namespacet &ns)
+/// \return the value of the ITS variable \p v as an expression of type
+///   integer over the program symbols (pointers as their address, see
+///   goto_to_its), or nil if no C expression denotes it
+exprt variable_to_expr(its_vart v, const itst &its)
+{
+  const integer_typet integer;
+  const exprt &e = its.variable(v).expression;
+  if(e.is_nil())
+    return nil_exprt{};
+  if(e.type().id() == ID_pointer)
+  {
+    // the address in the flat address space of the ITS
+    const std::size_t width = to_pointer_type(e.type()).get_width();
+    return typecast_exprt{typecast_exprt{e, unsignedbv_typet{width}}, integer};
+  }
+  return typecast_exprt::conditional_cast(e, integer);
+}
+
+/// \return \p p as an expression of type integer over the program symbols,
+///   or nil if a variable of \p p has no C expression (such as a terminator
+///   variable `term(p)`)
+exprt polynomial_to_expr(const its_polynomialt &p, const itst &its)
 {
   const integer_typet integer;
   std::optional<exprt> sum;
@@ -343,13 +365,9 @@ exprt polynomial_to_expr(
     exprt product = from_integer(term.second, integer);
     for(const auto &factor : term.first)
     {
-      const its_variable_infot &info = its.variable(factor.first);
-      const symbolt *symbol = nullptr;
-      exprt v;
-      if(!ns.lookup(info.origin, symbol))
-        v = typecast_exprt::conditional_cast(symbol->symbol_expr(), integer);
-      else
-        v = symbol_exprt{info.name, integer};
+      const exprt v = variable_to_expr(factor.first, its);
+      if(v.is_nil())
+        return nil_exprt{};
       for(std::size_t i = 0; i < factor.second; ++i)
         product = mult_exprt{product, v};
     }
@@ -359,8 +377,7 @@ exprt polynomial_to_expr(
 }
 
 /// The symbolic constants of the DCP of \p analysis.
-bound_symbolst
-symbols_of(const its_analysist &analysis, const itst &its, const namespacet &ns)
+bound_symbolst symbols_of(const its_analysist &analysis, const itst &its)
 {
   bound_symbolst result;
   for(const auto &entry : analysis.abstraction.norm_of_atom)
@@ -378,7 +395,7 @@ symbols_of(const its_analysist &analysis, const itst &its, const namespacet &ns)
                  ? its.variable_name(*info.entry_value_of)
                  : its.variable_name(v);
       });
-    symbol.value = polynomial_to_expr(norm.polynomial, its, ns);
+    symbol.value = polynomial_to_expr(norm.polynomial, its);
     result.emplace(symbol.name, std::move(symbol));
   }
   return result;
@@ -572,7 +589,6 @@ combined_analysist analyse_variants(
   const itst &its,
   const std::vector<std::vector<its_transitiont>> &wanted,
   const loop_bound_optionst &options,
-  const namespacet &ns,
   const std::optional<clockt::time_point> &deadline,
   message_handlert &message_handler)
 {
@@ -602,7 +618,7 @@ combined_analysist analyse_variants(
 
   for(const auto &v : variants)
   {
-    const bound_symbolst symbols = symbols_of(v, its, ns);
+    const bound_symbolst symbols = symbols_of(v, its);
     result.symbols.insert(symbols.begin(), symbols.end());
     if(!v.debug.empty())
     {
@@ -714,13 +730,16 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
         header_by_location_number.emplace(it->location_number, index);
     }
   }
-  const namespacet ns{model->symbol_table};
 
   std::optional<itst> its;
   auto phase = clockt::now();
   try
   {
-    its = goto_to_its(*model, function, options.its, message_handler);
+    // the write summaries of all functions, computed once; inlining does
+    // not change what a function writes
+    if(!context)
+      context = std::make_unique<its_translation_contextt>(goto_model);
+    its = goto_to_its(*model, function, options.its, *context, message_handler);
   }
   catch(const analysis_exceptiont &e)
   {
@@ -756,7 +775,7 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
   const combined_analysist analysis =
     headers.empty()
       ? combined_analysist{}
-      : analyse_variants(*its, wanted, options, ns, deadline, message_handler);
+      : analyse_variants(*its, wanted, options, deadline, message_handler);
   result.statistics.abstraction_seconds = analysis.abstraction_seconds;
   result.statistics.bound_seconds = analysis.bound_seconds;
   result.statistics.norms = analysis.norms;
@@ -818,7 +837,19 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
         a.goto_location_number = side.goto_location_number;
         assumptions.insert(a);
       }
+      for(const auto &memory : transition.assumptions)
+      {
+        bound_assumptiont a;
+        a.kind = bound_assumptiont::kindt::MEMORY;
+        a.category = to_string(memory.kind);
+        a.description = memory.description;
+        a.source_location = memory.source_location;
+        a.goto_location_number = memory.goto_location_number;
+        assumptions.insert(a);
+      }
     }
+    for(const auto &reason : its->loop_control_losses(h))
+      loop.control_losses.push_back(reason);
     if(options.complete_runs_only)
     {
       bound_assumptiont a;
@@ -843,7 +874,6 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
         sub,
         {back_edges(sub, new_header), iteration_starts(sub, new_header)},
         options,
-        ns,
         deadline,
         message_handler);
       loop.per_entry_bound =
@@ -914,7 +944,7 @@ factor_to_expr(const bound_factort &factor, const bound_symbolst &symbols)
   case bound_factort::kindt::SYMBOL:
   {
     const auto it = symbols.find(factor.name());
-    if(it == symbols.end())
+    if(it == symbols.end() || it->second.value.is_nil())
       return {};
     return max_expr(it->second.value, from_integer(0, integer));
   }
@@ -1047,6 +1077,15 @@ void output_function_bounds(std::ostream &out, const function_boundst &result)
         out << ' ' << l.first << " (" << l.second << ")";
       out << '\n';
     }
+    if(!loop.is_bounded() && !loop.control_losses.empty())
+    {
+      out << "    control losses:\n";
+      for(const auto &reason : loop.control_losses)
+      {
+        out << "      " << to_string(reason.kind) << ": " << reason.description
+            << at(reason.source_location) << '\n';
+      }
+    }
   }
   out << "  cost (back edges): " << result.cost << " ["
       << complexity_class(result.cost) << "]\n";
@@ -1132,6 +1171,16 @@ json_objectt to_json(const function_boundst &result)
       l["perEntry"] = std::move(per_entry);
     }
     l["exact"] = jsont::json_boolean(loop.exact);
+    json_arrayt &control_losses = l["controlLosses"].make_array();
+    for(const auto &reason : loop.control_losses)
+    {
+      json_objectt loss;
+      loss["kind"] = json_stringt{to_string(reason.kind)};
+      loss["description"] = json_stringt{reason.description};
+      if(reason.source_location.is_not_nil())
+        loss["sourceLocation"] = json(reason.source_location);
+      control_losses.push_back(std::move(loss));
+    }
     json_objectt &losses = l["precisionLosses"].make_object();
     for(const auto &loss : loop.losses)
       losses[loss.first] = json_numbert{std::to_string(loss.second)};

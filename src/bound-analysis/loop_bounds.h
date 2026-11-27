@@ -46,11 +46,22 @@ Author: Michael Tautschnig
 ///
 /// Assumptions: the ITS is a sound abstraction of the bit-vector program
 /// only on runs on which its side conditions hold (no arithmetic overflow,
-/// no lossy conversion). Each bound lists the side conditions of the
-/// transitions that can reach the loop; CBMC's --signed-overflow-check,
-/// --unsigned-overflow-check and --conversion-check can discharge them. No
-/// optimistic assumption in the sense of [T] Sect. 5.1.1 is made: values
-/// that the ITS cannot represent (memory, calls) are non-deterministic.
+/// no lossy conversion) and on which its memory assumptions hold (pointer
+/// validity: every pointer that is dereferenced points into a live object
+/// and the access is within its bounds, and pointers that are compared or
+/// subtracted point into the same object; see its_assumptiont). Each bound
+/// lists the side conditions and memory assumptions of the transitions
+/// that can reach the loop; CBMC's --signed-overflow-check,
+/// --unsigned-overflow-check, --conversion-check, --pointer-check and
+/// --pointer-primitive-check can discharge them. The premises that the
+/// translation does not record per transition also apply: pointer
+/// arithmetic stays within its object, and functions without a body have
+/// the memory effects that its_library.h describes. No optimistic
+/// assumption in the sense of [T] Sect. 5.1.1 is made unless requested by
+/// goto_to_its_optionst::assume_no_alias (loopus's "pointers do not
+/// alias") or goto_to_its_optionst::assume_strict_aliasing; each use is
+/// then listed with the bound. Values that the ITS cannot represent
+/// (memory that is not tracked, results of calls) are non-deterministic.
 ///
 /// Per-entry bounds: optionally, each loop is also analysed on its own,
 /// from an arbitrary state at its header. The resulting bound is the number
@@ -128,7 +139,11 @@ struct bound_symbolt
   std::string norm;
   /// The norm e as an expression of type integer over the program symbols,
   /// each of which denotes its value at function entry (or, for per-entry
-  /// bounds, at loop entry)
+  /// bounds, at loop entry); memory locations are their lvalues (such as
+  /// `p->f`), and pointers and addresses are converted to their address.
+  /// Nil if the norm mentions a variable that no C expression denotes,
+  /// such as a terminator variable `term(p)` (the address of the first
+  /// zero element at or after p, see goto_to_its)
   exprt value;
 };
 
@@ -142,12 +157,17 @@ struct bound_assumptiont
   {
     /// A side condition of the ITS (no overflow, no lossy conversion)
     SIDE_CONDITION,
+    /// A memory assumption of the ITS (its_assumptiont): pointer validity,
+    /// and the optimistic strict-aliasing and no-alias assumptions if the
+    /// translation was asked to make them
+    MEMORY,
     /// The bound holds only for runs that return from the function
     COMPLETE_RUNS
   };
 
   kindt kind = kindt::SIDE_CONDITION;
-  /// The kind of side condition, e.g. "signed overflow"
+  /// The kind of side condition or memory assumption, e.g. "signed
+  /// overflow" or "valid pointer"
   std::string category;
   /// The condition over the pre-state of the transition and the operation,
   /// e.g. `i <= 2147483646 (signed overflow in i + 1 (signed 32 bit) at
@@ -193,6 +213,9 @@ struct loop_boundt
   /// Kinds of precision loss in the transitions of the loop and those that
   /// reach it, with counts
   std::map<std::string, std::size_t> losses;
+  /// The precision losses in what the loop's own control depends on
+  /// (itst::loop_control_losses); empty if the loop is control exact
+  std::vector<its_reasont> control_losses;
 
   bool is_bounded() const
   {
@@ -284,6 +307,9 @@ private:
   message_handlert &message_handler;
   /// private copy of the model, for inlining
   std::unique_ptr<goto_modelt> working_copy;
+  /// the write summaries of all functions of the model, computed on first
+  /// use
+  std::unique_ptr<its_translation_contextt> context;
   std::map<irep_idt, function_boundst> cache;
 };
 
@@ -292,7 +318,8 @@ private:
 /// norms e.
 /// \param bound: a bound expression
 /// \param symbols: the symbolic constants that may occur in \p bound
-/// \return the expression, or an empty optional for infinity
+/// \return the expression, or an empty optional for infinity and for
+///   bounds over a symbol without an expression (see bound_symbolt::value)
 std::optional<exprt>
 bound_to_expr(const bound_exprt &bound, const bound_symbolst &symbols);
 

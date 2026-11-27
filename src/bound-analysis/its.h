@@ -41,6 +41,7 @@ Author: Michael Tautschnig
 #include <util/irep.h>
 #include <util/mp_arith.h>
 #include <util/source_location.h>
+#include <util/std_expr.h>
 
 #include <functional>
 #include <iosfwd>
@@ -465,8 +466,18 @@ struct its_variable_infot
   kindt kind = kindt::PROGRAM;
   /// Unique name within the ITS
   irep_idt name;
-  /// The identifier of the GOTO symbol (PROGRAM, ENTRY_VALUE)
+  /// The identifier of the GOTO symbol the variable stems from (PROGRAM,
+  /// ENTRY_VALUE): the variable itself, the root of the access path of a
+  /// memory location, the pointer of a terminator variable, or the object
+  /// whose address an address variable holds
   irep_idt origin;
+  /// For PROGRAM and ENTRY_VALUE variables: the C expression over the
+  /// symbols of the GOTO program whose value the variable holds (an
+  /// ENTRY_VALUE: at the point where it is copied), namely the symbol
+  /// itself, the lvalue of a memory location (such as `p->f` or `a[2]`),
+  /// or the address `&x` of an object. Nil if there is no such expression,
+  /// as for terminator variables and the errno object.
+  exprt expression = nil_exprt{};
   /// The range of the variable in every state of the source program (the
   /// range of its C type); used to discharge side conditions
   its_intervalt range;
