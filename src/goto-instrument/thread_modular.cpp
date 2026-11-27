@@ -153,8 +153,16 @@ private:
   std::set<irep_idt> thread_functions;
   /// The global variables that threads write, and those they read.
   std::set<irep_idt> thread_writes, thread_reads;
-  /// The global variables that the other functions (main) write.
+  /// The global variables that the other functions (main) write while
+  /// threads may run (see before_threads).
   std::set<irep_idt> other_writes;
+  /// The instructions (by location number) of the functions that no
+  /// thread runs that run only before the program starts its first
+  /// thread: main's writes there are no other thread's writes, as the
+  /// threads see the values that their creator saw when it started them
+  /// (find_thread_accesses), and need no atomic sections.
+  std::set<unsigned> before_threads;
+  void find_before_threads();
   /// Whether threads write through pointers (which is not checked).
   bool writes_through_pointers = false;
   /// The start routines of the threads.
@@ -1466,6 +1474,122 @@ void thread_modulart::find_thread_functions()
   }
 }
 
+void thread_modulart::find_before_threads()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  if(functions.count("main") == 0 || starts.count("main") != 0)
+    return;
+  // the functions that may start a thread (that call pthread_create, call
+  // a function through a pointer, or call such a function)
+  std::set<irep_idt> may_start;
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(const auto &f : functions)
+    {
+      if(may_start.count(f.first) != 0)
+        continue;
+      for(const auto &instruction : f.second.body.instructions)
+      {
+        if(instruction.is_start_thread())
+        {
+          may_start.insert(f.first);
+          changed = true;
+          break;
+        }
+        if(!instruction.is_function_call())
+          continue;
+        const irep_idt callee = called_function(instruction);
+        if(
+          callee.empty() || callee == "pthread_create" ||
+          may_start.count(callee) != 0)
+        {
+          may_start.insert(f.first);
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  // whether a thread may have started at the entry of each function that
+  // main reaches (but those that threads run)
+  std::map<irep_idt, bool> started_at_entry{{"main", false}};
+  std::vector<irep_idt> work{"main"};
+  std::map<unsigned, bool> started_at;
+  while(!work.empty())
+  {
+    const irep_idt id = work.back();
+    work.pop_back();
+    const auto f = functions.find(id);
+    if(f == functions.end() || !f->second.body_available())
+      continue;
+    const goto_programt &body = f->second.body;
+    const bool entry = started_at_entry.at(id);
+    // (forward: started once a thread may have started on some path)
+    std::map<unsigned, bool> in;
+    std::vector<goto_programt::const_targett> todo{body.instructions.begin()};
+    in[body.instructions.begin()->location_number] = entry;
+    while(!todo.empty())
+    {
+      const auto it = todo.back();
+      todo.pop_back();
+      bool started = in.at(it->location_number);
+      if(it->is_function_call())
+      {
+        const irep_idt callee = called_function(*it);
+        if(
+          !callee.empty() && is_program_function(callee) &&
+          thread_functions.count(callee) == 0)
+        {
+          auto e = started_at_entry.emplace(callee, started);
+          if(e.second || (started && !e.first->second))
+          {
+            e.first->second = e.first->second || started;
+            work.push_back(callee);
+          }
+        }
+        if(
+          callee.empty() || callee == "pthread_create" ||
+          may_start.count(callee) != 0)
+        {
+          started = true;
+        }
+      }
+      else if(it->is_start_thread())
+        started = true;
+      for(const auto &next : body.get_successors(it))
+      {
+        auto n = in.emplace(next->location_number, started);
+        if(n.second)
+          todo.push_back(next);
+        else if(started && !n.first->second)
+        {
+          n.first->second = true;
+          todo.push_back(next);
+        }
+      }
+    }
+    for(const auto &entry_in : in)
+      started_at[entry_in.first] = entry_in.second;
+  }
+  // (a function whose entry state changed since its instructions were
+  // recorded was analysed again, last with its final entry state)
+  for(const auto &entry_of : started_at_entry)
+  {
+    if(thread_functions.count(entry_of.first) != 0)
+      continue;
+    const auto f = functions.find(entry_of.first);
+    if(f == functions.end())
+      continue;
+    for(const auto &instruction : f->second.body.instructions)
+    {
+      const auto at = started_at.find(instruction.location_number);
+      if(at != started_at.end() && !at->second)
+        before_threads.insert(instruction.location_number);
+    }
+  }
+}
+
 void thread_modulart::find_thread_accesses()
 {
   for(const auto &f : goto_model.goto_functions.function_map)
@@ -1487,8 +1611,12 @@ void thread_modulart::find_thread_accesses()
           instruction.assign_lhs().type() == ns.lookup(access.variable).type;
         if(access.write && access.via_pointer && !whole_through_pointer)
           written_through_pointers.insert(access.variable);
-        if(access.write && !in_thread)
+        if(
+          access.write && !in_thread &&
+          before_threads.count(instruction.location_number) == 0)
+        {
           other_writes.insert(access.variable);
+        }
       }
     }
   }
@@ -5238,8 +5366,12 @@ void thread_modulart::add_implicit_atomic_sections()
       {
         continue;
       }
-      if(it->is_goto() && it->condition().is_constant())
+      if(
+        (it->is_goto() && it->condition().is_constant()) ||
+        before_threads.count(it->location_number) != 0)
+      {
         continue;
+      }
       bool through_pointer = false;
       const auto found = accesses(*it, through_pointer);
       if(through_pointer || found.size() != 1)
@@ -7747,6 +7879,7 @@ void thread_modulart::operator()(bool modular, bool infer)
     }
     compute_points_to();
     find_owned_locks();
+    find_before_threads();
     find_thread_accesses();
     if(infer)
     {

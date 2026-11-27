@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --pointer-check
+^EXIT=10$
+^SIGNAL=0$
+^--thread-modular-infer: the atomic sections protect v$
+^\[main\.assertion\.1\] line 26 assertion a == 'X': FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+main writes v while its thread may run (after pthread_create): the thread may
+see either value, so the atomic sections protect v and the thread may write b
+rather than a. (The writes before the first pthread_create are main's alone,
+see thread-modular-before-threads1.)

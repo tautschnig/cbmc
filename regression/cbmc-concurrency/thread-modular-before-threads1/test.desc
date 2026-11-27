@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --pointer-check
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: m protects x$
+^\[inc\.thread-modular\.\d+\] line 12 write of x: .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^--thread-modular-infer: m protects p$
+^warning: ignoring
+--
+main writes p before it starts the threads, which see the value that main
+gave it: no other thread changes p while threads run, so the acquisitions of
+m do not give p an arbitrary value (which failed the dereferences of p).
