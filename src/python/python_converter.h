@@ -3879,6 +3879,26 @@ private:
   /// than, equal to or greater than b.
   exprt string_compare_to(const exprt &a, const exprt &b);
 
+  /// PLR 6.10.1, value comparisons: `a op b` (op one of Lt, LtE, Gt, GtE)
+  /// for numbers (int, bool and float, exactly also across int and float),
+  /// str (lexicographic by code point), tuples (lexicographic: the first
+  /// elements that differ decide with op, else the lengths do), and
+  /// python_values of those kinds (a number and a str raise TypeError).
+  /// The one place where an ordering of two Python values is built: sorts,
+  /// min()/max() and the comparison operators use it. nullopt: a pair the
+  /// model does not order.
+  std::optional<exprt> python_order_compare(
+    const std::string &op,
+    const exprt &a,
+    const exprt &b,
+    const source_locationt &loc,
+    unsigned depth = 0);
+  /// a == b for the kinds python_order_compare orders (the element equality
+  /// of sequence comparisons). Two NaNs may be equal (CPython compares
+  /// sequence elements by identity first, which the model does not track).
+  std::optional<exprt>
+  python_order_equal(const exprt &a, const exprt &b, unsigned depth = 0);
+
   /// PLR §3.1: rebuild a list-struct expression so its element type
   /// is `python_value`. Each existing data element is `wrap_value`'d
   /// individually. Used when promoting an escaped mutable's storage

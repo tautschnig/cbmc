@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1 ordering of tuples (lexicographic, also of different lengths and
+with str elements: sorted, min, max), an int with a float compared exactly
+(2**53 + 1 > 2.0**53, also inside tuples), NaN, and a mixed int/float list.
+(1, "a") < (1, "b") and its negation both failed before.

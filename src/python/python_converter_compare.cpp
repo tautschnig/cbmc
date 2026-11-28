@@ -1188,6 +1188,10 @@ exprt python_convertert::convert_compare(const jsont &expr)
       return not_exprt{std::move(all)};
     }
 
+    // The operands before the promotion below (for the exact int/float
+    // comparison after it).
+    const exprt left_unpromoted = current_left;
+    const exprt right_unpromoted = right;
     // Type promotion for comparisons (skip for In/NotIn/Is/IsNot,
     // and for cross-type list ordering — handled in dedicated
     // list-lex-compare branch below).
@@ -1563,6 +1567,50 @@ exprt python_convertert::convert_compare(const jsont &expr)
     }
 
     exprt cmp;
+    // An int (or bool) and a float, compared exactly (PLR 6.10.1: the
+    // values, not a rounding of the int to a float; 2**53 + 1 > 2.0**53).
+    {
+      const auto is_int = [](const typet &t)
+      {
+        return t.id() == ID_signedbv || t.id() == ID_unsignedbv ||
+               t.id() == ID_bool;
+      };
+      const exprt &lu = left_unpromoted;
+      const exprt &ru = right_unpromoted;
+      const bool int_float =
+        (is_int(lu.type()) && ru.type().id() == ID_floatbv) ||
+        (lu.type().id() == ID_floatbv && is_int(ru.type()));
+      // Tuples (lexicographic, PLR 6.10.1), also of different lengths and
+      // element types, which the promotion above casts to each other.
+      if(
+        is_python_tuple_type(lu.type()) && is_python_tuple_type(ru.type()) &&
+        (op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE"))
+        if(auto r = python_order_compare(op, lu, ru, get_location(expr)))
+        {
+          cmp = *r;
+          goto done_cmp;
+        }
+      if(int_float)
+      {
+        if(op == "Eq" || op == "NotEq")
+        {
+          if(auto e = python_order_equal(lu, ru))
+          {
+            // Not the NaN identity case: an int is never a NaN.
+            cmp = op == "Eq" ? *e : exprt{not_exprt{*e}};
+            goto done_cmp;
+          }
+        }
+        else if(op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE")
+        {
+          if(auto r = python_order_compare(op, lu, ru, get_location(expr)))
+          {
+            cmp = *r;
+            goto done_cmp;
+          }
+        }
+      }
+    }
 
     // PLR §3.2 / §6.10.1: set ordering is the SUBSET partial order (not a total
     // order): `A <= B` iff A is a subset of B, `A < B` iff a PROPER subset (and
@@ -1722,6 +1770,9 @@ exprt python_convertert::convert_compare(const jsont &expr)
           const exprt res = string_compare_to(a, b);
           return binary_relation_exprt{res, ID_lt, from_integer(0, res.type())};
         }
+        if(is_python_tuple_type(a.type()) && is_python_tuple_type(b.type()))
+          if(auto r = python_order_compare("Lt", a, b, get_location(expr)))
+            return *r;
         // Heterogeneous tagged-union elements: promote each to
         // float and compare. (Bool & int both unwrap as float
         // via 1.0/0.0; PLR §3.2 numeric subtyping.)
@@ -4471,4 +4522,245 @@ exprt python_convertert::string_compare_to(const exprt &a, const exprt &b)
   const symbol_exprt res = symbol_table.lookup_ref(rid).symbol_expr();
   pending_checks.push_back(code_frontend_assignt{res, app});
   return res;
+}
+
+namespace
+{
+bool is_int_like_type(const typet &t)
+{
+  return t.id() == ID_signedbv || t.id() == ID_unsignedbv ||
+         t.id() == ID_bool || t.id() == ID_integer;
+}
+
+irep_idt relation_of(const std::string &op)
+{
+  return op == "Lt" ? ID_lt : op == "LtE" ? ID_le : op == "Gt" ? ID_gt : ID_ge;
+}
+
+/// An int-like value as a wide int (128 bits, or the integers).
+exprt widen_int(const exprt &e, const typet &wide)
+{
+  if(e.type().id() == ID_bool)
+    return if_exprt{e, from_integer(1, wide), from_integer(0, wide)};
+  return typecast_exprt::conditional_cast(e, wide);
+}
+} // namespace
+
+std::optional<exprt> python_convertert::python_order_compare(
+  const std::string &op,
+  const exprt &a,
+  const exprt &b,
+  const source_locationt &loc,
+  unsigned depth)
+{
+  if(depth > 4)
+    return std::nullopt;
+  const irep_idt rel = relation_of(op);
+  const typet &ta = a.type();
+  const typet &tb = b.type();
+  // Numbers.
+  if(
+    (is_int_like_type(ta) || ta.id() == ID_floatbv) &&
+    (is_int_like_type(tb) || tb.id() == ID_floatbv))
+  {
+    if(is_int_like_type(ta) && is_int_like_type(tb))
+    {
+      const typet wide = ta.id() == ID_integer || tb.id() == ID_integer
+                           ? typet{integer_typet{}}
+                           : typet{signedbv_typet{128}};
+      return binary_relation_exprt{widen_int(a, wide), rel, widen_int(b, wide)};
+    }
+    if(ta.id() == ID_floatbv && tb.id() == ID_floatbv)
+    {
+      if(ta == tb)
+        return binary_relation_exprt{a, rel, b};
+      return binary_relation_exprt{
+        typecast_exprt::conditional_cast(a, double_type()),
+        rel,
+        typecast_exprt::conditional_cast(b, double_type())};
+    }
+    // An int and a float, compared exactly (CPython compares the values,
+    // not a rounding of the int): the int's nearest double decides unless
+    // it equals the float, which is then an integer, compared as one.
+    // (Rounding is monotonic, so a strict result on the doubles holds for
+    // the values.)
+    const bool int_left = is_int_like_type(ta);
+    const exprt &i = int_left ? a : b;
+    const exprt &f = int_left ? b : a;
+    const exprt fd = typecast_exprt::conditional_cast(f, double_type());
+    if(i.type().id() == ID_integer)
+    {
+      // Unbounded ints: through the double (exact up to 2^53).
+      const exprt id = typecast_exprt{i, double_type()};
+      return int_left ? exprt{binary_relation_exprt{id, rel, fd}}
+                      : exprt{binary_relation_exprt{fd, rel, id}};
+    }
+    const signedbv_typet w{128};
+    const exprt iw = widen_int(i, w);
+    const exprt id = typecast_exprt{iw, double_type()};
+    const exprt fw = typecast_exprt{fd, w};
+    const exprt l_d = int_left ? id : fd, r_d = int_left ? fd : id;
+    const exprt l_w = int_left ? iw : fw, r_w = int_left ? fw : iw;
+    return if_exprt{
+      ieee_float_equal_exprt{id, fd},
+      binary_relation_exprt{l_w, rel, r_w},
+      binary_relation_exprt{l_d, rel, r_d}};
+  }
+  // str.
+  if(is_python_string_type(ta) && is_python_string_type(tb))
+  {
+    const exprt c = string_compare_to(a, b);
+    return binary_relation_exprt{c, rel, from_integer(0, c.type())};
+  }
+  // Tuples.
+  if(is_python_tuple_type(ta) && is_python_tuple_type(tb))
+  {
+    const auto &ca = to_struct_type(ta).components();
+    const auto &cb = to_struct_type(tb).components();
+    const std::size_t n = std::min(ca.size(), cb.size());
+    // All shared elements equal: the lengths decide.
+    exprt result = binary_relation_exprt{
+      from_integer(ca.size(), signedbv_typet{64}),
+      rel,
+      from_integer(cb.size(), signedbv_typet{64})};
+    for(std::size_t k = n; k-- > 0;)
+    {
+      const exprt ea = member_exprt{a, ca[k].get_name(), ca[k].type()};
+      const exprt eb = member_exprt{b, cb[k].get_name(), cb[k].type()};
+      const auto eq = python_order_equal(ea, eb, depth + 1);
+      const auto r = python_order_compare(op, ea, eb, loc, depth + 1);
+      if(!eq.has_value() || !r.has_value())
+        return std::nullopt;
+      result = if_exprt{*eq, result, *r};
+    }
+    return simplify_expr(result, namespacet{symbol_table});
+  }
+  // Runtime-typed values.
+  if(is_python_value_type(ta) && is_python_value_type(tb))
+  {
+    auto is_intlike = [&](const exprt &v)
+    {
+      return or_exprt{
+        python_value_is(v, python_type_tagt::INT),
+        python_value_is(v, python_type_tagt::BOOL)};
+    };
+    auto is_num = [&](const exprt &v)
+    {
+      return or_exprt{
+        is_intlike(v), python_value_is(v, python_type_tagt::FLOAT)};
+    };
+    auto is_str = [&](const exprt &v)
+    { return python_value_is(v, python_type_tagt::STR); };
+    auto ival = [&](const exprt &v) -> exprt
+    {
+      return if_exprt{
+        python_value_is(v, python_type_tagt::BOOL),
+        if_exprt{
+          typecast_exprt{python_value_bool(v), bool_typet{}},
+          from_integer(1, python_int_type()),
+          from_integer(0, python_int_type())},
+        typecast_exprt::conditional_cast(
+          python_value_int(v), python_int_type())};
+    };
+    auto num = [&](const exprt &v) -> exprt
+    {
+      return if_exprt{
+        python_value_is(v, python_type_tagt::FLOAT),
+        python_value_float(v),
+        typecast_exprt{ival(v), double_type()}};
+    };
+    // A number and a str do not compare (TypeError).
+    emit_conditional_exception(
+      or_exprt{
+        and_exprt{is_num(a), is_str(b)}, and_exprt{is_str(a), is_num(b)}},
+      "TypeError");
+    const auto ints =
+      python_order_compare(op, ival(a), ival(b), loc, depth + 1);
+    const exprt strs = [&]()
+    {
+      const exprt c =
+        string_compare_to(python_value_str(a), python_value_str(b));
+      return exprt{binary_relation_exprt{c, rel, from_integer(0, c.type())}};
+    }();
+    return if_exprt{
+      and_exprt{is_intlike(a), is_intlike(b)},
+      *ints,
+      if_exprt{
+        and_exprt{is_num(a), is_num(b)},
+        binary_relation_exprt{num(a), rel, num(b)},
+        if_exprt{
+          and_exprt{is_str(a), is_str(b)},
+          strs,
+          side_effect_expr_nondett{bool_typet{}, loc}}}};
+  }
+  return std::nullopt;
+}
+
+std::optional<exprt> python_convertert::python_order_equal(
+  const exprt &a,
+  const exprt &b,
+  unsigned depth)
+{
+  if(depth > 4)
+    return std::nullopt;
+  const typet &ta = a.type();
+  const typet &tb = b.type();
+  if(is_int_like_type(ta) && is_int_like_type(tb))
+  {
+    const typet wide = ta.id() == ID_integer || tb.id() == ID_integer
+                         ? typet{integer_typet{}}
+                         : typet{signedbv_typet{128}};
+    return equal_exprt{widen_int(a, wide), widen_int(b, wide)};
+  }
+  if(
+    (is_int_like_type(ta) || ta.id() == ID_floatbv) &&
+    (is_int_like_type(tb) || tb.id() == ID_floatbv))
+  {
+    if(ta.id() == ID_floatbv && tb.id() == ID_floatbv)
+    {
+      const exprt ad = typecast_exprt::conditional_cast(a, double_type());
+      const exprt bd = typecast_exprt::conditional_cast(b, double_type());
+      // Two NaNs are equal when they are the same object.
+      return or_exprt{
+        ieee_float_equal_exprt{ad, bd},
+        and_exprt{
+          isnan_exprt{ad},
+          isnan_exprt{bd},
+          side_effect_expr_nondett{bool_typet{}, source_locationt{}}}};
+    }
+    const exprt &i = is_int_like_type(ta) ? a : b;
+    const exprt &f = is_int_like_type(ta) ? b : a;
+    const exprt fd = typecast_exprt::conditional_cast(f, double_type());
+    if(i.type().id() == ID_integer)
+      return ieee_float_equal_exprt{typecast_exprt{i, double_type()}, fd};
+    const signedbv_typet w{128};
+    const exprt iw = widen_int(i, w);
+    return and_exprt{
+      ieee_float_equal_exprt{typecast_exprt{iw, double_type()}, fd},
+      equal_exprt{iw, typecast_exprt{fd, w}}};
+  }
+  if(is_python_string_type(ta) && is_python_string_type(tb))
+    return typecast_exprt::conditional_cast(string_equal(a, b), bool_typet{});
+  if(is_python_tuple_type(ta) && is_python_tuple_type(tb))
+  {
+    const auto &ca = to_struct_type(ta).components();
+    const auto &cb = to_struct_type(tb).components();
+    if(ca.size() != cb.size())
+      return exprt{false_exprt{}};
+    exprt::operandst conj;
+    for(std::size_t k = 0; k < ca.size(); ++k)
+    {
+      const auto e = python_order_equal(
+        member_exprt{a, ca[k].get_name(), ca[k].type()},
+        member_exprt{b, cb[k].get_name(), cb[k].type()},
+        depth + 1);
+      if(!e.has_value())
+        return std::nullopt;
+      conj.push_back(*e);
+    }
+    return conjunction(conj);
+  }
+  if(is_python_value_type(ta) && is_python_value_type(tb))
+    return typecast_exprt::conditional_cast(value_equal(a, b), bool_typet{});
+  return std::nullopt;
 }

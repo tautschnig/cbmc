@@ -3979,8 +3979,22 @@ std::optional<exprt> python_convertert::try_builtin_call(
                   binary_relation_exprt{num(ka), rel, num(kb)},
                   side_effect_expr_nondett{bool_typet{}, get_location(expr)}}};
             }
+            else if(
+              auto r = python_order_compare(
+                sorted_reverse ? "Lt" : "Gt", ka, kb, get_location(expr)))
+              // PLR 6.10.1 via the ordering of python_order_compare: str
+              // lexicographically, tuples lexicographically, numbers (also
+              // int and float) exactly. A relation on string or tuple
+              // structs was not converted by the back end ("ignoring >="),
+              // so the result was an arbitrary permutation.
+              out_of_order = *r;
             else
-              out_of_order = binary_relation_exprt{ka, rel, kb};
+            {
+              log_overapprox(
+                "sorted() of values the model does not order: some order");
+              out_of_order =
+                side_effect_expr_nondett{bool_typet{}, get_location(expr)};
+            }
             exprt guard = and_exprt{
               binary_relation_exprt{next, ID_lt, length}, out_of_order};
             static unsigned stmp = 0;
@@ -6957,6 +6971,50 @@ std::optional<exprt> python_convertert::try_builtin_call(
             const typet &elem_t_mm = data_t_mm.element_type();
             bool elem_is_value_mm = is_python_value_type(elem_t_mm);
             typet acc_type = elem_is_value_mm ? python_int_type() : elem_t_mm;
+            // str and tuple elements: the reduction with the ordering of
+            // python_order_compare (PLR 6.10.1; min/max return the first
+            // least/greatest element).
+            if(
+              !elem_is_value_mm && (is_python_string_type(elem_t_mm) ||
+                                    is_python_tuple_type(elem_t_mm)))
+            {
+              member_exprt llen{arg, "length", signedbv_typet{64}};
+              member_exprt ldata{arg, "data", data_t_mm};
+              static unsigned mms_ctr = 0;
+              const std::string mn = std::string{"__"} + id2string(func_name) +
+                                     "_s_" + std::to_string(mms_ctr++);
+              symbolt ms{irep_idt{qualify_name(mn)}, elem_t_mm, "python"};
+              ms.base_name = mn;
+              ms.is_lvalue = true;
+              ms.is_state_var = true;
+              symbol_table.add(ms);
+              const symbol_exprt acc =
+                symbol_table.lookup_ref(qualify_name(mn)).symbol_expr();
+              pending_checks.push_back(code_frontend_assignt{
+                acc, index_exprt{ldata, from_integer(0, signedbv_typet{64})}});
+              emit_scan_bound_guard(llen, get_location(expr));
+              bool ordered = true;
+              for(std::size_t i = 1; i < PYTHON_MAX_LIST_LENGTH && ordered; i++)
+              {
+                const exprt idx = from_integer(i, signedbv_typet{64});
+                const exprt elem = index_exprt{ldata, idx};
+                const auto better = python_order_compare(
+                  func_name == "min" ? "Lt" : "Gt",
+                  elem,
+                  acc,
+                  get_location(expr));
+                if(!better.has_value())
+                {
+                  ordered = false;
+                  break;
+                }
+                pending_checks.push_back(code_ifthenelset{
+                  and_exprt{binary_relation_exprt{idx, ID_lt, llen}, *better},
+                  code_frontend_assignt{acc, elem}});
+              }
+              if(ordered)
+                return std::move(acc);
+            }
             if(is_numeric(acc_type) || elem_is_value_mm)
             {
               member_exprt llen{arg, "length", signedbv_typet{64}};

@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1 ordering of str through one choke point (python_order_compare):
+sorted(), list.sort(), reverse sorts, min() and max() of non-constant str
+lists. A relation on the string structs reached the back end, which
+ignored it (any permutation).

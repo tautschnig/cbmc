@@ -1,0 +1,11 @@
+CORE
+main.py
+--python-max-list-length 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Problem report item 05: sorted() of a non-constant str list compares the
+strings (it compared the structs, which the back end ignored).

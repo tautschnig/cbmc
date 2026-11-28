@@ -513,13 +513,21 @@ std::optional<exprt> python_convertert::try_list_method(
         // correctly. (Float/mixed payloads remain a residual.)
         exprt lhs_e = index_exprt{data, idx};
         exprt rhs_e = index_exprt{data, next};
-        if(is_python_value_type(data_type.element_type()))
+        // PLR 6.10.1 (python_order_compare): numbers, str and tuples, and
+        // runtime-typed elements by their runtime values. A relation on
+        // string or tuple structs was not converted by the back end (any
+        // permutation), and a python_value element compared its int field
+        // whatever its type.
+        exprt should_swap;
+        if(
+          auto r = python_order_compare("Gt", lhs_e, rhs_e, get_location(expr)))
+          should_swap = *r;
+        else
         {
-          lhs_e = python_value_int(lhs_e);
-          rhs_e = python_value_int(rhs_e);
+          log_overapprox("list.sort() of values the model does not order");
+          should_swap =
+            side_effect_expr_nondett{bool_typet{}, get_location(expr)};
         }
-        exprt should_swap =
-          binary_relation_exprt{std::move(lhs_e), ID_gt, std::move(rhs_e)};
         // Conditional swap
         static unsigned sort_counter = 0;
         std::string tmp_name = "__sort_tmp_" + std::to_string(sort_counter++);
