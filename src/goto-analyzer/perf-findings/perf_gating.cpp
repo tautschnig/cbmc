@@ -115,6 +115,26 @@ loop_bound_analysist &perf_gatingt::bound_analysis()
   return *bounds;
 }
 
+std::optional<std::string>
+perf_gatingt::skip_bounds(const irep_idt &function) const
+{
+  if(bounded_functions.count(function) != 0)
+    return {};
+  const auto f = goto_model.goto_functions.function_map.find(function);
+  if(f == goto_model.goto_functions.function_map.end())
+    return std::string{"no body"};
+  const std::size_t size = f->second.body.instructions.size();
+  if(size > options.bound_max_instructions)
+  {
+    return "the loop bound analysis is not run on functions of more than " +
+           std::to_string(options.bound_max_instructions) + " instructions (" +
+           std::to_string(size) + ")";
+  }
+  if(bound_seconds >= options.bound_total_seconds)
+    return std::string{"the time budget of the loop bound analysis is used up"};
+  return {};
+}
+
 void perf_gatingt::record_bound_time(
   const irep_idt &function,
   std::chrono::steady_clock::time_point start)
@@ -251,6 +271,12 @@ std::optional<perf_quantityt> perf_gatingt::loop_bound_size(
 {
   if(!options.loop_bounds)
     return {};
+  if(const auto skip = skip_bounds(context.function_id))
+  {
+    perf_quantityt unknown;
+    unknown.reason = *skip;
+    return unknown;
+  }
   loop_bound_analysist &analysis = bound_analysis();
   const auto start = std::chrono::steady_clock::now();
   const bool first = bounded_functions.insert(context.function_id).second;
@@ -703,6 +729,8 @@ std::optional<perf_quantityt> perf_gatingt::callee_bound_size(
       return {};
     }
   }
+  if(skip_bounds(callee).has_value())
+    return {};
   loop_bound_analysist &analysis = bound_analysis();
   const auto start = std::chrono::steady_clock::now();
   const bool first = bounded_functions.insert(callee).second;

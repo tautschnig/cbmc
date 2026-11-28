@@ -62,6 +62,15 @@ struct perf_gating_optionst
   std::size_t bound_max_transitions = 400;
   /// Whether the loop bound analysis uses the path-sensitive variants.
   bool bound_path_sensitive = false;
+  /// Functions with more instructions are not analysed by the loop bound
+  /// analysis: the translation into an integer transition system
+  /// enumerates paths, which can take minutes and many GB for the largest
+  /// functions (SQLite's amalgamation).
+  std::size_t bound_max_instructions = 1500;
+  /// Once the loop bound analysis has taken this long (seconds) for one
+  /// model, it is not run again; trip counts then come from the exit
+  /// conditions only.
+  double bound_total_seconds = 60;
 };
 
 /// The size of a quantity: a trip count or the work per iteration.
@@ -152,6 +161,9 @@ private:
     goto_programt::const_targett call,
     const irep_idt &caller);
   loop_bound_analysist &bound_analysis();
+  /// \return why the loop bound analysis is not run on \p function, if
+  ///   it is not (too large, or the time budget of the model is used up)
+  std::optional<std::string> skip_bounds(const irep_idt &function) const;
   /// Count the loop bound analysis of \p function, started at \p start.
   void record_bound_time(
     const irep_idt &function,
