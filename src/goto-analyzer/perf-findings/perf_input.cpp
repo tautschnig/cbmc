@@ -422,6 +422,13 @@ perf_provenancet perf_function_inputt::call_result(
     return perf_provenancet::make_input("result of " + text);
   if(name == "getenv" || name == "secure_getenv" || name == "g_getenv")
     return perf_provenancet::make_small("the environment");
+  if(
+    name == "getopt" || name == "getopt_long" || name == "getopt_long_only" ||
+    name == "rpl_getopt" || name == "rpl_getopt_long")
+  {
+    return perf_provenancet::make_small(
+      "the command line (result of `" + id2string(name) + "`)");
+  }
   const auto function =
     analysis.goto_model.goto_functions.function_map.find(name);
   const bool has_body =

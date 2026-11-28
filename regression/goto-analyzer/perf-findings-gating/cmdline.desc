@@ -7,7 +7,10 @@ cmdline.c
 ^cmdline.c:12: F4 \[proven\] in main: realloc\(.*\)$
 ^  trip count \(n\): at most max\(argc - 1, 0\) iterations \(O\(n\)\)$
 ^  size reason: .*the command line \(parameter `argc` of `main`\)$
+^cmdline.c:31: F4 \[proven\] in patterns: realloc\(.*\)$
+^  size reason: the loop ends with a sequence that depends only on the command line \(result of `getopt`\)$
 --
 ^large-saving candidates:$
 --
-A loop over the command line (argc of main) has a small trip count.
+A loop over the command line (argc of main, or the options that getopt
+returns) has a small trip count.

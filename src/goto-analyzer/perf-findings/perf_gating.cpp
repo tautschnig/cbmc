@@ -487,7 +487,8 @@ static bool reads_memory(const exprt &e)
 perf_provenancet perf_gatingt::exit_provenance(
   const function_contextt &context,
   const loop_contextt &loop,
-  const exprt &condition)
+  const exprt &condition,
+  bool &small_sequence)
 {
   const exprt &c = skip_typecast(condition);
   if(c.id() == ID_or)
@@ -496,7 +497,8 @@ perf_provenancet perf_gatingt::exit_provenance(
     perf_provenancet result;
     for(const auto &op : c.operands())
     {
-      const perf_provenancet p = exit_provenance(context, loop, op);
+      const perf_provenancet p =
+        exit_provenance(context, loop, op, small_sequence);
       if(p.input)
         return p;
       result.join(p);
@@ -573,6 +575,13 @@ perf_provenancet perf_gatingt::exit_provenance(
         text + " tests a result against a status");
     }
     perf_provenancet p = input.evaluate_resolved(context.function_id, m);
+    if(p.is_small())
+    {
+      // A sequence that depends only on the command line (getopt): the
+      // loop ends with it.
+      small_sequence = true;
+      return p;
+    }
     p.small_evidence.clear();
     return p;
   }
@@ -598,6 +607,7 @@ perf_quantityt perf_gatingt::exit_size(
 {
   perf_quantityt result;
   std::vector<std::string> reasons;
+  std::optional<perf_provenancet> small;
   const goto_programt &body = context.goto_function.body;
   for(const auto &t : *loop.loop)
   {
@@ -614,8 +624,11 @@ perf_quantityt perf_gatingt::exit_size(
     const exprt condition = simplify_expr(
       target_exits ? t->condition() : exprt{not_exprt{t->condition()}},
       context.ns);
+    bool small_sequence = false;
     const perf_provenancet provenance =
-      exit_provenance(context, loop, condition);
+      exit_provenance(context, loop, condition, small_sequence);
+    if(small_sequence && provenance.is_small())
+      small = provenance;
     if(provenance.input)
     {
       result.category = perf_size_categoryt::LARGE;
@@ -631,6 +644,17 @@ perf_quantityt perf_gatingt::exit_size(
       for(const auto &why : provenance.unknown_evidence)
         reasons.push_back(why);
     }
+  }
+  if(small.has_value())
+  {
+    // The loop ends with a sequence of results that depends only on the
+    // command line (the options that getopt returns).
+    result.category = perf_size_categoryt::SMALL;
+    result.text = "the length of a sequence of results";
+    result.evidence = small->small_evidence;
+    result.reason = "the loop ends with a sequence that depends only on " +
+                    join_text(small->small_evidence);
+    return result;
   }
   result.text = "unknown";
   result.reason = reasons.empty() ? std::string{"no exit depends on the input"}

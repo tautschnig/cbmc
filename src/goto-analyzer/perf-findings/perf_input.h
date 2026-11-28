@@ -23,7 +23,7 @@ Author: Michael Tautschnig
 ///   model without `main` (a library's API);
 /// - small: constants, sizes of types, string literals and constant tables,
 ///   the command line (`argc`, `argv` of `main`) and the environment
-///   (getenv);
+///   (getenv), and the options that getopt returns;
 /// - unknown: results of functions without a body or table entry,
 ///   non-deterministic values, global variables that other models may
 ///   write, and parameters of functions that are only called through

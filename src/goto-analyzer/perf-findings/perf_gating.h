@@ -140,11 +140,14 @@ private:
   /// \return what the exit of \p loop when \p condition holds depends
   ///   on: the bound that a counter or cursor is compared with, the end of
   ///   a sequence of results of a call, or the object a cursor walks (the
-  ///   unknown evidence says why there is none)
+  ///   unknown evidence says why there is none); \p small_sequence is set
+  ///   if the exit is the end of a sequence of results that depends only on
+  ///   constants or the command line (the options that getopt returns)
   perf_provenancet exit_provenance(
     const function_contextt &context,
     const loop_contextt &loop,
-    const exprt &condition);
+    const exprt &condition,
+    bool &small_sequence);
   perf_quantityt work_size(
     const function_contextt &context,
     const loop_contextt &loop,
