@@ -35,6 +35,10 @@ struct perf_statisticst
   double seconds = 0;
   std::size_t bmc_checks = 0;
   double bmc_seconds = 0;
+  /// Functions analysed by the loop bound analysis for the size gating, and
+  /// the time it took.
+  std::size_t bound_functions = 0;
+  double bound_seconds = 0;
   /// Analysis time per function.
   std::vector<std::pair<double, irep_idt>> function_seconds;
 };

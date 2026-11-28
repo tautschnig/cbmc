@@ -1,0 +1,19 @@
+CORE
+main.c
+--perf-findings --json -
+^EXIT=0$
+^SIGNAL=0$
+"small": \[
+"category": "small"
+"reason": "the loop runs at most 200 times"
+"category": "large"
+"saving": "O\(n\*m\) -> O\(n\+m\)"
+"category": "unknown"
+"large": 2
+"small": 3
+"unknown": 1
+--
+^warning
+--
+The JSON output lists the findings with a small saving in the array
+`small`, with the reason; the statistics count the size categories.

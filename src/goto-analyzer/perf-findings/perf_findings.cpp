@@ -24,6 +24,11 @@ Author: Michael Tautschnig
 /// 3. Detectors for F1, F2 and F4 (perf_detect_f1.cpp, perf_detect_f2.cpp,
 ///    perf_detect_f4.cpp), which match a pattern and then check its side
 ///    conditions against the footprint.
+/// 4. Size gating (perf_gating.h): each finding is classified by the trip
+///    count of its loop and the work per iteration as a large-saving
+///    candidate, small, or of unknown size, using the loop bound analysis
+///    (bound-analysis/loop_bounds.h) and an input-dependence analysis
+///    (perf_input.h).
 
 #include "perf_findings.h"
 
@@ -39,12 +44,14 @@ Author: Michael Tautschnig
 #include <linking/static_lifetime_init.h>
 
 #include "perf_detector.h"
+#include "perf_gating.h"
 #include "perf_output.h"
 #include "perf_summary.h"
 #include "perf_util.h"
 
 #include <chrono>
 #include <functional>
+#include <memory>
 
 std::string as_string(perf_evidencet evidence)
 {
@@ -157,6 +164,18 @@ int perf_findings(
   std::vector<perf_findingt> findings;
   std::vector<perf_findingt> dropped;
   perf_statisticst statistics;
+  std::unique_ptr<perf_gatingt> gating;
+  if(!options.get_bool_option("perf-no-gating"))
+  {
+    perf_gating_optionst gating_options;
+    if(options.is_set("perf-bound-time-budget"))
+    {
+      gating_options.bound_time_budget =
+        std::stod(options.get_option("perf-bound-time-budget"));
+    }
+    gating = std::make_unique<perf_gatingt>(
+      goto_model, ns, gating_options, message_handler);
+  }
   for(const auto &entry : goto_model.goto_functions.function_map)
   {
     if(!entry.second.body_available())
@@ -187,6 +206,7 @@ int perf_findings(
     context.function_pointers = &function_pointers;
     perf_detectort detector{
       goto_model, context, options, message_handler, findings, dropped};
+    detector.gating = gating.get();
     detector();
     statistics.loops += detector.loops;
     statistics.bmc_checks += detector.bmc_checks;
@@ -200,6 +220,11 @@ int perf_findings(
   statistics.seconds =
     std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
       .count();
+  if(gating)
+  {
+    statistics.bound_functions = gating->bound_functions;
+    statistics.bound_seconds = gating->bound_seconds;
+  }
 
   log.status() << "perf-findings: " << findings.size() << " findings, "
                << dropped.size() << " dropped candidates, "

@@ -11,6 +11,6 @@ main.c
 "statistics": \{
 "loops": 1
 --
-"reason"
+"dropped": \[ [^]]
 --
 JSON output of --perf-findings.

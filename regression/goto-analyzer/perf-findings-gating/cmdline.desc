@@ -1,0 +1,13 @@
+CORE
+cmdline.c
+--perf-findings --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^small findings \(not reported by default\):$
+^cmdline.c:12: F4 \[proven\] in main: realloc\(.*\)$
+^  trip count \(n\): at most max\(argc - 1, 0\) iterations \(O\(n\)\)$
+^  size reason: .*the command line \(parameter `argc` of `main`\)$
+--
+^large-saving candidates:$
+--
+A loop over the command line (argc of main) has a small trip count.

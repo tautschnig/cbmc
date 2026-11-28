@@ -110,7 +110,7 @@ cprover.dir: ansi-c.dir langapi.dir solvers.dir goto-programs.dir \
 
 goto-analyzer.dir: languages analyses.dir goto-programs.dir linking.dir \
                    goto-instrument.dir goto-checker.dir goto-symex.dir \
-                   solvers.dir
+                   solvers.dir bound-analysis.dir
 
 goto-diff.dir: languages goto-programs.dir pointer-analysis.dir \
                linking.dir analyses.dir goto-instrument.dir \

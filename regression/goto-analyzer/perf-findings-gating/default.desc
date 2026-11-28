@@ -1,0 +1,13 @@
+CORE
+main.c
+--perf-findings
+^EXIT=0$
+^SIGNAL=0$
+^main.c:12: F2 \[proven\] in total_length: strlen\(prefix\)$
+^main.c:26: F4 \[proven\] in slurp: realloc\(.*\)$
+^main.c:73: F4 \[proven\] in build: strcat\(buf, item\)$
+--
+^main.c:(38|48|58): F
+^small findings
+--
+Findings with a small saving are not reported by default.

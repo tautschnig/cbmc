@@ -38,6 +38,9 @@ Author: Michael Tautschnig
 
 #include <util/source_location.h>
 
+#include <goto-programs/goto_program.h>
+
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -63,6 +66,60 @@ enum class perf_evidencet
 
 /// \return the name used in reports for \p evidence
 std::string as_string(perf_evidencet evidence);
+
+/// The size category of a finding (requirement R2 of the plan: report large
+/// savings only), from the loop's trip count and the work per iteration.
+enum class perf_size_categoryt
+{
+  /// Both the trip count and the work per iteration (or, for F1, the trip
+  /// count) can grow with the input: a large-saving candidate.
+  LARGE,
+  /// The trip count or the work per iteration is bounded by a constant or by
+  /// small inputs (the command line): not reported by default.
+  SMALL,
+  /// Neither shown: the size is not known.
+  UNKNOWN
+};
+
+/// \return "large", "small" or "unknown"
+std::string as_string(perf_size_categoryt category);
+
+/// What a finding's loop repeats, for the size gating.
+struct perf_workt
+{
+  enum class kindt
+  {
+    /// Iterations of constant cost that an early exit saves (F1): the
+    /// saving is O(n) -> O(k).
+    ITERATIONS,
+    /// Work that grows with the number of iterations (an accumulation, or
+    /// a walk of the chain the loop climbs): O(n^2) -> O(n).
+    QUADRATIC,
+    /// A traversal of an object per iteration (F2): O(n*m) -> O(n+m).
+    TRAVERSAL
+  };
+  kindt kind = kindt::QUADRATIC;
+  /// TRAVERSAL: the call that traverses, the pointer to the traversed
+  /// object and the length argument, if any (nil otherwise).
+  std::optional<goto_programt::const_targett> site;
+  exprt pointer;
+  exprt length;
+};
+
+/// The result of the size gating of a finding.
+struct perf_size_gatet
+{
+  perf_size_categoryt category = perf_size_categoryt::UNKNOWN;
+  /// Why the finding is small or of unknown size.
+  std::string reason;
+  /// The estimated saving as a degree difference, e.g. `O(n*m) -> O(n+m)`.
+  std::string saving;
+  /// The trip count and the work per iteration, with their symbolic sizes.
+  std::string trip_count;
+  std::string work;
+  /// The sources the sizes depend on.
+  std::vector<std::string> evidence;
+};
 
 /// One finding or one dropped candidate.
 struct perf_findingt
@@ -92,6 +149,10 @@ struct perf_findingt
   bool compiler_may_hoist = false;
   /// For dropped candidates: why the candidate was dropped.
   std::string reason;
+  /// What the loop repeats (set by the detectors, used by the gating).
+  perf_workt work;
+  /// The size gating, if it was run.
+  std::optional<perf_size_gatet> size;
 };
 
 /// Run the detectors on all functions of \p goto_model and write findings

@@ -290,8 +290,18 @@ void perf_detectort::f2_report(
   bool all_assumed_invariant,
   perf_findingt &record)
 {
-  const exprt &pointer = call->call_arguments()[candidate.traversed->pointer];
+  const auto &arguments = call->call_arguments();
+  const exprt &pointer = arguments[candidate.traversed->pointer];
   record.evidence = candidate.evidence;
+  record.work.kind = perf_workt::kindt::TRAVERSAL;
+  record.work.site = call;
+  record.work.pointer = pointer;
+  if(
+    candidate.traversed->length.has_value() &&
+    *candidate.traversed->length < arguments.size())
+  {
+    record.work.length = arguments[*candidate.traversed->length];
+  }
   for(const auto &callee_name : candidate.assumed)
   {
     record.notes.push_back(

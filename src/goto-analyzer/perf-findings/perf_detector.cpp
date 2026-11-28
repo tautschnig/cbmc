@@ -22,6 +22,7 @@ Author: Michael Tautschnig
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
+#include "perf_gating.h"
 #include "perf_library.h"
 #include "perf_util.h"
 
@@ -1102,6 +1103,14 @@ void perf_detectort::operator()()
         dropped.push_back(*it);
       }
       findings.resize(first_finding);
+    }
+    if(gating != nullptr)
+    {
+      for(auto it = findings.begin() + first_finding; it != findings.end();
+          ++it)
+      {
+        gating->gate(context, loop, trip_count, *it);
+      }
     }
   }
 }

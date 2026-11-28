@@ -9,6 +9,7 @@ generic_includes(goto-analyzer-lib)
 
 target_link_libraries(goto-analyzer-lib
     ansi-c
+    bound-analysis
     cpp
     linking
     big-int
@@ -19,6 +20,7 @@ target_link_libraries(goto-analyzer-lib
     langapi
     json
     assembler
+    solvers
     util
 )
 

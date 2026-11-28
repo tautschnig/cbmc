@@ -153,6 +153,13 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("specific-analysis", true);
     options.set_option("perf-no-bmc", cmdline.isset("perf-no-bmc"));
     options.set_option("perf-show-dropped", cmdline.isset("perf-show-dropped"));
+    options.set_option("perf-no-gating", cmdline.isset("perf-no-gating"));
+    options.set_option("perf-show-small", cmdline.isset("perf-show-small"));
+    if(cmdline.isset("perf-bound-time-budget"))
+    {
+      options.set_option(
+        "perf-bound-time-budget", cmdline.get_value("perf-bound-time-budget"));
+    }
     if(cmdline.isset("sarif"))
       options.set_option("sarif", cmdline.get_value("sarif"));
     if(cmdline.isset("perf-summaries"))
@@ -876,6 +883,14 @@ void goto_analyzer_parse_optionst::help()
     " asymptotically less work (F1 resultless iterations, F2 redundant"
     " traversals, F4 quadratic accumulation); use with {y--json},"
     " {y--sarif} {ufile_name}, or text output\n"
+    " {y--perf-no-gating} \t do not gate the findings of {y--perf-findings}"
+    " by size; by default, findings are classified by the trip count of the"
+    " loop and the work per iteration as large-saving candidates (both grow"
+    " with the input), small (not reported), or of unknown size\n"
+    " {y--perf-show-small} \t also list the findings with a small saving"
+    " (text output; JSON always includes them)\n"
+    " {y--perf-bound-time-budget} {un} \t skip the optional parts of the loop"
+    " bound analysis of the size gating of a function after {un} seconds\n"
     " {y--perf-no-bmc} \t do not use bounded model checking for side"
     " conditions of {y--perf-findings}\n"
     " {y--perf-show-dropped} \t also list candidates that failed a side"

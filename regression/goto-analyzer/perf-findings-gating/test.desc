@@ -1,0 +1,32 @@
+CORE
+main.c
+--perf-findings --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^main.c:12: F2 \[proven\] in total_length: strlen\(prefix\)$
+^  size: large, saving O\(n\*m\) -> O\(n\+m\)$
+^  trip count \(n\): at most max\(n, 0\) iterations \(O\(n\)\)$
+^  size evidence: parameter `prefix` of exported function `total_length`$
+^main.c:26: F4 \[proven\] in slurp: realloc\(.*\)$
+^  size: large, saving O\(n\^2\) -> O\(n\)$
+^  size evidence: result of `read`$
+^findings of unknown size:$
+^main.c:73: F4 \[proven\] in build: strcat\(buf, item\)$
+^  size reason: .*result of `item_count`
+^small findings \(not reported by default\):$
+^main.c:58: F4 \[proven\] in repeat: strcat\(buf, s\)$
+^  size reason: at most max\(times, 0\) iterations \(O\(n\)\) depends only on constants$
+^main.c:38: F4 \[proven\] in fill_table: strcat\(buf, "x"\)$
+^  size reason: the loop runs at most 200 times$
+^main.c:48: F2 \[proven\] in count_spaces: strlen\(line\)$
+^  size reason: `line` points to an object of at most 256 bytes$
+--
+^warning
+--
+Size gating: a finding is a large-saving candidate if both the trip count
+and the work per iteration can grow with the input (here the parameters of
+exported functions and the result of read), small if one is bounded by a
+constant (a constant loop bound, a constant argument of the only caller of a
+file-local function, a fixed-size buffer), and of unknown size otherwise
+(a loop bound computed by a function without a body).

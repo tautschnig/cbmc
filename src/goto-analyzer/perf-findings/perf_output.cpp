@@ -30,6 +30,37 @@ static bool is_assumed(const perf_findingt &finding)
          finding.evidence == perf_evidencet::UNKNOWN;
 }
 
+/// \return true if \p finding was gated as small: such findings are not
+///   reported by default
+static bool is_small(const perf_findingt &finding)
+{
+  return finding.size.has_value() &&
+         finding.size->category == perf_size_categoryt::SMALL;
+}
+
+/// \return the size category of \p finding (large if it was not gated)
+static perf_size_categoryt size_category(const perf_findingt &finding)
+{
+  return finding.size.has_value() ? finding.size->category
+                                  : perf_size_categoryt::LARGE;
+}
+
+static json_objectt json_size(const perf_size_gatet &size)
+{
+  json_objectt result;
+  result["category"] = json_stringt{as_string(size.category)};
+  if(!size.reason.empty())
+    result["reason"] = json_stringt{size.reason};
+  result["saving"] = json_stringt{size.saving};
+  result["tripCount"] = json_stringt{size.trip_count};
+  result["work"] = json_stringt{size.work};
+  json_arrayt evidence;
+  for(const auto &e : size.evidence)
+    evidence.push_back(json_stringt{e});
+  result["evidence"] = std::move(evidence);
+  return result;
+}
+
 static json_objectt json_location(const source_locationt &location)
 {
   json_objectt result;
@@ -61,6 +92,8 @@ static json_objectt json_record(const perf_findingt &record, bool is_dropped)
     result["fix"] = json_stringt{record.fix};
     result["evidence"] = json_stringt{as_string(record.evidence)};
     result["compilerMayHoist"] = jsont::json_boolean(record.compiler_may_hoist);
+    if(record.size.has_value())
+      result["sizeGate"] = json_size(*record.size);
   }
   if(!record.notes.empty())
   {
@@ -121,9 +154,15 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
   json_arrayt results;
   for(const auto &finding : findings)
   {
+    if(is_small(finding))
+      continue;
     json_objectt result;
     result["ruleId"] = json_stringt{finding.finding_class};
-    result["level"] = json_stringt{is_assumed(finding) ? "note" : "warning"};
+    result["level"] = json_stringt{
+      is_assumed(finding) ||
+          size_category(finding) != perf_size_categoryt::LARGE
+        ? "note"
+        : "warning"};
     json_objectt message;
     message["text"] = json_stringt{
       (finding.operation.empty() ? std::string{} : finding.operation + ": ") +
@@ -154,6 +193,8 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
     properties["evidence"] = json_stringt{as_string(finding.evidence)};
     properties["compilerMayHoist"] =
       jsont::json_boolean(finding.compiler_may_hoist);
+    if(finding.size.has_value())
+      properties["sizeGate"] = json_size(*finding.size);
     if(!finding.notes.empty())
     {
       json_arrayt notes;
@@ -193,17 +234,25 @@ static json_objectt json_report(
 {
   std::map<std::string, std::size_t> finding_counts;
   std::map<std::string, std::size_t> dropped_counts;
+  std::map<std::string, std::size_t> size_counts;
   for(const auto &finding : findings)
+  {
     ++finding_counts[finding.finding_class + "/" + as_string(finding.evidence)];
+    if(finding.size.has_value())
+      ++size_counts[as_string(finding.size->category)];
+  }
   for(const auto &record : dropped)
     ++dropped_counts[record.finding_class];
 
   json_objectt report;
   json_arrayt findings_json;
   json_arrayt assumed_json;
+  json_arrayt small_json;
   for(const auto &finding : findings)
   {
-    (is_assumed(finding) ? assumed_json : findings_json)
+    (is_small(finding)     ? small_json
+     : is_assumed(finding) ? assumed_json
+                           : findings_json)
       .push_back(json_record(finding, false));
   }
   json_arrayt dropped_json;
@@ -228,6 +277,9 @@ static json_objectt json_report(
   json_objectt dropped_by_class;
   for(const auto &c : dropped_counts)
     dropped_by_class[c.first] = json_numbert{std::to_string(c.second)};
+  json_objectt by_size;
+  for(const auto &c : size_counts)
+    by_size[c.first] = json_numbert{std::to_string(c.second)};
 
   json_objectt statistics;
   statistics["functions"] = json_numbert{std::to_string(run.functions)};
@@ -239,57 +291,104 @@ static json_objectt json_report(
   statistics["seconds"] = json_numbert{std::to_string(run.seconds)};
   statistics["bmcChecks"] = json_numbert{std::to_string(run.bmc_checks)};
   statistics["bmcSeconds"] = json_numbert{std::to_string(run.bmc_seconds)};
+  statistics["boundFunctions"] =
+    json_numbert{std::to_string(run.bound_functions)};
+  statistics["boundSeconds"] = json_numbert{std::to_string(run.bound_seconds)};
   statistics["findings"] = std::move(counts);
+  statistics["sizeCategories"] = std::move(by_size);
   statistics["dropped"] = std::move(dropped_by_class);
   statistics["slowestFunctions"] = std::move(slowest);
 
   report["findings"] = std::move(findings_json);
   report["assumed"] = std::move(assumed_json);
+  report["small"] = std::move(small_json);
   report["dropped"] = std::move(dropped_json);
   report["statistics"] = std::move(statistics);
   return report;
 }
 
-/// Write the text report of \p findings (and of \p dropped if
-/// \p show_dropped) to \p out.
+/// Write \p finding to \p out.
+static void text_finding(const perf_findingt &finding, std::ostream &out)
+{
+  out << text_location(finding.site_location) << ": " << finding.finding_class
+      << " [" << as_string(finding.evidence) << "] in " << finding.function;
+  if(!finding.operation.empty())
+    out << ": " << finding.operation;
+  out << "\n  loop at " << text_location(finding.loop_location)
+      << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix
+      << '\n';
+  for(const auto &note : finding.notes)
+    out << "  note: " << note << '\n';
+  if(finding.compiler_may_hoist)
+    out << "  note: an optimising compiler may already do this\n";
+  if(finding.size.has_value())
+  {
+    const perf_size_gatet &size = *finding.size;
+    out << "  size: " << as_string(size.category) << ", saving " << size.saving
+        << "\n  trip count (n): " << size.trip_count
+        << "\n  work per iteration (m): " << size.work << '\n';
+    if(!size.reason.empty())
+      out << "  size reason: " << size.reason << '\n';
+    for(const auto &evidence : size.evidence)
+      out << "  size evidence: " << evidence << '\n';
+  }
+}
+
+/// Write the text report of \p findings (the small ones only if
+/// \p show_small, and \p dropped if \p show_dropped) to \p out.
 static void text_report(
   const std::vector<perf_findingt> &findings,
   const std::vector<perf_findingt> &dropped,
+  bool show_small,
   bool show_dropped,
   std::ostream &out)
 {
-  // Findings that hold, then the ones that depend on assumptions.
-  std::vector<const perf_findingt *> ordered;
+  // Large-saving candidates (or all findings, without gating), then those
+  // of unknown size, then (if requested) the small ones; in each group the
+  // findings that hold before the ones that depend on assumptions.
+  static const char *const headers[] = {
+    "large-saving candidates:",
+    "findings of unknown size:",
+    "small findings (not reported by default):"};
+  const perf_size_categoryt categories[] = {
+    perf_size_categoryt::LARGE,
+    perf_size_categoryt::UNKNOWN,
+    perf_size_categoryt::SMALL};
+  bool gated = false;
   for(const auto &finding : findings)
+    gated |= finding.size.has_value();
+  for(std::size_t c = 0; c < 3; ++c)
   {
-    if(!is_assumed(finding))
-      ordered.push_back(&finding);
-  }
-  const std::size_t proven = ordered.size();
-  for(const auto &finding : findings)
-  {
-    if(is_assumed(finding))
-      ordered.push_back(&finding);
-  }
-  for(std::size_t i = 0; i < ordered.size(); ++i)
-  {
-    const perf_findingt &finding = *ordered[i];
-    if(i == proven)
+    if(categories[c] == perf_size_categoryt::SMALL && !show_small)
+      continue;
+    std::vector<const perf_findingt *> ordered;
+    for(const bool assumed : {false, true})
     {
-      out << "assumed findings (valid only if the calls named in the notes do "
-             "not interfere):\n";
+      for(const auto &finding : findings)
+      {
+        if(
+          size_category(finding) == categories[c] &&
+          is_assumed(finding) == assumed)
+        {
+          ordered.push_back(&finding);
+        }
+      }
     }
-    out << text_location(finding.site_location) << ": " << finding.finding_class
-        << " [" << as_string(finding.evidence) << "] in " << finding.function;
-    if(!finding.operation.empty())
-      out << ": " << finding.operation;
-    out << "\n  loop at " << text_location(finding.loop_location)
-        << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix
-        << '\n';
-    for(const auto &note : finding.notes)
-      out << "  note: " << note << '\n';
-    if(finding.compiler_may_hoist)
-      out << "  note: an optimising compiler may already do this\n";
+    if(ordered.empty())
+      continue;
+    if(gated)
+      out << headers[c] << '\n';
+    bool assumed_header = false;
+    for(const auto *finding : ordered)
+    {
+      if(is_assumed(*finding) && !assumed_header)
+      {
+        out << "assumed findings (valid only if the calls named in the notes "
+               "do not interfere):\n";
+        assumed_header = true;
+      }
+      text_finding(*finding, out);
+    }
   }
   if(show_dropped)
   {
@@ -354,6 +453,7 @@ int perf_write_reports(
     text_report(
       findings,
       dropped,
+      options.get_bool_option("perf-show-small"),
       options.get_bool_option("perf-show-dropped"),
       std::cout);
   }

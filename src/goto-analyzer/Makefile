@@ -18,6 +18,8 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_findings.cpp \
       perf-findings/perf_function_context.cpp \
       perf-findings/perf_function_pointers.cpp \
+      perf-findings/perf_gating.cpp \
+      perf-findings/perf_input.cpp \
       perf-findings/perf_library.cpp \
       perf-findings/perf_output.cpp \
       perf-findings/perf_path.cpp \
@@ -27,6 +29,7 @@ SRC = goto_analyzer_languages.cpp \
       # Empty last line
 
 OBJ += ../ansi-c/ansi-c$(LIBEXT) \
+      ../bound-analysis/bound-analysis$(LIBEXT) \
       ../cpp/cpp$(LIBEXT) \
       ../linking/linking$(LIBEXT) \
       ../big-int/big-int$(LIBEXT) \

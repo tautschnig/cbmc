@@ -31,6 +31,7 @@ Author: Michael Tautschnig
 class goto_modelt;
 class message_handlert;
 class optionst;
+class perf_gatingt;
 
 /// The footprint of one loop.
 struct loop_contextt
@@ -102,6 +103,9 @@ public:
 
   /// Run all detectors on all loops.
   void operator()();
+
+  /// If set, findings are gated by size (perf_gating.h).
+  perf_gatingt *gating = nullptr;
 
   std::size_t loops = 0;
   std::size_t bmc_checks = 0;

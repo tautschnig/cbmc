@@ -149,6 +149,7 @@ void perf_detectort::detect_f1(const loop_contextt &loop)
 
   const auto site = flag_sites.begin()->second;
   perf_findingt record = make_record("F1", loop, site);
+  record.work.kind = perf_workt::kindt::ITERATIONS;
   std::string assignments;
   std::string condition;
   for(const auto &flag : flags)

@@ -437,6 +437,28 @@ CPROVER library). Results are printed as text, or with \fB\-\-json\fR
 file_name (including dropped candidates and the reason for dropping them) or
 \fB\-\-sarif\fR file_name
 .TP
+\fB\-\-perf\-no\-gating\fR
+do not gate the findings of \fB\-\-perf\-findings\fR by size. By default,
+each finding is classified by the trip count of its loop (from a
+difference\-constraint loop bound analysis, else from its exit conditions)
+and the work per iteration (the size of a traversed object, or the
+accumulated size): a \fIlarge\fR\-saving candidate if both can grow with the
+input (data read by \fBread\fR, \fBfread\fR, \fBfgets\fR, \fBgetline\fR,
+\fBrecv\fR and similar, or the parameters of the exported functions of a
+library), \fIsmall\fR if one is bounded by a constant or by the command line,
+and of \fIunknown\fR size otherwise. Small findings are not reported (they
+are listed in the \fBsmall\fR array of the JSON output, with the reason);
+findings of unknown size are reported separately. Each finding states the
+estimated saving as a degree difference, such as O(n*m) \-> O(n+m)
+.TP
+\fB\-\-perf\-show\-small\fR
+also list the findings of \fB\-\-perf\-findings\fR whose saving is small
+(text output)
+.TP
+\fB\-\-perf\-bound\-time\-budget\fR n
+skip the optional parts of the loop bound analysis of the size gating of a
+function after n seconds (default: 2)
+.TP
 \fB\-\-perf\-no\-bmc\fR
 do not use bounded model checking for side conditions of
 \fB\-\-perf\-findings\fR

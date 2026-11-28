@@ -1,0 +1,12 @@
+CORE
+main.c
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^main.c:38: F4 \[proven\] in fill_table: strcat\(buf, "x"\)$
+^main.c:12: F2 \[proven\] in total_length: strlen\(prefix\)$
+--
+^  size
+^large-saving candidates:$
+--
+With --perf-no-gating, findings are not classified by size.

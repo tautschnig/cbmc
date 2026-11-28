@@ -1,6 +1,7 @@
 ansi-c
 analyses
 assembler
+bound-analysis
 cpp
 goto-analyzer
 goto-checker
@@ -8,5 +9,6 @@ goto-programs
 java_bytecode # will go away
 langapi # should go away
 perf-findings
+solvers
 json
 util
