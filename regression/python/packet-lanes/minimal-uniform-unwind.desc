@@ -1,0 +1,16 @@
+FUTURE
+minimal_uniform_unwind.py
+--unwind 1
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+A 1-minimal Doppelgaenger of uniform-unwind.desc (delta debugging with a
+300 s limit, statically valid program; every one-step reduction finishes,
+the slowest in 4.9 s). CPython raises UnboundLocalError (`lane` is read
+after a loop that does not run). Symbolic execution takes about 300 s with
+--unwind 1: the GOTO function of accept has 12,800 lines, from pop(0) and
+append on lanes[lane] (a list of lists indexed by a symbolic lane), each
+copying the 16 slots of the inner lists; see also
+while-pop-after-symbolic-append-knownbug.
