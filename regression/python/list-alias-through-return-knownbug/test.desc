@@ -1,0 +1,15 @@
+KNOWNBUG
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 6 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Problem report item 03: a false proof. ident returns the list it is passed
+(PLR: the same object), so a is [0, 1]. With a bare list annotation (also
+unannotated, Any, methods) b is a copy. With list[int] (the twin) the return
+binds b to a (1471e4bfd7e). The reverse direction is broken too: after
+b = ident(a), a.append(1) leaves b unchanged; and for an extracted element
+(r = c[0]; c[0].append(5)) r is not invalidated.
