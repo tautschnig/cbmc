@@ -18,6 +18,7 @@ Author: Michael Tautschnig
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
+#include "perf_body_facts.h"
 #include "perf_detector.h"
 #include "perf_library.h"
 #include "perf_util.h"
@@ -369,6 +370,8 @@ std::optional<std::string> perf_detectort::grown_in_loop(
   std::set<irep_idt> &growing) const
 {
   std::optional<std::string> result;
+  // Paths in the loop that run once per execution of the loop.
+  const std::set<unsigned> once = perf_once_region(context, true, loop.loop);
   for(const auto &t : loop.calls)
   {
     const function_summaryt *summary =
@@ -376,17 +379,45 @@ std::optional<std::string> perf_detectort::grown_in_loop(
     if(summary == nullptr)
       continue;
     const auto grown = summary->grown_fields.find(counter);
+    // The growth must repeat: the call is on a path back to the header that
+    // is not guarded by a flag set on it (once per call of the function).
     if(
       grown != summary->grown_fields.end() &&
       counter.parameter < t->call_arguments().size() &&
       skip_typecast(t->call_arguments()[counter.parameter]) ==
-        skip_typecast(argument))
+        skip_typecast(argument) &&
+      continues_iterating(loop, t) && once.count(t->location_number) == 0)
     {
       growing.insert(perf_callee_name(t->call_function()));
       result = grown->second;
     }
   }
   return result;
+}
+
+std::optional<std::string> perf_detectort::growth_limited(
+  const perf_patht &counter,
+  const std::set<irep_idt> &growing) const
+{
+  // Evidence of growth: a callee that increases the field must not also
+  // reset it, decrease it (a push and a pop, or a buffer that is flushed),
+  // or compare it with a constant capacity (a fixed buffer).
+  for(const auto &name : growing)
+  {
+    const function_summaryt *summary = context.body_summary(name);
+    if(summary == nullptr || summary->grown_fields.count(counter) == 0)
+      continue;
+    if(summary->reset_fields.count(counter) != 0)
+      return "`" + id2string(name) + "` also resets the size it increases";
+    if(summary->shrunk_fields.count(counter) != 0)
+      return "`" + id2string(name) + "` also decreases the size it increases";
+    if(summary->bounded_fields.count(counter) != 0)
+    {
+      return "`" + id2string(name) +
+             "` compares the size it increases with a constant capacity";
+    }
+  }
+  return {};
 }
 
 void perf_detectort::detect_f4_edit(
@@ -417,6 +448,13 @@ void perf_detectort::detect_f4_edit(
     if(!edited.insert({loop.header->location_number, counter_text}).second)
       return;
     perf_findingt record = make_record("F4", loop, call);
+    if(const auto limited = growth_limited(counter, growing))
+    {
+      record.reason =
+        "no evidence that `" + counter_text + "` grows: " + *limited;
+      dropped.push_back(record);
+      return;
+    }
     // The object must be the same, and its size must not be reset (other
     // than by the calls that grow it).
     std::set<perf_fieldt> fields = counter.loaded_fields();

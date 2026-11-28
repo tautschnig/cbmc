@@ -390,6 +390,12 @@ protected:
     const exprt &argument,
     const perf_patht &counter,
     std::set<irep_idt> &growing) const;
+  /// \return the reason, if a function in \p growing that increases
+  ///   \p counter also resets or decreases it, or compares it with a
+  ///   constant capacity
+  std::optional<std::string> growth_limited(
+    const perf_patht &counter,
+    const std::set<irep_idt> &growing) const;
   /// The loops and sizes that detect_f4_edit reported (one finding each).
   std::set<std::pair<unsigned, std::string>> edited;
   void detect_f4_realloc(

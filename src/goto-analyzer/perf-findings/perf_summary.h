@@ -126,8 +126,15 @@ struct function_summaryt
   std::vector<perf_accumulation_factt> accumulations;
   perf_costt cost;
   /// Integer fields (rooted at parameters) whose value the function may
-  /// increase, with the increment as source text.
+  /// increase, with the increment as source text. Increases on one-time
+  /// paths (perf_body_factst::once) are not included.
   std::map<perf_patht, std::string> grown_fields;
+  /// Integer fields (rooted at parameters) that the function may reset (to
+  /// a value that does not grow from the old one), decrease, or compare
+  /// with a constant; as for grown_fields, not on one-time paths.
+  std::set<perf_patht> reset_fields;
+  std::set<perf_patht> shrunk_fields;
+  std::set<perf_patht> bounded_fields;
   /// Identifies the code the summary was computed from: file, line, and
   /// size of the body.
   std::string fingerprint;

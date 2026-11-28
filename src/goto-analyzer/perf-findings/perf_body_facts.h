@@ -17,6 +17,8 @@ Author: Michael Tautschnig
 
 #include <goto-programs/goto_program.h>
 
+#include <analyses/natural_loops.h>
+
 #include "perf_summary.h"
 
 #include <map>
@@ -56,6 +58,9 @@ struct perf_call_sitet
   std::vector<std::optional<perf_patht>> object;
   /// For each integer argument, what its value depends on.
   std::vector<perf_value_termst> value;
+  /// True if the call is on a one-time path of the function: guarded by a
+  /// flag that the function sets (perf_body_factst::once).
+  bool once = false;
 };
 
 /// Where a returned pointer comes from.
@@ -101,6 +106,18 @@ struct perf_body_factst
   std::optional<std::pair<perf_patht, perf_fieldt>> returns_last;
   perf_costt own_cost;
   std::map<perf_patht, std::string> grown_fields;
+  /// Integer fields that the function assigns a value that does not grow
+  /// from the old one (a constant, another value, or the old value wrapped
+  /// by `%` or `&`), that it decreases, and that it compares with a
+  /// constant (a capacity check).
+  std::set<perf_patht> reset_fields;
+  std::set<perf_patht> shrunk_fields;
+  std::set<perf_patht> bounded_fields;
+  /// The location numbers of the instructions on one-time paths: those
+  /// that run only while a flag is unset, where the path sets the flag
+  /// (`if(done) return; ...; done = 1;`). Growth, resets and cost on such
+  /// paths happen once, not per call.
+  std::set<unsigned> once;
   /// Integer fields that the function assigns a multiple of a value (a
   /// capacity that grows geometrically).
   std::set<perf_patht> scaled_fields;
@@ -120,6 +137,21 @@ struct perf_body_factst
   /// `calls`): whether its result is stored back to the target's holder.
   std::map<std::size_t, bool> stored_back;
 };
+
+/// \param context: a function
+/// \param local_flags: whether flags may be local variables (a local flag
+///   makes a path one-time per call of the function, not across calls)
+/// \param within: if given, only branches in this loop count
+/// \return the location numbers of the instructions of \p context's
+///   function on one-time paths: those reachable only through the edge of a
+///   branch on a flag (a global or a member, or a local if \p local_flags)
+///   taken while the flag is unset, on paths that set the flag to a
+///   non-zero constant (`if(done) return; ...; done = 1;` or
+///   `if(!done) { done = 1; ... }`)
+std::set<unsigned> perf_once_region(
+  const function_contextt &context,
+  bool local_flags,
+  const natural_loopst::loopt *within = nullptr);
 
 /// Compute the facts about the body of \p context's function, using the
 /// summaries of its callees that \p context has.

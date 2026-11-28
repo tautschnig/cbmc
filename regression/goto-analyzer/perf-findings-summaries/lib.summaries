@@ -5,6 +5,7 @@
   "functions": [
     {
       "accumulations": [ ],
+      "boundedFields": [ ],
       "cost": {
         "class": "linear",
         "parameters": [ ],
@@ -43,6 +44,7 @@
         }
       ],
       "name": "table_find",
+      "resetFields": [ ],
       "returnsFresh": false,
       "returnsLast": {
         "link": 3,
@@ -52,6 +54,7 @@
           "text": "*p0->head"
         }
       },
+      "shrunkFields": [ ],
       "traversal": {
         "arguments": [
           {
@@ -88,6 +91,7 @@
           "via": ""
         }
       ],
+      "boundedFields": [ ],
       "cost": {
         "class": "linear",
         "parameters": [ ],
@@ -112,7 +116,9 @@
       "fingerprint": "lib.c:31:14:295320819",
       "grownFields": [ ],
       "name": "table_add",
+      "resetFields": [ ],
       "returnsFresh": false,
+      "shrunkFields": [ ],
       "traversal": {
         "arguments": [
           {
@@ -130,5 +136,5 @@
     }
   ],
   "mergedTags": [ ],
-  "version": 1
+  "version": 2
 }

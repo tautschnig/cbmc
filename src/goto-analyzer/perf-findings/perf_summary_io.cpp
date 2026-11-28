@@ -10,7 +10,7 @@ Author: Michael Tautschnig
 /// Performance findings: reading and writing summary files.
 ///
 /// A summary file is a JSON object
-/// `{"format": "cbmc-perf-summaries", "version": 1, "fields": [...],
+/// `{"format": "cbmc-perf-summaries", "version": 2, "fields": [...],
 /// "addressTakenFields": [...], "mergedTags": [...], "functions": [...]}`.
 /// `fields` lists the struct members (`[tag, member]` pairs) that the rest
 /// of the file refers to by index. Each function has its name, the
@@ -30,7 +30,7 @@ Author: Michael Tautschnig
 #include <map>
 
 static const char *const format_name = "cbmc-perf-summaries";
-static const int format_version = 1;
+static const int format_version = 2;
 
 namespace
 {
@@ -229,6 +229,16 @@ to_json(const function_summaryt &summary, field_tablet &table)
     grown.push_back(std::move(g));
   }
   result["grownFields"] = std::move(grown);
+  for(const auto &pair :
+      {std::make_pair("resetFields", &summary.reset_fields),
+       std::make_pair("shrunkFields", &summary.shrunk_fields),
+       std::make_pair("boundedFields", &summary.bounded_fields)})
+  {
+    json_arrayt paths;
+    for(const auto &path : *pair.second)
+      paths.push_back(json_path(path, table));
+    result[pair.first] = std::move(paths);
+  }
   return result;
 }
 
@@ -446,6 +456,14 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     result.cost.parameters = indices_of(member(cost, "parameters"));
     for(const auto &g : array_of(member(json, "grownFields")))
       result.grown_fields[path_of(member(g, "path"))] = member(g, "by").value;
+    for(const auto &pair :
+        {std::make_pair("resetFields", &result.reset_fields),
+         std::make_pair("shrunkFields", &result.shrunk_fields),
+         std::make_pair("boundedFields", &result.bounded_fields)})
+    {
+      for(const auto &p : array_of(member(json, pair.first)))
+        pair.second->insert(path_of(p));
+    }
     result.from_file = true;
     return result;
   }

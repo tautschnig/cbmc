@@ -340,9 +340,13 @@ void summarisert::cost(
     summary.cost.cost_class = perf_costt::classt::LINEAR;
   }
   summary.grown_fields = facts.grown_fields;
+  summary.reset_fields = facts.reset_fields;
+  summary.shrunk_fields = facts.shrunk_fields;
+  summary.bounded_fields = facts.bounded_fields;
   for(const auto &call : facts.calls)
   {
-    if(call.callee.empty())
+    // A call on a one-time path costs and grows nothing per call.
+    if(call.callee.empty() || call.once)
       continue;
     const auto *callee = find_summary(call.callee);
     if(callee == nullptr)
@@ -380,19 +384,36 @@ void summarisert::cost(
         terms.parameters.begin(), terms.parameters.end());
     }
     summary.cost.add(substituted);
-    // Fields that the callee increases (a copy: the callee may be the
-    // function itself).
+    // Fields that the callee increases, resets, decreases or compares with
+    // a capacity (copies: the callee may be the function itself).
+    auto substituted_path =
+      [&](const perf_patht &path) -> std::optional<perf_patht>
+    {
+      const std::size_t parameter = path.parameter;
+      if(parameter >= call.object.size() || !call.object[parameter])
+        return {};
+      const auto &argument = *call.object[parameter];
+      if(!substitutable(call.callee, argument))
+        return {};
+      return perf_substitute(path, argument);
+    };
     const std::map<perf_patht, std::string> grown_fields = callee->grown_fields;
     for(const auto &grown : grown_fields)
     {
-      const std::size_t parameter = grown.first.parameter;
-      if(parameter >= call.object.size() || !call.object[parameter])
-        continue;
-      const auto &argument = *call.object[parameter];
-      if(!substitutable(call.callee, argument))
-        continue;
-      if(const auto p = perf_substitute(grown.first, argument))
+      if(const auto p = substituted_path(grown.first))
         summary.grown_fields.emplace(*p, grown.second);
+    }
+    for(const auto &pair :
+        {std::make_pair(&callee->reset_fields, &summary.reset_fields),
+         std::make_pair(&callee->shrunk_fields, &summary.shrunk_fields),
+         std::make_pair(&callee->bounded_fields, &summary.bounded_fields)})
+    {
+      const std::set<perf_patht> fields = *pair.first;
+      for(const auto &path : fields)
+      {
+        if(const auto p = substituted_path(path))
+          pair.second->insert(*p);
+      }
     }
   }
   if(

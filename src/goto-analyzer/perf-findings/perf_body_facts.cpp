@@ -27,17 +27,36 @@ Author: Michael Tautschnig
 
 #include <functional>
 
-/// Collect into \p terms what integer expression \p expr depends on.
+/// Collect into \p terms what integer expression \p expr depends on; if
+/// \p growing, only the terms that \p expr grows with: not subtrahends, not
+/// operands of `%`, `&`, `>>` or of a conditional (a minimum).
 static void depends(
   const function_contextt &context,
   const exprt &expr,
   perf_value_termst &terms,
   std::set<irep_idt> &visited,
-  std::size_t depth)
+  std::size_t depth,
+  bool growing = false)
 {
   const exprt &e = skip_typecast(expr);
   if(e.is_constant() || e.id() == ID_sizeof)
     return;
+  if(growing)
+  {
+    if(e.id() == ID_minus && e.operands().size() == 2)
+    {
+      depends(
+        context, to_minus_expr(e).op0(), terms, visited, depth + 1, growing);
+      return;
+    }
+    if(
+      e.id() == ID_mod || e.id() == ID_bitand || e.id() == ID_shr ||
+      e.id() == ID_lshr || e.id() == ID_ashr || e.id() == ID_if ||
+      e.id() == ID_unary_minus)
+    {
+      return;
+    }
+  }
   if(depth > 6)
   {
     terms.other = true;
@@ -69,7 +88,13 @@ static void depends(
     {
       if(definition->is_assign())
       {
-        depends(context, definition->assign_rhs(), terms, visited, depth + 1);
+        depends(
+          context,
+          definition->assign_rhs(),
+          terms,
+          visited,
+          depth + 1,
+          growing);
         continue;
       }
       // The result of a call that is only passed integers (e.g. an
@@ -86,7 +111,7 @@ static void depends(
       for(const auto &argument : definition->call_arguments())
       {
         if(argument.type().id() != ID_pointer)
-          depends(context, argument, terms, visited, depth + 1);
+          depends(context, argument, terms, visited, depth + 1, growing);
       }
     }
     return;
@@ -105,15 +130,15 @@ static void depends(
     return;
   }
   for(const auto &op : e.operands())
-    depends(context, op, terms, visited, depth + 1);
+    depends(context, op, terms, visited, depth + 1, growing);
 }
 
 static perf_value_termst
-depends(const function_contextt &context, const exprt &e)
+depends(const function_contextt &context, const exprt &e, bool growing = false)
 {
   perf_value_termst terms;
   std::set<irep_idt> visited;
-  depends(context, e, terms, visited, 0);
+  depends(context, e, terms, visited, 0, growing);
   return terms;
 }
 
@@ -159,8 +184,26 @@ static bool reads_path(
   return read.has_value() && *read == path;
 }
 
-/// Record in \p facts the integer fields that the assignment \p t increases:
-/// `P = P + e` with `e` positive or unsigned.
+/// \return true if \p expr reads the location \p path anywhere
+static bool reads_path_anywhere(
+  const function_contextt &context,
+  const exprt &expr,
+  const perf_patht &path)
+{
+  if(reads_path(context, expr, path))
+    return true;
+  for(const auto &op : expr.operands())
+  {
+    if(reads_path_anywhere(context, op, path))
+      return true;
+  }
+  return false;
+}
+
+/// Record in \p facts how the assignment \p t changes an integer field:
+/// it increases it (`P = P + e` with `e` positive or unsigned), decreases
+/// it (`P = P - e`), or resets it (any other value; the old value wrapped by
+/// `%` or `&` counts as a reset).
 static void find_growth(
   const function_contextt &context,
   goto_programt::const_targett t,
@@ -174,24 +217,258 @@ static void find_growth(
     return;
   if(perf_scales_variable(expand(context, t->assign_rhs(), 0)))
     facts.scaled_fields.insert(*path);
-  const exprt &rhs = skip_typecast(t->assign_rhs());
-  if(rhs.id() != ID_plus || rhs.operands().size() != 2)
+  if(facts.once.count(t->location_number) != 0)
     return;
-  for(std::size_t i = 0; i < 2; ++i)
+  // Locals with a single definition are replaced by it, so that
+  // `n = P + k; P = n;` is seen as growth.
+  const exprt expanded = expand(context, t->assign_rhs(), 0);
+  const exprt &rhs = skip_typecast(expanded);
+  if(rhs.id() == ID_plus && rhs.operands().size() == 2)
   {
-    const exprt &self = rhs.operands()[i];
-    const exprt &amount = skip_typecast(rhs.operands()[1 - i]);
-    if(!reads_path(context, self, *path))
-      continue;
-    const auto value = numeric_cast<mp_integer>(amount);
-    if(
-      (value.has_value() && *value >= 1) ||
-      (!value.has_value() && amount.type().id() == ID_unsignedbv))
+    for(std::size_t i = 0; i < 2; ++i)
     {
-      facts.grown_fields[*path] = context.to_string(amount);
+      const exprt &self = rhs.operands()[i];
+      const exprt &amount = skip_typecast(rhs.operands()[1 - i]);
+      if(!reads_path(context, self, *path))
+        continue;
+      const auto value = numeric_cast<mp_integer>(amount);
+      if(
+        (value.has_value() && *value >= 1) ||
+        (!value.has_value() && amount.type().id() == ID_unsignedbv))
+      {
+        facts.grown_fields[*path] = context.to_string(amount);
+        return;
+      }
+      if(value.has_value() && *value <= -1)
+      {
+        facts.shrunk_fields.insert(*path);
+        return;
+      }
+      // An increment of unknown sign: neither growth nor a reset.
       return;
     }
   }
+  if(
+    rhs.id() == ID_minus && rhs.operands().size() == 2 &&
+    reads_path(context, to_minus_expr(rhs).op0(), *path))
+  {
+    facts.shrunk_fields.insert(*path);
+    return;
+  }
+  // `P = P` (a copy through a local) changes nothing; any other value that
+  // is not computed by adding to the old one is a reset.
+  if(reads_path(context, rhs, *path))
+    return;
+  if(
+    rhs.id() != ID_mod && rhs.id() != ID_bitand &&
+    reads_path_anywhere(context, rhs, *path) && !perf_scales_variable(rhs))
+  {
+    // Computed from the old value in another way (e.g. `P = max(P, n)`):
+    // neither growth nor a reset.
+    return;
+  }
+  facts.reset_fields.insert(*path);
+}
+
+/// \return true if \p expr is a constant of at least 16 (a capacity, not a
+///   flag or emptiness test)
+static bool capacity_constant(const exprt &expr)
+{
+  const auto value = numeric_cast<mp_integer>(skip_typecast(expr));
+  return value.has_value() && *value >= 16;
+}
+
+/// Record in \p facts the integer fields that the condition of goto \p t
+/// compares with a constant capacity: `P < K`, `P + n > K` and the like,
+/// with one side a constant of at least 16 and the other reading P.
+static void find_bounds(
+  const function_contextt &context,
+  goto_programt::const_targett t,
+  perf_body_factst &facts)
+{
+  exprt condition = skip_typecast(t->condition());
+  if(condition.id() == ID_not)
+    condition = skip_typecast(to_not_expr(condition).op());
+  if(
+    condition.id() != ID_lt && condition.id() != ID_le &&
+    condition.id() != ID_gt && condition.id() != ID_ge)
+  {
+    return;
+  }
+  const exprt &lhs = to_binary_expr(condition).lhs();
+  const exprt &rhs = to_binary_expr(condition).rhs();
+  const exprt *other = capacity_constant(rhs)   ? &lhs
+                       : capacity_constant(lhs) ? &rhs
+                                                : nullptr;
+  if(other == nullptr)
+    return;
+  // Through at most a few local definitions (which may form cycles).
+  std::size_t steps = 0;
+  std::function<void(const exprt &)> collect = [&](const exprt &e)
+  {
+    if(++steps > 16)
+      return;
+    const exprt &x = skip_typecast(e);
+    if(
+      (x.id() == ID_member || x.id() == ID_dereference) &&
+      (x.type().id() == ID_signedbv || x.type().id() == ID_unsignedbv))
+    {
+      if(const auto path = context.lvalue_path(x))
+        facts.bounded_fields.insert(*path);
+      return;
+    }
+    if(x.id() == ID_symbol)
+    {
+      const auto definition =
+        context.single_definition(to_symbol_expr(x).identifier());
+      if(definition.has_value())
+        collect((*definition)->assign_rhs());
+      return;
+    }
+    if(x.id() == ID_plus)
+    {
+      for(const auto &op : x.operands())
+        collect(op);
+    }
+  };
+  collect(*other);
+}
+
+/// Record in \p implied the flags (by flag_key) whose value \p condition
+/// fixes when it has the value \p polarity: true if the flag is non-zero.
+static void implied_flags(
+  const exprt &condition,
+  bool polarity,
+  const std::function<std::optional<std::string>(const exprt &)> &flag_key,
+  std::map<std::string, bool> &implied)
+{
+  const exprt &c = skip_typecast(condition);
+  if(c.id() == ID_not)
+  {
+    implied_flags(to_not_expr(c).op(), !polarity, flag_key, implied);
+    return;
+  }
+  if((c.id() == ID_and && polarity) || (c.id() == ID_or && !polarity))
+  {
+    for(const auto &op : c.operands())
+      implied_flags(op, polarity, flag_key, implied);
+    return;
+  }
+  if(
+    (c.id() == ID_notequal || c.id() == ID_equal) &&
+    skip_typecast(to_binary_expr(c).rhs()).is_zero())
+  {
+    if(const auto key = flag_key(to_binary_expr(c).lhs()))
+      implied.emplace(*key, (c.id() == ID_notequal) == polarity);
+    return;
+  }
+  if(c.type().id() == ID_bool && c.id() != ID_symbol)
+    return;
+  if(const auto key = flag_key(c))
+    implied.emplace(*key, polarity);
+}
+
+std::set<unsigned> perf_once_region(
+  const function_contextt &context,
+  bool local_flags,
+  const natural_loopst::loopt *within)
+{
+  const goto_programt &body = context.goto_function.body;
+  // The flags: lvalues assigned a non-zero constant, by their text.
+  std::map<std::string, std::vector<goto_programt::const_targett>> flags;
+  auto flag_key =
+    [&context, local_flags](const exprt &lvalue) -> std::optional<std::string>
+  {
+    const exprt &e = skip_typecast(lvalue);
+    if(e.id() == ID_symbol)
+    {
+      const irep_idt &identifier = to_symbol_expr(e).identifier();
+      if(context.is_global(identifier) || local_flags)
+        return id2string(identifier);
+      return {};
+    }
+    if(e.id() != ID_member)
+      return {};
+    if(const auto path = context.lvalue_path(e))
+      return path->to_string();
+    return {};
+  };
+  forall_goto_program_instructions(t, body)
+  {
+    if(!t->is_assign())
+      continue;
+    const auto value = numeric_cast<mp_integer>(skip_typecast(t->assign_rhs()));
+    if(!value.has_value() || *value == 0)
+      continue;
+    if(const auto key = flag_key(t->assign_lhs()))
+      flags[*key].push_back(t);
+  }
+  std::set<unsigned> result;
+  if(flags.empty())
+    return result;
+  // Reachability from the entry, without one edge.
+  auto reachable = [&body](
+                     goto_programt::const_targett from,
+                     goto_programt::const_targett cut_from,
+                     goto_programt::const_targett cut_to)
+  {
+    std::set<unsigned> seen{from->location_number};
+    std::vector<goto_programt::const_targett> work{from};
+    while(!work.empty())
+    {
+      const auto t = work.back();
+      work.pop_back();
+      for(const auto &s : body.get_successors(t))
+      {
+        if(t == cut_from && s == cut_to)
+          continue;
+        if(seen.insert(s->location_number).second)
+          work.push_back(s);
+      }
+    }
+    return seen;
+  };
+  forall_goto_program_instructions(t, body)
+  {
+    if(
+      !t->is_goto() || !t->has_condition() || t->targets.size() != 1 ||
+      (within != nullptr && !within->contains(t)))
+    {
+      continue;
+    }
+    // The flags that the branch tests: on each edge, the flags it requires
+    // to be unset (`F`, `F != 0`, `F == 0`, `!F`, also in conjunctions).
+    const auto next = std::next(t);
+    if(next == body.instructions.end())
+      continue;
+    for(const bool jump : {true, false})
+    {
+      std::map<std::string, bool> implied;
+      implied_flags(t->condition(), jump, flag_key, implied);
+      const goto_programt::const_targett unset = jump ? t->get_target() : next;
+      for(const auto &flag : implied)
+      {
+        const auto set = flags.find(flag.first);
+        if(flag.second || set == flags.end())
+          continue;
+        const std::set<unsigned> outside =
+          reachable(body.instructions.begin(), t, unset);
+        const std::set<unsigned> guarded = reachable(unset, t, unset);
+        std::set<unsigned> region;
+        for(const auto n : guarded)
+        {
+          if(outside.count(n) == 0)
+            region.insert(n);
+        }
+        bool sets_flag = false;
+        for(const auto &assignment : set->second)
+          sets_flag |= region.count(assignment->location_number) != 0;
+        if(sets_flag)
+          result.insert(region.begin(), region.end());
+      }
+    }
+  }
+  return result;
 }
 
 /// \return the fields read in \p expr, and whether it dereferences a
@@ -787,7 +1064,10 @@ static void library_call_cost(
   {
     if(*length < arguments.size())
     {
-      const perf_value_termst terms = depends(context, arguments[*length]);
+      // Only the fields the length grows with: `n - pos` does not grow with
+      // pos, and `alloc - head % alloc` not with head.
+      const perf_value_termst terms =
+        depends(context, arguments[*length], true);
       facts.own_cost.paths.insert(terms.paths.begin(), terms.paths.end());
       facts.own_cost.parameters.insert(
         terms.parameters.begin(), terms.parameters.end());
@@ -975,22 +1255,31 @@ static void find_appends_after_last(
 perf_body_factst perf_body_facts(const function_contextt &context)
 {
   perf_body_factst facts;
+  facts.once = perf_once_region(context, false);
   forall_goto_program_instructions(t, context.goto_function.body)
   {
     own_effects(context, t, facts);
     if(t->is_assign())
       find_growth(context, t, facts);
+    if(
+      t->is_goto() && t->has_condition() &&
+      facts.once.count(t->location_number) == 0)
+    {
+      find_bounds(context, t, facts);
+    }
     if(!t->is_function_call())
       continue;
     if(t->call_lhs().is_not_nil())
       facts.own_effects.join(context.lhs_effect(t, t->call_lhs()));
     facts.calls.push_back(make_call_site(context, t));
+    facts.calls.back().once = facts.once.count(t->location_number) != 0;
     if(facts.calls.back().targets.empty())
     {
       facts.own_effects.unknown = true;
       facts.own_cost.cost_class = perf_costt::classt::UNKNOWN;
     }
-    library_call_cost(context, facts.calls.back(), facts);
+    if(!facts.calls.back().once)
+      library_call_cost(context, facts.calls.back(), facts);
     find_accumulating_call(context, facts.calls.size() - 1, facts);
   }
   find_own_loops(context, facts);
