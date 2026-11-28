@@ -373,6 +373,26 @@ static loop_changet loop_change(
     }
     const exprt &rhs = skip_typecast(t->assign_rhs());
     const symbol_exprt &self = to_symbol_expr(*lhs);
+    if(rhs.id() == ID_symbol)
+    {
+      // A copy of the result of a call in the loop (`rc = (int)result`).
+      const irep_idt &source = to_symbol_expr(rhs).identifier();
+      std::optional<goto_programt::const_targett> source_call;
+      for(const auto &u : loop.calls)
+      {
+        if(
+          u->call_lhs().id() == ID_symbol &&
+          to_symbol_expr(u->call_lhs()).identifier() == source)
+        {
+          source_call = u;
+        }
+      }
+      if(source_call.has_value())
+      {
+        call = source_call;
+        continue;
+      }
+    }
     if(
       (rhs.id() == ID_plus || rhs.id() == ID_minus) &&
       rhs.operands().size() == 2 &&

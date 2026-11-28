@@ -9,9 +9,9 @@ main.c
 "category": "large"
 "saving": "O\(n\*m\) -> O\(n\+m\)"
 "category": "unknown"
-"large": 2
+"large": 3
 "small": 3
-"unknown": 1
+"unknown": 2
 --
 ^warning
 --

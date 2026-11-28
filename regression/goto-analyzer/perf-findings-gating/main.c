@@ -72,3 +72,38 @@ void build(char *buf, const char *item)
   for(int i = 0; i < n; i++)
     strcat(buf, item);
 }
+
+// Unknown: a retry loop, which exits when the result is no longer the
+// status -11 (EAGAIN); the number of retries does not grow with the input.
+int send_all(int fd, const char *message)
+{
+  int rc;
+  int tries = 0;
+  do
+  {
+    rc = (int)write(fd, message, strlen(message));
+    tries++;
+  } while(rc == -11);
+  return tries;
+}
+
+// Large: a loop over the elements an iterator returns, until it returns
+// NULL; the list is a parameter of an exported function.
+struct item
+{
+  struct item *next;
+  const char *name;
+};
+
+static struct item *next_item(struct item *i)
+{
+  return i->next;
+}
+
+size_t prefixed_length(struct item *list, const char *prefix)
+{
+  size_t total = 0;
+  for(struct item *i = list; i != NULL; i = next_item(i))
+    total += strlen(prefix) + strlen(i->name);
+  return total;
+}

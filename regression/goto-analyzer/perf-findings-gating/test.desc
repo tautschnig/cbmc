@@ -11,9 +11,14 @@ main.c
 ^main.c:26: F4 \[proven\] in slurp: realloc\(.*\)$
 ^  size: large, saving O\(n\^2\) -> O\(n\)$
 ^  size evidence: result of `read`$
+^main.c:107: F2 \[proven\] in prefixed_length: strlen\(prefix\)$
+^  trip count \(n\): until `i == \(\(struct item \*\)NULL\)`$
+^  size evidence: parameter `list` of exported function `prefixed_length`$
 ^findings of unknown size:$
 ^main.c:73: F4 \[proven\] in build: strcat\(buf, item\)$
 ^  size reason: .*result of `item_count`
+^main.c:84: F2 \[proven\] in send_all: strlen\(message\)$
+^  size reason: .*the exit `!\(rc == -11\)` tests a result against a status$
 ^small findings \(not reported by default\):$
 ^main.c:58: F4 \[proven\] in repeat: strcat\(buf, s\)$
 ^  size reason: at most max\(times, 0\) iterations \(O\(n\)\) depends only on constants$
@@ -29,4 +34,6 @@ and the work per iteration can grow with the input (here the parameters of
 exported functions and the result of read), small if one is bounded by a
 constant (a constant loop bound, a constant argument of the only caller of a
 file-local function, a fixed-size buffer), and of unknown size otherwise
-(a loop bound computed by a function without a body).
+(a loop bound computed by a function without a body, or a retry loop that
+tests a result against the status -11). A loop over what an iterator
+returns, until it returns NULL, has the trip count of the list.
