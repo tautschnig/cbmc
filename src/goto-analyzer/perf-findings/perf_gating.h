@@ -142,7 +142,8 @@ private:
   ///   a sequence of results of a call, or the object a cursor walks (the
   ///   unknown evidence says why there is none); \p small_sequence is set
   ///   if the exit is the end of a sequence of results that depends only on
-  ///   constants or the command line (the options that getopt returns)
+  ///   the command line (the options that getopt returns), not if it
+  ///   depends only on constants
   perf_provenancet exit_provenance(
     const function_contextt &context,
     const loop_contextt &loop,

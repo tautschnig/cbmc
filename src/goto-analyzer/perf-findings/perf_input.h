@@ -68,6 +68,10 @@ struct perf_provenancet
   /// May depend on these parameters of the function it was computed in
   /// (resolved by perf_input_analysist::resolve).
   std::set<std::size_t> parameters;
+  /// May depend on the command line (`argc`, `argv` of `main`, the options
+  /// that getopt returns); a small source, but unlike constants one that
+  /// can end a sequence of results.
+  bool command_line = false;
   /// Why: input sources, unknown sources and small sources (constants, the
   /// command line), a few of each.
   std::vector<std::string> input_evidence;
@@ -88,6 +92,9 @@ struct perf_provenancet
   static perf_provenancet make_input(const std::string &why);
   static perf_provenancet make_unknown(const std::string &why);
   static perf_provenancet make_small(const std::string &why);
+  /// \param why: the evidence, e.g. "the command line (result of `getopt`)"
+  /// \return a small provenance that depends on the command line
+  static perf_provenancet make_command_line(const std::string &why);
   static perf_provenancet make_parameter(std::size_t index);
 
   /// \return the evidence as one line, e.g. "input: result of `read`"

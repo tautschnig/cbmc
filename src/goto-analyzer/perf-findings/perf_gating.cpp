@@ -575,10 +575,11 @@ perf_provenancet perf_gatingt::exit_provenance(
         text + " tests a result against a status");
     }
     perf_provenancet p = input.evaluate_resolved(context.function_id, m);
-    if(p.is_small())
+    if(p.is_small() && p.command_line)
     {
       // A sequence that depends only on the command line (getopt): the
-      // loop ends with it.
+      // loop ends with it. Results that depend only on constants are not
+      // evidence: `if(!q)` after `q = realloc(p, ...)` tests for a failure.
       small_sequence = true;
       return p;
     }

@@ -73,6 +73,11 @@ bool perf_provenancet::join(const perf_provenancet &other)
   }
   for(const auto p : other.parameters)
     changed |= parameters.insert(p).second;
+  if(other.command_line && !command_line)
+  {
+    command_line = true;
+    changed = true;
+  }
   // Evidence alone does not count as a change (the fixpoint is over the
   // flags and parameters).
   add_evidence(input_evidence, other.input_evidence);
@@ -101,6 +106,13 @@ perf_provenancet perf_provenancet::make_small(const std::string &why)
 {
   perf_provenancet result;
   result.small_evidence.push_back(why);
+  return result;
+}
+
+perf_provenancet perf_provenancet::make_command_line(const std::string &why)
+{
+  perf_provenancet result = make_small(why);
+  result.command_line = true;
   return result;
 }
 
@@ -426,7 +438,7 @@ perf_provenancet perf_function_inputt::call_result(
     name == "getopt" || name == "getopt_long" || name == "getopt_long_only" ||
     name == "rpl_getopt" || name == "rpl_getopt_long")
   {
-    return perf_provenancet::make_small(
+    return perf_provenancet::make_command_line(
       "the command line (result of `" + id2string(name) + "`)");
   }
   const auto function =
@@ -799,7 +811,8 @@ perf_provenancet perf_input_analysist::parameter(
 
   perf_provenancet result;
   if(function == "main")
-    result = perf_provenancet::make_small("the command line (" + of + ")");
+    result =
+      perf_provenancet::make_command_line("the command line (" + of + ")");
   else if(!file_local && !has_main)
     result = perf_provenancet::make_input(
       name + " of exported function `" + id2string(function) + "`");
