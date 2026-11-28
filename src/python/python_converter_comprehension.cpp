@@ -28,7 +28,8 @@ exprt python_convertert::emit_listcomp_loop(
   const std::string &var_name,
   const exprt &iter_list,
   const jsont &ifs,
-  const source_locationt &loc)
+  const source_locationt &loc,
+  bool unroll)
 {
   const struct_typet &ist = to_struct_type(iter_list.type());
   const array_typet &idata_t = to_array_type(ist.components()[1].type());
@@ -250,7 +251,27 @@ exprt python_convertert::emit_listcomp_loop(
       body.add(code_ifthenelset{cond, std::move(store)});
     body.add(code_frontend_assignt{si, plus_exprt{si, from_integer(1, len_t)}});
   }
+  if(unroll)
+  {
+    const auto cap = numeric_cast<mp_integer>(idata_t.size());
+    if(cap.has_value() && *cap > 0 && !python_smt_containers_flag())
+    {
+      for(mp_integer k = 0; k < *cap; ++k)
+        pending_checks.push_back(
+          code_ifthenelset{binary_relation_exprt{si, ID_lt, iter_len}, body});
+      pending_checks.push_back(code_frontend_assignt{res_len, ni});
+      return std::move(result);
+    }
+  }
   exprt loop_cond = binary_relation_exprt{si, ID_lt, iter_len};
+  // A list of the capacity model never has more elements than its data
+  // array: bounded by that constant as well (implied), the loop unwinds at
+  // most that often also when the length is symbolic.
+  if(const auto cap = numeric_cast<mp_integer>(idata_t.size()))
+    if(!python_smt_containers_flag() && *cap > 0)
+      loop_cond = and_exprt{
+        std::move(loop_cond),
+        binary_relation_exprt{si, ID_lt, from_integer(*cap, len_t)}};
   if(python_smt_containers_flag())
   {
     // Ineligible comprehension (filtered / impure body) over a
@@ -1115,13 +1136,12 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
       }
       std::vector<mp_integer> ints;
       bool ok = true;
-      const bool single_arg = as_array(args_n).size() == 1;
-      exprt single_bound;
+      // The converted bounds (each converted once).
+      std::vector<exprt> bound_exprs;
       for(const auto &a : as_array(args_n))
       {
         exprt av = convert_expression(a);
-        if(single_arg)
-          single_bound = av;
+        bound_exprs.push_back(av);
         // Try constant. Accept integer_typet (--python-unbounded-ints)
         // as well as signedbv, else range() args are unrecognised
         // under that flag and the comprehension is silently dropped.
@@ -1143,8 +1163,8 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
           ints.push_back(mp_integer{static_cast<long long>(evd.value())});
           continue;
         }
+        // Not a constant (the other bounds are still converted, once).
         ok = false;
-        break;
       }
       if(!ok || ints.size() < 1 || ints.size() > 3)
       {
@@ -1157,11 +1177,13 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
         // [i for i in range(len(xs))][1:5]` kept the old [5], hiding the
         // min()-of-empty ValueError). Element values are unknown (nondet); only
         // the length is tracked, which is what len()/slice/min-empty need.
-        const bool bound_is_int = !single_bound.is_nil() &&
-                                  (single_bound.type().id() == ID_signedbv ||
-                                   single_bound.type().id() == ID_integer ||
-                                   single_bound.type().id() == ID_unsignedbv ||
-                                   single_bound.type() == python_int_type());
+        bool bound_is_int = !bound_exprs.empty() && bound_exprs.size() <= 3 &&
+                            bound_exprs.size() == as_array(args_n).size();
+        for(const auto &b : bound_exprs)
+          bound_is_int =
+            bound_is_int &&
+            (b.type().id() == ID_signedbv || b.type().id() == ID_integer ||
+             b.type().id() == ID_unsignedbv || b.type().id() == ID_bool);
         // Only safe with exactly ONE generator. A filter (`if ...`) means fewer
         // elements survive, so the length is not exactly the bound -- handled
         // below by a NONDET length bounded by the range size (still lets
@@ -1170,9 +1192,74 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
         const jsont &cur_ifs = json_member(gen, "ifs");
         const bool no_ifs = !cur_ifs.is_array() || as_array(cur_ifs).empty();
         const bool single_gen = as_array(generators).size() == 1;
-        if(single_arg && bound_is_int && single_gen)
+        if(bound_is_int && single_gen)
         {
           const source_locationt loc = get_location(expr);
+          // The number of elements of the range (library "Built-in
+          // Types", ranges), exact; a range longer than the capacity is
+          // reported (python-model-bound) and the path cut, not truncated.
+          const typet &it = python_int_type();
+          const exprt r_start = bound_exprs.size() == 1
+                                  ? exprt{from_integer(0, it)}
+                                  : safe_typecast(bound_exprs[0], it);
+          const exprt r_stop = safe_typecast(
+            bound_exprs.size() == 1 ? bound_exprs[0] : bound_exprs[1], it);
+          const exprt r_step = bound_exprs.size() == 3
+                                 ? safe_typecast(bound_exprs[2], it)
+                                 : exprt{from_integer(1, it)};
+          if(bound_exprs.size() == 3)
+            emit_conditional_exception(
+              equal_exprt{r_step, from_integer(0, it)}, "ValueError");
+          // An element that depends on the loop variable: the elements are
+          // computed, over the range as a list (reported and cut beyond the
+          // capacity), unrolled (no loop is added to the function). An
+          // element that does not is handled below (uniform_elt).
+          const jsont &tgt = json_member(gen, "target");
+          auto mentions_target = [&](const jsont &e)
+          {
+            const std::string v = json_string(json_member(tgt, "id"));
+            std::function<bool(const jsont &)> m = [&](const jsont &n)
+            {
+              if(n.is_array())
+              {
+                for(const auto &c : as_array(n))
+                  if(m(c))
+                    return true;
+                return false;
+              }
+              if(!n.is_object())
+                return false;
+              if(
+                is_node_type(n, "Name") &&
+                json_string(json_member(n, "id")) == v)
+                return true;
+              for(const auto &kv : to_json_object(n))
+                if(kv.first != "_type" && m(kv.second))
+                  return true;
+              return false;
+            };
+            return m(e);
+          };
+          if(is_node_type(tgt, "Name") && mentions_target(elt))
+          {
+            const std::size_t pcr = pending_checks.size();
+            const symbol_exprt rl =
+              materialise_range(r_start, r_stop, r_step, loc);
+            exprt r = emit_listcomp_loop(
+              elt,
+              json_string(json_member(tgt, "id")),
+              rl,
+              json_member(gen, "ifs"),
+              loc,
+              /*unroll=*/true);
+            if(r.is_not_nil())
+              return r;
+            pending_checks.erase(
+              pending_checks.begin() + pcr, pending_checks.end());
+          }
+          const exprt n = range_length(r_start, r_stop, r_step);
+          emit_count_capacity_guard(
+            pending_checks, n, static_cast<long>(PYTHON_MAX_LIST_LENGTH), loc);
           // A filter-free element expression that does not mention the
           // comprehension variable (`[[] for _ in range(n)]`,
           // `[0 for _ in range(n)]`) denotes the SAME value in every
@@ -1236,10 +1323,7 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
                       guarded.add(std::move(c));
                   }
                   pending_checks.push_back(code_ifthenelset{
-                    binary_relation_exprt{
-                      safe_typecast(single_bound, signedbv_typet{64}),
-                      ID_gt,
-                      from_integer(0, signedbv_typet{64})},
+                    binary_relation_exprt{n, ID_gt, from_integer(0, n.type())},
                     std::move(guarded)});
                 }
                 uniform_elt = std::move(ev);
@@ -1268,13 +1352,8 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
           // Nondet the whole list (havocs length AND data)...
           pending_checks.push_back(
             code_frontend_assignt{tmp, side_effect_expr_nondett{lt, loc}});
-          exprt b64 = safe_typecast(single_bound, signedbv_typet{64});
           exprt zero = from_integer(0, signedbv_typet{64});
-          exprt cap = from_integer(PYTHON_MAX_LIST_LENGTH, signedbv_typet{64});
-          exprt clamped = if_exprt{
-            binary_relation_exprt{b64, ID_lt, zero},
-            zero,
-            if_exprt{binary_relation_exprt{b64, ID_gt, cap}, cap, b64}};
+          const exprt clamped = typecast_exprt{n, signedbv_typet{64}};
           member_exprt len_m{tmp, "length", signedbv_typet{64}};
           if(no_ifs)
           {

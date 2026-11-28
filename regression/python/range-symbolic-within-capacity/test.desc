@@ -1,0 +1,12 @@
+CORE
+main.py
+--function f
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Ranges with symbolic bounds within the list capacity: len, membership,
+comprehensions (with an element computed from the loop variable, with a
+filter, with a negative step), sum and list().

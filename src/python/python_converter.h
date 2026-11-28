@@ -14,6 +14,7 @@
 #include "python_parse_tree.h"
 #include "python_types.h"
 
+#include <array>
 #include <functional>
 #include <limits>
 #include <list>
@@ -2449,6 +2450,27 @@ private:
   /// was emitted (caller should short-circuit). Shared by the `range()`
   /// builtin handler and the `for ... in range(...)` lowering.
   bool emit_range_arg_checks(const jsont &args_json, const exprt *step_value);
+  /// The bounds of `range(...)` (a Call node of the built-in range with one
+  /// to three positional arguments), converted and cast to the Python int
+  /// type: start, stop, step.
+  std::optional<std::array<exprt, 3>> range_call_bounds(const jsont &call);
+  /// len(range(start, stop, step)) (library "Built-in Types", ranges):
+  /// max(0, ceil((stop - start) / step)), exact (computed in 128 bits, or in
+  /// the integers with unbounded ints); 0 for a zero step (which raises).
+  exprt range_length(const exprt &start, const exprt &stop, const exprt &step);
+  /// list(range(start, stop, step)) (Python ints): a list of the capacity
+  /// model; a longer range is reported (python-model-bound) and the path cut.
+  symbol_exprt materialise_range(
+    const exprt &start,
+    const exprt &stop,
+    const exprt &step,
+    const source_locationt &loc);
+  /// Whether \p x (a Python int) is an element of range(start, stop, step).
+  exprt range_contains(
+    const exprt &start,
+    const exprt &stop,
+    const exprt &step,
+    const exprt &x);
 
   /// Validate a call against the callee's recorded exact signature
   /// (PLR §8.7): emit TypeError for too-many positional arguments or
@@ -3919,6 +3941,12 @@ private:
   /// The list and dict variables passed (as names) in \p args to a call
   /// that is not modelled become any value: the call may change them.
   void havoc_mutable_arguments(const jsont &args);
+  /// An assignment whose value the front end cannot model (it converted to
+  /// nil): the targets get an unknown value. Skipping the assignment kept
+  /// the old value, a false proof when it was later read. Names (also in
+  /// tuples and lists) are havocked; for other targets the root name of an
+  /// attribute or subscript is.
+  codet havoc_unmodelled_assignment(const jsont &targets, const jsont &stmt);
   exprt coerce_call_argument(
     const exprt &arg,
     const typet &param_type,
@@ -4224,12 +4252,17 @@ public:
   /// The loop body, its element-expression checks, and the capacity
   /// guard are emitted into pending_checks; returns the temporary list,
   /// or nil_exprt if the shape is unsupported (caller falls through).
+  /// With \p unroll, the iterations (as many as the list's capacity, each
+  /// guarded by the length) are emitted straight-line instead of as a loop,
+  /// so the loops of the enclosing function keep their numbers (unwindset
+  /// options refer to them).
   exprt emit_listcomp_loop(
     const jsont &elt,
     const std::string &var_name,
     const exprt &iter_list,
     const jsont &ifs,
-    const source_locationt &loc);
+    const source_locationt &loc,
+    bool unroll = false);
 
   /// PLR §9.4: emit `obj.__shadow_<attr> = True` if `attr` is
   /// a class-level attribute of the class identified by

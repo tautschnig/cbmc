@@ -1,0 +1,13 @@
+CORE
+main.py
+--function f
+^EXIT=10$
+^SIGNAL=0$
+^\[python-model-bound\.\d+\] .*container capacity exceeded.*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+list(range(n)) of more elements than the list capacity is reported
+(python-model-bound) and the path cut; it held the first 16 elements, so
+19 not in list(range(20)) verified.

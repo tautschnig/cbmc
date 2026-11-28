@@ -3430,6 +3430,160 @@ exprt python_convertert::python_int_string_length(const exprt &s)
   return safe_typecast(native_or_member_string_length(s), python_int_type());
 }
 
+std::optional<std::array<exprt, 3>>
+python_convertert::range_call_bounds(const jsont &call)
+{
+  if(
+    !is_node_type(call, "Call") ||
+    !is_node_type(json_member(call, "func"), "Name") ||
+    json_string(json_member(json_member(call, "func"), "id")) != "range")
+    return std::nullopt;
+  const jsont &args = json_member(call, "args");
+  const jsont &kw = json_member(call, "keywords");
+  if(
+    !args.is_array() || as_array(args).empty() || as_array(args).size() > 3 ||
+    (kw.is_array() && !as_array(kw).empty()))
+    return std::nullopt;
+  for(const auto &a : as_array(args))
+    if(is_node_type(a, "Starred"))
+      return std::nullopt;
+  // A user function named range is not the built-in.
+  if(symbol_table.lookup("python::range") != nullptr)
+    return std::nullopt;
+  const typet &it = python_int_type();
+  std::vector<exprt> v;
+  for(const auto &a : as_array(args))
+  {
+    exprt e = convert_expression(a);
+    if(
+      e.type().id() != ID_signedbv && e.type().id() != ID_unsignedbv &&
+      e.type().id() != ID_integer && e.type().id() != ID_bool)
+      return std::nullopt;
+    v.push_back(safe_typecast(e, it));
+  }
+  if(v.size() == 1)
+    return std::array<exprt, 3>{from_integer(0, it), v[0], from_integer(1, it)};
+  return std::array<exprt, 3>{
+    v[0], v[1], v.size() == 3 ? v[2] : exprt{from_integer(1, it)}};
+}
+
+exprt python_convertert::range_length(
+  const exprt &start,
+  const exprt &stop,
+  const exprt &step)
+{
+  const typet wt = python_int_type().id() == ID_integer
+                     ? typet{integer_typet{}}
+                     : typet{signedbv_typet{128}};
+  const exprt a = typecast_exprt::conditional_cast(start, wt);
+  const exprt b = typecast_exprt::conditional_cast(stop, wt);
+  const exprt k = typecast_exprt::conditional_cast(step, wt);
+  const exprt zero = from_integer(0, wt);
+  const exprt one = from_integer(1, wt);
+  // ceil(d / s) for d > 0, s > 0 is (d - 1) / s + 1 (truncating division of
+  // non-negative operands).
+  auto count = [&](const exprt &d, const exprt &s) -> exprt
+  {
+    return if_exprt{
+      binary_relation_exprt{d, ID_gt, zero},
+      plus_exprt{div_exprt{minus_exprt{d, one}, s}, one},
+      zero};
+  };
+  return if_exprt{
+    binary_relation_exprt{k, ID_gt, zero},
+    count(minus_exprt{b, a}, k),
+    if_exprt{
+      binary_relation_exprt{k, ID_lt, zero},
+      count(minus_exprt{a, b}, unary_minus_exprt{k}),
+      zero}};
+}
+
+symbol_exprt python_convertert::materialise_range(
+  const exprt &start,
+  const exprt &stop,
+  const exprt &step,
+  const source_locationt &loc)
+{
+  const typet lt = python_list_type(python_int_type());
+  static unsigned range_ctr = 0;
+  const std::string tn = "__range_" + std::to_string(range_ctr++);
+  symbolt ts{irep_idt{qualify_name(tn)}, lt, "python"};
+  ts.base_name = tn;
+  ts.is_lvalue = true;
+  ts.is_state_var = true;
+  ts.is_static_lifetime = current_function.empty();
+  symbol_table.add(ts);
+  const symbol_exprt tmp =
+    symbol_table.lookup_ref(qualify_name(tn)).symbol_expr();
+  const auto &data_type =
+    to_array_type(to_struct_type(lt).components()[1].type());
+  const member_exprt data{tmp, "data", data_type};
+  const member_exprt length{tmp, "length", signedbv_typet{64}};
+  // PLR §6.10.1: zero-init the data buffer so trailing slots beyond the
+  // materialised range match a literal's trailing zeros at struct-equality
+  // time.
+  pending_checks.push_back(
+    code_frontend_assignt{data, build_list_data({}, data_type)});
+  // Library "Built-in Types", ranges: the elements are start + i * step for
+  // 0 <= i < len, len = max(0, ceil((stop - start) / step)), computed
+  // exactly. A range of more elements than the list capacity is reported
+  // (python-model-bound) and the path cut: it was truncated to the capacity
+  // before, silently.
+  const exprt n = range_length(start, stop, step);
+  const std::string nn = tn + "_len";
+  symbolt ns{irep_idt{qualify_name(nn)}, n.type(), "python"};
+  ns.base_name = nn;
+  ns.is_lvalue = true;
+  ns.is_state_var = true;
+  ns.is_static_lifetime = current_function.empty();
+  symbol_table.add(ns);
+  const symbol_exprt len_sym =
+    symbol_table.lookup_ref(qualify_name(nn)).symbol_expr();
+  pending_checks.push_back(code_frontend_assignt{len_sym, n});
+  emit_count_capacity_guard(
+    pending_checks, len_sym, static_cast<long>(PYTHON_MAX_LIST_LENGTH), loc);
+  pending_checks.push_back(
+    code_frontend_assignt{length, typecast_exprt{len_sym, length.type()}});
+  for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+  {
+    const exprt val =
+      plus_exprt{start, mult_exprt{from_integer(i, python_int_type()), step}};
+    pending_checks.push_back(code_ifthenelset{
+      binary_relation_exprt{from_integer(i, len_sym.type()), ID_lt, len_sym},
+      code_frontend_assignt{
+        index_exprt{data, from_integer(i, signedbv_typet{64})}, val}});
+  }
+  return tmp;
+}
+
+exprt python_convertert::range_contains(
+  const exprt &start,
+  const exprt &stop,
+  const exprt &step,
+  const exprt &x)
+{
+  const typet wt = python_int_type().id() == ID_integer
+                     ? typet{integer_typet{}}
+                     : typet{signedbv_typet{128}};
+  const exprt a = typecast_exprt::conditional_cast(start, wt);
+  const exprt b = typecast_exprt::conditional_cast(stop, wt);
+  const exprt k = typecast_exprt::conditional_cast(step, wt);
+  const exprt v = typecast_exprt::conditional_cast(x, wt);
+  const exprt zero = from_integer(0, wt);
+  // x = start + i * step for some 0 <= i < len.
+  return if_exprt{
+    binary_relation_exprt{k, ID_gt, zero},
+    and_exprt{
+      binary_relation_exprt{a, ID_le, v},
+      binary_relation_exprt{v, ID_lt, b},
+      equal_exprt{mod_exprt{minus_exprt{v, a}, k}, zero}},
+    and_exprt{
+      binary_relation_exprt{k, ID_lt, zero},
+      binary_relation_exprt{b, ID_lt, v},
+      binary_relation_exprt{v, ID_le, a},
+      equal_exprt{mod_exprt{minus_exprt{a, v}, unary_minus_exprt{k}}, zero}}};
+}
+
 std::pair<exprt, exprt> python_convertert::python_adjusted_indices(
   const exprt &len,
   const std::optional<exprt> &start,

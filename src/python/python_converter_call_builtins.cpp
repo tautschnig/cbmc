@@ -977,6 +977,27 @@ std::optional<exprt> python_convertert::try_builtin_call(
       if(as_array(args).size() == 1)
         if(auto ea = exception_args_node(*as_array(args).begin()))
           return member_exprt{*ea, "length", signedbv_typet{64}};
+      // len(range(...)): the length of the arithmetic sequence (no list).
+      if(as_array(args).size() == 1)
+        if(auto rb = range_call_bounds(*as_array(args).begin()))
+        {
+          const typet &it = python_int_type();
+          const exprt n = range_length((*rb)[0], (*rb)[1], (*rb)[2]);
+          if(as_array(json_member(*as_array(args).begin(), "args")).size() == 3)
+            emit_conditional_exception(
+              equal_exprt{(*rb)[2], from_integer(0, it)}, "ValueError");
+          // len() of a range beyond sys.maxsize raises OverflowError.
+          if(it.id() == ID_signedbv)
+          {
+            emit_conditional_exception(
+              binary_relation_exprt{
+                n,
+                ID_gt,
+                from_integer(to_signedbv_type(it).largest(), n.type())},
+              "OverflowError");
+          }
+          return typecast_exprt::conditional_cast(n, it);
+        }
       // SPIKE structure-of-arrays provenance: len() of a value the
       // provenance chain knows to be a BOXED SoA list (a Name bound
       // from a List[TD-SoA] dict field, or the inline
@@ -4219,58 +4240,7 @@ std::optional<exprt> python_convertert::try_builtin_call(
         emit_conditional_exception(
           equal_exprt{step, from_integer(0, step.type())}, "ValueError");
 
-      typet lt = python_list_type(python_int_type());
-      static unsigned range_ctr = 0;
-      std::string tn = "__range_" + std::to_string(range_ctr++);
-      std::string tq = qualify_name(tn);
-      irep_idt ti{tq};
-      if(symbol_table.lookup(ti) == nullptr)
-      {
-        symbolt ts{ti, lt, "python"};
-        ts.base_name = tn;
-        ts.is_lvalue = true;
-        ts.is_state_var = true;
-        symbol_table.add(ts);
-      }
-      symbol_exprt tmp = symbol_table.lookup_ref(ti).symbol_expr();
-      const auto &data_type =
-        to_array_type(to_struct_type(lt).components()[1].type());
-      member_exprt data{tmp, "data", data_type};
-      member_exprt length{tmp, "length", signedbv_typet{64}};
-
-      // PLR §6.10.1: zero-init the data buffer so trailing slots
-      // beyond the materialised range match a literal's trailing
-      // zeros at struct-equality time.
-      {
-        exprt::operandst zeros;
-        pending_checks.push_back(code_frontend_assignt{
-          data, build_list_data(std::move(zeros), data_type)});
-      }
-
-      // Fill: data[i] = start + i * step for i in 0..MAX
-      pending_checks.push_back(
-        code_frontend_assignt{length, from_integer(0, signedbv_typet{64})});
-      for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
-      {
-        exprt idx = from_integer(i, signedbv_typet{64});
-        exprt val = plus_exprt{start, mult_exprt{idx, step}};
-        // PLR §6.10.1: positive step iterates while val < stop;
-        // negative step while val > stop. Pick at runtime so
-        // 'range(5, 0, -1)' produces [5,4,3,2,1] and
-        // 'range(2, 5, -1)' produces [].
-        exprt step_pos = binary_relation_exprt{
-          step, ID_gt, from_integer(0, python_int_type())};
-        exprt in_range = if_exprt{
-          step_pos,
-          binary_relation_exprt{val, ID_lt, stop},
-          binary_relation_exprt{val, ID_gt, stop}};
-        code_blockt add;
-        add.add(code_frontend_assignt{index_exprt{data, idx}, val});
-        add.add(code_frontend_assignt{
-          length, plus_exprt{length, from_integer(1, signedbv_typet{64})}});
-        pending_checks.push_back(code_ifthenelset{in_range, std::move(add)});
-      }
-      return std::move(tmp);
+      return materialise_range(start, stop, step, get_location(expr));
     }
     return side_effect_expr_nondett{
       python_list_type(python_int_type()), get_location(expr)};

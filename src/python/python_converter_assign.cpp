@@ -26,6 +26,7 @@
 #include "python_value_type.h"
 
 #include <cmath>
+#include <functional>
 
 // PLR §7.2.1: Annotated assignment statements
 // "Annotation assignment is the combination, in a single statement, of a
@@ -182,7 +183,11 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
 
   exprt rhs = convert_expression(value);
   if(rhs.is_nil())
-    return code_skipt{};
+  {
+    json_arrayt ts;
+    ts.push_back(json_member(stmt, "target"));
+    return havoc_unmodelled_assignment(ts, stmt);
+  }
 
   // Extraction-then-mutate soundness (mirror convert_assign): an ANNOTATED
   // single-Name binding to a mutable element extracted from a container
@@ -1912,7 +1917,7 @@ codet python_convertert::convert_assign(const jsont &stmt)
 
   exprt rhs = convert_expression(value);
   if(rhs.is_nil())
-    return code_skipt{};
+    return havoc_unmodelled_assignment(json_member(stmt, "targets"), stmt);
 
   // Extraction-then-mutate soundness: if a single Name target is bound to a
   // mutable element extracted from a container (`r = c[i]`), remember the
@@ -6524,4 +6529,46 @@ std::optional<codet> python_convertert::convert_assign_returned_param_alias(
   a.add_source_location() = get_location(stmt);
   block.add(std::move(a));
   return std::optional<codet>{std::move(block)};
+}
+
+codet python_convertert::havoc_unmodelled_assignment(
+  const jsont &targets,
+  const jsont &stmt)
+{
+  code_blockt b;
+  const source_locationt loc = get_location(stmt);
+  std::function<void(const jsont &)> havoc = [&](const jsont &t)
+  {
+    if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+    {
+      for(const auto &e : as_array(json_member(t, "elts")))
+        havoc(is_node_type(e, "Starred") ? json_member(e, "value") : e);
+      return;
+    }
+    const jsont *root = &t;
+    while(is_node_type(*root, "Attribute") || is_node_type(*root, "Subscript"))
+      root = &json_member(*root, "value");
+    if(!is_node_type(*root, "Name"))
+      return;
+    const std::string nm = json_string(json_member(*root, "id"));
+    const symbolt *sy = symbol_table.lookup(qualify_name(nm));
+    if(sy == nullptr)
+      sy = symbol_table.lookup("python::" + nm);
+    if(sy == nullptr || sy->type.id() == ID_code || !sy->is_lvalue)
+      return;
+    code_frontend_assignt a{
+      sy->symbol_expr(), side_effect_expr_nondett{sy->type, loc}};
+    a.add_source_location() = loc;
+    b.add(std::move(a));
+  };
+  if(targets.is_array())
+    for(const auto &t : as_array(targets))
+      havoc(t);
+  if(b.statements().empty())
+    return code_skipt{};
+  log.warning() << loc.as_string()
+                << ": an assignment of a value that is not modelled; its "
+                   "target is unconstrained"
+                << messaget::eom;
+  return std::move(b);
 }

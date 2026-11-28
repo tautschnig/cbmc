@@ -1,0 +1,12 @@
+CORE
+main.py
+--function f
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+len() of a range and an int's membership in it are decided arithmetically
+(library "Built-in Types", ranges), without building a list: also for
+ranges longer than the list capacity.

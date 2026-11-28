@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-model-bound\.\d+\] .*container capacity exceeded.*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A comprehension over range(n) with more elements than the list capacity is
+reported (python-model-bound) and the path cut; it was truncated to the
+capacity, so len(xs) == 16 verified.

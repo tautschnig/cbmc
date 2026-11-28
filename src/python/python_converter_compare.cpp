@@ -453,7 +453,29 @@ exprt python_convertert::convert_compare(const jsont &expr)
   for(; ops_it != as_array(ops).end(); ++ops_it, ++comp_it)
   {
     std::string op = json_string(json_member(*ops_it, "_type"));
-    exprt right = convert_expression(*comp_it);
+    // `x in range(...)` with an int x is decided arithmetically below: the
+    // range is not built as a list.
+    std::optional<std::array<exprt, 3>> range_bounds_of_comparator;
+    exprt right;
+    if(
+      (op == "In" || op == "NotIn") && as_array(ops).size() == 1 &&
+      (current_left.type().id() == ID_signedbv ||
+       current_left.type().id() == ID_integer ||
+       current_left.type().id() == ID_bool))
+      range_bounds_of_comparator = range_call_bounds(*comp_it);
+    if(range_bounds_of_comparator.has_value())
+    {
+      const jsont &rargs = json_member(*comp_it, "args");
+      if(as_array(rargs).size() == 3)
+        emit_conditional_exception(
+          equal_exprt{
+            (*range_bounds_of_comparator)[2],
+            from_integer(0, python_int_type())},
+          "ValueError");
+      right = (*range_bounds_of_comparator)[1];
+    }
+    else
+      right = convert_expression(*comp_it);
 
     if(current_left.is_nil() || right.is_nil())
       return nil_exprt{};
@@ -2944,6 +2966,25 @@ exprt python_convertert::convert_compare(const jsont &expr)
                         : op == "Gt"  ? ID_gt
                                       : ID_ge;
       cmp = binary_relation_exprt{current_left, rel_id, right};
+    }
+    else if(
+      (op == "In" || op == "NotIn") &&
+      (current_left.type().id() == ID_signedbv ||
+       current_left.type().id() == ID_integer ||
+       current_left.type().id() == ID_bool) &&
+      range_bounds_of_comparator.has_value())
+    {
+      // An int in range(start, stop, step): arithmetic, no list (library
+      // "Built-in Types", ranges: range.__contains__ of an int).
+      const auto &rb = *range_bounds_of_comparator;
+      const exprt x = current_left.type().id() == ID_bool
+                        ? exprt{if_exprt{
+                            current_left,
+                            from_integer(1, python_int_type()),
+                            from_integer(0, python_int_type())}}
+                        : current_left;
+      const exprt in = range_contains(rb[0], rb[1], rb[2], x);
+      cmp = op == "In" ? in : exprt{not_exprt{in}};
     }
     else if(op == "In" || op == "NotIn")
     {

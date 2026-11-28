@@ -1,0 +1,12 @@
+CORE
+main.py
+--function f
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 5 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+A comprehension the front end does not model (two generators over symbolic
+ranges) gives its target an unknown value. The assignment used to be
+dropped: xs kept [9], and len(xs) == 1 verified (CPython: 3).
