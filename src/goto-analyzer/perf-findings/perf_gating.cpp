@@ -109,6 +109,7 @@ loop_bound_analysist &perf_gatingt::bound_analysis()
     bound_options.max_contextualized_transitions =
       options.bound_max_transitions;
     bound_options.path_sensitive = options.bound_path_sensitive;
+    bound_options.its.max_paths = options.bound_max_paths;
     bounds = std::make_unique<loop_bound_analysist>(
       goto_model, bound_options, message_handler);
   }
