@@ -1,0 +1,11 @@
+CORE
+wrong.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\*\* 75 of \d+ failed
+^VERIFICATION FAILED$
+--
+^\[assertion\.\d+\] .*: SUCCESS$
+--
+Each assertion of main.py negated: all 75 fail.

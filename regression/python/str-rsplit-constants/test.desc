@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+str.rsplit of constants (library "Built-in Types"): splits from the right,
+at most maxsplit of them, and on whitespace runs without sep. 75 cases
+generated with CPython; rsplit was not folded, so "a-b-c".rsplit("-", 1)
+== ["a-b", "c"] and its negation both failed (problem report item g2).

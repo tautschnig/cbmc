@@ -28,8 +28,14 @@ CBMC automatically checks for:
 - **User assertions**: `assert condition` statements
 - **Division by zero**: `a // b` and `a % b` where `b` could be zero
 - **Index out of bounds**: `lst[i]` where `i` could be outside `[0, len)`
-- **Integer overflow**: `a + b`, `a * b` where the result could overflow
-  int64 (when not using `--python-unbounded-ints`)
+- **Integer overflow** (64-bit model, without `--python-unbounded-ints`):
+  only a *definite* overflow, one the front end can compute (`10**19`,
+  `1 << 70`), is reported, as `python-model-bound`. A symbolic result
+  that overflows wraps silently: `x = 2**40; assert x * x == 0` verifies.
+  Python ints do not overflow, so this is a bound of the model; use
+  `--python-unbounded-ints` (with an SMT solver) for exact integers, or
+  `--signed-overflow-check` to report possible overflows (the property
+  is currently attributed to line 1 of the file).
 - **Uncaught exceptions**: `raise` statements that propagate without
   being caught by `try`/`except`
 - **Missing function bodies**: calls to undefined functions

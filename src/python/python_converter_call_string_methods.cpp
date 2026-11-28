@@ -972,6 +972,115 @@ std::optional<exprt> python_convertert::try_string_method(
         list_type};
     }
   }
+  // Library "Built-in Types", str.rsplit(sep=None, maxsplit=-1) of
+  // constants: as split, but at most maxsplit splits are done, the rightmost
+  // ones; without sep (or None) on runs of whitespace, skipping empty
+  // tokens. (rsplit was not folded: rsplit of constants was some list.)
+  if(
+    method_name == "rsplit" && fold_covers_call_shape(expr, 2) &&
+    extract_string_value(obj).has_value())
+  {
+    const std::string s = *extract_string_value(obj);
+    std::optional<std::string> sep;
+    long long max_split = -1;
+    bool known = true;
+    if(args.is_array())
+    {
+      auto it = as_array(args).begin();
+      if(it != as_array(args).end())
+      {
+        if(!(is_node_type(*it, "Constant") &&
+             json_member(*it, "value").is_null()))
+        {
+          const auto sv = extract_string_value(convert_expression(*it));
+          if(sv.has_value())
+            sep = *sv;
+          else
+            known = false;
+        }
+        if(++it != as_array(args).end())
+        {
+          const auto cv = try_eval_double(convert_expression(*it));
+          if(cv.has_value())
+            max_split = static_cast<long long>(*cv);
+          else
+            known = false;
+        }
+      }
+    }
+    if(known && !(sep.has_value() && sep->empty()))
+    {
+      std::vector<std::string> parts;
+      if(sep.has_value())
+      {
+        std::size_t end = s.size();
+        long long splits = 0;
+        while(true)
+        {
+          if(max_split >= 0 && splits >= max_split)
+          {
+            parts.push_back(s.substr(0, end));
+            break;
+          }
+          const std::size_t found = end >= sep->size()
+                                      ? s.rfind(*sep, end - sep->size())
+                                      : std::string::npos;
+          if(found == std::string::npos)
+          {
+            parts.push_back(s.substr(0, end));
+            break;
+          }
+          parts.push_back(
+            s.substr(found + sep->size(), end - found - sep->size()));
+          end = found;
+          ++splits;
+        }
+      }
+      else
+      {
+        auto is_ws = [](char c)
+        {
+          return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' ||
+                 c == '\f';
+        };
+        std::size_t i = s.size();
+        long long splits = 0;
+        while(i > 0)
+        {
+          while(i > 0 && is_ws(s[i - 1]))
+            --i;
+          if(i == 0)
+            break;
+          if(max_split >= 0 && splits >= max_split)
+          {
+            parts.push_back(s.substr(0, i));
+            break;
+          }
+          const std::size_t end = i;
+          while(i > 0 && !is_ws(s[i - 1]))
+            --i;
+          parts.push_back(s.substr(i, end - i));
+          ++splits;
+        }
+      }
+      std::reverse(parts.begin(), parts.end());
+      const typet list_type = python_list_type(python_string_type());
+      const auto &data_type =
+        to_array_type(to_struct_type(list_type).components()[1].type());
+      if(parts.size() <= PYTHON_MAX_LIST_LENGTH)
+      {
+        exprt::operandst list_elems;
+        for(const auto &p : parts)
+          list_elems.push_back(
+            coerce_element(python_string_literal(p), data_type.element_type()));
+        return struct_exprt{
+          {from_integer(
+             static_cast<long long>(parts.size()), python_int_type()),
+           build_list_data(std::move(list_elems), data_type)},
+          list_type};
+      }
+    }
+  }
   if(method_name == "split")
   {
     // PLib stdtypes: str.split() / str.split(None[, maxsplit]) —
