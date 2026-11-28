@@ -319,6 +319,8 @@ python_convertert::infer_return_type_from_body(
   inferred_returnt result;
   typet &return_type = result.type; // empty_typet{} until a type is found
   result.yield_element_type = python_int_type();
+  // Whether a yield has set yield_element_type.
+  bool yield_typed = false;
   bool has_none_return = false;
   // Eager dict / list shape tracking (every non-None value return must
   // share the shape to commit to it).
@@ -741,18 +743,43 @@ python_convertert::infer_return_type_from_body(
         {
           result.has_yield = true;
           const jsont &yield_val = json_member(val, "value");
+          // The type of a yielded value, where the syntax gives it: a
+          // constant, a parameter (its declared or inferred type), a true
+          // division (a float). Yields of different types widen to
+          // python_value.
+          typet yt{ID_empty};
           if(is_node_type(yield_val, "Constant"))
           {
             const jsont &cv = json_member(yield_val, "value");
             if(cv.is_number())
-            {
-              if(cv.value.find('.') != std::string::npos)
-                result.yield_element_type = double_type();
-            }
+              yt = cv.value.find_first_of(".eE") != std::string::npos
+                     ? typet{double_type()}
+                     : typet{python_int_type()};
             else if(cv.is_string())
-              result.yield_element_type = python_string_type();
+              yt = python_string_type();
             else if(cv.is_true() || cv.is_false())
-              result.yield_element_type = bool_typet{};
+              yt = bool_typet{};
+          }
+          else if(is_node_type(yield_val, "Name"))
+          {
+            const std::string vn = json_string(json_member(yield_val, "id"));
+            for(const auto &p : parameters)
+              if(id2string(p.get_base_name()) == vn)
+                yt = p.type();
+          }
+          else if(
+            is_node_type(yield_val, "BinOp") &&
+            is_node_type(json_member(yield_val, "op"), "Div"))
+            yt = double_type();
+          if(yt.id() != ID_empty)
+          {
+            if(!yield_typed)
+            {
+              result.yield_element_type = yt;
+              yield_typed = true;
+            }
+            else if(result.yield_element_type != yt)
+              result.yield_element_type = python_value_type();
           }
         }
       }
@@ -806,6 +833,269 @@ python_convertert::infer_return_type_from_body(
   return result;
 }
 
+namespace
+{
+std::string flat_name(const std::string &q)
+{
+  std::string flat;
+  for(std::size_t i = 0; i < q.size(); ++i)
+  {
+    if(i + 1 < q.size() && q[i] == ':' && q[i + 1] == ':')
+    {
+      flat += '_';
+      ++i;
+    }
+    else
+      flat += q[i];
+  }
+  return flat;
+}
+} // namespace
+
+python_convertert::generator_endt
+python_convertert::generator_function_end(const std::string &f)
+{
+  const std::string stem = "__gen_end_" + flat_name(f);
+  auto make = [&](const std::string &suffix, const typet &t)
+  {
+    const irep_idt id{"python::" + stem + suffix};
+    if(symbol_table.lookup(id) == nullptr)
+    {
+      symbolt sy{id, t, "python"};
+      sy.base_name = stem + suffix;
+      sy.is_lvalue = true;
+      sy.is_state_var = true;
+      sy.is_static_lifetime = true;
+      sy.value = side_effect_expr_nondett{t, source_locationt{}};
+      symbol_table.add(sy);
+    }
+    return id;
+  };
+  const symbolt *ty = symbol_table.lookup("python::__exception_type");
+  const symbolt *ca = symbol_table.lookup("python::__exception_cause");
+  const symbolt *va = symbol_table.lookup("python::__exception_value");
+  generator_endt e;
+  e.code = make("_code", ty != nullptr ? ty->type : typet{python_int_type()});
+  e.cause = make("_cause", ca != nullptr ? ca->type : typet{python_int_type()});
+  if(va != nullptr)
+    e.value = make("_value", va->type);
+  e.bound = make("_bound", bool_typet{});
+  return e;
+}
+
+irep_idt python_convertert::generator_defer_flag(const std::string &f)
+{
+  const std::string nm = "__gen_defer_" + flat_name(f);
+  const irep_idt id{"python::" + nm};
+  if(symbol_table.lookup(id) == nullptr)
+  {
+    symbolt sy{id, bool_typet{}, "python"};
+    sy.base_name = nm;
+    sy.is_lvalue = true;
+    sy.is_state_var = true;
+    sy.is_static_lifetime = true;
+    sy.value = false_exprt{};
+    symbol_table.add(sy);
+  }
+  return id;
+}
+
+python_convertert::generator_endt python_convertert::copy_generator_end(
+  const std::string &f,
+  const std::string &stem,
+  code_blockt &out)
+{
+  const generator_endt src = generator_function_end(f);
+  generator_endt dst;
+  auto copy = [&](const irep_idt &from, const std::string &suffix) -> irep_idt
+  {
+    if(from.empty())
+      return irep_idt{};
+    const symbolt &fs = symbol_table.lookup_ref(from);
+    const std::string nm = stem + suffix;
+    const irep_idt id{qualify_name(nm)};
+    if(symbol_table.lookup(id) == nullptr)
+    {
+      symbolt sy{id, fs.type, "python"};
+      sy.base_name = nm;
+      sy.is_lvalue = true;
+      sy.is_state_var = true;
+      sy.is_static_lifetime = current_function.empty();
+      symbol_table.add(sy);
+    }
+    out.add(code_frontend_assignt{
+      symbol_table.lookup_ref(id).symbol_expr(), fs.symbol_expr()});
+    return id;
+  };
+  dst.code = copy(src.code, "_code");
+  dst.cause = copy(src.cause, "_cause");
+  dst.value = copy(src.value, "_value");
+  dst.bound = copy(src.bound, "_bound");
+  return dst;
+}
+
+codet python_convertert::generator_exhausted(
+  const generator_endt &e,
+  codet otherwise,
+  const source_locationt &loc)
+{
+  const symbolt *act = symbol_table.lookup("python::__exception_active");
+  const symbolt *ty = symbol_table.lookup("python::__exception_type");
+  const symbolt *ca = symbol_table.lookup("python::__exception_cause");
+  const symbolt *va = symbol_table.lookup("python::__exception_value");
+  if(act == nullptr || ty == nullptr)
+    return otherwise;
+  // The model of an infinite iterator ends at its bound: asking for more is
+  // a model bound, reported, and the path ends.
+  code_blockt bound;
+  {
+    source_locationt aloc = loc;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment(
+      "infinite iterator exhausted at its model bound (verifier model bound)");
+    code_assertt a{false_exprt{}};
+    a.add_source_location() = aloc;
+    bound.add(std::move(a));
+    code_assumet c{false_exprt{}};
+    c.add_source_location() = loc;
+    bound.add(std::move(c));
+  }
+  // The exception the generator's body raised after its last yield.
+  code_blockt raise;
+  raise.add(code_frontend_assignt{act->symbol_expr(), true_exprt{}});
+  raise.add(code_frontend_assignt{
+    ty->symbol_expr(), symbol_table.lookup_ref(e.code).symbol_expr()});
+  if(ca != nullptr)
+    raise.add(code_frontend_assignt{
+      ca->symbol_expr(), symbol_table.lookup_ref(e.cause).symbol_expr()});
+  if(va != nullptr && !e.value.empty())
+    raise.add(code_frontend_assignt{
+      va->symbol_expr(), symbol_table.lookup_ref(e.value).symbol_expr()});
+  const exprt raised = notequal_exprt{
+    symbol_table.lookup_ref(e.code).symbol_expr(),
+    from_integer(0, symbol_table.lookup_ref(e.code).type)};
+  code_ifthenelset r{
+    symbol_table.lookup_ref(e.bound).symbol_expr(),
+    std::move(bound),
+    code_ifthenelset{raised, std::move(raise), std::move(otherwise)}};
+  r.add_source_location() = loc;
+  return std::move(r);
+}
+
+std::string python_convertert::generator_callee(const jsont &call)
+{
+  if(!is_node_type(call, "Call"))
+    return {};
+  const jsont &func = json_member(call, "func");
+  std::string callee;
+  if(is_node_type(func, "Name"))
+    callee = json_string(json_member(func, "id"));
+  else if(
+    is_node_type(func, "Attribute") &&
+    is_node_type(json_member(func, "value"), "Name") &&
+    imported_modules.count(
+      json_string(json_member(json_member(func, "value"), "id"))) != 0)
+    callee = json_string(json_member(func, "attr"));
+  if(callee.empty())
+    return {};
+  if(generator_functions.count(qualify_name(callee).substr(8)) != 0)
+    return qualify_name(callee).substr(8);
+  if(generator_functions.count(callee) != 0)
+    return callee;
+  return {};
+}
+
+bool python_convertert::generator_uses_deferrable(
+  const jsont &scope,
+  const std::string &name)
+{
+  bool ok = true;
+  int stores = 0;
+  std::function<void(const jsont &, const jsont *)> walk =
+    [&](const jsont &n, const jsont *parent)
+  {
+    if(!ok)
+      return;
+    if(n.is_array())
+    {
+      for(const auto &c : as_array(n))
+        walk(c, parent);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    // Uses in nested scopes are not followed by the cursor.
+    if(
+      is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
+      is_node_type(n, "Lambda") || is_node_type(n, "ClassDef") ||
+      is_node_type(n, "ListComp") || is_node_type(n, "SetComp") ||
+      is_node_type(n, "DictComp") || is_node_type(n, "GeneratorExp"))
+    {
+      std::function<bool(const jsont &)> mentions = [&](const jsont &m)
+      {
+        if(m.is_array())
+        {
+          for(const auto &c : as_array(m))
+            if(mentions(c))
+              return true;
+          return false;
+        }
+        if(!m.is_object())
+          return false;
+        if(is_node_type(m, "Name") && json_string(json_member(m, "id")) == name)
+          return true;
+        for(const auto &kv : to_json_object(m))
+          if(kv.first != "_type" && mentions(kv.second))
+            return true;
+        return false;
+      };
+      if(mentions(n))
+        ok = false;
+      return;
+    }
+    if(is_node_type(n, "Global") || is_node_type(n, "Nonlocal"))
+      for(const auto &x : as_array(json_member(n, "names")))
+        if(x.value == name)
+          ok = false;
+    if(is_node_type(n, "Name") && json_string(json_member(n, "id")) == name)
+    {
+      const std::string ctx =
+        json_string(json_member(json_member(n, "ctx"), "_type"));
+      if(ctx == "Store")
+        ++stores;
+      else
+      {
+        bool allowed = false;
+        if(parent != nullptr)
+        {
+          // next(name)
+          if(
+            is_node_type(*parent, "Call") &&
+            is_node_type(json_member(*parent, "func"), "Name") &&
+            json_string(json_member(json_member(*parent, "func"), "id")) ==
+              "next" &&
+            json_member(*parent, "args").is_array() &&
+            as_array(json_member(*parent, "args")).size() == 1 &&
+            &*as_array(json_member(*parent, "args")).begin() == &n)
+            allowed = true;
+          // for ... in name
+          if(
+            is_node_type(*parent, "For") && &json_member(*parent, "iter") == &n)
+            allowed = true;
+        }
+        if(!allowed)
+          ok = false;
+      }
+      return;
+    }
+    for(const auto &kv : to_json_object(n))
+      if(kv.first != "_type")
+        walk(kv.second, &n);
+  };
+  walk(scope, nullptr);
+  return ok && stores == 1;
+}
+
 // PLR §6.2.9: see header. Build `__gen_result_<current_function>.data[length]
 // = v; length += 1`, or an empty block if not in a generator / no result sym.
 code_blockt python_convertert::build_gen_result_append(const exprt &v)
@@ -822,8 +1112,24 @@ code_blockt python_convertert::build_gen_result_append(const exprt &v)
   member_exprt data{grs->symbol_expr(), "data", data_type};
   member_exprt length{grs->symbol_expr(), "length", signedbv_typet{64}};
   exprt typed_val = v;
-  if(typed_val.type() != data_type.element_type())
-    typed_val = coerce_element(typed_val, data_type.element_type());
+  const typet &et = data_type.element_type();
+  // A float, str or container yielded into a slot of another kind is not
+  // converted (a float truncated into an int slot made next(g(3.0)) == 1
+  // hold for `yield x / 2`): the element is some value of the slot's type.
+  const bool lossy =
+    typed_val.type() != et &&
+    ((typed_val.type().id() == ID_floatbv && et.id() != ID_floatbv &&
+      !is_python_value_type(et)) ||
+     (is_python_string_type(typed_val.type()) && !is_python_string_type(et) &&
+      !is_python_value_type(et)));
+  if(lossy)
+  {
+    log_overapprox(
+      "a generator yields a value of another type than its elements");
+    typed_val = side_effect_expr_nondett{et, source_locationt{}};
+  }
+  else if(typed_val.type() != et)
+    typed_val = coerce_element(typed_val, et);
   block.add(code_frontend_assignt{index_exprt{data, length}, typed_val});
   block.add(code_frontend_assignt{
     length, plus_exprt{length, from_integer(1, signedbv_typet{64})}});
@@ -2000,6 +2306,36 @@ codet python_convertert::convert_function_def(const jsont &stmt)
   if(is_generator)
     gen_result_id =
       setup_generator_result(qualified_func_name, return_type, body_block);
+  // A generator's end (see generator_endt): whether this call defers it,
+  // read from (and resetting) the flag the call site set, and no end yet.
+  const irep_idt saved_generator_defer = current_generator_defer;
+  current_generator_defer = irep_idt{};
+  if(is_generator)
+  {
+    const irep_idt flag = generator_defer_flag(qualified_func_name);
+    const std::string ln = "__gen_defer_local";
+    const irep_idt lid{qualify_name(ln)};
+    if(symbol_table.lookup(lid) == nullptr)
+    {
+      symbolt ls{lid, bool_typet{}, "python"};
+      ls.base_name = ln;
+      ls.is_lvalue = true;
+      ls.is_state_var = true;
+      symbol_table.add(ls);
+    }
+    current_generator_defer = lid;
+    const generator_endt e = generator_function_end(qualified_func_name);
+    body_block.add(code_frontend_assignt{
+      symbol_table.lookup_ref(lid).symbol_expr(),
+      symbol_table.lookup_ref(flag).symbol_expr()});
+    body_block.add(code_frontend_assignt{
+      symbol_table.lookup_ref(flag).symbol_expr(), false_exprt{}});
+    body_block.add(code_frontend_assignt{
+      symbol_table.lookup_ref(e.code).symbol_expr(),
+      from_integer(0, symbol_table.lookup_ref(e.code).type)});
+    body_block.add(code_frontend_assignt{
+      symbol_table.lookup_ref(e.bound).symbol_expr(), false_exprt{}});
+  }
 
   // Phase 2 of the icontract integration plan: lower each
   // @require lambda to (a) a __CPROVER_assume at the start of
@@ -2049,6 +2385,7 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     body_block.add(std::move(assign));
 
   const jsont &body = json_member(stmt, "body");
+  scope_bodies.push_back(&body);
 
   // Detect closures: scan for nested FunctionDefs that reference
   // our parameters or local variables (free variables).
@@ -2482,8 +2819,46 @@ codet python_convertert::convert_function_def(const jsont &stmt)
 
   // PLR §7.6: if function doesn't end with return, append return
   // For generators: return __gen_result list
+  if(!scope_bodies.empty() && scope_bodies.back() == &body)
+    scope_bodies.pop_back();
+  const irep_idt generator_defer = current_generator_defer;
+  current_generator_defer = saved_generator_defer;
   if(is_generator)
   {
+    // The body ended. An exception raised after the last yield belongs to
+    // the consumer that asks for one more element (PLR 6.2.9): if this call
+    // defers it, it is recorded and the call returns normally. Reached also
+    // while an exception is active (an observer of it).
+    if(const symbolt *act = symbol_table.lookup("python::__exception_active"))
+    {
+      const generator_endt e = generator_function_end(qualified_func_name);
+      code_blockt capture;
+      if(const symbolt *ty = symbol_table.lookup("python::__exception_type"))
+        capture.add(code_frontend_assignt{
+          symbol_table.lookup_ref(e.code).symbol_expr(), ty->symbol_expr()});
+      if(const symbolt *ca = symbol_table.lookup("python::__exception_cause"))
+      {
+        capture.add(code_frontend_assignt{
+          symbol_table.lookup_ref(e.cause).symbol_expr(), ca->symbol_expr()});
+        capture.add(
+          code_frontend_assignt{ca->symbol_expr(), from_integer(0, ca->type)});
+      }
+      if(const symbolt *va = symbol_table.lookup("python::__exception_value"))
+      {
+        capture.add(code_frontend_assignt{
+          symbol_table.lookup_ref(e.value).symbol_expr(), va->symbol_expr()});
+        capture.add(code_frontend_assignt{
+          va->symbol_expr(), null_pointer_exprt{to_pointer_type(va->type)}});
+      }
+      capture.add(code_frontend_assignt{act->symbol_expr(), false_exprt{}});
+      code_ifthenelset end{
+        and_exprt{
+          symbol_table.lookup_ref(generator_defer).symbol_expr(),
+          act->symbol_expr()},
+        std::move(capture)};
+      end.set(ID_python_exc_observer, true);
+      body_block.add(std::move(end));
+    }
     // Phase 3 icontract: assert ensures before the implicit
     // generator-result return.
     for(const exprt &cond : active_ensures)

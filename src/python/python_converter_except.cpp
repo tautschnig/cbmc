@@ -31,7 +31,7 @@ codet python_convertert::convert_break()
   // PLR §8.2 / §8.3: if we are inside a for/while with an else
   // clause, set the enclosing loop's break-flag so the else
   // clause is skipped after the loop exits via break.
-  if(!loop_break_flags.empty())
+  if(!loop_break_flags.empty() && !loop_break_flags.back().empty())
   {
     irep_idt flag_id = loop_break_flags.back();
     const symbolt *flag_sym = symbol_table.lookup(flag_id);
@@ -2053,6 +2053,10 @@ void python_convertert::lower_uncatchable_raise(
   {
     // Iteration protocol and generator machinery stay on the flag.
     if(n == "StopIteration" || n == "GeneratorExit")
+      return;
+    // In a generator the exception may be deferred to a consumer (see
+    // generator_endt): it reaches the end of the body on the flag.
+    if(generator_functions.count(exc_seq_function) != 0)
       return;
     if(exc_seq_function.empty())
       continue; // module level, outside try: uncaught

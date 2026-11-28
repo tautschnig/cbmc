@@ -1,0 +1,16 @@
+KNOWNBUG
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 6 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Problem report item 07, reproducer 1. Creating a generator does not run its
+body (PLR 6.2.9), so started is empty and the assertion fails. The model runs
+the body when the generator is created (eager list with a cursor), so the
+append has happened and the assertion verifies: a false proof for state the
+body writes before the generator is consumed. The end of the body (an
+exception after the last yield) is deferred to the consumer; side effects
+are not.

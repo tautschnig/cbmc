@@ -5134,7 +5134,38 @@ codet python_convertert::convert_assign(const jsont &stmt)
     // StopIteration when exhausted.
     codet gen_init = allocate_generator_cursor(sym.name, value, loc);
     if(gen_init.get_statement() != ID_skip)
+    {
       block.add(std::move(gen_init));
+      // PLR 6.2.9: a generator whose variable is consumed only by next()
+      // and for loops: the end of its body (an exception after the last
+      // yield, an iterator model's bound) belongs to the consumer that asks
+      // for one more element. The call defers it (the flag is set before
+      // the assignment) and the variable keeps its end record.
+      const std::string gf = generator_callee(value);
+      const jsont *scope = scope_bodies.empty() ? nullptr : scope_bodies.back();
+      if(
+        !gf.empty() && scope != nullptr && targets.is_array() &&
+        as_array(targets).size() == 1 &&
+        is_node_type(*as_array(targets).begin(), "Name") &&
+        !json_has_call(json_member(value, "args")) &&
+        generator_uses_deferrable(
+          *scope, json_string(json_member(*as_array(targets).begin(), "id"))))
+      {
+        auto &stmts = block.statements();
+        stmts.insert(
+          stmts.begin(),
+          code_frontend_assignt{
+            symbol_table.lookup_ref(generator_defer_flag(gf)).symbol_expr(),
+            true_exprt{}});
+        std::string stem = id2string(sym.name);
+        stem = "__gen_var_" + stem.substr(stem.rfind(':') + 1);
+        generator_var_ends[sym.name] = copy_generator_end(gf, stem, block);
+      }
+      else
+        generator_var_ends.erase(sym.name);
+    }
+    else
+      generator_var_ends.erase(sym.name);
 
     // PLR §6.10.2: track when a name is bound to a type object
     // (e.g. `x = int`). isinstance(x, type) consults this set

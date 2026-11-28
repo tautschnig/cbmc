@@ -513,6 +513,9 @@ private:
   /// post-pass-2 global re-conversion can re-convert their bodies.
   std::map<std::string, std::pair<const jsont *, std::string>>
     imported_user_defs;
+  /// Generator functions of library (stub) modules (AST and source path),
+  /// converted by convert_function_def like user functions.
+  std::vector<std::pair<const jsont *, std::string>> library_generator_defs;
   /// Re-convert the body of an imported user-module function (the
   /// signature registered by process_imported_module is kept).
   void reconvert_imported_function_body(const jsont &stmt);
@@ -1855,6 +1858,46 @@ private:
   /// in convert_call to advance the cursor and raise StopIteration
   /// at the end of the eager-yield list.
   std::map<irep_idt, irep_idt> generator_cursors;
+  /// How a generator's body ended after its last yield (PLR 6.2.9: the body
+  /// runs while the generator is consumed, so what follows the last yield
+  /// happens when a consumer asks for one more element): the type code of
+  /// an exception (0: none), its cause and value, and whether a model of an
+  /// infinite iterator reached its bound.
+  struct generator_endt
+  {
+    irep_idt code, cause, value, bound;
+  };
+  /// The end record of the generator function \p f (qualified name), and
+  /// the flag with which a call site asks the call to defer it.
+  generator_endt generator_function_end(const std::string &f);
+  irep_idt generator_defer_flag(const std::string &f);
+  /// A copy of the end record of \p f, for one consumer (named after
+  /// \p stem); with the assignments that copy it.
+  generator_endt copy_generator_end(
+    const std::string &f,
+    const std::string &stem,
+    code_blockt &out);
+  /// What a consumer does when the generator has no more elements: report
+  /// the model bound, or raise the recorded exception, or \p otherwise.
+  codet generator_exhausted(
+    const generator_endt &e,
+    codet otherwise,
+    const source_locationt &loc);
+  /// The generator function a Call node calls, as it is in
+  /// generator_functions, or empty.
+  std::string generator_callee(const jsont &call);
+  /// Whether the variable \p name of \p scope (a statement list) is used
+  /// only by next(name) and `for ... in name`, and assigned once: its
+  /// generator's end then belongs to those consumers.
+  bool generator_uses_deferrable(const jsont &scope, const std::string &name);
+  /// End records of generator variables (by symbol).
+  std::map<irep_idt, generator_endt> generator_var_ends;
+  /// Statement lists of the scopes being converted (function bodies, the
+  /// module body), innermost last.
+  std::vector<const jsont *> scope_bodies;
+  /// In the body of a generator: the local holding whether this call defers
+  /// its end (see generator_defer_flag).
+  irep_idt current_generator_defer;
 
   /// Map from variable name (qualified) to its current versioned symbol.
   /// Used for fresh variable renaming when a variable changes type.

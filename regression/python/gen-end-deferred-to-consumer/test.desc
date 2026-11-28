@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The end of a generator's body (an exception after its last yield) belongs to
+the consumer that asks for one more element: the second next(), a for loop
+that exhausts the generator (not one that breaks, and not its else clause).

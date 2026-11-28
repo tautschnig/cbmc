@@ -492,10 +492,35 @@ loop iteration produces a fresh `__string_len_N` /
 ## Generator semantics (PLR §6.2.9)
 
 We use a **list-with-cursor** model rather than full
-state-machine resumption. The trade-off: side-effect
-ordering between yields isn't faithful (everything happens
-eagerly), but for verification properties this is sound and
-the encoding is dramatically simpler.
+state-machine resumption: the body runs when the generator is
+created, and next() and for loops read the list through a cursor.
+This is **not** sound for state the body writes before the
+generator is consumed: `started.append(True); yield 1` has
+appended right after `g = gen()`, so an assertion that `started`
+is still empty verifies (`gen-body-not-run-at-creation-knownbug`).
+
+What the body does after its last yield happens when a consumer
+asks for one more element (PLR 6.2.9), and is modelled so when the
+generator's consumers are known (`generator_endt`): a variable
+used only by `next(g)` and `for ... in g` in its scope, and a
+generator called in a `for` header whose body does not call it
+again. The call site sets `__gen_defer_<f>`; the generator then
+records an exception active at the end of its body
+(`__gen_end_<f>_code`, cause and value) instead of propagating it,
+and the consumer that finds the list exhausted raises it (next()
+instead of StopIteration; a for loop that does not break, instead
+of its else clause). For other uses the exception propagates from
+the call, as before. Inside a generator, a raise is never lowered
+to an uncaught-exception property at the raise
+(`lower_uncatchable_raise`).
+
+The infinite iterators of the model library (`itertools.count`,
+`cycle`, `repeat` without times) yield 16 values and then call
+`__cbmc_generator_bound()`: a deferring consumer that asks for more
+reports a python-model-bound failure (the end record's `_bound`);
+any other use reports it when the generator is created
+(`itertools-islice-count-knownbug`). Generators of library modules
+are converted by `convert_function_def`, as user functions are.
 
 When the body of a function `gen` contains `yield`:
 

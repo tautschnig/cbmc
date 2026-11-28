@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Problem report item 07: the raise after the last yield happens only when a
+consumer asks for one more element (PLR 6.2.9), which never happens here.

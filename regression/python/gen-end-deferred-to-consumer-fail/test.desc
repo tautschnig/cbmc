@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[exception\.\d+\] .* line 4 uncaught exception: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A for loop that exhausts the generator raises its exception.

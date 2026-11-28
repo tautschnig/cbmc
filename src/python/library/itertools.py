@@ -1,12 +1,12 @@
 """
 Verification model of the `itertools` module.
 
-The common combinators and iterators are modelled as generators
-that yield nondet-bounded results or — for finite inputs — the
-obvious iteration. For verification code that merely consumes
-iterator values, stopping early on the nondet bound is a sound
-over-approximation: CBMC explores paths where the loop breaks at
-any point up to the bound.
+The common combinators and iterators are modelled as generators.
+The infinite ones (count, cycle, repeat without times) yield 16
+values and then mark the model bound (__cbmc_generator_bound): a
+consumer that asks for more reports a python-model-bound failure.
+next() and for loops over the generator ask exactly when they need
+more; any other use of it reports the bound when it is created.
 """
 
 
@@ -26,6 +26,7 @@ def count(start=0, step=1):
     for _ in range(16):
         yield x
         x = x + step
+    __cbmc_generator_bound()
 
 
 def cycle(iterable):
@@ -35,12 +36,14 @@ def cycle(iterable):
     for _ in range(16):
         for item in items:
             yield item
+    __cbmc_generator_bound()
 
 
 def repeat(object, times=None):
     if times is None:
         for _ in range(16):
             yield object
+        __cbmc_generator_bound()
     else:
         for _ in range(times):
             yield object

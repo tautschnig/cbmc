@@ -34,6 +34,17 @@ code_blockt python_convertert::convert_module_body(const jsont &body)
   if(!body.is_array())
     return block;
 
+  // The scope of the module's variables (see generator_uses_deferrable).
+  scope_bodies.push_back(&body);
+  struct scope_popt
+  {
+    std::vector<const jsont *> &v;
+    ~scope_popt()
+    {
+      v.pop_back();
+    }
+  } scope_pop{scope_bodies};
+
   // PLR §8.7: flush the once-only initialisers for frozen method mutable-default
   // symbols (queued during convert_class_def across the earlier passes) FIRST,
   // so the shared default object is initialised before any method call in the
@@ -832,11 +843,23 @@ void python_convertert::process_imported_module(
         // coercing the `return None` branch to X (a latent false proof —
         // see plans §0). Generators (has_yield) and no-value-return functions
         // keep the existing handling.
-        if(returns.is_null())
+        // A generator of a library (stub) module is converted as a
+        // generator, as a user module's is (by convert_function_def, below):
+        // the statement-only loop below dropped its yields and returned 0,
+        // so next() of itertools.count() was unknown and a for loop over it
+        // raised the iterability TypeError.
+        bool library_generator = false;
         {
           inferred_returnt inf = infer_return_type_from_body(
             json_member(stmt, "body"), params, fname, "");
-          if(!inf.has_yield && inf.type.id() != ID_empty)
+          if(inf.has_yield && !user_module && !python_lazy_stubs)
+          {
+            library_generator = true;
+            library_generator_defs.emplace_back(&stmt, filename);
+            ret_type = python_list_type(inf.yield_element_type);
+          }
+          else if(
+            returns.is_null() && !inf.has_yield && inf.type.id() != ID_empty)
             ret_type = inf.type;
         }
 
@@ -885,7 +908,7 @@ void python_convertert::process_imported_module(
         // (empty-list element inference, local/bound-name analysis, ...),
         // so imported code was modelled less precisely than the same code
         // in the main file (lists of str punned into ints).
-        if(!python_lazy_stubs && !user_module)
+        if(!python_lazy_stubs && !user_module && !library_generator)
         {
           const jsont &func_body = json_member(stmt, "body");
           if(func_body.is_array())
@@ -3794,6 +3817,17 @@ bool python_convertert::convert()
           is_node_type(*def.first, "FunctionDef") ||
           is_node_type(*def.first, "AsyncFunctionDef"))
           record_function_freshness(*def.first, nm);
+    }
+    // Generators of library modules (see process_imported_module).
+    for(const auto &[st, fn] : library_generator_defs)
+    {
+      const std::string saved_filename = filename;
+      filename = fn;
+      const bool saved_processing = processing_import;
+      processing_import = true;
+      convert_function_def(*st);
+      processing_import = saved_processing;
+      filename = saved_filename;
     }
     // Function bodies of imported USER modules (signatures were registered
     // in pass 0.1), with the same conversion as the main module's.

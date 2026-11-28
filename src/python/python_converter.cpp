@@ -2969,7 +2969,16 @@ codet python_convertert::allocate_generator_cursor(
     // we can test <Class>::<method> in generator_functions. Restricted
     // to a Name receiver so converting it has no side effects.
     std::string attr = json_string(json_member(func, "attr"));
-    typet rt = convert_expression(json_member(func, "value")).type();
+    // `module.gen()`: a generator function of an imported module (functions
+    // of modules are registered under their own name).
+    const std::string recv =
+      json_string(json_member(json_member(func, "value"), "id"));
+    if(
+      imported_modules.count(recv) != 0 && generator_functions.count(attr) != 0)
+      callee = attr;
+    typet rt = callee.empty()
+                 ? convert_expression(json_member(func, "value")).type()
+                 : typet{};
     if(rt.id() == ID_pointer)
       rt = to_pointer_type(rt).base_type();
     std::string tag;
@@ -2979,7 +2988,7 @@ codet python_convertert::allocate_generator_cursor(
       tag = id2string(to_struct_type(rt).get_tag());
     if(tag.rfind("python_class_", 0) == 0)
       tag = tag.substr(13);
-    if(!tag.empty())
+    if(!tag.empty() && callee.empty())
       callee = tag + "::" + attr;
   }
   if(callee.empty())

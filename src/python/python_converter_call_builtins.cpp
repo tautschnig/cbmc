@@ -805,6 +805,40 @@ std::optional<exprt> python_convertert::try_builtin_call(
     }
     return side_effect_expr_nondett{python_int_type(), get_location(expr)};
   }
+  else if(func_name == "__cbmc_generator_bound")
+  {
+    // The model of an infinite iterator (library) ends at its bound: a
+    // consumer asking for more reaches the model bound. Deferred with the
+    // generator's end when the call defers it (see generator_endt), else
+    // reported here.
+    const source_locationt loc = get_location(expr);
+    code_blockt report;
+    {
+      source_locationt aloc = loc;
+      aloc.set_property_class("python-model-bound");
+      aloc.set_comment(
+        "infinite iterator exhausted at its model bound (verifier model "
+        "bound)");
+      code_assertt a{false_exprt{}};
+      a.add_source_location() = aloc;
+      report.add(std::move(a));
+      code_assumet c{false_exprt{}};
+      c.add_source_location() = loc;
+      report.add(std::move(c));
+    }
+    if(!current_generator_defer.empty())
+    {
+      const generator_endt e = generator_function_end(current_function);
+      pending_checks.push_back(code_ifthenelset{
+        symbol_table.lookup_ref(current_generator_defer).symbol_expr(),
+        code_frontend_assignt{
+          symbol_table.lookup_ref(e.bound).symbol_expr(), true_exprt{}},
+        std::move(report)});
+    }
+    else
+      pending_checks.push_back(std::move(report));
+    return python_none_value();
+  }
   else if(func_name == "next")
   {
     if(args.is_array() && !as_array(args).empty())
@@ -859,7 +893,18 @@ std::optional<exprt> python_convertert::try_builtin_call(
             exprt cond = binary_relation_exprt{cursor, ID_ge, length};
             // (only when no exception is active: the first one raised wins)
             code_blockt then_block;
-            then_block.add(raise_if(true_exprt{}, "StopIteration"));
+            // The generator's end, if it is deferred to its consumers: the
+            // exception after the last yield, or the model bound, instead
+            // of StopIteration.
+            auto ge = generator_var_ends.find(
+              irep_idt{qualify_name(json_string(json_member(arg_ast, "id")))});
+            if(ge != generator_var_ends.end())
+              then_block.add(generator_exhausted(
+                ge->second,
+                raise_if(true_exprt{}, "StopIteration"),
+                get_location(expr)));
+            else
+              then_block.add(raise_if(true_exprt{}, "StopIteration"));
             code_blockt else_block;
             else_block.add(code_frontend_assignt{
               cursor, plus_exprt{cursor, from_integer(1, signedbv_typet{64})}});
@@ -890,7 +935,24 @@ std::optional<exprt> python_convertert::try_builtin_call(
               prev, ID_lt, from_integer(0, signedbv_typet{64})},
             from_integer(0, signedbv_typet{64}),
             prev};
-          return index_exprt{data, safe_idx};
+          // Read the element now, into a temporary: the expression is
+          // evaluated after all the statements of the enclosing one, so two
+          // next() calls in one expression (`next(g) == 0 and next(g) == 1`)
+          // both read the cursor after the second increment.
+          static unsigned next_ctr = 0;
+          const std::string nn = "__next_" + std::to_string(next_ctr++);
+          symbolt ns{
+            irep_idt{qualify_name(nn)}, data_type.element_type(), "python"};
+          ns.base_name = nn;
+          ns.is_lvalue = true;
+          ns.is_state_var = true;
+          ns.is_static_lifetime = current_function.empty();
+          symbol_table.add(ns);
+          const symbol_exprt nv =
+            symbol_table.lookup_ref(qualify_name(nn)).symbol_expr();
+          pending_checks.push_back(
+            code_frontend_assignt{nv, index_exprt{data, safe_idx}});
+          return std::move(nv);
         }
 
         // PLR §6.2.9: a generator accessed via a STORED channel (a container

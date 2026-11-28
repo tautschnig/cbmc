@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 25
+^EXIT=10$
+^SIGNAL=0$
+^\[python-model-bound\.\d+\] .*infinite iterator exhausted at its model bound.*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+itertools.count() is modelled with 16 values: a consumer that asks for more
+reports the model bound (it ended silently: assert not found would hold).

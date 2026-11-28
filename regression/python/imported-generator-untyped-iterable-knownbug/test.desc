@@ -1,0 +1,13 @@
+KNOWNBUG
+main.py
+--unwind 20
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A function of an imported module (library or user) with an unannotated
+iterable parameter: the parameter is a python_value (call sites do not type
+it, as they do for functions of the main file), and list()/iter() of it are
+unknown, so the elements of accumulate() and cycle() are unknown. The same
+bodies in the main file verify.

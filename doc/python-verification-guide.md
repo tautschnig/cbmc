@@ -257,8 +257,15 @@ CBMC will:
 - **Imports**: `import` statements resolve via CBMC's bundled Python
   library (`src/python/library/`) first, then `PYTHONPATH`. Modules
   without a bundled stub get a best-effort generic treatment.
-- **Generators**: `yield` is emulated by eager-list accumulation; full
-  PEP-380 semantics (send/throw/close) aren't modelled.
+- **Generators**: `yield` is emulated by eager-list accumulation: the
+  body runs when the generator is created, so its side effects are
+  visible before it is consumed (an unsound simplification for state
+  read in between). An exception raised after the last yield is raised
+  where a `next()` or `for` loop asks for more, if those are the only
+  uses of the generator. The infinite iterators of `itertools` are
+  modelled with 16 values; asking for more reports a
+  `python-model-bound` failure. Full PEP-380 semantics
+  (send/throw/close) aren't modelled.
 - **Decorators**: `@c_intrinsic(...)` and `@dataclass` are recognised;
   others are ignored.
 - **`*args`/`**kwargs`**: Accepted in function signatures; forwarded

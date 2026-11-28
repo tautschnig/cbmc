@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 20
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Problem report item 08: generators of the model library are generators
+(next() of itertools.count(), a for loop over it, through a module
+attribute).

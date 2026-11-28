@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A for loop that breaks consumes the generator up to the current element;
+next() continues after it (the cursor was set to the end).

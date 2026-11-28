@@ -704,8 +704,10 @@ codet python_convertert::convert_while(const jsont &stmt)
       fs.is_static_lifetime = current_function.empty();
       symbol_table.add(fs);
     }
-    loop_break_flags.push_back(break_flag_id);
   }
+  // One entry per loop (empty without a flag), so that a break sets the
+  // flag of its own loop, not of an enclosing one.
+  loop_break_flags.push_back(break_flag_id);
   // Convert the test. Walrus (NamedExpr) inside the test
   // generates pending_checks that bind variables used by
   // the body; those bindings must re-execute every
@@ -729,7 +731,10 @@ codet python_convertert::convert_while(const jsont &stmt)
   pending_checks.swap(test_pending);
   pending_checks.swap(test_side_effects); // restore outer state
   if(test.is_nil())
+  {
+    loop_break_flags.pop_back();
     return code_skipt{};
+  }
 
   if(test.type() != bool_typet{})
     test = safe_typecast(test, bool_typet{});
@@ -752,10 +757,9 @@ codet python_convertert::convert_while(const jsont &stmt)
 
   auto wrap_with_else = [&](codet &&loop_code) -> codet
   {
+    loop_break_flags.pop_back();
     if(!have_orelse)
       return std::move(loop_code);
-
-    loop_break_flags.pop_back();
 
     code_blockt outer;
     const symbolt &flag_sym = symbol_table.lookup_ref(break_flag_id);
@@ -1277,8 +1281,58 @@ codet python_convertert::convert_for(const jsont &stmt)
   const jsont &orelse_stmts_for = json_member(stmt, "orelse");
   bool have_orelse_for =
     orelse_stmts_for.is_array() && !as_array(orelse_stmts_for).empty();
+  // PLR 6.2.9: a loop that exhausts a generator asks it for one more
+  // element: what its body does after the last yield (an exception, a model
+  // bound) happens then, unless the loop breaks. For a generator variable
+  // with an end record (see convert_assign), and a generator called in the
+  // loop header (deferred here when the loop body does not call it again).
+  std::optional<generator_endt> loop_generator_end;
+  irep_idt loop_generator_defer;
+  {
+    const jsont &it_n = json_member(stmt, "iter");
+    if(is_node_type(it_n, "Name"))
+    {
+      auto ge = generator_var_ends.find(
+        irep_idt{qualify_name(json_string(json_member(it_n, "id")))});
+      if(ge != generator_var_ends.end())
+        loop_generator_end = ge->second;
+    }
+    else if(const std::string gf = generator_callee(it_n); !gf.empty())
+    {
+      const std::string leaf = gf.substr(gf.rfind(':') + 1);
+      std::function<bool(const jsont &)> calls_it = [&](const jsont &n)
+      {
+        if(n.is_array())
+        {
+          for(const auto &c : as_array(n))
+            if(calls_it(c))
+              return true;
+          return false;
+        }
+        if(!n.is_object())
+          return false;
+        if(is_node_type(n, "Name") && json_string(json_member(n, "id")) == leaf)
+          return true;
+        if(
+          is_node_type(n, "Attribute") &&
+          json_string(json_member(n, "attr")) == leaf)
+          return true;
+        for(const auto &kv : to_json_object(n))
+          if(kv.first != "_type" && calls_it(kv.second))
+            return true;
+        return false;
+      };
+      if(
+        !json_has_call(json_member(it_n, "args")) &&
+        !calls_it(json_member(stmt, "body")) && !calls_it(orelse_stmts_for))
+      {
+        loop_generator_end = generator_function_end(gf);
+        loop_generator_defer = generator_defer_flag(gf);
+      }
+    }
+  }
   irep_idt for_break_flag_id;
-  if(have_orelse_for)
+  if(have_orelse_for || loop_generator_end.has_value())
   {
     static unsigned for_else_ctr = 0;
     std::string flag_name = "__loop_broke_f_" + std::to_string(for_else_ctr++);
@@ -1293,8 +1347,8 @@ codet python_convertert::convert_for(const jsont &stmt)
       fs.is_static_lifetime = current_function.empty();
       symbol_table.add(fs);
     }
-    loop_break_flags.push_back(for_break_flag_id);
   }
+  loop_break_flags.push_back(for_break_flag_id);
 
   // RAII-like guard: any early return from convert_for must
   // still pop the break-flag stack. For the non-orelse case
@@ -1307,24 +1361,34 @@ codet python_convertert::convert_for(const jsont &stmt)
   auto finalize_for = [&](codet &&c) -> codet
   {
     code_blockt outer;
+    if(!loop_generator_defer.empty())
+      outer.add(code_frontend_assignt{
+        symbol_table.lookup_ref(loop_generator_defer).symbol_expr(),
+        true_exprt{}});
     for(auto &s : iter_none_check.statements())
       outer.add(std::move(s));
-    if(!have_orelse_for)
+    loop_break_flags.pop_back();
+    if(!have_orelse_for && !loop_generator_end.has_value())
     {
       if(outer.statements().empty())
         return std::move(c);
       outer.add(std::move(c));
       return std::move(outer);
     }
-    loop_break_flags.pop_back();
     const symbolt &flag_sym = symbol_table.lookup_ref(for_break_flag_id);
     outer.add(code_frontend_assignt{flag_sym.symbol_expr(), false_exprt{}});
     outer.add(std::move(c));
     code_blockt else_block;
-    for(const auto &s : as_array(orelse_stmts_for))
-      else_block.add(convert_statement(s));
-    outer.add(code_ifthenelset{
-      not_exprt{flag_sym.symbol_expr()}, std::move(else_block)});
+    if(have_orelse_for)
+      for(const auto &s : as_array(orelse_stmts_for))
+        else_block.add(convert_statement(s));
+    if(loop_generator_end.has_value())
+      outer.add(code_ifthenelset{
+        not_exprt{flag_sym.symbol_expr()},
+        generator_exhausted(*loop_generator_end, std::move(else_block), loc)});
+    else
+      outer.add(code_ifthenelset{
+        not_exprt{flag_sym.symbol_expr()}, std::move(else_block)});
     return std::move(outer);
   };
 
@@ -3226,13 +3290,21 @@ skip_string_unroll:;
   while_stmt.add_source_location() = loc;
   result.add(std::move(while_stmt));
 
-  // PLR §6.2.9: a `for` loop over a generator exhausts it — set the cursor to
-  // the length so a subsequent next()/for re-observes exhaustion (no re-yield).
+  // PLR §6.2.9: a `for` loop over a generator consumes it up to where it
+  // stops: all of it when it exhausts it, the elements up to the current one
+  // when it breaks (idx is then at that element), so a later next() or for
+  // continues after it.
   if(!for_gen_cursor.empty())
   {
     const symbolt &cs = symbol_table.lookup_ref(for_gen_cursor);
-    result.add(
-      code_frontend_assignt{cs.symbol_expr(), safe_typecast(length, cs.type)});
+    const exprt idx_c = typecast_exprt::conditional_cast(idx_var, cs.type);
+    const exprt len_c = safe_typecast(length, cs.type);
+    result.add(code_frontend_assignt{
+      cs.symbol_expr(),
+      if_exprt{
+        binary_relation_exprt{idx_c, ID_lt, len_c},
+        plus_exprt{idx_c, from_integer(1, cs.type)},
+        len_c}});
   }
 
   // Prepend pre-loop setup (temp for complex iterables)

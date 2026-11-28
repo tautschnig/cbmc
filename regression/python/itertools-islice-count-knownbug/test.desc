@@ -1,0 +1,11 @@
+KNOWNBUG
+main.py
+--unwind 20
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+count() passed to another function is not consumed by next() or a for loop
+of its own scope, so its model bound (16 values) is reported when it is
+created (python-model-bound), although islice takes only 3. Sound, spurious.

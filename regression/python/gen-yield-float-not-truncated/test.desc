@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 4 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A false proof: the yielded float was converted to the generator's default
+int element type, so next(g(3.0)) == 1 held for yield x / 2.
