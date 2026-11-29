@@ -2389,6 +2389,48 @@ so this needs the Go front-end to emit the same hooks).
    `singleton_with-uninit-problems`'s unreach-call and
    `28_buggy_simple_loop1_vf` (SV-COMP's); the timeouts:
    `queue_ok_longer` (3) and `43_NetBSD_sysmon_power_sliced`.
+   The SV-COMP harness (2026-11-29): SV-COMP's conventions
+   (`sv-benchmarks/c/CONVENTIONS.md`, since after SV-COMP 2026) let
+   `malloc`, `calloc` and `realloc` return NULL, which `run_sv.py` did
+   not model; with `--malloc-may-fail --malloc-fail-null` for all
+   properties (`e27-u6`) the 176 verdicts are those of `e25`, so no
+   earlier result relied on allocations that cannot fail.
+   Loops without contracts (`bigshot_s`'s `strcpy`: the C library's
+   loops get no candidates, and the string takes 8 iterations), measured
+   on SV-COMP's thread tasks with allocations that may fail:
+   `--unwind 8` and `10` prove `bigshot_s` (unreach-call and memory
+   safety; proofs 38/33/42, 28 false alarms, nothing else changes, the
+   same time: 2,571 s at 10 alone); candidates for the library's loops
+   (a spike, `~/bench/patches/library-loop-candidates-spike.patch`) prove
+   only `bigshot_s`'s memory safety, as the loop's contract havocs the
+   copied string, and crash on 12 tasks (`reorder_*`, `twostage_3`:
+   symex's `havoc_rec` reports an unsupported expression); both
+   together equal the candidates alone, as contracts replace the loops
+   that the unwinding would unwind. The harness now unwinds 10 (`e27-u10`).
+   The ticket lock: design in `thread-modular-ticket-locks.md`
+   (proposal, 2026-11-29).
+   `43_NetBSD_sysmon_power_sliced` (2026-11-29, 150 s against the 120 s
+   limit): symex 24 s, conversion 6 s, and MiniSat's first solve 121 s
+   (2.1 million variables, 6.4 million clauses; the pthread variant is
+   42,723 steps against 455,395 and takes 4 s). Dispatching the emulated
+   lock statically, as pthread mutexes are (a spike,
+   `static-emulated-locks-spike.patch`), changes nothing (150.5 s). Not
+   checking at run time the accesses that the atomic sections protect
+   inside the function's own atomic sections (a spike,
+   `atomic-static-checks-spike.patch`; such checks always pass) cuts
+   symex to 17 s and the steps to 343,319, but not the solve (149 s).
+   The cost is in the formula of the atomic sections, whose acquisitions
+   and releases (the emulated lock's functions, and the implicit atomic
+   sections of the program's 17 reads of `MTX`) go through the runtime's
+   table; their static dispatch is the next thing to try.
+   Still open, for later: `fib_safe-*`, `fib_unsafe-*` (values that
+   follow from the numbers of iterations) and `butterfly` (interleavings
+   that lock invariants cannot express); `singleton_with-uninit-problems`'s
+   unreach-call; `queue_ok_longer`; `arrays-uf-auto1` in the z3 profile
+   (someone else looks into it); the candidates' constants outside their
+   type's range (`48_ticket_lock`'s "t >= 4294967296" is "t >= 0" for a
+   32-bit `t`: harmless, as Houdini checks the expression, but its text
+   is wrong); and the UNKNOWN statuses of some properties after Houdini.
    Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
    non-constant progress) come after these: SV-COMP's tasks need them,
    the real code did not.
