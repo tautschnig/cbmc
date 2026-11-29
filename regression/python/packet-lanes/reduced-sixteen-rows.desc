@@ -1,0 +1,11 @@
+FUTURE
+reduced_sixteen_rows.py
+--python-max-list-length 32 --unwind 4 --unwindset python::accept.2:9,python::reference.1:9,python::reference.3:9,python::reference.4:9,python::accept.0:18,python::reference.0:18,python::Counter::_count.0:18,python::Counter::keys.0:18,python::Counter::keys.1:18,python::Counter::keys.2:18,__CPROVER__start.0:17,__CPROVER__start.1:17,__CPROVER__start.2:17,__CPROVER__start.3:17,__CPROVER__start.4:17,__CPROVER__start.5:17,__CPROVER__start.6:17,__CPROVER__start.7:17,__CPROVER__start.8:17,__CPROVER__start.9:17,__CPROVER__start.10:17,__CPROVER__start.11:17,__CPROVER__start.12:17,__CPROVER__start.13:17,__CPROVER__start.14:17,__CPROVER__start.15:17
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+sixteen-rows.desc reduced by delta debugging from 264 to 194 lines before its
+budget (25 h) ran out; not 1-minimal. With 81e658b1f80 it verifies in 578 s
+(477 s of symbolic execution), over the suite's 300 s limit.

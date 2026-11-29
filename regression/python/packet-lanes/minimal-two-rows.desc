@@ -1,0 +1,14 @@
+FUTURE
+minimal_two_rows.py
+--unwind 4 --unwindset python::accept.2:9,python::reference.1:9,python::reference.3:9,python::reference.4:9,__CPROVER__start.0:17,__CPROVER__start.1:17
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A 1-minimal Doppelgaenger of two-rows.desc (delta debugging, 300 s limit,
+statically valid program; 15 h). With 81e658b1f80 it does not finish in
+600 s: 240 s of symbolic execution, then the solver. Two rows with symbolic
+lanes; the lanes are a list of lists indexed by the symbolic lane (see
+minimal-uniform-unwind.desc for the symbolic-execution cost of that shape).
+(unpack has no return: CPython would raise AttributeError on p.kind.)
