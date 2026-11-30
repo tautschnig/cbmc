@@ -1,0 +1,19 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: the atomic sections protect n$
+^\[__atomic_fetch_add_U32\.candidate\.\d+\] candidate invariant: n >= 0: SUCCESS$
+^\[thr\.thread-modular\.\d+\] line 9 write of n: .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^Invariant check failed
+^\[__atomic_fetch_add_U32\.\d+\] assertion: FAILURE$
+--
+The C11 atomics are builtins (__atomic_fetch_add_U32, ...) whose
+instructions have no source location. The instrumentation copied it: the
+candidates' assertions in the builtins had no property class, so that
+Houdini reported them as failing assertions, and linking the C library
+failed an invariant ("front-ends should construct symbol expressions with
+source locations") on the calls of the runtime's functions.

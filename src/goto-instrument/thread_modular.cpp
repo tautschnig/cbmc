@@ -8075,6 +8075,23 @@ void thread_modulart::operator()(bool modular, bool infer)
   if(!invariants && !modular)
     return;
   program_invariants = invariants;
+  // (the instructions of builtins such as __atomic_fetch_add have no
+  // source location, which the instrumentation copies: its properties
+  // then have no class, so that Houdini took candidates for assertions,
+  // and the calls of the runtime's functions failed linking, which needs
+  // their symbols to have locations)
+  for(auto &f : goto_model.goto_functions.function_map)
+  {
+    for(auto &instruction : f.second.body.instructions)
+    {
+      if(instruction.source_location().is_nil())
+      {
+        source_locationt location;
+        location.set_function(f.first);
+        instruction.source_location_nonconst() = location;
+      }
+    }
+  }
   goto_model.goto_functions.update();
   if(modular)
   {
