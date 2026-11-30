@@ -1,7 +1,8 @@
 # Ticket locks in thread-modular verification: design
 
-Status: proposal (2026-11-29), for discussion. Nothing of it is
-implemented. Part of item 5 (lock-free algorithms) of
+Status: decided (2026-11-30): option A, on by default with
+`--thread-modular`, and the annotation of option C; section 5 is the
+design being implemented. Part of item 5 (lock-free algorithms) of
 `go-verification-roadmap.md`, section E.
 
 ## 1. Problem
@@ -148,13 +149,31 @@ PDFs, and their text from `pdftotext`, are in
   from VCC. The report verifies a spin lock (its section 2); a ticket
   lock there would need ghost tickets as in Iris.
 
-Not fetched (please provide the PDFs if needed): Flanagan, Freund and
-Qadeer, "Thread-modular verification for shared-memory programs" (ESOP
-2002; the host failed TLS verification), the closest tool-style
-precedent for inferring rely-guarantee annotations with Houdini; and
-Mellor-Crummey and Scott, "Algorithms for scalable synchronization on
-shared-memory multiprocessors" (ACM TOCS 1991; paywalled), the origin of
-the ticket lock.
+- Flanagan, Freund and Qadeer, "Thread-modular verification for
+  shared-memory programs" (ESOP 2002, `flanagan-freund-qadeer-esop02.pdf`;
+  its fonts defeat `pdftotext`, read the pages as images): a checker
+  (Calvin) that reduces a multithreaded program to one sequential
+  program per thread, using an environment assumption, a two-state
+  relation over the shared store, which the programmer writes for each
+  thread, and a guarantee that each thread's atomic steps satisfy. Locks
+  are variables that hold the identity of the thread that holds them
+  (for a mutex, `m = i` iff `m' = i`: no other thread changes whether
+  thread i holds it), and the paper's reader-writer lock is specified so
+  too. This work's havocs and two-state candidates are such environment
+  assumptions, inferred rather than written; a ticket lock in Calvin
+  would need, as here, the knowledge that no two threads hold the same
+  ticket.
+- Mellor-Crummey and Scott, "Algorithms for scalable synchronization on
+  shared-memory multiprocessors" (ACM TOCS 1991,
+  `mellor-crummey-scott-tocs91.pdf`), section 2.2 and figure 2: the ticket
+  lock, two counters (requests and releases); `acquire` does
+  `fetch_and_increment` of the request counter and waits (with
+  proportional backoff) until the release counter equals the ticket;
+  `release` increments the release counter. Its comments say that the
+  counters' overflow is harmless (the waiting subtracts modulo the word
+  size). That holds while fewer threads wait than there are ticket
+  values; the lemma of section 5.2 does not assume it, and asserts that
+  the counter does not wrap around instead (section 7).
 
 ## 4. Options
 
@@ -206,81 +225,129 @@ tasks cannot be.
 | Solver cost | that of an emulated lock (spike S1) | a ghost array with symbolic indices, read in every invariant of the atomic sections | as A |
 | Risks | a recognition that matches more than the lemma covers | the ownership shadow is not havocked: a thread's run sees no ownership that threads run later in the trace set, which the invariant over `tickets[s]` must not turn into an over-constraint (unsound) | as A |
 
-## 5. Option A in detail
+## 5. Option A in detail (as decided)
 
-### 5.1 Recognition
+### 5.1 What the pass looks for
 
-Over the program's functions, before `find_emulated_locks`:
+For a pair of global variables `t` (the next ticket) and `s` (the ticket
+served) of one unsigned integer type, either named by an annotation
+`__CPROVER_ticket_lock(&t, &s)` (option C) or found as below:
 
-1. A *take* is an atomic section (explicit, or an atomic function such
-   as `__VERIFIER_atomic_fetch_and_inc`, or a lowered
-   `__atomic_fetch_add` / `atomic_fetch_add`) whose only effect on shared
-   state is `x = t; t = x + 1` for one global unsigned `t`, where `x` is a
-   thread-local variable or the target of a pointer to one (`*l = t`). An
-   `assume(t != UINT_MAX)` before it may be part of it.
-2. A *wait* follows the take, with no write of `l` in between: a loop
-   whose only exit is taken when `s == l` (read in an atomic section, or
-   as one atomic read), for one global unsigned `s`. The loop must not
-   write shared state; reads and calls without side effects on shared
-   state (`pause(l - s)`) are allowed.
-3. A *release* is an atomic increment of that `s` (`s++`, `s = s + 1`,
-   `atomic_fetch_add(&s, 1)`), or `s = l + 1`.
-4. Side conditions, checked statically: `t` is written only by takes,
-   `s` only by releases (and both only by their initialisers before
-   that), and all takes and waits of one lock use the same `t` and `s`.
-   The initial values satisfy `s == t` at the first `pthread_create`
-   (asserted there).
+1. *Takes.* Every write of `t` is a take: in an atomic section (an
+   explicit one, an atomic function such as SV-COMP's
+   `__VERIFIER_atomic_fetch_and_inc`, or a lowered `atomic_fetch_add`),
+   an assignment `x = t` (to any lvalue, as `*l = t`) followed by `t = t +
+   1` or `t = x + 1`, with no other write of `t` between them.
+2. *Releases.* Every write of `s` is `s = s + 1` (or `s = x + 1` after
+   `x = s`). It need not be atomic: only the holder of the lock writes
+   `s` (asserted, see 5.3), so there is no concurrent writer.
+3. No write of `t` or `s` through a pointer or by a library function.
+4. *Waits.* At least one exit of a loop that is taken when `s == X`, for
+   an expression `X` that does not read `s`: a conditional jump out of
+   the loop on `s == X` (as `while(l != s) {}`), the fall-through of a
+   conditional jump on `s != X` into a jump out of the loop (as
+   `while(1) { if(s == l) break; }`), or the same with a local `y`
+   assigned `s` in the loop (as a lowered `atomic_load(&s)`).
 
-Anything else is not a ticket lock, and the program is verified as
-today.
+Without an annotation, the pass takes as `t` each global that satisfies 1
+and 3, and as `s` each that satisfies 2 and 3 and has a wait (4); if
+several `t` qualify for one `s`, it recognises none of them and says so
+(an annotation then names the pair).
+With an annotation, a pair that fails 1 to 4 gets a failing property at
+the annotation ("the ticket lock (t, s): ..."), so that a declared lock
+that the pass cannot handle is not verified silently as something else.
+Anything not recognised is verified as before.
+
+The pass does not check that `X` is the thread's ticket, nor that the
+thread took a ticket before the wait: the assertion at the wait's exit
+does (5.3), on each path.
 
 ### 5.2 The lemma
 
-Under 5.1's conditions, and if no take wraps `t` around, at most one
-thread is between its wait's exit and its release.
+Ghost state: for each thread, its ticket (from its last take, if it
+holds one) and whether it holds the lock (from a wait's exit, where its
+ticket is `s`, until its release). Under 5.1's conditions and 5.3's
+assertions (no take wraps `t` around; a thread holds at most one ticket;
+it exits a wait only when its ticket is `s`, and not while it holds the
+lock; only a thread that holds the lock writes `s`), at most one thread
+holds the lock, and while a thread holds it, `s` is its ticket.
 
-Proof sketch. Ghost state: for each thread, its ticket `l` (from its
-last take) and whether it is waiting, holding (past the wait's exit,
-before its release) or neither. The invariant I has three parts.
-(a) `s <= t`. (b) The tickets of the threads that are waiting or
-holding are distinct and in `[s, t)`. (c) If a thread holds, its ticket
-is `s`. Initially no thread waits or holds and `s == t`. A take sets
-`l = t` and makes `t` one larger. The new ticket is the old `t`, which
-no other waiting or holding thread has, since their tickets are below
-it; so (b) holds, and with no wrap-around (a) does too. A wait's exit
-needs `s == l`. By (b), no other waiting or holding thread has ticket
-`s`. If another thread held, its ticket would be `s` by (c), so none
-holds, and (c) holds for the new holder. A release is executed by the
-holder, which side condition 4 asserts. It makes `s` one larger, its own
-ticket plus one, and the thread is no longer holding. The holder's
-ticket was the smallest in `[s, t)`, so (b) still holds, and nobody
-holds afterwards. Nothing else writes `s` or `t` (side condition 4).
-Mutual exclusion is (c) with (b).
+Proof. By induction over the steps. Initially no thread holds the lock;
+the values of `t` and `s` do not matter. A take changes neither the
+holders nor `s`, and gives the thread a ticket that no other thread
+holds: `t` grows by one at each take and does not wrap around, so each
+take gives a value that no earlier take gave. A wait's exit by thread B
+comes after B read `s` equal to its ticket (the jump's condition and the
+assertion at the exit). At that read no thread held the lock: if thread
+A did, `s` would be A's ticket, which B does not hold, as tickets are
+distinct. From that read to B's exit, no thread writes `s` (only a
+holder does) and no thread acquires (only one whose ticket is `s`, that
+is B). So at B's exit nobody else holds the lock, and afterwards only B
+does, with `s` its ticket. A release (a write of `s`) is done by the
+holder (asserted): afterwards nobody holds the lock. No other step
+writes `s` (5.1). So at most one thread holds the lock: mutual
+exclusion.
 
-The lemma is what CIVL proves per program as a refinement (section 3).
-Here it is proved once, for the pattern.
+The lemma is what CIVL proves per program as a refinement (section 3);
+here it is proved once, for the pattern.
 
 ### 5.3 Instrumentation
 
-- A ghost `G` per recognised lock (a global `_Bool`), an emulated lock
-  for the rest of the pass: acquisition `assume(G == 0); G = 1` at the
-  wait's exit (in its atomic section), release `G = 0` at the release.
-- Asserted (dynamic side conditions): at each take, that `t` does not
-  wrap around (`t != UINT_MAX`, or the program's own assumption makes it
-  hold); at each release, that the thread holds `G` (the existing
-  "the thread holds the lock that it releases" check of emulated locks).
-  At the release `s = l + 1`, also that `l == s`.
-- As each write of `s` (in the release) happens while the thread holds
-  `G`, the lockset analysis lets `G` protect `s` (S1 below: "G protects
-  s"); the wait's reads of `s`, without `G`, are then racy reads, which
-  the runtime havocs, as other threads' releases change `s`.
+Per lock: a global ghost `G` (`ticket_lock$<t>`), and two thread-local
+ghosts, the thread's ticket and whether it holds one. They are not
+`__CPROVER_` names, so that each thread starts with its own (the forked
+thread's thread-locals get their initial values, see `fork_threads`).
+`G` is an emulated lock: two generated atomic functions, `assume(G ==
+0); G = 1` and `assume(G == 1); G = 0`, which `find_emulated_locks`
+recognises, so that the rest of the pass treats `G` as it treats
+SV-COMP's `__VERIFIER_atomic_acquire` (the lockset analysis then finds
+that `G` protects `c`).
 
-### 5.4 Spike S1 (2026-11-29)
+- At each take's increment: assert "a thread holds at most one ticket of
+  the ticket lock"; assert that `t` (or `x`) is not the type's maximum
+  ("the ticket counter does not wrap around"); then the ghost ticket is
+  the taken value, and the thread holds a ticket.
+- At each wait's exit (on the exit edge, before anything else): assert
+  that the thread does not hold `G` ("... not acquired twice": the
+  generated `assume(G == 0)` would otherwise cut the thread's own paths
+  silently); assert that the thread holds a ticket and that `X` is it
+  ("it is the thread's turn"); then acquire `G`. `X == s` held at the
+  comparison and, by the lemma, `s` stays the thread's ticket until it
+  releases, so this is the thread's turn even if the exit is not in the
+  comparison's atomic section.
+- At each release, before the write of `s`: release `G`, which asserts
+  "the thread holds the lock that it releases" (the existing check of
+  owned emulated locks); the thread then holds no ticket. `G` is
+  released before `s` changes, so that `s`'s writes are not under `G`
+  and the waits' reads of `s` are no racy reads of a variable that `G`
+  protects.
 
-`~/bench/repro/ticket/s1.c` is the task with the abstraction of 5.3
-written by hand: `__VERIFIER_atomic_acquire` (`assume(G == 0); G = 1`)
-after the wait, and `__VERIFIER_atomic_release` after `s++`. It was run
-with the `e25` binary at `--unwind 6 --thread-modular-infer
+### 5.4 Which side conditions are asserted, and what that adds
+
+Question (a) of 2026-11-30: if the side conditions are checked
+statically, what do assertions in the program add? They add precision
+where a static check must over-approximate, and checks that a static
+analysis of the program's text cannot do at all; for the conditions
+that are syntactic they add nothing.
+
+| Condition | Statically | What an assertion adds |
+|---|---|---|
+| takes are atomic fetch-and-increments of `t` (5.1.1) | the shape, exactly | nothing |
+| only takes write `t`, only releases write `s` (5.1.1-3) | direct writes exactly; writes through pointers only by the points-to analysis, which must reject any pointer that may point to `t` or `s` | a runtime check could accept pointers that the analysis cannot separate, but it would be a check at every write through such a pointer; not done (no recognition instead) |
+| `t` does not wrap around | only whether an `assume` precedes the increment | decided by the solver from the program's assumptions and the lock invariants: needed for code without the `assume` |
+| a thread holds at most one ticket; no second acquisition while holding | a must-analysis of takes and releases, imprecise across calls and loops | exact on each path |
+| the wait's `X` is the thread's ticket | a data-flow analysis from the take to the wait, through pointers (`*l = t`) and returns | exact on each path, and it makes the recognition of the waits (5.1.4) a matter of finding where to acquire, not of proving that it is right |
+| only the holder writes `s` | a must-lockset at each release, imprecise across calls and loops | exact on each path (the existing check of emulated locks) |
+
+So the static checks are those of the program's shape (5.1), and the
+value-dependent and path-dependent conditions are assertions (5.3).
+
+### 5.5 Spike S1 (2026-11-29)
+
+`~/bench/repro/ticket/s1.c` is the task with the abstraction written by
+hand: `__VERIFIER_atomic_acquire` (`assume(G == 0); G = 1`) after the
+wait, and `__VERIFIER_atomic_release` after `s++`. It was run with the
+`e25` binary at `--unwind 6 --thread-modular-infer
 --loop-invariant-candidates --unwinding-assertions`. The pass recognises
 the emulated lock, infers "G protects c" and "G protects s", and the
 checks of the accesses of `c` pass. Two properties still fail,
@@ -289,43 +356,36 @@ In the wait loop, the read of `s` without `G` is a racy read, which the
 runtime havocs with `__CPROVER_thread_modular_havoc$s`. That havoc
 function also refreshes the guards of `s`'s guarded candidates, here
 `c`. The loop's inferred write set (DFCC) does not include `c`, because
-`inference_havocs` covers acquisitions but not racy reads. This is a
-limit of the existing loop write-set inference, not of the ticket lock;
-A's implementation must fix it (the racy reads' havocs in the
-never-executed block of loop contracts, as for acquisitions).
-`s1-noloop.c`, without the creation loop, fails the same way.
+`inference_havocs` covers acquisitions but not racy reads. 5.3 releases
+`G` before the write of `s`, so that `G` does not protect `s` and the
+waits do not read `s` racily. The write sets' limit is a separate, older
+one (section 7).
 
-## 6. Recommendation
+## 6. Decisions (2026-11-30)
 
-A, with C as the interface for code that the recognition does not match.
-B is the general solution, but it needs invariants over ownership shadow
-fields at symbolic indices and an array invariant over an unbounded
-range. Both are new machinery, and B's soundness argument for unhavocked
-shadow fields is open. A reuses the emulated-lock machinery, and S1
-shows that the rest of the proof then goes through once the loop
-write-set limit is fixed.
+Option A, recognised by default (no tunable parameter), with the
+annotation of option C now. Static checks for the program's shape,
+assertions for the rest (5.4). B stays the general solution if real
+code needs variants that A does not recognise.
 
-Tests for A: the task's pattern; the same lock with C11 atomics and
-with GCC builtins; a negative test for each side condition (a second
-writer of `t`; `s` written outside a release; a release by a thread that
-does not hold the lock; a take that may wrap `t`; a wait whose exit is
-not `s == l`), each with its failure or with no recognition; and
-KNOWNBUG tests for the counters packed into one word and for 16-bit
-tickets that wrap.
+Tests: the task's pattern; the same lock with C11 atomics, with GCC
+builtins and with the annotation; a negative test for each side
+condition (a second writer of `t`; `s` written outside a release; a
+release by a thread that does not hold the lock; a take that may wrap
+`t`; a wait whose `X` is not the ticket; two tickets in one thread), each
+with its failure or with no recognition; and KNOWNBUG tests for the
+counters packed into one word and for 16-bit tickets that wrap.
 
 ## 7. Out of scope, and open questions
 
-- Packed counters (one word, `xadd`) and wrapping 8 or 16-bit tickets.
-  Wrap-around is safe in practice only while fewer threads wait than
+- Packed counters (one word, `xadd`) and wrapping 8 or 16-bit tickets
+  (Mellor-Crummey and Scott's own lock relies on wrap-around being
+  harmless). Wrap-around is safe only while fewer threads wait than
   there are ticket values. The lemma would need that bound, which a
-  thread-modular proof does not know.
+  thread-modular proof does not know; it could be an assumption that the
+  user states, reported as such.
 - Queue locks (MCS, CLH), whose waiting threads spin on their own nodes.
   They are ownership hand-over through pointers, which is
   `heap_protectiont`'s territory.
-- Questions for the user: (1) whether the static side conditions may be
-  checked only statically, or should also be asserted at run time where
-  possible (for example `t`'s single writer: a two-state check that each
-  write of `t` is a take); (2) whether A's recognition should run by
-  default with `--thread-modular-infer`; it has no tunable parameter;
-  (3) whether to add the annotation (C) now or only when real code needs
-  it.
+- The loops' inferred write sets do not include the variables that the
+  runtime's havocs at racy reads write (5.5); a fix of its own.
