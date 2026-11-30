@@ -3720,6 +3720,15 @@ of point fixes, with the measurements that support them.
 | `__exit__(self, exc_type, exc_val, exc_tb)` receives nondet arguments | 8.5: the exception's type, value and traceback, or three `None` on a normal exit | any `__exit__` that inspects its arguments is imprecise; `contextlib.suppress` returns a nondet bool, so `with suppress(ValueError): raise ValueError()` reports an uncaught exception (sound: both outcomes are explored, so this is a false alarm, not a false proof) | PLANNED: pass the active exception's class object (exception classes are ordinary classes) and `__exception_value`, or `None` when no exception is active; then `suppress.__exit__` is `exc_type is not None and issubclass(exc_type, self._exceptions)` |
 | Generator body runs at creation (eager list model) | 6.2.9: the body runs when the generator is asked for an element | wrong verdict on state read between creation and consumption (item 07, pinned `gen-body-not-run-at-creation-knownbug`) | PARTIAL: `for v in G(...)` is fused (G's body inlined at the loop, with PEP 479; CORE `gen-for-body-*`, `gen-for-stopiteration-pep479`); all 6 `for` statements over a generator call in the pre-existing suite are fused; the user harnesses have no generators. PLANNED: a frame/resume lowering for `g = G(...)`, `next()`, comprehensions and generators passed around (spike `spike/resumable-gen`: each resume re-enters the generator's loops, 7.5x the symex steps of the eager model on a filtering generator), which also covers `try`/`with` around a yield; PEP 479 there too (the eager model does not convert StopIteration) |
 
+Found while testing the fused generator loops (2026-11-30, all present at
+`43e67a737c5` already):
+
+| Item | PLR | Current behaviour | Status / plan |
+|---|---|---|---|
+| A tuple appended to a list is read back as some value: `xs = []; xs.append((1, 2)); xs[0] == (1, 2)` fails, and so does `==` of such a list with a display | 5.3, 6.10.1 | false alarm (the element is boxed through `__class_ptr`, and the subscript and `==` do not unbox it) | NO PLAN YET; candidate for 16.2a (the element type of `xs` is a tuple type, known before the append) |
+| UnboundLocalError is a property (`python-unbound-local`), not an exception: `except NameError` does not catch it | 4.2.2, 8.4: UnboundLocalError is a subclass of NameError and catchable | false alarm when a program catches it (rare) | NO PLAN YET: raise it as an exception of class UnboundLocalError, keeping the property only for uncaught ones |
+| A recursive generator (`for v in countdown(n - 1): yield v`) gives wrong elements under the eager model | 6.2.9 | wrong verdict (the fused lowering does not inline recursively) | PLANNED with the frame/resume lowering (row 5 above) |
+
 ### 16.2 Structural patterns
 
 Measured on `cbmc-on-esbmc-python` at `8fdad1af00b` (`src/python`).
