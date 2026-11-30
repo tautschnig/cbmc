@@ -6059,6 +6059,53 @@ exprt python_convertert::coerce_to_typed_slot(
     }
   }
 
+  // PLR 3.2: a tagged value stored into a typed scalar slot keeps its
+  // value only when its runtime type is one the slot holds (int: int or
+  // bool; float: also float; bool: bool). Any other value (None, a str, a
+  // list, ...) cannot be represented there: report the model bound and cut
+  // the path, guarded by the tag. Reading the payload instead (__int_val)
+  // made such a store a false proof (`xs.append(f())` with f returning
+  // None into a list of ints read back 0).
+  if(
+    is_python_value_type(expr.type()) &&
+    (target_type.id() == ID_signedbv || target_type.id() == ID_integer ||
+     target_type.id() == ID_floatbv || target_type.id() == ID_bool))
+  {
+    exprt v = expr;
+    if(has_subexpr(v, ID_side_effect))
+    {
+      static unsigned pv_slot_ctr = 0;
+      const std::string tn = "__pv_slot_" + std::to_string(pv_slot_ctr++);
+      const irep_idt tid{qualify_name(tn)};
+      symbolt ts{tid, v.type(), "python"};
+      ts.base_name = tn;
+      ts.is_lvalue = true;
+      ts.is_state_var = true;
+      ts.is_static_lifetime = current_function.empty();
+      symbol_table.add(ts);
+      const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+      pending_checks.push_back(code_frontend_assignt{t, v});
+      v = t;
+    }
+    exprt fits = python_value_is(v, python_type_tagt::BOOL);
+    if(target_type.id() != ID_bool)
+      fits = or_exprt{fits, python_value_is(v, python_type_tagt::INT)};
+    if(target_type.id() == ID_floatbv)
+      fits = or_exprt{fits, python_value_is(v, python_type_tagt::FLOAT)};
+    source_locationt aloc = current_statement_location;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment(
+      "value of another type in a slot of a scalar type (verifier model "
+      "bound)");
+    code_assertt a{fits};
+    a.add_source_location() = aloc;
+    pending_checks.push_back(std::move(a));
+    code_assumet c{fits};
+    c.add_source_location() = current_statement_location;
+    pending_checks.push_back(std::move(c));
+    return safe_typecast(v, target_type);
+  }
+
   // PLR §3.1: object identity is preserved across boundaries.
   // When binding a class-instance Name (symbol of a
   // python_class_<C> struct type) to a python_value tagged-

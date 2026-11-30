@@ -3924,6 +3924,18 @@ codet python_convertert::convert_assign(const jsont &stmt)
             // keys take the precise in-place update path below.)
             if(!key_str.has_value())
               dict_literals.erase(to_symbol_expr(obj).get_identifier());
+            // A value that is not a constant is not known statically: the
+            // snapshot's entry for the key would keep a placeholder (the
+            // dict's construction-time safe_zero), and a later `d[k]` folded
+            // to it (`d["c"] = n(); d["c"] == 0` verified, a false proof).
+            // Drop the snapshot; reads fall back to the runtime arrays.
+            else if(
+              !typed_val.is_constant() &&
+              !extract_string_value(typed_val).has_value())
+            {
+              dict_literals.erase(to_symbol_expr(obj).get_identifier());
+              key_str.reset();
+            }
             if(key_str.has_value())
             {
               irep_idt obj_id = to_symbol_expr(obj).get_identifier();
@@ -4500,7 +4512,7 @@ codet python_convertert::convert_assign(const jsont &stmt)
       // (unwrap the tagged union to the target type)
       if(is_python_value_type(rhs.type()) && tgt_numeric)
       {
-        rhs = unwrap_value(rhs, existing->type);
+        rhs = coerce_to_typed_slot(rhs, existing->type);
       }
       else if(src_numeric && tgt_numeric)
       {

@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2: a value of unknown type (the result of a function returning None or
+an int, or a str or an int) stored into a list, a dict or a name that so far
+held only ints or floats keeps its type: the list, dict or name holds tagged
+values (the element inference sees the function's returns). Formerly the
+store read the int payload of the tagged value: xs[1] == 0 and x == 0
+verified (false proofs). A tagged value that still reaches a typed scalar
+slot with a runtime type the slot cannot hold reports the model bound.

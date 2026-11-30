@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-model-bound\.\d+\] .* line 6 value of another type in a slot of a scalar type \(verifier model bound\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The element inference does not follow the inner list of g, which holds ints;
+storing None into it reports the model bound (guarded by the runtime type of
+the stored value) instead of storing 0, which made `g[0][1] == 0` verify (a
+false proof).

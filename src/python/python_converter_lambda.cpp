@@ -305,6 +305,31 @@ exprt python_convertert::convert_lambda(const jsont &expr)
       {
         auto inferred = infer_param_type(param_name);
         ptype = inferred.value_or(default_param_type);
+        // A parameter the body never reads takes any object unchanged
+        // (PLR 6.14): the tagged type, not the body-wide default (an
+        // instance passed to `lambda e: True` was punned into an int).
+        std::function<bool(const jsont &)> reads = [&](const jsont &n)
+        {
+          if(n.is_array())
+          {
+            for(const auto &c : as_array(n))
+              if(reads(c))
+                return true;
+            return false;
+          }
+          if(!n.is_object())
+            return false;
+          if(
+            is_node_type(n, "Name") &&
+            json_string(json_member(n, "id")) == param_name)
+            return true;
+          for(const auto &kv : to_json_object(n))
+            if(kv.first != "_type" && reads(kv.second))
+              return true;
+          return false;
+        };
+        if(!inferred.has_value() && !reads(body_expr))
+          ptype = python_value_type();
       }
       code_typet::parametert p{ptype};
       p.set_identifier("python::" + lambda_name + "::" + param_name);

@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A dict built from a display is tracked as a constant; a constant-key store of a
+value that is not a constant (a call result) left the construction-time
+placeholder 0 in the tracked dict, so d["c"] folded to 0 (d["c"] == 0
+verified, a false proof). Such a store now drops the tracked dict.
