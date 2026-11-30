@@ -283,7 +283,7 @@ Python's runtime types. All defined in `python_types.h` /
 | `tuple[T1, T2, ...]` | `python_tuple_type({T1, T2, ...})` | struct of N components |
 | `complex` | `struct { double real; double imag; }` with tag `python_complex` | |
 | `set[T]` | `python_list_type(T)` (modelled as a list) + `python_set_set_<bool>` for unique-flagged variants | |
-| `None` | int sentinel `-2^62` (`-4611686018427387904`) | matches `is None` via integer equality |
+| `None` | `python_value_type()` with tag NONE | always tagged: no value of a typed int/float/bool slot is None (PLR §3.2); see [None marker convention](#none-marker-convention) |
 | `Any` / Union | `python_value_type()` (tagged-union struct) | `struct { __tag, __int_val, __float_val, __bool_val, __str, __list_ptr, __class_ptr }` — see [Tagged unions](#tagged-unions-for-any--union); `__int_val`/`__str` become boxed pointers under unbounded-ints / native-strings |
 | Class instance | `python_class_<Name>` struct | `struct { __class_tag, ...class fields... }` |
 
@@ -1136,10 +1136,35 @@ NULL-deref or wrong-field-extraction:
 | Target type | Marker | Recognised at compare site by |
 |---|---|---|
 | `python_string` | `{length=0, data=NULL}` | data-pointer == NULL (distinguishes None from `""`) |
-| `python_int` (signedbv, integer) | `python_none_sentinel_int()` cast to target | `(x == sentinel)` |
-| `python_float` (floatbv) | sentinel cast to IEEE double via `ieee_floatt::from_integer` | `(x == sentinel_f)` |
+| `python_int` (signedbv, integer), `python_float` (floatbv) | none: a None reaching such a slot reports the model bound `None in a slot of a numeric type` and cuts the path (`none_into_numeric_slot`) | n/a: `x is None` on such a slot is False |
 | `python_list` / `python_dict` / `python_set` / `python_tuple` | `safe_zero(target)` (length-0 marker) | n/a — `Optional[container]` lowers to `python_value` at the typing layer (see below) |
 | `python_value` | leave as-is (the slot is already tagged-union) | tag check (`__tag == NONE`) |
+
+No int or float is None, so every scalar slot None can reach is a
+`python_value`. The converter widens a slot to `python_value` when None
+can flow into it:
+
+- the result of a function or method that may return None: an explicit
+  `return None`, a bare `return`, or a body that can complete normally
+  (`infer_return_type_from_body`'s `may_return_none`, decided by
+  `statements_cannot_complete`), also when annotated `-> int`, `-> float`,
+  `-> bool` or `-> str`; an unannotated procedure method returns None too;
+- a local or global bound to None and, elsewhere in its scope, to another
+  value, whichever binding comes first (`collect_none_rebound_names`,
+  `none_widened_slot_type`), including `x: int = None`;
+- a parameter annotated with a scalar type whose default is None (pass
+  0.28 records it as a violated annotation, as for a call site's
+  mismatching argument), and an `__init__` field stored from it;
+- `d.get(k)` without a default on a dict with int, float or bool values;
+- the result of a dispatched method whose overrides return different
+  scalar types (they join as a `python_value`).
+
+A stub body (only constant expression statements, `...` or a docstring;
+`is_stub_body`) stands for an unknown implementation: its result is an
+unconstrained value of the annotated type, a deliberate divergence from
+CPython, which returns None. A typed list or dict element is not widened
+yet: storing None into one (`xs.append(None)` with `xs: list[int]`,
+`d[k] = None`, `d.setdefault(k)`) reports the model bound.
 
 `Optional[list]`, `Optional[dict]`, `Optional[set]`,
 `Optional[tuple]`, `Union[T, None]` for any container T, and
@@ -2820,11 +2845,12 @@ genuinely-false negatives stay FAILED, default suite green). **Confirmed OPT-IN 
 | dict-literal const-fold | the dict-subscript const-fold substituted a construction-time-tracked value at a later read; for a value embedding a **mutable** symbol (a reassignable variable, a boxed-leaf pointer) this re-read the current value → false proof (`n=1; d={"k":n}; n=2; d["k"]`). **Closed 2026-06-24** (`value_is_const_foldable`): the const-fold now fires only for invariant values | sound (closed) | — |
 | Native `smt_string`→int cast | under `--python-smt-strings`, a spurious str→int coercion from value plumbing lowers to `str.to_int` (defined-but-approximate); genuine `int(str)` is exact | sound (approximate, flagged) | [strings plan](python-frontend-strings-plan.md#strings) |
 | BMC bounds | bugs deeper than `--unwind` / beyond the bounded container or 64-bit ranges are not found | sound w.r.t. the bound (intrinsic to BMC) | — (intrinsic) |
-| **None through a typed-int PARAMETER** (missing-return cluster) | a function fall-through / `return None` into an `int`-annotated return slot emits the int SENTINEL (`-4611686018427387904`), not a pv-NONE; when that value flows on as a call ARGUMENT bound to an `int`-typed PARAMETER, `param < 0` is a numeric compare on the sentinel — no TypeError (`missing-return_*`, CPython raises `TypeError: '<' not supported ... NoneType`). The **pv-operand** face IS closed (`ca247b69cf`, `pv-none-ordering-fail`): when None reaches the comparison AS a python_value its NONE tag now raises. The PARAMETER-boundary face needs None-preservation across the argument→int-slot coercion — the same **None-through-typed-slot representation pass** as the return slot. Sound direction is unaffected (this is a false PROOF residual, opt-in `--python-missing-return-check` flags the definition site) | **residual** (default proves SUCCESSFUL on the reachable None path); flag-covered at the definition site | [plan §0](python-frontend-plan.md#false-proofs) |
+| **None through a typed-int PARAMETER** (missing-return cluster) | a function that may return None (fall-through, bare `return`, `return None`) had an int-typed result holding the in-band sentinel, so `param < 0` on it compared numbers instead of raising TypeError | **closed**: the result slot of such a function is a `python_value` (see [None marker convention](#none-marker-convention)); the NONE tag raises at the comparison | `none-fallthrough-returns-none` |
 | `range` explicit-iterator StopIteration | `it = iter(range(2)); next(it); next(it); next(it)` should raise StopIteration; `iter(list)`/`iter(range)` returns the underlying identity with NO consumption cursor, so `next` re-reads. The for-loop and Name-alias generator cursors ARE precise (see the 2026-07-01 generator note); this is the EXPLICIT-iterator extension of that machinery (bounded, cross-cutting) | **residual** (recorded, needs iterator cursors) | [plan §1](python-frontend-plan.md#generators) |
 | `Decimal("0")` truthiness | `bool(Decimal("0"))` is False; the `Decimal(...)` construction literal-parsing fold does not fire for the `from decimal import Decimal` binding shape (the name binds the CLASS object, `__class_tag 11`), so `__bool__` reads a nondet `_int` — a Decimal-model pass is needed (a probe regressed truthy Decimals and was reverted) | **residual** (recorded, needs the Decimal-model pass) | [decimal plan](python-frontend-decimal-plan.md) |
 | Missing method on a pv-CLASS UNION receiver | `f = create(0)` where `create() -> Any` returns `Foo()` on one branch, `Bar()` on another; `f.bar()` is an AttributeError only on the `Foo` arm (`github_3001`). The identity-refined dispatch admits the arm whose owner HAS the method and does not obligate the arms whose owner lacks it — needs the provenance-refined missing-method obligation (obligate every arm whose class lacks the member). The concrete-receiver and single-class-provenance cases ARE covered | **residual** (recorded, provenance-refined obligation) | [plan §1](python-frontend-plan.md#generators) |
-| **None sentinel in typed int/float slots** | None is the in-band value -2**62 in a typed numeric slot, and `is None`, `is not None`, `None in xs` compare with it: the int -2**62 is None (a **false proof**: `x = -(2**62)` makes `if x is None: ... else: assert False` verify), and `isinstance(nondet_int(), int)` fails for that value. In 419 of 1589 regression test directories the GOTO program contains the sentinel | OPEN, needs a representation decision; pinned `none-sentinel-int-collision-knownbug` | [plan](python-frontend-plan.md) |
+| **None sentinel in typed int/float slots** | None was the in-band value -2**62 in a typed numeric slot, so the int -2**62 was None (a **false proof**) | **closed**: None is always tagged; a None reaching a numeric slot reports the model bound `None in a slot of a numeric type` | `none-sentinel-int-collision`, `none-int-value-distinct` |
+| **None in a typed container element** | `xs.append(None)` with `xs: list[int]`, `d[k] = None` on a `dict[str, int]`, and `d.setdefault(k)` store None into a typed element: reported as the model bound `None in a slot of a numeric type` (no wrong verdict). Needs element-type widening over alias classes, shared with list/dict reference semantics | OPEN (reported bound) | [plan](python-frontend-plan.md) |
 | **List/dict aliasing through return and attribute** | `b = ident(a)` with a bare `list` (or unannotated, `Any`) parameter, a method, and `self.l = l` in a constructor give copies: a mutation through `b` or `c.l` does not change `a` (**false proofs**), and a mutation of `a` does not change `b`; for an extracted element (`r = c[0]`), mutating the container does not invalidate `r` | OPEN; pinned `list-alias-through-return-knownbug`, `list-alias-through-attribute-knownbug` | [instance reference semantics plan](python-frontend-instance-reference-semantics-plan.md) |
 | **Nondet strings beyond 32 bytes** (refined) | `nondet_string(n)` holds at most 32 bytes unless it is ASCII, so `nondet_string(11) != "€" * 11` verifies although "€" * 11 (33 bytes) is a str of 11 characters: a **false proof**. The bound keeps the character count exact (32 bytes are read); beyond it the count is only bounded, which a length-exact `nondet_string(n)` cannot use | OPEN; pinned `string-nondet-beyond-32-bytes-false-proof-knownbug` (twin: 8 four-byte characters, 32 bytes, are reached) | [strings plan](python-frontend-strings-plan.md#strings) |
 

@@ -1251,6 +1251,8 @@ private:
     std::map<irep_idt, std::string> var_typeddict;
     std::map<irep_idt, std::string> var_soa_elem;
     std::map<irep_idt, std::string> container_kinds;
+    // Symbols provably bound to None (merged by intersection).
+    std::set<irep_idt> none_constants;
     // function_aliases and bound_methods are intentionally NOT
     // snapshot/merged: they record one-way name → callable
     // mappings whose runtime dispatch is needed for any program
@@ -1467,6 +1469,19 @@ private:
   /// empty_list_inferred_types so the `[]` allocation produces
   /// a list with the right element type.
   void collect_empty_list_inferred_types(const jsont &body);
+  /// PLR §3.2: pre-scan a scope's \p body (not its nested functions,
+  /// classes, lambdas or comprehensions) for names bound to None and also
+  /// to another value (`x = 5 ... x = None`). No int, float, bool or str is
+  /// None, so such a name's slot is tagged (python_value) whatever its
+  /// first binding is: records the qualified names in none_rebound_names.
+  void collect_none_rebound_names(const jsont &body);
+  /// Qualified names of slots bound to None and to another value, see
+  /// collect_none_rebound_names.
+  std::set<irep_idt> none_rebound_names;
+  /// The type of the slot \p id whose first binding has type \p t:
+  /// python_value when \p t is a scalar (int, float, bool, str) and the
+  /// slot is also bound to None (none_rebound_names), else \p t.
+  typet none_widened_slot_type(const irep_idt &id, const typet &t) const;
   std::optional<std::string> extract_string_value(const exprt &e) const;
 
   /// PLR §8.2 / §8.3: invalidate conversion-time constant tracking
@@ -2100,6 +2115,10 @@ private:
     typet type = empty_typet{};
     bool has_value_return = false;
     bool has_yield = false;
+    /// Some path returns None: an explicit `return None`, a bare `return`,
+    /// or completing the body normally (PLR §8.7; not for a stub body,
+    /// see is_stub_body).
+    bool may_return_none = false;
     /// True when a return path genuinely yields a `python_value` VALUE
     /// (e.g. `return <union/Any-typed param>`), as opposed to the type being
     /// widened to `python_value` out of UNCERTAINTY about an unresolved
@@ -2116,6 +2135,20 @@ private:
   /// `return varname` / tuple-element names; \p enclosing_class is ""
   /// for free functions and the class name for methods (enabling
   /// `return self`).
+  /// Whether \p body (a function body) consists only of constant
+  /// expression statements (`...`, a docstring): a stub standing for an
+  /// unknown implementation, whose result is some value of the declared
+  /// return type.
+  bool is_stub_body(const jsont &body) const;
+  /// Whether the statement \p s cannot complete normally: every path
+  /// through it returns, raises (when \p raise_exits: not inside a `with`,
+  /// whose context manager may suppress the exception), fails
+  /// `assert False` or loops forever (`while True:` without a break).
+  /// Syntactic and conservative: false when unsure.
+  bool statement_cannot_complete(const jsont &s, bool raise_exits = true) const;
+  /// statement_cannot_complete for some statement of the list \p stmts.
+  bool
+  statements_cannot_complete(const jsont &stmts, bool raise_exits = true) const;
   inferred_returnt infer_return_type_from_body(
     const jsont &body,
     const code_typet::parameterst &parameters,
@@ -3386,16 +3419,6 @@ private:
   /// facts; a function returning a param/field/alias is NOT fresh
   /// and must not be re-boxed, else f(v) is v would break).
   std::map<std::string, std::string> function_returns_fresh;
-  /// Functions with a non-None return annotation whose body MAY
-  /// reach the implicit fall-through (syntactic over-approx: the
-  /// last top-level statement is not Return/Raise): their result
-  /// carries the None SENTINEL on the fall-through path. Feeds the
-  /// maybe-None ordering obligation (PLR 6.10.1: ordering None
-  /// raises TypeError) -- the missing-return_* false-proof root.
-  std::set<std::string> may_fallthrough_int_functions;
-  /// Symbols (locals bound from such calls; parameters that some
-  /// call site feeds from such a call) that may carry the sentinel.
-  std::set<irep_idt> maybe_none_int_symbols;
   bool is_receiver_name(const std::string &name) const
   {
     return name == current_receiver_name;
@@ -3714,6 +3737,16 @@ private:
   /// unbounded ints it is that Int, without a conversion to 64 bits and
   /// back (pairs of theory conversions that solvers handle poorly).
   exprt python_int_string_length(const exprt &s);
+  /// None stored into a slot of the numeric type \p t (int, float). PLR
+  /// §3.2: None is the only value of NoneType, so no value of such a slot
+  /// is None; the slots None can reach are tagged (python_value). A None
+  /// reaching a numeric slot nevertheless is reported as a model bound
+  /// (python-model-bound) at current_statement_location and the path is
+  /// cut (both via pending_checks); the result is some value of \p t.
+  exprt none_into_numeric_slot(const typet &t);
+  /// The report and path cut of none_into_numeric_slot, for a site that
+  /// guards it.
+  code_blockt none_in_numeric_slot_bound() const;
 
   /// A fresh nondet native SMT String whose length is constrained to
   /// [0, PYTHON_MAX_STRING_LENGTH]. The bound keeps len() of a nondet string

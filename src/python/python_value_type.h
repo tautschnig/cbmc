@@ -457,16 +457,12 @@ inline member_exprt python_value_closure_rec(const exprt &value)
   return member_exprt{value, "__class_ptr", pointer_typet{empty_typet{}, 64}};
 }
 
-/// PLR §3.2: the integer sentinel value used to encode None when
-/// stored in a typed numeric (signedbv/integer/natural) slot. Used
-/// because there is no distinguished bit pattern for None inside
-/// signedbv. Centralised here so we don't have the magic number
-/// scattered across the converter. Long term this encoding will
-/// be replaced by `python_none_value()` everywhere — see
-/// doc/python-frontend-plans.md (deferred residuals).
-inline mp_integer python_none_sentinel_int()
+/// The first of the int values that model `object()` identities (see the
+/// object() builtin). An in-band encoding: such a value compares equal to
+/// the int of the same value.
+inline mp_integer python_object_identity_base()
 {
-  return mp_integer{-4611686018427387904LL}; // -2^62
+  return mp_integer{-4611686018427387904LL + 16}; // -2^62 + 16
 }
 
 /// Build the canonical NONE-tagged tagged-union value.
@@ -478,22 +474,11 @@ inline struct_exprt python_none_value()
     python_type_tagt::NONE, from_integer(0, signedbv_typet{64}));
 }
 
-/// Check if `e` is a constant expression representing None in any
-/// of our encodings:
-///   * legacy: a signedbv constant equal to the None sentinel
-///   * tagged: a python_value struct literal with NONE tag
-/// This recognizer lets consumer sites accept both forms during the
-/// gradual migration to the python_none_value() encoding.
+/// Check if `e` is the None constant: a python_value struct literal with
+/// the NONE tag. PLR §3.2: None is the only value of NoneType, so no value
+/// of a typed slot (int, float, ...) is None; None is always tagged.
 inline bool is_python_none_constant(const exprt &e)
 {
-  // Legacy form: signedbv constant with sentinel value.
-  if(e.is_constant() && e.type().id() == ID_signedbv)
-  {
-    mp_integer v;
-    if(!to_integer(to_constant_expr(e), v) && v == python_none_sentinel_int())
-      return true;
-  }
-  // Tagged form: python_value struct literal with NONE tag.
   if(
     e.id() == ID_struct && is_python_value_type(e.type()) &&
     e.operands().size() >= 1)

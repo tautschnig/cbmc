@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.10.1: d.get(k) without a default returns None for an absent key, also
+for float and bool values (previously 0.0 and False).

@@ -992,22 +992,20 @@ std::optional<exprt> python_convertert::try_builtin_call(
     // objects". The dominant verification-relevant use is the sentinel
     // pattern (`_MISSING = object()` compared with `is`/`is not`).
     // Model each call SITE as a fresh constant from a reserved
-    // sentinel range adjacent to the None/NotImplemented/Ellipsis
-    // sentinels: distinct sites compare non-identical, the same
+    // int range (python_object_identity_base): distinct sites
+    // compare non-identical, the same
     // sentinel flowing through data (dict.get default, parameter)
     // compares identical, and the value is non-None and truthy.
     // Previously object() fell through to the unknown-call path, whose
     // dropped assignment turned every read of the target into an
-    // unresolved name (a silent-drop false-proof vector), and whose
-    // nondet placeholder could collide with the None sentinel (a false
-    // alarm on `x is not None`).
+    // unresolved name (a silent-drop false-proof vector).
     //
     // Known imprecision: a single call site executed repeatedly (e.g.
     // `[object() for ...]`) yields the SAME sentinel for all
     // executions, over-equating identities CPython distinguishes.
     static unsigned object_sentinel_ctr = 0;
     return from_integer(
-      python_none_sentinel_int() + 16 + (object_sentinel_ctr++),
+      python_object_identity_base() + (object_sentinel_ctr++),
       python_int_type());
   }
   else if(func_name == "id")
@@ -1783,8 +1781,7 @@ std::optional<exprt> python_convertert::try_builtin_call(
         pending_checks.push_back(code_frontend_assignt{te, v});
       }
     }
-    mp_integer none_val = python_none_sentinel_int();
-    return from_integer(none_val, python_int_type());
+    return python_none_value(); // PLR: print() returns None
   }
   // PLib builtins: input() reads from stdin — model as nondet string.
   else if(func_name == "input")
@@ -5796,28 +5793,13 @@ std::optional<exprt> python_convertert::try_builtin_call(
             {
               std::string tname = json_string(json_member(elt, "id"));
               bool match = false;
+              // A typed int or float slot never holds None (PLR §3.2).
               if(
                 tname == "int" && (obj.type().id() == ID_signedbv ||
                                    obj.type().id() == ID_integer))
-              {
-                // A typed int slot may CARRY None as the sentinel
-                // (fall-through returns, absent-key gets):
-                // isinstance must agree with `is None` on the same
-                // value -- a constant TRUE admitted a value that is
-                // both None and int (the K-experiment tautology
-                // diagnostic: FAILURE on
-                // `not (e is None and isinstance(e, str))`).
-                return not_exprt{equal_exprt{
-                  obj, from_integer(python_none_sentinel_int(), obj.type())}};
-              }
+                match = true;
               else if(tname == "float" && obj.type().id() == ID_floatbv)
-              {
-                ieee_floatt none_f{
-                  ieee_float_spect{to_floatbv_type(obj.type())},
-                  ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-                none_f.from_integer(python_none_sentinel_int());
-                return not_exprt{ieee_float_equal_exprt{obj, none_f.to_expr()}};
-              }
+                match = true;
               else if(tname == "bool" && obj.type().id() == ID_bool)
                 match = true;
               else if(tname == "str" && is_python_string_type(obj.type()))
@@ -5861,35 +5843,10 @@ std::optional<exprt> python_convertert::try_builtin_call(
           is_node_type(*as_array(type_args).begin(), "Constant") &&
           json_member(*as_array(type_args).begin(), "value").is_null())
         {
-          // isinstance(x, type(None)) — check if x is None.
-          // None has two representations in our encoding:
-          //   * tag NONE (when explicitly wrapped via wrap_value
-          //     with a None-aware fast path)
-          //   * tag INT with int_val == python_none_sentinel_int()
-          //     (the legacy sentinel form used everywhere else)
-          // Accept either.
+          // isinstance(x, type(None)) — whether x is None, which is
+          // always tagged (PLR §3.2).
           if(is_python_value_type(obj.type()))
-          {
-            exprt is_none_tag = python_value_is(obj, python_type_tagt::NONE);
-            exprt is_int_sentinel = and_exprt{
-              python_value_is(obj, python_type_tagt::INT),
-              [&]
-              {
-                // Literal typed by the denotation (integer under
-                // --python-unbounded-ints).
-                exprt iv = python_value_int(obj);
-                exprt sent =
-                  from_integer(python_none_sentinel_int(), iv.type());
-                return equal_exprt{std::move(iv), std::move(sent)};
-              }()};
-            return or_exprt{std::move(is_none_tag), std::move(is_int_sentinel)};
-          }
-          if(obj.type().id() == ID_signedbv)
-          {
-            // None sentinel check (legacy encoding)
-            return equal_exprt{
-              obj, from_integer(python_none_sentinel_int(), obj.type())};
-          }
+            return python_value_is(obj, python_type_tagt::NONE);
           return false_exprt{};
         }
       }
@@ -6079,25 +6036,16 @@ std::optional<exprt> python_convertert::try_builtin_call(
           return false_exprt{}; // not a known type
         }
 
-        // Check built-in types first
-        // Typed slots may CARRY None as their marker (fall-through
-        // returns, absent-key gets): isinstance must agree with
-        // `is None` on the same value -- a constant TRUE admitted
-        // a value that is both None and str (the K-experiment
-        // tautology diagnostic).
+        // Check built-in types first. A typed str slot may carry None
+        // as its {0, NULL} marker (coerce_to_typed_slot): isinstance
+        // must agree with `is None` on the same value. A typed int or
+        // float slot never holds None (PLR §3.2).
         if(
           cls_name == "int" &&
           (obj.type().id() == ID_signedbv || obj.type().id() == ID_integer))
-          return not_exprt{equal_exprt{
-            obj, from_integer(python_none_sentinel_int(), obj.type())}};
+          return true_exprt{};
         if(cls_name == "float" && obj.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(obj.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          return not_exprt{ieee_float_equal_exprt{obj, none_f.to_expr()}};
-        }
+          return true_exprt{};
         if(cls_name == "bool" && obj.type().id() == ID_bool)
           return true_exprt{};
         if(cls_name == "str" && is_python_string_type(obj.type()))

@@ -272,6 +272,13 @@ CBMC will:
   modelled with 16 values; asking for more reports a
   `python-model-bound` failure. Full PEP-380 semantics
   (send/throw/close) aren't modelled.
+- **Stub bodies**: a function whose body is only `...` (or a docstring)
+  stands for an unknown implementation and returns an unconstrained value
+  of its annotated type, not None as in CPython.
+- **None in typed containers**: storing None into a list or dict whose
+  elements are inferred as int or float (`xs = [1]; xs.append(None)`)
+  reports a `python-model-bound` failure, `None in a slot of a numeric
+  type`.
 - **Decorators**: `@c_intrinsic(...)` and `@dataclass` are recognised;
   others are ignored.
 - **`*args`/`**kwargs`**: Accepted in function signatures; forwarded

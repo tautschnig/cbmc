@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A name provably bound to None on one branch only is not provably None after
+the join: `5 > best` raises TypeError only when c holds (PLR 6.10.1). The
+tracking previously survived the join, which raised on both paths.

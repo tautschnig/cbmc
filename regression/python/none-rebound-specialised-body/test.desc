@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A function taking a callable is converted once per call site (specialised
+bodies); `best`, bound to an int and to None, is tagged in each of them.

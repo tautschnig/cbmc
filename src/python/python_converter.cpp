@@ -832,6 +832,7 @@ python_convertert::snapshot_tracking() const
   snap.var_typeddict = var_typeddict;
   snap.var_soa_elem = var_soa_elem;
   snap.container_kinds = container_kinds;
+  snap.none_constants = none_constants;
   return snap;
 }
 
@@ -848,6 +849,7 @@ void python_convertert::restore_tracking(const tracking_snapshott &snap)
   var_typeddict = snap.var_typeddict;
   var_soa_elem = snap.var_soa_elem;
   container_kinds = snap.container_kinds;
+  none_constants = snap.none_constants;
 }
 
 namespace
@@ -914,6 +916,14 @@ void python_convertert::merge_tracking(
   var_soa_elem = merge_maps(state0.var_soa_elem, state1.var_soa_elem, str_eq);
   container_kinds =
     merge_maps(state0.container_kinds, state1.container_kinds, str_eq);
+  // Provably None after the join only when provably None on both paths.
+  {
+    std::set<irep_idt> both;
+    for(const auto &n : state0.none_constants)
+      if(state1.none_constants.count(n) > 0)
+        both.insert(n);
+    none_constants = std::move(both);
+  }
 }
 
 /// Back-end-dispatching Python string literal. See
@@ -1774,6 +1784,69 @@ void python_convertert::collect_escaped_mutables(const jsont &body)
   };
 
   scan_stmts(body);
+}
+
+void python_convertert::collect_none_rebound_names(const jsont &body)
+{
+  std::set<std::string> to_none, to_other;
+  auto is_none = [&](const jsont &v)
+  { return is_node_type(v, "Constant") && json_member(v, "value").is_null(); };
+  auto bind = [&](const jsont &target, bool none)
+  {
+    if(is_node_type(target, "Name"))
+      (none ? to_none : to_other)
+        .insert(json_string(json_member(target, "id")));
+  };
+  std::function<void(const jsont &)> walk = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &c : as_array(n))
+        walk(c);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    if(
+      is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
+      is_node_type(n, "ClassDef") || is_node_type(n, "Lambda") ||
+      is_node_type(n, "ListComp") || is_node_type(n, "SetComp") ||
+      is_node_type(n, "DictComp") || is_node_type(n, "GeneratorExp"))
+      return;
+    if(is_node_type(n, "Assign"))
+    {
+      const bool none = is_none(json_member(n, "value"));
+      for(const auto &t : as_array(json_member(n, "targets")))
+        bind(t, none);
+    }
+    else if(is_node_type(n, "AnnAssign") && !json_member(n, "value").is_null())
+      bind(json_member(n, "target"), is_none(json_member(n, "value")));
+    else if(is_node_type(n, "AugAssign"))
+      bind(json_member(n, "target"), false);
+    else if(is_node_type(n, "For") || is_node_type(n, "AsyncFor"))
+      bind(json_member(n, "target"), false);
+    else if(is_node_type(n, "NamedExpr"))
+      bind(json_member(n, "target"), is_none(json_member(n, "value")));
+    for(const auto &kv : to_json_object(n))
+      if(kv.first != "_type")
+        walk(kv.second);
+  };
+  walk(body);
+  for(const auto &nm : to_none)
+    if(to_other.count(nm) != 0)
+      none_rebound_names.insert(irep_idt{qualify_name(nm)});
+}
+
+typet python_convertert::none_widened_slot_type(
+  const irep_idt &id,
+  const typet &t) const
+{
+  if(
+    none_rebound_names.count(id) != 0 &&
+    (t.id() == ID_signedbv || t.id() == ID_integer || t.id() == ID_floatbv ||
+     t.id() == ID_bool || is_python_string_type(t)))
+    return python_value_type();
+  return t;
 }
 
 void python_convertert::collect_empty_list_inferred_types(const jsont &body)
@@ -2942,6 +3015,7 @@ void python_convertert::invalidate_loop_writes(const jsont &body)
     tuple_literals.erase(id);
     complex_literals.erase(id);
     container_kinds.erase(id);
+    none_constants.erase(id);
   }
 }
 
@@ -3074,16 +3148,8 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
   {
     if(
       target_type.id() == ID_signedbv || target_type.id() == ID_integer ||
-      target_type == python_int_type())
-      return from_integer(python_none_sentinel_int(), target_type);
-    if(target_type.id() == ID_floatbv)
-    {
-      ieee_floatt v{
-        ieee_float_spect{to_floatbv_type(target_type)},
-        ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-      v.from_integer(python_none_sentinel_int());
-      return v.to_expr();
-    }
+      target_type.id() == ID_floatbv)
+      return none_into_numeric_slot(target_type);
     if(is_python_string_type(target_type))
       return safe_zero(target_type);
     if(
@@ -3429,6 +3495,24 @@ exprt python_convertert::native_or_member_string_length(const exprt &s)
     return typecast_exprt{std::move(app), signedbv_typet{64}};
   }
   return member_exprt{s, "length", signedbv_typet{64}};
+}
+
+code_blockt python_convertert::none_in_numeric_slot_bound() const
+{
+  source_locationt aloc = current_statement_location;
+  aloc.set_property_class("python-model-bound");
+  aloc.set_comment("None in a slot of a numeric type (verifier model bound)");
+  code_assertt a{false_exprt{}};
+  a.add_source_location() = aloc;
+  code_assumet c{false_exprt{}};
+  c.add_source_location() = current_statement_location;
+  return code_blockt{{std::move(a), std::move(c)}};
+}
+
+exprt python_convertert::none_into_numeric_slot(const typet &t)
+{
+  pending_checks.push_back(none_in_numeric_slot_bound());
+  return safe_zero(t);
 }
 
 exprt python_convertert::python_int_string_length(const exprt &s)
@@ -4583,34 +4667,16 @@ exprt python_convertert::python_truthiness(const exprt &e)
   if(t.id() == ID_bool)
     return e;
 
-  // None sentinel for int representation: -2^62 (legacy encoding).
-  const mp_integer none_sentinel = python_none_sentinel_int();
-
-  // Concrete numeric types.
-  if(t.id() == ID_signedbv || t.id() == ID_integer)
-  {
-    // 0 and the None-sentinel both represent falsy values.
-    return and_exprt{
-      notequal_exprt{e, from_integer(0, t)},
-      notequal_exprt{e, from_integer(none_sentinel, t)}};
-  }
-  if(t.id() == ID_unsignedbv || t.id() == ID_c_bool)
+  // Concrete numeric types (never None: PLR §3.2, None is always tagged).
+  if(
+    t.id() == ID_signedbv || t.id() == ID_integer || t.id() == ID_unsignedbv ||
+    t.id() == ID_c_bool)
     return notequal_exprt{e, from_integer(0, t)};
   if(t.id() == ID_floatbv)
   {
     // PLR §4.4: 0.0 (and -0.0) are falsy; NaN is truthy.
     // IEEE: 0.0 == -0.0, so a single != 0.0 covers both.
-    // Also exclude the None sentinel (used to encode None
-    // when bound to a typed-float slot via
-    // coerce_to_typed_slot) so `if x:` for `x = None` bound
-    // to a typed-float param correctly returns False.
-    ieee_floatt none_f{
-      ieee_float_spect{to_floatbv_type(t)},
-      ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-    none_f.from_integer(none_sentinel);
-    return and_exprt{
-      not_exprt{ieee_float_equal_exprt{e, safe_zero(t)}},
-      not_exprt{ieee_float_equal_exprt{e, none_f.to_expr()}}};
+    return not_exprt{ieee_float_equal_exprt{e, safe_zero(t)}};
   }
 
   // Python tagged union: dispatch on the __tag field.
@@ -4632,10 +4698,7 @@ exprt python_convertert::python_truthiness(const exprt &e)
         // --python-unbounded-ints, i64 otherwise).
         exprt iv = python_value_int(e);
         const typet it_ = iv.type();
-        return and_exprt{
-          notequal_exprt{iv, from_integer(0, it_)},
-          notequal_exprt{
-            python_value_int(e), from_integer(none_sentinel, it_)}};
+        return notequal_exprt{iv, from_integer(0, it_)};
       }()};
     auto float_truthy = and_exprt{
       python_value_is(e, python_type_tagt::FLOAT),
@@ -4970,14 +5033,7 @@ exprt python_convertert::wrap_value(const exprt &e)
   if(is_python_value_type(e.type()))
     return e; // already wrapped
 
-  // PLR §3.2: an int constant equal to the legacy None sentinel
-  // represents None — wrap as the canonical NONE-tagged
-  // python_value rather than {INT, sentinel}. Without this, the
-  // tagged-union truthiness check would have to special-case
-  // the sentinel value in the INT-tagged slot. Long-term this
-  // should disappear once typed numeric slots stop using the
-  // sentinel encoding altogether (see the typed-numeric is-None
-  // residual in doc/python-frontend-plans.md).
+  // The None constant is already a python_value (PLR §3.2).
   if(is_python_none_constant(e))
     return python_none_value();
 
@@ -5864,15 +5920,8 @@ exprt python_convertert::safe_typecast(const exprt &e, const typet &target)
   }
 
   // Struct-to-scalar: a concrete class instance coerced to a
-  // numeric target is always non-None. Return 0 instead of the
-  // default nondet so the None-sentinel (a specific int value)
-  // can't be chosen — otherwise a 'return ClassInstance()' path
-  // from a function whose inferred return type is int would
-  // allow 'result is None' to be satisfiable. Zero is a sound
-  // choice: it's the default numeric value, and in boolean
-  // context the caller's usual 'if result:' check would treat
-  // it as falsy, but 'result is None' still distinguishes it
-  // from the None sentinel (which is -2^62).
+  // numeric target (a mis-inferred return slot). Return 0, the
+  // default numeric value, rather than nondet.
   if(e.type().id() == ID_struct && tgt_scalar)
     return from_integer(0, target);
 
@@ -5909,14 +5958,11 @@ exprt python_convertert::coerce_to_typed_slot(
   //                     Distinguishable from `""` (which has
   //                     length=0 but data ≠ NULL) via a
   //                     data-pointer check at compare sites.
-  //   - python_int:     python_none_sentinel_int() cast to the
-  //                     target integer type (matches the
-  //                     existing 'is None' typed-int compare).
-  //   - python_float:   python_none_sentinel_int() cast to
-  //                     floatbv (signed sentinel; -2^62 is far
-  //                     from any plausible computation result
-  //                     and is exactly representable as IEEE
-  //                     double).
+  //   - python_int, python_float: none. No int or float is None
+  //                     (PLR §3.2), so a slot None can reach is
+  //                     tagged; a None reaching a numeric slot
+  //                     nevertheless reports a model bound (see
+  //                     none_into_numeric_slot).
   //   - python_list:    {length=0, data=zero-filled-array}
   //                     (via safe_zero). Conflates with `[]`
   //                     (empty list literal) at compare sites
@@ -5934,25 +5980,17 @@ exprt python_convertert::coerce_to_typed_slot(
   // The recognizer accepts BOTH the literal struct form and a
   // symbol-expression whose stored value is python_value{NONE}
   // — see `is_python_none`. Without the symbol-form path the
-  // defaults loop would bind `__def_foo_N.__int_val` (= 0,
-  // not the None sentinel) for `Optional[int] = None`.
+  // defaults loop would bind `__def_foo_N.__int_val` (= 0)
+  // for a None default.
   if(is_python_none(expr, symbol_table))
   {
     if(is_python_string_type(target_type))
       return safe_zero(target_type);
     if(
       target_type.id() == ID_signedbv || target_type.id() == ID_integer ||
-      target_type == python_int_type())
+      target_type.id() == ID_floatbv)
     {
-      return from_integer(python_none_sentinel_int(), target_type);
-    }
-    if(target_type.id() == ID_floatbv)
-    {
-      ieee_floatt v{
-        ieee_float_spect{to_floatbv_type(target_type)},
-        ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-      v.from_integer(python_none_sentinel_int());
-      return v.to_expr();
+      return none_into_numeric_slot(target_type);
     }
     if(is_python_list_type(target_type) || is_python_dict_type(target_type))
       return safe_zero(target_type);
@@ -8016,11 +8054,7 @@ typet python_convertert::convert_type_annotation(const jsont &annotation)
       //     dispatch, so the behavioural change is mostly
       //     unwrapping at the right places.
       //
-      // For natural-type T (int, float, str), keep the inner
-      // type and rely on the per-target None marker (sentinel /
-      // {0,NULL}) — those don't have the empty-container
-      // conflation issue and the marker fast-paths in
-      // python_truthiness / compare are already in place.
+      // Natural types T (int, float, bool, str): see below.
       typet inner = convert_type_annotation(json_member(annotation, "slice"));
       if(
         is_python_list_type(inner) || is_python_dict_type(inner) ||
@@ -8032,8 +8066,7 @@ typet python_convertert::convert_type_annotation(const jsont &annotation)
       // Optional[T] also lowers to the tagged union so the NONE
       // tag is distinguishable from a real T value. This lets the
       // operation-site tag obligation (numeric binop on a
-      // NONE-tagged value -> TypeError) fire for `None + 1`, which
-      // the int-sentinel encoding silently computed. The tag check
+      // NONE-tagged value -> TypeError) fire for `None + 1`. The tag check
       // is conditional on the runtime tag, so a real T value still
       // unwraps and operates normally. (str inner already had a
       // {0,NULL} None marker, but routing it through the union
@@ -8191,17 +8224,14 @@ typet python_convertert::convert_type_annotation(const jsont &annotation)
   }
 
   // Handle Constant None annotation (-> None / x: None).
-  // Python treats `None` as the type whose only value is None.
-  // Encode it as python_int_type since our None sentinel
-  // (-2^62) is a python_int value; using empty_typet here
-  // breaks the call site (parameter is void → arg is
-  // nondet) and the comparison `x is None` falls back to
-  // an irrelevant equality.
+  // Python treats `None` as the type whose only value is None:
+  // the tagged python_value (using empty_typet here breaks the
+  // call site: a void parameter makes the argument nondet).
   if(is_node_type(annotation, "Constant"))
   {
     const jsont &val = json_member(annotation, "value");
     if(val.is_null())
-      return python_int_type();
+      return python_value_type();
   }
 
   // PLR §4.7.2: Forward references — string annotations like -> "Foo"

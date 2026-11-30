@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2: an annotation is not enforced, so a parameter annotated int or float
+with a None default holds a tagged value, as does a field stored from it.

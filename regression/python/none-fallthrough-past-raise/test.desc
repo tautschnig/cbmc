@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A function whose only statement raises can still complete normally: inside a
+`with` whose __exit__ suppresses the exception, or on the path where a
+conditional raise is not taken. Both return None (PLR 8.5, 8.7).

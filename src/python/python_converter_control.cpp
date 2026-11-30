@@ -3417,13 +3417,20 @@ codet python_convertert::convert_return(const jsont &stmt)
         const typet &rt = to_code_type(func_sym->type).return_type();
         // Encode None per the function's return type:
         //   * python_value -> tagged-union NONE
-        //   * int / float / etc. -> int None-sentinel typecast
+        //   * other types -> the typed-slot None convention of
+        //     coerce_to_typed_slot (a numeric slot reports the model
+        //     bound: the return type of a function that may return None
+        //     is widened to python_value, see convert_function_def)
         //   * empty (void) -> bare return
         if(is_python_value_type(rt))
           return code_frontend_returnt{python_none_value()};
-        const mp_integer none_val = python_none_sentinel_int();
-        return code_frontend_returnt{
-          safe_typecast(from_integer(none_val, python_int_type()), rt)};
+        code_blockt b;
+        const exprt v = coerce_to_typed_slot(python_none_value(), rt);
+        for(auto &c : pending_checks)
+          b.add(std::move(c));
+        pending_checks.clear();
+        b.add(code_frontend_returnt{v.type() == rt ? v : safe_typecast(v, rt)});
+        return std::move(b);
       }
     }
     return code_frontend_returnt{};

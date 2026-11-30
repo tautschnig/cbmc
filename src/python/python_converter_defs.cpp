@@ -309,6 +309,98 @@ void python_convertert::maybe_pointer_field_return(
   return_type = pointer_type(return_type);
 }
 
+bool python_convertert::is_stub_body(const jsont &body) const
+{
+  if(!body.is_array() || as_array(body).empty())
+    return false;
+  for(const auto &s : as_array(body))
+    if(
+      !is_node_type(s, "Expr") ||
+      !is_node_type(json_member(s, "value"), "Constant"))
+      return false;
+  return true;
+}
+
+bool python_convertert::statement_cannot_complete(
+  const jsont &s,
+  bool raise_exits) const
+{
+  if(is_node_type(s, "Return"))
+    return true;
+  if(is_node_type(s, "Raise"))
+    return raise_exits;
+  if(is_node_type(s, "Assert"))
+  {
+    const jsont &t = json_member(s, "test");
+    return is_node_type(t, "Constant") && json_member(t, "value").is_false();
+  }
+  if(is_node_type(s, "If"))
+    return statements_cannot_complete(json_member(s, "body"), raise_exits) &&
+           statements_cannot_complete(json_member(s, "orelse"), raise_exits);
+  if(is_node_type(s, "While"))
+  {
+    // `while True:` without a break of this loop.
+    const jsont &t = json_member(s, "test");
+    if(!is_node_type(t, "Constant") || !json_member(t, "value").is_true())
+      return false;
+    std::function<bool(const jsont &)> has_break = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &c : as_array(n))
+          if(has_break(c))
+            return true;
+        return false;
+      }
+      if(!n.is_object())
+        return false;
+      if(is_node_type(n, "Break"))
+        return true;
+      if(
+        is_node_type(n, "While") || is_node_type(n, "For") ||
+        is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
+        is_node_type(n, "ClassDef") || is_node_type(n, "Lambda"))
+        return false;
+      for(const auto &kv : to_json_object(n))
+        if(kv.first != "_type" && has_break(kv.second))
+          return true;
+      return false;
+    };
+    return !has_break(json_member(s, "body"));
+  }
+  if(is_node_type(s, "Try"))
+  {
+    if(statements_cannot_complete(json_member(s, "finalbody"), raise_exits))
+      return true;
+    bool exits =
+      statements_cannot_complete(json_member(s, "body"), raise_exits) ||
+      statements_cannot_complete(json_member(s, "orelse"), raise_exits);
+    const jsont &hs = json_member(s, "handlers");
+    if(hs.is_array())
+      for(const auto &h : as_array(hs))
+        exits = exits &&
+                statements_cannot_complete(json_member(h, "body"), raise_exits);
+    return exits;
+  }
+  // The context manager's __exit__ may suppress an exception of the body
+  // (PLR 8.5), so a raise there need not leave the function.
+  if(is_node_type(s, "With") || is_node_type(s, "AsyncWith"))
+    return statements_cannot_complete(json_member(s, "body"), false);
+  return false;
+}
+
+bool python_convertert::statements_cannot_complete(
+  const jsont &stmts,
+  bool raise_exits) const
+{
+  if(!stmts.is_array())
+    return false;
+  for(const auto &s : as_array(stmts))
+    if(statement_cannot_complete(s, raise_exits))
+      return true;
+  return false;
+}
+
 python_convertert::inferred_returnt
 python_convertert::infer_return_type_from_body(
   const jsont &body,
@@ -390,6 +482,11 @@ python_convertert::infer_return_type_from_body(
       return;
     for(const auto &s : as_array(body_node))
     {
+      // A nested function's or class's returns are its own.
+      if(
+        is_node_type(s, "FunctionDef") || is_node_type(s, "AsyncFunctionDef") ||
+        is_node_type(s, "ClassDef"))
+        continue;
       if(is_node_type(s, "Return"))
       {
         const jsont &rv_top = json_member(s, "value");
@@ -796,6 +893,16 @@ python_convertert::infer_return_type_from_body(
     }
   };
   scan(body);
+  // PLR §8.7: a function whose body can complete normally returns None.
+  // A stub body (only constant expression statements, `...` or a
+  // docstring) stands for an unknown implementation instead: its result is
+  // some value of the declared type (a deliberate divergence from CPython,
+  // which returns None from it).
+  const bool can_complete =
+    !is_stub_body(body) && !statements_cannot_complete(body);
+  result.may_return_none = has_none_return || can_complete;
+  if(result.has_value_return && can_complete)
+    has_none_return = true;
 
   auto is_safe = [](const typet &t)
   {
@@ -1978,23 +2085,6 @@ codet python_convertert::convert_function_def(const jsont &stmt)
       // Callee-side pointer return: see maybe_pointer_field_return.
       maybe_pointer_field_return(stmt, current_class, return_type);
       maybe_nullable_instance_return(returns, return_type);
-      // Maybe-fall-through scan (the missing-return_* root): an
-      // int-annotated function whose LAST top-level statement is
-      // not Return/Raise may fall through -> its result may carry
-      // the None SENTINEL (PLR 7.6/3.1: a function that does not
-      // execute `return` returns None). Feeds the maybe-None
-      // ordering obligation at compare sites.
-      if(return_type == python_int_type())
-      {
-        const jsont &fb_mf = json_member(stmt, "body");
-        if(fb_mf.is_array() && !as_array(fb_mf).empty())
-        {
-          const jsont &last_mf = *std::prev(as_array(fb_mf).end());
-          if(
-            !is_node_type(last_mf, "Return") && !is_node_type(last_mf, "Raise"))
-            may_fallthrough_int_functions.insert(qualified_func_name);
-        }
-      }
     }
     // If the annotation is a concrete (non-python_value) type but some return
     // path GENUINELY yields a python_value VALUE (`return <union/Any param>`),
@@ -2012,6 +2102,17 @@ codet python_convertert::convert_function_def(const jsont &stmt)
       inferred_returnt inf = infer_return_type_from_body(
         json_member(stmt, "body"), parameters, qualified_func_name, "");
       if(inf.saw_python_value_return)
+        return_type = python_value_type();
+      // PLR §3.2/§8.7: a scalar-annotated function that may return None
+      // (an explicit `return None`, a bare `return`, or by completing
+      // normally) returns a tagged value: no int, float, bool or str is
+      // None, so the annotated slot cannot hold that result. Not for a
+      // @c_intrinsic, whose body is the C function's.
+      else if(
+        inf.may_return_none && !inf.has_yield && !is_c_intrinsic &&
+        (return_type.id() == ID_signedbv || return_type.id() == ID_integer ||
+         return_type.id() == ID_floatbv || return_type.id() == ID_bool ||
+         is_python_string_type(return_type)))
         return_type = python_value_type();
     }
   }
@@ -2688,6 +2789,7 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     // pointers rather than struct-copying them.
     collect_escaped_mutables(body);
     collect_empty_list_inferred_types(body);
+    collect_none_rebound_names(body);
     // §12b: declare each plain-Assign local's runtime is-bound flag and
     // initialise it to false at function entry. It is set true after
     // the binding statement (convert_statement) and asserted at each
@@ -3221,11 +3323,34 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     }
     else if(is_python_value_type(return_type))
       none_expr = python_none_value();
+    else if(is_stub_body(body))
+    {
+      // A stub body stands for an unknown implementation: some value of
+      // the annotated type, as for the container stubs above (a deliberate
+      // divergence from CPython, where it returns None).
+      none_expr = side_effect_expr_nondett{return_type, loc};
+    }
+    else if(statements_cannot_complete(body))
+    {
+      // Unreachable: every path returns or raises. A constant rather than
+      // a nondet value: fresh variables at every inlined call for nothing.
+      none_expr = safe_zero(return_type);
+    }
     else
     {
-      mp_integer none_val = python_none_sentinel_int();
-      none_expr =
-        safe_typecast(from_integer(none_val, python_int_type()), return_type);
+      // None per the typed-slot convention (coerce_to_typed_slot). The
+      // return type of a body that can complete normally was widened to
+      // python_value (see may_return_none above) when it is a scalar; a
+      // numeric slot reports the model bound if it is reached nevertheless.
+      const source_locationt saved = current_statement_location;
+      current_statement_location = loc;
+      none_expr = coerce_to_typed_slot(python_none_value(), return_type);
+      current_statement_location = saved;
+      if(none_expr.type() != return_type)
+        none_expr = safe_typecast(none_expr, return_type);
+      for(auto &c : pending_checks)
+        body_block.add(std::move(c));
+      pending_checks.clear();
     }
     // Phase 3 icontract: assert ensures before the implicit
     // None return.
@@ -4565,12 +4690,25 @@ codet python_convertert::convert_class_def(const jsont &stmt)
           const jsont &params = json_member(init_args, "args");
           if(params.is_array())
           {
+            // PLR §3.1 annotation-distrust: an __init__ parameter whose
+            // annotation is provably violated (pass 0.28: a call site's
+            // argument, or a None default) was widened to python_value;
+            // so is a field it is stored into.
+            const auto v_it =
+              json_string(json_member(*method_node, "name")) == "__init__" &&
+                  !python_check_annotations
+                ? violated_annotation_params.find(class_name + "::__init__")
+                : violated_annotation_params.end();
+            std::size_t p_idx = 0;
             for(const auto &p : as_array(params))
             {
               if(json_string(json_member(p, "arg")) == rhs_name)
               {
                 const jsont &ann = json_member(p, "annotation");
-                if(!ann.is_null())
+                const bool violated =
+                  v_it != violated_annotation_params.end() && p_idx >= 1 &&
+                  v_it->second.count(p_idx - 1) > 0;
+                if(!ann.is_null() && !violated)
                 {
                   typet at = convert_type_annotation(ann);
                   // reference-semantics-for-instances (Phase 3): a field
@@ -4594,6 +4732,7 @@ codet python_convertert::convert_class_def(const jsont &stmt)
                 // else: stays as python_value_type (tagged union)
                 break;
               }
+              ++p_idx;
             }
           }
         }
@@ -6031,6 +6170,26 @@ codet python_convertert::convert_class_def(const jsont &stmt)
           }
           else if(inf.type.id() != ID_empty)
             return_type = inf.type;
+          else
+            // PLR §8.7: no value-returning return; the method returns
+            // None (as for free functions, see convert_function_def).
+            return_type = python_value_type();
+        }
+        // PLR §3.2/§8.7: a scalar-annotated method that may return None
+        // returns a tagged value (as for free functions).
+        else if(
+          method_name != "__init__" &&
+          (return_type.id() == ID_signedbv || return_type.id() == ID_integer ||
+           return_type.id() == ID_floatbv || return_type.id() == ID_bool ||
+           is_python_string_type(return_type)))
+        {
+          inferred_returnt inf = infer_return_type_from_body(
+            json_member(item, "body"),
+            parameters,
+            class_name + "::" + method_name,
+            class_name);
+          if(inf.may_return_none && !inf.has_yield)
+            return_type = python_value_type();
         }
 
         if(!method_is_generator && method_name != "__init__")
@@ -6674,6 +6833,7 @@ codet python_convertert::convert_class_def(const jsont &stmt)
             // obligation false-alarmed).
             collect_escaped_mutables(method_body_json);
             collect_empty_list_inferred_types(method_body_json);
+            collect_none_rebound_names(method_body_json);
             for(const auto &s : as_array(method_body_json))
               method_body.add(convert_statement(s));
 
@@ -6682,6 +6842,11 @@ codet python_convertert::convert_class_def(const jsont &stmt)
             if(method_is_generator)
               method_body.add(code_frontend_returnt{
                 symbol_table.lookup_ref(method_gen_result_id).symbol_expr()});
+            // PLR §8.7: a method falling off the end returns None.
+            else if(
+              is_python_value_type(return_type) &&
+              !is_stub_body(method_body_json))
+              method_body.add(code_frontend_returnt{python_none_value()});
           }
 
           // Phase 6 of the icontract integration plan: inject

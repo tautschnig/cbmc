@@ -1663,110 +1663,6 @@ bool python_convertert::convert()
     }
   }
 
-  // Pass 0.24b: maybe-None int provenance (the missing-return_*
-  // false-proof root). (1) collect int-annotated functions whose
-  // last top-level body statement is not Return/Raise (they MAY
-  // fall through -> return the None SENTINEL, PLR 7.6); (2) walk
-  // every Call: an argument that is itself a call to such a
-  // function marks the receiving int PARAMETER as maybe-None.
-  // Purely syntactic and BEFORE def conversion (bodies convert at
-  // their def statement, before later call sites -- marking at the
-  // call would come too late for the callee's own compares).
-  if(body.is_array())
-  {
-    std::map<std::string, std::vector<std::string>> fn_params;
-    for(const auto &stmt : as_array(body))
-    {
-      if(!is_node_type(stmt, "FunctionDef"))
-        continue;
-      const std::string fn = json_string(json_member(stmt, "name"));
-      const jsont &rets = json_member(stmt, "returns");
-      const jsont &fb = json_member(stmt, "body");
-      // record param names for the marking pass
-      {
-        const jsont &fargs = json_member(stmt, "args");
-        const jsont &plist = json_member(fargs, "args");
-        if(plist.is_array())
-          for(const auto &p : as_array(plist))
-            fn_params[fn].push_back(json_string(json_member(p, "arg")));
-      }
-      if(
-        !rets.is_null() && is_node_type(rets, "Name") &&
-        json_string(json_member(rets, "id")) == "int" && fb.is_array() &&
-        !as_array(fb).empty())
-      {
-        const jsont &last = *std::prev(as_array(fb).end());
-        if(!is_node_type(last, "Return") && !is_node_type(last, "Raise"))
-          may_fallthrough_int_functions.insert(fn);
-      }
-    }
-    std::function<void(const jsont &)> walk_calls = [&](const jsont &n) -> void
-    {
-      if(n.is_array())
-      {
-        for(const auto &e : as_array(n))
-          walk_calls(e);
-        return;
-      }
-      if(!n.is_object())
-        return;
-      if(is_node_type(n, "Call"))
-      {
-        const jsont &fn_n = json_member(n, "func");
-        const jsont &cargs = json_member(n, "args");
-        if(is_node_type(fn_n, "Name") && cargs.is_array())
-        {
-          const std::string callee = json_string(json_member(fn_n, "id"));
-          auto pit = fn_params.find(callee);
-          if(pit != fn_params.end())
-          {
-            std::size_t ai = 0;
-            for(const auto &a : as_array(cargs))
-            {
-              if(
-                is_node_type(a, "Call") &&
-                is_node_type(json_member(a, "func"), "Name") &&
-                may_fallthrough_int_functions.count(
-                  json_string(json_member(json_member(a, "func"), "id"))) > 0 &&
-                ai < pit->second.size())
-              {
-                maybe_none_int_symbols.insert(
-                  irep_idt{"python::" + callee + "::" + pit->second[ai]});
-              }
-              ++ai;
-            }
-          }
-        }
-      }
-      for(const auto &key :
-          {"body",
-           "orelse",
-           "finalbody",
-           "value",
-           "test",
-           "iter",
-           "args",
-           "func",
-           "targets",
-           "target",
-           "left",
-           "right",
-           "comparators",
-           "elts",
-           "keys",
-           "values",
-           "elt",
-           "generators",
-           "slice"})
-      {
-        const jsont &sub = json_member(n, key);
-        if(!sub.is_null())
-          walk_calls(sub);
-      }
-    };
-    walk_calls(body);
-  }
-
   // Pass 0.25: pre-register class names so type annotations can reference
   // them during pass 0 (e.g., x: MyClass = MyClass()).
   if(body.is_array())
@@ -2149,6 +2045,36 @@ bool python_convertert::convert()
             at = python_string_type();
         }
         anns.push_back(at); // empty typet = no scalar annotation
+      }
+      // PLR §3.2: a None default violates a scalar annotation as a call
+      // site's None argument would (`def f(x: int = None)`): no int,
+      // float, bool or str is None. Defaults belong to the last
+      // positional parameters (posonlyargs + args); constructor keys
+      // record positions excluding self.
+      const jsont &defaults = json_member(fn_args, "defaults");
+      const jsont &posonly = json_member(fn_args, "posonlyargs");
+      const std::size_t n_posonly =
+        posonly.is_array() ? as_array(posonly).size() : 0;
+      const std::size_t n_args = as_array(params).size();
+      if(defaults.is_array() && as_array(defaults).size() <= n_posonly + n_args)
+      {
+        const std::size_t first_default =
+          n_posonly + n_args - as_array(defaults).size();
+        const bool is_ctor = fn_name.size() > 10 &&
+                             fn_name.rfind("::__init__") == fn_name.size() - 10;
+        std::size_t g = first_default;
+        for(const auto &d : as_array(defaults))
+        {
+          if(
+            g >= n_posonly && is_node_type(d, "Constant") &&
+            json_member(d, "value").is_null())
+          {
+            const std::size_t i = g - n_posonly;
+            if(!anns[i].id().empty() && (!is_ctor || i >= 1))
+              violated_annotation_params[fn_name].insert(is_ctor ? i - 1 : i);
+          }
+          ++g;
+        }
       }
     };
     for(const auto &stmt : as_array(body))
@@ -2585,6 +2511,8 @@ bool python_convertert::convert()
   // (so functions can reference them during pass 1).
   // Only AnnAssign (with explicit type) is handled here; plain Assign
   // variables get their type from the RHS during pass 2.
+  // A global also bound to None is tagged (collect_none_rebound_names).
+  collect_none_rebound_names(body);
   if(body.is_array())
   {
     for(const auto &stmt : as_array(body))
@@ -2606,9 +2534,11 @@ bool python_convertert::convert()
               tname == "Set")
               continue;
           }
+          irep_idt sym_id{"python::" + var_name};
           typet var_type =
             convert_type_annotation(json_member(stmt, "annotation"));
-          irep_idt sym_id{"python::" + var_name};
+          if(!python_check_annotations)
+            var_type = none_widened_slot_type(sym_id, var_type);
           if(symbol_table.lookup(sym_id) == nullptr)
           {
             symbolt new_sym{sym_id, var_type, "python"};
@@ -3011,6 +2941,7 @@ bool python_convertert::convert()
                     continue;
                   }
                 }
+                var_type = none_widened_slot_type(sym_id, var_type);
                 symbolt new_sym{sym_id, var_type, "python"};
                 new_sym.base_name = var_name;
                 new_sym.is_lvalue = true;
@@ -3891,6 +3822,7 @@ bool python_convertert::convert()
   // qualified as `python::<name>`.
   collect_escaped_mutables(body);
   collect_empty_list_inferred_types(body);
+  collect_none_rebound_names(body);
   // The same pre-scans over imported user modules: their globals (e.g. a
   // list of empty lists filled by a function of that module) are module
   // variables too, and the scans see the module's own function bodies.
@@ -3898,6 +3830,7 @@ bool python_convertert::convert()
   {
     collect_escaped_mutables(*mod_body);
     collect_empty_list_inferred_types(*mod_body);
+    collect_none_rebound_names(*mod_body);
   }
   // State the function bodies were converted in (sub-pass 1c), for
   // re-conversion after pass 2 (below).

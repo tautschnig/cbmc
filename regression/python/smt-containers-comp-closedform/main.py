@@ -27,9 +27,9 @@ ds = [c * 10 for c in cs]
 assert ds[0] == 10 and ds[1] == 20 and ds[2] == 30
 assert len(ds) == 3
 
-# range with symbolic n
+# range with symbolic n (within the 16-element range capacity)
 n = n_of()
-if 0 <= n:
+if 0 <= n and n <= 16:
     rs = [i * 3 for i in range(n)]
     assert len(rs) == n
 

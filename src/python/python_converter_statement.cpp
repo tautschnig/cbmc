@@ -711,24 +711,11 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
             }
           }
         }
-        // PLR §7.4: 'del x' on a Name target removes the
-        // binding. We can't model Python's NameError-on-
-        // subsequent-read precisely without name-binding
-        // tracking, so the converter approximates by
-        // resetting the slot to the per-target-type None
-        // marker via coerce_to_typed_slot. Subsequent reads
-        // see the marker and `x is None` correctly returns
-        // True. This is sound for the common idiom
-        //
-        //   del x
-        //   if x is None: ...   # True after del
-        //
-        // and an over-approximation when later code expects
-        // a NameError (we'd say "x is None" rather than
-        // "x is unbound"). Acceptable since NameError on
-        // dead-name use is a runtime check Python users
-        // would catch with linters, not verifier-level
-        // properties.
+        // PLR §7.5: 'del x' on a Name target removes the
+        // binding: a later read raises NameError (the deleted
+        // flag below; a del-tracked name only). The slot's value
+        // is unobservable until x is bound again, so it is
+        // havocked (it is NOT None: `del x; x is None` raises).
         else if(is_node_type(target, "Name"))
         {
           std::string nm = json_string(json_member(target, "id"));
@@ -736,12 +723,8 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
           const symbolt *s = symbol_table.lookup(sid);
           if(s != nullptr)
           {
-            exprt none_marker =
-              coerce_to_typed_slot(python_none_value(), s->type);
-            if(none_marker.type() != s->type)
-              none_marker = safe_typecast(none_marker, s->type);
-            del_block.add(
-              code_frontend_assignt{s->symbol_expr(), std::move(none_marker)});
+            del_block.add(code_frontend_assignt{
+              s->symbol_expr(), side_effect_expr_nondett{s->type, loc}});
           }
           // PLR §7.5: mark the name deleted so a subsequent read (before any
           // reassignment) raises NameError. The `<qname>$deleted` flag flows

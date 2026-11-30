@@ -238,7 +238,7 @@ exprt python_convertert::convert_name(const jsont &expr)
   else if(id == "False")
     return false_exprt{};
   else if(id == "None")
-    return from_integer(python_none_sentinel_int(), python_int_type());
+    return python_none_value();
   else if(id == "NotImplemented")
   {
     // NotImplemented is a Python singleton returned by __op__ methods

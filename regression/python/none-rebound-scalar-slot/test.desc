@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2: a name bound to an int and, elsewhere in its scope, to None holds
+a tagged value whichever binding comes first (locals and globals). The
+`best is None or i > best` idiom also checks that the provably-None
+binding of `best` is forgotten for names the loop assigns.

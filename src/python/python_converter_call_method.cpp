@@ -4781,12 +4781,44 @@ std::optional<exprt> python_convertert::try_method_call(
             exprt tag_field =
               member_exprt{deref_obj, "__class_tag", signedbv_typet{32}};
 
+            // Overrides may return different types (`def m(self): pass`
+            // returns None, an override `return 3` an int): each is called
+            // with its own return type and the results join as a
+            // python_value when they differ and are all scalar or tagged.
+            typet result_type = method_type.return_type();
+            {
+              auto joinable = [](const typet &t)
+              {
+                return is_python_value_type(t) || t.id() == ID_signedbv ||
+                       t.id() == ID_integer || t.id() == ID_floatbv ||
+                       t.id() == ID_bool || is_python_string_type(t);
+              };
+              bool differ = false, all_joinable = joinable(result_type);
+              for(const auto &target : dispatch_targets)
+              {
+                const typet &st =
+                  to_code_type(symbol_table.lookup_ref(target.second).type)
+                    .return_type();
+                differ = differ || st != result_type;
+                all_joinable = all_joinable && joinable(st);
+              }
+              if(differ && all_joinable)
+                result_type = python_value_type();
+            }
+            auto dispatch_call = [&](const symbolt &callee) -> exprt
+            {
+              const typet &own =
+                to_code_type(callee.type).return_type() != result_type &&
+                    is_python_value_type(result_type)
+                  ? to_code_type(callee.type).return_type()
+                  : result_type;
+              exprt c = side_effect_expr_function_callt{
+                callee.symbol_expr(), arguments, own, get_location(expr)};
+              return own == result_type ? c : wrap_value(c);
+            };
+
             // Build if-then-else chain: check subclass tags first
-            exprt result_call = side_effect_expr_function_callt{
-              method_sym->symbol_expr(),
-              arguments,
-              method_type.return_type(),
-              get_location(expr)};
+            exprt result_call = dispatch_call(*method_sym);
 
             for(auto it = dispatch_targets.rbegin();
                 it != dispatch_targets.rend();
@@ -4794,11 +4826,7 @@ std::optional<exprt> python_convertert::try_method_call(
             {
               const auto &[sub_name, sub_method_id] = *it;
               const symbolt &sub_sym = symbol_table.lookup_ref(sub_method_id);
-              exprt sub_call = side_effect_expr_function_callt{
-                sub_sym.symbol_expr(),
-                arguments,
-                method_type.return_type(),
-                get_location(expr)};
+              exprt sub_call = dispatch_call(sub_sym);
               exprt tag_check = equal_exprt{
                 tag_field,
                 from_integer(class_tag_ids[sub_name], signedbv_typet{32})};

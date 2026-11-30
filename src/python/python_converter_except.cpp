@@ -1195,17 +1195,11 @@ bool python_convertert::exit_may_suppress(const std::string &cls_name) const
           if(!r.has_return_value())
             return;
           const exprt &v = r.return_value();
-          // A constant falsy value (False, 0, None sentinel) cannot suppress.
-          if(v.is_constant())
-          {
-            if(v.is_false() || v.is_zero())
-              return;
-            if(
-              v.type().id() == ID_signedbv &&
-              numeric_cast<mp_integer>(v) ==
-                mp_integer{python_none_sentinel_int()})
-              return;
-          }
+          // A constant falsy value (False, 0, None) cannot suppress.
+          if(v.is_constant() && (v.is_false() || v.is_zero()))
+            return;
+          if(is_python_none_constant(v))
+            return;
           truthy_possible = true;
           return;
         }

@@ -3801,16 +3801,22 @@ third, the PARAMETER boundary, remains.**
   and compared numerically. A runtime TypeError obligation guarded on the
   operand's NONE tag now fires there -- catchable (§8.4), FALSE when not
   None (no FP). CORE: `pv-none-ordering-fail/-ok`.
-- **PARAMETER-boundary face -- RESIDUAL (the missing-return_* cluster):**
-  a fall-through / `return None` into an `int`-annotated slot emits the
-  int SENTINEL, and when that flows on as a call ARGUMENT bound to an
-  `int`-typed PARAMETER, `param < 0` is a numeric compare on the sentinel
-  (no pv-NONE tag to catch). Closing this needs None-PRESERVATION across
-  the argument→int-slot coercion -- the same **None-through-typed-slot
-  representation pass** as the return slot (make the coercion carry a
-  pv-NONE / a None-aware slot rather than the sentinel). Sound direction
-  is unaffected (false PROOF only); `--python-missing-return-check` flags
-  the definition site today.
+- **PARAMETER-boundary face -- CLOSED (the missing-return_* cluster):**
+  there is no None sentinel any more. A function or method that may return
+  None (fall-through, bare `return`, `return None`) has a `python_value`
+  result slot, also when annotated `-> int`; locals and globals rebound
+  between None and a scalar, and scalar-annotated parameters with a None
+  default, are tagged too; a None reaching a numeric slot reports the model
+  bound `None in a slot of a numeric type`. See the architecture doc's
+  None marker convention. CORE: `none-fallthrough-returns-none`,
+  `none-fallthrough-ordering-typeerror`, `none-rebound-scalar-slot`,
+  `none-default-scalar-param`.
+- **Typed container elements -- RESIDUAL:** `xs.append(None)` into a
+  `list[int]`, `d[k] = None` and `d.setdefault(k)` into a numeric-valued
+  dict report the model bound. Element-type widening needs a whole-program
+  element-type inference over alias classes (the list/dict reference
+  semantics work needs the same inference: a mutation through a parameter
+  is a store into the caller's object).
 
 ---
 

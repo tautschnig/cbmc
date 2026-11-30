@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.7: a function or method whose body completes normally returns None,
+also when annotated with a scalar type: its result slot is tagged, since no
+int or bool is None. Previously the result was an in-band int or an
+unconstrained value.

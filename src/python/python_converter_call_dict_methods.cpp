@@ -71,21 +71,19 @@ std::optional<exprt> python_convertert::try_dict_method(
         key_expr = coerce_element(key_expr, keys_type.element_type());
 
       // Default value: None if not specified, else second arg.
-      // The Python-int "None sentinel" is only representable in an
-      // integer-typed value column; for bool/float/string/etc. dicts
-      // there is no in-band None and we fall back to safe_zero of
-      // the element type (e.g. False for bool, 0.0 for float).
-      // Without this guard, from_integer aborts on the precondition
-      // when the value type cannot hold the sentinel — see
-      // regression test cbmc/python-dict-get-bool.
+      // Of a dict with int, float or bool values, None is the tagged
+      // value (PLR §3.2: no such value is None): the result is then
+      // value_type | None, a python_value (see default_differs below).
+      // A str value column keeps its {0, NULL} None marker; other
+      // value types get safe_zero of the element type.
       exprt default_val;
       {
         const typet &elem_t = vals_type.element_type();
         if(
           elem_t.id() == ID_signedbv || elem_t.id() == ID_unsignedbv ||
-          elem_t.id() == ID_integer || elem_t.id() == ID_natural)
-          default_val =
-            from_integer(python_none_sentinel_int(), elem_t);
+          elem_t.id() == ID_integer || elem_t.id() == ID_natural ||
+          elem_t.id() == ID_floatbv || elem_t.id() == ID_bool)
+          default_val = python_none_value();
         else
           default_val = safe_zero(elem_t);
       }
@@ -497,10 +495,9 @@ std::optional<exprt> python_convertert::try_dict_method(
     member_exprt keys_arr{obj, "keys", keys_type};
     member_exprt vals_arr{obj, "values", vals_type};
 
-    // Resolve key (1st arg) and default (2nd arg or
-    // safe_zero of the value-type — which loses the
-    // None-ness when value-type can't hold the sentinel,
-    // but matches what dict.get already does).
+    // Resolve key (1st arg) and default (2nd arg, or None: of a
+    // numeric value type, None is stored on the missing-key path only,
+    // where it reports the model bound, see below).
     if(!args.is_array() || as_array(args).empty())
       return side_effect_expr_nondett{
         vals_type.element_type(), get_location(expr)};
@@ -508,19 +505,17 @@ std::optional<exprt> python_convertert::try_dict_method(
     exprt key_expr = convert_expression(*arg_it);
     if(key_expr.type() != keys_type.element_type())
       key_expr = coerce_element(key_expr, keys_type.element_type());
-    exprt default_val;
-    {
-      const typet &elem_t = vals_type.element_type();
-      if(
-        elem_t.id() == ID_signedbv || elem_t.id() == ID_unsignedbv ||
-        elem_t.id() == ID_integer || elem_t.id() == ID_natural)
-        default_val = from_integer(python_none_sentinel_int(), elem_t);
-      else
-        default_val = safe_zero(elem_t);
-    }
+    exprt default_val = safe_zero(vals_type.element_type());
+    const typet &sd_elem_t = vals_type.element_type();
+    const bool none_into_numeric =
+      sd_elem_t.id() == ID_signedbv || sd_elem_t.id() == ID_unsignedbv ||
+      sd_elem_t.id() == ID_integer || sd_elem_t.id() == ID_natural ||
+      sd_elem_t.id() == ID_floatbv;
+    bool default_is_none = true;
     ++arg_it;
     if(arg_it != as_array(args).end())
     {
+      default_is_none = false;
       default_val = convert_expression(*arg_it);
       if(default_val.type() != vals_type.element_type())
         default_val = coerce_element(default_val, vals_type.element_type());
@@ -606,6 +601,8 @@ std::optional<exprt> python_convertert::try_dict_method(
       }
     // If not found, append (key, default) and set length+=1.
     code_blockt append;
+    if(default_is_none && none_into_numeric)
+      append.add(none_in_numeric_slot_bound());
     append.add(code_frontend_assignt{index_exprt{keys_arr, length}, key_expr});
     append.add(
       code_frontend_assignt{index_exprt{vals_arr, length}, default_val});

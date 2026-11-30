@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: absolute(-5) completes normally and returns None, so r < 3 raises
+TypeError. The int-typed result used to hold an in-band int, compared
+numerically.

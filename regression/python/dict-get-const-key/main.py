@@ -13,6 +13,5 @@ assert d.get("c") == 3
 # Missing key: resolve to the default.
 assert d.get("x", 99) == 99
 
-# Default None-sentinel when no default provided.
-none_sentinel = -4611686018427387904
-assert d.get("y") == none_sentinel
+# Missing key without a default: None (PLR 4.10.1).
+assert d.get("y") is None

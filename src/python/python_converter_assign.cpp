@@ -123,6 +123,12 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
   std::string qualified_name = qualify_name(var_name);
   irep_idt symbol_id{qualified_name};
 
+  // PLR §3.2: an annotation is not enforced; a scalar-annotated name bound
+  // to None (here or elsewhere in its scope, collect_none_rebound_names)
+  // holds a tagged value: no int, float, bool or str is None.
+  if(!python_check_annotations)
+    var_type = none_widened_slot_type(symbol_id, var_type);
+
   // Name-shadowing of imported functions. When a user's local
   // variable name happens to collide with a function the import
   // pipeline added at the same qualified scope (e.g. `match: ... =
@@ -4458,11 +4464,16 @@ codet python_convertert::convert_assign(const jsont &stmt)
       existing != nullptr && unannotated_globals.count(existing->name) > 0 &&
       rhs.type().id() != ID_empty && !rhs.is_nil())
     {
-      if(existing->type != rhs.type())
+      // A global also bound to None is tagged (collect_none_rebound_names).
+      const typet slot_type =
+        none_widened_slot_type(existing->name, rhs.type());
+      if(existing->type != slot_type)
       {
-        symbol_table.get_writeable_ref(existing->name).type = rhs.type();
+        symbol_table.get_writeable_ref(existing->name).type = slot_type;
         existing = symbol_table.lookup(existing->name);
       }
+      if(slot_type != rhs.type())
+        rhs = wrap_value(rhs);
       unannotated_globals.erase(existing->name);
     }
 
@@ -4653,6 +4664,13 @@ codet python_convertert::convert_assign(const jsont &stmt)
       }
     }
 
+    // PLR §3.2: a slot also bound to None elsewhere in its scope is tagged
+    // (collect_none_rebound_names), whatever its first binding is.
+    if(
+      symbol_table.lookup(symbol_id) == nullptr &&
+      is_python_value_type(none_widened_slot_type(symbol_id, rhs.type())) &&
+      !is_python_value_type(rhs.type()))
+      rhs = wrap_value(rhs);
     if(symbol_table.lookup(symbol_id) == nullptr)
     {
       symbolt new_symbol{symbol_id, rhs.type(), "python"};

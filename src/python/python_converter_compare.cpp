@@ -714,49 +714,6 @@ exprt python_convertert::convert_compare(const jsont &expr)
         emit_conditional_exception(true_exprt{}, "TypeError");
         return side_effect_expr_nondett{bool_typet{}, get_location(expr)};
       }
-      // PLR 6.10.1: ordering None against a number raises TypeError.
-      // In the INT representation None is the sentinel value (and
-      // `x is None` matches it model-wide), so an int operand that
-      // MAY carry the fall-through None (provenance: a symbol in
-      // maybe_none_int_symbols -- an int PARAMETER some call site
-      // feeds from a may-fall-through int function, or a direct
-      // call result of one) gets the guarded TypeError. This closes
-      // the missing-return_* false-proof root
-      // (absolute(absolute(5)) proved facts CPython rejects) --
-      // provenance-GATED, not blanket: an unconditional sentinel
-      // check on every int compare poisoned comprehension purity
-      // gates and fired on plain nondet ints (17 suite
-      // regressions).
-      auto maybe_none_int = [&](const exprt &e) -> bool
-      {
-        if(e.type().id() != ID_signedbv || e.is_constant())
-          return false;
-        if(
-          e.id() == ID_symbol &&
-          maybe_none_int_symbols.count(to_symbol_expr(e).get_identifier()) > 0)
-          return true;
-        if(
-          e.id() == ID_side_effect && !e.operands().empty() &&
-          e.operands()[0].id() == ID_symbol)
-        {
-          std::string cn =
-            id2string(to_symbol_expr(e.operands()[0]).get_identifier());
-          if(cn.rfind("python::", 0) == 0)
-            cn = cn.substr(8);
-          return may_fallthrough_int_functions.count(cn) > 0;
-        }
-        return false;
-      };
-      for(const exprt *opnd : {&current_left, &right})
-      {
-        if(maybe_none_int(*opnd))
-        {
-          emit_conditional_exception(
-            equal_exprt{
-              *opnd, from_integer(python_none_sentinel_int(), opnd->type())},
-            "TypeError");
-        }
-      }
     }
     auto to_float_numeric = [&](const exprt &pv) -> exprt
     {
@@ -1021,7 +978,9 @@ exprt python_convertert::convert_compare(const jsont &expr)
         }
         else if(is_python_string_type(right.type()))
           elem_target = python_string_type();
-        if(elem_target.has_value())
+        if(
+          elem_target.has_value() &&
+          !is_python_none(current_left, symbol_table))
           current_left = unwrap_value(current_left, elem_target.value());
       }
       else
@@ -2117,28 +2076,6 @@ exprt python_convertert::convert_compare(const jsont &expr)
           cmp = true_exprt{};
           goto done_cmp;
         }
-        // Typed numeric LHS: only equal to None if it carries
-        // the legacy sentinel. (After the full migration, typed
-        // numerics never carry the sentinel and this becomes
-        // false_exprt unconditionally.)
-        if(
-          current_left.type().id() == ID_signedbv ||
-          current_left.type().id() == ID_integer)
-        {
-          cmp = equal_exprt{
-            current_left,
-            from_integer(python_none_sentinel_int(), current_left.type())};
-          goto done_cmp;
-        }
-        if(current_left.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(current_left.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          cmp = ieee_float_equal_exprt{current_left, none_f.to_expr()};
-          goto done_cmp;
-        }
         // PLR §6.13: 'x is None' for a typed-string slot
         // recognises the canonical {0, NULL} marker that
         // coerce_to_typed_slot emits at boundaries — distinct
@@ -2179,21 +2116,6 @@ exprt python_convertert::convert_compare(const jsont &expr)
         if(is_python_value_type(right.type()))
         {
           cmp = python_value_is(right, python_type_tagt::NONE);
-          goto done_cmp;
-        }
-        if(right.type().id() == ID_signedbv || right.type().id() == ID_integer)
-        {
-          cmp = equal_exprt{
-            right, from_integer(python_none_sentinel_int(), right.type())};
-          goto done_cmp;
-        }
-        if(right.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(right.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          cmp = ieee_float_equal_exprt{right, none_f.to_expr()};
           goto done_cmp;
         }
         if(is_python_string_type(right.type()))
@@ -2588,25 +2510,6 @@ exprt python_convertert::convert_compare(const jsont &expr)
           cmp = false_exprt{};
           goto done_cmp;
         }
-        if(
-          current_left.type().id() == ID_signedbv ||
-          current_left.type().id() == ID_integer)
-        {
-          cmp = notequal_exprt{
-            current_left,
-            from_integer(python_none_sentinel_int(), current_left.type())};
-          goto done_cmp;
-        }
-        if(current_left.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(current_left.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          cmp =
-            not_exprt{ieee_float_equal_exprt{current_left, none_f.to_expr()}};
-          goto done_cmp;
-        }
         if(is_python_string_type(current_left.type()))
         {
           cmp = notequal_exprt{
@@ -2638,21 +2541,6 @@ exprt python_convertert::convert_compare(const jsont &expr)
         if(is_python_value_type(right.type()))
         {
           cmp = not_exprt{python_value_is(right, python_type_tagt::NONE)};
-          goto done_cmp;
-        }
-        if(right.type().id() == ID_signedbv || right.type().id() == ID_integer)
-        {
-          cmp = notequal_exprt{
-            right, from_integer(python_none_sentinel_int(), right.type())};
-          goto done_cmp;
-        }
-        if(right.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(right.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          cmp = not_exprt{ieee_float_equal_exprt{right, none_f.to_expr()}};
           goto done_cmp;
         }
         if(is_python_string_type(right.type()))
@@ -3296,28 +3184,17 @@ exprt python_convertert::convert_compare(const jsont &expr)
             elem = python_string_handle_denotation(elem);
           exprt match;
 
-          // PLR §6.13: 'None in xs' for typed-element xs
-          // recognises the per-element-type None marker
-          // emitted by coerce_element. Without this, the
-          // generic equal_exprt below would compare the typed
-          // element to a python_value{NONE} struct via
-          // safe_typecast/wrap_value and always evaluate to
-          // False even when the element IS the None marker.
+          // PLR §6.13: 'None in xs' for typed-element xs. None is only
+          // ever tagged (PLR §3.2), so an element of a typed numeric list
+          // never matches; a typed-string element matches the {0, NULL}
+          // marker coerce_element emits.
           if(is_python_none(current_left, symbol_table))
           {
             if(
-              elem.type().id() == ID_signedbv || elem.type().id() == ID_integer)
+              elem.type().id() == ID_signedbv ||
+              elem.type().id() == ID_integer || elem.type().id() == ID_floatbv)
             {
-              match = equal_exprt{
-                elem, from_integer(python_none_sentinel_int(), elem.type())};
-            }
-            else if(elem.type().id() == ID_floatbv)
-            {
-              ieee_floatt none_f{
-                ieee_float_spect{to_floatbv_type(elem.type())},
-                ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-              none_f.from_integer(python_none_sentinel_int());
-              match = ieee_float_equal_exprt{elem, none_f.to_expr()};
+              match = false_exprt{};
             }
             else if(is_python_string_type(elem.type()))
             {
@@ -4092,22 +3969,14 @@ exprt python_convertert::convert_compare(const jsont &expr)
       // for the marker conventions.
       if(is_python_none(right, symbol_table))
       {
+        // PLR §3.2: None is only ever tagged; no value of a typed
+        // numeric slot is None.
         if(
           current_left.type().id() == ID_signedbv ||
-          current_left.type().id() == ID_integer)
+          current_left.type().id() == ID_integer ||
+          current_left.type().id() == ID_floatbv)
         {
-          cmp = equal_exprt{
-            current_left,
-            from_integer(python_none_sentinel_int(), current_left.type())};
-          goto done_cmp;
-        }
-        if(current_left.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(current_left.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          cmp = ieee_float_equal_exprt{current_left, none_f.to_expr()};
+          cmp = false_exprt{};
           goto done_cmp;
         }
         if(is_python_string_type(current_left.type()))
@@ -4133,19 +4002,13 @@ exprt python_convertert::convert_compare(const jsont &expr)
       }
       if(is_python_none(current_left, symbol_table))
       {
-        if(right.type().id() == ID_signedbv || right.type().id() == ID_integer)
+        // PLR §3.2: None is only ever tagged; no value of a typed
+        // numeric slot is None.
+        if(
+          right.type().id() == ID_signedbv || right.type().id() == ID_integer ||
+          right.type().id() == ID_floatbv)
         {
-          cmp = equal_exprt{
-            right, from_integer(python_none_sentinel_int(), right.type())};
-          goto done_cmp;
-        }
-        if(right.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(right.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          cmp = ieee_float_equal_exprt{right, none_f.to_expr()};
+          cmp = false_exprt{};
           goto done_cmp;
         }
         if(is_python_string_type(right.type()))
@@ -4309,23 +4172,14 @@ exprt python_convertert::convert_compare(const jsont &expr)
       // coerce_to_typed_slot for marker conventions.
       if(is_python_none(right, symbol_table))
       {
+        // PLR §3.2: None is only ever tagged; no value of a typed
+        // numeric slot is None.
         if(
           current_left.type().id() == ID_signedbv ||
-          current_left.type().id() == ID_integer)
+          current_left.type().id() == ID_integer ||
+          current_left.type().id() == ID_floatbv)
         {
-          cmp = notequal_exprt{
-            current_left,
-            from_integer(python_none_sentinel_int(), current_left.type())};
-          goto done_cmp;
-        }
-        if(current_left.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(current_left.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          cmp =
-            not_exprt{ieee_float_equal_exprt{current_left, none_f.to_expr()}};
+          cmp = true_exprt{};
           goto done_cmp;
         }
         if(is_python_string_type(current_left.type()))
@@ -4351,19 +4205,13 @@ exprt python_convertert::convert_compare(const jsont &expr)
       }
       if(is_python_none(current_left, symbol_table))
       {
-        if(right.type().id() == ID_signedbv || right.type().id() == ID_integer)
+        // PLR §3.2: None is only ever tagged; no value of a typed
+        // numeric slot is None.
+        if(
+          right.type().id() == ID_signedbv || right.type().id() == ID_integer ||
+          right.type().id() == ID_floatbv)
         {
-          cmp = notequal_exprt{
-            right, from_integer(python_none_sentinel_int(), right.type())};
-          goto done_cmp;
-        }
-        if(right.type().id() == ID_floatbv)
-        {
-          ieee_floatt none_f{
-            ieee_float_spect{to_floatbv_type(right.type())},
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-          none_f.from_integer(python_none_sentinel_int());
-          cmp = not_exprt{ieee_float_equal_exprt{right, none_f.to_expr()}};
+          cmp = true_exprt{};
           goto done_cmp;
         }
         if(is_python_string_type(right.type()))
