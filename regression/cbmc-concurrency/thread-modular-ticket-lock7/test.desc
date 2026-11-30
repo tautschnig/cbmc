@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.ticket-lock\.\d+\] line 24 the ticket lock \(t, s\): the thread holds at most one ticket: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A thread that takes a second ticket while it holds the first: the ghost
+tracks one ticket per thread.

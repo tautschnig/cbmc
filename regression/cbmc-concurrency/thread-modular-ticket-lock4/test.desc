@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.ticket-lock\.\d+\] line 12 the ticket lock \(t, s\): the ticket counter does not wrap around: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Nothing excludes that t is UINT_MAX at a take: the increment would wrap
+around and hand out a ticket again, which the lemma excludes.

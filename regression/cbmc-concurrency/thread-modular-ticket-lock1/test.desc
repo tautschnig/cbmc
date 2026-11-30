@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular: the ticket lock \(t, s\): 1 takes, 1 waits, 1 releases$
+^--thread-modular-infer: ticket_lock\$t\$s protects c$
+^\[thr1\.ticket-lock\.\d+\] line 25 the ticket lock \(t, s\): it is the thread.s turn \(it holds the ticket that is served\): SUCCESS$
+^\[thr1\.assertion\.1\] line 30 mutual exclusion: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+SV-COMP's pthread-ext/48_ticket_lock_low_contention_vs: the take is an
+atomic function (*l = t; t = t + 1), the wait an atomic loop until s == l,
+the release s++. The pass recognises the ticket lock and refines it to a
+ghost emulated lock (thread-modular-ticket-locks.md), which then protects c.

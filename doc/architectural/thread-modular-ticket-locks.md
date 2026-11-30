@@ -1,9 +1,15 @@
 # Ticket locks in thread-modular verification: design
 
-Status: decided (2026-11-30): option A, on by default with
-`--thread-modular`, and the annotation of option C; section 5 is the
-design being implemented. Part of item 5 (lock-free algorithms) of
-`go-verification-roadmap.md`, section E.
+Status: implemented (2026-11-30): option A, on by default with
+`--thread-modular`, and the annotation of option C
+(`find_ticket_locks` in `src/goto-instrument/thread_modular.cpp`; tests
+`regression/cbmc-concurrency/thread-modular-ticket-lock*`). Not yet:
+C11 and GCC atomics, whose builtins access the counters through
+pointers (`thread-modular-ticket-lock9`, KNOWNBUG), wrapping counters
+(`...10`), and acquisitions in a function of their own, which the lockset
+analysis does not carry back to the caller, for any mutex (`...12`).
+Part of item 5 (lock-free algorithms) of `go-verification-roadmap.md`,
+section E.
 
 ## 1. Problem
 
@@ -234,25 +240,36 @@ served) of one unsigned integer type, either named by an annotation
 `__CPROVER_ticket_lock(&t, &s)` (option C) or found as below:
 
 1. *Takes.* Every write of `t` is a take: in an atomic section (an
-   explicit one, an atomic function such as SV-COMP's
-   `__VERIFIER_atomic_fetch_and_inc`, or a lowered `atomic_fetch_add`),
-   an assignment `x = t` (to any lvalue, as `*l = t`) followed by `t = t +
-   1` or `t = x + 1`, with no other write of `t` between them.
+   explicit one, or an atomic function such as SV-COMP's
+   `__VERIFIER_atomic_fetch_and_inc`; C11's `atomic_fetch_add` is a
+   builtin that writes through a pointer, not yet recognised), an
+   assignment `x = t` (to any lvalue, as `*l = t`) followed by `t = t + 1`
+   or `t = x + 1`, with no other write of `t` between them.
 2. *Releases.* Every write of `s` is `s = s + 1` (or `s = x + 1` after
    `x = s`). It need not be atomic: only the holder of the lock writes
    `s` (asserted, see 5.3), so there is no concurrent writer.
 3. No write of `t` or `s` through a pointer or by a library function.
 4. *Waits.* At least one exit of a loop that is taken when `s == X`, for
    an expression `X` that does not read `s`: a conditional jump out of
-   the loop on `s == X` (as `while(l != s) {}`), the fall-through of a
-   conditional jump on `s != X` into a jump out of the loop (as
-   `while(1) { if(s == l) break; }`), or the same with a local `y`
-   assigned `s` in the loop (as a lowered `atomic_load(&s)`).
+   the loop on `s == X` (as `while(l != s) {}` and `while(1) { if(s ==
+   l) break; }`), the fall-through of a conditional jump on `s != X` into
+   a jump out of the loop, or the same with a local `y` that the loop
+   assigns `s` once. Only these exits may lead to where they leave the
+   loop (jumps that are never taken, as `while(1)`'s test, do not count),
+   and an exit inside an atomic section must leave it there.
+5. Without a declaration, each wait's `X` must be what a take stored:
+   the variable that the take's atomic section assigned `t` in the
+   wait's function, a variable whose address the wait's function passes
+   to the take's function (`*l = t`), or that function's result (`v =
+   t; return v`). This keeps an atomic counter of identifiers and a
+   counter that a loop compares with something else from looking like a
+   ticket lock (`thread-modular-ticket-lock8`).
 
 Without an annotation, the pass takes as `t` each global that satisfies 1
-and 3, and as `s` each that satisfies 2 and 3 and has a wait (4); if
-several `t` qualify for one `s`, it recognises none of them and says so
-(an annotation then names the pair).
+and 3, and as `s` each that satisfies 2 and 3 and has a wait (4) whose
+`X` is linked to `t`'s takes (5); if several `t` qualify for one `s`, it
+recognises none of them and says so (an annotation then names the
+pair).
 With an annotation, a pair that fails 1 to 4 gets a failing property at
 the annotation ("the ticket lock (t, s): ..."), so that a declared lock
 that the pass cannot handle is not verified silently as something else.
@@ -307,7 +324,8 @@ that `G` protects `c`).
   the ticket lock"; assert that `t` (or `x`) is not the type's maximum
   ("the ticket counter does not wrap around"); then the ghost ticket is
   the taken value, and the thread holds a ticket.
-- At each wait's exit (on the exit edge, before anything else): assert
+- Where the wait's exits lead (after the atomic section that they
+  leave, if any; only the exits lead there, 5.1.4): assert
   that the thread does not hold `G` ("... not acquired twice": the
   generated `assume(G == 0)` would otherwise cut the thread's own paths
   silently); assert that the thread holds a ticket and that `X` is it
@@ -320,7 +338,10 @@ that `G` protects `c`).
   owned emulated locks); the thread then holds no ticket. `G` is
   released before `s` changes, so that `s`'s writes are not under `G`
   and the waits' reads of `s` are no racy reads of a variable that `G`
-  protects.
+  protects. A release outside an atomic section becomes one: only the
+  holder writes `s`, so readers see the old or the new value either
+  way, and the atomic sections then protect `s` (whose reads in the
+  waits become atomic too, see `add_implicit_atomic_sections`).
 
 ### 5.4 Which side conditions are asserted, and what that adds
 

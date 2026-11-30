@@ -1,0 +1,12 @@
+CORE
+main.c
+--unwind 3 --no-unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+__CPROVER_ticket_lock
+^warning: ignoring
+--
+Without --thread-modular the declaration of a ticket lock has no effect
+(and no "no body" warning): plain BMC checks the interleavings.

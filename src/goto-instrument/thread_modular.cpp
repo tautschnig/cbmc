@@ -14,6 +14,7 @@ Author: Kiro
 #include "thread_modular.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/c_types.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_initializer.h>
@@ -487,6 +488,18 @@ private:
   /// the variable, which serves as the mutex.
   std::map<irep_idt, std::pair<lock_operationt, irep_idt>> emulated_locks;
   void find_emulated_locks();
+  /// Ticket locks (doc/architectural/thread-modular-ticket-locks.md): a
+  /// counter t of the next ticket and a counter s of the ticket served,
+  /// recognised by their accesses or declared by
+  /// `__CPROVER_ticket_lock(&t, &s)`. Its takes, waits and releases get
+  /// the assertions of the design's lemma, and the waits' exits and the
+  /// releases acquire and release a ghost emulated lock (two generated
+  /// functions that find_emulated_locks then recognises). Before
+  /// find_emulated_locks.
+  void find_ticket_locks();
+  /// The calls of `__CPROVER_ticket_lock` (removed by find_ticket_locks,
+  /// or without --thread-modular by this).
+  void remove_ticket_lock_declarations();
   /// Before find_emulated_locks: the locks that the program implements
   /// through a pointer parameter (26_stack_cas's
   /// __VERIFIER_atomic_acquire(int *m): atomically, assume(*m == 0); *m =
@@ -6148,6 +6161,749 @@ void thread_modulart::specialise_pointer_locks()
   }
 }
 
+namespace
+{
+/// An increment `v = e + 1` of a global variable v (e is v, or a variable
+/// that the same atomic section assigned v before).
+struct ticket_incrementt
+{
+  irep_idt function;
+  goto_programt::targett at;
+  /// v's value before the increment.
+  exprt old;
+  /// In an atomic section, which then begins at section.
+  bool atomic = false;
+  goto_programt::targett section;
+  /// The atomic section stores v before the increment (a take), into
+  /// fetch.
+  bool fetched = false;
+  exprt fetch = nil_exprt{};
+  /// No jump and no jump target from section to the increment.
+  bool straight = false;
+};
+
+/// A jump out of a loop that is taken when s == x.
+struct ticket_waitt
+{
+  irep_idt function;
+  goto_programt::targett exit;
+  exprt x;
+  /// In an atomic section (then the jump's target is its end).
+  bool atomic = false;
+};
+
+/// The target of \p exit, past skips.
+goto_programt::targett wait_target(goto_programt::targett exit)
+{
+  auto target = exit->get_target();
+  while(target->is_skip() || target->is_location())
+    ++target;
+  return target;
+}
+
+/// Whether only the jumps \p exits reach \p target in \p body (no other
+/// jump, and no fall-through).
+bool reached_only_by(
+  const goto_programt &body,
+  goto_programt::const_targett target,
+  const std::set<goto_programt::const_targett, goto_programt::target_less_than>
+    &exits,
+  const namespacet &ns)
+{
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    // (a jump that is never taken, as while(1)'s test)
+    const bool never =
+      it->is_goto() && simplify_expr(it->condition(), ns).is_false();
+    if(it->is_goto() && !never && exits.count(it) == 0)
+    {
+      for(const auto &t : it->targets)
+      {
+        if(t == target)
+          return false;
+      }
+    }
+    if(std::next(it) == target)
+    {
+      const bool falls =
+        !(it->is_goto() && simplify_expr(it->condition(), ns).is_true()) &&
+        !it->is_end_function() && !it->is_throw();
+      if(falls && exits.count(it) == 0)
+        return false;
+    }
+  }
+  return true;
+}
+
+/// The value of a condition that holds when a == b (equal), when a != b
+/// (notequal), or neither (nil).
+std::pair<irep_idt, std::pair<exprt, exprt>> comparison(exprt condition)
+{
+  bool negated = false;
+  while(condition.id() == ID_not || condition.id() == ID_typecast)
+  {
+    if(condition.id() == ID_not)
+      negated = !negated;
+    condition = to_unary_expr(condition).op();
+  }
+  if(condition.id() != ID_equal && condition.id() != ID_notequal)
+    return {irep_idt{}, {nil_exprt{}, nil_exprt{}}};
+  const bool equal = (condition.id() == ID_equal) != negated;
+  return {
+    equal ? ID_equal : ID_notequal,
+    {to_binary_expr(condition).lhs(), to_binary_expr(condition).rhs()}};
+}
+
+/// The truth of the flag \p flag (a c_bool).
+typecast_exprt truth_of(const exprt &flag)
+{
+  return typecast_exprt{flag, bool_typet{}};
+}
+
+const exprt &strip_casts(const exprt &e)
+{
+  const exprt *p = &e;
+  while(p->id() == ID_typecast)
+    p = &to_typecast_expr(*p).op();
+  return *p;
+}
+
+bool is_symbol_of(const exprt &e, const irep_idt &id)
+{
+  const exprt &s = strip_casts(e);
+  return s.id() == ID_symbol && to_symbol_expr(s).identifier() == id;
+}
+
+bool mentions(const exprt &e, const irep_idt &id)
+{
+  bool found = false;
+  e.visit_pre(
+    [&](const exprt &sub)
+    {
+      if(sub.id() == ID_symbol && to_symbol_expr(sub).identifier() == id)
+        found = true;
+    });
+  return found;
+}
+} // namespace
+
+void thread_modulart::remove_ticket_lock_declarations()
+{
+  for(auto &f : goto_model.goto_functions.function_map)
+  {
+    for(auto &instruction : f.second.body.instructions)
+    {
+      if(called_function(instruction) == CPROVER_PREFIX "ticket_lock")
+        instruction.turn_into_skip();
+    }
+  }
+}
+
+void thread_modulart::find_ticket_locks()
+{
+  auto &functions = goto_model.goto_functions.function_map;
+  // the declarations: __CPROVER_ticket_lock(&t, &s)
+  struct declarationt
+  {
+    irep_idt next, served;
+    goto_programt::targett at;
+    std::string problem;
+  };
+  std::vector<declarationt> declarations;
+  for(auto &f : functions)
+  {
+    for(auto it = f.second.body.instructions.begin();
+        it != f.second.body.instructions.end();
+        ++it)
+    {
+      if(called_function(*it) != CPROVER_PREFIX "ticket_lock")
+        continue;
+      declarationt d;
+      d.at = it;
+      const auto &args = it->call_arguments();
+      auto global = [&](const exprt &arg) -> irep_idt
+      {
+        const exprt &a = strip_casts(arg);
+        if(
+          a.id() != ID_address_of ||
+          to_address_of_expr(a).object().id() != ID_symbol)
+        {
+          return {};
+        }
+        const irep_idt &id =
+          to_symbol_expr(to_address_of_expr(a).object()).identifier();
+        return is_global(id) ? id : irep_idt{};
+      };
+      if(args.size() == 2)
+      {
+        d.next = global(args[0]);
+        d.served = global(args[1]);
+      }
+      if(d.next.empty() || d.served.empty() || d.next == d.served)
+      {
+        d.problem =
+          "__CPROVER_ticket_lock expects the addresses of two "
+          "global variables";
+      }
+      declarations.push_back(d);
+    }
+  }
+  compute_points_to();
+  goto_model.goto_functions.update();
+  // the writes of the global variables
+  std::map<irep_idt, std::vector<ticket_incrementt>> increments;
+  std::set<irep_idt> other;
+  std::map<irep_idt, std::vector<ticket_waitt>> waits;
+  for(auto &f : functions)
+  {
+    if(!is_program_function(f.first) || !f.second.body_available())
+      continue;
+    goto_programt &body = f.second.body;
+    int depth = 0;
+    goto_programt::targett section = body.instructions.end();
+    bool straight = false;
+    std::map<unsigned, int> depth_at;
+    for(auto it = body.instructions.begin(); it != body.instructions.end();
+        ++it)
+    {
+      depth_at[it->location_number] = depth;
+      if(it->is_atomic_begin())
+      {
+        if(depth++ == 0)
+        {
+          section = it;
+          straight = true;
+        }
+        continue;
+      }
+      if(it->is_atomic_end())
+      {
+        --depth;
+        continue;
+      }
+      if(depth > 0 && (it->is_goto() || it->is_target()))
+        straight = false;
+      bool through_pointer = false;
+      for(const auto &access : accesses(*it, through_pointer))
+      {
+        if(!access.write || !is_global(access.variable))
+          continue;
+        const irep_idt &v = access.variable;
+        if(
+          access.via_pointer || access.library || !it->is_assign() ||
+          !is_symbol_of(it->assign_lhs(), v) ||
+          it->assign_lhs().id() != ID_symbol)
+        {
+          other.insert(v);
+          continue;
+        }
+        // v = e + 1
+        const exprt &rhs = strip_casts(it->assign_rhs());
+        std::optional<exprt> e;
+        if(rhs.id() == ID_plus && rhs.operands().size() == 2)
+        {
+          for(std::size_t i = 0; i < 2; ++i)
+          {
+            const exprt &one = strip_casts(rhs.operands()[1 - i]);
+            if(
+              one.is_constant() &&
+              numeric_cast_v<mp_integer>(to_constant_expr(one)) == 1)
+            {
+              e = strip_casts(rhs.operands()[i]);
+            }
+          }
+        }
+        if(!e.has_value() || e->id() != ID_symbol)
+        {
+          other.insert(v);
+          continue;
+        }
+        ticket_incrementt increment;
+        increment.function = f.first;
+        increment.at = it;
+        increment.atomic = depth > 0;
+        increment.section = section;
+        increment.straight = straight;
+        const irep_idt x = to_symbol_expr(*e).identifier();
+        if(x == v)
+          increment.old = it->assign_lhs();
+        else if(!is_global(x))
+          increment.old = *e;
+        else
+        {
+          other.insert(v);
+          continue;
+        }
+        // the atomic section stores v before (x = v, or any lvalue = v),
+        // and nothing writes v or x in between
+        if(increment.atomic)
+        {
+          for(auto back = it; back != section;)
+          {
+            --back;
+            if(!back->is_assign())
+              continue;
+            const exprt &lhs = back->assign_lhs();
+            if(mentions(lhs, v))
+              break;
+            if(is_symbol_of(back->assign_rhs(), v))
+            {
+              if(x == v || is_symbol_of(lhs, x))
+              {
+                increment.fetched = true;
+                increment.fetch = lhs;
+              }
+              break;
+            }
+            if(x != v && mentions(lhs, x))
+              break;
+          }
+        }
+        if(x != v && !increment.fetched)
+        {
+          other.insert(v);
+          continue;
+        }
+        increments[v].push_back(increment);
+      }
+    }
+    // the waits: jumps out of loops that are taken when s == x
+    for(auto back = body.instructions.begin(); back != body.instructions.end();
+        ++back)
+    {
+      if(!back->is_backwards_goto())
+        continue;
+      const unsigned head = back->get_target()->location_number;
+      const unsigned tail = back->location_number;
+      auto inside = [&](goto_programt::const_targett t)
+      { return t->location_number >= head && t->location_number <= tail; };
+      // the global that a side of a comparison reads: directly, or through
+      // a local that the loop assigns it once
+      auto read_global = [&](const exprt &side) -> irep_idt
+      {
+        const exprt &e = strip_casts(side);
+        if(e.id() != ID_symbol)
+          return {};
+        const irep_idt &id = to_symbol_expr(e).identifier();
+        if(is_global(id))
+          return id;
+        irep_idt source;
+        std::size_t assignments = 0;
+        for(auto it = back->get_target(); it != std::next(back); ++it)
+        {
+          if(it->is_assign() && is_symbol_of(it->assign_lhs(), id))
+          {
+            ++assignments;
+            const exprt &r = strip_casts(it->assign_rhs());
+            if(r.id() == ID_symbol && is_global(to_symbol_expr(r).identifier()))
+              source = to_symbol_expr(r).identifier();
+          }
+        }
+        return assignments == 1 ? source : irep_idt{};
+      };
+      for(auto it = back->get_target(); it != back; ++it)
+      {
+        if(!it->is_goto() || it->condition().is_true())
+          continue;
+        const auto cmp = comparison(it->condition());
+        if(cmp.first.empty())
+          continue;
+        goto_programt::targett exit = body.instructions.end();
+        if(cmp.first == ID_equal && !inside(it->get_target()))
+          exit = it;
+        else if(cmp.first == ID_notequal && inside(it->get_target()))
+        {
+          auto next = std::next(it);
+          while(next != back && (next->is_skip() || next->is_location()))
+            ++next;
+          if(
+            next != back && next->is_goto() && next->condition().is_true() &&
+            !inside(next->get_target()))
+          {
+            exit = next;
+          }
+        }
+        if(exit == body.instructions.end())
+          continue;
+        for(std::size_t i = 0; i < 2; ++i)
+        {
+          const exprt &side = i == 0 ? cmp.second.first : cmp.second.second;
+          const exprt &x = i == 0 ? cmp.second.second : cmp.second.first;
+          const irep_idt s = read_global(side);
+          if(s.empty() || mentions(x, s))
+            continue;
+          ticket_waitt wait;
+          wait.function = f.first;
+          wait.exit = exit;
+          wait.x = x;
+          wait.atomic = depth_at[exit->location_number] > 0;
+          waits[s].push_back(wait);
+        }
+      }
+    }
+  }
+  // the pairs (t, s)
+  auto unsigned_global = [&](const irep_idt &id)
+  { return is_global(id) && ns.lookup(id).type.id() == ID_unsignedbv; };
+  auto problem_of = [&](const irep_idt &t, const irep_idt &s) -> std::string
+  {
+    if(!unsigned_global(t) || !unsigned_global(s))
+      return "t and s are global variables of an unsigned type";
+    if(ns.lookup(t).type != ns.lookup(s).type)
+      return "t and s have the same type";
+    if(other.count(t) != 0 || increments[t].empty())
+      return "every write of t is an increment of it in an atomic section "
+             "that stores it before (a take)";
+    for(const auto &increment : increments[t])
+    {
+      if(!increment.atomic || !increment.fetched)
+      {
+        return "every write of t is an increment of it in an atomic section "
+               "that stores it before (a take)";
+      }
+    }
+    if(other.count(s) != 0 || increments[s].empty())
+      return "every write of s is an increment of it (a release)";
+    for(const auto &increment : increments[s])
+    {
+      if(increment.atomic && !increment.straight)
+      {
+        return "the atomic section of each release of s does not jump "
+               "before the increment";
+      }
+    }
+    if(waits[s].empty())
+      return "a loop waits until s is the thread's ticket";
+    for(const auto &wait : waits[s])
+    {
+      const goto_programt &body = functions.at(wait.function).body;
+      const auto target = wait_target(wait.exit);
+      if(wait.atomic && !target->is_atomic_end())
+      {
+        return "the wait for s leaves its atomic section where it leaves "
+               "its loop";
+      }
+      std::set<goto_programt::const_targett, goto_programt::target_less_than>
+        exits;
+      for(const auto &other_wait : waits[s])
+      {
+        if(other_wait.function == wait.function)
+          exits.insert(other_wait.exit);
+      }
+      auto from = wait.exit->get_target();
+      for(auto it = from; it != target; ++it)
+        exits.insert(it); // (the skips before the target)
+      if(!reached_only_by(body, from, exits, ns))
+      {
+        return "only the wait's exits lead where the wait for s leaves its "
+               "loop";
+      }
+      if(wait.atomic && !reached_only_by(body, std::next(target), {target}, ns))
+      {
+        return "only the wait's exits lead where the wait for s leaves its "
+               "loop";
+      }
+    }
+    return {};
+  };
+  // (without a declaration: each wait compares s with what a take of t
+  // stored, in the wait's function, through a pointer that it passes to
+  // the take's function, or as that function's result)
+  auto linked = [&](const irep_idt &t, const ticket_waitt &wait)
+  {
+    const exprt &x = strip_casts(wait.x);
+    if(x.id() != ID_symbol || is_global(to_symbol_expr(x).identifier()))
+      return false;
+    const irep_idt &xid = to_symbol_expr(x).identifier();
+    const goto_programt &body = functions.at(wait.function).body;
+    // the symbols that are copies of xid (xid = y)
+    std::set<irep_idt> sources{xid};
+    for(const auto &instruction : body.instructions)
+    {
+      if(instruction.is_assign() && is_symbol_of(instruction.assign_lhs(), xid))
+      {
+        const exprt &r = strip_casts(instruction.assign_rhs());
+        if(r.id() == ID_symbol)
+          sources.insert(to_symbol_expr(r).identifier());
+      }
+    }
+    for(const auto &increment : increments[t])
+    {
+      const exprt &fetch = strip_casts(increment.fetch);
+      // (in the wait's function)
+      if(
+        increment.function == wait.function && fetch.id() == ID_symbol &&
+        sources.count(to_symbol_expr(fetch).identifier()) != 0)
+      {
+        return true;
+      }
+      const auto &take = functions.at(increment.function);
+      const auto &parameters = take.parameter_identifiers;
+      for(const auto &instruction : body.instructions)
+      {
+        if(called_function(instruction) != increment.function)
+          continue;
+        // (through a pointer parameter: *p = t)
+        const auto &args = instruction.call_arguments();
+        for(std::size_t i = 0; i < args.size() && i < parameters.size(); ++i)
+        {
+          const exprt &a = strip_casts(args[i]);
+          if(
+            a.id() == ID_address_of &&
+            is_symbol_of(to_address_of_expr(a).object(), xid) &&
+            fetch.id() == ID_dereference &&
+            is_symbol_of(to_dereference_expr(fetch).pointer(), parameters[i]))
+          {
+            return true;
+          }
+        }
+        // (as the result: v = t; return v)
+        const exprt &lhs = strip_casts(instruction.call_lhs());
+        if(
+          lhs.id() == ID_symbol &&
+          sources.count(to_symbol_expr(lhs).identifier()) != 0 &&
+          fetch.id() == ID_symbol)
+        {
+          for(const auto &r : take.body.instructions)
+          {
+            if(
+              r.is_set_return_value() &&
+              is_symbol_of(
+                r.return_value(), to_symbol_expr(fetch).identifier()))
+            {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  };
+  std::vector<std::pair<irep_idt, irep_idt>> locks;
+  std::set<irep_idt> declared;
+  for(auto &d : declarations)
+  {
+    if(d.problem.empty())
+      d.problem = problem_of(d.next, d.served);
+    declared.insert(d.next);
+    declared.insert(d.served);
+    if(d.problem.empty())
+      locks.emplace_back(d.next, d.served);
+  }
+  for(const auto &entry : waits)
+  {
+    const irep_idt &s = entry.first;
+    if(declared.count(s) != 0)
+      continue;
+    std::vector<irep_idt> candidates;
+    for(const auto &inc : increments)
+    {
+      if(
+        inc.first == s || declared.count(inc.first) != 0 ||
+        !problem_of(inc.first, s).empty())
+      {
+        continue;
+      }
+      bool all_linked = true;
+      for(const auto &wait : entry.second)
+        all_linked = all_linked && linked(inc.first, wait);
+      if(all_linked)
+        candidates.push_back(inc.first);
+    }
+    if(candidates.size() == 1)
+      locks.emplace_back(candidates.front(), s);
+    else if(candidates.size() > 1)
+    {
+      log.warning() << "--thread-modular: " << ns.lookup(s).base_name
+                    << " is served by several ticket counters: declare the "
+                       "ticket lock with __CPROVER_ticket_lock(&t, &s)"
+                    << messaget::eom;
+    }
+  }
+  // the declarations: a property that fails if the pass cannot handle
+  // the lock
+  for(auto &d : declarations)
+  {
+    if(d.problem.empty())
+    {
+      d.at->turn_into_skip();
+      continue;
+    }
+    source_locationt property = d.at->source_location();
+    property.set_property_class("ticket-lock");
+    property.set_comment(
+      "the ticket lock " +
+      (d.next.empty() ? std::string{"?"}
+                      : id2string(ns.lookup(d.next).base_name)) +
+      ", " +
+      (d.served.empty() ? std::string{"?"}
+                        : id2string(ns.lookup(d.served).base_name)) +
+      ": " + d.problem);
+    *d.at = goto_programt::make_assertion(false_exprt{}, property);
+  }
+  // the instrumentation of each lock
+  for(const auto &lock : locks)
+  {
+    const irep_idt &t = lock.first;
+    const irep_idt &s = lock.second;
+    const symbolt &t_symbol = ns.lookup(t);
+    const symbolt &s_symbol = ns.lookup(s);
+    const source_locationt location = t_symbol.location;
+    const std::string name = "ticket_lock$" + id2string(t_symbol.base_name) +
+                             "$" + id2string(s_symbol.base_name);
+    const std::string text = "the ticket lock (" +
+                             id2string(t_symbol.base_name) + ", " +
+                             id2string(s_symbol.base_name) + ")";
+    auto ghost = [&](const std::string &suffix, const typet &type, bool local)
+    {
+      symbolt symbol{name + suffix, type, ID_C};
+      symbol.base_name = symbol.name;
+      symbol.pretty_name = symbol.name;
+      symbol.location = location;
+      symbol.is_static_lifetime = true;
+      symbol.is_lvalue = true;
+      symbol.is_thread_local = local;
+      symbol.value = from_integer(0, type);
+      goto_model.symbol_table.insert(symbol);
+      return symbol.symbol_expr();
+    };
+    // the ghost lock, the thread's ticket, whether it holds one, and
+    // whether it holds the lock
+    const symbol_exprt g = ghost("", c_bool_type(), false);
+    const symbol_exprt ticket = ghost("$ticket", t_symbol.type, true);
+    const symbol_exprt has_ticket = ghost("$has_ticket", c_bool_type(), true);
+    const symbol_exprt holds = ghost("$holds", c_bool_type(), true);
+    auto set = [](const symbol_exprt &flag, int value)
+    { return from_integer(value, flag.type()); };
+    // the ghost lock's acquisition and release: assume(G == from);
+    // G = to, atomically (as find_emulated_locks recognises them)
+    auto lock_function = [&](const std::string &suffix, int from, int to)
+    {
+      const code_typet type{{}, empty_typet{}};
+      symbolt symbol{name + suffix, type, ID_C};
+      symbol.base_name = symbol.name;
+      symbol.pretty_name = symbol.name;
+      symbol.location = location;
+      goto_model.symbol_table.insert(symbol);
+      goto_functiont &function = functions[symbol.name];
+      function.body.clear();
+      function.body.add(goto_programt::make_atomic_begin(location));
+      function.body.add(
+        goto_programt::make_assumption(equal_exprt{g, set(g, from)}, location));
+      function.body.add(
+        goto_programt::make_assignment(g, set(g, to), location));
+      function.body.add(goto_programt::make_atomic_end(location));
+      function.body.add(goto_programt::make_end_function(location));
+      function.set_parameter_identifiers(type);
+      function.body.update();
+      symbol_exprt callee = symbol.symbol_expr();
+      callee.add_source_location() = location;
+      return callee;
+    };
+    const symbol_exprt acquire = lock_function("$acquire", 0, 1);
+    const symbol_exprt release = lock_function("$release", 1, 0);
+    auto assertion = [&](
+                       const exprt &condition,
+                       const std::string &comment,
+                       const source_locationt &at)
+    {
+      source_locationt property = at;
+      property.set_property_class("ticket-lock");
+      property.set_comment(text + ": " + comment);
+      return goto_programt::make_assertion(condition, property);
+    };
+    // the waits' exits: on the way out of the loop (after its atomic
+    // section, if the jump leaves one), with only these exits leading
+    // there (find_ticket_locks' problem_of)
+    std::map<
+      goto_programt::targett,
+      std::vector<const ticket_waitt *>,
+      goto_programt::target_less_than>
+      by_place;
+    for(const auto &wait : waits.at(s))
+    {
+      auto place = wait_target(wait.exit);
+      if(wait.atomic)
+        place = std::next(place);
+      by_place[place].push_back(&wait);
+    }
+    for(const auto &entry : by_place)
+    {
+      const ticket_waitt &first = *entry.second.front();
+      goto_programt &body = functions.at(first.function).body;
+      const source_locationt at = first.exit->source_location();
+      goto_programt block;
+      block.add(assertion(
+        not_exprt{truth_of(holds)},
+        "the thread does not acquire it twice",
+        at));
+      exprt::operandst turns;
+      for(const auto *wait : entry.second)
+      {
+        turns.push_back(equal_exprt{
+          ticket, typecast_exprt::conditional_cast(wait->x, ticket.type())});
+      }
+      block.add(assertion(
+        and_exprt{truth_of(has_ticket), disjunction(turns)},
+        "it is the thread's turn (it holds the ticket that is served)",
+        at));
+      block.add(goto_programt::make_function_call(
+        code_function_callt{acquire, {}}, at));
+      block.add(goto_programt::make_assignment(holds, set(holds, 1), at));
+      body.insert_before_swap(entry.first, block);
+      body.update();
+    }
+    // the takes: the thread's ticket
+    for(const auto &increment : increments.at(t))
+    {
+      goto_programt &body = functions.at(increment.function).body;
+      const source_locationt at = increment.at->source_location();
+      goto_programt before;
+      before.add(assertion(
+        not_exprt{truth_of(has_ticket)},
+        "the thread holds at most one ticket",
+        at));
+      before.add(assertion(
+        notequal_exprt{
+          increment.old, to_unsignedbv_type(t_symbol.type).largest_expr()},
+        "the ticket counter does not wrap around",
+        at));
+      before.add(goto_programt::make_assignment(ticket, increment.old, at));
+      before.add(
+        goto_programt::make_assignment(has_ticket, set(has_ticket, 1), at));
+      body.insert_before_swap(increment.at, before);
+      body.update();
+    }
+    // the releases, before the write of s (and its atomic section); a
+    // write of s outside an atomic section becomes one: only the holder
+    // writes s (asserted by the release), so that readers see the old or
+    // the new value either way, and the atomic sections then protect s
+    for(const auto &increment : increments.at(s))
+    {
+      goto_programt &body = functions.at(increment.function).body;
+      const source_locationt at = increment.at->source_location();
+      goto_programt before;
+      before.add(goto_programt::make_function_call(
+        code_function_callt{release, {}}, at));
+      before.add(
+        goto_programt::make_assignment(has_ticket, set(has_ticket, 0), at));
+      before.add(goto_programt::make_assignment(holds, set(holds, 0), at));
+      if(!increment.atomic)
+      {
+        before.add(goto_programt::make_atomic_begin(at));
+        body.insert_after(increment.at, goto_programt::make_atomic_end(at));
+      }
+      body.insert_before_swap(
+        increment.atomic ? increment.section : increment.at, before);
+      body.update();
+    }
+    log.status() << "--thread-modular: " << text << ": "
+                 << increments.at(t).size() << " takes, " << waits.at(s).size()
+                 << " waits, " << increments.at(s).size() << " releases"
+                 << messaget::eom;
+  }
+}
+
 void thread_modulart::find_emulated_locks()
 {
   const auto &functions = goto_model.goto_functions.function_map;
@@ -8072,6 +8828,8 @@ void thread_modulart::operator()(bool modular, bool infer)
         invariants = true;
     }
   }
+  if(!modular)
+    remove_ticket_lock_declarations();
   if(!invariants && !modular)
     return;
   program_invariants = invariants;
@@ -8098,6 +8856,8 @@ void thread_modulart::operator()(bool modular, bool infer)
     sequentialise_create_join();
     goto_model.goto_functions.update();
     specialise_pointer_locks();
+    find_ticket_locks();
+    goto_model.goto_functions.update();
     find_emulated_locks();
     find_thread_functions();
     if(infer)

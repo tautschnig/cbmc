@@ -1,0 +1,13 @@
+KNOWNBUG
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular: the ticket lock \(next_ticket, now_serving\): 1 takes, 1 waits, 1 releases$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A ticket lock of C11 atomics (atomic_fetch_add, atomic_load), which CBMC's
+builtins implement through pointers: the recognition does not look into
+them yet.

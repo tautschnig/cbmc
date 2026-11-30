@@ -1,0 +1,13 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^--thread-modular: the ticket lock
+--
+Unique identifiers from an atomic fetch-and-increment and a counter of
+finished threads that main waits for look like a ticket lock's counters,
+but main compares the counter with n, which no take stored: no ticket lock.

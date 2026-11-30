@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.ticket-lock\.\d+\] line 17 the ticket lock \(t, s\): it is the thread.s turn \(it holds the ticket that is served\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The wait leaves its loop once s is 0, whatever the thread's ticket: two
+threads may be in the critical section, which the assertion at the wait's
+exit reports (the ghost lock's acquisition would otherwise assume that no
+other thread holds the lock).

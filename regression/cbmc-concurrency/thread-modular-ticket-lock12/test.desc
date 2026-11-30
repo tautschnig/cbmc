@@ -1,0 +1,14 @@
+KNOWNBUG
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: ticket_lock\$t\$s protects c$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The ticket lock's acquisition in a function of its own, lock(): the lock
+is recognised, but the lockset analysis does not carry the ghost lock that
+lock() acquires back to thr, so that no mutex protects c (as for a
+pthread_mutex_lock in a wrapper function).

@@ -1,0 +1,12 @@
+KNOWNBUG
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Mellor-Crummey and Scott's lock with 16-bit counters that wrap around,
+which is harmless while fewer than 65,536 threads wait: the lemma assumes
+no wrap-around, so the take's check fails.

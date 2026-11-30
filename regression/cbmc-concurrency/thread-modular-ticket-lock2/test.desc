@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular: the ticket lock \(next, served\): 1 takes, 1 waits, 1 releases$
+^\[thr\.assertion\.1\] line 28 mutual exclusion: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The thread's ticket is a field of a struct of its own, which the
+recognition does not follow from the take to the wait: the declaration
+__CPROVER_ticket_lock(&next, &served) names the lock, and the assertion at
+the wait's exit checks that me.ticket is the thread's ticket.

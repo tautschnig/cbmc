@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.ticket-lock\.\d+\] line 39 the ticket lock t, s: every write of t is an increment of it in an atomic section that stores it before \(a take\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A declared ticket lock whose t main writes otherwise (t = 0): the
+declaration's property fails, as the pass cannot handle the lock.

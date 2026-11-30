@@ -1,0 +1,13 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^--thread-modular: the ticket lock \(t, s\): 1 takes, 1 waits, 2 releases$
+^\[cheat\.lock-ownership\.\d+\] line 29 the thread holds the lock that it releases: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A thread that increments s without holding the lock (a release by a thread
+that is not the holder) fails the release's check.
