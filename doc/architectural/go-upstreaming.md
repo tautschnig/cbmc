@@ -81,6 +81,7 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 | `d8741a381a` | Contracts are no functions: no goto functions for them | yes (cherry-picks onto `da924fd0d3`) |
 | `523f26f509` | contracts-dfcc tests: validate the models that DFCC instrumented | yes textually; needs the five before (develop's other DFCC models not checked) |
 | `38e59a24b3` | cbmc: reject the options Houdini's candidates do not support | no (Houdini is this branch's) |
+| `a4ea138314` | --thread-modular: ticket locks as ghost emulated locks (the builtin `__CPROVER_ticket_lock` in `cprover_builtin_headers.h`, help text in `cbmc_parse_options.cpp`) | no (the thread-modular pass is this branch's) |
 
 Checks (applying to `develop` at `4265f46ec1`):
 
