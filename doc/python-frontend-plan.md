@@ -586,9 +586,11 @@ robustness, then capability; difficulty is noted where high.
 > [architecture doc master inventory](python-frontend-architecture.md) — see its
 > **CURRENT STATE (2026-07-16)** header and the dated changelog notes; this
 > section is the chronological design log.
-> **No known false proofs remain on ANY axis** (oracle, both standing gates, WIDE
-> negated AND WIDE value sweeps at 3000 seeds), **and no deferred soundness
-> residual remains**. Whole-groups closed since the 2026-06-30 note (all
+> **No known false proofs remained on ANY axis** at that date (oracle, both
+> standing gates, WIDE negated AND WIDE value sweeps at 3000 seeds). **Later
+> finding (2026-11-29):** problem report items 01, 03 and 07 are false
+> proofs of representation choices the sweeps did not exercise; see
+> [section 16](#architecture-candidates). Whole-groups closed since the 2026-06-30 note (all
 > validation-gated, CORE lock-in): the **value-computation** campaign; the
 > **reassignment stale-tracking whole-group** — consolidated into
 > `invalidate_reassigned_symbol` (cbmc `65a47547ef`), audited across every
@@ -3696,6 +3698,89 @@ false proofs **3 → 1** (only `gen_send_before_start` remains), 0 new. CORE
 lock-in tests: `dec-not-callable-typeerror`, `dec-wrong-arity-typeerror` (uses
 the colliding-param witness), `dec-callable-nofp` (identity / `*args` / callable
 instance — all SUCCESSFUL).
+
+---
+
+## 16. Representation and architectural candidates (2026-11-30)  {#architecture-candidates}
+
+Problem report items 01 (None as an in-band int), 03 (lists and dicts copied
+through returns and attributes) and 07 (a generator body run at creation)
+were false proofs although section 0 recorded none. Each came from a
+representation choice, not from a missing case. This section lists the open
+items left by the fixes so far and three structural patterns behind groups
+of point fixes, with the measurements that support them.
+
+### 16.1 Open items
+
+| Item | PLR | Current behaviour | Status / plan |
+|---|---|---|---|
+| None stored into a typed list or dict element (`xs.append(None)` into a list inferred `list[int]`, `d[k] = None`, `d.setdefault(k)` on a numeric-valued dict) | 3.2: no int is None | reports the model bound `None in a slot of a numeric type` (no wrong verdict) | PLANNED: element types inferred per container object over its alias class (16.2a); a None store widens the element to `python_value` |
+| A bare `list` / unannotated parameter is `list[python_value]`, so a typed argument is copied in and written back; the callee's stores of other types are lost or punned (`f(ys: list): ys.append("a")` on `xs = [1, 2]`) | 3.1: an argument is the object itself | wrong verdict (`xs[2] == "a"` fails); `f(a, a)` and return aliasing are false proofs (item 03, pinned `list-alias-through-return-knownbug`, `list-alias-through-attribute-knownbug`) | PLANNED: same inference (16.2a); then lists and dicts by pointer in every position, as instances already are (03 phases 1-4) |
+| `object()` identities are ints from a reserved range (`python_object_identity_base()`, -2**62 + 16 + site) | 3.1: an object is not an int; `object() == n` is False for every int n | in-band: `object()` compares equal to the int of the same value, and `isinstance(object(), int)` is true; one call site executed repeatedly (in a loop, or in a function called twice) gives one identity, so `mk() is not mk()` fails | PLANNED: `object` as an ordinary class (like the built-in exception classes since `2e93e63c816`): `object()` allocates an instance; `is` compares pointers, `==` defaults to identity |
+| `__exit__(self, exc_type, exc_val, exc_tb)` receives nondet arguments | 8.5: the exception's type, value and traceback, or three `None` on a normal exit | any `__exit__` that inspects its arguments is imprecise; `contextlib.suppress` returns a nondet bool, so `with suppress(ValueError): raise ValueError()` reports an uncaught exception (sound: both outcomes are explored, so this is a false alarm, not a false proof) | PLANNED: pass the active exception's class object (exception classes are ordinary classes) and `__exception_value`, or `None` when no exception is active; then `suppress.__exit__` is `exc_type is not None and issubclass(exc_type, self._exceptions)` |
+| Generator body runs at creation (eager list model) | 6.2.9: the body runs when the generator is asked for an element | wrong verdict on state read between creation and consumption (item 07, pinned `gen-body-not-run-at-creation-knownbug`) | PLANNED: fused lowering for `for v in gen(...)` (inline the body at the loop; exact when no `try`/`with`/`finally` encloses a yield), then a frame/resume lowering for `next()` and generators passed around (spike `spike/resumable-gen`); see section 1 |
+
+### 16.2 Structural patterns
+
+Measured on `cbmc-on-esbmc-python` at `8fdad1af00b` (`src/python`).
+
+**(a) A slot's type is the type of its first binding, patched afterwards.**
+The type of a local, field, parameter, return or element is fixed when the
+converter first sees a value for it; later bindings of other types are
+reconciled by re-versioning the symbol (8 sites using `version_counters`),
+by pre-scans that override the type (empty-list element types, nested
+empty-list inner types, empty-dict types, annotation distrust
+`violated_annotation_params`, unannotated-parameter inference
+`inferred_param_types`, `none_rebound_names`, Pass-0 global types) and by
+coercions at every boundary (263 `safe_typecast` calls; 211 calls of the
+`coerce_to_typed_slot` / `unwrap_value` / `wrap_value` / `coerce_element`
+choke points). Items 01 and 03 and the slot-punning cluster of section 0
+are faces of this: a binding the first-seen type cannot hold. The
+whole-group fix is one inference pass before conversion: a type per slot,
+joined over every binding of the slot (all assignments, call arguments,
+returns, field stores and element stores, through aliases), with None and
+mixed types joining to `python_value`. The converter then reads slot types
+from it instead of deciding them on the fly. Credible because each of the
+existing pre-scans is a partial instance of it; the risk is precision (a
+join that widens a hot slot to `python_value` costs symex steps, 3-6x on
+the `list[object]` probes of item 01) and the conversion order (callee
+bodies are converted before some call sites are seen). First step: the
+container element case (16.1, rows 1-2), measured on the harnesses before
+any wider use.
+
+**(b) Facts about a symbol's current value live in hand-maintained maps.**
+Of 81 symbol-keyed members of `python_convertert`, 9 hold value facts that
+are snapshotted at a branch, merged at the join, cleared for names a loop
+assigns and cleared on a rebind (`string_constants`, `list_literals`,
+`dict_literals`, `tuple_literals`, `float_constants`, `container_kinds`,
+`alias_targets`, the SoA bindings, and since `8fdad1af00b`
+`none_constants`); others that also describe a value (`list_min_lengths`,
+`dict_guaranteed_keys`, `string_min_lengths`, `complex_literals`,
+`extracted_container_alias`, `aliased_mutable_lists`, ...) are invalidated
+at their own sites. A new fact map that misses one of the four events is a
+false proof: `none_constants` missed the join and the loop until
+`8fdad1af00b`. Probes of branch and loop rebinding for six of the others
+found no wrong verdict (`/tmp/arch/p`), so this is a defect class, not a
+known bug. Whole-group fix: one registry of value facts (a fact kind
+declares its merge rule; snapshot, merge, loop and rebind invalidation
+iterate the registry), so a fact kind cannot be added without them.
+Credible and mechanical; its value is preventing the next instance.
+
+**(c) Each AST walker decides on its own whether to enter nested scopes.**
+Of 38 recursive JSON walkers, 20 enter the bodies of nested functions,
+classes, lambdas and comprehensions without a stop. A scan that collects
+facts about one scope (its returns, its assigned names, its yields) then
+sees the nested scope's: `infer_return_type_from_body` counted a nested
+function's returns as the enclosing one's (fixed in `8fdad1af00b`). Probes
+of the freshness and pointer-field return scans with nested defs found no
+wrong verdict. Whole-group fix: one scope-aware traversal (visit the
+statements and expressions of one scope; nested scopes are reported, not
+entered) used by every per-scope scan. Credible; low risk; it removes the
+per-walker stop lists.
+
+Order: (a) for container elements first (it unblocks 16.1 rows 1-2 and 03),
+(c) as a refactoring when a walker is next touched, (b) before the next new
+fact map.
 
 ---
 
