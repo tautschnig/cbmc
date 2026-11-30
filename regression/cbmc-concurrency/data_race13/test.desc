@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check
+^\[t1\.data-race\.\d+\] line 7 data race on a with the read in t2 line 13: FAILURE$
+^\[t2\.data-race\.\d+\] line 13 data race on a with the write in t1 line 7: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A write and a read of the same element of an array with more elements than
+field sensitivity expands race (see data_race12, where the elements
+differ).

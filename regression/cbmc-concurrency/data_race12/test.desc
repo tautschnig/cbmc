@@ -1,0 +1,15 @@
+KNOWNBUG pthread
+main.c
+--data-race-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The threads write different elements of an array, which is no race. The
+array has more elements than field sensitivity expands, so that its accesses
+are events of the whole array, and the check reports the two writes as a
+race on a (SV-COMP's 26_stack_cas has the same false race on its memory
+array). With --max-field-sensitivity-array-size 100 there is no race.

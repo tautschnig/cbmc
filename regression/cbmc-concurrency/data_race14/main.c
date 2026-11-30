@@ -1,0 +1,26 @@
+#include <pthread.h>
+
+int a[10];
+int i, j;
+
+void *t1(void *arg)
+{
+  a[i] = 1;
+  return 0;
+}
+
+void *t2(void *arg)
+{
+  a[j] = 2;
+  return 0;
+}
+
+int main()
+{
+  i = 0;
+  j = 1;
+  pthread_t x, y;
+  pthread_create(&x, 0, t1, 0);
+  pthread_create(&y, 0, t2, 0);
+  return 0;
+}

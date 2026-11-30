@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The threads write different elements of a field-sensitive array at
+symbolic indices that main sets before it creates them: the access
+conditions of the elements (the index equals the element's) keep the
+writes apart, so there is no race.
