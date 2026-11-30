@@ -1760,6 +1760,15 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     // packed/freshly-built at the call site, so by-value vs
     // by-reference is moot, and pointer-wrapping them would
     // break the existing pack/unpack logic.
+    // PLR 3.1/3.2: the list the parameter refers to may hold elements of
+    // several categories (infer_container_element_classes): python_value
+    // elements, whatever the annotation says (annotations are not
+    // enforced), so the caller's list is passed as is.
+    if(
+      !python_check_annotations &&
+      container_pv_slots.count(
+        irep_idt{"python::" + qualified_func_name + "::" + param_name}) != 0)
+      param_type = list_with_pv_elements(param_type);
     if(is_python_list_type(param_type) || is_python_dict_type(param_type))
     {
       param_type = pointer_type(param_type);
@@ -5957,6 +5966,13 @@ codet python_convertert::convert_class_def(const jsont &stmt)
                 v_it->second.count(this_param_pos - 1) > 0)
                 param_type = python_value_type();
             }
+            // PLR 3.1/3.2: see the free-function edition (add_positional).
+            if(
+              !python_check_annotations &&
+              container_pv_slots.count(irep_idt{
+                "python::" + class_name + "::" + method_name +
+                "::" + param_name}) != 0)
+              param_type = list_with_pv_elements(param_type);
             // PLR §3.1: genuine class instances are passed by
             // reference (matching the free-function path) so mutations
             // to the parameter propagate to the caller. TypedDict

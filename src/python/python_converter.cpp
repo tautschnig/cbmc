@@ -1837,6 +1837,45 @@ void python_convertert::collect_none_rebound_names(const jsont &body)
       none_rebound_names.insert(irep_idt{qualify_name(nm)});
 }
 
+bool python_convertert::is_widened_container_target(const jsont &target) const
+{
+  if(is_node_type(target, "Name"))
+    return container_pv_slots.count(irep_idt{
+             qualify_name(json_string(json_member(target, "id")))}) != 0;
+  if(
+    is_node_type(target, "Attribute") && !current_class.empty() &&
+    is_node_type(json_member(target, "value"), "Name") &&
+    is_receiver_name(
+      json_string(json_member(json_member(target, "value"), "id"))))
+    return container_pv_fields.count(
+             current_class + "." + json_string(json_member(target, "attr"))) !=
+           0;
+  return false;
+}
+
+exprt python_convertert::convert_container_store_value(
+  const jsont &target,
+  const jsont &value)
+{
+  if(!is_node_type(value, "Dict") || !is_widened_container_target(target))
+    return convert_expression(value);
+  const bool saved = force_pv_dict_values;
+  force_pv_dict_values = true;
+  exprt v = convert_expression(value);
+  force_pv_dict_values = saved;
+  return v;
+}
+
+typet python_convertert::list_with_pv_elements(const typet &t)
+{
+  if(!is_python_list_type(t))
+    return t;
+  const auto &dt = to_array_type(to_struct_type(t).components()[1].type());
+  if(is_python_value_type(dt.element_type()))
+    return t;
+  return python_list_type(python_value_type());
+}
+
 typet python_convertert::none_widened_slot_type(
   const irep_idt &id,
   const typet &t) const

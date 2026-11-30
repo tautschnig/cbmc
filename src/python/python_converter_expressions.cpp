@@ -5215,6 +5215,10 @@ exprt python_convertert::build_dict_value(
   // Determine key/value types from first pair
   typet key_type = pairs.empty() ? python_string_type() : pairs[0].first.type();
   typet val_type = pairs.empty() ? python_int_type() : pairs[0].second.type();
+  // The dict may hold values of several categories (see
+  // infer_container_element_classes): tagged values.
+  if(force_pv_dict_values)
+    val_type = python_value_type();
 
   // Heterogeneous-value detection: if any later value's type
   // disagrees with val_type, promote val_type to the tagged

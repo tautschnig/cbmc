@@ -1478,6 +1478,29 @@ private:
   /// Qualified names of slots bound to None and to another value, see
   /// collect_none_rebound_names.
   std::set<irep_idt> none_rebound_names;
+  /// PLR 3.1/3.2: lists and dicts that may hold elements of more than one
+  /// category, joined over the slots that may refer to the same object
+  /// (python_converter_container_inference.cpp). Fills
+  /// container_pv_slots (qualified names and parameters) and
+  /// container_pv_fields (`C.f`).
+  void infer_container_element_classes(const jsont &module_body);
+  std::set<irep_idt> container_pv_slots;
+  /// Set while converting a dict display stored into a slot of
+  /// container_pv_slots or container_pv_fields: build_dict_value gives it
+  /// python_value values.
+  bool force_pv_dict_values = false;
+  /// Whether the assignment target \p target (a Name, or an attribute of
+  /// the receiver in a method) is a slot of container_pv_slots or
+  /// container_pv_fields.
+  bool is_widened_container_target(const jsont &target) const;
+  /// convert_expression(\p value) for a store into \p target, with
+  /// force_pv_dict_values set when \p value is a dict display and the
+  /// target is a widened container slot.
+  exprt convert_container_store_value(const jsont &target, const jsont &value);
+  std::set<std::string> container_pv_fields;
+  /// \p t with python_value elements if it is a list type with other
+  /// elements, else \p t.
+  static typet list_with_pv_elements(const typet &t);
   /// The type of the slot \p id whose first binding has type \p t:
   /// python_value when \p t is a scalar (int, float, bool, str) and the
   /// slot is also bound to None (none_rebound_names), else \p t.

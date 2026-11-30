@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1, 3.2: a list or dict is one object whatever refers to it, and holds
+elements of any type. A list whose elements are ints and None (or a str),
+stored directly, through an alias, a parameter (annotated or not) or a
+returned list, has tagged elements at every slot that refers to it, so the
+caller's list is passed as is. These stores reported a model bound or gave
+wrong values (the caller's list[int] was copied into the callee's
+list[python_value] and back).

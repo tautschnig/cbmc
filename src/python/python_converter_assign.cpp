@@ -46,7 +46,7 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
       return code_skipt{};
     exprt obj = convert_expression(json_member(target, "value"));
     std::string attr = json_string(json_member(target, "attr"));
-    exprt rhs = convert_expression(value);
+    exprt rhs = convert_container_store_value(target, value);
     if(obj.is_nil() || rhs.is_nil())
       return code_skipt{};
 
@@ -187,7 +187,7 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
   if(value.is_null())
     return code_skipt{};
 
-  exprt rhs = convert_expression(value);
+  exprt rhs = convert_container_store_value(target, value);
   if(rhs.is_nil())
   {
     json_arrayt ts;
@@ -1954,7 +1954,10 @@ codet python_convertert::convert_assign(const jsont &stmt)
     }
   }
 
-  exprt rhs = convert_expression(value);
+  exprt rhs =
+    as_array(targets).size() == 1
+      ? convert_container_store_value(*as_array(targets).begin(), value)
+      : convert_expression(value);
   if(rhs.is_nil())
     return havoc_unmodelled_assignment(json_member(stmt, "targets"), stmt);
 

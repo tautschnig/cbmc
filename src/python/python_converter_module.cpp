@@ -2513,6 +2513,10 @@ bool python_convertert::convert()
   // variables get their type from the RHS during pass 2.
   // A global also bound to None is tagged (collect_none_rebound_names).
   collect_none_rebound_names(body);
+  // Lists that may hold elements of several categories, over aliases.
+  infer_container_element_classes(body);
+  for(const auto &s : container_pv_slots)
+    empty_list_inferred_types[s] = python_value_type();
   if(body.is_array())
   {
     for(const auto &stmt : as_array(body))
