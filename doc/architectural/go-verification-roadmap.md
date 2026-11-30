@@ -2407,8 +2407,6 @@ so this needs the Go front-end to emit the same hooks).
    symex's `havoc_rec` reports an unsupported expression); both
    together equal the candidates alone, as contracts replace the loops
    that the unwinding would unwind. The harness now unwinds 10 (`e27-u10`).
-   The ticket lock: design in `thread-modular-ticket-locks.md`
-   (proposal, 2026-11-29).
    `43_NetBSD_sysmon_power_sliced` (2026-11-29, 150 s against the 120 s
    limit): symex 24 s, conversion 6 s, and MiniSat's first solve 121 s
    (2.1 million variables, 6.4 million clauses; the pthread variant is
@@ -2423,6 +2421,33 @@ so this needs the Go front-end to emit the same hooks).
    and releases (the emulated lock's functions, and the implicit atomic
    sections of the program's 17 reads of `MTX`) go through the runtime's
    table; their static dispatch is the next thing to try.
+   The ticket lock (2026-11-30; design and decisions in
+   `thread-modular-ticket-locks.md`): the pass recognises a ticket lock
+   (or takes one that `__CPROVER_ticket_lock(&t, &s)` declares) and
+   refines it to a ghost emulated lock, whose side conditions that
+   depend on values and paths are assertions (`a4ea138314`). With it
+   (`e28`): `48_ticket_lock_low_contention_vs` is proved for all three
+   properties (proofs 39/34/43, 31 bugs, 25 false alarms, 4 timeouts,
+   2,639 s; the other 173 verdicts as `e27-u10`). Fixed on the way:
+   the C11 atomics' builtins in a thread crashed the pass, as their
+   instructions had no location (`bdca542630`). Not done: tickets taken
+   with C11 or GCC atomics (pointers to the counters,
+   `thread-modular-ticket-lock9`, KNOWNBUG) and wrapping 8 or 16-bit
+   counters (`...10`). The lockset analysis then got summaries of the
+   program's functions (`429344d905`): a call of a function that acquires
+   a mutex or the ghost lock (a wrapper such as `void lock(void)`) holds
+   it afterwards, and one that releases it does not. Before, such
+   wrappers left the variables that they protect without a mutex, and
+   their accesses failed (`thread-modular-lock-wrapper1`,
+   `thread-modular-ticket-lock12`); a wait on a condition variable is no
+   release (`...3`, `...4`). With the summaries (`e29`): the same 176
+   verdicts as `e28`; zp2 proved (817 of 1,316 kept), tp1's real bug
+   only. The 25 false alarms left (`e28`, `e29`): `fib_safe-*` (12) and
+   `fib_unsafe-*`'s no-overflow (6), the VLA sizes of `reorder_2`,
+   `reorder_5`, `twostage_3` (3, SV-COMP's), `butterfly` (2),
+   `singleton_with-uninit-problems`'s unreach-call and
+   `28_buggy_simple_loop1_vf` (SV-COMP's); the timeouts:
+   `queue_ok_longer` (3) and `43_NetBSD_sysmon_power_sliced`.
    Still open, for later: `fib_safe-*`, `fib_unsafe-*` (values that
    follow from the numbers of iterations) and `butterfly` (interleavings
    that lock invariants cannot express); `singleton_with-uninit-problems`'s
@@ -2431,9 +2456,9 @@ so this needs the Go front-end to emit the same hooks).
    type's range (`48_ticket_lock`'s "t >= 4294967296" is "t >= 0" for a
    32-bit `t`: harmless, as Houdini checks the expression, but its text
    is wrong); and the UNKNOWN statuses of some properties after Houdini.
-   Items 4 and 5's leftovers (no-overflow bounds, the ticket lock,
-   non-constant progress) come after these: SV-COMP's tasks need them,
-   the real code did not.
+   Items 4 and 5's leftovers (no-overflow bounds, ticket locks with C11
+   atomics or wrapping counters, non-constant progress) come after
+   these: SV-COMP's tasks need them, the real code did not.
 7. Array invariants (quantified), designed anew: those of the elements
    of a protected array (a queue's jobs and their function pointers) are
    done (item 6's (a)). Done too (`db33dd9579`): the integer arrays that
