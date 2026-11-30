@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^--thread-modular-infer: m protects c$
+^\[thr\.assertion\.1\] line \d+ c unchanged across the wait: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The wait in wait_ready() releases m while the thread waits: another thread
+may change c, which the havoc at the wait inside wait_ready() makes visible
+to the caller, although m protects c in the caller's lockset after the call.

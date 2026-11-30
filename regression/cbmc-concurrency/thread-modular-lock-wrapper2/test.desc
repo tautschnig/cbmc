@@ -1,0 +1,12 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.thread-modular\.\d+\] line 17 write of c: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The write of c after unlock(), which releases m, is not protected: the
+lockset analysis takes the releases of a callee into account.

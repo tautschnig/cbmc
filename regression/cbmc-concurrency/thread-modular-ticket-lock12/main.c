@@ -3,8 +3,7 @@
 unsigned t, s;
 int c;
 
-// the acquisition in a function of its own: the lockset analysis does not
-// carry the locks that a callee acquires back to its caller
+// the acquisition and the release in functions of their own
 void lock(void)
 {
   unsigned l;

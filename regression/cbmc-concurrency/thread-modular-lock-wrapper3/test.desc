@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: m protects c$
+^\[thr\.assertion\.1\] line \d+ mutual exclusion: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The thread waits on a condition variable in a function of its own,
+wait_ready(): pthread_cond_wait returns with m held, so that the call of
+wait_ready() does not release m in the caller's lockset, and m protects c.

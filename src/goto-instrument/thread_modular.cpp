@@ -3017,6 +3017,145 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
     into = std::move(result);
     return changed;
   };
+  // the locks that each function of the program acquires and holds when
+  // it returns (on all its paths), and those that it may release: a call
+  // of a function that acquires a mutex (a wrapper of pthread_mutex_lock,
+  // or of a ticket lock's acquisition) holds it afterwards
+  std::map<irep_idt, lockst> acquires, releases;
+  auto transfer =
+    [&](const goto_programt::instructiont &instruction, lockst &held)
+  {
+    const irep_idt callee = called_function(instruction);
+    const lock_operationt operation = lock_operation(callee);
+    const auto emulated = emulated_locks.find(callee);
+    if(emulated != emulated_locks.end())
+    {
+      if(emulated->second.first == lock_operationt::ACQUIRE)
+        held.insert(emulated->second.second);
+      else
+        held.erase(emulated->second.second);
+    }
+    else if(
+      (operation == lock_operationt::ACQUIRE ||
+       operation == lock_operationt::ACQUIRE_READ ||
+       operation == lock_operationt::RELEASE) &&
+      !instruction.call_arguments().empty())
+    {
+      // (an attempt may fail: not held; a reader may not write, which
+      // the checks report)
+      const auto m = mutex_of(instruction.call_arguments()[0]);
+      if(m.has_value() && operation != lock_operationt::RELEASE)
+        held.insert(*m);
+      else if(m.has_value())
+        held.erase(*m);
+    }
+    else if(instruction.is_atomic_begin())
+      held.insert(atomic_mutex);
+    else if(instruction.is_atomic_end())
+      held.erase(atomic_mutex);
+    else if(!callee.empty() && is_program_function(callee))
+    {
+      for(const auto &m : releases[callee])
+        held.erase(m);
+      for(const auto &m : acquires[callee])
+        held.insert(m);
+    }
+  };
+  {
+    const auto &functions = goto_model.goto_functions.function_map;
+    // (the releases first, a may-set, then the acquisitions, a must-set
+    // over the paths that the releases kill, from below)
+    for(bool changed = true; changed;)
+    {
+      changed = false;
+      for(const auto &f : functions)
+      {
+        if(!is_program_function(f.first) || !f.second.body_available())
+          continue;
+        lockst released = releases[f.first];
+        for(const auto &instruction : f.second.body.instructions)
+        {
+          const irep_idt callee = called_function(instruction);
+          const auto emulated = emulated_locks.find(callee);
+          if(
+            emulated != emulated_locks.end() &&
+            emulated->second.first == lock_operationt::RELEASE)
+          {
+            released.insert(emulated->second.second);
+          }
+          else if(
+            emulated == emulated_locks.end() &&
+            lock_operation(callee) == lock_operationt::RELEASE &&
+            !instruction.call_arguments().empty())
+          {
+            // (not a wait, which returns with the mutex held, as in
+            // transfer: its havoc is the waiting function's)
+            const auto m = mutex_of(instruction.call_arguments()[0]);
+            if(m.has_value())
+              released.insert(*m);
+          }
+          else if(!callee.empty() && is_program_function(callee))
+          {
+            for(const auto &m : releases[callee])
+              released.insert(m);
+          }
+        }
+        if(released != releases[f.first])
+        {
+          releases[f.first] = released;
+          changed = true;
+        }
+      }
+    }
+    for(bool changed = true; changed;)
+    {
+      changed = false;
+      for(const auto &f : functions)
+      {
+        if(!is_program_function(f.first) || !f.second.body_available())
+          continue;
+        const goto_programt &body = f.second.body;
+        std::map<unsigned, lockst> in;
+        std::vector<goto_programt::const_targett> work{
+          body.instructions.begin()};
+        in[body.instructions.begin()->location_number] = lockst{};
+        std::optional<lockst> at_end;
+        while(!work.empty())
+        {
+          const auto it = work.back();
+          work.pop_back();
+          lockst held = in[it->location_number];
+          if(it->is_end_function())
+            meet(at_end, held);
+          transfer(*it, held);
+          for(const auto &next : body.get_successors(it))
+          {
+            const auto found = in.find(next->location_number);
+            if(found == in.end())
+            {
+              in[next->location_number] = held;
+              work.push_back(next);
+              continue;
+            }
+            std::optional<lockst> merged{found->second};
+            if(meet(merged, held))
+            {
+              found->second = *merged;
+              work.push_back(next);
+            }
+          }
+        }
+        lockst acquired = at_end.value_or(lockst{});
+        // (atomic sections do not span returns)
+        acquired.erase(atomic_mutex);
+        if(acquired != acquires[f.first])
+        {
+          acquires[f.first] = acquired;
+          changed = true;
+        }
+      }
+    }
+  }
   // (of all accesses, and of the writes: a read without the mutex sees an
   // arbitrary value, see __CPROVER_thread_modular_check)
   std::map<irep_idt, std::optional<lockst>> result, written;
@@ -3063,33 +3202,7 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
         // threads or are checked as they run)
         if(in_thread && !callee.empty() && is_program_function(callee))
           meet(calls[callee], held);
-        const lock_operationt operation = lock_operation(callee);
-        const auto emulated = emulated_locks.find(callee);
-        if(emulated != emulated_locks.end())
-        {
-          if(emulated->second.first == lock_operationt::ACQUIRE)
-            held.insert(emulated->second.second);
-          else
-            held.erase(emulated->second.second);
-        }
-        else if(
-          (operation == lock_operationt::ACQUIRE ||
-           operation == lock_operationt::ACQUIRE_READ ||
-           operation == lock_operationt::RELEASE) &&
-          !it->call_arguments().empty())
-        {
-          // (an attempt may fail: not held; a reader may not write, which
-          // the checks report)
-          const auto m = mutex_of(it->call_arguments()[0]);
-          if(m.has_value() && operation != lock_operationt::RELEASE)
-            held.insert(*m);
-          else if(m.has_value())
-            held.erase(*m);
-        }
-        else if(it->is_atomic_begin())
-          held.insert(atomic_mutex);
-        else if(it->is_atomic_end())
-          held.erase(atomic_mutex);
+        transfer(*it, held);
         for(const auto &next : body.get_successors(it))
         {
           const auto found = in.find(next->location_number);

@@ -5,9 +5,11 @@ Status: implemented (2026-11-30): option A, on by default with
 (`find_ticket_locks` in `src/goto-instrument/thread_modular.cpp`; tests
 `regression/cbmc-concurrency/thread-modular-ticket-lock*`). Not yet:
 C11 and GCC atomics, whose builtins access the counters through
-pointers (`thread-modular-ticket-lock9`, KNOWNBUG), wrapping counters
-(`...10`), and acquisitions in a function of their own, which the lockset
-analysis does not carry back to the caller, for any mutex (`...12`).
+pointers (`thread-modular-ticket-lock9`, KNOWNBUG), and wrapping
+counters (`...10`). Acquisitions and releases in functions of their own
+(`...12`) work since the lockset analysis has summaries of the
+program's functions (also for pthread mutexes,
+`thread-modular-lock-wrapper1`).
 Part of item 5 (lock-free algorithms) of `go-verification-roadmap.md`,
 section E.
 
