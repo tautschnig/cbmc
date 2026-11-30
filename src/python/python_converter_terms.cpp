@@ -344,8 +344,9 @@ exprt python_convertert::convert_name(const jsont &expr)
   // falling back to an outer scope — CPython would raise here rather
   // than read the global/enclosing value.
   if(
-    !current_function.empty() && current_function_bit_locals.count(id) > 0 &&
-    global_names.count(id) == 0 && nonlocal_names.count(id) == 0)
+    (!current_function.empty() || fused_depth > 0) &&
+    current_function_bit_locals.count(id) > 0 && global_names.count(id) == 0 &&
+    nonlocal_names.count(id) == 0)
   {
     // Path-sensitive: assert the runtime is-bound flag at the read, so
     // a path that didn't assign `id` (e.g. a different if-branch) is

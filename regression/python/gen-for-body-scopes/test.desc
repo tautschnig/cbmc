@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2: a generator's free names are the module's, and its locals are its
+own: a loop over it in a function whose locals have the same names (n, x)
+reads and changes neither. (The fused lowering renames the generator's
+locals and is not used when a free name is a local of the loop's scope.)

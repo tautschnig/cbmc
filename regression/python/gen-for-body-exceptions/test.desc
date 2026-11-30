@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+An exception of the generator leaves the loop (no else clause, PLR 8.3);
+try and with statements of the generator that do not contain a yield run as
+usual.

@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A generator looping over another generator, a loop in the loop body (its
+break and continue are its own), and a generator iterating over the list it
+was given while the loop body appends to it (the same object, PLR 3.1).

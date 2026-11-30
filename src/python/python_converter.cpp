@@ -2987,7 +2987,7 @@ void python_convertert::invalidate_loop_writes(const jsont &body)
       if(
         is_node_type(s, "If") || is_node_type(s, "While") ||
         is_node_type(s, "For") || is_node_type(s, "With") ||
-        is_node_type(s, "Try"))
+        is_node_type(s, "Try") || is_node_type(s, "CbmcFusedYield"))
       {
         scan(json_member(s, "body"));
         scan(json_member(s, "orelse"));
@@ -3004,8 +3004,13 @@ void python_convertert::invalidate_loop_writes(const jsont &body)
     }
   };
   scan(body);
+  forget_tracked_values(assigned);
+}
 
-  for(const std::string &n : assigned)
+void python_convertert::forget_tracked_values(
+  const std::set<std::string> &names)
+{
+  for(const std::string &n : names)
   {
     irep_idt id{qualify_name(n)};
     string_constants.erase(id);

@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 7
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 44 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of gen-for-body-interleaved: after the break the generator does not
+resume, so log is [1].

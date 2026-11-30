@@ -491,8 +491,33 @@ loop iteration produces a fresh `__string_len_N` /
 
 ## Generator semantics (PLR §6.2.9)
 
-We use a **list-with-cursor** model rather than full
-state-machine resumption: the body runs when the generator is
+**Fused for loops.** `for <target> in G(<args>)` over a generator
+function G of the main module is lowered by inlining G's body at the
+loop (`try_fused_generator_for`, `python_converter_fused_generator.cpp`):
+the arguments bind G's parameters, G's locals are renamed to fresh names
+(`__cbmc_fg<N>_<name>`), each `yield e` becomes `<target> = e` followed
+by a copy of the loop body (whose `break` jumps past the inlined body
+and the else clause, and whose `continue` resumes after the yield), and
+each `return` jumps to the end of the inlined body. The order of effects
+is CPython's: the body runs as the loop asks for elements. PEP 479 holds:
+a StopIteration leaving G's code (tracked by a flag that is false while
+the loop body runs) becomes a RuntimeError. Conditions, which keep the
+lowering exact: no yield inside a `try` or `with` (after a `break` CPython
+leaves the generator suspended and closes it later, running its
+`finally` and `__exit__`); yields are statements; G has positional
+parameters only, no decorators, no nested function, class or lambda,
+no global, nonlocal or import statement, `return` without a value, at
+most 4 yield statements (the loop body is copied per yield); G is bound
+once at module level; the call passes exactly the positional arguments;
+the loop is at module level or in a function that is not nested, and
+none of G's free names is bound in that function; G is not being inlined
+already (recursion uses the model below). G's plain-Assign locals keep
+the UnboundLocalError check; in a function they are declared for the
+extent of the loop, so each generator instance starts afresh.
+
+**Other uses** of a generator (next(), a generator object bound to a
+name, list(), comprehensions) use a **list-with-cursor** model rather
+than state-machine resumption: the body runs when the generator is
 created, and next() and for loops read the list through a cursor.
 This is **not** sound for state the body writes before the
 generator is consumed: `started.append(True); yield 1` has

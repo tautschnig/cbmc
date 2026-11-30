@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PEP 479 (PLR 6.2.9): a StopIteration leaving a generator's code becomes a
+RuntimeError, also one raised by next() in the generator; a StopIteration
+raised by the loop body is not the generator's and stays.

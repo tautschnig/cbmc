@@ -1,0 +1,14 @@
+CORE
+main.py
+--unwind 7
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.2.9: a generator's body runs as the for loop asks for elements, so its
+effects interleave with the loop body's; after a break it does not resume,
+so its later effects do not happen and the else clause does not run; a
+return of the generator ends the loop, which then runs the else clause.
+The loop is lowered by inlining the generator's body (fused).

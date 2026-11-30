@@ -1495,6 +1495,9 @@ private:
   /// body to remove tracked constants for assignment / for-target /
   /// AugAssign targets that appear anywhere in the body.
   void invalidate_loop_writes(const jsont &body);
+  /// Forget the tracked facts (constants, literals, container kinds,
+  /// provable None) about the names \p names of the current scope.
+  void forget_tracked_values(const std::set<std::string> &names);
 
   /// PLR §7.12: a called function may mutate module globals (via
   /// `global X; X = ...`). Conversion-time SCALAR value tracking
@@ -1873,6 +1876,36 @@ private:
   /// in convert_call to advance the cursor and raise StopIteration
   /// at the end of the eager-yield list.
   std::map<irep_idt, irep_idt> generator_cursors;
+  /// PLR 6.2.9 / 8.3: `for <target> in G(<args>)` over a generator function
+  /// G of the main module whose body has a restricted shape
+  /// (fused_generator_def) is lowered by inlining G's body at the loop:
+  /// G's locals renamed to fresh names, each `yield e` replaced by the
+  /// target assignment and a copy of the loop body (CbmcFusedYield), each
+  /// `return` by a jump to the loop end (CbmcFusedReturn). The body of G
+  /// runs only as the loop asks for elements, as in CPython. Returns
+  /// nothing when \p stmt does not have that shape.
+  std::optional<codet> try_fused_generator_for(const jsont &stmt);
+  /// The FunctionDef of the main module's generator function \p name if
+  /// its body can be inlined at a for loop (see the .cpp), else nullptr.
+  const jsont *fused_generator_def(const std::string &name);
+  codet convert_fused_yield(const jsont &stmt);
+  codet convert_fused_return(const jsont &stmt);
+  struct fused_loopt
+  {
+    irep_idt end_label;
+    irep_idt done_label;
+    /// Whether the generator's code (not the loop body) is running.
+    symbol_exprt gen_running{irep_idt{}, bool_typet{}};
+  };
+  std::map<unsigned, fused_loopt> fused_loops;
+  /// Generator functions being inlined (no recursive inlining).
+  std::set<std::string> fusing_generators;
+  /// Inlined generator bodies (their nodes are referenced by pointer).
+  std::list<jsont> fused_asts;
+  /// Fused-loop nesting depth (> 0: the names of an inlined generator are
+  /// bit-tracked for UnboundLocalError also at module level).
+  unsigned fused_depth = 0;
+  std::optional<std::map<std::string, const jsont *>> fused_generator_defs;
   /// How a generator's body ended after its last yield (PLR 6.2.9: the body
   /// runs while the generator is consumed, so what follows the last yield
   /// happens when a consumer asks for one more element): the type code of

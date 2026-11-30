@@ -801,6 +801,10 @@ codet python_convertert::convert_while(const jsont &stmt)
 // (such as a string, tuple or list) or other iterable object."
 codet python_convertert::convert_for(const jsont &stmt)
 {
+  // A for loop over a call of a generator function: its body inlined at the
+  // loop (PLR 6.2.9), see try_fused_generator_for.
+  if(auto fused = try_fused_generator_for(stmt))
+    return std::move(*fused);
   const jsont &target = json_member(stmt, "target");
   const jsont &iter = json_member(stmt, "iter");
   source_locationt loc = get_location(stmt);

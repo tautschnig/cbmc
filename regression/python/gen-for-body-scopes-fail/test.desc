@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 6
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 33 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of gen-for-body-scopes: use_pair(1) is 103.

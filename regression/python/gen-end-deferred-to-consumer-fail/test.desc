@@ -3,9 +3,11 @@ main.py
 
 ^EXIT=10$
 ^SIGNAL=0$
-^\[exception\.\d+\] .* line 4 uncaught exception: FAILURE$
+^\[exception\.\d+\] .* line 3 uncaught exception: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
 --
-A for loop that exhausts the generator raises its exception.
+A for loop that exhausts the generator raises its exception. The loop is
+fused (the generator's body inlined at the loop), so the uncaught raise is
+reported where it happens, line 3.

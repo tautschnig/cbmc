@@ -253,6 +253,10 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
     result = convert_class_def(stmt);
   else if(node_type == "Expr")
     result = convert_expr_stmt(stmt);
+  else if(node_type == "CbmcFusedYield")
+    result = convert_fused_yield(stmt);
+  else if(node_type == "CbmcFusedReturn")
+    result = convert_fused_return(stmt);
   else if(node_type == "Break")
     result = convert_break();
   else if(node_type == "Continue")
