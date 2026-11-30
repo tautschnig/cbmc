@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 21 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of membership-tagged-in-tuple: 3 is not in ("x", "y").

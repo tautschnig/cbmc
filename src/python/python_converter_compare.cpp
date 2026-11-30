@@ -960,13 +960,31 @@ exprt python_convertert::convert_compare(const jsont &expr)
       if(op == "In" || op == "NotIn")
       {
         std::optional<typet> elem_target;
-        if(
-          is_python_list_type(right.type()) ||
-          is_python_set_type(right.type()) ||
-          is_python_tuple_type(right.type()))
+        if(is_python_tuple_type(right.type()))
+        {
+          // A tuple's elements are its components: a common type when they
+          // all have one (`("x", "y")`), else no unwrap (each element is
+          // compared with the tagged needle).
+          const auto &comps = to_struct_type(right.type()).components();
+          bool same = !comps.empty();
+          for(const auto &c : comps)
+            same = same && c.type() == comps.front().type();
+          if(same)
+          {
+            const typet &et = comps.front().type();
+            if(
+              !is_python_string_type(et) && !is_python_value_type(et) &&
+              et.id() != ID_struct && et.id() != ID_struct_tag)
+              elem_target = et;
+          }
+        }
+        else if(
+          is_python_list_type(right.type()) || is_python_set_type(right.type()))
         {
           const auto &st = to_struct_type(right.type());
-          if(st.components().size() >= 2)
+          if(
+            st.components().size() >= 2 &&
+            st.components()[1].type().id() == ID_array)
           {
             const typet &et =
               to_array_type(st.components()[1].type()).element_type();

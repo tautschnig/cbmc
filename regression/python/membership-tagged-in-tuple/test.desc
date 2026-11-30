@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.2: `v in (t1, t2)` for a tagged v compares v with each element of the
+tuple. The converter aborted (invariant can_cast_type<array_typet>): it read
+the second component of a tuple as an element array, as for a list.

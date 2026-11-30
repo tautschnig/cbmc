@@ -3731,6 +3731,12 @@ Found while testing the fused generator loops (2026-11-30, all present at
 | UnboundLocalError is a property (`python-unbound-local`), not an exception: `except NameError` does not catch it | 4.2.2, 8.4: UnboundLocalError is a subclass of NameError and catchable | false alarm when a program catches it (rare) | NO PLAN YET: raise it as an exception of class UnboundLocalError, keeping the property only for uncaught ones |
 | A recursive generator (`for v in countdown(n - 1): yield v`) gives wrong elements under the eager model | 6.2.9 | wrong verdict (the fused lowering does not inline recursively) | PLANNED with the frame/resume lowering (row 5 above) |
 
+Found 2026-11-30 (evening):
+
+| Item | PLR | Current behaviour | Status / plan |
+|---|---|---|---|
+| `v in (a, b)` with a tagged `v` aborted the converter (invariant `can_cast_type<array_typet>`): the membership unwrap read a tuple's second component as an element array | 6.10.2 | crash (pre-existing at `43e67a737c5`), found on a 700-line analysis script | CLOSED (2026-11-30): a tuple's common component type is used, or none (CORE `membership-tagged-in-tuple`) |
+
 ### 16.2 Structural patterns
 
 Measured on `cbmc-on-esbmc-python` at `8fdad1af00b` (`src/python`).
