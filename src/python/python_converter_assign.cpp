@@ -1265,6 +1265,39 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
 // PLR §7.2: Assignment statements
 // "Assignment statements are used to (re)bind names to values and to
 // modify attributes or items of mutable objects."
+exprt python_convertert::list_store_index(
+  const exprt &idx,
+  const exprt &length,
+  code_blockt &block)
+{
+  // PLR §6.10.1: list subscript assignment to an out-of-range index raises
+  // IndexError. Python permits negative indices (counting from the end);
+  // adjust before the bounds check and store. Mirrors the read path in
+  // convert_subscript. Lift the i64 length into the index's Python-int
+  // domain (integer under --python-unbounded-ints); a mixed-type
+  // adjustment if_exprt aborts symex renaming.
+  const exprt length_d = python_lift_to_index_domain(length, idx.type());
+  exprt eff_idx = idx;
+  if(idx.is_constant())
+  {
+    mp_integer iv;
+    if(!to_integer(to_constant_expr(idx), iv) && iv < 0)
+      eff_idx = plus_exprt{length_d, idx};
+  }
+  else
+  {
+    eff_idx = if_exprt{
+      binary_relation_exprt{idx, ID_lt, safe_zero(idx.type())},
+      plus_exprt{length_d, idx},
+      idx};
+  }
+  exprt in_range = and_exprt{
+    binary_relation_exprt{eff_idx, ID_ge, safe_zero(eff_idx.type())},
+    binary_relation_exprt{eff_idx, ID_lt, length_d}};
+  block.add(raise_if(not_exprt{in_range}, "IndexError"));
+  return eff_idx;
+}
+
 codet python_convertert::convert_assign(const jsont &stmt)
 {
   // x = expr  OR  a = b = expr (multiple targets)
@@ -4016,7 +4049,8 @@ codet python_convertert::convert_assign(const jsont &stmt)
             const auto &data_type =
               to_array_type(list_st.components()[1].type());
             member_exprt data{list_val, "data", data_type};
-            index_exprt lhs{data, slice_probe};
+            member_exprt length{list_val, "length", signedbv_typet{64}};
+            index_exprt lhs{data, list_store_index(slice_probe, length, block)};
             // Inner is list[python_value]; the rhs must be a python_value.
             exprt typed_rhs = rhs;
             if(typed_rhs.type() != data_type.element_type())
@@ -4065,40 +4099,7 @@ codet python_convertert::convert_assign(const jsont &stmt)
         const auto &data_type = to_array_type(list_st.components()[1].type());
         member_exprt data{obj, "data", data_type};
         member_exprt length{obj, "length", signedbv_typet{64}};
-        // PLR §6.10.1: list subscript assignment to an
-        // out-of-range index raises IndexError. Python permits
-        // negative indices (counting from the end); adjust before
-        // the bounds check and store. Mirrors the read path in
-        // convert_subscript — without this the write path
-        // silently wrote into the size-64 backing array and
-        // missed the runtime error (a false negative).
-        // Lift the i64 length into the index's Python-int domain
-        // (integer under --python-unbounded-ints); a mixed-type
-        // adjustment if_exprt aborts symex renaming.
-        const exprt length_d = python_lift_to_index_domain(length, idx.type());
-        exprt eff_idx = idx;
-        if(idx.is_constant())
-        {
-          mp_integer iv;
-          if(!to_integer(to_constant_expr(idx), iv) && iv < 0)
-            eff_idx = plus_exprt{length_d, idx};
-        }
-        else
-        {
-          eff_idx = if_exprt{
-            binary_relation_exprt{idx, ID_lt, safe_zero(idx.type())},
-            plus_exprt{length_d, idx},
-            idx};
-        }
-        {
-          exprt in_range = and_exprt{
-            binary_relation_exprt{eff_idx, ID_ge, safe_zero(eff_idx.type())},
-            // length_d: the domain-lifted length (the raw i64 member
-            // would mix types under --python-unbounded-ints).
-            binary_relation_exprt{eff_idx, ID_lt, length_d}};
-          block.add(raise_if(not_exprt{in_range}, "IndexError"));
-        }
-        index_exprt lhs{data, eff_idx};
+        index_exprt lhs{data, list_store_index(idx, length, block)};
         exprt typed_rhs = rhs;
         // PLR §3.1: coerce a SCALAR RHS into the list's element
         // type. For a list[python_value] target (e.g. a bare-

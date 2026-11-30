@@ -2521,6 +2521,11 @@ private:
   /// is active: the first exception raised on a path wins (PLR §8.3). A
   /// skip when the exception variables do not exist.
   codet raise_if(const exprt &cond, const char *exc_type);
+  /// The index of a store `xs[idx] = v` into a list of length \p length:
+  /// a negative \p idx counts from the end; IndexError (into \p block)
+  /// when it is out of range (PLR 6.10.1).
+  exprt
+  list_store_index(const exprt &idx, const exprt &length, code_blockt &block);
   /// Whether a value of the built-in type \p kind ("str", "set", "float",
   /// "complex", "list", "tuple", "dict", or "bytes" for bytes and bytearray)
   /// has the attribute \p name (dir() of CPython 3.12).
