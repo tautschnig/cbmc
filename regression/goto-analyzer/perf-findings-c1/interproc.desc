@@ -17,7 +17,8 @@ activate-multi-line-match
 "unpairedReleases": 0,
 "escaping": 0,
 "wrapperFragments": 4,
-"regions": 10,
+"regions": 11,
+"lock": "env->mutex",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "interproc.c",\n.*"line": 242
 "lock": "encoding_mutex",\n(.*\n)*?.*"scope": "global-pointer",\n(.*\n)*?.*"via": "Tcl_MutexLock"
 --
 "escapes": true
@@ -27,4 +28,6 @@ a lock behind a global pointer, SQLite's static mutexes, nested locks, the
 error edge of pthread_mutex_lock, a wait on a condition variable (its loop is
 not counted as work), and a spin wrapper that calls random() while it
 acquires the lock (MySQL bug 38941), and a lock pointer that is assigned twice
-(Tcl's Tcl_MutexLock), whose key is the value assigned right before the lock.
+(Tcl's Tcl_MutexLock), whose key is the value assigned right before the lock,
+and lock and unlock macros that test the same condition (Berkeley DB's
+MUTEX_LOCK and MUTEX_UNLOCK): the region does not escape around the unlock.

@@ -213,3 +213,32 @@ void encoding_names(int fd)
   write(fd, "names", 5);
   Tcl_MutexUnlock(&encoding_mutex);
 }
+
+// lock and unlock macros that test the same condition (Berkeley DB's
+// MUTEX_LOCK and MUTEX_UNLOCK): the unlock is not skipped in the region
+struct environment
+{
+  pthread_mutex_t *mutex;
+};
+
+#define ENV_LOCK(env)                                                          \
+  do                                                                           \
+  {                                                                            \
+    if((env)->mutex != 0 && pthread_mutex_lock((env)->mutex) != 0)             \
+      return -1;                                                               \
+  } while(0)
+
+#define ENV_UNLOCK(env)                                                        \
+  do                                                                           \
+  {                                                                            \
+    if((env)->mutex != 0 && pthread_mutex_unlock((env)->mutex) != 0)           \
+      return -1;                                                               \
+  } while(0)
+
+int env_write(struct environment *env, int fd)
+{
+  ENV_LOCK(env);
+  write(fd, "env", 3);
+  ENV_UNLOCK(env);
+  return 0;
+}

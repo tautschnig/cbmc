@@ -82,6 +82,8 @@ struct perf_critical_section_optionst
   std::size_t wrapper_rounds = 4;
   /// Functions with more instructions are not lock wrappers.
   std::size_t max_wrapper_instructions = 200;
+  /// Functions with more instructions are not wrappers of a wrapper.
+  std::size_t max_indirect_wrapper_instructions = 40;
   /// The functions that a region may call are searched to this call depth
   /// and up to this number of functions.
   std::size_t max_call_depth = 6;

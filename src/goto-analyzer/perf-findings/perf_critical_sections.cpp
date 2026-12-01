@@ -202,13 +202,23 @@ const std::map<irep_idt, std::set<workt>> &work_table()
   return table;
 }
 
-/// \return the kinds of work of a call of the library function \p name with
-///   arguments \p arguments
+/// \return \p name without the suffix `$linkN` that goto-cc's linker adds
+///   to clashing definitions
+irep_idt without_link_suffix(const irep_idt &name)
+{
+  const std::string &s = id2string(name);
+  const std::size_t link = s.find("$link");
+  return link == std::string::npos ? name : irep_idt{s.substr(0, link)};
+}
+
+/// \return the kinds of work of a call of the library function \p callee
+///   with arguments \p arguments
 std::set<workt> library_work(
-  const irep_idt &name,
+  const irep_idt &callee,
   const exprt::operandst &arguments,
   const namespacet &ns)
 {
+  const irep_idt name = without_link_suffix(callee);
   std::set<workt> result;
   const auto &table = work_table();
   const auto entry = table.find(name);
@@ -239,7 +249,7 @@ std::set<workt> library_work(
 ///   unknown effect (pure functions of the library tables)
 bool is_known_cheap(const irep_idt &name)
 {
-  const auto effects = perf_library_effects(name);
+  const auto effects = perf_library_effects(without_link_suffix(name));
   return effects.has_value() && !effects->unknown;
 }
 
@@ -674,6 +684,8 @@ private:
     const irep_idt &id,
     const regiont &region,
     std::set<const regiont *> &visiting) const;
+  /// The results of region_depth.
+  mutable std::map<const regiont *, std::size_t> depths;
   factst region_facts(const irep_idt &id, const regiont &region);
 
   std::vector<recordt> records;
@@ -1249,6 +1261,31 @@ void censust::traverse(
     if(lhs.id() == ID_symbol)
       result_symbols[to_symbol_expr(lhs).identifier()] = lhs.type();
   }
+  // the conditions of the jumps over the acquisition that the straight-line
+  // code before it falls through: they are false in the region, if the
+  // objects they read do not change (macros as Berkeley DB's MUTEX_LOCK and
+  // MUTEX_UNLOCK test the same condition)
+  std::vector<exprt> false_conditions;
+  {
+    std::map<targett, std::size_t, goto_programt::target_less_than> position;
+    std::size_t index = 0;
+    for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+      position[t] = index++;
+    const std::size_t acquire_position = position.at(region.acquire);
+    for(targett t = region.acquire;
+        t != body.instructions.begin() && info.jump_targets.count(t) == 0;)
+    {
+      --t;
+      if(t->is_goto() && t->condition().is_true())
+        break;
+      if(
+        t->is_goto() && !t->is_backwards_goto() &&
+        position.at(t->get_target()) > acquire_position)
+      {
+        false_conditions.push_back(normalise(t->condition(), info, t));
+      }
+    }
+  }
   target_sett visited;
   std::vector<targett> work{std::next(region.acquire)};
   while(!work.empty())
@@ -1300,6 +1337,16 @@ void censust::traverse(
         result_symbols[to_symbol_expr(t->assign_lhs()).identifier()] =
           t->assign_lhs().type();
       }
+    }
+    if(
+      t->is_goto() && !false_conditions.empty() &&
+      std::find(
+        false_conditions.begin(),
+        false_conditions.end(),
+        normalise(t->condition(), info, t)) != false_conditions.end())
+    {
+      work.push_back(std::next(t));
+      continue;
     }
     if(t->is_goto() && !result_symbols.empty())
     {
@@ -1393,11 +1440,29 @@ censust::summarise(const irep_idt &id, const function_lockst &fl) const
   {
     return result;
   }
+  // (a function that returns with a lock held and also releases a lock
+  // that closes none of its regions may release the same lock under
+  // another name, as Berkeley DB's __lock_put through two pointers to one
+  // region: neither is a wrapper)
+  const bool unpaired = !fl.unpaired_releases.empty();
+  const bool escaping = std::any_of(
+    fl.regions.begin(),
+    fl.regions.end(),
+    [](const regiont &region) { return region.escapes; });
+  // (a lock taken through another wrapper makes a wrapper only of a small
+  // function: otherwise a function that misses one release would make all
+  // its callers wrappers)
+  const bool small = info.function->body.instructions.size() <=
+                     options.max_indirect_wrapper_instructions;
   for(const auto &region : fl.regions)
   {
     // a wrapper acquires the lock and never releases it
-    if(!region.escapes || !region.releases.empty())
+    if(
+      !region.escapes || !region.releases.empty() || unpaired ||
+      (!region.event.via.empty() && !small))
+    {
       continue;
+    }
     if(!region.event.key.is_nil() && !expressible(region.event.key, info))
       continue;
     summary_lockt lock{
@@ -1424,7 +1489,11 @@ censust::summarise(const irep_idt &id, const function_lockst &fl) const
   }
   for(const auto &release : fl.unpaired_releases)
   {
+    if(escaping)
+      break;
     const lock_eventt &event = release.second;
+    if(!event.via.empty() && !small)
+      continue;
     // only if the function has no region of that lock
     bool own = false;
     for(const auto &region : fl.regions)
@@ -1657,7 +1726,7 @@ bool censust::is_cold(const irep_idt &callee) const
       result.insert(name);
     return result;
   }();
-  if(cold.count(callee) != 0)
+  if(cold.count(without_link_suffix(callee)) != 0)
     return true;
   // (GObject's type functions register the type once)
   const std::string &name = id2string(callee);
@@ -1779,6 +1848,12 @@ std::size_t censust::region_depth(
   const regiont &region,
   std::set<const regiont *> &visiting) const
 {
+  // (memoised: may-extents of many locks in one function can contain each
+  // other's acquisitions, and the paths through them are exponential; a
+  // cycle counts once)
+  const auto known = depths.find(&region);
+  if(known != depths.end())
+    return known->second;
   if(!visiting.insert(&region).second)
     return 0;
   std::size_t inner = 0;
@@ -1788,6 +1863,7 @@ std::size_t censust::region_depth(
       inner = std::max(inner, region_depth(id, other, visiting));
   }
   visiting.erase(&region);
+  depths[&region] = 1 + inner;
   return 1 + inner;
 }
 
