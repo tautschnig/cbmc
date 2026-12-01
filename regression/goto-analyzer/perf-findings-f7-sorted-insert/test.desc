@@ -1,0 +1,13 @@
+CORE
+main.c
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^main.c:48: F7 \[assumed\] in attach: add_poll\(c, priority, .*\)$
+^  cost: each iteration costs O\(length of `c->poll_records`\) and grows it by 1: O\(n\^2\) for n iterations$
+--
+^main.c:[0-9]+: F7 .* in count_predecessors
+--
+A sorted insertion links the new node after the trailing pointer of its
+walk (glib's poll records before b9cf1c3): the list grows by one per call.
+Negative: the same walk without an insertion.

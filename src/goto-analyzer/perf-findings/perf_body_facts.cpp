@@ -904,6 +904,62 @@ static bool links_after(
   return false;
 }
 
+/// \return true if the function links a node after the node that a
+///   trailing pointer of \p walk stops at: a local that \p loop only
+///   assigns the cursor to (`last = q; q = q->next;`), and after the loop
+///   `last->next = node` with a variable `node`. This is an insertion into
+///   a sorted list: the walk stops at the insertion point, so in the worst
+///   case (all keys equal) it walks the whole list, and the list grows.
+static bool links_behind(
+  const function_contextt &context,
+  const natural_loopst::loopt &loop,
+  const list_walkt &walk)
+{
+  if(walk.holder)
+    return false;
+  const symbol_exprt &q = walk.cursor;
+  std::set<irep_idt> trailing;
+  for(const auto &entry : context.definitions)
+  {
+    bool in_loop = false;
+    bool all = true;
+    for(const auto &d : entry.second)
+    {
+      if(!loop.contains(d))
+        continue;
+      in_loop = true;
+      all &= d->is_assign() && skip_typecast(d->assign_rhs()) == q;
+    }
+    if(in_loop && all && entry.first != q.identifier())
+      trailing.insert(entry.first);
+  }
+  if(trailing.empty())
+    return false;
+  forall_goto_program_instructions(t, context.goto_function.body)
+  {
+    if(loop.contains(t) || !t->is_assign())
+      continue;
+    const exprt &lhs = t->assign_lhs();
+    if(
+      lhs.id() != ID_member ||
+      to_member_expr(lhs).struct_op().id() != ID_dereference ||
+      skip_typecast(t->assign_rhs()).id() != ID_symbol ||
+      !(perf_member_field(lhs, context.ns) == walk.link))
+    {
+      continue;
+    }
+    const exprt &node = skip_typecast(
+      to_dereference_expr(to_member_expr(lhs).struct_op()).pointer());
+    if(
+      node.id() == ID_symbol &&
+      trailing.count(to_symbol_expr(node).identifier()) != 0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// \return the parameters that \p loop scans as arrays: it reads through a
 ///   pointer that changes in the loop and points into exactly one
 ///   parameter's object
@@ -1404,6 +1460,10 @@ static bool list_walk_facts(
     facts.own_cost.paths.insert(*start);
     if(bucket.has_value() && bucket->array.root == perf_patht::roott::PARAMETER)
       facts.buckets.emplace(*start, *bucket);
+    // A sorted insertion grows the list it walks (a step for F7, not an
+    // append to the end for F4).
+    if(links_behind(context, loop, walk))
+      facts.grown_lists.insert(*start);
     if(links_after(context, loop, walk))
     {
       perf_accumulation_factt append;
