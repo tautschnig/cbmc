@@ -648,9 +648,10 @@ struct own_factst
   /// The maximum number of locks its own regions hold at once.
   std::size_t lock_depth = 0;
   std::size_t instructions = 0;
-  /// Locks of static storage that the function releases without having
-  /// acquired them (its caller's lock: work after such a release is not
-  /// under that lock, as in __wait_on_freeing_inode).
+  /// Locks over its parameters and globals that the function releases
+  /// before acquiring them on some path (its caller's lock: work after
+  /// such a release is not under that lock, as in __wait_on_freeing_inode
+  /// and wait_event_lock_irq).
   std::vector<exprt> releases_global;
 };
 
@@ -2995,8 +2996,7 @@ const own_factst &censust::own_facts(const irep_idt &id)
       {
         if(
           event.operation == lock_operationt::RELEASE && !event.key.is_nil() &&
-          info != infos.end() &&
-          scope_of(event.key, info->second) == scopet::GLOBAL &&
+          info != infos.end() && expressible(event.key, info->second) &&
           std::find(keys.begin(), keys.end(), event.key) == keys.end())
         {
           keys.push_back(event.key);
@@ -3081,8 +3081,34 @@ factst censust::region_facts(const irep_idt &id, const regiont &region)
       facts.site = t->source_location();
     if(own.callees.size() != callees_before)
     {
-      first_level.emplace_back(
-        own.callees.back(), location_text(t->source_location()));
+      // (a callee that drops this region's lock, with the arguments of
+      // this call for its parameters, does its work without it)
+      const irep_idt callee = own.callees.back();
+      const auto callee_info = infos.find(callee);
+      bool drops = false;
+      if(callee_info != infos.end() && !region.event.key.is_nil())
+      {
+        std::map<irep_idt, exprt> map;
+        const auto &parameters =
+          callee_info->second.function->parameter_identifiers;
+        const auto &arguments = t->call_arguments();
+        for(std::size_t i = 0; i < parameters.size() && i < arguments.size();
+            ++i)
+        {
+          map[parameters[i]] = normalise(arguments[i], infos.at(id), t);
+        }
+        for(exprt key : own_facts(callee).releases_global)
+        {
+          substitute(key, map);
+          drops |= fold_address_of(key, ns) == region.event.key;
+        }
+      }
+      if(drops)
+        own.callees.pop_back();
+      else
+      {
+        first_level.emplace_back(callee, location_text(t->source_location()));
+      }
     }
   }
   // (a release wrapper runs with the lock held until it releases it, as

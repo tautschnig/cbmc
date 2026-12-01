@@ -14,12 +14,13 @@ activate-multi-line-match
 "frequency": "init",\n.*"function": ".init\$\$start_kernel",
 "function": "find_entry",\n(.*\n)*?.*"work": \{\},
 "function": "take_entry",\n(.*\n)*?.*"work": \{\},
+"function": "queue_take",\n(.*\n)*?.*"work": \{\},
 "function": "guarded_size",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "kernel.c",\n.*"line": 170
 "atomicSleep": 2,
-"escaping": 1,
+"escaping": 2,
 "findings": 5,
 "releasedByCompletion": 1,
-"unpairedReleases": 1,
+"unpairedReleases": 2,
 "wrappers": 3$
 --
 "escapes": true,\n.*"frequency": "unknown",\n.*"function": "find_entry"
@@ -39,4 +40,5 @@ released when it goes out of scope: the front end does not call the
 destructor that __attribute__((cleanup)) names. A callee that drops the
 caller's global lock while it sleeps (__wait_on_freeing_inode) does not
 make the caller's region sleep; its own region escapes. Nor does one that
-unlocks, sleeps and locks again in a loop (wait_event_lock_irq).
+unlocks, sleeps and locks again in a loop (wait_event_lock_irq), or one
+that drops the lock of an object that the caller passes to it.

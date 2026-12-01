@@ -211,3 +211,21 @@ int take_entry(void)
   spin_unlock(&table_lock);
   return n;
 }
+
+// the same with a lock in an object passed to the callee
+static void wait_on_queue(struct queue *queue)
+{
+  spin_unlock(&queue->lock);
+  schedule();
+  spin_lock(&queue->lock);
+}
+
+int queue_take(struct queue *q)
+{
+  spin_lock(&q->lock);
+  if(q->n == 0)
+    wait_on_queue(q);
+  int n = --q->n;
+  spin_unlock(&q->lock);
+  return n;
+}
