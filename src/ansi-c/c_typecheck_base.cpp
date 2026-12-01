@@ -16,6 +16,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/cprover_prefix.h>
 #include <util/expr_util.h>
 #include <util/mathematical_expr.h>
+#include <util/rename_symbol.h>
 #include <util/std_types.h>
 #include <util/symbol_table_base.h>
 
@@ -724,6 +725,91 @@ void c_typecheck_baset::apply_asm_label(
   }
 }
 
+bool c_typecheck_baset::typecheck_late_asm_label(
+  const irep_idt &asm_label,
+  const symbolt &symbol)
+{
+  // apply_asm_label only renames functions and objects of static lifetime
+  if(
+    symbol.is_type || asm_label == symbol.name ||
+    (symbol.type.id() != ID_code && !symbol.is_static_lifetime) ||
+    asm_label_map.find(symbol.name) != asm_label_map.end())
+  {
+    return true;
+  }
+
+  const auto old_it = symbol_table.symbols.find(symbol.name);
+  if(old_it == symbol_table.symbols.end() || old_it->second.is_type)
+    return true;
+
+  // A symbol of this name may also result from an asm label of a different
+  // function or object, as in extern int y __asm__("x");
+  for(const auto &entry : asm_label_map)
+  {
+    if(entry.second == symbol.name)
+      return true;
+  }
+
+  const symbolt &old_symbol = old_it->second;
+
+  if(old_symbol.value.is_not_nil())
+  {
+    // GCC ignores the label with "'asm' declaration ignored due to conflict
+    // with previous rename", Clang with "attribute declaration must precede
+    // definition".
+    warning().source_location = symbol.location;
+    warning() << "asm label " << quote_begin << asm_label << quote_end
+              << " ignored: " << quote_begin << symbol.name << quote_end
+              << " has already been defined" << eom;
+    return false;
+  }
+
+  // GCC applies the label to the earlier declarations and uses as well:
+  // continue with the earlier declaration under the new name, so that the
+  // new declaration is merged with it, and rename the uses once all
+  // declarations have been type checked.
+  if(!symbol_table.has_symbol(asm_label))
+  {
+    symbolt renamed = old_symbol;
+    renamed.name = asm_label;
+    renamed.base_name = asm_label;
+    renamed.pretty_name = asm_label;
+    symbol_table.insert(std::move(renamed));
+  }
+  late_asm_labels.emplace(symbol.name, asm_label);
+
+  return true;
+}
+
+void c_typecheck_baset::rename_late_asm_labels()
+{
+  if(late_asm_labels.empty())
+    return;
+
+  rename_symbolt rename;
+  for(const auto &entry : late_asm_labels)
+    rename.insert_expr(entry.first, entry.second);
+
+  for(auto it = symbol_table.begin(); it != symbol_table.end(); ++it)
+  {
+    exprt value = it->second.value;
+    typet type = it->second.type;
+    const bool value_unchanged = rename(value);
+    const bool type_unchanged = rename(type);
+    if(!value_unchanged || !type_unchanged)
+    {
+      symbolt &symbol = it.get_writeable_symbol();
+      symbol.value = std::move(value);
+      symbol.type = std::move(type);
+    }
+  }
+
+  for(const auto &entry : late_asm_labels)
+    symbol_table.remove(entry.first);
+
+  late_asm_labels.clear();
+}
+
 void c_typecheck_baset::check_history_expr_return_value(
   const exprt &expr,
   std::string &clause_type)
@@ -849,7 +935,15 @@ void c_typecheck_baset::typecheck_declaration(
       }
 
       if(full_spec.section.empty())
+      {
+        if(
+          !full_spec.asm_label.empty() &&
+          !typecheck_late_asm_label(full_spec.asm_label, symbol))
+        {
+          full_spec.asm_label.clear();
+        }
         apply_asm_label(full_spec.asm_label, symbol);
+      }
       else
       {
         // section name is not empty, do a bit of parsing

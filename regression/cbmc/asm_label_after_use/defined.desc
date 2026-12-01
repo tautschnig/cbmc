@@ -1,0 +1,20 @@
+CORE gcc-only
+defined.c
+
+^file defined\.c line \d+: asm label 'w' ignored: 'z' has already been defined$
+^file defined\.c line \d+: asm label 'g' ignored: 'f' has already been defined$
+^\[main\.assertion\.1\] line \d+ use of z before the label: SUCCESS$
+^\[main\.assertion\.2\] line \d+ use of z after the label: SUCCESS$
+^\[main\.assertion\.3\] line \d+ call of f after the label: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+no body for callee
+--
+Clang (warning "attribute declaration must precede definition") ignores an
+asm label on a declaration that follows the definition, and so does GCC 15/16
+(warning "'asm' declaration ignored due to conflict with previous rename"),
+except after some other asm labels (such as a label on a later definition of a
+declared object), when it renames the definition instead. CBMC renamed the uses
+after the label, which then referred to an undefined symbol.

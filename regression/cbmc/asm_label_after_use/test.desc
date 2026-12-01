@@ -1,0 +1,16 @@
+CORE gcc-only
+main.c
+
+^\[main\.assertion\.1\] line \d+ use of x before the label: SUCCESS$
+^\[main\.assertion\.2\] line \d+ address of x before the label: SUCCESS$
+^\[main\.assertion\.3\] line \d+ call of f before the label: SUCCESS$
+^\[main\.assertion\.4\] line \d+ use of s before the label: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+no body for callee
+--
+Uses before a declaration with an asm label kept the original name and thus
+referred to a different, undefined symbol: x and s were nondeterministic, f had
+no body. GCC 15 applies the label to all uses (Clang rejects such a label).
