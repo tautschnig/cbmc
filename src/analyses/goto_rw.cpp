@@ -198,9 +198,13 @@ void rw_range_sett::get_objects_shift(
                            : range_spect::unknown();
 
   const auto dist = numeric_cast<bitst>(simp_distance);
+  // The distance may be too large to be represented as a range_spect.
+  const range_spect dist_r = dist.has_value()
+                               ? range_spect::to_range_spect(*dist)
+                               : range_spect::unknown();
   if(
     range_start.is_unknown() || size.is_unknown() || src_size.is_unknown() ||
-    !dist.has_value())
+    dist_r.is_unknown())
   {
     get_objects_rec(
       mode, shift.op(), range_spect::unknown(), range_spect::unknown());
@@ -209,8 +213,6 @@ void rw_range_sett::get_objects_shift(
   }
   else
   {
-    const range_spect dist_r = range_spect::to_range_spect(*dist);
-
     // not sure whether to worry about
     // config.ansi_c.endianness==configt::ansi_ct::IS_LITTLE_ENDIAN
     // right here maybe?
@@ -220,10 +222,13 @@ void rw_range_sett::get_objects_shift(
       range_spect sh_range_start=range_start;
       sh_range_start+=dist_r;
 
-      range_spect sh_size=std::min(size, src_size-sh_range_start);
-
-      if(sh_range_start >= range_spect{0} && sh_range_start < src_size)
+      if(
+        !sh_range_start.is_unknown() && sh_range_start >= range_spect{0} &&
+        sh_range_start < src_size)
+      {
+        range_spect sh_size = std::min(size, src_size - sh_range_start);
         get_objects_rec(mode, shift.op(), sh_range_start, sh_size);
+      }
     }
     if(src_size >= dist_r)
     {
@@ -459,7 +464,9 @@ void rw_range_sett::get_objects_typecast(
       return;
 
     new_size-=range_start;
-    new_size=std::min(size, new_size);
+    // An unknown size extends to the end of the operand.
+    if(!size.is_unknown())
+      new_size = std::min(size, new_size);
   }
 
   get_objects_rec(mode, op, range_start, new_size);
@@ -696,12 +703,18 @@ void rw_range_set_value_sett::get_objects_dereference(
   {
     new_size = range_spect::to_range_spect(*type_bits);
 
-    if(range_start.is_unknown() || new_size <= range_start)
+    if(
+      range_start.is_unknown() || new_size.is_unknown() ||
+      new_size <= range_start)
+    {
       new_size = range_spect::unknown();
+    }
     else
     {
       new_size -= range_start;
-      new_size = std::min(size, new_size);
+      // An unknown size extends to the end of the object.
+      if(!size.is_unknown())
+        new_size = std::min(size, new_size);
     }
   }
 

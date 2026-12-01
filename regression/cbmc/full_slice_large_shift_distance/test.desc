@@ -1,0 +1,13 @@
+CORE
+main.c
+--full-slice --no-standard-checks
+^\[main\.assertion\.1\] line \d+ assertion x != 2: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+A constant shift distance that does not fit into range_spect made the
+read/write-set computation (goto_rw) used by the full slicer compare an unknown
+range, which failed a precondition of range_spect::operator<.

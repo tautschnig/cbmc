@@ -1,0 +1,15 @@
+CORE broken-cprover-smt-backend no-new-smt
+main.c
+--function f --full-slice
+^\[f\.assertion\.1\] line \d+ assertion \*c != 42: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+The entry point that --function generates writes a nondet value to the object
+that the void * parameter points to, through a dereference of type void. The
+read/write-set computation (goto_rw) used by the full slicer compared the
+unknown size of that access with the size of the object, which failed a
+precondition of range_spect::operator<.
