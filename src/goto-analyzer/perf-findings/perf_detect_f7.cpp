@@ -244,6 +244,34 @@ member_type(const namespacet &ns, const perf_fieldt &field)
   return {};
 }
 
+/// \return the members that may hold the head of a list at a run-time
+///   offset in a struct member (`*p->headers_in` for nginx's
+///   `(ngx_table_elt_t **)((char *)&r->headers_in + offset)`): the pointer
+///   members of the struct, if \p path is such a head; else none
+static std::optional<std::set<perf_fieldt>>
+offset_head_members(const namespacet &ns, const perf_patht &path)
+{
+  if(
+    path.steps.size() < 2 || !path.steps.back().field.tag.empty() ||
+    !path.steps.back().dereference)
+  {
+    return {};
+  }
+  const perf_fieldt &member = path.steps[path.steps.size() - 2].field;
+  const auto type = member_type(ns, member);
+  if(!type.has_value() || type->id() != ID_struct_tag)
+    return {};
+  const irep_idt &tag = to_struct_tag_type(*type).get_identifier();
+  std::set<perf_fieldt> result;
+  for(const auto &component :
+      ns.follow_tag(to_struct_tag_type(*type)).components())
+  {
+    if(component.type().id() == ID_pointer)
+      result.insert(perf_fieldt{tag, component.get_name()});
+  }
+  return result;
+}
+
 /// \return true if \p type is an integer type
 static bool integer_type(const typet &type)
 {
@@ -272,6 +300,16 @@ std::optional<bool> perf_detectort::f7_list(const perf_patht &path) const
       return {};
     // The member's own step may dereference before selecting it.
     auto type = member_type(context.ns, path.steps[i - 1].field);
+    // A head at a run-time offset in a struct member (nginx's
+    // `(ngx_table_elt_t **)((char *)&r->headers_in + offset)`): the path
+    // dereferences the struct itself; the head is one of its pointer
+    // members.
+    if(
+      type.has_value() && dereferences == 1 &&
+      (type->id() == ID_struct_tag || type->id() == ID_union_tag))
+    {
+      return true;
+    }
     for(; type.has_value() && dereferences > 0; --dereferences)
     {
       if(type->id() == ID_array)
@@ -554,7 +592,17 @@ void perf_detectort::f7_report(
   // The size itself: calls that reset or decrease it were checked above
   // (path-based, f7_limited); field-based writes by calls would include the
   // growth. Direct writes in the loop are checked here.
-  const std::set<perf_fieldt> fields = walk.path.loaded_fields();
+  std::set<perf_fieldt> fields = walk.path.loaded_fields();
+  // A head at a run-time offset in a struct member is one of its pointer
+  // members: writes of its other members do not change the list.
+  if(list)
+  {
+    if(const auto heads = offset_head_members(context.ns, walk.path))
+    {
+      fields.erase(walk.path.steps[walk.path.steps.size() - 2].field);
+      fields.insert(heads->begin(), heads->end());
+    }
+  }
   if(const auto size = walk.path.last_field())
   {
     for(const auto &t : loop.memory_writes)

@@ -1,0 +1,18 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:85: F7 \[assumed\] in process_headers: hh->handler\(r, h, hh->offset\)$
+^  note: `header_line` takes time linear in the length of the list `r->headers_in` and grows it by 1 per call \(from its summary\)$
+^main.c:100: dropped F7 candidate in process_headers_reset: hh->handler\(r, h, hh->offset\)$
+^  reason: the collection may differ between iterations: `r->headers_in.other` \(line 98\) writes `headers.other`$
+--
+^main.c:[0-9]+: F7 .*in process_headers_reset:
+--
+List heads at a run-time offset in a struct member, as nginx's request
+headers (`(ngx_table_elt_t **)((char *)&r->headers_in + offset)`): the head
+is one of the struct's pointer members, so the loop's write of the integer
+member `count` does not change the list (process_headers), but a write of a
+pointer member may (process_headers_reset). The handler's candidates are the
+functions in the table's `handler` members.
