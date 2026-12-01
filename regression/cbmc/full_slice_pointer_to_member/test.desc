@@ -1,0 +1,14 @@
+CORE
+main.c
+--full-slice
+^\[main\.assertion\.1\] line 16 assertion s\.a\[2\] == 5: SUCCESS$
+^\[main\.assertion\.2\] line 20 assertion arr\[2\]\.a\[1\] == 6: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The offset of a value-set entry is relative to its object (s.a[0]), which
+value_set_dereferencet::build_reference_to used as offset within the root
+object (s). The full slicer thus took the store through p to write s.a[1] and
+removed it.
