@@ -423,6 +423,9 @@ protected:
   ///   \p growth) grow; growths only from calls that repeat (they continue
   ///   iterating and are not on a one-time path)
   std::vector<f7_sitet> f7_sites(const loop_contextt &loop, bool growth) const;
+  /// \return true if \p path (in a summary) can be an F7 collection: a list
+  ///   whose head is loaded from memory, or an integer member (a size)
+  bool f7_collection(const perf_patht &path) const;
   /// \return true if an inner loop of \p loop contains both \p a and \p b
   bool in_inner_loop(
     const loop_contextt &loop,

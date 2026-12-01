@@ -20,6 +20,7 @@ Author: Michael Tautschnig
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
+#include <util/symbol.h>
 
 #include "perf_body_facts.h"
 #include "perf_detector.h"
@@ -54,10 +55,6 @@ static bool is_list(const perf_patht &path)
   return !path.steps.empty() && path.steps.back().dereference &&
          path.steps.back().field.tag.empty();
 }
-
-/// The largest number of candidates of a call through a function pointer
-/// whose steps F7 considers.
-static const std::size_t f7_max_candidates = 64;
 
 /// \return true if \p increment, as source text, is a positive integer
 ///   constant (possibly with a suffix such as `1u` or `1ul`)
@@ -192,6 +189,34 @@ std::optional<std::string> perf_detectort::f7_limited(
   return {};
 }
 
+bool perf_detectort::f7_collection(const perf_patht &path) const
+{
+  // A list: the head is a pointer loaded from memory (not the node a
+  // parameter points to, such as the node a tree insertion climbs from).
+  if(is_list(path))
+    return path.steps.size() >= 2;
+  // A size: an integer member.
+  const auto field = path.last_field();
+  if(!field.has_value() || field->member.empty())
+    return false;
+  const symbolt *tag = nullptr;
+  if(context.ns.lookup(field->tag, tag))
+    return false;
+  const typet &type = tag->type;
+  if(type.id() != ID_struct && type.id() != ID_union)
+    return false;
+  const auto &components = to_struct_union_type(type).components();
+  for(const auto &component : components)
+  {
+    if(component.get_name() == field->member)
+    {
+      const irep_idt &id = component.type().id();
+      return id == ID_signedbv || id == ID_unsignedbv || id == ID_c_bit_field;
+    }
+  }
+  return false;
+}
+
 std::vector<perf_detectort::f7_sitet>
 perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
 {
@@ -204,10 +229,7 @@ perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
       (!continues_iterating(loop, t) || once.count(t->location_number) != 0))
       continue;
     const irep_idt name = perf_callee_name(t->call_function());
-    // Calls through function pointers with many candidates are resolved
-    // for F7, which uses only the steps of single candidates.
-    const std::vector<irep_idt> targets =
-      context.call_targets(t, f7_max_candidates);
+    const std::vector<irep_idt> targets = context.call_targets(t);
     const bool through_pointer = targets.size() != 1 ||
                                  targets.front() != name ||
                                  t->call_function().id() != ID_symbol;
@@ -221,7 +243,7 @@ perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
         continue;
       auto add = [&](const perf_patht &path, const std::string &increment)
       {
-        if(path.parameter >= arguments.size())
+        if(path.parameter >= arguments.size() || !f7_collection(path))
           return;
         f7_sitet site;
         site.call = t;
