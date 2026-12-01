@@ -1,0 +1,12 @@
+CORE
+main.c
+--dependence-graph-vs --show
+^EXIT=0$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+The dependence graph also transforms abstract states that are bottom, such as
+the one inside the second if. The assumption len < 5 then evaluated len to a
+bottom object, and assume_less_than built an interval from its empty value,
+which failed the is_well_formed() precondition of constant_interval_exprt.
