@@ -70,7 +70,9 @@ protected:
     std::size_t operator()(const packedt &p) const;
   };
 
-  numberingt<packedt, vector_hasht> numbering;
+  /// The number of each content, 0, 1, 2, ... in the order of their first
+  /// appearance. (A numberingt would store each content a second time.)
+  std::unordered_map<packedt, std::size_t, vector_hasht> numbering;
 
   void pack(const irept &irep, packedt &);
 
