@@ -460,6 +460,27 @@ perf_effectst function_contextt::lhs_effect(
   }
   else if(root.id() == ID_dereference)
   {
+    // A member (or an element of an array member) written through a
+    // pointer, whose address is taken elsewhere: still only that member is
+    // written, not the whole object the pointer points to (field-based, as
+    // in typed_member; pointers to scalars that alias the member are
+    // written through as untyped writes, which are recorded where they
+    // occur).
+    const exprt *e = &lhs;
+    while(e->id() == ID_index &&
+          to_index_expr(*e).array().type().id() == ID_array)
+    {
+      e = &to_index_expr(*e).array();
+    }
+    if(e->id() == ID_member)
+    {
+      if(const auto field = perf_member_field(*e, ns))
+      {
+        result.written_fields = perf_whole_object_fields(lhs.type(), ns);
+        result.written_fields.insert(*field);
+        return result;
+      }
+    }
     result = write_effect(t, to_dereference_expr(root).pointer());
     // Only what lhs denotes is written, not all of the object the pointer
     // points to.

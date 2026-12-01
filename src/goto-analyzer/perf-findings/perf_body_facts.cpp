@@ -1708,6 +1708,93 @@ find_own_loops(const function_contextt &context, perf_body_factst &facts)
   dest.comparison = comparison_scan && !single_scan;
 }
 
+/// \return true if call \p t returns fresh memory: a library allocator
+///   (malloc, calloc, strdup, ..., not realloc), or a function whose
+///   summary says it only returns fresh memory or NULL
+static bool
+fresh_call(const function_contextt &context, goto_programt::const_targett t)
+{
+  const irep_idt callee = perf_callee_name(t->call_function());
+  if(callee.empty())
+    return false;
+  if(const auto effects = perf_library_effects(callee))
+  {
+    return effects->allocates && !effects->unknown &&
+           effects->written_arguments.empty() &&
+           !effects->written_arguments_from.has_value();
+  }
+  const function_summaryt *summary = context.body_summary(callee);
+  return summary != nullptr && summary->returns_fresh;
+}
+
+/// \return true if \p pointer is a local variable of the function that
+///   only holds memory allocated in the function (fresh_call), NULL, or an
+///   offset into such memory (`m = (char *)block + k`): an object that did
+///   not exist when the function was called
+static bool fresh_pointer(
+  const function_contextt &context,
+  const exprt &pointer,
+  std::set<irep_idt> &visiting)
+{
+  exprt p = skip_typecast(pointer);
+  while((p.id() == ID_plus || p.id() == ID_minus) && p.operands().size() == 2 &&
+        p.type().id() == ID_pointer)
+  {
+    p = skip_typecast(
+      to_binary_expr(p).op0().type().id() == ID_pointer
+        ? to_binary_expr(p).op0()
+        : to_binary_expr(p).op1());
+  }
+  if(p.id() != ID_symbol)
+    return false;
+  const irep_idt &identifier = to_symbol_expr(p).identifier();
+  if(
+    context.is_global(identifier) || context.is_dirty(identifier) ||
+    context.parameter_index.count(identifier) != 0)
+  {
+    return false;
+  }
+  const auto definitions = context.definitions.find(identifier);
+  if(definitions == context.definitions.end() || definitions->second.empty())
+    return false;
+  if(!visiting.insert(identifier).second)
+    return true;
+  bool any = false;
+  for(const auto &d : definitions->second)
+  {
+    if(d->is_function_call())
+    {
+      if(!fresh_call(context, d))
+        return false;
+      any = true;
+      continue;
+    }
+    if(!d->is_assign())
+      return false;
+    const exprt &rhs = skip_typecast(d->assign_rhs());
+    if(rhs.is_constant() && to_constant_expr(rhs).is_null_pointer())
+      continue;
+    if(rhs.is_zero())
+      continue;
+    if(!fresh_pointer(context, rhs, visiting))
+      return false;
+    any = true;
+  }
+  return any;
+}
+
+/// \return true if \p lhs is (part of) an object that a fresh pointer of
+///   the function points to: writing it cannot modify memory that existed
+///   before the call
+static bool fresh_write(const function_contextt &context, const exprt &lhs)
+{
+  const exprt &root = perf_lhs_root(lhs);
+  if(root.id() != ID_dereference)
+    return false;
+  std::set<irep_idt> visiting;
+  return fresh_pointer(context, to_dereference_expr(root).pointer(), visiting);
+}
+
 /// Record the effects of instruction \p t that are not calls.
 static void own_effects(
   const function_contextt &context,
@@ -1716,6 +1803,10 @@ static void own_effects(
 {
   if(t->is_assign())
   {
+    // Initialising an object the function allocated writes no memory of
+    // the caller (and stores no new pointer in an existing object).
+    if(fresh_write(context, t->assign_lhs()))
+      return;
     facts.own_effects.join(context.lhs_effect(t, t->assign_lhs()));
     // A pointer member set to something other than NULL.
     const exprt &rhs = skip_typecast(t->assign_rhs());
@@ -1766,7 +1857,13 @@ make_call_site(const function_contextt &context, goto_programt::const_targett t)
   {
     if(argument.type().id() == ID_pointer)
     {
-      call.argument_writes.push_back(context.write_effect(t, argument));
+      std::set<irep_idt> visiting;
+      // Writes into memory the function allocated (`memset(p, 0, n)` after
+      // `p = malloc(n)`) are not writes to the caller's memory.
+      if(fresh_pointer(context, argument, visiting))
+        call.argument_writes.emplace_back();
+      else
+        call.argument_writes.push_back(context.write_effect(t, argument));
       if(!typed_writes)
         call.argument_writes.back().written_fields.clear();
       const pointer_targetst target = context.targets(t, argument);
@@ -2003,6 +2100,39 @@ static void library_call_cost(
   }
 }
 
+/// \return true if \p load (the value a variable \p id is assigned) reads
+///   the free pointer of a bump allocator, which the function advances past
+///   the block it returns: `m = p->d.last; ...; p->d.last = m + size;`
+///   (nginx's pools): the block is no longer reachable from the allocator,
+///   so it is fresh
+static bool bump_allocation(
+  const function_contextt &context,
+  const exprt &load,
+  const irep_idt &id)
+{
+  if(
+    (load.id() != ID_member && load.id() != ID_dereference) ||
+    load.type().id() != ID_pointer)
+  {
+    return false;
+  }
+  forall_goto_program_instructions(t, context.goto_function.body)
+  {
+    if(!t->is_assign() || t->assign_lhs() != load)
+      continue;
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(rhs.id() != ID_plus || rhs.operands().size() != 2)
+      continue;
+    for(const auto &op : rhs.operands())
+    {
+      const exprt &o = skip_typecast(op);
+      if(o.id() == ID_symbol && to_symbol_expr(o).identifier() == id)
+        return true;
+    }
+  }
+  return false;
+}
+
 /// Collect where returned pointers come from.
 static void
 find_return_sources(const function_contextt &context, perf_body_factst &facts)
@@ -2012,7 +2142,16 @@ find_return_sources(const function_contextt &context, perf_body_factst &facts)
   std::function<void(const exprt &, std::size_t)> sources =
     [&](const exprt &value_full, std::size_t depth)
   {
-    const exprt &value = skip_typecast(value_full);
+    exprt value = skip_typecast(value_full);
+    // An offset into an object comes from where the object comes from.
+    while((value.id() == ID_plus || value.id() == ID_minus) &&
+          value.operands().size() == 2 && value.type().id() == ID_pointer)
+    {
+      value = skip_typecast(
+        to_binary_expr(value).op0().type().id() == ID_pointer
+          ? to_binary_expr(value).op0()
+          : to_binary_expr(value).op1());
+    }
     sourcet source;
     if(value.is_constant())
     {
@@ -2044,6 +2183,22 @@ find_return_sources(const function_contextt &context, perf_body_factst &facts)
     {
       if(t->is_assign())
       {
+        const exprt &rhs = skip_typecast(t->assign_rhs());
+        const auto symbols = find_symbol_identifiers(rhs);
+        // `m = align(m)`: the same object.
+        if(
+          rhs.id() != ID_symbol && symbols.size() == 1 &&
+          *symbols.begin() == id)
+        {
+          continue;
+        }
+        if(bump_allocation(context, rhs, id))
+        {
+          sourcet fresh;
+          fresh.kind = sourcet::kindt::FRESH;
+          facts.return_sources.push_back(fresh);
+          continue;
+        }
         sources(t->assign_rhs(), depth + 1);
         continue;
       }

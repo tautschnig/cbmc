@@ -1,0 +1,19 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:60: F4 \[proven\] in process: add_item\(r, .*\)$
+^main.c:99: F4 \[proven\] in process_counted: add_item\(r, .*\)$
+^main.c:77: dropped F7 candidate in process_reset: add_item\(r, .*\)$
+--
+^main.c:[0-9]+: F[0-9] .*in process_reset:
+--
+Writes of a call in the loop into memory it allocated are not writes of the
+caller's memory: subrequest initialises a request from a bump allocator
+(nginx's ngx_palloc_small, recognised as returning fresh memory), including
+its list head, so the list that the loop appends to is the same in every
+iteration (proven). Negative: reset_parent clears the list head of an existing
+request. A member written through a pointer is that member alone, also when
+its address is taken elsewhere (count_two); before, such a write made the
+call's effects unknown.

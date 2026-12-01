@@ -823,21 +823,31 @@ void summarisert::returns(
   std::optional<std::size_t> result;
   bool valid = true;
   bool fresh = !facts.return_sources.empty();
+  auto allocator = [&](const irep_idt &callee)
+  {
+    const auto effects = perf_library_effects(callee);
+    const auto *s = find_summary(callee);
+    return (effects.has_value() && effects->allocates && !effects->unknown &&
+            effects->written_arguments.empty()) ||
+           (s != nullptr && s->returns_fresh);
+  };
   for(const auto &source : facts.return_sources)
   {
     if(source.kind == sourcet::kindt::FRESH)
       continue;
     if(source.kind == sourcet::kindt::CALL_FRESH)
     {
-      const auto effects = perf_library_effects(source.callee);
-      const auto *s = find_summary(source.callee);
-      const bool allocator =
-        (effects.has_value() && effects->allocates && !effects->unknown &&
-         effects->written_arguments.empty()) ||
-        (s != nullptr && s->returns_fresh);
-      fresh &= allocator;
-      if(!allocator)
+      const bool fresh_call = allocator(source.callee);
+      fresh &= fresh_call;
+      if(!fresh_call)
         valid = false;
+      continue;
+    }
+    // A call that is passed a parameter (a pool, a size) but returns fresh
+    // memory.
+    if(source.kind == sourcet::kindt::CALL && allocator(source.callee))
+    {
+      valid = false;
       continue;
     }
     fresh = false;
