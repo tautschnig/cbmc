@@ -1,0 +1,16 @@
+CORE
+main.c
+--full-slice
+^\[main\.assertion\.1\] line 9 assertion a\[4\] == 5: SUCCESS$
+^\[main\.assertion\.2\] line 13 assertion a\[3\] == 6: SUCCESS$
+^\[main\.assertion\.3\] line 18 assertion a\[2\] == 7: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The flow-insensitive value sets, which the full slicer uses to resolve
+dereferences, stored the number of elements of pointer arithmetic and of
+address-of-index expressions as offset, which is in bytes. The slicer thus
+took the store through p to write a[1] and the one through q to write bytes 3
+to 6 of a, and removed them.
