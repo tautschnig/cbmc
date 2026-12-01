@@ -351,6 +351,25 @@ goto_symex_statet::rename(exprt expr, const namespacet &ns)
       rename<level>(index.array().type(), irep_idt(), ns);
     }
     else if(
+      level == L2 && record_access_indices && expr.id() == ID_index &&
+      (is_ssa_expr(to_index_expr(expr).array()) ||
+       to_index_expr(expr).array().id() == ID_symbol) &&
+      to_index_expr(expr).array().type().id() == ID_array)
+    {
+      // an element of an array that field sensitivity does not divide: the
+      // shared read of the array records the index (see
+      // pending_access_index), which is therefore renamed first
+      index_exprt &index = to_index_expr(expr);
+      index.index() = rename<level>(std::move(index.index()), ns).get();
+      const exprt &array = index.array();
+      const irep_idt object = is_ssa_expr(array)
+                                ? to_ssa_expr(array).get_object_name()
+                                : to_symbol_expr(array).get_identifier();
+      pending_access_index = std::make_pair(object, index.index());
+      index.array() = rename<level>(std::move(index.array()), ns).get();
+      pending_access_index.reset();
+    }
+    else if(
       level == L2 &&
       (expr.id() == ID_byte_extract_little_endian ||
        expr.id() == ID_byte_extract_big_endian) &&
@@ -611,6 +630,7 @@ bool goto_symex_statet::l2_thread_read_encoding(
   if(atomic_section_id!=0)
   {
     note_atomic_access(read_access_in_atomic_section, ssa_l1);
+    note_atomic_index(read_index_in_atomic_section, ssa_l1);
     if(plain_access)
       plain_in_atomic_section.insert(ssa_l1);
 
@@ -727,7 +747,8 @@ bool goto_symex_statet::l2_thread_read_encoding(
     atomic_section_id,
     source,
     access_condition(),
-    plain_access);
+    plain_access,
+    access_index(obj_identifier));
 
   return true;
 }
@@ -772,6 +793,7 @@ bool goto_symex_statet::l2_thread_write_encoding(
   {
     written_in_atomic_section[remove_level_2(expr)].push_back(guard);
     note_atomic_access(write_access_in_atomic_section, remove_level_2(expr));
+    note_atomic_index(write_index_in_atomic_section, remove_level_2(expr));
     if(plain_access)
       plain_in_atomic_section.insert(remove_level_2(expr));
     return false;
@@ -787,7 +809,8 @@ bool goto_symex_statet::l2_thread_write_encoding(
     atomic_section_id,
     source,
     access_condition(),
-    plain_access);
+    plain_access,
+    access_index(expr.get_object_name()));
 
   // do we have threads?
   return threads.size() > 1;

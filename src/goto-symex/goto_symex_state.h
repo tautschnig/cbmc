@@ -265,6 +265,51 @@ public:
   /// Whether the accesses are plain even if they are of atomic objects
   /// (__CPROVER_race_read, __CPROVER_race_write).
   bool plain_access = false;
+
+  /// Whether shared accesses of an element of an array that field
+  /// sensitivity does not divide record the element's index (see
+  /// pending_access_index), for the data-race check of the memory model.
+  bool record_access_indices = false;
+  /// While renaming the array of an index expression `a[i]`, or assigning an
+  /// update `a WITH [i:=e]` of one element of `a`: the object name of `a` and
+  /// the (L2) index `i`, which the shared read (write) of `a` records
+  /// (symex_targett::shared_read): such accesses of distinct elements do not
+  /// race. Not inside atomic sections, whose accesses symex_atomic_end
+  /// records per object.
+  std::optional<std::pair<irep_idt, exprt>> pending_access_index;
+  /// The index that pending_access_index holds for \p object, else nil.
+  exprt access_index(const irep_idt &object) const
+  {
+    return pending_access_index.has_value() &&
+               pending_access_index->first == object
+             ? pending_access_index->second
+             : exprt{nil_exprt{}};
+  }
+  /// For the objects read (written) in the atomic section, with
+  /// record_access_indices: the index that all their accesses have (see
+  /// pending_access_index), or nil if they access the whole object or
+  /// different elements; symex_atomic_end records it.
+  std::unordered_map<ssa_exprt, exprt, irep_hash> read_index_in_atomic_section;
+  std::unordered_map<ssa_exprt, exprt, irep_hash> write_index_in_atomic_section;
+  /// Add the index of the current access of \p l1 (see access_index) to
+  /// \p indices; an access whose access condition is false (no access, see
+  /// access_context) does not count.
+  void note_atomic_index(
+    std::unordered_map<ssa_exprt, exprt, irep_hash> &indices,
+    const ssa_exprt &l1) const
+  {
+    if(!record_access_indices)
+      return;
+    for(const exprt &condition : access_context)
+    {
+      if(condition.is_false())
+        return;
+    }
+    const exprt index = access_index(l1.get_object_name());
+    auto entry = indices.emplace(l1, index);
+    if(!entry.second && entry.first->second != index)
+      entry.first->second = nil_exprt{};
+  }
   /// The objects accessed with plain_access in the atomic section.
   std::unordered_set<ssa_exprt, irep_hash> plain_in_atomic_section;
 

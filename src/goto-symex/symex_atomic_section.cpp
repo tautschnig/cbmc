@@ -29,6 +29,8 @@ void goto_symext::symex_atomic_begin(statet &state)
   state.read_access_in_atomic_section.clear();
   state.write_access_in_atomic_section.clear();
   state.plain_in_atomic_section.clear();
+  state.read_index_in_atomic_section.clear();
+  state.write_index_in_atomic_section.clear();
 
   target.atomic_begin(
       state.guard.as_expr(),
@@ -67,6 +69,7 @@ void goto_symext::symex_atomic_end(statet &state)
       do_simplify(read_guard_expr, state.value_set);
 
     const auto access = state.read_access_in_atomic_section.find(pair.first);
+    const auto index = state.read_index_in_atomic_section.find(pair.first);
     target.shared_read(
       read_guard_expr,
       r,
@@ -74,7 +77,9 @@ void goto_symext::symex_atomic_end(statet &state)
       state.source,
       access == state.read_access_in_atomic_section.end() ? exprt{true_exprt{}}
                                                           : access->second,
-      state.plain_in_atomic_section.count(pair.first) != 0);
+      state.plain_in_atomic_section.count(pair.first) != 0,
+      index == state.read_index_in_atomic_section.end() ? exprt{nil_exprt{}}
+                                                        : index->second);
   }
 
   for(const auto &pair : state.written_in_atomic_section)
@@ -94,6 +99,7 @@ void goto_symext::symex_atomic_end(statet &state)
       do_simplify(write_guard_expr, state.value_set);
 
     const auto access = state.write_access_in_atomic_section.find(pair.first);
+    const auto index = state.write_index_in_atomic_section.find(pair.first);
     target.shared_write(
       write_guard_expr,
       w,
@@ -101,7 +107,9 @@ void goto_symext::symex_atomic_end(statet &state)
       state.source,
       access == state.write_access_in_atomic_section.end() ? exprt{true_exprt{}}
                                                            : access->second,
-      state.plain_in_atomic_section.count(pair.first) != 0);
+      state.plain_in_atomic_section.count(pair.first) != 0,
+      index == state.write_index_in_atomic_section.end() ? exprt{nil_exprt{}}
+                                                         : index->second);
   }
 
   target.atomic_end(

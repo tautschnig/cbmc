@@ -447,6 +447,7 @@ std::unique_ptr<goto_symext::statet> goto_symext::initialize_entry_point_state(
   state->symex_target = &target;
 
   state->run_validation_checks = symex_config.run_validation_checks;
+  state->record_access_indices = symex_config.data_race_check;
 
   // initialize support analyses
   auto emplace_safe_pointers_result =

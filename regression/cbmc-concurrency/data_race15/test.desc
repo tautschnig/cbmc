@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+Writes of different elements, at symbolic indices, of an array with more
+elements than field sensitivity expands: the events record the indices,
+which differ, so there is no race (same.desc: equal indices race).

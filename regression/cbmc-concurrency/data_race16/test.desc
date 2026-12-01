@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+Increments (a read and a write) of different elements of an array with more
+elements than field sensitivity expands: symex assigns an element in an
+atomic section of its own, whose read and write of the array record the
+element's index, so there is no race.

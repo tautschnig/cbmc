@@ -1,0 +1,15 @@
+KNOWNBUG pthread
+main.c
+--data-race-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+No thread accesses element 1 but t2, so there is no race. An atomic section
+records one event per object, which keeps an element's index only if all
+the section's accesses of the array have it: t1's section writes elements 0
+and 2, so its event is of the whole array, and the check reports a race
+with t2's plain write.

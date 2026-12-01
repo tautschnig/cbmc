@@ -174,6 +174,10 @@ public:
   /// For a shared read or write: whether the access is plain even if it is
   /// of an atomic object (see __CPROVER_race_read).
   bool plain_access = false;
+  /// For a shared read or write of an element of an array that field
+  /// sensitivity does not divide: the element's index (L2), else nil (the
+  /// access is of the whole object; see symex_targett::shared_read).
+  exprt access_index = nil_exprt{};
 
   // for slicing
   bool ignore = false;

@@ -49,7 +49,8 @@ public:
     unsigned atomic_section_id,
     const sourcet &source,
     const exprt &access_condition = true_exprt{},
-    bool plain_access = false);
+    bool plain_access = false,
+    const exprt &access_index = nil_exprt{});
 
   /// \copydoc symex_targett::shared_write()
   virtual void shared_write(
@@ -58,7 +59,8 @@ public:
     unsigned atomic_section_id,
     const sourcet &source,
     const exprt &access_condition = true_exprt{},
-    bool plain_access = false);
+    bool plain_access = false,
+    const exprt &access_index = nil_exprt{});
 
   /// \copydoc symex_targett::assignment()
   virtual void assignment(

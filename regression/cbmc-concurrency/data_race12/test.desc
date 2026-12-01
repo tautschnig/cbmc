@@ -1,4 +1,4 @@
-KNOWNBUG pthread
+CORE pthread
 main.c
 --data-race-check
 ^EXIT=0$
@@ -10,6 +10,6 @@ main.c
 --
 The threads write different elements of an array, which is no race. The
 array has more elements than field sensitivity expands, so that its accesses
-are events of the whole array, and the check reports the two writes as a
-race on a (SV-COMP's 26_stack_cas has the same false race on its memory
-array). With --max-field-sensitivity-array-size 100 there is no race.
+are events of the whole array; each event records the element's index, and
+the accesses of distinct elements do not race (SV-COMP's 26_stack_cas had a
+false race on its memory array without the indices).

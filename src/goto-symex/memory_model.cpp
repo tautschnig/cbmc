@@ -390,13 +390,22 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
           continue;
         }
 
-        const exprt race = conjunction(
-          {a->guard,
-           a->access_condition,
-           b->guard,
-           b->access_condition,
-           precedes(previous[a], next[b]),
-           precedes(previous[b], next[a])});
+        exprt::operandst conditions{
+          a->guard, a->access_condition, b->guard, b->access_condition};
+        // accesses of distinct elements of an array that field sensitivity
+        // does not divide do not race (see SSA_stept::access_index);
+        // converting b's index to the type of a's keeps equal indices equal
+        // (it may make distinct ones equal, which only adds races)
+        if(a->access_index.is_not_nil() && b->access_index.is_not_nil())
+        {
+          conditions.push_back(equal_exprt{
+            a->access_index,
+            typecast_exprt::conditional_cast(
+              b->access_index, a->access_index.type())});
+        }
+        conditions.push_back(precedes(previous[a], next[b]));
+        conditions.push_back(precedes(previous[b], next[a]));
+        const exprt race = conjunction(conditions);
         if(lazy_scheduling)
           race_pairs.push_back({a, b, race});
         for(const event_it &e : {a, b})

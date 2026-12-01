@@ -254,6 +254,29 @@ void symex_assignt::assign_non_struct_symbol(
   if(keeps_value)
     state.access_context.pop_back();
 
+  // an update of one element of an array that field sensitivity does not
+  // divide (`lhs WITH [i:=e]`, possibly under the guard): its shared write
+  // records the index (see goto_symex_statet::pending_access_index)
+  if(state.record_access_indices)
+  {
+    const auto is_lhs = [&lhs](const exprt &expr)
+    {
+      return is_ssa_expr(expr) &&
+             to_ssa_expr(expr).get_l1_object_identifier() ==
+               lhs.get_l1_object_identifier();
+    };
+    const exprt *update = &l2_rhs;
+    if(update->id() == ID_if && is_lhs(to_if_expr(*update).false_case()))
+      update = &to_if_expr(*update).true_case();
+    if(
+      update->id() == ID_with && update->operands().size() == 3 &&
+      update->type().id() == ID_array && is_lhs(to_with_expr(*update).old()))
+    {
+      state.pending_access_index =
+        std::make_pair(lhs.get_object_name(), to_with_expr(*update).where());
+    }
+  }
+
   assignmentt assignment{lhs, full_lhs, l2_rhs};
 
   if(symex_config.simplify_opt)
@@ -271,6 +294,7 @@ void symex_assignt::assign_non_struct_symbol(
                                symex_config.constant_propagation,
                                symex_config.allow_pointer_unsoundness)
                              .get();
+  state.pending_access_index.reset();
 
   state.record_events.push(false);
   // Note any other symbols mentioned in the skeleton are rvalues -- for example

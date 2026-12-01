@@ -1,0 +1,13 @@
+KNOWNBUG pthread
+main.c
+--data-race-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The threads write different elements of one row of a two-dimensional array,
+which is no race. The events of the array record the index of the row only
+(the outer index), so the check reports a race.

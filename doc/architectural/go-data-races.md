@@ -941,6 +941,26 @@ profiling suite (`scripts/profile_cbmc.py --auto --auto-large
 --auto-concurrency --runs 3`) shows symex times 0 to 3% higher than
 before on 15 of its 16 benchmarks (0.4% lower on the other).
 
+**Elements of arrays that field sensitivity does not divide**
+(2026-12-01). An array of more than `--max-field-sensitivity-array-size`
+elements (64), or of symbolic size, is one object of the equation: its
+accesses were events of the whole array, so that writes of different
+elements by two threads raced (SV-COMP's `26_stack_cas`, whose threads
+write the cells they allocated in a `memory` array of 65 elements,
+expected to be race-free: a false race at `--unwind 2`;
+`regression/cbmc-concurrency/data_race12`). With the race check, each
+access of an element (`a[i]`, and the update `a WITH [i:=e]` of an
+assignment to it) records its index (`SSA_stept::access_index`, nil for an
+access of the whole object), and two accesses that both have one race only
+if the indices are equal. An atomic section, whose events are per object,
+keeps an index only if all its accesses of the object have it (symex makes
+each assignment to an element such a section). Not divided further: a
+section that accesses several elements (`data_race17`), and the inner
+indices of multi-dimensional arrays (`data_race18`, the row only), both
+KNOWNBUG; byte extracts and updates are accesses of the whole object.
+Without the race check nothing changes (the indices are not recorded, and
+the equations are the same).
+
 **Still open.** Objects are named as symex names them
 (`symex_dynamic::dynamic_object$1..len`), and the trace of a race is the
 trace of the execution, without marking the two accesses. A `memcpy` of a
