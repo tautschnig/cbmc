@@ -8,6 +8,7 @@ main.c
 ^main.c:90: F6 \[proven\] in events: inner loop over the list from `ws->head`$
 ^main.c:105: F6 \[proven\] in first_duplicate: inner loop over `i` items$
 ^main.c:138: F2 \[proven\] in count_known: find\(l, keys\[.*i\]\)$
+^main.c:151: F6 \[proven\] in remove_matches: inner loop over `old` items$
 --
 ^main.c:[0-9]+: F6 .*in (count_small|sum_matrix|count_pairs|count_in_buckets|count_named):
 ^main.c:[0-9]+: F[0-9] .*in (count_small|sum_matrix|count_pairs|count_in_buckets|count_named):
@@ -18,7 +19,9 @@ selection of each section's symbols from all symbols (binutils'
 handle_debugs_section), a list search from a head the loop does not change
 (coreutils' tail_forever_inotify), a duplicate check of the items before the
 current one, and a callee that searches a list with a key that varies
-(reported by F2, whose callee summary has no comparison). Negative: a table
+(reported by F2, whose callee summary has no comparison), and a bound that
+the outer loop only decreases (libxml2's xmlSchemaBubbleIDCNodeTables
+removes matches). Negative: a table
 of constant size, nested loops without a comparison of items with a key, a
 triangular loop that does not stop at a match, a different list in every
 iteration, and string comparisons by a library function.

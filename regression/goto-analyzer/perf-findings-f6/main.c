@@ -140,6 +140,29 @@ int count_known(struct list *l, const int *keys, int n)
   return known;
 }
 
+// Positive: the bound only decreases (a match is removed, as in libxml2's
+// xmlSchemaBubbleIDCNodeTables).
+int remove_matches(int *parent, int nparent, const int *child, int nchild)
+{
+  int old = nparent;
+  for(int i = 0; i < nchild; i++)
+  {
+    int j = 0;
+    while(j < old)
+    {
+      if(parent[j] == child[i])
+        break;
+      j++;
+    }
+    if(j != old)
+    {
+      old--;
+      parent[j] = parent[old];
+    }
+  }
+  return old;
+}
+
 // Negative: the inner loop searches a table of constant size.
 int count_small(const int *table, const int *values, int n)
 {

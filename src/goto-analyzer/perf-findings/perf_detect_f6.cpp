@@ -120,6 +120,39 @@ static std::optional<goto_programt::const_targett> element_comparison(
   return {};
 }
 
+/// \return true if every assignment of the local variable \p bound in
+///   \p loop decreases it by a constant (`n--`, `n -= 2`)
+static bool only_decreased(
+  const function_contextt &context,
+  const loop_contextt &loop,
+  const exprt &bound)
+{
+  const irep_idt &identifier = to_symbol_expr(bound).identifier();
+  if(context.is_global(identifier) || context.is_dirty(identifier))
+    return false;
+  const auto definitions = context.definitions.find(identifier);
+  if(definitions == context.definitions.end())
+    return false;
+  bool any = false;
+  for(const auto &d : definitions->second)
+  {
+    if(!loop.contains(d))
+      continue;
+    if(!d->is_assign())
+      return false;
+    const exprt &rhs = skip_typecast(d->assign_rhs());
+    if(
+      rhs.id() != ID_minus || rhs.operands().size() != 2 ||
+      skip_typecast(to_minus_expr(rhs).op0()) != bound ||
+      !skip_typecast(to_minus_expr(rhs).op1()).is_constant())
+    {
+      return false;
+    }
+    any = true;
+  }
+  return any;
+}
+
 bool perf_detectort::f6_search_call(
   const irep_idt &callee,
   const f2_candidatet &candidate) const
@@ -185,7 +218,12 @@ void perf_detectort::detect_f6(const loop_contextt &loop)
         triangular = true;
       }
       else if(!value_invariant(loop, inner.first, b, inner.first, why))
-        continue;
+      {
+        // A bound that the outer loop only decreases (`oldNum--` after a
+        // match is removed) is at most its value on entry.
+        if(b.id() != ID_symbol || !only_decreased(context, loop, b))
+          continue;
+      }
       ivs.insert(bound->counter);
       collection = "`" + context.to_string(b) + "` items";
     }
