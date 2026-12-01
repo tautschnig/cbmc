@@ -210,6 +210,7 @@ marker of `4e8ce89d1a`):
 | `cd9d252f73` | Shadow memory: unbounded shadow arrays for arrays of symbolic size | no |
 | `05bd0f67ed` | Shadow memory: a failed symbol is incomplete only if accessed | no |
 | `1b2c77393c` | symex_assign: an array of copies takes the size of the left-hand side | no |
+| `8c9f91dd95` | Shadow memory: a declared field before any object has shadow memory | no (`addresses_of` of `71bcf8a092`; upstream `develop` fails the same invariant, and needs the change in its form: `address_fields.find` rather than `.at` in get_field and set_field; the test in `regression/cbmc-shadow-memory` applies alone) |
 
 Profiling scripts:
 
