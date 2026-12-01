@@ -497,6 +497,11 @@ struct lock_eventt
   /// The lock: its normalised argument expression; nil for an implicit lock
   /// (RCU).
   exprt key = nil_exprt{};
+  /// The lock normalised without the values that local variables get on
+  /// the straight-line code right before the call: a release pairs with an
+  /// acquisition if either key is the same (lock(&q->l) after q = &a[i],
+  /// and unlock(&q->l) after a branch).
+  exprt raw_key = nil_exprt{};
   /// The lock as source text.
   std::string text;
   const char *domain = "";
@@ -507,6 +512,12 @@ struct lock_eventt
   std::optional<mp_integer> success;
   bool may_sleep = true;
 };
+
+/// \return true if \p a and \p b are events of the same lock
+bool same_lock(const lock_eventt &a, const lock_eventt &b)
+{
+  return a.key == b.key || (a.raw_key.is_not_nil() && a.raw_key == b.raw_key);
+}
 
 /// A lock that a wrapper acquires or releases, over its parameters and
 /// globals.
@@ -1603,6 +1614,7 @@ void censust::collect_call_events(
         if(*p->lock_argument >= arguments.size())
           return;
         event.key = normalise(arguments[*p->lock_argument], info, t);
+        event.raw_key = normalise(arguments[*p->lock_argument], info, {});
         // (a temporary, as spinlock_check's result, shows as its value)
         const exprt &argument = skip_typecast(arguments[*p->lock_argument]);
         event.text =
@@ -1641,6 +1653,7 @@ void censust::collect_call_events(
       event.key = lock.key;
       substitute(event.key, map);
       event.key = fold_address_of(event.key, ns);
+      event.raw_key = event.key;
       event.text = text(event.key, id);
       result.events[t].push_back(std::move(event));
     };
@@ -1736,7 +1749,7 @@ void censust::traverse(
     {
       for(const auto &event : events->second)
       {
-        if(event.key != region.event.key)
+        if(!same_lock(event, region.event))
           continue;
         if(event.operation == lock_operationt::RELEASE)
           released = true;
@@ -1877,7 +1890,7 @@ void censust::find_regions(const irep_idt &id, function_lockst &fl) const
       for(const auto &region : fl.regions)
       {
         if(
-          region.event.key == event.key &&
+          same_lock(region.event, event) &&
           std::find(region.releases.begin(), region.releases.end(), t) !=
             region.releases.end())
         {
@@ -1902,7 +1915,7 @@ void censust::find_regions(const irep_idt &id, function_lockst &fl) const
         fl.regions.end(),
         [&](const regiont &region)
         {
-          return region.event.key == event.key &&
+          return same_lock(region.event, event) &&
                  std::find(
                    region.hand_offs.begin(), region.hand_offs.end(), t) !=
                    region.hand_offs.end();

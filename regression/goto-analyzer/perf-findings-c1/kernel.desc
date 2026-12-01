@@ -41,4 +41,7 @@ destructor that __attribute__((cleanup)) names. A callee that drops the
 caller's global lock while it sleeps (__wait_on_freeing_inode) does not
 make the caller's region sleep; its own region escapes. Nor does one that
 unlocks, sleeps and locks again in a loop (wait_event_lock_irq), or one
-that drops the lock of an object that the caller passes to it.
+that drops the lock of an object that the caller passes to it. A lock
+pointer assigned at the top of a loop pairs with its release after a
+branch (xennet_open), so the mutex of the next iteration is not under the
+spin lock (atomicSleep stays 2).

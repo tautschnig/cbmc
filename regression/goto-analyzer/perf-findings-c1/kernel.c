@@ -229,3 +229,21 @@ int queue_take(struct queue *q)
   spin_unlock(&q->lock);
   return n;
 }
+
+// xennet_open: the lock pointer is assigned at the top of the loop and
+// read after a branch at the unlock; the region ends there, so the mutex
+// at the top of the next iteration is not under the spin lock
+void open_queues(struct queue *queues, int n)
+{
+  struct queue *queue = 0;
+  for(int i = 0; i < n; ++i)
+  {
+    queue = &queues[i];
+    mutex_lock(&config_mutex);
+    mutex_unlock(&config_mutex);
+    spin_lock(&queue->lock);
+    if(queue->n > 0)
+      queue->n = 0;
+    spin_unlock(&queue->lock);
+  }
+}
