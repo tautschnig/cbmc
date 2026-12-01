@@ -46,7 +46,7 @@ abstract_object_pointert two_value_pointer_abstract_objectt::write_dereference(
 {
   if(is_top() || is_bottom())
   {
-    env.havoc("Writing to a 2value pointer");
+    env.havoc("Writing to a 2value pointer", value);
     return shared_from_this();
   }
 
