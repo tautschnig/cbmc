@@ -748,6 +748,12 @@ bool perf_detectort::continues_iterating(
   {
     const auto current = work.back();
     work.pop_back();
+    // A call that does not return (`abort()`, `exit(1)`) ends the path.
+    if(
+      current->is_function_call() && perf_does_not_return(*current, context.ns))
+    {
+      continue;
+    }
     for(const auto &successor :
         context.goto_function.body.get_successors(current))
     {

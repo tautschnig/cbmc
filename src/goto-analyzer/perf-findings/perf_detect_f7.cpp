@@ -749,6 +749,14 @@ void perf_detectort::detect_f7_nested(const loop_contextt &loop)
   {
     if(inner.first == loop.header || !loop.contains(inner.first))
       continue;
+    // An inner loop on a path that leaves the outer loop (followed by
+    // `return` or a call that does not return) runs once.
+    if(
+      !continues_iterating(loop, inner.first) ||
+      once.count(inner.first->location_number) != 0)
+    {
+      continue;
+    }
     const auto bound = perf_counted_bound(context, inner.second);
     if(!bound.has_value() || bound->bounds.size() != 1)
       continue;

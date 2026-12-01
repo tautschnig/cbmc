@@ -14,10 +14,14 @@ Author: Michael Tautschnig
 #include <util/arith_tools.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
+#include <util/namespace.h>
 #include <util/pointer_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/string_constant.h>
+#include <util/symbol.h>
+
+#include <set>
 
 irep_idt perf_callee_name(const exprt &function)
 {
@@ -225,4 +229,35 @@ bool perf_scales_variable(const exprt &expr)
       return true;
   }
   return false;
+}
+
+bool perf_does_not_return(
+  const goto_programt::instructiont &call,
+  const namespacet &ns)
+{
+  const exprt &function = call.call_function();
+  if(function.id() != ID_symbol)
+    return false;
+  const irep_idt &name = to_symbol_expr(function).identifier();
+  static const std::set<std::string> library = {
+    "abort",
+    "exit",
+    "_exit",
+    "_Exit",
+    "quick_exit",
+    "longjmp",
+    "siglongjmp",
+    "_longjmp",
+    "__longjmp_chk",
+    "__assert_fail",
+    "__assert",
+    "err",
+    "errx",
+    "verr",
+    "verrx",
+    "pthread_exit"};
+  if(library.count(id2string(name)) != 0)
+    return true;
+  const symbolt *symbol = nullptr;
+  return !ns.lookup(name, symbol) && symbol->type.get_bool(ID_C_noreturn);
 }

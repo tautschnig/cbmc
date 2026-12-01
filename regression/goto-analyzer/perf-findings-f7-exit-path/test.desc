@@ -1,0 +1,15 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:51: F7 \[proven\] in collect: inner loop over `count` items$
+^main.c:98: F7 \[proven\] in add_all: set_add\(s, .*\)$
+--
+^main.c:[0-9]+: F7 .*in (forward|check_all):
+--
+Inner loops and growths on a path that leaves the loop run once: the inner
+loop of forward is followed by `return` or `abort()` (as texinfo's
+forward_move_node_structure), and the growth in check_all by `exit(1)`. Calls
+of functions that do not return end the path. collect and add_all are the
+positive controls.

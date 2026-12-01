@@ -75,4 +75,13 @@ bool perf_kills(
 ///   adds a half (or a third, a quarter) of it (`x + (x + 1) / 2`)
 bool perf_scales_variable(const exprt &expr);
 
+/// \param call: a function call
+/// \param ns: the namespace
+/// \return true if the callee does not return: a C library function that
+///   ends the process or jumps (`abort`, `exit`, `longjmp`, `__assert_fail`,
+///   `err`), or a function declared `noreturn`
+bool perf_does_not_return(
+  const goto_programt::instructiont &call,
+  const namespacet &ns);
+
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_UTIL_H
