@@ -267,6 +267,12 @@ bool abstract_environmentt::assume(const exprt &expr, const namespacet &ns)
   // goto-program and the way assume is used.
   PRECONDITION(expr.is_boolean());
 
+  // Assuming a condition cannot make an unreachable state reachable. Also,
+  // eval yields bottom objects in a bottom environment, which the assume
+  // functions do not expect.
+  if(is_bottom())
+    return false;
+
   auto simplified = simplify_expr(expr, ns);
   auto assumption = do_assume(simplified, ns);
 
