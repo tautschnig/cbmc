@@ -16,6 +16,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/c_types.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/symbol.h>
@@ -587,27 +588,32 @@ void value_set_fit::get_value_set_rec(
         ns,
         recursion_set);
 
+      // Offsets are in bytes, the integer operand counts elements (bytes for
+      // void *, as in value_sett).
+      typet pointer_base_type =
+        to_pointer_type(ptr_operand->type()).base_type();
+      if(pointer_base_type.id() == ID_empty)
+        pointer_base_type = char_type();
+      const auto element_size = pointer_offset_size(pointer_base_type, ns);
+
       for(const auto &object_entry : pointer_expr_set.read())
       {
         offsett offset = object_entry.second;
 
-        if(offset_is_zero(offset) && expr.operands().size() == 2)
+        if(
+          offset_is_zero(offset) && expr.operands().size() == 2 &&
+          element_size.has_value() && *element_size > bytest{0})
         {
-          if(to_binary_expr(expr).op0().type().id() != ID_pointer)
-          {
-            const auto i = numeric_cast<mp_integer>(to_binary_expr(expr).op0());
-            if(!i.has_value())
-              offset.reset();
-            else
-              *offset = (expr.id() == ID_plus) ? *i : -*i;
-          }
+          const exprt &integer_operand =
+            to_binary_expr(expr).op0().type().id() != ID_pointer
+              ? to_binary_expr(expr).op0()
+              : to_binary_expr(expr).op1();
+          const auto i = numeric_cast<mp_integer>(integer_operand);
+          if(!i.has_value())
+            offset.reset();
           else
           {
-            const auto i = numeric_cast<mp_integer>(to_binary_expr(expr).op1());
-            if(!i.has_value())
-              offset.reset();
-            else
-              *offset = (expr.id() == ID_plus) ? *i : -*i;
+            *offset = ((expr.id() == ID_plus) ? *i : -*i) * element_size->get();
           }
         }
         else
@@ -926,12 +932,19 @@ void value_set_fit::get_reference_set_sharing_rec(
 
         offsett o = object_entry.second;
         const auto i = numeric_cast<mp_integer>(offset);
+        // Offsets are in bytes, the index counts elements.
+        const auto element_size =
+          pointer_offset_size(to_array_type(array_type).element_type(), ns);
 
         if(offset == 0)
         {
         }
-        else if(i.has_value() && offset_is_zero(o))
-          *o = *i;
+        else if(
+          i.has_value() && offset_is_zero(o) && element_size.has_value() &&
+          *element_size > bytest{0})
+        {
+          *o = *i * element_size->get();
+        }
         else
           o.reset();
 
