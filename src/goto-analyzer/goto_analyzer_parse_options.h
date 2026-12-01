@@ -150,7 +150,8 @@ class optionst;
   "(perf-findings)(perf-no-bmc)(perf-show-dropped)(sarif):" \
   "(perf-no-gating)(perf-show-small)(perf-bound-time-budget):" \
   "(perf-no-visibility)(perf-recall)" \
-  "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)"
+  "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
+  "(perf-address-space)(perf-address-space-only)"
 
 #define GOTO_ANALYSER_OPTIONS \
   OPT_FUNCTIONS \

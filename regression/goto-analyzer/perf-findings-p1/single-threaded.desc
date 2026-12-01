@@ -1,0 +1,13 @@
+CORE
+single.c
+--perf-findings --perf-address-space-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^single.c:13: dropped P1 candidate in serve: mmap\(.*\)$
+^  reason: the program starts no threads$
+^perf-findings: 0 findings, 1 dropped candidates
+--
+^single.c:[0-9]+: P1
+^warning
+--
+A program that starts no threads has no other thread to serialise with.

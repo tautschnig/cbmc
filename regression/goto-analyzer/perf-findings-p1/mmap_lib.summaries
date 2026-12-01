@@ -1,0 +1,134 @@
+{
+  "addressTakenFields": [ ],
+  "fieldConstants": [ ],
+  "fields": [ [ "tag-pool", "" ], [ "tag-#anon#ST[*{V}'base'|U64'size']", "" ], [ "tag-#anon#ST[*{V}'base'|U64'size']", "size" ], [ "tag-#anon#ST[*{V}'base'|U64'size']", "base" ] ],
+  "format": "cbmc-perf-summaries",
+  "functions": [
+    {
+      "accumulations": [ ],
+      "addressSpaceOps": [
+        {
+          "chain": [
+            {
+              "callee": "munmap",
+              "function": "mapping_cleanup",
+              "location": "mmap_lib.c:19",
+              "throughPointer": false
+            }
+          ],
+          "fileBacked": false,
+          "guards": [ ],
+          "kind": "unmap",
+          "notes": [ ],
+          "primitive": "munmap",
+          "sizeText": "m->size"
+        }
+      ],
+      "boundedFields": [ ],
+      "boundedValues": [ ],
+      "buckets": [ ],
+      "caps": [ ],
+      "cost": {
+        "class": "unknown",
+        "parameters": [ ],
+        "paths": [ ]
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": true,
+        "untypedWritesAnywhere": true,
+        "writesArguments": [ ],
+        "writesFields": [ ],
+        "writesGlobals": [ ]
+      },
+      "emptyGrowth": [ ],
+      "file": "mmap_lib.c",
+      "fingerprint": "mmap_lib.c:18:9:33082962",
+      "flagGrowth": [ ],
+      "grownFields": [ ],
+      "grownLists": [ ],
+      "name": "mapping_cleanup",
+      "ownWritesFields": [ ],
+      "resetFields": [ ],
+      "resetLists": [ ],
+      "returnsFresh": false,
+      "shrunkFields": [ ],
+      "steps": [ ],
+      "switchedFields": [ ],
+      "traversal": {
+        "arguments": [ ],
+        "comparison": false,
+        "list": false
+      }
+    },
+    {
+      "accumulations": [ ],
+      "addressSpaceOps": [
+        {
+          "chain": [
+            {
+              "callee": "mmap",
+              "function": "mapping_create",
+              "location": "mmap_lib.c:24",
+              "throughPointer": false
+            }
+          ],
+          "fileBacked": true,
+          "guards": [ ],
+          "kind": "map",
+          "notes": [ "released by mapping_cleanup (munmap at mmap_lib.c:19), registered with pool_cleanup_register at mmap_lib.c:28" ],
+          "primitive": "mmap",
+          "sizeParameter": 3,
+          "sizeText": "size"
+        }
+      ],
+      "boundedFields": [ ],
+      "boundedValues": [ ],
+      "buckets": [ ],
+      "caps": [ ],
+      "cost": {
+        "class": "unknown",
+        "parameters": [ ],
+        "paths": [ ]
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": true,
+        "untypedWritesAnywhere": false,
+        "writesArguments": [ 0, 4 ],
+        "writesFields": [ 0, 1, 2, 3 ],
+        "writesGlobals": [ ]
+      },
+      "emptyGrowth": [ ],
+      "file": "mmap_lib.c",
+      "fingerprint": "mmap_lib.c:24:13:416812355",
+      "flagGrowth": [ ],
+      "grownFields": [ ],
+      "grownLists": [ ],
+      "name": "mapping_create",
+      "ownWritesFields": [ 2, 3 ],
+      "resetFields": [
+        {
+          "root": 0,
+          "steps": [ [ false, 2 ] ],
+          "text": "p0->size"
+        }
+      ],
+      "resetLists": [ ],
+      "returnsFresh": false,
+      "shrunkFields": [ ],
+      "steps": [ ],
+      "switchedFields": [ 3 ],
+      "traversal": {
+        "arguments": [ ],
+        "comparison": false,
+        "list": false
+      }
+    }
+  ],
+  "mergedTags": [ ],
+  "selfUpdatedFields": [ ],
+  "version": 2
+}

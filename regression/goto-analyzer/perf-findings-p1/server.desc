@@ -1,0 +1,36 @@
+CORE
+server.c
+--perf-findings --perf-address-space-only --perf-show-small --perf-show-dropped
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nserver.c:27: P1 \[proven\] in send_mapped: mmap\(
+^  cost: per request: in the event loop of worker at server.c:97: mmap of `\(size_t\)st.st_size` bytes \(size >= 1\)$
+^  note: path: worker -> handle \(server.c:100\) -> send_mapped \(server.c:84\) -> mmap \(server.c:27\)$
+^  note: thread: worker is the start routine of pthread_create in main \(server.c:112\)$
+^  note: size guard: send_mapped: size >= 1 \(server.c:25\)$
+^  note: pairing: unmapped in the same function: munmap at server.c:31$
+^  note: alternative: the code also reads: read in handle at server.c:79$
+^server.c:48: P1 \[proven\] in compress: malloc\(.*\)$
+^  size reason: at least 32 MiB: glibc maps it on every call$
+findings of unknown size:\nserver.c:37: P1 \[proven\] in transform: malloc\(
+^  note: alternative: freed in the same function \(a buffer could be reused\): free in transform at server.c:42$
+^server.c:81: P1 \[proven\] in handle: open\(path, 00\)$
+small findings \(not reported by default\):\nserver.c:71: P1 \[proven\] in send_large: mmap\(
+^  size reason: at least 4194304 bytes per call: the cost is amortised over the data$
+^server.c:18: dropped P1 candidate in load_table: mmap\(
+^  reason: only called during initialisation or from main outside its loops$
+^perf-findings: address space: 9 operations, 5 reachable per request, 5 P1 findings, 1 not reported \(allocations, descriptors\), 1 thread starts$
+--
+^server.c:18: P1
+^server.c:31: P1
+^server.c:73: P1
+in reply:
+^warning
+--
+A threaded server: a mapping of any file of at least one byte per request
+(the APR pattern) is a large-saving candidate; a 64 MiB allocation per
+request is always mapped; a 256 KiB one depends on glibc's dynamic
+threshold; an open per request is reported with unknown size; mappings of at
+least 4 MiB are small. Not reported: the mapping at start-up (load_table),
+small allocations (reply), and the unmappings in the functions that map.

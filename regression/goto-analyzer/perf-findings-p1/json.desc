@@ -1,0 +1,16 @@
+CORE
+server.c
+--perf-findings --perf-address-space-only --json -
+^EXIT=0$
+^SIGNAL=0$
+"class": "P1"
+"callee": "mmap"
+"category": "large"
+"saving": "one mmap per request \(kernel address space lock\) -> none"
+"tripCount": "per request: in the event loop of worker at server.c:97"
+"kind: map"
+"P1/proven": 5
+--
+^warning
+--
+The JSON report has the P1 findings with their size gate and notes.

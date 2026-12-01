@@ -150,6 +150,10 @@ static const char *class_description(const std::string &finding_class)
   if(finding_class == "F8")
     return "Invalidated text cache: an append that is cheap only while a "
            "cache is valid copies the whole text after this code";
+  if(finding_class == "P1")
+    return "Per-request address-space operation: a mapping, a large "
+           "allocation or a descriptor per request in a multi-threaded "
+           "program serialises the threads on a kernel lock";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -157,7 +161,7 @@ static const char *class_description(const std::string &finding_class)
 static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
-  for(const char *id : {"F1", "F2", "F4", "F6", "F7", "F8"})
+  for(const char *id : {"F1", "F2", "F4", "F6", "F7", "F8", "P1"})
   {
     json_objectt rule;
     rule["id"] = json_stringt{id};

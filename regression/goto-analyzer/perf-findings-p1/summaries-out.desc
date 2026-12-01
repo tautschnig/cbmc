@@ -1,0 +1,16 @@
+CORE
+mmap_lib.c
+--perf-findings --perf-address-space-only --perf-summaries-out -
+^EXIT=0$
+^SIGNAL=0$
+"addressSpaceOps": \[
+"kind": "map"
+"primitive": "mmap"
+"sizeParameter": 3
+"released by mapping_cleanup \(munmap at mmap_lib.c:19\), registered with pool_cleanup_register at mmap_lib.c:28"
+"kind": "unmap"
+--
+^warning
+--
+The summary file records the mapping of mapping_create with its size as the
+fourth parameter, and the unmapping of mapping_cleanup.

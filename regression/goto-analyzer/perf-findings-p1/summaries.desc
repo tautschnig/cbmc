@@ -1,0 +1,19 @@
+CORE
+buckets.c
+--perf-findings --perf-address-space-only --perf-summaries mmap_lib.summaries --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^buckets.c:64: P1 \[assumed\] in file_make_map: mapping_create\(.*\)$
+^  cost: per request: in the loop of brigade_flatten at buckets.c:103: mmap of `filelength` bytes \(1 <= size <= 4194304\)$
+^  note: path: brigade_flatten -> file_bucket_read \(buckets.c:107, through a function pointer\) -> file_make_map \(buckets.c:76\) -> mapping_create \(buckets.c:64\) -> mmap \(mmap_lib.c:24\)$
+^  note: pairing: released by mapping_cleanup
+^small findings \(not reported by default\):$
+^buckets.c:58: P1 \[assumed\] in file_make_map: mapping_create\(.*\)$
+^  size reason: at least 4194304 bytes per call: the cost is amortised over the data$
+--
+^warning
+--
+With the summary of the library that maps (mmap_lib.summaries, written by
+summaries-out.desc), the client's calls of mapping_create are the operations:
+the one for buckets of 1 to 4 MiB bytes is a large-saving candidate, the one
+for the first 4 MiB of a larger bucket is small.

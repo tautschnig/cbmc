@@ -39,6 +39,7 @@ Author: Michael Tautschnig
 
 #include <util/mp_arith.h>
 
+#include "perf_address_space.h"
 #include "perf_function_pointers.h"
 #include "perf_library.h"
 #include "perf_path.h"
@@ -312,6 +313,10 @@ struct function_summaryt
   /// (rooted at a parameter), e.g. `p0->next` for an accessor
   /// `next(n) { return n->next; }`, or NULL.
   std::optional<perf_patht> returns_load;
+  /// The operations on the address space or the descriptor table that a
+  /// call may perform (perf_address_space.h); computed only when summaries
+  /// are written or for the P1 detector.
+  std::vector<perf_aspace_opt> address_space_ops;
   /// Identifies the code the summary was computed from: file, line, and
   /// size of the body.
   std::string fingerprint;

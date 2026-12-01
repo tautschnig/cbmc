@@ -1,0 +1,11 @@
+CORE
+buckets.c
+--perf-findings --perf-address-space-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: address space: 0 operations, 0 reachable per request, 0 P1 findings
+--
+^buckets.c:[0-9]+: P1
+^warning
+--
+Without the library's summary, mapping_create is a call with unknown effects.

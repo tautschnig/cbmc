@@ -179,6 +179,41 @@ json_traversal(const perf_traversalt &traversal, field_tablet &table)
 }
 
 /// \return \p summary as JSON, with fields as indices into \p table
+static json_objectt json_address_space_op(const perf_aspace_opt &op)
+{
+  json_objectt result;
+  result["kind"] = json_stringt{as_string(op.kind)};
+  result["primitive"] = json_stringt{op.primitive};
+  json_arrayt chain;
+  for(const auto &step : op.chain)
+  {
+    json_objectt s;
+    s["function"] = json_stringt{step.function};
+    s["callee"] = json_stringt{step.callee};
+    s["location"] = json_stringt{step.location};
+    s["throughPointer"] = jsont::json_boolean(step.through_pointer);
+    chain.push_back(std::move(s));
+  }
+  result["chain"] = std::move(chain);
+  if(op.size_parameter.has_value())
+    result["sizeParameter"] = json_index(*op.size_parameter);
+  if(op.lower.has_value())
+    result["lower"] = json_stringt{integer2string(*op.lower)};
+  if(op.upper.has_value())
+    result["upper"] = json_stringt{integer2string(*op.upper)};
+  result["sizeText"] = json_stringt{op.size_text};
+  json_arrayt guards;
+  for(const auto &g : op.guards)
+    guards.push_back(json_stringt{g});
+  result["guards"] = std::move(guards);
+  result["fileBacked"] = jsont::json_boolean(op.file_backed);
+  json_arrayt notes;
+  for(const auto &n : op.notes)
+    notes.push_back(json_stringt{n});
+  result["notes"] = std::move(notes);
+  return result;
+}
+
 static json_objectt
 to_json(const function_summaryt &summary, field_tablet &table)
 {
@@ -360,6 +395,13 @@ to_json(const function_summaryt &summary, field_tablet &table)
   result["cachedAppends"] = std::move(cached);
   if(summary.returns_scaled.has_value())
     result["returnsScaled"] = json_index(*summary.returns_scaled);
+  if(!summary.address_space_ops.empty())
+  {
+    json_arrayt ops;
+    for(const auto &op : summary.address_space_ops)
+      ops.push_back(json_address_space_op(op));
+    result["addressSpaceOps"] = std::move(ops);
+  }
   return result;
 }
 
@@ -544,6 +586,39 @@ perf_traversalt traversal_of(const jsont &json)
 
 /// \return the summary in \p json, or an empty optional if \p json is
 ///   malformed
+static perf_aspace_opt address_space_op_of(const jsont &json)
+{
+  perf_aspace_opt op;
+  const auto kind = perf_aspace_kind_of(member(json, "kind").value);
+  if(!kind.has_value())
+    throw malformedt{};
+  op.kind = *kind;
+  op.primitive = member(json, "primitive").value;
+  for(const auto &s : array_of(member(json, "chain")))
+  {
+    perf_aspace_stept step;
+    step.function = member(s, "function").value;
+    step.callee = member(s, "callee").value;
+    step.location = member(s, "location").value;
+    step.through_pointer = boolean_of(member(s, "throughPointer"));
+    op.chain.push_back(std::move(step));
+  }
+  op.size_parameter = optional_index(member(json, "sizeParameter"));
+  const jsont &lower = member(json, "lower");
+  if(!lower.is_null())
+    op.lower = string2integer(lower.value);
+  const jsont &upper = member(json, "upper");
+  if(!upper.is_null())
+    op.upper = string2integer(upper.value);
+  op.size_text = member(json, "sizeText").value;
+  for(const auto &g : array_of(member(json, "guards")))
+    op.guards.push_back(g.value);
+  op.file_backed = boolean_of(member(json, "fileBacked"));
+  for(const auto &n : array_of(member(json, "notes")))
+    op.notes.push_back(n.value);
+  return op;
+}
+
 static std::optional<function_summaryt> from_json(const jsont &json)
 {
   try
@@ -688,6 +763,8 @@ static std::optional<function_summaryt> from_json(const jsont &json)
       condition.mask = string2integer(member(f, "mask").value);
       result.flag_growth[path_of(member(f, "path"))] = condition;
     }
+    for(const auto &o : optional_array_of(member(json, "addressSpaceOps")))
+      result.address_space_ops.push_back(address_space_op_of(o));
     result.from_file = true;
     return result;
   }

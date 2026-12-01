@@ -45,6 +45,7 @@ Author: Michael Tautschnig
 
 #include <linking/static_lifetime_init.h>
 
+#include "perf_address_space.h"
 #include "perf_detector.h"
 #include "perf_gating.h"
 #include "perf_output.h"
@@ -170,8 +171,24 @@ int perf_findings(
   perf_function_pointerst function_pointers;
   function_pointers.collect(goto_model);
 
-  const summariest summaries = perf_compute_summaries(
-    goto_model.goto_functions, ns, type_facts, function_pointers, database);
+  // P1 (perf_address_space.h): with --perf-address-space-only, the loop
+  // detectors do not run, and the summaries are only computed to be written
+  const bool address_space_only =
+    options.get_bool_option("perf-address-space-only");
+  const bool address_space =
+    address_space_only || options.get_bool_option("perf-address-space");
+  const bool summaries_out = options.is_set("perf-summaries-out");
+  summariest summaries;
+  if(!address_space_only || summaries_out)
+  {
+    summaries = perf_compute_summaries(
+      goto_model.goto_functions, ns, type_facts, function_pointers, database);
+  }
+  if(summaries_out)
+  {
+    perf_address_space_summaries(
+      goto_model, ns, function_pointers, database, summaries);
+  }
   const std::set<irep_idt> globals = modified_globals(goto_model);
   // The appends with a cache, by the type of their cache (F8).
   std::set<perf_cached_appendt> cached_appends = database.cached_appends;
@@ -180,7 +197,7 @@ int perf_findings(
     cached_appends.insert(
       entry.second.cached_appends.begin(), entry.second.cached_appends.end());
   }
-  if(options.is_set("perf-summaries-out"))
+  if(summaries_out)
   {
     const std::string file = options.get_option("perf-summaries-out");
     if(!perf_write_summaries(file, summaries, type_facts))
@@ -195,6 +212,36 @@ int perf_findings(
   std::vector<perf_findingt> dropped;
   perf_statisticst statistics;
   std::unique_ptr<perf_gatingt> gating;
+  if(address_space)
+  {
+    std::optional<std::set<irep_idt>> exported;
+    const auto files = options.get_list_option("perf-input-files");
+    if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
+    {
+      if(const auto e = perf_read_exported_functions(files.front()))
+        exported = e->functions;
+    }
+    perf_address_space_findings(
+      goto_model,
+      ns,
+      function_pointers,
+      database,
+      exported,
+      findings,
+      dropped,
+      log);
+  }
+  if(address_space_only)
+  {
+    statistics.seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+        .count();
+    log.status() << "perf-findings: " << findings.size() << " findings, "
+                 << dropped.size() << " dropped candidates, "
+                 << statistics.seconds << " s" << messaget::eom;
+    return perf_write_reports(
+      findings, dropped, std::move(statistics), options, log);
+  }
   if(!options.get_bool_option("perf-no-gating"))
   {
     perf_gating_optionst gating_options;

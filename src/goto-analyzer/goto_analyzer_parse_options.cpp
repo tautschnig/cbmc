@@ -180,6 +180,10 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
     }
     options.set_option(
       "perf-skip-summarised", cmdline.isset("perf-skip-summarised"));
+    options.set_option(
+      "perf-address-space", cmdline.isset("perf-address-space"));
+    options.set_option(
+      "perf-address-space-only", cmdline.isset("perf-address-space-only"));
   }
   else if(cmdline.isset("sarif"))
   {
@@ -917,6 +921,9 @@ void goto_analyzer_parse_optionst::help()
     " model to {ufile}\n"
     " {y--perf-skip-summarised} \t do not report findings in functions whose"
     " code is in a summary file (they were analysed with another model)\n"
+    " {y--perf-address-space} \t also report P1 findings: mappings, large"
+    " allocations and descriptors per request in multi-threaded programs\n"
+    " {y--perf-address-space-only} \t report only the P1 findings\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

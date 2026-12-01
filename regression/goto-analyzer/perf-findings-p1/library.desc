@@ -1,0 +1,25 @@
+CORE
+buckets.c
+-DONE_MODEL --perf-findings --perf-address-space-only
+^EXIT=0$
+^SIGNAL=0$
+^mmap_lib.c:24: P1 \[assumed\] in mapping_create: mmap\(.*\)$
+^  loop at buckets.c:103$
+^  cost: per request: in the loop of brigade_flatten at buckets.c:103: mmap of `filelength` bytes \(1 <= size <= 4194304\)$
+^  note: path: brigade_flatten -> file_bucket_read \(buckets.c:107, through a function pointer\) -> file_make_map \(buckets.c:76\) -> mapping_create \(buckets.c:64\) -> mmap \(mmap_lib.c:24\)$
+^  note: other frequency evidence: callback file_bucket_read \(stored in bucket_type_file.read\)$
+^  note: size guard: file_make_map: length >= 1 \(buckets.c:63\)$
+^  note: size guard: file_make_map: length <= 4194304 \(buckets.c:56\)$
+^  note: pairing: released by mapping_cleanup \(munmap at mmap_lib.c:19\), registered with pool_cleanup_register at mmap_lib.c:28$
+^  note: alternative: the code also reads: pread in file_bucket_read at buckets.c:83$
+^  note: threads: conditional: a library
+^  size reason: the size may be as small as 1 bytes$
+^perf-findings: address space: 2 operations, 1 reachable per request, 1 P1 findings
+--
+^mmap_lib.c:19: P1
+^warning
+--
+The APR pattern in one model: a file bucket's read callback, called through
+the bucket type in a loop over a brigade, maps every bucket of 1 to 4 MiB
+bytes; the munmap in the cleanup that the mapping function registers is part
+of the finding. A library's findings are conditional on threaded clients.
