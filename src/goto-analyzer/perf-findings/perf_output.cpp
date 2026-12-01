@@ -95,6 +95,14 @@ static json_objectt json_record(const perf_findingt &record, bool is_dropped)
     if(record.size.has_value())
       result["sizeGate"] = json_size(*record.size);
   }
+  if(record.cap.has_value())
+  {
+    json_objectt cap;
+    if(record.cap->value.has_value())
+      cap["value"] = json_numbert{integer2string(*record.cap->value)};
+    cap["text"] = json_stringt{record.cap->text};
+    result["cap"] = std::move(cap);
+  }
   if(!record.notes.empty())
   {
     json_arrayt notes;

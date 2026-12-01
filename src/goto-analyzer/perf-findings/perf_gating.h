@@ -79,6 +79,12 @@ struct perf_gating_optionst
   /// If set, the functions that the model exports (perf_visibility.h): the
   /// parameters of other functions are not input.
   std::optional<std::set<irep_idt>> exported_functions;
+  /// A quadratic accumulation whose collection is capped at fewer items
+  /// than this is small: at K items, n steps cost O(n*K) instead of O(n),
+  /// and K^2/2 walk steps for K = 10000 are 5e7 (about 0.1 s at the
+  /// measured 3 ns per step of SQLite's named parameters, against 1.7 ms
+  /// at K = 1000; doc/perf-analysis/spikes/s2-accumulation.md, round 2).
+  std::size_t large_cap = 10000;
 };
 
 /// The size of a quantity: a trip count or the work per iteration.

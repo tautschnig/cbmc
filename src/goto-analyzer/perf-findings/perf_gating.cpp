@@ -894,6 +894,27 @@ void perf_gatingt::gate(
     gate.saving = "O(n^2) -> O(n)";
     gate.work = "grows with the iterations";
     small_or_unknown(trips);
+    if(finding.cap.has_value())
+    {
+      // A collection that stops growing at a limit K costs O(n*K): a large
+      // saving only if K is large (requirement R2a).
+      const perf_finding_capt &cap = *finding.cap;
+      gate.evidence.push_back("cap: " + cap.text);
+      if(cap.value.has_value() && *cap.value < options.large_cap)
+      {
+        const std::string value = integer2string(*cap.value);
+        gate.category = perf_size_categoryt::SMALL;
+        gate.reason = "the collection is capped at " + value +
+                      " items, below " + std::to_string(options.large_cap) +
+                      ": " + cap.text;
+        gate.saving = "O(n*K) -> O(n), K = " + value;
+      }
+      else if(cap.value.has_value())
+      {
+        gate.saving =
+          "O(n*min(n,K)) -> O(n), K = " + integer2string(*cap.value);
+      }
+    }
     break;
   case perf_workt::kindt::TRAVERSAL:
   {

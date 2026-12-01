@@ -11,13 +11,17 @@ Author: Michael Tautschnig
 
 #include "perf_path.h"
 
+#include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/c_types.h>
+#include <util/expr_util.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
 #include <util/symbol.h>
 
+#include <functional>
 #include <tuple>
 
 /// \return \p tag without the `tag-` prefix
@@ -124,6 +128,107 @@ void perf_type_factst::collect(const exprt &expr, const namespacet &ns)
   }
   for(const auto &op : expr.operands())
     collect(op, ns);
+}
+
+/// \return true if \p value is worth recording as a limit stored in an
+///   object of type \p type: positive and not the largest value of the type
+static bool limit_value(const mp_integer &value, const typet &type)
+{
+  if(value <= 0)
+    return false;
+  if(type.id() != ID_signedbv && type.id() != ID_unsignedbv)
+    return false;
+  const std::size_t width = to_bitvector_type(type).get_width();
+  const mp_integer largest =
+    type.id() == ID_unsignedbv ? power(2, width) - 1 : power(2, width - 1) - 1;
+  return value < largest;
+}
+
+void perf_type_factst::add_constant(
+  const perf_fieldt &field,
+  const mp_integer &index,
+  const mp_integer &value)
+{
+  std::set<mp_integer> &values = assigned_constants[field][index];
+  if(values.size() < max_assigned_constants)
+    values.insert(value);
+}
+
+void perf_type_factst::collect_assignment(
+  const exprt &lhs,
+  const exprt &rhs,
+  const namespacet &ns)
+{
+  if(lhs.type().id() != ID_signedbv && lhs.type().id() != ID_unsignedbv)
+    return;
+  mp_integer index = -1;
+  const exprt *member = &lhs;
+  if(member->id() == ID_index)
+  {
+    if(const auto i = numeric_cast<mp_integer>(to_index_expr(lhs).index()))
+      index = *i;
+    member = &to_index_expr(lhs).array();
+  }
+  const auto field = perf_member_field(*member, ns);
+  if(!field.has_value())
+    return;
+  std::function<void(const exprt &)> add = [&](const exprt &e)
+  {
+    const exprt &v = skip_typecast(e);
+    if(v.id() == ID_if)
+    {
+      add(to_if_expr(v).true_case());
+      add(to_if_expr(v).false_case());
+      return;
+    }
+    const auto value = numeric_cast<mp_integer>(v);
+    if(value.has_value() && limit_value(*value, lhs.type()))
+      add_constant(*field, index, *value);
+  };
+  add(rhs);
+}
+
+void perf_type_factst::collect_copy(
+  const exprt &destination,
+  const exprt &source,
+  const namespacet &ns)
+{
+  // The array member: `s->m`, `&s->m` or `&s->m[0]`.
+  auto array_of = [](const exprt &pointer) -> const exprt *
+  {
+    const exprt *e = &skip_typecast(pointer);
+    if(e->id() == ID_address_of)
+      e = &to_address_of_expr(*e).object();
+    if(
+      e->id() == ID_index &&
+      numeric_cast<mp_integer>(to_index_expr(*e).index()) == 0)
+    {
+      e = &to_index_expr(*e).array();
+    }
+    return e->type().id() == ID_array ? e : nullptr;
+  };
+  const exprt *member = array_of(destination);
+  const exprt *table = array_of(source);
+  if(member == nullptr || table == nullptr || table->id() != ID_symbol)
+    return;
+  const auto field = perf_member_field(*member, ns);
+  const symbolt *symbol = nullptr;
+  if(
+    !field.has_value() ||
+    ns.lookup(to_symbol_expr(*table).get_identifier(), symbol) ||
+    !symbol->is_static_lifetime || symbol->value.id() != ID_array)
+  {
+    return;
+  }
+  const typet &element = to_array_type(member->type()).element_type();
+  mp_integer index = 0;
+  for(const auto &op : symbol->value.operands())
+  {
+    const auto value = numeric_cast<mp_integer>(skip_typecast(op));
+    if(value.has_value() && limit_value(*value, element))
+      add_constant(*field, index, *value);
+    ++index;
+  }
 }
 
 std::optional<perf_fieldt>

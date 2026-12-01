@@ -11,7 +11,8 @@ Author: Michael Tautschnig
 ///
 /// A summary file is a JSON object
 /// `{"format": "cbmc-perf-summaries", "version": 2, "fields": [...],
-/// "addressTakenFields": [...], "mergedTags": [...], "functions": [...]}`.
+/// "addressTakenFields": [...], "mergedTags": [...], "fieldConstants": [...],
+/// "functions": [...]}`.
 /// `fields` lists the struct members (`[tag, member]` pairs) that the rest
 /// of the file refers to by index. Each function has its name, the
 /// fingerprint of the code it was computed from, and the facts of
@@ -20,6 +21,7 @@ Author: Michael Tautschnig
 
 #include <util/json.h>
 #include <util/message.h>
+#include <util/mp_arith.h>
 
 #include <json/json_parser.h>
 
@@ -263,6 +265,46 @@ to_json(const function_summaryt &summary, field_tablet &table)
   if(summary.returns_load.has_value())
     result["returnsLoad"] = json_path(*summary.returns_load, table);
   result["ownWritesFields"] = json_fields(summary.own_written_fields, table);
+  json_arrayt caps;
+  for(const auto &entry : summary.caps)
+  {
+    for(const auto &cap : entry.second)
+    {
+      json_objectt c;
+      c["path"] = json_path(entry.first, table);
+      c["counter"] = json_path(cap.counter, table);
+      if(cap.value.has_value())
+        c["value"] = json_stringt{integer2string(*cap.value)};
+      if(cap.field.has_value())
+        c["field"] = json_index(table(*cap.field));
+      if(cap.index.has_value())
+        c["index"] = json_stringt{integer2string(*cap.index)};
+      c["text"] = json_stringt{cap.text};
+      c["function"] = json_stringt{cap.function};
+      caps.push_back(std::move(c));
+    }
+  }
+  result["caps"] = std::move(caps);
+  json_arrayt bounded;
+  for(const auto &entry : summary.bounded_values)
+  {
+    json_objectt b;
+    b["path"] = json_path(entry.first, table);
+    b["value"] = json_stringt{integer2string(entry.second)};
+    bounded.push_back(std::move(b));
+  }
+  result["boundedValues"] = std::move(bounded);
+  json_arrayt flags;
+  for(const auto &entry : summary.flag_growth)
+  {
+    json_objectt f;
+    f["path"] = json_path(entry.first, table);
+    if(entry.second.parameter.has_value())
+      f["parameter"] = json_index(*entry.second.parameter);
+    f["mask"] = json_stringt{integer2string(entry.second.mask)};
+    flags.push_back(std::move(f));
+  }
+  result["flagGrowth"] = std::move(flags);
   return result;
 }
 
@@ -512,6 +554,35 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     const jsont &load = member(json, "returnsLoad");
     if(!load.is_null())
       result.returns_load = path_of(load);
+    for(const auto &c : optional_array_of(member(json, "caps")))
+    {
+      perf_capt cap;
+      cap.counter = path_of(member(c, "counter"));
+      const jsont &value = member(c, "value");
+      if(!value.is_null())
+        cap.value = string2integer(value.value);
+      const jsont &field = member(c, "field");
+      if(!field.is_null())
+        cap.field = field_of(field);
+      const jsont &index = member(c, "index");
+      if(!index.is_null())
+        cap.index = string2integer(index.value);
+      cap.text = member(c, "text").value;
+      cap.function = member(c, "function").value;
+      result.caps[path_of(member(c, "path"))].insert(cap);
+    }
+    for(const auto &b : optional_array_of(member(json, "boundedValues")))
+    {
+      result.bounded_values[path_of(member(b, "path"))] =
+        string2integer(member(b, "value").value);
+    }
+    for(const auto &f : optional_array_of(member(json, "flagGrowth")))
+    {
+      perf_flag_conditiont condition;
+      condition.parameter = optional_index(member(f, "parameter"));
+      condition.mask = string2integer(member(f, "mask").value);
+      result.flag_growth[path_of(member(f, "path"))] = condition;
+    }
     result.from_file = true;
     return result;
   }
@@ -548,6 +619,13 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
     {
       const perf_fieldt tags = pair_of(pair);
       type_facts.merge(tags.tag, tags.member);
+    }
+    for(const auto &c : optional_array_of(member(json, "fieldConstants")))
+    {
+      const perf_fieldt field = field_of(member(c, "field"));
+      const mp_integer index = string2integer(member(c, "index").value);
+      for(const auto &v : array_of(member(c, "values")))
+        type_facts.add_constant(field, index, string2integer(v.value));
     }
     std::size_t malformed = 0;
     for(const auto &f : array_of(member(json, "functions")))
@@ -630,6 +708,22 @@ bool perf_write_summaries(
   for(const auto &entry : type_facts.merged())
     merged.push_back(json_pair(perf_fieldt{entry.first, entry.second}));
   report["mergedTags"] = std::move(merged);
+  json_arrayt constants;
+  for(const auto &field : type_facts.assigned_constants)
+  {
+    for(const auto &index : field.second)
+    {
+      json_objectt c;
+      c["field"] = json_index(table(field.first));
+      c["index"] = json_stringt{integer2string(index.first)};
+      json_arrayt values;
+      for(const auto &value : index.second)
+        values.push_back(json_stringt{integer2string(value)});
+      c["values"] = std::move(values);
+      constants.push_back(std::move(c));
+    }
+  }
+  report["fieldConstants"] = std::move(constants);
   json_arrayt fields;
   for(const auto &field : table.fields)
     fields.push_back(json_pair(field));

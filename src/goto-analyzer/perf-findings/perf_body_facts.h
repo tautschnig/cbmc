@@ -154,7 +154,81 @@ struct perf_body_factst
   /// P = old;`): it leaves them as they were, also if its callees reset
   /// them.
   std::set<perf_patht> restored_fields;
+  /// The smallest constant (of at least 16) that the function compares each
+  /// field of bounded_fields with.
+  std::map<perf_patht, mp_integer> bounded_values;
+  /// A comparison of a counter with a limit (perf_limit_testt), and the
+  /// growth sites and calls of the function that only run on its edge where
+  /// the counter is below the limit.
+  struct guardt
+  {
+    perf_capt cap;
+    std::set<unsigned> guarded;
+  };
+  std::vector<guardt> guards;
+  /// A test of bits of a flag parameter, and the growth sites and calls that
+  /// only run when one of the bits is set.
+  struct flag_guardt
+  {
+    perf_flag_conditiont condition;
+    std::set<unsigned> guarded;
+  };
+  std::vector<flag_guardt> flag_guards;
+  /// The instructions of the function's own code that grow each location
+  /// of grown_fields and each list of grown_lists (by location number).
+  std::map<perf_patht, std::set<unsigned>> growth_sites;
 };
+
+/// A comparison of a counter with a limit in the condition of a branch:
+/// on one edge of the branch, the counter is below the limit.
+struct perf_limit_testt
+{
+  /// The counter as read, looking through local variables with a single
+  /// definition and constant offsets (`n = p->count++; if(n >= max)` reads
+  /// `p->count`): an integer member, dereference or array element, or a
+  /// local variable.
+  exprt counter;
+  /// The limit: a constant of at least 2, an integer member, or an element
+  /// of an array member at a constant index.
+  exprt limit;
+  /// The edge (the target or the next instruction) on which the counter is
+  /// below the limit.
+  goto_programt::const_targett below;
+};
+
+/// \param context: a function
+/// \param g: a goto of the function with a condition
+/// \return the comparisons of a counter with a limit that the condition of
+///   \p g makes, each with the edge on which the counter is below the limit
+std::vector<perf_limit_testt> perf_limit_tests(
+  const function_contextt &context,
+  goto_programt::const_targett g);
+
+/// \param body: a function body
+/// \param from: a goto of \p body
+/// \param to: one of its successors
+/// \return the location numbers of the instructions of \p body that are
+///   reachable from its entry without the edge from \p from to \p to
+std::set<unsigned> perf_reachable_without(
+  const goto_programt &body,
+  goto_programt::const_targett from,
+  goto_programt::const_targett to);
+
+/// \param context: a function
+/// \param test: a comparison of a counter with a limit in the function
+/// \return the cap that \p test checks, without its counter: the limit's
+///   value or member, its text and the function; nothing if the limit is
+///   neither a constant nor a member
+std::optional<perf_capt>
+perf_cap_of(const function_contextt &context, const perf_limit_testt &test);
+
+/// \param argument: the argument passed for a flag parameter
+/// \param mask: the bits that the callee tests
+/// \return true if \p argument has one of the bits of \p mask set (a
+///   constant, or an `|` of terms one of which is a constant with such a
+///   bit, `F | secure`), false if it has none, nothing if not known
+std::optional<bool>
+perf_flag_set(const exprt &argument, const mp_integer &mask);
 
 /// \param context: a function
 /// \param local_flags: whether flags may be local variables (a local flag

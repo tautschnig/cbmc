@@ -12,6 +12,7 @@ Author: Michael Tautschnig
 #include "perf_body_facts.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
 #include <util/namespace.h>
@@ -238,6 +239,7 @@ static void find_growth(
         (!value.has_value() && amount.type().id() == ID_unsignedbv))
       {
         facts.grown_fields[*path] = context.to_string(amount);
+        facts.growth_sites[*path].insert(t->location_number);
         return;
       }
       if(value.has_value() && *value <= -1)
@@ -303,6 +305,8 @@ static void find_bounds(
                                                 : nullptr;
   if(other == nullptr)
     return;
+  const mp_integer value =
+    *numeric_cast<mp_integer>(skip_typecast(other == &lhs ? rhs : lhs));
   // Through at most a few local definitions (which may form cycles).
   std::size_t steps = 0;
   std::function<void(const exprt &)> collect = [&](const exprt &e)
@@ -315,7 +319,12 @@ static void find_bounds(
       (x.type().id() == ID_signedbv || x.type().id() == ID_unsignedbv))
     {
       if(const auto path = context.lvalue_path(x))
+      {
         facts.bounded_fields.insert(*path);
+        const auto entry = facts.bounded_values.emplace(*path, value);
+        if(!entry.second && value < entry.first->second)
+          entry.first->second = value;
+      }
       return;
     }
     if(x.id() == ID_symbol)
@@ -1262,7 +1271,10 @@ find_list_insertions(const function_contextt &context, perf_body_factst &facts)
     if(!holder.has_value() || holder->root != perf_patht::roott::PARAMETER)
       continue;
     if(const auto list = *holder + perf_path_stept{true, {}})
+    {
       facts.grown_lists.insert(*list);
+      facts.growth_sites[*list].insert(t->location_number);
+    }
   }
 }
 
@@ -2068,6 +2080,360 @@ static void find_appends_after_last(
   }
 }
 
+/// \return the counter that \p expr reads: an integer member, dereference
+///   or array element, or a variable that is not a copy, looking through
+///   local copies (variables with a single definition) and constant offsets
+///   (`n + 1`)
+static std::optional<exprt>
+counter_of(const function_contextt &context, const exprt &expr, int depth)
+{
+  if(depth > 4)
+    return {};
+  const exprt &e = skip_typecast(expr);
+  if(e.type().id() != ID_signedbv && e.type().id() != ID_unsignedbv)
+    return {};
+  if(e.id() == ID_member || e.id() == ID_dereference || e.id() == ID_index)
+    return e;
+  if(e.id() == ID_symbol)
+  {
+    if(
+      const auto definition =
+        context.single_definition(to_symbol_expr(e).identifier()))
+    {
+      return counter_of(context, (*definition)->assign_rhs(), depth + 1);
+    }
+    return e;
+  }
+  if(
+    (e.id() == ID_plus || e.id() == ID_minus) && e.operands().size() == 2 &&
+    skip_typecast(to_binary_expr(e).op1()).is_constant())
+  {
+    return counter_of(context, to_binary_expr(e).op0(), depth + 1);
+  }
+  if(
+    e.id() == ID_plus && e.operands().size() == 2 &&
+    skip_typecast(to_binary_expr(e).op0()).is_constant())
+  {
+    return counter_of(context, to_binary_expr(e).op1(), depth + 1);
+  }
+  return {};
+}
+
+/// \return the limit that \p expr reads: a constant of at least 2, an
+///   integer member, or an element of an array member at a constant index,
+///   looking through local copies
+static std::optional<exprt>
+limit_of(const function_contextt &context, const exprt &expr, int depth)
+{
+  if(depth > 4)
+    return {};
+  const exprt &e = skip_typecast(expr);
+  if(e.is_constant())
+  {
+    const auto value = numeric_cast<mp_integer>(e);
+    if(value.has_value() && *value >= 2)
+      return e;
+    return {};
+  }
+  if(e.type().id() != ID_signedbv && e.type().id() != ID_unsignedbv)
+    return {};
+  if(e.id() == ID_member)
+    return e;
+  if(
+    e.id() == ID_index && to_index_expr(e).array().id() == ID_member &&
+    skip_typecast(to_index_expr(e).index()).is_constant())
+  {
+    return e;
+  }
+  if(e.id() == ID_symbol)
+  {
+    if(
+      const auto definition =
+        context.single_definition(to_symbol_expr(e).identifier()))
+    {
+      return limit_of(context, (*definition)->assign_rhs(), depth + 1);
+    }
+  }
+  return {};
+}
+
+std::vector<perf_limit_testt> perf_limit_tests(
+  const function_contextt &context,
+  goto_programt::const_targett g)
+{
+  std::vector<perf_limit_testt> result;
+  if(!g->is_goto() || !g->has_condition() || g->targets.size() != 1)
+    return result;
+  const auto jump = g->get_target();
+  const auto next = std::next(g);
+  if(jump == next)
+    return result;
+  // What the condition implies about counters and limits when it has the
+  // value `value`, on edge `edge`.
+  std::function<void(const exprt &, bool, goto_programt::const_targett)>
+    implied = [&](const exprt &c, bool value, goto_programt::const_targett edge)
+  {
+    const exprt &e = skip_typecast(c);
+    if(e.id() == ID_not)
+    {
+      implied(to_not_expr(e).op(), !value, edge);
+      return;
+    }
+    if((e.id() == ID_and && value) || (e.id() == ID_or && !value))
+    {
+      for(const auto &op : e.operands())
+        implied(op, value, edge);
+      return;
+    }
+    if(
+      e.id() != ID_lt && e.id() != ID_le && e.id() != ID_gt &&
+      e.id() != ID_ge && e.id() != ID_equal && e.id() != ID_notequal)
+    {
+      return;
+    }
+    const binary_exprt &relation = to_binary_expr(e);
+    for(std::size_t side = 0; side < 2; ++side)
+    {
+      const auto counter = counter_of(context, relation.operands()[side], 0);
+      const auto limit = limit_of(context, relation.operands()[1 - side], 0);
+      if(!counter.has_value() || !limit.has_value() || *counter == *limit)
+        continue;
+      // Whether the counter is below the limit when the relation holds.
+      bool below_if_true;
+      if(e.id() == ID_notequal)
+        below_if_true = true;
+      else if(e.id() == ID_equal)
+        below_if_true = false;
+      else
+      {
+        const bool less = e.id() == ID_lt || e.id() == ID_le;
+        below_if_true = side == 0 ? less : !less;
+      }
+      if(below_if_true == value)
+        result.push_back({*counter, *limit, edge});
+    }
+  };
+  implied(g->condition(), true, jump);
+  implied(g->condition(), false, next);
+  return result;
+}
+
+std::set<unsigned> perf_reachable_without(
+  const goto_programt &body,
+  goto_programt::const_targett from,
+  goto_programt::const_targett to)
+{
+  std::set<unsigned> seen;
+  if(body.instructions.empty())
+    return seen;
+  seen.insert(body.instructions.begin()->location_number);
+  std::vector<goto_programt::const_targett> work{body.instructions.begin()};
+  while(!work.empty())
+  {
+    const auto current = work.back();
+    work.pop_back();
+    for(const auto &successor : body.get_successors(current))
+    {
+      if(current == from && successor == to)
+        continue;
+      if(seen.insert(successor->location_number).second)
+        work.push_back(successor);
+    }
+  }
+  return seen;
+}
+
+/// \return the value of \p expr if it is a constant or a shift of constants
+///   (`1 << 3`, as flag masks are written)
+static std::optional<mp_integer> constant_value(const exprt &expr)
+{
+  const exprt &e = skip_typecast(expr);
+  if(const auto value = numeric_cast<mp_integer>(e))
+    return value;
+  if(e.id() == ID_shl && e.operands().size() == 2)
+  {
+    const auto value = constant_value(to_binary_expr(e).op0());
+    const auto distance = constant_value(to_binary_expr(e).op1());
+    if(
+      value.has_value() && distance.has_value() && *distance >= 0 &&
+      *distance < 64)
+    {
+      return *value * power(2, *distance);
+    }
+  }
+  return {};
+}
+
+/// \return the test of bits of a flag parameter that \p condition makes
+///   (`flags & F`, `(flags & F) != 0` and their negations), and whether the
+///   bits are set when \p condition holds
+static std::optional<std::pair<perf_flag_conditiont, bool>>
+flag_test(const function_contextt &context, const exprt &condition)
+{
+  bool set_if_true = true;
+  const exprt *e = &skip_typecast(condition);
+  while(e->id() == ID_not)
+  {
+    set_if_true = !set_if_true;
+    e = &skip_typecast(to_not_expr(*e).op());
+  }
+  if(
+    (e->id() == ID_notequal || e->id() == ID_equal) &&
+    skip_typecast(to_binary_expr(*e).op1()).is_zero())
+  {
+    set_if_true = e->id() == ID_notequal ? set_if_true : !set_if_true;
+    e = &skip_typecast(to_binary_expr(*e).op0());
+  }
+  if(e->id() != ID_bitand || e->operands().size() != 2)
+    return {};
+  const exprt *flags = &skip_typecast(to_bitand_expr(*e).op0());
+  const auto mask = constant_value(to_bitand_expr(*e).op1());
+  if(!mask.has_value() || *mask == 0 || flags->id() != ID_symbol)
+    return {};
+  const irep_idt &identifier = to_symbol_expr(*flags).identifier();
+  const auto parameter = context.parameter_index.find(identifier);
+  if(
+    parameter == context.parameter_index.end() ||
+    context.definitions.count(identifier) != 0)
+  {
+    return {};
+  }
+  return std::make_pair(
+    perf_flag_conditiont{parameter->second, *mask}, set_if_true);
+}
+
+std::optional<bool> perf_flag_set(const exprt &argument, const mp_integer &mask)
+{
+  const exprt &e = skip_typecast(argument);
+  if(const auto value = constant_value(e))
+    return bitwise_and(*value, mask) != 0;
+  if(e.id() == ID_bitor)
+  {
+    bool all_clear = true;
+    for(const auto &op : e.operands())
+    {
+      const std::optional<bool> v = perf_flag_set(op, mask);
+      if(v == true)
+        return true;
+      all_clear &= v == false;
+    }
+    return all_clear ? std::optional<bool>{false} : std::optional<bool>{};
+  }
+  if(e.id() == ID_bitand)
+  {
+    for(const auto &op : e.operands())
+    {
+      if(perf_flag_set(op, mask) == false)
+        return false;
+    }
+    return {};
+  }
+  if(e.id() == ID_if)
+  {
+    const std::optional<bool> t =
+      perf_flag_set(to_if_expr(e).true_case(), mask);
+    const std::optional<bool> f =
+      perf_flag_set(to_if_expr(e).false_case(), mask);
+    return t == f ? t : std::optional<bool>{};
+  }
+  return {};
+}
+
+std::optional<perf_capt>
+perf_cap_of(const function_contextt &context, const perf_limit_testt &test)
+{
+  perf_capt cap;
+  if(test.limit.is_constant())
+    cap.value = numeric_cast<mp_integer>(test.limit);
+  else if(test.limit.id() == ID_member)
+    cap.field = perf_member_field(test.limit, context.ns);
+  else if(test.limit.id() == ID_index)
+  {
+    cap.field =
+      perf_member_field(to_index_expr(test.limit).array(), context.ns);
+    cap.index = numeric_cast<mp_integer>(
+      skip_typecast(to_index_expr(test.limit).index()));
+  }
+  if(!cap.value.has_value() && !cap.field.has_value())
+    return {};
+  cap.text = context.to_string(test.limit);
+  cap.function = context.function_id;
+  return cap;
+}
+
+/// Record in \p facts the comparisons of counters (rooted at parameters)
+/// with limits, and the tests of flag parameters, that the growth sites and
+/// calls of the function depend on.
+static void
+find_guards(const function_contextt &context, perf_body_factst &facts)
+{
+  std::set<unsigned> sites;
+  for(const auto &entry : facts.growth_sites)
+    sites.insert(entry.second.begin(), entry.second.end());
+  for(const auto &call : facts.calls)
+    sites.insert(call.instruction->location_number);
+  if(sites.empty())
+    return;
+  const goto_programt &body = context.goto_function.body;
+  // Each edge's reachability is computed once, for a bounded number of
+  // edges.
+  std::map<std::pair<unsigned, unsigned>, std::set<unsigned>> guarded_by;
+  const std::size_t max_edges = 256;
+  auto guarded =
+    [&](
+      goto_programt::const_targett g,
+      goto_programt::const_targett edge) -> const std::set<unsigned> *
+  {
+    const auto key = std::make_pair(g->location_number, edge->location_number);
+    auto entry = guarded_by.find(key);
+    if(entry == guarded_by.end())
+    {
+      if(guarded_by.size() >= max_edges)
+        return nullptr;
+      const std::set<unsigned> reachable =
+        perf_reachable_without(body, g, edge);
+      std::set<unsigned> result;
+      for(const auto site : sites)
+      {
+        if(reachable.count(site) == 0)
+          result.insert(site);
+      }
+      entry = guarded_by.emplace(key, std::move(result)).first;
+    }
+    return &entry->second;
+  };
+  forall_goto_program_instructions(g, body)
+  {
+    if(
+      !g->is_goto() || !g->has_condition() || g->targets.size() != 1 ||
+      facts.once.count(g->location_number) != 0)
+    {
+      continue;
+    }
+    for(const auto &test : perf_limit_tests(context, g))
+    {
+      const auto counter = context.lvalue_path(test.counter);
+      if(!counter.has_value() || counter->root != perf_patht::roott::PARAMETER)
+        continue;
+      std::optional<perf_capt> cap = perf_cap_of(context, test);
+      if(!cap.has_value())
+        continue;
+      cap->counter = *counter;
+      const std::set<unsigned> *sites_below = guarded(g, test.below);
+      if(sites_below == nullptr || sites_below->empty())
+        continue;
+      facts.guards.push_back({*cap, *sites_below});
+    }
+    if(const auto flag = flag_test(context, g->condition()))
+    {
+      const auto edge = flag->second ? g->get_target() : std::next(g);
+      const std::set<unsigned> *sites_set = guarded(g, edge);
+      if(sites_set != nullptr && !sites_set->empty())
+        facts.flag_guards.push_back({flag->first, *sites_set});
+    }
+  }
+}
+
 perf_body_factst perf_body_facts(const function_contextt &context)
 {
   perf_body_factst facts;
@@ -2109,5 +2475,6 @@ perf_body_factst perf_body_facts(const function_contextt &context)
   find_list_insertions(context, facts);
   find_returns_load(context, facts);
   find_restored_fields(context, facts);
+  find_guards(context, facts);
   return facts;
 }

@@ -37,12 +37,15 @@ Author: Michael Tautschnig
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 
+#include <util/mp_arith.h>
+
 #include "perf_function_pointers.h"
 #include "perf_library.h"
 #include "perf_path.h"
 
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -127,6 +130,39 @@ struct perf_buckett
   }
 };
 
+/// A limit that a function compares a counter with before it grows a
+/// collection (`if(n >= MAX) return; ...; add(c, x);`): the growth only runs
+/// while the counter is below the limit.
+struct perf_capt
+{
+  /// The location compared with the limit, rooted at a parameter: the
+  /// collection's size, or a counter that the same step increases.
+  perf_patht counter;
+  /// The limit, if it is a constant.
+  std::optional<mp_integer> value;
+  /// The limit, if it is read from an integer member (a configuration
+  /// value or a fixed capacity), and for an element of an array member at
+  /// a constant index, the index.
+  std::optional<perf_fieldt> field;
+  std::optional<mp_integer> index;
+  /// The limit as source text, e.g. `50` or `cscf->max_headers`.
+  std::string text;
+  /// The function that compares.
+  irep_idt function;
+
+  /// Ordered by what the cap means (counter and limit), not by its text.
+  bool operator<(const perf_capt &other) const;
+};
+
+/// A test of bits of a flag parameter (`if(flags & F)`).
+struct perf_flag_conditiont
+{
+  /// The parameter; none if the condition is not known in terms of the
+  /// parameters (an argument computed in another way).
+  std::optional<std::size_t> parameter;
+  mp_integer mask;
+};
+
 /// Summary of a function with a body.
 struct function_summaryt
 {
@@ -156,6 +192,9 @@ struct function_summaryt
   std::set<perf_patht> reset_fields;
   std::set<perf_patht> shrunk_fields;
   std::set<perf_patht> bounded_fields;
+  /// The smallest constant that the function compares each field of
+  /// bounded_fields with.
+  std::map<perf_patht, mp_integer> bounded_values;
   /// Lists (by the path of their first element, the head holder followed
   /// by a dereference, e.g. `*p0->properties`) into which the function may
   /// link one node per call: after the last element of a walk, or at the
@@ -172,6 +211,14 @@ struct function_summaryt
   /// The paths of cost.paths and steps that are one bucket of an array of
   /// collections.
   std::map<perf_patht, perf_buckett> buckets;
+  /// For collections in grown_fields and grown_lists: the limits that the
+  /// function compares a counter with before every growth of the
+  /// collection (in its own code, or in the callees that grow it).
+  std::map<perf_patht, std::set<perf_capt>> caps;
+  /// Integer fields of grown_fields that the function increases only when
+  /// a bit of a flag parameter is set (`if(flags & F) p->n++;`), on every
+  /// path that increases them.
+  std::map<perf_patht, perf_flag_conditiont> flag_growth;
   /// The members that the function's own code writes (not its callees'),
   /// field-based as effects.written_fields.
   std::set<perf_fieldt> own_written_fields;

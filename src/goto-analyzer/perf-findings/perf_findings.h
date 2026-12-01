@@ -42,6 +42,7 @@ Author: Michael Tautschnig
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
 
+#include <util/mp_arith.h>
 #include <util/source_location.h>
 
 #include <goto-programs/goto_program.h>
@@ -127,6 +128,17 @@ struct perf_size_gatet
   std::vector<std::string> evidence;
 };
 
+/// A limit on the size of an F7 finding's collection: the collection only
+/// grows while a counter is below it.
+struct perf_finding_capt
+{
+  /// The value of the limit, if known: a constant, or the default of a
+  /// configuration value.
+  std::optional<mp_integer> value;
+  /// What is compared with what, and where.
+  std::string text;
+};
+
 /// One finding or one dropped candidate.
 struct perf_findingt
 {
@@ -157,6 +169,9 @@ struct perf_findingt
   std::string reason;
   /// What the loop repeats (set by the detectors, used by the gating).
   perf_workt work;
+  /// F7: the limit on the collection's size, if one of known value was
+  /// found (perf_gatingt makes the finding small if it is small).
+  std::optional<perf_finding_capt> cap;
   /// The size gating, if it was run.
   std::optional<perf_size_gatet> size;
 };

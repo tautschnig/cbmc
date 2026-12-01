@@ -17,8 +17,8 @@ main.c
 ^  note: the collection is one bucket of the fixed-size array `t->buckets`: O\(n\^2 / buckets\)$
 ^main.c:236: dropped F7 candidate in table_load: table_add\(t, .*\)$
 ^  reason: `\*t->buckets` is one bucket of the table at `t->buckets`, whose bucket array may be reallocated as it grows \(amortised constant per call\)$
-^main.c:291: dropped F7 candidate in small_fill: small_add\(s, .*\)$
-^  reason: no evidence that `s->n` grows: `small_add` compares the size it increases with a constant capacity$
+^main.c:291: F7 \[proven\] in small_fill: small_add\(s, .*\)$
+^  size reason: the collection is capped at 64 items, below 10000: the size `s->n` is compared with 64 before each growth \(in `small_add`\)$
 ^main.c:365: dropped F7 candidate in builder_run: builder_step\(b, .*\)$
 ^  reason: `builder_step` writes `builder.current` \(line 365\), on the way to `b->current->ntrans`: each call may walk a different collection$
 ^main.c:394: F7 \[assumed\] in collect: nodeset_add\(seq, .*\)$
@@ -31,7 +31,7 @@ main.c
 ^  reason: no evidence that `c->head` grows: `cache_add` empties the list \(line 525\)$
 --
 ^main.c:[0-9]+: (dropped )?F[47] .*in (count_pairs|vec_fill|vec_push|tree_fill|tree_add|ltable_fill|ltable_add|remove_all|token_remove)
-^main.c:[0-9]+: F[0-9] .*in (table_load|small_fill)
+^main.c:[0-9]+: F[0-9] .*in table_load
 --
 F7 (accumulation quadratics): each iteration walks a collection, at a cost
 linear in its size, and grows the same collection. Positive cases: a search
@@ -44,7 +44,7 @@ hash table with a fixed number of buckets (fixed_load). Negative cases: a
 triangular loop over the loop's own index (count_pairs), geometric growth
 whose copy loop is guarded by a capacity check (vec_fill), a hash table
 whose bucket array is resized (table_load), a set capped at 64 items
-(small_fill), a tree descent, which follows two links (tree_fill), a
+(small_fill, reported as small), a tree descent, which follows two links (tree_fill), a
 collection that changes with every call (builder_run), and growth by a
 variable amount, as in a byte buffer (buffer_fill). A pointer that the loop
 assigns only while it is NULL is the same object once set (collect). A

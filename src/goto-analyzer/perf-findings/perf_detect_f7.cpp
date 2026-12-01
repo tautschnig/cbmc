@@ -14,6 +14,7 @@ Author: Michael Tautschnig
 /// candidates of a call through a function pointer, or in an inner loop of
 /// the same function (see doc/perf-analysis/design/accumulation-detector.md).
 
+#include <util/arith_tools.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
 #include <util/pointer_expr.h>
@@ -66,6 +67,41 @@ static bool constant_increment(const std::string &increment)
   if(digits == 0 || increment.find_first_not_of('0') >= digits)
     return false;
   return increment.find_first_not_of("uUlL", digits) == std::string::npos;
+}
+
+/// \return the smallest of \p caps whose value is known, else the first
+static std::optional<perf_finding_capt>
+smallest_cap(const std::vector<perf_finding_capt> &caps)
+{
+  std::optional<perf_finding_capt> result;
+  for(const auto &cap : caps)
+  {
+    if(
+      !result.has_value() ||
+      (cap.value.has_value() &&
+       (!result->value.has_value() || *cap.value < *result->value)))
+    {
+      result = cap;
+    }
+  }
+  return result;
+}
+
+/// Record \p cap in \p record: as the finding's cap if its value is known;
+/// a limit of unknown value (a member that the model never stores a
+/// constant in) may be a capacity that the input sets, so it is only noted.
+static void
+set_cap(perf_findingt &record, const std::optional<perf_finding_capt> &cap)
+{
+  if(!cap.has_value())
+    return;
+  if(cap->value.has_value())
+  {
+    record.cap = cap;
+    record.notes.push_back("cap: " + cap->text);
+  }
+  else
+    record.notes.push_back("not taken as a cap: " + cap->text);
 }
 
 bool perf_detectort::lazily_assigned(
@@ -169,8 +205,6 @@ std::optional<std::string> perf_detectort::f7_limited(
       for(const auto &pair :
           {std::make_pair(&summary->reset_fields, "resets"),
            std::make_pair(&summary->shrunk_fields, "decreases"),
-           std::make_pair(
-             &summary->bounded_fields, "compares with a constant capacity"),
            std::make_pair(&summary->reset_lists, "empties")})
       {
         for(const auto &path : *pair.first)
@@ -436,7 +470,8 @@ void perf_detectort::f7_report(
   }
   {
     std::optional<std::string> limited =
-      list ? std::optional<std::string>{} : growth_limited(walk.path, growing);
+      list ? std::optional<std::string>{}
+           : growth_limited(walk.path, growing, false);
     if(!limited.has_value())
       limited = f7_limited(loop, walk);
     if(limited.has_value())
@@ -589,6 +624,7 @@ void perf_detectort::f7_report(
   record.size_expression =
     "each iteration costs O(" + std::string{list ? "length of " : ""} + "`" +
     text + "`) and grows it by " + grows_by + ": O(n^2) for n iterations";
+  set_cap(record, f7_cap(loop, walk, growth));
   if(lazy)
   {
     record.notes.push_back(
@@ -694,6 +730,265 @@ void perf_detectort::detect_f7_nested(const loop_contextt &loop)
     record.fix =
       "keep an index (e.g. a hash set) of the items collected so far instead "
       "of searching them in every iteration";
+    set_cap(
+      record,
+      smallest_cap(
+        f7_loop_caps(loop, *increment, context.lvalue_path(b, true), b)));
     findings.push_back(record);
   }
+}
+
+/// \return true if \p target is reachable from the header of \p loop within
+///   the loop without the edge from \p from to \p to
+static bool reaches_in_loop_without(
+  const function_contextt &context,
+  const loop_contextt &loop,
+  goto_programt::const_targett from,
+  goto_programt::const_targett to,
+  goto_programt::const_targett target)
+{
+  if(target == loop.header)
+    return true;
+  std::set<unsigned> seen{loop.header->location_number};
+  std::vector<goto_programt::const_targett> work{loop.header};
+  while(!work.empty())
+  {
+    const auto t = work.back();
+    work.pop_back();
+    for(const auto &successor : context.goto_function.body.get_successors(t))
+    {
+      if((t == from && successor == to) || !loop.contains(successor))
+        continue;
+      if(successor == target)
+        return true;
+      if(seen.insert(successor->location_number).second)
+        work.push_back(successor);
+    }
+  }
+  return false;
+}
+
+bool perf_detectort::f7_counter_grown(
+  const loop_contextt &loop,
+  const perf_patht &counter) const
+{
+  // An increment in the loop: `c = c + k`.
+  for(const auto &t : *loop.loop)
+  {
+    if(!t->is_assign())
+      continue;
+    const auto path = context.lvalue_path(t->assign_lhs(), true);
+    if(!path.has_value() || !(*path == counter))
+      continue;
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(rhs.id() == ID_plus && rhs.operands().size() == 2)
+    {
+      for(const auto &op : rhs.operands())
+      {
+        const auto value = numeric_cast<mp_integer>(skip_typecast(op));
+        if(value.has_value() && *value >= 1)
+          return true;
+      }
+    }
+  }
+  // A call that increases it (unconditionally, given its arguments).
+  for(const auto &t : loop.calls)
+  {
+    if(!continues_iterating(loop, t))
+      continue;
+    const auto &arguments = t->call_arguments();
+    for(const auto &target : context.call_targets(t))
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr)
+        continue;
+      for(const auto &grown : summary->grown_fields)
+      {
+        const perf_patht &path = grown.first;
+        if(
+          path.parameter >= arguments.size() ||
+          !constant_increment(grown.second))
+          continue;
+        const auto object = context.value_path(arguments[path.parameter], true);
+        if(!object.has_value())
+          continue;
+        const auto substituted = perf_substitute(path, *object);
+        if(!substituted.has_value() || !(*substituted == counter))
+          continue;
+        const auto flag = summary->flag_growth.find(path);
+        if(flag == summary->flag_growth.end())
+          return true;
+        const std::optional<std::size_t> parameter = flag->second.parameter;
+        if(
+          parameter.has_value() && *parameter < arguments.size() &&
+          perf_flag_set(arguments[*parameter], flag->second.mask) == true)
+        {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+perf_finding_capt perf_detectort::f7_cap_value(
+  const perf_capt &cap,
+  const std::string &counter,
+  bool size) const
+{
+  perf_finding_capt result;
+  std::string limit;
+  if(cap.value.has_value())
+  {
+    result.value = cap.value;
+    const std::string value = integer2string(*cap.value);
+    limit = cap.text == value ? value : "`" + cap.text + "` = " + value;
+  }
+  else if(cap.field.has_value())
+  {
+    limit = "the configuration value `" + cap.text + "`";
+    std::set<mp_integer> values;
+    const auto field = context.type_facts.assigned_constants.find(*cap.field);
+    if(field != context.type_facts.assigned_constants.end())
+    {
+      const auto index = field->second.find(cap.index.value_or(-1));
+      if(index != field->second.end())
+        values = index->second;
+    }
+    if(values.empty())
+      limit += " (its value is not known)";
+    else
+    {
+      result.value = *values.rbegin();
+      std::string texts;
+      for(const auto &v : values)
+        texts += (texts.empty() ? "" : ", ") + integer2string(v);
+      limit += " (default " + integer2string(*result.value) +
+               ": the largest of the constants the model stores in `" +
+               cap.field->to_string() +
+               (cap.index.has_value() ? "[" + integer2string(*cap.index) + "]"
+                                      : std::string{}) +
+               "`: " + texts + ")";
+    }
+  }
+  result.text = std::string{size ? "the size" : "the counter"} + " `" +
+                counter + "` is compared with " + limit +
+                " before each growth (in `" + id2string(cap.function) + "`)";
+  return result;
+}
+
+std::vector<perf_finding_capt> perf_detectort::f7_loop_caps(
+  const loop_contextt &loop,
+  goto_programt::const_targett target,
+  const std::optional<perf_patht> &size,
+  const exprt &size_expression) const
+{
+  std::vector<perf_finding_capt> result;
+  for(const auto &g : *loop.loop)
+  {
+    if(!g->is_goto() || !g->has_condition())
+      continue;
+    for(const auto &test : perf_limit_tests(context, g))
+    {
+      // The loop reaches the target only on the edge where the counter is
+      // below the limit.
+      if(reaches_in_loop_without(context, loop, g, test.below, target))
+        continue;
+      const exprt &counter = skip_typecast(test.counter);
+      const auto path = context.lvalue_path(counter, true);
+      const bool is_size =
+        (size_expression.is_not_nil() &&
+         counter == skip_typecast(size_expression)) ||
+        (path.has_value() && size.has_value() && *path == *size);
+      // A local variable compared in the loop is its own index (the trip
+      // count), unless it is the size of the collection.
+      if(
+        !is_size && (counter.id() == ID_symbol || !path.has_value() ||
+                     !f7_counter_grown(loop, *path)))
+      {
+        continue;
+      }
+      if(const auto cap = perf_cap_of(context, test))
+        result.push_back(
+          f7_cap_value(*cap, context.to_string(counter), is_size));
+    }
+  }
+  return result;
+}
+
+std::optional<perf_finding_capt> perf_detectort::f7_cap(
+  const loop_contextt &loop,
+  const f7_sitet &walk,
+  const f7_sitet &growth) const
+{
+  std::vector<perf_finding_capt> caps;
+  // The collection's size (or the list), in terms of the function.
+  std::optional<perf_patht> size;
+  if(const auto object = context.value_path(walk.base, true))
+    size = perf_substitute(walk.path, *object);
+  // Limits that the growing callee checks first.
+  const auto &arguments = growth.call->call_arguments();
+  if(const function_summaryt *summary = context.body_summary(growth.callee))
+  {
+    const auto entry = summary->caps.find(growth.path);
+    if(entry != summary->caps.end())
+    {
+      for(const auto &cap : entry->second)
+      {
+        if(cap.counter.parameter >= arguments.size())
+          continue;
+        const exprt &base = skip_typecast(arguments[cap.counter.parameter]);
+        std::optional<perf_patht> counter;
+        if(const auto object = context.value_path(base, true))
+          counter = perf_substitute(cap.counter, *object);
+        const bool is_size =
+          (base == walk.base && cap.counter.steps == walk.path.steps) ||
+          (counter.has_value() && size.has_value() && *counter == *size);
+        if(
+          !is_size &&
+          !(counter.has_value() && f7_counter_grown(loop, *counter)))
+          continue;
+        caps.push_back(f7_cap_value(
+          cap,
+          argument_path_text(cap.counter, context.to_string(base)),
+          is_size));
+      }
+    }
+  }
+  // Limits that the loop checks before the growing call.
+  const auto own = f7_loop_caps(loop, growth.call, size, nil_exprt{});
+  caps.insert(caps.end(), own.begin(), own.end());
+  // A constant that a call in the loop compares the size with, before or
+  // after the growth (a fixed capacity, or an error once it is exceeded).
+  if(caps.empty() && !f7_list(walk.path).value_or(false))
+  {
+    for(const auto &t : loop.calls)
+    {
+      const auto &call_arguments = t->call_arguments();
+      for(const auto &target : context.call_targets(t))
+      {
+        const function_summaryt *summary = context.body_summary(target);
+        if(summary == nullptr)
+          continue;
+        for(const auto &entry : summary->bounded_values)
+        {
+          const perf_patht &path = entry.first;
+          if(
+            path.parameter < call_arguments.size() &&
+            path.steps == walk.path.steps &&
+            skip_typecast(call_arguments[path.parameter]) == walk.base)
+          {
+            perf_finding_capt cap;
+            cap.value = entry.second;
+            cap.text =
+              "`" + id2string(target) + "` compares the size `" +
+              argument_path_text(walk.path, context.to_string(walk.base)) +
+              "` with " + integer2string(entry.second) + perf_line_of(*t);
+            caps.push_back(cap);
+          }
+        }
+      }
+    }
+  }
+  return smallest_cap(caps);
 }

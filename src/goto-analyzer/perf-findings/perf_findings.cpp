@@ -119,6 +119,26 @@ collect_type_facts(const goto_modelt &goto_model, perf_type_factst &type_facts)
     {
       for(const auto &e : perf_read_expressions(instruction))
         type_facts.collect(e, ns);
+      if(instruction.is_assign())
+      {
+        type_facts.collect_assignment(
+          instruction.assign_lhs(), instruction.assign_rhs(), ns);
+      }
+      else if(instruction.is_function_call())
+      {
+        // Limits copied from a constant table (`memcpy(db->aLimit,
+        // aHardLimit, ...)`).
+        const std::string callee =
+          id2string(perf_callee_name(instruction.call_function()));
+        const auto &arguments = instruction.call_arguments();
+        if(
+          (callee == "memcpy" || callee == "__builtin_memcpy" ||
+           callee == "__builtin___memcpy_chk" || callee == "memmove") &&
+          arguments.size() >= 2)
+        {
+          type_facts.collect_copy(arguments[0], arguments[1], ns);
+        }
+      }
     }
   }
   for(const auto &entry : goto_model.symbol_table.symbols)

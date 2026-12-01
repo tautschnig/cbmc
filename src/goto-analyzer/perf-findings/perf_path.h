@@ -28,6 +28,7 @@ Author: Michael Tautschnig
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_PATH_H
 
 #include <util/irep.h>
+#include <util/mp_arith.h>
 
 #include <map>
 #include <optional>
@@ -103,6 +104,37 @@ public:
   /// Collect address-taken members and pointer casts between struct types
   /// in \p expr.
   void collect(const exprt &expr, const namespacet &ns);
+
+  /// Integer constants stored in integer members (the default values of
+  /// configuration limits and fixed capacities): by member and, for an
+  /// element of an array member at a constant index, by that index (-1 for
+  /// a scalar member or another index). Values of at most 0, and the
+  /// largest value of the member's type (`UINT_MAX`, `INT_MAX`: "unset" or
+  /// "unlimited"), are not recorded.
+  std::map<perf_fieldt, std::map<mp_integer, std::set<mp_integer>>>
+    assigned_constants;
+
+  /// At most this many values are recorded per member and index.
+  static const std::size_t max_assigned_constants = 16;
+
+  /// Record the constants that assigning \p rhs to \p lhs stores in an
+  /// integer member (both cases of a conditional expression).
+  void
+  collect_assignment(const exprt &lhs, const exprt &rhs, const namespacet &ns);
+
+  /// Record the elements that copying (memcpy) the constant global array
+  /// \p source points to into \p destination, an array member, stores in
+  /// it (`memcpy(db->aLimit, aHardLimit, sizeof(db->aLimit))`).
+  void collect_copy(
+    const exprt &destination,
+    const exprt &source,
+    const namespacet &ns);
+
+  /// Record \p value for \p field at \p index (see assigned_constants).
+  void add_constant(
+    const perf_fieldt &field,
+    const mp_integer &index,
+    const mp_integer &value);
 
 private:
   /// Union-find over tags, as parent links (absent: a root).

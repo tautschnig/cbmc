@@ -386,11 +386,12 @@ protected:
     const perf_accumulation_factt &fact,
     interferencet &why) const;
   /// \return the reason, if a function in \p growing that increases
-  ///   \p counter also resets or decreases it, or compares it with a
-  ///   constant capacity
+  ///   \p counter also resets or decreases it, or (if \p bounded) compares
+  ///   it with a constant capacity
   std::optional<std::string> growth_limited(
     const perf_patht &counter,
-    const std::set<irep_idt> &growing) const;
+    const std::set<irep_idt> &growing,
+    bool bounded = true) const;
   /// The loops and calls that F4 reported, by location number: F7 does not
   /// report them again.
   std::set<std::pair<unsigned, unsigned>> f4_reported;
@@ -456,6 +457,37 @@ protected:
   /// F7, within one function: an inner loop of \p loop runs a number of
   ///   times that \p loop increases.
   void detect_f7_nested(const loop_contextt &loop);
+  /// F7: the limit on the collection of \p walk, which \p growth grows in
+  ///   \p loop: a limit that the growing callee compares the size, or a
+  ///   counter that the loop increases, with before the growth; one that
+  ///   the loop itself checks before the growing call; or a constant that a
+  ///   call in the loop compares the size with. The smallest known one.
+  std::optional<perf_finding_capt> f7_cap(
+    const loop_contextt &loop,
+    const f7_sitet &walk,
+    const f7_sitet &growth) const;
+  /// \return the limits that \p loop checks (in a branch of the loop) before
+  ///   it reaches \p target, whose counter is \p size or increases in
+  ///   every iteration that reaches \p target; \p size is the path of the
+  ///   collection's size or counter, in terms of the function
+  std::vector<perf_finding_capt> f7_loop_caps(
+    const loop_contextt &loop,
+    goto_programt::const_targett target,
+    const std::optional<perf_patht> &size,
+    const exprt &size_expression) const;
+  /// \return true if a call in \p loop or an assignment of the loop
+  ///   increases \p counter (a path in terms of the function) by a
+  ///   constant, unconditionally in the call's summary
+  bool
+  f7_counter_grown(const loop_contextt &loop, const perf_patht &counter) const;
+  /// \return \p cap with its value (a constant, or the largest default the
+  ///   model stores in a configuration member) and a description;
+  ///   \p counter is the counter as text, \p size whether it is the
+  ///   collection's size
+  perf_finding_capt f7_cap_value(
+    const perf_capt &cap,
+    const std::string &counter,
+    bool size) const;
 };
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_DETECTOR_H

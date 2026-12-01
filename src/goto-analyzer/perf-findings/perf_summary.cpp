@@ -18,7 +18,10 @@ Author: Michael Tautschnig
 
 #include "perf_summary.h"
 
+#include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/expr_util.h>
+#include <util/std_expr.h>
 
 #include <goto-programs/goto_functions.h>
 
@@ -27,6 +30,7 @@ Author: Michael Tautschnig
 #include "perf_util.h"
 
 #include <algorithm>
+#include <tuple>
 
 /// The suffix of the names under which libxml2 and libxslt define their
 /// exported functions.
@@ -75,6 +79,12 @@ bool perf_accumulation_factt::operator<(
   if(!(link == other.link))
     return link < other.link;
   return counter < other.counter;
+}
+
+bool perf_capt::operator<(const perf_capt &other) const
+{
+  return std::tie(counter, value, field, index) <
+         std::tie(other.counter, other.value, other.field, other.index);
 }
 
 std::string perf_fingerprint(
@@ -148,6 +158,7 @@ private:
   void accumulations(const perf_body_factst &facts, function_summaryt &summary)
     const;
   void cost(const perf_body_factst &facts, function_summaryt &summary) const;
+  void caps(const perf_body_factst &facts, function_summaryt &summary) const;
   void steps(const perf_body_factst &facts, function_summaryt &summary) const;
   void returns(const perf_body_factst &facts, function_summaryt &summary) const;
   std::optional<perf_accumulatort>
@@ -387,6 +398,7 @@ void summarisert::cost(
   summary.reset_fields = facts.reset_fields;
   summary.shrunk_fields = facts.shrunk_fields;
   summary.bounded_fields = facts.bounded_fields;
+  summary.bounded_values = facts.bounded_values;
   summary.grown_lists = facts.grown_lists;
   summary.reset_lists = facts.reset_lists;
   summary.buckets = facts.buckets;
@@ -495,6 +507,17 @@ void summarisert::cost(
           pair.second->insert(*p);
       }
     }
+    const std::map<perf_patht, mp_integer> bounded_values =
+      callee->bounded_values;
+    for(const auto &entry : bounded_values)
+    {
+      if(const auto p = substituted_path(entry.first))
+      {
+        const auto e = summary.bounded_values.emplace(*p, entry.second);
+        if(!e.second && entry.second < e.first->second)
+          e.first->second = entry.second;
+      }
+    }
   }
   if(
     (!summary.cost.paths.empty() || !summary.cost.parameters.empty()) &&
@@ -508,6 +531,191 @@ void summarisert::cost(
   {
     summary.reset_fields.erase(path);
     summary.shrunk_fields.erase(path);
+  }
+}
+
+void summarisert::caps(
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
+  summary.caps.clear();
+  summary.flag_growth.clear();
+  // For each collection, the sites that grow it (own growths and calls),
+  // each with the caps checked before it and whether it only runs when a
+  // flag is set.
+  struct sitet
+  {
+    std::set<perf_capt> caps;
+    std::optional<perf_flag_conditiont> flag;
+  };
+  std::map<perf_patht, std::vector<sitet>> sites;
+  auto local = [&facts](unsigned location)
+  {
+    sitet site;
+    for(const auto &guard : facts.guards)
+    {
+      if(guard.guarded.count(location) != 0)
+        site.caps.insert(guard.cap);
+    }
+    for(const auto &guard : facts.flag_guards)
+    {
+      if(guard.guarded.count(location) != 0 && !site.flag.has_value())
+        site.flag = guard.condition;
+    }
+    return site;
+  };
+  for(const auto &entry : facts.growth_sites)
+  {
+    for(const auto location : entry.second)
+      sites[entry.first].push_back(local(location));
+  }
+  // Appends after a walk are not recorded with their site: no caps.
+  std::set<perf_patht> unknown_sites;
+  for(const auto &fact : facts.own_accumulations)
+  {
+    if(fact.kind == perf_accumulationt::LIST_APPEND)
+      unknown_sites.insert(fact.object);
+  }
+  for(const auto &call : facts.calls)
+  {
+    if(call.once)
+      continue;
+    // The callee, or the candidates of a call through a function pointer,
+    // of which the summary has the steps (see steps()).
+    std::vector<std::pair<irep_idt, bool>> callees;
+    if(find_summary(call.callee) != nullptr)
+      callees.emplace_back(call.callee, false);
+    else
+    {
+      for(const auto &target : call.targets)
+      {
+        if(find_summary(target) != nullptr && component.count(target) == 0)
+          callees.emplace_back(target, true);
+      }
+    }
+    const sitet here = local(call.instruction->location_number);
+    for(const auto &entry : callees)
+    {
+      const function_summaryt *callee = find_summary(entry.first);
+      auto substituted_path =
+        [&](const perf_patht &path) -> std::optional<perf_patht>
+      {
+        const std::size_t parameter = path.parameter;
+        if(parameter >= call.object.size() || !call.object[parameter])
+          return {};
+        const auto &argument = *call.object[parameter];
+        if(!substitutable(entry.first, argument))
+          return {};
+        return perf_substitute(path, argument);
+      };
+      // Copies: the callee may be the function itself.
+      const std::map<perf_patht, std::set<perf_capt>> callee_caps =
+        callee->caps;
+      const std::map<perf_patht, perf_flag_conditiont> callee_flags =
+        callee->flag_growth;
+      std::set<perf_patht> grown;
+      if(entry.second)
+      {
+        for(const auto &step : callee->steps)
+          grown.insert(step.first);
+      }
+      else
+      {
+        for(const auto &g : callee->grown_fields)
+          grown.insert(g.first);
+        grown.insert(callee->grown_lists.begin(), callee->grown_lists.end());
+        for(const auto &fact : callee->accumulations)
+        {
+          if(fact.kind == perf_accumulationt::LIST_APPEND)
+            grown.insert(fact.object);
+        }
+      }
+      const auto &arguments = call.instruction->call_arguments();
+      for(const auto &path : grown)
+      {
+        const auto p = substituted_path(path);
+        if(!p.has_value())
+          continue;
+        sitet site = here;
+        const auto c = callee_caps.find(path);
+        if(c != callee_caps.end())
+        {
+          for(const auto &cap : c->second)
+          {
+            if(const auto counter = substituted_path(cap.counter))
+            {
+              perf_capt substituted = cap;
+              substituted.counter = *counter;
+              site.caps.insert(substituted);
+            }
+          }
+        }
+        const auto f = callee_flags.find(path);
+        if(f != callee_flags.end() && !site.flag.has_value())
+        {
+          const std::optional<std::size_t> parameter = f->second.parameter;
+          const std::optional<bool> value =
+            parameter.has_value() && *parameter < arguments.size()
+              ? perf_flag_set(arguments[*parameter], f->second.mask)
+              : std::optional<bool>{};
+          // The argument clears the flag: no growth at this call.
+          if(value == false)
+            continue;
+          if(!value.has_value())
+          {
+            perf_flag_conditiont condition{{}, f->second.mask};
+            if(
+              parameter.has_value() && *parameter < call.value_parameter.size())
+            {
+              condition.parameter = call.value_parameter[*parameter];
+            }
+            site.flag = condition;
+          }
+        }
+        sites[*p].push_back(std::move(site));
+      }
+    }
+  }
+  for(const auto &entry : sites)
+  {
+    if(unknown_sites.count(entry.first) != 0)
+      continue;
+    std::optional<std::set<perf_capt>> common;
+    bool conditional = true;
+    std::optional<perf_flag_conditiont> flag;
+    for(const auto &site : entry.second)
+    {
+      if(!common.has_value())
+        common = site.caps;
+      else
+      {
+        std::set<perf_capt> both;
+        for(const auto &cap : *common)
+        {
+          if(site.caps.count(cap) != 0)
+            both.insert(cap);
+        }
+        common = std::move(both);
+      }
+      if(!site.flag.has_value())
+        conditional = false;
+      else if(!flag.has_value())
+        flag = site.flag;
+      else if(
+        flag->parameter != site.flag->parameter ||
+        flag->mask != site.flag->mask)
+      {
+        flag->parameter.reset();
+      }
+    }
+    if(common.has_value() && !common->empty())
+      summary.caps[entry.first] = std::move(*common);
+    if(
+      conditional && flag.has_value() &&
+      summary.grown_fields.count(entry.first) != 0)
+    {
+      summary.flag_growth[entry.first] = *flag;
+    }
   }
 }
 
@@ -672,6 +880,7 @@ bool summarisert::summarise(
   traversals(facts, summary);
   accumulations(facts, summary);
   cost(facts, summary);
+  caps(facts, summary);
   steps(facts, summary);
   returns(facts, summary);
   return changed;

@@ -10,8 +10,8 @@ main.c
 ^  reason: no evidence that `s->readidx` grows: `transport_read` also resets the size it increases$
 ^main.c:123: dropped F7 candidate in put_all: put_byte\(.*\)$
 ^  reason: no evidence that `o->pending` grows: `put_byte` also decreases the size it increases$
-^main.c:146: dropped F7 candidate in fixed_fill: fixed_insert\(.*\)$
-^  reason: no evidence that `f->pos` grows: `fixed_insert` compares the size it increases with a constant capacity$
+^main.c:146: F7 \[proven\] in fixed_fill: fixed_insert\(.*\)$
+^  size reason: the collection is capped at 800 items, below 10000: the size `f->pos` is compared with 800 before each growth \(in `fixed_insert`\)$
 --
 ^main.c:[0-9]+: F4 .* in (list_insert_once|lookup_all|wait_packet|put_all|fixed_fill|rest_fill):
 ^main.c:[0-9]+: dropped F7 candidate in (list_insert_once|lookup_all|rest_fill):
@@ -20,7 +20,8 @@ F7 (formerly the F4 "edit" rule: a callee whose cost is linear in a size
 field that the loop increases) needs evidence of growth: the growth repeats (it is not on a path
 guarded by a flag that the path sets, in the loop or, for lookup_all, in the
 callee that prepares the table once); the callee that increases the field
-does not also reset it (an index into a fixed read buffer), decrease it (a
-buffer that is flushed) or compare it with a constant capacity (a fixed
-buffer); and the cost grows with the field (fixed_rest copies `799 - pos`
-bytes). list_build is the positive case.
+does not also reset it (an index into a fixed read buffer) or decrease it
+(a buffer that is flushed); and the cost grows with the field (fixed_rest
+copies `799 - pos` bytes). list_build is the positive case. A callee that
+compares the field with a constant capacity before increasing it (a fixed
+buffer) caps the collection: fixed_fill is small (capped at 800).

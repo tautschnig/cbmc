@@ -1,0 +1,41 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:30: F7 \[proven\] in fill_small: set_add_small\(s, .*\)$
+^  size reason: the collection is capped at 64 items, below 10000: the size `s->n` is compared with 64 before each growth \(in `set_add_small`\)$
+^main.c:45: F7 \[proven\] in fill_big: set_add_big\(s, .*\)$
+^  size: large, saving O\(n\*min\(n,K\)\) -> O\(n\), K = 100000$
+^main.c:71: F7 \[assumed\] in fill_room: room_add\(s, .*\)$
+^main.c:104: F7 \[proven\] in read_items: set_insert\(&r->seen, .*\)$
+^  size reason: the collection is capped at 1000 items, below 10000: the counter `r->count` is compared with the configuration value `c->max_items` \(default 1000: the largest of the constants the model stores in `config.max_items`: 1000\) before each growth \(in `read_items`\)$
+^main.c:120: F7 \[proven\] in read_limited: set_insert\(&r->seen, .*\)$
+^  note: not taken as a cap: the counter `r->count` is compared with the configuration value `o->limit` \(its value is not known\) before each growth \(in `read_limited`\)$
+^main.c:149: F7 \[proven\] in db_parse: db_add_var\(d, .*\)$
+^  size evidence: cap: the size `d->vars.n` is compared with the configuration value `d->limits\[.*1\]` \(default 250000: the largest of the constants the model stores in `db.limits\[1\]`: 250000\) before each growth \(in `db_add_var`\)$
+^main.c:184: F7 \[proven\] in parse_headers: jar_add\(t, j, .*\)$
+^  size reason: the collection is capped at 50 items, below 10000: the counter `t->setcookies` is compared with 50 before each growth \(in `jar_add`\)$
+^main.c:195: F7 \[proven\] in load_file: jar_add\(t, j, .*\)$
+^main.c:215: F7 \[proven\] in fill_unrelated: add_unrelated\(o, s, .*\)$
+^main.c:225: F7 \[proven\] in collect_delegates: inner loop over `nb` items$
+^  size reason: the collection is capped at 50 items, below 10000: the size `nb` is compared with 50 before each growth \(in `collect_delegates`\)$
+--
+^  .*cap: .*in `room_add`
+^  .*cap: .*in `add_unrelated`
+--
+Caps on F7 collections (requirement R2a): a collection that only grows
+while a counter is below a limit K costs O(n*K) instead of O(n^2), which is
+a large saving only for K >= 10000. Positive cases: a constant cap of 64 in
+the growing callee (fill_small, small) and of 100000 (fill_big, large, with
+the cap as evidence); a configuration value compared in the loop with a
+counter that the loop increases, whose default (1000) is stored by an
+initialisation function (read_items, small), or not known (read_limited:
+only noted, as such a member may be a capacity that the input sets); a
+limit copied from a constant table with memcpy, as SQLite's
+`aHardLimit` (db_parse, 250000, large); a per-response counter that only
+header lines increase (parse_headers passes the flag: small; load_file
+passes a flag that may be clear: no cap, as curl's cookie jar); a local
+counter capped at 50 (collect_delegates, small). Negative cases: a check
+that makes room instead of stopping the growth (fill_room), and a counter
+that nothing increases (fill_unrelated) are not caps.

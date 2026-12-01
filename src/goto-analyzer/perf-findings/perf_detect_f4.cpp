@@ -365,7 +365,8 @@ bool perf_detectort::detect_f4_callee(
 
 std::optional<std::string> perf_detectort::growth_limited(
   const perf_patht &counter,
-  const std::set<irep_idt> &growing) const
+  const std::set<irep_idt> &growing,
+  bool bounded) const
 {
   // Evidence of growth: a callee that increases the field must not also
   // reset it, decrease it (a push and a pop, or a buffer that is flushed),
@@ -379,7 +380,7 @@ std::optional<std::string> perf_detectort::growth_limited(
       return "`" + id2string(name) + "` also resets the size it increases";
     if(summary->shrunk_fields.count(counter) != 0)
       return "`" + id2string(name) + "` also decreases the size it increases";
-    if(summary->bounded_fields.count(counter) != 0)
+    if(bounded && summary->bounded_fields.count(counter) != 0)
     {
       return "`" + id2string(name) +
              "` compares the size it increases with a constant capacity";
