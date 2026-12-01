@@ -232,3 +232,62 @@ int collect_delegates(const int *items, int n, int *found)
   }
   return nb;
 }
+
+// A limit written as a constant expression (`ArraySize(aiCur)`, as in
+// SQLite's whereScanNext): small.
+struct scan
+{
+  int cur[11];
+  int n;
+};
+
+void scan_add(struct scan *s, int c)
+{
+  if(s->n >= (int)(sizeof(s->cur) / sizeof(s->cur[0])))
+    return;
+  for(int j = 0; j < s->n; ++j)
+    if(s->cur[j] == c)
+      return;
+  s->cur[s->n++] = c;
+}
+
+void scan_all(struct scan *s, const int *c, int n)
+{
+  for(int i = 0; i < n; ++i)
+    scan_add(s, c[i]);
+}
+
+// A capacity that doubles elsewhere is not a configuration value, although
+// the model stores a constant in it.
+struct list
+{
+  int *a;
+  unsigned long n;
+  unsigned long alloc;
+};
+
+void list_init(struct list *l)
+{
+  l->alloc = 4;
+}
+
+void list_grow(struct list *l)
+{
+  l->alloc = l->alloc * 2;
+}
+
+void list_add(struct list *l, int x)
+{
+  if(l->n >= l->alloc)
+    return;
+  for(unsigned long i = 0; i < l->n; ++i)
+    if(l->a[i] == x)
+      return;
+  l->a[l->n++] = x;
+}
+
+void list_fill(struct list *l, const int *x, int n)
+{
+  for(int i = 0; i < n; ++i)
+    list_add(l, x[i]);
+}

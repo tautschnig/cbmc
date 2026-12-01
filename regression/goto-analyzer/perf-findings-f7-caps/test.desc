@@ -20,6 +20,10 @@ main.c
 ^main.c:215: F7 \[proven\] in fill_unrelated: add_unrelated\(o, s, .*\)$
 ^main.c:225: F7 \[proven\] in collect_delegates: inner loop over `nb` items$
 ^  size reason: the collection is capped at 50 items, below 10000: the size `nb` is compared with 50 before each growth \(in `collect_delegates`\)$
+^main.c:257: F7 \[proven\] in scan_all: scan_add\(s, .*\)$
+^  size reason: the collection is capped at 11 items, below 10000: the size `s->n` is compared with 11 before each growth \(in `scan_add`\)$
+^main.c:292: F7 \[proven\] in list_fill: list_add\(l, .*\)$
+^  note: not taken as a cap: the size `l->n` is compared with `l->alloc`, which the model computes from its own value \(a capacity or counter that grows\) before each growth \(in `list_add`\)$
 --
 ^  .*cap: .*in `room_add`
 ^  .*cap: .*in `add_unrelated`
@@ -36,6 +40,9 @@ limit copied from a constant table with memcpy, as SQLite's
 `aHardLimit` (db_parse, 250000, large); a per-response counter that only
 header lines increase (parse_headers passes the flag: small; load_file
 passes a flag that may be clear: no cap, as curl's cookie jar); a local
-counter capped at 50 (collect_delegates, small). Negative cases: a check
+counter capped at 50 (collect_delegates, small); a limit written as a
+constant expression, as SQLite's `ArraySize(aiCur)` (scan_all, small).
+Negative cases: a capacity that the model also doubles (list_fill: only
+noted), a check
 that makes room instead of stopping the growth (fill_room), and a counter
 that nothing increases (fill_unrelated) are not caps.

@@ -114,6 +114,11 @@ public:
   std::map<perf_fieldt, std::map<mp_integer, std::set<mp_integer>>>
     assigned_constants;
 
+  /// Integer members that some assignment computes from their own value
+  /// (`m = m * 2`, `m += n`): counters and capacities that grow, not
+  /// configuration values.
+  std::set<perf_fieldt> self_updated;
+
   /// At most this many values are recorded per member and index.
   static const std::size_t max_assigned_constants = 16;
 

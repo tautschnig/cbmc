@@ -878,6 +878,14 @@ perf_finding_capt perf_detectort::f7_cap_value(
     const std::string value = integer2string(*cap.value);
     limit = cap.text == value ? value : "`" + cap.text + "` = " + value;
   }
+  else if(
+    cap.field.has_value() && context.type_facts.self_updated.count(*cap.field))
+  {
+    // A capacity or counter that grows, not a configuration value.
+    limit = "`" + cap.text +
+            "`, which the model computes from its own value (a capacity or "
+            "counter that grows)";
+  }
   else if(cap.field.has_value())
   {
     limit = "the configuration value `" + cap.text + "`";

@@ -629,6 +629,8 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
       const perf_fieldt tags = pair_of(pair);
       type_facts.merge(tags.tag, tags.member);
     }
+    for(const auto &f : optional_array_of(member(json, "selfUpdatedFields")))
+      type_facts.self_updated.insert(field_of(f));
     for(const auto &c : optional_array_of(member(json, "fieldConstants")))
     {
       const perf_fieldt field = field_of(member(c, "field"));
@@ -733,6 +735,7 @@ bool perf_write_summaries(
     }
   }
   report["fieldConstants"] = std::move(constants);
+  report["selfUpdatedFields"] = json_fields(type_facts.self_updated, table);
   json_arrayt fields;
   for(const auto &field : table.fields)
     fields.push_back(json_pair(field));

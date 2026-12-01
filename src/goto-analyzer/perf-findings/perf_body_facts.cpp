@@ -2167,11 +2167,16 @@ limit_of(const function_contextt &context, const exprt &expr, int depth)
   if(depth > 4)
     return {};
   const exprt &e = skip_typecast(expr);
-  if(e.is_constant())
+  // Constants, also as written (`44 / 4` for `ArraySize(aiCur)`).
+  const exprt constant = e.is_constant() || !find_symbols(e).empty() ||
+                             has_subexpr(e, ID_dereference)
+                           ? e
+                           : simplify_expr(e, context.ns);
+  if(constant.is_constant())
   {
-    const auto value = numeric_cast<mp_integer>(e);
+    const auto value = numeric_cast<mp_integer>(constant);
     if(value.has_value() && *value >= 2)
-      return e;
+      return constant;
     return {};
   }
   if(e.type().id() != ID_signedbv && e.type().id() != ID_unsignedbv)
@@ -2395,7 +2400,8 @@ perf_cap_of(const function_contextt &context, const perf_limit_testt &test)
   }
   if(!cap.value.has_value() && !cap.field.has_value())
     return {};
-  cap.text = context.to_string(test.limit);
+  cap.text = cap.value.has_value() ? integer2string(*cap.value)
+                                   : context.to_string(test.limit);
   cap.function = context.function_id;
   return cap;
 }

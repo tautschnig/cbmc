@@ -172,6 +172,20 @@ void perf_type_factst::collect_assignment(
   const auto field = perf_member_field(*member, ns);
   if(!field.has_value())
     return;
+  // Computed from the member's own value.
+  std::function<bool(const exprt &)> reads = [&](const exprt &e)
+  {
+    if(e.id() == ID_member && perf_member_field(e, ns) == field)
+      return true;
+    for(const auto &op : e.operands())
+    {
+      if(reads(op))
+        return true;
+    }
+    return false;
+  };
+  if(reads(rhs))
+    self_updated.insert(*field);
   std::function<void(const exprt &)> add = [&](const exprt &e)
   {
     const exprt &v = skip_typecast(e);
