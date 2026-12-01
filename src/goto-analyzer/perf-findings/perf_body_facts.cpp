@@ -25,6 +25,7 @@ Author: Michael Tautschnig
 #include "perf_function_context.h"
 #include "perf_util.h"
 
+#include <algorithm>
 #include <functional>
 
 /// Collect into \p terms what integer expression \p expr depends on; if
@@ -460,11 +461,40 @@ std::set<unsigned> perf_once_region(
           if(outside.count(n) == 0)
             region.insert(n);
         }
-        bool sets_flag = false;
+        // Only the instructions of the region that can still reach an
+        // assignment of the flag run once: an error path that sets the flag
+        // and returns does not make the rest of the region one-time.
+        std::vector<unsigned> work;
         for(const auto &assignment : set->second)
-          sets_flag |= region.count(assignment->location_number) != 0;
-        if(sets_flag)
-          result.insert(region.begin(), region.end());
+        {
+          if(region.count(assignment->location_number) != 0)
+            work.push_back(assignment->location_number);
+        }
+        if(work.empty())
+          continue;
+        std::map<unsigned, std::vector<unsigned>> predecessors;
+        forall_goto_program_instructions(n, body)
+        {
+          if(region.count(n->location_number) == 0)
+            continue;
+          for(const auto &s : body.get_successors(n))
+          {
+            if(region.count(s->location_number) != 0)
+              predecessors[s->location_number].push_back(n->location_number);
+          }
+        }
+        std::set<unsigned> reaches{work.begin(), work.end()};
+        while(!work.empty())
+        {
+          const unsigned n = work.back();
+          work.pop_back();
+          for(const auto p : predecessors[n])
+          {
+            if(reaches.insert(p).second)
+              work.push_back(p);
+          }
+        }
+        result.insert(reaches.begin(), reaches.end());
       }
     }
   }
@@ -683,6 +713,18 @@ list_walks(const function_contextt &context, const natural_loopst::loopt &loop)
     if(all && link.has_value())
       result.push_back(list_walkt{q, *link, false});
   }
+  // A cursor that follows two different links is a descent in a tree (a
+  // binary search tree, a splay tree), whose cost is its depth.
+  std::map<irep_idt, std::set<perf_fieldt>> links;
+  for(const auto &walk : result)
+    links[walk.cursor.identifier()].insert(walk.link);
+  result.erase(
+    std::remove_if(
+      result.begin(),
+      result.end(),
+      [&links](const list_walkt &walk)
+      { return links[walk.cursor.identifier()].size() > 1; }),
+    result.end());
   return result;
 }
 

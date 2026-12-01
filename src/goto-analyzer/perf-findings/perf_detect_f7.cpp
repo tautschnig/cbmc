@@ -16,13 +16,17 @@ Author: Michael Tautschnig
 
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
+#include <util/pointer_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
+#include <util/std_types.h>
 
 #include "perf_body_facts.h"
 #include "perf_detector.h"
 #include "perf_library.h"
 #include "perf_util.h"
+
+#include <cctype>
 
 /// \return the path \p path of a callee in terms of the call's argument
 ///   \p argument, as text
@@ -49,6 +53,139 @@ static bool is_list(const perf_patht &path)
 {
   return !path.steps.empty() && path.steps.back().dereference &&
          path.steps.back().field.tag.empty();
+}
+
+/// \return true if \p increment, as source text, is a positive integer
+///   constant (possibly with a suffix such as `1u` or `1ul`)
+static bool constant_increment(const std::string &increment)
+{
+  std::size_t digits = 0;
+  while(digits < increment.size() && std::isdigit(increment[digits]))
+    ++digits;
+  if(digits == 0 || increment.find_first_not_of('0') >= digits)
+    return false;
+  return increment.find_first_not_of("uUlL", digits) == std::string::npos;
+}
+
+bool perf_detectort::lazily_assigned(
+  const loop_contextt &loop,
+  const irep_idt &identifier) const
+{
+  // Every assignment of the variable in the loop runs only when the
+  // variable is NULL: `if(seq == NULL) seq = create();`.
+  const auto definitions = context.definitions.find(identifier);
+  if(definitions == context.definitions.end())
+    return false;
+  const symbol_exprt *symbol = nullptr;
+  auto null_edge = [&](goto_programt::const_targett g)
+    -> std::optional<goto_programt::const_targett>
+  {
+    exprt c = skip_typecast(g->condition());
+    bool polarity = true;
+    while(c.id() == ID_not)
+    {
+      polarity = !polarity;
+      c = skip_typecast(to_not_expr(c).op());
+    }
+    if(c.id() != ID_equal && c.id() != ID_notequal)
+      return {};
+    const exprt &a = skip_typecast(to_binary_expr(c).lhs());
+    const exprt &b = skip_typecast(to_binary_expr(c).rhs());
+    const exprt &other = a.id() == ID_symbol ? b : a;
+    const exprt &variable = a.id() == ID_symbol ? a : b;
+    if(
+      variable.id() != ID_symbol ||
+      to_symbol_expr(variable).identifier() != identifier ||
+      !(other.is_constant() && to_constant_expr(other).is_null_pointer()))
+    {
+      return {};
+    }
+    symbol = &to_symbol_expr(variable);
+    // The jump is taken when the variable is NULL if the (negated)
+    // condition says `== NULL`.
+    const bool jump_if_null = (c.id() == ID_equal) == polarity;
+    return jump_if_null ? g->get_target() : std::next(g);
+  };
+  bool any = false;
+  for(const auto &d : definitions->second)
+  {
+    if(!loop.contains(d))
+      continue;
+    any = true;
+    bool guarded = false;
+    for(const auto &g : *loop.loop)
+    {
+      if(!g->is_goto() || !g->has_condition() || g->targets.size() != 1)
+        continue;
+      const auto edge = null_edge(g);
+      if(!edge.has_value())
+        continue;
+      // Is d reachable from the header, within the loop, without the edge?
+      std::set<unsigned> seen{loop.header->location_number};
+      std::vector<goto_programt::const_targett> work{loop.header};
+      bool reached = false;
+      while(!work.empty() && !reached)
+      {
+        const auto t = work.back();
+        work.pop_back();
+        for(const auto &successor :
+            context.goto_function.body.get_successors(t))
+        {
+          if((t == g && successor == *edge) || !loop.contains(successor))
+            continue;
+          if(successor == d)
+            reached = true;
+          if(seen.insert(successor->location_number).second)
+            work.push_back(successor);
+        }
+      }
+      if(!reached)
+      {
+        guarded = true;
+        break;
+      }
+    }
+    if(!guarded)
+      return false;
+  }
+  return any && symbol != nullptr;
+}
+
+std::optional<std::string> perf_detectort::f7_limited(
+  const loop_contextt &loop,
+  const f7_sitet &walk) const
+{
+  // A call in the loop that resets or decreases the collection, or compares
+  // its size with a constant capacity.
+  for(const auto &t : loop.calls)
+  {
+    const auto &arguments = t->call_arguments();
+    for(const auto &target : context.call_targets(t))
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr)
+        continue;
+      for(const auto &pair :
+          {std::make_pair(&summary->reset_fields, "resets"),
+           std::make_pair(&summary->shrunk_fields, "decreases"),
+           std::make_pair(
+             &summary->bounded_fields, "compares with a constant capacity")})
+      {
+        for(const auto &path : *pair.first)
+        {
+          if(
+            path.parameter < arguments.size() &&
+            path.steps == walk.path.steps &&
+            skip_typecast(arguments[path.parameter]) == walk.base)
+          {
+            return "`" + id2string(target) + "` " + pair.second + " the size" +
+                   perf_line_of(*t);
+          }
+        }
+      }
+    }
+  }
+  return {};
 }
 
 std::vector<perf_detectort::f7_sitet>
@@ -155,10 +292,16 @@ void perf_detectort::detect_f7(const loop_contextt &loop)
         continue;
       }
       growing.insert(g.callee);
+      // Prefer growth by a constant, then by the walking call itself.
+      const bool constant = constant_increment(g.increment);
       if(
         !growth.has_value() ||
-        (g.call == walk.call && growth->call != walk.call))
+        (constant && !constant_increment(growth->increment)) ||
+        (constant == constant_increment(growth->increment) &&
+         g.call == walk.call && growth->call != walk.call))
+      {
         growth = g;
+      }
     }
     // Reported at the innermost loop that repeats both.
     if(!growth.has_value() || in_inner_loop(loop, walk.call, growth->call))
@@ -187,6 +330,10 @@ void perf_detectort::f7_report(
   if(walk.callee != record.callee)
     record.callee = walk.callee;
   const bool list = is_list(walk.path);
+  // One finding per loop and call: further collections are notes.
+  const auto key =
+    std::make_pair(loop.header->location_number, walk.call->location_number);
+  const auto reported = f7_reported.find(key);
 
   if(walk.bucket.has_value() && !walk.bucket->fixed)
   {
@@ -198,13 +345,55 @@ void perf_detectort::f7_report(
     dropped.push_back(record);
     return;
   }
+  if(!list && !constant_increment(growth.increment))
+  {
+    record.reason = "`" + text + "` grows by a variable amount (" +
+                    growth.increment + "), not by a constant number of items";
+    dropped.push_back(record);
+    return;
+  }
   if(!list)
   {
-    if(const auto limited = growth_limited(walk.path, growing))
+    std::optional<std::string> limited = growth_limited(walk.path, growing);
+    if(!limited.has_value())
+      limited = f7_limited(loop, walk);
+    if(limited.has_value())
     {
       record.reason = "no evidence that `" + text + "` grows: " + *limited;
       dropped.push_back(record);
       return;
+    }
+  }
+
+  // The pointers loaded on the way to the collection (other than the holder
+  // of a list's head, which an insertion writes) must not change in the
+  // loop, also not in the calls that walk and grow it: otherwise each call
+  // may walk a different collection.
+  std::set<perf_fieldt> way = walk.path.loaded_fields();
+  if(list && walk.path.steps.size() >= 2)
+    way.erase(walk.path.steps[walk.path.steps.size() - 2].field);
+  for(const auto &t : loop.calls)
+  {
+    for(const auto &target : context.call_targets(t))
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr)
+        continue;
+      for(const auto &written : summary->effects.written_fields)
+      {
+        for(const auto &field : way)
+        {
+          if(context.type_facts.overlaps(written, field))
+          {
+            record.reason = "`" + id2string(target) + "` writes `" +
+                            field.to_string() + "`" + perf_line_of(*t) +
+                            ", on the way to `" + text +
+                            "`: each call may walk a different collection";
+            dropped.push_back(record);
+            return;
+          }
+        }
+      }
     }
   }
 
@@ -215,9 +404,14 @@ void perf_detectort::f7_report(
     fields.insert(*field);
   std::set<irep_idt> skip = growing;
   skip.insert(walk.callee);
+  // A pointer that the loop assigns only while it is NULL (lazy creation)
+  // is the same object once it is set.
+  const bool lazy =
+    walk.base.id() == ID_symbol &&
+    lazily_assigned(loop, to_symbol_expr(walk.base).identifier());
   auto check = [&](interferencet &why)
   {
-    if(value_invariant(loop, walk.call, walk.base, walk.call, why))
+    if(lazy || value_invariant(loop, walk.call, walk.base, walk.call, why))
       field_interference(loop, fields, &walk.base, walk.call, skip, why);
     return !why.found;
   };
@@ -287,11 +481,25 @@ void perf_detectort::f7_report(
   record.size_expression =
     "each iteration costs O(" + std::string{list ? "length of " : ""} + "`" +
     text + "`) and grows it by " + grows_by + ": O(n^2) for n iterations";
+  if(lazy)
+  {
+    record.notes.push_back(
+      "`" + context.to_string(walk.base) +
+      "` is assigned in the loop only while it is NULL");
+  }
   record.fix = list ? "keep a pointer to the tail, or an index (e.g. a hash "
                       "table) of the list, instead of walking it per call"
                     : "keep an index (e.g. a hash table) of the collection, "
                       "or add without searching or moving and sort or "
                       "deduplicate once after the loop";
+  if(reported != f7_reported.end())
+  {
+    perf_findingt &first = findings[reported->second];
+    first.notes.push_back(
+      "also: " + record.size_expression + " (" + record.notes.front() + ")");
+    return;
+  }
+  f7_reported.emplace(key, findings.size());
   findings.push_back(record);
 }
 

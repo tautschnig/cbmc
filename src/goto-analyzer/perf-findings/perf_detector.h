@@ -423,6 +423,17 @@ protected:
     const loop_contextt &loop,
     goto_programt::const_targett a,
     goto_programt::const_targett b) const;
+  /// \return true if every assignment to \p identifier in \p loop only
+  ///   runs while it is NULL (`if(p == NULL) p = create();`)
+  bool
+  lazily_assigned(const loop_contextt &loop, const irep_idt &identifier) const;
+  /// \return the reason, if a call in \p loop resets or decreases the
+  ///   collection of \p walk, or compares it with a constant capacity
+  std::optional<std::string>
+  f7_limited(const loop_contextt &loop, const f7_sitet &walk) const;
+  /// The F7 findings by loop and call (location numbers), as indices into
+  /// `findings`.
+  std::map<std::pair<unsigned, unsigned>, std::size_t> f7_reported;
   /// F7: a call in \p loop walks a collection that the loop grows.
   void detect_f7(const loop_contextt &loop);
   /// F7: check the side conditions of \p walk and \p growth (by the calls

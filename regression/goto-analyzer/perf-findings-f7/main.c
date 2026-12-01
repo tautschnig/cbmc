@@ -290,3 +290,133 @@ void small_fill(struct small_set *s, const int *x, int n)
   for(int i = 0; i < n; i++)
     small_add(s, x[i]);
 }
+
+// A binary search tree: an insertion descends one path (its depth).
+struct tnode
+{
+  struct tnode *left, *right;
+  int key;
+};
+
+struct tree
+{
+  struct tnode *root;
+};
+
+void tree_add(struct tree *t, struct tnode *n)
+{
+  struct tnode **link = &t->root;
+  struct tnode *p = t->root;
+  while(p)
+  {
+    if(n->key < p->key)
+    {
+      link = &p->left;
+      p = p->left;
+    }
+    else
+    {
+      link = &p->right;
+      p = p->right;
+    }
+  }
+  n->left = NULL;
+  n->right = NULL;
+  *link = n;
+}
+
+// Negative: a tree descent is not a list walk.
+void tree_fill(struct tree *t, struct tnode **n, int c)
+{
+  for(int i = 0; i < c; i++)
+    tree_add(t, n[i]);
+}
+
+// A builder that moves to a new state in every call: the collection walked
+// and grown differs between calls.
+struct state
+{
+  int trans[1000];
+  int ntrans;
+};
+
+struct builder
+{
+  struct state *current;
+  struct state states[1000];
+  int nstates;
+};
+
+void builder_step(struct builder *b, int t)
+{
+  for(int i = 0; i < b->current->ntrans; i++)
+  {
+    if(b->current->trans[i] == t)
+      return;
+  }
+  b->current->trans[b->current->ntrans++] = t;
+  b->current = &b->states[b->nstates++ % 1000];
+}
+
+// Negative: `b->current` changes in every call.
+void builder_run(struct builder *b, const int *t, int n)
+{
+  for(int i = 0; i < n; i++)
+    builder_step(b, t[i]);
+}
+
+// A node set created lazily in the loop.
+struct nodeset
+{
+  void *nodes[100000];
+  int nr;
+};
+struct nodeset *nodeset_create(void);
+
+void nodeset_add(struct nodeset *s, void *n)
+{
+  for(int i = 0; i < s->nr; i++)
+  {
+    if(s->nodes[i] == n)
+      return;
+  }
+  s->nodes[s->nr++] = n;
+}
+
+// Positive: `seq` is assigned in the loop only while it is NULL.
+struct nodeset *collect(void **nodes, int n)
+{
+  struct nodeset *seq = NULL;
+  for(int i = 0; i < n; i++)
+  {
+    if(seq == NULL)
+      seq = nodeset_create();
+    nodeset_add(seq, nodes[i]);
+  }
+  return seq;
+}
+
+// A buffer: appending advances the length by the size of the piece.
+struct buffer
+{
+  char data[100000];
+  unsigned long len;
+};
+
+void buffer_append_line(struct buffer *b, const char *s, unsigned long n)
+{
+  for(unsigned long i = 0; i < b->len; i++)
+  {
+    if(b->data[i] == 0)
+      return;
+  }
+  memcpy(b->data + b->len, s, n);
+  b->len += n;
+}
+
+// Negative: the length grows by a variable amount, not by one item.
+void buffer_fill(struct buffer *b, const char **s, unsigned long *n, int c)
+{
+  for(int i = 0; i < c; i++)
+    buffer_append_line(b, s[i], n[i]);
+}
