@@ -1,0 +1,13 @@
+CORE
+statement_expression_initializer_dead.c
+--pointer-check
+^\[main\.pointer_dereference\.\d+\] line 15 dereference failure: dead object in \*p: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+--
+A goto out of a statement expression in an initializer leaves the scope of the
+declared variable, which must then be dead. goto conversion used to add the
+variable to the scope only after converting its initializer, so the jump did
+not end the lifetime of r.
