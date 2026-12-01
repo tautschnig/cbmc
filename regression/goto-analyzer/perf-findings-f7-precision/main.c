@@ -207,3 +207,71 @@ void vec_fill(struct vec *v, const int *x, int n)
   for(int i = 0; i < n; ++i)
     vec_push(v, x[i]);
 }
+
+// A capacity grown by half in a helper (as libxml2's xmlGrowCapacity), and
+// one doubled through a local that is also clamped (as curl's dynhds):
+// both amortised.
+static int grow_capacity(int capacity, int min, int max)
+{
+  if(capacity <= 0)
+    return min;
+  int extra = (capacity + 1) / 2;
+  if(capacity > max - extra)
+    return max;
+  return capacity + extra;
+}
+
+struct stack
+{
+  int *items;
+  int nr;
+  int max;
+};
+
+void stack_push(struct stack *s, int x)
+{
+  if(s->nr >= s->max)
+  {
+    int size = grow_capacity(s->max, 4, 1000000);
+    int *items = malloc(size * sizeof(int));
+    copy_ints(items, s->items, s->nr);
+    s->items = items;
+    s->max = size;
+  }
+  s->items[s->nr++] = x;
+}
+
+void stack_fill(struct stack *s, const int *x, int n)
+{
+  for(int i = 0; i < n; ++i)
+    stack_push(s, x[i]);
+}
+
+struct headers
+{
+  int **hds;
+  unsigned long len;
+  unsigned long allc;
+  unsigned long max_entries;
+};
+
+void headers_add(struct headers *h, int *e)
+{
+  if(h->len + 1 >= h->allc)
+  {
+    unsigned long nallc = h->allc ? h->allc * 2 : 16;
+    if(h->max_entries && nallc > h->max_entries)
+      nallc = h->max_entries;
+    int **nhds = malloc(nallc * sizeof(int *));
+    copy_ints((int *)nhds, (int *)h->hds, (int)h->len);
+    h->hds = nhds;
+    h->allc = nallc;
+  }
+  h->hds[h->len++] = e;
+}
+
+void headers_fill(struct headers *h, int **e, int n)
+{
+  for(int i = 0; i < n; ++i)
+    headers_add(h, e[i]);
+}

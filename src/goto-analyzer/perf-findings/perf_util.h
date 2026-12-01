@@ -71,7 +71,8 @@ bool perf_kills(
 
 /// \param expr: an expression
 /// \return true if \p expr multiplies a variable by a small constant factor
-///   (not an element size) or shifts it left, as capacity doubling does
+///   (not an element size) or shifts it left, as capacity doubling does, or
+///   adds a half (or a third, a quarter) of it (`x + (x + 1) / 2`)
 bool perf_scales_variable(const exprt &expr);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_UTIL_H

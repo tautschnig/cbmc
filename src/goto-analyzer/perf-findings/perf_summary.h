@@ -223,6 +223,11 @@ struct function_summaryt
   /// grows while they are empty (a lazy initialisation): at most once per
   /// emptying.
   std::set<perf_patht> empty_growth;
+  /// If set, the function returns a capacity that grows geometrically from
+  /// this integer parameter (`return cap + (cap + 1) / 2;`, as libxml2's
+  /// xmlGrowCapacity), or a constant or another parameter (a minimum or a
+  /// maximum).
+  std::optional<std::size_t> returns_scaled;
   /// Pointer members that the function or its callees store a value other
   /// than NULL in (field-based): a walk that loads such a member may walk
   /// another collection after the call. perf_fieldt::any() if there are

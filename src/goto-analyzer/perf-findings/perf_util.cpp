@@ -180,6 +180,26 @@ bool perf_kills(
 
 bool perf_scales_variable(const exprt &expr)
 {
+  // `x + x / 2` or `x + (x + 1) / 2`: growth by half.
+  if(expr.id() == ID_plus && expr.operands().size() == 2)
+  {
+    for(std::size_t i = 0; i < 2; ++i)
+    {
+      const exprt &x = skip_typecast(expr.operands()[i]);
+      const exprt &part = skip_typecast(expr.operands()[1 - i]);
+      if(part.id() != ID_div || part.operands().size() != 2)
+        continue;
+      const auto divisor =
+        numeric_cast<mp_integer>(skip_typecast(to_div_expr(part).op1()));
+      const auto symbols = find_symbols(x);
+      if(
+        divisor.has_value() && *divisor >= 2 && *divisor <= 4 &&
+        !symbols.empty() && find_symbols(to_div_expr(part).op0()) == symbols)
+      {
+        return true;
+      }
+    }
+  }
   if(expr.id() == ID_mult || expr.id() == ID_shl)
   {
     bool has_variable = false;

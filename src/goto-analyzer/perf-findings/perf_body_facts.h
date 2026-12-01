@@ -185,6 +185,8 @@ struct perf_body_factst
   /// Pointer members that the function's own code stores a value other
   /// than NULL in.
   std::set<perf_fieldt> switched_fields;
+  /// function_summaryt::returns_scaled, from the function's own code.
+  std::optional<std::size_t> returns_scaled;
 };
 
 /// A comparison of a counter with a limit in the condition of a branch:

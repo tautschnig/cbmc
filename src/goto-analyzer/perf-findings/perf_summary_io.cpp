@@ -310,6 +310,8 @@ to_json(const function_summaryt &summary, field_tablet &table)
     empty.push_back(json_path(path, table));
   result["emptyGrowth"] = std::move(empty);
   result["switchedFields"] = json_fields(summary.switched_fields, table);
+  if(summary.returns_scaled.has_value())
+    result["returnsScaled"] = json_index(*summary.returns_scaled);
   return result;
 }
 
@@ -581,6 +583,7 @@ static std::optional<function_summaryt> from_json(const jsont &json)
       result.bounded_values[path_of(member(b, "path"))] =
         string2integer(member(b, "value").value);
     }
+    result.returns_scaled = optional_index(member(json, "returnsScaled"));
     for(const auto &e : optional_array_of(member(json, "emptyGrowth")))
       result.empty_growth.insert(path_of(e));
     for(const auto &f : optional_array_of(member(json, "switchedFields")))

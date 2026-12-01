@@ -202,6 +202,53 @@ static bool reads_path_anywhere(
   return false;
 }
 
+/// \return true if \p expr is a local variable one of whose definitions
+///   (looking through copies) is a geometrically grown value of \p path:
+///   `n = cap ? cap * 2 : 16; if(n > max) n = max; cap = n;`, or the result
+///   of a function that grows a capacity, `n = xmlGrowCapacity(cap, ...)`
+static bool scaled_through_locals(
+  const function_contextt &context,
+  const exprt &expr,
+  const perf_patht &path,
+  int depth)
+{
+  const exprt &e = skip_typecast(expr);
+  if(e.id() != ID_symbol || depth > 3)
+    return false;
+  const auto definitions =
+    context.definitions.find(to_symbol_expr(e).identifier());
+  if(definitions == context.definitions.end())
+    return false;
+  for(const auto &d : definitions->second)
+  {
+    if(d->is_assign())
+    {
+      if(
+        perf_scales_variable(expand(context, d->assign_rhs(), 0)) &&
+        reads_path_anywhere(context, d->assign_rhs(), path))
+      {
+        return true;
+      }
+      if(scaled_through_locals(context, d->assign_rhs(), path, depth + 1))
+        return true;
+      continue;
+    }
+    if(!d->is_function_call())
+      continue;
+    const function_summaryt *callee =
+      context.body_summary(perf_callee_name(d->call_function()));
+    if(
+      callee != nullptr && callee->returns_scaled.has_value() &&
+      *callee->returns_scaled < d->call_arguments().size() &&
+      reads_path_anywhere(
+        context, d->call_arguments()[*callee->returns_scaled], path))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// Record in \p facts how the assignment \p t changes an integer field:
 /// it increases it (`P = P + e` with `e` positive or unsigned), decreases
 /// it (`P = P - e`), or resets it (any other value; the old value wrapped by
@@ -218,6 +265,11 @@ static void find_growth(
   if(!path.has_value())
     return;
   if(perf_scales_variable(expand(context, t->assign_rhs(), 0)))
+    facts.scaled_fields.insert(*path);
+  // Through a local with several definitions (`n = cap ? cap * 2 : 16;
+  // if(n > max) n = max; cap = n;`), or the result of a function that grows
+  // a capacity (`n = xmlGrowCapacity(cap, ...); cap = n;`).
+  if(scaled_through_locals(context, t->assign_rhs(), *path, 0))
     facts.scaled_fields.insert(*path);
   if(facts.once.count(t->location_number) != 0)
     return;
@@ -2567,6 +2619,44 @@ find_guards(const function_contextt &context, perf_body_factst &facts)
   }
 }
 
+/// Record in \p facts if the function returns a capacity that grows
+/// geometrically from one integer parameter (or constants, or other
+/// parameters).
+static void
+find_returns_scaled(const function_contextt &context, perf_body_factst &facts)
+{
+  std::optional<std::size_t> scaled;
+  forall_goto_program_instructions(t, context.goto_function.body)
+  {
+    if(!t->is_set_return_value())
+      continue;
+    const exprt &value = t->return_value();
+    if(value.type().id() != ID_signedbv && value.type().id() != ID_unsignedbv)
+      return;
+    const exprt expanded = skip_typecast(expand(context, value, 0));
+    const perf_value_termst terms = depends(context, value);
+    if(expanded.is_constant() || expanded.id() == ID_unary_minus)
+      continue;
+    if(!terms.paths.empty() || terms.other)
+      return;
+    if(!perf_scales_variable(expanded))
+    {
+      // A parameter itself (a minimum or maximum): fine.
+      if(expanded.id() == ID_symbol && terms.parameters.size() == 1)
+        continue;
+      return;
+    }
+    if(
+      terms.parameters.size() != 1 ||
+      (scaled.has_value() && *scaled != *terms.parameters.begin()))
+    {
+      return;
+    }
+    scaled = *terms.parameters.begin();
+  }
+  facts.returns_scaled = scaled;
+}
+
 perf_body_factst perf_body_facts(const function_contextt &context)
 {
   perf_body_factst facts;
@@ -2609,5 +2699,6 @@ perf_body_factst perf_body_facts(const function_contextt &context)
   find_returns_load(context, facts);
   find_restored_fields(context, facts);
   find_guards(context, facts);
+  find_returns_scaled(context, facts);
   return facts;
 }

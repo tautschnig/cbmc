@@ -862,6 +862,7 @@ void summarisert::returns(
   summary.returns_fresh = fresh;
   summary.returns_last = facts.returns_last;
   summary.returns_load = facts.returns_load;
+  summary.returns_scaled = facts.returns_scaled;
   summary.own_written_fields = facts.own_effects.written_fields;
   // Pointer members that the function or its callees set to a new object.
   std::set<perf_fieldt> switched = facts.switched_fields;
