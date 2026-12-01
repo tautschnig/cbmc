@@ -27,6 +27,7 @@ SRC = ai.cpp \
       local_may_alias.cpp \
       local_safe_pointers.cpp \
       locals.cpp \
+      lock_primitives.cpp \
       reaching_definitions.cpp \
       sese_regions.cpp \
       uncaught_exceptions_analysis.cpp \
