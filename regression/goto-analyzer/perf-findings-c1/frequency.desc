@@ -1,0 +1,30 @@
+CORE
+frequency.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"calledInLoop": "process_all \(frequency.c:36\)",\n(.*\n)*?.*"frequency": "per-item",\n.*"function": "account",\n.*"globalHot": true,
+"frequency": "init",\n.*"function": "load_tables",\n.*"globalHot": false,
+"frequency": "once",\n.*"function": "get_cache",\n.*"globalHot": false,
+"site": "parameter callback: hook \(frequency.c:75\)"
+"site": "parameter callback: listener->notify \(frequency.c:87\)"
+"site": "g_hash_table_foreach \(frequency.c:94\)"
+"subPatterns": \[ "C1a", "C1a-io", "C1c-global-hot" \]
+"callbackRegions": 3,
+"globalHot": 5,
+"initOnly": 1,
+"onceGuarded": 1,
+--
+"function": "load_tables",\n.*"globalHot": true
+--
+Frequency hints. A global lock taken for each item of a loop in a caller,
+and in exported functions, is a global lock on a per-request path
+(C1c-global-hot); a region in a function only called from an
+initialisation function, and one behind a check of the global it sets
+(double-checked lazy initialisation), are ranked down and not
+C1c-global-hot. Calls through a function pointer that is, or is read
+through, a parameter, and library functions that call functions of the
+caller's choosing (g_hash_table_foreach), are callbacks under a lock
+(C1a-callback). A network round trip of a client library (PQexec) is
+blocking I/O.

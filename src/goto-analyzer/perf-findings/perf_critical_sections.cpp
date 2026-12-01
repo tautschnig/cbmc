@@ -59,6 +59,14 @@ enum class workt
   SLEEP,
   /// Input/output.
   IO,
+  /// Submission of asynchronous I/O (the kernel's submit_bio, bh_submit,
+  /// io_submit): the region does not wait for it, but a lock handed to the
+  /// I/O (lock_operationt::HAND_OFF) stays held until it completes.
+  IO_SUBMIT,
+  /// A call into code of the caller's choosing: a function pointer that is
+  /// a parameter (or read through one), a callback registered in a global,
+  /// or a library function that calls such callbacks (g_signal_emit).
+  CALLBACK,
   /// Other system calls.
   SYSCALL,
   /// A function of the C library that takes a lock of its own (random,
@@ -69,7 +77,10 @@ enum class workt
   /// A copy or fill whose size is not a constant (memcpy, memset, ...).
   COPY,
   /// A string or array traversal (strlen, strcmp, ...).
-  TRAVERSAL
+  TRAVERSAL,
+  /// The acquisition of another lock whose waiters sleep (a mutex, a
+  /// semaphore): the region may block on that lock's holders.
+  LOCK_WAIT
 };
 
 const char *as_string(workt work)
@@ -80,6 +91,10 @@ const char *as_string(workt work)
     return "sleep";
   case workt::IO:
     return "io";
+  case workt::IO_SUBMIT:
+    return "io-submit";
+  case workt::CALLBACK:
+    return "callback";
   case workt::SYSCALL:
     return "syscall";
   case workt::LIBC_LOCK:
@@ -90,6 +105,8 @@ const char *as_string(workt work)
     return "copy";
   case workt::TRAVERSAL:
     return "traversal";
+  case workt::LOCK_WAIT:
+    return "lock-wait";
   }
   UNREACHABLE;
 }
@@ -103,6 +120,10 @@ double weight(workt work)
     return 5;
   case workt::IO:
     return 4;
+  case workt::IO_SUBMIT:
+    return 4;
+  case workt::CALLBACK:
+    return 2;
   case workt::SYSCALL:
     return 3;
   case workt::LIBC_LOCK:
@@ -113,6 +134,8 @@ double weight(workt work)
     return 2;
   case workt::TRAVERSAL:
     return 0.5;
+  case workt::LOCK_WAIT:
+    return 1;
   }
   UNREACHABLE;
 }
@@ -121,7 +144,14 @@ double weight(workt work)
 ///   under a lock)
 bool is_c1a(workt work)
 {
-  return work != workt::TRAVERSAL;
+  return work != workt::TRAVERSAL && work != workt::LOCK_WAIT;
+}
+
+/// \return true if \p work blocks the thread (for regions of locks whose
+///   holders must not sleep: spin locks, RCU read-side sections)
+bool is_blocking(workt work)
+{
+  return work == workt::SLEEP || work == workt::LOCK_WAIT;
 }
 
 /// The kinds of work of library functions that perf_library.cpp does not
@@ -138,12 +168,82 @@ const std::map<irep_idt, std::set<workt>> &work_table()
      "g_usleep g_thread_join g_main_context_iteration g_main_loop_run "
      "flock lockf system pclose msgrcv mq_receive uv_run apr_sleep "
      "pg_usleep WaitLatch msleep ssleep schedule schedule_timeout "
-     "wait_for_completion wait_on_buffer __wait_on_buffer synchronize_rcu"},
+     "wait_for_completion wait_on_buffer __wait_on_buffer synchronize_rcu "
+     // the Linux kernel's sleeping calls (also all functions of its .sched
+     // section, see library_work)
+     "msleep_interruptible usleep_range_state io_schedule "
+     "io_schedule_timeout schedule_timeout_interruptible "
+     "schedule_timeout_killable schedule_timeout_uninterruptible "
+     "schedule_hrtimeout schedule_hrtimeout_range schedule_preempt_disabled "
+     "wait_for_completion_interruptible wait_for_completion_killable "
+     "wait_for_completion_timeout wait_for_completion_interruptible_timeout "
+     "wait_for_completion_killable_timeout wait_for_completion_state "
+     "synchronize_rcu_expedited synchronize_srcu synchronize_srcu_expedited "
+     "synchronize_rcu_tasks rcu_barrier srcu_barrier flush_work __flush_work "
+     "flush_delayed_work __flush_workqueue drain_workqueue cancel_work_sync "
+     "cancel_delayed_work_sync destroy_workqueue kthread_stop kthread_park "
+     "out_of_line_wait_on_bit out_of_line_wait_on_bit_lock "
+     "out_of_line_wait_on_bit_timeout __wait_on_bit __wait_on_bit_lock "
+     "folio_wait_bit folio_wait_bit_killable folio_wait_writeback "
+     "folio_wait_writeback_killable folio_wait_stable wait_on_page_writeback "
+     "jbd2_log_wait_commit jbd2_journal_force_commit "
+     "jbd2_journal_force_commit_nested jbd2_complete_transaction yield"},
     {{workt::SLEEP, workt::IO},
      "connect recv recvfrom recvmsg send sendto sendmsg getaddrinfo "
      "getnameinfo gethostbyname gethostbyname_r gethostbyaddr popen fsync "
-     "fdatasync sync syncfs msync submit_bh ll_rw_block bh_read "
-     "sync_dirty_buffer submit_bio_wait"},
+     "fdatasync sync syncfs msync sync_file_range submit_bh ll_rw_block "
+     "bh_read sync_dirty_buffer submit_bio_wait "
+     // libraries' network and blocking I/O calls
+     "curl_easy_perform curl_multi_perform curl_multi_poll curl_multi_wait "
+     "PQexec PQexecParams PQexecPrepared PQprepare PQdescribePrepared "
+     "PQgetResult PQconnectdb PQconnectdbParams PQsetdbLogin PQfinish "
+     "PQreset PQping PQpingParams PQcancel mysql_real_connect mysql_query "
+     "mysql_real_query mysql_store_result mysql_ping redisCommand "
+     "redisConnect redisGetReply ldap_search_s ldap_search_ext_s "
+     "ldap_simple_bind_s ldap_sasl_bind_s res_query res_search res_nquery "
+     "res_nsearch g_socket_connect g_socket_receive g_socket_send "
+     "g_socket_accept g_socket_client_connect "
+     "g_socket_client_connect_to_host g_resolver_lookup_by_name "
+     "g_dbus_connection_call_sync "
+     "g_dbus_connection_send_message_with_reply_sync "
+     "g_dbus_proxy_call_sync g_dbus_proxy_new_sync "
+     "g_dbus_proxy_new_for_bus_sync g_bus_get_sync g_input_stream_read "
+     "g_input_stream_read_all g_output_stream_write "
+     "g_output_stream_write_all g_file_load_contents g_file_query_info "
+     "g_file_read g_file_replace_contents g_file_enumerate_children "
+     "dbus_connection_send_with_reply_and_block sd_bus_call "
+     "sd_bus_call_method SSL_shutdown "
+     // the kernel's synchronous I/O
+     "blkdev_issue_flush blkdev_issue_discard blkdev_issue_zeroout "
+     "__bread_gfp __sync_dirty_buffer read_cache_folio read_cache_page "
+     "filemap_read_folio filemap_write_and_wait_range "
+     "filemap_fdatawait_range file_write_and_wait_range sync_blockdev "
+     "sync_inode_metadata write_inode_now vfs_fsync vfs_fsync_range "
+     "kernel_read kernel_write vfs_read vfs_write blk_execute_rq "
+     "scsi_execute_cmd nvme_submit_sync_cmd mmc_wait_for_req i2c_transfer "
+     "spi_sync usb_control_msg usb_bulk_msg kernel_sendmsg kernel_recvmsg "
+     "sock_sendmsg sock_recvmsg request_firmware call_usermodehelper"},
+    {{workt::IO_SUBMIT},
+     "submit_bio submit_bio_noacct blk_crypto_submit_bio blk_mq_submit_bio "
+     "blk_execute_rq_nowait __breadahead bh_readahead_batch "
+     "write_dirty_buffer filemap_fdatawrite filemap_fdatawrite_range "
+     "filemap_flush mpage_writepages io_submit io_uring_submit "
+     "io_uring_enter aio_read aio_write lio_listio"},
+    {{workt::SLEEP, workt::COPY},
+     // user memory: the access may fault and sleep
+     "_copy_from_user _copy_to_user __arch_copy_from_user "
+     "__arch_copy_to_user copy_page_from_iter copy_page_to_iter "
+     "_copy_to_iter _copy_from_iter copy_folio_to_iter strncpy_from_user"},
+    {{workt::CALLBACK},
+     // library functions that call functions of the caller's choosing
+     "g_signal_emit g_signal_emit_by_name g_signal_emit_valist "
+     "g_object_notify g_object_notify_by_pspec g_closure_invoke "
+     "g_hash_table_foreach g_hash_table_foreach_remove "
+     "g_hash_table_foreach_steal g_hash_table_find g_list_foreach "
+     "g_slist_foreach g_ptr_array_foreach g_queue_foreach g_tree_foreach "
+     "g_main_context_dispatch qsort qsort_r bsearch tsearch twalk ftw nftw "
+     "uv_walk blocking_notifier_call_chain atomic_notifier_call_chain "
+     "raw_notifier_call_chain srcu_notifier_call_chain"},
     {{workt::IO},
      "open open64 openat openat64 creat close read readv pread pread64 "
      "preadv write writev pwrite pwrite64 pwritev fopen fopen64 fdopen "
@@ -185,7 +285,17 @@ const std::map<irep_idt, std::set<workt>> &work_table()
      "sqlite3DbMallocZero sqlite3DbFree sqlite3MallocZero palloc palloc0 "
      "pfree repalloc MemoryContextAlloc MemoryContextAllocZero kmalloc "
      "kzalloc kfree kmem_cache_alloc kmem_cache_free vmalloc vfree "
-     "__kmalloc kvmalloc_node alloc_pages __get_free_pages"},
+     "__kmalloc kvmalloc_node alloc_pages __get_free_pages "
+     // the kernel's allocators with memory allocation profiling names
+     "__kmalloc_noprof __kmalloc_node_noprof __kmalloc_cache_noprof "
+     "__kmalloc_cache_node_noprof kmalloc_noprof kmem_cache_alloc_noprof "
+     "kmem_cache_alloc_node_noprof kmem_cache_alloc_lru_noprof "
+     "__kvmalloc_node_noprof kvfree kfree_sensitive vmalloc_noprof "
+     "vzalloc_noprof __vmalloc_noprof alloc_pages_noprof "
+     "__alloc_pages_noprof folio_alloc_noprof __folio_alloc_noprof "
+     "__get_free_pages_noprof get_zeroed_page_noprof free_pages "
+     "__free_pages kmemdup_noprof krealloc_noprof mempool_alloc_noprof "
+     "mempool_free bio_alloc_bioset"},
   };
   static const std::map<irep_idt, std::set<workt>> table = []
   {
@@ -203,13 +313,40 @@ const std::map<irep_idt, std::set<workt>> &work_table()
 }
 
 /// \return \p name without the suffix `$linkN` that goto-cc's linker adds
-///   to clashing definitions
+///   to clashing definitions and the prefix `.section$$` of functions with
+///   a section attribute
 irep_idt without_link_suffix(const irep_idt &name)
 {
-  const std::string &s = id2string(name);
-  const std::size_t link = s.find("$link");
-  return link == std::string::npos ? name : irep_idt{s.substr(0, link)};
+  return lock_primitive_base_name(name);
 }
+
+/// \return true if \p name is a function of the Linux kernel's `.sched`
+///   section (`__sched`: functions that sleep) that blocks; the release
+///   and set-up functions of that section do not
+bool is_sched_sleep(const irep_idt &name)
+{
+  if(function_section(name) != ".sched")
+    return false;
+  const std::string base = id2string(without_link_suffix(name));
+  static const std::set<std::string> no_sleep = {
+    "__switch_to",
+    "mark_wakeup_next_waiter",
+    "remove_waiter",
+    "rt_mutex_adjust_pi",
+    "rt_mutex_postunlock",
+    "rt_mutex_cleanup_proxy_lock",
+    "rt_mutex_init_proxy_locked",
+    "up",
+    "try_to_take_rt_mutex"};
+  return no_sleep.count(base) == 0 &&
+         base.find("unlock") == std::string::npos &&
+         base.find("trylock") == std::string::npos &&
+         base.find("init") == std::string::npos;
+}
+
+/// \return true if the work table describes \p name (then its body, if
+///   the model has one, is not searched)
+bool in_work_table(const irep_idt &name);
 
 /// \return the kinds of work of a call of the library function \p callee
 ///   with arguments \p arguments
@@ -224,6 +361,8 @@ std::set<workt> library_work(
   const auto entry = table.find(name);
   if(entry != table.end())
     result = entry->second;
+  if(is_sched_sleep(callee))
+    result.insert(workt::SLEEP);
   if(const auto effects = perf_library_effects(name))
   {
     if(effects->io)
@@ -243,6 +382,12 @@ std::set<workt> library_work(
   if(perf_library_traversal(name) != nullptr)
     result.insert(workt::TRAVERSAL);
   return result;
+}
+
+bool in_work_table(const irep_idt &name)
+{
+  return work_table().count(without_link_suffix(name)) != 0 ||
+         is_sched_sleep(name);
 }
 
 /// \return true if a call of \p name has no cost worth reporting and no
@@ -390,6 +535,14 @@ struct regiont
   /// the acquisition and the releases).
   target_sett body;
   std::vector<targett> releases;
+  /// Calls that hand the lock to an asynchronous completion (I/O), after
+  /// which the region continues until a wait for the release.
+  std::vector<targett> hand_offs;
+  /// Waits for the release by the completion, which end the region.
+  std::vector<targett> completion_waits;
+  /// Some path reaches the end of the function with the lock handed off:
+  /// the completion releases it.
+  bool completes = false;
   /// Some path reaches the end of the function with the lock held.
   bool escapes = false;
   /// Some path reaches the acquisition again with the lock held.
@@ -427,6 +580,9 @@ struct function_lockst
   std::vector<regiont> regions;
   /// Releases that close no region of the function.
   std::vector<std::pair<targett, lock_eventt>> unpaired_releases;
+  /// Hand-offs of locks that the function does not acquire (of its
+  /// callers' locks).
+  std::vector<std::pair<targett, lock_eventt>> unpaired_hand_offs;
 };
 
 /// The bound class of a loop.
@@ -534,6 +690,23 @@ struct recordt
   bool in_loop = false;
   /// The region only updates one shared object (an atomic would do).
   bool atomic_candidate = false;
+  /// The function is only called during initialisation or finalisation.
+  bool init_only = false;
+  /// The acquisition is behind a check of a global that the region sets
+  /// (double-checked lazy initialisation).
+  bool once_guard = false;
+  /// A caller (within a few levels) that calls the region's function in a
+  /// loop, as text.
+  std::string called_in_loop;
+  /// The function, or a caller within a few levels, is an entry point
+  /// (address taken: a callback; exported), as text.
+  std::string entry;
+  /// The region's lock does not let its holder sleep (a spin lock, an RCU
+  /// read-side section) and the region, or a function it calls directly,
+  /// blocks.
+  bool atomic_sleep = false;
+  /// A global lock on a path called per request or per item.
+  bool global_hot = false;
   double score = 0;
   /// The region has expensive work (a C1 finding).
   bool expensive = false;
@@ -545,6 +718,12 @@ struct recordt
 struct census_countst
 {
   std::size_t fragments = 0;
+  std::size_t completed = 0;
+  std::size_t atomic_sleep = 0;
+  std::size_t global_hot = 0;
+  std::size_t init_only = 0;
+  std::size_t once_guard = 0;
+  std::size_t callback = 0;
   std::size_t unpaired = 0;
   std::size_t escaping = 0;
   std::size_t closed = 0;
@@ -582,6 +761,18 @@ private:
   std::map<irep_idt, wrapper_summaryt> summaries;
   std::map<irep_idt, function_lockst> locks;
   std::set<irep_idt> thread_functions;
+  /// The call sites of each function: caller and call.
+  std::map<irep_idt, std::vector<std::pair<irep_idt, targett>>> call_sites;
+  /// Functions whose address is taken (callbacks, operation tables, the
+  /// kernel's exported symbols through __ADDRESSABLE) and, in a library,
+  /// functions with external linkage.
+  std::set<irep_idt> entries;
+  /// Functions only called during initialisation or finalisation.
+  std::set<irep_idt> init_only;
+  /// The model is the Linux kernel (it has start_kernel).
+  bool kernel = false;
+  /// The instructions of each function that are in a loop.
+  std::map<irep_idt, target_sett> loop_instructions;
   std::map<irep_idt, std::unique_ptr<natural_loopst>> loops_of;
   std::unique_ptr<loop_bound_analysist> bounds;
   double bound_seconds = 0;
@@ -607,8 +798,13 @@ private:
   const lock_primitivet *primitive(const irep_idt &callee) const
   {
     const lock_primitivet *p = lock_primitive(callee);
-    if(p != nullptr && p->only_without_body && body_of(callee) != nullptr)
+    // (the kernel's own down() and up() are in its .sched section)
+    if(
+      p != nullptr && p->only_without_body && body_of(callee) != nullptr &&
+      function_section(callee) != ".sched")
+    {
       return nullptr;
+    }
     return p;
   }
 
@@ -626,6 +822,12 @@ private:
   /// \return the symbol that stands for the result of the call \p call in
   ///   function \p function (see function_infot::definitions)
   symbol_exprt call_marker(
+    const irep_idt &function,
+    const goto_programt::instructiont &call) const;
+  /// \return the value of the call \p call in function \p function for
+  ///   lock keys: the argument of a lock accessor (the kernel's
+  ///   spinlock_check), else call_marker
+  exprt call_value(
     const irep_idt &function,
     const goto_programt::instructiont &call) const;
   /// \return the value that the local variable \p symbol has at \p at, if
@@ -650,15 +852,36 @@ private:
 
   void collect_events(const irep_idt &id, function_lockst &result) const;
   void find_regions(const irep_idt &id, function_lockst &result) const;
+  /// \return the forward jumps over \p acquire in the straight-line code
+  ///   before it (without a jump target in between)
+  std::vector<targett>
+  jumps_over(const function_infot &info, targett acquire) const;
   void traverse(
     const function_infot &info,
     regiont &region,
     function_lockst &fl) const;
   wrapper_summaryt
   summarise(const irep_idt &id, const function_lockst &fl) const;
+  /// \return true if a path from the entry of the function of \p info
+  ///   hands the lock \p key off (lock_operationt::HAND_OFF) and reaches
+  ///   the end without a release or a wait for the release
+  bool ends_handed_off(
+    const function_infot &info,
+    const function_lockst &fl,
+    const exprt &key) const;
   bool is_wrapper_fragment(const irep_idt &id, const regiont &region) const;
 
   void find_thread_functions();
+  /// Compute call_sites, entries, kernel and init_only.
+  void compute_call_graph();
+  /// \return true if \p function is an initialisation or finalisation
+  ///   function by its section (the kernel's .init and .exit) or name
+  bool is_init_root(const irep_idt &function) const;
+  /// \return true if \p t is in a loop of function \p id
+  bool in_loop(const irep_idt &id, targett t);
+  /// Set the frequency hints of \p record: init_only, once_guard,
+  /// called_in_loop, entry.
+  void frequency(recordt &record);
 
   const natural_loopst &natural_loops(const irep_idt &id);
   loop_classt classify_loop(
@@ -671,6 +894,11 @@ private:
   ///   initialisation (pthread_once, g_once_init_enter, GObject's
   ///   *_get_type)
   bool is_cold(const irep_idt &callee) const;
+  /// \return how the indirect call \p t of function \p id calls code of
+  ///   its caller's choosing ("parameter callback ...", "registered
+  ///   callback ..."), or the empty string if the function pointer does
+  ///   not come from a parameter or a modifiable global
+  std::string callback_kind(const irep_idt &id, targett t) const;
   /// What the call \p t of function \p id does itself (lock events of
   ///   \p region's lock are not counted).
   void classify_call(
@@ -793,8 +1021,25 @@ void censust::make_info(const irep_idt &id, const goto_functiont &function)
     if(instruction.is_assign())
       info.definitions[a.first] = instruction.assign_rhs();
     else
-      info.definitions[a.first] = call_marker(id, instruction);
+      info.definitions[a.first] = call_value(id, instruction);
   }
+}
+
+exprt censust::call_value(
+  const irep_idt &id,
+  const goto_programt::instructiont &instruction) const
+{
+  // (the Linux kernel's spin_lock_irqsave(lock, flags) is
+  // flags = _raw_spin_lock_irqsave(spinlock_check(lock)), and
+  // spin_unlock_irqrestore(lock, flags) releases lock: spinlock_check
+  // returns its argument's raw lock, at the same address)
+  if(
+    without_link_suffix(callee_of(instruction)) == "spinlock_check" &&
+    instruction.call_arguments().size() == 1)
+  {
+    return instruction.call_arguments().front();
+  }
+  return call_marker(id, instruction);
 }
 
 symbol_exprt censust::call_marker(
@@ -857,7 +1102,7 @@ std::optional<std::pair<exprt, targett>> censust::local_definition(
     else if(t->is_function_call() && t->call_lhs().id() == ID_symbol)
     {
       if(to_symbol_expr(t->call_lhs()).identifier() == symbol)
-        return {{call_marker(info.id, *t), t}};
+        return {{call_value(info.id, *t), t}};
     }
     else if(
       (t->is_decl() && t->decl_symbol().identifier() == symbol) ||
@@ -886,6 +1131,30 @@ exprt fold_address_of(const exprt &expr)
   exprt result = expr;
   for(auto &op : result.operands())
     op = fold_address_of(op);
+  // (the Linux kernel's raw lock in a spinlock_t, s.rlock or s.$anon0.rlock,
+  // is at the address of s)
+  if(
+    result.id() == ID_address_of &&
+    to_address_of_expr(result).object().id() == ID_member &&
+    to_member_expr(to_address_of_expr(result).object()).get_component_name() ==
+      "rlock")
+  {
+    const exprt *object =
+      &to_member_expr(to_address_of_expr(result).object()).struct_op();
+    while(object->id() == ID_member &&
+          has_prefix(
+            id2string(to_member_expr(*object).get_component_name()), "$anon"))
+    {
+      object = &to_member_expr(*object).struct_op();
+    }
+    const typet &type = object->type();
+    if(
+      (type.id() == ID_struct_tag || type.id() == ID_union_tag) &&
+      to_tag_type(type).get_identifier() == "tag-spinlock")
+    {
+      return fold_address_of(address_of_exprt{*object});
+    }
+  }
   if(
     result.id() == ID_address_of &&
     to_address_of_expr(result).object().id() == ID_dereference)
@@ -1246,6 +1515,32 @@ std::set<irep_idt> symbols_of(const exprt &expr)
   return result;
 }
 
+std::vector<targett>
+censust::jumps_over(const function_infot &info, targett acquire) const
+{
+  const goto_programt &body = info.function->body;
+  std::vector<targett> result;
+  std::map<targett, std::size_t, goto_programt::target_less_than> position;
+  std::size_t index = 0;
+  for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+    position[t] = index++;
+  const std::size_t acquire_position = position.at(acquire);
+  for(targett t = acquire;
+      t != body.instructions.begin() && info.jump_targets.count(t) == 0;)
+  {
+    --t;
+    if(t->is_goto() && t->condition().is_true())
+      break;
+    if(
+      t->is_goto() && !t->is_backwards_goto() &&
+      position.at(t->get_target()) > acquire_position)
+    {
+      result.push_back(t);
+    }
+  }
+  return result;
+}
+
 void censust::traverse(
   const function_infot &info,
   regiont &region,
@@ -1266,33 +1561,19 @@ void censust::traverse(
   // objects they read do not change (macros as Berkeley DB's MUTEX_LOCK and
   // MUTEX_UNLOCK test the same condition)
   std::vector<exprt> false_conditions;
-  {
-    std::map<targett, std::size_t, goto_programt::target_less_than> position;
-    std::size_t index = 0;
-    for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
-      position[t] = index++;
-    const std::size_t acquire_position = position.at(region.acquire);
-    for(targett t = region.acquire;
-        t != body.instructions.begin() && info.jump_targets.count(t) == 0;)
-    {
-      --t;
-      if(t->is_goto() && t->condition().is_true())
-        break;
-      if(
-        t->is_goto() && !t->is_backwards_goto() &&
-        position.at(t->get_target()) > acquire_position)
-      {
-        false_conditions.push_back(normalise(t->condition(), info, t));
-      }
-    }
-  }
-  target_sett visited;
-  std::vector<targett> work{std::next(region.acquire)};
+  for(const auto &t : jumps_over(info, region.acquire))
+    false_conditions.push_back(normalise(t->condition(), info, t));
+  // (state false: the thread holds the lock; true: the lock was handed to
+  // an asynchronous completion, which releases it)
+  target_sett visited[2];
+  std::vector<std::pair<targett, bool>> work{
+    {std::next(region.acquire), false}};
   while(!work.empty())
   {
-    const targett t = work.back();
+    const targett t = work.back().first;
+    const bool handed_off = work.back().second;
     work.pop_back();
-    if(t == body.instructions.end() || !visited.insert(t).second)
+    if(t == body.instructions.end() || !visited[handed_off].insert(t).second)
       continue;
     if(t == region.acquire)
     {
@@ -1300,7 +1581,7 @@ void censust::traverse(
       continue;
     }
     const auto events = fl.events.find(t);
-    bool released = false;
+    bool released = false, hand_off = false, waited = false;
     if(events != fl.events.end())
     {
       for(const auto &event : events->second)
@@ -1311,18 +1592,51 @@ void censust::traverse(
           released = true;
         else if(event.operation == lock_operationt::WAIT)
           region.waits = true;
+        else if(event.operation == lock_operationt::HAND_OFF)
+          hand_off = true;
+        else if(event.operation == lock_operationt::WAIT_RELEASE && handed_off)
+        {
+          waited = true;
+        }
       }
     }
     if(released)
     {
-      region.releases.push_back(t);
+      if(
+        std::find(region.releases.begin(), region.releases.end(), t) ==
+        region.releases.end())
+      {
+        region.releases.push_back(t);
+      }
+      continue;
+    }
+    if(waited)
+    {
+      if(
+        std::find(
+          region.completion_waits.begin(), region.completion_waits.end(), t) ==
+        region.completion_waits.end())
+      {
+        region.completion_waits.push_back(t);
+      }
       continue;
     }
     if(t->is_end_function())
     {
-      region.escapes = true;
+      if(handed_off)
+        region.completes = true;
+      else
+        region.escapes = true;
       continue;
     }
+    if(
+      hand_off &&
+      std::find(region.hand_offs.begin(), region.hand_offs.end(), t) ==
+        region.hand_offs.end())
+    {
+      region.hand_offs.push_back(t);
+    }
+    const bool next_state = handed_off || hand_off;
     region.body.insert(t);
     // copies of the result of a trylock
     if(
@@ -1345,7 +1659,7 @@ void censust::traverse(
         false_conditions.end(),
         normalise(t->condition(), info, t)) != false_conditions.end())
     {
-      work.push_back(std::next(t));
+      work.emplace_back(std::next(t), next_state);
       continue;
     }
     if(t->is_goto() && !result_symbols.empty())
@@ -1364,18 +1678,18 @@ void censust::traverse(
         condition = simplify_expr(condition, ns);
         if(condition.is_true())
         {
-          work.push_back(t->get_target());
+          work.emplace_back(t->get_target(), next_state);
           continue;
         }
         if(condition.is_false())
         {
-          work.push_back(std::next(t));
+          work.emplace_back(std::next(t), next_state);
           continue;
         }
       }
     }
     for(const auto &next : body.get_successors(t))
-      work.push_back(next);
+      work.emplace_back(next, next_state);
   }
 }
 
@@ -1422,6 +1736,29 @@ void censust::find_regions(const irep_idt &id, function_lockst &fl) const
       }
       if(!closes)
         fl.unpaired_releases.emplace_back(t, event);
+    }
+  }
+  for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+  {
+    const auto entry = fl.events.find(t);
+    if(entry == fl.events.end())
+      continue;
+    for(const auto &event : entry->second)
+    {
+      if(event.operation != lock_operationt::HAND_OFF)
+        continue;
+      const bool own = std::any_of(
+        fl.regions.begin(),
+        fl.regions.end(),
+        [&](const regiont &region)
+        {
+          return region.event.key == event.key &&
+                 std::find(
+                   region.hand_offs.begin(), region.hand_offs.end(), t) !=
+                   region.hand_offs.end();
+        });
+      if(!own)
+        fl.unpaired_hand_offs.emplace_back(t, event);
     }
   }
 }
@@ -1487,11 +1824,59 @@ censust::summarise(const irep_idt &id, const function_lockst &fl) const
       result.acquires.push_back(lock);
     }
   }
+  // a function that hands its caller's lock to an asynchronous completion
+  // on some path (and may release it on others, as ext4_read_bh_nowait,
+  // which unlocks an up-to-date buffer and submits a read otherwise) hands
+  // it off; if all paths that hand it off also wait for the release, it
+  // releases it
+  std::vector<exprt> handed_off;
+  for(const auto &hand_off : fl.unpaired_hand_offs)
+  {
+    if(escaping)
+      break;
+    const lock_eventt &event = hand_off.second;
+    if(!event.via.empty() && !small)
+      continue;
+    const bool own = std::any_of(
+      fl.regions.begin(),
+      fl.regions.end(),
+      [&event](const regiont &region)
+      { return region.event.key == event.key; });
+    if(own || (!event.key.is_nil() && !expressible(event.key, info)))
+      continue;
+    if(
+      std::find(handed_off.begin(), handed_off.end(), event.key) !=
+      handed_off.end())
+    {
+      continue;
+    }
+    handed_off.push_back(event.key);
+    summary_lockt lock{
+      event.key,
+      ends_handed_off(info, fl, event.key) ? lock_operationt::HAND_OFF
+                                           : lock_operationt::RELEASE,
+      event.kind,
+      event.domain,
+      event.primitive,
+      event.may_sleep};
+    if(
+      std::find(result.releases.begin(), result.releases.end(), lock) ==
+      result.releases.end())
+    {
+      result.releases.push_back(lock);
+    }
+  }
   for(const auto &release : fl.unpaired_releases)
   {
     if(escaping)
       break;
     const lock_eventt &event = release.second;
+    if(
+      std::find(handed_off.begin(), handed_off.end(), event.key) !=
+      handed_off.end())
+    {
+      continue;
+    }
     if(!event.via.empty() && !small)
       continue;
     // only if the function has no region of that lock
@@ -1518,6 +1903,54 @@ censust::summarise(const irep_idt &id, const function_lockst &fl) const
     }
   }
   return result;
+}
+
+bool censust::ends_handed_off(
+  const function_infot &info,
+  const function_lockst &fl,
+  const exprt &key) const
+{
+  // from the entry, with the caller's lock held: does a path reach the end
+  // after handing the lock off, without a release or a wait for it?
+  const goto_programt &body = info.function->body;
+  target_sett visited[2];
+  std::vector<std::pair<targett, bool>> work{
+    {body.instructions.begin(), false}};
+  while(!work.empty())
+  {
+    const targett t = work.back().first;
+    const bool handed_off = work.back().second;
+    work.pop_back();
+    if(t == body.instructions.end() || !visited[handed_off].insert(t).second)
+      continue;
+    bool stop = false, hand_off = false;
+    const auto events = fl.events.find(t);
+    if(events != fl.events.end())
+    {
+      for(const auto &event : events->second)
+      {
+        if(event.key != key)
+          continue;
+        if(event.operation == lock_operationt::RELEASE)
+          stop = true;
+        else if(event.operation == lock_operationt::WAIT_RELEASE && handed_off)
+          stop = true;
+        else if(event.operation == lock_operationt::HAND_OFF)
+          hand_off = true;
+      }
+    }
+    if(stop)
+      continue;
+    if(t->is_end_function())
+    {
+      if(handed_off)
+        return true;
+      continue;
+    }
+    for(const auto &next : body.get_successors(t))
+      work.emplace_back(next, handed_off || hand_off);
+  }
+  return false;
 }
 
 bool censust::is_wrapper_fragment(const irep_idt &id, const regiont &region)
@@ -1577,6 +2010,248 @@ void censust::find_thread_functions()
       const irep_idt callee = callee_of(instruction);
       if(!callee.empty())
         work.push_back(callee);
+    }
+  }
+}
+
+bool iterates(
+  targett header,
+  const natural_loopst::loopt &loop,
+  const namespacet &ns);
+std::string location_text(const source_locationt &location);
+
+bool censust::is_init_root(const irep_idt &function) const
+{
+  const std::string section = function_section(function);
+  if(section == ".init" || section == ".exit")
+    return true;
+  // (in the kernel, names say little: inode_init_always runs per inode)
+  if(kernel)
+    return false;
+  // the words of the name, split at underscores and lower-to-upper case
+  // changes: TclInitSubsystems, H5_term_library, Tcl_Finalize
+  static const std::set<std::string> words = {
+    "init",
+    "initialize",
+    "initialise",
+    "initialization",
+    "initialisation",
+    "fini",
+    "finalize",
+    "finalise",
+    "term",
+    "terminate",
+    "shutdown",
+    "deinit",
+    "uninit",
+    "teardown",
+    "atexit",
+    "constructor",
+    "destructor"};
+  const std::string name = id2string(without_link_suffix(function));
+  std::string word;
+  auto ends_word = [&word]()
+  {
+    const bool found = words.count(word) != 0;
+    word.clear();
+    return found;
+  };
+  for(std::size_t i = 0; i < name.size(); ++i)
+  {
+    const unsigned char c = static_cast<unsigned char>(name[i]);
+    if(!std::isalnum(c))
+    {
+      if(ends_word())
+        return true;
+      continue;
+    }
+    if(
+      std::isupper(c) && i > 0 &&
+      std::islower(static_cast<unsigned char>(name[i - 1])) && ends_word())
+    {
+      return true;
+    }
+    word += static_cast<char>(std::tolower(c));
+  }
+  return ends_word();
+}
+
+bool censust::in_loop(const irep_idt &id, targett t)
+{
+  auto entry = loop_instructions.find(id);
+  if(entry == loop_instructions.end())
+  {
+    target_sett in;
+    if(body_of(id) != nullptr)
+    {
+      for(const auto &loop : natural_loops(id).loop_map)
+      {
+        if(iterates(loop.first, loop.second, ns))
+        {
+          for(const auto &i : loop.second)
+            in.insert(i);
+        }
+      }
+    }
+    entry = loop_instructions.emplace(id, std::move(in)).first;
+  }
+  return entry->second.count(t) != 0;
+}
+
+void censust::compute_call_graph()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  kernel = functions.count("start_kernel") != 0 ||
+           functions.count(".init$$start_kernel") != 0;
+  const auto main = functions.find("main");
+  const bool library =
+    !kernel && (main == functions.end() || !main->second.body_available());
+  auto note_addresses = [this](const exprt &expr)
+  {
+    expr.visit_pre(
+      [this](const exprt &e)
+      {
+        if(e.id() == ID_symbol && e.type().id() == ID_code)
+          entries.insert(to_symbol_expr(e).identifier());
+      });
+  };
+  for(const auto &f : functions)
+  {
+    if(!f.second.body_available())
+      continue;
+    const auto &instructions = f.second.body.instructions;
+    for(auto t = instructions.begin(); t != instructions.end(); ++t)
+    {
+      if(t->is_function_call())
+      {
+        const irep_idt callee = callee_of(*t);
+        if(!callee.empty())
+          call_sites[callee].emplace_back(f.first, t);
+        for(const auto &argument : t->call_arguments())
+          note_addresses(argument);
+        note_addresses(t->call_lhs());
+      }
+      else
+        t->apply(note_addresses);
+    }
+    if(library)
+    {
+      const symbolt *symbol = goto_model.symbol_table.lookup(f.first);
+      if(symbol != nullptr && !symbol->is_file_local)
+        entries.insert(f.first);
+    }
+  }
+  for(const auto &entry : goto_model.symbol_table.symbols)
+  {
+    const symbolt &symbol = entry.second;
+    if(
+      symbol.is_static_lifetime && !symbol.is_type &&
+      symbol.type.id() != ID_code && symbol.value.is_not_nil())
+    {
+      note_addresses(symbol.value);
+    }
+  }
+  // functions only called from initialisation or finalisation, or from
+  // main outside its loops (a fixpoint)
+  std::vector<irep_idt> candidates;
+  for(const auto &f : functions)
+  {
+    if(!f.second.body_available())
+      continue;
+    if(is_init_root(f.first))
+      init_only.insert(f.first);
+    else if(entries.count(f.first) == 0 && call_sites.count(f.first) != 0)
+      candidates.push_back(f.first);
+  }
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(const auto &f : candidates)
+    {
+      if(init_only.count(f) != 0)
+        continue;
+      bool all = true;
+      for(const auto &site : call_sites.at(f))
+      {
+        if(init_only.count(site.first) != 0)
+          continue;
+        if(site.first == "main" && !in_loop(site.first, site.second))
+          continue;
+        all = false;
+        break;
+      }
+      if(all)
+      {
+        init_only.insert(f);
+        changed = true;
+      }
+    }
+  }
+}
+
+void censust::frequency(recordt &record)
+{
+  const irep_idt &id = record.function;
+  const regiont &region = *record.region;
+  record.init_only = init_only.count(id) != 0;
+  if(!record.acquisition)
+  {
+    // a check of a global before the acquisition, which the region sets:
+    // if(!cache) { lock(); if(!cache) cache = create(); unlock(); }
+    std::set<irep_idt> guards;
+    for(const auto &t : jumps_over(infos.at(id), region.acquire))
+    {
+      for(const auto &v : symbols_of(t->condition()))
+      {
+        const symbolt *symbol = goto_model.symbol_table.lookup(v);
+        if(symbol != nullptr && symbol->is_static_lifetime)
+          guards.insert(v);
+      }
+    }
+    for(const auto &t : region.body)
+    {
+      if(guards.empty() || record.once_guard)
+        break;
+      const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
+                         : t->is_function_call() ? &t->call_lhs()
+                                                 : nullptr;
+      if(lhs == nullptr || lhs->is_nil())
+        continue;
+      const exprt &root = perf_lhs_root(*lhs);
+      record.once_guard |= root.id() == ID_symbol &&
+                           guards.count(to_symbol_expr(root).identifier()) != 0;
+    }
+  }
+  // callers, a few levels up: a call in a loop, an entry point
+  std::set<irep_idt> seen{id};
+  std::vector<std::pair<irep_idt, std::size_t>> queue{{id, 0}};
+  for(std::size_t next = 0; next < queue.size() && seen.size() < 200; ++next)
+  {
+    const irep_idt f = queue[next].first;
+    const std::size_t depth = queue[next].second;
+    if(record.entry.empty() && entries.count(f) != 0)
+    {
+      record.entry = id2string(f);
+      if(depth != 0)
+        record.entry += " (" + std::to_string(depth) + " calls up)";
+    }
+    if(!record.entry.empty() && !record.called_in_loop.empty())
+      break;
+    const auto sites = call_sites.find(f);
+    if(depth >= 3 || sites == call_sites.end())
+      continue;
+    for(const auto &site : sites->second)
+    {
+      if(init_only.count(site.first) != 0)
+        continue;
+      if(record.called_in_loop.empty() && in_loop(site.first, site.second))
+      {
+        record.called_in_loop = id2string(site.first) + " (" +
+                                location_text(site.second->source_location()) +
+                                ")";
+      }
+      if(seen.insert(site.first).second)
+        queue.emplace_back(site.first, depth + 1);
     }
   }
 }
@@ -1740,6 +2415,42 @@ bool censust::is_cold(const irep_idt &callee) const
           to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn));
 }
 
+std::string censust::callback_kind(const irep_idt &id, targett t) const
+{
+  const exprt &function = skip_typecast(t->call_function());
+  if(function.id() != ID_dereference)
+    return {};
+  const auto info = infos.find(id);
+  if(info == infos.end())
+    return {};
+  const exprt pointer =
+    normalise(to_dereference_expr(function).pointer(), info->second, t);
+  bool parameter = false, registered = false;
+  pointer.visit_pre(
+    [&](const exprt &e)
+    {
+      if(e.id() != ID_symbol || e.find(call_result_attribute()).is_not_nil())
+        return;
+      const irep_idt &name = to_symbol_expr(e).identifier();
+      if(info->second.parameters.count(name) != 0)
+      {
+        parameter = true;
+        return;
+      }
+      const symbolt *symbol = goto_model.symbol_table.lookup(name);
+      if(
+        symbol != nullptr && symbol->is_static_lifetime &&
+        !symbol->type.get_bool(ID_C_constant))
+      {
+        registered = true;
+      }
+    });
+  if(!parameter && !registered)
+    return {};
+  return std::string{parameter ? "parameter" : "registered"} +
+         " callback: " + text(pointer, id);
+}
+
 void censust::classify_call(
   const irep_idt &id,
   targett t,
@@ -1750,33 +2461,60 @@ void censust::classify_call(
   const source_locationt &location = t->source_location();
   const auto &fl = locks_of(id);
   const auto events = fl.events.find(t);
+  auto add_work = [&facts](workt w, const std::string &text)
+  {
+    if(facts.work.count(w) == 0)
+      facts.work[w] = text;
+  };
   if(events != fl.events.end())
   {
+    bool wrapper = false;
     for(const auto &event : events->second)
     {
+      const std::string call = (event.via.empty() ? id2string(event.primitive)
+                                                  : id2string(event.via)) +
+                               " (" + location_text(location) + ")";
+      wrapper |= !event.via.empty();
       if(region != nullptr && event.key == region->event.key)
+      {
+        // (the region's own lock, given to I/O that releases it)
+        if(event.operation == lock_operationt::HAND_OFF)
+          add_work(workt::IO_SUBMIT, "hands the lock to I/O: " + call);
         continue;
+      }
       if(is_acquire(event.operation))
       {
         if(facts.locks.size() < 5)
           facts.locks.push_back(
             event.text + " (" + location_text(location) + ")");
+        if(event.may_sleep && !is_try_acquire(event.operation))
+          add_work(workt::LOCK_WAIT, event.text + ": " + call);
       }
       else if(event.operation == lock_operationt::WAIT)
+        add_work(
+          workt::SLEEP,
+          id2string(event.primitive) + " on another lock (" +
+            location_text(location) + ")");
+      else if(event.operation == lock_operationt::HAND_OFF)
+        add_work(workt::IO_SUBMIT, call);
+      else if(event.operation == lock_operationt::WAIT_RELEASE)
       {
-        if(facts.work.count(workt::SLEEP) == 0)
-        {
-          facts.work[workt::SLEEP] = id2string(event.primitive) +
-                                     " on another lock (" +
-                                     location_text(location) + ")";
-        }
+        add_work(workt::SLEEP, "waits for I/O: " + call);
+        add_work(workt::IO, "waits for I/O: " + call);
       }
     }
+    // (the code of a lock wrapper runs with the region's lock held)
+    if(wrapper && !callee.empty() && body_of(callee) != nullptr)
+      facts.callees.push_back(callee);
     return;
   }
   if(callee.empty())
   {
-    facts.unknown_calls.insert("<indirect>");
+    const std::string kind = callback_kind(id, t);
+    if(!kind.empty())
+      add_work(workt::CALLBACK, kind + " (" + location_text(location) + ")");
+    else
+      facts.unknown_calls.insert("<indirect>");
     return;
   }
   if(primitive(callee) != nullptr)
@@ -1786,7 +2524,15 @@ void censust::classify_call(
     ++facts.cold_calls;
     return;
   }
-  if(body_of(callee) != nullptr)
+  // (the work table takes precedence over a body: the Linux kernel's
+  // schedule() or kmalloc() are in the model; a program's static function
+  // of the same name is its own)
+  const symbolt *callee_symbol = goto_model.symbol_table.lookup(callee);
+  if(
+    body_of(callee) != nullptr &&
+    (!in_work_table(callee) ||
+     (callee_symbol != nullptr && callee_symbol->is_file_local &&
+      function_section(callee).empty())))
   {
     facts.callees.push_back(callee);
     return;
@@ -1794,8 +2540,10 @@ void censust::classify_call(
   const std::set<workt> work = library_work(callee, t->call_arguments(), ns);
   for(const auto &w : work)
   {
-    if(facts.work.count(w) == 0)
-      facts.work[w] = id2string(callee) + " (" + location_text(location) + ")";
+    add_work(
+      w,
+      id2string(without_link_suffix(callee)) + " (" + location_text(location) +
+        ")");
   }
   if(work.empty() && !is_known_cheap(callee))
     facts.unknown_calls.insert(callee);
@@ -1889,6 +2637,37 @@ factst censust::region_facts(const irep_idt &id, const regiont &region)
       first_level.emplace_back(
         own.callees.back(), location_text(t->source_location()));
     }
+  }
+  // (a release wrapper runs with the lock held until it releases it, as
+  // ext4_read_bh, which submits the read and waits for it)
+  for(const auto &release : region.releases)
+  {
+    const auto events = locks_of(id).events.find(release);
+    if(events == locks_of(id).events.end())
+      continue;
+    for(const auto &event : events->second)
+    {
+      if(
+        event.key == region.event.key && !event.via.empty() &&
+        body_of(event.via) != nullptr)
+      {
+        first_level.emplace_back(
+          event.via, location_text(release->source_location()));
+        break;
+      }
+    }
+  }
+  for(const auto &wait : region.completion_waits)
+  {
+    if(own.work.count(workt::SLEEP) == 0)
+    {
+      own.work[workt::SLEEP] =
+        "waits for the I/O that holds the lock: " +
+        id2string(without_link_suffix(callee_of(*wait))) + " (" +
+        location_text(wait->source_location()) + ")";
+    }
+    if(!facts.site.has_value())
+      facts.site = wait->source_location();
   }
   for(const auto &w : own.work)
     facts.work[w.first] = {w.second, 0};
@@ -2184,6 +2963,35 @@ void censust::score(recordt &record) const
   // (main runs once; its regions are initialisation)
   if(record.function == "main")
     factor *= 0.2;
+  // frequency hints: initialisation, once-guards, per-request paths
+  if(record.init_only)
+    factor *= 0.3;
+  if(record.once_guard)
+    factor *= 0.3;
+  // (the kernel's .init and .exit code runs once: no finding)
+  if(kernel && record.init_only)
+    expensive = false;
+  const bool hot =
+    record.in_loop || !record.called_in_loop.empty() || !record.entry.empty();
+  const bool own_loops = count(facts.loops, loop_classt::SYMBOLIC) +
+                           count(facts.loops, loop_classt::UNBOUNDED) +
+                           count(facts.loops, loop_classt::UNKNOWN) !=
+                         0;
+  const double size_estimate =
+    static_cast<double>(region.body.size() + facts.callee_instructions);
+  record.global_hot = !record.acquisition && record.scope == scopet::GLOBAL &&
+                      region.event.kind != lock_kindt::RCU &&
+                      !record.init_only && !record.once_guard && hot &&
+                      (expensive || own_loops || size_estimate >= 64);
+  if(record.global_hot)
+    factor *= 1.5;
+  // a lock whose holder must not sleep, held across a blocking call (a
+  // correctness bug if the path is feasible, reported separately)
+  for(const auto &w : facts.work)
+  {
+    record.atomic_sleep |= !record.acquisition && !region.event.may_sleep &&
+                           is_blocking(w.first) && w.second.second <= 1;
+  }
   const double size =
     static_cast<double>(region.body.size() + facts.callee_instructions);
   record.score = factor * work * (1 + std::log2(1 + size) / 16);
@@ -2194,6 +3002,24 @@ void censust::score(recordt &record) const
     record.sub_patterns.push_back("C1f-churn");
   if(record.atomic_candidate)
     record.sub_patterns.push_back("C1f-atomic");
+  auto work_within = [&facts](workt w, std::size_t depth)
+  {
+    const auto entry = facts.work.find(w);
+    return entry != facts.work.end() && entry->second.second <= depth;
+  };
+  if(
+    expensive &&
+    (work_within(workt::IO, 2) || work_within(workt::IO_SUBMIT, 2) ||
+     !region.hand_offs.empty()))
+  {
+    record.sub_patterns.push_back("C1a-io");
+  }
+  if(expensive && work_within(workt::CALLBACK, 1))
+    record.sub_patterns.push_back("C1a-callback");
+  if(record.global_hot)
+    record.sub_patterns.push_back("C1c-global-hot");
+  if(record.atomic_sleep)
+    record.sub_patterns.push_back("sleep-in-atomic");
 }
 
 void censust::describe(recordt &record) const
@@ -2291,6 +3117,33 @@ void censust::describe(recordt &record) const
   j["waits"] = jsont::json_boolean(region.waits);
   j["waitLoops"] = json_numbert{std::to_string(facts.wait_loops)};
   j["threadEntry"] = jsont::json_boolean(thread_functions.count(id) != 0);
+  json_arrayt hand_offs;
+  for(const auto &h : region.hand_offs)
+    hand_offs.push_back(json_location(h->source_location()));
+  j["handOffs"] = std::move(hand_offs);
+  json_arrayt completion_waits;
+  for(const auto &w : region.completion_waits)
+    completion_waits.push_back(json_location(w->source_location()));
+  j["completionWaits"] = std::move(completion_waits);
+  j["releasedByCompletion"] = jsont::json_boolean(region.completes);
+  std::string frequency = "unknown";
+  if(record.init_only)
+    frequency = "init";
+  else if(record.once_guard)
+    frequency = "once";
+  else if(record.in_loop || !record.called_in_loop.empty())
+    frequency = "per-item";
+  else if(!record.entry.empty())
+    frequency = "entry";
+  j["frequency"] = json_stringt{frequency};
+  if(!record.called_in_loop.empty())
+    j["calledInLoop"] = json_stringt{record.called_in_loop};
+  if(!record.entry.empty())
+    j["entry"] = json_stringt{record.entry};
+  j["initOnly"] = jsont::json_boolean(record.init_only);
+  j["onceGuard"] = jsont::json_boolean(record.once_guard);
+  j["globalHot"] = jsont::json_boolean(record.global_hot);
+  j["atomicSleep"] = jsont::json_boolean(record.atomic_sleep);
   json_arrayt patterns;
   for(const auto &p : record.sub_patterns)
     patterns.push_back(json_stringt{p});
@@ -2315,7 +3168,18 @@ void censust::add_record(
     ++counts.by_domain[region.event.domain];
   }
   shape(record);
+  frequency(record);
   score(record);
+  if(!acquisition)
+  {
+    counts.completed += region.completes ? 1 : 0;
+    counts.atomic_sleep += record.atomic_sleep ? 1 : 0;
+    counts.global_hot += record.global_hot ? 1 : 0;
+    counts.init_only += record.init_only ? 1 : 0;
+    counts.once_guard += record.once_guard ? 1 : 0;
+    counts.callback += std::count(
+      record.sub_patterns.begin(), record.sub_patterns.end(), "C1a-callback");
+  }
   describe(record);
   records.push_back(std::move(record));
 }
@@ -2441,6 +3305,25 @@ perf_findingt censust::finding(const recordt &record)
     " in called functions); releases pair by lock expression");
   if(region.escapes)
     finding.notes.push_back("some paths return with the lock held");
+  if(!region.hand_offs.empty())
+  {
+    finding.notes.push_back(
+      "the lock is handed to I/O whose completion releases it" +
+      std::string{
+        region.completion_waits.empty() ? "" : "; the region waits for it"});
+  }
+  if(record.global_hot)
+  {
+    finding.notes.push_back(
+      "global lock on a path " +
+      (record.called_in_loop.empty()
+         ? "from the entry point " + record.entry
+         : "called in a loop by " + record.called_in_loop));
+  }
+  if(record.init_only)
+    finding.notes.push_back("only called during initialisation");
+  if(record.once_guard)
+    finding.notes.push_back("behind a check of a global that the region sets");
   if(!record.facts.unknown_calls.empty())
   {
     finding.notes.push_back(
@@ -2464,6 +3347,14 @@ json_objectt censust::statistics(double seconds) const
   result["acquisitionPaths"] = number(counts.acquisitions);
   result["findings"] = number(counts.reported);
   result["skippedFunctions"] = number(skipped_functions);
+  result["releasedByCompletion"] = number(counts.completed);
+  result["atomicSleep"] = number(counts.atomic_sleep);
+  result["globalHot"] = number(counts.global_hot);
+  result["initOnly"] = number(counts.init_only);
+  result["onceGuarded"] = number(counts.once_guard);
+  result["callbackRegions"] = number(counts.callback);
+  result["entryFunctions"] = number(entries.size());
+  result["initOnlyFunctions"] = number(init_only.size());
   result["threadFunctions"] = number(thread_functions.size());
   json_objectt scopes;
   for(const auto &s : counts.by_scope)
@@ -2494,6 +3385,7 @@ jsont censust::operator()(std::vector<perf_findingt> &findings)
   const auto start = std::chrono::steady_clock::now();
   compute_locks();
   find_thread_functions();
+  compute_call_graph();
   add_region_records();
   add_acquisition_records();
 

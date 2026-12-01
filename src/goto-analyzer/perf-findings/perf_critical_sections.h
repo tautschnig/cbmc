@@ -44,6 +44,28 @@ Author: Michael Tautschnig
 /// is acquired and released in every iteration of a loop. A score ranks the
 /// regions: the weights of the expensive features, scaled by the scope.
 ///
+/// A lock handed to an asynchronous completion (the kernel's bh_submit() of
+/// a locked buffer, whose I/O completion unlocks it) stays held: the region
+/// continues until a wait for the release (wait_on_buffer()) or ends with
+/// the lock held by the I/O ("released by completion", not escaping). A
+/// function that hands its caller's lock off on some path and releases it
+/// on others (ext4_read_bh_nowait) hands it off. I/O submission, blocking
+/// waits, the acquisition of other sleeping locks and calls of functions of
+/// the caller's choosing (callbacks through parameters or registered in
+/// globals) are work.
+///
+/// Frequency hints from the call graph: a function only called from
+/// initialisation or finalisation (the kernel's .init and .exit sections,
+/// names such as *_init, *Finalize, and main outside its loops) and a
+/// region behind a check of a global that it sets (double-checked lazy
+/// initialisation) are ranked down; a global lock in a function that a
+/// caller calls in a loop, or that is, or is called from, an entry point
+/// (address taken, or exported from a library) is a global lock on a
+/// per-request path (sub-pattern C1c-global-hot). Regions of locks whose
+/// holders must not sleep that call a blocking function are marked
+/// sleep-in-atomic (a correctness bug if the path is feasible, not a
+/// performance finding).
+///
 /// Regions with expensive work are reported as findings of class C1. No
 /// concurrency semantics is used: whether the lock is contended is not
 /// decided, and the score is a static ranking, not a measured cost.

@@ -1,0 +1,34 @@
+CORE
+kernel.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"function": "get_inode_loc",\n(.*\n)*?.*"handOffs": \[\n.*\{\n.*"file": "kernel.c",\n.*"line": 78
+"io-submit": \{\n.*"depth": 0,\n.*"site": "hands the lock to I/O: read_bh_nowait \(kernel.c:78\)"
+"site": "waits for the I/O that holds the lock: wait_on_buffer \(kernel.c:79\)"
+"function": "read_ahead",\n(.*\n)*?.*"releasedByCompletion": true,
+"site": "read_bh -> bh_submit \(kernel.c:58\)"
+"function": "resize_table",\n(.*\n)*?.*"subPatterns": \[ "sleep-in-atomic" \]
+"site": "wait_for_it \(kernel.c:133\)"
+"frequency": "init",\n.*"function": ".init\$\$start_kernel",
+"atomicSleep": 2,
+"escaping": 0,
+"findings": 4,
+"releasedByCompletion": 1,
+"unpairedReleases": 0,
+"wrappers": 2
+--
+"escapes": true
+--
+Linux kernel shapes. ext4_read_bh_nowait unlocks an up-to-date buffer and
+otherwise submits a read whose completion unlocks it: it hands the lock off
+rather than releasing it, so the region of __ext4_get_inode_loc continues
+across the read to wait_on_buffer, with the read submission and the wait as
+work; a region whose read is not waited for is released by the completion
+(neither escaping nor a lock wrapper). ext4_read_bh waits after the
+submission: a release wrapper whose work counts in its callers' regions.
+A mutex and a function of the .sched section under a spin lock are blocking
+calls in atomic context (reported as sleep-in-atomic); spin_lock_irqsave
+through spinlock_check pairs with spin_unlock_irqrestore; __init code is no
+finding.
