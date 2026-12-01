@@ -12,15 +12,16 @@ activate-multi-line-match
 "function": "resize_table",\n(.*\n)*?.*"subPatterns": \[ "sleep-in-atomic" \]
 "site": "wait_for_it \(kernel.c:133\)"
 "frequency": "init",\n.*"function": ".init\$\$start_kernel",
+"function": "find_entry",\n(.*\n)*?.*"work": \{\},
 "function": "guarded_size",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "kernel.c",\n.*"line": 170
 "atomicSleep": 2,
-"escaping": 0,
+"escaping": 1,
 "findings": 4,
 "releasedByCompletion": 1,
-"unpairedReleases": 0,
+"unpairedReleases": 1,
 "wrappers": 3$
 --
-"escapes": true
+"escapes": true,\n.*"frequency": "unknown",\n.*"function": "find_entry"
 --
 Linux kernel shapes. ext4_read_bh_nowait unlocks an up-to-date buffer and
 otherwise submits a read whose completion unlocks it: it hands the lock off
@@ -34,4 +35,6 @@ calls in atomic context (reported as sleep-in-atomic); spin_lock_irqsave
 through spinlock_check pairs with spin_unlock_irqrestore; __init code is no
 finding. A guard of the kernel's scope-based locking (guard(spinlock)) is
 released when it goes out of scope: the front end does not call the
-destructor that __attribute__((cleanup)) names.
+destructor that __attribute__((cleanup)) names. A callee that drops the
+caller's global lock while it sleeps (__wait_on_freeing_inode) does not
+make the caller's region sleep; its own region escapes.

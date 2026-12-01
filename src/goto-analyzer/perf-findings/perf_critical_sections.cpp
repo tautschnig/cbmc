@@ -295,7 +295,7 @@ const std::map<irep_idt, std::set<workt>> &work_table()
      "__alloc_pages_noprof folio_alloc_noprof __folio_alloc_noprof "
      "__get_free_pages_noprof get_zeroed_page_noprof free_pages "
      "__free_pages kmemdup_noprof krealloc_noprof mempool_alloc_noprof "
-     "mempool_free bio_alloc_bioset"},
+     "mempool_free bio_alloc_bioset kvfree_call_rcu"},
   };
   static const std::map<irep_idt, std::set<workt>> table = []
   {
@@ -337,7 +337,14 @@ bool is_sched_sleep(const irep_idt &name)
     "rt_mutex_cleanup_proxy_lock",
     "rt_mutex_init_proxy_locked",
     "up",
-    "try_to_take_rt_mutex"};
+    "try_to_take_rt_mutex",
+    // preemption points: they do not block while a spin lock is held, and
+    // preempt_enable() (in every spin_unlock) calls them
+    "preempt_schedule",
+    "preempt_schedule_notrace",
+    "preempt_schedule_irq",
+    "preempt_schedule_common",
+    "schedule_idle"};
   return no_sleep.count(base) == 0 &&
          base.find("unlock") == std::string::npos &&
          base.find("trylock") == std::string::npos &&
@@ -641,6 +648,10 @@ struct own_factst
   /// The maximum number of locks its own regions hold at once.
   std::size_t lock_depth = 0;
   std::size_t instructions = 0;
+  /// Locks of static storage that the function releases without having
+  /// acquired them (its caller's lock: work after such a release is not
+  /// under that lock, as in __wait_on_freeing_inode).
+  std::vector<exprt> releases_global;
 };
 
 /// What a region does, with the functions it may call (to a bounded depth).
@@ -1591,7 +1602,14 @@ void censust::collect_call_events(
         if(*p->lock_argument >= arguments.size())
           return;
         event.key = normalise(arguments[*p->lock_argument], info, t);
-        event.text = from_expr(ns, id, arguments[*p->lock_argument]);
+        // (a temporary, as spinlock_check's result, shows as its value)
+        const exprt &argument = skip_typecast(arguments[*p->lock_argument]);
+        event.text =
+          argument.id() == ID_symbol &&
+              id2string(to_symbol_expr(argument).identifier()).find("$tmp::") !=
+                std::string::npos
+            ? text(event.key, id)
+            : from_expr(ns, id, arguments[*p->lock_argument]);
       }
       else
         event.text = "<" + id2string(callee) + ">";
@@ -2965,6 +2983,20 @@ const own_factst &censust::own_facts(const irep_idt &id)
       facts.lock_depth =
         std::max(facts.lock_depth, region_depth(id, region, visiting));
     }
+    const auto info = infos.find(id);
+    for(const auto &release : locks_of(id).unpaired_releases)
+    {
+      const exprt &key = release.second.key;
+      if(
+        info != infos.end() && !key.is_nil() &&
+        scope_of(key, info->second) == scopet::GLOBAL &&
+        std::find(
+          facts.releases_global.begin(), facts.releases_global.end(), key) ==
+          facts.releases_global.end())
+      {
+        facts.releases_global.push_back(key);
+      }
+    }
   }
   return function_facts[id] = std::move(facts);
 }
@@ -3120,6 +3152,18 @@ factst censust::region_facts(const irep_idt &id, const regiont &region)
       break;
     }
     const own_factst &callee = own_facts(item.function);
+    // (a function that releases the region's global lock and takes it
+    // again, as __wait_on_freeing_inode with inode_hash_lock, does its work
+    // without it; the may-extent of its callers' regions is too coarse)
+    if(
+      !region.event.key.is_nil() &&
+      std::find(
+        callee.releases_global.begin(),
+        callee.releases_global.end(),
+        region.event.key) != callee.releases_global.end())
+    {
+      continue;
+    }
     facts.callee_instructions += callee.instructions;
     for(const auto &w : callee.work)
     {

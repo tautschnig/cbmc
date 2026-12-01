@@ -169,3 +169,25 @@ int guarded_size(void)
     class_spinlock_constructor(&table_lock);
   return table_size;
 }
+
+// a callee that drops the caller's global lock while it sleeps (as
+// __wait_on_freeing_inode with inode_hash_lock): its sleep is not under
+// the lock
+void schedule(void);
+
+static void wait_for_freeing(void)
+{
+  spin_unlock(&table_lock);
+  schedule();
+  spin_lock(&table_lock);
+}
+
+int find_entry(void)
+{
+  spin_lock(&table_lock);
+  if(table_size < 0)
+    wait_for_freeing();
+  int n = table_size;
+  spin_unlock(&table_lock);
+  return n;
+}
