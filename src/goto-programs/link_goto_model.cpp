@@ -100,6 +100,7 @@ static bool link_functions(
       // definitions, keep the one linked first. Two definitions that are not
       // weak are a conflict that linking reports unless their types are the
       // same or the one in dest is inline, and then we keep the one in dest.
+      // linkingt::duplicate_code_symbol makes the same choice for the symbol.
       if(
         in_dest_symbol_table.body.instructions.empty() ||
         (!src_func.body.instructions.empty() &&

@@ -364,9 +364,10 @@ void linkingt::duplicate_code_symbol(
 
   if(!new_symbol.value.is_nil())
   {
-    if(old_symbol.value.is_nil())
+    if(old_symbol.value.is_nil() || (old_symbol.is_weak && !new_symbol.is_weak))
     {
-      // the one with body wins!
+      // the one with body wins, and a definition that is not weak wins over a
+      // weak one
       rename_new_symbol(new_symbol.value);
       rename_new_symbol(new_symbol.type);
       old_symbol.value=new_symbol.value;
