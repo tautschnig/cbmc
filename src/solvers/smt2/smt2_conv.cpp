@@ -4390,7 +4390,13 @@ void smt2_convt::convert_typecast(const typecast_exprt &expr)
       // from integer to bit-vector, must be constant
       if(src.is_constant())
       {
+        // Modulo 2^to_width (the typecast semantics of the non-constant
+        // case below): an SMT-LIB bit-vector literal is a natural number.
         mp_integer i = numeric_cast_v<mp_integer>(to_constant_expr(src));
+        const mp_integer modulus = power(2, to_width);
+        i %= modulus;
+        if(i < 0)
+          i += modulus;
         out << "(_ bv" << i << " " << to_width << ")";
       }
       else

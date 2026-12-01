@@ -1,0 +1,13 @@
+CORE no-new-smt
+main.c
+--smt2 --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+unknown constant
+^warning: ignoring
+--
+A negative constant mathematical integer converted to a bit-vector (here on
+the way to a double, without the FPA theory) was printed as (_ bv-1 64), which
+is not an SMT-LIB literal. It is now taken modulo 2^64.
