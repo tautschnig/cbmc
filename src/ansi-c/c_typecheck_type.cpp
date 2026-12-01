@@ -24,6 +24,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "ansi_c_convert_type.h"
 #include "ansi_c_declaration.h"
 #include "c_qualifiers.h"
+#include "c_storage_spec.h"
 #include "c_typecheck_base.h"
 #include "gcc_conditional_expression.h"
 #include "gcc_types.h"
@@ -511,6 +512,17 @@ void c_typecheck_baset::typecheck_code_type(code_typet &type)
         ansi_c_declarationt &declaration=
           to_ansi_c_declaration(param);
 
+        // GCC and Clang ignore a cleanup attribute on a parameter
+        c_storage_spect storage_spec{
+          declaration.full_type(declaration.declarator())};
+        storage_spec |= c_storage_spect{declaration.type()};
+        if(!storage_spec.cleanup.empty())
+        {
+          warning().source_location =
+            declaration.declarator().source_location();
+          warning() << "'cleanup' attribute ignored on parameter '"
+                    << declaration.declarator().get_base_name() << "'" << eom;
+        }
 
         // first fix type
         code_typet::parametert parameter(

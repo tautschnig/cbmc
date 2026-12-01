@@ -67,4 +67,10 @@ void c_storage_spect::read(const typet &type)
   {
     section = to_string_constant(to_type_with_subtype(type).subtype()).value();
   }
+  else if(
+    type.id() == ID_cleanup && type.has_subtype() &&
+    to_type_with_subtype(type).subtype().id() == ID_symbol)
+  {
+    cleanup = to_type_with_subtype(type).subtype().get(ID_identifier);
+  }
 }

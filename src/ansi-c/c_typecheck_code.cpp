@@ -341,6 +341,12 @@ void c_typecheck_baset::typecheck_decl(codet &code)
       }
 
       new_code.push_back(decl);
+
+      // GCC's __attribute__((cleanup(f))): the call f(&v) is to be run
+      // whenever the scope of v is left, goto conversion handles this like
+      // the destructor of a C++ object
+      if(d.cleanup().is_not_nil())
+        new_code.push_back(codet{ID_cleanup, {d.cleanup()}, symbol.location});
     }
   }
 

@@ -172,6 +172,13 @@ void ansi_c_convert_typet::read_rec(const typet &type)
     c_storage_spec.is_weak=true;
   else if(type.id() == ID_used)
     c_storage_spec.is_used = true;
+  else if(
+    type.id() == ID_cleanup && type.has_subtype() &&
+    to_type_with_subtype(type).subtype().id() == ID_symbol)
+  {
+    c_storage_spec.cleanup =
+      to_type_with_subtype(type).subtype().get(ID_identifier);
+  }
   else if(type.id()==ID_auto)
   {
     // ignore

@@ -16,12 +16,14 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/cprover_prefix.h>
 #include <util/expr_util.h>
 #include <util/mathematical_expr.h>
+#include <util/pointer_expr.h>
 #include <util/std_types.h>
 #include <util/symbol_table_base.h>
 
 #include <goto-programs/name_mangler.h>
 
 #include "ansi_c_declaration.h"
+#include "c_qualifiers.h"
 #include "c_storage_spec.h"
 #include "expr2c.h"
 
@@ -878,6 +880,19 @@ void c_typecheck_baset::typecheck_declaration(
 
       typecheck_symbol(symbol);
 
+      // A cleanup attribute among the declaration specifiers takes precedence
+      // over one following the declarator, as with GCC and Clang.
+      const irep_idt &cleanup = c_storage_spec.cleanup.empty()
+                                  ? full_spec.cleanup
+                                  : c_storage_spec.cleanup;
+      if(!cleanup.empty())
+      {
+        auto cleanup_call = typecheck_cleanup_attribute(
+          cleanup, symbol_table.lookup_ref(identifier));
+        if(cleanup_call.has_value())
+          declarator.cleanup() = std::move(*cleanup_call);
+      }
+
       // check the contract, if any
       symbolt &new_symbol = symbol_table.get_writeable_ref(identifier);
       if(
@@ -996,6 +1011,155 @@ void c_typecheck_baset::typecheck_declaration(
       }
     }
   }
+}
+
+/// Name of an integer type's C type without its signedness, for example
+/// "int" for both "signed_int" and "unsigned_int", and "char" for "char",
+/// "signed_char" and "unsigned_char". Empty for other types.
+static std::string c_type_without_signedness(const typet &type)
+{
+  if(type.id() != ID_signedbv && type.id() != ID_unsignedbv)
+    return {};
+
+  std::string c_type = id2string(type.get(ID_C_c_type));
+  for(const std::string prefix : {"signed_", "unsigned_"})
+  {
+    if(c_type.rfind(prefix, 0) == 0)
+      return c_type.substr(prefix.size());
+  }
+  return c_type;
+}
+
+/// True if \p type1 and \p type2 are the same integer type except for
+/// signedness, such as `int` and `unsigned int`.
+static bool differ_only_in_signedness(const typet &type1, const typet &type2)
+{
+  const std::string name1 = c_type_without_signedness(type1);
+  return !name1.empty() && name1 == c_type_without_signedness(type2) &&
+         to_bitvector_type(type1).get_width() ==
+           to_bitvector_type(type2).get_width();
+}
+
+std::optional<code_function_callt>
+c_typecheck_baset::typecheck_cleanup_attribute(
+  const irep_idt &cleanup_function,
+  const symbolt &symbol)
+{
+  // GCC (handle_cleanup_attribute in c-family/c-attribs.cc) and Clang only
+  // accept the attribute on automatic local variables and ignore it
+  // elsewhere.
+  if(
+    symbol.is_type || symbol.is_static_lifetime || symbol.is_extern ||
+    symbol.is_parameter || symbol.type.id() == ID_code)
+  {
+    warning().source_location = symbol.location;
+    warning() << "'cleanup' attribute ignored on '" << symbol.base_name
+              << "', it only applies to automatic local variables" << eom;
+    return {};
+  }
+
+  exprt function{ID_symbol};
+  function.set(ID_identifier, cleanup_function);
+  function.add_source_location() = symbol.location;
+  typecheck_expr(function);
+
+  // undo the conversion of a function designator to a pointer
+  if(
+    function.id() == ID_address_of && function.get_bool(ID_C_implicit) &&
+    to_address_of_expr(function).object().type().id() == ID_code)
+  {
+    exprt tmp = to_address_of_expr(function).object();
+    function.swap(tmp);
+  }
+
+  if(function.type().id() != ID_code)
+  {
+    throw errort().with_location(symbol.location)
+      << "'cleanup' argument '" << to_string(function) << "' is not a function";
+  }
+
+  const code_typet &code_type = to_code_type(function.type());
+  const code_typet::parameterst &parameters = code_type.parameters();
+
+  // GCC (finish_decl in c/c-decl.cc) builds the call cleanup_function(&v) and
+  // checks it like any other call: one argument, converted as if by
+  // assignment.
+  exprt argument =
+    address_of_exprt{symbol.symbol_expr(), pointer_type(symbol.type)};
+  argument.add_source_location() = symbol.location;
+
+  if(parameters.size() == 1)
+  {
+    const typet &parameter_type = parameters.front().type();
+
+    bool compatible;
+    if(parameter_type.id() == ID_pointer)
+    {
+      // a pointer to void, or to a type compatible with the type of v after
+      // removing qualifiers, ignoring the signedness of integer types (GCC's
+      // -Wpointer-sign is not an error)
+      typet parameter_base = to_pointer_type(parameter_type).base_type();
+      typet variable_type = symbol.type;
+      c_qualifierst::clear(parameter_base);
+      c_qualifierst::clear(variable_type);
+      const typet &parameter_base_followed =
+        parameter_base.id() == ID_c_enum_tag
+          ? follow_tag(to_c_enum_tag_type(parameter_base)).underlying_type()
+          : parameter_base;
+      const typet &variable_type_followed =
+        variable_type.id() == ID_c_enum_tag
+          ? follow_tag(to_c_enum_tag_type(variable_type)).underlying_type()
+          : variable_type;
+      compatible = parameter_base.id() == ID_empty ||
+                   gcc_types_compatible_p(parameter_base, variable_type) ||
+                   differ_only_in_signedness(
+                     parameter_base_followed, variable_type_followed);
+
+      // gcc_types_compatible_p ignores array sizes
+      if(
+        compatible && parameter_base.id() == ID_array &&
+        variable_type.id() == ID_array)
+      {
+        const exprt &parameter_size = to_array_type(parameter_base).size();
+        const exprt &variable_size = to_array_type(variable_type).size();
+        compatible = parameter_size.is_nil() || !parameter_size.is_constant() ||
+                     !variable_size.is_constant() ||
+                     parameter_size == variable_size;
+      }
+    }
+    else
+    {
+      // other conversions from a pointer that GCC accepts
+      compatible = parameter_type.id() == ID_bool ||
+                   parameter_type.id() == ID_c_bool ||
+                   c_qualifierst{parameter_type}.is_transparent_union ||
+                   (parameter_type.id() == ID_union_tag &&
+                    follow_tag(to_union_tag_type(parameter_type))
+                      .get_bool(ID_C_transparent_union));
+    }
+
+    if(!compatible)
+    {
+      throw errort().with_location(symbol.location)
+        << "'cleanup' function '" << to_string(function)
+        << "' has a parameter of type '" << to_string(parameter_type)
+        << "', which is incompatible with '" << to_string(argument.type())
+        << "'";
+    }
+
+    implicit_typecast(argument, parameter_type);
+  }
+  else if(!parameters.empty() || !code_type.has_ellipsis())
+  {
+    // A function declared without a prototype, f(), takes any argument.
+    throw errort().with_location(symbol.location)
+      << "'cleanup' function '" << to_string(function)
+      << "' must take exactly one parameter";
+  }
+
+  code_function_callt call{std::move(function), {std::move(argument)}};
+  call.add_source_location() = symbol.location;
+  return call;
 }
 
 void c_typecheck_baset::add_parameters_to_symbol_table(symbolt &symbol)

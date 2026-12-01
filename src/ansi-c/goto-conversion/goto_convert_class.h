@@ -257,6 +257,13 @@ protected:
     goto_programt &,
     const irep_idt &mode);
   void convert_decl_type(const codet &code, goto_programt &dest);
+
+  /// Convert an `ID_cleanup` statement, which the C front end places after the
+  /// declaration of a variable with GCC's `__attribute__((cleanup(f)))`: its
+  /// operand, the call `f(&v)`, is executed whenever the enclosing scope is
+  /// left, like the destructor of a C++ object.
+  /// \param code: the `ID_cleanup` statement
+  void convert_cleanup(const codet &code);
   void convert_expression(
     const code_expressiont &code,
     goto_programt &dest,

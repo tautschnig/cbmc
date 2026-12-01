@@ -1,0 +1,13 @@
+CORE gcc-only
+main.c
+--memory-leak-check --pointer-check --bounds-check -DLEAK
+^EXIT=10$
+^SIGNAL=0$
+^\[__CPROVER__start\.memory-leak\.1\] dynamically allocated memory never freed in __CPROVER_memory_leak == NULL: FAILURE$
+^\*\* 1 of \d+ failed
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Releasing ownership with retain_and_null_ptr() without handing the memory on
+leaks it.

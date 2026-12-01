@@ -1,0 +1,6 @@
+void c(long *p);
+
+void f(void)
+{
+  __attribute__((cleanup(c))) int x;
+}
