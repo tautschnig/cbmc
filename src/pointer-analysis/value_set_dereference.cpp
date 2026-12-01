@@ -445,6 +445,54 @@ bool value_set_dereferencet::should_ignore_value(
   return false;
 }
 
+/// Compute the offset of an object of an object_descriptor_exprt within its
+/// root object (the expression with all member and index operations
+/// removed, see object_descriptor_exprt::root_object).
+/// \param object: the object of an object_descriptor_exprt
+/// \param ns: namespace
+/// \return the offset in bytes if it is constant, an empty optional otherwise
+static std::optional<bytest>
+offset_in_root_object(const exprt &object, const namespacet &ns)
+{
+  if(object.id() == ID_member)
+  {
+    const member_exprt &member_expr = to_member_expr(object);
+    const exprt &compound = member_expr.compound();
+    const auto compound_offset = offset_in_root_object(compound, ns);
+    if(
+      !compound_offset.has_value() || compound.type().id() == ID_union ||
+      compound.type().id() == ID_union_tag)
+    {
+      return compound_offset;
+    }
+    const struct_typet &struct_type =
+      compound.type().id() == ID_struct_tag
+        ? ns.follow_tag(to_struct_tag_type(compound.type()))
+        : to_struct_type(compound.type());
+    const auto member_offset =
+      ::member_offset(struct_type, member_expr.get_component_name(), ns);
+    if(!member_offset.has_value())
+      return {};
+    return *compound_offset + *member_offset;
+  }
+  else if(object.id() == ID_index)
+  {
+    const index_exprt &index_expr = to_index_expr(object);
+    const auto array_offset = offset_in_root_object(index_expr.array(), ns);
+    const auto index = numeric_cast<mp_integer>(index_expr.index());
+    const auto element_size = pointer_offset_size(object.type(), ns);
+    if(
+      !array_offset.has_value() || !index.has_value() ||
+      !element_size.has_value())
+    {
+      return {};
+    }
+    return *array_offset + *element_size * *index;
+  }
+  else
+    return bytest{0};
+}
+
 /// \param what: value set entry to convert to an expression: either
 ///   ID_unknown, ID_invalid, or an object_descriptor_exprt giving a referred
 ///   object and offset.
@@ -601,12 +649,26 @@ value_set_dereferencet::valuet value_set_dereferencet::build_reference_to(
       return result;
     }
 
-    // this is relative to the root object
-    exprt offset;
-    if(o.offset().is_constant())
-      offset = o.offset();
+    // The offset in a value set is relative to the object (in which all
+    // indices are zero, see value_sett::get_reference_set_rec), the following
+    // needs an offset relative to the root object.
+    const auto object_offset = offset_in_root_object(object, ns);
+    exprt offset_in_root;
+    if(!object_offset.has_value() || o.offset().id() == ID_unknown)
+      offset_in_root = simplify_expr(pointer_offset(pointer_expr), ns);
+    else if(*object_offset == bytest{0})
+      offset_in_root = o.offset();
     else
-      offset = simplify_expr(pointer_offset(pointer_expr), ns);
+    {
+      offset_in_root = simplify_expr(
+        plus_exprt{o.offset(), from_integer(*object_offset, o.offset().type())},
+        ns);
+    }
+
+    // this is relative to the root object
+    const exprt offset = offset_in_root.is_constant()
+                           ? offset_in_root
+                           : simplify_expr(pointer_offset(pointer_expr), ns);
 
     if(
       root_object_type.id() == ID_array &&
@@ -645,7 +707,7 @@ value_set_dereferencet::valuet value_set_dereferencet::build_reference_to(
 
     // try to build a member/index expression - do not use byte_extract
     auto subexpr = get_subexpression_at_offset(
-      root_object, o.offset(), dereference_type, ns);
+      root_object, offset_in_root, dereference_type, ns);
     if(subexpr.has_value())
       simplify(subexpr.value(), ns);
     if(
