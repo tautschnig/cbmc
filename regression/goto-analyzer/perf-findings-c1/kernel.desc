@@ -13,10 +13,11 @@ activate-multi-line-match
 "site": "wait_for_it \(kernel.c:133\)"
 "frequency": "init",\n.*"function": ".init\$\$start_kernel",
 "function": "find_entry",\n(.*\n)*?.*"work": \{\},
+"function": "take_entry",\n(.*\n)*?.*"work": \{\},
 "function": "guarded_size",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "kernel.c",\n.*"line": 170
 "atomicSleep": 2,
 "escaping": 1,
-"findings": 4,
+"findings": 5,
 "releasedByCompletion": 1,
 "unpairedReleases": 1,
 "wrappers": 3$
@@ -37,4 +38,5 @@ finding. A guard of the kernel's scope-based locking (guard(spinlock)) is
 released when it goes out of scope: the front end does not call the
 destructor that __attribute__((cleanup)) names. A callee that drops the
 caller's global lock while it sleeps (__wait_on_freeing_inode) does not
-make the caller's region sleep; its own region escapes.
+make the caller's region sleep; its own region escapes. Nor does one that
+unlocks, sleeps and locks again in a loop (wait_event_lock_irq).

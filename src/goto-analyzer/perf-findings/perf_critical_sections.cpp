@@ -2983,19 +2983,56 @@ const own_factst &censust::own_facts(const irep_idt &id)
       facts.lock_depth =
         std::max(facts.lock_depth, region_depth(id, region, visiting));
     }
+    // global locks that a path from the entry releases before acquiring
+    // them (the caller's lock: also wait_event_lock_irq(), which unlocks,
+    // sleeps and locks again in a loop)
     const auto info = infos.find(id);
-    for(const auto &release : locks_of(id).unpaired_releases)
+    const auto &events = locks_of(id).events;
+    std::vector<exprt> keys;
+    for(const auto &e : events)
     {
-      const exprt &key = release.second.key;
-      if(
-        info != infos.end() && !key.is_nil() &&
-        scope_of(key, info->second) == scopet::GLOBAL &&
-        std::find(
-          facts.releases_global.begin(), facts.releases_global.end(), key) ==
-          facts.releases_global.end())
+      for(const auto &event : e.second)
       {
-        facts.releases_global.push_back(key);
+        if(
+          event.operation == lock_operationt::RELEASE && !event.key.is_nil() &&
+          info != infos.end() &&
+          scope_of(event.key, info->second) == scopet::GLOBAL &&
+          std::find(keys.begin(), keys.end(), event.key) == keys.end())
+        {
+          keys.push_back(event.key);
+        }
       }
+    }
+    for(const auto &key : keys)
+    {
+      target_sett visited;
+      std::vector<targett> work{f->body.instructions.begin()};
+      bool released = false;
+      while(!work.empty() && !released)
+      {
+        const targett t = work.back();
+        work.pop_back();
+        if(t == f->body.instructions.end() || !visited.insert(t).second)
+          continue;
+        const auto e = events.find(t);
+        bool acquired = false;
+        if(e != events.end())
+        {
+          for(const auto &event : e->second)
+          {
+            if(event.key != key)
+              continue;
+            released |= event.operation == lock_operationt::RELEASE;
+            acquired |= is_acquire(event.operation);
+          }
+        }
+        if(released || acquired)
+          continue;
+        for(const auto &next : f->body.get_successors(t))
+          work.push_back(next);
+      }
+      if(released)
+        facts.releases_global.push_back(key);
     }
   }
   return function_facts[id] = std::move(facts);
@@ -3395,9 +3432,15 @@ void censust::score(recordt &record) const
     factor *= 0.3;
   if(record.once_guard)
     factor *= 0.3;
-  // (the kernel's .init and .exit code runs once: no finding)
+  // (the kernel's .init and .exit code runs once: no finding; nor is code
+  // of a function that does not return, as panic())
   if(kernel && record.init_only)
     expensive = false;
+  if(is_cold(record.function))
+  {
+    expensive = false;
+    factor *= 0.1;
+  }
   const bool hot =
     record.in_loop || !record.called_in_loop.empty() || !record.entry.empty();
   const bool own_loops = count(facts.loops, loop_classt::SYMBOLIC) +

@@ -191,3 +191,23 @@ int find_entry(void)
   spin_unlock(&table_lock);
   return n;
 }
+
+// wait_event_lock_irq(): unlock, sleep and lock again in a loop
+static void wait_until_positive(void)
+{
+  while(table_size <= 0)
+  {
+    spin_unlock(&table_lock);
+    schedule();
+    spin_lock(&table_lock);
+  }
+}
+
+int take_entry(void)
+{
+  spin_lock(&table_lock);
+  wait_until_positive();
+  int n = --table_size;
+  spin_unlock(&table_lock);
+  return n;
+}
