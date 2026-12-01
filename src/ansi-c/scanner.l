@@ -263,6 +263,7 @@ enable_or_disable ("enable"|"disable")
 %x MSC_ASM
 %x IGNORE_PARENS
 %x STD_ANNOTATION
+%x STD_ANNOTATION_CLEANUP
 %x MSC_PRAGMA
 %x MSC_ANNOTATION
 %x GCC_ATTRIBUTE1
@@ -1588,7 +1589,33 @@ enable_or_disable ("enable"|"disable")
 }
 
 <STD_ANNOTATION>"]]" { BEGIN(GRAMMAR); }
+  /* [[gnu::cleanup(f)]] is the only standard-syntax attribute we process;
+     it is turned into the same parse tree as __attribute__((cleanup(f))).
+     Its token includes the opening parenthesis, the grammar consumes the
+     function name and the closing parenthesis, and the scanner then returns
+     to ignoring the rest of the attribute list. */
+<STD_ANNOTATION>("gnu"|"__gnu__"){ws}"::"{ws}("cleanup"|"__cleanup__"){ws}"(" {
+                  // not yet supported by the C++ front end, which continues
+                  // to ignore it
+                  if(!PARSER.cpp98)
+                  {
+                    BEGIN(STD_ANNOTATION_CLEANUP);
+                    loc();
+                    return TOK_STD_ATTRIBUTE_CLEANUP;
+                  }
+                }
+<STD_ANNOTATION>{identifier} { /* ignore */ }
+<STD_ANNOTATION>{string_lit} { /* ignore */ }
+<STD_ANNOTATION>{newline} { /* ignore */ }
 <STD_ANNOTATION>.   { /* ignore */ }
+
+<STD_ANNOTATION_CLEANUP>{
+{ws}            { /* ignore */ }
+{newline}       { /* ignore */ }
+{identifier}    { return make_identifier(); }
+")"             { BEGIN(STD_ANNOTATION); loc(); return yytext[0]; }
+.               { loc(); return yytext[0]; }
+}
 
 <MSC_ANNOTATION>"]" { BEGIN(GRAMMAR); }
 <MSC_ANNOTATION>. { /* ignore */ }

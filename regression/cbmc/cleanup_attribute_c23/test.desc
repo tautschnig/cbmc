@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The standard attribute syntax [[gnu::cleanup(f)]] has the same effect as
+__attribute__((cleanup(f))), also when other attributes are in the same list.

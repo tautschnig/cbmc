@@ -179,6 +179,7 @@ int yyansi_cerror(const std::string &error);
 %token TOK_GCC_ATTRIBUTE_FALLTHROUGH "fallthrough"
 %token TOK_GCC_ATTRIBUTE_USED "used"
 %token TOK_GCC_ATTRIBUTE_CLEANUP "cleanup"
+%token TOK_STD_ATTRIBUTE_CLEANUP "[[gnu::cleanup("
 %token TOK_GCC_LABEL   "__label__"
 %token TOK_MSC_ASM     "__asm"
 %token TOK_MSC_BASED   "__based"
@@ -1757,6 +1758,14 @@ gcc_attribute_specifier:
         { $$=$4; }
         | TOK_NORETURN
         { $$=$1; set($$, ID_noreturn); }
+        | TOK_STD_ATTRIBUTE_CLEANUP identifier ')'
+        {
+          // [[gnu::cleanup(f)]], the scanner ignores any other attributes in
+          // the same attribute list
+          $$=$1;
+          set($$, ID_cleanup);
+          mto($$, $2);
+        }
         ;
 
 gcc_type_attribute_opt:
