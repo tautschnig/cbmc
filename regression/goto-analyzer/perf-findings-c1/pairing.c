@@ -112,17 +112,32 @@ typedef struct
 } queue_t;
 queue_t queue;
 
-extern void log_error_core(int level, const char *text);
+// (nginx's logger, on error paths)
+void ngx_log_error_core(int level, const char *text)
+{
+  char buffer[64];
+  write(2, buffer, sizeof buffer);
+  (void)level;
+  (void)text;
+}
 
 int thread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mtx, int log)
 {
   int err = pthread_cond_wait(cond, mtx);
   if(err == 0)
     return 0;
-  char buffer[64];
-  write(2, buffer, sizeof buffer);
-  log_error_core(log, "pthread_cond_wait() failed");
+  ngx_log_error_core(log, "pthread_cond_wait() failed");
   return -1;
+}
+
+// nginx's ngx_thread_task_post: an error of pthread_cond_signal is logged
+void pool_post(void *task)
+{
+  pthread_mutex_lock(&queue.mtx);
+  queue.first = task;
+  if(pthread_cond_signal(&queue.cond) != 0)
+    ngx_log_error_core(2, "pthread_cond_signal() failed");
+  pthread_mutex_unlock(&queue.mtx);
 }
 
 void *pool_cycle(void *arg)
@@ -156,5 +171,6 @@ int main(void)
   page_mode(1, 2);
   pthread_t t;
   pthread_create(&t, NULL, pool_cycle, NULL);
+  pool_post(data);
   return 0;
 }

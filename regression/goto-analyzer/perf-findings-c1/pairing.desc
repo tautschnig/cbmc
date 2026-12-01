@@ -7,7 +7,8 @@ activate-multi-line-match
 "function": "page_update",\n(.*\n)*?.*"lock": "&\(BufferDescriptors \+ \(buffer - 1\)\)->bufferdesc.content_lock",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "pairing.c",\n.*"line": 78\n(.*\n)*?.*"via": "LockBuffer",
 "function": "page_read",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "pairing.c",\n.*"line": 86\n(.*\n)*?.*"work": \{\n.*"io": \{\n.*"depth": 0,\n.*"site": "read \(pairing.c:85\)"
 "function": "page_try",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "pairing.c",\n.*"line": 95\n(.*\n)*?.*"via": "ConditionalLockBuffer",
-"function": "pool_cycle",\n(.*\n)*?.*"subPatterns": \[ \],\n(.*\n)*?.*"waits": true,\n.*"work": \{\},
+"function": "pool_cycle",\n((?!.*"workClass").*\n)*?.*"subPatterns": \[ \],\n((?!.*"workClass").*\n)*?.*"waits": true,\n.*"work": \{\},
+"function": "pool_post",\n((?!.*"workClass").*\n)*?.*"subPatterns": \[ \],\n((?!.*"workClass").*\n)*?.*"work": \{\},
 "accessors": 2,
 "guardedWrappers": 1,
 "unpairedReleases": 0,
@@ -27,4 +28,5 @@ built on it); a call with another mode is neither (page_mode has no
 region); the branches for other modes in LockBuffer's body are not other
 locks of the caller's region. nginx's ngx_thread_cond_wait waits on its
 caller's mutex: pool_cycle's region waits with its own lock and the
-wrapper's error path is not work under it.
+wrapper's error path is not work under it; nor is nginx's logger on the
+error path of pthread_cond_signal in pool_post.

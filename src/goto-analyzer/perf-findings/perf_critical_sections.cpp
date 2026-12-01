@@ -3182,6 +3182,7 @@ bool censust::is_cold(const irep_idt &callee) const
       "errmsg_internal errdetail errhint errcode ExceptionalCondition "
       "pg_re_throw Curl_failf Curl_infof Curl_trc_cf_infof ap_log_error_ "
       "ap_log_rerror_ ap_log_perror_ ap_log_cerror_ ap_log_cserror_ "
+      "ngx_log_error_core ngx_log_debug_core "
       "Tcl_Panic Tcl_PanicVA panic BUG __warn_printk printk _printk "
       // one-time initialisation: after the first call, a check of a flag
       "pthread_once call_once __pthread_once g_once_impl g_once_init_enter "
