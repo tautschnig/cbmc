@@ -51,7 +51,6 @@ static bool link_functions(
   const rename_symbolt &rename_src_symbol,
   const std::unordered_set<irep_idt> &weak_symbols)
 {
-  namespacet ns(dest_symbol_table);
   namespacet src_ns(src_symbol_table);
 
   // rename existing functions if linking requires us to do so
@@ -96,25 +95,22 @@ static bool link_functions(
     {
       goto_functionst::goto_functiont &in_dest_symbol_table = dest_f_it->second;
 
-      if(in_dest_symbol_table.body.instructions.empty() ||
-         weak_symbols.find(final_id)!=weak_symbols.end())
+      // As a native linker does, use a definition rather than a declaration,
+      // and a definition that is not weak rather than a weak one. Of two weak
+      // definitions, keep the one linked first. Two definitions that are not
+      // weak are a conflict that linking reports unless their types are the
+      // same or the one in dest is inline, and then we keep the one in dest.
+      if(
+        in_dest_symbol_table.body.instructions.empty() ||
+        (!src_func.body.instructions.empty() &&
+         weak_symbols.find(final_id) != weak_symbols.end() &&
+         !src_ns.lookup(gf_entry.first).is_weak))
       {
-        // the one with body wins!
         rename_symbols_in_function(src_func, rename_src_symbol);
 
         in_dest_symbol_table.body.swap(src_func.body);
         in_dest_symbol_table.parameter_identifiers.swap(
           src_func.parameter_identifiers);
-      }
-      else if(
-        src_func.body.instructions.empty() ||
-        src_ns.lookup(gf_entry.first).is_weak)
-      {
-        // just keep the old one in dest
-      }
-      else if(to_code_type(ns.lookup(final_id).type).get_inlined())
-      {
-        // ok, we silently ignore
       }
     }
   }
