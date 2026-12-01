@@ -129,6 +129,12 @@ static const char *class_description(const std::string &finding_class)
   if(finding_class == "F2")
     return "Redundant traversal: the loop traverses an object it does not "
            "modify in every iteration";
+  if(finding_class == "F6")
+    return "Linear search: each iteration searches a collection that the "
+           "loop does not grow";
+  if(finding_class == "F7")
+    return "Accumulation quadratic: each iteration walks a collection that "
+           "the iterations grow";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -136,7 +142,7 @@ static const char *class_description(const std::string &finding_class)
 static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
-  for(const char *id : {"F1", "F2", "F4"})
+  for(const char *id : {"F1", "F2", "F4", "F6", "F7"})
   {
     json_objectt rule;
     rule["id"] = json_stringt{id};

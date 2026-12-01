@@ -246,6 +246,23 @@ void perf_detectort::detect_f2(
     // its result is invariant.
     if(!all_assumed_invariant)
     {
+      // A search of a collection that the loop does not change, with a
+      // key that varies: F6, index the collection once.
+      if(search.best.has_value() && f6_search_call(callee, *search.best))
+      {
+        record.finding_class = "F6";
+        f2_report(loop, call, *traversal, *search.best, false, false, record);
+        findings.back().size_expression =
+          "per iteration: O(size of the " +
+          traversed_text(
+            *search.best->traversed,
+            call->call_arguments()[search.best->traversed->pointer]) +
+          "), searched with a key that varies (" + all_assumed.reason + ")";
+        findings.back().fix =
+          "index the collection once (e.g. a hash table by the key "
+          "compared) instead of searching it in every iteration";
+        return;
+      }
       drop("comparison with an argument that varies: " + all_assumed.reason);
       return;
     }

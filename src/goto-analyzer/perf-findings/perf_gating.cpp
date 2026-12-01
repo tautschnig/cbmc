@@ -917,6 +917,11 @@ void perf_gatingt::gate(
       }
     }
     break;
+  case perf_workt::kindt::SEARCH:
+    gate.saving = "O(n*m) -> O(n+m)";
+    gate.work = "linear in the collection searched";
+    small_or_unknown(trips);
+    break;
   case perf_workt::kindt::TRAVERSAL:
   {
     const perf_quantityt work = work_size(context, loop, finding);

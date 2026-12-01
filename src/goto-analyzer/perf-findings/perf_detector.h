@@ -470,6 +470,21 @@ protected:
   /// F7, within one function: an inner loop of \p loop runs a number of
   ///   times that \p loop increases.
   void detect_f7_nested(const loop_contextt &loop);
+  /// The inner loops that detect_f7_nested reported, by the location
+  /// numbers of the outer and inner loop headers.
+  std::set<std::pair<unsigned, unsigned>> f7_nested;
+  /// F6: \return true if a call of \p callee whose traversal \p candidate
+  ///   is loop invariant, but whose comparison key varies, searches a
+  ///   collection: a function with a body (not a library function, which
+  ///   compares strings or buffers) that walks a list or a collection
+  ///   reached through members of its argument
+  bool
+  f6_search_call(const irep_idt &callee, const f2_candidatet &candidate) const;
+  /// F6: an inner loop of \p loop searches a collection that \p loop does
+  ///   not grow (a counted loop with a bound that \p loop does not change,
+  ///   or the items before \p loop's index, or a list walk from a head
+  ///   that \p loop does not change), comparing its items with a key.
+  void detect_f6(const loop_contextt &loop);
   /// F7: the limit on the collection of \p walk, which \p growth grows in
   ///   \p loop: a limit that the growing callee compares the size, or a
   ///   counter that the loop increases, with before the growth; one that

@@ -103,7 +103,10 @@ struct perf_workt
     /// a walk of the chain the loop climbs): O(n^2) -> O(n).
     QUADRATIC,
     /// A traversal of an object per iteration (F2): O(n*m) -> O(n+m).
-    TRAVERSAL
+    TRAVERSAL,
+    /// A search of a collection per iteration by an inner loop (F6):
+    /// O(n*m) -> O(n+m), categorised by the trip count.
+    SEARCH
   };
   kindt kind = kindt::QUADRATIC;
   /// TRAVERSAL: the call that traverses, the pointer to the traversed

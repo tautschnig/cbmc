@@ -422,7 +422,10 @@ flag is set; fix: add a \fBbreak\fR), F2 redundant traversals (a call such as
 \fBstrlen\fR(s) in every iteration on an object the loop does not modify; fix:
 hoist the call or precompute an index), F4 quadratic accumulation
 (\fBstrcat\fR into the same buffer, \fBrealloc\fR growing by a constant;
-fix: keep an end pointer, grow geometrically), and F7 accumulation
+fix: keep an end pointer, grow geometrically), F6 linear searches (each
+iteration searches a collection that the loop does not grow, by an inner
+loop that compares its items with a key, or by a call that walks it with a
+key that varies; fix: index the collection once), and F7 accumulation
 quadratics (each iteration walks a collection, such as an array prefix
 bounded by a count, a list, or a bucket of a hash table with a fixed number
 of buckets, and grows the same collection; the walk and the growth may be in

@@ -902,6 +902,8 @@ void perf_detectort::detect_f7_nested(const loop_contextt &loop)
     if(!edited.insert({loop.header->location_number, name}).second)
       continue;
     perf_findingt record = make_record("F7", loop, inner.first);
+    f7_nested.insert(
+      {loop.header->location_number, inner.first->location_number});
     record.operation = "inner loop over `" + name + "` items";
     record.notes.push_back(
       "the inner loop" + perf_line_of(*inner.first) + " runs `" + name +
