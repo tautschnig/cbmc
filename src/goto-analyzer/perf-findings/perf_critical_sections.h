@@ -80,6 +80,15 @@ struct perf_critical_section_optionst
   /// Rounds of the computation of lock wrapper summaries (wrappers of
   /// wrappers need one round each).
   std::size_t wrapper_rounds = 4;
+  /// Functions with more instructions are not lock wrappers.
+  std::size_t max_wrapper_instructions = 200;
+  /// The functions that a region may call are searched to this call depth
+  /// and up to this number of functions.
+  std::size_t max_call_depth = 6;
+  std::size_t max_callees = 2000;
+  /// Work found deeper in the calls than this does not make a region a
+  /// finding (it still adds to the score, with a decay per call level).
+  std::size_t max_finding_depth = 3;
 };
 
 /// Run the census on \p goto_model (as read, before the library is

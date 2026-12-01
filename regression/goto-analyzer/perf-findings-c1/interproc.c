@@ -182,3 +182,34 @@ int main(int argc, char **argv)
   count();
   return take();
 }
+
+// a lock pointer assigned twice: the key at the lock call is the value
+// assigned right before it (Tcl's Tcl_MutexLock)
+typedef struct tcl_mutex *Tcl_Mutex;
+void *tcl_alloc(size_t);
+
+void Tcl_MutexLock(Tcl_Mutex *mutexPtr)
+{
+  pthread_mutex_t *pmutexPtr;
+  if(*mutexPtr == 0)
+  {
+    pmutexPtr = tcl_alloc(sizeof(pthread_mutex_t));
+    *mutexPtr = (Tcl_Mutex)pmutexPtr;
+  }
+  pmutexPtr = *((pthread_mutex_t **)mutexPtr);
+  pthread_mutex_lock(pmutexPtr);
+}
+
+void Tcl_MutexUnlock(Tcl_Mutex *mutexPtr)
+{
+  pthread_mutex_unlock(*((pthread_mutex_t **)mutexPtr));
+}
+
+Tcl_Mutex encoding_mutex;
+
+void encoding_names(int fd)
+{
+  Tcl_MutexLock(&encoding_mutex);
+  write(fd, "names", 5);
+  Tcl_MutexUnlock(&encoding_mutex);
+}

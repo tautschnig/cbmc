@@ -20,6 +20,7 @@ Author: Michael Tautschnig
 #include <util/prefix.h>
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
+#include <util/std_types.h>
 #include <util/symbol.h>
 
 #include <goto-programs/goto_model.h>
@@ -36,6 +37,7 @@ Author: Michael Tautschnig
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <list>
 #include <map>
@@ -398,6 +400,12 @@ struct function_infot
   /// call, a symbol marked with call_result_attribute whose name is the
   /// call as text.
   std::map<irep_idt, exprt> definitions;
+  /// Local variables whose address is not taken, which may have a
+  /// definition on the straight-line code before an instruction (see
+  /// censust::local_definition).
+  std::set<irep_idt> plain_locals;
+  /// The targets of the function's jumps.
+  target_sett jump_targets;
 };
 
 /// Locks and regions of one function.
@@ -435,29 +443,56 @@ const char *as_string(loop_classt c)
   UNREACHABLE;
 }
 
-/// What a set of instructions does (a region, or a function with the
-/// functions it calls).
-struct factst
+/// What one function does itself, not counting the functions it calls.
+struct own_factst
 {
-  /// The first site of each kind of work, as text.
+  /// The first call of each kind of work, as text.
   std::map<workt, std::string> work;
-  /// The first instruction (of the region's own function) that leads to
-  /// expensive work (a C1a feature).
-  std::optional<source_locationt> site;
   std::map<loop_classt, std::size_t> loops;
   /// Text of the first loops with a bound, e.g. "main.c:12: n".
   std::vector<std::string> loop_bounds;
   std::set<irep_idt> unknown_calls;
-  /// Instructions of the functions called (closure), and those functions.
+  /// The functions with a body that it calls (not lock primitives or lock
+  /// wrappers, nor functions on error paths).
+  std::vector<irep_idt> callees;
+  /// Calls of functions that report errors or do not return.
+  std::size_t cold_calls = 0;
+  /// Locks it acquires, as text.
+  std::vector<std::string> locks;
+  /// The maximum number of locks its own regions hold at once.
+  std::size_t lock_depth = 0;
+  std::size_t instructions = 0;
+};
+
+/// What a region does, with the functions it may call (to a bounded depth).
+struct factst
+{
+  /// The first site of each kind of work, as text, and the call depth at
+  /// which it is found (0: in the region's own function).
+  std::map<workt, std::pair<std::string, std::size_t>> work;
+  /// The first instruction (of the region's own function) that leads to
+  /// expensive work (a C1a feature).
+  std::optional<source_locationt> site;
+  /// The loops of the region (in its own function).
+  std::map<loop_classt, std::size_t> loops;
+  /// Text of the first loops of the region with a bound.
+  std::vector<std::string> loop_bounds;
+  /// The loops of the functions it may call: number and least call depth.
+  std::map<loop_classt, std::pair<std::size_t, std::size_t>> callee_loops;
+  std::vector<std::string> callee_loop_bounds;
+  std::set<irep_idt> unknown_calls;
+  /// Instructions of the functions it may call, and those functions.
   std::size_t callee_instructions = 0;
   std::set<irep_idt> callees;
-  /// Locks acquired, as text with their scope.
+  /// The search for callees stopped at the depth or size limit.
+  bool callees_truncated = false;
+  /// Locks acquired in the region or the functions it may call, as text.
   std::vector<std::string> nested_locks;
-  /// The maximum number of locks held at once (for a function: in it and
-  /// in the functions it calls).
-  std::size_t lock_depth = 0;
-  /// Back-edge cost of the loops and the functions called directly, if all
-  /// are bounded.
+  /// The maximum number of locks that a function it may call holds at once
+  /// in its own regions.
+  std::size_t callee_lock_depth = 0;
+  /// Back-edge cost of the region's own loops plus one per call (the cost
+  /// model of --cost-instrument), if they are all bounded.
   bound_exprt cost = bound_exprt::constant(0);
   bool cost_complete = true;
   /// Number of calls (function entries in the cost model).
@@ -465,6 +500,8 @@ struct factst
   /// Loops that wait on a condition variable with the region's lock (not
   /// counted in `loops`).
   std::size_t wait_loops = 0;
+  /// Calls of functions that report errors or do not return (not counted).
+  std::size_t cold_calls = 0;
 };
 
 /// A critical section (or the acquisition path of a lock wrapper) with its
@@ -534,8 +571,6 @@ private:
   std::map<irep_idt, wrapper_summaryt> summaries;
   std::map<irep_idt, function_lockst> locks;
   std::set<irep_idt> thread_functions;
-  std::map<irep_idt, factst> function_facts;
-  std::set<irep_idt> facts_in_progress;
   std::map<irep_idt, std::unique_ptr<natural_loopst>> loops_of;
   std::unique_ptr<loop_bound_analysist> bounds;
   double bound_seconds = 0;
@@ -575,9 +610,26 @@ private:
   }
 
   void make_info(const irep_idt &id, const goto_functiont &function);
-  exprt normalise(const exprt &expr, const function_infot &info) const;
-  exprt
-  normalise(const exprt &expr, const function_infot &info, int depth) const;
+  /// \return the symbol that stands for the result of the call \p call in
+  ///   function \p function (see function_infot::definitions)
+  symbol_exprt call_marker(
+    const irep_idt &function,
+    const goto_programt::instructiont &call) const;
+  /// \return the value that the local variable \p symbol has at \p at, if
+  ///   the straight-line code before \p at (without a jump target in
+  ///   between) assigns it, and the instruction that does
+  std::optional<std::pair<exprt, targett>> local_definition(
+    const function_infot &info,
+    targett at,
+    const irep_idt &symbol) const;
+  /// \return the lock key of \p expr at \p at in the function of \p info:
+  ///   \p expr without typecasts, with the values of local variables that
+  ///   are assigned once, or right before \p at, and with `&*p` folded
+  exprt normalise(
+    const exprt &expr,
+    const function_infot &info,
+    std::optional<targett> at,
+    int depth = 0) const;
   std::string text(const exprt &expr, const irep_idt &function) const;
   bool expressible(const exprt &key, const function_infot &info) const;
   scopet scope_of(const exprt &key, const function_infot &info) const;
@@ -601,23 +653,22 @@ private:
     targett header,
     std::string &bound_text,
     bound_exprt &bound);
-  const factst &facts_of(const irep_idt &id);
-  void add_instruction(
+  /// \return true if a call of \p callee is on an error path: the callee
+  ///   reports an error, asserts or does not return
+  bool is_cold(const irep_idt &callee) const;
+  /// What the call \p t of function \p id does itself (lock events of
+  ///   \p region's lock are not counted).
+  void classify_call(
     const irep_idt &id,
     targett t,
     const regiont *region,
-    const std::string &chain,
-    factst &facts);
-  void merge_callee(
-    const factst &callee,
-    const irep_idt &callee_id,
-    const std::string &chain,
-    const source_locationt &location,
-    factst &facts);
+    own_factst &facts) const;
+  const own_factst &own_facts(const irep_idt &id);
+  std::map<irep_idt, own_factst> function_facts;
   std::size_t region_depth(
     const irep_idt &id,
     const regiont &region,
-    std::set<const regiont *> &visiting);
+    std::set<const regiont *> &visiting) const;
   factst region_facts(const irep_idt &id, const regiont &region);
 
   std::vector<recordt> records;
@@ -635,7 +686,7 @@ private:
   void shape(recordt &record);
   /// Set the score, whether \p record has expensive work, and its
   /// sub-patterns.
-  static void score(recordt &record);
+  void score(recordt &record) const;
   /// Set the JSON description of \p record.
   void describe(recordt &record) const;
   /// Add the records of the regions of all functions.
@@ -696,6 +747,13 @@ void censust::make_info(const irep_idt &id, const goto_functiont &function)
         });
     }
   }
+  for(auto t = function.body.instructions.begin();
+      t != function.body.instructions.end();
+      ++t)
+  {
+    if(t->is_goto())
+      info.jump_targets.insert(t->get_target());
+  }
   for(const auto &a : assignments)
   {
     if(info.parameters.count(a.first) != 0)
@@ -704,49 +762,94 @@ void censust::make_info(const irep_idt &id, const goto_functiont &function)
       continue;
     }
     const symbolt *symbol = goto_model.symbol_table.lookup(a.first);
-    const auto d = definition.find(a.first);
     if(
-      a.second != 1 || address_taken.count(a.first) != 0 ||
-      (symbol != nullptr && symbol->is_static_lifetime) ||
-      d == definition.end())
+      address_taken.count(a.first) != 0 ||
+      (symbol != nullptr && symbol->is_static_lifetime))
     {
       continue;
     }
+    info.plain_locals.insert(a.first);
+    const auto d = definition.find(a.first);
+    if(a.second != 1 || d == definition.end())
+      continue;
     const goto_programt::instructiont &instruction = *d->second;
     if(instruction.is_assign())
-    {
       info.definitions[a.first] = instruction.assign_rhs();
-      continue;
-    }
-    // the result of a call, as a symbol named by the call's text if all its
-    // arguments are constants (the same lock for all calls, as SQLite's
-    // sqlite3MutexAlloc(SQLITE_MUTEX_STATIC_MAIN)), else by the call site
-    const irep_idt callee = callee_of(instruction);
-    bool constant_arguments = !callee.empty();
+    else
+      info.definitions[a.first] = call_marker(id, instruction);
+  }
+}
+
+symbol_exprt censust::call_marker(
+  const irep_idt &id,
+  const goto_programt::instructiont &instruction) const
+{
+  // the result of a call, as a symbol named by the call's text if all its
+  // arguments are constants (the same lock for all calls, as SQLite's
+  // sqlite3MutexAlloc(SQLITE_MUTEX_STATIC_MAIN)), else by the call site
+  const irep_idt callee = callee_of(instruction);
+  bool constant_arguments = !callee.empty();
+  for(const auto &argument : instruction.call_arguments())
+  {
+    if(!skip_typecast(argument).is_constant())
+      constant_arguments = false;
+  }
+  std::string call = id2string(callee) + "(";
+  if(constant_arguments)
+  {
+    bool first = true;
     for(const auto &argument : instruction.call_arguments())
     {
-      if(!skip_typecast(argument).is_constant())
-        constant_arguments = false;
+      if(!first)
+        call += ", ";
+      first = false;
+      call += from_expr(ns, id, argument);
     }
-    std::string call = id2string(callee) + "(";
-    if(constant_arguments)
-    {
-      bool first = true;
-      for(const auto &argument : instruction.call_arguments())
-      {
-        if(!first)
-          call += ", ";
-        first = false;
-        call += from_expr(ns, id, argument);
-      }
-      call += ")";
-    }
-    else
-      call += "...)#" + std::to_string(instruction.location_number);
-    symbol_exprt marker{call, instruction.call_lhs().type()};
-    marker.set(call_result_attribute(), constant_arguments ? 1 : 0);
-    info.definitions[a.first] = std::move(marker);
+    call += ")";
   }
+  else
+  {
+    std::ostringstream site;
+    site << "...)#" << std::hex
+         << reinterpret_cast<std::uintptr_t>(&instruction);
+    call += site.str();
+  }
+  symbol_exprt marker{call, instruction.call_lhs().type()};
+  marker.set(call_result_attribute(), constant_arguments ? 1 : 0);
+  return marker;
+}
+
+std::optional<std::pair<exprt, targett>> censust::local_definition(
+  const function_infot &info,
+  targett at,
+  const irep_idt &symbol) const
+{
+  if(info.plain_locals.count(symbol) == 0)
+    return {};
+  const auto begin = info.function->body.instructions.begin();
+  for(targett t = at; t != begin && info.jump_targets.count(t) == 0;)
+  {
+    --t;
+    if(t->is_goto() && t->condition().is_true())
+      return {};
+    if(t->is_assign() && t->assign_lhs().id() == ID_symbol)
+    {
+      if(to_symbol_expr(t->assign_lhs()).identifier() == symbol)
+        return {{t->assign_rhs(), t}};
+    }
+    else if(t->is_function_call() && t->call_lhs().id() == ID_symbol)
+    {
+      if(to_symbol_expr(t->call_lhs()).identifier() == symbol)
+        return {{call_marker(info.id, *t), t}};
+    }
+    else if(
+      (t->is_decl() && t->decl_symbol().identifier() == symbol) ||
+      t->is_end_function())
+    {
+      return {};
+    }
+  }
+  return {};
 }
 
 /// \p expr with all typecasts removed.
@@ -803,14 +906,10 @@ void substitute(exprt &expr, const std::map<irep_idt, exprt> &map)
     substitute(op, map);
 }
 
-exprt censust::normalise(const exprt &expr, const function_infot &info) const
-{
-  return normalise(expr, info, 0);
-}
-
 exprt censust::normalise(
   const exprt &expr,
   const function_infot &info,
+  std::optional<targett> at,
   int depth) const
 {
   exprt result = without_casts(expr);
@@ -820,12 +919,22 @@ exprt censust::normalise(
     result.visit_pre(
       [&](const exprt &e)
       {
-        if(e.id() != ID_symbol)
+        if(e.id() != ID_symbol || e.find(call_result_attribute()).is_not_nil())
           return;
         const irep_idt &id = to_symbol_expr(e).identifier();
+        if(map.count(id) != 0)
+          return;
         const auto d = info.definitions.find(id);
-        if(d != info.definitions.end() && map.count(id) == 0)
-          map[id] = normalise(d->second, info, depth + 1);
+        if(d != info.definitions.end())
+        {
+          map[id] = normalise(d->second, info, {}, depth + 1);
+          return;
+        }
+        if(!at.has_value())
+          return;
+        const auto local = local_definition(info, *at, id);
+        if(local.has_value())
+          map[id] = normalise(local->first, info, local->second, depth + 1);
       });
     if(!map.empty())
       substitute(result, map);
@@ -844,7 +953,7 @@ std::string censust::text(const exprt &expr, const irep_idt &function) const
   {
     std::size_t end = hash + 2;
     while(end < result.size() &&
-          std::isdigit(static_cast<unsigned char>(result[end])))
+          std::isxdigit(static_cast<unsigned char>(result[end])))
       ++end;
     result.erase(hash + 1, end - hash - 1);
     ++hash;
@@ -1064,7 +1173,7 @@ void censust::collect_events(const irep_idt &id, function_lockst &result) const
       {
         if(*p->lock_argument >= arguments.size())
           continue;
-        event.key = normalise(arguments[*p->lock_argument], info);
+        event.key = normalise(arguments[*p->lock_argument], info, t);
         event.text = from_expr(ns, id, arguments[*p->lock_argument]);
       }
       else
@@ -1083,7 +1192,7 @@ void censust::collect_events(const irep_idt &id, function_lockst &result) const
     const auto &parameters =
       callee_info->second.function->parameter_identifiers;
     for(std::size_t i = 0; i < parameters.size() && i < arguments.size(); ++i)
-      map[parameters[i]] = normalise(arguments[i], info);
+      map[parameters[i]] = normalise(arguments[i], info, t);
     auto add = [&](const summary_lockt &lock)
     {
       lock_eventt event;
@@ -1269,10 +1378,16 @@ wrapper_summaryt
 censust::summarise(const irep_idt &id, const function_lockst &fl) const
 {
   wrapper_summaryt result;
-  // a lock primitive's own implementation is described by the table
-  if(primitive(id) != nullptr)
-    return result;
+  // a lock primitive's own implementation is described by the table;
+  // wrappers are small (a large function that returns with a lock held,
+  // or releases one it did not acquire, is reported, not summarised)
   const function_infot &info = infos.at(id);
+  if(
+    primitive(id) != nullptr ||
+    info.function->body.instructions.size() > options.max_wrapper_instructions)
+  {
+    return result;
+  }
   for(const auto &region : fl.regions)
   {
     // a wrapper acquires the lock and never releases it
@@ -1467,69 +1582,52 @@ std::string location_text(const source_locationt &location)
   return result.empty() ? "<unknown>" : result;
 }
 
-void censust::merge_callee(
-  const factst &callee,
-  const irep_idt &callee_id,
-  const std::string &chain,
-  const source_locationt &location,
-  factst &facts)
+bool censust::is_cold(const irep_idt &callee) const
 {
-  for(const auto &w : callee.work)
+  static const std::set<irep_idt> cold = []
   {
-    if(facts.work.count(w.first) == 0)
-      facts.work[w.first] = chain + id2string(callee_id) + " -> " + w.second;
-    if(!facts.site.has_value() && is_c1a(w.first))
-      facts.site = location;
-  }
-  for(const auto &l : callee.loops)
-  {
-    facts.loops[l.first] += l.second;
-    if(!facts.site.has_value() && l.first != loop_classt::CONSTANT)
-      facts.site = location;
-  }
-  for(const auto &b : callee.loop_bounds)
-  {
-    if(facts.loop_bounds.size() < 3)
-      facts.loop_bounds.push_back(id2string(callee_id) + ": " + b);
-  }
-  facts.unknown_calls.insert(
-    callee.unknown_calls.begin(), callee.unknown_calls.end());
-  if(facts.callees.insert(callee_id).second)
-  {
-    const goto_functiont *f = body_of(callee_id);
-    if(f != nullptr)
-      facts.callee_instructions += f->body.instructions.size();
-  }
-  for(const auto &c : callee.callees)
-  {
-    if(facts.callees.insert(c).second)
-    {
-      const goto_functiont *f = body_of(c);
-      if(f != nullptr)
-        facts.callee_instructions += f->body.instructions.size();
-    }
-  }
-  for(const auto &n : callee.nested_locks)
-  {
-    if(facts.nested_locks.size() < 5)
-      facts.nested_locks.push_back(id2string(callee_id) + ": " + n);
-  }
-  facts.lock_depth = std::max(facts.lock_depth, callee.lock_depth);
+    std::set<irep_idt> result;
+    std::istringstream names{
+      "abort exit _exit _Exit quick_exit __assert_fail __assert_perror_fail "
+      "__assert __stack_chk_fail __chk_fail __fortify_fail err errx verr "
+      "verrx warn warnx vwarn vwarnx perror error error_at_line g_log g_logv "
+      "g_log_structured g_log_structured_array g_log_structured_standard "
+      "g_return_if_fail_warning g_warn_message g_assertion_message "
+      "g_assertion_message_expr g_assertion_message_cmpstr "
+      "g_assertion_message_cmpint g_assertion_message_cmpnum "
+      "g_assertion_message_error g_critical g_error g_warning g_abort "
+      "ERR_new ERR_set_debug ERR_set_error ERR_vset_error ERR_put_error "
+      "ERR_raise ERR_raise_data ERR_add_error_data ERR_add_error_txt "
+      "OPENSSL_die sqlite3_log sqlite3ErrorWithMsg sqlite3ReportError "
+      "sqlite3CorruptError sqlite3MisuseError sqlite3CantopenError "
+      "errstart errstart_cold errfinish elog_start elog_finish errmsg "
+      "errmsg_internal errdetail errhint errcode ExceptionalCondition "
+      "pg_re_throw Curl_failf Curl_infof Curl_trc_cf_infof ap_log_error_ "
+      "ap_log_rerror_ ap_log_perror_ ap_log_cerror_ ap_log_cserror_ "
+      "Tcl_Panic Tcl_PanicVA panic BUG __warn_printk printk _printk"};
+    std::string name;
+    while(names >> name)
+      result.insert(name);
+    return result;
+  }();
+  if(cold.count(callee) != 0)
+    return true;
+  // (the C front end records _Noreturn and __attribute__((noreturn)) on
+  // the return type)
+  const symbolt *symbol = goto_model.symbol_table.lookup(callee);
+  return symbol != nullptr && symbol->type.id() == ID_code &&
+         (symbol->type.get_bool(ID_C_noreturn) ||
+          to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn));
 }
 
-void censust::add_instruction(
+void censust::classify_call(
   const irep_idt &id,
   targett t,
   const regiont *region,
-  const std::string &chain,
-  factst &facts)
+  own_factst &facts) const
 {
-  if(!t->is_function_call())
-    return;
-  ++facts.calls;
   const irep_idt callee = callee_of(*t);
   const source_locationt &location = t->source_location();
-  // lock operations
   const auto &fl = locks_of(id);
   const auto events = fl.events.find(t);
   if(events != fl.events.end())
@@ -1540,22 +1638,18 @@ void censust::add_instruction(
         continue;
       if(is_acquire(event.operation))
       {
-        if(facts.nested_locks.size() < 5)
-        {
-          facts.nested_locks.push_back(
+        if(facts.locks.size() < 5)
+          facts.locks.push_back(
             event.text + " (" + location_text(location) + ")");
-        }
       }
       else if(event.operation == lock_operationt::WAIT)
       {
         if(facts.work.count(workt::SLEEP) == 0)
         {
-          facts.work[workt::SLEEP] = chain + id2string(event.primitive) +
+          facts.work[workt::SLEEP] = id2string(event.primitive) +
                                      " on another lock (" +
                                      location_text(location) + ")";
         }
-        if(!facts.site.has_value())
-          facts.site = location;
       }
     }
     return;
@@ -1563,57 +1657,45 @@ void censust::add_instruction(
   if(callee.empty())
   {
     facts.unknown_calls.insert("<indirect>");
-    facts.cost_complete = false;
     return;
   }
   if(primitive(callee) != nullptr)
     return;
+  if(is_cold(callee))
+  {
+    ++facts.cold_calls;
+    return;
+  }
   if(body_of(callee) != nullptr)
   {
-    const factst &callee_facts = facts_of(callee);
-    merge_callee(callee_facts, callee, chain, location, facts);
-    if(callee_facts.cost_complete)
-      facts.cost += callee_facts.cost;
-    else
-      facts.cost_complete = false;
+    facts.callees.push_back(callee);
     return;
   }
   const std::set<workt> work = library_work(callee, t->call_arguments(), ns);
   for(const auto &w : work)
   {
     if(facts.work.count(w) == 0)
-    {
-      facts.work[w] =
-        chain + id2string(callee) + " (" + location_text(location) + ")";
-    }
-    if(!facts.site.has_value() && is_c1a(w))
-      facts.site = location;
+      facts.work[w] = id2string(callee) + " (" + location_text(location) + ")";
   }
   if(work.empty() && !is_known_cheap(callee))
-  {
     facts.unknown_calls.insert(callee);
-    facts.cost_complete = false;
-  }
 }
 
-const factst &censust::facts_of(const irep_idt &id)
+const own_factst &censust::own_facts(const irep_idt &id)
 {
-  static const factst none;
   const auto found = function_facts.find(id);
   if(found != function_facts.end())
     return found->second;
-  if(!facts_in_progress.insert(id).second)
-    return none;
-  factst facts;
+  own_factst facts;
   const goto_functiont *f = body_of(id);
-  if(
-    f != nullptr &&
-    f->body.instructions.size() <= options.max_function_instructions)
+  if(f != nullptr)
   {
+    facts.instructions = f->body.instructions.size();
     for(auto t = f->body.instructions.begin(); t != f->body.instructions.end();
         ++t)
     {
-      add_instruction(id, t, nullptr, "", facts);
+      if(t->is_function_call())
+        classify_call(id, t, nullptr, facts);
     }
     for(const auto &loop : natural_loops(id).loop_map)
     {
@@ -1621,57 +1703,36 @@ const factst &censust::facts_of(const irep_idt &id)
       bound_exprt bound = bound_exprt::infinity();
       const loop_classt c = classify_loop(id, loop.first, bound_text, bound);
       ++facts.loops[c];
-      if(c == loop_classt::CONSTANT || c == loop_classt::SYMBOLIC)
+      if(
+        (c == loop_classt::SYMBOLIC || c == loop_classt::UNBOUNDED) &&
+        facts.loop_bounds.size() < 3)
       {
-        if(facts.loop_bounds.size() < 3)
-        {
-          facts.loop_bounds.push_back(
-            location_text(loop.first->source_location()) + ": " + bound_text);
-        }
-        facts.cost += bound;
+        facts.loop_bounds.push_back(
+          location_text(loop.first->source_location()) + ": " + bound_text);
       }
-      else
-        facts.cost_complete = false;
     }
-    const auto &fl = locks_of(id);
-    for(const auto &region : fl.regions)
+    for(const auto &region : locks_of(id).regions)
     {
       std::set<const regiont *> visiting;
       facts.lock_depth =
         std::max(facts.lock_depth, region_depth(id, region, visiting));
     }
   }
-  else if(f != nullptr)
-    facts.cost_complete = false;
-  facts_in_progress.erase(id);
   return function_facts[id] = std::move(facts);
 }
 
 std::size_t censust::region_depth(
   const irep_idt &id,
   const regiont &region,
-  std::set<const regiont *> &visiting)
+  std::set<const regiont *> &visiting) const
 {
   if(!visiting.insert(&region).second)
     return 0;
   std::size_t inner = 0;
-  const auto &fl = locks_of(id);
-  for(const auto &other : fl.regions)
+  for(const auto &other : locks_of(id).regions)
   {
     if(&other != &region && region.body.count(other.acquire) != 0)
       inner = std::max(inner, region_depth(id, other, visiting));
-  }
-  for(const auto &t : region.body)
-  {
-    if(!t->is_function_call())
-      continue;
-    const irep_idt callee = callee_of(*t);
-    if(
-      !callee.empty() && primitive(callee) == nullptr &&
-      fl.events.count(t) == 0 && body_of(callee) != nullptr)
-    {
-      inner = std::max(inner, facts_of(callee).lock_depth);
-    }
   }
   visiting.erase(&region);
   return 1 + inner;
@@ -1679,13 +1740,36 @@ std::size_t censust::region_depth(
 
 factst censust::region_facts(const irep_idt &id, const regiont &region)
 {
+  // what the region's own instructions do
+  own_factst own;
   factst facts;
   const goto_programt &body = body_of(id)->body;
+  std::vector<std::pair<irep_idt, std::string>> first_level;
   for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
   {
-    if(region.body.count(t) != 0)
-      add_instruction(id, t, &region, "", facts);
+    if(region.body.count(t) == 0 || !t->is_function_call())
+      continue;
+    ++facts.calls;
+    const std::size_t callees_before = own.callees.size();
+    const std::size_t work_before = own.work.size();
+    classify_call(id, t, &region, own);
+    if(own.work.size() != work_before && !facts.site.has_value())
+      facts.site = t->source_location();
+    if(own.callees.size() != callees_before)
+    {
+      first_level.emplace_back(
+        own.callees.back(), location_text(t->source_location()));
+    }
   }
+  for(const auto &w : own.work)
+    facts.work[w.first] = {w.second, 0};
+  facts.unknown_calls = own.unknown_calls;
+  facts.nested_locks = own.locks;
+  facts.cold_calls = own.cold_calls;
+  if(!facts.unknown_calls.empty())
+    facts.cost_complete = false;
+
+  // the region's loops
   const auto &events = locks_of(id).events;
   for(const auto &loop : natural_loops(id).loop_map)
   {
@@ -1726,6 +1810,71 @@ factst censust::region_facts(const irep_idt &id, const regiont &region)
     if(c != loop_classt::CONSTANT && !facts.site.has_value())
       facts.site = loop.first->source_location();
   }
+
+  // the functions it may call, breadth first
+  struct itemt
+  {
+    irep_idt function;
+    std::size_t depth;
+    std::string chain;
+  };
+  std::vector<itemt> queue;
+  for(const auto &f : first_level)
+    queue.push_back({f.first, 1, id2string(f.first)});
+  for(std::size_t next = 0; next < queue.size(); ++next)
+  {
+    const itemt item = queue[next];
+    if(!facts.callees.insert(item.function).second)
+      continue;
+    if(facts.callees.size() > options.max_callees)
+    {
+      facts.callees_truncated = true;
+      break;
+    }
+    const own_factst &callee = own_facts(item.function);
+    facts.callee_instructions += callee.instructions;
+    for(const auto &w : callee.work)
+    {
+      if(facts.work.count(w.first) == 0)
+        facts.work[w.first] = {item.chain + " -> " + w.second, item.depth};
+    }
+    for(const auto &l : callee.loops)
+    {
+      auto &entry = facts.callee_loops[l.first];
+      if(entry.first == 0 || item.depth < entry.second)
+        entry.second = item.depth;
+      entry.first += l.second;
+    }
+    for(const auto &b : callee.loop_bounds)
+    {
+      if(facts.callee_loop_bounds.size() < 3)
+        facts.callee_loop_bounds.push_back(item.chain + ": " + b);
+    }
+    facts.unknown_calls.insert(
+      callee.unknown_calls.begin(), callee.unknown_calls.end());
+    for(const auto &n : callee.locks)
+    {
+      if(facts.nested_locks.size() < 5)
+        facts.nested_locks.push_back(item.chain + ": " + n);
+    }
+    facts.callee_lock_depth =
+      std::max(facts.callee_lock_depth, callee.lock_depth);
+    facts.cold_calls += callee.cold_calls;
+    if(item.depth >= options.max_call_depth)
+    {
+      if(!callee.callees.empty())
+        facts.callees_truncated = true;
+      continue;
+    }
+    for(const auto &c : callee.callees)
+    {
+      if(facts.callees.count(c) == 0)
+        queue.push_back(
+          {c, item.depth + 1, item.chain + " -> " + id2string(c)});
+    }
+  }
+  if(!facts.callees.empty())
+    facts.cost_complete = false;
   return facts;
 }
 
@@ -1794,7 +1943,8 @@ void censust::shape(recordt &record)
   const irep_idt &id = record.function;
   const regiont &region = *record.region;
   std::set<const regiont *> visiting;
-  record.depth = region_depth(id, region, visiting);
+  record.depth = std::max(
+    region_depth(id, region, visiting), 1 + record.facts.callee_lock_depth);
   for(const auto &other : locks_of(id).regions)
   {
     if(&other != &region && other.body.count(region.acquire) != 0)
@@ -1831,37 +1981,63 @@ void censust::shape(recordt &record)
                             record.facts.loops.empty();
 }
 
-void censust::score(recordt &record)
+void censust::score(recordt &record) const
 {
   const factst &facts = record.facts;
   const regiont &region = *record.region;
+  // work found in called functions counts less with each call level
+  auto decay = [](std::size_t depth) { return std::pow(0.7, depth); };
   double work = 0;
   bool expensive = false;
   for(const auto &w : facts.work)
   {
-    work += weight(w.first);
-    expensive |= is_c1a(w.first);
+    work += weight(w.first) * decay(w.second.second);
+    if(is_c1a(w.first) && w.second.second <= options.max_finding_depth)
+    {
+      if(!record.acquisition)
+        expensive = true;
+      else
+      {
+        // (a wrapper's spinning or waiting is expected; work that takes
+        // another lock or enters the kernel while spinning is not)
+        expensive |= w.first == workt::LIBC_LOCK || w.first == workt::IO ||
+                     w.first == workt::SYSCALL || w.first == workt::ALLOCATION;
+      }
+    }
   }
-  auto loops_of_class = [&facts](loop_classt c)
+  auto count =
+    [](const std::map<loop_classt, std::size_t> &loops, loop_classt c)
   {
-    const auto l = facts.loops.find(c);
-    return l == facts.loops.end() ? std::size_t{0} : l->second;
+    const auto l = loops.find(c);
+    return l == loops.end() ? std::size_t{0} : l->second;
   };
   for(const auto c : {loop_classt::SYMBOLIC, loop_classt::UNBOUNDED})
   {
-    if(loops_of_class(c) != 0)
+    if(count(facts.loops, c) != 0)
     {
       work += 3;
-      expensive = true;
+      expensive |= !record.acquisition;
     }
   }
-  if(loops_of_class(loop_classt::UNKNOWN) != 0)
+  if(count(facts.loops, loop_classt::UNKNOWN) != 0)
   {
     work += 2;
-    expensive = true;
+    expensive |= !record.acquisition;
   }
-  if(loops_of_class(loop_classt::CONSTANT) != 0)
+  if(count(facts.loops, loop_classt::CONSTANT) != 0)
     work += 0.5;
+  for(const auto &l : facts.callee_loops)
+  {
+    const std::size_t depth = l.second.second;
+    if(l.first == loop_classt::SYMBOLIC || l.first == loop_classt::UNBOUNDED)
+    {
+      work += 3 * decay(depth);
+      if(depth <= 2)
+        expensive |= !record.acquisition;
+    }
+    else if(l.first == loop_classt::UNKNOWN)
+      work += decay(depth);
+  }
   if(record.depth > 1)
     work += std::min(3.0, 1.5 * static_cast<double>(record.depth - 1));
   work += std::min(1.0, 0.25 * static_cast<double>(facts.unknown_calls.size()));
@@ -1873,15 +2049,6 @@ void censust::score(recordt &record)
   const double size =
     static_cast<double>(region.body.size() + facts.callee_instructions);
   record.score = factor * work * (1 + std::log2(1 + size) / 16);
-  if(record.acquisition)
-  {
-    // (a wrapper's spinning or waiting is expected; work that takes
-    // another lock or enters the kernel while spinning is not)
-    expensive = facts.work.count(workt::LIBC_LOCK) != 0 ||
-                facts.work.count(workt::IO) != 0 ||
-                facts.work.count(workt::SYSCALL) != 0 ||
-                facts.work.count(workt::ALLOCATION) != 0;
-  }
   record.expensive = expensive;
   if(expensive)
     record.sub_patterns.push_back(record.acquisition ? "C1b-acquire" : "C1a");
@@ -1930,6 +2097,21 @@ void censust::describe(recordt &record) const
   for(const auto &b : facts.loop_bounds)
     loop_bounds.push_back(json_stringt{b});
   j["loopBounds"] = std::move(loop_bounds);
+  json_objectt callee_loops;
+  for(const auto &l : facts.callee_loops)
+  {
+    json_objectt entry;
+    entry["count"] = json_numbert{std::to_string(l.second.first)};
+    entry["depth"] = json_numbert{std::to_string(l.second.second)};
+    callee_loops[as_string(l.first)] = std::move(entry);
+  }
+  j["calleeLoops"] = std::move(callee_loops);
+  json_arrayt callee_loop_bounds;
+  for(const auto &b : facts.callee_loop_bounds)
+    callee_loop_bounds.push_back(json_stringt{b});
+  j["calleeLoopBounds"] = std::move(callee_loop_bounds);
+  j["calleesTruncated"] = jsont::json_boolean(facts.callees_truncated);
+  j["coldCalls"] = json_numbert{std::to_string(facts.cold_calls)};
   if(facts.cost_complete)
   {
     std::ostringstream out;
@@ -1944,7 +2126,12 @@ void censust::describe(recordt &record) const
   }
   json_objectt expensive;
   for(const auto &w : facts.work)
-    expensive[as_string(w.first)] = json_stringt{w.second};
+  {
+    json_objectt entry;
+    entry["site"] = json_stringt{w.second.first};
+    entry["depth"] = json_numbert{std::to_string(w.second.second)};
+    expensive[as_string(w.first)] = std::move(entry);
+  }
   j["work"] = std::move(expensive);
   json_arrayt unknown;
   for(const auto &u : facts.unknown_calls)
@@ -2084,11 +2271,13 @@ perf_findingt censust::finding(const recordt &record)
     if(is_c1a(w.first))
     {
       work += (work.empty() ? "" : "; ") + std::string{as_string(w.first)} +
-              ": " + w.second;
+              ": " + w.second.first;
     }
   }
   for(const auto &b : record.facts.loop_bounds)
     work += (work.empty() ? "loop " : "; loop ") + b;
+  for(const auto &b : record.facts.callee_loop_bounds)
+    work += (work.empty() ? "loop in " : "; loop in ") + b;
   const std::string scope = as_string(record.scope);
   if(record.acquisition)
   {
