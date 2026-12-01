@@ -1,0 +1,14 @@
+CORE
+main.c
+--dependence-graph-vs --show --no-standard-checks
+activate-multi-line-match
+^\*\*\*\* (\d+) file main\.c line 3 function prefix\nControl dependencies: [^\n]*\nData dependencies: ([^\n]*, )?\1 \[i\](, [^\n]*)?\n\n\s+// \d+ file main\.c line 3 function prefix\n\s+ASSIGN prefix::1::1::i := prefix::1::1::i \+ 1\n
+^\*\*\*\* (\d+) file main\.c line 4 function prefix\n(Control dependencies: [^\n]*\n)?(Data dependencies: [^\n]*\n)?\n\s+// \d+ file main\.c line 4 function prefix\n\s+ASSIGN \*\(prefix::a [^\n]*\n\n\*\*\*\* \d+ [^\n]*\n(Control dependencies: [^\n]*\n)?Data dependencies: ([^\n]*, )?\1 \[i\]
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The store through a, which the domain abstracts as top, sets all objects to
+top. This must not discard the locations that last wrote them: i = i + 1
+depends on itself in the previous iteration, and on the store, which may have
+written i as far as the domain knows.

@@ -198,6 +198,16 @@ public:
   /// Set the domain to top
   virtual void havoc(const std::string &havoc_string);
 
+  /// Set the values of all objects to top, as a write to an unknown object
+  /// does. Unlike havoc(const std::string &), this keeps the objects' context
+  /// (such as the locations that last wrote them) and merges the context of
+  /// \p value into it: the write may have written any object.
+  /// \param havoc_string: diagnostic string to track down havoc causing.
+  /// \param value: the value written, whose context (such as the location of
+  ///   the write) is added to the context of every object
+  void
+  havoc(const std::string &havoc_string, const abstract_object_pointert &value);
+
   /// Set the domain to top (i.e. everything)
   void make_top();
 

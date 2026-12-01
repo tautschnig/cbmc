@@ -401,6 +401,32 @@ void abstract_environmentt::havoc(const std::string &havoc_string)
   make_top();
 }
 
+void abstract_environmentt::havoc(
+  const std::string &havoc_string,
+  const abstract_object_pointert &value)
+{
+  if(bottom)
+  {
+    havoc(havoc_string);
+    return;
+  }
+
+  // Objects that are not in the map are top already. Merging a top object
+  // with any other object only merges their contexts.
+  std::vector<std::pair<irep_idt, abstract_object_pointert>> updates;
+  for(const auto &entry : map.get_view())
+  {
+    auto top =
+      abstract_objectt::merge(entry.second->make_top(), value, widen_modet::no)
+        .object;
+    if(top != entry.second)
+      updates.emplace_back(entry.first, top);
+  }
+
+  for(const auto &update : updates)
+    map.replace(update.first, update.second);
+}
+
 void abstract_environmentt::make_top()
 {
   // since we assume anything is not in the map is top this is sufficient
