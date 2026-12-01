@@ -123,8 +123,8 @@ void linkingt::duplicate_code_symbol(
         old_symbol.is_weak=new_symbol.is_weak;
       }
     }
-    // replace weak symbols
-    else if(old_symbol.is_weak)
+    // a definition that is not weak replaces a weak one
+    else if(old_symbol.is_weak && !new_symbol.is_weak)
     {
       if(new_symbol.value.is_nil())
       {
@@ -136,6 +136,8 @@ void linkingt::duplicate_code_symbol(
       else
         old_symbol.value.make_nil();
     }
+    // a weak definition does not replace a definition, not even a weak one:
+    // of two weak definitions, the one linked first is kept
     else if(new_symbol.is_weak)
     {
       if(new_symbol.value.is_nil() ||
