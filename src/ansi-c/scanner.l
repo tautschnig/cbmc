@@ -1720,6 +1720,19 @@ enable_or_disable ("enable"|"disable")
 "used" |
 "__used__"          { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_USED; }
 
+"cleanup" |
+"__cleanup__"       { // not yet supported by the C++ front end, which
+                      // continues to ignore it
+                      if(PARSER.cpp98)
+                        BEGIN(GCC_ATTRIBUTE4);
+                      else
+                      {
+                        BEGIN(GCC_ATTRIBUTE3);
+                        loc();
+                        return TOK_GCC_ATTRIBUTE_CLEANUP;
+                      }
+                    }
+
 {ws}                { /* ignore */ }
 {newline}           { /* ignore */ }
 {identifier}        { BEGIN(GCC_ATTRIBUTE4); }

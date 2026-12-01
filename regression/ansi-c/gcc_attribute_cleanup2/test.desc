@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+'cleanup' argument 'c' is not a function$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+The argument of the cleanup attribute must name a function, not a function
+pointer (GCC: "cleanup argument not a function").

@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+--memory-leak-check --pointer-check --bounds-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Memory that the Linux kernel's __free(kfree) (include/linux/cleanup.h) owns is
+freed on every path out of its scope, unless no_free_ptr(), return_ptr() or
+retain_and_null_ptr() hand it on.

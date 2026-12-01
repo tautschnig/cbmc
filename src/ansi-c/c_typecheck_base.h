@@ -18,6 +18,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/symbol.h>
 #include <util/typecheck.h>
 
+#include <goto-programs/goto_instruction_code.h>
+
 #include "designator.h"
 
 #include <map>
@@ -293,6 +295,20 @@ protected:
 
   // top-level stuff
   void typecheck_declaration(ansi_c_declarationt &);
+
+  /// Type-check GCC's `__attribute__((cleanup(f)))` on the declaration of
+  /// \p symbol: for an automatic local variable v, build the call `f(&v)`
+  /// that is to run whenever v goes out of scope, after checking that f is a
+  /// function taking one parameter compatible with a pointer to v. As GCC and
+  /// Clang do, warn about and ignore the attribute on other declarations.
+  /// \param cleanup_function: identifier of the function named in the
+  ///   attribute
+  /// \param symbol: the declared symbol
+  /// \return the call, or an empty optional if the attribute is ignored
+  std::optional<code_function_callt> typecheck_cleanup_attribute(
+    const irep_idt &cleanup_function,
+    const symbolt &symbol);
+
   void typecheck_symbol(symbolt &symbol);
   void typecheck_new_symbol(symbolt &symbol);
   void typecheck_redefinition_type(symbolt &old_symbol, symbolt &new_symbol);

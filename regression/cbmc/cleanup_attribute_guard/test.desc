@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The Linux kernel's guard() and scoped_guard() (include/linux/cleanup.h)
+release the lock on every path out of the guarded scope.

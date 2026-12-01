@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+'cleanup' function 'c' must take exactly one parameter$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+The cleanup function is called with one argument (GCC: "too few arguments to
+function").

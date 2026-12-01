@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+'cleanup' function 'c' has a parameter of type 'signed long int \*', which is incompatible with 'signed int \*'$
+^CONVERSION ERROR$
+--
+^warning: ignoring
+--
+GCC (since version 14) rejects passing &x to a parameter of incompatible
+pointer type (-Wincompatible-pointer-types).

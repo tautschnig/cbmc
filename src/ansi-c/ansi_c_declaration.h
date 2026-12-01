@@ -33,6 +33,18 @@ public:
     return static_cast<const exprt &>(find(ID_value));
   }
 
+  /// The call `f(&v)` that is to run when the scope of the declared variable v
+  /// is left, as requested by GCC's `__attribute__((cleanup(f)))`, or nil.
+  exprt &cleanup()
+  {
+    return static_cast<exprt &>(add(ID_cleanup));
+  }
+
+  const exprt &cleanup() const
+  {
+    return static_cast<const exprt &>(find(ID_cleanup));
+  }
+
   void set_name(const irep_idt &name)
   {
     return set(ID_name, name);

@@ -1,0 +1,13 @@
+CORE gcc-only
+main.c
+-Wall
+^main.c:5:\d+: warning: 'cleanup' attribute ignored on 'global', it only applies to automatic local variables$
+^main.c:6:\d+: warning: 'cleanup' attribute ignored on 'function', it only applies to automatic local variables$
+^main.c:8:\d+: warning: 'cleanup' attribute ignored on parameter 'p'$
+^main.c:14:\d+: warning: 'cleanup' attribute ignored on 'static_local', it only applies to automatic local variables$
+^main.c:15:\d+: warning: 'cleanup' attribute ignored on 'extern_local', it only applies to automatic local variables$
+^main.c:16:\d+: warning: 'cleanup' attribute ignored on 'type', it only applies to automatic local variables$
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$

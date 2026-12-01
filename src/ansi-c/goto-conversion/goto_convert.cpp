@@ -628,6 +628,8 @@ void goto_convertt::convert(
     convert_frontend_decl(to_code_frontend_decl(code), dest, mode);
   else if(statement == ID_decl_type)
     convert_decl_type(code, dest);
+  else if(statement == ID_cleanup)
+    convert_cleanup(code);
   else if(statement == ID_expression)
     convert_expression(to_code_expression(code), dest, mode);
   else if(statement == ID_assign)
@@ -874,6 +876,20 @@ void goto_convertt::convert_frontend_decl(
 void goto_convertt::convert_decl_type(const codet &, goto_programt &)
 {
   // we remove these
+}
+
+void goto_convertt::convert_cleanup(const codet &code)
+{
+  INVARIANT_WITH_DIAGNOSTICS(
+    code.operands().size() == 1,
+    "cleanup takes one operand",
+    code.find_source_location());
+
+  // This is pushed after the 'dead' instruction of the variable, and thus
+  // runs first when unwind_destructor_stack pops it off the stack, while the
+  // variable is still alive. Cleanups of variables declared later in the same
+  // scope are pushed later, and thus run earlier, as GCC requires.
+  targets.scope_stack.add(to_code(code.op0()), {});
 }
 
 void goto_convertt::convert_assign(

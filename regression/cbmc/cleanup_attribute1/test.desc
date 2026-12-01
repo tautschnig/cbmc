@@ -1,0 +1,13 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+GCC's __attribute__((cleanup(f))) calls f(&v) whenever the scope of v is
+left: at the end of the block, and on return, break, continue and goto,
+in reverse order of declaration, after the return value or the value of a
+statement expression has been computed, and not on exit.
