@@ -1,0 +1,20 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:81: F7 \[assumed\] in add_all: ops->add\(a\)$
+^  note: assumes that the call through a function pointer calls `add_entry` \(one of its candidates\)$
+^main.c:97: F7 \[assumed\] in hook_all: h->run\(a\)$
+--
+^main.c:[0-9]+: F7 .*in (read_all|close_all):
+--
+Calls through a function pointer loaded from a struct member call the
+functions the program stores in that member: the readers registered through
+register_format (directly and through register_format_twice) neither walk
+nor grow, so read_all has no finding, although add_entry has the same type
+(by type it was a candidate). The `add` member of a constant table holds
+add_entry (add_all). A member that also holds a call result (hook_all) falls
+back to the candidates chosen by type. A member that only holds what clients
+pass to an entry point of the library (set_closer, which the program does
+not call) holds their callbacks: close_all's call has no candidates.
