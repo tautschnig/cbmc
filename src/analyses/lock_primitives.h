@@ -43,7 +43,14 @@ enum class lock_operationt
   RELEASE,
   /// Wait on a condition variable: release the lock, block, and acquire it
   /// again before returning (pthread_cond_wait).
-  WAIT
+  WAIT,
+  /// Pass the held lock to an asynchronous completion, which releases it:
+  /// the kernel's bh_submit() of a locked buffer, whose I/O completion
+  /// unlocks the buffer. The lock stays held, by the I/O, after the call.
+  HAND_OFF,
+  /// Block until the lock is released (by someone else, e.g. the I/O
+  /// completion after a hand-off): the kernel's wait_on_buffer().
+  WAIT_RELEASE
 };
 
 /// \return the name of \p operation as used in reports, e.g. "acquire"
@@ -106,9 +113,20 @@ struct lock_primitivet
 };
 
 /// \param function: the name of a function, as it appears in goto programs
-///   (a suffix `$linkN` that goto-cc's linker adds to clashing definitions
-///   is ignored)
+///   (a suffix `$linkN` that goto-cc's linker adds to clashing definitions,
+///   and a prefix `.section$$` of functions with a section attribute, as
+///   the Linux kernel's `.sched$$mutex_lock`, are ignored)
 /// \return the lock primitive \p function is, or nullptr if it is none
 const lock_primitivet *lock_primitive(const irep_idt &function);
+
+/// \return \p function without the suffix `$linkN` that goto-cc's linker
+///   adds to clashing definitions and without the prefix `.section$$` that
+///   goto-cc adds to the names of functions with a section attribute
+irep_idt lock_primitive_base_name(const irep_idt &function);
+
+/// \return the section of \p function if its name has the prefix
+///   `.section$$` (e.g. ".sched" for the kernel's `__sched` functions),
+///   else the empty string
+std::string function_section(const irep_idt &function);
 
 #endif // CPROVER_ANALYSES_LOCK_PRIMITIVES_H

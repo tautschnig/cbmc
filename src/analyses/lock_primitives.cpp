@@ -33,6 +33,10 @@ std::string as_string(lock_operationt operation)
     return "release";
   case lock_operationt::WAIT:
     return "wait";
+  case lock_operationt::HAND_OFF:
+    return "hand-off";
+  case lock_operationt::WAIT_RELEASE:
+    return "wait-release";
   }
   UNREACHABLE;
 }
@@ -525,6 +529,27 @@ void add_linux(tablet &table)
   {
     add(table, name, {opt::RELEASE, kind::BIT_LOCK, d});
   }
+  // a locked buffer or folio passed to I/O: the completion unlocks it
+  // (bh_end_read -> end_buffer_read_sync -> unlock_buffer); the lock stays
+  // held until then, and wait_on_buffer() waits for that
+  for(const char *name :
+      {"bh_submit", "__bh_submit", "block_read_full_folio", "mpage_read_folio"})
+  {
+    add(table, name, {opt::HAND_OFF, kind::BIT_LOCK, d});
+  }
+  // (before Linux 7.4: submit_bh(opf, bh))
+  for(const char *name : {"submit_bh", "submit_bh_wbc"})
+    add(table, name, {opt::HAND_OFF, kind::BIT_LOCK, d, 1});
+  for(const char *name :
+      {"wait_on_buffer",
+       "__wait_on_buffer",
+       "folio_wait_locked",
+       "folio_wait_locked_killable",
+       "wait_on_page_locked",
+       "wait_on_page_locked_killable"})
+  {
+    add(table, name, {opt::WAIT_RELEASE, kind::BIT_LOCK, d});
+  }
   // bit_spin_lock(bitnum, addr): the lock is the word at addr
   add(
     table, "bit_spin_lock", entryt{opt::ACQUIRE, kind::BIT_LOCK, d, 1}.spins());
@@ -571,17 +596,40 @@ const tablet &table()
 }
 } // namespace
 
+irep_idt lock_primitive_base_name(const irep_idt &function)
+{
+  const std::string &name = id2string(function);
+  std::size_t begin = 0;
+  // goto-cc names functions with a section attribute .section$$name
+  if(!name.empty() && name[0] == '.')
+  {
+    const std::size_t separator = name.find("$$");
+    if(separator != std::string::npos)
+      begin = separator + 2;
+  }
+  // goto-cc's linker renames clashing definitions to name$linkN
+  const std::size_t link = name.find("$link", begin);
+  if(begin == 0 && link == std::string::npos)
+    return function;
+  return name.substr(
+    begin, link == std::string::npos ? std::string::npos : link - begin);
+}
+
+std::string function_section(const irep_idt &function)
+{
+  const std::string &name = id2string(function);
+  if(name.empty() || name[0] != '.')
+    return {};
+  const std::size_t separator = name.find("$$");
+  return separator == std::string::npos ? std::string{}
+                                        : name.substr(0, separator);
+}
+
 const lock_primitivet *lock_primitive(const irep_idt &function)
 {
   const auto &t = table();
   auto entry = t.find(function);
   if(entry == t.end())
-  {
-    // goto-cc's linker renames clashing definitions to name$linkN
-    const std::string &name = id2string(function);
-    const std::size_t link = name.find("$link");
-    if(link != std::string::npos)
-      entry = t.find(name.substr(0, link));
-  }
+    entry = t.find(lock_primitive_base_name(function));
   return entry == t.end() ? nullptr : &entry->second;
 }
