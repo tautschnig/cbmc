@@ -723,16 +723,27 @@ list_walks(const function_contextt &context, const natural_loopst::loopt &loop)
       result.push_back(list_walkt{q, *link, false});
   }
   // A cursor that follows two different links is a descent in a tree (a
-  // binary search tree, a splay tree), whose cost is its depth.
+  // binary search tree, a splay tree), whose cost is its depth; so is one
+  // that follows a child link of a binary tree (`left`, `pRight`), as in
+  // finding the minimum of a red-black tree.
   std::map<irep_idt, std::set<perf_fieldt>> links;
   for(const auto &walk : result)
     links[walk.cursor.identifier()].insert(walk.link);
+  auto tree_link = [](const perf_fieldt &link)
+  {
+    std::string name = id2string(link.member);
+    std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+    return name.find("left") != std::string::npos ||
+           name.find("right") != std::string::npos;
+  };
   result.erase(
     std::remove_if(
       result.begin(),
       result.end(),
-      [&links](const list_walkt &walk)
-      { return links[walk.cursor.identifier()].size() > 1; }),
+      [&links, &tree_link](const list_walkt &walk) {
+        return links[walk.cursor.identifier()].size() > 1 ||
+               tree_link(walk.link);
+      }),
     result.end());
   return result;
 }
@@ -1652,7 +1663,18 @@ static void own_effects(
   perf_body_factst &facts)
 {
   if(t->is_assign())
+  {
     facts.own_effects.join(context.lhs_effect(t, t->assign_lhs()));
+    // A pointer member set to something other than NULL.
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(
+      t->assign_lhs().type().id() == ID_pointer && !rhs.is_zero() &&
+      !(rhs.is_constant() && to_constant_expr(rhs).is_null_pointer()))
+    {
+      if(const auto field = perf_member_field(t->assign_lhs(), context.ns))
+        facts.switched_fields.insert(*field);
+    }
+  }
   else if(t->is_other())
   {
     const irep_idt &statement = t->get_other().get_statement();
@@ -1708,7 +1730,24 @@ make_call_site(const function_contextt &context, goto_programt::const_targett t)
       call.argument_writes.emplace_back();
       call.pointer_parameter.push_back({});
       call.object.emplace_back();
-      call.value.push_back(depends(context, argument));
+      perf_value_termst terms = depends(context, argument);
+      // `end - start` with both read from the same location (a cursor and a
+      // copy taken earlier) is the length of a window, which does not grow
+      // with the location (a tokenizer's current token).
+      const exprt expanded = skip_typecast(expand(context, argument, 0));
+      if(expanded.id() == ID_minus && expanded.operands().size() == 2)
+      {
+        const perf_value_termst minuend =
+          depends(context, to_minus_expr(expanded).op0());
+        const perf_value_termst subtrahend =
+          depends(context, to_minus_expr(expanded).op1());
+        for(const auto &path : subtrahend.paths)
+        {
+          if(minuend.paths.count(path) != 0)
+            terms.paths.erase(path);
+        }
+      }
+      call.value.push_back(std::move(terms));
     }
     const exprt &value = skip_typecast(argument);
     std::optional<std::size_t> value_parameter;
@@ -2361,6 +2400,88 @@ perf_cap_of(const function_contextt &context, const perf_limit_testt &test)
   return cap;
 }
 
+/// \return the location that \p expr reads (a member or dereference),
+///   looking through local copies
+static std::optional<exprt>
+location_of(const function_contextt &context, const exprt &expr, int depth)
+{
+  const exprt &e = skip_typecast(expr);
+  if(depth > 4)
+    return {};
+  if(e.id() == ID_member || e.id() == ID_dereference)
+    return e;
+  if(e.id() == ID_symbol)
+  {
+    if(
+      const auto definition =
+        context.single_definition(to_symbol_expr(e).identifier()))
+    {
+      return location_of(context, (*definition)->assign_rhs(), depth + 1);
+    }
+  }
+  return {};
+}
+
+/// \return the collection that goto \p g tests for emptiness (`h == NULL`
+///   for the list whose head holder is `h`, or `n == 0` for the size `n`),
+///   rooted at a parameter, and the edge on which it is empty
+static std::optional<std::pair<perf_patht, goto_programt::const_targett>>
+empty_test(const function_contextt &context, goto_programt::const_targett g)
+{
+  if(g->targets.size() != 1 || g->get_target() == std::next(g))
+    return {};
+  bool empty_if_true = true;
+  const exprt *e = &g->condition();
+  while(skip_typecast(*e).id() == ID_not)
+  {
+    empty_if_true = !empty_if_true;
+    e = &to_not_expr(skip_typecast(*e)).op();
+  }
+  const exprt *tested = nullptr;
+  const exprt &c = skip_typecast(*e);
+  if(c.id() == ID_equal || c.id() == ID_notequal)
+  {
+    const exprt &rhs = skip_typecast(to_binary_expr(c).rhs());
+    if(
+      !rhs.is_zero() &&
+      !(rhs.is_constant() && to_constant_expr(rhs).is_null_pointer()))
+    {
+      return {};
+    }
+    tested = &to_binary_expr(c).lhs();
+    if(c.id() == ID_notequal)
+      empty_if_true = !empty_if_true;
+  }
+  else if(c.type().id() == ID_pointer)
+  {
+    // `if(p)`: not empty when true.
+    tested = &c;
+    empty_if_true = !empty_if_true;
+  }
+  if(tested == nullptr)
+    return {};
+  const auto location = location_of(context, *tested, 0);
+  if(!location.has_value())
+    return {};
+  const typet &type = location->type();
+  if(
+    type.id() != ID_pointer && type.id() != ID_signedbv &&
+    type.id() != ID_unsignedbv)
+  {
+    return {};
+  }
+  auto path = context.lvalue_path(*location);
+  if(!path.has_value() || path->root != perf_patht::roott::PARAMETER)
+    return {};
+  if(type.id() == ID_pointer)
+  {
+    path = *path + perf_path_stept{true, {}};
+    if(!path.has_value())
+      return {};
+  }
+  return std::make_pair(*path, empty_if_true ? g->get_target() : std::next(g));
+}
+
 /// Record in \p facts the comparisons of counters (rooted at parameters)
 /// with limits, and the tests of flag parameters, that the growth sites and
 /// calls of the function depend on.
@@ -2423,6 +2544,12 @@ find_guards(const function_contextt &context, perf_body_factst &facts)
       if(sites_below == nullptr || sites_below->empty())
         continue;
       facts.guards.push_back({*cap, *sites_below});
+    }
+    if(const auto empty = empty_test(context, g))
+    {
+      const std::set<unsigned> *sites_empty = guarded(g, empty->second);
+      if(sites_empty != nullptr && !sites_empty->empty())
+        facts.empty_guards.emplace_back(empty->first, *sites_empty);
     }
     if(const auto flag = flag_test(context, g->condition()))
     {

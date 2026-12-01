@@ -305,6 +305,11 @@ to_json(const function_summaryt &summary, field_tablet &table)
     flags.push_back(std::move(f));
   }
   result["flagGrowth"] = std::move(flags);
+  json_arrayt empty;
+  for(const auto &path : summary.empty_growth)
+    empty.push_back(json_path(path, table));
+  result["emptyGrowth"] = std::move(empty);
+  result["switchedFields"] = json_fields(summary.switched_fields, table);
   return result;
 }
 
@@ -576,6 +581,10 @@ static std::optional<function_summaryt> from_json(const jsont &json)
       result.bounded_values[path_of(member(b, "path"))] =
         string2integer(member(b, "value").value);
     }
+    for(const auto &e : optional_array_of(member(json, "emptyGrowth")))
+      result.empty_growth.insert(path_of(e));
+    for(const auto &f : optional_array_of(member(json, "switchedFields")))
+      result.switched_fields.insert(field_of(f));
     for(const auto &f : optional_array_of(member(json, "flagGrowth")))
     {
       perf_flag_conditiont condition;

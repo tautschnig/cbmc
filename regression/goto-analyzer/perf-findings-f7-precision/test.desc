@@ -1,0 +1,23 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:43: dropped F7 candidate in build: transition\(am, .*\)$
+^  reason: `transition` or a function it calls stores a new pointer in `automaton.state` \(line 43\), on the way to `am->state->ntrans`: each call may walk a different collection$
+^main.c:62: F7 \[proven\] in build_same: transition_same\(am, .*\)$
+^main.c:106: dropped F4 candidate in write_all: client_write\(t\)$
+^  reason: `client_write` only appends to the list while it is empty \(a lazy initialisation\)$
+^main.c:106: dropped F7 candidate in write_all: client_write\(t\)$
+--
+^main.c:[0-9]+: F[47] .*in (tokenize|timers|vec_fill|write_all|build):
+--
+False-positive causes of F7 found in round 1 of the accumulation spike:
+a callee several calls down that moves the automaton to a new state (build;
+a callee that only clears the pointer does not, build_same); a list that
+is only grown while it is empty, as a writer stack created on first use
+(write_all, also for F4); a tokenizer whose cost per call is the current
+token `end - start`, not the offset (tokenize); a walk over `right` (or
+`left`) links, which descends a tree (timers); and the copy of a
+geometrically grown array in a callee with a body (as a fortified
+`memcpy`), which is amortised (vec_fill).

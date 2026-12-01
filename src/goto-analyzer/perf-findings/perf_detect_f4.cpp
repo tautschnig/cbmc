@@ -264,6 +264,17 @@ bool perf_detectort::detect_f4_accumulation(
     dropped.push_back(record);
     return false;
   }
+  // `if(!c->head) init(c);`: the list grows once, until it is emptied.
+  if(
+    fact.kind == perf_accumulationt::LIST_APPEND &&
+    summary.empty_growth.count(fact.object) != 0)
+  {
+    record.reason = "`" + id2string(callee) +
+                    "` only appends to the list while it is empty (a lazy "
+                    "initialisation)";
+    dropped.push_back(record);
+    return false;
+  }
   interferencet strict;
   if(!accumulation_target_invariant(loop, call, summary, fact, strict))
   {

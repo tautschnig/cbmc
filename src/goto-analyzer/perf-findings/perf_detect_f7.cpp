@@ -481,6 +481,21 @@ void perf_detectort::f7_report(
       return;
     }
   }
+  // Growth only while the collection is empty (`if(!c->head) init(c);`)
+  // happens once until it is emptied.
+  if(const function_summaryt *summary = context.body_summary(growth.callee))
+  {
+    if(summary->empty_growth.count(growth.path) != 0)
+    {
+      record.reason = "no evidence that `" + text + "` grows: `" +
+                      id2string(growth.callee) +
+                      "` only grows it while it is empty (a lazy "
+                      "initialisation)" +
+                      perf_line_of(*growth.call);
+      dropped.push_back(record);
+      return;
+    }
+  }
 
   // The pointers loaded on the way to the collection (other than the holder
   // of a list's head, which an insertion writes) must not change in the
@@ -504,6 +519,25 @@ void perf_detectort::f7_report(
           if(context.type_facts.overlaps(written, field))
           {
             record.reason = "`" + id2string(target) + "` writes `" +
+                            field.to_string() + "`" + perf_line_of(*t) +
+                            ", on the way to `" + text +
+                            "`: each call may walk a different collection";
+            dropped.push_back(record);
+            return;
+          }
+        }
+      }
+      // A callee that stores a new pointer (not NULL, as cleanup code does)
+      // in a member on the way: `am->state = to` for a new automaton state.
+      for(const auto &switched : summary->switched_fields)
+      {
+        for(const auto &field : way)
+        {
+          if(context.type_facts.overlaps(switched, field))
+          {
+            record.reason = "`" + id2string(target) +
+                            "` or a function it calls stores a "
+                            "new pointer in `" +
                             field.to_string() + "`" + perf_line_of(*t) +
                             ", on the way to `" + text +
                             "`: each call may walk a different collection";

@@ -219,6 +219,15 @@ struct function_summaryt
   /// a bit of a flag parameter is set (`if(flags & F) p->n++;`), on every
   /// path that increases them.
   std::map<perf_patht, perf_flag_conditiont> flag_growth;
+  /// Collections of grown_fields and grown_lists that the function only
+  /// grows while they are empty (a lazy initialisation): at most once per
+  /// emptying.
+  std::set<perf_patht> empty_growth;
+  /// Pointer members that the function or its callees store a value other
+  /// than NULL in (field-based): a walk that loads such a member may walk
+  /// another collection after the call. perf_fieldt::any() if there are
+  /// more than perf_effectst::max_written_fields.
+  std::set<perf_fieldt> switched_fields;
   /// The members that the function's own code writes (not its callees'),
   /// field-based as effects.written_fields.
   std::set<perf_fieldt> own_written_fields;

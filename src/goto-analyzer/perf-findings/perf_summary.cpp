@@ -454,9 +454,11 @@ void summarisert::cost(
           summary.buckets.emplace(*p, perf_buckett{*a, bucket->second.fixed});
       }
     }
+    // (also the cost in its integer arguments: a fortified `memcpy` has a
+    // body whose cost is linear in its length parameter)
     for(const auto parameter : callee->cost.parameters)
     {
-      if(parameter >= call.value.size())
+      if(call.amortised || parameter >= call.value.size())
         continue;
       const perf_value_termst &terms = call.value[parameter];
       substituted.paths.insert(terms.paths.begin(), terms.paths.end());
@@ -540,6 +542,7 @@ void summarisert::caps(
 {
   summary.caps.clear();
   summary.flag_growth.clear();
+  summary.empty_growth.clear();
   // For each collection, the sites that grow it (own growths and calls),
   // each with the caps checked before it and whether it only runs when a
   // flag is set.
@@ -547,6 +550,8 @@ void summarisert::caps(
   {
     std::set<perf_capt> caps;
     std::optional<perf_flag_conditiont> flag;
+    /// The collections that the site only grows while they are empty.
+    std::set<perf_patht> empty;
   };
   std::map<perf_patht, std::vector<sitet>> sites;
   auto local = [&facts](unsigned location)
@@ -561,6 +566,11 @@ void summarisert::caps(
     {
       if(guard.guarded.count(location) != 0 && !site.flag.has_value())
         site.flag = guard.condition;
+    }
+    for(const auto &guard : facts.empty_guards)
+    {
+      if(guard.second.count(location) != 0)
+        site.empty.insert(guard.first);
     }
     return site;
   };
@@ -613,6 +623,12 @@ void summarisert::caps(
         callee->caps;
       const std::map<perf_patht, perf_flag_conditiont> callee_flags =
         callee->flag_growth;
+      std::set<perf_patht> callee_empty;
+      for(const auto &path : callee->empty_growth)
+      {
+        if(const auto p = substituted_path(path))
+          callee_empty.insert(*p);
+      }
       std::set<perf_patht> grown;
       if(entry.second)
       {
@@ -637,6 +653,8 @@ void summarisert::caps(
         if(!p.has_value())
           continue;
         sitet site = here;
+        if(callee_empty.count(*p) != 0)
+          site.empty.insert(*p);
         const auto c = callee_caps.find(path);
         if(c != callee_caps.end())
         {
@@ -682,9 +700,11 @@ void summarisert::caps(
       continue;
     std::optional<std::set<perf_capt>> common;
     bool conditional = true;
+    bool empty = true;
     std::optional<perf_flag_conditiont> flag;
     for(const auto &site : entry.second)
     {
+      empty &= site.empty.count(entry.first) != 0;
       if(!common.has_value())
         common = site.caps;
       else
@@ -710,6 +730,8 @@ void summarisert::caps(
     }
     if(common.has_value() && !common->empty())
       summary.caps[entry.first] = std::move(*common);
+    if(empty && !entry.second.empty())
+      summary.empty_growth.insert(entry.first);
     if(
       conditional && flag.has_value() &&
       summary.grown_fields.count(entry.first) != 0)
@@ -841,6 +863,22 @@ void summarisert::returns(
   summary.returns_last = facts.returns_last;
   summary.returns_load = facts.returns_load;
   summary.own_written_fields = facts.own_effects.written_fields;
+  // Pointer members that the function or its callees set to a new object.
+  std::set<perf_fieldt> switched = facts.switched_fields;
+  for(const auto &call : facts.calls)
+  {
+    for(const auto &target : call.targets)
+    {
+      const auto *callee = find_summary(target);
+      if(callee == nullptr)
+        continue;
+      const std::set<perf_fieldt> fields = callee->switched_fields;
+      switched.insert(fields.begin(), fields.end());
+    }
+  }
+  if(switched.size() > perf_effectst::max_written_fields)
+    switched = {perf_fieldt::any()};
+  summary.switched_fields = std::move(switched);
   summary.accumulator = wrapped_accumulator(facts);
 }
 

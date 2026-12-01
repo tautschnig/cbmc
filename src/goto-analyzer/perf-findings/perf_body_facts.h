@@ -177,6 +177,14 @@ struct perf_body_factst
   /// The instructions of the function's own code that grow each location
   /// of grown_fields and each list of grown_lists (by location number).
   std::map<perf_patht, std::set<unsigned>> growth_sites;
+  /// Tests whether a collection is empty (its head holder is NULL, or its
+  /// size is 0), with the growth sites and calls that only run when it is
+  /// (a lazy initialisation): the collection (a list, by its first
+  /// element, or a size) and the location numbers.
+  std::vector<std::pair<perf_patht, std::set<unsigned>>> empty_guards;
+  /// Pointer members that the function's own code stores a value other
+  /// than NULL in.
+  std::set<perf_fieldt> switched_fields;
 };
 
 /// A comparison of a counter with a limit in the condition of a branch:
