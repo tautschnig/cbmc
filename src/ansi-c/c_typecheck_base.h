@@ -324,6 +324,27 @@ protected:
   asm_label_mapt asm_label_map;
 
   void apply_asm_label(const irep_idt &asm_label, symbolt &symbol);
+
+  /// Handle an asm label \p asm_label on a declaration of \p symbol that
+  /// follows earlier declarations of the same function or object without
+  /// one. As GCC does, ignore the label if the function or object has
+  /// already been defined. Otherwise the label applies to all declarations
+  /// and uses: rename the earlier declaration to \p asm_label and record
+  /// the renaming for \ref rename_late_asm_labels.
+  /// \param asm_label: asm label of the declaration
+  /// \param symbol: symbol of the declaration, before renaming
+  /// \return False if, and only if, the label is to be ignored.
+  bool
+  typecheck_late_asm_label(const irep_idt &asm_label, const symbolt &symbol);
+
+  /// Make expressions and types that refer to functions or objects that
+  /// received an asm label after they were used refer to the renamed
+  /// symbols, and remove the symbols with the original names.
+  void rename_late_asm_labels();
+
+  /// Original names of functions and objects that received an asm label
+  /// after their first declaration, mapped to the asm labels.
+  std::unordered_map<irep_idt, irep_idt> late_asm_labels;
 };
 
 class already_typechecked_exprt : public expr_protectedt

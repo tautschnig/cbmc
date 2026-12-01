@@ -21,6 +21,8 @@ void ansi_c_typecheckt::typecheck()
 
   for(auto &item : parse_tree.items)
     typecheck_declaration(item);
+
+  rename_late_asm_labels();
 }
 
 bool ansi_c_typecheck(
