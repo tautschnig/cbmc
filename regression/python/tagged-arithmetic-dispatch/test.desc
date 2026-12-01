@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.1, 6.7: arithmetic with an operand of unknown type (an int or a float at
+run time) follows the operand's runtime type. Only + - * with two tagged
+operands dispatched on the tags before; the others read the int field of a
+float (false proofs: `a + 4 != 4.5` verified).

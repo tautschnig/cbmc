@@ -2798,7 +2798,7 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     // pointers rather than struct-copying them.
     collect_escaped_mutables(body);
     collect_empty_list_inferred_types(body);
-    collect_none_rebound_names(body);
+    collect_tagged_rebound_names(body);
     // §12b: declare each plain-Assign local's runtime is-bound flag and
     // initialise it to false at function entry. It is set true after
     // the binding statement (convert_statement) and asserted at each
@@ -6849,7 +6849,7 @@ codet python_convertert::convert_class_def(const jsont &stmt)
             // obligation false-alarmed).
             collect_escaped_mutables(method_body_json);
             collect_empty_list_inferred_types(method_body_json);
-            collect_none_rebound_names(method_body_json);
+            collect_tagged_rebound_names(method_body_json);
             for(const auto &s : as_array(method_body_json))
               method_body.add(convert_statement(s));
 

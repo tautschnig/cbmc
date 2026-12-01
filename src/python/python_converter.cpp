@@ -1786,16 +1786,106 @@ void python_convertert::collect_escaped_mutables(const jsont &body)
   scan_stmts(body);
 }
 
-void python_convertert::collect_none_rebound_names(const jsont &body)
+void python_convertert::collect_tagged_rebound_names(const jsont &body)
 {
-  std::set<std::string> to_none, to_other;
-  auto is_none = [&](const jsont &v)
-  { return is_node_type(v, "Constant") && json_member(v, "value").is_null(); };
-  auto bind = [&](const jsont &target, bool none)
+  // The category of a bound value when it is evident from the expression:
+  // "None", "int", "float", "bool", or "" (unknown or another type). A
+  // name's categories so far are in env.
+  std::map<std::string, std::set<std::string>> env;
+  std::function<std::string(const jsont &)> category =
+    [&](const jsont &v) -> std::string
   {
-    if(is_node_type(target, "Name"))
-      (none ? to_none : to_other)
-        .insert(json_string(json_member(target, "id")));
+    if(is_node_type(v, "Constant"))
+    {
+      const jsont &c = json_member(v, "value");
+      if(c.is_null())
+        return "None";
+      if(c.is_true() || c.is_false())
+        return "bool";
+      if(c.is_number())
+        return c.value.find_first_of(".eE") == std::string::npos ? "int"
+                                                                 : "float";
+      return "";
+    }
+    if(is_node_type(v, "Name"))
+    {
+      const std::string id = json_string(json_member(v, "id"));
+      auto it = env.find(id);
+      if(it != env.end())
+        return it->second.size() == 1 ? *it->second.begin() : "";
+      // A parameter of the scope: its (annotated or inferred) type.
+      const symbolt *ps = symbol_table.lookup(irep_idt{qualify_name(id)});
+      if(ps != nullptr && ps->is_parameter)
+      {
+        if(ps->type.id() == ID_floatbv)
+          return "float";
+        if(ps->type.id() == ID_bool)
+          return "bool";
+        if(ps->type.id() == ID_signedbv || ps->type.id() == ID_integer)
+          return "int";
+      }
+      return "";
+    }
+    if(is_node_type(v, "UnaryOp"))
+    {
+      const std::string c = category(json_member(v, "operand"));
+      if(is_node_type(json_member(v, "op"), "Not"))
+        return "bool";
+      return c == "bool" ? "int" : c; // -True is the int -1
+    }
+    if(is_node_type(v, "BinOp"))
+    {
+      const std::string l = category(json_member(v, "left"));
+      const std::string r = category(json_member(v, "right"));
+      auto num = [](const std::string &c)
+      { return c == "int" || c == "float" || c == "bool"; };
+      if(!num(l) || !num(r))
+        return "";
+      const std::string op =
+        json_string(json_member(json_member(v, "op"), "_type"));
+      if(op == "Div" || l == "float" || r == "float")
+        return op == "Pow" && l != "float" && r != "float" ? "" : "float";
+      if(op == "Pow")
+        return ""; // int ** negative int is a float
+      return "int";
+    }
+    if(is_node_type(v, "Call") && is_node_type(json_member(v, "func"), "Name"))
+    {
+      const std::string f =
+        json_string(json_member(json_member(v, "func"), "id"));
+      if(f == "float")
+        return "float";
+      if(f == "int" || f == "len")
+        return "int";
+      if(f == "bool")
+        return "bool";
+      // A function whose signature is known: its return type (a tagged
+      // return type is unknown).
+      for(const std::string &q : {qualify_name(f), "python::" + f})
+        if(const symbolt *fs = symbol_table.lookup(irep_idt{q}))
+          if(fs->type.id() == ID_code)
+          {
+            const typet &rt = to_code_type(fs->type).return_type();
+            if(rt.id() == ID_floatbv)
+              return "float";
+            if(rt.id() == ID_bool)
+              return "bool";
+            if(rt.id() == ID_signedbv || rt.id() == ID_integer)
+              return "int";
+            return "";
+          }
+    }
+    return "";
+  };
+  std::map<std::string, std::set<std::string>> categories;
+  auto bind = [&](const jsont &target, const std::string &cat)
+  {
+    if(!is_node_type(target, "Name"))
+      return;
+    const std::string n = json_string(json_member(target, "id"));
+    categories[n].insert(cat.empty() ? std::string{"?"} : cat);
+    if(!cat.empty())
+      env[n].insert(cat);
   };
   std::function<void(const jsont &)> walk = [&](const jsont &n)
   {
@@ -1815,26 +1905,80 @@ void python_convertert::collect_none_rebound_names(const jsont &body)
       return;
     if(is_node_type(n, "Assign"))
     {
-      const bool none = is_none(json_member(n, "value"));
+      const std::string c = category(json_member(n, "value"));
       for(const auto &t : as_array(json_member(n, "targets")))
-        bind(t, none);
+        bind(t, c);
     }
     else if(is_node_type(n, "AnnAssign") && !json_member(n, "value").is_null())
-      bind(json_member(n, "target"), is_none(json_member(n, "value")));
+      bind(json_member(n, "target"), category(json_member(n, "value")));
     else if(is_node_type(n, "AugAssign"))
-      bind(json_member(n, "target"), false);
+    {
+      // x op= v binds the value of x op v.
+      json_objectt bin;
+      bin["_type"] = json_stringt{"BinOp"};
+      bin["left"] = json_member(n, "target");
+      bin["op"] = json_member(n, "op");
+      bin["right"] = json_member(n, "value");
+      bind(json_member(n, "target"), category(bin));
+    }
     else if(is_node_type(n, "For") || is_node_type(n, "AsyncFor"))
-      bind(json_member(n, "target"), false);
+    {
+      const jsont &it = json_member(n, "iter");
+      const bool range =
+        is_node_type(it, "Call") &&
+        is_node_type(json_member(it, "func"), "Name") &&
+        json_string(json_member(json_member(it, "func"), "id")) == "range";
+      std::string elem = range ? "int" : "";
+      // A loop over a list parameter: the element type of the list.
+      if(!range && is_node_type(it, "Name"))
+      {
+        const symbolt *ps = symbol_table.lookup(
+          irep_idt{qualify_name(json_string(json_member(it, "id")))});
+        if(ps != nullptr && ps->is_parameter)
+        {
+          typet lt = ps->type;
+          if(lt.id() == ID_pointer)
+            lt = to_pointer_type(lt).base_type();
+          if(is_python_list_type(lt))
+          {
+            const typet &et =
+              to_array_type(to_struct_type(lt).components()[1].type())
+                .element_type();
+            elem = et.id() == ID_floatbv                             ? "float"
+                   : et.id() == ID_bool                              ? "bool"
+                   : et.id() == ID_signedbv || et.id() == ID_integer ? "int"
+                                                                     : "";
+          }
+        }
+      }
+      bind(json_member(n, "target"), elem);
+    }
     else if(is_node_type(n, "NamedExpr"))
-      bind(json_member(n, "target"), is_none(json_member(n, "value")));
+      bind(json_member(n, "target"), category(json_member(n, "value")));
     for(const auto &kv : to_json_object(n))
       if(kv.first != "_type")
         walk(kv.second);
   };
+  // Two walks: a name's category is known from its earlier bindings, which
+  // may follow textually in a loop; the categories of both walks count.
   walk(body);
-  for(const auto &nm : to_none)
-    if(to_other.count(nm) != 0)
-      none_rebound_names.insert(irep_idt{qualify_name(nm)});
+  walk(body);
+  // PLR 3.2: no int, float or bool is None, and int, float and bool are
+  // distinct types: a typed slot holding one of them cannot hold a value of
+  // another without changing it (2.5 into an int slot truncates).
+  for(const auto &[nm, cs] : categories)
+  {
+    std::set<std::string> known;
+    for(const auto &c : cs)
+      if(c != "?")
+        known.insert(c);
+    const bool none_mix = known.count("None") != 0 && cs.size() >= 2;
+    bool numeric_mix = known.size() >= 2;
+    for(const auto &c : known)
+      numeric_mix = numeric_mix && (c == "int" || c == "float" || c == "bool");
+    if(none_mix || numeric_mix)
+      tagged_rebound_names.insert(irep_idt{qualify_name(nm)});
+  }
 }
 
 bool python_convertert::is_widened_container_target(const jsont &target) const
@@ -1881,7 +2025,7 @@ typet python_convertert::none_widened_slot_type(
   const typet &t) const
 {
   if(
-    none_rebound_names.count(id) != 0 &&
+    tagged_rebound_names.count(id) != 0 &&
     (t.id() == ID_signedbv || t.id() == ID_integer || t.id() == ID_floatbv ||
      t.id() == ID_bool || is_python_string_type(t)))
     return python_value_type();
@@ -2606,13 +2750,30 @@ void python_convertert::collect_empty_list_inferred_types(const jsont &body)
                   typet vt;
                   if(is_node_type(dft, "List"))
                   {
-                    // List default: element type from its first element, or
-                    // int (length-only asserts don't depend on it).
+                    // List default: element type from its first element; an
+                    // empty default list: the element the chained
+                    // `.append(v)` / `.insert(i, v)` stores (an int element
+                    // type truncated `a.setdefault(k, []).append(1.0)`), or
+                    // int when unknown (length-only asserts don't depend on
+                    // it).
                     typet et = python_int_type();
                     const jsont &de = json_member(dft, "elts");
+                    const jsont &margs = json_member(val, "args");
                     if(de.is_array() && !as_array(de).empty())
                     {
                       typet e0 = type_of_expr(*as_array(de).begin());
+                      if(!e0.id().empty() && e0.id() != ID_empty)
+                        et = e0;
+                    }
+                    else if(
+                      (method == "append" || method == "insert") &&
+                      margs.is_array() &&
+                      as_array(margs).size() == (method == "insert" ? 2u : 1u))
+                    {
+                      auto vit = as_array(margs).begin();
+                      if(method == "insert")
+                        ++vit;
+                      typet e0 = type_of_expr(*vit);
                       if(!e0.id().empty() && e0.id() != ID_empty)
                         et = e0;
                     }
@@ -6057,6 +6218,30 @@ exprt python_convertert::coerce_to_typed_slot(
       // Optional[tuple] defaults of None are uncommon.
       return safe_zero(target_type);
     }
+  }
+
+  // PLR 3.2: a float is not an int or a bool: stored into such a slot it
+  // cannot be represented (converting truncated 2.5 to 2, a false proof).
+  // Reported as the model bound; the path is cut. (An int or bool stored
+  // into a float slot keeps its value and is converted; a bool into an int
+  // slot likewise.)
+  if(
+    expr.type().id() == ID_floatbv &&
+    (target_type.id() == ID_signedbv || target_type.id() == ID_integer ||
+     target_type.id() == ID_bool))
+  {
+    source_locationt aloc = current_statement_location;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment(
+      "value of another type in a slot of a scalar type (verifier model "
+      "bound)");
+    code_assertt a{false_exprt{}};
+    a.add_source_location() = aloc;
+    pending_checks.push_back(std::move(a));
+    code_assumet c{false_exprt{}};
+    c.add_source_location() = current_statement_location;
+    pending_checks.push_back(std::move(c));
+    return safe_zero(target_type);
   }
 
   // PLR 3.2: a tagged value stored into a typed scalar slot keeps its

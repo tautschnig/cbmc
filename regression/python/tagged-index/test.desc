@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.2: a sequence is indexed by an int, and True is the int 1; a float
+index raises TypeError. A tagged index read the int field whatever the tag:
+True indexed element 0 and the float index raised nothing (false proofs), a
+str subscript reported a type error, and a tuple subscript aborted.

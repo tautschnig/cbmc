@@ -406,13 +406,13 @@ exprt python_convertert::convert_if_exp(const jsont &expr)
     return nil_exprt{};
 
   // PLR §6.13: if branch types differ, the conditional's type
-  // is the union of both. Wrap each branch in the tagged-union
-  // (python_value) ONLY when the branches span fundamentally
-  // different categories (e.g. str vs int) where downstream
-  // isinstance / type checks would lie. Numeric mismatches
-  // (int vs float, bool vs int) stay typecast-promoted: the
-  // existing test base relies on 'priority: float = 2.5 if c
-  // else 1' silently widening the int 1 to 1.0.
+  // is the union of both: each branch is wrapped in the tagged union
+  // (python_value). This includes numeric mismatches (int vs float,
+  // bool vs int): PLR 3.2 int, float and bool are distinct types, and
+  // converting one branch to the other's type truncated a float
+  // (`1 if c else 2.5` was 2) or lost a bool. Two integer
+  // representations (signedbv vs integer) of the same int are
+  // converted.
   if(body.type() != orelse.type())
   {
     auto category = [](const typet &t) -> int
@@ -449,8 +449,20 @@ exprt python_convertert::convert_if_exp(const jsont &expr)
     // different categories AND at least one is non-numeric
     // (a str/list/dict/python_value). Pure numeric mismatches
     // continue to typecast.
+    auto numeric_kind = [](const typet &t) -> int
+    {
+      if(t.id() == ID_floatbv)
+        return 1;
+      if(t.id() == ID_bool)
+        return 2;
+      return 0; // signedbv, unsignedbv, integer: int
+    };
     bool different_categories =
       bcat >= 0 && ocat >= 0 && bcat != ocat && (bcat != 0 || ocat != 0);
+    if(
+      bcat == 0 && ocat == 0 &&
+      numeric_kind(body.type()) != numeric_kind(orelse.type()))
+      different_categories = true;
     if(different_categories)
     {
       body = wrap_value(body);
@@ -2016,6 +2028,14 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
   if(value.is_nil() || slice.is_nil())
     return nil_exprt{};
 
+  // PLR §6.3.2: a sequence (str, list, tuple) is indexed by an int; a
+  // tagged index is its int (or bool) value, TypeError for any other type.
+  if(
+    is_python_value_type(slice.type()) &&
+    (is_python_string_type(value.type()) || is_python_list_type(value.type()) ||
+     is_python_tuple_type(value.type())))
+    slice = tagged_int_value(slice);
+
   // String indexing: s[i] → s.data[i] as a single-char string struct
   if(is_python_string_type(value.type()))
   {
@@ -2427,14 +2447,12 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
   // Array/list indexing
   if(is_python_list_type(value.type()))
   {
-    // PLR §3.1: a python_value (tagged-union) index might be an
-    // INT-tagged number that wraps a concrete int. Unwrap to
-    // python_int so the subscript reads correctly. Tag-mismatch
-    // would technically be a runtime error, but we
-    // overapproximate by extracting __int_val and letting the
-    // bounds check catch out-of-range values.
+    // PLR §6.3.2: a tagged index is an int or a bool at run time; any
+    // other type raises TypeError (tagged_int_value). Reading __int_val
+    // whatever the tag indexed by 0 for True and missed the TypeError of
+    // a float index (false proofs).
     if(is_python_value_type(slice.type()))
-      slice = python_value_int(slice);
+      slice = tagged_int_value(slice);
     // PLR §6.3.2: Non-integer index → TypeError
     if(
       slice.type().id() != ID_signedbv && slice.type().id() != ID_unsignedbv &&
@@ -4962,6 +4980,20 @@ exprt python_convertert::allocate_boxed_leaf(
   pending_checks.push_back(
     code_frontend_assignt{dereference_exprt{ptr}, value});
   return std::move(ptr);
+}
+
+exprt python_convertert::tagged_int_value(const exprt &v)
+{
+  const exprt is_bool = python_value_is(v, python_type_tagt::BOOL);
+  const exprt is_int = python_value_is(v, python_type_tagt::INT);
+  emit_conditional_exception(not_exprt{or_exprt{is_int, is_bool}}, "TypeError");
+  return if_exprt{
+    is_bool,
+    typecast_exprt{
+      notequal_exprt{
+        python_value_bool(v), from_integer(0, python_value_bool(v).type())},
+      python_int_type()},
+    typecast_exprt::conditional_cast(python_value_int(v), python_int_type())};
 }
 
 exprt python_convertert::box_int_for_storage(const exprt &int_value)

@@ -3731,11 +3731,23 @@ Found while testing the fused generator loops (2026-11-30, all present at
 | UnboundLocalError is a property (`python-unbound-local`), not an exception: `except NameError` does not catch it | 4.2.2, 8.4: UnboundLocalError is a subclass of NameError and catchable | false alarm when a program catches it (rare) | NO PLAN YET: raise it as an exception of class UnboundLocalError, keeping the property only for uncaught ones |
 | A recursive generator (`for v in countdown(n - 1): yield v`) gives wrong elements under the eager model | 6.2.9 | wrong verdict (the fused lowering does not inline recursively) | PLANNED with the frame/resume lowering (row 5 above) |
 
-Found 2026-11-30 (evening):
+Found 2026-11-30 (evening), all present at `43e67a737c5`; the user
+harnesses contain none of these shapes:
 
 | Item | PLR | Current behaviour | Status / plan |
 |---|---|---|---|
+| **int and float joined by conversion.** A float stored into a slot that holds ints was truncated: `x = 1; x = 2.5` gave 2, `t = 0; t += 0.5` gave 0, `x = 1 if c else 2.5` gave 2, `xs = [1]; xs.append(1.5)` stored 1; a bool joined with an int lost its type | 6.1, 3.2: int, float and bool are distinct types | **false proofs** (pre-existing) | CLOSED (2026-11-30): a conditional expression with branches of two numeric types is tagged; a name bound to two of int, float, bool (constants, `/`, calls of functions with known return types, parameters, loops over typed lists) is tagged (`collect_tagged_rebound_names`); the element inference treats int, float and bool as distinct; an augmented assignment computes `x op v` by the operator's lowering before storing; a float that still reaches an int or bool slot reports the model bound (`coerce_to_typed_slot`), as does a float argument for an int-annotated parameter (annotation distrust). An int stored into a float slot (`x: float = 0`, `def f() -> float: return 2`) keeps its value but becomes a float: `isinstance` and `str` see a float (imprecision, OPEN) (CORE `numeric-join-keeps-type`) |
+| **Arithmetic on tagged values read the int field whatever the tag** (`x + 4` with x a tagged float) | 6.1, 6.7 | **false proofs**: 45 of 147 negated probes verified (`/tmp/x14/ar`) | CLOSED (2026-11-30): `tagged_arithmetic`, one choke point for + - * / // % ** with a tagged operand: the scalar lowering per view (int, which includes bool, and float), selected by the tags, its checks guarded by the view; 0 of the 147 negated probes verify (CORE `tagged-arithmetic-dispatch`) |
+| **`**` with a symbolic or float exponent.** `2 ** n` with n > 16 was 1.0; `x ** 0.5` a constant; `2 ** 3` with a symbolic exponent a float | 6.5 | **false proofs** (pre-existing) | CLOSED (2026-11-30) for the false proofs: `symbolic_power` computes an int exponent by square-and-multiply over 6 bits (exact; |b| <= 1 for any exponent; e >= 64 the overflow bound) with a tagged result (int for e >= 0, float for e < 0), and a float power as some double, exact where IEEE 754 fixes it (exponent 0 or 1, base 0 or 1, 1/2^k), with model bounds for complex results and for magnitudes beyond [2^-15, 2^15] or |e| > 64 (CORE `power-symbolic-operands`). OPEN: (a) the value of a float power is unconstrained otherwise (a sound over-approximation; `0.5 ** 2 == 0.25` is not proved); (b) `**` with a CONSTANT small int exponent and a float base is lowered by repeated multiplication, which differs from CPython's pow in the last bit for 26-60 % of operands with exponents 3-5 (measured on glibc 2.39): a false proof (`x ** 9 != <pow result>` verifies for `x = -4.898619485211566`) |
 | `v in (a, b)` with a tagged `v` aborted the converter (invariant `can_cast_type<array_typet>`): the membership unwrap read a tuple's second component as an element array | 6.10.2 | crash (pre-existing at `43e67a737c5`), found on a 700-line analysis script | CLOSED (2026-11-30): a tuple's common component type is used, or none (CORE `membership-tagged-in-tuple`) |
+| **Self-referencing struct assignment in symex (CBMC core).** `t = (struct S){t.b, t.a}` gave {2, 2}: `assign_symbol`'s whole-struct shortcut assigns components one by one | – (C semantics) | **false proof** in C and in every front end (pre-existing since a1deabec382, 2019) | CLOSED (2026-11-30, `783ddf17db5`, CORE `regression/cbmc/struct-literal-reads-assigned-object`); a defect report for upstream CBMC can use that test |
+| **SMT2: negative constant Int cast to a bit-vector (CBMC core)** printed as `(_ bv-1 64)` | – | solver error with `--z3`/`--smt2` (pre-existing): `x = -1; float(x)` under `--python-unbounded-ints --z3` | CLOSED (2026-11-30, `b9f150ea402`, CORE `regression/cbmc/smt2-negative-integer-constant-cast`) |
+| **`==` of two tagged values compared their bits**: under `--python-unbounded-ints` two equal ints (different handles) were unequal | 6.10.1 | false alarms (pre-existing) | CLOSED (2026-11-30): `value_equal` (CORE `tagged-arithmetic-dispatch`, `unbounded-ints-float-boundary`) |
+| **A tagged slot versioned on a str binding**: `_ = getenv(...); _ = sep` created a typed str version, so a later float was stored into a bool version | 3.1 | a model bound or truncation (pre-existing) | CLOSED (2026-11-30): a str or number stored into a tagged slot is wrapped |
+| **A tagged index read the int field whatever the tag**: `xs[i]` with `i = True` indexed element 0, a float index raised no TypeError, `s[i]` reported a type error, `t[i]` on a tuple aborted the converter | 6.3.2 | **false proofs**, a false alarm and a crash (pre-existing) | CLOSED (2026-11-30): `tagged_int_value` (int or bool value, TypeError otherwise) for every sequence subscript and subscript store (CORE `tagged-index`). A symbolic tuple index stays some value of the tuple's element types (imprecision) |
+| `str(x)` of a tagged float (`str(0.5)`) is not "0.5" | 6.1 | false alarm | OPEN: `python_value_to_str` |
+| Tag-dispatched arithmetic on an unannotated parameter whose arguments are always ints: one harness function (`(w & m) >> (k + 1)`) now carries a float view and a TypeError check for `k + 1`; MiniSat time of that harness 86 s -> 134 s at a 2% smaller formula (2026-11-30, `pairs_m8.tsv`) | – | cost only | PLANNED: infer the parameter's type from its arguments when they are results of a function whose converted return type is int (today only constants, int-typed names and arithmetic-returning functions are used); annotating the parameter removes the cost |
+| Two always-true checks in the library's `Counter._count` (`value of another type in a slot of a scalar type` under `isinstance(x, int)`) add 56 VCCs to a harness | – | cost only | PLANNED: fold the guard when the stored value's tag is decided by an enclosing isinstance |
 
 ### 16.2 Structural patterns
 
@@ -3795,9 +3807,40 @@ statements and expressions of one scope; nested scopes are reported, not
 entered) used by every per-scope scan. Credible; low risk; it removes the
 per-walker stop lists.
 
+**(d) Reading a tagged value's payload without its tag.** A tagged value
+(python_value) is read as an int, float or bool in many places. The false
+proofs closed on 2026-11-30 evening were all of this shape: arithmetic
+(45 of 147 probes), stores into typed slots, indices, `float(x)`,
+`==` of two tagged values (bitwise). After the fixes the reads go through
+choke points (`tagged_arithmetic`, `tagged_int_value`,
+`coerce_to_typed_slot` with its tag guard, `value_equal`,
+`pv_numeric_equal`, `unwrap_value`), but 19 direct payload reads remain
+outside them (`python_value_int/float/bool` in `try_builtin_call`,
+`convert_compare`, `python_value_to_str`), and `unwrap_value` itself reads
+the int field of a FLOAT for an int target. Whole-group fix: make the
+payload accessors private to the choke points; every other site asks for
+a typed view (`as_int`, `as_float`, `as_index`, `as_bool_value`) that
+states what happens for each runtime type (convert, raise TypeError, or
+report a model bound).
+
+**(e) Two implementations of one operation.** The negative-index store
+through a boxed list (`3bf0fcf6bfa`), the int/float augmented assignment,
+the rebinding of a scalar local (`unwrap_value` instead of the slot
+coercion) and the `==` of two tagged values each had a second
+implementation beside a correct one. The fix each time was to route both
+through one function. A survey of duplicated lowerings (stores into list
+elements, comparisons, arithmetic) is the next step.
+
+**(f) CBMC core.** Two defects below the front end were found by these
+probes: the symex whole-struct shortcut (a false proof for every front
+end since 2019) and an SMT2 literal. Python programs exercise symex
+patterns (self-referencing struct assignments, Int-to-float casts) that the
+C regression suite does not; the Python probes are worth running against
+core changes.
+
 Order: (a) for container elements first (it unblocks 16.1 rows 1-2 and 03),
-(c) as a refactoring when a walker is next touched, (b) before the next new
-fact map.
+(d) next (it removes the remaining payload reads), (c) as a refactoring
+when a walker is next touched, (b) before the next new fact map.
 
 ---
 

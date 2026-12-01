@@ -1150,61 +1150,372 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
     }
   }
 
-  // PLR §6.7: Type-dispatched arithmetic on tagged unions
-  // When both operands are tagged unions, dispatch on types:
-  // if either is FLOAT, use float arithmetic; else use int
+  // PLR 6.1, 6.7: arithmetic with a tagged operand dispatches on the
+  // operand's runtime type (tagged_arithmetic); the scalar lowering is
+  // convert_scalar_bin_op.
   if(
-    is_python_value_type(left.type()) && is_python_value_type(right.type()) &&
-    (op == "Add" || op == "Sub" || op == "Mult"))
+    (op == "Add" || op == "Sub" || op == "Mult" || op == "Div" ||
+     op == "FloorDiv" || op == "Mod" || op == "Pow") &&
+    (is_python_value_type(left.type()) || is_python_value_type(right.type())))
   {
-    exprt either_float = or_exprt{
-      python_value_is(left, python_type_tagt::FLOAT),
-      python_value_is(right, python_type_tagt::FLOAT)};
-    exprt left_int = python_value_int(left);
-    exprt right_int = python_value_int(right);
-    exprt left_float = python_value_float(left);
-    exprt right_float = python_value_float(right);
-    // PLR §6.1.4: float arithmetic with mixed operands promotes
-    // ints to floats. When the value is INT-tagged, its
-    // __float_val is undefined (zero in our default
-    // initialisation), so we must promote __int_val → float
-    // before float_plus. Pick the float field for FLOAT-tagged
-    // operands and convert the int field for INT-tagged
-    // operands.
-    exprt left_promoted = if_exprt{
-      python_value_is(left, python_type_tagt::FLOAT),
-      left_float,
-      typecast_exprt{left_int, left_float.type()}};
-    exprt right_promoted = if_exprt{
-      python_value_is(right, python_type_tagt::FLOAT),
-      right_float,
-      typecast_exprt{right_int, right_float.type()}};
-
-    exprt int_result, float_result;
-    if(op == "Add")
+    auto numeric_or_tagged = [](const typet &t)
     {
-      int_result = plus_exprt{left_int, right_int};
-      float_result = plus_exprt{left_promoted, right_promoted};
-    }
-    else if(op == "Sub")
-    {
-      int_result = minus_exprt{left_int, right_int};
-      float_result = minus_exprt{left_promoted, right_promoted};
-    }
-    else
-    {
-      int_result = mult_exprt{left_int, right_int};
-      float_result = mult_exprt{left_promoted, right_promoted};
-    }
-
-    // Return tagged union with appropriate type
-    exprt int_wrapped =
-      make_python_value(python_type_tagt::INT, box_int_for_storage(int_result));
-    exprt float_wrapped =
-      make_python_value(python_type_tagt::FLOAT, float_result);
-    return if_exprt{either_float, float_wrapped, int_wrapped};
+      return is_python_value_type(t) || t.id() == ID_signedbv ||
+             t.id() == ID_integer || t.id() == ID_floatbv || t.id() == ID_bool;
+    };
+    if(numeric_or_tagged(left.type()) && numeric_or_tagged(right.type()))
+      return tagged_arithmetic(op, left, right, expr);
   }
 
+  return convert_scalar_bin_op(op, left, right, expr);
+}
+
+exprt python_convertert::tagged_arithmetic(
+  const std::string &op,
+  exprt left,
+  exprt right,
+  const jsont &expr)
+{
+  // PLR 6.1, 6.7: the result of an arithmetic operator depends on the
+  // runtime types of its operands. A tagged operand (python_value) is an
+  // int, a float or a bool at run time (any other type is rejected by the
+  // TypeError obligation of convert_bin_op, which runs first); the
+  // operation is computed in the view of each combination of runtime
+  // types the operands may have, by the scalar lowering, and the result
+  // is the view's result for the operands' actual tags, tagged. The
+  // scalar lowering's checks (ZeroDivisionError, overflow, ...) are
+  // guarded by the view's condition, so only the taken view raises.
+  // An operand is read once per view: one with side effects or a nondet is
+  // bound to a temporary first (PLR 6.16: evaluated once). A pure operand
+  // is not (it may be the element of a closed-form comprehension, whose
+  // bound variable a temporary assigned before it would not see).
+  auto bind = [&](exprt &e)
+  {
+    if(!has_subexpr(e, ID_side_effect))
+      return;
+    static unsigned ctr = 0;
+    const std::string nm = "__tagged_operand_" + std::to_string(ctr++);
+    const irep_idt tid{qualify_name(nm)};
+    symbolt ts{tid, e.type(), "python"};
+    ts.base_name = nm;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+    const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{t, e});
+    e = t;
+  };
+  bind(left);
+  bind(right);
+
+  // The views of one operand: (condition, scalar value).
+  struct viewt
+  {
+    exprt cond;
+    exprt value;
+  };
+  // PLR 3.2: bool is a subtype of int, and the arithmetic operators treat
+  // a bool as the int 0 or 1 (True + True is the int 2): one int view for
+  // INT and BOOL operands, one float view.
+  auto views_of = [&](const exprt &e) -> std::vector<viewt>
+  {
+    if(!is_python_value_type(e.type()))
+      return {{true_exprt{}, e}};
+    const exprt is_bool = python_value_is(e, python_type_tagt::BOOL);
+    const exprt bool_as_int = typecast_exprt{
+      notequal_exprt{
+        python_value_bool(e), from_integer(0, python_value_bool(e).type())},
+      python_int_type()};
+    return {
+      {python_value_is(e, python_type_tagt::FLOAT), python_value_float(e)},
+      {or_exprt{python_value_is(e, python_type_tagt::INT), is_bool},
+       if_exprt{
+         is_bool,
+         bool_as_int,
+         typecast_exprt::conditional_cast(
+           python_value_int(e), python_int_type())}}};
+  };
+  const auto lv = views_of(left), rv = views_of(right);
+  // The result of each combination, tagged.
+  std::vector<std::pair<exprt, exprt>> results;
+  for(const auto &l : lv)
+    for(const auto &r : rv)
+    {
+      const exprt cond = and_exprt{l.cond, r.cond};
+      const std::size_t before = pending_checks.size();
+      // Two int operands of different representations (a 64-bit int and a
+      // mathematical one under --python-unbounded-ints): both the Python
+      // int type.
+      exprt lval = l.value, rval = r.value;
+      auto int_like = [](const typet &t)
+      { return t.id() == ID_signedbv || t.id() == ID_integer; };
+      if(
+        int_like(lval.type()) && int_like(rval.type()) &&
+        lval.type() != rval.type())
+      {
+        lval = typecast_exprt::conditional_cast(lval, python_int_type());
+        rval = typecast_exprt::conditional_cast(rval, python_int_type());
+      }
+      exprt v = convert_scalar_bin_op(op, lval, rval, expr);
+      guard_pending_checks(before, cond);
+      if(v.is_nil())
+        continue;
+      results.emplace_back(
+        simplify_expr(cond, namespacet{symbol_table}), wrap_value(v));
+    }
+  if(results.empty())
+    return side_effect_expr_nondett{python_value_type(), get_location(expr)};
+  // Select by the operands' tags (the last view is the default: some view
+  // holds whenever no TypeError was raised).
+  exprt result = results.back().second;
+  for(std::size_t i = results.size() - 1; i-- > 0;)
+    result = if_exprt{results[i].first, results[i].second, result};
+  return result;
+}
+
+exprt python_convertert::symbolic_power(
+  const exprt &base,
+  const exprt &exponent,
+  const jsont &expr)
+{
+  const source_locationt loc = get_location(expr);
+  const typet ft = double_type();
+  auto bind = [&](const exprt &v) -> symbol_exprt
+  {
+    static unsigned ctr = 0;
+    const std::string nm = "__pow_" + std::to_string(ctr++);
+    const irep_idt tid{qualify_name(nm)};
+    symbolt ts{tid, v.type(), "python"};
+    ts.base_name = nm;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+    const symbol_exprt sym = symbol_table.lookup_ref(tid).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{sym, v});
+    return sym;
+  };
+  auto bound = [&](const exprt &holds, const char *comment)
+  {
+    source_locationt aloc = loc;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment(comment);
+    code_assertt a{holds};
+    a.add_source_location() = aloc;
+    pending_checks.push_back(std::move(a));
+    code_assumet c{holds};
+    c.add_source_location() = loc;
+    pending_checks.push_back(std::move(c));
+  };
+  // The float power of the doubles b and e (PLR 6.5; CPython calls the
+  // platform's pow). Its value is not computed: the result is some double,
+  // equal to the exact result where that is fixed for every IEEE 754 /
+  // C11 Annex F pow (e == 0 or b == 1 give 1; e == 1 gives b; b == 0 with
+  // e > 0 gives 0). 0.0 ** negative raises ZeroDivisionError; a negative
+  // base with a non-integral exponent gives a complex number in CPython,
+  // and a result beyond the float range raises OverflowError: neither is
+  // modelled, so each is reported as a model bound where it is possible
+  // (overflow is excluded for 0 <= e <= 1, and for |b| in [2^-15, 2^15]
+  // with |e| <= 64).
+  auto float_power = [&](const exprt &b, const exprt &e) -> exprt
+  {
+    auto fconst = [&](double d) { return double_to_floatbv(d); };
+    const exprt fzero = fconst(0.0), fone = fconst(1.0);
+    auto feq = [](const exprt &x, const exprt &y)
+    { return ieee_float_equal_exprt{x, y}; };
+    auto fabs_of = [&](const exprt &x)
+    {
+      return if_exprt{
+        binary_relation_exprt{x, ID_lt, fzero}, unary_minus_exprt{x}, x};
+    };
+    emit_conditional_exception(
+      and_exprt{feq(b, fzero), binary_relation_exprt{e, ID_lt, fzero}},
+      "ZeroDivisionError");
+    // e is integral: every double of magnitude 2^53 or more is; below
+    // that, e survives the round trip through a 64-bit int.
+    const exprt rtz =
+      from_integer(ieee_floatt::ROUND_TO_ZERO, unsigned_int_type());
+    const exprt integral = or_exprt{
+      binary_relation_exprt{fabs_of(e), ID_ge, fconst(9007199254740992.0)},
+      feq(
+        e,
+        floatbv_typecast_exprt{
+          floatbv_typecast_exprt{e, rtz, signedbv_typet{64}}, rtz, ft})};
+    const exprt exact_case =
+      or_exprt{feq(e, fzero), feq(b, fone), feq(e, fone), feq(b, fzero)};
+    bound(
+      not_exprt{and_exprt{
+        binary_relation_exprt{b, ID_lt, fzero},
+        not_exprt{integral},
+        not_exprt{isinf_exprt{e}}}},
+      "complex result of ** (verifier model bound)");
+    const exprt ab = fabs_of(b), ae = fabs_of(e);
+    const exprt no_overflow = or_exprt{
+      exact_case,
+      and_exprt{
+        binary_relation_exprt{e, ID_ge, fzero},
+        binary_relation_exprt{e, ID_le, fone},
+        not_exprt{isinf_exprt{b}}},
+      and_exprt{
+        binary_relation_exprt{ab, ID_ge, fconst(1.0 / 32768.0)},
+        binary_relation_exprt{ab, ID_le, fconst(32768.0)},
+        binary_relation_exprt{ae, ID_le, fconst(64.0)}}};
+    bound(
+      no_overflow,
+      "** of floats beyond the modelled range (verifier model bound)");
+    const symbol_exprt r = bind(side_effect_expr_nondett{ft, loc});
+    auto fix = [&](const exprt &cond, const exprt &val) {
+      pending_checks.push_back(code_assumet{implies_exprt{cond, feq(r, val)}});
+    };
+    fix(or_exprt{feq(e, fzero), feq(b, fone)}, fone);
+    fix(and_exprt{feq(e, fone), not_exprt{feq(b, fone)}}, b);
+    fix(
+      and_exprt{feq(b, fzero), binary_relation_exprt{e, ID_gt, fzero}}, fzero);
+    // Within the range above, the result is a finite double.
+    pending_checks.push_back(
+      code_assumet{implies_exprt{no_overflow, not_exprt{isinf_exprt{r}}}});
+    return r;
+  };
+  // An int converted to a double (rounding to nearest, PLR 6.1).
+  auto to_double = [&](const exprt &v) -> exprt
+  {
+    if(v.type().id() == ID_floatbv)
+      return v;
+    return floatbv_typecast_exprt{
+      v.type().id() == ID_bool ? typecast_exprt{v, python_int_type()} : v,
+      from_integer(ieee_floatt::ROUND_TO_EVEN, unsigned_int_type()),
+      ft};
+  };
+  auto is_int = [](const typet &t) {
+    return t.id() == ID_signedbv || t.id() == ID_integer || t.id() == ID_bool;
+  };
+  if(base.type().id() == ID_floatbv || exponent.type().id() == ID_floatbv)
+  {
+    const symbol_exprt b = bind(to_double(base));
+    const symbol_exprt e = bind(to_double(exponent));
+    return float_power(b, e);
+  }
+  if(!is_int(base.type()) || !is_int(exponent.type()))
+    return side_effect_expr_nondett{base.type(), loc};
+
+  // int ** int (PLR 6.5): an int for a non-negative exponent, a float
+  // (both operands converted to float) for a negative one; the result is
+  // tagged when the exponent's sign is not known.
+  const typet it =
+    base.type().id() == ID_bool ? python_int_type() : base.type();
+  const symbol_exprt b = bind(safe_typecast(base, it));
+  const symbol_exprt e = bind(safe_typecast(exponent, it));
+  const exprt zero = from_integer(0, it), one = from_integer(1, it);
+  const exprt two = from_integer(2, it);
+  // |b| <= 1 gives 0 (e > 0) or 1 or +-1 for any exponent; otherwise an
+  // exponent of 64 or more overflows 64 bits (and is not modelled under
+  // --python-unbounded-ints either: the model bound).
+  const exprt small_base = and_exprt{
+    binary_relation_exprt{b, ID_ge, unary_minus_exprt{one}},
+    binary_relation_exprt{b, ID_le, one}};
+  const exprt e_big = or_exprt{
+    binary_relation_exprt{e, ID_ge, from_integer(64, it)},
+    binary_relation_exprt{e, ID_le, from_integer(-64, it)}};
+  if(it.id() == ID_signedbv)
+    emit_int_overflow_guard(
+      not_exprt{and_exprt{e_big, not_exprt{small_base}}}, loc);
+  else
+    bound(
+      not_exprt{and_exprt{e_big, not_exprt{small_base}}},
+      "exponent of ** beyond 63 (verifier model bound)");
+  // Square-and-multiply over the low 6 bits of e (e in [0, 63] here).
+  const symbol_exprt acc = bind(one);
+  const symbol_exprt sq = bind(b);
+  const exprt neg = binary_relation_exprt{e, ID_lt, zero};
+  const symbol_exprt rest = bind(if_exprt{neg, unary_minus_exprt{e}, e});
+  for(int k = 0; k < 6; ++k)
+  {
+    const exprt bit = notequal_exprt{mod_exprt{rest, two}, zero};
+    code_blockt mul;
+    if(it.id() == ID_signedbv)
+    {
+      const std::size_t mark = pending_checks.size();
+      emit_int_overflow_guard(
+        not_exprt{binary_overflow_exprt{acc, ID_overflow_mult, sq}}, loc);
+      for(std::size_t j = mark; j < pending_checks.size(); ++j)
+        mul.add(std::move(pending_checks[j]));
+      pending_checks.erase(pending_checks.begin() + mark, pending_checks.end());
+    }
+    mul.add(code_frontend_assignt{acc, mult_exprt{acc, sq}});
+    pending_checks.push_back(
+      code_ifthenelset{and_exprt{bit, not_exprt{small_base}}, std::move(mul)});
+    pending_checks.push_back(code_frontend_assignt{rest, div_exprt{rest, two}});
+    if(k < 5)
+    {
+      code_blockt square;
+      if(it.id() == ID_signedbv)
+      {
+        const std::size_t mark = pending_checks.size();
+        emit_int_overflow_guard(
+          not_exprt{binary_overflow_exprt{sq, ID_overflow_mult, sq}}, loc);
+        for(std::size_t j = mark; j < pending_checks.size(); ++j)
+          square.add(std::move(pending_checks[j]));
+        pending_checks.erase(
+          pending_checks.begin() + mark, pending_checks.end());
+      }
+      square.add(code_frontend_assignt{sq, mult_exprt{sq, sq}});
+      pending_checks.push_back(code_ifthenelset{
+        and_exprt{notequal_exprt{rest, zero}, not_exprt{small_base}},
+        std::move(square)});
+    }
+  }
+  // |b| <= 1: 1 for e == 0 or b == 1; 0 for b == 0; (-1) ** e by parity.
+  const exprt small_result = if_exprt{
+    equal_exprt{e, zero},
+    one,
+    if_exprt{
+      equal_exprt{b, zero},
+      zero,
+      if_exprt{
+        equal_exprt{b, one},
+        one,
+        if_exprt{
+          equal_exprt{mod_exprt{e, two}, zero}, one, unary_minus_exprt{one}}}}};
+  const exprt int_result = if_exprt{small_base, small_result, acc};
+  // A negative exponent: float(b) ** float(e), whose exact value is
+  // 1 / b ** -e. That is a double (the result, exactly) when b ** -e is
+  // +-1 or +-2^k: computed as 1.0 / float(b ** -e). Otherwise some double
+  // (float_power). b == 0 raises ZeroDivisionError.
+  const std::size_t mark = pending_checks.size();
+  const exprt float_any = float_power(to_double(b), to_double(e));
+  guard_pending_checks(mark, neg);
+  const exprt mag_acc = if_exprt{
+    binary_relation_exprt{int_result, ID_lt, zero},
+    unary_minus_exprt{int_result},
+    int_result};
+  const exprt power_of_two =
+    it.id() == ID_signedbv
+      ? exprt{and_exprt{
+          binary_relation_exprt{mag_acc, ID_gt, zero},
+          equal_exprt{bitand_exprt{mag_acc, minus_exprt{mag_acc, one}}, zero}}}
+      : exprt{or_exprt{equal_exprt{mag_acc, one}, equal_exprt{mag_acc, two}}};
+  const exprt float_result = if_exprt{
+    power_of_two,
+    exprt{div_exprt{double_to_floatbv(1.0), to_double(int_result)}},
+    float_any};
+  return if_exprt{
+    neg,
+    make_python_value(python_type_tagt::FLOAT, float_result),
+    wrap_value(int_result)};
+}
+
+exprt python_convertert::convert_scalar_bin_op(
+  const std::string &op,
+  exprt left,
+  exprt right,
+  const jsont &expr)
+{
+  auto is_complex = [](const typet &t)
+  {
+    return t.id() == ID_struct &&
+           to_struct_type(t).get_tag() == "python_complex";
+  };
   // Unwrap tagged-union values to concrete types for operations.
   // Special case: 'list * value' / 'value * list' is a repeat, so
   // a tagged-union 'value' must be unwrapped to int (NOT to the
@@ -2011,58 +2322,7 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
     // (only for scalar types — complex handled above). The
     // negative-exponent branch produces a float (1.0 / base**|n|);
     // positive branches produce the same type as the base.
-    {
-      typet ft = double_type();
-      ieee_floatt one_f{
-        ieee_float_spect::double_precision(),
-        ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-      one_f.from_integer(1);
-      // Default: x**0 == 1. Promote to float so the negative-
-      // arm if-exprts unify type. The Python BMC is fine with a
-      // float 1.0 fallback for large exponents (we can't exactly
-      // model 2**100 anyway).
-      exprt result = one_f.to_expr();
-      auto float_of = [&](const exprt &e) -> exprt
-      {
-        if(e.type().id() == ID_floatbv)
-          return e;
-        if(e.is_constant() && e.type().id() == ID_signedbv)
-        {
-          mp_integer rv;
-          if(!to_integer(to_constant_expr(e), rv))
-          {
-            ieee_floatt fv{
-              ieee_float_spect::double_precision(),
-              ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-            fv.from_integer(rv);
-            return fv.to_expr();
-          }
-        }
-        return typecast_exprt{e, ft};
-      };
-      for(int i = 16; i >= 1; i--)
-      {
-        // Positive arm: n == i -> base**i
-        exprt power = left;
-        for(int j = 1; j < i; j++)
-          power = mult_exprt{power, left};
-        result = if_exprt{
-          equal_exprt{right, from_integer(i, right.type())},
-          float_of(power),
-          result};
-      }
-      for(int i = 1; i <= 16; i++)
-      {
-        // Negative arm: n == -i -> 1.0 / base**i
-        exprt power = left;
-        for(int j = 1; j < i; j++)
-          power = mult_exprt{power, left};
-        exprt neg_pow = div_exprt{one_f.to_expr(), float_of(power)};
-        result = if_exprt{
-          equal_exprt{right, from_integer(-i, right.type())}, neg_pow, result};
-      }
-      return result;
-    }
+    return symbolic_power(left, right, expr);
   }
   else if(op == "Div")
   {
@@ -2406,6 +2666,32 @@ exprt python_convertert::convert_unary_op(const jsont &expr)
     return not_exprt{safe_typecast(operand, bool_typet{})};
 
   // Unwrap tagged-union values
+  // PLR 6.6: -x and +x of a tagged number follow its runtime type: 0 - x
+  // and 0 + x by the tag-dispatched arithmetic (an int view for int and
+  // bool, a float view; -True is the int -1). Unwrapping to int read the
+  // int field of a float (`-x == -0.5` failed, its negation verified).
+  if(is_python_value_type(operand.type()) && (op == "USub" || op == "UAdd"))
+  {
+    // A float operand keeps -0.0 and NaN: -x is not 0.0 - x for x == 0.0,
+    // so the float view negates directly.
+    exprt int_view = tagged_arithmetic(
+      op == "USub" ? "Sub" : "Add",
+      from_integer(0, python_int_type()),
+      operand,
+      expr);
+    if(op == "UAdd")
+      return int_view;
+    return if_exprt{
+      python_value_is(operand, python_type_tagt::FLOAT),
+      make_python_value(
+        python_type_tagt::FLOAT,
+        unary_minus_exprt{python_value_float(operand)}),
+      int_view};
+  }
+  // ~x needs an int (or bool) at run time: TypeError for a float or other
+  // type (PLR 6.6), not the int field of a float.
+  if(is_python_value_type(operand.type()) && op == "Invert")
+    operand = tagged_int_value(operand);
   if(is_python_value_type(operand.type()))
     operand = unwrap_value(operand, python_int_type());
 

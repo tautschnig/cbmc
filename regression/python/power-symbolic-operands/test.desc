@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.5: `b ** e` with an int exponent that is not a constant is an int for
+e >= 0 (exact; 2 ** 20 was 1.0 when e > 16) and a float for e < 0; a float
+operand gives a float (`x ** 0.5` was a constant). The float result is some
+double, exact where IEEE 754 fixes it (exponent 0 or 1, base 0 or 1).

@@ -1,5 +1,5 @@
 # twin: the mapped value must be the REAL one
-def fetch() -> list: ...
+def fetch() -> list[int]: ...
 
 
 xs = fetch()

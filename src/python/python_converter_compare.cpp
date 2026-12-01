@@ -996,8 +996,17 @@ exprt python_convertert::convert_compare(const jsont &expr)
         }
         else if(is_python_string_type(right.type()))
           elem_target = python_string_type();
-        if(
+        // A numeric element type: the needle stays tagged and each element
+        // is compared by value (build_elem_match: value_equal), since
+        // unwrapping read the int field of a float needle (`0.5 in [0, 1]`
+        // was True, a false proof).
+        const bool numeric_elem =
           elem_target.has_value() &&
+          (elem_target->id() == ID_signedbv ||
+           elem_target->id() == ID_integer || elem_target->id() == ID_floatbv ||
+           elem_target->id() == ID_bool);
+        if(
+          elem_target.has_value() && !numeric_elem &&
           !is_python_none(current_left, symbol_table))
           current_left = unwrap_value(current_left, elem_target.value());
       }
@@ -2508,6 +2517,14 @@ exprt python_convertert::convert_compare(const jsont &expr)
         }
         else if(current_left.type().id() == ID_floatbv)
           cmp = ieee_float_equal_exprt{current_left, right};
+        // Two tagged values: equality of the values (PLR 6.10.1), not of
+        // the representations (unbounded ints are handles, strings
+        // pointers).
+        else if(
+          is_python_value_type(current_left.type()) &&
+          is_python_value_type(right.type()))
+          cmp = typecast_exprt::conditional_cast(
+            value_equal(current_left, right), bool_typet{});
         else
           cmp = equal_exprt{current_left, right};
       }
@@ -2771,6 +2788,11 @@ exprt python_convertert::convert_compare(const jsont &expr)
         }
         else if(current_left.type().id() == ID_floatbv)
           cmp = ieee_float_notequal_exprt{current_left, right};
+        else if(
+          is_python_value_type(current_left.type()) &&
+          is_python_value_type(right.type()))
+          cmp = not_exprt{typecast_exprt::conditional_cast(
+            value_equal(current_left, right), bool_typet{})};
         else
           cmp = notequal_exprt{current_left, right};
       }

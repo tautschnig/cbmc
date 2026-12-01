@@ -427,7 +427,7 @@ python_convertert::try_fused_generator_for(const jsont &stmt)
   }
   collect_escaped_mutables(fused_body);
   collect_empty_list_inferred_types(fused_body);
-  collect_none_rebound_names(fused_body);
+  collect_tagged_rebound_names(fused_body);
 
   // UnboundLocalError for the generator's plain-Assign locals, as in a
   // function: flags false at the start (each generator instance starts

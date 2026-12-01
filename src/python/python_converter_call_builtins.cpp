@@ -1657,8 +1657,12 @@ std::optional<exprt> python_convertert::try_builtin_call(
         // float(<python_value>) — extract the tagged-union's
         // float slot. Avoids CBMC's smt2_conv struct_tag→float
         // typecast fallback (which UNEXPECTEDCASEs on cvc5).
+        // PLR: float(x) of a tagged x converts by its runtime type (an
+        // int's or bool's value; reading the float field of an int gave
+        // 0). A str or other type: some float (the existing over-
+        // approximation for non-constant strings).
         if(is_python_value_type(arg.type()))
-          return python_value_float(arg);
+          return unwrap_value(arg, double_type());
         // float(<other struct>): return a nondet float over-
         // approximation rather than letting smt2_conv's
         // typecast handler abort.

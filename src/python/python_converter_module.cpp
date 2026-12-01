@@ -2133,18 +2133,113 @@ bool python_convertert::convert()
     // (b) only; (a) keeps the original conservative shapes.
     std::map<std::string, typet> name_agreed;
     std::set<std::string> name_conflict;
+    // Module functions with a scalar return annotation and no None result.
+    std::map<std::string, typet> module_scalar_returns;
+    for(const auto &stmt : as_array(body))
+    {
+      if(!is_node_type(stmt, "FunctionDef"))
+        continue;
+      const jsont &rets = json_member(stmt, "returns");
+      const jsont &fb = json_member(stmt, "body");
+      if(is_stub_body(fb))
+        continue;
+      inferred_returnt inf = infer_return_type_from_body(
+        fb,
+        code_typet::parameterst{},
+        json_string(json_member(stmt, "name")),
+        "");
+      if(inf.may_return_none || inf.has_yield)
+        continue;
+      // The annotation, or the inferred type (a guess for an unannotated
+      // function: a float result then reports the float-into-int model
+      // bound at the parameter, see coerce_to_typed_slot).
+      typet at;
+      const std::string an =
+        is_node_type(rets, "Name") ? json_string(json_member(rets, "id")) : "";
+      if(an == "int")
+        at = python_int_type();
+      else if(an == "float")
+        at = double_type();
+      else if(an == "bool")
+        at = bool_typet{};
+      else if(an == "str")
+        at = python_string_type();
+      else if(
+        rets.is_null() &&
+        (inf.type == python_int_type() || inf.type == double_type() ||
+         inf.type == bool_typet{} || inf.type == python_string_type()))
+      {
+        // The inferred int is also the inferrer's default for a value it
+        // does not recognise (a lambda, an unknown call): accept it only
+        // when every returned value is arithmetic over numbers and names.
+        // The converter gives the function that return type too, so a
+        // float result reports the model bound at the return.
+        std::function<bool(const jsont &)> arith = [&](const jsont &e)
+        {
+          if(is_node_type(e, "Constant"))
+            return json_member(e, "value").is_number();
+          if(is_node_type(e, "Name"))
+            return true;
+          if(is_node_type(e, "UnaryOp"))
+            return arith(json_member(e, "operand"));
+          if(is_node_type(e, "BinOp"))
+            return arith(json_member(e, "left")) &&
+                   arith(json_member(e, "right"));
+          return false;
+        };
+        bool all_arith = true;
+        std::function<void(const jsont &)> rets_of = [&](const jsont &n)
+        {
+          if(n.is_array())
+          {
+            for(const auto &c : as_array(n))
+              rets_of(c);
+            return;
+          }
+          if(!n.is_object())
+            return;
+          if(
+            is_node_type(n, "FunctionDef") || is_node_type(n, "ClassDef") ||
+            is_node_type(n, "Lambda") || is_node_type(n, "AsyncFunctionDef"))
+            return;
+          if(is_node_type(n, "Return"))
+            all_arith = all_arith && !json_member(n, "value").is_null() &&
+                        arith(json_member(n, "value"));
+          for(const auto &kv : to_json_object(n))
+            if(kv.first != "_type")
+              rets_of(kv.second);
+        };
+        rets_of(fb);
+        if(inf.type == python_int_type() && !all_arith)
+          continue;
+        at = inf.type;
+      }
+      else
+        continue;
+      module_scalar_returns[json_string(json_member(stmt, "name"))] = at;
+    }
     std::function<typet(const jsont &, bool)> infer_arg_rec =
       [&](const jsont &arg, bool for_distrust) -> typet
     {
       if(is_node_type(arg, "Name"))
       {
-        if(!for_distrust)
-          return typet{};
         const std::string nm = json_string(json_member(arg, "id"));
         if(name_conflict.count(nm))
           return typet{};
         auto it = name_agreed.find(nm);
-        return it != name_agreed.end() ? it->second : typet{};
+        if(it == name_agreed.end())
+          return typet{};
+        // For the inference, only a scalar (an immutable value: int,
+        // float, bool, str); a container keeps the tagged parameter and its
+        // by-reference mutation (see above).
+        if(!for_distrust)
+        {
+          const typet &t = it->second;
+          const bool scalar = t == python_int_type() || t == double_type() ||
+                              t == bool_typet{} || t == python_string_type();
+          return scalar ? t : typet{};
+        }
+        return it->second;
       }
       if(is_node_type(arg, "IfExp"))
       {
@@ -2232,6 +2327,12 @@ bool python_convertert::convert()
           marker.set_tag("python_class_" + cn);
           return std::move(marker);
         }
+        // A call of a module function that returns an int, float, bool or
+        // str (annotated, or inferred) on every path (no None result, see
+        // may_return_none): a value of that type.
+        auto rt = module_scalar_returns.find(cn);
+        if(rt != module_scalar_returns.end())
+          return rt->second;
       }
       // Cannot infer.
       return typet{};
@@ -2312,9 +2413,14 @@ bool python_convertert::convert()
             return t == python_int_type() || t == double_type() ||
                    t == bool_typet{};
           };
+          // An int or bool into a float slot keeps its value (converted);
+          // a float into an int or bool slot does not (PLR 3.2: truncated).
+          const bool keeps_value =
+            numeric(inferred) && numeric(ann_it->second[i]) &&
+            !(inferred == double_type() && ann_it->second[i] != double_type());
           if(
             !inferred.id().empty() && inferred != ann_it->second[i] &&
-            !(numeric(inferred) && numeric(ann_it->second[i])))
+            !keeps_value)
             violated_annotation_params[callee].insert(i);
         }
         ++i;
@@ -2511,8 +2617,8 @@ bool python_convertert::convert()
   // (so functions can reference them during pass 1).
   // Only AnnAssign (with explicit type) is handled here; plain Assign
   // variables get their type from the RHS during pass 2.
-  // A global also bound to None is tagged (collect_none_rebound_names).
-  collect_none_rebound_names(body);
+  // A global also bound to None is tagged (collect_tagged_rebound_names).
+  collect_tagged_rebound_names(body);
   // Lists that may hold elements of several categories, over aliases.
   infer_container_element_classes(body);
   for(const auto &s : container_pv_slots)
@@ -3826,7 +3932,7 @@ bool python_convertert::convert()
   // qualified as `python::<name>`.
   collect_escaped_mutables(body);
   collect_empty_list_inferred_types(body);
-  collect_none_rebound_names(body);
+  collect_tagged_rebound_names(body);
   // The same pre-scans over imported user modules: their globals (e.g. a
   // list of empty lists filled by a function of that module) are module
   // variables too, and the scans see the module's own function bodies.
@@ -3834,7 +3940,7 @@ bool python_convertert::convert()
   {
     collect_escaped_mutables(*mod_body);
     collect_empty_list_inferred_types(*mod_body);
-    collect_none_rebound_names(*mod_body);
+    collect_tagged_rebound_names(*mod_body);
   }
   // State the function bodies were converted in (sub-pass 1c), for
   // re-conversion after pass 2 (below).

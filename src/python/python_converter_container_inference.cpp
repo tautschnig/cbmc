@@ -17,14 +17,14 @@ Module: Python front-end: element types of lists and dicts over aliases
 /// callee's parameters, `return a` and the call's result, `self.f = a`
 /// and `a = self.f`), and each class collects the categories of the
 /// elements stored into it (displays, append, insert, extend, `x[k] = v`,
-/// setdefault). A class with two categories outside the numeric family
-/// (int, float, bool) has python_value elements at every member: the
+/// setdefault). A class with two categories (int, float and bool count as
+/// distinct) has python_value elements at every member: the
 /// names and parameters are recorded in container_pv_slots, the fields in
 /// container_pv_fields (a returned list is reached through the local it
 /// is returned from). A call of a function of the module has the
 /// categories of the function's returns (with None when its body can
 /// complete normally). Names bound to None and another category (from
-/// such calls) are added to none_rebound_names. Only a class with a store into an existing object
+/// such calls) are added to tagged_rebound_names. Only a class with a store into an existing object
 /// (not just displays bound to names) widens. Stores of an unknown
 /// category do not widen (the converter's own handling of them is
 /// unchanged).
@@ -466,22 +466,18 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &s : mutated)
     mutated_roots.insert(uf.find(s));
   std::set<std::string> widened_roots;
+  // Two categories: int, float and bool are distinct types too (a float
+  // stored into a list of ints was truncated).
   for(const auto &[r, cs] : joined)
-  {
-    bool numeric_only = true;
-    for(const auto &c : cs)
-      numeric_only =
-        numeric_only && (c == "int" || c == "float" || c == "bool");
-    if(cs.size() >= 2 && !numeric_only && mutated_roots.count(r) != 0)
+    if(cs.size() >= 2 && mutated_roots.count(r) != 0)
       widened_roots.insert(r);
-  }
   // PLR 3.2: a name bound to None and to another value (here: a call of
   // a function that may return None, `x = 1; x = f()`) holds a tagged
-  // value whichever binding comes first (as collect_none_rebound_names
+  // value whichever binding comes first (as collect_tagged_rebound_names
   // does for the None literal).
   for(const auto &[s, cs] : bound_categories)
     if(cs.count("None") != 0 && cs.size() >= 2)
-      none_rebound_names.insert(irep_idt{s});
+      tagged_rebound_names.insert(irep_idt{s});
   std::set<std::string> members;
   for(const auto &kv : uf.parent)
     members.insert(kv.first);

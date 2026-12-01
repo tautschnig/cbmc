@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2, 6.1: int, float and bool are distinct types. A slot that holds an int
+and then a float (a conditional expression, a rebinding, an augmented
+assignment, a list store) holds a tagged value. Each of these truncated the
+float before: `1 if c else 2.5` was 2, `t = 0; t += 0.5` was 0 (false
+proofs).

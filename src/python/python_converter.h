@@ -1471,13 +1471,15 @@ private:
   void collect_empty_list_inferred_types(const jsont &body);
   /// PLR §3.2: pre-scan a scope's \p body (not its nested functions,
   /// classes, lambdas or comprehensions) for names bound to None and also
-  /// to another value (`x = 5 ... x = None`). No int, float, bool or str is
-  /// None, so such a name's slot is tagged (python_value) whatever its
-  /// first binding is: records the qualified names in none_rebound_names.
-  void collect_none_rebound_names(const jsont &body);
-  /// Qualified names of slots bound to None and to another value, see
-  /// collect_none_rebound_names.
-  std::set<irep_idt> none_rebound_names;
+  /// to another value (`x = 5 ... x = None`), and for names bound to values
+  /// of two of int, float and bool (`t = 0; t += 0.5`). No int, float, bool
+  /// or str is None, and int, float and bool are distinct types, so such a
+  /// name's slot is tagged (python_value) whatever its first binding is:
+  /// records the qualified names in tagged_rebound_names.
+  void collect_tagged_rebound_names(const jsont &body);
+  /// Qualified names of slots bound to values of several categories, see
+  /// collect_tagged_rebound_names.
+  std::set<irep_idt> tagged_rebound_names;
   /// PLR 3.1/3.2: lists and dicts that may hold elements of more than one
   /// category, joined over the slots that may refer to the same object
   /// (python_converter_container_inference.cpp). Fills
@@ -1503,7 +1505,8 @@ private:
   static typet list_with_pv_elements(const typet &t);
   /// The type of the slot \p id whose first binding has type \p t:
   /// python_value when \p t is a scalar (int, float, bool, str) and the
-  /// slot is also bound to None (none_rebound_names), else \p t.
+  /// slot is bound to values of several categories (tagged_rebound_names),
+  /// else \p t.
   typet none_widened_slot_type(const irep_idt &id, const typet &t) const;
   std::optional<std::string> extract_string_value(const exprt &e) const;
 
@@ -2239,6 +2242,28 @@ private:
   exprt convert_name(const jsont &expr);
   exprt convert_constant(const jsont &expr);
   exprt convert_bin_op(const jsont &expr);
+  /// The lowering of the binary operator \p op of convert_bin_op once the
+  /// operands \p left and \p right are converted, for operands that are
+  /// not tagged values (or the operators tagged_arithmetic leaves to it).
+  exprt convert_scalar_bin_op(
+    const std::string &op,
+    exprt left,
+    exprt right,
+    const jsont &expr);
+  /// `base ** exponent` (PLR 6.5) for operands that are not both
+  /// constants: a float operand by the C library's pow, an int exponent by
+  /// square-and-multiply (a tagged result: int for a non-negative exponent,
+  /// float for a negative one).
+  exprt
+  symbolic_power(const exprt &base, const exprt &exponent, const jsont &expr);
+  /// An arithmetic operator (+ - * / // % **) with a tagged operand: the
+  /// scalar lowering per combination of the operands' runtime types (int,
+  /// float, bool), selected by the tags, the result tagged (PLR 6.1).
+  exprt tagged_arithmetic(
+    const std::string &op,
+    exprt left,
+    exprt right,
+    const jsont &expr);
   exprt convert_unary_op(const jsont &expr);
   exprt convert_bool_op(const jsont &expr);
   exprt convert_compare(const jsont &expr);
@@ -2756,6 +2781,10 @@ private:
   /// byte-imaged python_value. When unbounded ints are off, returns the value
   /// unchanged (the caller stores it inline as int64).
   exprt box_int_for_storage(const exprt &int_value);
+  /// The int value of the tagged value \p v used where an int is required
+  /// (an index, PLR 6.3.2): its int, or 0 or 1 for a bool; TypeError (into
+  /// pending_checks) for any other runtime type.
+  exprt tagged_int_value(const exprt &v);
 
   /// PLR §3.1/§3.3: unwrap an Any (`python_value`) *container* receiver to its
   /// concrete by-reference container lvalue, so the built-in container-method

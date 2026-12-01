@@ -124,7 +124,7 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
   irep_idt symbol_id{qualified_name};
 
   // PLR §3.2: an annotation is not enforced; a scalar-annotated name bound
-  // to None (here or elsewhere in its scope, collect_none_rebound_names)
+  // to None (here or elsewhere in its scope, collect_tagged_rebound_names)
   // holds a tagged value: no int, float, bool or str is None.
   if(!python_check_annotations)
     var_type = none_widened_slot_type(symbol_id, var_type);
@@ -1266,7 +1266,7 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
 // "Assignment statements are used to (re)bind names to values and to
 // modify attributes or items of mutable objects."
 exprt python_convertert::list_store_index(
-  const exprt &idx,
+  const exprt &idx_in,
   const exprt &length,
   code_blockt &block)
 {
@@ -1276,6 +1276,15 @@ exprt python_convertert::list_store_index(
   // convert_subscript. Lift the i64 length into the index's Python-int
   // domain (integer under --python-unbounded-ints); a mixed-type
   // adjustment if_exprt aborts symex renaming.
+  // A tagged index: its int (or bool) value, TypeError otherwise.
+  const exprt idx =
+    is_python_value_type(idx_in.type()) ? tagged_int_value(idx_in) : idx_in;
+  if(!pending_checks.empty())
+  {
+    for(auto &c : pending_checks)
+      block.add(std::move(c));
+    pending_checks.clear();
+  }
   const exprt length_d = python_lift_to_index_domain(length, idx.type());
   exprt eff_idx = idx;
   if(idx.is_constant())
@@ -4480,7 +4489,7 @@ codet python_convertert::convert_assign(const jsont &stmt)
       existing != nullptr && unannotated_globals.count(existing->name) > 0 &&
       rhs.type().id() != ID_empty && !rhs.is_nil())
     {
-      // A global also bound to None is tagged (collect_none_rebound_names).
+      // A global also bound to None is tagged (collect_tagged_rebound_names).
       const typet slot_type =
         none_widened_slot_type(existing->name, rhs.type());
       if(existing->type != slot_type)
@@ -4516,11 +4525,17 @@ codet python_convertert::convert_assign(const jsont &stmt)
       }
       else if(src_numeric && tgt_numeric)
       {
-        rhs = safe_typecast(rhs, existing->type);
+        // The typed-slot coercion: a float into an int slot is the model
+        // bound (PLR 3.2), see coerce_to_typed_slot.
+        rhs = coerce_to_typed_slot(rhs, existing->type);
         // Fall through to normal assignment below
       }
-      // numeric → python_value_type: wrap
-      else if(src_numeric && is_python_value_type(existing->type))
+      // numeric or str → python_value_type: wrap (a tagged slot holds any
+      // scalar; versioning it to the value's type lost the tagging of
+      // tagged_rebound_names for the later bindings)
+      else if(
+        (src_numeric || is_python_string_type(rhs.type())) &&
+        is_python_value_type(existing->type))
       {
         rhs = wrap_value(rhs);
       }
@@ -4681,7 +4696,7 @@ codet python_convertert::convert_assign(const jsont &stmt)
     }
 
     // PLR §3.2: a slot also bound to None elsewhere in its scope is tagged
-    // (collect_none_rebound_names), whatever its first binding is.
+    // (collect_tagged_rebound_names), whatever its first binding is.
     if(
       symbol_table.lookup(symbol_id) == nullptr &&
       is_python_value_type(none_widened_slot_type(symbol_id, rhs.type())) &&
@@ -5808,6 +5823,46 @@ codet python_convertert::convert_aug_assign(const jsont &stmt)
       code_frontend_assignt assign{lhs, new_rhs};
       assign.add_source_location() = loc;
       return std::move(assign);
+    }
+  }
+
+  // PLR 6.1, 7.2.1: `x op= v` on numbers stores the value of `x op v`,
+  // whose type follows the operands' runtime types: computed by the binary
+  // operator's lowering (tag-dispatched for a tagged operand), then stored
+  // through the typed-slot coercion (a float into an int slot is the model
+  // bound). Previously v was converted to x's type first, truncating
+  // `t = 0; t += 0.5` to 0.
+  {
+    auto num = [](const typet &t)
+    {
+      return t.id() == ID_signedbv || t.id() == ID_integer ||
+             t.id() == ID_floatbv || t.id() == ID_bool;
+    };
+    const bool arith = op == "Add" || op == "Sub" || op == "Mult" ||
+                       op == "Div" || op == "FloorDiv" || op == "Mod" ||
+                       op == "Pow";
+    const bool lt = is_python_value_type(lhs.type());
+    const bool rt = is_python_value_type(rhs.type());
+    const bool mixed = num(lhs.type()) && num(rhs.type()) &&
+                       lhs.type() != rhs.type() &&
+                       (rhs.type().id() == ID_floatbv ||
+                        (op == "Div" && lhs.type().id() != ID_floatbv));
+    if(
+      arith && (lt || num(lhs.type())) && (rt || num(rhs.type())) &&
+      (lt || rt || mixed))
+    {
+      exprt v = lt || rt ? tagged_arithmetic(op, lhs, rhs, stmt)
+                         : convert_scalar_bin_op(op, lhs, rhs, stmt);
+      if(v.type() != lhs.type())
+        v = lt ? wrap_value(v) : coerce_to_typed_slot(v, lhs.type());
+      code_blockt b;
+      for(auto &c : pending_checks)
+        b.add(std::move(c));
+      pending_checks.clear();
+      code_frontend_assignt assign{lhs, v};
+      assign.add_source_location() = loc;
+      b.add(std::move(assign));
+      return std::move(b);
     }
   }
 

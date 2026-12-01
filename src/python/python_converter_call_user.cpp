@@ -365,7 +365,7 @@ bool python_convertert::try_monomorphise_call(
   // types (the concrete list the HOF was actually given), rather than
   // the HOF's generic def-time parameter types.
   collect_empty_list_inferred_types(body_ast);
-  collect_none_rebound_names(body_ast);
+  collect_tagged_rebound_names(body_ast);
   if(body_ast.is_array())
     for(const auto &st : as_array(body_ast))
       new_body.add(convert_statement(st));

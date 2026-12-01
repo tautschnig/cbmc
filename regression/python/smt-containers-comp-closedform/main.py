@@ -4,7 +4,10 @@
 # smt2) instead of a loop -- EXACT at any SYMBOLIC length, no
 # unwinding, no truncation. This test runs WITH unwinding assertions:
 # the old loop lowering fails .unwind.0 here.
-def fetch() -> list: ...
+def fetch() -> list[int]: ...
+
+
+def fetch_any() -> list: ...
 
 
 def n_of() -> int: ...
@@ -33,6 +36,7 @@ if 0 <= n and n <= 16:
     rs = [i * 3 for i in range(n)]
     assert len(rs) == n
 
-# identity map over boxed (nested-container) elements
-ws = [d for d in xs]
-assert len(ws) == len(xs)
+# identity map over boxed elements (a bare `list`: elements of any type)
+vs = fetch_any()
+ws = [d for d in vs]
+assert len(ws) == len(vs)
