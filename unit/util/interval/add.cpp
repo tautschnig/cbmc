@@ -104,3 +104,55 @@ SCENARIO("add interval domain", "[core][analyses][interval][add]")
     }
   }
 }
+
+TEST_CASE("interval::plus wraps around", "[core][analyses][interval][add]")
+{
+  const unsignedbv_typet u8{8};
+  const signedbv_typet s8{8};
+  const auto u = [&u8](int x) { return from_integer(x, u8); };
+  const auto s = [&s8](int x) { return from_integer(x, s8); };
+  const auto value = [](const exprt &bound)
+  { return numeric_cast_v<mp_integer>(to_constant_expr(bound)); };
+
+  SECTION("Both bounds wrap around: [250, 252] + [10, 10] = [4, 6]")
+  {
+    const auto result = constant_interval_exprt::plus(
+      constant_interval_exprt{u(250), u(252)},
+      constant_interval_exprt::singleton(u(10)));
+    REQUIRE(value(result.get_lower()) == 4);
+    REQUIRE(value(result.get_upper()) == 6);
+  }
+
+  SECTION("Only the upper bound wraps around: [250, 252] + [0, 5] is top")
+  {
+    const auto result = constant_interval_exprt::plus(
+      constant_interval_exprt{u(250), u(252)},
+      constant_interval_exprt{u(0), u(5)});
+    REQUIRE(result.is_top());
+  }
+
+  SECTION("Signed: [120, 125] + [10, 10] = [-126, -121]")
+  {
+    const auto result = constant_interval_exprt::plus(
+      constant_interval_exprt{s(120), s(125)},
+      constant_interval_exprt::singleton(s(10)));
+    REQUIRE(value(result.get_lower()) == -126);
+    REQUIRE(value(result.get_upper()) == -121);
+  }
+
+  SECTION("Unsigned top plus a constant is top")
+  {
+    const auto result = constant_interval_exprt::plus(
+      constant_interval_exprt::top(u8),
+      constant_interval_exprt::singleton(u(44)));
+    REQUIRE(result.is_top());
+  }
+
+  SECTION("Signed: [120, 125] + [0, 5] is top")
+  {
+    const auto result = constant_interval_exprt::plus(
+      constant_interval_exprt{s(120), s(125)},
+      constant_interval_exprt{s(0), s(5)});
+    REQUIRE(result.is_top());
+  }
+}

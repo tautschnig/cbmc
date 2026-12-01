@@ -24,6 +24,114 @@
 #include "std_expr.h"
 #include "symbol_table.h"
 
+#include <optional>
+#include <utility>
+
+/// The smallest and the largest value of \p type if it is a bit-vector
+/// integer type, whose arithmetic wraps around; an empty optional otherwise.
+static std::optional<std::pair<mp_integer, mp_integer>>
+wrapping_integer_range(const typet &type)
+{
+  if(type.id() == ID_signedbv || type.id() == ID_unsignedbv)
+  {
+    const auto &bv_type = to_integer_bitvector_type(type);
+    return {{bv_type.smallest(), bv_type.largest()}};
+  }
+  else if(type.id() == ID_c_bit_field)
+  {
+    const auto &bit_field_type = to_c_bit_field_type(type);
+    const typet &underlying_type = bit_field_type.underlying_type();
+    const std::size_t width = bit_field_type.get_width();
+    if(underlying_type.id() == ID_signedbv)
+      return wrapping_integer_range(signedbv_typet{width});
+    else if(underlying_type.id() == ID_unsignedbv)
+      return wrapping_integer_range(unsignedbv_typet{width});
+  }
+
+  return {};
+}
+
+/// The value of an interval bound of a type for which
+/// \ref wrapping_integer_range is defined. For a signed type,
+/// `min_value_exprt` and `max_value_exprt` mean that there is no bound, which
+/// yields an empty optional. Arithmetic on an unsigned type wraps around, so
+/// these stand for the smallest and the largest value of the type.
+static std::optional<mp_integer> integer_bound(const exprt &bound)
+{
+  if(bound.id() == ID_min_value || bound.id() == ID_max_value)
+  {
+    if(!constant_interval_exprt::is_unsigned(bound))
+      return {};
+    const auto range = wrapping_integer_range(bound.type());
+    CHECK_RETURN(range.has_value());
+    return bound.id() == ID_min_value ? range->first : range->second;
+  }
+
+  return numeric_cast_v<mp_integer>(to_constant_expr(bound));
+}
+
+/// The interval of \p type that contains every value of [\p lower, \p upper]
+/// converted to \p type, whose values wrap around modulo 2^width. The bounds
+/// are mathematical integers; an empty optional means unbounded. The result is
+/// exact if both bounds wrap around equally often, and top otherwise. An
+/// unbounded side stays unbounded only if the other bound is a value of
+/// \p type; for an unsigned type an unbounded lower side yields top.
+/// An interval that covers all values of \p type is top.
+/// \param lower: lower bound, or an empty optional for no lower bound
+/// \param upper: upper bound, or an empty optional for no upper bound
+/// \param type: type of the result, see \ref wrapping_integer_range
+/// \return an interval of type \p type
+static constant_interval_exprt wrap_around(
+  const std::optional<mp_integer> &lower,
+  const std::optional<mp_integer> &upper,
+  const typet &type)
+{
+  const auto range = wrapping_integer_range(type);
+  PRECONDITION(range.has_value());
+  const mp_integer &type_min = range->first;
+  const mp_integer &type_max = range->second;
+
+  if(lower.has_value() && upper.has_value())
+  {
+    PRECONDITION(*lower <= *upper);
+    const mp_integer modulus = type_max - type_min + 1;
+    const mp_integer width = *upper - *lower;
+    if(width >= modulus)
+      return constant_interval_exprt::top(type);
+
+    mp_integer offset = (*lower - type_min) % modulus;
+    if(offset < 0)
+      offset += modulus;
+    const mp_integer wrapped_lower = type_min + offset;
+    const mp_integer wrapped_upper = wrapped_lower + width;
+    if(
+      wrapped_upper > type_max ||
+      (wrapped_lower == type_min && wrapped_upper == type_max))
+    {
+      return constant_interval_exprt::top(type);
+    }
+
+    return constant_interval_exprt{
+      from_integer(wrapped_lower, type),
+      from_integer(wrapped_upper, type),
+      type};
+  }
+  else if(lower.has_value() && *lower >= type_min && *lower <= type_max)
+  {
+    return constant_interval_exprt{
+      from_integer(*lower, type), max_value_exprt{type}, type};
+  }
+  else if(
+    upper.has_value() && *upper >= type_min && *upper <= type_max &&
+    !constant_interval_exprt::is_unsigned(type))
+  {
+    return constant_interval_exprt{
+      min_value_exprt{type}, from_integer(*upper, type), type};
+  }
+
+  return constant_interval_exprt::top(type);
+}
+
 const exprt &constant_interval_exprt::get_lower() const
 {
   return op0();
@@ -41,6 +149,17 @@ constant_interval_exprt constant_interval_exprt::unary_plus() const
 
 constant_interval_exprt constant_interval_exprt::unary_minus() const
 {
+  if(wrapping_integer_range(type()).has_value() && !is_bottom())
+  {
+    // [-upper, -lower]
+    const auto lower = integer_bound(get_lower());
+    const auto upper = integer_bound(get_upper());
+    return wrap_around(
+      upper.has_value() ? std::optional<mp_integer>{-*upper} : std::nullopt,
+      lower.has_value() ? std::optional<mp_integer>{-*lower} : std::nullopt,
+      type());
+  }
+
   if(is_single_value_interval())
   {
     handle_constant_unary_expression(ID_unary_minus);
@@ -73,6 +192,25 @@ constant_interval_exprt constant_interval_exprt::unary_minus() const
 constant_interval_exprt
 constant_interval_exprt::plus(const constant_interval_exprt &o) const
 {
+  if(
+    wrapping_integer_range(type()).has_value() && o.type() == type() &&
+    !is_bottom() && !o.is_bottom())
+  {
+    // [lower + o.lower, upper + o.upper]
+    const auto lower = integer_bound(get_lower());
+    const auto o_lower = integer_bound(o.get_lower());
+    const auto upper = integer_bound(get_upper());
+    const auto o_upper = integer_bound(o.get_upper());
+    return wrap_around(
+      lower.has_value() && o_lower.has_value()
+        ? std::optional<mp_integer>{*lower + *o_lower}
+        : std::nullopt,
+      upper.has_value() && o_upper.has_value()
+        ? std::optional<mp_integer>{*upper + *o_upper}
+        : std::nullopt,
+      type());
+  }
+
   if(o.is_single_value_interval() && is_single_value_interval())
   {
     handle_constant_binary_expression(o, ID_plus);
@@ -111,6 +249,25 @@ constant_interval_exprt::plus(const constant_interval_exprt &o) const
 constant_interval_exprt
 constant_interval_exprt::minus(const constant_interval_exprt &other) const
 {
+  if(
+    wrapping_integer_range(type()).has_value() && other.type() == type() &&
+    !is_bottom() && !other.is_bottom())
+  {
+    // [lower - other.upper, upper - other.lower]
+    const auto lower = integer_bound(get_lower());
+    const auto other_lower = integer_bound(other.get_lower());
+    const auto upper = integer_bound(get_upper());
+    const auto other_upper = integer_bound(other.get_upper());
+    return wrap_around(
+      lower.has_value() && other_upper.has_value()
+        ? std::optional<mp_integer>{*lower - *other_upper}
+        : std::nullopt,
+      upper.has_value() && other_lower.has_value()
+        ? std::optional<mp_integer>{*upper - *other_lower}
+        : std::nullopt,
+      type());
+  }
+
   if(other.is_single_value_interval() && is_single_value_interval())
   {
     handle_constant_binary_expression(other, ID_minus);
@@ -1637,6 +1794,27 @@ constant_interval_exprt::typecast(const typet &type) const
     constant_exprt upper_num = from_integer(upper, type);
 
     return constant_interval_exprt(lower_num, upper_num, type);
+  }
+  else if(
+    wrapping_integer_range(this->type()).has_value() &&
+    wrapping_integer_range(type).has_value() && !is_bottom())
+  {
+    // Integer conversions wrap around. A side without bound only stays
+    // without bound if every value of the source type is a value of the
+    // target type.
+    const auto source_range = wrapping_integer_range(this->type());
+    const auto target_range = wrapping_integer_range(type);
+    const auto lower = integer_bound(get_lower());
+    const auto upper = integer_bound(get_upper());
+    if(
+      (!lower.has_value() || !upper.has_value()) &&
+      (source_range->first < target_range->first ||
+       source_range->second > target_range->second))
+    {
+      return top(type);
+    }
+
+    return wrap_around(lower, upper, type);
   }
   else
   {

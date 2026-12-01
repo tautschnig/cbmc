@@ -163,3 +163,44 @@ TEST_CASE("binary eval switch", "[core][analyses][interval]")
     REQUIRE(five.eval(ID_type, eight).is_top());
   }
 }
+
+TEST_CASE("interval::typecast wraps around", "[core][analyses][interval]")
+{
+  const unsignedbv_typet u8{8};
+  const signedbv_typet s8{8};
+  const signedbv_typet s16{16};
+  const auto value = [](const exprt &bound)
+  { return numeric_cast_v<mp_integer>(to_constant_expr(bound)); };
+
+  SECTION("Signed [-1, 5] to unsigned is top")
+  {
+    const constant_interval_exprt interval{
+      from_integer(-1, s8), from_integer(5, s8)};
+    REQUIRE(interval.typecast(u8).is_top());
+  }
+
+  SECTION("Narrowing [299, 305] to unsigned char is [43, 49]")
+  {
+    const constant_interval_exprt interval{
+      from_integer(299, s16), from_integer(305, s16)};
+    const auto result = interval.typecast(u8);
+    REQUIRE(value(result.get_lower()) == 43);
+    REQUIRE(value(result.get_upper()) == 49);
+  }
+
+  SECTION("Widening keeps a side without bound")
+  {
+    const constant_interval_exprt interval{
+      min_value_exprt{s8}, from_integer(5, s8)};
+    const auto result = interval.typecast(s16);
+    REQUIRE(result.has_no_lower_bound());
+    REQUIRE(value(result.get_upper()) == 5);
+  }
+
+  SECTION("A side without bound that may not fit the target type is top")
+  {
+    const constant_interval_exprt interval{
+      min_value_exprt{s8}, from_integer(5, s8)};
+    REQUIRE(interval.typecast(u8).is_top());
+  }
+}
