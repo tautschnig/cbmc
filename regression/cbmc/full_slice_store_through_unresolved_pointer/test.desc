@@ -1,0 +1,14 @@
+CORE
+main.c
+--full-slice
+^\[main\.assertion\.1\] line 23 assertion s\.a\.buf\[0\] == 42: SUCCESS$
+^\[main\.assertion\.2\] line 24 assertion x == 42: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+Where the value sets do not determine the objects that a pointer points to,
+the dereference yields a fresh invalid object for each access. The write
+through s.a.buf must then be treated as a write of the pointer expression, as
+otherwise the full slicer removes it.

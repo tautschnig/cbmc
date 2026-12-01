@@ -1,0 +1,19 @@
+CORE
+main.c
+--show-dependence-graph
+activate-multi-line-match
+^\*\*\*\* (\d+) file main\.c line \d+ function prefix\nControl dependencies: \d+\nData dependencies: (\d+,)*\1(,\d+)*\n\n\s+// \d+ file main\.c line \d+ function prefix\n\s+ASSIGN \*\(prefix::a 
+^\*\*\*\* (\d+) file main\.c line \d+ function copy\nControl dependencies: \d+\nData dependencies: (\d+,)*\1(,\d+)*\n\n\s+// \d+ file main\.c line \d+ function copy\n\s+ASSIGN copy::1::1::i := copy::1::1::i \+ 1
+^EXIT=0$
+^SIGNAL=0$
+--
+^\*\*\*\* (\d+) file main\.c line \d+ function copy\nControl dependencies: \d+\nData dependencies: (\d+,)*\1(,\d+)*\n\n\s+// \d+ file main\.c line \d+ function copy\n\s+ASSIGN \*\(copy::d 
+^\*\*\*\* (\d+) file main\.c line \d+ function copy\n.*\n.*\n\n.*\n\s+ASSIGN \*\(copy::d .*\n\n\*\*\*\* \d+ .*\n.*\nData dependencies: (\d+,)*\1(,\d+)*\n\n.*\n\s+ASSIGN copy::1::1::i := copy::1::1::i \+ 1
+^\*\*\*\* (\d+) file main\.c line \d+ function set\n(Control dependencies: .*\n)?(Data dependencies: .*\n)?\n.*\n\s+ASSIGN \*\(set::p .*\n\n\*\*\*\* \d+ .*\n(Control dependencies: .*\n)?Data dependencies: (\d+,)*\1(,\d+)*\n\n.*\n\s+ASSIGN set::i := set::i \+ 1
+--
+A store through a pointer reads the pointer expression; it does not write the
+variables in it. Previously goto_rw recorded d and i of d[i] = s[i] as written,
+so that i = i + 1 depended on the store and the store, which writes array a
+only, appeared to depend on itself. The prefix sum's store does depend on
+itself through a. The function set covers the case in which the dereference
+binds the pointer expression to a fresh symbol with a let expression.
