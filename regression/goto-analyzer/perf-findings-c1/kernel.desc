@@ -12,12 +12,13 @@ activate-multi-line-match
 "function": "resize_table",\n(.*\n)*?.*"subPatterns": \[ "sleep-in-atomic" \]
 "site": "wait_for_it \(kernel.c:133\)"
 "frequency": "init",\n.*"function": ".init\$\$start_kernel",
+"function": "guarded_size",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "kernel.c",\n.*"line": 170
 "atomicSleep": 2,
 "escaping": 0,
 "findings": 4,
 "releasedByCompletion": 1,
 "unpairedReleases": 0,
-"wrappers": 2
+"wrappers": 3$
 --
 "escapes": true
 --
@@ -31,4 +32,6 @@ submission: a release wrapper whose work counts in its callers' regions.
 A mutex and a function of the .sched section under a spin lock are blocking
 calls in atomic context (reported as sleep-in-atomic); spin_lock_irqsave
 through spinlock_check pairs with spin_unlock_irqrestore; __init code is no
-finding.
+finding. A guard of the kernel's scope-based locking (guard(spinlock)) is
+released when it goes out of scope: the front end does not call the
+destructor that __attribute__((cleanup)) names.

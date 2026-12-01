@@ -142,3 +142,30 @@ __attribute__((section(".init.text"))) int start_kernel(void)
   mutex_unlock(&config_mutex);
   return 0;
 }
+
+// scope-based locking, guard(spinlock)(&table_lock): the constructor takes
+// the lock and the destructor named by the cleanup attribute releases it
+// when the guard goes out of scope
+typedef struct
+{
+  spinlock_t *lock;
+} class_spinlock_t;
+
+static inline class_spinlock_t class_spinlock_constructor(spinlock_t *l)
+{
+  class_spinlock_t _t = {.lock = l}, *_T = &_t;
+  spin_lock(_T->lock);
+  return _t;
+}
+
+static inline void class_spinlock_destructor(class_spinlock_t *_T)
+{
+  spin_unlock(_T->lock);
+}
+
+int guarded_size(void)
+{
+  class_spinlock_t scope __attribute__((cleanup(class_spinlock_destructor))) =
+    class_spinlock_constructor(&table_lock);
+  return table_size;
+}

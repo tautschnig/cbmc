@@ -386,8 +386,11 @@ std::set<workt> library_work(
 
 bool in_work_table(const irep_idt &name)
 {
-  return work_table().count(without_link_suffix(name)) != 0 ||
-         is_sched_sleep(name);
+  const irep_idt base = without_link_suffix(name);
+  return work_table().count(base) != 0 || is_sched_sleep(name) ||
+         perf_library_effects(base).has_value() ||
+         perf_library_linear_cost_argument(base).has_value() ||
+         perf_library_traversal(base) != nullptr;
 }
 
 /// \return true if a call of \p name has no cost worth reporting and no
@@ -396,6 +399,15 @@ bool is_known_cheap(const irep_idt &name)
 {
   const auto effects = perf_library_effects(without_link_suffix(name));
   return effects.has_value() && !effects->unknown;
+}
+
+/// \return true if \p function is a constructor of the Linux kernel's
+///   scope-based guards (DEFINE_GUARD, DEFINE_LOCK_GUARD_1:
+///   class_mutex_constructor, class_spinlock_irqsave_constructor, ...)
+bool is_guard_constructor(const irep_idt &function)
+{
+  const std::string name = id2string(without_link_suffix(function));
+  return has_prefix(name, "class_") && has_suffix(name, "_constructor");
 }
 
 /// The scope of a lock: which threads share it.
@@ -707,6 +719,12 @@ struct recordt
   bool atomic_sleep = false;
   /// A global lock on a path called per request or per item.
   bool global_hot = false;
+  /// For the kernel: the region's function is called (within a few levels)
+  /// from a data-path entry (a hot system call, a file, address space,
+  /// socket or block operation), as text; or only from control entries
+  /// (ioctl, sysfs, probe, suspend, netlink handlers, ...).
+  std::string data_path;
+  std::string control_path;
   double score = 0;
   /// The region has expensive work (a C1 finding).
   bool expensive = false;
@@ -773,6 +791,11 @@ private:
   bool kernel = false;
   /// The instructions of each function that are in a loop.
   std::map<irep_idt, target_sett> loop_instructions;
+  /// The members of static objects (operation tables) that each function
+  /// is stored in, e.g. ext4_file_write_iter: write_iter.
+  std::map<irep_idt, std::set<irep_idt>> ops_members;
+  /// Record the functions stored in members of the static value \p value.
+  void note_members(const exprt &value);
   std::map<irep_idt, std::unique_ptr<natural_loopst>> loops_of;
   std::unique_ptr<loop_bound_analysist> bounds;
   double bound_seconds = 0;
@@ -851,6 +874,13 @@ private:
   std::string lock_class(const exprt &key, const function_infot &info) const;
 
   void collect_events(const irep_idt &id, function_lockst &result) const;
+  /// Add the lock events of the call \p t of \p callee in function \p id
+  void collect_call_events(
+    const irep_idt &id,
+    const function_infot &info,
+    targett t,
+    const irep_idt &callee,
+    function_lockst &result) const;
   void find_regions(const irep_idt &id, function_lockst &result) const;
   /// \return the forward jumps over \p acquire in the straight-line code
   ///   before it (without a jump target in between)
@@ -1007,8 +1037,11 @@ void censust::make_info(const irep_idt &id, const goto_functiont &function)
       continue;
     }
     const symbolt *symbol = goto_model.symbol_table.lookup(a.first);
+    // (the kernel's lock guard constructors take the address of the guard
+    // they initialise: class_spinlock_t _t = { .lock = l }, *_T = &_t;
+    // spin_lock(_T->lock); return _t;)
     if(
-      address_taken.count(a.first) != 0 ||
+      (address_taken.count(a.first) != 0 && !is_guard_constructor(id)) ||
       (symbol != nullptr && symbol->is_static_lifetime))
     {
       continue;
@@ -1126,11 +1159,11 @@ exprt without_casts(const exprt &expr)
 }
 
 /// \p expr with `&*p` replaced by `p` and `*&x` by `x`, bottom-up.
-exprt fold_address_of(const exprt &expr)
+exprt fold_address_of(const exprt &expr, const namespacet &ns)
 {
   exprt result = expr;
   for(auto &op : result.operands())
-    op = fold_address_of(op);
+    op = fold_address_of(op, ns);
   // (the Linux kernel's raw lock in a spinlock_t, s.rlock or s.$anon0.rlock,
   // is at the address of s)
   if(
@@ -1152,7 +1185,7 @@ exprt fold_address_of(const exprt &expr)
       (type.id() == ID_struct_tag || type.id() == ID_union_tag) &&
       to_tag_type(type).get_identifier() == "tag-spinlock")
     {
-      return fold_address_of(address_of_exprt{*object});
+      return fold_address_of(address_of_exprt{*object}, ns);
     }
   }
   if(
@@ -1166,6 +1199,33 @@ exprt fold_address_of(const exprt &expr)
     to_dereference_expr(result).pointer().id() == ID_address_of)
   {
     return to_address_of_expr(to_dereference_expr(result).pointer()).object();
+  }
+  // a member of a struct literal: { .lock = l }.lock is l
+  if(
+    result.id() == ID_member &&
+    to_member_expr(result).struct_op().id() == ID_struct &&
+    to_member_expr(result).struct_op().type().id() == ID_struct_tag)
+  {
+    const exprt &value = to_member_expr(result).struct_op();
+    const auto &tag = to_struct_tag_type(value.type());
+    const symbolt *symbol = nullptr;
+    if(
+      !ns.lookup(tag.get_identifier(), symbol) &&
+      symbol->type.id() == ID_struct)
+    {
+      const auto &components = to_struct_type(symbol->type).components();
+      for(std::size_t i = 0;
+          i < components.size() && i < value.operands().size();
+          ++i)
+      {
+        if(
+          components[i].get_name() ==
+          to_member_expr(result).get_component_name())
+        {
+          return value.operands()[i];
+        }
+      }
+    }
   }
   // p[0] and *p are the same lvalue
   if(
@@ -1225,7 +1285,7 @@ exprt censust::normalise(
     if(!map.empty())
       substitute(result, map);
   }
-  return fold_address_of(result);
+  return fold_address_of(result, ns);
 }
 
 std::string censust::text(const exprt &expr, const irep_idt &function) const
@@ -1438,13 +1498,84 @@ void censust::collect_events(const irep_idt &id, function_lockst &result) const
 {
   const function_infot &info = infos.at(id);
   const goto_programt &body = info.function->body;
+  // the variables that hold a guard of the kernel's scope-based locking
+  // (guard(mutex)(&m), scoped_guard): the locks their constructor
+  // acquired, which the destructor that __attribute__((cleanup)) names
+  // releases when the variable goes out of scope; goto-cc does not call it
+  std::map<irep_idt, std::vector<lock_eventt>> guards;
   for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
   {
+    if(t->is_dead())
+    {
+      const auto guard = guards.find(t->dead_symbol().identifier());
+      if(guard != guards.end())
+        result.events[t] = guard->second;
+      continue;
+    }
+    if(
+      t->is_assign() && t->assign_lhs().id() == ID_symbol &&
+      skip_typecast(t->assign_rhs()).id() == ID_symbol)
+    {
+      const auto guard = guards.find(
+        to_symbol_expr(skip_typecast(t->assign_rhs())).identifier());
+      if(guard != guards.end())
+      {
+        std::vector<lock_eventt> moved = std::move(guard->second);
+        guards.erase(guard);
+        guards[to_symbol_expr(t->assign_lhs()).identifier()] = std::move(moved);
+      }
+      continue;
+    }
     if(!t->is_function_call())
       continue;
     const irep_idt callee = callee_of(*t);
     if(callee.empty())
       continue;
+    if(is_guard_constructor(callee) && t->call_lhs().id() == ID_symbol)
+    {
+      // (after the events of the call are known)
+      const auto record_guard = [&result, &guards, t, &callee]()
+      {
+        const auto events = result.events.find(t);
+        if(events == result.events.end())
+          return;
+        std::vector<lock_eventt> releases;
+        for(const auto &event : events->second)
+        {
+          if(!is_acquire(event.operation))
+            continue;
+          lock_eventt release = event;
+          release.operation = lock_operationt::RELEASE;
+          std::string destructor = id2string(without_link_suffix(callee));
+          destructor.replace(
+            destructor.size() - std::string{"constructor"}.size(),
+            std::string::npos,
+            "destructor");
+          release.primitive = destructor;
+          release.via.clear();
+          release.success.reset();
+          releases.push_back(std::move(release));
+        }
+        if(!releases.empty())
+          guards[to_symbol_expr(t->call_lhs()).identifier()] =
+            std::move(releases);
+      };
+      collect_call_events(id, info, t, callee, result);
+      record_guard();
+      continue;
+    }
+    collect_call_events(id, info, t, callee, result);
+  }
+}
+
+void censust::collect_call_events(
+  const irep_idt &id,
+  const function_infot &info,
+  targett t,
+  const irep_idt &callee,
+  function_lockst &result) const
+{
+  {
     const auto &arguments = t->call_arguments();
     if(const lock_primitivet *p = primitive(callee))
     {
@@ -1458,21 +1589,21 @@ void censust::collect_events(const irep_idt &id, function_lockst &result) const
       if(p->lock_argument.has_value())
       {
         if(*p->lock_argument >= arguments.size())
-          continue;
+          return;
         event.key = normalise(arguments[*p->lock_argument], info, t);
         event.text = from_expr(ns, id, arguments[*p->lock_argument]);
       }
       else
         event.text = "<" + id2string(callee) + ">";
       result.events[t].push_back(std::move(event));
-      continue;
+      return;
     }
     const auto summary = summaries.find(callee);
     if(summary == summaries.end())
-      continue;
+      return;
     const auto callee_info = infos.find(callee);
     if(callee_info == infos.end())
-      continue;
+      return;
     // substitute the arguments for the wrapper's parameters
     std::map<irep_idt, exprt> map;
     const auto &parameters =
@@ -1490,7 +1621,7 @@ void censust::collect_events(const irep_idt &id, function_lockst &result) const
       event.may_sleep = lock.may_sleep;
       event.key = lock.key;
       substitute(event.key, map);
-      event.key = fold_address_of(event.key);
+      event.key = fold_address_of(event.key, ns);
       event.text = text(event.key, id);
       result.events[t].push_back(std::move(event));
     };
@@ -2149,6 +2280,8 @@ void censust::compute_call_graph()
       symbol.type.id() != ID_code && symbol.value.is_not_nil())
     {
       note_addresses(symbol.value);
+      if(kernel)
+        note_members(symbol.value);
     }
   }
   // functions only called from initialisation or finalisation, or from
@@ -2189,6 +2322,227 @@ void censust::compute_call_graph()
   }
 }
 
+/// \return the function that \p e denotes (a function or its address)
+irep_idt function_of(const exprt &e)
+{
+  const exprt *f = &skip_typecast(e);
+  if(f->id() == ID_address_of)
+    f = &skip_typecast(to_address_of_expr(*f).object());
+  if(f->id() == ID_symbol && f->type().id() == ID_code)
+    return to_symbol_expr(*f).identifier();
+  return {};
+}
+
+void censust::note_members(const exprt &value)
+{
+  const exprt &e = skip_typecast(value);
+  if(e.id() == ID_struct && e.type().id() == ID_struct_tag)
+  {
+    const struct_typet &type = ns.follow_tag(to_struct_tag_type(e.type()));
+    const auto &components = type.components();
+    for(std::size_t i = 0; i < components.size() && i < e.operands().size();
+        ++i)
+    {
+      const irep_idt f = function_of(e.operands()[i]);
+      if(!f.empty())
+        ops_members[f].insert(components[i].get_name());
+      else
+        note_members(e.operands()[i]);
+    }
+  }
+  else if(e.id() == ID_union && e.operands().size() == 1)
+  {
+    const irep_idt f = function_of(e.operands().front());
+    if(!f.empty())
+      ops_members[f].insert(to_union_expr(e).get_component_name());
+    else
+      note_members(e.operands().front());
+  }
+  else if(e.id() == ID_array)
+  {
+    for(const auto &op : e.operands())
+      note_members(op);
+  }
+}
+
+/// The kernel's entry points by system call name or by the member of an
+/// operation table they are stored in: 1 data path, -1 control, 0 neither
+int kernel_entry_class(const irep_idt &function, const std::set<irep_idt> &ops)
+{
+  // (the per-request operations: file and directory system calls, memory
+  // mapping, futexes, polling, sockets; not set-up, process life cycle or
+  // release paths)
+  static const std::set<std::string> hot_syscalls = {
+    "read",
+    "write",
+    "pread64",
+    "pwrite64",
+    "readv",
+    "writev",
+    "preadv",
+    "pwritev",
+    "preadv2",
+    "pwritev2",
+    "openat",
+    "openat2",
+    "close",
+    "newfstatat",
+    "newfstat",
+    "fstat",
+    "statx",
+    "lseek",
+    "getdents64",
+    "mmap",
+    "munmap",
+    "mprotect",
+    "brk",
+    "madvise",
+    "futex",
+    "epoll_wait",
+    "epoll_pwait",
+    "epoll_pwait2",
+    "epoll_ctl",
+    "ppoll",
+    "pselect6",
+    "sendto",
+    "recvfrom",
+    "sendmsg",
+    "recvmsg",
+    "sendmmsg",
+    "recvmmsg",
+    "accept4",
+    "fsync",
+    "fdatasync",
+    "unlinkat",
+    "mkdirat",
+    "renameat2",
+    "linkat",
+    "fchmodat",
+    "fchownat",
+    "utimensat",
+    "faccessat",
+    "faccessat2",
+    "readlinkat",
+    "io_uring_enter",
+    "io_submit",
+    "io_getevents",
+    "splice",
+    "sendfile64",
+    "copy_file_range",
+    "fallocate",
+    "ftruncate",
+    "getrandom",
+    "fcntl",
+    "getxattr",
+    "fgetxattr"};
+  static const std::set<std::string> hot_members = {
+    "read_iter",   "write_iter",   "splice_read",    "splice_write",
+    "llseek",      "fsync",        "create",         "lookup",
+    "link",        "unlink",       "symlink",        "mkdir",
+    "rmdir",       "rename",       "setattr",        "getattr",
+    "permission",  "get_link",     "atomic_open",    "write_begin",
+    "write_end",   "read_folio",   "readahead",      "writepages",
+    "dirty_folio", "page_mkwrite", "fault",          "map_pages",
+    "poll",        "sendmsg",      "recvmsg",        "ndo_start_xmit",
+    "queue_rq",    "submit_bio",   "dirty_inode",    "d_revalidate",
+    "d_hash",      "d_compare",    "iterate_shared", "update_time",
+    "fallocate",   "uring_cmd",    "sendmsg_locked", "recvmsg_locked",
+    "read_sock"};
+  static const std::set<std::string> control_members = {
+    "ioctl",
+    "unlocked_ioctl",
+    "compat_ioctl",
+    "setsockopt",
+    "getsockopt",
+    "probe",
+    "remove",
+    "shutdown",
+    "suspend",
+    "resume",
+    "freeze",
+    "thaw",
+    "restore",
+    "poweroff",
+    "runtime_suspend",
+    "runtime_resume",
+    "suspend_late",
+    "resume_early",
+    "suspend_noirq",
+    "resume_noirq",
+    "prepare",
+    "show",
+    "store",
+    "init",
+    "exit",
+    "ndo_open",
+    "ndo_stop",
+    "ndo_set_rx_mode",
+    "ndo_set_mac_address",
+    "ndo_change_mtu",
+    "ndo_eth_ioctl",
+    "ndo_siocdevprivate",
+    "doit",
+    "dumpit",
+    "notifier_call",
+    "mount",
+    "kill_sb",
+    "fill_super",
+    "get_tree",
+    "reconfigure",
+    "remount_fs",
+    "put_super",
+    "statfs",
+    "show_options",
+    "parse_param",
+    "init_fs_context",
+    "freeze_fs",
+    "unfreeze_fs",
+    "connect",
+    "disconnect",
+    "attach",
+    "detach",
+    "bind",
+    "unbind",
+    "set",
+    "get",
+    "write_raw",
+    "read_raw",
+    "pre_exit",
+    "exit_batch",
+    "exit_rtnl",
+    "newlink",
+    "dellink",
+    "changelink",
+    "setup",
+    "validate",
+    "cleanup",
+    "start",
+    "stop",
+    "next",
+    "open_device",
+    "release_device",
+    "config",
+    "power_off"};
+  std::string name = id2string(without_link_suffix(function));
+  for(const char *prefix : {"__arm64_sys_", "__se_sys_", "__do_sys_"})
+  {
+    if(has_prefix(name, prefix))
+      return hot_syscalls.count(name.substr(std::string{prefix}.size())) != 0
+               ? 1
+               : -1;
+  }
+  int result = 0;
+  for(const auto &member : ops)
+  {
+    const std::string m = id2string(member);
+    if(hot_members.count(m) != 0)
+      return 1;
+    if(control_members.count(m) != 0)
+      result = -1;
+  }
+  return result;
+}
+
 void censust::frequency(recordt &record)
 {
   const irep_idt &id = record.function;
@@ -2222,29 +2576,53 @@ void censust::frequency(recordt &record)
                            guards.count(to_symbol_expr(root).identifier()) != 0;
     }
   }
-  // callers, a few levels up: a call in a loop, an entry point
+  // callers, a few levels up: a call in a loop, an entry point (for the
+  // kernel: whether a data-path or control entry calls it)
+  const std::size_t max_depth = 3;
+  const std::size_t max_seen = kernel ? 1000 : 200;
   std::set<irep_idt> seen{id};
   std::vector<std::pair<irep_idt, std::size_t>> queue{{id, 0}};
-  for(std::size_t next = 0; next < queue.size() && seen.size() < 200; ++next)
+  for(std::size_t next = 0; next < queue.size() && seen.size() < max_seen;
+      ++next)
   {
     const irep_idt f = queue[next].first;
     const std::size_t depth = queue[next].second;
-    if(record.entry.empty() && entries.count(f) != 0)
+    auto entry_text = [&f, depth](const std::string &what)
     {
-      record.entry = id2string(f);
-      if(depth != 0)
-        record.entry += " (" + std::to_string(depth) + " calls up)";
+      return what + id2string(without_link_suffix(f)) +
+             (depth == 0 ? std::string{}
+                         : " (" + std::to_string(depth) + " calls up)");
+    };
+    if(record.entry.empty() && entries.count(f) != 0 && depth <= 3)
+      record.entry = entry_text("");
+    if(kernel && depth <= 3)
+    {
+      static const std::set<irep_idt> none;
+      const auto members = ops_members.find(f);
+      const int c = kernel_entry_class(
+        f, members == ops_members.end() ? none : members->second);
+      std::string as;
+      if(members != ops_members.end() && !members->second.empty())
+        as = id2string(*members->second.begin()) + ": ";
+      if(c > 0 && record.data_path.empty())
+        record.data_path = entry_text(as);
+      else if(c < 0 && record.control_path.empty())
+        record.control_path = entry_text(as);
+      if(!record.data_path.empty() && !record.called_in_loop.empty())
+        break;
     }
-    if(!record.entry.empty() && !record.called_in_loop.empty())
+    else if(!record.entry.empty() && !record.called_in_loop.empty())
       break;
     const auto sites = call_sites.find(f);
-    if(depth >= 3 || sites == call_sites.end())
+    if(depth >= max_depth || sites == call_sites.end())
       continue;
     for(const auto &site : sites->second)
     {
       if(init_only.count(site.first) != 0)
         continue;
-      if(record.called_in_loop.empty() && in_loop(site.first, site.second))
+      if(
+        record.called_in_loop.empty() && depth < 3 &&
+        in_loop(site.first, site.second))
       {
         record.called_in_loop = id2string(site.first) + " (" +
                                 location_text(site.second->source_location()) +
@@ -2905,8 +3283,13 @@ void censust::score(recordt &record) const
   bool expensive = false;
   for(const auto &w : facts.work)
   {
-    work += weight(w.first) * decay(w.second.second);
-    if(is_c1a(w.first) && w.second.second <= options.max_finding_depth)
+    // (in the kernel, calls through operation tables are everywhere: a
+    // callback is no finding by itself there)
+    const bool kernel_callback = kernel && w.first == workt::CALLBACK;
+    work += (kernel_callback ? 0.5 : weight(w.first)) * decay(w.second.second);
+    if(
+      is_c1a(w.first) && !kernel_callback &&
+      w.second.second <= options.max_finding_depth)
     {
       if(!record.acquisition)
         expensive = true;
@@ -2983,6 +3366,16 @@ void censust::score(recordt &record) const
                       region.event.kind != lock_kindt::RCU &&
                       !record.init_only && !record.once_guard && hot &&
                       (expensive || own_loops || size_estimate >= 64);
+  // (the kernel's entries are nearly all address-taken: only data-path
+  // entries make a path per request; control paths rank down)
+  if(kernel)
+  {
+    record.global_hot = record.global_hot && !record.data_path.empty();
+    if(!record.data_path.empty())
+      factor *= 1.5;
+    else if(!record.control_path.empty())
+      factor *= 0.3;
+  }
   if(record.global_hot)
     factor *= 1.5;
   // a lock whose holder must not sleep, held across a blocking call (a
@@ -3046,7 +3439,7 @@ void censust::describe(recordt &record) const
   j["kind"] = json_stringt{as_string(region.event.kind)};
   j["operation"] = json_stringt{as_string(region.event.operation)};
   j["domain"] = json_stringt{region.event.domain};
-  j["primitive"] = json_stringt{region.event.primitive};
+  j["primitive"] = json_stringt{without_link_suffix(region.event.primitive)};
   if(!region.event.via.empty())
     j["via"] = json_stringt{region.event.via};
   j["instructions"] = json_numbert{std::to_string(region.body.size())};
@@ -3140,6 +3533,10 @@ void censust::describe(recordt &record) const
     j["calledInLoop"] = json_stringt{record.called_in_loop};
   if(!record.entry.empty())
     j["entry"] = json_stringt{record.entry};
+  if(!record.data_path.empty())
+    j["dataPath"] = json_stringt{record.data_path};
+  if(!record.control_path.empty())
+    j["controlPath"] = json_stringt{record.control_path};
   j["initOnly"] = jsont::json_boolean(record.init_only);
   j["onceGuard"] = jsont::json_boolean(record.once_guard);
   j["globalHot"] = jsont::json_boolean(record.global_hot);
