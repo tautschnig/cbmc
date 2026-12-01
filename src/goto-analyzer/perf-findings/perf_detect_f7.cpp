@@ -181,7 +181,8 @@ std::optional<std::string> perf_detectort::f7_limited(
             skip_typecast(arguments[path.parameter]) == walk.base)
           {
             return "`" + id2string(target) + "` " + pair.second + " " +
-                   (is_list(walk.path) ? "the list" : "the size") +
+                   (f7_list(walk.path).value_or(false) ? "the list"
+                                                       : "the size") +
                    perf_line_of(*t);
           }
         }
@@ -191,32 +192,79 @@ std::optional<std::string> perf_detectort::f7_limited(
   return {};
 }
 
-bool perf_detectort::f7_collection(const perf_patht &path) const
+/// \return the type of member \p field, if it can be looked up
+static std::optional<typet>
+member_type(const namespacet &ns, const perf_fieldt &field)
 {
-  // A list: the head is a pointer loaded from memory (not the node a
-  // parameter points to, such as the node a tree insertion climbs from).
-  if(is_list(path))
-    return path.steps.size() >= 2;
-  // A size: an integer member.
-  const auto field = path.last_field();
-  if(!field.has_value() || field->member.empty())
-    return false;
   const symbolt *tag = nullptr;
-  if(context.ns.lookup(field->tag, tag))
-    return false;
+  if(field.member.empty() || ns.lookup(field.tag, tag))
+    return {};
   const typet &type = tag->type;
   if(type.id() != ID_struct && type.id() != ID_union)
-    return false;
-  const auto &components = to_struct_union_type(type).components();
-  for(const auto &component : components)
+    return {};
+  for(const auto &component : to_struct_union_type(type).components())
   {
-    if(component.get_name() == field->member)
-    {
-      const irep_idt &id = component.type().id();
-      return id == ID_signedbv || id == ID_unsignedbv || id == ID_c_bit_field;
-    }
+    if(component.get_name() == field.member)
+      return component.type();
   }
-  return false;
+  return {};
+}
+
+/// \return true if \p type is an integer type
+static bool integer_type(const typet &type)
+{
+  return type.id() == ID_signedbv || type.id() == ID_unsignedbv ||
+         type.id() == ID_c_bit_field;
+}
+
+std::optional<bool> perf_detectort::f7_list(const perf_patht &path) const
+{
+  if(is_list(path))
+  {
+    // The head is a pointer loaded from memory (not the node a parameter
+    // points to, such as the node a tree insertion climbs from), to a
+    // struct: a pointer to an integer is a size kept elsewhere.
+    // The dereferences at the end of the path, and the member they start
+    // from: `*p->head`, or `**p->buckets` for an array of heads that a
+    // pointer points to (paths do not distinguish array elements).
+    std::size_t i = path.steps.size();
+    std::size_t dereferences = 0;
+    while(i > 0 && path.steps[i - 1].field.tag.empty())
+    {
+      dereferences += path.steps[i - 1].dereference ? 1 : 0;
+      --i;
+    }
+    if(i == 0)
+      return {};
+    // The member's own step may dereference before selecting it.
+    auto type = member_type(context.ns, path.steps[i - 1].field);
+    for(; type.has_value() && dereferences > 0; --dereferences)
+    {
+      if(type->id() == ID_array)
+        type = to_array_type(*type).element_type();
+      if(type->id() != ID_pointer)
+        return {};
+      type = to_pointer_type(*type).base_type();
+    }
+    // An array of heads (buckets).
+    if(type.has_value() && type->id() == ID_array)
+      type = to_array_type(*type).element_type();
+    if(!type.has_value())
+      return {};
+    if(type->id() == ID_struct_tag || type->id() == ID_union_tag)
+      return true;
+    if(integer_type(*type))
+      return false;
+    return {};
+  }
+  // A size: an integer member.
+  const auto field = path.last_field();
+  if(!field.has_value())
+    return {};
+  const auto type = member_type(context.ns, *field);
+  if(type.has_value() && integer_type(*type))
+    return false;
+  return {};
 }
 
 std::vector<perf_detectort::f7_sitet>
@@ -245,7 +293,7 @@ perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
         continue;
       auto add = [&](const perf_patht &path, const std::string &increment)
       {
-        if(path.parameter >= arguments.size() || !f7_collection(path))
+        if(path.parameter >= arguments.size() || !f7_list(path).has_value())
           return;
         f7_sitet site;
         site.call = t;
@@ -363,7 +411,7 @@ void perf_detectort::f7_report(
   perf_findingt record = make_record("F7", loop, walk.call);
   if(walk.callee != record.callee)
     record.callee = walk.callee;
-  const bool list = is_list(walk.path);
+  const bool list = f7_list(walk.path).value_or(false);
   // One finding per loop and call: further collections are notes.
   const auto key =
     std::make_pair(loop.header->location_number, walk.call->location_number);

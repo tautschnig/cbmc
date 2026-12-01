@@ -1426,9 +1426,8 @@ multiplied_locations(const function_contextt &context, const exprt &expr)
     {
       const auto factor =
         numeric_cast<mp_integer>(skip_typecast(e.operands()[i]));
-      if(
-        factor.has_value() &&
-        ((e.id() == ID_mult && *factor >= 2) || (e.id() == ID_shl && i == 1)))
+      // `x * k` and `x << k`, and `1 << x` (an exponential capacity).
+      if(factor.has_value() && (e.id() == ID_shl || *factor >= 2))
       {
         const auto read = read_locations(context, e.operands()[1 - i]);
         result.insert(read.begin(), read.end());
