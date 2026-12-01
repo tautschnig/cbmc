@@ -4,12 +4,18 @@ main.c
 ^EXIT=0$
 ^SIGNAL=0$
 ^main.c:71: F7 \[assumed\] in prolog: define_attribute\(p->decl, .*\)$
-^main.c:83: dropped F7 candidate in prolog_each: define_attribute\(p->decl, .*\)$
+^main.c:92: F7 \[assumed\] in prolog_decl: define_attribute\(p->decl, .*\)$
+^main.c:114: dropped F7 candidate in prolog_reset: define_attribute\(p->decl, .*\)$
+^main.c:129: dropped F7 candidate in prolog_each: define_attribute\(p->decl, .*\)$
 --
-^main.c:[0-9]+: F7 .*in prolog_each:
+^main.c:[0-9]+: F7 .*in (prolog_reset|prolog_each):
 --
 A loop that switches the collection (a parser's current element) only on the
 paths of other tokens: runs of iterations on the other paths walk and grow the
 same collection (expat's doProlog and defineAttribute, with the default
-attributes of one element). The finding is assumed. Negative: every
-iteration that adds also switches the element first.
+attributes of one element). Calls that may write the members on the way to
+the collection, also with unknown effects, are avoided too when they are on
+other paths (prolog_decl, as expat's processXmlDecl). The findings are
+assumed. Negative: another token resets the collection itself, which limits
+the runs (prolog_reset); every iteration that adds also switches the element
+first (prolog_each).

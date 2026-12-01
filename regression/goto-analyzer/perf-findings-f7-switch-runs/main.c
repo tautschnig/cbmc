@@ -74,6 +74,52 @@ void prolog(struct parser *p)
   }
 }
 
+void declaration(struct parser *p);
+
+// Positive: a call with unknown effects that is passed the parser, on the
+// path of another token (expat's processXmlDecl), is avoided as well.
+void prolog_decl(struct parser *p)
+{
+  int tok;
+  while((tok = next_token(p)) != 0)
+  {
+    switch(tok)
+    {
+    case 1:
+      p->decl = element_named(p);
+      break;
+    case 2:
+      define_attribute(p->decl, attribute_id(p));
+      break;
+    case 3:
+      declaration(p);
+      break;
+    }
+  }
+}
+
+// Negative: another token resets the attributes of the current element,
+// which limits the runs.
+void prolog_reset(struct parser *p)
+{
+  int tok;
+  while((tok = next_token(p)) != 0)
+  {
+    switch(tok)
+    {
+    case 1:
+      p->decl = element_named(p);
+      break;
+    case 2:
+      define_attribute(p->decl, attribute_id(p));
+      break;
+    case 3:
+      p->decl->n = 0;
+      break;
+    }
+  }
+}
+
 // Negative: every iteration that adds also switches the element first.
 void prolog_each(struct parser *p)
 {

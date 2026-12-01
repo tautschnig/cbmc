@@ -639,7 +639,7 @@ void perf_detectort::f7_report(
           record.evidence = perf_evidencet::ASSUMED;
           record.notes.push_back(
             "assumes runs of iterations that do not switch the collection: "
-            "the loop may switch it only on other paths (line " +
+            "the loop may switch or write it only on other paths (lines " +
             restricted->second + "): " + *reason);
           reason.reset();
         }
@@ -859,79 +859,13 @@ std::optional<std::string> perf_detectort::f7_judge(
   return {};
 }
 
-std::set<perf_fieldt> perf_detectort::f7_way(const f7_sitet &walk) const
-{
-  const bool list = f7_list(walk.path).value_or(false);
-  std::set<perf_fieldt> way = walk.path.loaded_fields();
-  if(list && walk.path.steps.size() >= 2)
-    way.erase(walk.path.steps[walk.path.steps.size() - 2].field);
-  return way;
-}
-
-std::optional<std::pair<natural_loopst::loopt, std::string>>
-perf_detectort::f7_without_switches(
+/// \return the location numbers of the instructions of \p loop on a cycle
+///   through its header that avoids the instructions \p avoid
+static std::set<unsigned> cycles_avoiding(
+  const function_contextt &context,
   const loop_contextt &loop,
-  const f7_sitet &walk,
-  const f7_sitet &growth) const
+  const std::set<unsigned> &avoid)
 {
-  // The instructions that may switch the collection: assignments of the
-  // pointer it is reached through, direct writes of the members on the way,
-  // and calls whose own code writes or stores a new pointer in them.
-  const std::set<perf_fieldt> way = f7_way(walk);
-  std::set<unsigned> switches;
-  std::string lines;
-  auto add = [&](goto_programt::const_targett t)
-  {
-    if(switches.insert(t->location_number).second)
-      lines += (lines.empty() ? "" : ", ") +
-               id2string(t->source_location().get_line());
-  };
-  auto on_way = [&](const perf_fieldt &written)
-  {
-    for(const auto &field : way)
-    {
-      if(context.type_facts.overlaps(written, field))
-        return true;
-    }
-    return false;
-  };
-  for(const auto &t : *loop.loop)
-  {
-    if(t == walk.call || t == growth.call)
-      continue;
-    if(t->is_assign() || t->is_function_call())
-    {
-      const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
-      if(lhs.is_not_nil() && lhs == walk.base)
-        add(t);
-      else if(lhs.is_not_nil() && lhs.id() != ID_symbol)
-      {
-        if(const auto field = perf_member_field(lhs, context.ns))
-        {
-          if(on_way(*field))
-            add(t);
-        }
-      }
-    }
-    if(!t->is_function_call())
-      continue;
-    for(const auto &target : context.call_targets(t))
-    {
-      const function_summaryt *summary = context.body_summary(target);
-      if(summary == nullptr)
-        continue;
-      bool writes = false;
-      for(const auto &written : summary->own_written_fields)
-        writes |= on_way(written);
-      for(const auto &switched : summary->switched_fields)
-        writes |= on_way(switched);
-      if(writes)
-        add(t);
-    }
-  }
-  if(switches.empty())
-    return {};
-  // The instructions on a cycle through the header that avoids them.
   const auto &body = context.goto_function.body;
   std::set<unsigned> forward{loop.header->location_number};
   std::vector<goto_programt::const_targett> work{loop.header};
@@ -943,7 +877,7 @@ perf_detectort::f7_without_switches(
     {
       if(
         loop.contains(successor) && successor != loop.header &&
-        switches.count(successor->location_number) == 0 &&
+        avoid.count(successor->location_number) == 0 &&
         forward.insert(successor->location_number).second)
       {
         work.push_back(successor);
@@ -984,17 +918,107 @@ perf_detectort::f7_without_switches(
       }
     }
   }
-  if(
-    backward.count(walk.call->location_number) == 0 ||
-    backward.count(growth.call->location_number) == 0 ||
-    backward.count(loop.header->location_number) == 0)
+  return backward;
+}
+
+std::optional<std::pair<natural_loopst::loopt, std::string>>
+perf_detectort::f7_without_switches(
+  const loop_contextt &loop,
+  const f7_sitet &walk,
+  const f7_sitet &growth) const
+{
+  // The instructions that may switch the collection or write the members
+  // it is reached through: assignments of the pointer it is reached
+  // through, direct writes of those members, and calls that write them (in
+  // their own code, by storing a new pointer, or with unknown effects).
+  // Writes of the collection itself (its size, or a list's head holder)
+  // are not avoided: a reset on another path still limits the runs.
+  std::set<perf_fieldt> way = walk.path.loaded_fields();
+  if(f7_list(walk.path).value_or(false) && walk.path.steps.size() >= 2)
+    way.erase(walk.path.steps[walk.path.steps.size() - 2].field);
+  std::set<unsigned> candidates;
+  auto on_way = [&](const perf_fieldt &written)
   {
+    for(const auto &field : way)
+    {
+      if(context.type_facts.overlaps(written, field))
+        return true;
+    }
+    return false;
+  };
+  for(const auto &t : *loop.loop)
+  {
+    if(t == walk.call || t == growth.call)
+      continue;
+    if(t->is_assign() || t->is_function_call())
+    {
+      const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
+      if(lhs.is_not_nil() && lhs == walk.base)
+        candidates.insert(t->location_number);
+      else if(lhs.is_not_nil() && lhs.id() != ID_symbol)
+      {
+        if(const auto field = perf_member_field(lhs, context.ns))
+        {
+          if(on_way(*field))
+            candidates.insert(t->location_number);
+        }
+      }
+    }
+    if(!t->is_function_call())
+      continue;
+    const perf_effectst effects = context.call_effects(t);
+    bool writes = effects.unknown || effects.untyped_writes_anywhere;
+    for(const auto &written : effects.written_fields)
+      writes |= on_way(written);
+    for(const auto &target : context.call_targets(t))
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr)
+        continue;
+      for(const auto &switched : summary->switched_fields)
+        writes |= on_way(switched);
+    }
+    if(writes)
+      candidates.insert(t->location_number);
+  }
+  if(candidates.empty())
     return {};
+  auto keeps_steps = [&](const std::set<unsigned> &cycles)
+  {
+    return cycles.count(walk.call->location_number) != 0 &&
+           cycles.count(growth.call->location_number) != 0 &&
+           cycles.count(loop.header->location_number) != 0;
+  };
+  // Those on every cycle through the walk and the growth cannot be avoided.
+  std::set<unsigned> avoid;
+  for(const auto &candidate : candidates)
+  {
+    if(keeps_steps(cycles_avoiding(context, loop, {candidate})))
+      avoid.insert(candidate);
+  }
+  if(avoid.empty())
+    return {};
+  const std::set<unsigned> cycles = cycles_avoiding(context, loop, avoid);
+  if(!keeps_steps(cycles))
+    return {};
+  std::string lines;
+  std::size_t listed = 0;
+  for(const auto &t : *loop.loop)
+  {
+    if(avoid.count(t->location_number) == 0)
+      continue;
+    if(++listed > 6)
+    {
+      lines += ", ...";
+      break;
+    }
+    lines +=
+      (lines.empty() ? "" : ", ") + id2string(t->source_location().get_line());
   }
   natural_loopst::loopt restricted;
   for(const auto &t : *loop.loop)
   {
-    if(backward.count(t->location_number) != 0)
+    if(cycles.count(t->location_number) != 0)
       restricted.insert_instruction(t);
   }
   return std::make_pair(std::move(restricted), lines);

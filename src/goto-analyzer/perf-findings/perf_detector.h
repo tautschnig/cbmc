@@ -478,14 +478,12 @@ protected:
     const std::set<irep_idt> &growing,
     const std::string &text,
     perf_findingt &record) const;
-  /// F7: the members loaded on the way to the collection of \p walk (not
-  ///   the holder of a list's head, which an insertion writes)
-  std::set<perf_fieldt> f7_way(const f7_sitet &walk) const;
-  /// F7: if \p loop switches the collection of \p walk (assigns the
-  ///   pointer it is reached through, or writes a member on the way to it)
-  ///   only on some paths, the instructions of \p loop on the cycles
-  ///   through the walk and the growth that avoid all of them, with the
-  ///   lines of the switches as text
+  /// F7: if \p loop switches or writes the collection of \p walk (assigns
+  ///   the pointer it is reached through, writes a member on the way to it,
+  ///   or calls a function that may write one) only on some paths, the
+  ///   instructions of \p loop on the cycles through the walk and the
+  ///   growth that avoid all of them, with the lines of those avoided as
+  ///   text; instructions on every such cycle are not avoided
   std::optional<std::pair<natural_loopst::loopt, std::string>>
   f7_without_switches(
     const loop_contextt &loop,
