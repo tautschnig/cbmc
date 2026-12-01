@@ -25,7 +25,9 @@ size_t irep_hash_container_baset::number(const irept &irep)
 
   packedt packed;
   pack(irep, packed);
-  size_t id=numbering.number(packed);
+  const std::size_t next_number = numbering.size();
+  const size_t id =
+    numbering.emplace(std::move(packed), next_number).first->second;
 
   ptr_hash.emplace(
     std::piecewise_construct,
