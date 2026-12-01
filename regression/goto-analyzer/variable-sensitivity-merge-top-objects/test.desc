@@ -1,0 +1,14 @@
+CORE
+main.c
+--variable-sensitivity --verify --no-standard-checks
+^\[main\.assertion\.1\] line 15 assertion x == 1: UNKNOWN$
+^\[main\.assertion\.2\] line 23 assertion x == 1: UNKNOWN$
+^EXIT=0$
+^SIGNAL=0$
+--
+^\[main\.assertion\.[12]\] .*: SUCCESS$
+--
+The abstract environment does not store objects that are top. When merging
+an environment in which the write through p made x top (and hence removed it)
+into one in which x is 1, x stayed 1, and goto-analyzer proved assertions that
+fail.

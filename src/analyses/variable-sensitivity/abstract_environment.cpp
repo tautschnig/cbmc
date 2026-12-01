@@ -19,6 +19,8 @@
 #include <map>
 #include <ostream>
 #include <stack>
+#include <utility>
+#include <vector>
 
 #ifdef DEBUG
 #  include <iostream>
@@ -355,8 +357,6 @@ bool abstract_environmentt::merge(
   const goto_programt::const_targett &merge_location,
   widen_modet widen_mode)
 {
-  // for each entry in the incoming environment we need to either add it
-  // if it is new, or merge with the existing key if it is not present
   if(bottom)
   {
     *this = env;
@@ -366,19 +366,33 @@ bool abstract_environmentt::merge(
   if(env.bottom)
     return false;
 
-  // For each element in the intersection of map and env.map merge
-  // If the result of the merge is top, remove from the map
-  bool modified = false;
-  for(const auto &entry : env.map.get_delta_view(map))
+  // Objects that are not in a map are top. Thus for each object in map: if it
+  // is also in env.map merge the two, otherwise the result is top. Objects
+  // that are only in env.map are top here and stay top.
+  std::vector<std::pair<irep_idt, abstract_object_pointert>> updates;
+  for(const auto &entry : map.get_delta_view(env.map, false))
   {
-    auto merge_result = abstract_objectt::merge(
-      entry.get_other_map_value(), entry.m, merge_location, widen_mode);
-
-    modified |= merge_result.modified;
-    map.replace(entry.k, merge_result.object);
+    if(entry.is_in_both_maps())
+    {
+      auto merge_result = abstract_objectt::merge(
+        entry.m, entry.get_other_map_value(), merge_location, widen_mode);
+      if(merge_result.modified)
+        updates.emplace_back(entry.k, merge_result.object);
+    }
+    else
+    {
+      // keep the context, e.g., the locations that last wrote the object
+      auto top = entry.m->make_top();
+      if(top != entry.m)
+        updates.emplace_back(
+          entry.k, top->merge_location_context(merge_location));
+    }
   }
 
-  return modified;
+  for(const auto &update : updates)
+    map.replace(update.first, update.second);
+
+  return !updates.empty();
 }
 
 void abstract_environmentt::havoc(const std::string &havoc_string)
