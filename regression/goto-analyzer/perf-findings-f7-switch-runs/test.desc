@@ -1,0 +1,15 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:71: F7 \[assumed\] in prolog: define_attribute\(p->decl, .*\)$
+^main.c:83: dropped F7 candidate in prolog_each: define_attribute\(p->decl, .*\)$
+--
+^main.c:[0-9]+: F7 .*in prolog_each:
+--
+A loop that switches the collection (a parser's current element) only on the
+paths of other tokens: runs of iterations on the other paths walk and grow the
+same collection (expat's doProlog and defineAttribute, with the default
+attributes of one element). The finding is assumed. Negative: every
+iteration that adds also switches the element first.

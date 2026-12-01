@@ -467,6 +467,30 @@ protected:
     const f7_sitet &walk,
     const f7_sitet &growth,
     const std::set<irep_idt> &growing);
+  /// F7: the side conditions of f7_report that concern the collection's
+  ///   identity in \p loop: the pointers on the way to it and the size are
+  ///   not written, and the object is the same in every iteration (else
+  ///   the reason); updates the evidence and notes of \p record
+  std::optional<std::string> f7_judge(
+    const loop_contextt &loop,
+    const f7_sitet &walk,
+    const f7_sitet &growth,
+    const std::set<irep_idt> &growing,
+    const std::string &text,
+    perf_findingt &record) const;
+  /// F7: the members loaded on the way to the collection of \p walk (not
+  ///   the holder of a list's head, which an insertion writes)
+  std::set<perf_fieldt> f7_way(const f7_sitet &walk) const;
+  /// F7: if \p loop switches the collection of \p walk (assigns the
+  ///   pointer it is reached through, or writes a member on the way to it)
+  ///   only on some paths, the instructions of \p loop on the cycles
+  ///   through the walk and the growth that avoid all of them, with the
+  ///   lines of the switches as text
+  std::optional<std::pair<natural_loopst::loopt, std::string>>
+  f7_without_switches(
+    const loop_contextt &loop,
+    const f7_sitet &walk,
+    const f7_sitet &growth) const;
   /// F7, within one function: an inner loop of \p loop runs a number of
   ///   times that \p loop increases.
   void detect_f7_nested(const loop_contextt &loop);

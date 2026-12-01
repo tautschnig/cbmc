@@ -620,91 +620,33 @@ void perf_detectort::f7_report(
     }
   }
 
-  // The pointers loaded on the way to the collection (other than the holder
-  // of a list's head, which an insertion writes) must not change in the
-  // loop, also not in the own code of the calls that walk and grow it
-  // (their callees' writes are field-based and include rare cleanup paths):
-  // otherwise each call may walk a different collection.
-  std::set<perf_fieldt> way = walk.path.loaded_fields();
-  if(list && walk.path.steps.size() >= 2)
-    way.erase(walk.path.steps[walk.path.steps.size() - 2].field);
-  for(const auto &t : loop.calls)
   {
-    for(const auto &target : context.call_targets(t))
+    std::optional<std::string> reason =
+      f7_judge(loop, walk, growth, growing, text, record);
+    if(reason.has_value())
     {
-      const function_summaryt *summary = context.body_summary(target);
-      if(summary == nullptr)
-        continue;
-      for(const auto &written : summary->own_written_fields)
+      // The loop switches the collection only on some paths (a parser's
+      // current element, set by another kind of token): runs of iterations
+      // on the other paths walk and grow the same collection.
+      if(const auto restricted = f7_without_switches(loop, walk, growth))
       {
-        for(const auto &field : way)
+        const loop_contextt runs =
+          make_loop_context(loop.header, restricted->first);
+        perf_findingt trial = record;
+        if(!f7_judge(runs, walk, growth, growing, text, trial).has_value())
         {
-          if(context.type_facts.overlaps(written, field))
-          {
-            record.reason = "`" + id2string(target) + "` writes `" +
-                            field.to_string() + "`" + perf_line_of(*t) +
-                            ", on the way to `" + text +
-                            "`: each call may walk a different collection";
-            dropped.push_back(record);
-            return;
-          }
+          record = trial;
+          record.evidence = perf_evidencet::ASSUMED;
+          record.notes.push_back(
+            "assumes runs of iterations that do not switch the collection: "
+            "the loop may switch it only on other paths (line " +
+            restricted->second + "): " + *reason);
+          reason.reset();
         }
       }
-      // A callee that stores a new pointer (not NULL, as cleanup code does)
-      // in a member on the way: `am->state = to` for a new automaton state.
-      for(const auto &switched : summary->switched_fields)
+      if(reason.has_value())
       {
-        for(const auto &field : way)
-        {
-          if(context.type_facts.overlaps(switched, field))
-          {
-            record.reason = "`" + id2string(target) +
-                            "` or a function it calls stores a "
-                            "new pointer in `" +
-                            field.to_string() + "`" + perf_line_of(*t) +
-                            ", on the way to `" + text +
-                            "`: each call may walk a different collection";
-            dropped.push_back(record);
-            return;
-          }
-        }
-      }
-    }
-  }
-
-  // The object must be the same in every iteration, and the members on the
-  // way must not be reset other than by the calls that grow it.
-  // The size itself: calls that reset or decrease it were checked above
-  // (path-based, f7_limited); field-based writes by calls would include the
-  // growth. Direct writes in the loop are checked here.
-  std::set<perf_fieldt> fields = walk.path.loaded_fields();
-  // A head at a run-time offset in a struct member is one of its pointer
-  // members: writes of its other members do not change the list.
-  if(list)
-  {
-    if(const auto heads = offset_head_members(context.ns, walk.path))
-    {
-      fields.erase(walk.path.steps[walk.path.steps.size() - 2].field);
-      fields.insert(heads->begin(), heads->end());
-    }
-  }
-  if(const auto size = walk.path.last_field())
-  {
-    for(const auto &t : loop.memory_writes)
-    {
-      // The loop's own increments of the size are its growth.
-      if(growth.own && t == growth.call)
-        continue;
-      const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
-      if(
-        f7_may_write_size(lhs, *size) &&
-        context.may_alias(t, address_of_exprt{lhs}, walk.base))
-      {
-        const std::string written_text = context.to_string(lhs);
-        record.reason =
-          "the loop writes `" + written_text + "`" + perf_line_of(*t) +
-          (written_text == text ? std::string{}
-                                : ", which may be `" + text + "`");
+        record.reason = *reason;
         dropped.push_back(record);
         return;
       }
@@ -712,39 +654,6 @@ void perf_detectort::f7_report(
   }
   std::set<irep_idt> skip = growing;
   skip.insert(walk.callee);
-  // A pointer that the loop assigns only while it is NULL (lazy creation)
-  // is the same object once it is set.
-  const bool lazy =
-    walk.base.id() == ID_symbol &&
-    lazily_assigned(loop, to_symbol_expr(walk.base).identifier());
-  auto check = [&](interferencet &why)
-  {
-    if(lazy || value_invariant(loop, walk.call, walk.base, walk.call, why))
-      field_interference(loop, fields, &walk.base, walk.call, skip, why);
-    return !why.found;
-  };
-  interferencet strict;
-  if(!check(strict))
-  {
-    interferencet assumed;
-    assumed.ignore_unknown_calls = true;
-    assumed.trust_summaries = true;
-    if(!check(assumed))
-    {
-      record.reason =
-        "the collection may differ between iterations: " + strict.reason;
-      if(assumed.reason != strict.reason)
-        record.reason += "; also " + assumed.reason;
-      dropped.push_back(record);
-      return;
-    }
-    record.evidence = perf_evidencet::ASSUMED;
-    for(const auto &name : assumed.assumed_callees)
-    {
-      record.notes.push_back(
-        "assumes that `" + name + "` does not reset `" + text + "`");
-    }
-  }
   for(const auto &name : skip)
   {
     const function_summaryt *summary = context.body_summary(name);
@@ -801,12 +710,6 @@ void perf_detectort::f7_report(
     "each iteration costs O(" + std::string{list ? "length of " : ""} + "`" +
     text + "`) and grows it by " + grows_by + ": O(n^2) for n iterations";
   set_cap(record, f7_cap(loop, walk, growth));
-  if(lazy)
-  {
-    record.notes.push_back(
-      "`" + context.to_string(walk.base) +
-      "` is assigned in the loop only while it is NULL");
-  }
   record.fix = list ? "keep a pointer to the tail, or an index (e.g. a hash "
                       "table) of the list, instead of walking it per call"
                     : "keep an index (e.g. a hash table) of the collection, "
@@ -821,6 +724,280 @@ void perf_detectort::f7_report(
   }
   f7_reported.emplace(key, findings.size());
   findings.push_back(record);
+}
+
+std::optional<std::string> perf_detectort::f7_judge(
+  const loop_contextt &loop,
+  const f7_sitet &walk,
+  const f7_sitet &growth,
+  const std::set<irep_idt> &growing,
+  const std::string &text,
+  perf_findingt &record) const
+{
+  const bool list = f7_list(walk.path).value_or(false);
+  // The pointers loaded on the way to the collection (other than the holder
+  // of a list's head, which an insertion writes) must not change in the
+  // loop, also not in the own code of the calls that walk and grow it
+  // (their callees' writes are field-based and include rare cleanup paths):
+  // otherwise each call may walk a different collection.
+  std::set<perf_fieldt> way = walk.path.loaded_fields();
+  if(list && walk.path.steps.size() >= 2)
+    way.erase(walk.path.steps[walk.path.steps.size() - 2].field);
+  for(const auto &t : loop.calls)
+  {
+    for(const auto &target : context.call_targets(t))
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr)
+        continue;
+      for(const auto &written : summary->own_written_fields)
+      {
+        for(const auto &field : way)
+        {
+          if(context.type_facts.overlaps(written, field))
+          {
+            return "`" + id2string(target) + "` writes `" + field.to_string() +
+                   "`" + perf_line_of(*t) + ", on the way to `" + text +
+                   "`: each call may walk a different collection";
+          }
+        }
+      }
+      // A callee that stores a new pointer (not NULL, as cleanup code does)
+      // in a member on the way: `am->state = to` for a new automaton state.
+      for(const auto &switched : summary->switched_fields)
+      {
+        for(const auto &field : way)
+        {
+          if(context.type_facts.overlaps(switched, field))
+          {
+            return "`" + id2string(target) +
+                   "` or a function it calls stores a new pointer in `" +
+                   field.to_string() + "`" + perf_line_of(*t) +
+                   ", on the way to `" + text +
+                   "`: each call may walk a different collection";
+          }
+        }
+      }
+    }
+  }
+
+  // The object must be the same in every iteration, and the members on the
+  // way must not be reset other than by the calls that grow it.
+  // The size itself: calls that reset or decrease it were checked above
+  // (path-based, f7_limited); field-based writes by calls would include the
+  // growth. Direct writes in the loop are checked here.
+  std::set<perf_fieldt> fields = walk.path.loaded_fields();
+  // A head at a run-time offset in a struct member is one of its pointer
+  // members: writes of its other members do not change the list.
+  if(list)
+  {
+    if(const auto heads = offset_head_members(context.ns, walk.path))
+    {
+      fields.erase(walk.path.steps[walk.path.steps.size() - 2].field);
+      fields.insert(heads->begin(), heads->end());
+    }
+  }
+  if(const auto size = walk.path.last_field())
+  {
+    for(const auto &t : loop.memory_writes)
+    {
+      // The loop's own increments of the size are its growth.
+      if(growth.own && t == growth.call)
+        continue;
+      const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
+      if(
+        f7_may_write_size(lhs, *size) &&
+        context.may_alias(t, address_of_exprt{lhs}, walk.base))
+      {
+        const std::string written_text = context.to_string(lhs);
+        return "the loop writes `" + written_text + "`" + perf_line_of(*t) +
+               (written_text == text ? std::string{}
+                                     : ", which may be `" + text + "`");
+      }
+    }
+  }
+  std::set<irep_idt> skip = growing;
+  skip.insert(walk.callee);
+  // A pointer that the loop assigns only while it is NULL (lazy creation)
+  // is the same object once it is set.
+  const bool lazy =
+    walk.base.id() == ID_symbol &&
+    lazily_assigned(loop, to_symbol_expr(walk.base).identifier());
+  auto check = [&](interferencet &why)
+  {
+    if(lazy || value_invariant(loop, walk.call, walk.base, walk.call, why))
+      field_interference(loop, fields, &walk.base, walk.call, skip, why);
+    return !why.found;
+  };
+  interferencet strict;
+  if(!check(strict))
+  {
+    interferencet assumed;
+    assumed.ignore_unknown_calls = true;
+    assumed.trust_summaries = true;
+    if(!check(assumed))
+    {
+      std::string reason =
+        "the collection may differ between iterations: " + strict.reason;
+      if(assumed.reason != strict.reason)
+        reason += "; also " + assumed.reason;
+      return reason;
+    }
+    record.evidence = perf_evidencet::ASSUMED;
+    for(const auto &name : assumed.assumed_callees)
+    {
+      record.notes.push_back(
+        "assumes that `" + name + "` does not reset `" + text + "`");
+    }
+  }
+  if(lazy)
+  {
+    record.notes.push_back(
+      "`" + context.to_string(walk.base) +
+      "` is assigned in the loop only while it is NULL");
+  }
+  return {};
+}
+
+std::set<perf_fieldt> perf_detectort::f7_way(const f7_sitet &walk) const
+{
+  const bool list = f7_list(walk.path).value_or(false);
+  std::set<perf_fieldt> way = walk.path.loaded_fields();
+  if(list && walk.path.steps.size() >= 2)
+    way.erase(walk.path.steps[walk.path.steps.size() - 2].field);
+  return way;
+}
+
+std::optional<std::pair<natural_loopst::loopt, std::string>>
+perf_detectort::f7_without_switches(
+  const loop_contextt &loop,
+  const f7_sitet &walk,
+  const f7_sitet &growth) const
+{
+  // The instructions that may switch the collection: assignments of the
+  // pointer it is reached through, direct writes of the members on the way,
+  // and calls whose own code writes or stores a new pointer in them.
+  const std::set<perf_fieldt> way = f7_way(walk);
+  std::set<unsigned> switches;
+  std::string lines;
+  auto add = [&](goto_programt::const_targett t)
+  {
+    if(switches.insert(t->location_number).second)
+      lines += (lines.empty() ? "" : ", ") +
+               id2string(t->source_location().get_line());
+  };
+  auto on_way = [&](const perf_fieldt &written)
+  {
+    for(const auto &field : way)
+    {
+      if(context.type_facts.overlaps(written, field))
+        return true;
+    }
+    return false;
+  };
+  for(const auto &t : *loop.loop)
+  {
+    if(t == walk.call || t == growth.call)
+      continue;
+    if(t->is_assign() || t->is_function_call())
+    {
+      const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
+      if(lhs.is_not_nil() && lhs == walk.base)
+        add(t);
+      else if(lhs.is_not_nil() && lhs.id() != ID_symbol)
+      {
+        if(const auto field = perf_member_field(lhs, context.ns))
+        {
+          if(on_way(*field))
+            add(t);
+        }
+      }
+    }
+    if(!t->is_function_call())
+      continue;
+    for(const auto &target : context.call_targets(t))
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr)
+        continue;
+      bool writes = false;
+      for(const auto &written : summary->own_written_fields)
+        writes |= on_way(written);
+      for(const auto &switched : summary->switched_fields)
+        writes |= on_way(switched);
+      if(writes)
+        add(t);
+    }
+  }
+  if(switches.empty())
+    return {};
+  // The instructions on a cycle through the header that avoids them.
+  const auto &body = context.goto_function.body;
+  std::set<unsigned> forward{loop.header->location_number};
+  std::vector<goto_programt::const_targett> work{loop.header};
+  while(!work.empty())
+  {
+    const auto t = work.back();
+    work.pop_back();
+    for(const auto &successor : body.get_successors(t))
+    {
+      if(
+        loop.contains(successor) && successor != loop.header &&
+        switches.count(successor->location_number) == 0 &&
+        forward.insert(successor->location_number).second)
+      {
+        work.push_back(successor);
+      }
+    }
+  }
+  // Backward: those from which the header is reached avoiding them.
+  std::map<unsigned, std::vector<goto_programt::const_targett>> predecessors;
+  for(const auto &t : *loop.loop)
+  {
+    for(const auto &successor : body.get_successors(t))
+      predecessors[successor->location_number].push_back(t);
+  }
+  std::set<unsigned> backward;
+  for(const auto &t : loop.latches)
+  {
+    if(
+      forward.count(t->location_number) != 0 &&
+      backward.insert(t->location_number).second)
+    {
+      work.push_back(t);
+    }
+  }
+  while(!work.empty())
+  {
+    const auto t = work.back();
+    work.pop_back();
+    if(t == loop.header)
+      continue;
+    for(const auto &predecessor : predecessors[t->location_number])
+    {
+      if(
+        loop.contains(predecessor) &&
+        forward.count(predecessor->location_number) != 0 &&
+        backward.insert(predecessor->location_number).second)
+      {
+        work.push_back(predecessor);
+      }
+    }
+  }
+  if(
+    backward.count(walk.call->location_number) == 0 ||
+    backward.count(growth.call->location_number) == 0 ||
+    backward.count(loop.header->location_number) == 0)
+  {
+    return {};
+  }
+  natural_loopst::loopt restricted;
+  for(const auto &t : *loop.loop)
+  {
+    if(backward.count(t->location_number) != 0)
+      restricted.insert_instruction(t);
+  }
+  return std::make_pair(std::move(restricted), lines);
 }
 
 void perf_detectort::detect_f7_nested(const loop_contextt &loop)
