@@ -589,6 +589,16 @@ void rw_range_sett::get_objects_rec(
     get_objects_array(mode, to_array_expr(expr), range_start, size);
   else if(expr.id()==ID_struct)
     get_objects_struct(mode, to_struct_expr(expr), range_start, size);
+  else if(expr.id() == ID_let)
+  {
+    // value_set_dereferencet binds the pointer of a dereference to a fresh
+    // symbol when it compares it with several objects: the values are read,
+    // whatever the mode of the body
+    const let_exprt &let_expr = to_let_expr(expr);
+    for(const auto &value : let_expr.values())
+      get_objects_rec(get_modet::READ, value);
+    get_objects_rec(mode, let_expr.where(), range_start, size);
+  }
   else if(expr.id()==ID_symbol)
   {
     const symbol_exprt &symbol=to_symbol_expr(expr);
@@ -686,11 +696,10 @@ void rw_range_set_value_sett::get_objects_dereference(
   const range_spect &range_start,
   const range_spect &size)
 {
-  rw_range_sett::get_objects_dereference(
-    mode,
-    deref,
-    range_start,
-    size);
+  // A dereference reads the pointer; the objects that the value sets say it
+  // may point to are read or written according to mode.
+  const exprt &pointer = deref.pointer();
+  get_objects_rec(get_modet::READ, pointer);
 
   exprt object=deref;
   dereference(function, target, object, ns, value_sets, message_handler);
@@ -720,8 +729,25 @@ void rw_range_set_value_sett::get_objects_dereference(
 
   // value_set_dereferencet::build_reference_to will turn *p into
   // DYNAMIC_OBJECT(p) ? *p : invalid_objectN
-  if(object.is_not_nil() && !has_subexpr(object, ID_dereference))
+  const bool resolved =
+    object.is_not_nil() && !has_subexpr(object, ID_dereference);
+  if(resolved)
     get_objects_rec(mode, object, range_start, new_size);
+
+  // Where the value sets do not determine the objects, the dereference
+  // yields an invalid object, which is a fresh symbol unless the pointer is a
+  // symbol with a failed symbol. A read through the same pointer then would
+  // not depend on this write. For such writes, fall back to what
+  // rw_range_sett::get_objects_dereference does: treat the pointer expression
+  // as written.
+  if(
+    mode != get_modet::READ &&
+    (!resolved ||
+     has_subexpr(
+       object, [](const exprt &e) { return e.get_bool(ID_C_invalid_object); })))
+  {
+    get_objects_rec(mode, pointer);
+  }
 }
 
 void guarded_range_domaint::output(
