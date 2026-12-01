@@ -21,6 +21,7 @@ Author: Michael Tautschnig
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
+#include <util/suffix.h>
 #include <util/symbol.h>
 
 #include <goto-programs/goto_model.h>
@@ -574,6 +575,8 @@ private:
   std::map<irep_idt, std::unique_ptr<natural_loopst>> loops_of;
   std::unique_ptr<loop_bound_analysist> bounds;
   double bound_seconds = 0;
+  /// Why loops have no known bound, with counts.
+  std::map<std::string, std::size_t> unknown_loop_reasons;
   std::size_t skipped_functions = 0;
 
   const function_lockst &locks_of(const irep_idt &id) const
@@ -653,8 +656,10 @@ private:
     targett header,
     std::string &bound_text,
     bound_exprt &bound);
-  /// \return true if a call of \p callee is on an error path: the callee
-  ///   reports an error, asserts or does not return
+  /// \return true if a call of \p callee is on an error path (the callee
+  ///   reports an error, asserts or does not return) or does one-time
+  ///   initialisation (pthread_once, g_once_init_enter, GObject's
+  ///   *_get_type)
   bool is_cold(const irep_idt &callee) const;
   /// What the call \p t of function \p id does itself (lock events of
   ///   \p region's lock are not counted).
@@ -1507,6 +1512,27 @@ void censust::find_thread_functions()
   }
 }
 
+/// \return true if \p loop (with header \p header) can iterate: some
+///   jump back to the header has a condition that does not simplify to
+///   false (the `do { ... } while(0)` of macros, `IF 0 != 0 THEN GOTO`, is
+///   no loop)
+bool iterates(
+  targett header,
+  const natural_loopst::loopt &loop,
+  const namespacet &ns)
+{
+  for(const auto &t : loop)
+  {
+    if(
+      t->is_backwards_goto() && t->get_target() == header &&
+      !simplify_expr(t->condition(), ns).is_false())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 const natural_loopst &censust::natural_loops(const irep_idt &id)
 {
   auto &entry = loops_of[id];
@@ -1525,12 +1551,18 @@ loop_classt censust::classify_loop(
   bound_exprt &bound)
 {
   bound = bound_exprt::infinity();
-  if(
-    !options.loop_bounds || bound_seconds > options.bound_total_budget ||
-    body_of(id)->body.instructions.size() > options.bound_max_instructions)
+  auto unknown = [&](const std::string &reason)
   {
+    bound_text = "unknown (" + reason + ")";
+    ++unknown_loop_reasons[reason];
     return loop_classt::UNKNOWN;
-  }
+  };
+  if(!options.loop_bounds)
+    return unknown("no bound analysis");
+  if(bound_seconds > options.bound_total_budget)
+    return unknown("time budget");
+  if(body_of(id)->body.instructions.size() > options.bound_max_instructions)
+    return unknown("function too large");
   if(bounds == nullptr)
   {
     loop_bound_optionst bound_options;
@@ -1540,19 +1572,30 @@ loop_classt censust::classify_loop(
   }
   const auto start = std::chrono::steady_clock::now();
   const loop_boundt *loop = nullptr;
+  std::string failure;
   try
   {
     loop = bounds->loop_bound(id, header);
+    if(loop == nullptr)
+    {
+      failure = bounds->analyse(id).error;
+      if(failure.empty())
+        failure = "loop not found";
+    }
+  }
+  catch(const std::exception &e)
+  {
+    failure = std::string{"exception: "} + e.what();
   }
   catch(...)
   {
-    loop = nullptr;
+    failure = "exception";
   }
   bound_seconds +=
     std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
       .count();
   if(loop == nullptr)
-    return loop_classt::UNKNOWN;
+    return unknown(failure.substr(0, 60));
   std::ostringstream out;
   if(loop->is_bounded())
   {
@@ -1604,13 +1647,21 @@ bool censust::is_cold(const irep_idt &callee) const
       "errmsg_internal errdetail errhint errcode ExceptionalCondition "
       "pg_re_throw Curl_failf Curl_infof Curl_trc_cf_infof ap_log_error_ "
       "ap_log_rerror_ ap_log_perror_ ap_log_cerror_ ap_log_cserror_ "
-      "Tcl_Panic Tcl_PanicVA panic BUG __warn_printk printk _printk"};
+      "Tcl_Panic Tcl_PanicVA panic BUG __warn_printk printk _printk "
+      // one-time initialisation: after the first call, a check of a flag
+      "pthread_once call_once __pthread_once g_once_impl g_once_init_enter "
+      "g_once_init_enter_impl g_once_init_enter_pointer g_once_init_leave "
+      "g_once_init_leave_pointer CRYPTO_THREAD_run_once"};
     std::string name;
     while(names >> name)
       result.insert(name);
     return result;
   }();
   if(cold.count(callee) != 0)
+    return true;
+  // (GObject's type functions register the type once)
+  const std::string &name = id2string(callee);
+  if(has_suffix(name, "_get_type"))
     return true;
   // (the C front end records _Noreturn and __attribute__((noreturn)) on
   // the return type)
@@ -1699,6 +1750,8 @@ const own_factst &censust::own_facts(const irep_idt &id)
     }
     for(const auto &loop : natural_loops(id).loop_map)
     {
+      if(!iterates(loop.first, loop.second, ns))
+        continue;
       std::string bound_text;
       bound_exprt bound = bound_exprt::infinity();
       const loop_classt c = classify_loop(id, loop.first, bound_text, bound);
@@ -1773,7 +1826,9 @@ factst censust::region_facts(const irep_idt &id, const regiont &region)
   const auto &events = locks_of(id).events;
   for(const auto &loop : natural_loops(id).loop_map)
   {
-    if(region.body.count(loop.first) == 0)
+    if(
+      region.body.count(loop.first) == 0 ||
+      !iterates(loop.first, loop.second, ns))
       continue;
     // a loop that waits on a condition variable with the region's lock
     // releases the lock while it waits
@@ -1952,8 +2007,12 @@ void censust::shape(recordt &record)
   }
   for(const auto &loop : natural_loops(id).loop_map)
   {
-    if(!loop.second.contains(region.acquire) || region.releases.empty())
+    if(
+      !loop.second.contains(region.acquire) || region.releases.empty() ||
+      !iterates(loop.first, loop.second, ns))
+    {
       continue;
+    }
     bool all = true;
     for(const auto &r : region.releases)
       all &= loop.second.contains(r);
@@ -2046,6 +2105,9 @@ void censust::score(recordt &record) const
   double factor = scope_factor(record.scope);
   if(is_shared_acquire(region.event.operation))
     factor *= 0.3;
+  // (main runs once; its regions are initialisation)
+  if(record.function == "main")
+    factor *= 0.2;
   const double size =
     static_cast<double>(region.body.size() + facts.callee_instructions);
   record.score = factor * work * (1 + std::log2(1 + size) / 16);
@@ -2343,6 +2405,10 @@ json_objectt censust::statistics(double seconds) const
   }
   result["wrapperFunctions"] = std::move(wrappers);
   result["boundSeconds"] = json_numbert{std::to_string(bound_seconds)};
+  json_objectt reasons;
+  for(const auto &r : unknown_loop_reasons)
+    reasons[r.first] = json_numbert{std::to_string(r.second)};
+  result["unknownLoopReasons"] = std::move(reasons);
   result["seconds"] = json_numbert{std::to_string(seconds)};
   return result;
 }

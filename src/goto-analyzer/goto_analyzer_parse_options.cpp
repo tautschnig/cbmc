@@ -527,7 +527,12 @@ int goto_analyzer_parse_optionst::doit()
   // library functions must stay calls (the CPROVER library is not linked),
   // and call sites must keep their left-hand sides (returns not removed).
   if(options.get_bool_option("perf-findings"))
+  {
+    // the loop bound analysis maps loops by their location numbers, which
+    // are only unique within the objects that were linked
+    goto_model.goto_functions.update();
     return perf_findings(goto_model, options, ui_message_handler);
+  }
 
   // Preserve backwards compatibility in processing
   options.set_option("partial-inline", true);

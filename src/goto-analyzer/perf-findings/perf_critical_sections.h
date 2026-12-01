@@ -88,7 +88,7 @@ struct perf_critical_section_optionst
   std::size_t max_callees = 2000;
   /// Work found deeper in the calls than this does not make a region a
   /// finding (it still adds to the score, with a decay per call level).
-  std::size_t max_finding_depth = 3;
+  std::size_t max_finding_depth = 2;
 };
 
 /// Run the census on \p goto_model (as read, before the library is

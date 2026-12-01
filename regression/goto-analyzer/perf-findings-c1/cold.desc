@@ -4,10 +4,13 @@ cold.c
 ^EXIT=0$
 ^SIGNAL=0$
 "function": "lookup",
-"coldCalls": 1,
+"coldCalls": 3,
+"loops": \{\},
 "findings": 0,
 --
 "io": \{
 --
-The call of a noreturn function that writes an error message is an error
-path: it is not followed, so the region has no expensive work.
+The calls of a noreturn function that writes an error message are error
+paths and pthread_once is one-time initialisation: they are not followed;
+the do-while(0) of the CHECK macro is no loop. The region has no expensive
+work.
