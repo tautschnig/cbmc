@@ -236,10 +236,11 @@ perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
         result.push_back(site);
       };
       // Through a function pointer only the steps of one candidate (walk
-      // and growth in the same call) are used.
+      // and growth in the same call) make a finding; the growths of all
+      // candidates count as growth, not as resets.
       for(const auto &step : summary->steps)
         add(step.first, step.second);
-      if(through_pointer)
+      if(through_pointer && !growth)
         continue;
       if(growth)
       {
@@ -409,9 +410,31 @@ void perf_detectort::f7_report(
 
   // The object must be the same in every iteration, and the members on the
   // way must not be reset other than by the calls that grow it.
-  std::set<perf_fieldt> fields = walk.path.loaded_fields();
-  if(const auto field = walk.path.last_field())
-    fields.insert(*field);
+  // The size itself: calls that reset or decrease it were checked above
+  // (path-based, f7_limited); field-based writes by calls would include the
+  // growth. Direct writes in the loop are checked here.
+  const std::set<perf_fieldt> fields = walk.path.loaded_fields();
+  if(const auto size = walk.path.last_field())
+  {
+    for(const auto &t : loop.memory_writes)
+    {
+      const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
+      const auto written = context.typed_member(lhs);
+      if(
+        (!written.has_value() ||
+         context.type_facts.overlaps(*written, *size)) &&
+        context.may_alias(t, address_of_exprt{lhs}, walk.base))
+      {
+        const std::string written_text = context.to_string(lhs);
+        record.reason =
+          "the loop writes `" + written_text + "`" + perf_line_of(*t) +
+          (written_text == text ? std::string{}
+                                : ", which may be `" + text + "`");
+        dropped.push_back(record);
+        return;
+      }
+    }
+  }
   std::set<irep_idt> skip = growing;
   skip.insert(walk.callee);
   // A pointer that the loop assigns only while it is NULL (lazy creation)
@@ -430,6 +453,7 @@ void perf_detectort::f7_report(
   {
     interferencet assumed;
     assumed.ignore_unknown_calls = true;
+    assumed.trust_summaries = true;
     if(!check(assumed))
     {
       record.reason =

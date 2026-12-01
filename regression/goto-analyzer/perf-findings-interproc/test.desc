@@ -18,7 +18,7 @@ main.c
 ^  cost: each iteration costs O\(`l->nr`\) and grows it by 1ul: O\(n\^2\) for n iterations$
 ^  note: assumes that `list_insert` does not reset `l->nr` \(it calls functions with unknown effects\)$
 ^main.c:167: dropped F7 candidate in list_rebuild: list_insert\(.*\)$
-^  reason: the collection may differ between iterations: `l->nr` \(line 166\) writes `list.nr`$
+^  reason: the loop writes `l->nr` \(line 166\)$
 ^main.c:202: F2 \[proven\] in client: count_headers\(h, .*\)$
 ^  cost: per iteration: O\(size of the list at `h->headers.head`\); .*
 ^main.c:210: dropped F2 candidate in client_pop: count_headers\(.*\)$

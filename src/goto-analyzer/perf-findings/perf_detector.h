@@ -65,6 +65,11 @@ struct interferencet
   /// If true, calls with unknown effects are not counted, but recorded in
   /// assumed_callees.
   bool ignore_unknown_calls = false;
+  /// If true (with ignore_unknown_calls), calls with unknown effects that
+  /// are passed the object are judged by the writes their summaries know
+  /// of (they have bodies, whose callees' effects are partly unknown); the
+  /// rest is an assumption, recorded in assumed_callees.
+  bool trust_summaries = false;
   bool found = false;
   std::string reason;
   /// True if all interfering writes are direct assignments through the

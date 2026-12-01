@@ -479,6 +479,32 @@ void perf_detectort::field_interference(
     if(effects.unknown || (effects.untyped_writes_anywhere && address_taken))
     {
       const bool passed = pointer != nullptr && passes_object(t, *pointer);
+      bool summarised = result.trust_summaries;
+      const std::vector<irep_idt> targets = context.call_targets(t);
+      for(const auto &target : targets)
+        summarised &= context.body_summary(target) != nullptr;
+      if(
+        result.ignore_unknown_calls && (!passed || summarised) &&
+        !targets.empty())
+      {
+        std::optional<perf_fieldt> written;
+        for(const auto &w : effects.written_fields)
+        {
+          if(!written.has_value())
+            written = overlapping(w);
+        }
+        if(passed && written.has_value())
+        {
+          result.add(
+            callee_text + perf_line_of(*t) + " writes `" +
+              written->to_string() + "`",
+            false);
+          return;
+        }
+        result.assumed_callees.insert(
+          callee.empty() ? "<function pointer>" : id2string(callee));
+        continue;
+      }
       if(result.ignore_unknown_calls && !passed)
       {
         result.assumed_callees.insert(
