@@ -61,6 +61,10 @@ struct perf_call_sitet
   /// True if the call is on a one-time path of the function: guarded by a
   /// flag that the function sets (perf_body_factst::once).
   bool once = false;
+  /// True if the call only runs when the function compares a size with a
+  /// capacity (it resizes a growable array or a hash table): its cost is
+  /// amortised over the additions.
+  bool amortised = false;
 };
 
 /// Where a returned pointer comes from.

@@ -1394,18 +1394,47 @@ static bool reachable_without(
   return false;
 }
 
+/// \return the integer locations that \p expr multiplies by a constant of
+///   at least 2 (a load factor: `count > 2 * size`)
+static std::set<perf_patht>
+multiplied_locations(const function_contextt &context, const exprt &expr)
+{
+  std::set<perf_patht> result;
+  const exprt &e = skip_typecast(expr);
+  if((e.id() == ID_mult || e.id() == ID_shl) && e.operands().size() == 2)
+  {
+    for(std::size_t i = 0; i < 2; ++i)
+    {
+      const auto factor =
+        numeric_cast<mp_integer>(skip_typecast(e.operands()[i]));
+      if(
+        factor.has_value() &&
+        ((e.id() == ID_mult && *factor >= 2) || (e.id() == ID_shl && i == 1)))
+      {
+        const auto read = read_locations(context, e.operands()[1 - i]);
+        result.insert(read.begin(), read.end());
+      }
+    }
+  }
+  for(const auto &op : e.operands())
+  {
+    const auto inner = multiplied_locations(context, op);
+    result.insert(inner.begin(), inner.end());
+  }
+  return result;
+}
+
 /// \return true if \p t only runs when a branch compares one of \p paths
-///   (a size) with a location that the function grows geometrically (a
-///   capacity): the copy of a growable array, amortised constant per added
-///   element
+///   (a size; any integer location if \p paths is empty) with a capacity:
+///   a location that the function grows geometrically, or a multiple of a
+///   location (a load factor). Such code resizes a growable array or a hash
+///   table, amortised constant per added element.
 static bool capacity_guarded(
   const function_contextt &context,
   const perf_body_factst &facts,
   goto_programt::const_targett t,
   const std::set<perf_patht> &paths)
 {
-  if(facts.scaled_fields.empty() || paths.empty())
-    return false;
   const goto_programt &body = context.goto_function.body;
   forall_goto_program_instructions(g, body)
   {
@@ -1418,12 +1447,15 @@ static bool capacity_guarded(
     }
     bool size = false;
     bool capacity = false;
+    const auto multiplied = multiplied_locations(context, g->condition());
     for(const auto &path : read_locations(context, g->condition()))
     {
-      if(paths.count(path) != 0)
-        size = true;
-      else if(facts.scaled_fields.count(path) != 0)
+      const bool is_capacity =
+        facts.scaled_fields.count(path) != 0 || multiplied.count(path) != 0;
+      if(is_capacity)
         capacity = true;
+      else if(paths.empty() || paths.count(path) != 0)
+        size = true;
     }
     if(!size || !capacity)
       continue;
@@ -1453,6 +1485,22 @@ bound_terms(const function_contextt &context, const exprt &bound)
       terms.parameters.insert(parameter->second);
       return terms;
     }
+  }
+  // `end - start` with both read from the same location (a cursor and a
+  // copy of it taken earlier) is the length of a window, which does not grow
+  // with the location.
+  const exprt expanded = skip_typecast(expand(context, bound, 0));
+  if(expanded.id() == ID_minus && expanded.operands().size() == 2)
+  {
+    perf_value_termst minuend =
+      depends(context, to_minus_expr(expanded).op0(), true);
+    const perf_value_termst subtrahend =
+      depends(context, to_minus_expr(expanded).op1());
+    for(const auto &path : subtrahend.paths)
+      minuend.paths.erase(path);
+    for(const auto parameter : subtrahend.parameters)
+      minuend.parameters.erase(parameter);
+    return minuend;
   }
   return depends(context, bound, true);
 }
@@ -2028,8 +2076,9 @@ perf_body_factst perf_body_facts(const function_contextt &context)
     find_accumulating_call(context, facts.calls.size() - 1, facts);
   }
   // After all growth facts are known (capacity_guarded).
-  for(const auto &call : facts.calls)
+  for(auto &call : facts.calls)
   {
+    call.amortised = capacity_guarded(context, facts, call.instruction, {});
     if(!call.once)
       library_call_cost(context, call, facts);
   }

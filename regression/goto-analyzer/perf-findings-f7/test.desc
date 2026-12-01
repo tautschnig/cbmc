@@ -28,7 +28,7 @@ main.c
 ^main.c:460: F7 \[proven\] in process_document: expand_node\(c, .*\)$
 ^  cost: each iteration costs O\(`c->nr`\) and grows it by 1: O\(n\^2\) for n iterations$
 --
-^main.c:[0-9]+: (dropped )?F7 .*in (count_pairs|vec_fill|vec_push|tree_fill|tree_add)
+^main.c:[0-9]+: (dropped )?F7 .*in (count_pairs|vec_fill|vec_push|tree_fill|tree_add|ltable_fill|ltable_add)
 ^main.c:[0-9]+: F[0-9] .*in (table_load|small_fill)
 --
 F7 (accumulation quadratics): each iteration walks a collection, at a cost
@@ -47,4 +47,5 @@ collection that changes with every call (builder_run), and growth by a
 variable amount, as in a byte buffer (buffer_fill). A pointer that the loop
 assigns only while it is NULL is the same object once set (collect). A
 nested run that saves and restores the size does not reset it
-(process_document).
+(process_document). A rebuild that only runs when the load factor is
+exceeded is amortised (ltable_fill).

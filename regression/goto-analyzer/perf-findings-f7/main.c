@@ -459,3 +459,35 @@ void process_document(struct include_ctxt *c, void **nodes, int n)
   for(int i = 0; i < n; i++)
     expand_node(c, nodes[i], nodes, n / 2);
 }
+
+// A table that is rebuilt when the load factor exceeds 2: the rebuild walks
+// all items, but only as often as the table doubles.
+struct ltable
+{
+  int *items;
+  unsigned long n, size;
+};
+
+void ltable_rebuild(struct ltable *t)
+{
+  int *items = malloc(4 * t->n * sizeof(int));
+  for(unsigned long i = 0; i < t->n; i++)
+    items[i] = t->items[i];
+  free(t->items);
+  t->items = items;
+  t->size = 4 * t->n;
+}
+
+void ltable_add(struct ltable *t, int x)
+{
+  if(t->n > 2 * t->size)
+    ltable_rebuild(t);
+  t->items[t->n++] = x;
+}
+
+// Negative: the rebuild is amortised.
+void ltable_fill(struct ltable *t, const int *x, int n)
+{
+  for(int i = 0; i < n; i++)
+    ltable_add(t, x[i]);
+}

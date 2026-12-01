@@ -414,7 +414,10 @@ void summarisert::cost(
     }
     perf_costt substituted;
     substituted.cost_class = callee->cost.cost_class;
-    const std::set<perf_patht> paths = callee->cost.paths;
+    // A resize (of a growable array or a hash table) is amortised over the
+    // additions: its cost is not a cost per call.
+    const std::set<perf_patht> paths =
+      call.amortised ? std::set<perf_patht>{} : callee->cost.paths;
     const std::map<perf_patht, perf_buckett> buckets = callee->buckets;
     for(const auto &path : paths)
     {
