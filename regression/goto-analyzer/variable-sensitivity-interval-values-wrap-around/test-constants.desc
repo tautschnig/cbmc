@@ -1,0 +1,12 @@
+CORE
+main.c
+--no-standard-checks --variable-sensitivity --verify
+^\[main\.assertion\.1\] line 10 assertion y <= 5: UNKNOWN$
+^\[main\.assertion\.3\] line 21 assertion u <= 5: UNKNOWN$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+With the default constants domain, conditions still yield intervals (for x and
+i here), and arithmetic on these crashed as with --vsd-values intervals.

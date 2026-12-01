@@ -145,3 +145,77 @@ SCENARIO(
     }
   }
 }
+
+TEST_CASE(
+  "interval::minus wraps around",
+  "[core][analyses][interval][subtract]")
+{
+  const unsignedbv_typet u8{8};
+  const signedbv_typet s8{8};
+  const auto u = [&u8](int x) { return from_integer(x, u8); };
+  const auto s = [&s8](int x) { return from_integer(x, s8); };
+  const auto value = [](const exprt &bound)
+  { return numeric_cast_v<mp_integer>(to_constant_expr(bound)); };
+
+  SECTION("Only the lower bound wraps around: [3, 10] - [5, 5] is top")
+  {
+    const auto result = constant_interval_exprt::minus(
+      constant_interval_exprt{u(3), u(10)},
+      constant_interval_exprt::singleton(u(5)));
+    REQUIRE(result.is_top());
+  }
+
+  SECTION("The lower bound of an unsigned type is zero: [MIN, 10] - [5, 5]")
+  {
+    const auto result = constant_interval_exprt::minus(
+      constant_interval_exprt{min_value_exprt{u8}, u(10)},
+      constant_interval_exprt::singleton(u(5)));
+    REQUIRE(result.is_top());
+  }
+
+  SECTION("Both bounds wrap around: [3, 10] - [20, 20] = [239, 246]")
+  {
+    const auto result = constant_interval_exprt::minus(
+      constant_interval_exprt{u(3), u(10)},
+      constant_interval_exprt::singleton(u(20)));
+    REQUIRE(value(result.get_lower()) == 239);
+    REQUIRE(value(result.get_upper()) == 246);
+  }
+
+  SECTION("No bound wraps around: [6, MAX] - [1, 2] = [4, 254]")
+  {
+    const auto result = constant_interval_exprt::minus(
+      constant_interval_exprt{u(6), max_value_exprt{u8}},
+      constant_interval_exprt{u(1), u(2)});
+    REQUIRE(value(result.get_lower()) == 4);
+    REQUIRE(value(result.get_upper()) == 254);
+  }
+
+  SECTION("Signed without lower bound: [MIN, 10] - [5, 5] = [MIN, 5]")
+  {
+    const auto result = constant_interval_exprt::minus(
+      constant_interval_exprt{min_value_exprt{s8}, s(10)},
+      constant_interval_exprt::singleton(s(5)));
+    REQUIRE(result.has_no_lower_bound());
+    REQUIRE(value(result.get_upper()) == 5);
+  }
+
+  SECTION("Unary minus of unsigned [3, 5] is [251, 253]")
+  {
+    const auto result = constant_interval_exprt{u(3), u(5)}.unary_minus();
+    REQUIRE(value(result.get_lower()) == 251);
+    REQUIRE(value(result.get_upper()) == 253);
+  }
+
+  SECTION("Unary minus of unsigned [0, 5] is top")
+  {
+    const auto result = constant_interval_exprt{u(0), u(5)}.unary_minus();
+    REQUIRE(result.is_top());
+  }
+
+  SECTION("Unary minus of signed [-128, -127] is top")
+  {
+    const auto result = constant_interval_exprt{s(-128), s(-127)}.unary_minus();
+    REQUIRE(result.is_top());
+  }
+}

@@ -1,0 +1,15 @@
+CORE
+main.c
+--no-standard-checks --variable-sensitivity --vsd-values intervals --verify
+^\[main\.assertion\.1\] line 10 assertion y <= 5: UNKNOWN$
+^\[main\.assertion\.2\] line 13 assertion z >= 0xFFFFFFE0u: SUCCESS$
+^\[main\.assertion\.3\] line 21 assertion u <= 5: UNKNOWN$
+^\[main\.assertion\.4\] line 25 assertion c >= 43 && c <= 50: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+Interval arithmetic computed each bound in the bit-vector type, so a bound that
+wrapped around could make the lower bound greater than the upper bound, which
+failed the is_well_formed() precondition of constant_interval_exprt.
