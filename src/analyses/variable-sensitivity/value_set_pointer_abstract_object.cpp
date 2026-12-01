@@ -252,6 +252,15 @@ void value_set_pointer_abstract_objectt::set_values(
   values = other_values;
 }
 
+void value_set_pointer_abstract_objectt::set_top_internal()
+{
+  // The values are used, e.g., in comparisons without checking is_top(): a
+  // top pointer may point to anything.
+  values.clear();
+  values.insert(
+    std::make_shared<constant_pointer_abstract_objectt>(type(), true, false));
+}
+
 void value_set_pointer_abstract_objectt::output(
   std::ostream &out,
   const ai_baset &ai,
