@@ -144,6 +144,10 @@ struct perf_body_factst
   std::map<perf_patht, perf_buckett> buckets;
   /// function_summaryt::returns_load, from the function's own code.
   std::optional<perf_patht> returns_load;
+  /// Integer fields that the function saves and restores (`old = P; ...;
+  /// P = old;`): it leaves them as they were, also if its callees reset
+  /// them.
+  std::set<perf_patht> restored_fields;
 };
 
 /// \param context: a function

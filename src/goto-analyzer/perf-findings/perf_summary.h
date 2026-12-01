@@ -169,6 +169,9 @@ struct function_summaryt
   /// The paths of cost.paths and steps that are one bucket of an array of
   /// collections.
   std::map<perf_patht, perf_buckett> buckets;
+  /// The members that the function's own code writes (not its callees'),
+  /// field-based as effects.written_fields.
+  std::set<perf_fieldt> own_written_fields;
   /// If set, the function returns the pointer stored at this location
   /// (rooted at a parameter), e.g. `p0->next` for an accessor
   /// `next(n) { return n->next; }`, or NULL.

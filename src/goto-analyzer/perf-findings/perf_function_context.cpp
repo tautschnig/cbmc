@@ -23,6 +23,8 @@ Author: Michael Tautschnig
 #include "perf_library.h"
 #include "perf_util.h"
 
+#include <algorithm>
+
 function_contextt::function_contextt(
   const irep_idt &function_id,
   const goto_functiont &goto_function,
@@ -106,6 +108,13 @@ perf_effectst function_contextt::call_effects(const irep_idt &callee) const
 std::vector<irep_idt>
 function_contextt::call_targets(goto_programt::const_targett call) const
 {
+  return call_targets(call, perf_function_pointerst::max_candidates);
+}
+
+std::vector<irep_idt> function_contextt::call_targets(
+  goto_programt::const_targett call,
+  std::size_t limit) const
+{
   const irep_idt callee = perf_callee_name(call->call_function());
   if(
     !callee.empty() &&
@@ -114,11 +123,49 @@ function_contextt::call_targets(goto_programt::const_targett call) const
   {
     return {callee};
   }
+  // A local function pointer that the function only assigns addresses of
+  // functions: `add = unique ? add_unique : add_any; add(set, x);`.
+  const exprt &f = skip_typecast(call->call_function());
+  if(
+    f.id() == ID_dereference &&
+    skip_typecast(to_dereference_expr(f).pointer()).id() == ID_symbol)
+  {
+    const irep_idt &pointer =
+      to_symbol_expr(skip_typecast(to_dereference_expr(f).pointer()))
+        .identifier();
+    const auto assignments = definitions.find(pointer);
+    if(
+      !is_global(pointer) && !is_dirty(pointer) &&
+      parameter_index.count(pointer) == 0 && assignments != definitions.end())
+    {
+      std::vector<irep_idt> result;
+      bool all = true;
+      for(const auto &t : assignments->second)
+      {
+        const exprt &value =
+          t->is_assign() ? skip_typecast(t->assign_rhs()) : exprt{};
+        if(
+          value.id() == ID_address_of &&
+          to_address_of_expr(value).object().id() == ID_symbol &&
+          to_address_of_expr(value).object().type().id() == ID_code)
+        {
+          const irep_idt &target =
+            to_symbol_expr(to_address_of_expr(value).object()).identifier();
+          if(std::find(result.begin(), result.end(), target) == result.end())
+            result.push_back(target);
+        }
+        else
+          all = false;
+      }
+      if(all && !result.empty())
+        return result;
+    }
+  }
   if(function_pointers != nullptr)
   {
     if(
       const auto targets =
-        function_pointers->candidates(call->call_function(), ns))
+        function_pointers->candidates(call->call_function(), ns, limit))
     {
       return *targets;
     }

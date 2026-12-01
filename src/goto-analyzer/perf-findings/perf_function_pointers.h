@@ -40,11 +40,14 @@ public:
 
   /// \param function: the function operand of a call
   /// \param ns: the namespace
+  /// \param limit: the largest number of candidates returned
   /// \return the functions the call may call if it is a call through a
-  ///   function pointer with between 1 and max_candidates candidates, else
-  ///   an empty optional
-  std::optional<std::vector<irep_idt>>
-  candidates(const exprt &function, const namespacet &ns) const;
+  ///   function pointer with between 1 and \p limit candidates, else an
+  ///   empty optional
+  std::optional<std::vector<irep_idt>> candidates(
+    const exprt &function,
+    const namespacet &ns,
+    std::size_t limit = max_candidates) const;
 
 private:
   std::map<std::string, std::vector<irep_idt>> by_signature;

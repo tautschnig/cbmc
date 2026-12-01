@@ -1148,6 +1148,39 @@ perf_bucket_of(const function_contextt &context, const exprt &expr)
   return result;
 }
 
+/// A function that saves an integer field and restores it (`old = P; P = 0;
+/// ...; P = old;`, as around a nested run of the same algorithm) leaves it
+/// as it was: remove it from the fields that \p facts says are reset or
+/// decreased.
+static void
+find_restored_fields(const function_contextt &context, perf_body_factst &facts)
+{
+  forall_goto_program_instructions(t, context.goto_function.body)
+  {
+    if(!t->is_assign())
+      continue;
+    const exprt &lhs = t->assign_lhs();
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(
+      (lhs.type().id() != ID_signedbv && lhs.type().id() != ID_unsignedbv) ||
+      rhs.id() != ID_symbol)
+    {
+      continue;
+    }
+    const auto path = context.lvalue_path(lhs);
+    const auto saved =
+      context.single_definition(to_symbol_expr(rhs).identifier());
+    if(
+      path.has_value() && saved.has_value() &&
+      reads_path(context, (*saved)->assign_rhs(), *path))
+    {
+      facts.restored_fields.insert(*path);
+      facts.reset_fields.erase(*path);
+      facts.shrunk_fields.erase(*path);
+    }
+  }
+}
+
 /// Record in \p facts the lists into whose head holder the function stores
 /// a node whose link it also writes (`n->next = h->first; h->first = n;`,
 /// or the first node of an empty list): the node is a parameter, or fresh
@@ -2005,5 +2038,6 @@ perf_body_factst perf_body_facts(const function_contextt &context)
   find_appends_after_last(context, facts);
   find_list_insertions(context, facts);
   find_returns_load(context, facts);
+  find_restored_fields(context, facts);
   return facts;
 }

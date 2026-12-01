@@ -126,6 +126,13 @@ public:
   std::vector<irep_idt> call_targets(goto_programt::const_targett call) const;
 
   /// \param call: a call instruction of the function
+  /// \param limit: the largest number of candidates of a call through a
+  ///   function pointer
+  /// \return as call_targets, with up to \p limit candidates
+  std::vector<irep_idt>
+  call_targets(goto_programt::const_targett call, std::size_t limit) const;
+
+  /// \param call: a call instruction of the function
   /// \return the effects of \p call: those of its callee, or the join of
   ///   the effects of the candidates of a call through a function pointer
   perf_effectst call_effects(goto_programt::const_targett call) const;

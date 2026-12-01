@@ -487,10 +487,17 @@ void summarisert::cost(
     }
   }
   if(
-    !summary.cost.paths.empty() &&
+    (!summary.cost.paths.empty() || !summary.cost.parameters.empty()) &&
     summary.cost.cost_class == perf_costt::classt::CONSTANT)
   {
     summary.cost.cost_class = perf_costt::classt::LINEAR;
+  }
+  // Fields that the function saves and restores are as they were after the
+  // call, whatever its callees do to them in between.
+  for(const auto &path : facts.restored_fields)
+  {
+    summary.reset_fields.erase(path);
+    summary.shrunk_fields.erase(path);
   }
 }
 
@@ -615,6 +622,7 @@ void summarisert::returns(
   summary.returns_fresh = fresh;
   summary.returns_last = facts.returns_last;
   summary.returns_load = facts.returns_load;
+  summary.own_written_fields = facts.own_effects.written_fields;
   summary.accumulator = wrapped_accumulator(facts);
 }
 

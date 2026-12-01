@@ -25,6 +25,8 @@ main.c
 ^  note: `seq` is assigned in the loop only while it is NULL$
 ^main.c:421: dropped F7 candidate in buffer_fill: buffer_append_line\(b, .*\)$
 ^  reason: `b->len` grows by a variable amount \(n\), not by a constant number of items$
+^main.c:460: F7 \[proven\] in process_document: expand_node\(c, .*\)$
+^  cost: each iteration costs O\(`c->nr`\) and grows it by 1: O\(n\^2\) for n iterations$
 --
 ^main.c:[0-9]+: (dropped )?F7 .*in (count_pairs|vec_fill|vec_push|tree_fill|tree_add)
 ^main.c:[0-9]+: F[0-9] .*in (table_load|small_fill)
@@ -43,4 +45,6 @@ whose bucket array is resized (table_load), a set capped at 64 items
 (small_fill), a tree descent, which follows two links (tree_fill), a
 collection that changes with every call (builder_run), and growth by a
 variable amount, as in a byte buffer (buffer_fill). A pointer that the loop
-assigns only while it is NULL is the same object once set (collect).
+assigns only while it is NULL is the same object once set (collect). A
+nested run that saves and restores the size does not reset it
+(process_document).

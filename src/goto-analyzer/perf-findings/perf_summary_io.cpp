@@ -261,6 +261,7 @@ to_json(const function_summaryt &summary, field_tablet &table)
   result["buckets"] = std::move(buckets);
   if(summary.returns_load.has_value())
     result["returnsLoad"] = json_path(*summary.returns_load, table);
+  result["ownWritesFields"] = json_fields(summary.own_written_fields, table);
   return result;
 }
 
@@ -504,6 +505,8 @@ static std::optional<function_summaryt> from_json(const jsont &json)
       result.buckets[path_of(member(bucket, "path"))] = perf_buckett{
         path_of(member(bucket, "array")), boolean_of(member(bucket, "fixed"))};
     }
+    for(const auto &f : optional_array_of(member(json, "ownWritesFields")))
+      result.own_written_fields.insert(field_of(f));
     const jsont &load = member(json, "returnsLoad");
     if(!load.is_null())
       result.returns_load = path_of(load);

@@ -73,7 +73,8 @@ void perf_function_pointerst::collect(const goto_modelt &goto_model)
 
 std::optional<std::vector<irep_idt>> perf_function_pointerst::candidates(
   const exprt &function,
-  const namespacet &ns) const
+  const namespacet &ns,
+  std::size_t limit) const
 {
   const exprt &f = skip_typecast(function);
   if(f.id() != ID_dereference)
@@ -89,7 +90,7 @@ std::optional<std::vector<irep_idt>> perf_function_pointerst::candidates(
     type2name(to_pointer_type(pointer.type()).base_type(), ns));
   if(
     entry == by_signature.end() || entry->second.empty() ||
-    entry->second.size() > max_candidates)
+    entry->second.size() > limit)
   {
     return {};
   }

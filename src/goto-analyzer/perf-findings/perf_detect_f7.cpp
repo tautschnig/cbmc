@@ -55,6 +55,10 @@ static bool is_list(const perf_patht &path)
          path.steps.back().field.tag.empty();
 }
 
+/// The largest number of candidates of a call through a function pointer
+/// whose steps F7 considers.
+static const std::size_t f7_max_candidates = 64;
+
 /// \return true if \p increment, as source text, is a positive integer
 ///   constant (possibly with a suffix such as `1u` or `1ul`)
 static bool constant_increment(const std::string &increment)
@@ -200,7 +204,10 @@ perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
       (!continues_iterating(loop, t) || once.count(t->location_number) != 0))
       continue;
     const irep_idt name = perf_callee_name(t->call_function());
-    const std::vector<irep_idt> targets = context.call_targets(t);
+    // Calls through function pointers with many candidates are resolved
+    // for F7, which uses only the steps of single candidates.
+    const std::vector<irep_idt> targets =
+      context.call_targets(t, f7_max_candidates);
     const bool through_pointer = targets.size() != 1 ||
                                  targets.front() != name ||
                                  t->call_function().id() != ID_symbol;
@@ -283,6 +290,9 @@ void perf_detectort::detect_f7(const loop_contextt &loop)
     {
       if(g.base != walk.base || g.path.steps != walk.path.steps)
         continue;
+      // Every call that grows the collection is not a reset of it.
+      growing.insert(g.callee);
+      growing.insert(perf_callee_name(g.call->call_function()));
       // A growth through a function pointer counts only together with the
       // walk of the same candidate.
       if(
@@ -291,7 +301,6 @@ void perf_detectort::detect_f7(const loop_contextt &loop)
       {
         continue;
       }
-      growing.insert(g.callee);
       // Prefer growth by a constant, then by the walking call itself.
       const bool constant = constant_increment(g.increment);
       if(
@@ -367,8 +376,9 @@ void perf_detectort::f7_report(
 
   // The pointers loaded on the way to the collection (other than the holder
   // of a list's head, which an insertion writes) must not change in the
-  // loop, also not in the calls that walk and grow it: otherwise each call
-  // may walk a different collection.
+  // loop, also not in the own code of the calls that walk and grow it
+  // (their callees' writes are field-based and include rare cleanup paths):
+  // otherwise each call may walk a different collection.
   std::set<perf_fieldt> way = walk.path.loaded_fields();
   if(list && walk.path.steps.size() >= 2)
     way.erase(walk.path.steps[walk.path.steps.size() - 2].field);
@@ -379,7 +389,7 @@ void perf_detectort::f7_report(
       const function_summaryt *summary = context.body_summary(target);
       if(summary == nullptr)
         continue;
-      for(const auto &written : summary->effects.written_fields)
+      for(const auto &written : summary->own_written_fields)
       {
         for(const auto &field : way)
         {
@@ -424,6 +434,8 @@ void perf_detectort::f7_report(
     {
       record.reason =
         "the collection may differ between iterations: " + strict.reason;
+      if(assumed.reason != strict.reason)
+        record.reason += "; also " + assumed.reason;
       dropped.push_back(record);
       return;
     }

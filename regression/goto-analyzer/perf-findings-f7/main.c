@@ -420,3 +420,42 @@ void buffer_fill(struct buffer *b, const char **s, unsigned long *n, int c)
   for(int i = 0; i < c; i++)
     buffer_append_line(b, s[i], n[i]);
 }
+
+// Includes are recorded in a table that is searched before each addition;
+// a nested document is processed with a fresh table that is restored
+// afterwards.
+struct include_ctxt
+{
+  void *tab[100000];
+  int nr;
+};
+
+void process_document(struct include_ctxt *c, void **nodes, int n);
+
+void process_nested(struct include_ctxt *c, void **nodes, int n)
+{
+  int saved = c->nr;
+  c->nr = 0;
+  process_document(c, nodes, n);
+  c->nr = saved;
+}
+
+void expand_node(struct include_ctxt *c, void *node, void **nested, int n)
+{
+  for(int i = 0; i < c->nr; i++)
+  {
+    if(c->tab[i] == node)
+      return;
+  }
+  c->tab[c->nr++] = node;
+  if(n > 0)
+    process_nested(c, nested, n);
+}
+
+// Positive: the nested run saves and restores the size, so it does not
+// reset it.
+void process_document(struct include_ctxt *c, void **nodes, int n)
+{
+  for(int i = 0; i < n; i++)
+    expand_node(c, nodes[i], nodes, n / 2);
+}
