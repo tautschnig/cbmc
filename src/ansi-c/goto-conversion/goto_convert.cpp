@@ -816,24 +816,36 @@ void goto_convertt::convert_frontend_decl(
   if(symbol.is_static_lifetime || symbol.type.id() == ID_code)
     return; // this is a SKIP!
 
-  const goto_programt::targett declaration_iterator = [&]() {
-    if(code.operands().size() == 1)
-    {
-      copy(code, DECL, dest);
-      return std::prev(dest.instructions.end());
-    }
-
-    exprt initializer = code.op1();
-
+  if(code.operands().size() == 1)
+    copy(code, DECL, dest);
+  else
+  {
+    // Break up into decl and assignment.
+    // Decl must be visible before initializer.
     codet tmp = code;
     tmp.operands().resize(1);
     // hide this declaration-without-initializer step in the goto trace
     tmp.add_source_location().set_hide();
-
-    // Break up into decl and assignment.
-    // Decl must be visible before initializer.
     copy(tmp, DECL, dest);
-    const auto declaration_iterator = std::prev(dest.instructions.end());
+  }
+  const goto_programt::targett declaration_iterator =
+    std::prev(dest.instructions.end());
+
+  // now create a 'dead' instruction -- will be added after the
+  // destructor created below as unwind_destructor_stack pops off the
+  // top of the destructor stack
+  const symbol_exprt symbol_expr(symbol.name, symbol.type);
+
+  // The scope of the variable begins before its initializer (C11 6.2.1(7):
+  // "just after the completion of its declarator"), so record it before
+  // converting the initializer: a jump out of the initializer (from a
+  // statement expression) to a label after the declaration does not enter
+  // the scope, and one to a label outside the scope leaves it.
+  targets.scope_stack.add(code_deadt{symbol_expr}, {declaration_iterator});
+
+  if(code.operands().size() != 1)
+  {
+    exprt initializer = code.op1();
 
     auto initializer_location = initializer.find_source_location();
     clean_expr_resultt side_effects = clean_expr(initializer, mode);
@@ -848,19 +860,6 @@ void goto_convertt::convert_frontend_decl(
     }
 
     destruct_locals(side_effects.temporaries, dest, ns);
-
-    return declaration_iterator;
-  }();
-
-  // now create a 'dead' instruction -- will be added after the
-  // destructor created below as unwind_destructor_stack pops off the
-  // top of the destructor stack
-  const symbol_exprt symbol_expr(symbol.name, symbol.type);
-
-  {
-    code_deadt code_dead(symbol_expr);
-
-    targets.scope_stack.add(code_dead, {declaration_iterator});
   }
 
   // do destructor
