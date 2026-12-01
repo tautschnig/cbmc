@@ -71,8 +71,10 @@ bool perf_kills(
 
 /// \param expr: an expression
 /// \return true if \p expr multiplies a variable by a small constant factor
-///   (not an element size) or shifts it left, as capacity doubling does, or
-///   adds a half (or a third, a quarter) of it (`x + (x + 1) / 2`)
+///   (not an element size) or shifts it left, as capacity doubling does,
+///   adds it to itself (`x + x`, `x + (x ? x : c)`, also as a checked
+///   addition), or adds a half (or a third, a quarter) of it
+///   (`x + (x + 1) / 2`)
 bool perf_scales_variable(const exprt &expr);
 
 /// \param call: a function call

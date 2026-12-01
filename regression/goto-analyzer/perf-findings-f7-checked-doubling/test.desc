@@ -1,0 +1,13 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:57: F7 \[assumed\] in xbuf_fill_step: xbuf_add_step\(x, .*\)$
+--
+^main.c:[0-9]+: F[47] .*in xbuf_fill:
+--
+A capacity doubled by a checked addition of itself (as less's xbuf with
+`ckd_add(&size, size, size ? size : init_size)`, which goto-cc turns into
+`overflow_result-+`) grows geometrically, so the copy of the buffer in
+xbuf_add is amortised. Growth by a constant step (xbuf_fill_step) is not.

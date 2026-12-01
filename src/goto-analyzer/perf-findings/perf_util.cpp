@@ -184,6 +184,31 @@ bool perf_kills(
 
 bool perf_scales_variable(const exprt &expr)
 {
+  // `x + x`, also `x + (x ? x : c)` (doubling from an initial size), and as
+  // a checked addition (`ckd_add(&x, x, x)`, `__builtin_add_overflow`).
+  if(
+    (expr.id() == ID_plus || expr.id() == ID_overflow_result_plus) &&
+    expr.operands().size() >= 2)
+  {
+    auto doubled = [](const exprt &x, const exprt &y)
+    {
+      const exprt &a = skip_typecast(x);
+      const exprt &b = skip_typecast(y);
+      if(a.is_constant() || find_symbols(a).empty())
+        return false;
+      if(a == b)
+        return true;
+      return b.id() == ID_if &&
+             (skip_typecast(to_if_expr(b).true_case()) == a ||
+              skip_typecast(to_if_expr(b).false_case()) == a);
+    };
+    if(
+      doubled(expr.operands()[0], expr.operands()[1]) ||
+      doubled(expr.operands()[1], expr.operands()[0]))
+    {
+      return true;
+    }
+  }
   // `x + x / 2` or `x + (x + 1) / 2`: growth by half.
   if(expr.id() == ID_plus && expr.operands().size() == 2)
   {
