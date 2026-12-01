@@ -1,0 +1,23 @@
+CORE
+main.c
+--perf-findings --perf-critical-sections-only --json -
+^EXIT=0$
+^SIGNAL=0$
+"criticalSections": \[
+"regions": 8,
+"wrappers": 2$
+"lockClass": "struct queue.lock",
+"scope": "per-object",
+"subPatterns": \[ "C1f-churn", "C1f-atomic" \]
+"subPatterns": \[ "C1f-atomic" \]
+"via": "lock_table",
+"region": "acquisition",
+"workClass": "O\(n\)"
+"scope": "global",
+--
+"scope": "(unknown|parameter|local)"
+"escapes": true
+--
+The JSON report of the census: all critical sections with their scope, lock
+class, sub-patterns (a lock taken in every iteration of a loop, a region
+that only updates one shared object) and work class; the regions close.

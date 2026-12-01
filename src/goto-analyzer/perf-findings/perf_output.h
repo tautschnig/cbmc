@@ -64,6 +64,9 @@ struct perf_statisticst
   /// (a summary of an alternative flavour), "ambiguous" (summaries of
   /// different code), "table" (perf_library.cpp), "builtin", "none".
   std::map<std::string, std::size_t> external_calls;
+  /// The critical-section census (perf_critical_sections), if it ran: an
+  /// object with `regions` and `statistics`; null otherwise.
+  jsont critical_sections;
 };
 
 /// Write the reports selected by \p options: SARIF to the file given by

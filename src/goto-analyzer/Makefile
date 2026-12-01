@@ -12,6 +12,7 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_address_space.cpp \
       perf-findings/perf_bmc_check.cpp \
       perf-findings/perf_cache_tests.cpp \
+      perf-findings/perf_critical_sections.cpp \
       perf-findings/perf_body_facts.cpp \
       perf-findings/perf_detect_f1.cpp \
       perf-findings/perf_detect_f2.cpp \

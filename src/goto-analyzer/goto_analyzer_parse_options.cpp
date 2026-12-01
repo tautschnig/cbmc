@@ -200,6 +200,16 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
       if(cmdline.isset(option))
         options.set_option(option, cmdline.get_value(option));
     }
+    options.set_option(
+      "perf-critical-sections",
+      cmdline.isset("perf-critical-sections") ||
+        cmdline.isset("perf-critical-sections-only"));
+    options.set_option(
+      "perf-critical-sections-only",
+      cmdline.isset("perf-critical-sections-only"));
+    options.set_option(
+      "perf-critical-sections-no-bounds",
+      cmdline.isset("perf-critical-sections-no-bounds"));
   }
   else if(cmdline.isset("sarif"))
   {
@@ -216,6 +226,15 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
       "summary files are only supported with --perf-findings",
       cmdline.isset("perf-summaries") ? "--perf-summaries"
                                       : "--perf-summaries-out");
+  }
+  else if(
+    cmdline.isset("perf-critical-sections") ||
+    cmdline.isset("perf-critical-sections-only") ||
+    cmdline.isset("perf-critical-sections-no-bounds"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "the critical-section census is only supported with --perf-findings",
+      "--perf-critical-sections");
   }
 
   // Output format choice
@@ -959,6 +978,14 @@ void goto_analyzer_parse_optionst::help()
     " {y--perf-callee-report} {ufile} \t write the calls to functions"
     " without a body, by callee, with how they are described (summary,"
     " library table, none), to {ufile}\n"
+    " {y--perf-critical-sections} \t also report critical sections with"
+    " expensive work (C1: input/output, sleeping calls, allocation,"
+    " input-dependent loops while a lock is held), ranked by a score; the"
+    " JSON report lists all critical sections in {ycriticalSections}\n"
+    " {y--perf-critical-sections-only} \t run only the critical-section"
+    " census, not the loop detectors\n"
+    " {y--perf-critical-sections-no-bounds} \t do not run the loop bound"
+    " analysis for the loops in critical sections\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

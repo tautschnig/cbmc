@@ -1,0 +1,23 @@
+CORE
+main.c
+--perf-findings --perf-critical-sections-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 8 critical sections, 5 with expensive work, 2 lock wrappers$
+^main.c:49: C1 \[proven\] in log_request: pthread_mutex_lock\(&stats_lock\)$
+^  cost: global lock held across io: write \(main.c:51\); allocation: malloc \(main.c:49\); copy: memcpy \(main.c:50\)$
+^main.c:105: C1 \[proven\] in try_flush: pthread_mutex_trylock\(&stats_lock\)$
+^  cost: global lock held across io: write \(main.c:105\)$
+^main.c:96: C1 \[proven\] in dump_table: lock_table -> pthread_mutex_lock\(&table_lock\)$
+^main.c:38: C1 \[proven\] in sum_table: pthread_mutex_lock\(&table_lock\)$
+^  cost: global lock held across loop main.c:38: max\(n, 0\)$
+^main.c:76: C1 \[proven\] in queue_sum: pthread_mutex_lock\(&q->lock\)$
+^  cost: per-object lock held across loop main.c:76: 
+--
+in (count_request|count_all|read_config|lock_table):
+--
+The census of critical sections: expensive work (I/O, allocation, copies of
+non-constant size, an input-bounded loop) under global locks, through a lock
+wrapper and after a trylock; a per-object lock ranks below global ones. The
+short regions (one counter update, also in a loop, and a read lock) are not
+findings.

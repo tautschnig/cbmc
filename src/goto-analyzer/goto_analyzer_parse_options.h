@@ -153,7 +153,9 @@ class optionst;
   "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
   "(perf-address-space)(perf-address-space-only)" \
   "(perf-threaded-clients):" \
-  "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):"
+  "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
+  "(perf-critical-sections)(perf-critical-sections-only)" \
+  "(perf-critical-sections-no-bounds)"
 
 #define GOTO_ANALYSER_OPTIONS \
   OPT_FUNCTIONS \

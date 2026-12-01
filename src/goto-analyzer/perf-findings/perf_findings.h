@@ -31,6 +31,9 @@ Author: Michael Tautschnig
 ///   an inner loop over the items the outer loop collected); the walk and
 ///   the growth may be in different callees, several calls down, or behind
 ///   a function pointer.
+/// - C1 expensive work under a lock (with --perf-critical-sections): a
+///   critical section contains input-dependent loops, input/output, system
+///   calls, sleeping calls or allocation (perf_critical_sections.h).
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a
@@ -45,6 +48,7 @@ Author: Michael Tautschnig
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
 
+#include <util/json.h>
 #include <util/mp_arith.h>
 #include <util/source_location.h>
 
@@ -149,7 +153,7 @@ struct perf_finding_capt
 /// One finding or one dropped candidate.
 struct perf_findingt
 {
-  /// F1, F2, F4 or F7.
+  /// F1, F2, F4, F7 or C1.
   std::string finding_class;
   /// The function containing the loop.
   irep_idt function;
@@ -195,6 +199,11 @@ struct perf_findingt
   /// with the library of each (perf_summary_databaset): the summaries of
   /// other models that the finding may rest on.
   std::map<irep_idt, irep_idt> external_summaries;
+  /// For C1 (critical sections): the ranking score, higher is more
+  /// promising (see perf_critical_sections.h).
+  double score = 0;
+  /// For C1: the features of the critical section (an object), else null.
+  jsont details;
 };
 
 /// Run the detectors on all functions of \p goto_model and write findings

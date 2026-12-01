@@ -47,6 +47,7 @@ Author: Michael Tautschnig
 #include <linking/static_lifetime_init.h>
 
 #include "perf_address_space.h"
+#include "perf_critical_sections.h"
 #include "perf_detector.h"
 #include "perf_gating.h"
 #include "perf_library.h"
@@ -370,8 +371,31 @@ int perf_findings(
   const namespacet ns{goto_model.symbol_table};
   const auto start = std::chrono::steady_clock::now();
 
+  std::vector<perf_findingt> findings;
+  std::vector<perf_findingt> dropped;
   perf_statisticst statistics;
   statistics.peak_rss_kb_model = peak_rss_kb();
+
+  const bool critical_sections =
+    options.get_bool_option("perf-critical-sections");
+  if(critical_sections)
+  {
+    perf_critical_section_optionst census_options;
+    census_options.loop_bounds =
+      !options.get_bool_option("perf-critical-sections-no-bounds");
+    statistics.critical_sections = perf_critical_sections(
+      goto_model, census_options, message_handler, findings);
+    if(options.get_bool_option("perf-critical-sections-only"))
+    {
+      const auto end = std::chrono::steady_clock::now();
+      statistics.seconds = std::chrono::duration<double>(end - start).count();
+      statistics.detectors_seconds = statistics.seconds;
+      statistics.peak_rss_kb_end = peak_rss_kb();
+      return perf_write_reports(
+        findings, dropped, std::move(statistics), options, log);
+    }
+  }
+
   perf_summary_databaset database;
   for(const auto &file : options.get_list_option("perf-summaries"))
   {
@@ -495,8 +519,6 @@ int perf_findings(
   }
 
   const auto detectors_start = std::chrono::steady_clock::now();
-  std::vector<perf_findingt> findings;
-  std::vector<perf_findingt> dropped;
   std::unique_ptr<perf_gatingt> gating;
   if(address_space)
   {

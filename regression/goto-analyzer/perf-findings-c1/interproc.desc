@@ -1,0 +1,28 @@
+CORE
+interproc.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"function": "append_log",\n(.*\n)*?.*"threadEntry": true
+"io": "flush_log -> write \(interproc.c:43\)"
+"via": "grep_lock",
+"lockClass": "registry_lock",\n.*"loopBounds".*\n(.*\n)*?.*"scope": "global-pointer"
+"lockClass": "sqlite3MutexAlloc\(2\)",
+"libc-lock": "random \(interproc.c:150\)"
+"subPatterns": \[ "C1b-acquire" \]
+"nesting": 2,
+"waitLoops": 1,
+"lockClass": "fastmutex_t.mutex",
+"unpairedReleases": 0,
+"escaping": 0,
+"wrapperFragments": 3,
+"regions": 9,
+--
+"escapes": true
+--
+Critical sections across calls: work in a callee, conditional lock wrappers,
+a lock behind a global pointer, SQLite's static mutexes, nested locks, the
+error edge of pthread_mutex_lock, a wait on a condition variable (its loop is
+not counted as work), and a spin wrapper that calls random() while it
+acquires the lock (MySQL bug 38941).

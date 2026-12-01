@@ -18,8 +18,10 @@ Author: Michael Tautschnig
 
 #include <algorithm>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <map>
+#include <sstream>
 
 /// \return true if \p finding is valid only under assumptions about calls
 ///   with unknown effects (or its bounded check was inconclusive): such
@@ -134,6 +136,13 @@ static json_objectt json_record(const perf_findingt &record, bool is_dropped)
     }
     result["externalSummaries"] = std::move(external);
   }
+  if(record.details.is_object())
+  {
+    std::ostringstream score;
+    score << std::fixed << std::setprecision(2) << record.score;
+    result["score"] = json_numbert{score.str()};
+    result["details"] = record.details;
+  }
   return result;
 }
 
@@ -166,6 +175,10 @@ static const char *class_description(const std::string &finding_class)
     return "Per-request address-space operation: a mapping, a large "
            "allocation or a descriptor per request in a multi-threaded "
            "program serialises the threads on a kernel lock";
+  if(finding_class == "C1")
+    return "Expensive work under a lock: a critical section contains "
+           "input/output, sleeping calls, allocation or input-dependent "
+           "loops";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -173,7 +186,7 @@ static const char *class_description(const std::string &finding_class)
 static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
-  for(const char *id : {"F1", "F2", "F4", "F6", "F7", "F8", "P1"})
+  for(const char *id : {"F1", "F2", "F4", "F6", "F7", "F8", "P1", "C1"})
   {
     json_objectt rule;
     rule["id"] = json_stringt{id};
@@ -375,6 +388,13 @@ static json_objectt json_report(
     calls[c.first] = json_numbert{std::to_string(c.second)};
   statistics["externalCalls"] = std::move(calls);
 
+  if(run.critical_sections.is_object())
+  {
+    const json_objectt &census = to_json_object(run.critical_sections);
+    statistics["criticalSections"] = census["statistics"];
+    report["criticalSections"] = census["regions"];
+  }
+
   report["findings"] = std::move(findings_json);
   report["assumed"] = std::move(assumed_json);
   report["small"] = std::move(small_json);
@@ -393,10 +413,19 @@ static void text_finding(const perf_findingt &finding, std::ostream &out)
       << " [" << as_string(finding.evidence) << "] in " << finding.function;
   if(!finding.operation.empty())
     out << ": " << finding.operation;
-  // F8 findings have no loop: the cost arises in the callers.
-  out << (finding.finding_class == "F8" ? "\n  function at " : "\n  loop at ")
-      << text_location(finding.loop_location)
-      << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix
+  if(finding.finding_class == "C1")
+  {
+    out << "\n  lock acquired at " << text_location(finding.loop_location)
+        << "\n  score: " << std::fixed << std::setprecision(2) << finding.score
+        << std::defaultfloat;
+  }
+  else
+  {
+    // F8 findings have no loop: the cost arises in the callers.
+    out << (finding.finding_class == "F8" ? "\n  function at " : "\n  loop at ")
+        << text_location(finding.loop_location);
+  }
+  out << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix
       << '\n';
   if(finding.low_confidence.has_value())
     out << "  confidence: low: " << *finding.low_confidence << '\n';
