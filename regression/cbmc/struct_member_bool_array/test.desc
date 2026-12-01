@@ -1,0 +1,18 @@
+CORE no-new-smt
+main.c
+--no-bounds-check
+^\[main\.assertion\.1\] line \d+ updated element: SUCCESS$
+^\[main\.assertion\.2\] line \d+ other elements unchanged: SUCCESS$
+^\[main\.assertion\.3\] line \d+ nondeterministic element: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+With --cprover-smt2 (and other SMT solvers without datatypes, for which
+structs are bit-vectors), flattening an array of Booleans to a bit-vector
+concatenated (select ...) terms of sort Bool, which the solver rejected.
+The incremental SMT back end does not support arrays in structs.
+--no-bounds-check because the bounds check of an index into an array of
+__CPROVER_bool fails an invariant (from_integer), which is a separate issue.

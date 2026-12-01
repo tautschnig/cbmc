@@ -3870,7 +3870,20 @@ void smt2_convt::convert_struct(const struct_exprt &expr)
 /// produce a flat bit-vector for a given array of fixed size
 void smt2_convt::flatten_array(const exprt &expr)
 {
-  const array_typet &array_type = to_array_type(expr.type());
+  out << "(let ((?far ";
+  convert_expr(expr);
+  out << ")) ";
+
+  flatten_array_variable(to_array_type(expr.type()));
+
+  out << ")"; // let
+}
+
+/// Produce a flat bit-vector for the array of fixed size that is bound to the
+/// SMT variable `?far`.
+/// \param array_type: type of the array
+void smt2_convt::flatten_array_variable(const array_typet &array_type)
+{
   const auto &size_expr = array_type.size();
   // Flattening an array to a bit-vector requires a concrete size. Arrays of
   // unknown or non-constant size (e.g. those indexed by a mathematical
@@ -3886,17 +3899,37 @@ void smt2_convt::flatten_array(const exprt &expr)
   mp_integer size = numeric_cast_v<mp_integer>(to_constant_expr(size_expr));
   CHECK_RETURN_WITH_DIAGNOSTICS(size != 0, "can't convert zero-sized array");
 
-  out << "(let ((?far ";
-  convert_expr(expr);
-  out << ")) ";
+  const typet &element_type = array_type.element_type();
 
   for(mp_integer i=size; i!=0; --i)
   {
     if(i!=1)
       out << "(concat ";
-    out << "(select ?far ";
-    convert_expr(from_integer(i - 1, array_type.index_type()));
-    out << ")";
+
+    if(element_type.id() == ID_array)
+    {
+      // The elements are SMT arrays as well (see convert_type): bind the
+      // element to ?far in a nested let and flatten it in turn.
+      out << "(let ((?far (select ?far ";
+      convert_expr(from_integer(i - 1, array_type.index_type()));
+      out << "))) ";
+      flatten_array_variable(to_array_type(element_type));
+      out << ")";
+    }
+    else if(element_type.id() == ID_bool && use_array_of_bool)
+    {
+      // The elements are of sort Bool (see convert_type).
+      out << "(ite (select ?far ";
+      convert_expr(from_integer(i - 1, array_type.index_type()));
+      out << ") #b1 #b0)";
+    }
+    else
+    {
+      out << "(select ?far ";
+      convert_expr(from_integer(i - 1, array_type.index_type()));
+      out << ")";
+    }
+
     if(i!=1)
       out << " ";
   }
@@ -3904,8 +3937,6 @@ void smt2_convt::flatten_array(const exprt &expr)
   // close the many parentheses
   for(mp_integer i=size; i>1; --i)
     out << ")";
-
-  out << ")"; // let
 }
 
 void smt2_convt::convert_union(const union_exprt &expr)
