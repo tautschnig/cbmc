@@ -12,6 +12,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "symex_assign.h"
 
 #include <util/byte_operators.h>
+#include <util/expr_util.h>
 #include <util/pointer_expr.h>
 #include <util/range.h>
 
@@ -274,8 +275,22 @@ void symex_assignt::assign_symbol(
   const exprt &rhs,
   const exprt::operandst &guard)
 {
-  // Shortcut the common case of a whole-struct initializer:
-  if(rhs.id() == ID_struct)
+  // Shortcut the common case of a whole-struct initializer. It assigns the
+  // components one after the other, so it does not apply when a component
+  // reads the object being assigned (`t = {2, 0, t.i + 1}` would read the
+  // new t.i): the whole struct is then renamed before any component is
+  // assigned.
+  const irep_idt &object = lhs.get_object_name();
+  const bool reads_lhs = has_subexpr(
+    rhs,
+    [&object](const exprt &e)
+    {
+      if(is_ssa_expr(e))
+        return to_ssa_expr(e).get_object_name() == object;
+      return e.id() == ID_symbol &&
+             to_symbol_expr(e).get_identifier() == object;
+    });
+  if(rhs.id() == ID_struct && !reads_lhs)
     assign_from_struct(lhs, full_lhs, to_struct_expr(rhs), guard);
   else
     assign_non_struct_symbol(lhs, full_lhs, rhs, guard);

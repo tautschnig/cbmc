@@ -1,0 +1,16 @@
+CORE
+main.c
+
+^\[main\.assertion\.1\] line 13 assertion t\.a == 2: SUCCESS$
+^\[main\.assertion\.2\] line 14 assertion t\.b == 1: SUCCESS$
+^\[main\.assertion\.3\] line 15 assertion t\.b == 2: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+A struct literal assigned to a struct whose fields it reads: every component
+reads the value before the assignment. Symex assigned the components one
+after the other (the whole-struct shortcut of assign_symbol), so t.a = t.b
+was visible to t.b = t.a, giving {2, 2}: the false assertion t.b == 2 was
+proved.
