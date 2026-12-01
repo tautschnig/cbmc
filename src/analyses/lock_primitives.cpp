@@ -334,6 +334,30 @@ void add_libraries(tablet &table)
   add(table, "uv_rwlock_rdunlock", {opt::RELEASE, kind::RWLOCK, "libuv"});
   add(table, "uv_rwlock_wrunlock", {opt::RELEASE, kind::RWLOCK, "libuv"});
   add(table, "uv_cond_wait", {opt::WAIT, kind::MUTEX, "libuv", 1});
+  // Berkeley DB: mutexes are numbers (db_mutex_t, argument 1) in the
+  // environment's mutex region; the try variants return 0 on success
+  for(const char *prefix : {"__db_pthread_mutex", "__db_tas_mutex"})
+  {
+    const std::string p{prefix};
+    const char *d = "Berkeley DB";
+    add(
+      table,
+      (p + "_lock").c_str(),
+      entryt{opt::ACQUIRE, kind::MUTEX, d, 1}.succeeds_with(0));
+    add(
+      table,
+      (p + "_readlock").c_str(),
+      entryt{opt::ACQUIRE_READ, kind::RWLOCK, d, 1}.succeeds_with(0));
+    add(
+      table,
+      (p + "_trylock").c_str(),
+      entryt{opt::TRY_ACQUIRE, kind::MUTEX, d, 1}.succeeds_with(0));
+    add(
+      table,
+      (p + "_tryreadlock").c_str(),
+      entryt{opt::TRY_ACQUIRE_READ, kind::RWLOCK, d, 1}.succeeds_with(0));
+    add(table, (p + "_unlock").c_str(), {opt::RELEASE, kind::MUTEX, d, 1});
+  }
   // curl's share interface: the lock is identified by the kind of data
   // (argument 1), and taken by a callback of the application
   add(table, "Curl_share_lock", {opt::ACQUIRE, kind::MUTEX, "curl", 1});
@@ -550,6 +574,14 @@ const tablet &table()
 const lock_primitivet *lock_primitive(const irep_idt &function)
 {
   const auto &t = table();
-  const auto entry = t.find(function);
+  auto entry = t.find(function);
+  if(entry == t.end())
+  {
+    // goto-cc's linker renames clashing definitions to name$linkN
+    const std::string &name = id2string(function);
+    const std::size_t link = name.find("$link");
+    if(link != std::string::npos)
+      entry = t.find(name.substr(0, link));
+  }
   return entry == t.end() ? nullptr : &entry->second;
 }

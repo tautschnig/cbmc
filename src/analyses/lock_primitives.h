@@ -106,6 +106,8 @@ struct lock_primitivet
 };
 
 /// \param function: the name of a function, as it appears in goto programs
+///   (a suffix `$linkN` that goto-cc's linker adds to clashing definitions
+///   is ignored)
 /// \return the lock primitive \p function is, or nullptr if it is none
 const lock_primitivet *lock_primitive(const irep_idt &function);
 
