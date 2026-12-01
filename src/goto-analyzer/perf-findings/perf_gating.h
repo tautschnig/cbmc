@@ -72,6 +72,11 @@ struct perf_gating_optionst
   /// translation of single functions of fewer than 300 instructions in
   /// libbfd took more than 25 minutes and 9 GB.
   std::size_t bound_max_paths = 32;
+  /// The translation of one function into an integer transition system is
+  /// abandoned after this many seconds (goto_to_its_optionst::max_seconds):
+  /// with the path limit alone, the translation of one SQLite function took
+  /// more than 15 minutes.
+  double bound_its_seconds = 10;
   /// Once the loop bound analysis has taken this long (seconds) for one
   /// model, it is not run again; trip counts then come from the exit
   /// conditions only.

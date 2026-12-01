@@ -115,6 +115,11 @@ struct goto_to_its_optionst
   /// (its_assumptiont::kindt::STRICT_ALIASING) where it avoids a precision
   /// loss
   bool assume_strict_aliasing = false;
+  /// If positive, the translation of a function is abandoned with an
+  /// analysis_exceptiont once its path enumeration has taken longer than
+  /// this many seconds (the enumeration can grow exponentially with the
+  /// branches before max_paths stops it)
+  double max_seconds = 0;
 };
 
 /// Analyses of a whole goto model that the translations of its functions

@@ -35,6 +35,7 @@ Author: Michael Tautschnig
 #include <langapi/language_util.h>
 
 #include <algorithm>
+#include <chrono>
 #include <sstream>
 
 namespace
@@ -363,6 +364,12 @@ private:
   enumerate_all(std::size_t limit, std::vector<found_transitiont> &dest);
   /// Enumerates all paths, adding auxiliary locations as needed.
   std::vector<found_transitiont> enumerate_paths();
+  /// When the translation started.
+  const std::chrono::steady_clock::time_point started =
+    std::chrono::steady_clock::now();
+  /// Throws an analysis_exceptiont if the translation has taken longer than
+  /// options.max_seconds.
+  void check_time() const;
   void add_transitions(std::vector<found_transitiont> &found);
   bool enumerate(
     its_locationt source,
@@ -3279,6 +3286,19 @@ void goto_to_its_convertert::execute(
   UNREACHABLE;
 }
 
+void goto_to_its_convertert::check_time() const
+{
+  if(
+    options.max_seconds > 0 &&
+    std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
+        .count() > options.max_seconds)
+  {
+    throw analysis_exceptiont{
+      "ITS translation of '" + id2string(function) + "': more than " +
+      std::to_string(options.max_seconds) + " seconds"};
+  }
+}
+
 bool goto_to_its_convertert::enumerate(
   its_locationt source,
   targett start,
@@ -3292,9 +3312,12 @@ bool goto_to_its_convertert::enumerate(
   initial.at_start = start_is_cut_point;
   stack.push_back(std::move(initial));
   std::size_t found = 0;
+  std::size_t steps = 0;
 
   while(!stack.empty())
   {
+    if(++steps % 1024 == 0)
+      check_time();
     path_statet state = std::move(stack.back());
     stack.pop_back();
 
@@ -3394,6 +3417,7 @@ std::vector<found_transitiont> goto_to_its_convertert::enumerate_paths()
   std::vector<found_transitiont> found;
   while(true)
   {
+    check_time();
     found.clear();
     const auto overflow_start = enumerate_all(options.max_paths, found);
     if(!overflow_start.has_value())
