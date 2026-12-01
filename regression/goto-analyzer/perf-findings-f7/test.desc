@@ -1,0 +1,37 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:25: F7 \[proven\] in set_build: set_add\(s, .*\)$
+^  note: `set_add` takes time linear in the value of `s->n` and grows it by 1ul per call \(from its summary\)$
+^main.c:68: F7 \[proven\] in parse_all: assign_var\(p, .*\)$
+^  cost: each iteration costs O\(`p->vars.used`\) and grows it by 1: O\(n\^2\) for n iterations$
+^main.c:104: F7 \[proven\] in jar_load: jar_add\(j, .*\)$
+^  note: `jar_add` takes time linear in the length of the list `j->head` and grows it by 1 per call \(from its summary\)$
+^main.c:144: F7 \[assumed\] in process_headers: handlers\[.*\]\(r, .*\)$
+^  note: assumes that the call through a function pointer calls `header_line` \(one of its candidates\)$
+^main.c:155: F7 \[proven\] in collect_unique: inner loop over `nfound` items$
+^  note: the inner loop \(line 155\) runs `nfound` times, and the loop increases `nfound` by 1 \(line 163\)$
+^main.c:205: F7 \[proven\] in fixed_load: fixed_add\(t, .*\)$
+^  note: the collection is one bucket of the fixed-size array `t->buckets`: O\(n\^2 / buckets\)$
+^main.c:236: dropped F7 candidate in table_load: table_add\(t, .*\)$
+^  reason: `\*t->buckets` is one bucket of the table at `t->buckets`, whose bucket array may be reallocated as it grows \(amortised constant per call\)$
+^main.c:291: dropped F7 candidate in small_fill: small_add\(s, .*\)$
+^  reason: no evidence that `s->n` grows: `small_add` compares the size it increases with a constant capacity$
+--
+^main.c:[0-9]+: (dropped )?F7 .*in (count_pairs|vec_fill|vec_push)
+^main.c:[0-9]+: F[0-9] .*in (table_load|small_fill)
+--
+F7 (accumulation quadratics): each iteration walks a collection, at a cost
+linear in its size, and grows the same collection. Positive cases: a search
+before an append in the same callee (set_build), lookup and addition in two
+callees two calls below the loop (parse_all), a list walked through an
+accessor with insertion at the head (jar_load), a holder walk
+`ph = &(*ph)->next` behind a function pointer (process_headers, assumed), an
+inner loop over the items the outer loop collected (collect_unique), and a
+hash table with a fixed number of buckets (fixed_load). Negative cases: a
+triangular loop over the loop's own index (count_pairs), geometric growth
+whose copy loop is guarded by a capacity check (vec_fill), a hash table
+whose bucket array is resized (table_load) and a set capped at 64 items
+(small_fill).

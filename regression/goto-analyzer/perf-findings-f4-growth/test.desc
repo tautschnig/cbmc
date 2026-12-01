@@ -3,21 +3,21 @@ main.c
 --perf-findings --perf-show-dropped --perf-show-small
 ^EXIT=0$
 ^SIGNAL=0$
-^main.c:29: F4 \[assumed\] in list_build: list_insert\(l, .*\)$
-^  cost: each call costs O\(`l->nr`\) and the loop increases `l->nr`: O\(n\^2\) for n calls$
+^main.c:29: F7 \[assumed\] in list_build: list_insert\(l, .*\)$
+^  cost: each iteration costs O\(`l->nr`\) and grows it by 1ul: O\(n\^2\) for n iterations$
 ^  size: large, saving O\(n\^2\) -> O\(n\)$
-^main.c:100: dropped F4 candidate in wait_packet: transport_read\(s\)$
+^main.c:100: dropped F7 candidate in wait_packet: transport_read\(s\)$
 ^  reason: no evidence that `s->readidx` grows: `transport_read` also resets the size it increases$
-^main.c:123: dropped F4 candidate in put_all: put_byte\(.*\)$
+^main.c:123: dropped F7 candidate in put_all: put_byte\(.*\)$
 ^  reason: no evidence that `o->pending` grows: `put_byte` also decreases the size it increases$
-^main.c:146: dropped F4 candidate in fixed_fill: fixed_insert\(.*\)$
+^main.c:146: dropped F7 candidate in fixed_fill: fixed_insert\(.*\)$
 ^  reason: no evidence that `f->pos` grows: `fixed_insert` compares the size it increases with a constant capacity$
 --
 ^main.c:[0-9]+: F4 .* in (list_insert_once|lookup_all|wait_packet|put_all|fixed_fill|rest_fill):
-^main.c:[0-9]+: dropped F4 candidate in (list_insert_once|lookup_all|rest_fill):
+^main.c:[0-9]+: dropped F7 candidate in (list_insert_once|lookup_all|rest_fill):
 --
-F4 "edit" (a callee whose cost is linear in a size field that the loop
-increases) needs evidence of growth: the growth repeats (it is not on a path
+F7 (formerly the F4 "edit" rule: a callee whose cost is linear in a size
+field that the loop increases) needs evidence of growth: the growth repeats (it is not on a path
 guarded by a flag that the path sets, in the loop or, for lookup_all, in the
 callee that prepares the table once); the callee that increases the field
 does not also reset it (an index into a fixed read buffer), decrease it (a

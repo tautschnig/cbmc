@@ -148,6 +148,7 @@ private:
   void accumulations(const perf_body_factst &facts, function_summaryt &summary)
     const;
   void cost(const perf_body_factst &facts, function_summaryt &summary) const;
+  void steps(const perf_body_factst &facts, function_summaryt &summary) const;
   void returns(const perf_body_factst &facts, function_summaryt &summary) const;
   std::optional<perf_accumulatort>
   wrapped_accumulator(const perf_body_factst &facts) const;
@@ -328,13 +329,56 @@ void summarisert::accumulations(
   summary.accumulations.assign(result.begin(), result.end());
 }
 
+void summarisert::steps(
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
+  // Collections that this function walks and grows (possibly in different
+  // callees).
+  summary.steps.clear();
+  for(const auto &path : summary.cost.paths)
+  {
+    const auto grown = summary.grown_fields.find(path);
+    if(grown != summary.grown_fields.end())
+      summary.steps.emplace(path, grown->second);
+    else if(summary.grown_lists.count(path) != 0)
+      summary.steps.emplace(path, "1");
+  }
+  // The steps of each candidate of a call through a function pointer (one
+  // call runs one candidate, so walks and growths of different candidates
+  // are not combined).
+  for(const auto &call : facts.calls)
+  {
+    if(call.once || find_summary(call.callee) != nullptr)
+      continue;
+    for(const auto &target : call.targets)
+    {
+      const auto *callee = find_summary(target);
+      if(callee == nullptr || component.count(target) != 0)
+        continue;
+      const std::map<perf_patht, std::string> callee_steps = callee->steps;
+      for(const auto &step : callee_steps)
+      {
+        const std::size_t parameter = step.first.parameter;
+        if(parameter >= call.object.size() || !call.object[parameter])
+          continue;
+        const auto &argument = *call.object[parameter];
+        if(argument.root != perf_patht::roott::PARAMETER)
+          continue;
+        if(const auto p = perf_substitute(step.first, argument))
+          summary.steps.emplace(*p, step.second);
+      }
+    }
+  }
+}
+
 void summarisert::cost(
   const perf_body_factst &facts,
   function_summaryt &summary) const
 {
   summary.cost = facts.own_cost;
   if(
-    !summary.cost.paths.empty() &&
+    (!summary.cost.paths.empty() || !summary.cost.parameters.empty()) &&
     summary.cost.cost_class == perf_costt::classt::CONSTANT)
   {
     summary.cost.cost_class = perf_costt::classt::LINEAR;
@@ -343,6 +387,13 @@ void summarisert::cost(
   summary.reset_fields = facts.reset_fields;
   summary.shrunk_fields = facts.shrunk_fields;
   summary.bounded_fields = facts.bounded_fields;
+  summary.grown_lists = facts.grown_lists;
+  summary.buckets = facts.buckets;
+  for(const auto &fact : summary.accumulations)
+  {
+    if(fact.kind == perf_accumulationt::LIST_APPEND)
+      summary.grown_lists.insert(fact.object);
+  }
   for(const auto &call : facts.calls)
   {
     // A call on a one-time path costs and grows nothing per call.
@@ -364,6 +415,7 @@ void summarisert::cost(
     perf_costt substituted;
     substituted.cost_class = callee->cost.cost_class;
     const std::set<perf_patht> paths = callee->cost.paths;
+    const std::map<perf_patht, perf_buckett> buckets = callee->buckets;
     for(const auto &path : paths)
     {
       if(path.parameter >= call.object.size() || !call.object[path.parameter])
@@ -372,7 +424,19 @@ void summarisert::cost(
       if(!substitutable(call.callee, argument))
         continue;
       if(const auto p = perf_substitute(path, argument))
+      {
         substituted.paths.insert(*p);
+        const auto bucket = buckets.find(path);
+        if(bucket == buckets.end())
+          continue;
+        const perf_patht &array = bucket->second.array;
+        if(
+          array.parameter >= call.object.size() ||
+          !call.object[array.parameter])
+          continue;
+        if(const auto a = perf_substitute(array, *call.object[array.parameter]))
+          summary.buckets.emplace(*p, perf_buckett{*a, bucket->second.fixed});
+      }
     }
     for(const auto parameter : callee->cost.parameters)
     {
@@ -402,6 +466,12 @@ void summarisert::cost(
     {
       if(const auto p = substituted_path(grown.first))
         summary.grown_fields.emplace(*p, grown.second);
+    }
+    const std::set<perf_patht> grown_lists = callee->grown_lists;
+    for(const auto &list : grown_lists)
+    {
+      if(const auto p = substituted_path(list))
+        summary.grown_lists.insert(*p);
     }
     for(const auto &pair :
         {std::make_pair(&callee->reset_fields, &summary.reset_fields),
@@ -544,6 +614,7 @@ void summarisert::returns(
     summary.returns_argument = result;
   summary.returns_fresh = fresh;
   summary.returns_last = facts.returns_last;
+  summary.returns_load = facts.returns_load;
   summary.accumulator = wrapped_accumulator(facts);
 }
 
@@ -583,6 +654,7 @@ bool summarisert::summarise(
   traversals(facts, summary);
   accumulations(facts, summary);
   cost(facts, summary);
+  steps(facts, summary);
   returns(facts, summary);
   return changed;
 }

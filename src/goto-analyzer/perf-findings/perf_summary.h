@@ -20,8 +20,11 @@ Author: Michael Tautschnig
 ///   parameter at a cost linear in its size, and reallocations of a block
 ///   reachable from a parameter that grow it by an additive amount;
 /// - a cost class (constant, linear in the size of objects or the value of
-///   fields reachable from parameters, or unknown) and the fields whose
-///   value it increases;
+///   fields reachable from parameters, or unknown; counted loops are linear
+///   in their bound) and the fields whose value it increases;
+/// - the lists it links a node into, the collections that one call both
+///   walks and grows (steps, also through function pointers), and which of
+///   the walked collections are one bucket of an array of collections;
 /// - whether it returns (the start of) an argument's object, or fresh
 ///   memory.
 /// Summaries are computed bottom-up over the strongly connected components
@@ -106,6 +109,24 @@ struct perf_costt
 /// \return "constant", "linear" or "unknown"
 std::string as_string(perf_costt::classt cost_class);
 
+/// A walk of one bucket of an array of collections (a hash table): the
+/// collection walked is the element of the array at `array` that a
+/// computed index selects.
+struct perf_buckett
+{
+  /// The array (rooted at a parameter): an array member, or a pointer to
+  /// the first bucket.
+  perf_patht array;
+  /// True if the array has a fixed size (an array member or object), false
+  /// if it is reached through a pointer (and may be reallocated).
+  bool fixed = false;
+
+  bool operator==(const perf_buckett &other) const
+  {
+    return array == other.array && fixed == other.fixed;
+  }
+};
+
 /// Summary of a function with a body.
 struct function_summaryt
 {
@@ -135,6 +156,23 @@ struct function_summaryt
   std::set<perf_patht> reset_fields;
   std::set<perf_patht> shrunk_fields;
   std::set<perf_patht> bounded_fields;
+  /// Lists (by the path of their first element, the head holder followed
+  /// by a dereference, e.g. `*p0->properties`) into which the function may
+  /// link one node per call: after the last element of a walk, or at the
+  /// head holder. Not on one-time paths.
+  std::set<perf_patht> grown_lists;
+  /// Collections that one call may both walk (in time linear in their
+  /// size: a path in cost.paths) and grow by a constant (a path in
+  /// grown_fields or grown_lists), with the increment; including those of
+  /// the candidates of calls through function pointers.
+  std::map<perf_patht, std::string> steps;
+  /// The paths of cost.paths and steps that are one bucket of an array of
+  /// collections.
+  std::map<perf_patht, perf_buckett> buckets;
+  /// If set, the function returns the pointer stored at this location
+  /// (rooted at a parameter), e.g. `p0->next` for an accessor
+  /// `next(n) { return n->next; }`, or NULL.
+  std::optional<perf_patht> returns_load;
   /// Identifies the code the summary was computed from: file, line, and
   /// size of the body.
   std::string fingerprint;

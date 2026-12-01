@@ -21,9 +21,10 @@ Author: Michael Tautschnig
 ///    are read from summary files (perf_summary_io.cpp).
 /// 2. Loop footprints (perf_detector.h): for each natural loop, the
 ///    variables and memory it writes and the calls it makes.
-/// 3. Detectors for F1, F2 and F4 (perf_detect_f1.cpp, perf_detect_f2.cpp,
-///    perf_detect_f4.cpp), which match a pattern and then check its side
-///    conditions against the footprint.
+/// 3. Detectors for F1, F2, F4 and F7 (perf_detect_f1.cpp,
+///    perf_detect_f2.cpp, perf_detect_f4.cpp, perf_detect_f7.cpp), which
+///    match a pattern and then check its side conditions against the
+///    footprint.
 /// 4. Size gating (perf_gating.h): each finding is classified by the trip
 ///    count of its loop and the work per iteration as a large-saving
 ///    candidate, small, or of unknown size, using the loop bound analysis

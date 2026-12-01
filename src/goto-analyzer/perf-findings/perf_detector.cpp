@@ -1084,9 +1084,14 @@ void perf_detectort::operator()()
       if(innermost.at(call) != loop.header)
         continue;
       detect_f2(loop, call);
+      const std::size_t before = findings.size();
       detect_f4(loop, call);
+      if(findings.size() > before)
+        f4_reported.emplace(
+          loop.header->location_number, call->location_number);
     }
     detect_f1(loop);
+    detect_f7(loop);
 
     // A loop with a small constant number of iterations saves only a
     // constant amount of work.

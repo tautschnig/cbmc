@@ -420,9 +420,14 @@ report loops whose result could be computed with asymptotically less work:
 F1 resultless iterations (a search loop that keeps iterating after its result
 flag is set; fix: add a \fBbreak\fR), F2 redundant traversals (a call such as
 \fBstrlen\fR(s) in every iteration on an object the loop does not modify; fix:
-hoist the call or precompute an index), and F4 quadratic accumulation
+hoist the call or precompute an index), F4 quadratic accumulation
 (\fBstrcat\fR into the same buffer, \fBrealloc\fR growing by a constant;
-fix: keep an end pointer, grow geometrically). Each finding states whether its
+fix: keep an end pointer, grow geometrically), and F7 accumulation
+quadratics (each iteration walks a collection, such as an array prefix
+bounded by a count, a list, or a bucket of a hash table with a fixed number
+of buckets, and grows the same collection; the walk and the growth may be in
+different callees or behind a function pointer; fix: keep an index or a tail
+pointer). Each finding states whether its
 side conditions were \fIproven\fR by a static footprint analysis,
 \fIbounded\fR (checked with symbolic execution over two consecutive
 iterations), or \fIassumed\fR (calls with unknown effects are assumed not to

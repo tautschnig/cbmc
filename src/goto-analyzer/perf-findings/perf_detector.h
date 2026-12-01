@@ -7,10 +7,11 @@ Author: Michael Tautschnig
 \*******************************************************************/
 
 /// \file
-/// Performance findings: loop footprints and the detectors for F1, F2 and
-/// F4, which match a pattern in a loop and then check its side conditions
-/// against the loop's footprint. The detectors of each class are defined in
-/// perf_detect_f1.cpp, perf_detect_f2.cpp and perf_detect_f4.cpp.
+/// Performance findings: loop footprints and the detectors for F1, F2, F4
+/// and F7, which match a pattern in a loop and then check its side
+/// conditions against the loop's footprint. The detectors of each class are
+/// defined in perf_detect_f1.cpp, perf_detect_f2.cpp, perf_detect_f4.cpp
+/// and perf_detect_f7.cpp.
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_DETECTOR_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_DETECTOR_H
@@ -379,29 +380,61 @@ protected:
     const function_summaryt &summary,
     const perf_accumulation_factt &fact,
     interferencet &why) const;
-  /// F4: \p call costs time linear in a size that the loop increases.
-  void
-  detect_f4_edit(const loop_contextt &loop, goto_programt::const_targett call);
-  /// \return the increment, if a call in \p loop with argument \p argument
-  ///   increases \p counter (rooted at that argument's parameter); the
-  ///   callees of the calls that do are added to \p growing
-  std::optional<std::string> grown_in_loop(
-    const loop_contextt &loop,
-    const exprt &argument,
-    const perf_patht &counter,
-    std::set<irep_idt> &growing) const;
   /// \return the reason, if a function in \p growing that increases
   ///   \p counter also resets or decreases it, or compares it with a
   ///   constant capacity
   std::optional<std::string> growth_limited(
     const perf_patht &counter,
     const std::set<irep_idt> &growing) const;
-  /// The loops and sizes that detect_f4_edit reported (one finding each).
+  /// The loops and calls that F4 reported, by location number: F7 does not
+  /// report them again.
+  std::set<std::pair<unsigned, unsigned>> f4_reported;
+  /// The loops and collections that F7 reported (one finding each).
   std::set<std::pair<unsigned, std::string>> edited;
   void detect_f4_realloc(
     const loop_contextt &loop,
     goto_programt::const_targett call,
     const perf_accumulatort &accumulator);
+
+  /// A collection that a call in a loop walks (in time linear in its size)
+  /// or grows, according to the summary of a callee.
+  struct f7_sitet
+  {
+    goto_programt::const_targett call;
+    /// The function whose summary has the fact: the callee, or a candidate
+    /// of a call through a function pointer.
+    irep_idt callee;
+    bool through_pointer = false;
+    /// The argument that the path is rooted at.
+    exprt base;
+    /// The collection, in terms of the callee's parameters.
+    perf_patht path;
+    /// For a growth: the increment.
+    std::string increment;
+    /// For a walk: the bucket array, if the collection is a bucket.
+    std::optional<perf_buckett> bucket;
+  };
+  /// \return the collections that the calls in \p loop walk or (if
+  ///   \p growth) grow; growths only from calls that repeat (they continue
+  ///   iterating and are not on a one-time path)
+  std::vector<f7_sitet> f7_sites(const loop_contextt &loop, bool growth) const;
+  /// \return true if an inner loop of \p loop contains both \p a and \p b
+  bool in_inner_loop(
+    const loop_contextt &loop,
+    goto_programt::const_targett a,
+    goto_programt::const_targett b) const;
+  /// F7: a call in \p loop walks a collection that the loop grows.
+  void detect_f7(const loop_contextt &loop);
+  /// F7: check the side conditions of \p walk and \p growth (by the calls
+  ///   of \p growing) in \p loop and report the finding or drop it.
+  void f7_report(
+    const loop_contextt &loop,
+    const f7_sitet &walk,
+    const f7_sitet &growth,
+    const std::set<irep_idt> &growing);
+  /// F7, within one function: an inner loop of \p loop runs a number of
+  ///   times that \p loop increases.
+  void detect_f7_nested(const loop_contextt &loop);
 };
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_DETECTOR_H

@@ -560,37 +560,142 @@ iterating_loops(const natural_loopst &loops, const namespacet &ns)
   return result;
 }
 
-/// \return the list walks `q = q->f` in \p loop: the cursor and the link
-static std::vector<std::pair<symbol_exprt, perf_fieldt>>
+/// A list walk of a loop.
+struct list_walkt
+{
+  /// The cursor: the current node, or (for a holder walk) the location
+  /// that holds the pointer to it.
+  symbol_exprt cursor;
+  /// The link member followed.
+  perf_fieldt link;
+  /// True if the cursor walks the holders of the links: `ph = &(*ph)->f`.
+  bool holder = false;
+};
+
+/// \return the link that call \p t follows if it is an accessor, called on
+///   \p q, that returns the pointer stored at member `f` of its argument's
+///   object (`next(q)` returning `q->f`)
+static std::optional<perf_fieldt> accessor_link(
+  const function_contextt &context,
+  goto_programt::const_targett t,
+  const exprt &q)
+{
+  const function_summaryt *summary =
+    context.body_summary(perf_callee_name(t->call_function()));
+  if(summary == nullptr || !summary->returns_load.has_value())
+    return {};
+  const perf_patht &load = *summary->returns_load;
+  if(
+    load.steps.size() != 1 || load.steps.front().dereference ||
+    load.steps.front().field.tag.empty() ||
+    load.parameter >= t->call_arguments().size() ||
+    skip_typecast(t->call_arguments()[load.parameter]) != skip_typecast(q))
+  {
+    return {};
+  }
+  return load.steps.front().field;
+}
+
+/// \return the link that the assignment or call \p t, in a loop, follows
+///   when it computes the next value of cursor \p q: `q->f` or `next(q)`
+static std::optional<perf_fieldt> next_link(
+  const function_contextt &context,
+  goto_programt::const_targett t,
+  const symbol_exprt &q)
+{
+  if(t->is_function_call())
+    return accessor_link(context, t, q);
+  if(!t->is_assign())
+    return {};
+  const exprt &rhs = skip_typecast(t->assign_rhs());
+  if(
+    rhs.id() != ID_member ||
+    to_member_expr(rhs).struct_op().id() != ID_dereference ||
+    skip_typecast(
+      to_dereference_expr(to_member_expr(rhs).struct_op()).pointer()) != q)
+  {
+    return {};
+  }
+  return perf_member_field(rhs, context.ns);
+}
+
+/// \return the list walks in \p loop: `q = q->f`, `q = next(q)` with an
+///   accessor `next`, the same through a local (`e = next(q); ... q = e`),
+///   and walks over the holders of the links, `ph = &(*ph)->f`
+static std::vector<list_walkt>
 list_walks(const function_contextt &context, const natural_loopst::loopt &loop)
 {
-  std::vector<std::pair<symbol_exprt, perf_fieldt>> result;
+  std::vector<list_walkt> result;
   for(const auto &t : loop)
   {
-    if(!t->is_assign() || t->assign_lhs().id() != ID_symbol)
+    const exprt lhs = t->is_assign()          ? t->assign_lhs()
+                      : t->is_function_call() ? t->call_lhs()
+                                              : exprt{};
+    if(lhs.id() != ID_symbol || lhs.type().id() != ID_pointer)
       continue;
-    const symbol_exprt &q = to_symbol_expr(t->assign_lhs());
-    const exprt &rhs = skip_typecast(t->assign_rhs());
-    if(
-      q.type().id() != ID_pointer || rhs.id() != ID_member ||
-      to_member_expr(rhs).struct_op().id() != ID_dereference ||
-      skip_typecast(
-        to_dereference_expr(to_member_expr(rhs).struct_op()).pointer()) != q)
+    const symbol_exprt &q = to_symbol_expr(lhs);
+    if(const auto link = next_link(context, t, q))
     {
+      result.push_back(list_walkt{q, *link, false});
       continue;
     }
-    if(const auto link = perf_member_field(rhs, context.ns))
-      result.emplace_back(q, *link);
+    if(!t->is_assign())
+      continue;
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(rhs.id() == ID_address_of)
+    {
+      // ph = &(*ph)->f
+      const exprt &object = to_address_of_expr(rhs).object();
+      if(
+        object.id() == ID_member &&
+        to_member_expr(object).struct_op().id() == ID_dereference)
+      {
+        const exprt &node = skip_typecast(
+          to_dereference_expr(to_member_expr(object).struct_op()).pointer());
+        if(
+          node.id() == ID_dereference &&
+          skip_typecast(to_dereference_expr(node).pointer()) == q)
+        {
+          if(const auto link = perf_member_field(object, context.ns))
+            result.push_back(list_walkt{q, *link, true});
+        }
+      }
+      continue;
+    }
+    if(rhs.id() != ID_symbol)
+      continue;
+    // q = e, where the loop computes e only as the successor of q.
+    const auto definitions =
+      context.definitions.find(to_symbol_expr(rhs).identifier());
+    if(definitions == context.definitions.end())
+      continue;
+    std::optional<perf_fieldt> link;
+    bool all = true;
+    for(const auto &d : definitions->second)
+    {
+      if(!loop.contains(d))
+        continue;
+      const auto l = next_link(context, d, q);
+      if(!l.has_value() || (link.has_value() && !(*link == *l)))
+        all = false;
+      link = l;
+    }
+    if(all && link.has_value())
+      result.push_back(list_walkt{q, *link, false});
   }
   return result;
 }
 
 /// \return the object that cursor \p q of \p loop starts at: the path of
-///   the value of its only assignment outside the loop
+///   the value of its only assignment outside the loop (or, for a holder
+///   walk, of the object that the holder it starts at points to), and the
+///   bucket array, if it starts at an element of an array of lists
 static std::optional<perf_patht> walk_start(
   const function_contextt &context,
   const natural_loopst::loopt &loop,
-  const symbol_exprt &q)
+  const symbol_exprt &q,
+  bool holder = false,
+  std::optional<perf_buckett> *bucket = nullptr)
 {
   const irep_idt &identifier = q.identifier();
   const auto parameter = context.parameter_index.find(identifier);
@@ -602,41 +707,79 @@ static std::optional<perf_patht> walk_start(
     {
       if(loop.contains(t))
         continue;
-      if(start.has_value() || !t->is_assign())
+      if(start.has_value())
         return {};
       start = t;
     }
   }
+  std::optional<perf_patht> result;
   if(!start.has_value())
   {
     if(parameter == context.parameter_index.end())
       return {};
-    perf_patht result;
-    result.parameter = parameter->second;
-    return result;
+    result = perf_patht{};
+    result->parameter = parameter->second;
   }
-  return context.value_path((*start)->assign_rhs());
+  else if((*start)->is_assign())
+  {
+    result = context.value_path((*start)->assign_rhs());
+    if(bucket != nullptr)
+      *bucket = perf_bucket_of(context, (*start)->assign_rhs());
+  }
+  else if((*start)->is_function_call())
+  {
+    // q = first(list), with an accessor returning a member of its argument
+    const function_summaryt *summary =
+      context.body_summary(perf_callee_name((*start)->call_function()));
+    const auto &arguments = (*start)->call_arguments();
+    if(
+      summary == nullptr || !summary->returns_load.has_value() ||
+      summary->returns_load->parameter >= arguments.size())
+    {
+      return {};
+    }
+    const exprt &argument = arguments[summary->returns_load->parameter];
+    const auto object = context.value_path(argument);
+    if(!object.has_value())
+      return {};
+    const auto load = perf_substitute(*summary->returns_load, *object);
+    if(!load.has_value())
+      return {};
+    result = *load + perf_path_stept{true, {}};
+    if(bucket != nullptr)
+      *bucket = perf_bucket_of(context, argument);
+  }
+  if(holder && result.has_value())
+    result = *result + perf_path_stept{true, {}};
+  return result;
 }
 
 /// \return true if, outside \p loop, the function writes member \p link
-///   through cursor \p q (appends after the last element)
+///   through cursor \p q (appends after the last element), or, for a holder
+///   walk, writes through the holder (`*ph = n`)
 static bool links_after(
   const function_contextt &context,
   const natural_loopst::loopt &loop,
-  const symbol_exprt &q,
-  const perf_fieldt &link)
+  const list_walkt &walk)
 {
+  const symbol_exprt &q = walk.cursor;
   forall_goto_program_instructions(t, context.goto_function.body)
   {
     if(loop.contains(t) || !t->is_assign())
       continue;
     const exprt &lhs = t->assign_lhs();
     if(
-      lhs.id() == ID_member &&
+      walk.holder && lhs.id() == ID_dereference &&
+      skip_typecast(to_dereference_expr(lhs).pointer()) == q)
+    {
+      return true;
+    }
+    if(
+      !walk.holder && lhs.id() == ID_member &&
       to_member_expr(lhs).struct_op().id() == ID_dereference &&
       skip_typecast(
         to_dereference_expr(to_member_expr(lhs).struct_op()).pointer()) == q &&
-      perf_member_field(lhs, context.ns) == link)
+      perf_member_field(lhs, context.ns) == walk.link)
     {
       return true;
     }
@@ -711,6 +854,359 @@ static std::optional<std::size_t> length_parameter(
   return *length_parameters.begin();
 }
 
+/// \return +1 if all assignments to \p counter in \p loop increase it by a
+///   constant, -1 if all decrease it by a constant, 0 otherwise (also if
+///   the loop does not assign it)
+static int counter_direction(
+  const function_contextt &context,
+  const natural_loopst::loopt &loop,
+  const irep_idt &counter)
+{
+  const auto definitions = context.definitions.find(counter);
+  if(definitions == context.definitions.end())
+    return 0;
+  int direction = 0;
+  for(const auto &t : definitions->second)
+  {
+    if(!loop.contains(t))
+      continue;
+    if(!t->is_assign())
+      return 0;
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(
+      (rhs.id() != ID_plus && rhs.id() != ID_minus) ||
+      rhs.operands().size() != 2)
+      return 0;
+    const exprt &a = skip_typecast(to_binary_expr(rhs).op0());
+    const exprt &b = skip_typecast(to_binary_expr(rhs).op1());
+    auto is_counter = [&counter](const exprt &e) {
+      return e.id() == ID_symbol && to_symbol_expr(e).identifier() == counter;
+    };
+    const exprt *amount = nullptr;
+    if(is_counter(a))
+      amount = &b;
+    else if(rhs.id() == ID_plus && is_counter(b))
+      amount = &a;
+    if(amount == nullptr)
+      return 0;
+    const auto value = numeric_cast<mp_integer>(*amount);
+    if(!value.has_value() || *value == 0)
+      return 0;
+    // An unsigned decrement may appear as the addition of a large constant.
+    bool increases = (rhs.id() == ID_plus) == (*value > 0);
+    if(
+      rhs.id() == ID_plus && amount->type().id() == ID_unsignedbv &&
+      *value >= power(2, to_unsignedbv_type(amount->type()).get_width() - 1))
+    {
+      increases = false;
+    }
+    const int d = increases ? 1 : -1;
+    if(direction != 0 && d != direction)
+      return 0;
+    direction = d;
+  }
+  return direction;
+}
+
+/// Decompose \p condition, or its negation if not \p polarity, into a
+/// relation \p id between \p lhs and \p rhs.
+/// \return false if it is not a comparison
+static bool relation_of(
+  const exprt &condition,
+  bool polarity,
+  irep_idt &id,
+  exprt &lhs,
+  exprt &rhs)
+{
+  const exprt &c = skip_typecast(condition);
+  if(c.id() == ID_not)
+    return relation_of(to_not_expr(c).op(), !polarity, id, lhs, rhs);
+  if(
+    c.id() != ID_lt && c.id() != ID_le && c.id() != ID_gt && c.id() != ID_ge &&
+    c.id() != ID_equal && c.id() != ID_notequal)
+  {
+    // `while(count)`
+    if(c.type().id() == ID_bool || c.id() != ID_symbol)
+      return false;
+    id = polarity ? ID_notequal : ID_equal;
+    lhs = c;
+    rhs = from_integer(0, c.type());
+    return true;
+  }
+  static const std::map<irep_idt, irep_idt> negated{
+    {ID_lt, ID_ge},
+    {ID_ge, ID_lt},
+    {ID_le, ID_gt},
+    {ID_gt, ID_le},
+    {ID_equal, ID_notequal},
+    {ID_notequal, ID_equal}};
+  id = polarity ? c.id() : negated.at(c.id());
+  lhs = to_binary_expr(c).lhs();
+  rhs = to_binary_expr(c).rhs();
+  return true;
+}
+
+std::optional<perf_counted_boundt> perf_counted_bound(
+  const function_contextt &context,
+  const natural_loopst::loopt &loop)
+{
+  std::set<irep_idt> assigned;
+  for(const auto &t : loop)
+  {
+    if(t->is_assign() && t->assign_lhs().id() == ID_symbol)
+      assigned.insert(to_symbol_expr(t->assign_lhs()).identifier());
+    else if(t->is_function_call() && t->call_lhs().id() == ID_symbol)
+      assigned.insert(to_symbol_expr(t->call_lhs()).identifier());
+  }
+  static const std::map<irep_idt, irep_idt> swapped{
+    {ID_lt, ID_gt},
+    {ID_gt, ID_lt},
+    {ID_le, ID_ge},
+    {ID_ge, ID_le},
+    {ID_equal, ID_equal},
+    {ID_notequal, ID_notequal}};
+  const auto end = context.goto_function.body.instructions.end();
+  for(const auto &t : loop)
+  {
+    if(!t->is_goto() || !t->has_condition() || t->targets.size() != 1)
+      continue;
+    const bool jump_exits = !loop.contains(t->get_target());
+    const auto next = std::next(t);
+    const bool fall_exits = next == end || !loop.contains(next);
+    if(jump_exits == fall_exits)
+      continue;
+    // The condition under which the loop continues at t.
+    irep_idt id;
+    exprt a, b;
+    if(!relation_of(t->condition(), !jump_exits, id, a, b))
+      continue;
+    for(int swap = 0; swap < 2; ++swap)
+    {
+      if(swap == 1)
+      {
+        std::swap(a, b);
+        id = swapped.at(id);
+      }
+      const exprt &counter = skip_typecast(a);
+      if(counter.id() != ID_symbol)
+        continue;
+      const irep_idt &name = to_symbol_expr(counter).identifier();
+      if(context.is_global(name) || context.is_dirty(name))
+        continue;
+      const int direction = counter_direction(context, loop, name);
+      if(
+        direction > 0 && (id == ID_lt || id == ID_le || id == ID_notequal) &&
+        !has_symbol_expr(b, name, false))
+      {
+        // The bound must be the same in every iteration.
+        bool varies = false;
+        for(const auto &symbol : find_symbol_identifiers(b))
+          varies |= assigned.count(symbol) != 0;
+        if(varies)
+          continue;
+        return perf_counted_boundt{name, {b}};
+      }
+      if(
+        direction < 0 && (id == ID_gt || id == ID_ge || id == ID_notequal) &&
+        skip_typecast(b).is_constant())
+      {
+        // Counting down from the initial values.
+        perf_counted_boundt result{name, {}};
+        const auto definitions = context.definitions.find(name);
+        bool valid = true;
+        for(const auto &d : definitions->second)
+        {
+          if(loop.contains(d))
+            continue;
+          if(!d->is_assign())
+            valid = false;
+          else
+            result.bounds.push_back(d->assign_rhs());
+        }
+        if(result.bounds.empty() && context.parameter_index.count(name) != 0)
+          result.bounds.push_back(counter);
+        if(valid && !result.bounds.empty())
+          return result;
+      }
+    }
+  }
+  return {};
+}
+
+std::optional<perf_buckett>
+perf_bucket_of(const function_contextt &context, const exprt &expr)
+{
+  std::optional<perf_buckett> result;
+  std::size_t steps = 0;
+  std::set<irep_idt> visited;
+  auto variable_index = [](const exprt &index)
+  { return !skip_typecast(index).is_constant(); };
+  std::function<void(const exprt &, std::size_t)> search =
+    [&](const exprt &full, std::size_t depth)
+  {
+    if(result.has_value() || depth > 8 || ++steps > 64)
+      return;
+    const exprt &e = skip_typecast(full);
+    if(e.id() == ID_symbol)
+    {
+      const irep_idt &identifier = to_symbol_expr(e).identifier();
+      if(!visited.insert(identifier).second)
+        return;
+      if(const auto definition = context.single_definition(identifier))
+        search((*definition)->assign_rhs(), depth + 1);
+      return;
+    }
+    if(
+      e.id() == ID_index && variable_index(to_index_expr(e).index()) &&
+      to_index_expr(e).array().type().id() == ID_array)
+    {
+      if(const auto path = context.lvalue_path(to_index_expr(e).array()))
+      {
+        result = perf_buckett{*path, true};
+        return;
+      }
+    }
+    if(
+      e.id() == ID_plus && e.type().id() == ID_pointer &&
+      e.operands().size() == 2)
+    {
+      for(std::size_t i = 0; i < 2; ++i)
+      {
+        const exprt &pointer = skip_typecast(e.operands()[i]);
+        if(
+          pointer.type().id() != ID_pointer ||
+          !variable_index(e.operands()[1 - i]))
+        {
+          continue;
+        }
+        if(
+          pointer.id() == ID_address_of &&
+          to_address_of_expr(pointer).object().id() == ID_index)
+        {
+          // An array that decays to a pointer to its first element.
+          const exprt &array =
+            to_index_expr(to_address_of_expr(pointer).object()).array();
+          if(const auto path = context.lvalue_path(array))
+          {
+            result = perf_buckett{*path, true};
+            return;
+          }
+        }
+        if(const auto path = context.lvalue_path(pointer))
+        {
+          result = perf_buckett{*path, false};
+          return;
+        }
+      }
+    }
+    for(const auto &op : e.operands())
+      search(op, depth + 1);
+  };
+  search(expr, 0);
+  return result;
+}
+
+/// Record in \p facts the lists into whose head holder the function stores
+/// a node whose link it also writes (`n->next = h->first; h->first = n;`,
+/// or the first node of an empty list): the node is a parameter, or fresh
+/// memory.
+static void
+find_list_insertions(const function_contextt &context, perf_body_factst &facts)
+{
+  // The pointers through which the function writes a link: a member of the
+  // pointer's own type.
+  std::set<irep_idt> linked;
+  forall_goto_program_instructions(t, context.goto_function.body)
+  {
+    if(!t->is_assign() || t->assign_lhs().id() != ID_member)
+      continue;
+    const member_exprt &lhs = to_member_expr(t->assign_lhs());
+    if(lhs.struct_op().id() != ID_dereference)
+      continue;
+    const exprt &node =
+      skip_typecast(to_dereference_expr(lhs.struct_op()).pointer());
+    if(node.id() == ID_symbol && lhs.type() == node.type())
+      linked.insert(to_symbol_expr(node).identifier());
+  }
+  if(linked.empty())
+    return;
+  forall_goto_program_instructions(t, context.goto_function.body)
+  {
+    if(!t->is_assign() || facts.once.count(t->location_number) != 0)
+      continue;
+    const exprt &lhs = t->assign_lhs();
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(
+      (lhs.id() != ID_member && lhs.id() != ID_dereference &&
+       lhs.id() != ID_index) ||
+      rhs.id() != ID_symbol || lhs.type() != rhs.type() ||
+      linked.count(to_symbol_expr(rhs).identifier()) == 0)
+    {
+      continue;
+    }
+    // Not the node's own link.
+    if(
+      lhs.id() == ID_member &&
+      to_member_expr(lhs).struct_op().id() == ID_dereference &&
+      skip_typecast(
+        to_dereference_expr(to_member_expr(lhs).struct_op()).pointer()) == rhs)
+    {
+      continue;
+    }
+    const pointer_targetst node = context.targets(t, rhs);
+    const auto parameter =
+      context.parameter_index.find(to_symbol_expr(rhs).identifier());
+    const bool own_node = (parameter != context.parameter_index.end() &&
+                           context.definitions.count(parameter->first) == 0) ||
+                          (!node.unknown && node.heap && !node.foreign);
+    if(!own_node)
+      continue;
+    const auto holder = context.lvalue_path(lhs);
+    if(!holder.has_value() || holder->root != perf_patht::roott::PARAMETER)
+      continue;
+    if(const auto list = *holder + perf_path_stept{true, {}})
+      facts.grown_lists.insert(*list);
+  }
+}
+
+/// Record in \p facts if the function returns the pointer stored at one
+/// location rooted at a parameter (or NULL): an accessor such as
+/// `next(n) { return n->next; }`.
+static void
+find_returns_load(const function_contextt &context, perf_body_factst &facts)
+{
+  std::optional<perf_patht> result;
+  forall_goto_program_instructions(t, context.goto_function.body)
+  {
+    if(!t->is_set_return_value())
+      continue;
+    exprt value = skip_typecast(t->return_value());
+    if(value.type().id() != ID_pointer)
+      return;
+    if(value.is_constant())
+      continue;
+    if(value.id() == ID_symbol)
+    {
+      const auto definition =
+        context.single_definition(to_symbol_expr(value).identifier());
+      if(!definition.has_value())
+        return;
+      value = skip_typecast((*definition)->assign_rhs());
+    }
+    if(value.id() != ID_member && value.id() != ID_dereference)
+      return;
+    const auto path = context.lvalue_path(value);
+    if(
+      !path.has_value() || path->root != perf_patht::roott::PARAMETER ||
+      (result.has_value() && !(*result == *path)))
+    {
+      return;
+    }
+    result = path;
+  }
+  facts.returns_load = result;
+}
+
 /// Record the list walks of \p loop that start at an object reachable from
 /// a parameter: as traversals (if they start at a member), as list appends
 /// (if the function links after the last element), and as cursors.
@@ -725,19 +1221,23 @@ static bool list_walk_facts(
   bool found = false;
   for(const auto &walk : list_walks(context, loop))
   {
-    const auto start = walk_start(context, loop, walk.first);
+    std::optional<perf_buckett> bucket;
+    const auto start =
+      walk_start(context, loop, walk.cursor, walk.holder, &bucket);
     if(!start.has_value() || start->root != perf_patht::roott::PARAMETER)
       continue;
     found = true;
     facts.cursors.emplace(
-      walk.first.identifier(), std::make_pair(*start, walk.second));
+      walk.cursor.identifier(), std::make_pair(*start, walk.link));
     facts.own_cost.paths.insert(*start);
-    if(links_after(context, loop, walk.first, walk.second))
+    if(bucket.has_value() && bucket->array.root == perf_patht::roott::PARAMETER)
+      facts.buckets.emplace(*start, *bucket);
+    if(links_after(context, loop, walk))
     {
       perf_accumulation_factt append;
       append.kind = perf_accumulationt::LIST_APPEND;
       append.object = *start;
-      append.link = walk.second;
+      append.link = walk.link;
       facts.own_accumulations.push_back(append);
     }
     if(start->steps.empty())
@@ -747,12 +1247,179 @@ static bool list_walk_facts(
     }
     perf_traversed_argumentt argument{start->parameter, {}, true};
     argument.path = start->steps;
-    argument.link = walk.second;
+    argument.link = walk.link;
     loop_reads(context, loop, argument);
     facts.own_traversal.arguments.push_back(argument);
     facts.own_traversal.list = true;
   }
   return found;
+}
+
+/// \return the integer locations that \p expr reads, also through local
+///   variables with a single definition
+static std::set<perf_patht>
+read_locations(const function_contextt &context, const exprt &expr)
+{
+  std::set<perf_patht> result;
+  std::size_t steps = 0;
+  std::function<void(const exprt &)> collect = [&](const exprt &full)
+  {
+    if(++steps > 64)
+      return;
+    const exprt &e = skip_typecast(full);
+    if(
+      (e.id() == ID_member || e.id() == ID_dereference) &&
+      (e.type().id() == ID_signedbv || e.type().id() == ID_unsignedbv))
+    {
+      if(const auto path = context.lvalue_path(e))
+        result.insert(*path);
+      return;
+    }
+    if(e.id() == ID_symbol)
+    {
+      if(
+        const auto definition =
+          context.single_definition(to_symbol_expr(e).identifier()))
+      {
+        collect((*definition)->assign_rhs());
+      }
+      return;
+    }
+    for(const auto &op : e.operands())
+      collect(op);
+  };
+  collect(expr);
+  return result;
+}
+
+/// \return true if \p t is reachable from the entry of \p body without
+///   the edge from \p cut_from to \p cut_to
+static bool reachable_without(
+  const goto_programt &body,
+  goto_programt::const_targett cut_from,
+  goto_programt::const_targett cut_to,
+  goto_programt::const_targett t)
+{
+  std::set<unsigned> seen{body.instructions.begin()->location_number};
+  std::vector<goto_programt::const_targett> work{body.instructions.begin()};
+  while(!work.empty())
+  {
+    const auto current = work.back();
+    work.pop_back();
+    if(current == t)
+      return true;
+    for(const auto &successor : body.get_successors(current))
+    {
+      if(current == cut_from && successor == cut_to)
+        continue;
+      if(seen.insert(successor->location_number).second)
+        work.push_back(successor);
+    }
+  }
+  return false;
+}
+
+/// \return true if \p t only runs when a branch compares one of \p paths
+///   (a size) with a location that the function grows geometrically (a
+///   capacity): the copy of a growable array, amortised constant per added
+///   element
+static bool capacity_guarded(
+  const function_contextt &context,
+  const perf_body_factst &facts,
+  goto_programt::const_targett t,
+  const std::set<perf_patht> &paths)
+{
+  if(facts.scaled_fields.empty() || paths.empty())
+    return false;
+  const goto_programt &body = context.goto_function.body;
+  forall_goto_program_instructions(g, body)
+  {
+    if(
+      !g->is_goto() || !g->has_condition() || g->targets.size() != 1 ||
+      std::next(g) == body.instructions.end() ||
+      g->get_target() == std::next(g))
+    {
+      continue;
+    }
+    bool size = false;
+    bool capacity = false;
+    for(const auto &path : read_locations(context, g->condition()))
+    {
+      if(paths.count(path) != 0)
+        size = true;
+      else if(facts.scaled_fields.count(path) != 0)
+        capacity = true;
+    }
+    if(!size || !capacity)
+      continue;
+    for(const auto &edge : {g->get_target(), std::next(g)})
+    {
+      if(!reachable_without(body, g, edge, t))
+        return true;
+    }
+  }
+  return false;
+}
+
+/// \return what the trip count of a counted loop with bound \p bound is
+///   linear in: the parameter, if \p bound is an integer parameter (also
+///   one that the loop counts down), else the terms \p bound grows with
+static perf_value_termst
+bound_terms(const function_contextt &context, const exprt &bound)
+{
+  const exprt &b = skip_typecast(bound);
+  if(b.id() == ID_symbol)
+  {
+    const auto parameter =
+      context.parameter_index.find(to_symbol_expr(b).identifier());
+    if(parameter != context.parameter_index.end())
+    {
+      perf_value_termst terms;
+      terms.parameters.insert(parameter->second);
+      return terms;
+    }
+  }
+  return depends(context, bound, true);
+}
+
+/// Record the cost of counted loop \p loop: linear in the locations and
+/// parameters its bound depends on.
+/// \return true if the bound depends on nothing else
+static bool counted_loop_facts(
+  const function_contextt &context,
+  goto_programt::const_targett header,
+  const natural_loopst::loopt &loop,
+  perf_body_factst &facts)
+{
+  const auto bound = perf_counted_bound(context, loop);
+  if(!bound.has_value())
+    return false;
+  bool known = true;
+  std::optional<perf_buckett> bucket;
+  std::set<perf_patht> paths;
+  for(const auto &b : bound->bounds)
+  {
+    const perf_value_termst terms = bound_terms(context, b);
+    known &=
+      !terms.other && (!terms.paths.empty() || !terms.parameters.empty());
+    paths.insert(terms.paths.begin(), terms.paths.end());
+    facts.own_cost.parameters.insert(
+      terms.parameters.begin(), terms.parameters.end());
+    if(!bucket.has_value())
+      bucket = perf_bucket_of(context, b);
+  }
+  // The copy loop of a growable array (amortised).
+  if(capacity_guarded(context, facts, header, paths))
+    return true;
+  for(const auto &path : paths)
+  {
+    if(path.root != perf_patht::roott::PARAMETER)
+      continue;
+    facts.own_cost.paths.insert(path);
+    if(bucket.has_value() && bucket->array.root == perf_patht::roott::PARAMETER)
+      facts.buckets.emplace(path, *bucket);
+  }
+  return known;
 }
 
 /// Find the loops of \p context's function that traverse a parameter, the
@@ -790,12 +1457,13 @@ find_own_loops(const function_contextt &context, perf_body_factst &facts)
         loop_reads(context, loop, argument);
         for(const auto &walk : list_walks(context, loop))
         {
-          const auto start = walk_start(context, loop, walk.first);
+          const auto start =
+            walk_start(context, loop, walk.cursor, walk.holder);
           if(
             start.has_value() && start->steps.empty() &&
             start->parameter == index)
           {
-            argument.link = walk.second;
+            argument.link = walk.link;
           }
         }
         dest.arguments.push_back(argument);
@@ -813,7 +1481,9 @@ find_own_loops(const function_contextt &context, perf_body_factst &facts)
       single_scan = true;
     else if(traversed.size() >= 2)
       comparison_scan = true;
-    if(!walks && traversed.empty())
+    const bool counted =
+      counted_loop_facts(context, loop_entry->first, loop, facts);
+    if(!walks && traversed.empty() && !counted)
       facts.own_cost.cost_class = perf_costt::classt::UNKNOWN;
   }
   dest.comparison = comparison_scan && !single_scan;
@@ -1068,6 +1738,8 @@ static void library_call_cost(
       // pos, and `alloc - head % alloc` not with head.
       const perf_value_termst terms =
         depends(context, arguments[*length], true);
+      if(capacity_guarded(context, facts, call.instruction, terms.paths))
+        return;
       facts.own_cost.paths.insert(terms.paths.begin(), terms.paths.end());
       facts.own_cost.parameters.insert(
         terms.parameters.begin(), terms.parameters.end());
@@ -1278,12 +1950,18 @@ perf_body_factst perf_body_facts(const function_contextt &context)
       facts.own_effects.unknown = true;
       facts.own_cost.cost_class = perf_costt::classt::UNKNOWN;
     }
-    if(!facts.calls.back().once)
-      library_call_cost(context, facts.calls.back(), facts);
     find_accumulating_call(context, facts.calls.size() - 1, facts);
+  }
+  // After all growth facts are known (capacity_guarded).
+  for(const auto &call : facts.calls)
+  {
+    if(!call.once)
+      library_call_cost(context, call, facts);
   }
   find_own_loops(context, facts);
   find_return_sources(context, facts);
   find_appends_after_last(context, facts);
+  find_list_insertions(context, facts);
+  find_returns_load(context, facts);
   return facts;
 }

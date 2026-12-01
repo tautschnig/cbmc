@@ -363,38 +363,6 @@ bool perf_detectort::detect_f4_callee(
   return false;
 }
 
-std::optional<std::string> perf_detectort::grown_in_loop(
-  const loop_contextt &loop,
-  const exprt &argument,
-  const perf_patht &counter,
-  std::set<irep_idt> &growing) const
-{
-  std::optional<std::string> result;
-  // Paths in the loop that run once per execution of the loop.
-  const std::set<unsigned> once = perf_once_region(context, true, loop.loop);
-  for(const auto &t : loop.calls)
-  {
-    const function_summaryt *summary =
-      context.body_summary(perf_callee_name(t->call_function()));
-    if(summary == nullptr)
-      continue;
-    const auto grown = summary->grown_fields.find(counter);
-    // The growth must repeat: the call is on a path back to the header that
-    // is not guarded by a flag set on it (once per call of the function).
-    if(
-      grown != summary->grown_fields.end() &&
-      counter.parameter < t->call_arguments().size() &&
-      skip_typecast(t->call_arguments()[counter.parameter]) ==
-        skip_typecast(argument) &&
-      continues_iterating(loop, t) && once.count(t->location_number) == 0)
-    {
-      growing.insert(perf_callee_name(t->call_function()));
-      result = grown->second;
-    }
-  }
-  return result;
-}
-
 std::optional<std::string> perf_detectort::growth_limited(
   const perf_patht &counter,
   const std::set<irep_idt> &growing) const
@@ -418,93 +386,6 @@ std::optional<std::string> perf_detectort::growth_limited(
     }
   }
   return {};
-}
-
-void perf_detectort::detect_f4_edit(
-  const loop_contextt &loop,
-  goto_programt::const_targett call)
-{
-  // A call whose cost is linear in a size field of its argument's object
-  // (it moves the elements after an insertion point), where the loop
-  // increases that size: e.g. inserting into a sorted array one element at
-  // a time.
-  const irep_idt callee = perf_callee_name(call->call_function());
-  const function_summaryt *summary = context.body_summary(callee);
-  if(summary == nullptr || perf_library_effects(callee).has_value())
-    return;
-  const auto &arguments = call->call_arguments();
-  for(const auto &counter : summary->cost.paths)
-  {
-    const auto field = counter.last_field();
-    if(!field.has_value() || counter.parameter >= arguments.size())
-      continue;
-    const exprt &target = arguments[counter.parameter];
-    std::set<irep_idt> growing{callee};
-    const auto grown = grown_in_loop(loop, target, counter, growing);
-    if(!grown.has_value())
-      continue;
-    const std::string counter_text =
-      caller_path_text(counter, context.to_string(target));
-    if(!edited.insert({loop.header->location_number, counter_text}).second)
-      return;
-    perf_findingt record = make_record("F4", loop, call);
-    if(const auto limited = growth_limited(counter, growing))
-    {
-      record.reason =
-        "no evidence that `" + counter_text + "` grows: " + *limited;
-      dropped.push_back(record);
-      return;
-    }
-    // The object must be the same, and its size must not be reset (other
-    // than by the calls that grow it).
-    std::set<perf_fieldt> fields = counter.loaded_fields();
-    fields.insert(*field);
-    auto check = [&](interferencet &why)
-    {
-      if(value_invariant(loop, call, target, call, why))
-        field_interference(loop, fields, &target, call, growing, why);
-      return !why.found;
-    };
-    interferencet strict;
-    if(!check(strict))
-    {
-      interferencet assumed;
-      assumed.ignore_unknown_calls = true;
-      if(!check(assumed))
-      {
-        record.reason =
-          "the edited object may differ between iterations: " + strict.reason;
-        dropped.push_back(record);
-        return;
-      }
-      record.evidence = perf_evidencet::ASSUMED;
-      for(const auto &name : assumed.assumed_callees)
-      {
-        record.notes.push_back(
-          "assumes that `" + name + "` does not reset the object");
-      }
-    }
-    if(summary->effects.unknown)
-    {
-      record.evidence = perf_evidencet::ASSUMED;
-      record.notes.push_back(
-        "assumes that `" + id2string(callee) +
-        "` does not reset the object (it calls functions with unknown "
-        "effects)");
-    }
-    record.notes.push_back(
-      "the cost of `" + id2string(callee) + "` is linear in `" + counter_text +
-      "` (from its summary), which grows by " + *grown +
-      " per call in the loop");
-    record.size_expression = "each call costs O(`" + counter_text +
-                             "`) and the loop increases `" + counter_text +
-                             "`: O(n^2) for n calls";
-    record.fix =
-      "add the elements without keeping the object ordered (or in place) "
-      "and sort or rebuild it once after the loop";
-    findings.push_back(record);
-    return;
-  }
 }
 
 bool perf_detectort::detect_f4_end_scan(
@@ -804,10 +685,7 @@ void perf_detectort::detect_f4(
 
   const perf_accumulatort *accumulator = context.call_accumulator(callee);
   if(accumulator == nullptr)
-  {
-    if(!detect_f4_callee(loop, call))
-      detect_f4_edit(loop, call);
-  }
+    detect_f4_callee(loop, call);
   else if(accumulator->kind == perf_accumulationt::REALLOC)
     detect_f4_realloc(loop, call, *accumulator);
   else

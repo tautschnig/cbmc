@@ -136,6 +136,14 @@ struct perf_body_factst
   /// For each call to a STRING_APPEND or LIST_APPEND function (index in
   /// `calls`): whether its result is stored back to the target's holder.
   std::map<std::size_t, bool> stored_back;
+  /// Lists into which the function links a node (function_summaryt::
+  /// grown_lists), from its own code.
+  std::set<perf_patht> grown_lists;
+  /// The paths of own_cost.paths that are one bucket of an array of
+  /// collections.
+  std::map<perf_patht, perf_buckett> buckets;
+  /// function_summaryt::returns_load, from the function's own code.
+  std::optional<perf_patht> returns_load;
 };
 
 /// \param context: a function
@@ -152,6 +160,35 @@ std::set<unsigned> perf_once_region(
   const function_contextt &context,
   bool local_flags,
   const natural_loopst::loopt *within = nullptr);
+
+/// The bound of a counted loop: a local counter that the loop only
+/// increases (or only decreases) by constants, and an exit condition that
+/// compares it with a bound.
+struct perf_counted_boundt
+{
+  /// The counter.
+  irep_idt counter;
+  /// The expressions that the trip count is linear in: the bound of a loop
+  /// that counts up (`i < e`), or the initial values of the counter of a
+  /// loop that counts down to a constant (`i = e; while(i--)`).
+  std::vector<exprt> bounds;
+};
+
+/// \param context: a function
+/// \param loop: a loop of the function
+/// \return the bound of \p loop, if it is a counted loop
+std::optional<perf_counted_boundt> perf_counted_bound(
+  const function_contextt &context,
+  const natural_loopst::loopt &loop);
+
+/// \param context: a function
+/// \param expr: an expression of the function (an integer bound or a
+///   pointer)
+/// \return the bucket array, if \p expr reads (through local variables with
+///   a single definition) an element of an array selected by an index that
+///   is not a constant: `t->buckets[h % t->size]`, `&t->ht[i]`
+std::optional<perf_buckett>
+perf_bucket_of(const function_contextt &context, const exprt &expr);
 
 /// Compute the facts about the body of \p context's function, using the
 /// summaries of its callees that \p context has.

@@ -232,13 +232,35 @@ to_json(const function_summaryt &summary, field_tablet &table)
   for(const auto &pair :
       {std::make_pair("resetFields", &summary.reset_fields),
        std::make_pair("shrunkFields", &summary.shrunk_fields),
-       std::make_pair("boundedFields", &summary.bounded_fields)})
+       std::make_pair("boundedFields", &summary.bounded_fields),
+       std::make_pair("grownLists", &summary.grown_lists)})
   {
     json_arrayt paths;
     for(const auto &path : *pair.second)
       paths.push_back(json_path(path, table));
     result[pair.first] = std::move(paths);
   }
+  json_arrayt steps;
+  for(const auto &entry : summary.steps)
+  {
+    json_objectt step;
+    step["path"] = json_path(entry.first, table);
+    step["by"] = json_stringt{entry.second};
+    steps.push_back(std::move(step));
+  }
+  result["steps"] = std::move(steps);
+  json_arrayt buckets;
+  for(const auto &entry : summary.buckets)
+  {
+    json_objectt bucket;
+    bucket["path"] = json_path(entry.first, table);
+    bucket["array"] = json_path(entry.second.array, table);
+    bucket["fixed"] = jsont::json_boolean(entry.second.fixed);
+    buckets.push_back(std::move(bucket));
+  }
+  result["buckets"] = std::move(buckets);
+  if(summary.returns_load.has_value())
+    result["returnsLoad"] = json_path(*summary.returns_load, table);
   return result;
 }
 
@@ -277,6 +299,16 @@ const json_arrayt &array_of(const jsont &json)
   if(!json.is_array())
     throw malformedt{};
   return to_json_array(json);
+}
+
+/// \return the elements of \p json, an array, or none if it is absent
+///   (summary files written before the member was introduced)
+const json_arrayt &optional_array_of(const jsont &json)
+{
+  static const json_arrayt empty;
+  if(json.is_null())
+    return empty;
+  return array_of(json);
 }
 
 std::optional<std::size_t> optional_index(const jsont &json)
@@ -459,11 +491,22 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     for(const auto &pair :
         {std::make_pair("resetFields", &result.reset_fields),
          std::make_pair("shrunkFields", &result.shrunk_fields),
-         std::make_pair("boundedFields", &result.bounded_fields)})
+         std::make_pair("boundedFields", &result.bounded_fields),
+         std::make_pair("grownLists", &result.grown_lists)})
     {
-      for(const auto &p : array_of(member(json, pair.first)))
+      for(const auto &p : optional_array_of(member(json, pair.first)))
         pair.second->insert(path_of(p));
     }
+    for(const auto &step : optional_array_of(member(json, "steps")))
+      result.steps[path_of(member(step, "path"))] = member(step, "by").value;
+    for(const auto &bucket : optional_array_of(member(json, "buckets")))
+    {
+      result.buckets[path_of(member(bucket, "path"))] = perf_buckett{
+        path_of(member(bucket, "array")), boolean_of(member(bucket, "fixed"))};
+    }
+    const jsont &load = member(json, "returnsLoad");
+    if(!load.is_null())
+      result.returns_load = path_of(load);
     result.from_file = true;
     return result;
   }

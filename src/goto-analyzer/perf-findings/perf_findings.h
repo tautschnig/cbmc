@@ -23,8 +23,14 @@ Author: Michael Tautschnig
 ///   the chain the loop climbs.
 /// - F4 quadratic accumulation: each iteration appends to a buffer at a cost
 ///   linear in the current size of the buffer (strcat into the same buffer,
-///   `realloc` growing by a constant, a callee that walks a list to append
-///   to it, or inserts into a sorted array).
+///   `realloc` growing by a constant, or a callee that walks a list to
+///   append to it).
+/// - F7 accumulation quadratic: each iteration walks a collection, at a cost
+///   linear in its current size, and grows the same collection by a
+///   constant (a search before an insertion, inserting into a sorted array,
+///   an inner loop over the items the outer loop collected); the walk and
+///   the growth may be in different callees, several calls down, or behind
+///   a function pointer.
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a
@@ -124,7 +130,7 @@ struct perf_size_gatet
 /// One finding or one dropped candidate.
 struct perf_findingt
 {
-  /// F1, F2 or F4.
+  /// F1, F2, F4 or F7.
   std::string finding_class;
   /// The function containing the loop.
   irep_idt function;
