@@ -419,7 +419,20 @@ protected:
     std::string increment;
     /// For a walk: the bucket array, if the collection is a bucket.
     std::optional<perf_buckett> bucket;
+    /// For a growth: true if `call` is an assignment of the loop itself
+    /// that increases the size (`array->nr++`), not a call.
+    bool own = false;
   };
+  /// \return the growth of the size that \p walk walks by an increment in
+  ///   the loop's own code (`array->nr++` after a search in a callee), on
+  ///   a path that continues iterating and is not one-time
+  std::optional<f7_sitet>
+  f7_own_growth(const loop_contextt &loop, const f7_sitet &walk) const;
+  /// \return true if a write to \p lhs may modify the integer member
+  ///   \p size: a write of that member, of a struct that contains it, or
+  ///   a write of an integer through a pointer if the member's address is
+  ///   taken (field-based, see perf_path.h)
+  bool f7_may_write_size(const exprt &lhs, const perf_fieldt &size) const;
   /// \return the collections that the calls in \p loop walk or (if
   ///   \p growth) grow; growths only from calls that repeat (they continue
   ///   iterating and are not on a one-time path)

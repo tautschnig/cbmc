@@ -458,10 +458,93 @@ void perf_detectort::detect_f7(const loop_contextt &loop)
       }
     }
     // Reported at the innermost loop that repeats both.
+    if(!growth.has_value())
+      growth = f7_own_growth(loop, walk);
     if(!growth.has_value() || in_inner_loop(loop, walk.call, growth->call))
       continue;
     f7_report(loop, walk, *growth, growing);
   }
+}
+
+std::optional<perf_detectort::f7_sitet> perf_detectort::f7_own_growth(
+  const loop_contextt &loop,
+  const f7_sitet &walk) const
+{
+  // Sizes only: a list that the loop links into is not an increment.
+  if(f7_list(walk.path).value_or(true))
+    return {};
+  const auto object = context.value_path(walk.base, true);
+  if(!object.has_value())
+    return {};
+  const auto size = perf_substitute(walk.path, *object);
+  if(!size.has_value())
+    return {};
+  const std::set<unsigned> once = perf_once_region(context, true, loop.loop);
+  for(const auto &t : *loop.loop)
+  {
+    if(
+      !t->is_assign() || !continues_iterating(loop, t) ||
+      once.count(t->location_number) != 0)
+    {
+      continue;
+    }
+    const auto path = context.lvalue_path(t->assign_lhs(), true);
+    if(!path.has_value() || !(*path == *size))
+      continue;
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(rhs.id() != ID_plus || rhs.operands().size() != 2)
+      continue;
+    for(std::size_t i = 0; i < 2; ++i)
+    {
+      const auto value =
+        numeric_cast<mp_integer>(skip_typecast(rhs.operands()[1 - i]));
+      const auto read =
+        context.lvalue_path(skip_typecast(rhs.operands()[i]), true);
+      if(value.has_value() && *value >= 1 && read.has_value() && *read == *size)
+      {
+        f7_sitet growth;
+        growth.call = t;
+        growth.own = true;
+        growth.base = walk.base;
+        growth.path = walk.path;
+        growth.increment = integer2string(*value);
+        return growth;
+      }
+    }
+  }
+  return {};
+}
+
+bool perf_detectort::f7_may_write_size(
+  const exprt &lhs,
+  const perf_fieldt &size) const
+{
+  if(const auto written = context.typed_member(lhs))
+    return context.type_facts.overlaps(*written, size);
+  const typet &type = lhs.type();
+  // A write of a whole struct or union writes all its members.
+  if(
+    type.id() == ID_struct_tag || type.id() == ID_union_tag ||
+    type.id() == ID_struct || type.id() == ID_union)
+  {
+    for(const auto &field : perf_whole_object_fields(type, context.ns))
+    {
+      if(context.type_facts.overlaps(field, size))
+        return true;
+    }
+    return false;
+  }
+  if(lhs.id() == ID_member)
+  {
+    const auto field = perf_member_field(lhs, context.ns);
+    if(field.has_value() && context.type_facts.overlaps(*field, size))
+      return true;
+  }
+  // A write through a pointer to a scalar (or into an array reached through
+  // a pointer) can modify the member only if its address is taken, and
+  // only with an integer value: not a pointer or floating-point value.
+  return context.type_facts.is_address_taken(size) && type.id() != ID_pointer &&
+         type.id() != ID_floatbv;
 }
 
 void perf_detectort::f7_report(
@@ -521,7 +604,9 @@ void perf_detectort::f7_report(
   }
   // Growth only while the collection is empty (`if(!c->head) init(c);`)
   // happens once until it is emptied.
-  if(const function_summaryt *summary = context.body_summary(growth.callee))
+  if(
+    const function_summaryt *summary =
+      growth.own ? nullptr : context.body_summary(growth.callee))
   {
     if(summary->empty_growth.count(growth.path) != 0)
     {
@@ -607,11 +692,12 @@ void perf_detectort::f7_report(
   {
     for(const auto &t : loop.memory_writes)
     {
+      // The loop's own increments of the size are its growth.
+      if(growth.own && t == growth.call)
+        continue;
       const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
-      const auto written = context.typed_member(lhs);
       if(
-        (!written.has_value() ||
-         context.type_facts.overlaps(*written, *size)) &&
+        f7_may_write_size(lhs, *size) &&
         context.may_alias(t, address_of_exprt{lhs}, walk.base))
       {
         const std::string written_text = context.to_string(lhs);
@@ -692,9 +778,17 @@ void perf_detectort::f7_report(
   else
   {
     record.notes.push_back(walks + " (from its summary)");
-    record.notes.push_back(
-      "`" + id2string(growth.callee) + "` grows it by " + grows_by +
-      " per call (from its summary)" + perf_line_of(*growth.call));
+    if(growth.own)
+    {
+      record.notes.push_back(
+        "the loop increases it by " + grows_by + perf_line_of(*growth.call));
+    }
+    else
+    {
+      record.notes.push_back(
+        "`" + id2string(growth.callee) + "` grows it by " + grows_by +
+        " per call (from its summary)" + perf_line_of(*growth.call));
+    }
   }
   if(walk.bucket.has_value())
   {
@@ -1025,9 +1119,11 @@ std::optional<perf_finding_capt> perf_detectort::f7_cap(
   if(const auto object = context.value_path(walk.base, true))
     size = perf_substitute(walk.path, *object);
   // Limits that the growing callee checks first.
-  const auto &arguments = growth.call->call_arguments();
-  if(const function_summaryt *summary = context.body_summary(growth.callee))
+  const function_summaryt *summary =
+    growth.own ? nullptr : context.body_summary(growth.callee);
+  if(summary != nullptr)
   {
+    const auto &arguments = growth.call->call_arguments();
     const auto entry = summary->caps.find(growth.path);
     if(entry != summary->caps.end())
     {

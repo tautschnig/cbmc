@@ -1,0 +1,18 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:33: F7 \[proven\] in remove_duplicates: contains\(a, .*\)$
+^main.c:81: F7 \[proven\] in parse: add_header\(h, lines\[.*i\]\)$
+^main.c:51: dropped F7 candidate in remove_some: contains\(a, .*\)$
+^main.c:114: dropped F7 candidate in parse_counted: add_counted\(c, lines\[.*i\]\)$
+--
+^main.c:[0-9]+: F7 .*in (remove_some|parse_counted):
+--
+F7 with the growth in the loop's own code (git's
+object_array_remove_duplicates: the callee searches the entries kept so far,
+the loop increments `a->nr`) and a negative control that also resets the
+size in the loop. A write of an integer through a pointer in the loop cannot
+modify a size member whose address is not taken (positive: parse); it may if
+the address is taken (negative: parse_counted).
