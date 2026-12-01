@@ -40,11 +40,13 @@ Author: Michael Tautschnig
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
+#include <iterator>
 #include <list>
 #include <map>
 #include <memory>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace
 {
@@ -519,6 +521,26 @@ bool same_lock(const lock_eventt &a, const lock_eventt &b)
   return a.key == b.key || (a.raw_key.is_not_nil() && a.raw_key == b.raw_key);
 }
 
+/// A condition on a parameter of a function: `parameter == value`, or
+/// `parameter != value` if not \p equal.
+struct guard_literalt
+{
+  irep_idt parameter;
+  mp_integer value;
+  bool equal;
+
+  bool operator==(const guard_literalt &other) const
+  {
+    return parameter == other.parameter && value == other.value &&
+           equal == other.equal;
+  }
+  bool operator<(const guard_literalt &other) const
+  {
+    return std::tie(parameter, value, equal) <
+           std::tie(other.parameter, other.value, other.equal);
+  }
+};
+
 /// A lock that a wrapper acquires or releases, over its parameters and
 /// globals.
 struct summary_lockt
@@ -529,12 +551,17 @@ struct summary_lockt
   const char *domain;
   irep_idt primitive;
   bool may_sleep;
+  /// Conditions on constant arguments under which the wrapper does this
+  /// (PostgreSQL's LockBuffer(buffer, mode) releases the buffer's lock if
+  /// mode is BUFFER_LOCK_UNLOCK and acquires it otherwise); empty: always.
+  std::vector<guard_literalt> guard = {};
 
   /// (two acquisitions of the same lock in one wrapper, by a trylock and
   /// by a lock, are one)
   bool operator==(const summary_lockt &other) const
   {
-    return key == other.key && operation == other.operation;
+    return key == other.key && operation == other.operation &&
+           guard == other.guard;
   }
 };
 
@@ -544,15 +571,33 @@ struct wrapper_summaryt
 {
   std::vector<summary_lockt> acquires;
   std::vector<summary_lockt> releases;
+  /// Locks the function waits on a condition variable with (nginx's
+  /// ngx_thread_cond_wait(cond, mtx, log)): released while it waits.
+  std::vector<summary_lockt> waits;
 
   bool empty() const
   {
-    return acquires.empty() && releases.empty();
+    return acquires.empty() && releases.empty() && waits.empty();
+  }
+
+  /// Some operation depends on the arguments (see summary_lockt::guard).
+  bool guarded() const
+  {
+    for(const auto *locks : {&acquires, &releases})
+    {
+      for(const auto &lock : *locks)
+      {
+        if(!lock.guard.empty())
+          return true;
+      }
+    }
+    return false;
   }
 
   bool operator==(const wrapper_summaryt &other) const
   {
-    return acquires == other.acquires && releases == other.releases;
+    return acquires == other.acquires && releases == other.releases &&
+           waits == other.waits;
   }
 };
 
@@ -799,6 +844,10 @@ private:
   null_message_handlert null_handler;
 
   std::map<irep_idt, function_infot> infos;
+  /// Functions that only return an expression over their parameters and
+  /// globals (PostgreSQL's BufferDescriptorGetContentLock(bdesc) returns
+  /// &bdesc->content_lock): their parameters and the returned expression.
+  std::map<irep_idt, std::pair<std::vector<irep_idt>, exprt>> accessors;
   std::map<irep_idt, wrapper_summaryt> summaries;
   std::map<irep_idt, function_lockst> locks;
   std::set<irep_idt> thread_functions;
@@ -865,6 +914,8 @@ private:
   }
 
   void make_info(const irep_idt &id, const goto_functiont &function);
+  /// Find the accessors (see censust::accessors).
+  void find_accessors();
   /// \return the symbol that stands for the result of the call \p call in
   ///   function \p function (see function_infot::definitions)
   symbol_exprt call_marker(
@@ -872,7 +923,8 @@ private:
     const goto_programt::instructiont &call) const;
   /// \return the value of the call \p call in function \p function for
   ///   lock keys: the argument of a lock accessor (the kernel's
-  ///   spinlock_check), else call_marker
+  ///   spinlock_check), the returned expression of an accessor with the
+  ///   arguments for its parameters, else call_marker
   exprt call_value(
     const irep_idt &function,
     const goto_programt::instructiont &call) const;
@@ -915,6 +967,16 @@ private:
     function_lockst &fl) const;
   wrapper_summaryt
   summarise(const irep_idt &id, const function_lockst &fl) const;
+  /// The summary of a function whose lock operations depend on constant
+  /// arguments (see summary_lockt::guard), or an empty one.
+  wrapper_summaryt summarise_guarded(
+    const function_infot &info,
+    const function_lockst &fl) const;
+  /// \return for each instruction of the function of \p info, the
+  ///   conditions on its unassigned parameters (compared with constants)
+  ///   that hold on all paths from the entry to it
+  std::map<targett, std::set<guard_literalt>, goto_programt::target_less_than>
+  parameter_guards(const function_infot &info) const;
   /// \return true if a path from the entry of the function of \p info
   ///   hands the lock \p key off (lock_operationt::HAND_OFF) and reaches
   ///   the end without a release or a wait for the release
@@ -1081,6 +1143,8 @@ void censust::make_info(const irep_idt &id, const goto_functiont &function)
   }
 }
 
+void substitute(exprt &expr, const std::map<irep_idt, exprt> &map);
+
 exprt censust::call_value(
   const irep_idt &id,
   const goto_programt::instructiont &instruction) const
@@ -1095,7 +1159,70 @@ exprt censust::call_value(
   {
     return instruction.call_arguments().front();
   }
+  const auto accessor = accessors.find(callee_of(instruction));
+  if(
+    accessor != accessors.end() &&
+    accessor->second.first.size() == instruction.call_arguments().size())
+  {
+    std::map<irep_idt, exprt> map;
+    for(std::size_t i = 0; i < accessor->second.first.size(); ++i)
+      map[accessor->second.first[i]] = instruction.call_arguments()[i];
+    exprt value = accessor->second.second;
+    substitute(value, map);
+    return value;
+  }
   return call_marker(id, instruction);
+}
+
+void censust::find_accessors()
+{
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!f.second.body_available() || primitive(f.first) != nullptr)
+      continue;
+    const goto_programt &body = f.second.body;
+    if(body.instructions.size() > 12)
+      continue;
+    const std::set<irep_idt> parameters{
+      f.second.parameter_identifiers.begin(),
+      f.second.parameter_identifiers.end()};
+    std::optional<exprt> value;
+    bool ok = true;
+    for(const auto &instruction : body.instructions)
+    {
+      if(instruction.is_set_return_value() && !value.has_value())
+        value = instruction.return_value();
+      else if(
+        !instruction.is_decl() && !instruction.is_dead() &&
+        !instruction.is_skip() && !instruction.is_location() &&
+        !instruction.is_end_function() && !instruction.is_assert() &&
+        !instruction.is_assume() &&
+        !(instruction.is_goto() && instruction.condition().is_true()))
+      {
+        ok = false;
+      }
+    }
+    if(!ok || !value.has_value())
+      continue;
+    // (an expression over the parameters, which the function does not
+    // assign, globals and constants, without side effects)
+    value->visit_pre(
+      [&](const exprt &e)
+      {
+        if(e.id() == ID_side_effect || e.id() == ID_function_application)
+          ok = false;
+        else if(
+          e.id() == ID_symbol &&
+          parameters.count(to_symbol_expr(e).identifier()) == 0)
+        {
+          const symbolt *symbol =
+            goto_model.symbol_table.lookup(to_symbol_expr(e).identifier());
+          ok &= symbol != nullptr && symbol->is_static_lifetime;
+        }
+      });
+    if(ok)
+      accessors[f.first] = {f.second.parameter_identifiers, *value};
+  }
 }
 
 symbol_exprt censust::call_marker(
@@ -1641,8 +1768,28 @@ void censust::collect_call_events(
       callee_info->second.function->parameter_identifiers;
     for(std::size_t i = 0; i < parameters.size() && i < arguments.size(); ++i)
       map[parameters[i]] = normalise(arguments[i], info, t);
+    // (a guarded operation happens if the call's constant arguments
+    // satisfy its conditions; with other arguments it is not known)
+    auto holds = [&map](const std::vector<guard_literalt> &guard)
+    {
+      for(const auto &literal : guard)
+      {
+        const auto argument = map.find(literal.parameter);
+        if(argument == map.end())
+          return false;
+        const exprt &value = skip_typecast(argument->second);
+        if(!value.is_constant())
+          return false;
+        const auto number = numeric_cast<mp_integer>(to_constant_expr(value));
+        if(!number.has_value() || (*number == literal.value) != literal.equal)
+          return false;
+      }
+      return true;
+    };
     auto add = [&](const summary_lockt &lock)
     {
+      if(!holds(lock.guard))
+        return;
       lock_eventt event;
       event.operation = lock.operation;
       event.kind = lock.kind;
@@ -1661,6 +1808,8 @@ void censust::collect_call_events(
     for(const auto &lock : summary->second.releases)
       add(lock);
     for(const auto &lock : summary->second.acquires)
+      add(lock);
+    for(const auto &lock : summary->second.waits)
       add(lock);
   }
 }
@@ -2063,6 +2212,238 @@ censust::summarise(const irep_idt &id, const function_lockst &fl) const
       result.releases.end())
     {
       result.releases.push_back(lock);
+    }
+  }
+  if(result.empty() && unpaired && escaping)
+    return summarise_guarded(info, fl);
+  // a function without regions that waits on a condition variable with a
+  // lock of its caller (wrappers of pthread_cond_wait)
+  if(fl.regions.empty() && fl.unpaired_releases.empty() && small)
+  {
+    for(const auto &entry : fl.events)
+    {
+      for(const auto &event : entry.second)
+      {
+        if(
+          event.operation != lock_operationt::WAIT || event.key.is_nil() ||
+          !expressible(event.key, info))
+        {
+          continue;
+        }
+        summary_lockt lock{
+          event.key,
+          event.operation,
+          event.kind,
+          event.domain,
+          event.primitive,
+          event.may_sleep};
+        if(
+          std::find(result.waits.begin(), result.waits.end(), lock) ==
+          result.waits.end())
+        {
+          result.waits.push_back(std::move(lock));
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/// \return the condition on a parameter that \p condition is, if it
+///   compares an unassigned parameter of \p info with a constant
+static std::optional<guard_literalt>
+guard_literal(const exprt &condition, const function_infot &info)
+{
+  bool equal = true;
+  const exprt *c = &condition;
+  while(c->id() == ID_not)
+  {
+    equal = !equal;
+    c = &to_not_expr(*c).op();
+  }
+  if(c->id() != ID_equal && c->id() != ID_notequal)
+    return {};
+  if(c->id() == ID_notequal)
+    equal = !equal;
+  const auto &relation = to_binary_relation_expr(*c);
+  const exprt *lhs = &skip_typecast(relation.lhs());
+  const exprt *rhs = &skip_typecast(relation.rhs());
+  if(lhs->is_constant())
+    std::swap(lhs, rhs);
+  if(lhs->id() != ID_symbol || !rhs->is_constant())
+    return {};
+  const irep_idt &p = to_symbol_expr(*lhs).identifier();
+  if(info.parameters.count(p) == 0 || info.assigned_parameters.count(p) != 0)
+    return {};
+  const auto value = numeric_cast<mp_integer>(to_constant_expr(*rhs));
+  if(!value.has_value())
+    return {};
+  return guard_literalt{p, *value, equal};
+}
+
+std::map<targett, std::set<guard_literalt>, goto_programt::target_less_than>
+censust::parameter_guards(const function_infot &info) const
+{
+  // a forward analysis: the conditions that hold on all paths (the
+  // intersection at joins), in program order until nothing changes
+  using factst = std::set<guard_literalt>;
+  std::map<targett, factst, goto_programt::target_less_than> in;
+  const goto_programt &body = info.function->body;
+  if(body.instructions.empty())
+    return in;
+  auto merge = [&in](targett t, const factst &facts)
+  {
+    const auto entry = in.find(t);
+    if(entry == in.end())
+    {
+      in.emplace(t, facts);
+      return true;
+    }
+    factst both;
+    std::set_intersection(
+      entry->second.begin(),
+      entry->second.end(),
+      facts.begin(),
+      facts.end(),
+      std::inserter(both, both.end()));
+    if(both == entry->second)
+      return false;
+    entry->second = std::move(both);
+    return true;
+  };
+  in.emplace(body.instructions.begin(), factst{});
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+    {
+      const auto entry = in.find(t);
+      if(entry == in.end() || t->is_end_function())
+        continue;
+      const factst facts = entry->second;
+      if(t->is_goto())
+      {
+        const auto literal = guard_literal(t->condition(), info);
+        factst taken = facts, fall = facts;
+        if(literal.has_value())
+        {
+          taken.insert(*literal);
+          guard_literalt negated = *literal;
+          negated.equal = !negated.equal;
+          fall.insert(negated);
+        }
+        changed |= merge(t->get_target(), taken);
+        if(!t->condition().is_true())
+          changed |= merge(std::next(t), fall);
+      }
+      else
+        changed |= merge(std::next(t), facts);
+    }
+  }
+  return in;
+}
+
+/// \return true if \p a and \p b cannot hold together
+static bool contradict(
+  const std::vector<guard_literalt> &a,
+  const std::vector<guard_literalt> &b)
+{
+  for(const auto &x : a)
+  {
+    for(const auto &y : b)
+    {
+      if(x.parameter != y.parameter)
+        continue;
+      if(x.equal && y.equal && x.value != y.value)
+        return true;
+      if(x.equal != y.equal && x.value == y.value)
+        return true;
+    }
+  }
+  return false;
+}
+
+wrapper_summaryt censust::summarise_guarded(
+  const function_infot &info,
+  const function_lockst &fl) const
+{
+  // every lock operation that leaves the lock changed for the caller must
+  // depend on the arguments, and an acquisition and a release of one lock
+  // must exclude each other: LockBuffer(buffer, mode) is an acquisition
+  // with a constant mode other than BUFFER_LOCK_UNLOCK, a release with it
+  const bool small = info.function->body.instructions.size() <=
+                     options.max_indirect_wrapper_instructions;
+  const auto guards = parameter_guards(info);
+  auto guard_at = [&guards](targett t)
+  {
+    const auto entry = guards.find(t);
+    return entry == guards.end()
+             ? std::vector<guard_literalt>{}
+             : std::vector<guard_literalt>{
+                 entry->second.begin(), entry->second.end()};
+  };
+  wrapper_summaryt result;
+  for(const auto &region : fl.regions)
+  {
+    if(!region.escapes)
+      continue;
+    if(
+      !region.releases.empty() || (!region.event.via.empty() && !small) ||
+      region.event.key.is_nil() || !expressible(region.event.key, info))
+    {
+      return {};
+    }
+    summary_lockt lock{
+      region.event.key,
+      is_shared_acquire(region.event.operation) ? lock_operationt::ACQUIRE_READ
+                                                : lock_operationt::ACQUIRE,
+      region.event.kind,
+      region.event.domain,
+      region.event.primitive,
+      region.event.may_sleep,
+      guard_at(region.acquire)};
+    if(lock.guard.empty())
+      return {};
+    if(
+      std::find(result.acquires.begin(), result.acquires.end(), lock) ==
+      result.acquires.end())
+    {
+      result.acquires.push_back(std::move(lock));
+    }
+  }
+  for(const auto &release : fl.unpaired_releases)
+  {
+    const lock_eventt &event = release.second;
+    if(
+      event.operation != lock_operationt::RELEASE ||
+      (!event.via.empty() && !small) || event.key.is_nil() ||
+      !expressible(event.key, info))
+    {
+      return {};
+    }
+    summary_lockt lock{
+      event.key,
+      event.operation,
+      event.kind,
+      event.domain,
+      event.primitive,
+      event.may_sleep,
+      guard_at(release.first)};
+    if(lock.guard.empty())
+      return {};
+    if(
+      std::find(result.releases.begin(), result.releases.end(), lock) ==
+      result.releases.end())
+    {
+      result.releases.push_back(std::move(lock));
+    }
+  }
+  for(const auto &a : result.acquires)
+  {
+    for(const auto &r : result.releases)
+    {
+      if(a.key == r.key && !contradict(a.guard, r.guard))
+        return {};
     }
   }
   return result;
@@ -2878,13 +3259,21 @@ void censust::classify_call(
   };
   if(events != fl.events.end())
   {
+    // (the lock operations of a wrapper whose operations depend on its
+    // arguments are its callers' events: in its body, the branches for
+    // other arguments are not other locks)
+    const auto own = summaries.find(id);
+    if(region == nullptr && own != summaries.end() && own->second.guarded())
+      return;
     bool wrapper = false;
     for(const auto &event : events->second)
     {
       const std::string call = (event.via.empty() ? id2string(event.primitive)
                                                   : id2string(event.via)) +
                                " (" + location_text(location) + ")";
-      wrapper |= !event.via.empty();
+      // (a wrapper of a condition wait is the wait: its other code runs
+      // on error paths)
+      wrapper |= !event.via.empty() && event.operation != lock_operationt::WAIT;
       if(region != nullptr && event.key == region->event.key)
       {
         // (the region's own lock, given to I/O that releases it)
@@ -3305,6 +3694,7 @@ std::string format_score(double score)
 
 void censust::compute_locks()
 {
+  find_accessors();
   for(const auto &f : goto_model.goto_functions.function_map)
   {
     if(!f.second.body_available())
@@ -3867,6 +4257,15 @@ json_objectt censust::statistics(double seconds) const
   result["wrapperFragments"] = number(counts.fragments);
   result["unpairedReleases"] = number(counts.unpaired);
   result["wrappers"] = number(summaries.size());
+  std::size_t guarded = 0, waiting = 0;
+  for(const auto &s : summaries)
+  {
+    guarded += s.second.guarded() ? 1 : 0;
+    waiting += s.second.waits.empty() ? 0 : 1;
+  }
+  result["guardedWrappers"] = number(guarded);
+  result["waitWrappers"] = number(waiting);
+  result["accessors"] = number(accessors.size());
   result["acquisitionPaths"] = number(counts.acquisitions);
   result["findings"] = number(counts.reported);
   result["skippedFunctions"] = number(skipped_functions);

@@ -1,0 +1,30 @@
+CORE
+pairing.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"function": "page_update",\n(.*\n)*?.*"lock": "&\(BufferDescriptors \+ \(buffer - 1\)\)->bufferdesc.content_lock",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "pairing.c",\n.*"line": 78\n(.*\n)*?.*"via": "LockBuffer",
+"function": "page_read",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "pairing.c",\n.*"line": 86\n(.*\n)*?.*"work": \{\n.*"io": \{\n.*"depth": 0,\n.*"site": "read \(pairing.c:85\)"
+"function": "page_try",\n(.*\n)*?.*"releases": \[\n.*\{\n.*"file": "pairing.c",\n.*"line": 95\n(.*\n)*?.*"via": "ConditionalLockBuffer",
+"function": "pool_cycle",\n(.*\n)*?.*"subPatterns": \[ \],\n(.*\n)*?.*"waits": true,\n.*"work": \{\},
+"accessors": 2,
+"guardedWrappers": 1,
+"unpairedReleases": 0,
+"waitWrappers": 1,
+--
+"function": "page_mode",
+"function": "page_update",\n(.*\n)*?.*"lock-wait"
+--
+Lock pairing shapes of the round-3 server workloads. PostgreSQL 18's
+LockBuffer(buffer, mode) releases the buffer's content lock if mode is
+BUFFER_LOCK_UNLOCK and acquires it otherwise, through two accessor
+functions (GetBufferDescriptor, BufferDescriptorGetContentLock): a call
+with a constant mode is an acquisition or a release of
+&BufferDescriptors[buffer - 1].bufferdesc.content_lock, so page_update's
+and page_read's regions close (UnlockReleaseBuffer is a release wrapper
+built on it); a call with another mode is neither (page_mode has no
+region); the branches for other modes in LockBuffer's body are not other
+locks of the caller's region. nginx's ngx_thread_cond_wait waits on its
+caller's mutex: pool_cycle's region waits with its own lock and the
+wrapper's error path is not work under it.
