@@ -810,9 +810,12 @@ static bool links_after(
     if(loop.contains(t) || !t->is_assign())
       continue;
     const exprt &lhs = t->assign_lhs();
+    // `*ph = node` links a node (a variable: not `*ph = (*ph)->next`, which
+    // unlinks one, nor NULL, which truncates the list).
     if(
       walk.holder && lhs.id() == ID_dereference &&
-      skip_typecast(to_dereference_expr(lhs).pointer()) == q)
+      skip_typecast(to_dereference_expr(lhs).pointer()) == q &&
+      skip_typecast(t->assign_rhs()).id() == ID_symbol)
     {
       return true;
     }

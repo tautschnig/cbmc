@@ -30,7 +30,7 @@ main.c
 ^main.c:525: dropped F7 candidate in cache_fill: cache_add\(c, .*\)$
 ^  reason: no evidence that `c->head` grows: `cache_add` empties the list \(line 525\)$
 --
-^main.c:[0-9]+: (dropped )?F7 .*in (count_pairs|vec_fill|vec_push|tree_fill|tree_add|ltable_fill|ltable_add)
+^main.c:[0-9]+: (dropped )?F[47] .*in (count_pairs|vec_fill|vec_push|tree_fill|tree_add|ltable_fill|ltable_add|remove_all|token_remove)
 ^main.c:[0-9]+: F[0-9] .*in (table_load|small_fill)
 --
 F7 (accumulation quadratics): each iteration walks a collection, at a cost
@@ -51,4 +51,6 @@ assigns only while it is NULL is the same object once set (collect). A
 nested run that saves and restores the size does not reset it
 (process_document). A rebuild that only runs when the load factor is
 exceeded is amortised (ltable_fill). A list that the growing call may
-empty does not grow without bound (cache_fill).
+empty does not grow without bound (cache_fill). A walk over the holders
+that ends with `*pp = (*pp)->next` unlinks a node instead of appending one
+(remove_all).

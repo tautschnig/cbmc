@@ -524,3 +524,36 @@ void cache_fill(struct cache *c, struct cookie **n, int k)
   for(int i = 0; i < k; i++)
     cache_add(c, n[i]);
 }
+
+// Removing a token from a list by walking the holders: an unlink, not an
+// append.
+struct token
+{
+  struct token *next;
+  const void *p;
+};
+
+struct rename_ctxt
+{
+  struct token *tokens;
+};
+
+void token_remove(struct rename_ctxt *r, const void *p)
+{
+  struct token **pp;
+  for(pp = &r->tokens; *pp; pp = &(*pp)->next)
+  {
+    if((*pp)->p == p)
+    {
+      *pp = (*pp)->next;
+      return;
+    }
+  }
+}
+
+// Negative: each call shortens the list.
+void remove_all(struct rename_ctxt *r, const void **p, int n)
+{
+  for(int i = 0; i < n; i++)
+    token_remove(r, p[i]);
+}
