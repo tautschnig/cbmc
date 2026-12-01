@@ -1,0 +1,11 @@
+CORE
+main.c
+--variable-sensitivity --vsd-pointers value-set --verify --no-standard-checks
+^\[main\.assertion\.1\] line 10 p == &x: UNKNOWN$
+^EXIT=0$
+^SIGNAL=0$
+--
+^\[main\.assertion\.1\] .*: SUCCESS$
+--
+Merging the value set {&x} with a top pointer set the top flag, but kept the
+value &x, which pointer comparisons use. goto-analyzer thus proved p == &x.
