@@ -1084,6 +1084,10 @@ private:
     const std::optional<irep_idt> &registrar,
     const std::string &where);
   void compute_init_only();
+  /// The functions that a thread start routine may call (directly, or
+  /// through function pointers with known candidates).
+  std::set<irep_idt> in_threads;
+  void compute_in_threads();
 
   std::optional<perf_aspace_opt>
   primitive_op(const irep_idt &function, targett call, const irep_idt &name);
@@ -1294,6 +1298,33 @@ void aspace_analysist::collect()
     }
   }
   compute_init_only();
+  compute_in_threads();
+}
+
+void aspace_analysist::compute_in_threads()
+{
+  std::vector<irep_idt> work;
+  for(const auto &use : address_uses)
+  {
+    if(!use.second.thread_starts.empty() && body_of(use.first) != nullptr)
+    {
+      if(in_threads.insert(use.first).second)
+        work.push_back(use.first);
+    }
+  }
+  while(!work.empty())
+  {
+    const irep_idt f = work.back();
+    work.pop_back();
+    const auto sites = call_sites.find(f);
+    if(sites == call_sites.end())
+      continue;
+    for(const auto &s : sites->second)
+    {
+      if(body_of(s.callee) != nullptr && in_threads.insert(s.callee).second)
+        work.push_back(s.callee);
+    }
+  }
 }
 
 void aspace_analysist::compute_init_only()
@@ -1496,6 +1527,13 @@ std::optional<perf_aspace_opt> aspace_analysist::primitive_op(
     !(op.lower.has_value() && *op.lower >= perf_aspace_mmap_threshold))
   {
     // served by the arena, not by mmap
+    return {};
+  }
+  if(
+    op.kind == perf_aspace_kindt::BRK && op.upper.has_value() &&
+    *op.upper == 0 && op.lower.has_value() && *op.lower == 0)
+  {
+    // sbrk(0) reads the break; glibc answers it without a system call
     return {};
   }
   return op;
@@ -2002,18 +2040,23 @@ int rank_of(
   perf_size_categoryt category,
   bool library)
 {
+  // a mapping first: its release is usually elsewhere and reported too
   int kind = 1;
   switch(op.kind)
   {
   case perf_aspace_kindt::MAP:
-  case perf_aspace_kindt::UNMAP:
+    kind = 5;
+    break;
   case perf_aspace_kindt::REMAP:
   case perf_aspace_kindt::PROTECT:
   case perf_aspace_kindt::ADVISE:
   case perf_aspace_kindt::BRK:
-    kind = 3;
+    kind = 4;
     break;
   case perf_aspace_kindt::ALLOC:
+    kind = 3;
+    break;
+  case perf_aspace_kindt::UNMAP:
     kind = 2;
     break;
   case perf_aspace_kindt::FD_OPEN:
@@ -2191,7 +2234,11 @@ void aspace_analysist::findings(
         record.evidence = perf_evidencet::PROVEN;
         record.notes.push_back(
           "threads: the program starts threads (" + thread_starts.front() +
-          ")");
+          ")" +
+          (in_threads.count(f.first) != 0
+             ? std::string{"; a thread start routine reaches this function"}
+             : std::string{"; no thread start routine reaches this function "
+                           "(it may run in the main thread only)"}));
       }
       if(frequency.kind == frequencyt::kindt::NONE)
       {
@@ -2271,6 +2318,15 @@ void aspace_analysist::findings(
         gate.reason =
           "the descriptor table lock is contended only at high "
           "request rates";
+      }
+      // in a program, operations that only the main thread runs contend
+      // with the other threads' page faults, not with each other
+      if(
+        !library && in_threads.count(f.first) == 0 &&
+        gate.category == perf_size_categoryt::LARGE)
+      {
+        gate.category = perf_size_categoryt::UNKNOWN;
+        gate.reason += "; but no thread start routine reaches it";
       }
       record.size = gate;
       record.size_expression = gate.trip_count + ": " +

@@ -1,0 +1,18 @@
+CORE
+main-thread.c
+--perf-findings --perf-address-space-only
+^EXIT=0$
+^SIGNAL=0$
+^findings of unknown size:$
+^main-thread.c:22: P1 \[proven\] in serve: mmap\(.*\)$
+^  note: threads: the program starts threads \(pthread_create in main \(main-thread.c:32\)\); no thread start routine reaches this function \(it may run in the main thread only\)$
+^  size reason: the size may be as small as 100 bytes; but no thread start routine reaches it$
+^perf-findings: address space: 2 operations, 1 reachable per request, 1 P1 findings
+--
+^large-saving candidates:$
+sbrk
+^warning
+--
+A mapping per request that only the main thread makes (the program's other
+thread does not map) is not a large-saving candidate; sbrk(0), which only
+reads the break, is no operation.
