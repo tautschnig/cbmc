@@ -1,0 +1,13 @@
+CORE
+statement_expression_initializer.c
+--unwind 2 --unwinding-assertions
+^\[main\.assertion\.1\] line \d+ goto out of the initializer: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+unwinding assertion loop \d+: FAILURE
+--
+A goto out of a statement expression in the initializer of the first
+declaration of a function, to a label in the scope of that declaration, made
+goto conversion generate a loop that never reached the label.

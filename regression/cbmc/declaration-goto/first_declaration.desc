@@ -1,0 +1,13 @@
+CORE
+first_declaration.c
+--unwind 5 --unwinding-assertions
+^\[main\.assertion\.1\] line \d+ goto L does not execute n \+= 10: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A goto entering the scope of a variable whose declaration is the first
+instruction of the function jumped to the initialisation of the
+__CPROVER_going_to flag, which was inserted before that declaration, and
+thereby cleared the flag it had just set: n += 10 was executed again.

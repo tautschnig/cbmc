@@ -175,16 +175,21 @@ goto_convertt::build_declaration_hops(
       symbol_table);
     label_flags.emplace(inputs.label, new_flag);
 
-    // Create and initialise flag.
-    instructions_to_add.emplace_back(
-      program.instructions.begin(),
-      goto_programt::make_decl(new_flag.symbol_expr(), label_location));
     const auto make_clear_flag = [&]() -> goto_programt::instructiont {
       return goto_programt::make_assignment(
         new_flag.symbol_expr(), false_exprt{}, label_location);
     };
-    instructions_to_add.emplace_back(
-      program.instructions.begin(), make_clear_flag());
+    // Create and initialise flag. Insert these before the first instruction
+    // right away rather than via insert_before_swap: the first instruction
+    // may be the target of jumps, such as the declaration hop built below
+    // when the first declaration of the function is the first one to hop
+    // to. Those jumps must not reach the initialisation, which would clear
+    // the flag that was just set and never reach the label.
+    const auto first_instruction = program.instructions.begin();
+    program.insert_before(
+      first_instruction,
+      goto_programt::make_decl(new_flag.symbol_expr(), label_location));
+    program.insert_before(first_instruction, make_clear_flag());
 
     // Clear flag on arrival at label.
     auto clear_on_arrival = make_clear_flag();
