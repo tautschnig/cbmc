@@ -154,8 +154,12 @@ void shadow_memoryt::symex_set_field(
 
   exprt value = arguments[2];
   shadow_memory_log_set_field(ns, log, field_name, expr, value);
+  // (a declared field of which no object has shadow memory yet, e.g. a
+  // global field before any global or dynamic object exists, has no
+  // addresses: the value is the field's initial one)
   INVARIANT(
-    state.shadow_memory.address_fields.count(field_name) == 1,
+    state.shadow_memory.fields.global_fields.count(field_name) == 1 ||
+      state.shadow_memory.fields.local_fields.count(field_name) == 1,
     id2string(field_name) + " should exist");
   const auto addresses = addresses_of(state, field_name);
 
@@ -259,8 +263,12 @@ void shadow_memoryt::symex_get_field(
     "shadow memory requires a pointer expression");
   shadow_memory_log_get_field(ns, log, field_name, expr);
 
+  // (a declared field of which no object has shadow memory yet, e.g. a
+  // global field before any global or dynamic object exists, has no
+  // addresses: the value is the field's initial one)
   INVARIANT(
-    state.shadow_memory.address_fields.count(field_name) == 1,
+    state.shadow_memory.fields.global_fields.count(field_name) == 1 ||
+      state.shadow_memory.fields.local_fields.count(field_name) == 1,
     id2string(field_name) + " should exist");
   const auto addresses = addresses_of(state, field_name);
 
@@ -631,8 +639,11 @@ shadow_memoryt::addresses_of(
   goto_symex_statet &state,
   const irep_idt &field_name)
 {
+  const auto own = state.shadow_memory.address_fields.find(field_name);
   std::vector<shadow_memory_statet::shadowed_addresst> result =
-    state.shadow_memory.address_fields.at(field_name);
+    own == state.shadow_memory.address_fields.end()
+      ? std::vector<shadow_memory_statet::shadowed_addresst>{}
+      : own->second;
   std::unordered_set<irep_idt> known;
   for(const auto &address : result)
     known.insert(address.shadow.get_identifier());

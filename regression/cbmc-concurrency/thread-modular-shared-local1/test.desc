@@ -1,0 +1,17 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.thread-modular\.\d+\] line 7 write of \*p: .*: FAILURE$
+^\[thr2\.thread-modular\.\d+\] line 16 write of \*p: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+Invariant check failed
+--
+Two threads write main's local x through the pointer that they get, which
+nothing protects: the checks of the writes fail (plain BMC finds the
+assertion's failure). Before, symex failed the invariant that the shadow
+memory field "lock-owner" exists: without any global variable no object had
+shadow memory yet when the first check read the field.

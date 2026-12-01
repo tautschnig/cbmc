@@ -1,0 +1,15 @@
+CORE
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line \d+ get before any shadowed object: SUCCESS$
+^\[main\.assertion\.2\] line \d+ set of an object without shadow memory: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+Without any global variable (or dynamic object) the state had no addresses
+for the global field, and get_field and set_field failed the invariant that
+the field exists.
