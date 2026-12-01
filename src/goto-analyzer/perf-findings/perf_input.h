@@ -19,8 +19,10 @@ Author: Michael Tautschnig
 /// object). The sources are:
 /// - input: the results of functions that read from files, streams or
 ///   sockets (read, fread, fgets, getline, recv, ...) and the data they
-///   write; the parameters of exported (not file-local) functions of a
-///   model without `main` (a library's API);
+///   write; the parameters of exported functions of a model without `main`
+///   (a library's API): not file-local, and, if the ELF symbol table of the
+///   file the model is read from is known, exported by it
+///   (perf_visibility.h);
 /// - small: constants, sizes of types, string literals and constant tables,
 ///   the command line (`argc`, `argv` of `main`) and the environment
 ///   (getenv), and the options that getopt returns;
@@ -108,7 +110,15 @@ class perf_function_inputt;
 class perf_input_analysist
 {
 public:
-  perf_input_analysist(const goto_modelt &goto_model, const namespacet &ns);
+  /// \param goto_model: the model
+  /// \param ns: its namespace
+  /// \param exported: if given, the functions that the model exports
+  ///   (perf_visibility.h); other functions are resolved through their
+  ///   callers, as file-local ones
+  perf_input_analysist(
+    const goto_modelt &goto_model,
+    const namespacet &ns,
+    const std::set<irep_idt> *exported = nullptr);
   ~perf_input_analysist();
 
   /// \param function: a function with a body in the model
@@ -146,6 +156,7 @@ public:
 
   const goto_modelt &goto_model;
   const namespacet &ns;
+  const std::set<irep_idt> *exported;
 
 private:
   friend class perf_function_inputt;

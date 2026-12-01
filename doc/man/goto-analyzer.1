@@ -450,11 +450,18 @@ and the work per iteration (the size of a traversed object, or the
 accumulated size): a \fIlarge\fR\-saving candidate if both can grow with the
 input (data read by \fBread\fR, \fBfread\fR, \fBfgets\fR, \fBgetline\fR,
 \fBrecv\fR and similar, or the parameters of the exported functions of a
-library), \fIsmall\fR if one is bounded by a constant or by the command line,
+library: if the input file is an ELF shared object or relocatable object,
+those that its dynamic or static symbol table defines with default or
+protected visibility), \fIsmall\fR if one is bounded by a constant or by the
+command line,
 and of \fIunknown\fR size otherwise. Small findings are not reported (they
 are listed in the \fBsmall\fR array of the JSON output, with the reason);
 findings of unknown size are reported separately. Each finding states the
 estimated saving as a degree difference, such as O(n*m) \-> O(n+m)
+.TP
+\fB\-\-perf\-no\-visibility\fR
+take every function that is not file\-local as exported by a library, instead
+of reading the visibility from the ELF symbol table of the input file
 .TP
 \fB\-\-perf\-show\-small\fR
 also list the findings of \fB\-\-perf\-findings\fR whose saving is small

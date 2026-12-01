@@ -572,8 +572,9 @@ void perf_function_inputt::compute()
 
 perf_input_analysist::perf_input_analysist(
   const goto_modelt &goto_model,
-  const namespacet &ns)
-  : goto_model{goto_model}, ns{ns}
+  const namespacet &ns,
+  const std::set<irep_idt> *exported)
+  : goto_model{goto_model}, ns{ns}, exported{exported}
 {
   std::function<void(const exprt &, bool)> address_taken_in =
     [&](const exprt &e, bool called)
@@ -807,7 +808,8 @@ perf_provenancet perf_input_analysist::parameter(
   const std::string of = name + " of `" + id2string(function) + "`";
   const symbolt *function_symbol = nullptr;
   const bool file_local =
-    !ns.lookup(function, function_symbol) && function_symbol->is_file_local;
+    (!ns.lookup(function, function_symbol) && function_symbol->is_file_local) ||
+    (exported != nullptr && exported->count(function) == 0);
 
   perf_provenancet result;
   if(function == "main")

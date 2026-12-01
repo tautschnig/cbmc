@@ -1,0 +1,20 @@
+CORE gnu-ld-only
+test.sh
+
+^perf-findings: [0-9]+ functions exported by \.dynsym of libset\.so$
+^\.\./lib\.c:24: F7 \[proven\] in set_build: set_add\(s, .*\)$
+^  size evidence: parameter `n` of exported function `set_build`$
+^\.\./lib\.c:33: F7 \[proven\] in set_build_internal: set_add\(s, .*\)$
+^  size: unknown, saving O\(n\^2\) -> O\(n\)$
+^  size evidence: parameter `n` of exported function `set_build_internal`$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The gating takes the parameters of the exported functions of a library as
+input. goto-cc records no visibility in the goto program, so goto-analyzer
+reads it from the ELF symbol table of the hybrid shared library: the hidden
+function set_build_internal is not exported, and the size of its finding is
+unknown (it is not called in the library). With --perf-no-visibility every
+function that is not file-local counts as exported, and set_build_internal
+is a large-saving candidate.

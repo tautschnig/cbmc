@@ -149,6 +149,7 @@ class optionst;
   "(show-local-bitvector)" \
   "(perf-findings)(perf-no-bmc)(perf-show-dropped)(sarif):" \
   "(perf-no-gating)(perf-show-small)(perf-bound-time-budget):" \
+  "(perf-no-visibility)" \
   "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)"
 
 #define GOTO_ANALYSER_OPTIONS \

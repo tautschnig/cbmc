@@ -76,6 +76,9 @@ struct perf_gating_optionst
   /// model, it is not run again; trip counts then come from the exit
   /// conditions only.
   double bound_total_seconds = 60;
+  /// If set, the functions that the model exports (perf_visibility.h): the
+  /// parameters of other functions are not input.
+  std::optional<std::set<irep_idt>> exported_functions;
 };
 
 /// The size of a quantity: a trip count or the work per iteration.

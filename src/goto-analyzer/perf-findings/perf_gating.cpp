@@ -93,7 +93,12 @@ perf_gatingt::perf_gatingt(
     ns{ns},
     options{std::move(options)},
     message_handler{message_handler},
-    input{goto_model, ns}
+    input{
+      goto_model,
+      ns,
+      this->options.exported_functions.has_value()
+        ? &*this->options.exported_functions
+        : nullptr}
 {
 }
 

@@ -27,6 +27,7 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_summary.cpp \
       perf-findings/perf_summary_io.cpp \
       perf-findings/perf_util.cpp \
+      perf-findings/perf_visibility.cpp \
       # Empty last line
 
 OBJ += ../ansi-c/ansi-c$(LIBEXT) \

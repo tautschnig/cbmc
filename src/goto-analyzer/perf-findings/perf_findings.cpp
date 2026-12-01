@@ -49,6 +49,7 @@ Author: Michael Tautschnig
 #include "perf_output.h"
 #include "perf_summary.h"
 #include "perf_util.h"
+#include "perf_visibility.h"
 
 #include <chrono>
 #include <functional>
@@ -173,6 +174,19 @@ int perf_findings(
     {
       gating_options.bound_time_budget =
         std::stod(options.get_option("perf-bound-time-budget"));
+    }
+    // The visibility of the functions, from the ELF file the model is read
+    // from (goto-cc records none in the goto program).
+    const auto files = options.get_list_option("perf-input-files");
+    if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
+    {
+      if(const auto exported = perf_read_exported_functions(files.front()))
+      {
+        log.status() << "perf-findings: " << exported->functions.size()
+                     << " functions exported by " << exported->table << " of "
+                     << files.front() << messaget::eom;
+        gating_options.exported_functions = exported->functions;
+      }
     }
     gating = std::make_unique<perf_gatingt>(
       goto_model, ns, gating_options, message_handler);

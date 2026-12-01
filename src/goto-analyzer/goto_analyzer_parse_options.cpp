@@ -155,6 +155,11 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("perf-show-dropped", cmdline.isset("perf-show-dropped"));
     options.set_option("perf-no-gating", cmdline.isset("perf-no-gating"));
     options.set_option("perf-show-small", cmdline.isset("perf-show-small"));
+    options.set_option(
+      "perf-no-visibility", cmdline.isset("perf-no-visibility"));
+    options.set_option(
+      "perf-input-files",
+      optionst::value_listt{cmdline.args.begin(), cmdline.args.end()});
     if(cmdline.isset("perf-bound-time-budget"))
     {
       options.set_option(
@@ -889,6 +894,9 @@ void goto_analyzer_parse_optionst::help()
     " with the input), small (not reported), or of unknown size\n"
     " {y--perf-show-small} \t also list the findings with a small saving"
     " (text output; JSON always includes them)\n"
+    " {y--perf-no-visibility} \t take every function that is not file-local"
+    " as exported, instead of reading the visibility from the ELF symbol"
+    " table of the input file\n"
     " {y--perf-bound-time-budget} {un} \t skip the optional parts of the loop"
     " bound analysis of the size gating of a function after {un} seconds\n"
     " {y--perf-no-bmc} \t do not use bounded model checking for side"
