@@ -71,15 +71,17 @@ static bool link_functions(
     rename_symbols_in_function(dest_entry.second, rename_dest_symbol);
 
   // drop functions that an object of the same name overrides (see
-  // linkingt::object_overrides_function)
-  for(auto it = dest_functions.function_map.begin();
-      it != dest_functions.function_map.end();)
+  // linkingt::object_overrides_function); the object is one of the symbol
+  // table being linked, so only functions of the names of its symbols can be
+  // overridden
+  for(const auto &src_symbol : src_symbol_table.symbols)
   {
+    auto it = dest_functions.function_map.find(src_symbol.first);
+    if(it == dest_functions.function_map.end())
+      continue;
     const symbolt *symbol = dest_symbol_table.lookup(it->first);
     if(symbol != nullptr && symbol->type.id() != ID_code)
-      it = dest_functions.function_map.erase(it);
-    else
-      ++it;
+      dest_functions.function_map.erase(it);
   }
 
   // merge functions
