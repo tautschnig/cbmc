@@ -105,13 +105,20 @@ void irep_serializationt::reference_convert(
   const irept &irep,
   std::ostream &out)
 {
-  std::size_t h=ireps_container.irep_full_hash_container.number(irep);
+  const std::size_t h = ireps_container.irep_full_hash_container.number(irep);
 
-  const auto res = ireps_container.ireps_on_write.insert(
-    {h, ireps_container.ireps_on_write.size()});
+  // The numbers h are dense: look them up in a vector rather than a map.
+  auto &ireps_on_write = ireps_container.ireps_on_write;
+  if(h >= ireps_on_write.size())
+    ireps_on_write.resize(h + 1, 0);
 
-  write_gb_word(out, res.first->second);
-  if(res.second)
+  const bool is_new = ireps_on_write[h] == 0;
+  if(is_new)
+    ireps_on_write[h] = ++ireps_container.number_of_ireps_written;
+
+  write_gb_word(out, ireps_on_write[h] - 1);
+  // writing the irep may resize ireps_on_write
+  if(is_new)
     write_irep(out, irep);
 }
 

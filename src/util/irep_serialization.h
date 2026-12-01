@@ -35,8 +35,13 @@ public:
     ireps_on_readt ireps_on_read;
 
     irep_full_hash_containert irep_full_hash_container;
-    typedef std::map<std::size_t, std::size_t> ireps_on_writet;
+    /// For each irep written, by the number that irep_full_hash_container
+    /// gives it (0, 1, 2, ... in the order of first use), one more than the
+    /// number it is written with, or 0 if it has not been written yet.
+    typedef std::vector<std::size_t> ireps_on_writet;
     ireps_on_writet ireps_on_write;
+    /// The number of distinct ireps written.
+    std::size_t number_of_ireps_written = 0;
 
     typedef std::vector<bool> string_mapt;
     string_mapt string_map;
@@ -48,6 +53,7 @@ public:
     {
       irep_full_hash_container.clear();
       ireps_on_write.clear();
+      number_of_ireps_written = 0;
       ireps_on_read.clear();
       string_map.clear();
       string_rev_map.clear();
