@@ -143,6 +143,8 @@ struct perf_body_factst
   /// Lists into which the function links a node (function_summaryt::
   /// grown_lists), from its own code.
   std::set<perf_patht> grown_lists;
+  /// Lists whose head holder the function's own code sets to NULL.
+  std::set<perf_patht> reset_lists;
   /// The paths of own_cost.paths that are one bucket of an array of
   /// collections.
   std::map<perf_patht, perf_buckett> buckets;

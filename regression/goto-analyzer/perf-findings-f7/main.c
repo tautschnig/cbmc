@@ -491,3 +491,36 @@ void ltable_fill(struct ltable *t, const int *x, int n)
   for(int i = 0; i < n; i++)
     ltable_add(t, x[i]);
 }
+
+// A cache that is emptied when it is full: its list does not grow without
+// bound.
+struct cache
+{
+  struct cookie *head;
+  int limit_reached;
+};
+
+void cache_clear(struct cache *c)
+{
+  c->head = NULL;
+}
+
+void cache_add(struct cache *c, struct cookie *n)
+{
+  for(struct cookie *e = c->head; e; e = e->next)
+  {
+    if(e == n)
+      return;
+  }
+  if(c->limit_reached)
+    cache_clear(c);
+  n->next = c->head;
+  c->head = n;
+}
+
+// Negative: the list may be emptied by the call that grows it.
+void cache_fill(struct cache *c, struct cookie **n, int k)
+{
+  for(int i = 0; i < k; i++)
+    cache_add(c, n[i]);
+}

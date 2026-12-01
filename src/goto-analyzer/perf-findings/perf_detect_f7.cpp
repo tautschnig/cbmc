@@ -170,7 +170,8 @@ std::optional<std::string> perf_detectort::f7_limited(
           {std::make_pair(&summary->reset_fields, "resets"),
            std::make_pair(&summary->shrunk_fields, "decreases"),
            std::make_pair(
-             &summary->bounded_fields, "compares with a constant capacity")})
+             &summary->bounded_fields, "compares with a constant capacity"),
+           std::make_pair(&summary->reset_lists, "empties")})
       {
         for(const auto &path : *pair.first)
         {
@@ -179,7 +180,8 @@ std::optional<std::string> perf_detectort::f7_limited(
             path.steps == walk.path.steps &&
             skip_typecast(arguments[path.parameter]) == walk.base)
           {
-            return "`" + id2string(target) + "` " + pair.second + " the size" +
+            return "`" + id2string(target) + "` " + pair.second + " " +
+                   (is_list(walk.path) ? "the list" : "the size") +
                    perf_line_of(*t);
           }
         }
@@ -384,9 +386,9 @@ void perf_detectort::f7_report(
     dropped.push_back(record);
     return;
   }
-  if(!list)
   {
-    std::optional<std::string> limited = growth_limited(walk.path, growing);
+    std::optional<std::string> limited =
+      list ? std::optional<std::string>{} : growth_limited(walk.path, growing);
     if(!limited.has_value())
       limited = f7_limited(loop, walk);
     if(limited.has_value())

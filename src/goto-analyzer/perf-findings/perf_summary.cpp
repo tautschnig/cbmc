@@ -388,6 +388,7 @@ void summarisert::cost(
   summary.shrunk_fields = facts.shrunk_fields;
   summary.bounded_fields = facts.bounded_fields;
   summary.grown_lists = facts.grown_lists;
+  summary.reset_lists = facts.reset_lists;
   summary.buckets = facts.buckets;
   for(const auto &fact : summary.accumulations)
   {
@@ -475,6 +476,12 @@ void summarisert::cost(
     {
       if(const auto p = substituted_path(list))
         summary.grown_lists.insert(*p);
+    }
+    const std::set<perf_patht> reset_lists = callee->reset_lists;
+    for(const auto &list : reset_lists)
+    {
+      if(const auto p = substituted_path(list))
+        summary.reset_lists.insert(*p);
     }
     for(const auto &pair :
         {std::make_pair(&callee->reset_fields, &summary.reset_fields),

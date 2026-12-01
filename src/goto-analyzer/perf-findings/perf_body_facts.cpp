@@ -1188,6 +1188,25 @@ find_restored_fields(const function_contextt &context, perf_body_factst &facts)
 static void
 find_list_insertions(const function_contextt &context, perf_body_factst &facts)
 {
+  // Head holders set to NULL: the list is emptied.
+  forall_goto_program_instructions(t, context.goto_function.body)
+  {
+    if(
+      !t->is_assign() || t->assign_lhs().type().id() != ID_pointer ||
+      (t->assign_lhs().id() != ID_member &&
+       t->assign_lhs().id() != ID_dereference) ||
+      !(skip_typecast(t->assign_rhs()).is_zero() ||
+        (t->assign_rhs().is_constant() &&
+         to_constant_expr(t->assign_rhs()).is_null_pointer())))
+    {
+      continue;
+    }
+    const auto holder = context.lvalue_path(t->assign_lhs());
+    if(!holder.has_value() || holder->root != perf_patht::roott::PARAMETER)
+      continue;
+    if(const auto list = *holder + perf_path_stept{true, {}})
+      facts.reset_lists.insert(*list);
+  }
   // The pointers through which the function writes a link: a member of the
   // pointer's own type.
   std::set<irep_idt> linked;

@@ -161,6 +161,9 @@ struct function_summaryt
   /// link one node per call: after the last element of a walk, or at the
   /// head holder. Not on one-time paths.
   std::set<perf_patht> grown_lists;
+  /// Lists (by the path of their first element, as for grown_lists) whose
+  /// head holder the function may set to NULL: it empties them.
+  std::set<perf_patht> reset_lists;
   /// Collections that one call may both walk (in time linear in their
   /// size: a path in cost.paths) and grow by a constant (a path in
   /// grown_fields or grown_lists), with the increment; including those of

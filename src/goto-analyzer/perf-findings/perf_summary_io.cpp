@@ -233,7 +233,8 @@ to_json(const function_summaryt &summary, field_tablet &table)
       {std::make_pair("resetFields", &summary.reset_fields),
        std::make_pair("shrunkFields", &summary.shrunk_fields),
        std::make_pair("boundedFields", &summary.bounded_fields),
-       std::make_pair("grownLists", &summary.grown_lists)})
+       std::make_pair("grownLists", &summary.grown_lists),
+       std::make_pair("resetLists", &summary.reset_lists)})
   {
     json_arrayt paths;
     for(const auto &path : *pair.second)
@@ -493,7 +494,8 @@ static std::optional<function_summaryt> from_json(const jsont &json)
         {std::make_pair("resetFields", &result.reset_fields),
          std::make_pair("shrunkFields", &result.shrunk_fields),
          std::make_pair("boundedFields", &result.bounded_fields),
-         std::make_pair("grownLists", &result.grown_lists)})
+         std::make_pair("grownLists", &result.grown_lists),
+         std::make_pair("resetLists", &result.reset_lists)})
     {
       for(const auto &p : optional_array_of(member(json, pair.first)))
         pair.second->insert(path_of(p));
