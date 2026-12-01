@@ -1,0 +1,14 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^--thread-modular-infer: m protects v$
+^\[thr\.assertion\.1\] line 12 assertion v == old \+ 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^--thread-modular: only the thread of thr accesses v$
+^warning: ignoring
+--
+As thread-modular-private1, but the accesses of v hold m: v is shared by
+main's call of thr and the thread, m protects it, and the assertion holds.

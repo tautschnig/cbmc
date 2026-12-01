@@ -1,0 +1,16 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.thread-modular\.\d+\] line 9 write of v: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^--thread-modular: only the thread of thr accesses v$
+^warning: ignoring
+--
+main starts thr once and also calls it: v is accessed by two threads, not
+only by the thread of thr, so that its unprotected accesses fail their
+checks (plain BMC finds the assertion's failure: another thread may write v
+between the read and the assertion). Before, v counted as the thread's own
+and the assertion was proved.

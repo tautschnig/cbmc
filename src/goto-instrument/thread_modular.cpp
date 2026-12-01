@@ -1374,6 +1374,33 @@ void thread_modulart::find_private_variables()
   }
   std::map<irep_idt, std::set<irep_idt>> users;
   std::set<irep_idt> others;
+  // the functions that main runs itself (by calls, not as threads): a
+  // thread's function that main also calls accesses its variables in main
+  // too, so that they are not the thread's own
+  std::set<irep_idt> main_runs;
+  {
+    std::vector<irep_idt> work{"main"};
+    while(!work.empty())
+    {
+      const irep_idt id = work.back();
+      work.pop_back();
+      if(!main_runs.insert(id).second)
+        continue;
+      const auto f = functions.find(id);
+      if(f == functions.end())
+        continue;
+      for(const auto &instruction : f->second.body.instructions)
+      {
+        if(!instruction.is_function_call())
+          continue;
+        const irep_idt callee = called_function(instruction);
+        if(callee.empty())
+          return; // (an indirect call: any function)
+        if(callee != "pthread_create")
+          work.push_back(callee);
+      }
+    }
+  }
   for(const auto &f : functions)
   {
     if(!is_program_function(f.first))
@@ -1383,10 +1410,12 @@ void thread_modulart::find_private_variables()
       bool through_pointer = false;
       for(const auto &access : accesses(instruction, through_pointer))
       {
-        if(thread_functions.count(f.first) == 0)
+        if(
+          thread_functions.count(f.first) == 0 || main_runs.count(f.first) != 0)
         {
           others.insert(access.variable);
-          continue;
+          if(thread_functions.count(f.first) == 0)
+            continue;
         }
         for(const auto &run : runs)
         {
