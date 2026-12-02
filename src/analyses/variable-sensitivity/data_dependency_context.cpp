@@ -41,34 +41,12 @@ bool data_dependency_contextt::has_been_modified(
     return true;
   }
 
-  // Check whether the data dependencies have changed as well
-  locationst intersection;
-  std::set_intersection(
-    data_deps.cbegin(),
-    data_deps.cend(),
-    cast_before->data_deps.cbegin(),
-    cast_before->data_deps.cend(),
-    std::inserter(intersection, intersection.end()),
-    location_ordert());
-  bool all_matched = intersection.size() == data_deps.size() &&
-                     intersection.size() == cast_before->data_deps.size();
-
-  if(!all_matched)
-    return true;
-
-  intersection.clear();
-  std::set_intersection(
-    data_dominators.cbegin(),
-    data_dominators.cend(),
-    cast_before->data_dominators.cbegin(),
-    cast_before->data_dominators.cend(),
-    std::inserter(intersection, intersection.end()),
-    location_ordert());
-
-  all_matched = intersection.size() == data_dominators.size() &&
-                intersection.size() == cast_before->data_dominators.size();
-
-  return !all_matched;
+  // Check whether the data dependencies have changed as well. Sets that are
+  // shared are equal.
+  return (cast_before->data_deps != data_deps &&
+          *cast_before->data_deps != *data_deps) ||
+         (cast_before->data_dominators != data_dominators &&
+          *cast_before->data_dominators != *data_dominators);
 }
 
 /**
@@ -80,56 +58,35 @@ bool data_dependency_contextt::has_been_modified(
  * or 'this' if no addtional dependencies were added.
  */
 abstract_object_pointert data_dependency_contextt::insert_data_deps(
-  const dependenciest &dependencies) const
+  const locations_ptrt &dependencies) const
 {
   // If this is the first write to the context then it is also used as
   // the initial set of data dependency dominators as well.
-  const bool first_write = data_deps.empty();
-  dependenciest new_dependencies;
+  const bool first_write = data_deps->empty();
 
-  // Workout what new data dependencies need to be inserted
-  if(first_write)
-  {
-    new_dependencies = dependencies;
-  }
-  else
-  {
-    std::set_difference(
-      dependencies.begin(),
-      dependencies.end(),
-      data_deps.begin(),
-      data_deps.end(),
-      std::inserter(new_dependencies, new_dependencies.begin()),
-      location_ordert{});
-  }
+  auto new_data_deps = location_union(data_deps, dependencies);
 
   // If there are no new dependencies to add, just return
-  if(new_dependencies.empty())
+  if(new_data_deps == data_deps)
     return shared_from_this();
 
   const auto &result =
     std::dynamic_pointer_cast<data_dependency_contextt>(mutable_clone());
 
-  for(auto l : new_dependencies)
-  {
-    result->data_deps.insert(l);
-  }
+  result->data_deps = new_data_deps;
 
   if(first_write)
   {
     // If this was the first insertion of any dependencies, then these
     // data dependencies are also data dominators as well
-    for(auto l : new_dependencies)
-    {
-      result->data_dominators.insert(l);
-    }
+    result->data_dominators = location_union(data_dominators, dependencies);
   }
   return result;
 }
 
 context_abstract_objectt::context_abstract_object_ptrt
 data_dependency_contextt::update_location_context_internal(
-  const locationst &locations) const
+  const locations_ptrt &locations) const
 {
   auto result =
     std::dynamic_pointer_cast<data_dependency_contextt>(mutable_clone());
@@ -139,37 +96,18 @@ data_dependency_contextt::update_location_context_internal(
 }
 
 /**
- * Set the given set of data dependencies for from the locations
- *
- * \param locations the write locations
- */
-void data_dependency_contextt::set_data_deps(const locationst &locations)
-{
-  // `locationst` is unsorted, so convert this to a sorted `dependenciest`
-  dependenciest dependencies(locations.begin(), locations.end());
-  set_data_deps(dependencies);
-}
-
-/**
  * Set the given set of data dependencies for this data_dependency_context
  * object.
  *
  * \param dependencies the set of dependencies to set
  */
-void data_dependency_contextt::set_data_deps(const dependenciest &dependencies)
+void data_dependency_contextt::set_data_deps(const locations_ptrt &dependencies)
 {
-  locationst intersection;
-  std::set_intersection(
-    data_deps.cbegin(),
-    data_deps.cend(),
-    dependencies.cbegin(),
-    dependencies.cend(),
-    std::inserter(intersection, intersection.end()),
-    location_ordert());
+  PRECONDITION(dependencies != nullptr);
 
   // If this is the first write to the context then it is also used as
   // the initial set of data dependency dominators as well.
-  if(data_deps.empty())
+  if(data_deps->empty())
     data_dominators = dependencies;
 
   data_deps = dependencies;
@@ -272,14 +210,8 @@ abstract_object_pointert data_dependency_contextt::combine(
   // other object. In other words, the dominators at this merge point are
   // those dominators that exist in all possible execution paths to this
   // merge point.
-  result->data_dominators.clear();
-  std::set_intersection(
-    data_dominators.begin(),
-    data_dominators.end(),
-    other->data_dominators.begin(),
-    other->data_dominators.end(),
-    std::inserter(result->data_dominators, result->data_dominators.end()),
-    location_ordert());
+  result->data_dominators =
+    location_intersection(data_dominators, other->data_dominators);
 
   // It is critically important that we only return a newly constructed result
   // abstract object *iff* the data has actually changed, otherwise AI may
@@ -327,14 +259,10 @@ data_dependency_contextt::abstract_object_merge_internal(
  *
  * \return set of data dependencies
  */
-std::set<goto_programt::const_targett, goto_programt::target_less_than>
+const context_abstract_objectt::locationst &
 data_dependency_contextt::get_data_dependencies() const
 {
-  std::set<goto_programt::const_targett, goto_programt::target_less_than>
-    result;
-  for(const auto &d : data_deps)
-    result.insert(d);
-  return result;
+  return *data_deps;
 }
 
 /**
@@ -342,14 +270,30 @@ data_dependency_contextt::get_data_dependencies() const
  *
  * \return set of data dominators
  */
-std::set<goto_programt::const_targett, goto_programt::target_less_than>
+const context_abstract_objectt::locationst &
 data_dependency_contextt::get_data_dominators() const
 {
-  std::set<goto_programt::const_targett, goto_programt::target_less_than>
-    result;
-  for(const auto &d : data_dominators)
-    result.insert(d);
-  return result;
+  return *data_dominators;
+}
+
+/// Output the location numbers of \p locations in descending order.
+/// \param out: the stream to write to
+/// \param locations: the locations to output
+static void output_location_numbers(
+  std::ostream &out,
+  const std::set<goto_programt::const_targett, goto_programt::target_less_than>
+    &locations)
+{
+  std::set<unsigned, std::greater<unsigned>> location_numbers;
+  for(const auto &location : locations)
+    location_numbers.insert(location->location_number);
+
+  bool comma = false;
+  for(const auto location_number : location_numbers)
+  {
+    out << (comma ? ", " : "") << location_number;
+    comma = true;
+  }
 }
 
 void data_dependency_contextt::output(
@@ -360,22 +304,10 @@ void data_dependency_contextt::output(
   this->write_location_contextt::output(out, ai, ns);
 
   out << "[Data dependencies: ";
-
-  bool comma = false;
-  for(auto d : data_deps)
-  {
-    out << (comma ? ", " : "") << d->location_number;
-    comma = true;
-  }
+  output_location_numbers(out, *data_deps);
   out << ']';
 
   out << "[Data dominators: ";
-
-  comma = false;
-  for(auto d : data_dominators)
-  {
-    out << (comma ? ", " : "") << d->location_number;
-    comma = true;
-  }
+  output_location_numbers(out, *data_dominators);
   out << ']';
 }

@@ -39,7 +39,8 @@ public:
     const typet &type,
     bool top,
     bool bottom)
-    : context_abstract_objectt(child, type, top, bottom)
+    : context_abstract_objectt(child, type, top, bottom),
+      last_written_locations(empty_locations())
   {
   }
 
@@ -48,7 +49,8 @@ public:
     const exprt &expr,
     const abstract_environmentt &environment,
     const namespacet &ns)
-    : context_abstract_objectt(child, expr, environment, ns)
+    : context_abstract_objectt(child, expr, environment, ns),
+      last_written_locations(empty_locations())
   {
   }
 
@@ -88,8 +90,30 @@ protected:
   static void
   output_last_written_locations(std::ostream &out, const locationst &locations);
 
-  virtual locationst get_last_written_locations() const;
-  void set_last_written_locations(const locationst &locations);
+  virtual const locationst &get_last_written_locations() const;
+  void set_last_written_locations(const locations_ptrt &locations);
+
+  /// \return the shared empty set of locations
+  static const locations_ptrt &empty_locations();
+
+  /// Compute the union of two sets of locations without copying them where
+  /// possible.
+  /// \param first: a set of locations
+  /// \param second: another set of locations
+  /// \return \p first if it contains \p second, else \p second if it
+  ///   contains \p first, else a new set
+  static locations_ptrt
+  location_union(const locations_ptrt &first, const locations_ptrt &second);
+
+  /// Compute the intersection of two sets of locations without copying them
+  /// where possible.
+  /// \param first: a set of locations
+  /// \param second: another set of locations
+  /// \return \p first if it is contained in \p second, else \p second if it
+  ///   is contained in \p first, else a new set
+  static locations_ptrt location_intersection(
+    const locations_ptrt &first,
+    const locations_ptrt &second);
 
 private:
   using combine_fn = std::function<abstract_objectt::combine_result(
@@ -102,10 +126,10 @@ private:
   combine(const write_location_context_ptrt &other, combine_fn fn) const;
 
   // To enforce copy-on-write these are private and have read-only accessors
-  locationst last_written_locations;
+  locations_ptrt last_written_locations;
 
-  context_abstract_object_ptrt
-  update_location_context_internal(const locationst &locations) const override;
+  context_abstract_object_ptrt update_location_context_internal(
+    const locations_ptrt &locations) const override;
 };
 
 #endif // CPROVER_ANALYSES_VARIABLE_SENSITIVITY_WRITE_LOCATION_CONTEXT_H
