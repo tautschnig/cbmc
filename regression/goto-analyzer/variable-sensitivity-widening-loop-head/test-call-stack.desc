@@ -1,0 +1,12 @@
+CORE
+main.c
+--no-standard-checks --variable-sensitivity --vsd-values intervals --recursive-interprocedural --call-stack 2 --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 14 s != 1 after the first loop: UNKNOWN$
+^\[main\.assertion\.2\] line 19 j >= 10 after the second loop: SUCCESS$
+^\[main\.assertion\.3\] line 21 j <= 10 after the second loop: UNKNOWN$
+--
+--
+The call-stack history, like the default ahistorical one, widens when
+following a back edge.

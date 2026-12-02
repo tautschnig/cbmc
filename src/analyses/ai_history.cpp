@@ -30,3 +30,13 @@ xmlt ai_history_baset::output_xml(void) const
 
 const ai_history_baset::trace_ptrt ai_history_baset::no_caller_history =
   nullptr;
+
+bool ai_history_baset::should_widen(const ai_history_baset &other) const
+{
+  // The successors of a goto are its targets and the next instruction, which
+  // has a greater location number; so an edge to a location with a number not
+  // greater than that of the goto is a backwards jump.
+  const locationt &from = current_location();
+  return from->is_goto() &&
+         other.current_location()->location_number <= from->location_number;
+}
