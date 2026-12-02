@@ -1,0 +1,10 @@
+CORE
+main.c
+--no-standard-checks --dependence-graph-vs --vsd-values intervals --show
+^EXIT=0$
+^SIGNAL=0$
+^Data dependencies: 20 \[s\], 25 \[k\], 27 \[s\], 28 \[k\]$
+--
+--
+s += k depends on the initialisation of s and k, on itself, and on ++k. The
+analysis only terminates because it widens when following the back edges.

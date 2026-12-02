@@ -346,7 +346,10 @@ The history options select the abstraction of execution traces to use:
 : This is the default and the coarsest abstraction.  No history
 information is kept, so all traces that reach an instruction are
 merged.  This is the collecting abstraction that is used in most
-abstract interpreters.
+abstract interpreters.  To ensure termination, domains that support
+widening (the intervals and value sets of `--variable-sensitivity`)
+widen whenever a backwards jump is followed, that is, when merging
+into a loop head along a back edge.
 
 `--call-stack n`
 : This is an inter-procedural abstraction; it tracks the call stack and
@@ -358,7 +361,8 @@ accurate results.  Recursive functions create a challenge as the call
 stack will be different each time.  To prevent non-termination, the
 parameter `n` limits how many times a loop of recursive functions can
 be called.  When `n` is reached all later ones will be merged.
-Setting this to `0` will disable the limit.
+Setting this to `0` will disable the limit.  Loops are widened as with
+`--ahistorical`.
 
 `--loop-unwind n`
 : This tracks the backwards jumps that are taken in the current

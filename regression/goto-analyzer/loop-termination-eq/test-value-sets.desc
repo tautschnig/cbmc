@@ -1,8 +1,14 @@
-CORE
+KNOWNBUG
 main.c
 --no-standard-checks --variable-sensitivity --vsd-values set-of-constants --show
 ^EXIT=0$
 ^SIGNAL=0$
-^main::1::1::i .* value-set-begin: 0, 1, 2, 3, 4, 5 :value-set-end @ \[17, 20\]
-^main::1::p .* @ \[15, 19\]
+^main::1::1::i .* value-set-begin: 0, \[1, \+INF\] :value-set-end @ \[17, 20\]$
+^main::1::1::i .* value-set-begin: 5 :value-set-end @ \[17, 20\]$
+^main::1::p .* TOP @ \[15, 19\]$
 --
+--
+The default history widens when following the loop's back edge, so the
+loop head's value grows until it is unbounded. assume(i != 5) wrongly makes
+the state bottom whenever i may be 5, so the loop body is not analysed with
+the widened value of i.

@@ -184,7 +184,10 @@ interpreter to make use of these options.
 This is the default and the coarsest abstraction.  No history
 information is kept, so all traces that reach an instruction are
 merged.  This is the collecting abstraction that is used in most
-abstract interpreters.
+abstract interpreters.  To ensure termination, domains that support
+widening (the intervals and value sets of \fB\-\-variable\-sensitivity\fR)
+widen whenever a backwards jump is followed, that is, when merging
+into a loop head along a back edge.
 .TP
 \fB\-\-call\-stack\fR \fIn\fR
 This is an inter-procedural abstraction; it tracks the call stack and
@@ -196,7 +199,8 @@ accurate results.  Recursive functions create a challenge as the call
 stack will be different each time.  To prevent non-termination, the
 parameter \fIn\fR limits how many times a loop of recursive functions can
 be called.  When \fIn\fR is reached all later ones will be merged.
-Setting this to \fI0\fR will disable the limit.
+Setting this to \fI0\fR will disable the limit.  Loops are widened as with
+\fB\-\-ahistorical\fR.
 .TP
 \fB\-\-loop\-unwind\fR \fIn\fR
 This tracks the backwards jumps that are taken in the current function.  Traces

@@ -136,10 +136,16 @@ public:
   /// and then widen in a domain specific way.  However it could be used in
   /// other ways (such as the transformer).  The key idea is that the history
   /// tracks / should know when to widen and when to continue.
-  virtual bool should_widen(const ai_history_baset &other) const
-  {
-    return false;
-  }
+  ///
+  /// The default is to widen when following a backwards jump, that is, when
+  /// merging into a loop head along a back edge.  Every cycle in a goto
+  /// program contains a backwards jump, so domains that widen whenever this
+  /// returns true reach a fixed point on any loop, even if they have
+  /// infinite (or very long) ascending chains.
+  /// \param other: the history at the target of the edge that is merged
+  /// \return true if and only if this history's location is a goto and
+  ///   \p other's location is a backwards jump target of it
+  virtual bool should_widen(const ai_history_baset &other) const;
 
   virtual void output(std::ostream &out) const
   {
@@ -218,9 +224,8 @@ public:
     return current;
   }
 
-  // Use default widening
-  // without history there is no reason to say any location is better than
-  // another to widen.
+  // Use default widening: without history, the loop heads are the places
+  // to widen, see ai_history_baset::should_widen
   bool should_widen(const ai_history_baset &other) const override
   {
     return ai_history_baset::should_widen(other);

@@ -94,8 +94,7 @@ public:
     return current_stack->current_location;
   }
 
-  // Use default widening
-  // Typically this would be used for loops, which are not tracked
+  // Use default widening, which widens at loop heads as loops are not tracked
   // it would be possible to use this to improve the handling of recursion
   bool should_widen(const ai_history_baset &other) const override
   {
