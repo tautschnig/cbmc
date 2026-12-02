@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check
+^\[__atomic_load_S64\.data-race\.\d+\] .* data race on ret with .*: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^\[.*\] .* data race on x with .*: FAILURE$
+--
+GCC's generic __atomic_load(ptr, ret, order) loads *ptr atomically and
+stores the value into *ret with an ordinary store (as GCC compiles it):
+both threads write ret, a data race. The C front end instantiates the
+builtin with only the access of *ptr in an atomic section.

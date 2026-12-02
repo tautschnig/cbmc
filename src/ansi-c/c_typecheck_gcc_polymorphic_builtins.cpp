@@ -625,6 +625,57 @@ static symbolt result_symbol(
   return symbol;
 }
 
+/// A local variable \p base_name of type \p type of the instantiation
+/// \p identifier, declared in \p block.
+static symbol_exprt local_value(
+  const irep_idt &identifier,
+  const std::string &base_name,
+  const typet &type,
+  const source_locationt &source_location,
+  symbol_table_baset &symbol_table,
+  code_blockt &block)
+{
+  symbolt symbol{id2string(identifier) + "::1::" + base_name, type, ID_C};
+  symbol.base_name = base_name;
+  symbol.location = source_location;
+  symbol.is_file_local = true;
+  symbol.is_lvalue = true;
+  symbol.is_thread_local = true;
+  symbol_table.add(symbol);
+  const symbol_exprt value = symbol.symbol_expr();
+  block.add(codet{ID_decl_block, {code_frontend_declt{value}}});
+  return value;
+}
+
+/// A call of __CPROVER_atomic_begin or __CPROVER_atomic_end (\p name).
+static code_expressiont
+atomic_section(const irep_idt &name, const source_locationt &source_location)
+{
+  return code_expressiont{side_effect_expr_function_callt{
+    symbol_exprt::typeless(name),
+    {},
+    code_typet{{}, void_type()},
+    source_location}};
+}
+
+/// A call of __atomic_thread_fence with memory order \p order.
+static code_expressiont
+fence(const exprt &order, const source_locationt &source_location)
+{
+  return code_expressiont{side_effect_expr_function_callt{
+    symbol_exprt::typeless("__atomic_thread_fence")
+      .with_source_location(source_location),
+    {order},
+    typet{},
+    source_location}};
+}
+
+/// The type that the first parameter (the atomic object) points to.
+static const typet &atomic_type(const std::vector<symbol_exprt> &parameters)
+{
+  return to_pointer_type(parameters[0].type()).base_type();
+}
+
 static void instantiate_atomic_fetch_op(
   const irep_idt &identifier,
   const irep_idt &identifier_with_type,
@@ -955,33 +1006,27 @@ static void instantiate_atomic_load(
   const code_typet &code_type,
   const source_locationt &source_location,
   const std::vector<symbol_exprt> &parameter_exprs,
+  symbol_table_baset &symbol_table,
   code_blockt &block)
 {
   // void __atomic_load (type *ptr, type *ret, int memorder)
   // This is the generic version of an atomic load. It returns the contents of
-  // *ptr in *ret.
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless(CPROVER_PREFIX "atomic_begin"),
-    {},
-    code_typet{{}, void_type()},
-    source_location}});
-
-  block.add(code_frontend_assignt{dereference_exprt{parameter_exprs[1]},
-                                  dereference_exprt{parameter_exprs[0]}});
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless("__atomic_thread_fence")
-      .with_source_location(source_location),
-    {parameter_exprs[2]},
-    typet{},
-    source_location}});
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless(CPROVER_PREFIX "atomic_end"),
-    {},
-    code_typet{{}, void_type()},
-    source_location}});
+  // *ptr in *ret. Only the access of *ptr is atomic: the store into *ret is
+  // an ordinary one, after it (as GCC compiles it).
+  const symbol_exprt value = local_value(
+    identifier_with_type,
+    "value",
+    atomic_type(parameter_exprs),
+    source_location,
+    symbol_table,
+    block);
+  block.add(atomic_section(CPROVER_PREFIX "atomic_begin", source_location));
+  block.add(
+    code_frontend_assignt{value, dereference_exprt{parameter_exprs[0]}});
+  block.add(fence(parameter_exprs[2], source_location));
+  block.add(atomic_section(CPROVER_PREFIX "atomic_end", source_location));
+  block.add(
+    code_frontend_assignt{dereference_exprt{parameter_exprs[1]}, value});
 }
 
 static void instantiate_atomic_load_n(
@@ -1017,33 +1062,27 @@ static void instantiate_atomic_store(
   const code_typet &code_type,
   const source_locationt &source_location,
   const std::vector<symbol_exprt> &parameter_exprs,
+  symbol_table_baset &symbol_table,
   code_blockt &block)
 {
   //  void __atomic_store (type *ptr, type *val, int memorder)
   //  This is the generic version of an atomic store. It stores the value of
-  //  *val into *ptr.
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless(CPROVER_PREFIX "atomic_begin"),
-    {},
-    code_typet{{}, void_type()},
-    source_location}});
-
-  block.add(code_frontend_assignt{dereference_exprt{parameter_exprs[0]},
-                                  dereference_exprt{parameter_exprs[1]}});
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless("__atomic_thread_fence")
-      .with_source_location(source_location),
-    {parameter_exprs[2]},
-    typet{},
-    source_location}});
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless(CPROVER_PREFIX "atomic_end"),
-    {},
-    code_typet{{}, void_type()},
-    source_location}});
+  //  *val into *ptr. Only the access of *ptr is atomic: *val is read with
+  //  an ordinary load, before it (as GCC compiles it).
+  const symbol_exprt value = local_value(
+    identifier_with_type,
+    "value",
+    atomic_type(parameter_exprs),
+    source_location,
+    symbol_table,
+    block);
+  block.add(
+    code_frontend_assignt{value, dereference_exprt{parameter_exprs[1]}});
+  block.add(atomic_section(CPROVER_PREFIX "atomic_begin", source_location));
+  block.add(
+    code_frontend_assignt{dereference_exprt{parameter_exprs[0]}, value});
+  block.add(fence(parameter_exprs[2], source_location));
+  block.add(atomic_section(CPROVER_PREFIX "atomic_end", source_location));
 }
 
 static void instantiate_atomic_store_n(
@@ -1072,35 +1111,28 @@ static void instantiate_atomic_exchange(
   const code_typet &code_type,
   const source_locationt &source_location,
   const std::vector<symbol_exprt> &parameter_exprs,
+  symbol_table_baset &symbol_table,
   code_blockt &block)
 {
   // void __atomic_exchange (type *ptr, type *val, type *ret, int memorder)
   // This is the generic version of an atomic exchange. It stores the contents
-  // of *val into *ptr. The original value of *ptr is copied into *ret.
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless(CPROVER_PREFIX "atomic_begin"),
-    {},
-    code_typet{{}, void_type()},
-    source_location}});
-
-  block.add(code_frontend_assignt{dereference_exprt{parameter_exprs[2]},
-                                  dereference_exprt{parameter_exprs[0]}});
-  block.add(code_frontend_assignt{dereference_exprt{parameter_exprs[0]},
-                                  dereference_exprt{parameter_exprs[1]}});
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless("__atomic_thread_fence")
-      .with_source_location(source_location),
-    {parameter_exprs[3]},
-    typet{},
-    source_location}});
-
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless(CPROVER_PREFIX "atomic_end"),
-    {},
-    code_typet{{}, void_type()},
-    source_location}});
+  // of *val into *ptr. The original value of *ptr is copied into *ret. Only
+  // the accesses of *ptr are atomic: *val is read before them and *ret is
+  // written after them, with ordinary accesses (as GCC compiles it).
+  const typet &type = atomic_type(parameter_exprs);
+  const symbol_exprt value = local_value(
+    identifier_with_type, "value", type, source_location, symbol_table, block);
+  const symbol_exprt old = local_value(
+    identifier_with_type, "old", type, source_location, symbol_table, block);
+  block.add(
+    code_frontend_assignt{value, dereference_exprt{parameter_exprs[1]}});
+  block.add(atomic_section(CPROVER_PREFIX "atomic_begin", source_location));
+  block.add(code_frontend_assignt{old, dereference_exprt{parameter_exprs[0]}});
+  block.add(
+    code_frontend_assignt{dereference_exprt{parameter_exprs[0]}, value});
+  block.add(fence(parameter_exprs[3], source_location));
+  block.add(atomic_section(CPROVER_PREFIX "atomic_end", source_location));
+  block.add(code_frontend_assignt{dereference_exprt{parameter_exprs[2]}, old});
 }
 
 static void instantiate_atomic_exchange_n(
@@ -1152,62 +1184,70 @@ static void instantiate_atomic_compare_exchange(
   // for weak compare_exchange, which may fail spuriously, and false for the
   // strong variation, which never fails spuriously. Many targets only offer
   // the strong variation and ignore the parameter.
+  // Only the accesses of *ptr are atomic: *expected and *desired are read
+  // before them, and *expected is written after them, with ordinary
+  // accesses (as GCC compiles it).
 
   const symbol_exprt result =
     result_symbol(
       identifier_with_type, c_bool_type(), source_location, symbol_table)
       .symbol_expr();
   block.add(codet{ID_decl_block, {code_frontend_declt{result}}});
+  const typet &type = atomic_type(parameter_exprs);
+  const symbol_exprt expected = local_value(
+    identifier_with_type,
+    "expected",
+    type,
+    source_location,
+    symbol_table,
+    block);
+  const symbol_exprt desired = local_value(
+    identifier_with_type,
+    "desired",
+    type,
+    source_location,
+    symbol_table,
+    block);
+  const symbol_exprt old = local_value(
+    identifier_with_type, "old", type, source_location, symbol_table, block);
+  block.add(
+    code_frontend_assignt{expected, dereference_exprt{parameter_exprs[1]}});
+  block.add(
+    code_frontend_assignt{desired, dereference_exprt{parameter_exprs[2]}});
 
   // place operations on *ptr in an atomic section
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless(CPROVER_PREFIX "atomic_begin"),
-    {},
-    code_typet{{}, void_type()},
-    source_location}});
+  block.add(atomic_section(CPROVER_PREFIX "atomic_begin", source_location));
 
   // build *ptr
   const dereference_exprt deref_ptr{parameter_exprs[0]};
 
+  block.add(code_frontend_assignt{old, deref_ptr});
   block.add(code_frontend_assignt{
     result,
     typecast_exprt::conditional_cast(
-      equal_exprt{deref_ptr, dereference_exprt{parameter_exprs[1]}},
-      result.type())});
+      equal_exprt{old, expected}, result.type())});
 
   // we never fail spuriously, and ignore parameter_exprs[3]
-  code_frontend_assignt assign{deref_ptr,
-                               dereference_exprt{parameter_exprs[2]}};
+  code_frontend_assignt assign{deref_ptr, desired};
   assign.add_source_location() = source_location;
-  code_expressiont success_fence{side_effect_expr_function_callt{
-    symbol_exprt::typeless("__atomic_thread_fence")
-      .with_source_location(source_location),
-    {parameter_exprs[4]},
-    typet{},
-    source_location}};
+  code_expressiont success_fence = fence(parameter_exprs[4], source_location);
   success_fence.add_source_location() = source_location;
-
-  code_frontend_assignt assign_not_equal{dereference_exprt{parameter_exprs[1]},
-                                         deref_ptr};
-  assign_not_equal.add_source_location() = source_location;
-  code_expressiont failure_fence{side_effect_expr_function_callt{
-    symbol_exprt::typeless("__atomic_thread_fence")
-      .with_source_location(source_location),
-    {parameter_exprs[5]},
-    typet{},
-    source_location}};
+  code_expressiont failure_fence = fence(parameter_exprs[5], source_location);
   failure_fence.add_source_location() = source_location;
 
   block.add(code_ifthenelset{
     result,
     code_blockt{{std::move(assign), std::move(success_fence)}},
-    code_blockt{{std::move(assign_not_equal), std::move(failure_fence)}}});
+    code_blockt{{std::move(failure_fence)}}});
 
-  block.add(code_expressiont{side_effect_expr_function_callt{
-    symbol_exprt::typeless(CPROVER_PREFIX "atomic_end"),
-    {},
-    code_typet{{}, void_type()},
-    source_location}});
+  block.add(atomic_section(CPROVER_PREFIX "atomic_end", source_location));
+
+  // the current contents of *ptr into *expected, if they differ
+  code_frontend_assignt assign_not_equal{
+    dereference_exprt{parameter_exprs[1]}, old};
+  assign_not_equal.add_source_location() = source_location;
+  block.add(code_ifthenelset{
+    result, code_blockt{}, code_blockt{{std::move(assign_not_equal)}}});
 
   block.add(code_returnt{result});
 }
@@ -1337,7 +1377,12 @@ code_blockt c_typecheck_baset::instantiate_gcc_polymorphic_builtin(
   else if(identifier == ID___atomic_load)
   {
     instantiate_atomic_load(
-      identifier_with_type, code_type, source_location, parameter_exprs, block);
+      identifier_with_type,
+      code_type,
+      source_location,
+      parameter_exprs,
+      symbol_table,
+      block);
   }
   else if(identifier == ID___atomic_load_n)
   {
@@ -1352,7 +1397,12 @@ code_blockt c_typecheck_baset::instantiate_gcc_polymorphic_builtin(
   else if(identifier == ID___atomic_store)
   {
     instantiate_atomic_store(
-      identifier_with_type, code_type, source_location, parameter_exprs, block);
+      identifier_with_type,
+      code_type,
+      source_location,
+      parameter_exprs,
+      symbol_table,
+      block);
   }
   else if(identifier == ID___atomic_store_n)
   {
@@ -1362,7 +1412,12 @@ code_blockt c_typecheck_baset::instantiate_gcc_polymorphic_builtin(
   else if(identifier == ID___atomic_exchange)
   {
     instantiate_atomic_exchange(
-      identifier_with_type, code_type, source_location, parameter_exprs, block);
+      identifier_with_type,
+      code_type,
+      source_location,
+      parameter_exprs,
+      symbol_table,
+      block);
   }
   else if(identifier == ID___atomic_exchange_n)
   {
