@@ -35,6 +35,7 @@ Author: Kiro
 #include <ansi-c/c_expr.h>
 #include <langapi/language_util.h>
 
+#include "lock_operations.h"
 #include "thread_modular_heap.h"
 
 #include <algorithm>
@@ -646,6 +647,25 @@ private:
   /// the variable, which serves as the mutex.
   std::map<irep_idt, std::pair<lock_operationt, irep_idt>> emulated_locks;
   void find_emulated_locks();
+  /// What an instruction does with a lock (see lock_operations.h): a call
+  /// of a POSIX threads' lock function, or of an emulated lock's function
+  /// (an acquisition or a release), or an end of an atomic section (an
+  /// acquisition or a release of the atomic sections, as a mutex of their
+  /// own, at any nesting depth). The one classification of the pass's.
+  struct lock_sitet
+  {
+    lock_operationt operation = lock_operationt::NONE;
+    /// The lock's address (void *), if the pass has the symbol of the
+    /// atomic sections' mutex for them (see atomic_used); else nil.
+    exprt mutex = nil_exprt{};
+    /// A POSIX call's lock argument, as the program passes it; else nil.
+    exprt argument = nil_exprt{};
+    /// The lock's key (see mutex_of), if the pass knows it.
+    std::optional<irep_idt> key;
+    bool emulated = false;
+    bool atomic = false;
+  };
+  lock_sitet lock_site(const goto_programt::instructiont &instruction) const;
   /// Ticket locks (doc/architectural/thread-modular-ticket-locks.md): a
   /// counter t of the next ticket and a counter s of the ticket served,
   /// recognised by their accesses or declared by
@@ -1921,55 +1941,27 @@ void thread_modulart::hook_locks(
   for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
   {
     const source_locationt location = it->source_location();
-    const irep_idt callee = called_function(*it);
-    exprt mutex;
-    std::optional<irep_idt> mutex_id;
-    bool lock = false, unlock = false, read = false, attempt = false,
-         wait = false;
-    const lock_operationt operation = lock_operation(callee);
-    const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
-    const auto emulated = emulated_locks.find(callee);
-    if(emulated != emulated_locks.end())
+    const lock_sitet site = lock_site(*it);
+    const exprt &mutex = site.mutex;
+    const std::optional<irep_idt> &mutex_id = site.key;
+    bool lock = false, unlock = false;
+    if(site.atomic)
     {
-      symbol_exprt variable = ns.lookup(emulated->second.second).symbol_expr();
-      variable.add_source_location() = location;
-      mutex = typecast_exprt{address_of_exprt{variable}, void_pointer};
-      mutex_id = emulated->second.second;
-      lock = emulated->second.first == lock_operationt::ACQUIRE;
-      unlock = !lock;
+      // (the atomic sections, as a mutex of their own: at their outermost
+      // ends)
+      if(atomic_used && site.operation == lock_operationt::ACQUIRE)
+        lock = atomic++ == 0;
+      else if(atomic_used)
+        unlock = --atomic == 0;
     }
-    else if(
-      operation != lock_operationt::NONE &&
-      it->call_arguments().size() > argument)
+    else
     {
-      mutex = typecast_exprt::conditional_cast(
-        it->call_arguments()[argument], void_pointer);
-      mutex_id = mutex_of(it->call_arguments()[argument]);
-      read = operation == lock_operationt::ACQUIRE_READ ||
-             operation == lock_operationt::TRY_ACQUIRE_READ;
-      attempt = operation == lock_operationt::TRY_ACQUIRE ||
-                operation == lock_operationt::TRY_ACQUIRE_READ;
-      wait = operation == lock_operationt::WAIT;
-      lock = operation != lock_operationt::RELEASE && !wait;
-      unlock = operation == lock_operationt::RELEASE || wait;
+      lock = is_acquisition(site.operation);
+      unlock = is_release(site.operation);
     }
-    else if(atomic_used && it->is_atomic_begin() && atomic++ == 0)
-    {
-      // (the atomic sections, as a mutex of their own)
-      symbol_exprt section = ns.lookup(atomic_mutex).symbol_expr();
-      section.add_source_location() = location;
-      mutex = typecast_exprt{address_of_exprt{section}, void_pointer};
-      mutex_id = atomic_mutex;
-      lock = true;
-    }
-    else if(atomic_used && it->is_atomic_end() && --atomic == 0)
-    {
-      symbol_exprt section = ns.lookup(atomic_mutex).symbol_expr();
-      section.add_source_location() = location;
-      mutex = typecast_exprt{address_of_exprt{section}, void_pointer};
-      mutex_id = atomic_mutex;
-      unlock = true;
-    }
+    const bool read = is_read_acquisition(site.operation);
+    const bool attempt = is_attempt(site.operation);
+    const bool wait = site.operation == lock_operationt::WAIT;
     if(lock)
     {
       // after it (if it succeeded): the invariants hold
@@ -1982,7 +1974,7 @@ void thread_modulart::hook_locks(
         read,
         attempt,
         mutex_id,
-        emulated != emulated_locks.end());
+        site.emulated);
       continue;
     }
     if(!unlock)
@@ -1992,7 +1984,7 @@ void thread_modulart::hook_locks(
     goto_programt before;
     // (an emulated lock that the thread owns: only it releases it)
     if(
-      mutex_id.has_value() && emulated_locks.count(callee) != 0 &&
+      mutex_id.has_value() && site.emulated &&
       owned_locks.count(*mutex_id) != 0)
     {
       const symbolt &owner = get_fresh_aux_symbol(
@@ -2026,14 +2018,10 @@ void thread_modulart::hook_locks(
       assert_element_candidates(*mutex_id, nil_exprt{}, true, location, before);
     }
     // (of a mutex field of an object that threads reach through pointers)
-    else if(
-      operation == lock_operationt::RELEASE ||
-      operation == lock_operationt::WAIT)
+    else if(is_release(site.operation))
     {
-      heap.assert_candidates(
-        function_id, it->call_arguments()[argument], location, before);
-      heap.release_code(
-        function_id, it->call_arguments()[argument], location, before);
+      heap.assert_candidates(function_id, site.argument, location, before);
+      heap.release_code(function_id, site.argument, location, before);
     }
     const symbol_exprt check = runtime_function(
       "lock_release_check",
@@ -2049,7 +2037,7 @@ void thread_modulart::hook_locks(
       goto_model.symbol_table);
     before.add(goto_programt::make_decl(holds.symbol_expr(), location));
     const std::optional<exprt> static_holds =
-      modular && emulated == emulated_locks.end()
+      modular && !site.emulated
         ? static_release(function_id, mutex, mutex_id, location, before)
         : std::optional<exprt>{};
     if(static_holds.has_value())
@@ -3424,33 +3412,26 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
     [&](const goto_programt::instructiont &instruction, lockst &held)
   {
     const irep_idt callee = called_function(instruction);
-    const lock_operationt operation = lock_operation(callee);
-    const auto emulated = emulated_locks.find(callee);
-    if(emulated != emulated_locks.end())
+    const lock_sitet site = lock_site(instruction);
+    if(site.emulated || site.atomic)
     {
-      if(emulated->second.first == lock_operationt::ACQUIRE)
-        held.insert(emulated->second.second);
+      if(site.operation == lock_operationt::ACQUIRE)
+        held.insert(*site.key);
       else
-        held.erase(emulated->second.second);
+        held.erase(*site.key);
     }
     else if(
-      (operation == lock_operationt::ACQUIRE ||
-       operation == lock_operationt::ACQUIRE_READ ||
-       operation == lock_operationt::RELEASE) &&
-      !instruction.call_arguments().empty())
+      site.operation == lock_operationt::ACQUIRE ||
+      site.operation == lock_operationt::ACQUIRE_READ ||
+      site.operation == lock_operationt::RELEASE)
     {
       // (an attempt may fail: not held; a reader may not write, which
       // the checks report)
-      const auto m = mutex_of(instruction.call_arguments()[0]);
-      if(m.has_value() && operation != lock_operationt::RELEASE)
-        held.insert(*m);
-      else if(m.has_value())
-        held.erase(*m);
+      if(site.key.has_value() && site.operation != lock_operationt::RELEASE)
+        held.insert(*site.key);
+      else if(site.key.has_value())
+        held.erase(*site.key);
     }
-    else if(instruction.is_atomic_begin())
-      held.insert(atomic_mutex);
-    else if(instruction.is_atomic_end())
-      held.erase(atomic_mutex);
     else if(!callee.empty() && is_program_function(callee))
     {
       for(const auto &m : releases[callee])
@@ -3474,23 +3455,13 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
         for(const auto &instruction : f.second.body.instructions)
         {
           const irep_idt callee = called_function(instruction);
-          const auto emulated = emulated_locks.find(callee);
-          if(
-            emulated != emulated_locks.end() &&
-            emulated->second.first == lock_operationt::RELEASE)
+          const lock_sitet site = lock_site(instruction);
+          // (not a wait, which returns with the mutex held, as in
+          // transfer: its havoc is the waiting function's)
+          if(!site.atomic && site.operation == lock_operationt::RELEASE)
           {
-            released.insert(emulated->second.second);
-          }
-          else if(
-            emulated == emulated_locks.end() &&
-            lock_operation(callee) == lock_operationt::RELEASE &&
-            !instruction.call_arguments().empty())
-          {
-            // (not a wait, which returns with the mutex held, as in
-            // transfer: its havoc is the waiting function's)
-            const auto m = mutex_of(instruction.call_arguments()[0]);
-            if(m.has_value())
-              released.insert(*m);
+            if(site.key.has_value())
+              released.insert(*site.key);
           }
           else if(!callee.empty() && is_program_function(callee))
           {
@@ -4673,33 +4644,13 @@ void thread_modulart::assert_gate_releases(
       continue;
     // (what the instruction releases: an emulated lock or the atomic
     // sections (at any of their ends), known here, or a pthread mutex,
-    // which the program's pointer gives)
-    const irep_idt callee = called_function(*it);
-    const auto found = emulated_locks.find(callee);
-    const lock_operationt operation = lock_operation(callee);
-    const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
-    std::optional<irep_idt> known;
-    exprt released = nil_exprt{};
-    if(found != emulated_locks.end())
-    {
-      if(found->second.first != lock_operationt::RELEASE)
-        continue;
-      known = found->second.second;
-    }
-    else if(it->is_atomic_end())
-      known = atomic_mutex;
-    else if(
-      (operation == lock_operationt::RELEASE ||
-       operation == lock_operationt::WAIT) &&
-      it->call_arguments().size() > argument)
-    {
-      // (a constant mutex is known, see mutex_of)
-      known = mutex_of(it->call_arguments()[argument]);
-      released = typecast_exprt::conditional_cast(
-        it->call_arguments()[argument], void_pointer);
-    }
-    else
+    // which the program's pointer gives, known if constant, see mutex_of)
+    const lock_sitet site = lock_site(*it);
+    if(!is_release(site.operation))
       continue;
+    const std::optional<irep_idt> &known = site.key;
+    const exprt released =
+      site.emulated || site.atomic ? exprt{nil_exprt{}} : site.mutex;
     goto_programt before;
     for(const auto &[flag, gate] : gates)
     {
@@ -8078,122 +8029,11 @@ void thread_modulart::find_ticket_locks()
 
 void thread_modulart::find_emulated_locks()
 {
-  const auto &functions = goto_model.goto_functions.function_map;
-  // (a function that aborts unless its argument holds:
-  // assume_abort_if_not)
-  auto is_assume = [&](const irep_idt &id)
-  {
-    const auto f = functions.find(id);
-    if(f == functions.end() || !f->second.body_available())
-      return false;
-    for(const auto &instruction : f->second.body.instructions)
-    {
-      if(
-        instruction.is_function_call() &&
-        called_function(instruction) != "abort")
-      {
-        return false;
-      }
-      if(instruction.is_assign() || instruction.is_atomic_begin())
-        return false;
-    }
-    return true;
-  };
-  auto strip = [](const exprt &e) -> const exprt &
-  {
-    const exprt *p = &e;
-    while(p->id() == ID_typecast)
-      p = &to_typecast_expr(*p).op();
-    return *p;
-  };
-  std::map<irep_idt, std::pair<lock_operationt, irep_idt>> releases;
-  std::set<irep_idt> acquired;
-  for(const auto &f : functions)
-  {
-    if(!is_program_function(f.first) || !f.second.body_available())
-      continue;
-    std::vector<const goto_programt::instructiont *> steps;
-    for(const auto &instruction : f.second.body.instructions)
-    {
-      if(
-        instruction.is_decl() || instruction.is_dead() ||
-        instruction.is_skip() || instruction.is_location() ||
-        instruction.is_end_function())
-      {
-        continue;
-      }
-      steps.push_back(&instruction);
-    }
-    // ATOMIC_BEGIN, [assume(v == a)], v = k, ATOMIC_END
-    if(
-      steps.size() < 3 || steps.size() > 4 ||
-      !steps.front()->is_atomic_begin() || !steps.back()->is_atomic_end())
-    {
-      continue;
-    }
-    const auto &write = *steps[steps.size() - 2];
-    if(
-      !write.is_assign() || write.assign_lhs().id() != ID_symbol ||
-      !is_global(to_symbol_expr(write.assign_lhs()).identifier()))
-    {
-      continue;
-    }
-    const exprt &k = strip(write.assign_rhs());
-    if(!k.is_constant())
-      continue;
-    const irep_idt v = to_symbol_expr(write.assign_lhs()).identifier();
-    std::optional<exprt> condition;
-    if(steps.size() == 4)
-    {
-      const auto &check = *steps[1];
-      if(check.is_assume())
-        condition = check.condition();
-      else if(
-        check.is_function_call() && check.call_arguments().size() == 1 &&
-        is_assume(called_function(check)))
-      {
-        condition = check.call_arguments()[0];
-      }
-      else
-        continue;
-    }
-    std::optional<exprt> a;
-    if(condition.has_value())
-    {
-      const exprt &c = strip(*condition);
-      if(c.id() != ID_equal)
-        continue;
-      const exprt &l = strip(to_equal_expr(c).lhs());
-      const exprt &r = strip(to_equal_expr(c).rhs());
-      if(
-        l.id() == ID_symbol && to_symbol_expr(l).identifier() == v &&
-        r.is_constant())
-      {
-        a = r;
-      }
-      else if(
-        r.id() == ID_symbol && to_symbol_expr(r).identifier() == v &&
-        l.is_constant())
-      {
-        a = l;
-      }
-      else
-        continue;
-    }
-    if(a.has_value() && a->is_zero() && !k.is_zero())
-    {
-      emulated_locks[f.first] = {lock_operationt::ACQUIRE, v};
-      acquired.insert(v);
-      locked_value[v] = write.assign_rhs();
-    }
-    else if(k.is_zero() && (!a.has_value() || !a->is_zero()))
-      releases[f.first] = {lock_operationt::RELEASE, v};
-  }
-  for(const auto &release : releases)
-  {
-    if(acquired.count(release.second.second) != 0)
-      emulated_locks.insert(release);
-  }
+  emulated_lockst found = ::find_emulated_locks(
+    goto_model.goto_functions,
+    [this](const irep_idt &id) { return is_global(id); });
+  emulated_locks = std::move(found.functions);
+  locked_value = std::move(found.locked_value);
   for(const auto &lock : emulated_locks)
   {
     log.status() << "--thread-modular: " << lock.first << " "
@@ -8202,6 +8042,45 @@ void thread_modulart::find_emulated_locks()
                  << " the lock " << ns.lookup(lock.second.second).base_name
                  << messaget::eom;
   }
+}
+
+thread_modulart::lock_sitet
+thread_modulart::lock_site(const goto_programt::instructiont &instruction) const
+{
+  const typet void_pointer = pointer_type(empty_typet{});
+  const source_locationt &location = instruction.source_location();
+  lock_sitet site;
+  const auto emulated = emulated_locks.find(called_function(instruction));
+  if(emulated != emulated_locks.end())
+  {
+    symbol_exprt variable = ns.lookup(emulated->second.second).symbol_expr();
+    variable.add_source_location() = location;
+    site.operation = emulated->second.first;
+    site.mutex = typecast_exprt{address_of_exprt{variable}, void_pointer};
+    site.key = emulated->second.second;
+    site.emulated = true;
+  }
+  else if(const auto call = lock_call(instruction))
+  {
+    site.operation = call->operation;
+    site.mutex = typecast_exprt::conditional_cast(call->lock, void_pointer);
+    site.argument = call->lock;
+    site.key = mutex_of(call->lock);
+  }
+  else if(instruction.is_atomic_begin() || instruction.is_atomic_end())
+  {
+    site.operation = instruction.is_atomic_begin() ? lock_operationt::ACQUIRE
+                                                   : lock_operationt::RELEASE;
+    site.key = atomic_mutex;
+    site.atomic = true;
+    if(goto_model.symbol_table.has_symbol(atomic_mutex))
+    {
+      symbol_exprt section = ns.lookup(atomic_mutex).symbol_expr();
+      section.add_source_location() = location;
+      site.mutex = typecast_exprt{address_of_exprt{section}, void_pointer};
+    }
+  }
+  return site;
 }
 
 symbol_exprt
@@ -8816,17 +8695,10 @@ void thread_modulart::add_ghost_counts()
       continue;
     for(const auto &instruction : f.second.body.instructions)
     {
-      const lock_operationt operation =
-        lock_operation(called_function(instruction));
-      const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
-      if(
-        operation == lock_operationt::NONE ||
-        operation == lock_operationt::RELEASE ||
-        instruction.call_arguments().size() <= argument)
-      {
+      const auto call = lock_call(instruction);
+      if(!call.has_value() || call->operation == lock_operationt::RELEASE)
         continue;
-      }
-      const exprt &mutex = instruction.call_arguments()[argument];
+      const exprt &mutex = call->lock;
       if(mutex_of(mutex).has_value())
         continue;
       for(const auto &target : pointer_targets(mutex))
@@ -9089,17 +8961,10 @@ void thread_modulart::add_heap_ghost_counts()
       continue;
     for(const auto &instruction : f.second.body.instructions)
     {
-      const lock_operationt operation =
-        lock_operation(called_function(instruction));
-      const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
-      if(
-        operation == lock_operationt::NONE ||
-        operation == lock_operationt::RELEASE ||
-        instruction.call_arguments().size() <= argument)
-      {
+      const auto call = lock_call(instruction);
+      if(!call.has_value() || call->operation == lock_operationt::RELEASE)
         continue;
-      }
-      const exprt &mutex = instruction.call_arguments()[argument];
+      const exprt &mutex = call->lock;
       if(mutex_of(mutex).has_value())
         continue;
       if(!heap.lock_functions(typecast_exprt::conditional_cast(

@@ -34,35 +34,6 @@ Author: Kiro
 #include <algorithm>
 #include <optional>
 
-lock_operationt lock_operation(const irep_idt &callee)
-{
-  if(
-    callee == "pthread_mutex_lock" || callee == "pthread_rwlock_wrlock" ||
-    callee == "pthread_spin_lock")
-  {
-    return lock_operationt::ACQUIRE;
-  }
-  if(callee == "pthread_rwlock_rdlock")
-    return lock_operationt::ACQUIRE_READ;
-  if(
-    callee == "pthread_mutex_trylock" || callee == "pthread_rwlock_trywrlock" ||
-    callee == "pthread_spin_trylock")
-  {
-    return lock_operationt::TRY_ACQUIRE;
-  }
-  if(callee == "pthread_rwlock_tryrdlock")
-    return lock_operationt::TRY_ACQUIRE_READ;
-  if(
-    callee == "pthread_mutex_unlock" || callee == "pthread_rwlock_unlock" ||
-    callee == "pthread_spin_unlock")
-  {
-    return lock_operationt::RELEASE;
-  }
-  if(callee == "pthread_cond_wait" || callee == "pthread_cond_timedwait")
-    return lock_operationt::WAIT;
-  return lock_operationt::NONE;
-}
-
 const char *const heap_protectiont::object_variable =
   CPROVER_PREFIX "lock_invariant_object";
 
@@ -287,15 +258,10 @@ void heap_protectiont::find_mutexes()
   {
     for(const auto &instruction : f.second.body.instructions)
     {
-      const lock_operationt operation = lock_operation(called(instruction));
-      const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
-      if(
-        operation == lock_operationt::NONE ||
-        instruction.call_arguments().size() <= argument)
-      {
+      const auto call = lock_call(instruction);
+      if(!call.has_value())
         continue;
-      }
-      const exprt mutex = without_casts(instruction.call_arguments()[argument]);
+      const exprt mutex = without_casts(call->lock);
       if(mutex.id() != ID_address_of)
         continue;
       const exprt &object = to_address_of_expr(mutex).object();
@@ -360,17 +326,17 @@ std::map<unsigned, std::set<exprt>> heap_protectiont::held_mutexes(
     std::set<exprt> state = *in[it->location_number];
     if(it->is_function_call())
     {
-      const lock_operationt operation = lock_operation(called(*it));
+      // (an attempt may fail: not held; a wait returns with the mutex held)
+      const auto call = lock_call(*it);
       if(
-        (operation == lock_operationt::ACQUIRE ||
-         operation == lock_operationt::ACQUIRE_READ ||
-         operation == lock_operationt::RELEASE) &&
-        !it->call_arguments().empty())
+        call.has_value() && (call->operation == lock_operationt::ACQUIRE ||
+                             call->operation == lock_operationt::ACQUIRE_READ ||
+                             call->operation == lock_operationt::RELEASE))
       {
-        const auto mutex = mutex_lvalue(it->call_arguments()[0]);
+        const auto mutex = mutex_lvalue(call->lock);
         if(mutex.has_value())
         {
-          if(operation == lock_operationt::RELEASE)
+          if(call->operation == lock_operationt::RELEASE)
             state.erase(*mutex);
           else
             state.insert(*mutex);

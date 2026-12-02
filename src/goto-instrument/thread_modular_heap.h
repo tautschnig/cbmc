@@ -24,6 +24,8 @@ Author: Kiro
 
 #include <goto-programs/goto_program.h>
 
+#include "lock_operations.h"
+
 #include <functional>
 #include <map>
 #include <optional>
@@ -33,21 +35,6 @@ Author: Kiro
 
 class dereference_exprt;
 class goto_modelt;
-
-/// What a call of a function does with its lock (POSIX threads).
-enum class lock_operationt
-{
-  NONE,
-  ACQUIRE,
-  ACQUIRE_READ,
-  TRY_ACQUIRE,
-  TRY_ACQUIRE_READ,
-  RELEASE,
-  WAIT // pthread_cond_wait: releases its mutex (argument 1), acquires it
-};
-
-/// What a call of \p callee does with its lock.
-lock_operationt lock_operation(const irep_idt &callee);
 
 class symbol_table_baset;
 
