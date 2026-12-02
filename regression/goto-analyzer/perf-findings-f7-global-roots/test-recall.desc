@@ -1,0 +1,21 @@
+CORE
+main.c
+--perf-findings --perf-no-gating --perf-recall
+^EXIT=0$
+^SIGNAL=0$
+^low-confidence findings \(--perf-recall; candidates that the default mode drops\):$
+^main.c:35: F7 \[assumed\] in read_redefines: redefine_append\(.*\)$
+^  cost: each iteration costs O\(length of `redefines`\) and grows it by 1: O\(n\^2\) for n iterations$
+^  confidence: low: `redefines` is rooted at a global: the same object in every iteration, but the growing call may grow it only on some of its paths$
+^main.c:70: F7 \[assumed\] in merge_all: remove_temp\(.*\)$
+^  cost: each iteration costs O\(length of `temps`\) and grows it by 1: O\(n\^2\) for n iterations$
+--
+^main.c:[0-9]+: F7 .* in run_batches
+^main.c:[0-9]+: F[67] .* in count_known
+--
+Collections rooted at globals with --perf-recall: summaries name `*redefines`
+and `*temps` the same in every function. Positive: binutils' objcopy
+redefinition list (search and append per symbol) and coreutils' sort
+temporary files (prepended, removed from the end), as findings of low
+confidence. Negative: a global list emptied in every iteration, and one that
+the loop only searches.

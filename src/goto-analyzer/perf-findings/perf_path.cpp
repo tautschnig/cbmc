@@ -350,7 +350,7 @@ std::string perf_patht::to_string(const std::string &root_text) const
                                     : id2string(variable);
   }
   std::size_t first = 0;
-  if(root != roott::VARIABLE)
+  if(root != roott::VARIABLE && root != roott::GLOBAL)
   {
     // The root is the object the variable or parameter points to.
     if(steps.empty())
@@ -389,6 +389,8 @@ bool perf_patht::operator==(const perf_patht &other) const
 std::optional<perf_patht>
 perf_substitute(const perf_patht &callee_path, const perf_patht &argument)
 {
+  if(callee_path.root == perf_patht::roott::GLOBAL)
+    return callee_path;
   perf_patht result = argument;
   for(const auto &step : callee_path.steps)
   {

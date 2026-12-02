@@ -413,8 +413,12 @@ protected:
     bool through_pointer = false;
     /// The argument that the path is rooted at.
     exprt base;
-    /// The collection, in terms of the callee's parameters.
+    /// The collection, in terms of the callee's parameters (rooted at the
+    /// parameter that `base` is the argument of).
     perf_patht path;
+    /// The collection as the callee's summary names it (rooted at a
+    /// parameter, or at a global).
+    perf_patht summary_path;
     /// For a growth: the increment.
     std::string increment;
     /// For a walk: the bucket array, if the collection is a bucket.
@@ -441,7 +445,11 @@ protected:
   ///   a list whose head (a pointer to a struct) is loaded from memory,
   ///   false for an integer member or an integer that a member points to
   ///   (a size); nothing otherwise
-  std::optional<bool> f7_list(const perf_patht &path) const;
+  /// \param base: the argument that \p path is rooted at, if known: a path
+  ///   that only dereferences it (`**pp`, or a list rooted at a global) is
+  ///   a list if the argument points to a pointer to a struct
+  std::optional<bool>
+  f7_list(const perf_patht &path, const exprt &base = nil_exprt{}) const;
   /// \return true if an inner loop of \p loop contains both \p a and \p b
   bool in_inner_loop(
     const loop_contextt &loop,
@@ -456,8 +464,13 @@ protected:
   std::optional<std::string>
   f7_limited(const loop_contextt &loop, const f7_sitet &walk) const;
   /// The F7 findings by loop and call (location numbers), as indices into
-  /// `findings`.
+  /// `findings`; those of low confidence (`--perf-recall`) separately, so
+  /// that they never take the place of a finding of the default mode.
   std::map<std::pair<unsigned, unsigned>, std::size_t> f7_reported;
+  std::map<std::pair<unsigned, unsigned>, std::size_t> f7_low_reported;
+  /// \return true if `--perf-recall` is set: candidates that the default
+  ///   mode drops for some reasons are reported with low confidence
+  bool recall() const;
   /// F7: a call in \p loop walks a collection that the loop grows.
   void detect_f7(const loop_contextt &loop);
   /// F7: check the side conditions of \p walk and \p growth (by the calls

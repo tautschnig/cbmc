@@ -11,9 +11,11 @@ Author: Michael Tautschnig
 
 #include "perf_function_context.h"
 
+#include <util/cprover_prefix.h>
 #include <util/expr_util.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/prefix.h>
 #include <util/std_expr.h>
 #include <util/string_constant.h>
 #include <util/symbol.h>
@@ -546,6 +548,19 @@ bool function_contextt::unassigned_before(
   return entry->second.count(at->location_number) == 0;
 }
 
+bool function_contextt::is_global_root(const irep_idt &identifier) const
+{
+  if(
+    !is_global(identifier) || parameter_index.count(identifier) != 0 ||
+    has_prefix(id2string(identifier), CPROVER_PREFIX))
+  {
+    return false;
+  }
+  const symbolt *symbol = nullptr;
+  return !ns.lookup(identifier, symbol) && symbol->is_static_lifetime &&
+         !symbol->is_type && symbol->type.id() != ID_code;
+}
+
 std::optional<perf_patht> function_contextt::value_path(
   const exprt &pointer,
   bool locals,
@@ -558,6 +573,14 @@ std::optional<perf_patht> function_contextt::value_path(
   if(p.id() == ID_symbol)
   {
     const irep_idt &identifier = to_symbol_expr(p).identifier();
+    // In summaries: the object a global pointer points to.
+    if(!locals && p.type().id() == ID_pointer && is_global_root(identifier))
+    {
+      auto result = lvalue_path(p, locals, at, depth + 1);
+      if(!result.has_value() || !result->append(perf_path_stept{true, {}}))
+        return {};
+      return result;
+    }
     const auto parameter = parameter_index.find(identifier);
     if(
       parameter != parameter_index.end() && !is_dirty(identifier) &&
@@ -640,6 +663,15 @@ std::optional<perf_patht> function_contextt::lvalue_path(
     if(array.type().id() == ID_array)
       return lvalue_path(array, locals, at, depth + 1);
     return {};
+  }
+  if(
+    lvalue.id() == ID_symbol && !locals &&
+    is_global_root(to_symbol_expr(lvalue).identifier()))
+  {
+    perf_patht result;
+    result.root = perf_patht::roott::GLOBAL;
+    result.variable = to_symbol_expr(lvalue).identifier();
+    return result;
   }
   if(lvalue.id() == ID_symbol && locals)
   {

@@ -10,14 +10,16 @@ Author: Michael Tautschnig
 /// Performance findings: reading and writing summary files.
 ///
 /// A summary file is a JSON object
-/// `{"format": "cbmc-perf-summaries", "version": 2, "fields": [...],
+/// `{"format": "cbmc-perf-summaries", "version": 3, "fields": [...],
 /// "addressTakenFields": [...], "mergedTags": [...], "fieldConstants": [...],
 /// "functions": [...]}`.
 /// `fields` lists the struct members (`[tag, member]` pairs) that the rest
 /// of the file refers to by index. Each function has its name, the
 /// fingerprint of the code it was computed from, and the facts of
 /// function_summaryt; access paths are objects
-/// `{"root": k, "steps": [[dereference, field], ...], "text": ...}`.
+/// `{"root": k, "steps": [[dereference, field], ...], "text": ...}`, with
+/// `"global": name` instead of `"root"` for a path rooted at a global
+/// (version 3).
 
 #include <util/json.h>
 #include <util/message.h>
@@ -32,7 +34,9 @@ Author: Michael Tautschnig
 #include <map>
 
 static const char *const format_name = "cbmc-perf-summaries";
-static const int format_version = 2;
+static const int format_version = 3;
+/// Version 2 files (no paths rooted at globals) are read as well.
+static const int oldest_format_version = 2;
 
 namespace
 {
@@ -91,7 +95,10 @@ json_steps(const std::vector<perf_path_stept> &steps, field_tablet &table)
 static json_objectt json_path(const perf_patht &path, field_tablet &table)
 {
   json_objectt result;
-  result["root"] = json_index(path.parameter);
+  if(path.root == perf_patht::roott::GLOBAL)
+    result["global"] = json_stringt{id2string(path.variable)};
+  else
+    result["root"] = json_index(path.parameter);
   result["steps"] = json_steps(path.steps, table);
   result["text"] = json_stringt{path.to_string()};
   return result;
@@ -427,7 +434,14 @@ std::vector<perf_path_stept> steps_of(const jsont &json)
 perf_patht path_of(const jsont &json)
 {
   perf_patht result;
-  result.parameter = index_of(member(json, "root"));
+  const jsont &global = member(json, "global");
+  if(global.is_string())
+  {
+    result.root = perf_patht::roott::GLOBAL;
+    result.variable = global.value;
+  }
+  else
+    result.parameter = index_of(member(json, "root"));
   result.steps = steps_of(member(json, "steps"));
   return result;
 }
@@ -615,12 +629,11 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
   }
   try
   {
-    if(
-      member(json, "format").value != format_name ||
-      index_of(member(json, "version")) != format_version)
-    {
+    if(member(json, "format").value != format_name)
       throw malformedt{};
-    }
+    const std::size_t version = index_of(member(json, "version"));
+    if(version < oldest_format_version || version > format_version)
+      throw malformedt{};
     std::vector<perf_fieldt> fields;
     for(const auto &f : array_of(member(json, "fields")))
       fields.push_back(pair_of(f));

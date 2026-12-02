@@ -194,7 +194,11 @@ struct perf_patht
     /// The object variable `variable` points to.
     POINTEE,
     /// The variable `variable` itself.
-    VARIABLE
+    VARIABLE,
+    /// The global variable (static lifetime) `variable` itself: the same
+    /// object in every function, so summaries pass it through calls
+    /// unchanged.
+    GLOBAL
   };
   roott root = roott::PARAMETER;
   std::size_t parameter = 0;
@@ -228,11 +232,20 @@ struct perf_patht
   bool operator==(const perf_patht &other) const;
 };
 
-/// \param callee_path: a path rooted at a parameter of a callee
+/// \param callee_path: a path rooted at a parameter of a callee, or at a
+///   global (returned unchanged)
 /// \param argument: the path of the object the call's argument for that
 ///   parameter points to
 /// \return \p callee_path in terms of the caller, if not too long
 std::optional<perf_patht>
 perf_substitute(const perf_patht &callee_path, const perf_patht &argument);
+
+/// \return true if \p path may appear in a summary: rooted at a parameter
+///   or at a global
+inline bool perf_summary_root(const perf_patht &path)
+{
+  return path.root == perf_patht::roott::PARAMETER ||
+         path.root == perf_patht::roott::GLOBAL;
+}
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_PATH_H

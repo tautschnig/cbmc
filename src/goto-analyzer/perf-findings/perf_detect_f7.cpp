@@ -17,6 +17,7 @@ Author: Michael Tautschnig
 #include <util/arith_tools.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
+#include <util/options.h>
 #include <util/pointer_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
@@ -37,9 +38,17 @@ argument_path_text(const perf_patht &path, std::string argument)
 {
   if(path.steps.empty())
     return argument;
-  if(argument.find_first_of(" +-*&()[]") != std::string::npos)
-    argument = "(" + argument + ")";
   perf_patht p = path;
+  // A list rooted at a global `g` (argument `&g`): the object is `g`.
+  if(
+    argument.size() > 1 && argument[0] == '&' &&
+    argument.find_first_of(" +-*&()[]", 1) == std::string::npos)
+  {
+    p.root = perf_patht::roott::VARIABLE;
+    argument = argument.substr(1);
+  }
+  else if(argument.find_first_of(" +-*&()[]") != std::string::npos)
+    argument = "(" + argument + ")";
   if(
     !p.steps.empty() && p.steps.back().dereference &&
     p.steps.back().field.tag.empty())
@@ -47,6 +56,43 @@ argument_path_text(const perf_patht &path, std::string argument)
     p.steps.pop_back();
   }
   return p.to_string(argument);
+}
+
+/// \param path: a path of a callee's summary
+/// \param arguments: the arguments of a call of the callee
+/// \param ns: the namespace
+/// \return the expression that \p path is rooted at in the caller: the
+///   argument for a path rooted at a parameter, the address of the global
+///   for a path rooted at a global; none if there is no such argument
+static std::optional<exprt> f7_base(
+  const perf_patht &path,
+  const exprt::operandst &arguments,
+  const namespacet &ns)
+{
+  if(path.root == perf_patht::roott::GLOBAL)
+  {
+    const symbolt *symbol = nullptr;
+    if(ns.lookup(path.variable, symbol))
+      return {};
+    return exprt{address_of_exprt{symbol->symbol_expr()}};
+  }
+  if(
+    path.root != perf_patht::roott::PARAMETER ||
+    path.parameter >= arguments.size())
+    return {};
+  return skip_typecast(arguments[path.parameter]);
+}
+
+/// \return \p path of a callee's summary rooted at the parameter that
+///   f7_base returns the argument of: a path rooted at a global becomes one
+///   rooted at a parameter pointing to the global
+static perf_patht f7_callee_path(const perf_patht &path)
+{
+  if(path.root != perf_patht::roott::GLOBAL)
+    return path;
+  perf_patht result;
+  result.steps = path.steps;
+  return result;
 }
 
 /// \return true if \p path names a list (the first element, reached by a
@@ -210,13 +256,13 @@ std::optional<std::string> perf_detectort::f7_limited(
         for(const auto &path : *pair.first)
         {
           if(
-            path.parameter < arguments.size() &&
             path.steps == walk.path.steps &&
-            skip_typecast(arguments[path.parameter]) == walk.base)
+            f7_base(path, arguments, context.ns) == walk.base)
           {
             return "`" + id2string(target) + "` " + pair.second + " " +
-                   (f7_list(walk.path).value_or(false) ? "the list"
-                                                       : "the size") +
+                   (f7_list(walk.path, walk.base).value_or(false)
+                      ? "the list"
+                      : "the size") +
                    perf_line_of(*t);
           }
         }
@@ -279,7 +325,8 @@ static bool integer_type(const typet &type)
          type.id() == ID_c_bit_field;
 }
 
-std::optional<bool> perf_detectort::f7_list(const perf_patht &path) const
+std::optional<bool>
+perf_detectort::f7_list(const perf_patht &path, const exprt &base) const
 {
   if(is_list(path))
   {
@@ -296,10 +343,18 @@ std::optional<bool> perf_detectort::f7_list(const perf_patht &path) const
       dereferences += path.steps[i - 1].dereference ? 1 : 0;
       --i;
     }
-    if(i == 0)
-      return {};
     // The member's own step may dereference before selecting it.
-    auto type = member_type(context.ns, path.steps[i - 1].field);
+    std::optional<typet> type;
+    if(i > 0)
+      type = member_type(context.ns, path.steps[i - 1].field);
+    else if(base.is_not_nil() && base.type().id() == ID_pointer)
+    {
+      // Only dereferences of what the argument points to (a head holder
+      // passed by address, or a global).
+      type = to_pointer_type(base.type()).base_type();
+    }
+    else
+      return {};
     // A head at a run-time offset in a struct member (nginx's
     // `(ngx_table_elt_t **)((char *)&r->headers_in + offset)`): the path
     // dereferences the struct itself; the head is one of its pointer
@@ -365,14 +420,18 @@ perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
         continue;
       auto add = [&](const perf_patht &path, const std::string &increment)
       {
-        if(path.parameter >= arguments.size() || !f7_list(path).has_value())
+        const auto base = f7_base(path, arguments, context.ns);
+        if(
+          !base.has_value() ||
+          !f7_list(f7_callee_path(path), *base).has_value())
           return;
         f7_sitet site;
         site.call = t;
         site.callee = target;
         site.through_pointer = through_pointer;
-        site.base = skip_typecast(arguments[path.parameter]);
-        site.path = path;
+        site.base = *base;
+        site.path = f7_callee_path(path);
+        site.summary_path = path;
         site.increment = increment;
         const auto bucket = summary->buckets.find(path);
         if(bucket != summary->buckets.end())
@@ -471,7 +530,7 @@ std::optional<perf_detectort::f7_sitet> perf_detectort::f7_own_growth(
   const f7_sitet &walk) const
 {
   // Sizes only: a list that the loop links into is not an increment.
-  if(f7_list(walk.path).value_or(true))
+  if(f7_list(walk.path, walk.base).value_or(true))
     return {};
   const auto object = context.value_path(walk.base, true);
   if(!object.has_value())
@@ -566,11 +625,10 @@ void perf_detectort::f7_report(
   perf_findingt record = make_record("F7", loop, walk.call);
   if(walk.callee != record.callee)
     record.callee = walk.callee;
-  const bool list = f7_list(walk.path).value_or(false);
+  const bool list = f7_list(walk.path, walk.base).value_or(false);
   // One finding per loop and call: further collections are notes.
   const auto key =
     std::make_pair(loop.header->location_number, walk.call->location_number);
-  const auto reported = f7_reported.find(key);
 
   if(walk.bucket.has_value() && !walk.bucket->fixed)
   {
@@ -582,12 +640,46 @@ void perf_detectort::f7_report(
     dropped.push_back(record);
     return;
   }
+  // Candidates that the default mode drops and --perf-recall reports with
+  // low confidence (the reasons are joined).
+  auto low_confidence = [&](const std::string &reason)
+  {
+    if(!recall())
+    {
+      record.reason = reason;
+      dropped.push_back(record);
+      return false;
+    }
+    record.low_confidence = record.low_confidence.has_value()
+                              ? *record.low_confidence + "; " + reason
+                              : reason;
+    return true;
+  };
   if(!list && !constant_increment(growth.increment))
   {
-    record.reason = "`" + text + "` grows by a variable amount (" +
-                    growth.increment + "), not by a constant number of items";
-    dropped.push_back(record);
-    return;
+    if(!low_confidence(
+         "`" + text + "` grows by a variable amount (" + growth.increment +
+         "), not by a constant number of items: a byte count or a cursor "
+         "rather than a number of items, unless each growth adds at least "
+         "one item"))
+    {
+      return;
+    }
+  }
+  // A collection rooted at a global is the same object in every iteration,
+  // so the identity side conditions hold trivially; but a growing call may
+  // grow it only on a rare path (a per-connection or per-table list).
+  if(
+    walk.summary_path.root == perf_patht::roott::GLOBAL ||
+    growth.summary_path.root == perf_patht::roott::GLOBAL)
+  {
+    if(!low_confidence(
+         "`" + text +
+         "` is rooted at a global: the same object in every iteration, but "
+         "the growing call may grow it only on some of its paths"))
+    {
+      return;
+    }
   }
   {
     std::optional<std::string> limited =
@@ -715,15 +807,23 @@ void perf_detectort::f7_report(
                     : "keep an index (e.g. a hash table) of the collection, "
                       "or add without searching or moving and sort or "
                       "deduplicate once after the loop";
-  if(reported != f7_reported.end())
+  auto &by_call =
+    record.low_confidence.has_value() ? f7_low_reported : f7_reported;
+  const auto first_reported = by_call.find(key);
+  if(first_reported != by_call.end())
   {
-    perf_findingt &first = findings[reported->second];
+    perf_findingt &first = findings[first_reported->second];
     first.notes.push_back(
       "also: " + record.size_expression + " (" + record.notes.front() + ")");
     return;
   }
-  f7_reported.emplace(key, findings.size());
+  by_call.emplace(key, findings.size());
   findings.push_back(record);
+}
+
+bool perf_detectort::recall() const
+{
+  return options.get_bool_option("perf-recall");
 }
 
 std::optional<std::string> perf_detectort::f7_judge(
@@ -734,7 +834,7 @@ std::optional<std::string> perf_detectort::f7_judge(
   const std::string &text,
   perf_findingt &record) const
 {
-  const bool list = f7_list(walk.path).value_or(false);
+  const bool list = f7_list(walk.path, walk.base).value_or(false);
   // The pointers loaded on the way to the collection (other than the holder
   // of a list's head, which an insertion writes) must not change in the
   // loop, also not in the own code of the calls that walk and grow it
@@ -934,7 +1034,9 @@ perf_detectort::f7_without_switches(
   // Writes of the collection itself (its size, or a list's head holder)
   // are not avoided: a reset on another path still limits the runs.
   std::set<perf_fieldt> way = walk.path.loaded_fields();
-  if(f7_list(walk.path).value_or(false) && walk.path.steps.size() >= 2)
+  if(
+    f7_list(walk.path, walk.base).value_or(false) &&
+    walk.path.steps.size() >= 2)
     way.erase(walk.path.steps[walk.path.steps.size() - 2].field);
   std::set<unsigned> candidates;
   auto on_way = [&](const perf_fieldt &written)
@@ -1192,14 +1294,13 @@ bool perf_detectort::f7_counter_grown(
       for(const auto &grown : summary->grown_fields)
       {
         const perf_patht &path = grown.first;
-        if(
-          path.parameter >= arguments.size() ||
-          !constant_increment(grown.second))
+        const auto base = f7_base(path, arguments, context.ns);
+        if(!base.has_value() || !constant_increment(grown.second))
           continue;
-        const auto object = context.value_path(arguments[path.parameter], true);
+        const auto object = context.value_path(*base, true);
         if(!object.has_value())
           continue;
-        const auto substituted = perf_substitute(path, *object);
+        const auto substituted = perf_substitute(f7_callee_path(path), *object);
         if(!substituted.has_value() || !(*substituted == counter))
           continue;
         const auto flag = summary->flag_growth.find(path);
@@ -1327,17 +1428,18 @@ std::optional<perf_finding_capt> perf_detectort::f7_cap(
   if(summary != nullptr)
   {
     const auto &arguments = growth.call->call_arguments();
-    const auto entry = summary->caps.find(growth.path);
+    const auto entry = summary->caps.find(growth.summary_path);
     if(entry != summary->caps.end())
     {
       for(const auto &cap : entry->second)
       {
-        if(cap.counter.parameter >= arguments.size())
+        const auto cap_base = f7_base(cap.counter, arguments, context.ns);
+        if(!cap_base.has_value())
           continue;
-        const exprt &base = skip_typecast(arguments[cap.counter.parameter]);
+        const exprt &base = *cap_base;
         std::optional<perf_patht> counter;
         if(const auto object = context.value_path(base, true))
-          counter = perf_substitute(cap.counter, *object);
+          counter = perf_substitute(f7_callee_path(cap.counter), *object);
         const bool is_size =
           (base == walk.base && cap.counter.steps == walk.path.steps) ||
           (counter.has_value() && size.has_value() && *counter == *size);
@@ -1357,7 +1459,7 @@ std::optional<perf_finding_capt> perf_detectort::f7_cap(
   caps.insert(caps.end(), own.begin(), own.end());
   // A constant that a call in the loop compares the size with, before or
   // after the growth (a fixed capacity, or an error once it is exceeded).
-  if(caps.empty() && !f7_list(walk.path).value_or(false))
+  if(caps.empty() && !f7_list(walk.path, walk.base).value_or(false))
   {
     for(const auto &t : loop.calls)
     {
@@ -1371,9 +1473,8 @@ std::optional<perf_finding_capt> perf_detectort::f7_cap(
         {
           const perf_patht &path = entry.first;
           if(
-            path.parameter < call_arguments.size() &&
             path.steps == walk.path.steps &&
-            skip_typecast(call_arguments[path.parameter]) == walk.base)
+            f7_base(path, call_arguments, context.ns) == walk.base)
           {
             perf_finding_capt cap;
             cap.value = entry.second;

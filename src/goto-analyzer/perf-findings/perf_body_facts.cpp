@@ -710,9 +710,43 @@ static std::optional<perf_fieldt> next_link(
   return perf_member_field(rhs, context.ns);
 }
 
+/// \return true if every definition in \p loop of the local \p n loads
+///   the pointer that \p ph points to (`n = *ph`), and there is one
+static bool loads_holder(
+  const natural_loopst::loopt &loop,
+  const function_contextt &context,
+  const exprt &n,
+  const symbol_exprt &ph)
+{
+  if(n.id() != ID_symbol)
+    return false;
+  const auto definitions =
+    context.definitions.find(to_symbol_expr(n).identifier());
+  if(definitions == context.definitions.end())
+    return false;
+  bool found = false;
+  for(const auto &d : definitions->second)
+  {
+    if(!loop.contains(d))
+      continue;
+    if(!d->is_assign())
+      return false;
+    const exprt &rhs = skip_typecast(d->assign_rhs());
+    if(
+      rhs.id() != ID_dereference ||
+      skip_typecast(to_dereference_expr(rhs).pointer()) != ph)
+    {
+      return false;
+    }
+    found = true;
+  }
+  return found;
+}
+
 /// \return the list walks in \p loop: `q = q->f`, `q = next(q)` with an
 ///   accessor `next`, the same through a local (`e = next(q); ... q = e`),
-///   and walks over the holders of the links, `ph = &(*ph)->f`
+///   and walks over the holders of the links, `ph = &(*ph)->f`, also through
+///   a local (`n = *ph; ... ph = &n->f`)
 static std::vector<list_walkt>
 list_walks(const function_contextt &context, const natural_loopst::loopt &loop)
 {
@@ -744,8 +778,9 @@ list_walks(const function_contextt &context, const natural_loopst::loopt &loop)
         const exprt &node = skip_typecast(
           to_dereference_expr(to_member_expr(object).struct_op()).pointer());
         if(
-          node.id() == ID_dereference &&
-          skip_typecast(to_dereference_expr(node).pointer()) == q)
+          (node.id() == ID_dereference &&
+           skip_typecast(to_dereference_expr(node).pointer()) == q) ||
+          loads_holder(loop, context, node, q))
         {
           if(const auto link = perf_member_field(object, context.ns))
             result.push_back(list_walkt{q, *link, true});
@@ -1312,6 +1347,11 @@ find_restored_fields(const function_contextt &context, perf_body_factst &facts)
   }
 }
 
+static bool fresh_pointer(
+  const function_contextt &context,
+  const exprt &pointer,
+  std::set<irep_idt> &visiting);
+
 /// Record in \p facts the lists into whose head holder the function stores
 /// a node whose link it also writes (`n->next = h->first; h->first = n;`,
 /// or the first node of an empty list): the node is a parameter, or fresh
@@ -1325,7 +1365,10 @@ find_list_insertions(const function_contextt &context, perf_body_factst &facts)
     if(
       !t->is_assign() || t->assign_lhs().type().id() != ID_pointer ||
       (t->assign_lhs().id() != ID_member &&
-       t->assign_lhs().id() != ID_dereference) ||
+       t->assign_lhs().id() != ID_dereference &&
+       (t->assign_lhs().id() != ID_symbol ||
+        !context.is_global_root(
+          to_symbol_expr(t->assign_lhs()).identifier()))) ||
       !(skip_typecast(t->assign_rhs()).is_zero() ||
         (t->assign_rhs().is_constant() &&
          to_constant_expr(t->assign_rhs()).is_null_pointer())))
@@ -1333,7 +1376,7 @@ find_list_insertions(const function_contextt &context, perf_body_factst &facts)
       continue;
     }
     const auto holder = context.lvalue_path(t->assign_lhs());
-    if(!holder.has_value() || holder->root != perf_patht::roott::PARAMETER)
+    if(!holder.has_value() || !perf_summary_root(*holder))
       continue;
     if(const auto list = *holder + perf_path_stept{true, {}})
       facts.reset_lists.insert(*list);
@@ -1361,9 +1404,12 @@ find_list_insertions(const function_contextt &context, perf_body_factst &facts)
       continue;
     const exprt &lhs = t->assign_lhs();
     const exprt &rhs = skip_typecast(t->assign_rhs());
+    const bool global_holder =
+      lhs.id() == ID_symbol &&
+      context.is_global_root(to_symbol_expr(lhs).identifier());
     if(
       (lhs.id() != ID_member && lhs.id() != ID_dereference &&
-       lhs.id() != ID_index) ||
+       lhs.id() != ID_index && !global_holder) ||
       rhs.id() != ID_symbol || lhs.type() != rhs.type() ||
       linked.count(to_symbol_expr(rhs).identifier()) == 0)
     {
@@ -1381,13 +1427,15 @@ find_list_insertions(const function_contextt &context, perf_body_factst &facts)
     const pointer_targetst node = context.targets(t, rhs);
     const auto parameter =
       context.parameter_index.find(to_symbol_expr(rhs).identifier());
+    std::set<irep_idt> visiting;
     const bool own_node = (parameter != context.parameter_index.end() &&
                            context.definitions.count(parameter->first) == 0) ||
-                          (!node.unknown && node.heap && !node.foreign);
+                          (!node.unknown && node.heap && !node.foreign) ||
+                          fresh_pointer(context, rhs, visiting);
     if(!own_node)
       continue;
     const auto holder = context.lvalue_path(lhs);
-    if(!holder.has_value() || holder->root != perf_patht::roott::PARAMETER)
+    if(!holder.has_value() || !perf_summary_root(*holder))
       continue;
     if(const auto list = *holder + perf_path_stept{true, {}})
     {
@@ -1452,7 +1500,7 @@ static bool list_walk_facts(
     std::optional<perf_buckett> bucket;
     const auto start =
       walk_start(context, loop, walk.cursor, walk.holder, &bucket);
-    if(!start.has_value() || start->root != perf_patht::roott::PARAMETER)
+    if(!start.has_value() || !perf_summary_root(*start))
       continue;
     found = true;
     facts.cursors.emplace(
@@ -1460,10 +1508,18 @@ static bool list_walk_facts(
     facts.own_cost.paths.insert(*start);
     if(bucket.has_value() && bucket->array.root == perf_patht::roott::PARAMETER)
       facts.buckets.emplace(*start, *bucket);
+    // A list rooted at a global is a cost and, with a growth, a step (F7);
+    // accumulations and traversals are facts about arguments.
     // A sorted insertion grows the list it walks (a step for F7, not an
     // append to the end for F4).
     if(links_behind(context, loop, walk))
       facts.grown_lists.insert(*start);
+    if(start->root == perf_patht::roott::GLOBAL)
+    {
+      if(links_after(context, loop, walk))
+        facts.grown_lists.insert(*start);
+      continue;
+    }
     if(links_after(context, loop, walk))
     {
       perf_accumulation_factt append;
@@ -1692,7 +1748,7 @@ static bool counted_loop_facts(
     return true;
   for(const auto &path : paths)
   {
-    if(path.root != perf_patht::roott::PARAMETER)
+    if(!perf_summary_root(path))
       continue;
     facts.own_cost.paths.insert(path);
     if(bucket.has_value() && bucket->array.root == perf_patht::roott::PARAMETER)
@@ -1740,6 +1796,7 @@ find_own_loops(const function_contextt &context, perf_body_factst &facts)
             walk_start(context, loop, walk.cursor, walk.holder);
           if(
             start.has_value() && start->steps.empty() &&
+            start->root == perf_patht::roott::PARAMETER &&
             start->parameter == index)
           {
             argument.link = walk.link;
@@ -2351,6 +2408,8 @@ static void find_appends_after_last(
       continue;
     const perf_patht &start = callee->returns_last->first;
     const perf_fieldt &link = callee->returns_last->second;
+    if(start.root != perf_patht::roott::PARAMETER)
+      continue;
     if(start.parameter >= call.object.size() || !call.object[start.parameter])
       continue;
     const perf_patht &argument = *call.object[start.parameter];
@@ -2744,7 +2803,7 @@ empty_test(const function_contextt &context, goto_programt::const_targett g)
     return {};
   }
   auto path = context.lvalue_path(*location);
-  if(!path.has_value() || path->root != perf_patht::roott::PARAMETER)
+  if(!path.has_value() || !perf_summary_root(*path))
     return {};
   if(type.id() == ID_pointer)
   {
@@ -2807,7 +2866,7 @@ find_guards(const function_contextt &context, perf_body_factst &facts)
     for(const auto &test : perf_limit_tests(context, g))
     {
       const auto counter = context.lvalue_path(test.counter);
-      if(!counter.has_value() || counter->root != perf_patht::roott::PARAMETER)
+      if(!counter.has_value() || !perf_summary_root(*counter))
         continue;
       std::optional<perf_capt> cap = perf_cap_of(context, test);
       if(!cap.has_value())

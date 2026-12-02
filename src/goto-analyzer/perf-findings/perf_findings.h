@@ -37,7 +37,10 @@ Author: Michael Tautschnig
 /// bounded model check of two consecutive iterations (`bounded`), or only
 /// under the assumption that calls with unknown effects do not interfere
 /// (`assumed`). Candidates that fail a side condition are reported as
-/// dropped, with the reason.
+/// dropped, with the reason. With `--perf-recall`, some of them (F7 over a
+/// collection rooted at a global that may grow only on some calls, F7 over
+/// a size that grows by a variable amount) are reported as findings of low
+/// confidence instead, separately from the others.
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_FINDINGS_H
@@ -177,6 +180,11 @@ struct perf_findingt
   std::optional<perf_finding_capt> cap;
   /// The size gating, if it was run.
   std::optional<perf_size_gatet> size;
+  /// If set, the finding has low confidence, for this reason: a candidate
+  /// that the default mode drops and that `--perf-recall` reports
+  /// separately (a collection rooted at a global that may grow only on some
+  /// calls, or a size that grows by a variable amount).
+  std::optional<std::string> low_confidence;
 };
 
 /// Run the detectors on all functions of \p goto_model and write findings

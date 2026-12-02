@@ -1,0 +1,17 @@
+CORE
+main.c
+--perf-findings --perf-no-gating --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^main.c:35: dropped F7 candidate in read_redefines: redefine_append\(.*\)$
+^  reason: `redefines` is rooted at a global: the same object in every iteration, but the growing call may grow it only on some of its paths$
+--
+^main.c:[0-9]+: F7 .* in read_redefines
+^main.c:[0-9]+: F7 .* in merge_all
+^main.c:[0-9]+: F7 .* in run_batches
+^main.c:[0-9]+: F[67] .* in count_known
+^low-confidence findings
+--
+Collections rooted at globals: summaries name `*redefines` and `*temps` the
+same in every function. Without --perf-recall, F7 drops such collections
+(test-recall.desc reports them with low confidence).

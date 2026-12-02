@@ -104,6 +104,13 @@ public:
   }
 
   /// \param identifier: a symbol
+  /// \return true if \p identifier is a variable of static lifetime that
+  ///   summaries may name as the root of a path (perf_patht::roott::GLOBAL):
+  ///   not a local or parameter of the function, and not one of CBMC's own
+  ///   (`__CPROVER_...`) variables
+  bool is_global_root(const irep_idt &identifier) const;
+
+  /// \param identifier: a symbol
   /// \return true if the address of \p identifier is taken
   bool is_dirty(const irep_idt &identifier) const
   {

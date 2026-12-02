@@ -30,6 +30,13 @@ static bool is_assumed(const perf_findingt &finding)
          finding.evidence == perf_evidencet::UNKNOWN;
 }
 
+/// \return true if \p finding has low confidence (`--perf-recall`): such
+///   findings are reported separately from all others
+static bool is_low_confidence(const perf_findingt &finding)
+{
+  return finding.low_confidence.has_value();
+}
+
 /// \return true if \p finding was gated as small: such findings are not
 ///   reported by default
 static bool is_small(const perf_findingt &finding)
@@ -94,6 +101,11 @@ static json_objectt json_record(const perf_findingt &record, bool is_dropped)
     result["compilerMayHoist"] = jsont::json_boolean(record.compiler_may_hoist);
     if(record.size.has_value())
       result["sizeGate"] = json_size(*record.size);
+    if(record.low_confidence.has_value())
+    {
+      result["confidence"] = json_stringt{"low"};
+      result["confidenceReason"] = json_stringt{*record.low_confidence};
+    }
   }
   if(record.cap.has_value())
   {
@@ -173,7 +185,7 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
     json_objectt result;
     result["ruleId"] = json_stringt{finding.finding_class};
     result["level"] = json_stringt{
-      is_assumed(finding) ||
+      is_assumed(finding) || is_low_confidence(finding) ||
           size_category(finding) != perf_size_categoryt::LARGE
         ? "note"
         : "warning"};
@@ -209,6 +221,11 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
       jsont::json_boolean(finding.compiler_may_hoist);
     if(finding.size.has_value())
       properties["sizeGate"] = json_size(*finding.size);
+    if(finding.low_confidence.has_value())
+    {
+      properties["confidence"] = json_stringt{"low"};
+      properties["confidenceReason"] = json_stringt{*finding.low_confidence};
+    }
     if(!finding.notes.empty())
     {
       json_arrayt notes;
@@ -239,8 +256,9 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
   return std::move(report);
 }
 
-/// \return the JSON report: findings, assumed findings, dropped candidates
-///   and statistics
+/// \return the JSON report: findings, assumed findings, small findings,
+///   findings of low confidence (`--perf-recall`), dropped candidates and
+///   statistics
 static json_objectt json_report(
   const std::vector<perf_findingt> &findings,
   const std::vector<perf_findingt> &dropped,
@@ -251,8 +269,11 @@ static json_objectt json_report(
   std::map<std::string, std::size_t> size_counts;
   for(const auto &finding : findings)
   {
-    ++finding_counts[finding.finding_class + "/" + as_string(finding.evidence)];
-    if(finding.size.has_value())
+    ++finding_counts
+      [finding.finding_class + "/" +
+       (is_low_confidence(finding) ? std::string{"low"}
+                                   : as_string(finding.evidence))];
+    if(finding.size.has_value() && !is_low_confidence(finding))
       ++size_counts[as_string(finding.size->category)];
   }
   for(const auto &record : dropped)
@@ -262,11 +283,13 @@ static json_objectt json_report(
   json_arrayt findings_json;
   json_arrayt assumed_json;
   json_arrayt small_json;
+  json_arrayt low_json;
   for(const auto &finding : findings)
   {
-    (is_small(finding)     ? small_json
-     : is_assumed(finding) ? assumed_json
-                           : findings_json)
+    (is_low_confidence(finding) ? low_json
+     : is_small(finding)        ? small_json
+     : is_assumed(finding)      ? assumed_json
+                                : findings_json)
       .push_back(json_record(finding, false));
   }
   json_arrayt dropped_json;
@@ -316,6 +339,9 @@ static json_objectt json_report(
   report["findings"] = std::move(findings_json);
   report["assumed"] = std::move(assumed_json);
   report["small"] = std::move(small_json);
+  // Only with --perf-recall, so that the default report is unchanged.
+  if(!low_json.empty())
+    report["lowConfidence"] = std::move(low_json);
   report["dropped"] = std::move(dropped_json);
   report["statistics"] = std::move(statistics);
   return report;
@@ -331,6 +357,8 @@ static void text_finding(const perf_findingt &finding, std::ostream &out)
   out << "\n  loop at " << text_location(finding.loop_location)
       << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix
       << '\n';
+  if(finding.low_confidence.has_value())
+    out << "  confidence: low: " << *finding.low_confidence << '\n';
   for(const auto &note : finding.notes)
     out << "  note: " << note << '\n';
   if(finding.compiler_may_hoist)
@@ -382,7 +410,7 @@ static void text_report(
       {
         if(
           size_category(finding) == categories[c] &&
-          is_assumed(finding) == assumed)
+          is_assumed(finding) == assumed && !is_low_confidence(finding))
         {
           ordered.push_back(&finding);
         }
@@ -402,6 +430,28 @@ static void text_report(
         assumed_header = true;
       }
       text_finding(*finding, out);
+    }
+  }
+  // Findings of low confidence (--perf-recall) last, in the same order of
+  // size categories.
+  bool low_header = false;
+  for(std::size_t c = 0; c < 3; ++c)
+  {
+    if(categories[c] == perf_size_categoryt::SMALL && !show_small)
+      continue;
+    for(const auto &finding : findings)
+    {
+      if(!is_low_confidence(finding) || size_category(finding) != categories[c])
+      {
+        continue;
+      }
+      if(!low_header)
+      {
+        out << "low-confidence findings (--perf-recall; candidates that the "
+               "default mode drops):\n";
+        low_header = true;
+      }
+      text_finding(finding, out);
     }
   }
   if(show_dropped)

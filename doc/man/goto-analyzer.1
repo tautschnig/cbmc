@@ -466,6 +466,14 @@ estimated saving as a degree difference, such as O(n*m) \-> O(n+m)
 take every function that is not file\-local as exported by a library, instead
 of reading the visibility from the ELF symbol table of the input file
 .TP
+\fB\-\-perf\-recall\fR
+also report F7 candidates that the default mode drops, as findings of low
+confidence with the reason, separately from the other findings (the
+\fBlowConfidence\fR array of the JSON output): collections rooted at a
+global variable whose growth may happen only on some calls, and sizes that
+grow by a variable amount (a byte count or cursor rather than a number of
+items)
+.TP
 \fB\-\-perf\-show\-small\fR
 also list the findings of \fB\-\-perf\-findings\fR whose saving is small
 (text output)

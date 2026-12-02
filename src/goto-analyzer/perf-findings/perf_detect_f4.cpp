@@ -358,8 +358,12 @@ bool perf_detectort::detect_f4_callee(
     return false;
   for(const auto &fact : summary->accumulations)
   {
-    if(fact.object.parameter >= call->call_arguments().size())
+    if(
+      fact.object.root != perf_patht::roott::PARAMETER ||
+      fact.object.parameter >= call->call_arguments().size())
+    {
       continue;
+    }
     if(
       fact.kind == perf_accumulationt::STRING_APPEND &&
       fact.object.steps.empty() &&

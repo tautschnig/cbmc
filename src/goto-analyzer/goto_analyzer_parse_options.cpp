@@ -157,6 +157,7 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
     options.set_option("perf-show-small", cmdline.isset("perf-show-small"));
     options.set_option(
       "perf-no-visibility", cmdline.isset("perf-no-visibility"));
+    options.set_option("perf-recall", cmdline.isset("perf-recall"));
     options.set_option(
       "perf-input-files",
       optionst::value_listt{cmdline.args.begin(), cmdline.args.end()});
@@ -897,6 +898,10 @@ void goto_analyzer_parse_optionst::help()
     " {y--perf-no-visibility} \t take every function that is not file-local"
     " as exported, instead of reading the visibility from the ELF symbol"
     " table of the input file\n"
+    " {y--perf-recall} \t also report, separately and with confidence"
+    " \"low\", F7 candidates that the default mode drops: collections"
+    " rooted at a global that may grow only on some calls, and sizes that"
+    " grow by a variable amount\n"
     " {y--perf-bound-time-budget} {un} \t skip the optional parts of the loop"
     " bound analysis of the size gating of a function after {un} seconds\n"
     " {y--perf-no-bmc} \t do not use bounded model checking for side"

@@ -150,8 +150,25 @@ private:
   ///   \p argument may be substituted
   bool substitutable(const irep_idt &callee, const perf_patht &argument) const
   {
-    return argument.root == perf_patht::roott::PARAMETER &&
+    return perf_summary_root(argument) &&
            (argument.steps.empty() || component.count(callee) == 0);
+  }
+  /// \return \p path, a fact of \p callee rooted at one of its parameters
+  ///   or at a global, in terms of the caller at \p call, if it may be
+  ///   substituted (a path rooted at a global is the same in the caller)
+  std::optional<perf_patht> lift(
+    const perf_call_sitet &call,
+    const irep_idt &callee,
+    const perf_patht &path) const
+  {
+    if(path.root == perf_patht::roott::GLOBAL)
+      return path;
+    if(path.parameter >= call.object.size() || !call.object[path.parameter])
+      return {};
+    const perf_patht &argument = *call.object[path.parameter];
+    if(!substitutable(callee, argument))
+      return {};
+    return perf_substitute(path, argument);
   }
   void
   traversals(const perf_body_factst &facts, function_summaryt &summary) const;
@@ -300,13 +317,7 @@ void summarisert::accumulations(
       callee->accumulations;
     for(const auto &fact : facts_of_callee)
     {
-      const std::size_t parameter = fact.object.parameter;
-      if(parameter >= call.object.size() || !call.object[parameter])
-        continue;
-      const auto &argument = *call.object[parameter];
-      if(!substitutable(call.callee, argument))
-        continue;
-      const auto object = perf_substitute(fact.object, argument);
+      const auto object = lift(call, call.callee, fact.object);
       if(!object.has_value())
         continue;
       perf_accumulation_factt substituted = fact;
@@ -315,15 +326,7 @@ void summarisert::accumulations(
         substituted.via = call.callee;
       if(fact.counter.has_value())
       {
-        const std::size_t counter_parameter = fact.counter->parameter;
-        if(
-          counter_parameter >= call.object.size() ||
-          !call.object[counter_parameter])
-        {
-          continue;
-        }
-        const auto counter =
-          perf_substitute(*fact.counter, *call.object[counter_parameter]);
+        const auto counter = lift(call, call.callee, *fact.counter);
         if(!counter.has_value())
           continue;
         substituted.counter = counter;
@@ -370,13 +373,7 @@ void summarisert::steps(
       const std::map<perf_patht, std::string> callee_steps = callee->steps;
       for(const auto &step : callee_steps)
       {
-        const std::size_t parameter = step.first.parameter;
-        if(parameter >= call.object.size() || !call.object[parameter])
-          continue;
-        const auto &argument = *call.object[parameter];
-        if(argument.root != perf_patht::roott::PARAMETER)
-          continue;
-        if(const auto p = perf_substitute(step.first, argument))
+        if(const auto p = lift(call, target, step.first))
           summary.steps.emplace(*p, step.second);
       }
     }
@@ -434,23 +431,13 @@ void summarisert::cost(
     const std::map<perf_patht, perf_buckett> buckets = callee->buckets;
     for(const auto &path : paths)
     {
-      if(path.parameter >= call.object.size() || !call.object[path.parameter])
-        continue;
-      const auto &argument = *call.object[path.parameter];
-      if(!substitutable(call.callee, argument))
-        continue;
-      if(const auto p = perf_substitute(path, argument))
+      if(const auto p = lift(call, call.callee, path))
       {
         substituted.paths.insert(*p);
         const auto bucket = buckets.find(path);
         if(bucket == buckets.end())
           continue;
-        const perf_patht &array = bucket->second.array;
-        if(
-          array.parameter >= call.object.size() ||
-          !call.object[array.parameter])
-          continue;
-        if(const auto a = perf_substitute(array, *call.object[array.parameter]))
+        if(const auto a = lift(call, call.callee, bucket->second.array))
           summary.buckets.emplace(*p, perf_buckett{*a, bucket->second.fixed});
       }
     }
@@ -470,15 +457,7 @@ void summarisert::cost(
     // a capacity (copies: the callee may be the function itself).
     auto substituted_path =
       [&](const perf_patht &path) -> std::optional<perf_patht>
-    {
-      const std::size_t parameter = path.parameter;
-      if(parameter >= call.object.size() || !call.object[parameter])
-        return {};
-      const auto &argument = *call.object[parameter];
-      if(!substitutable(call.callee, argument))
-        return {};
-      return perf_substitute(path, argument);
-    };
+    { return lift(call, call.callee, path); };
     const std::map<perf_patht, std::string> grown_fields = callee->grown_fields;
     for(const auto &grown : grown_fields)
     {
@@ -609,15 +588,7 @@ void summarisert::caps(
       const function_summaryt *callee = find_summary(entry.first);
       auto substituted_path =
         [&](const perf_patht &path) -> std::optional<perf_patht>
-      {
-        const std::size_t parameter = path.parameter;
-        if(parameter >= call.object.size() || !call.object[parameter])
-          return {};
-        const auto &argument = *call.object[parameter];
-        if(!substitutable(entry.first, argument))
-          return {};
-        return perf_substitute(path, argument);
-      };
+      { return lift(call, entry.first, path); };
       // Copies: the callee may be the function itself.
       const std::map<perf_patht, std::set<perf_capt>> callee_caps =
         callee->caps;

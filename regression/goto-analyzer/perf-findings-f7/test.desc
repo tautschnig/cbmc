@@ -24,7 +24,7 @@ main.c
 ^main.c:394: F7 \[assumed\] in collect: nodeset_add\(seq, .*\)$
 ^  note: `seq` is assigned in the loop only while it is NULL$
 ^main.c:421: dropped F7 candidate in buffer_fill: buffer_append_line\(b, .*\)$
-^  reason: `b->len` grows by a variable amount \(n\), not by a constant number of items$
+^  reason: `b->len` grows by a variable amount \(n\), not by a constant number of items: a byte count or a cursor rather than a number of items, unless each growth adds at least one item$
 ^main.c:460: F7 \[proven\] in process_document: expand_node\(c, .*\)$
 ^  cost: each iteration costs O\(`c->nr`\) and grows it by 1: O\(n\^2\) for n iterations$
 ^main.c:525: dropped F7 candidate in cache_fill: cache_add\(c, .*\)$

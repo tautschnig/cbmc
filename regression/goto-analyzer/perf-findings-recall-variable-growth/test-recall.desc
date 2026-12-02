@@ -1,0 +1,15 @@
+CORE
+main.c
+--perf-findings --perf-no-gating --perf-recall
+^EXIT=0$
+^SIGNAL=0$
+^main.c:63: F7 \[proven\] in add_all: contains\(s, xs\[.*\]\)$
+^low-confidence findings \(--perf-recall; candidates that the default mode drops\):$
+^main.c:34: F7 \[proven\] in replace_all: find_char\(t, .*\)$
+^  cost: each iteration costs O\(`t->len`\) and grows it by n: O\(n\^2\) for n iterations$
+^  confidence: low: `t->len` grows by a variable amount \(n\), not by a constant number of items: .*$
+--
+--
+With --perf-recall, a size that grows by a variable amount (glib's
+g_string_replace) is a finding of low confidence; growth by a constant
+(add_all) stays a finding of the default mode.
