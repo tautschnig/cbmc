@@ -1,0 +1,14 @@
+CORE
+main.c
+--variable-sensitivity --vsd-values constants --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 10 x != 5 is reachable: FAILURE \(if reachable\)$
+^\[main\.assertion\.2\] line 12 x == 5 is reachable: FAILURE \(if reachable\)$
+^\[main\.assertion\.3\] line 16 five != 5 is unreachable: SUCCESS \(unreachable\)$
+^\[main\.assertion\.4\] line 19 x != 5 can be assumed: FAILURE \(if reachable\)$
+--
+^warning: ignoring
+--
+A condition x != c where x may be, but need not be, c does not make the
+state bottom.

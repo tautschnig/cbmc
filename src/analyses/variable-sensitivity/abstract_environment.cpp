@@ -801,7 +801,13 @@ exprt assume_noteq(
   if(meet->is_bottom())
     return true_exprt();
 
-  return false_exprt();
+  // The operands may be equal, but they only must be equal if both are the
+  // same single value.  Otherwise, the assumption may hold.
+  const exprt left_value = left->to_constant();
+  if(left_value.is_constant() && left_value == right->to_constant())
+    return false_exprt();
+
+  return nil_exprt();
 }
 
 exprt assume_less_than_unbounded(
