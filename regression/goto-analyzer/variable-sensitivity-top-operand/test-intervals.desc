@@ -1,0 +1,12 @@
+KNOWNBUG
+main.c
+--variable-sensitivity --vsd-values intervals --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 12 z may be 1: UNKNOWN$
+^\[main\.assertion\.2\] line 16 w is 0: SUCCESS$
+^\[main\.assertion\.3\] line 20 v may be 2: UNKNOWN$
+--
+--
+With intervals, x * zero makes the state bottom, so all assertions are
+reported as unreachable.

@@ -1,0 +1,12 @@
+CORE
+main.c
+--variable-sensitivity --vsd-values constants --show
+^EXIT=0$
+^SIGNAL=0$
+^main::1::z \(\) -> TOP @ \[[0-9]+\]$
+^main::1::w \(\) -> 0ul @ \[[0-9]+\]$
+^main::1::v \(\) -> TOP @ \[[0-9]+\]$
+--
+^main::1::z \(\) -> main::1::x
+--
+x + 0 simplifies to x, which is not a constant: z is top.

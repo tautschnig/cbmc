@@ -263,7 +263,9 @@ private:
 
     auto simplified = simplify_expr(expr, ns);
 
-    if(simplified.has_operands() && operand_is_top)
+    // Unless simplification yields a constant (as in the case of
+    // multiplication by zero), the result depends on the top operands.
+    if(operand_is_top && !simplified.is_constant())
       return top(simplified.type());
 
     // the expression is fully simplified
@@ -620,7 +622,8 @@ private:
     for(size_t i = 0; i != expression.operands().size(); ++i)
     {
       const auto &v = ops[i];
-      if(is_constant_value(v))
+      // A top (or bottom) constant has no value to substitute
+      if(is_constant_value(v) && !v->is_top() && !v->is_bottom())
         operands_expr.push_back(v->to_constant());
       else
         operands_expr.push_back(expression.operands()[i]);
