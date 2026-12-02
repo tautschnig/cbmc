@@ -338,6 +338,62 @@ exprt python_convertert::try_instance_identity(
   return nil_exprt{};
 }
 
+exprt python_convertert::container_identity(
+  const exprt &left,
+  const exprt &right,
+  const source_locationt &loc)
+{
+  // PLR 6.10.3: `is` on lists and dicts. The alias chain is definitional:
+  // `b = a` records b's source, so equal sources are the same object.
+  auto canonical = [this](irep_idt id) -> irep_idt
+  {
+    auto it = alias_targets.find(id);
+    while(it != alias_targets.end())
+    {
+      id = it->second;
+      it = alias_targets.find(id);
+    }
+    return id;
+  };
+  auto raw_id = [&](const exprt &e) -> irep_idt
+  {
+    if(e.id() == ID_symbol)
+      return to_symbol_expr(e).get_identifier();
+    if(
+      e.id() == ID_dereference && e.operands().size() == 1 &&
+      e.operands()[0].id() == ID_symbol)
+      return to_symbol_expr(e.operands()[0]).get_identifier();
+    return irep_idt{};
+  };
+  const irep_idt lid = raw_id(left);
+  const irep_idt rid = raw_id(right);
+  if(!lid.empty() && !rid.empty() && canonical(lid) == canonical(rid))
+    return true_exprt{};
+  // Two containers reached through pointers (parameters, and names and
+  // fields holding lists by pointer) are the same object iff the pointers
+  // are equal. A pointer against a container held by value may or may not
+  // be (the value may be a copy of the object the pointer refers to).
+  const bool lref = left.id() == ID_dereference;
+  const bool rref = right.id() == ID_dereference;
+  if(lref && rref)
+  {
+    exprt lp = to_dereference_expr(left).pointer();
+    exprt rp = to_dereference_expr(right).pointer();
+    if(lp.type() != rp.type())
+      rp = typecast_exprt{rp, lp.type()};
+    return equal_exprt{std::move(lp), std::move(rp)};
+  }
+  if(lref != rref)
+  {
+    log_overapprox(
+      "'is' between a list or dict held by pointer and one held by value: "
+      "nondeterministic");
+    return side_effect_expr_nondett{bool_typet{}, loc};
+  }
+  // Distinct names held by value, or a display: distinct objects.
+  return false_exprt{};
+}
+
 exprt python_convertert::convert_compare(const jsont &expr)
 {
   const jsont &ops = json_member(expr, "ops");
@@ -4112,38 +4168,7 @@ exprt python_convertert::convert_compare(const jsont &expr)
            (is_python_list_type(right.type()) ||
             is_python_dict_type(right.type()))))
         {
-          // PLR §6.10.3: walk the alias chain so that
-          // 'z = y; assert y is z' returns True. alias_targets
-          // records the canonical-source identifier for each
-          // alias; same canonical source = same identity.
-          // Either side may be a raw Name (symbol_expr) OR a
-          // dereference of a pointer-promoted alias symbol — peel
-          // a single dereference layer to see the raw id.
-          auto canonical = [this](irep_idt id) -> irep_idt
-          {
-            auto it = alias_targets.find(id);
-            while(it != alias_targets.end())
-            {
-              id = it->second;
-              it = alias_targets.find(id);
-            }
-            return id;
-          };
-          auto raw_id = [&](const exprt &e) -> irep_idt
-          {
-            if(e.id() == ID_symbol)
-              return to_symbol_expr(e).get_identifier();
-            if(
-              e.id() == ID_dereference && e.operands().size() == 1 &&
-              e.operands()[0].id() == ID_symbol)
-              return to_symbol_expr(e.operands()[0]).get_identifier();
-            return irep_idt{};
-          };
-          irep_idt lid = raw_id(current_left);
-          irep_idt rid = raw_id(right);
-          bool same_id =
-            !lid.empty() && !rid.empty() && canonical(lid) == canonical(rid);
-          cmp = same_id ? exprt{true_exprt{}} : exprt{false_exprt{}};
+          cmp = container_identity(current_left, right, get_location(expr));
           goto done_cmp;
         }
       }
@@ -4279,31 +4304,8 @@ exprt python_convertert::convert_compare(const jsont &expr)
         (is_python_list_type(right.type()) ||
          is_python_dict_type(right.type())))
       {
-        auto canonical = [this](irep_idt id) -> irep_idt
-        {
-          auto it = alias_targets.find(id);
-          while(it != alias_targets.end())
-          {
-            id = it->second;
-            it = alias_targets.find(id);
-          }
-          return id;
-        };
-        auto raw_id = [&](const exprt &e) -> irep_idt
-        {
-          if(e.id() == ID_symbol)
-            return to_symbol_expr(e).get_identifier();
-          if(
-            e.id() == ID_dereference && e.operands().size() == 1 &&
-            e.operands()[0].id() == ID_symbol)
-            return to_symbol_expr(e.operands()[0]).get_identifier();
-          return irep_idt{};
-        };
-        irep_idt lid = raw_id(current_left);
-        irep_idt rid = raw_id(right);
-        bool same_id =
-          !lid.empty() && !rid.empty() && canonical(lid) == canonical(rid);
-        cmp = same_id ? exprt{false_exprt{}} : exprt{true_exprt{}};
+        cmp = not_exprt{
+          container_identity(current_left, right, get_location(expr))};
         goto done_cmp;
       }
       if(current_left.type() != right.type())

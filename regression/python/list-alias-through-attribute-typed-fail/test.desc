@@ -7,4 +7,4 @@ main.py
 ^VERIFICATION FAILED$
 --
 --
-Twin of list-alias-through-attribute-knownbug.
+Twin of list-alias-through-attribute-fail: len(c.l) is 1.

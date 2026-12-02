@@ -31,6 +31,7 @@ Module: Python front-end: element types of lists and dicts over aliases
 
 #include "python_converter.h"
 #include "python_converter_helpers.h"
+#include "python_value_type.h"
 
 #include <algorithm>
 #include <functional>
@@ -342,8 +343,20 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     auto it = scopes.find(q);
     if(it != scopes.end() && it->second.cls.empty())
       return {q, 0};
-    if(q == n && classes.count(n) != 0 && scopes.count(n + "::__init__") != 0)
-      return {n + "::__init__", 1};
+    // A class without __init__ is initialised by its first base's (the
+    // MRO for single inheritance).
+    std::string c = q == n ? n : "";
+    for(std::size_t depth = 0;
+        !c.empty() && classes.count(c) != 0 && depth < 16;
+        ++depth)
+    {
+      if(scopes.count(c + "::__init__") != 0)
+        return {c + "::__init__", 1};
+      auto b = class_bases_of.find(c);
+      c = b != class_bases_of.end() && b->second.size() == 1
+            ? *b->second.begin()
+            : "";
+    }
     return {"", 0};
   };
 
@@ -801,6 +814,18 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         const auto ce = callee_of(f, si);
         if(!ce.first.empty() && ce.second == 0)
           return "ret:" + ce.first;
+      }
+      // The result of a method of a class of the module (any class
+      // defining it: the receiver's class is not known here).
+      if(
+        is_node_type(e, "Call") &&
+        is_node_type(json_member(e, "func"), "Attribute"))
+      {
+        const std::string m =
+          json_string(json_member(json_member(e, "func"), "attr"));
+        for(const auto &c : classes)
+          if(scopes.count(c + "::" + m) != 0)
+            return "mret:" + m;
       }
       return "";
     };
@@ -1458,7 +1483,12 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         bind_target(json_member(n, "target"), json_member(n, "value"));
       else if(is_node_type(n, "Return"))
       {
-        if(!si.scope.empty() && !json_member(n, "value").is_null())
+        if(si.scope.empty())
+        {
+        }
+        else if(json_member(n, "value").is_null())
+          mark("ret:" + si.scope); // None (PLR 7.6)
+        else
           bind_slot("ret:" + si.scope, json_member(n, "value"));
       }
       else if(
@@ -1467,6 +1497,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       {
         if(!json_member(n, "value").is_null())
           escape(json_member(n, "value"));
+        if(!si.scope.empty())
+          mark("ret:" + si.scope); // a generator or coroutine
       }
       else if(is_node_type(n, "Call"))
         visit_call(n);
@@ -1475,6 +1507,12 @@ void python_convertert::infer_container_element_classes(const jsont &body)
           visit(kv.second);
     };
     visit(*si.stmts);
+    // PLR 8.7: a body that can complete returns None; a stub body
+    // (`...`, a docstring) returns some value of its annotation.
+    if(
+      !si.scope.empty() &&
+      (is_stub_body(*si.stmts) || !statements_cannot_complete(*si.stmts)))
+      mark("ret:" + si.scope);
   };
   walk_scope(module_scope);
   for(const auto &kv : scopes)
@@ -1482,32 +1520,52 @@ void python_convertert::infer_container_element_classes(const jsont &body)
 
   // A field read or written through another object than self (`c.l`)
   // may be the field of any class storing self.l.
+  // Every slot the walk saw.
+  auto all_slots = [&]()
+  {
+    std::set<std::string> r;
+    for(const auto &kv : uf.parent)
+      r.insert(kv.first);
+    for(const auto &kv : categories)
+      r.insert(kv.first);
+    for(const auto &kv : kinds)
+      r.insert(kv.first);
+    r.insert(unknown.begin(), unknown.end());
+    r.insert(mutated.begin(), mutated.end());
+    for(const auto &[a, b, k] : flows)
+    {
+      r.insert(a);
+      r.insert(b);
+    }
+    return r;
+  };
   {
     std::set<std::string> fields;
-    for(const auto &kv : uf.parent)
-      if(kv.first.rfind("field:", 0) == 0)
-        fields.insert(kv.first);
-    for(const auto &kv : categories)
-      if(kv.first.rfind("field:", 0) == 0)
-        fields.insert(kv.first);
+    for(const auto &m : all_slots())
+      if(m.rfind("field:", 0) == 0)
+        fields.insert(m);
     for(const auto &f : fields)
     {
       const std::string a = f.substr(f.find('.') + 1);
       field_classes[a].insert(f);
     }
     std::set<std::string> attrs;
-    for(const auto &kv : uf.parent)
-      if(kv.first.rfind("attr:", 0) == 0)
-        attrs.insert(kv.first);
-    for(const auto &kv : categories)
-      if(kv.first.rfind("attr:", 0) == 0)
-        attrs.insert(kv.first);
-    for(const auto &s : unknown)
-      if(s.rfind("attr:", 0) == 0)
-        attrs.insert(s);
+    for(const auto &m : all_slots())
+      if(m.rfind("attr:", 0) == 0)
+        attrs.insert(m);
     for(const auto &a : attrs)
       for(const auto &f : field_classes[a.substr(5)])
         uf.join(a, f);
+  }
+  {
+    std::set<std::string> mrets;
+    for(const auto &m : all_slots())
+      if(m.rfind("mret:", 0) == 0)
+        mrets.insert(m);
+    for(const auto &m : mrets)
+      for(const auto &c : classes)
+        if(scopes.count(c + "::" + m.substr(5)) != 0)
+          uf.join(m, "ret:" + c + "::" + m.substr(5));
   }
   // A field of an instance of a subclass is the field self.f of the base
   // class's methods too.
@@ -1533,8 +1591,31 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     if(si.cls.empty())
       complete = name_loads[simple] == seen_name_calls[simple];
     else if(simple == "__init__")
-      complete = name_loads[si.cls] == seen_name_calls[si.cls] &&
-                 attr_loads[simple] == seen_attr_calls[simple];
+    {
+      // Constructions of the class and of subclasses that inherit this
+      // __init__; a subclass name is also loaded by nothing else then.
+      complete = attr_loads[simple] == seen_attr_calls[simple];
+      std::set<std::string> users{si.cls};
+      for(bool grew = true; grew;)
+      {
+        grew = false;
+        for(const auto &[c, bs] : class_bases_of)
+          if(
+            users.count(c) == 0 && scopes.count(c + "::__init__") == 0 &&
+            bs.size() == 1 && users.count(*bs.begin()) != 0)
+            grew = users.insert(c).second || grew;
+      }
+      for(const auto &u : users)
+      {
+        // A base named in a subclass's bases is one load that is not a
+        // construction.
+        std::size_t base_refs = 0;
+        for(const auto &[c, bs] : class_bases_of)
+          if(bs.count(u) != 0)
+            ++base_refs;
+        complete = complete && name_loads[u] == seen_name_calls[u] + base_refs;
+      }
+    }
     else
       complete = attr_loads[simple] == seen_attr_calls[simple];
     const jsont &a = json_member(*si.def, "args");
@@ -1600,11 +1681,7 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &[s, cs] : bound_categories)
     if(cs.count("None") != 0 && cs.size() >= 2)
       tagged_rebound_names.insert(irep_idt{s});
-  std::set<std::string> members;
-  for(const auto &kv : uf.parent)
-    members.insert(kv.first);
-  for(const auto &kv : categories)
-    members.insert(kv.first);
+  const std::set<std::string> members = all_slots();
   for(const auto &m : members)
   {
     if(widened_roots.count(uf.find(m)) == 0)
@@ -1642,4 +1719,83 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       else if(c == "str")
         container_narrowed_params[irep_idt{ps}] = python_string_type();
     }
+  // PLR 3.1: a list reached through a field (or an attribute of another
+  // object) outlives the call that made it and is shared by every slot
+  // referring to it. A class of slots with a field member and one element
+  // type is held by pointer at every member: names and returns refer to a
+  // list allocated where it is made (per execution), fields hold the
+  // pointer, parameters already do.
+  std::set<std::string> param_slots;
+  for(const auto &[q, si] : scopes)
+    for(const auto &pn : si.params)
+      param_slots.insert("python::" + q + "::" + pn);
+  std::map<std::string, std::set<std::string>> class_members;
+  for(const auto &m : members)
+    class_members[uf.find(m)].insert(m);
+  for(const auto &[r, ms] : class_members)
+  {
+    if(
+      unknown_roots.count(r) != 0 ||
+      joined_kinds[r] != std::set<std::string>{"list"})
+      continue;
+    // A field, or a function returning a list its caller passed in: the
+    // object outlives the call.
+    // A list held by a field and by a name, a parameter or a (non-special)
+    // method's return, or returned to the caller that passed it: two
+    // holders, so the list cannot be held by value in each.
+    bool has_field = false, has_ret = false, has_param = false,
+         has_name = false;
+    for(const auto &m : ms)
+    {
+      if(m.rfind("field:", 0) == 0)
+        has_field = true;
+      else if(m.rfind("ret:", 0) == 0)
+      {
+        const std::string q = m.substr(4);
+        has_ret = has_ret || q.substr(q.rfind(':') + 1).rfind("__", 0) != 0;
+      }
+      else if(param_slots.count(m) != 0)
+        has_param = true;
+      else if(m.rfind("python::", 0) == 0)
+        has_name = true;
+    }
+    if(
+      !(has_field && (has_param || has_name || has_ret)) &&
+      !(has_ret && has_param))
+      continue;
+    typet elem;
+    if(widened_roots.count(r) != 0)
+      elem = python_value_type();
+    else if(joined[r].size() == 1)
+    {
+      const std::string c = *joined[r].begin();
+      if(c == "int")
+        elem = python_int_type();
+      else if(c == "float")
+        elem = double_type();
+      else if(c == "bool")
+        elem = bool_typet{};
+      else if(c == "str")
+        elem = python_string_type();
+    }
+    if(elem.id().empty() || elem.is_nil())
+      continue;
+    const typet lt = python_list_type(elem);
+    for(const auto &m : ms)
+    {
+      if(m.rfind("field:", 0) == 0)
+        heap_list_fields[m.substr(6)] = lt;
+      else if(m.rfind("python::", 0) == 0)
+        heap_list_slots[irep_idt{m}] = lt;
+      else if(m.rfind("ret:", 0) == 0)
+      {
+        // Special methods are called from the lowering of operators,
+        // subscripts and builtins, which expect a list by value.
+        const std::string q = m.substr(4);
+        const std::string simple = q.substr(q.rfind(':') + 1);
+        if(simple.rfind("__", 0) != 0)
+          heap_list_returns[q] = lt;
+      }
+    }
+  }
 }

@@ -33,6 +33,16 @@
 // variable or attribute annotation and an optional assignment statement."
 codet python_convertert::convert_ann_assign(const jsont &stmt)
 {
+  {
+    const jsont &t = json_member(stmt, "target");
+    const jsont &v = json_member(stmt, "value");
+    if(
+      is_node_type(t, "Name") && !v.is_null() &&
+      heap_list_slots.count(
+        irep_idt{qualify_name(json_string(json_member(t, "id")))}) != 0)
+      return convert_heap_list_binding(
+        json_string(json_member(t, "id")), v, stmt);
+  }
   // PLR §7.2.1: Annotated assignment
   const jsont &target = json_member(stmt, "target");
   const jsont &annotation = json_member(stmt, "annotation");
@@ -1315,6 +1325,17 @@ codet python_convertert::convert_assign(const jsont &stmt)
 
   if(!targets.is_array() || as_array(targets).empty())
     return code_skipt{};
+
+  // PLR 3.1: a name whose lists are shared through fields holds a pointer.
+  if(
+    as_array(targets).size() == 1 &&
+    is_node_type(*as_array(targets).begin(), "Name"))
+  {
+    const std::string n =
+      json_string(json_member(*as_array(targets).begin(), "id"));
+    if(heap_list_slots.count(irep_idt{qualify_name(n)}) != 0)
+      return convert_heap_list_binding(n, value, stmt);
+  }
 
   // PLR §7.2: chained assignment `a = b = <value>` binds ONE object to every
   // target. Rewrite it to `a = <value>; b = a; ...` so the later targets go
@@ -6691,4 +6712,39 @@ codet python_convertert::havoc_unmodelled_assignment(
                    "target is unconstrained"
                 << messaget::eom;
   return std::move(b);
+}
+
+codet python_convertert::convert_heap_list_binding(
+  const std::string &name,
+  const jsont &value,
+  const jsont &stmt)
+{
+  const irep_idt id{qualify_name(name)};
+  const pointer_typet pt = pointer_type(heap_list_slots.at(id));
+  const source_locationt loc = get_location(stmt);
+  code_blockt block;
+  exprt rhs = convert_expression(value);
+  exprt p = list_pointer_for(rhs, pt);
+  for(auto &c : pending_checks)
+    block.add(std::move(c));
+  pending_checks.clear();
+  if(symbol_table.lookup(id) == nullptr)
+  {
+    symbolt ns{id, pt, "python"};
+    ns.base_name = name;
+    ns.location = loc;
+    ns.is_lvalue = true;
+    ns.is_state_var = true;
+    ns.is_static_lifetime = current_function.empty();
+    symbol_table.add(ns);
+  }
+  else
+    symbol_table.get_writeable_ref(id).type = pt;
+  invalidate_reassigned_symbol(id);
+  list_literals.erase(id);
+  alias_targets.erase(id);
+  code_frontend_assignt a{symbol_table.lookup_ref(id).symbol_expr(), p};
+  a.add_source_location() = loc;
+  block.add(std::move(a));
+  return std::move(block);
 }

@@ -2623,6 +2623,20 @@ bool python_convertert::convert()
   infer_container_element_classes(body);
   for(const auto &s : container_pv_slots)
     empty_list_inferred_types[s] = python_value_type();
+  // Module variables holding a list by pointer: registered now, so the
+  // functions converted before the module body read them as pointers.
+  for(const auto &[sid, lt] : heap_list_slots)
+  {
+    const std::string q = id2string(sid);
+    if(q.find("::", 8) != std::string::npos || symbol_table.lookup(sid))
+      continue;
+    symbolt gs{sid, pointer_type(lt), "python"};
+    gs.base_name = q.substr(8);
+    gs.is_lvalue = true;
+    gs.is_state_var = true;
+    gs.is_static_lifetime = true;
+    symbol_table.add(gs);
+  }
   if(body.is_array())
   {
     for(const auto &stmt : as_array(body))
@@ -3449,6 +3463,11 @@ bool python_convertert::convert()
           {
             maybe_pointer_field_return(stmt, "", ret_type);
             maybe_nullable_instance_return(returns, ret_type);
+          }
+          {
+            auto hr = heap_list_returns.find(fname);
+            if(hr != heap_list_returns.end())
+              ret_type = pointer_type(hr->second);
           }
           code_typet fn_type{{}, ret_type};
           symbolt fn_sym{sym_id, fn_type, "python"};

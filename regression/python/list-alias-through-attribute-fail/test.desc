@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.1\] .* line 7 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+Problem report item 03, reproducer 2: the attribute holds the list passed
+to the constructor (PLR 3.1: the same object), so c.l.append(1) changes a.
+The field held the list by value, a copy of a (a false proof). It now holds
+the list by pointer (see list-shared-through-fields).

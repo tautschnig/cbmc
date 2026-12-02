@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.3: `is` on lists compared the names: two different names were
+always different objects, so `c.l is not a` verified although the field
+refers to a (a false proof). Lists reached through pointers compare the
+pointers; a pointer against a list held by value is nondeterministic.

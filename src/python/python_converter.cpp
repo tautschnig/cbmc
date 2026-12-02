@@ -3352,6 +3352,89 @@ codet python_convertert::allocate_generator_cursor(
   return std::move(init);
 }
 
+exprt python_convertert::convert_list_value(
+  const exprt &v,
+  const typet &list_type)
+{
+  if(v.type() == list_type || !is_python_list_type(v.type()))
+    return v;
+  const signedbv_typet i64{64};
+  const auto &dst_arr =
+    to_array_type(to_struct_type(list_type).components()[1].type());
+  const auto &src_arr =
+    to_array_type(to_struct_type(v.type()).components()[1].type());
+  std::size_t cap = PYTHON_MAX_LIST_LENGTH;
+  mp_integer asz;
+  if(
+    dst_arr.size().is_constant() &&
+    !to_integer(to_constant_expr(dst_arr.size()), asz))
+    cap = std::min(cap, numeric_cast_v<std::size_t>(asz));
+  if(
+    src_arr.size().is_constant() &&
+    !to_integer(to_constant_expr(src_arr.size()), asz))
+    cap = std::min(cap, numeric_cast_v<std::size_t>(asz));
+  exprt::operandst elems;
+  const member_exprt sdata{v, "data", src_arr};
+  for(std::size_t k = 0; k < cap; ++k)
+    elems.push_back(coerce_element(
+      index_exprt{sdata, from_integer(k, i64)}, dst_arr.element_type()));
+  return struct_exprt{
+    {member_exprt{v, "length", i64},
+     build_list_data(std::move(elems), dst_arr)},
+    list_type};
+}
+
+exprt python_convertert::list_pointer_for(
+  const exprt &value,
+  const pointer_typet &ptr_type)
+{
+  const typet &list_type = ptr_type.base_type();
+  if(value.type() == ptr_type)
+    return value;
+  if(
+    value.id() == ID_dereference &&
+    to_dereference_expr(value).pointer().type() == ptr_type)
+    return to_dereference_expr(value).pointer();
+  if(
+    value.type().id() == ID_pointer &&
+    to_pointer_type(value.type()).base_type() == list_type)
+    return typecast_exprt{value, ptr_type};
+  // A list made here (a display, a copy, another element type): a new
+  // object per execution of the binding (PLR 3.1, 6.2.6).
+  exprt v = value;
+  if(
+    v.type().id() == ID_pointer &&
+    is_python_list_type(to_pointer_type(v.type()).base_type()))
+    v = dereference_exprt{v};
+  if(is_python_value_type(v.type()))
+    v = unwrap_value(v, list_type);
+  v = convert_list_value(v, list_type);
+  if(v.type() != list_type)
+    v = safe_typecast(v, list_type);
+  static unsigned hl_ctr = 0;
+  const std::string tn = "__heap_list_" + std::to_string(hl_ctr++);
+  const irep_idt tid{qualify_name(tn)};
+  symbolt ts{tid, ptr_type, "python"};
+  ts.base_name = tn;
+  ts.is_lvalue = true;
+  ts.is_state_var = true;
+  ts.is_static_lifetime = current_function.empty();
+  symbol_table.add(ts);
+  const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+  namespacet ns{symbol_table};
+  const exprt size = from_integer(
+    pointer_offset_size(list_type, ns).value_or(bytest{16}), size_type());
+  pending_checks.push_back(code_frontend_assignt{
+    t,
+    side_effect_exprt{
+      ID_allocate,
+      {size, false_exprt{}},
+      ptr_type,
+      current_statement_location}});
+  pending_checks.push_back(code_frontend_assignt{dereference_exprt{t}, v});
+  return t;
+}
+
 exprt python_convertert::boxed_list_argument(
   const exprt &boxed,
   const typet &param_type)
@@ -6063,6 +6146,13 @@ exprt python_convertert::safe_typecast(const exprt &e, const typet &target)
       }
       return address_of_exprt{bsym};
     }
+    // A list made at the call (a display, a call result): a new object per
+    // execution of the call (PLR 3.1). A temporary per call site was one
+    // object for every execution, which a parameter stored into a field
+    // shared between instances.
+    if(!e_lvalue && is_python_list_type(e.type()))
+      return typecast_exprt{
+        list_pointer_for(e, pointer_typet{e.type(), 64}), target};
     exprt obj = e;
     if(!e_lvalue)
     {
@@ -6790,6 +6880,12 @@ exprt python_convertert::coerce_assign_rhs(
       v = typecast_exprt{v, integer_typet{}};
     return int_to_handle(v);
   }
+
+  // A slot holding a list by pointer (heap_list_fields, heap_list_slots).
+  if(
+    lhs_type.id() == ID_pointer &&
+    is_python_list_type(to_pointer_type(lhs_type).base_type()))
+    return list_pointer_for(rhs, to_pointer_type(lhs_type));
 
   return coerce_to_typed_slot(rhs, lhs_type);
 }

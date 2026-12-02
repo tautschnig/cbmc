@@ -3352,6 +3352,16 @@ codet python_convertert::convert_return(const jsont &stmt)
       const typet &rt_p = to_code_type(fs_p->type).return_type();
       if(
         rt_p.id() == ID_pointer &&
+        is_python_list_type(to_pointer_type(rt_p).base_type()) &&
+        !value.is_null())
+      {
+        exprt rv_l = convert_expression(value);
+        if(!rv_l.is_nil())
+          return code_frontend_returnt{
+            list_pointer_for(rv_l, to_pointer_type(rt_p))};
+      }
+      if(
+        rt_p.id() == ID_pointer &&
         !class_name_of_type(to_pointer_type(rt_p).base_type()).empty())
       {
         if(

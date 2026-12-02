@@ -1,0 +1,16 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: binding, passing, returning and storing a list into an attribute
+refer to the same object. A field held the list by value, so `self.l = l`,
+`return self.l`, `x = c.l` and a method returning its parameter made copies:
+mutations through them did not reach a (problem report item 03, reproducer 2;
+false proofs). These lists are now held by pointer at every slot that refers
+to them, and a list made at a call or bound to a name is a new object each
+time (the three instances made in the loop do not share one).

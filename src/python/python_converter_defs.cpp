@@ -185,6 +185,18 @@ void python_convertert::maybe_pointer_field_return(
   const std::string &cls_name,
   typet &return_type)
 {
+  // PLR 3.1: a function returning lists shared through fields returns the
+  // pointer (infer_container_element_classes).
+  {
+    const std::string q = (cls_name.empty() ? "" : cls_name + "::") +
+                          json_string(json_member(funcdef, "name"));
+    auto hr = heap_list_returns.find(q);
+    if(hr != heap_list_returns.end())
+    {
+      return_type = pointer_type(hr->second);
+      return;
+    }
+  }
   if(!python_ref_instances_flag() || return_type.id() == ID_pointer)
     return;
   if(class_name_of_type(return_type).empty())
@@ -2143,6 +2155,13 @@ codet python_convertert::convert_function_def(const jsont &stmt)
       // PLR §7.6: no value-returning return falls off the end and
       // returns None; model the implicit None as python_value{NONE}.
       return_type = python_value_type();
+  }
+  // PLR 3.1: returns a list shared with its caller (heap_list_returns).
+  if(!has_yield)
+  {
+    auto hr = heap_list_returns.find(qualified_func_name);
+    if(hr != heap_list_returns.end())
+      return_type = pointer_type(hr->second);
   }
 
   code_typet func_type{parameters, return_type};
@@ -4996,6 +5015,15 @@ codet python_convertert::convert_class_def(const jsont &stmt)
     for(const auto &n : present_to_add)
       tagged_components.push_back(
         struct_typet::componentt{"__present_" + n, c_bool_typet{8}});
+  }
+
+  // PLR 3.1: a field whose lists are shared with names, parameters or
+  // other objects holds the list by pointer (infer_container_element_classes).
+  for(auto &c : tagged_components)
+  {
+    auto hf = heap_list_fields.find(class_name + "." + id2string(c.get_name()));
+    if(hf != heap_list_fields.end())
+      c.type() = pointer_type(hf->second);
   }
 
   struct_typet class_type{tagged_components};

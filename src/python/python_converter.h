@@ -1490,6 +1490,20 @@ private:
   /// Parameters whose lists all have elements of one category (see
   /// infer_container_element_classes): the element type of that category.
   std::map<irep_idt, typet> container_narrowed_params;
+  /// Lists reached through a field (infer_container_element_classes): the
+  /// list type of the names and parameters (heap_list_slots), fields
+  /// (heap_list_fields, `C.f`) and function returns (heap_list_returns,
+  /// qualified function name) that refer to them. These slots hold a
+  /// pointer to the list.
+  std::map<irep_idt, typet> heap_list_slots;
+  std::map<std::string, typet> heap_list_fields;
+  std::map<std::string, typet> heap_list_returns;
+  /// `name = value` for a name of heap_list_slots: the name holds the
+  /// pointer of list_pointer_for.
+  codet convert_heap_list_binding(
+    const std::string &name,
+    const jsont &value,
+    const jsont &stmt);
   /// The parameter type \p param_type of parameter \p param_id with the
   /// element type of container_narrowed_params, when its annotation does
   /// not fix one (a bare `list`, none, Any).
@@ -2277,6 +2291,7 @@ private:
   exprt convert_bool_op(const jsont &expr);
   exprt convert_compare(const jsont &expr);
   exprt convert_call(const jsont &expr);
+  exprt convert_call_impl(const jsont &expr);
 
   /// Dispatch the verification-primitive call group (handled by
   /// python_converter_call_nondet.cpp): nondet_int / nondet_float /
@@ -2754,6 +2769,13 @@ private:
   /// from the tagged value \p boxed: the boxed list itself when the
   /// parameter holds tagged values, else a copy written back after the call.
   exprt boxed_list_argument(const exprt &boxed, const typet &param_type);
+  /// The list \p v with the element type of \p list_type (each element
+  /// coerced).
+  exprt convert_list_value(const exprt &v, const typet &list_type);
+  /// The pointer a slot of type \p ptr_type holds for the list \p value:
+  /// the object \p value denotes when it is one (a dereference), else a
+  /// new object holding \p value (allocated per execution).
+  exprt list_pointer_for(const exprt &value, const pointer_typet &ptr_type);
   exprt unwrap_value(const exprt &e, const typet &target_type);
 
   /// Structural (by-value) equality of two `python_value` operands with
@@ -3480,6 +3502,11 @@ private:
   /// Shared `is`/`is not` identity tiers for class instances
   /// (alias-chain / pointer equality / sound nondet); nil when
   /// inapplicable.
+  /// PLR 6.10.3: `left is right` for two lists or dicts.
+  exprt container_identity(
+    const exprt &left,
+    const exprt &right,
+    const source_locationt &loc);
   exprt try_instance_identity(
     const exprt &current_left,
     const exprt &right,
