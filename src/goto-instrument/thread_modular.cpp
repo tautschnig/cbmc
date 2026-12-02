@@ -339,7 +339,20 @@ private:
     symbol_exprt initialising;
     symbol_exprt passed;
     std::set<irep_idt> variables;
+    /// Whether a write of the flag while threads may run is not of a
+    /// constant: then it asserts that the flag does not get c0 again.
+    bool runtime_value = false;
+    /// P5: whether the flag itself is written only while initialising
+    /// (each write asserts it), so that a thread that passed the gate may
+    /// read it without the lock (see find_write_once).
+    bool write_once = false;
   };
+  /// Whether the gate \p gate's flag is written only right after a read
+  /// of it under the gate's lock, in the same critical section, and read
+  /// without the locks of its writes too (P5, see gatet::write_once).
+  bool find_write_once(
+    const gatet &gate,
+    const std::map<irep_idt, std::set<irep_idt>> &locksets);
   std::map<irep_idt, gatet> gates;
   /// The gate of each variable of a gate (by the gate's flag).
   std::map<irep_idt, irep_idt> gate_of;
@@ -358,11 +371,22 @@ private:
     const std::vector<accesst> &found,
     goto_programt &before,
     goto_programt &after);
-  /// The code that lets the variable \p id's access be \p allowed by its
-  /// gate (see gatet), if it has one, and the description of that.
+  /// Asserts \p condition unless no other thread runs (property class
+  /// data-race, with \p comment).
+  void assert_unless_untracked(
+    const irep_idt &function_id,
+    const exprt &condition,
+    const std::string &comment,
+    const source_locationt &location,
+    goto_programt &dest);
+  /// The code that lets the variable \p id's access (a write if \p write)
+  /// be \p allowed by its gate (see gatet), if it has one, or, for a read
+  /// of a write-once flag, by the flag's own gate, and the description of
+  /// that.
   std::string gate_allows(
     const irep_idt &function_id,
     const irep_idt &id,
+    bool write,
     const symbol_exprt &allowed,
     const source_locationt &location,
     goto_programt &dest);
@@ -3277,6 +3301,7 @@ void thread_modulart::check_accesses(
         gated = gate_allows(
           function_id,
           entry.first,
+          entry.second,
           allowed.symbol_expr(),
           it->source_location(),
           before);
@@ -3924,6 +3949,11 @@ void thread_modulart::add_candidates(
   {
     const exprt &x = leaves[i].expr;
     const std::string &name = leaves[i].name;
+    // (the flag of a gate, see gatet: c0 until the initialising critical
+    // section writes it, then never again, so each candidate also as "it
+    // is c0, or the candidate holds")
+    const auto gate =
+      x.id() == ID_symbol ? gates.find(leaves[i].variable) : gates.end();
     auto compare = [&](const irep_idt &op, const mp_integer &c)
     {
       const std::string text = name +
@@ -3931,7 +3961,17 @@ void thread_modulart::add_candidates(
                                 : op == ID_ge  ? " >= "
                                                : " <= ") +
                                integer2string(c);
-      add(text, binary_relation_exprt{x, op, from_integer(c, x.type())});
+      const binary_relation_exprt relation{x, op, from_integer(c, x.type())};
+      add(text, relation);
+      if(gate == gates.end())
+        return;
+      const exprt initial =
+        typecast_exprt::conditional_cast(gate->second.initial, x.type());
+      if(relation.op1() == initial)
+        return;
+      add(
+        name + " == " + from_expr(ns, "", gate->second.initial) + " || " + text,
+        or_exprt{equal_exprt{x, initial}, relation});
     };
     const bool ordered =
       x.type().id() == ID_signedbv || x.type().id() == ID_unsignedbv;
@@ -4444,9 +4484,10 @@ void thread_modulart::find_phases()
     if(!initial.is_constant())
       continue;
     // (all writes are assignments of the flag, which the ghost code
-    // follows, and once threads may run, of constants other than the
-    // initial value)
-    bool ok = true, written = false;
+    // follows, and once threads may run, of values other than the initial
+    // one: constants other than it, or values that the ghost code checks,
+    // see gatet::runtime_value)
+    bool ok = true, written = false, constant = true;
     for(const auto &f : functions)
     {
       if(!is_program_function(f.first) || !is_live(f.first))
@@ -4470,25 +4511,27 @@ void thread_modulart::find_phases()
           }
           if(before)
             continue;
+          written = true;
           const exprt value = simplify_expr(
             typecast_exprt::conditional_cast(
               instruction.assign_rhs(), symbol.type),
             ns);
-          if(!value.is_constant() || value == initial)
+          if(!value.is_constant())
+            constant = false;
+          else if(value == initial)
             ok = false;
-          else
-            written = true;
         }
       }
     }
-    if(!ok || !written)
+    if(!ok || !written || locks.count(flag) != 0)
     {
       log.debug() << "--thread-modular-infer: " << key_name(flag)
                   << " is no gate: "
-                  << (ok ? "no write of another constant"
-                         : "a write that is no assignment of it, or (while "
-                           "threads run) not of a constant other than its "
-                           "initial value")
+                  << (locks.count(flag) != 0 ? "a lock"
+                      : ok                   ? "no write while threads run"
+                                             : "a write that is no assignment "
+                                               "of it, or (while threads "
+                                               "run) of its initial value")
                   << messaget::eom;
       continue;
     }
@@ -4510,15 +4553,15 @@ void thread_modulart::find_phases()
                   << key_name(lock) << messaget::eom;
       continue;
     }
-    gates.emplace(
+    gatet gate{
       flag,
-      gatet{
-        flag,
-        lock,
-        initial,
-        symbol_exprt{irep_idt{}, c_bool_type()},
-        symbol_exprt{irep_idt{}, c_bool_type()},
-        std::set<irep_idt>{}});
+      lock,
+      initial,
+      symbol_exprt{irep_idt{}, c_bool_type()},
+      symbol_exprt{irep_idt{}, c_bool_type()},
+      std::set<irep_idt>{}};
+    gate.runtime_value = !constant;
+    gates.emplace(flag, std::move(gate));
   }
   if(gates.empty())
     return;
@@ -4618,20 +4661,57 @@ void thread_modulart::find_phases()
     for(const auto &x : gate.second.variables)
       ++count[x];
   }
+  // (nor variables whose checks hold without the gate, also at the phase's
+  // accesses: the writes share locks W, see access_locksets, and every
+  // read in the threads holds one of them, see write_guards)
+  auto protected_variable = [&](const irep_idt &x)
+  {
+    const auto l = locksets.find(x);
+    if(l == locksets.end() || l->second.empty())
+      return false;
+    for(const auto &id : thread_functions)
+    {
+      const auto f = functions.find(id);
+      if(f == functions.end() || !f->second.body_available())
+        continue;
+      for(const auto &instruction : f->second.body.instructions)
+      {
+        const auto h = held_at.find(instruction.location_number);
+        bool through_pointer = false;
+        for(const auto &access : accesses(instruction, through_pointer))
+        {
+          if(access.variable != x || access.write)
+            continue;
+          bool held = false;
+          for(const auto &m : l->second)
+            held = held || (h != held_at.end() && h->second.count(m) != 0);
+          if(!held)
+            return false;
+        }
+      }
+    }
+    return true;
+  };
   for(auto it = gates.begin(); it != gates.end();)
   {
     auto &variables = it->second.variables;
     for(auto x = variables.begin(); x != variables.end();)
     {
-      if(count[*x] > 1 || gates.count(*x) != 0 || locks.count(*x) != 0)
+      if(
+        count[*x] > 1 || gates.count(*x) != 0 || locks.count(*x) != 0 ||
+        protected_variable(*x))
+      {
         x = variables.erase(x);
+      }
       else
         ++x;
     }
-    if(variables.empty())
+    it->second.write_once = find_write_once(it->second, locksets);
+    if(variables.empty() && !it->second.write_once)
     {
       log.debug() << "--thread-modular-infer: " << key_name(it->first)
-                  << " is no gate: its phase initialises no variables"
+                  << " is no gate: its phase initialises no variables, and "
+                     "it is no write-once flag"
                   << messaget::eom;
       it = gates.erase(it);
       continue;
@@ -4667,6 +4747,12 @@ void thread_modulart::find_phases()
       log.status() << "--thread-modular-infer: " << key_name(x)
                    << " is initialised behind " << key_name(flag) << " ("
                    << key_name(gate.lock) << ")" << messaget::eom;
+    }
+    if(gate.write_once)
+    {
+      log.status() << "--thread-modular-infer: " << key_name(flag)
+                   << " is written once, behind itself (" << key_name(gate.lock)
+                   << ")" << messaget::eom;
     }
   }
 }
@@ -4803,6 +4889,57 @@ void thread_modulart::gate_code(
     }
     if(written)
     {
+      // (P5: only the initialising thread writes a write-once flag)
+      if(gate.write_once)
+      {
+        const symbolt &holds = get_fresh_aux_symbol(
+          c_bool_type(),
+          id2string(function_id),
+          "gate_lock_held",
+          location,
+          ID_C,
+          goto_model.symbol_table);
+        exprt lock = key_lvalue(gate.lock);
+        lock.add_source_location() = location;
+        before.add(goto_programt::make_decl(holds.symbol_expr(), location));
+        before.add(goto_programt::make_function_call(
+          code_function_callt{
+            holds.symbol_expr(),
+            runtime_function(
+              "thread_modular_holds",
+              c_bool_type(),
+              {code_typet::parametert{void_pointer}},
+              location),
+            {typecast_exprt{address_of_exprt{lock}, void_pointer}}},
+          location));
+        assert_unless_untracked(
+          function_id,
+          and_exprt{
+            typecast_exprt{gate.initialising, bool_typet{}},
+            typecast_exprt{holds.symbol_expr(), bool_typet{}}},
+          "no data race: " + key_name(flag) +
+            " is written only by the thread that initialises it (that read "
+            "it as " +
+            from_expr(ns, function_id, gate.initial) + " holding " +
+            key_name(gate.lock) + "), as threads read it without the lock",
+          location,
+          before);
+        before.add(goto_programt::make_dead(holds.symbol_expr(), location));
+      }
+      // (the gate's condition, if its writes are not of constants)
+      if(gate.runtime_value)
+      {
+        assert_unless_untracked(
+          function_id,
+          notequal_exprt{variable, initial},
+          "no data race: " + key_name(flag) +
+            " does not get its initial value " +
+            from_expr(ns, function_id, gate.initial) +
+            " again while threads run (the condition of the gate that it "
+            "is)",
+          location,
+          after);
+      }
       after.add(goto_programt::make_assignment(
         gate.initialising, from_integer(0, c_bool_type()), location));
       after.add(goto_programt::make_assignment(
@@ -4813,13 +4950,152 @@ void thread_modulart::gate_code(
   }
 }
 
+void thread_modulart::assert_unless_untracked(
+  const irep_idt &function_id,
+  const exprt &condition,
+  const std::string &comment,
+  const source_locationt &location,
+  goto_programt &dest)
+{
+  const symbolt &untracked = get_fresh_aux_symbol(
+    c_bool_type(),
+    id2string(function_id),
+    "untracked",
+    location,
+    ID_C,
+    goto_model.symbol_table);
+  dest.add(goto_programt::make_decl(untracked.symbol_expr(), location));
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      untracked.symbol_expr(),
+      runtime_function("thread_modular_untracked", c_bool_type(), {}, location),
+      {}},
+    location));
+  source_locationt property = location;
+  property.set_property_class("data-race");
+  property.set_comment(comment);
+  dest.add(goto_programt::make_assertion(
+    or_exprt{typecast_exprt{untracked.symbol_expr(), bool_typet{}}, condition},
+    property));
+  dest.add(goto_programt::make_dead(untracked.symbol_expr(), location));
+}
+
+bool thread_modulart::find_write_once(
+  const gatet &gate,
+  const std::map<irep_idt, std::set<irep_idt>> &locksets)
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  const irep_idt &flag = gate.flag;
+  const auto l = locksets.find(flag);
+  if(l == locksets.end())
+    return false;
+  auto holds = [this](const goto_programt::instructiont &i, const irep_idt &m)
+  {
+    const auto h = held_at.find(i.location_number);
+    return h != held_at.end() && h->second.count(m) != 0;
+  };
+  // (only with a read in the threads that holds none of the writes' locks,
+  // which fails otherwise)
+  bool unprotected = false;
+  for(const auto &id : thread_functions)
+  {
+    const auto f = functions.find(id);
+    if(f == functions.end() || !f->second.body_available())
+      continue;
+    for(const auto &instruction : f->second.body.instructions)
+    {
+      bool through_pointer = false;
+      for(const auto &access : accesses(instruction, through_pointer))
+      {
+        if(access.variable != flag || access.write)
+          continue;
+        bool held = false;
+        for(const auto &m : l->second)
+          held = held || holds(instruction, m);
+        unprotected = unprotected || !held;
+      }
+    }
+  }
+  if(!unprotected)
+    return false;
+  // each write while threads may run: in a thread, after a read of the
+  // flag under the lock in the same critical section, on all paths (a
+  // must-analysis; the ghost code checks it at run time)
+  for(const auto &f : functions)
+  {
+    if(
+      !is_program_function(f.first) || !is_live(f.first) ||
+      !f.second.body_available())
+    {
+      continue;
+    }
+    const bool thread = thread_functions.count(f.first) != 0;
+    const goto_programt &body = f.second.body;
+    std::map<unsigned, bool> in;
+    std::vector<goto_programt::const_targett> work{body.instructions.begin()};
+    in[body.instructions.begin()->location_number] = false;
+    while(!work.empty())
+    {
+      const auto it = work.back();
+      work.pop_back();
+      const bool locked = thread && holds(*it, gate.lock);
+      bool state = in.at(it->location_number) && locked;
+      bool reads = false, writes = false;
+      bool through_pointer = false;
+      for(const auto &access : accesses(*it, through_pointer))
+      {
+        if(access.variable == flag)
+          (access.write ? writes : reads) = true;
+      }
+      if(writes)
+      {
+        const bool before =
+          !thread && before_threads.count(it->location_number) != 0;
+        if(!before && !state && !(reads && locked))
+          return false;
+        state = false;
+      }
+      else if(reads && locked)
+        state = true;
+      for(const auto &next : body.get_successors(it))
+      {
+        const auto e = in.emplace(next->location_number, state);
+        if(e.second)
+          work.push_back(next);
+        else if(e.first->second && !state)
+        {
+          e.first->second = false;
+          work.push_back(next);
+        }
+      }
+    }
+  }
+  return true;
+}
+
 std::string thread_modulart::gate_allows(
   const irep_idt &function_id,
   const irep_idt &id,
+  bool write,
   const symbol_exprt &allowed,
   const source_locationt &program_location,
   goto_programt &dest)
 {
+  // (P5: a thread that passed the gate reads a write-once flag without the
+  // lock, as only the initialising critical section writes it)
+  const auto own = gates.find(id);
+  if(!write && own != gates.end() && own->second.write_once)
+  {
+    const exprt is_allowed{typecast_exprt{allowed, bool_typet{}}};
+    dest.add(goto_programt::make_assignment(
+      allowed,
+      typecast_exprt{
+        or_exprt{is_allowed, typecast_exprt{own->second.passed, bool_typet{}}},
+        c_bool_type()},
+      ghost(program_location)));
+    return "it passed " + key_name(id) +
+           ", which is written once (behind itself), or ";
+  }
   const auto g = gate_of.find(id);
   if(g == gate_of.end())
     return {};

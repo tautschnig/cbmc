@@ -1,0 +1,15 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+11_fmaxsymopt-zero: as thread-modular-race-write-once1, but each thread
+computes its maximum in a loop first. The loop's contract gives mine an
+arbitrary value (its candidates do not keep "mine >= 0" after the
+loop), so a thread may read -1 holding m and not write best, which the
+gate's release assertion reports. No data race (the bounded check finds
+none).

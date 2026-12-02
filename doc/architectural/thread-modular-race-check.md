@@ -4,8 +4,9 @@ Status: decided (2026-12-01, section 9). Implemented: race mode
 (`9eedd8a1c0`), P3 (`2d3e214205`), P2 and P4 (`c6c67a3cd8`): 62 of the 76
 local race-free tasks proved, none of the 61 racy ones (`~/bench/e36-race`);
 P1 (the gates of section 7, `28b561a993`, with `669a50b4f4`): 73 of the
-76, none of the 61 racy ones (`~/bench/e38-race`). Option B's static
-analysis: a spike (section 12), not merged.
+76, none of the 61 racy ones (`~/bench/e38-race`); P5 (write-once flags,
+section 13): 74 (`~/bench/e42-p5`). Option B's static analysis: a spike
+(section 12), being made a pre-pass.
 Related: `go-data-races.md` (section 16, the bounded check
 `--data-race-check`), `thread-modular-ticket-locks.md`,
 `go-verification-roadmap.md` (item 6).
@@ -417,8 +418,26 @@ section, so after that write. P1's gate does not apply: the flag is
   runtime decides whether it reads c0), not only at a branch on F == c0.
 The soundness argument is P1's, with one more step: all writes of X while
 threads run happen in the single initialising critical section, which
-happens before every access by a thread that passed. Not yet measured;
-about 2 tasks.
+happens before every access by a thread that passed.
+
+Implemented (2026-12-02) for the flag itself (write-once locations other
+than the flag: not yet): the runtime gate condition, the write-once flag
+(find_write_once: its writes come right after a read of it under its lock
+in the same critical section, on all paths, and the threads read it
+without the locks of its writes), and, for the lock invariants, each
+candidate C over a gate's flag F also as "F == c0 || C" (09 needs "max ==
+INT_MIN || max >= 0": without it, a thread's view of max after acquiring
+`m` may make it write without initialising). Gate variables whose checks
+hold without the gate (the writes share locks, and every read holds one)
+are no longer made gate variables, so that the generalised flags add no
+gate where none is needed. Measured (`e42-p5`): 74 proofs, +1
+(`09_fmaxsym-zero`), none of the racy tasks. `11_fmaxsymopt-zero` stays
+unproved: each thread first computes its own maximum in a loop, whose
+contract keeps no lower bound of it (`my_max` may be `INT_MIN` after the
+loop, so a thread may read `max == INT_MIN` and not write it, which the
+release assertion reports); it needs a loop invariant such as "my_max >= 0
+after the first iteration", or the loop's two iterations unwound instead
+of a contract (KNOWNBUG `thread-modular-race-write-once5`).
 
 `queue_ok_longer` (SIZE 400; `queue_ok_longest`, SIZE 800, takes 11 s).
 Race mode proves it in 241 s, beyond the harness's 120 s: Houdini's final
