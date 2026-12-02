@@ -237,7 +237,7 @@ void variable_sensitivity_dependence_domaint::control_dependencies(
   const goto_functionst &goto_functions = dep_graph.goto_functions;
 
   const irep_idt id = from_function;
-  cfg_post_dominatorst &pd_tmp = dep_graph.cfg_post_dominators()[id];
+  cfg_post_dominator_treet &pd_tmp = dep_graph.cfg_post_dominators()[id];
 
   goto_functionst::function_mapt::const_iterator f_it =
     goto_functions.function_map.find(id);
@@ -252,7 +252,7 @@ void variable_sensitivity_dependence_domaint::control_dependencies(
     pd_tmp(goto_program);
   }
 
-  const cfg_post_dominatorst &pd = pd_tmp;
+  const cfg_post_dominator_treet &pd = pd_tmp;
 
   // Check all candidates
 
@@ -265,14 +265,12 @@ void variable_sensitivity_dependence_domaint::control_dependencies(
 
     // we could hard-code assume and goto handling here to improve
     // performance
-    const cfg_post_dominatorst::cfgt::nodet &m = pd.get_node(cd);
+    const cfg_post_dominator_treet::cfgt::nodet &m = pd.get_node(cd);
 
     // successors of M
     for(const auto &edge : m.out)
     {
-      const cfg_post_dominatorst::cfgt::nodet &m_s = pd.cfg[edge.first];
-
-      if(m_s.dominators.find(to) != m_s.dominators.end())
+      if(pd.dominates(to, edge.first))
         post_dom_one = true;
       else
         post_dom_all = false;

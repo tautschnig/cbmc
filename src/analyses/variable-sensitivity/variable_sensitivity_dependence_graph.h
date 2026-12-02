@@ -238,7 +238,7 @@ public:
 
   friend class variable_sensitivity_dependence_domaint;
 
-  typedef std::map<irep_idt, cfg_post_dominatorst> post_dominators_mapt;
+  typedef std::map<irep_idt, cfg_post_dominator_treet> post_dominators_mapt;
 
   explicit variable_sensitivity_dependence_grapht(
     const goto_functionst &goto_functions,
