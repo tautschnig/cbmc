@@ -1,0 +1,11 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+Accesses through a pointer to an atomic type are atomic.

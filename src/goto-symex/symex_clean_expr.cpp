@@ -131,7 +131,13 @@ void goto_symext::process_array_expr(statet &state, exprt &expr)
     false,
     log.get_message_handler());
 
+  // (the program accesses the objects through a pointer of this type)
+  std::optional<typet> type;
+  if(state.race_atomics && expr.type().id() == ID_pointer)
+    type = to_pointer_type(expr.type()).base_type();
   expr = dereference.dereference(expr, symex_config.show_points_to_sets);
+  if(type.has_value())
+    note_race_dereference(*type, get_nil_irep(), expr, state);
   lift_lets(state, expr);
 
   ::process_array_expr(expr, ns);

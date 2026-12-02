@@ -22,6 +22,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "call_stack.h"
 #include "field_sensitivity.h"
 #include "goto_state.h"
+#include "race_access.h"
 #include "renaming_level.h"
 #include "shadow_memory_state.h"
 
@@ -312,6 +313,25 @@ public:
   }
   /// The objects accessed with plain_access in the atomic section.
   std::unordered_set<ssa_exprt, irep_hash> plain_in_atomic_section;
+
+  /// Whether the data-race check decides how the program accesses objects
+  /// (it has the check, and declares atomic types).
+  bool race_atomics = false;
+  /// The accesses of the current instruction (see
+  /// goto_symext::note_race_accesses) whose lvalue as the program writes it
+  /// is not atomic, but that the types of their objects would take for
+  /// atomic ones: `*(int *)&flag` of `_Atomic int flag`, a struct with an
+  /// atomic member as a whole. C11 (5.1.2.4) decides per access.
+  std::vector<race_viewt> race_views;
+  /// Whether the read (\p write: write) of \p l1 in the current instruction
+  /// is through an lvalue that is not atomic (see race_views), although
+  /// the object may be atomic.
+  bool race_plain_lvalue(const ssa_exprt &l1, bool write, const namespacet &ns)
+    const;
+  /// The objects that the atomic section reads (writes) through such an
+  /// lvalue (see race_plain_lvalue).
+  std::unordered_set<ssa_exprt, irep_hash> plain_lvalue_read_in_atomic_section;
+  std::unordered_set<ssa_exprt, irep_hash> plain_lvalue_write_in_atomic_section;
 
   /// The conjunction of access_context.
   exprt access_condition() const

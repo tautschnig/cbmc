@@ -337,6 +337,9 @@ void goto_symext::dereference_rec(
       dereference.dereference(tmp1, symex_config.show_points_to_sets);
     // std::cout << "**** " << format(tmp2) << '\n';
 
+    if(state.race_atomics)
+      note_race_dereference(
+        expr.type(), expr.find(race_access_comment()), tmp2, state);
 
     // this may yield a new auto-object
     trigger_auto_object(tmp2, state);
@@ -493,6 +496,9 @@ void goto_symext::dereference(exprt &expr, statet &state, bool write)
     return state.field_sensitivity.apply(
       ns, state, state.rename<L1>(std::move(e), ns).get(), false);
   });
+
+  if(state.race_atomics)
+    note_race_accesses(expr, state, write);
 
   // start the recursion!
   dereference_rec(expr, state, write, false);

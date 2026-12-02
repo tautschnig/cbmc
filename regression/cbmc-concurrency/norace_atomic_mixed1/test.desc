@@ -1,0 +1,17 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The plain read through int * never happens, the atomic read of flag does:
+no race. Symex decides per instruction how the program accesses each
+object (goto_symex_statet::race_views): an instruction that accesses an
+object both through an atomic lvalue and through one that is not makes all
+its accesses of the object (of that kind, read or write) plain, which
+over-approximates (here a false race of the atomic read with the other
+thread's write).

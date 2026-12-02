@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[memcpy\.data-race\.\d+\] line \d+ data race on flag with the write in setter line 9: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[setter\.data-race\.\d+\] line 9 data race on flag with the write in setter line 9: FAILURE$
+--
+As data_race23, for a read: memcpy (CPROVER's __CPROVER_array_copy and
+__CPROVER_array_replace) reads the bytes of flag as those of a char array,
+a plain access of the atomic object; the atomic writes do not race with
+each other.

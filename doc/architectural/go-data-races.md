@@ -754,8 +754,8 @@ clocks. For each event, a fresh symbol holds the clock of the last
 synchronising event of its thread before it (the thread's spawn for its
 first events) and of the first one after it; synchronising events are the
 accesses in atomic sections (not the ones symex adds around assignments
-of several fields), accesses of objects of atomic type (`_Atomic`, Go's
-channel headers) and spawns. Two conflicting accesses of distinct threads,
+of several fields), atomic accesses (below; `_Atomic`, Go's channel
+headers) and spawns. Two conflicting accesses of distinct threads,
 at least one plain, race if each one's interval begins before the other's
 ends: then no chain of program order and synchronising events orders
 them, which is GoMem's (and C11's) happens-before, given that every
@@ -774,6 +774,57 @@ the value that an update keeps (`a WITH [i:=e]`, a guarded assignment,
 the fields an assignment does not change) is no access. Reads whose values
 are not used (`_ = x`) are recorded. Without these, about 60 harnesses had
 false or missed races.
+
+**Atomic accesses** (2026-12-02). C11 decides per access whether it is
+atomic (5.1.2.4: a race needs two conflicting actions, at least one not
+atomic): an access is atomic if its lvalue, as the program writes it, is
+of an atomic type (6.2.6.1p9, 6.3.2.1p2), or is a member or element of an
+atomic object (accessing a member of an atomic struct is undefined,
+6.5.2.3p5; the check takes it for atomic, as Go's channel headers need).
+The check
+took every access of an object of atomic type for an atomic one, and so
+missed the race of a plain write through a pointer that is not to an
+atomic type (`*(int *)&flag = 2` of `_Atomic int flag`;
+`regression/cbmc-concurrency/data_race19`), of a struct with an atomic
+member read or written as a whole (`data_race21`, `22`), of the bytes of
+an atomic object (`memset`, `memcpy`: `data_race23`, `25`), and of a member
+of an atomic struct through a pointer to its type without the qualifier
+(`data_race24`).
+
+Symex knows the program's lvalue of each access; the equation only has the
+objects. So symex notes, per instruction, the accesses through lvalues that
+are not atomic but whose objects' declared types would make them atomic
+(`goto_symex_statet::race_views`): for an lvalue whose root is a symbol,
+when the lvalue is an aggregate with an atomic part, or a member of a
+union with one (an access of a member accesses the whole union); through
+a pointer, when symex resolves the dereference
+(`goto_symext::note_race_dereference`, which compares the type of the
+lvalue with the declared types of each object that the pointer may point
+to; `note_race_accesses` annotates the dereference with the lvalue's path
+and type first); and for the array builtins of CPROVER's C library
+(`memset`, `memcpy`), whose pointers `process_array_expr` dereferences.
+The shared reads and writes of these objects in the instruction are then
+plain (`SSA_stept::plain_lvalue`), outside the program's atomic sections:
+their accesses synchronise whatever the types of their lvalues
+(`norace_atomic_section1`), as do CPROVER's C11 and GCC atomic builtins,
+which are such sections (`norace_atomic_builtins1`). An instruction that
+accesses an object through both kinds of lvalues makes all its accesses of
+the object (of the kind) plain, which over-approximates
+(`norace_atomic_mixed1`, KNOWNBUG). Without the race check, or without
+atomic types in the program, nothing is noted.
+
+*Why in symex, not before it.* The alternative was a pass over the GOTO
+program that adds `__CPROVER_race_read/_write(&lvalue)` before each access
+through a pointer to a type that is not atomic. That adds an access beside
+the real one, which stays an atomic event: it bounds the intervals of the
+thread's other events, and a race with an access that must read the value
+it writes (the other thread's read follows it) falls outside the added
+access's interval (the interval ends at the real access). Adding accesses
+before and after the real one would cover its interval but double the
+events (and constraints) of such accesses, and the pass would need to know
+statically which instructions are in atomic sections (also in functions
+that atomic sections call). In symex, the events of the accesses are
+marked themselves, at no cost for accesses whose objects' types tell.
 
 **Go.** Channel headers are atomic; the instructions of the models of
 `sync` and `sync/atomic` are no accesses outside their atomic sections

@@ -178,6 +178,9 @@ public:
   /// sensitivity does not divide: the element's index (L2), else nil (the
   /// access is of the whole object; see symex_targett::shared_read).
   exprt access_index = nil_exprt{};
+  /// For a shared read or write: whether the program accesses ssa_lhs
+  /// through an lvalue that is not atomic (see symex_targett::shared_read).
+  bool plain_lvalue = false;
 
   // for slicing
   bool ignore = false;

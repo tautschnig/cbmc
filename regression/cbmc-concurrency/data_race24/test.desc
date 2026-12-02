@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[plain_writer\.data-race\.\d+\] line 21 data race on shared\.\.x with the write in atomic_writer line 13: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[atomic_writer\.data-race\.\d+\] line 13 data race on shared\.\.[xy] with the write in atomic_writer line 13: FAILURE$
+--
+The assignments of the atomic struct are atomic accesses of all its
+members; the write of a member through struct pair *, which is not atomic,
+is a plain one.

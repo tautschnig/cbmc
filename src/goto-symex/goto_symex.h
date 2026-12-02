@@ -362,6 +362,22 @@ protected:
   /// state it reads, and does not synchronise (for the data-race check;
   /// e.g., a failing try-lock, or the default case of a Go select).
   void symex_atomic_observe(statet &state, const exprt::operandst &arguments);
+  /// With the data-race check: note how \p expr (\p write: the lvalue that
+  /// an assignment writes; else an expression that is evaluated) accesses
+  /// objects, where the types that the program declares for these objects
+  /// do not tell (see goto_symex_statet::race_views). The lvalues through
+  /// a pointer are noted when the dereference is resolved (see
+  /// note_race_dereference), for which this annotates the dereference.
+  void note_race_accesses(exprt &expr, statet &state, bool write);
+  /// With the data-race check: note how a dereference of type \p type, with
+  /// the annotation \p access of note_race_accesses (nil if none), accesses
+  /// the objects that \p value (its resolution) has (see
+  /// goto_symex_statet::race_views).
+  void note_race_dereference(
+    const typet &type,
+    const irept &access,
+    const exprt &value,
+    statet &state);
   /// Symbolically execute a DECL instruction
   /// \param state: Symbolic execution state for current instruction
   virtual void symex_decl(statet &state);

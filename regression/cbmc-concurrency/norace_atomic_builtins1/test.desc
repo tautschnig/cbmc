@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The C11 and GCC atomic builtins are atomic sections of CPROVER's C library
+(also on objects that are not atomic, through pointers of any type): their
+accesses synchronise and do not race.

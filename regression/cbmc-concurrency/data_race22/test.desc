@@ -1,0 +1,11 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[resetter\.data-race\.\d+\] line 20 data race on stats\.\.hits with the read in reader line 12: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+As data_race21, for a write of the struct as a whole.

@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[thread\.data-race\.\d+\] line 15 data race on stats\.\.hits with the (read|write) in thread line (12|15): FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[thread\.data-race\.\d+\] line 12 data race on stats\.\.hits with the (read|write) in thread line 12: FAILURE$
+--
+As data_race19, for an atomic member of a struct: the write through
+unsigned * is a plain access, the accesses of stats.hits are atomic.

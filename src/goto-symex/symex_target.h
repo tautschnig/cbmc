@@ -94,6 +94,10 @@ public:
   /// does not divide and the step accesses one of its elements, that
   /// element's index (else nil: the whole object); the data-race check of the
   /// memory model uses it, as accesses of distinct elements do not race.
+  /// \p plain_lvalue: the program accesses \p ssa_object through an lvalue
+  /// that is not atomic (outside the program's atomic sections, the access
+  /// is plain even if the object is atomic; see
+  /// goto_symex_statet::race_views).
   virtual void shared_read(
     const exprt &guard,
     const ssa_exprt &ssa_object,
@@ -101,7 +105,8 @@ public:
     const sourcet &source,
     const exprt &access_condition = true_exprt{},
     bool plain_access = false,
-    const exprt &access_index = nil_exprt{}) = 0;
+    const exprt &access_index = nil_exprt{},
+    bool plain_lvalue = false) = 0;
 
   /// Write to a shared variable \p ssa_object: we effectively assign a value
   /// from this thread to be visible by other threads.
@@ -110,8 +115,8 @@ public:
   /// \param atomic_section_id: ID of the atomic section in which this write
   ///  takes place (if any)
   /// \param source: Pointer to location in the input GOTO program of this write
-  /// \p access_condition, \p plain_access, \p access_index: as for
-  /// shared_read.
+  /// \p access_condition, \p plain_access, \p access_index,
+  /// \p plain_lvalue: as for shared_read.
   virtual void shared_write(
     const exprt &guard,
     const ssa_exprt &ssa_object,
@@ -119,7 +124,8 @@ public:
     const sourcet &source,
     const exprt &access_condition = true_exprt{},
     bool plain_access = false,
-    const exprt &access_index = nil_exprt{}) = 0;
+    const exprt &access_index = nil_exprt{},
+    bool plain_lvalue = false) = 0;
 
   /// Write to a local variable. The `cond_expr` is _lhs==rhs_.
   /// \param guard: Precondition for this read event

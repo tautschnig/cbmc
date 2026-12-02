@@ -50,7 +50,8 @@ public:
     const sourcet &source,
     const exprt &access_condition = true_exprt{},
     bool plain_access = false,
-    const exprt &access_index = nil_exprt{});
+    const exprt &access_index = nil_exprt{},
+    bool plain_lvalue = false);
 
   /// \copydoc symex_targett::shared_write()
   virtual void shared_write(
@@ -60,7 +61,8 @@ public:
     const sourcet &source,
     const exprt &access_condition = true_exprt{},
     bool plain_access = false,
-    const exprt &access_index = nil_exprt{});
+    const exprt &access_index = nil_exprt{},
+    bool plain_lvalue = false);
 
   /// \copydoc symex_targett::assignment()
   virtual void assignment(

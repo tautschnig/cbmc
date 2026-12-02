@@ -448,6 +448,8 @@ std::unique_ptr<goto_symext::statet> goto_symext::initialize_entry_point_state(
 
   state->run_validation_checks = symex_config.run_validation_checks;
   state->record_access_indices = symex_config.data_race_check;
+  state->race_atomics =
+    symex_config.data_race_check && has_atomic_types(outer_symbol_table);
 
   // initialize support analyses
   auto emplace_safe_pointers_result =
@@ -668,6 +670,8 @@ void goto_symext::symex_step(
 
   // Print debug statements if they've been enabled.
   print_symex_step(state);
+  // (the accesses that race_views notes are those of one instruction)
+  state.race_views.clear();
   execute_next_instruction(get_goto_function, state);
   kill_instruction_local_symbols(state);
 }

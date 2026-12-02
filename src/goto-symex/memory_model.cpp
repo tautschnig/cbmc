@@ -187,7 +187,7 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
       return exprt{true_exprt{}};
     if(e->plain_access)
       return exprt{false_exprt{}};
-    if(!in_section(e) && !is_atomic_object(e))
+    if(!in_section(e) && (e->plain_lvalue || !is_atomic_object(e)))
       return exprt{false_exprt{}};
     const auto observes =
       equation.observing_atomic_sections.find(e->atomic_section_id);
@@ -249,10 +249,12 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
     {
       sync[e] = sync_condition(e);
       // a plain access (not one in an atomic section, also not one that
-      // only observes)
+      // only observes); an access through an lvalue that is not atomic is
+      // plain even if the object is atomic (C11 5.1.2.4 decides per access)
       if(
         !e->is_spawn() &&
-        (e->plain_access || (!in_section(e) && !is_atomic_object(e))))
+        (e->plain_access ||
+         (!in_section(e) && (e->plain_lvalue || !is_atomic_object(e)))))
       {
         plain.insert(e);
       }

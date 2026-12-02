@@ -1,0 +1,16 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[copier\.data-race\.\d+\] line 20 data race on stats\.\.hits with the write in counter line 13: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[counter\.data-race\.\d+\] line 13 data race on stats\.\.hits with the (read|write) in counter line 13: FAILURE$
+--
+The copy reads stats through an lvalue of type struct counters, which is
+not atomic: an access of its atomic member hits that is not atomic, which
+races with the counters' atomic writes (C11 5.1.2.4 decides per access; an
+atomic access is through an lvalue of atomic type, 6.2.6.1). The check took
+every access of the field for an atomic one, as its type is atomic.

@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[memset\.data-race\.\d+\] line \d+ data race on flag with the write in setter line 8: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[setter\.data-race\.\d+\] line 8 data race on flag with the write in setter line 8: FAILURE$
+--
+memset (CPROVER's __CPROVER_array_set) writes the bytes of flag as those of
+a char array, a plain access of the atomic object, which races with the
+atomic writes.

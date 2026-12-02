@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The accesses in the program's atomic sections synchronise, whatever the
+types of their lvalues (as for CPROVER's atomic builtins, see
+norace_atomic_builtins1); this checks that the type of the lvalue does not
+change this.
