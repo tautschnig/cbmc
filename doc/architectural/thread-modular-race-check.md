@@ -382,3 +382,60 @@ of summaries (failing closed otherwise), points-to with offsets, and
 another review round. Open (the user's decision): whether to make it a
 pre-pass now, or keep the spike until a wider set of tasks (SV-COMP's
 other ConcurrencySafety directories) shows what it adds there.
+
+## 13. The race-free tasks left (analysis, 2026-12-02)
+
+After P1 (`e38-race`), three of the 76 race-free tasks are unproved.
+
+`09_fmaxsym-zero` and `11_fmaxsymopt-zero`. The threads compute the
+maximum of `storage`, which is zero-initialised and never written, and
+store it into `max` (initially `0x80000000`) under `m`: `if(e > max) max
+= e;` (09 per element, 11 once from a local maximum). After `m`'s
+release, each thread reads `max` without the lock (`assert(e <= max)`).
+Race mode fails exactly these two (09) and one (11) unprotected reads.
+No race: `e` is always 0, so the only write of `max` happens in the
+first critical section of `m` (`max` is `INT_MIN` there and 0 after),
+and every unprotected read comes after the reading thread's own critical
+section, so after that write. P1's gate does not apply: the flag is
+`max` itself, its write is not of a constant (`e`), and no branch tests
+`max == c0`. Capability (P5, write-once locations behind a gate):
+
+- the gate's condition that writes of F once threads run are constants
+  other than c0 becomes a runtime assertion at each such write
+  (`untracked() || F' != c0`), as P1's other conditions already are; the
+  static rule remains only as the choice of candidates;
+- a location X (a gate variable, or F itself) whose writes the static
+  analysis finds only in initialising code (after a read of F under L,
+  in the same critical section) is write-once: each write of X while
+  threads may run asserts `untracked() || (initialising && holds(L))`,
+  and then a thread that passed the gate may read X without any lock
+  (no write after the single initialising critical section). Its view
+  of X must be fresh: the write-once locations get arbitrary values when
+  a thread that is not initialising passes the gate (its passed flag goes
+  from 0 to 1), and keep them, as X no longer changes;
+- the initialising section may begin at any read of F under L (the
+  runtime decides whether it reads c0), not only at a branch on F == c0.
+The soundness argument is P1's, with one more step: all writes of X while
+threads run happen in the single initialising critical section, which
+happens before every access by a thread that passed. Not yet measured;
+about 2 tasks.
+
+`queue_ok_longer` (SIZE 400; `queue_ok_longest`, SIZE 800, takes 11 s).
+Race mode proves it in 241 s, beyond the harness's 120 s: Houdini's final
+check (UNSAT, all kept candidates and properties) takes 227 s, its other
+35 solves 10 s; the formulas of SIZE 400 and 800 have about the same
+size (597,000 and 490,000 variables). A sweep of SIZE (`~/bench/
+analysis3/sweep`): the final check takes 9 s (100), 44 s (200), 51 s
+(300), 123 s (350), 260 s (400), 233 s (450), 499 s (500), and at most
+3 s from 600 on (its largest solve is then a satisfiable one).
+The jump is MAX_FLATTENED_ARRAY_WIDTH (16,384 bits, `5182a8a177`): the
+queue's `int element[SIZE]` and `stored_elements[SIZE]` are bit vectors up
+to 512 elements and in the array theory beyond. They take part in
+equalities between whole versions (the havocs of loop contracts and of
+lock acquisitions), which cost all bits. With `--arrays-uf-always` the task
+takes 16 s. Capability: the SAT back end's choice between bits and the
+theory per array by its use in the equation (whole-version equalities
+favour the theory; many element reads through pointers favour bits, as in
+`address_space_size_limit3`, the reason for the threshold), rather than by
+width alone; to be measured on the regression suites, the Go race
+oracle, SV-COMP's thread tasks and the pools before choosing.
