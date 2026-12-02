@@ -1,0 +1,18 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: an argument is the object itself. The lists later's and m's
+parameters refer to hold ints and a str or float; the parameters had no
+type (python_value), so the list reached through a's pointer was boxed as a
+copy, and the store was lost (a false proof). When the element inference
+follows every use of such a parameter, it now gets the list type of its
+class (list[python_value]) and the object is passed itself. The parameter k
+of f was counted as a use of the function k as a value, which made k's
+parameters unknown to the inference: names are now resolved by scope
+(PLR 4.2.2) when the uses are counted.

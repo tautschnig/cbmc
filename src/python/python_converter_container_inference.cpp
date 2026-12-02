@@ -752,6 +752,9 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   // of each the walk below binds: a function whose name is loaded other
   // than as the callee of a call the walk sees (passed as a value,
   // decorated, called from a class body) may be called with any argument.
+  // Loads of names that refer to a module-level definition (PLR 4.2.2:
+  // a local or parameter of the same name does not) are counted by the
+  // scope walk below (module_loads); attribute loads by name.
   std::map<std::string, std::size_t> name_loads, attr_loads;
   std::map<std::string, std::size_t> seen_name_calls, seen_attr_calls;
   {
@@ -765,9 +768,7 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       if(!n.is_object())
         return;
-      if(is_node_type(n, "Name"))
-        name_loads[json_string(json_member(n, "id"))]++;
-      else if(is_node_type(n, "Attribute"))
+      if(is_node_type(n, "Attribute"))
         attr_loads[json_string(json_member(n, "attr"))]++;
       for(const auto &kv : to_json_object(n))
         if(
@@ -777,6 +778,16 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     };
     count(body);
   }
+  // A Name node in scope si (not shadowed) that refers to a module name.
+  auto count_module_load = [&](
+                             const jsont &n,
+                             const inference_scopet &si,
+                             const std::set<std::string> &shadow)
+  {
+    const std::string id = json_string(json_member(n, "id"));
+    if(shadow.count(id) == 0 && resolve(id, si) == "python::" + id)
+      name_loads[id]++;
+  };
 
   // One scope's statements.
   auto walk_scope = [&](const inference_scopet &si)
@@ -1369,6 +1380,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       if(!n.is_object())
         return;
+      if(is_node_type(n, "Name"))
+        count_module_load(n, si, shadow);
       if(is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef"))
       {
         // Evaluated here: decorators and defaults (a default object is
@@ -1389,6 +1402,43 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       if(is_node_type(n, "ClassDef"))
       {
+        // Evaluated in this scope: the bases, keywords and decorators, and
+        // the class body's statements (the methods' bodies are scopes of
+        // their own, but their decorators and defaults are evaluated
+        // here). Counted as loads of module names (more loads only make a
+        // function's parameters unknown).
+        std::function<void(const jsont &)> class_loads = [&](const jsont &x)
+        {
+          if(x.is_array())
+          {
+            for(const auto &c : as_array(x))
+              class_loads(c);
+            return;
+          }
+          if(!x.is_object())
+            return;
+          if(
+            is_node_type(x, "FunctionDef") ||
+            is_node_type(x, "AsyncFunctionDef"))
+          {
+            class_loads(json_member(x, "decorator_list"));
+            const jsont &a = json_member(x, "args");
+            class_loads(json_member(a, "defaults"));
+            class_loads(json_member(a, "kw_defaults"));
+            return;
+          }
+          if(is_node_type(x, "Name"))
+            count_module_load(x, si, shadow);
+          for(const auto &kv : to_json_object(x))
+            if(
+              kv.first != "_type" && kv.first != "annotation" &&
+              kv.first != "returns")
+              class_loads(kv.second);
+        };
+        class_loads(json_member(n, "bases"));
+        class_loads(json_member(n, "keywords"));
+        class_loads(json_member(n, "decorator_list"));
+        class_loads(json_member(n, "body"));
         if(!si.scope.empty())
         {
           // A class defined in a function: its body is not followed; the
@@ -1544,8 +1594,11 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       else if(is_node_type(n, "Call"))
         visit_call(n);
+      // Annotations are not values the program works with.
       for(const auto &kv : to_json_object(n))
-        if(kv.first != "_type")
+        if(
+          kv.first != "_type" && kv.first != "annotation" &&
+          kv.first != "returns")
           visit(kv.second);
     };
     visit(*si.stmts);
@@ -1764,12 +1817,16 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     {
       const std::string ps = "python::" + q + "::" + p;
       const std::string r = uf.find(ps);
-      if(
-        unknown_roots.count(r) != 0 || widened_roots.count(r) != 0 ||
-        joined[r].size() != 1)
+      if(unknown_roots.count(r) != 0)
         continue;
-      const typet ve = scalar_type_of(*joined[r].begin());
-      if(ve.is_nil())
+      // Elements of one category, or of several (the class's lists hold
+      // tagged values, container_pv_slots).
+      typet ve;
+      if(widened_roots.count(r) != 0)
+        ve = python_value_type();
+      else if(joined[r].size() == 1)
+        ve = scalar_type_of(*joined[r].begin());
+      if(ve.is_nil() || ve.id().empty())
         continue;
       if(joined_kinds[r] == std::set<std::string>{"list"})
         container_narrowed_params[irep_idt{ps}] = python_list_type(ve);
