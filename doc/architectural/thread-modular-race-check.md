@@ -458,3 +458,19 @@ favour the theory; many element reads through pointers favour bits, as in
 `address_space_size_limit3`, the reason for the threshold), rather than by
 width alone; to be measured on the regression suites, the Go race
 oracle, SV-COMP's thread tasks and the pools before choosing.
+
+Measured (`~/bench/e43-ufalways`, 2026-12-02), the extreme point, the
+array theory for every array (`--arrays-uf-always`), on the 137 tasks of
+no-data-race in race mode and the 176 of the normal mode:
+`queue_ok_longer` is proved in all four properties (it timed out), and
+every other verdict is the same, except that three tasks abort in the
+array theory (`arrays.cpp`, add_array_constraints: "unexpected array
+expression: member", for the array member of `pthread_mutex_t`'s union in
+`sync01`, `40_barrier_vf`, `43_NetBSD_sysmon_power_sliced-pthread`). The
+normal mode took 2,219 s instead of 2,739 s. So the theory must first
+handle array-typed members (and whatever else the bit level handles
+alone) before any choice moves more arrays to it. On the way, a wrong
+proof of field sensitivity for unions (also on upstream develop): a
+global union's whole copy after a write at a symbolic index of its array
+member takes a stale value (`~/bench/defects/union-copy-stale`, a draft
+report).
