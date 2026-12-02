@@ -401,6 +401,7 @@ void add_stdlib(tablet &t)
   summaryt assert_fail = control(st::NORETURN);
   assert_fail.arguments = {
     reads(0, et::OBJECT), reads(1, et::OBJECT), reads(3, et::OBJECT)};
+  assert_fail.reads_globals.push_back("stderr");
   t["__assert_fail"] = assert_fail;
   for(const char *f : {"abs", "labs", "llabs"})
     t[f] = pure();

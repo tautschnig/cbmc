@@ -1,0 +1,16 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --round-to-zero --unwind 2
+^static race analysis: not run with a rounding mode other than to nearest$
+^\[.*\] .* data race on x with .*: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+static-race\.1
+race freedom
+--
+The analysis folds constants as rounded to nearest: with --round-to-zero,
+main's __CPROVER_assume(0.1 + 0.2 == 0.3) holds, and main goes on to race
+with the thread. The analysis does not run with another rounding mode,
+and the bounded check finds the race (review round 3 of the pre-pass).

@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*the C front end does not translate the attribute may_alias
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+A pointer rebuilt from its bits through a may_alias type, which makes the
+aliasing defined: the analysis assumes strict aliasing, so the program's
+may_alias attribute is recorded and the answer is unknown (review round
+3).

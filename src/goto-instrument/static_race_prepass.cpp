@@ -15,6 +15,7 @@ Author: Kiro
 
 #include <util/config.h>
 #include <util/cprover_prefix.h>
+#include <util/ieee_float.h>
 #include <util/json.h>
 #include <util/message.h>
 #include <util/options.h>
@@ -68,7 +69,8 @@ static bool check_options(const optionst &options)
     options.get_bool_option("static-race-selected-properties") ||
     !options.get_list_option("property").empty() ||
     !options.get_option("graphml-witness").empty() ||
-    !options.get_option("symex-coverage-report").empty())
+    !options.get_option("symex-coverage-report").empty() ||
+    !options.get_option("write-solver-stats-to").empty())
   {
     return true;
   }
@@ -196,6 +198,14 @@ void static_race_prepass(
                     << messaget::eom;
       return;
     }
+  }
+  // (the analysis folds constants as rounded to nearest)
+  if(config.ansi_c.rounding_mode != ieee_floatt::ROUND_TO_EVEN)
+  {
+    log.warning() << "static race analysis: not run with a rounding mode "
+                     "other than to nearest"
+                  << messaget::eom;
+    return;
   }
   log.status() << "Static data-race analysis" << messaget::eom;
   if(!static_race_analysis(goto_model, message_handler).race_free)

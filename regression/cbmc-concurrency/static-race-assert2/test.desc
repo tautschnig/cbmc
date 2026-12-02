@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of stderr$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+main calls __assert_fail through a function pointer (not an assertion),
+which writes to the stream in stderr while the thread assigns stderr: the
+library table's __assert_fail reads stderr (review round 3).

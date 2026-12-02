@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*the C front end does not translate the layout of a struct
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+GCC gives offsetof(struct p, z) as 8, CBMC as 1 (it aligns _Complex to
+1): both threads write a[8], but the folded index is 1 in CBMC's program.
+The front end records the struct's layout as one that CBMC may compute
+unlike the ABI (review round 3 of the pre-pass; the bounded check misses
+this race too).
