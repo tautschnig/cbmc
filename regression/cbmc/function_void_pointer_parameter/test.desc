@@ -1,0 +1,14 @@
+CORE
+main.c
+--function f
+^\[f\.assertion\.1\] line 7 assertion \*c != 42: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Invariant check failed
+dereference failure: dead object in \*\(\(void \*\)&tmp\)
+--
+For a void * parameter, the entry point that --function generates allocates
+an object of type char. It assigned the nondet value through a dereference of
+type void, which the SMT back ends could not convert.
