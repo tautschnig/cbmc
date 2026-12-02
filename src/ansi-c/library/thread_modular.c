@@ -776,6 +776,42 @@ __CPROVER_HIDE:;
   return held;
 }
 
+/* FUNCTION: __CPROVER_thread_modular_guard */
+
+__CPROVER_thread_local void *__CPROVER_locks_held[8];
+#ifndef __CPROVER_TM_EACH
+// (unrolled: the loops of the program are bounded by --unwind)
+#  define __CPROVER_TM_EACH(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+#endif
+
+// Race mode (--data-race-check with --thread-modular): whether the thread
+// holds guard, so that its read of the object at p races with no write:
+// guard is a mutex that every write of the object holds, and then, with
+// havoc, the size bytes at p get arbitrary values (others may have changed
+// them since the thread last saw them, under the object's own mutex); or
+// guard is an emulated lock whose own variable is at p, which only the
+// holder writes (it releases the lock), so that the thread's own view is
+// the value (no havoc).
+_Bool __CPROVER_thread_modular_guard(
+  void *p,
+  __CPROVER_size_t size,
+  void *guard,
+  _Bool havoc)
+{
+__CPROVER_HIDE:;
+  _Bool held = 0;
+#define __CPROVER_TM_HOLDS_GUARD(i)                                            \
+  held = held || __CPROVER_locks_held[i] == guard;
+  __CPROVER_TM_EACH(__CPROVER_TM_HOLDS_GUARD)
+  if(held && havoc)
+  {
+    // (a local copy of the size, see __CPROVER_lock_havoc)
+    __CPROVER_size_t object_size = size;
+    __CPROVER_havoc_slice(p, object_size);
+  }
+  return held;
+}
+
 /* FUNCTION: __CPROVER_thread_modular_kept */
 
 __CPROVER_thread_local void *__CPROVER_locks_held[8];

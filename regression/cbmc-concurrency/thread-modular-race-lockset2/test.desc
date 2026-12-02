@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.data-race\.\d+\] line 18 no data race at the read of v: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+As thread-modular-race-lockset1, but one write of v holds only m: the
+atomic sections are not a lock of all writes, so the read in an atomic
+section without m is unprotected (it races with that write).

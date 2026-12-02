@@ -1,0 +1,13 @@
+CORE
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.data-race\.\d+\] line 17 no data race at the read of v \(or holding the atomic sections\): .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Race mode: every write of v holds m and the atomic sections, so a read that
+holds the atomic sections but not m (__CPROVER_thread_modular_guard) races
+with no write.

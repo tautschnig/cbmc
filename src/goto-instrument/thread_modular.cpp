@@ -219,6 +219,16 @@ private:
   /// atomic_mutex for atomic sections) that protects each variable that
   /// threads share, and the candidate invariants of each mutex.
   std::map<irep_idt, irep_idt> protected_by;
+  /// Race mode: per key of protected_by, the other mutexes that all writes
+  /// of the location hold (the writes' must-lockset without the protecting
+  /// mutex): a read that holds one of them races with no write (each write
+  /// asserts that it holds them all).
+  std::map<irep_idt, std::set<irep_idt>> write_guards;
+  /// Race mode: per emulated lock that only its acquisitions and releases
+  /// write (see owned_locks), the lock itself: its holder's reads of the
+  /// lock's variable race with no write (acquisitions wait until it is
+  /// free, and only the holder releases it, which lock-ownership asserts).
+  std::map<irep_idt, std::set<irep_idt>> holder_guards;
   struct candidatet
   {
     std::string text;
@@ -2999,6 +3009,100 @@ void thread_modulart::check_accesses(
              entry.address.is_nil() ? exprt{address_of_exprt{variable}}
                                     : entry.address)}},
         it->source_location()));
+      // (race mode: a read that holds a guard of the location, see
+      // write_guards and holder_guards, is allowed; a write must hold the
+      // write guards)
+      std::string guarded;
+      if(race_mode)
+      {
+        const exprt address = entry.address.is_nil()
+                                ? exprt{address_of_exprt{variable}}
+                                : entry.address;
+        const irep_idt key =
+          key_of({entry.first, entry.second, false, entry.address});
+        // (with whether a guarded read sees arbitrary values: not the
+        // holder of an emulated lock reading the lock, which nobody else
+        // writes meanwhile)
+        std::map<irep_idt, bool> guards;
+        const auto w = write_guards.find(key);
+        if(w != write_guards.end())
+        {
+          for(const auto &g : w->second)
+            guards[g] = true;
+        }
+        const auto h = holder_guards.find(key);
+        if(!entry.second && h != holder_guards.end())
+        {
+          for(const auto &g : h->second)
+            guards[g] = false;
+        }
+        for(const auto &[g, havoc] : guards)
+        {
+          exprt guard_mutex = key_lvalue(g);
+          guard_mutex.add_source_location() = it->source_location();
+          const exprt guard_address =
+            typecast_exprt{address_of_exprt{guard_mutex}, void_pointer};
+          if(entry.second)
+          {
+            // allowed = allowed && holds(guard)
+            const symbolt &holds = get_fresh_aux_symbol(
+              c_bool_type(),
+              id2string(function_id),
+              "guard_held",
+              it->source_location(),
+              ID_C,
+              goto_model.symbol_table);
+            before.add(goto_programt::make_decl(
+              holds.symbol_expr(), it->source_location()));
+            before.add(goto_programt::make_function_call(
+              code_function_callt{
+                holds.symbol_expr(),
+                runtime_function(
+                  "thread_modular_holds",
+                  c_bool_type(),
+                  {code_typet::parametert{void_pointer}},
+                  it->source_location()),
+                {guard_address}},
+              it->source_location()));
+            before.add(goto_programt::make_assignment(
+              allowed.symbol_expr(),
+              typecast_exprt{
+                and_exprt{
+                  typecast_exprt{allowed.symbol_expr(), bool_typet{}},
+                  typecast_exprt{holds.symbol_expr(), bool_typet{}}},
+                c_bool_type()},
+              it->source_location()));
+            before.add(goto_programt::make_dead(
+              holds.symbol_expr(), it->source_location()));
+          }
+          else
+          {
+            // if(!allowed) allowed = guard(address, size, guard)
+            auto skip = before.add(goto_programt::make_incomplete_goto(
+              typecast_exprt{allowed.symbol_expr(), bool_typet{}},
+              it->source_location()));
+            before.add(goto_programt::make_function_call(
+              code_function_callt{
+                allowed.symbol_expr(),
+                runtime_function(
+                  "thread_modular_guard",
+                  c_bool_type(),
+                  {code_typet::parametert{void_pointer},
+                   code_typet::parametert{size_type()},
+                   code_typet::parametert{void_pointer},
+                   code_typet::parametert{c_bool_type()}},
+                  it->source_location()),
+                {typecast_exprt{address, void_pointer},
+                 access_size(address),
+                 guard_address,
+                 from_integer(havoc ? 1 : 0, c_bool_type())}},
+              it->source_location()));
+            skip->complete_goto(
+              before.add(goto_programt::make_skip(it->source_location())));
+          }
+          guarded += (guarded.empty() ? "" : ", ") + key_name(g);
+        }
+      }
       const source_locationt property = access_property(
         it->source_location(),
         std::string{entry.second ? "write" : "read"} + " of " +
@@ -3006,6 +3110,10 @@ void thread_modulart::check_accesses(
              ? id2string(symbol.base_name)
              : from_expr(
                  ns, function_id, to_address_of_expr(entry.address).object())) +
+          (guarded.empty()
+             ? std::string{}
+             : std::string{entry.second ? " (holding " : " (or holding "} +
+                 guarded + ")") +
           (race_mode ? ": a lock invariant protects it, whose mutex the "
                        "thread holds, while other threads may run"
                      : ": a lock invariant protects it, whose mutex the "
@@ -4144,6 +4252,15 @@ void thread_modulart::infer_invariants()
     }
     protected_by[key] = mutex;
     protects[mutex].push_back(key);
+    if(race_mode)
+    {
+      std::set<irep_idt> others = entry.second;
+      others.erase(mutex);
+      if(!others.empty())
+        write_guards[key] = others;
+      if(owned_locks.count(key) != 0)
+        holder_guards[key].insert(key);
+    }
     log.status() << "--thread-modular-infer: " << key_name(mutex) << " protect"
                  << (mutex == atomic_mutex ? "" : "s") << " " << key_name(key)
                  << messaget::eom;
@@ -4160,8 +4277,12 @@ void thread_modulart::infer_invariants()
   find_atomic_pointees(shared);
   if(!atomic_pointees.empty())
     candidates[atomic_mutex];
+  bool atomic_guards = false;
+  for(const auto &guards : write_guards)
+    atomic_guards = atomic_guards || guards.second.count(atomic_mutex) != 0;
   if(
-    (protects.count(atomic_mutex) != 0 || !atomic_pointees.empty()) &&
+    (protects.count(atomic_mutex) != 0 || !atomic_pointees.empty() ||
+     atomic_guards) &&
     !goto_model.symbol_table.has_symbol(atomic_mutex))
   {
     atomic_used = true;
