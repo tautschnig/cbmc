@@ -37,6 +37,7 @@ Author: Kiro
 
 #include "thread_modular_heap.h"
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
@@ -131,6 +132,66 @@ static void mark_ghost(goto_programt &block)
 static bool is_ghost(const goto_programt::instructiont &instruction)
 {
   return instruction.source_location().get_bool(ghost_flag());
+}
+
+/// The flag of the source locations of the instructions that an
+/// initialisation phase may run (race mode, see thread_modulart::gatet):
+/// the gate's flag variable.
+static const irep_idt &phase_flag()
+{
+  static const irep_idt flag{"#thread_modular_phase"};
+  return flag;
+}
+
+/// Whether \p expr mentions one of the variables \p ids.
+static bool mentions(const exprt &expr, const std::set<irep_idt> &ids)
+{
+  bool found = false;
+  expr.visit_pre(
+    [&](const exprt &e)
+    {
+      if(e.id() == ID_symbol && ids.count(to_symbol_expr(e).identifier()))
+        found = true;
+    });
+  return found;
+}
+
+/// Whether \p cond is flag == value (true) or flag != value (false), up to
+/// typecasts and negation, else nothing.
+static std::optional<bool> tests_value(
+  const exprt &cond,
+  const irep_idt &flag,
+  const exprt &value,
+  const namespacet &ns)
+{
+  const exprt *e = &cond;
+  bool negated = false;
+  while(e->id() == ID_not || e->id() == ID_typecast)
+  {
+    if(e->id() == ID_not)
+      negated = !negated;
+    e = &e->operands().front();
+  }
+  if(e->id() != ID_equal && e->id() != ID_notequal)
+    return {};
+  const exprt *lhs = &to_binary_expr(*e).lhs();
+  const exprt *rhs = &to_binary_expr(*e).rhs();
+  auto strip = [](const exprt *x)
+  {
+    while(x->id() == ID_typecast)
+      x = &to_typecast_expr(*x).op();
+    return x;
+  };
+  if(strip(rhs)->id() == ID_symbol && strip(lhs)->id() != ID_symbol)
+    std::swap(lhs, rhs);
+  lhs = strip(lhs);
+  if(lhs->id() != ID_symbol || to_symbol_expr(*lhs).identifier() != flag)
+    return {};
+  const exprt constant =
+    simplify_expr(typecast_exprt::conditional_cast(*rhs, value.type()), ns);
+  if(!constant.is_constant() || constant != value)
+    return {};
+  return (e->id() == ID_equal) != negated;
 }
 
 /// The prefix of the ghost counts' variables (see thread_modulart::totalt),
@@ -229,6 +290,57 @@ private:
   /// lock's variable race with no write (acquisitions wait until it is
   /// free, and only the holder releases it, which lock-ownership asserts).
   std::map<irep_idt, std::set<irep_idt>> holder_guards;
+  /// Race mode (P1 of thread-modular-race-check.md): the gates of the
+  /// initialisation phases of global variables. A gate is a flag F that a
+  /// lock L protects (F's mutex, whose acquisitions give F arbitrary
+  /// values), whose writes are assignments, of constants other than c0
+  /// once threads may run. A thread that reads c0 while it holds L is
+  /// initialising: it must write F before it releases L (asserted), so
+  /// that a single critical section of L reads c0 while threads run, and
+  /// F is never c0 after it. A thread has passed the gate once its view
+  /// of F is not c0 (after a read or a write of F): its accesses come
+  /// after that critical section. Each access of a variable of the gate
+  /// is allowed while no other thread runs, or if the thread is
+  /// initialising (and holds L), or if it has passed the gate and its
+  /// own check allows it. This ghost state alone makes the accesses safe;
+  /// the static analysis only finds the gates' variables and the phase's
+  /// instructions (see phase_flag), whose accesses of them count for
+  /// their locksets no more (a wrong mark: at worst a false alarm).
+  struct gatet
+  {
+    irep_idt flag;
+    irep_idt lock;
+    exprt initial;
+    symbol_exprt initialising;
+    symbol_exprt passed;
+    std::set<irep_idt> variables;
+  };
+  std::map<irep_idt, gatet> gates;
+  /// The gate of each variable of a gate (by the gate's flag).
+  std::map<irep_idt, irep_idt> gate_of;
+  void find_phases();
+  /// Before each release of a gate's lock (see gatet): the thread is not
+  /// initialising.
+  void assert_gate_releases(const irep_idt &function_id, goto_programt &body);
+  /// The gate whose phase's code \p instruction may be in, if any.
+  const gatet *phase_of(const goto_programt::instructiont &instruction) const;
+  /// The ghost code of the gates before \p instruction (an access check
+  /// of the variables of gates, \p allowed, see gatet; the reads of the
+  /// gates' flags) and after it (its writes of the flags).
+  void gate_code(
+    const irep_idt &function_id,
+    const goto_programt::instructiont &instruction,
+    const std::vector<accesst> &found,
+    goto_programt &before,
+    goto_programt &after);
+  /// The code that lets the variable \p id's access be \p allowed by its
+  /// gate (see gatet), if it has one, and the description of that.
+  std::string gate_allows(
+    const irep_idt &function_id,
+    const irep_idt &id,
+    const symbol_exprt &allowed,
+    const source_locationt &location,
+    goto_programt &dest);
   struct candidatet
   {
     std::string text;
@@ -2867,8 +2979,20 @@ void thread_modulart::check_accesses(
       body.insert_before_swap(it, havocs);
       std::advance(it, n);
     }
-    if(checked.empty())
+    // (race mode: the ghost state of the gates' flags, see gatet)
+    goto_programt gate_before, gate_after;
+    if(!gates.empty())
+      gate_code(function_id, *it, found, gate_before, gate_after);
+    if(checked.empty() && gate_before.instructions.empty())
+    {
+      if(!gate_after.instructions.empty())
+      {
+        const std::size_t n = gate_after.instructions.size();
+        body.destructive_insert(std::next(it), gate_after);
+        std::advance(it, n);
+      }
       continue;
+    }
     const symbol_exprt check = runtime_function(
       "thread_modular_check",
       c_bool_type(),
@@ -3115,6 +3239,17 @@ void thread_modulart::check_accesses(
           guarded += (guarded.empty() ? "" : ", ") + key_name(g);
         }
       }
+      // (race mode: the variable of a gate, see gatet)
+      std::string gated;
+      if(race_mode)
+      {
+        gated = gate_allows(
+          function_id,
+          entry.first,
+          allowed.symbol_expr(),
+          it->source_location(),
+          before);
+      }
       const source_locationt property = access_property(
         it->source_location(),
         std::string{entry.second ? "write" : "read"} + " of " +
@@ -3126,9 +3261,10 @@ void thread_modulart::check_accesses(
              ? std::string{}
              : std::string{entry.second ? " (holding " : " (or holding "} +
                  guarded + ")") +
-          (race_mode ? ": a lock invariant protects it, whose mutex the "
+          ": " + gated +
+          (race_mode ? "a lock invariant protects it, whose mutex the "
                        "thread holds, while other threads may run"
-                     : ": a lock invariant protects it, whose mutex the "
+                     : "a lock invariant protects it, whose mutex the "
                        "thread holds (or whose invariant reads it), while "
                        "other threads may run"));
       before.add(goto_programt::make_assertion(
@@ -3136,9 +3272,17 @@ void thread_modulart::check_accesses(
       before.add(
         goto_programt::make_dead(allowed.symbol_expr(), it->source_location()));
     }
+    // (the gates' ghost code: with the views after the checks' havocs)
+    before.destructive_append(gate_before);
     const std::size_t n = before.instructions.size();
     body.insert_before_swap(it, before);
     std::advance(it, n);
+    if(!gate_after.instructions.empty())
+    {
+      const std::size_t n_after = gate_after.instructions.size();
+      body.destructive_insert(std::next(it), gate_after);
+      std::advance(it, n_after);
+    }
   }
 }
 
@@ -3443,8 +3587,13 @@ std::map<irep_idt, std::set<irep_idt>> thread_modulart::access_locksets()
         if(in_thread)
         {
           bool through_pointer = false;
+          // (race mode: a phase's accesses of its variables are ordered by
+          // its gate, not by their locks, see gatet)
+          const gatet *phase = phase_of(*it);
           for(const auto &access : accesses(*it, through_pointer))
           {
+            if(phase != nullptr && phase->variables.count(access.variable))
+              continue;
             const irep_idt key = key_of(access);
             meet(result[key], held);
             if(access.write)
@@ -4227,6 +4376,519 @@ void thread_modulart::add_condition_candidates(
   }
 }
 
+const thread_modulart::gatet *
+thread_modulart::phase_of(const goto_programt::instructiont &instruction) const
+{
+  if(gates.empty())
+    return nullptr;
+  const irep_idt &flag = instruction.source_location().get(phase_flag());
+  if(flag.empty())
+    return nullptr;
+  const auto found = gates.find(flag);
+  return found == gates.end() ? nullptr : &found->second;
+}
+
+void thread_modulart::find_phases()
+{
+  // (lock invariants of the program's own may read the gates' variables,
+  // which the phases write without their mutexes)
+  if(program_invariants)
+    return;
+  auto &functions = goto_model.goto_functions.function_map;
+  const auto locksets = access_locksets();
+  // (the locks: no variables of gates, see below)
+  std::set<irep_idt> locks{atomic_mutex};
+  for(const auto &entry : locksets)
+    locks.insert(entry.second.begin(), entry.second.end());
+  std::set<irep_idt> emulated;
+  for(const auto &lock : emulated_locks)
+  {
+    emulated.insert(lock.second.second);
+    locks.insert(lock.second.second);
+  }
+  for(const auto &entry : locksets)
+  {
+    const irep_idt &flag = entry.first;
+    if(
+      entry.second.empty() || !is_global(flag) ||
+      split_key(flag).first != flag || written_through_pointers.count(flag))
+    {
+      continue;
+    }
+    const symbolt &symbol = ns.lookup(flag);
+    if(
+      symbol.type.id() != ID_signedbv && symbol.type.id() != ID_unsignedbv &&
+      symbol.type.id() != ID_c_bool && symbol.type.id() != ID_bool)
+    {
+      continue;
+    }
+    const exprt initial = simplify_expr(
+      symbol.value.is_nil()
+        ? *zero_initializer(symbol.type, symbol.location, ns)
+        : typecast_exprt::conditional_cast(symbol.value, symbol.type),
+      ns);
+    if(!initial.is_constant())
+      continue;
+    // (all writes are assignments of the flag, which the ghost code
+    // follows, and once threads may run, of constants other than the
+    // initial value)
+    bool ok = true, written = false;
+    for(const auto &f : functions)
+    {
+      if(!is_program_function(f.first) || !is_live(f.first))
+        continue;
+      for(const auto &instruction : f.second.body.instructions)
+      {
+        const bool before =
+          thread_functions.count(f.first) == 0 &&
+          before_threads.count(instruction.location_number) != 0;
+        bool through_pointer = false;
+        for(const auto &access : accesses(instruction, through_pointer))
+        {
+          if(access.variable != flag || !access.write)
+            continue;
+          if(
+            !instruction.is_assign() ||
+            instruction.assign_lhs() != symbol.symbol_expr())
+          {
+            ok = false;
+            continue;
+          }
+          if(before)
+            continue;
+          const exprt value = simplify_expr(
+            typecast_exprt::conditional_cast(
+              instruction.assign_rhs(), symbol.type),
+            ns);
+          if(!value.is_constant() || value == initial)
+            ok = false;
+          else
+            written = true;
+        }
+      }
+    }
+    if(!ok || !written)
+    {
+      log.debug() << "--thread-modular-infer: " << key_name(flag)
+                  << " is no gate: "
+                  << (ok ? "no write of another constant"
+                         : "a write that is no assignment of it, or (while "
+                           "threads run) not of a constant other than its "
+                           "initial value")
+                  << messaget::eom;
+      continue;
+    }
+    // (the flag's mutex, whose acquisitions give it arbitrary values, as
+    // infer_invariants chooses it: a mutex rather than the atomic
+    // sections)
+    irep_idt lock = *entry.second.begin();
+    for(const auto &m : entry.second)
+    {
+      if(m != atomic_mutex)
+        lock = m;
+    }
+    // (an emulated lock: only if only its operations write it, so that
+    // the thread's view of what it holds is right)
+    if(emulated.count(lock) != 0 && owned_locks.count(lock) == 0)
+    {
+      log.debug() << "--thread-modular-infer: " << key_name(flag)
+                  << " is no gate: other code than its operations writes "
+                  << key_name(lock) << messaget::eom;
+      continue;
+    }
+    gates.emplace(
+      flag,
+      gatet{
+        flag,
+        lock,
+        initial,
+        symbol_exprt{irep_idt{}, c_bool_type()},
+        symbol_exprt{irep_idt{}, c_bool_type()},
+        std::set<irep_idt>{}});
+  }
+  if(gates.empty())
+    return;
+  // the phases' code, forward in the threads' functions: after a branch on
+  // flag == initial, while the thread holds the lock (see held_at), until
+  // a write of the flag; and the functions that only phases call
+  std::map<
+    irep_idt,
+    std::set<goto_programt::targett, goto_programt::target_less_than>>
+    marked;
+  for(auto &[flag, gate] : gates)
+  {
+    auto holds = [&](const goto_programt::instructiont &i)
+    {
+      const auto h = held_at.find(i.location_number);
+      return h != held_at.end() && h->second.count(gate.lock) != 0;
+    };
+    std::map<irep_idt, bool> phase_calls; // callee: all calls in the phase
+    auto &phase = marked[flag];
+    for(const auto &id : thread_functions)
+    {
+      const auto f = functions.find(id);
+      if(f == functions.end() || !f->second.body_available())
+        continue;
+      goto_programt &body = f->second.body;
+      std::map<unsigned, bool> in;
+      std::vector<goto_programt::targett> work{body.instructions.begin()};
+      in[body.instructions.begin()->location_number] = false;
+      auto propagate = [&](goto_programt::targett next, bool state)
+      {
+        auto e = in.emplace(next->location_number, state);
+        if(e.second)
+          work.push_back(next);
+        else if(state && !e.first->second)
+        {
+          e.first->second = true;
+          work.push_back(next);
+        }
+      };
+      while(!work.empty())
+      {
+        const auto it = work.back();
+        work.pop_back();
+        const bool state = in.at(it->location_number) && holds(*it);
+        if(state)
+          phase.insert(it);
+        const irep_idt callee = called_function(*it);
+        if(!callee.empty() && is_program_function(callee))
+        {
+          auto e = phase_calls.emplace(callee, state);
+          e.first->second = e.first->second && state;
+        }
+        if(it->is_goto() && !it->condition().is_true())
+        {
+          const auto tested =
+            tests_value(it->condition(), flag, gate.initial, ns);
+          propagate(it->get_target(), (tested.has_value() && *tested) || state);
+          propagate(std::next(it), (tested.has_value() && !*tested) || state);
+          continue;
+        }
+        bool written = false;
+        bool through_pointer = false;
+        for(const auto &access : accesses(*it, through_pointer))
+          written = written || (access.write && access.variable == flag);
+        for(auto next : body.get_successors(it))
+          propagate(next, state && !written);
+      }
+    }
+    for(const auto &call : phase_calls)
+    {
+      if(!call.second)
+        continue;
+      auto &body = functions.at(call.first).body;
+      for(auto it = body.instructions.begin(); it != body.instructions.end();
+          ++it)
+      {
+        if(holds(*it))
+          phase.insert(it);
+      }
+    }
+    // (the gate's variables: the global variables that its phase writes)
+    for(const auto &it : phase)
+    {
+      bool through_pointer = false;
+      for(const auto &access : accesses(*it, through_pointer))
+      {
+        if(access.write && is_global(access.variable))
+          gate.variables.insert(access.variable);
+      }
+    }
+  }
+  // (no flags or locks, and no variables of two gates, whose phases may
+  // run at once)
+  std::map<irep_idt, std::size_t> count;
+  for(const auto &gate : gates)
+  {
+    for(const auto &x : gate.second.variables)
+      ++count[x];
+  }
+  for(auto it = gates.begin(); it != gates.end();)
+  {
+    auto &variables = it->second.variables;
+    for(auto x = variables.begin(); x != variables.end();)
+    {
+      if(count[*x] > 1 || gates.count(*x) != 0 || locks.count(*x) != 0)
+        x = variables.erase(x);
+      else
+        ++x;
+    }
+    if(variables.empty())
+    {
+      log.debug() << "--thread-modular-infer: " << key_name(it->first)
+                  << " is no gate: its phase initialises no variables"
+                  << messaget::eom;
+      it = gates.erase(it);
+      continue;
+    }
+    ++it;
+  }
+  for(auto &[flag, gate] : gates)
+  {
+    const symbolt &symbol = ns.lookup(flag);
+    auto ghost_variable = [&](const std::string &suffix)
+    {
+      symbolt g{
+        "thread_modular$gate$" + id2string(symbol.base_name) + "$" + suffix,
+        c_bool_type(),
+        ID_C};
+      g.base_name = g.name;
+      g.pretty_name = g.name;
+      g.location = symbol.location;
+      g.is_static_lifetime = true;
+      g.is_lvalue = true;
+      g.is_thread_local = true;
+      g.value = from_integer(0, c_bool_type());
+      goto_model.symbol_table.insert(g);
+      return g.symbol_expr();
+    };
+    gate.initialising = ghost_variable("initialising");
+    gate.passed = ghost_variable("passed");
+    for(const auto &it : marked.at(flag))
+      it->source_location_nonconst().set(phase_flag(), flag);
+    for(const auto &x : gate.variables)
+    {
+      gate_of[x] = flag;
+      log.status() << "--thread-modular-infer: " << key_name(x)
+                   << " is initialised behind " << key_name(flag) << " ("
+                   << key_name(gate.lock) << ")" << messaget::eom;
+    }
+  }
+}
+
+void thread_modulart::assert_gate_releases(
+  const irep_idt &function_id,
+  goto_programt &body)
+{
+  if(gates.empty())
+    return;
+  const typet void_pointer = pointer_type(empty_typet{});
+  std::set<irep_idt> emulated;
+  for(const auto &lock : emulated_locks)
+    emulated.insert(lock.second.second);
+  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    if(is_ghost(*it))
+      continue;
+    // (what the instruction releases: an emulated lock or the atomic
+    // sections (at any of their ends), known here, or a pthread mutex,
+    // which the program's pointer gives)
+    const irep_idt callee = called_function(*it);
+    const auto found = emulated_locks.find(callee);
+    const lock_operationt operation = lock_operation(callee);
+    const std::size_t argument = operation == lock_operationt::WAIT ? 1 : 0;
+    std::optional<irep_idt> known;
+    exprt released = nil_exprt{};
+    if(found != emulated_locks.end())
+    {
+      if(found->second.first != lock_operationt::RELEASE)
+        continue;
+      known = found->second.second;
+    }
+    else if(it->is_atomic_end())
+      known = atomic_mutex;
+    else if(
+      (operation == lock_operationt::RELEASE ||
+       operation == lock_operationt::WAIT) &&
+      it->call_arguments().size() > argument)
+    {
+      // (a constant mutex is known, see mutex_of)
+      known = mutex_of(it->call_arguments()[argument]);
+      released = typecast_exprt::conditional_cast(
+        it->call_arguments()[argument], void_pointer);
+    }
+    else
+      continue;
+    goto_programt before;
+    for(const auto &[flag, gate] : gates)
+    {
+      exprt same = true_exprt{};
+      // (a mutex that a global pointer points to may be one of a known
+      // key's: compared at run time)
+      const bool direct = known.has_value() && !mutex_pointer(*known) &&
+                          !mutex_pointer(gate.lock);
+      if(direct && *known != gate.lock)
+        continue;
+      if(!direct && released.is_nil() && *known != gate.lock)
+        continue;
+      if(!direct && released.is_not_nil())
+      {
+        if(gate.lock == atomic_mutex || emulated.count(gate.lock) != 0)
+          continue;
+        exprt lock = key_lvalue(gate.lock);
+        lock.add_source_location() = it->source_location();
+        same = equal_exprt{
+          released, typecast_exprt{address_of_exprt{lock}, void_pointer}};
+      }
+      source_locationt property = ghost(it->source_location());
+      property.set_property_class("data-race");
+      property.set_comment(
+        "no data race: a thread that reads " + key_name(flag) + " as " +
+        from_expr(ns, function_id, gate.initial) + " holding " +
+        key_name(gate.lock) + " writes it before it releases " +
+        key_name(gate.lock) + " (it initialises what " + key_name(flag) +
+        " guards)");
+      before.add(goto_programt::make_assertion(
+        not_exprt{and_exprt{
+          typecast_exprt{gate.initialising, bool_typet{}}, std::move(same)}},
+        property));
+    }
+    if(before.instructions.empty())
+      continue;
+    const std::size_t n = before.instructions.size();
+    body.insert_before_swap(it, before);
+    std::advance(it, n);
+  }
+}
+
+void thread_modulart::gate_code(
+  const irep_idt &function_id,
+  const goto_programt::instructiont &instruction,
+  const std::vector<accesst> &found,
+  goto_programt &before,
+  goto_programt &after)
+{
+  const typet void_pointer = pointer_type(empty_typet{});
+  const source_locationt location = ghost(instruction.source_location());
+  for(const auto &[flag, gate] : gates)
+  {
+    bool read = false, written = false;
+    for(const auto &access : found)
+    {
+      if(access.variable == flag)
+        (access.write ? written : read) = true;
+    }
+    if(!read && !written)
+      continue;
+    symbol_exprt variable = ns.lookup(flag).symbol_expr();
+    variable.add_source_location() = location;
+    const exprt initial =
+      typecast_exprt::conditional_cast(gate.initial, variable.type());
+    const exprt passed{typecast_exprt{gate.passed, bool_typet{}}};
+    if(read)
+    {
+      // initialising = flag == initial && holds(lock): with the view of the
+      // read (after its check's havoc)
+      const symbolt &holds = get_fresh_aux_symbol(
+        c_bool_type(),
+        id2string(function_id),
+        "gate_lock_held",
+        location,
+        ID_C,
+        goto_model.symbol_table);
+      exprt lock = key_lvalue(gate.lock);
+      lock.add_source_location() = location;
+      before.add(goto_programt::make_decl(holds.symbol_expr(), location));
+      before.add(goto_programt::make_function_call(
+        code_function_callt{
+          holds.symbol_expr(),
+          runtime_function(
+            "thread_modular_holds",
+            c_bool_type(),
+            {code_typet::parametert{void_pointer}},
+            location),
+          {typecast_exprt{address_of_exprt{lock}, void_pointer}}},
+        location));
+      before.add(goto_programt::make_assignment(
+        gate.initialising,
+        typecast_exprt{
+          and_exprt{
+            equal_exprt{variable, initial},
+            typecast_exprt{holds.symbol_expr(), bool_typet{}}},
+          c_bool_type()},
+        location));
+      before.add(goto_programt::make_dead(holds.symbol_expr(), location));
+      // (passed: once not the initial value, which it stays while threads
+      // run)
+      before.add(goto_programt::make_assignment(
+        gate.passed,
+        typecast_exprt{
+          or_exprt{passed, notequal_exprt{variable, initial}}, c_bool_type()},
+        location));
+    }
+    if(written)
+    {
+      after.add(goto_programt::make_assignment(
+        gate.initialising, from_integer(0, c_bool_type()), location));
+      after.add(goto_programt::make_assignment(
+        gate.passed,
+        typecast_exprt{notequal_exprt{variable, initial}, c_bool_type()},
+        location));
+    }
+  }
+}
+
+std::string thread_modulart::gate_allows(
+  const irep_idt &function_id,
+  const irep_idt &id,
+  const symbol_exprt &allowed,
+  const source_locationt &program_location,
+  goto_programt &dest)
+{
+  const auto g = gate_of.find(id);
+  if(g == gate_of.end())
+    return {};
+  const gatet &gate = gates.at(g->second);
+  const typet void_pointer = pointer_type(empty_typet{});
+  const source_locationt location = ghost(program_location);
+  const exprt is_allowed{typecast_exprt{allowed, bool_typet{}}};
+  // allowed = allowed && passed
+  dest.add(goto_programt::make_assignment(
+    allowed,
+    typecast_exprt{
+      and_exprt{is_allowed, typecast_exprt{gate.passed, bool_typet{}}},
+      c_bool_type()},
+    location));
+  // if(!allowed) allowed = untracked();
+  // if(!allowed) allowed = initialising && holds(lock)
+  auto skip =
+    dest.add(goto_programt::make_incomplete_goto(is_allowed, location));
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      allowed,
+      runtime_function("thread_modular_untracked", c_bool_type(), {}, location),
+      {}},
+    location));
+  auto skip_untracked =
+    dest.add(goto_programt::make_incomplete_goto(is_allowed, location));
+  const symbolt &holds = get_fresh_aux_symbol(
+    c_bool_type(),
+    id2string(function_id),
+    "gate_lock_held",
+    location,
+    ID_C,
+    goto_model.symbol_table);
+  exprt lock = key_lvalue(gate.lock);
+  lock.add_source_location() = location;
+  dest.add(goto_programt::make_decl(holds.symbol_expr(), location));
+  dest.add(goto_programt::make_function_call(
+    code_function_callt{
+      holds.symbol_expr(),
+      runtime_function(
+        "thread_modular_holds",
+        c_bool_type(),
+        {code_typet::parametert{void_pointer}},
+        location),
+      {typecast_exprt{address_of_exprt{lock}, void_pointer}}},
+    location));
+  dest.add(goto_programt::make_assignment(
+    allowed,
+    typecast_exprt{
+      and_exprt{
+        typecast_exprt{gate.initialising, bool_typet{}},
+        typecast_exprt{holds.symbol_expr(), bool_typet{}}},
+      c_bool_type()},
+    location));
+  dest.add(goto_programt::make_dead(holds.symbol_expr(), location));
+  const auto end = dest.add(goto_programt::make_skip(location));
+  skip->complete_goto(end);
+  skip_untracked->complete_goto(end);
+  return "the thread initialises it behind " + key_name(gate.flag) +
+         " (holding " + key_name(gate.lock) + "), or it passed " +
+         key_name(gate.flag) + " and ";
+}
+
 /// Which mutex protects each variable that threads share (one that the
 /// threads hold at all its accesses), and its candidate invariants.
 void thread_modulart::infer_invariants()
@@ -4237,6 +4899,8 @@ void thread_modulart::infer_invariants()
     if(other_writes.count(id) != 0)
       shared.insert(id);
   }
+  if(race_mode)
+    find_phases();
   const auto locksets = access_locksets();
   std::map<irep_idt, std::vector<irep_idt>> protects;
   // (per location: a variable, or a field of a struct variable whose
@@ -4313,6 +4977,63 @@ void thread_modulart::infer_invariants()
   }
   add_guarded_candidates();
   find_element_readers();
+  // (race mode: no candidates of the variables of initialisation phases,
+  // whose phase writes are under no lock whose invariant they would be
+  // checked against, see gatet)
+  std::set<irep_idt> phased;
+  for(const auto &gate : gates)
+    phased.insert(gate.second.variables.begin(), gate.second.variables.end());
+  if(!phased.empty())
+  {
+    for(auto &entry : candidates)
+    {
+      auto &v = entry.second;
+      v.erase(
+        std::remove_if(
+          v.begin(),
+          v.end(),
+          [&](const candidatet &c) { return mentions(c.condition, phased); }),
+        v.end());
+    }
+    for(auto &entry : element_candidates)
+    {
+      auto &v = entry.second;
+      v.erase(
+        std::remove_if(
+          v.begin(),
+          v.end(),
+          [&](const element_candidatet &c)
+          {
+            for(const auto &a : c.arrays)
+            {
+              if(phased.count(split_key(a).first) != 0)
+                return true;
+            }
+            return mentions(c.condition, phased);
+          }),
+        v.end());
+    }
+    for(auto it = monotonic.begin(); it != monotonic.end();)
+    {
+      if(phased.count(split_key(it->first).first) != 0)
+      {
+        it = monotonic.erase(it);
+        continue;
+      }
+      auto &v = it->second;
+      v.erase(
+        std::remove_if(
+          v.begin(),
+          v.end(),
+          [&](const monotonict &c)
+          {
+            return mentions(c.leaf, phased) || mentions(c.guard, phased) ||
+                   mentions(c.value, phased);
+          }),
+        v.end());
+      ++it;
+    }
+  }
 }
 
 /// The assertions of the candidates of \p mutex.
@@ -9377,6 +10098,7 @@ void thread_modulart::operator()(bool modular, bool infer)
     {
       instantiate_element_reads(f.first, body);
       own_allocations(body);
+      assert_gate_releases(f.first, body);
       check_accesses(f.first, body);
       heap.instantiate_reads(f.first, body);
       heap.instrument_handovers(f.first, body);

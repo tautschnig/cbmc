@@ -1,0 +1,11 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As thread-modular-race-phase1, but the branch tests a copy of the flag:
+the phases begin at branches on the flag itself only.

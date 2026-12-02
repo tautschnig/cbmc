@@ -1,4 +1,4 @@
-KNOWNBUG pthread
+CORE pthread
 main.c
 --data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
 ^EXIT=0$
@@ -10,5 +10,4 @@ main.c
 --
 The first thread through m2 initialises top behind the flag state, before
 any other thread passes m2; the threads then access top under m: no data
-race. Race mode has no phases of global variables (P1 of
-thread-modular-race-check.md).
+race (the gates of P1 of thread-modular-race-check.md).

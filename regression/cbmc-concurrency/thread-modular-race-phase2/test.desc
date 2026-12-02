@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.data-race\.\d+\] line 12 no data race at the write of top: the thread initialises it behind state \(holding m2\), or it passed state and .*: FAILURE$
+^\[thr\.data-race\.\d+\] line 17 no data race at the write of top: .*: SUCCESS$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A thread increments top before it passes the gate state: a race with the
+initialisation of top behind the gate (P1 of
+thread-modular-race-check.md), which the bounded --data-race-check finds
+too. The initialisation itself is allowed.

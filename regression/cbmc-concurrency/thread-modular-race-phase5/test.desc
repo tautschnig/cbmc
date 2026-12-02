@@ -1,0 +1,15 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The initialiser releases m2 before it writes the gate state, and writes
+state in a critical section of its own: several threads may initialise
+top, all under m2, and each increments it only after it wrote state, so
+there is no data race (the bounded --data-race-check finds none). Race
+mode asserts that an initialiser writes the flag before it releases the
+lock, which keeps a single initialisation, whose view of top is exact.

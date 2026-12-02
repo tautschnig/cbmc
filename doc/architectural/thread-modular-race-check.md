@@ -2,8 +2,10 @@
 
 Status: decided (2026-12-01, section 9). Implemented: race mode
 (`9eedd8a1c0`), P3 (`2d3e214205`), P2 and P4 (`c6c67a3cd8`): 62 of the 76
-local race-free tasks proved, none of the 61 racy ones (`~/bench/e36-race`).
-Not yet: P1, and the static analysis of option B (spike running).
+local race-free tasks proved, none of the 61 racy ones (`~/bench/e36-race`);
+P1 (the gates of section 7): 73 of the 76, none of the 61 racy ones
+(`~/bench/e38-race`). Not yet: the static analysis of option B (spike
+running).
 Related: `go-data-races.md` (section 16, the bounded check
 `--data-race-check`), `thread-modular-ticket-locks.md`,
 `go-verification-roadmap.md` (item 6).
@@ -208,8 +210,7 @@ three fixes, SV-COMP's 176 thread task-properties keep their verdicts
   threads comes after a critical section of L that read `state != 0` (or
   after the thread's own initialisation), are ordered before all other
   accesses. The heap analysis has phases for fields (`find_phases`); this
-  is the same for globals, with a static dominance check and a runtime
-  check that the write holds L.
+  is the same for globals (implemented as gates: "P1 in detail" below).
 - P2 (2 tasks). Each location has the intersection W of the locksets of
   its writes; a write must hold all of W (it holds the inferred lock now)
   and a read one lock of W. Pairs of a write and a read then share a lock,
@@ -233,6 +234,48 @@ mode without `--data-race-check` keeps SV-COMP's 176 verdicts (`e37`).
 P1 combines with P2: in `25_stack`, without the initialising write the
 other writes of `top` hold `m` and the atomic sections, so `m` protects
 it and the reads in atomic sections are guarded.
+
+P1 in detail (race mode). A gate is a global flag F that a lock L
+protects: L is F's mutex, whose acquisitions give F arbitrary values (an
+emulated lock only if only its operations write it). F has a constant
+initial value c0, and all writes of F are assignments `F = e`, with
+constants other than c0 once threads may run, so that F is never c0 again
+once a thread changed it. Each thread has two ghost flags of the gate. It
+is `initialising` after it read F == c0 while holding L, until it writes
+F; it must write F before it releases L (asserted at every release that
+may release L: emulated and atomic-section releases by name, a pthread
+mutex by key or, through pointers, by comparing addresses at run time).
+So while threads run, a single critical section of L reads c0, and it
+writes F. A thread has `passed` the gate once its view of F is not c0
+(after a read of F, or recomputed after a write of F, also by main before
+the threads start); its accesses then come after that critical section.
+Every access of a variable X of the gate is allowed if no other thread
+runs, or if the thread is initialising and holds L, or if it passed the
+gate and its own check (X's lock, guards) allows it. These conditions
+alone make the accesses of X race-free, whatever the static analysis
+found. The static analysis finds the gates' variables (the global
+variables that the phase's code writes: after a branch on F == c0, while
+L is held, until a write of F, and the functions that only the phase
+calls) and leaves the phase's accesses of them out of their locksets; a
+wrong mark gives a false alarm, not a missed race. A variable of two
+gates, a flag or a lock is no gate variable, and with lock invariants of
+the program's own there are no gates. The initialiser's view of X is
+exact (no other thread wrote X since the threads started), and the lock
+invariants get no candidates that mention X, whose phase writes are under
+no lock whose invariant would be checked there. Known limits (KNOWNBUG
+tests): the branch must test F itself, not a copy
+(`thread-modular-race-phase7`), and a thread that releases L before it
+writes F fails the release assertion even where no race follows
+(`thread-modular-race-phase5`).
+
+Measured (`e38-race`, 2026-12-02): 73 proofs, +11 (`25_stack*` and
+`26_stack_cas*`, 5 each, and `08_rand_cas`), none of the racy tasks.
+`26_stack_cas`'s lock functions take the lock's address: their copies
+(`specialise_pointer_locks`) replace all calls, and the originals, which
+then cannot run, no longer count as writers of the locks (the dead
+functions of `find_owned_locks`), so the gate's emulated lock is owned.
+Left: `09_fmaxsym-zero` and `11_fmaxsymopt-zero` (value-dependent, not
+planned) and `queue_ok_longer` (timeout).
 
 ## 8. Interface options
 
@@ -266,16 +309,22 @@ properties, keeps its exemptions.
    spike, run in parallel in a worktree of its own.
 5. Throughout: prefer architectural changes that remove a group of point
    fixes or make a class of bugs impossible (the user's request). The
-   first is the marking of the pass's own instructions (section 11).
+   first is the marking of the pass's own instructions (section 11); then
+   the read guards, one mechanism for P2 and P4 (section 7); the gates'
+   runtime conditions (P1), which leave the static phase analysis only
+   precision to decide, not soundness; and the functions that cannot run
+   (`find_owned_locks`), one place for the imprecision of dead code rather
+   than an exemption per generated function.
 
-## 10. Tests (planned)
+## 10. Tests
 
 The probes of section 6 as regression tests (the racy ones: race mode
 fails, and the bounded check finds the race; `flag-handoff` as a test of a
 known false alarm), a test per exemption that race mode removes (each a
 racy program that the current mode proves and race mode does not), the
 ticket lock's two variants, and per improvement P1 to P4 a race-free test
-and a racy variant of it.
+and a racy variant of it. Done: `regression/cbmc-concurrency`'s
+`thread-modular-race-*` (P1: `-phase1` to `-phase7`).
 
 ## 11. Ghost instructions (architecture)
 
