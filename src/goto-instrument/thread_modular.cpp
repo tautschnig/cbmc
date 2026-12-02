@@ -576,6 +576,18 @@ private:
   /// the thread's view of it alone.
   std::set<irep_idt> owned_locks;
   void find_owned_locks();
+  /// The functions that cannot run: not the entry point, and no code
+  /// that may run (nor an initial value) calls them or takes their
+  /// addresses (none without an entry point; functions that the pass adds
+  /// later may run). Code that cannot run writes nothing: the originals of
+  /// specialise_pointer_locks' copies, say, whose parameters, which the
+  /// copies share, point to all the locks that their calls pass.
+  std::set<irep_idt> dead_functions;
+  void find_dead_functions();
+  bool is_live(const irep_idt &function) const
+  {
+    return dead_functions.count(function) == 0;
+  }
   /// The value that each emulated lock's acquisition stores.
   std::map<irep_idt, exprt> locked_value;
   /// An instruction with a single access of a shared variable (one load
@@ -6025,6 +6037,61 @@ void thread_modulart::add_implicit_atomic_sections()
   }
 }
 
+void thread_modulart::find_dead_functions()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  dead_functions.clear();
+  const irep_idt entry = goto_functionst::entry_point();
+  if(functions.count(entry) == 0)
+    return;
+  std::set<irep_idt> live{entry};
+  std::vector<irep_idt> work{entry};
+  auto mention = [&](const exprt &e)
+  {
+    e.visit_pre(
+      [&](const exprt &sub)
+      {
+        if(
+          sub.id() == ID_symbol && sub.type().id() == ID_code &&
+          live.insert(to_symbol_expr(sub).identifier()).second)
+        {
+          work.push_back(to_symbol_expr(sub).identifier());
+        }
+      });
+  };
+  for(const auto &symbol : goto_model.symbol_table.symbols)
+  {
+    if(symbol.second.type.id() != ID_code)
+      mention(symbol.second.value);
+  }
+  while(!work.empty())
+  {
+    const irep_idt id = work.back();
+    work.pop_back();
+    const auto f = functions.find(id);
+    if(f == functions.end())
+      continue;
+    for(const auto &instruction : f->second.body.instructions)
+    {
+      // (apply leaves out the called function)
+      instruction.apply(mention);
+      if(instruction.is_function_call())
+        mention(instruction.call_function());
+    }
+  }
+  for(const auto &f : functions)
+  {
+    if(live.count(f.first) != 0)
+      continue;
+    dead_functions.insert(f.first);
+    if(is_program_function(f.first))
+    {
+      log.debug() << "--thread-modular: " << f.first << " cannot run"
+                  << messaget::eom;
+    }
+  }
+}
+
 void thread_modulart::find_owned_locks()
 {
   const auto &functions = goto_model.goto_functions.function_map;
@@ -6033,15 +6100,23 @@ void thread_modulart::find_owned_locks()
     owned_locks.insert(lock.second.second);
   for(const auto &f : functions)
   {
-    if(!is_program_function(f.first) || emulated_locks.count(f.first) != 0)
+    if(
+      !is_program_function(f.first) || emulated_locks.count(f.first) != 0 ||
+      !is_live(f.first))
+    {
       continue;
+    }
     for(const auto &instruction : f.second.body.instructions)
     {
       bool through_pointer = false;
       for(const auto &access : accesses(instruction, through_pointer))
       {
-        if(access.write)
-          owned_locks.erase(access.variable);
+        if(access.write && owned_locks.erase(access.variable) != 0)
+        {
+          log.debug() << "--thread-modular: " << f.first << " writes "
+                      << key_name(access.variable)
+                      << ", whose lock is not owned" << messaget::eom;
+        }
       }
     }
   }
@@ -9234,6 +9309,7 @@ void thread_modulart::operator()(bool modular, bool infer)
     specialise_pointer_locks();
     find_ticket_locks();
     goto_model.goto_functions.update();
+    find_dead_functions();
     find_emulated_locks();
     find_thread_functions();
     if(infer)

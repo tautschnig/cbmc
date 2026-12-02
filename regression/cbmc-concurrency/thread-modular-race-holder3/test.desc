@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^\[thr\.data-race\.\d+\] line 22 no data race at the read of MTX \(or holding MTX\): .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As thread-modular-race-holder1, with lock functions that take the lock's
+address (26_stack_cas): their copies for MTX replace all calls, so the
+originals cannot run, and their writes through the parameter, which the
+copies share, do not count against MTX's ownership.
