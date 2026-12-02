@@ -2746,6 +2746,14 @@ private:
 
   /// Unwrap a tagged-union value to a specific type, or return it as-is
   /// if it's already a concrete type.
+  /// Whether the tagged value \p v has a runtime type a typed slot of type
+  /// \p slot_type holds (int: int or bool; float: also float; bool: bool;
+  /// str: str); true for other slot types and for an untagged \p v.
+  exprt tagged_value_fits_slot(const exprt &v, const typet &slot_type) const;
+  /// The argument for a list parameter of type \p param_type (a pointer)
+  /// from the tagged value \p boxed: the boxed list itself when the
+  /// parameter holds tagged values, else a copy written back after the call.
+  exprt boxed_list_argument(const exprt &boxed, const typet &param_type);
   exprt unwrap_value(const exprt &e, const typet &target_type);
 
   /// Structural (by-value) equality of two `python_value` operands with

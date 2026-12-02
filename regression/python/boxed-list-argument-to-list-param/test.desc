@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: an argument is the object itself. A field bound to `[]` holds a boxed
+list (a tagged value pointing to a list of tagged values). Passed to a list
+parameter, a function call passed the box's __class_ptr (null for a list)
+and a method call its int payload as the address; the appends were lost.

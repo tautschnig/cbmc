@@ -238,6 +238,14 @@ inline struct_exprt make_python_value(python_type_tagt tag, const exprt &value)
     bool_val = value.type().id() == ID_bool
                  ? typecast_exprt{value, signedbv_typet{32}}
                  : value;
+    // PLR 3.2: bool is a subtype of int. With fixed-width ints a BOOL also
+    // carries its int value (0 or 1) in __int_val, so a read through an
+    // int or float slot needs no case split (unwrap_value); with unbounded
+    // ints __int_val is a handle and the reader converts __bool_val.
+    if(!python_unbounded_ints_flag())
+      int_val = typecast_exprt{
+        notequal_exprt{bool_val, from_integer(0, signedbv_typet{32})},
+        signedbv_typet{64}};
     break;
   case python_type_tagt::STR:
     // Native: the wrap site passes a STRING-ID HANDLE (string_to_handle);

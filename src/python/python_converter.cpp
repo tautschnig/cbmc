@@ -3352,6 +3352,126 @@ codet python_convertert::allocate_generator_cursor(
   return std::move(init);
 }
 
+exprt python_convertert::boxed_list_argument(
+  const exprt &boxed,
+  const typet &param_type)
+{
+  const typet &list_type = to_pointer_type(param_type).base_type();
+  exprt b = boxed;
+  if(
+    b.id() != ID_symbol && b.id() != ID_member && b.id() != ID_index &&
+    b.id() != ID_dereference)
+  {
+    static unsigned bl_ctr = 0;
+    const std::string tn = "__boxed_list_arg_" + std::to_string(bl_ctr++);
+    const irep_idt tid{qualify_name(tn)};
+    symbolt ts{tid, b.type(), "python"};
+    ts.base_name = tn;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+    const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{t, b});
+    b = t;
+  }
+  const exprt is_list = python_value_is(b, python_type_tagt::LIST);
+  const exprt view = python_value_list(b); // list[python_value]
+  // Another kind of object (a dict, an instance): its pointer, as before.
+  const exprt other = typecast_exprt{python_value_class_ptr(b), param_type};
+  if(view.type() == list_type)
+    return if_exprt{
+      is_list, typecast_exprt{address_of_exprt{view}, param_type}, other};
+  // A list parameter with another element type: the elements are copied in
+  // and written back after the call (PLR 3.1: the callee's stores reach the
+  // object), each element read through the slot's type check.
+  static unsigned bc_ctr = 0;
+  const std::string tn = "__boxed_list_copy_" + std::to_string(bc_ctr++);
+  const irep_idt tid{qualify_name(tn)};
+  symbolt ts{tid, list_type, "python"};
+  ts.base_name = tn;
+  ts.is_lvalue = true;
+  ts.is_state_var = true;
+  ts.is_static_lifetime = current_function.empty();
+  symbol_table.add(ts);
+  const symbol_exprt tmp = symbol_table.lookup_ref(tid).symbol_expr();
+  const signedbv_typet i64{64};
+  const auto &dst_arr =
+    to_array_type(to_struct_type(list_type).components()[1].type());
+  const auto &src_arr =
+    to_array_type(to_struct_type(view.type()).components()[1].type());
+  const member_exprt vlen{view, "length", i64};
+  const member_exprt tlen{tmp, "length", i64};
+  const member_exprt vdata{view, "data", src_arr};
+  const member_exprt tdata{tmp, "data", dst_arr};
+  code_blockt in, out;
+  in.add(code_frontend_assignt{
+    tmp, side_effect_expr_nondett{list_type, source_locationt{}}});
+  in.add(code_frontend_assignt{tlen, vlen});
+  std::size_t cap = PYTHON_MAX_LIST_LENGTH;
+  mp_integer asz;
+  if(
+    dst_arr.size().is_constant() &&
+    !to_integer(to_constant_expr(dst_arr.size()), asz))
+    cap = std::min(cap, numeric_cast_v<std::size_t>(asz));
+  for(std::size_t k = 0; k < cap; ++k)
+  {
+    const exprt idx = from_integer(k, i64);
+    const index_exprt src{vdata, idx};
+    const exprt fits = or_exprt{
+      binary_relation_exprt{idx, ID_ge, vlen},
+      tagged_value_fits_slot(src, dst_arr.element_type())};
+    source_locationt aloc = current_statement_location;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment(
+      "value of another type in a slot of a scalar type (verifier model "
+      "bound)");
+    code_assertt a{fits};
+    a.add_source_location() = aloc;
+    in.add(std::move(a));
+    in.add(code_assumet{fits});
+    exprt el = unwrap_value(src, dst_arr.element_type());
+    if(el.type() != dst_arr.element_type())
+      el = safe_typecast(el, dst_arr.element_type());
+    in.add(code_ifthenelset{
+      binary_relation_exprt{idx, ID_lt, vlen},
+      code_frontend_assignt{index_exprt{tdata, idx}, el}});
+    out.add(code_ifthenelset{
+      binary_relation_exprt{idx, ID_lt, tlen},
+      code_frontend_assignt{
+        index_exprt{vdata, idx}, wrap_value(index_exprt{tdata, idx})}});
+  }
+  out.add(code_frontend_assignt{vlen, tlen});
+  pending_checks.push_back(code_ifthenelset{is_list, std::move(in)});
+  pending_post_checks.push_back(code_ifthenelset{is_list, std::move(out)});
+  return if_exprt{is_list, address_of_exprt{tmp}, other};
+}
+
+exprt python_convertert::tagged_value_fits_slot(
+  const exprt &v,
+  const typet &slot_type) const
+{
+  if(!is_python_value_type(v.type()))
+    return true_exprt{};
+  if(slot_type.id() == ID_bool)
+    return python_value_is(v, python_type_tagt::BOOL);
+  if(
+    slot_type.id() == ID_signedbv || slot_type.id() == ID_integer ||
+    slot_type == python_int_type())
+    return or_exprt{
+      python_value_is(v, python_type_tagt::INT),
+      python_value_is(v, python_type_tagt::BOOL)};
+  if(slot_type.id() == ID_floatbv)
+    return or_exprt{
+      or_exprt{
+        python_value_is(v, python_type_tagt::INT),
+        python_value_is(v, python_type_tagt::BOOL)},
+      python_value_is(v, python_type_tagt::FLOAT)};
+  if(is_python_string_type(slot_type))
+    return python_value_is(v, python_type_tagt::STR);
+  return true_exprt{};
+}
+
 exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
 {
   if(!is_python_value_type(e.type()))
@@ -3390,10 +3510,25 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
   }
 
   // Extract the appropriate field based on target type
+  // PLR 3.2: True read through an int or float slot is 1. With
+  // fixed-width ints a BOOL carries 0 or 1 in __int_val too
+  // (make_python_value); with unbounded ints __int_val is a handle and the
+  // value comes from __bool_val.
+  const exprt int_or_bool =
+    python_unbounded_ints_flag()
+      ? exprt{if_exprt{
+          python_value_is(e, python_type_tagt::BOOL),
+          typecast_exprt{
+            notequal_exprt{
+              python_value_bool(e),
+              from_integer(0, python_value_bool(e).type())},
+            python_value_int(e).type()},
+          python_value_int(e)}}
+      : exprt{python_value_int(e)};
   if(
     target_type.id() == ID_signedbv || target_type.id() == ID_integer ||
     target_type == python_int_type())
-    return python_value_int(e);
+    return int_or_bool;
   else if(target_type.id() == ID_floatbv)
   {
     // PEP 484 numeric tower: int (and bool ⊂ int) promote to float. An
@@ -3403,7 +3538,7 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
     // slot). Promote the integer payload when the tag is INT/BOOL; otherwise
     // read the float slot.
     exprt int_payload =
-      typecast_exprt{python_value_int(e), to_floatbv_type(target_type)};
+      typecast_exprt{int_or_bool, to_floatbv_type(target_type)};
     return if_exprt{
       or_exprt{
         python_value_is(e, python_type_tagt::INT),
@@ -3621,6 +3756,17 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
   else if(
     target_type.id() == ID_struct_tag && !is_python_value_type(target_type))
     return side_effect_expr_nondett{target_type, source_locationt{}};
+  // A reference (a list, dict or instance parameter): the boxed object's
+  // pointer (reading the int payload as an address passed garbage).
+  else if(
+    target_type.id() == ID_pointer &&
+    is_python_list_type(to_pointer_type(target_type).base_type()))
+    return boxed_list_argument(e, target_type);
+  else if(
+    target_type.id() == ID_pointer &&
+    (to_pointer_type(target_type).base_type().id() == ID_struct ||
+     to_pointer_type(target_type).base_type().id() == ID_struct_tag))
+    return typecast_exprt{python_value_class_ptr(e), target_type};
 
   // Default: extract int
   return python_value_int(e);
@@ -5873,6 +6019,37 @@ exprt python_convertert::safe_typecast(const exprt &e, const typet &target)
           {
             exprt idx = from_integer(k, signedbv_typet{64});
             exprt src_el = index_exprt{ba, idx};
+            // PLR 3.2: the callee may have stored a value of any type into
+            // the list (the temporary holds tagged values); written back
+            // into the caller's typed slot it keeps its value only when its
+            // runtime type is one the slot holds. Any other value is the
+            // model bound, for the elements below the length (reading the
+            // payload whatever the tag was a false proof: a float appended
+            // through an unannotated parameter read back as 0).
+            if(widened(c))
+            {
+              const exprt fits = tagged_value_fits_slot(src_el, et);
+              if(!fits.is_true())
+              {
+                const exprt ok = or_exprt{
+                  binary_relation_exprt{
+                    idx,
+                    ID_ge,
+                    member_exprt{bsym, "length", signedbv_typet{64}}},
+                  fits};
+                source_locationt aloc = current_statement_location;
+                aloc.set_property_class("python-model-bound");
+                aloc.set_comment(
+                  "value of another type in a slot of a scalar type "
+                  "(verifier model bound)");
+                code_assertt a{ok};
+                a.add_source_location() = aloc;
+                pending_post_checks.push_back(std::move(a));
+                code_assumet as{ok};
+                as.add_source_location() = current_statement_location;
+                pending_post_checks.push_back(std::move(as));
+              }
+            }
             exprt back = widened(c) ? unwrap_value(src_el, et) : exprt{src_el};
             if(back.type() != et)
               back = safe_typecast(back, et);

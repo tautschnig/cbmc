@@ -1611,6 +1611,16 @@ exprt python_convertert::convert_user_call(
       if(
         params[i].type().id() == ID_pointer &&
         is_python_value_type(arguments[i].type()) &&
+        is_python_list_type(to_pointer_type(params[i].type()).base_type()))
+      {
+        // A boxed list keeps its object in __list_ptr (a list of tagged
+        // values), not __class_ptr (reading that passed a null or stale
+        // pointer).
+        arguments[i] = boxed_list_argument(arguments[i], params[i].type());
+      }
+      else if(
+        params[i].type().id() == ID_pointer &&
+        is_python_value_type(arguments[i].type()) &&
         to_pointer_type(params[i].type()).base_type().id() == ID_struct)
       {
         arguments[i] = typecast_exprt{

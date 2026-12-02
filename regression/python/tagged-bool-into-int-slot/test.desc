@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2: bool is a subtype of int. A tagged True passed to an int or float
+parameter was read from the int payload, which a bool did not set: x was 0
+(a false proof of `not f(v)`). A bool now carries its int value too.

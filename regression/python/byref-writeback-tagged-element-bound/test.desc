@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-model-bound\.\d+\] .* line 9 value of another type in a slot of a scalar type \(verifier model bound\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[assertion\.\d+\] .* FAILURE$
+--
+PLR 3.2: a list passed to a parameter whose list holds tagged values is copied
+in and written back after the call. The write-back read each element's int
+payload whatever its runtime type, so the float appended by the callee became
+0 in the caller's list of ints (a false proof of `a[1] == 0`). A value the
+caller's slot cannot hold reports the model bound.
