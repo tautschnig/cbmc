@@ -23,6 +23,8 @@
 #include <analyses/variable-sensitivity/variable_sensitivity_test_helpers.h>
 #include <testing-utils/use_catch.h>
 
+#include <optional>
+
 exprt binary_expression(
   const irep_idt &exprId,
   const abstract_object_pointert &op1,
@@ -56,22 +58,27 @@ std::vector<exprt> numbersToExprs(std::vector<std::string> const &numbers);
 class assume_testert
 {
 public:
-  void operator()(bool is_true, std::vector<std::string> const &tests)
+  /// \param expected: true if the assumption may hold (and prunes the state),
+  ///   false if it cannot hold, and std::nullopt if it cannot be evaluated
+  /// \param tests: the expressions to assume
+  void operator()(
+    std::optional<bool> expected,
+    std::vector<std::string> const &tests)
   {
     for(auto test : tests)
     {
       if(is_test(test, "=="))
-        test_fn(ID_equal, is_true, test, "==");
+        test_fn(ID_equal, expected, test, "==");
       else if(is_test(test, "!="))
-        test_fn(ID_notequal, is_true, test, "!=");
+        test_fn(ID_notequal, expected, test, "!=");
       else if(is_test(test, "<="))
-        test_fn(ID_le, is_true, test, "<=");
+        test_fn(ID_le, expected, test, "<=");
       else if(is_test(test, ">="))
-        test_fn(ID_ge, is_true, test, ">=");
+        test_fn(ID_ge, expected, test, ">=");
       else if(is_test(test, "<"))
-        test_fn(ID_lt, is_true, test, "<");
+        test_fn(ID_lt, expected, test, "<");
       else if(is_test(test, ">"))
-        test_fn(ID_gt, is_true, test, ">");
+        test_fn(ID_gt, expected, test, ">");
       else
         FAIL("Unknown test: " + test);
     }
@@ -84,7 +91,7 @@ public:
 
   void test_fn(
     const irep_idt &exprId,
-    bool is_true,
+    std::optional<bool> expected,
     std::string const &test,
     std::string const &delimiter)
   {
@@ -98,7 +105,9 @@ public:
 
       auto test_expr = binary_expression(exprId, op1, op2, environment, ns);
 
-      if(is_true)
+      if(!expected.has_value())
+        ASSUME_NIL(environment, test_expr, ns);
+      else if(*expected)
         ASSUME_TRUE(environment, test_expr, ns);
       else
         ASSUME_FALSE(environment, test_expr, ns);
@@ -225,7 +234,7 @@ SCENARIO(
     {
       auto is_equal =
         binary_expression(ID_equal, interval12, constant1, environment, ns);
-      ASSUME_FALSE(environment, not_exprt(is_equal), ns);
+      ASSUME_NIL(environment, not_exprt(is_equal), ns);
     }
     WHEN("1 != 3")
     {
@@ -362,27 +371,20 @@ SCENARIO(
        "[1, 1] != 1",
        "[1, 1] != [1, 1]",
        "[1, 1] != { 1 }",
-       "[1, 2] != 1",
-       "[1, 2] != [1, 1]",
-       "[1, 2] != { 1 }",
-       "[1, 2] != 2",
-       "[1, 2] != [2, 2]",
-       "[1, 2] != [1, 2]",
-       "[1, 2] != {1, 2}",
-       "[1, 3] != 2",
-       "[1, 3] != [2, 2]",
-       "[1, 3] != { 2 }",
-       "{ 1 } != 1",
-       "{ 1, 2 } != 1",
-       "{ 1, 2 } != [ 1, 1 ]",
-       "{ 1, 2 } != [ 1, 2 ]",
-       "{ 1, 2 } != [ 1, 3 ]",
-       "{ 1, 2 } != [ 2, 5 ]",
-       "{ 1, 2 } != { 1 }",
-       "{ 1, 2 } != { 2 }",
-       "{ 1, 2 } != { 1, 2 }",
-       "{ 1, 2 } != { 1, 3 }",
-       "{ 1, 2 } != { 2, 5 }"});
+       "{ 1 } != 1"});
+  }
+  GIVEN("undecided inequality")
+  {
+    // The operands may, but need not, be equal
+    assumeTester(
+      std::nullopt,
+      {"[1, 2] != 1",          "[1, 2] != [1, 1]",     "[1, 2] != { 1 }",
+       "[1, 2] != 2",          "[1, 2] != [2, 2]",     "[1, 2] != [1, 2]",
+       "[1, 2] != {1, 2}",     "[1, 3] != 2",          "[1, 3] != [2, 2]",
+       "[1, 3] != { 2 }",      "{ 1, 2 } != 1",        "{ 1, 2 } != [ 1, 1 ]",
+       "{ 1, 2 } != [ 1, 2 ]", "{ 1, 2 } != [ 1, 3 ]", "{ 1, 2 } != [ 2, 5 ]",
+       "{ 1, 2 } != { 1 }",    "{ 1, 2 } != { 2 }",    "{ 1, 2 } != { 1, 2 }",
+       "{ 1, 2 } != { 1, 3 }", "{ 1, 2 } != { 2, 5 }"});
   }
   GIVEN("expected less than or equal to")
   {
@@ -739,7 +741,7 @@ SCENARIO(
 
       auto or_expr = or_exprt(lhs_expr, rhs_expr);
 
-      ASSUME_TRUE(environment, or_expr, ns);
+      ASSUME_NIL(environment, or_expr, ns);
     }
     WHEN("{ 1, 2 } == { 2, 3 } || { 3, 4 } == { 4, 5 } || { 1, 2 } != { 3, 4 }")
     {
@@ -758,7 +760,7 @@ SCENARIO(
 
       auto or_expr = or_exprt(expr0, expr1);
 
-      ASSUME_TRUE(environment, or_expr, ns);
+      ASSUME_NIL(environment, or_expr, ns);
     }
     WHEN("unknown == { 2, 3 } || { 3, 4 } == { 4, 5 }")
     {
@@ -768,7 +770,7 @@ SCENARIO(
 
       auto or_expr = or_exprt(lhs_expr, rhs_expr);
 
-      ASSUME_TRUE(environment, or_expr, ns);
+      ASSUME_NIL(environment, or_expr, ns);
     }
     WHEN("unknown == { 2, 3 } || { 3, 4 } != { 4, 5 }")
     {

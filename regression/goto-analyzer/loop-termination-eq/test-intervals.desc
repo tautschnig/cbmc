@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.c
 --no-standard-checks --variable-sensitivity --vsd-values intervals --show
 ^EXIT=0$
@@ -9,6 +9,5 @@ main.c
 --
 --
 The default history widens when following the loop's back edge, so the
-loop head's value grows until it is unbounded. assume(i != 5) wrongly makes
-the state bottom whenever i may be 5, so the loop body is not analysed with
-the widened value of i.
+loop head's value grows until it is unbounded, and assume(i != 5) is not
+unsatisfiable when i may be 5.
