@@ -87,6 +87,33 @@ struct perf_accumulation_factt
   bool operator<(const perf_accumulation_factt &other) const;
 };
 
+/// An append to a string with a cache (text merging, F8): the function
+/// appends to `target` by copying it (a call that accumulates into it) only
+/// on one edge of a test of members of another object (`cache`, e.g.
+/// libxslt's `ctxt->lasttext == target->content`, libxml2's
+/// `ctxt->nodemem != 0`); on the other edge it appends in place. Its own
+/// code also writes the cache members (it re-establishes the cache after
+/// copying).
+struct perf_cached_appendt
+{
+  /// The string, rooted at a parameter, e.g. `*p1->content`.
+  perf_patht target;
+  /// The tested members (field-based), other than those of the target's
+  /// path and of its node type.
+  std::set<perf_fieldt> cache;
+  /// If the test compares a cache member (`invalid_field`) with a constant
+  /// and the copying edge is the one on which they are equal: the constant
+  /// (assigning it disables the in-place append).
+  std::optional<mp_integer> invalid;
+  perf_fieldt invalid_field;
+  /// The function with the test, and the copying call as text with its
+  /// line, for notes.
+  irep_idt function;
+  std::string slow;
+
+  bool operator<(const perf_cached_appendt &other) const;
+};
+
 /// The cost of a call, as a function of its arguments.
 struct perf_costt
 {
@@ -265,6 +292,9 @@ struct function_summaryt
   /// function grows them (perf_growth_conditiont). A collection without an
   /// entry may grow only on some paths (the condition is not known).
   std::map<perf_patht, perf_growth_conditiont> growth_conditions;
+  /// The appends with a cache in the function's own code (not lifted to
+  /// callers: F8 uses them by the type of the cache).
+  std::vector<perf_cached_appendt> cached_appends;
   /// If set, the function returns a capacity that grows geometrically from
   /// this integer parameter (`return cap + (cap + 1) / 2;`, as libxml2's
   /// xmlGrowCapacity), or a constant or another parameter (a minimum or a
@@ -320,6 +350,8 @@ public:
 
   /// The type facts of the models the summaries come from.
   perf_type_factst type_facts;
+  /// The appends with a cache of all summaries read (F8).
+  std::set<perf_cached_appendt> cached_appends;
 
   std::size_t size() const
   {

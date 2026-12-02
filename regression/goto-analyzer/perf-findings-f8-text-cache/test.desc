@@ -1,0 +1,31 @@
+CORE
+main.c
+--perf-findings --perf-no-gating --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^main.c:58: F8 \[assumed\] in parse_reference: ctxt->nodemem = 0$
+^  note: `sax_text` appends in place only while `nodemem` is valid, and copies the whole text when `nodemem` is 0 \(from its summary\)$
+^main.c:135: F8 \[assumed\] in eval_string: ctxt->insert = fake$
+^  note: `ctxt->insert` is restored \(line 137\), `lasttext` is not$
+^main.c:184: F8 \[assumed\] in eval_variable: ctxt->insert = \(struct node \*\)container$
+--
+^main.c:59: F8
+^main.c:6[5-9]: F8
+^main.c:7[0-5]: F8
+^main.c:1[4-7][0-9]: F8
+^.*F8 .* in (sax_text|add_text|apply|eval_string_fixed|copy_element|start_element|end_element):
+--
+Invalidated text caches (F8). sax_text (libxml2's xmlSAX2Text) and
+add_text (libxslt's xsltAddTextString) append in place while a cache in
+the context is valid, and otherwise copy the text and re-establish the
+cache. parse_reference (libxml2's xmlParseReference before 2.13) sets the
+cache to the value for which sax_text copies; eval_string (libxslt's
+xsltEvalTemplateString before 4ccc06b) redirects the output to a
+temporary node and restores ctxt->insert but not ctxt->lasttext, which the
+appends into the temporary overwrite; eval_variable (xsltEvalVariable
+before 774765a) does the same with a result tree fragment, a document cast
+to a node, and a saved copy initialised to NULL. Not reported: an assignment that
+also moves the target (start_element), a value for which the append does
+not copy (end_element), a redirection that also restores the cache
+(eval_string_fixed), and one into a child of the old output
+(copy_element).

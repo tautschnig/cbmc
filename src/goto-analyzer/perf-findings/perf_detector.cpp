@@ -1072,6 +1072,7 @@ perf_findingt perf_detectort::make_record(
 
 void perf_detectort::operator()()
 {
+  detect_f8();
   natural_loops(context.goto_function.body);
   if(natural_loops.loop_map.empty())
     return;

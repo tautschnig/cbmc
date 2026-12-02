@@ -81,6 +81,18 @@ bool perf_accumulation_factt::operator<(
   return counter < other.counter;
 }
 
+bool perf_cached_appendt::operator<(const perf_cached_appendt &other) const
+{
+  return std::tie(target, cache, invalid, invalid_field, function, slow) <
+         std::tie(
+           other.target,
+           other.cache,
+           other.invalid,
+           other.invalid_field,
+           other.function,
+           other.slow);
+}
+
 bool perf_capt::operator<(const perf_capt &other) const
 {
   return std::tie(counter, value, field, index) <
@@ -1271,6 +1283,7 @@ bool summarisert::summarise(
   steps(facts, summary);
   growth_conditions(facts, summary);
   returns(facts, summary);
+  summary.cached_appends = facts.own_cached_appends;
   prune_global_scalars(summary);
   return changed;
 }

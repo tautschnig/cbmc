@@ -268,7 +268,41 @@ struct perf_body_factst
   std::set<perf_fieldt> switched_fields;
   /// function_summaryt::returns_scaled, from the function's own code.
   std::optional<std::size_t> returns_scaled;
+  /// function_summaryt::cached_appends.
+  std::vector<perf_cached_appendt> own_cached_appends;
 };
+
+/// A call that appends to a string by copying it: a STRING_APPEND
+/// accumulation of its callee (from the library tables or the callee's
+/// summary, also of the candidates of a call through a function pointer).
+struct perf_copying_appendt
+{
+  goto_programt::const_targett call;
+  /// The string, in terms of the caller (rooted at a parameter).
+  perf_patht target;
+  /// The callee (or candidate) that accumulates.
+  irep_idt callee;
+};
+
+/// \param context: a function
+/// \param call: a call of the function
+/// \param object: for each pointer argument of \p call, the path of the
+///   object it points to (perf_call_sitet::object)
+/// \param targets: the functions \p call may call
+/// \return the strings that \p call appends to by copying them
+std::vector<perf_copying_appendt> perf_copying_appends(
+  const function_contextt &context,
+  goto_programt::const_targett call,
+  const std::vector<std::optional<perf_patht>> &object,
+  const std::vector<irep_idt> &targets);
+
+/// \param context: a function
+/// \param call: a call of the function
+/// \return the objects that the pointer arguments of \p call point to, as
+///   perf_call_sitet::object
+std::vector<std::optional<perf_patht>> perf_argument_objects(
+  const function_contextt &context,
+  goto_programt::const_targett call);
 
 /// A comparison of a counter with a limit in the condition of a branch:
 /// on one edge of the branch, the counter is below the limit.

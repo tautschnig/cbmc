@@ -113,6 +113,10 @@ public:
   /// If set, findings are gated by size (perf_gating.h).
   perf_gatingt *gating = nullptr;
 
+  /// The appends with a cache of the model and of the summary files read
+  /// (F8); none if not set.
+  const std::set<perf_cached_appendt> *cached_appends = nullptr;
+
   std::size_t loops = 0;
   std::size_t bmc_checks = 0;
   double bmc_seconds = 0;
@@ -328,6 +332,20 @@ protected:
     const perf_traversed_argumentt &traversed,
     const exprt &pointer) const;
   void detect_f4(const loop_contextt &loop, goto_programt::const_targett call);
+  /// F8 (perf_detect_f8.cpp): assignments of the function that invalidate
+  /// the cache of an append with a cache (function_summaryt::
+  /// cached_appends) of another function, so that the next append copies
+  /// the whole text.
+  void detect_f8();
+  /// F8: \p assignment sets a cache member to the value for which an append
+  /// copies.
+  void detect_f8_invalidation(goto_programt::const_targett assignment);
+  /// F8: \p assignment redirects a pointer member to a temporary object,
+  /// which the function restores afterwards, without restoring the cache
+  /// that appends through the member overwrite.
+  void detect_f8_redirect(goto_programt::const_targett assignment);
+  /// F8: a finding at \p site, of the function (no loop).
+  perf_findingt f8_record(goto_programt::const_targett site) const;
   /// F4: \p call appends at the end of a buffer that the loop computes with
   /// a traversal of the buffer, e.g. `strcpy(buf + strlen(buf), x)`.
   /// \return true if \p call was handled (reported or dropped)

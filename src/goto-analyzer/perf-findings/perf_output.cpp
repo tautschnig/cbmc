@@ -147,6 +147,9 @@ static const char *class_description(const std::string &finding_class)
   if(finding_class == "F7")
     return "Accumulation quadratic: each iteration walks a collection that "
            "the iterations grow";
+  if(finding_class == "F8")
+    return "Invalidated text cache: an append that is cheap only while a "
+           "cache is valid copies the whole text after this code";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -154,7 +157,7 @@ static const char *class_description(const std::string &finding_class)
 static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
-  for(const char *id : {"F1", "F2", "F4", "F6", "F7"})
+  for(const char *id : {"F1", "F2", "F4", "F6", "F7", "F8"})
   {
     json_objectt rule;
     rule["id"] = json_stringt{id};
@@ -354,7 +357,9 @@ static void text_finding(const perf_findingt &finding, std::ostream &out)
       << " [" << as_string(finding.evidence) << "] in " << finding.function;
   if(!finding.operation.empty())
     out << ": " << finding.operation;
-  out << "\n  loop at " << text_location(finding.loop_location)
+  // F8 findings have no loop: the cost arises in the callers.
+  out << (finding.finding_class == "F8" ? "\n  function at " : "\n  loop at ")
+      << text_location(finding.loop_location)
       << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix
       << '\n';
   if(finding.low_confidence.has_value())

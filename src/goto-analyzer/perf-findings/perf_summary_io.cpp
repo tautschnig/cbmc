@@ -342,6 +342,22 @@ to_json(const function_summaryt &summary, field_tablet &table)
   }
   result["growthConditions"] = std::move(conditions);
   result["switchedFields"] = json_fields(summary.switched_fields, table);
+  json_arrayt cached;
+  for(const auto &fact : summary.cached_appends)
+  {
+    json_objectt c;
+    c["target"] = json_path(fact.target, table);
+    c["cache"] = json_fields(fact.cache, table);
+    if(fact.invalid.has_value())
+    {
+      c["invalid"] = json_stringt{integer2string(*fact.invalid)};
+      c["invalidField"] = json_index(table(fact.invalid_field));
+    }
+    c["function"] = json_stringt{fact.function};
+    c["slow"] = json_stringt{fact.slow};
+    cached.push_back(std::move(c));
+  }
+  result["cachedAppends"] = std::move(cached);
   if(summary.returns_scaled.has_value())
     result["returnsScaled"] = json_index(*summary.returns_scaled);
   return result;
@@ -649,6 +665,22 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     }
     for(const auto &f : optional_array_of(member(json, "switchedFields")))
       result.switched_fields.insert(field_of(f));
+    // Since round 7 (F8); older files have none.
+    for(const auto &c : optional_array_of(member(json, "cachedAppends")))
+    {
+      perf_cached_appendt fact;
+      fact.target = path_of(member(c, "target"));
+      fact.cache = fields_of(member(c, "cache"));
+      const jsont &invalid = member(c, "invalid");
+      if(!invalid.is_null())
+      {
+        fact.invalid = string2integer(invalid.value);
+        fact.invalid_field = field_of(member(c, "invalidField"));
+      }
+      fact.function = member(c, "function").value;
+      fact.slow = member(c, "slow").value;
+      result.cached_appends.push_back(fact);
+    }
     for(const auto &f : optional_array_of(member(json, "flagGrowth")))
     {
       perf_flag_conditiont condition;
@@ -710,6 +742,8 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
         ++malformed;
         continue;
       }
+      cached_appends.insert(
+        summary->cached_appends.begin(), summary->cached_appends.end());
       summaries.emplace(member(f, "name").value, std::move(*summary));
     }
     fields_read = nullptr;

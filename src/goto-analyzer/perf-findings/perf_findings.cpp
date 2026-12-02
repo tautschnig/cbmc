@@ -21,10 +21,11 @@ Author: Michael Tautschnig
 ///    are read from summary files (perf_summary_io.cpp).
 /// 2. Loop footprints (perf_detector.h): for each natural loop, the
 ///    variables and memory it writes and the calls it makes.
-/// 3. Detectors for F1, F2, F4 and F7 (perf_detect_f1.cpp,
-///    perf_detect_f2.cpp, perf_detect_f4.cpp, perf_detect_f7.cpp), which
-///    match a pattern and then check its side conditions against the
-///    footprint.
+/// 3. Detectors for F1, F2, F4, F7 and F8 (perf_detect_f1.cpp,
+///    perf_detect_f2.cpp, perf_detect_f4.cpp, perf_detect_f7.cpp,
+///    perf_detect_f8.cpp), which match a pattern and then check its side
+///    conditions against the footprint (F8, per function, against the
+///    appends with a cache of the model and of the summary files).
 /// 4. Size gating (perf_gating.h): each finding is classified by the trip
 ///    count of its loop and the work per iteration as a large-saving
 ///    candidate, small, or of unknown size, using the loop bound analysis
@@ -172,6 +173,13 @@ int perf_findings(
   const summariest summaries = perf_compute_summaries(
     goto_model.goto_functions, ns, type_facts, function_pointers, database);
   const std::set<irep_idt> globals = modified_globals(goto_model);
+  // The appends with a cache, by the type of their cache (F8).
+  std::set<perf_cached_appendt> cached_appends = database.cached_appends;
+  for(const auto &entry : summaries)
+  {
+    cached_appends.insert(
+      entry.second.cached_appends.begin(), entry.second.cached_appends.end());
+  }
   if(options.is_set("perf-summaries-out"))
   {
     const std::string file = options.get_option("perf-summaries-out");
@@ -242,6 +250,7 @@ int perf_findings(
     perf_detectort detector{
       goto_model, context, options, message_handler, findings, dropped};
     detector.gating = gating.get();
+    detector.cached_appends = &cached_appends;
     detector();
     statistics.loops += detector.loops;
     statistics.bmc_checks += detector.bmc_checks;

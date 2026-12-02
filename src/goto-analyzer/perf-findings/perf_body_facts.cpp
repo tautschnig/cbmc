@@ -17,6 +17,7 @@ Author: Michael Tautschnig
 #include <util/find_symbols.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/replace_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
@@ -29,6 +30,7 @@ Author: Michael Tautschnig
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <tuple>
 #include <unordered_map>
 
 /// Collect into \p terms what integer expression \p expr depends on; if
@@ -2976,6 +2978,338 @@ static std::vector<std::size_t> site_reach(
   return distance;
 }
 
+std::vector<std::optional<perf_patht>> perf_argument_objects(
+  const function_contextt &context,
+  goto_programt::const_targett call)
+{
+  std::vector<std::optional<perf_patht>> result;
+  for(const auto &argument : call->call_arguments())
+  {
+    if(argument.type().id() == ID_pointer)
+      result.push_back(context.value_path(argument, false, call));
+    else
+      result.emplace_back();
+  }
+  return result;
+}
+
+std::vector<perf_copying_appendt> perf_copying_appends(
+  const function_contextt &context,
+  goto_programt::const_targett call,
+  const std::vector<std::optional<perf_patht>> &object,
+  const std::vector<irep_idt> &targets)
+{
+  std::vector<perf_copying_appendt> result;
+  auto add = [&](const perf_patht &target, const irep_idt &callee)
+  {
+    if(target.root != perf_patht::roott::PARAMETER)
+      return;
+    for(const auto &r : result)
+    {
+      if(r.target == target)
+        return;
+    }
+    result.push_back({call, target, callee});
+  };
+  for(const auto &callee : targets)
+  {
+    if(const perf_accumulatort *accumulator = context.call_accumulator(callee))
+    {
+      if(
+        accumulator->kind == perf_accumulationt::STRING_APPEND &&
+        accumulator->target < object.size() && object[accumulator->target])
+      {
+        add(*object[accumulator->target], callee);
+      }
+      continue;
+    }
+    const function_summaryt *summary = context.body_summary(callee);
+    if(summary == nullptr)
+      continue;
+    for(const auto &fact : summary->accumulations)
+    {
+      if(
+        fact.kind != perf_accumulationt::STRING_APPEND ||
+        fact.object.root != perf_patht::roott::PARAMETER ||
+        fact.object.parameter >= object.size() ||
+        !object[fact.object.parameter])
+      {
+        continue;
+      }
+      if(
+        const auto lifted =
+          perf_substitute(fact.object, *object[fact.object.parameter]))
+      {
+        add(*lifted, callee);
+      }
+    }
+  }
+  return result;
+}
+
+/// Add to \p fields the members (field-based) that \p expr reads.
+static void read_members(
+  const exprt &expr,
+  const namespacet &ns,
+  std::set<perf_fieldt> &fields)
+{
+  if(expr.id() == ID_member)
+  {
+    if(const auto field = perf_member_field(expr, ns))
+      fields.insert(*field);
+  }
+  for(const auto &op : expr.operands())
+    read_members(op, ns, fields);
+}
+
+/// Add to \p tests the comparisons of a member with a constant in \p expr
+/// (`m == c`, `m != c`, looking through typecasts).
+static void member_constant_tests(const exprt &expr, std::vector<exprt> &tests)
+{
+  if(
+    (expr.id() == ID_equal || expr.id() == ID_notequal) &&
+    expr.operands().size() == 2)
+  {
+    const exprt &a = skip_typecast(to_binary_expr(expr).op0());
+    const exprt &b = skip_typecast(to_binary_expr(expr).op1());
+    if(
+      (a.id() == ID_member && b.id() == ID_constant) ||
+      (b.id() == ID_member && a.id() == ID_constant))
+    {
+      tests.push_back(expr);
+    }
+    return;
+  }
+  for(const auto &op : expr.operands())
+    member_constant_tests(op, tests);
+}
+
+/// \return a member of \p cache that \p condition compares with a constant
+///   such that their equality decides the condition (whatever the other
+///   terms: `!(coalesce && ctxt->nodemem != 0)` holds if `nodemem` is 0),
+///   with the constant and the value of the condition then
+static std::optional<std::tuple<perf_fieldt, mp_integer, bool>> invalid_value(
+  const exprt &condition,
+  const std::set<perf_fieldt> &cache,
+  const namespacet &ns)
+{
+  std::vector<exprt> tests;
+  member_constant_tests(condition, tests);
+  for(const auto &test : tests)
+  {
+    const exprt *m = &skip_typecast(to_binary_expr(test).op0());
+    const exprt *c = &skip_typecast(to_binary_expr(test).op1());
+    if(m->id() == ID_constant)
+      std::swap(m, c);
+    const auto field = perf_member_field(*m, ns);
+    if(!field.has_value() || cache.count(*field) == 0)
+      continue;
+    mp_integer value;
+    if(c->type().id() == ID_pointer)
+    {
+      if(!to_constant_expr(*c).is_null_pointer())
+        continue;
+      value = 0;
+    }
+    else if(to_integer(to_constant_expr(*c), value))
+      continue;
+    exprt decided = condition;
+    replace_expr(
+      test,
+      test.id() == ID_equal ? static_cast<exprt>(true_exprt{})
+                            : static_cast<exprt>(false_exprt{}),
+      decided);
+    decided = simplify_expr(decided, ns);
+    if(decided.is_true() || decided.is_false())
+      return std::make_tuple(*field, value, decided.is_true());
+  }
+  return {};
+}
+
+static std::vector<goto_programt::const_targett> reaching_definitions(
+  const perf_site_grapht &g,
+  std::size_t at,
+  const irep_idt &identifier);
+
+/// \return true if \p t writes into the member \p field of some object:
+///   an assignment to (an element of) it, or a copy into it (memcpy and
+///   similar functions)
+static bool writes_into(
+  const function_contextt &context,
+  goto_programt::const_targett t,
+  const perf_fieldt &field)
+{
+  std::set<perf_fieldt> read;
+  if(t->is_assign())
+    read_members(t->assign_lhs(), context.ns, read);
+  else if(t->is_function_call() && !t->call_arguments().empty())
+  {
+    const std::string callee = id2string(perf_callee_name(t->call_function()));
+    if(
+      callee == "memcpy" || callee == "memmove" || callee == "strcpy" ||
+      callee == "strncpy" || callee == "__builtin_memcpy" ||
+      callee == "__builtin___memcpy_chk" || callee == "__builtin_memmove" ||
+      callee == "__builtin___memmove_chk")
+    {
+      read_members(t->call_arguments().front(), context.ns, read);
+    }
+  }
+  return read.count(field) != 0;
+}
+
+/// Find the appends with a cache of \p facts' function
+/// (function_summaryt::cached_appends): a call that appends to a string by
+/// copying it, reachable from one edge of a branch and not from the other,
+/// where
+/// - the branch compares members of another object (the cache) with a
+///   constant or with the string's member (`ctxt->nodemem != 0`,
+///   `ctxt->lasttext == target->content`);
+/// - the other edge writes into the string's member in place (a copy into
+///   it, or an assignment to an element);
+/// - the function's own code writes a cache member after the copying call
+///   (it re-establishes the cache).
+static void
+find_cached_appends(const function_contextt &context, perf_body_factst &facts)
+{
+  const perf_fieldt any = perf_fieldt::any();
+  if(facts.own_effects.written_fields.count(any) != 0)
+    return;
+  std::optional<perf_site_grapht> graph;
+  const std::size_t unreached = std::numeric_limits<std::size_t>::max();
+  for(const auto &call : facts.calls)
+  {
+    // Arguments that are locals with several definitions, of which one
+    // reaches the call (`lastChild = ctxt->node->last` in xmlSAX2Text).
+    std::vector<std::optional<perf_patht>> object = call.object;
+    const auto &arguments = call.instruction->call_arguments();
+    for(std::size_t i = 0; i < object.size() && i < arguments.size(); ++i)
+    {
+      const exprt &argument = skip_typecast(arguments[i]);
+      if(object[i].has_value() || argument.id() != ID_symbol)
+        continue;
+      if(!graph.has_value())
+        graph = site_graph(context);
+      const auto definitions = reaching_definitions(
+        *graph,
+        graph->index.at(call.instruction->location_number),
+        to_symbol_expr(argument).identifier());
+      if(definitions.size() == 1 && definitions.front()->is_assign())
+      {
+        object[i] = context.value_path(
+          definitions.front()->assign_rhs(), false, definitions.front());
+      }
+    }
+    for(const auto &append :
+        perf_copying_appends(context, call.instruction, object, call.targets))
+    {
+      // The members of the target's path and of its node type are part of
+      // the append, not a cache.
+      std::set<perf_fieldt> own;
+      irep_idt node_tag;
+      std::optional<perf_fieldt> text_field;
+      for(const auto &step : append.target.steps)
+      {
+        if(step.field.tag.empty())
+          continue;
+        own.insert(step.field);
+        node_tag = step.field.tag;
+        text_field = step.field;
+      }
+      if(!text_field.has_value())
+        continue;
+      forall_goto_program_instructions(g, context.goto_function.body)
+      {
+        if(
+          !g->is_goto() || !g->has_condition() || g->targets.size() != 1 ||
+          g->get_target() == std::next(g))
+        {
+          continue;
+        }
+        std::set<perf_fieldt> read;
+        read_members(g->condition(), context.ns, read);
+        std::set<perf_fieldt> cache;
+        for(const auto &field : read)
+        {
+          if(
+            own.count(field) == 0 && field.tag != node_tag &&
+            !field.member.empty() &&
+            facts.own_effects.written_fields.count(field) != 0)
+          {
+            cache.insert(field);
+          }
+        }
+        if(cache.empty())
+          continue;
+        const auto test = invalid_value(g->condition(), cache, context.ns);
+        const bool with_constant = test.has_value();
+        if(!with_constant && read.count(*text_field) == 0)
+          continue;
+        if(!graph.has_value())
+          graph = site_graph(context);
+        const std::size_t gi = graph->index.at(g->location_number);
+        const std::size_t ci =
+          graph->index.at(call.instruction->location_number);
+        const auto from_target = site_reach(
+          *graph,
+          {graph->index.at(g->get_target()->location_number)},
+          true,
+          gi);
+        const auto from_next = site_reach(
+          *graph, {graph->index.at(std::next(g)->location_number)}, true, gi);
+        const bool slow_on_target = from_target[ci] != unreached;
+        if(slow_on_target == (from_next[ci] != unreached))
+          continue;
+        // The other edge appends in place.
+        const auto &fast = slow_on_target ? from_next : from_target;
+        bool in_place = false;
+        for(std::size_t i = 0; i < fast.size() && !in_place; ++i)
+        {
+          in_place = fast[i] != unreached &&
+                     writes_into(context, graph->instructions[i], *text_field);
+        }
+        if(!in_place)
+          continue;
+        // The cache is written after the copy.
+        const auto after = site_reach(*graph, {ci}, true, std::nullopt);
+        bool reestablished = false;
+        for(std::size_t i = 0; i < after.size() && !reestablished; ++i)
+        {
+          const auto t = graph->instructions[i];
+          if(after[i] == unreached || i == ci || !t->is_assign())
+            continue;
+          std::set<perf_fieldt> written;
+          if(t->assign_lhs().id() == ID_member)
+          {
+            if(const auto f = perf_member_field(t->assign_lhs(), context.ns))
+              written.insert(*f);
+          }
+          for(const auto &f : written)
+            reestablished |= cache.count(f) != 0;
+        }
+        if(!reestablished)
+          continue;
+        perf_cached_appendt fact;
+        fact.target = append.target;
+        fact.cache = cache;
+        fact.function = context.function_id;
+        fact.slow = context.to_string(call.instruction->call_function()) +
+                    perf_line_of(*call.instruction);
+        // On the target edge the condition holds.
+        if(with_constant && std::get<2>(*test) == slow_on_target)
+        {
+          fact.invalid = std::get<1>(*test);
+          fact.invalid_field = std::get<0>(*test);
+        }
+        bool known = false;
+        for(const auto &other : facts.own_cached_appends)
+          known |= !(other < fact) && !(fact < other);
+        if(!known)
+          facts.own_cached_appends.push_back(fact);
+      }
+    }
+  }
+}
+
 /// Add to \p terms the parameters that the value of \p identifier depends
 /// on: a parameter itself, or (through the definitions of a local) the
 /// right-hand sides of its assignments and the arguments of the calls that
@@ -3639,5 +3973,6 @@ perf_body_factst perf_body_facts(const function_contextt &context)
   find_guards(context, facts);
   find_site_conditions(context, facts);
   find_returns_scaled(context, facts);
+  find_cached_appends(context, facts);
   return facts;
 }
