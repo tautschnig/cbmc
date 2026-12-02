@@ -410,7 +410,9 @@ int perf_findings(
   statistics.summaries_loaded = database.size();
   statistics.load_seconds = database.seconds;
   statistics.peak_rss_kb_loaded = peak_rss_kb();
-  if(!options.get_bool_option("perf-no-rust") && perf_is_rust_model(goto_model))
+  const bool rust_model =
+    !options.get_bool_option("perf-no-rust") && perf_is_rust_model(goto_model);
+  if(rust_model)
   {
     const auto rust = perf_rust_lower(goto_model, database);
     log.status() << "perf-findings: Rust model: " << rust.accessors
@@ -664,6 +666,16 @@ int perf_findings(
   {
     statistics.bound_functions = gating->bound_functions;
     statistics.bound_seconds = gating->bound_seconds;
+  }
+
+  if(rust_model)
+  {
+    // Show Rust functions by their demangled names.
+    for(auto *list : {&findings, &dropped})
+    {
+      for(auto &finding : *list)
+        perf_rust_demangle(finding, ns);
+    }
   }
 
   log.status() << "perf-findings: " << findings.size() << " findings, "

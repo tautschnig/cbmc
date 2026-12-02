@@ -47,6 +47,7 @@ class goto_modelt;
 class message_handlert;
 class namespacet;
 class perf_summary_databaset;
+struct perf_findingt;
 
 /// What a std operation does to the collection its receiver points to.
 enum class perf_rust_opt
@@ -126,5 +127,9 @@ struct perf_rust_statisticst
 /// \p database.
 perf_rust_statisticst
 perf_rust_lower(goto_modelt &goto_model, perf_summary_databaset &database);
+
+/// Replace the v0-mangled names of Rust functions (`_RNv...`) in the texts
+/// of \p finding by their pretty names, for reports.
+void perf_rust_demangle(perf_findingt &finding, const namespacet &ns);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_RUST_H

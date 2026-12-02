@@ -23,10 +23,12 @@ Author: Michael Tautschnig
 
 #include <goto-programs/goto_model.h>
 
+#include "perf_findings.h"
 #include "perf_summary.h"
 
 #include <cctype>
 #include <map>
+#include <tuple>
 
 /// \return \p name with generic argument lists removed; the type of an
 ///   inherent impl of a slice is written `[T]`
@@ -530,11 +532,13 @@ private:
   std::map<irep_idt, exprt> assigned;
   /// The functions searches are redirected to, by parameter and return
   /// types.
-  std::map<std::pair<std::vector<typet>, typet>, irep_idt> walks;
+  std::map<std::tuple<std::string, std::vector<typet>, typet>, irep_idt> walks;
 
   std::optional<exprt> collection(const exprt &argument) const;
-  irep_idt
-  walk_function(const std::vector<typet> &parameters, const typet &result);
+  irep_idt walk_function(
+    const std::string &method,
+    const std::vector<typet> &parameters,
+    const typet &result);
   bool stable_object(const exprt &object) const;
   exprt forward(const exprt &argument) const;
   std::optional<exprt>
@@ -794,14 +798,16 @@ std::optional<exprt> rust_lowert::collection(const exprt &argument) const
 }
 
 irep_idt rust_lowert::walk_function(
+  const std::string &method,
   const std::vector<typet> &parameters,
   const typet &result)
 {
-  const auto key = std::make_pair(parameters, result);
+  const auto key = std::make_tuple(method, parameters, result);
   const auto existing = walks.find(key);
   if(existing != walks.end())
     return existing->second;
-  const irep_idt name = "perf_rust_walk$" + std::to_string(walks.size());
+  const irep_idt name =
+    "perf_rust::" + method + "$" + std::to_string(walks.size());
   code_typet type{{}, result};
   for(std::size_t i = 0; i < parameters.size(); ++i)
   {
@@ -817,8 +823,8 @@ irep_idt rust_lowert::walk_function(
     goto_model.symbol_table.insert(parameter_symbol);
   }
   symbolt symbol{name, type, ID_C};
-  symbol.pretty_name = "perf_rust::walk";
-  symbol.base_name = "walk";
+  symbol.pretty_name = name;
+  symbol.base_name = method;
   goto_model.symbol_table.insert(symbol);
   goto_functiont &function = goto_model.goto_functions.function_map[name];
   function.set_parameter_identifiers(type);
@@ -959,7 +965,11 @@ void rust_lowert::operator()(goto_programt &body)
       std::vector<typet> parameters;
       for(const auto &a : arguments)
         parameters.push_back(a.type());
-      const irep_idt walk = walk_function(parameters, result);
+      const std::string std_name = perf_rust_std_name(id2string(
+        ns.lookup(to_symbol_expr(instruction.call_function()).get_identifier())
+          .pretty_name));
+      const irep_idt walk = walk_function(
+        std_name.substr(std_name.rfind(':') + 1), parameters, result);
       const symbolt &symbol = ns.lookup(walk);
       instruction.call_function() = symbol.symbol_expr();
       instruction.call_arguments() = arguments;
@@ -1126,4 +1136,56 @@ perf_rust_lower(goto_modelt &goto_model, perf_summary_databaset &database)
   }
   goto_model.goto_functions.update();
   return statistics;
+}
+
+/// \return \p text with v0-mangled symbol names replaced by pretty names
+static std::string demangle_text(const std::string &text, const namespacet &ns)
+{
+  std::string result;
+  for(std::size_t i = 0; i < text.size();)
+  {
+    const bool start =
+      text.compare(i, 2, "_R") == 0 &&
+      (i == 0 || !(std::isalnum(static_cast<unsigned char>(text[i - 1])) != 0 ||
+                   text[i - 1] == '_'));
+    if(!start)
+    {
+      result += text[i++];
+      continue;
+    }
+    std::size_t j = i;
+    while(j < text.size() &&
+          (std::isalnum(static_cast<unsigned char>(text[j])) != 0 ||
+           text[j] == '_'))
+    {
+      ++j;
+    }
+    const std::string name = text.substr(i, j - i);
+    const symbolt *symbol = nullptr;
+    if(!ns.lookup(name, symbol) && !symbol->pretty_name.empty())
+      result += id2string(symbol->pretty_name);
+    else
+      result += name;
+    i = j;
+  }
+  return result;
+}
+
+void perf_rust_demangle(perf_findingt &finding, const namespacet &ns)
+{
+  finding.function = demangle_text(id2string(finding.function), ns);
+  finding.callee = demangle_text(id2string(finding.callee), ns);
+  finding.operation = demangle_text(finding.operation, ns);
+  finding.size_expression = demangle_text(finding.size_expression, ns);
+  finding.reason = demangle_text(finding.reason, ns);
+  for(auto &note : finding.notes)
+    note = demangle_text(note, ns);
+  if(finding.size.has_value())
+  {
+    finding.size->reason = demangle_text(finding.size->reason, ns);
+    finding.size->trip_count = demangle_text(finding.size->trip_count, ns);
+    finding.size->work = demangle_text(finding.size->work, ns);
+    for(auto &evidence : finding.size->evidence)
+      evidence = demangle_text(evidence, ns);
+  }
 }
