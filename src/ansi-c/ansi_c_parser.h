@@ -109,6 +109,19 @@ public:
   // adds a tag to the current scope
   void add_tag_with_body(irept &tag);
 
+  /// Record a construct \p id (described by \p description) that the
+  /// parser drops, at the current place, once per translation unit (see
+  /// ansi_c_parse_treet::dropped).
+  void note_dropped(const std::string &id, const std::string &description)
+  {
+    for(const auto &d : parse_tree.dropped)
+    {
+      if(d.id == id)
+        return;
+    }
+    parse_tree.dropped.push_back({id, description, source_location()});
+  }
+
   void copy_item(const ansi_c_declarationt &declaration)
   {
     PRECONDITION(declaration.id() == ID_declaration);

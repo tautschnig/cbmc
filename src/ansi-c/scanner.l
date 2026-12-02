@@ -31,6 +31,8 @@ static int isatty(int) { return 0; }
 #include <util/string_constant.h>
 #include <util/unicode.h>
 
+#include <cctype>
+
 #include "preprocessor_line.h"
 
 #include "literals/convert_float_literal.h"
@@ -69,6 +71,46 @@ int yyansi_cerror(const std::string &error)
 
 #define loc() \
   { newstack(yyansi_clval); PARSER.set_source_location(parser_stack(yyansi_clval)); }
+
+/// Record an attribute that the scanner ignores but whose effect is code
+/// (cleanup: a call at the end of the variable's scope), other functions
+/// (ifunc: a resolver picks the definition) or calls from outside
+/// (interrupt, signal), see ansi_c_parse_treet::dropped.
+static void note_dropped_attribute(const char *text)
+{
+  std::string name = text;
+  if(name.size() > 4 && name.compare(0, 2, "__") == 0 &&
+     name.compare(name.size() - 2, 2, "__") == 0)
+  {
+    name = name.substr(2, name.size() - 4);
+  }
+  if(name == "cleanup" || name == "ifunc" || name == "interrupt" ||
+     name == "signal")
+  {
+    PARSER.note_dropped(
+      "attribute-" + name, "the attribute " + name);
+  }
+}
+
+/// Record a pragma (the text after "#pragma") that changes the program:
+/// OpenMP (threads), and pragmas that alias or rename functions.
+static void note_dropped_pragma(const char *text)
+{
+  std::string pragma = text;
+  const auto start = pragma.find_first_not_of(" \t");
+  if(start == std::string::npos)
+    return;
+  pragma = pragma.substr(start);
+  for(const char *word : {"omp", "weak", "redefine_extname", "acc"})
+  {
+    const std::string w = word;
+    if(pragma.compare(0, w.size(), w) == 0 &&
+       (pragma.size() == w.size() || !isalnum(pragma[w.size()])))
+    {
+      PARSER.note_dropped("pragma-" + w, "#pragma " + w);
+    }
+  }
+}
 
 int make_identifier()
 {
@@ -442,7 +484,10 @@ enable_or_disable ("enable"|"disable")
 
 <GRAMMAR>{cppstart}"pragma" { BEGIN(OTHER_PRAGMA); }
 <OTHER_PRAGMA>.*{newline} {
-                  /* silently ignore other pragmas */
+                  /* ignore other pragmas, but record those that change
+                     the program (OpenMP: threads; weak aliases, renamed
+                     external names: other functions) */
+                  note_dropped_pragma(yytext);
                   BEGIN(GRAMMAR);
                 }
 
@@ -1588,6 +1633,7 @@ enable_or_disable ("enable"|"disable")
 }
 
 <STD_ANNOTATION>"]]" { BEGIN(GRAMMAR); }
+<STD_ANNOTATION>{identifier} { note_dropped_attribute(yytext); }
 <STD_ANNOTATION>.   { /* ignore */ }
 
 <MSC_ANNOTATION>"]" { BEGIN(GRAMMAR); }
@@ -1722,7 +1768,7 @@ enable_or_disable ("enable"|"disable")
 
 {ws}                { /* ignore */ }
 {newline}           { /* ignore */ }
-{identifier}        { BEGIN(GCC_ATTRIBUTE4); }
+{identifier}        { note_dropped_attribute(yytext); BEGIN(GCC_ATTRIBUTE4); }
 ")"                 { BEGIN(GCC_ATTRIBUTE5); return yytext[0]; }
 .                   { /* ignore */ }
 }

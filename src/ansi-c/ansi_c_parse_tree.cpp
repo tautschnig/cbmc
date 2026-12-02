@@ -13,11 +13,13 @@ Author: Daniel Kroening, kroening@kroening.com
 void ansi_c_parse_treet::swap(ansi_c_parse_treet &ansi_c_parse_tree)
 {
   ansi_c_parse_tree.items.swap(items);
+  ansi_c_parse_tree.dropped.swap(dropped);
 }
 
 void ansi_c_parse_treet::clear()
 {
   items.clear();
+  dropped.clear();
 }
 
 void ansi_c_parse_treet::output(std::ostream &out) const

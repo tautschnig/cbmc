@@ -3024,11 +3024,14 @@ external_definition:
 asm_definition:
           TOK_GCC_ASM_PAREN '(' string ')' ';'
         {
-          // Not obvious what to do with this.
+          // Not obvious what to do with this: dropped (it may define
+          // functions and variables)
+          PARSER.note_dropped("file-scope-asm", "file-scope assembly");
         }
         | '{' TOK_ASM_STRING '}'
         {
           // Not obvious what to do with this.
+          PARSER.note_dropped("file-scope-asm", "file-scope assembly");
         }
         ;
 

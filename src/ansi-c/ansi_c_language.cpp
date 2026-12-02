@@ -179,6 +179,17 @@ bool ansi_c_languaget::typecheck(
   remove_internal_symbols(
     new_symbol_table, message_handler, keep_file_local, keep);
 
+  // the constructs that the parser dropped (see ansi_c_parse_treet)
+  for(const auto &d : parse_tree.dropped)
+  {
+    type_symbolt symbol{
+      CPROVER_DROPPED_CONSTRUCT_PREFIX + d.id, empty_typet{}, ID_C};
+    symbol.pretty_name = d.description;
+    symbol.module = module;
+    symbol.location = d.location;
+    new_symbol_table.insert(std::move(symbol));
+  }
+
   if(linking(symbol_table, new_symbol_table, message_handler))
     return true;
 

@@ -1,0 +1,17 @@
+CORE
+main.c
+--show-symbol-table
+^Symbol\.+: __CPROVER_dropped_construct::attribute-cleanup$
+^Pretty name\.+: the attribute cleanup$
+^Symbol\.+: __CPROVER_dropped_construct::file-scope-asm$
+^Pretty name\.+: file-scope assembly$
+^Symbol\.+: __CPROVER_dropped_construct::pragma-omp$
+^Pretty name\.+: #pragma omp$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The C front end does not translate the cleanup attribute, file-scope
+assembly or OpenMP pragmas; it records each (once per translation unit) as
+a symbol, which analyses that must not miss their effects check
+(--static-race-check: regression/cbmc-concurrency/static-race-cleanup1).
