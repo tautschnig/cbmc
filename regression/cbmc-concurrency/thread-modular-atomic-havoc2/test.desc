@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 24 assertion seen == 0: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+thread-modular\.\d+\] .*: FAILURE
+--
+Main reads an atomic field that a thread writes without a lock: the read
+is atomic, not checked, and sees an arbitrary value, so the assertion may
+fail (the normal modular mode; thread-modular-atomic-havoc1 for a whole
+variable).

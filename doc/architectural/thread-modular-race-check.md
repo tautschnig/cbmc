@@ -224,8 +224,13 @@ three fixes, SV-COMP's 176 thread task-properties keep their verdicts
   holds the lock races with no write: the lock functions write it only
   when it is free (acquire) or by the holder (release).
 
-Implemented (2026-12-02): P3 for global variables (atomic fields of
-objects that threads reach through pointers not yet); P2 and P4 as one
+Implemented (2026-12-02): P3 for global variables, then for every
+access through an lvalue of an atomic type (a field, an element, through
+a pointer: the type of the lvalue as the program writes it, see
+`accesst::atomic`), which also closed a hole of the first version: it
+took every access of an `_Atomic` variable for an atomic one, also a
+plain write through an `int *` (`thread-modular-race-atomic-alias1`, a
+race that race mode proved race-free); P2 and P4 as one
 mechanism, the read guards of a location: locks whose holding orders a
 read with every write (for P2 the other locks of the writes' lockset,
 each write asserting that it holds them; for P4 the emulated lock, for

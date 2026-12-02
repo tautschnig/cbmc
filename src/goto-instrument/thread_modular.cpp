@@ -212,7 +212,31 @@ struct accesst
   exprt address = nil_exprt{};
   /// Whether by a library function (through the pointers it gets).
   bool library = false;
+  /// Whether through an lvalue of an atomic type (C11's _Atomic): an
+  /// atomic access, which races with no other atomic one; then the
+  /// lvalue, as the program writes it.
+  bool atomic = false;
+  exprt lvalue = nil_exprt{};
 };
+
+/// \p access, through the lvalue \p lvalue (see accesst::atomic).
+static accesst through(accesst access, const exprt &lvalue)
+{
+  if(lvalue.type().get_bool(ID_C_atomic))
+  {
+    access.atomic = true;
+    access.lvalue = lvalue;
+  }
+  return access;
+}
+
+/// \p access, as one of the given kind: a read within an lvalue that the
+/// caller accesses (\p write: see collect_lvalue).
+static accesst as_access(accesst access, bool write)
+{
+  access.write = write;
+  return access;
+}
 
 class thread_modulart
 {
@@ -939,6 +963,10 @@ private:
     goto_programt &dest);
   void fork_threads(const irep_idt &function_id, goto_programt &body);
   void check_accesses(const irep_idt &function_id, goto_programt &body);
+  /// Whether a mutex protects the location of \p access: a global
+  /// variable's (or a field's of one, see protected_by), or a field of an
+  /// object that threads reach through pointers (see heap_protectiont).
+  bool protected_location(const accesst &access);
   /// The location of the property of an access's check at \p location,
   /// with \p text: of class thread-modular, or, in race mode, data-race
   /// (a failure means that the access is unprotected, not that a race was
@@ -995,7 +1023,7 @@ void thread_modulart::collect_reads(
   {
     const irep_idt &id = to_symbol_expr(expr).identifier();
     if(is_global(id))
-      dest.push_back({id, false});
+      dest.push_back(through({id, false}, expr));
     return;
   }
   if(
@@ -1003,22 +1031,24 @@ void thread_modulart::collect_reads(
     to_member_expr(expr).struct_op().id() == ID_symbol &&
     is_global(to_symbol_expr(to_member_expr(expr).struct_op()).identifier()))
   {
-    dest.push_back(
+    dest.push_back(through(
       {to_symbol_expr(to_member_expr(expr).struct_op()).identifier(),
        false,
        false,
-       address_of_exprt{expr}});
+       address_of_exprt{expr}},
+      expr));
     return;
   }
   if(
     expr.id() == ID_index && to_index_expr(expr).array().id() == ID_symbol &&
     is_global(to_symbol_expr(to_index_expr(expr).array()).identifier()))
   {
-    dest.push_back(
+    dest.push_back(through(
       {to_symbol_expr(to_index_expr(expr).array()).identifier(),
        false,
        false,
-       address_of_exprt{expr}});
+       address_of_exprt{expr}},
+      expr));
     collect_reads(to_index_expr(expr).index(), dest);
     return;
   }
@@ -1033,9 +1063,9 @@ void thread_modulart::collect_reads(
       for(const auto &target : pointer_targets(root->pointer()))
       {
         if(target == heap_target || target == unknown_target)
-          dest.push_back({target, false, true, address});
+          dest.push_back(through({target, false, true, address}, expr));
         else if(target != local_target)
-          dest.push_back({target, false, true});
+          dest.push_back(through({target, false, true}, expr));
       }
       collect_reads(root->pointer(), dest);
       for(const exprt *e = &expr; e != root; e = &e->operands().front())
@@ -1052,10 +1082,12 @@ void thread_modulart::collect_reads(
         pointer_targets(to_dereference_expr(expr).pointer()))
     {
       if(target == heap_target || target == unknown_target)
-        dest.push_back(
-          {target, false, true, to_dereference_expr(expr).pointer()});
+      {
+        dest.push_back(through(
+          {target, false, true, to_dereference_expr(expr).pointer()}, expr));
+      }
       else if(target != local_target)
-        dest.push_back({target, false, true});
+        dest.push_back(through({target, false, true}, expr));
     }
     collect_reads(to_dereference_expr(expr).pointer(), dest);
     return;
@@ -1074,8 +1106,7 @@ void thread_modulart::collect_reads(
     for(const auto &access : ignored)
     {
       if(access.write)
-        dest.push_back(
-          {access.variable, false, access.via_pointer, access.address});
+        dest.push_back(as_access(access, false));
     }
     return;
   }
@@ -1099,7 +1130,7 @@ void thread_modulart::collect_lvalue(
   {
     const irep_idt &id = to_symbol_expr(lvalue).identifier();
     if(write && is_global(id))
-      dest.push_back({id, true});
+      dest.push_back(through({id, true}, lvalue));
     return;
   }
   if(
@@ -1109,11 +1140,12 @@ void thread_modulart::collect_lvalue(
   {
     if(write && accessed)
     {
-      dest.push_back(
+      dest.push_back(through(
         {to_symbol_expr(to_member_expr(lvalue).struct_op()).identifier(),
          true,
          false,
-         address_of_exprt{lvalue}});
+         address_of_exprt{lvalue}},
+        lvalue));
     }
     return;
   }
@@ -1130,9 +1162,9 @@ void thread_modulart::collect_lvalue(
         for(const auto &target : pointer_targets(root->pointer()))
         {
           if(target == heap_target || target == unknown_target)
-            dest.push_back({target, write, true, address});
+            dest.push_back(through({target, write, true, address}, lvalue));
           else if(target != local_target)
-            dest.push_back({target, write, true});
+            dest.push_back(through({target, write, true}, lvalue));
         }
       }
       std::vector<accesst> reads;
@@ -1143,7 +1175,7 @@ void thread_modulart::collect_lvalue(
           collect_reads(to_index_expr(*e).index(), reads);
       }
       for(const auto &read : reads)
-        dest.push_back({read.variable, !write, read.via_pointer, read.address});
+        dest.push_back(as_access(read, !write));
       return;
     }
   }
@@ -1163,7 +1195,7 @@ void thread_modulart::collect_lvalue(
     std::vector<accesst> reads;
     collect_reads(index.index(), reads);
     for(const auto &read : reads)
-      dest.push_back({read.variable, !write, read.via_pointer, read.address});
+      dest.push_back(as_access(read, !write));
     // (an element of a global array: at its address, which a thread may
     // own apart from the rest, see own_counted_parts)
     if(
@@ -1172,11 +1204,12 @@ void thread_modulart::collect_lvalue(
     {
       if(write && accessed)
       {
-        dest.push_back(
+        dest.push_back(through(
           {to_symbol_expr(index.array()).identifier(),
            true,
            false,
-           address_of_exprt{lvalue}});
+           address_of_exprt{lvalue}},
+          lvalue));
       }
       return;
     }
@@ -1200,24 +1233,25 @@ void thread_modulart::collect_lvalue(
       {
         if(target == heap_target || target == unknown_target)
         {
-          dest.push_back(
-            {target, write, true, to_dereference_expr(lvalue).pointer()});
+          dest.push_back(through(
+            {target, write, true, to_dereference_expr(lvalue).pointer()},
+            lvalue));
         }
         else if(target != local_target)
-          dest.push_back({target, write, true});
+          dest.push_back(through({target, write, true}, lvalue));
       }
     }
     std::vector<accesst> reads;
     collect_reads(to_dereference_expr(lvalue).pointer(), reads);
     for(const auto &read : reads)
-      dest.push_back({read.variable, !write, read.via_pointer, read.address});
+      dest.push_back(as_access(read, !write));
     return;
   }
   // other lvalues (such as string constants): their reads
   std::vector<accesst> reads;
   collect_reads(lvalue, reads);
   for(const auto &read : reads)
-    dest.push_back({read.variable, !write, read.via_pointer, read.address});
+    dest.push_back(as_access(read, !write));
 }
 
 std::vector<accesst> thread_modulart::accesses(
@@ -2862,6 +2896,17 @@ void thread_modulart::own_allocations(goto_programt &body)
   }
 }
 
+bool thread_modulart::protected_location(const accesst &access)
+{
+  if(is_global(access.variable))
+  {
+    return protected_by.count(access.variable) != 0 ||
+           protected_by.count(key_of(access)) != 0;
+  }
+  return access.address.is_not_nil() &&
+         heap.field_check(access.address, source_locationt{}).has_value();
+}
+
 void thread_modulart::check_accesses(
   const irep_idt &function_id,
   goto_programt &body)
@@ -2889,9 +2934,9 @@ void thread_modulart::check_accesses(
       exprt address;
     };
     std::vector<checkt> checked;
-    // (the _Atomic global variables that nothing protects which the
-    // instruction reads: see below)
-    std::set<irep_idt> atomic_reads;
+    // (the lvalues of atomic types of locations that nothing protects
+    // which the instruction reads: see below)
+    std::set<exprt> atomic_reads;
     for(const auto &access : found)
     {
       // (an object that a pointer points to: also if only main writes it,
@@ -2907,17 +2952,16 @@ void thread_modulart::check_accesses(
          thread_functions.count(function_id) != 0);
       if(!shared)
         continue;
-      // An object of an atomic type that no mutex protects: its accesses
-      // are atomic, so they race with none (C11 5.1.2.4); a read sees an
-      // arbitrary value, as other threads may write it at any time (a
-      // havoc before the instruction). Not checked.
-      if(
-        is_global(access.variable) && access.address.is_nil() &&
-        ns.lookup(access.variable).type.get_bool(ID_C_atomic) &&
-        protected_by.count(access.variable) == 0)
+      // An access through an lvalue of an atomic type is atomic, and races
+      // with no other atomic access (C11 5.1.2.4): of a location that no
+      // mutex protects, it is not checked, and a read sees an arbitrary
+      // value, as other threads may write it at any time (a havoc of the
+      // lvalue before the instruction). An access of the same object
+      // through an lvalue of another type is a plain one: checked.
+      if(access.atomic && !protected_location(access))
       {
         if(!access.write)
-          atomic_reads.insert(access.variable);
+          atomic_reads.insert(access.lvalue);
         continue;
       }
       // (an element of an array: at its own address only where a thread
@@ -2954,12 +2998,11 @@ void thread_modulart::check_accesses(
     if(!atomic_reads.empty())
     {
       goto_programt havocs;
-      for(const auto &id : atomic_reads)
+      for(const auto &lvalue : atomic_reads)
       {
-        const symbol_exprt variable = ns.lookup(id).symbol_expr();
         havocs.add(goto_programt::make_assignment(
-          variable,
-          side_effect_expr_nondett{variable.type(), it->source_location()},
+          lvalue,
+          side_effect_expr_nondett{lvalue.type(), it->source_location()},
           it->source_location()));
       }
       mark_ghost(havocs);

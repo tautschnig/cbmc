@@ -1,0 +1,16 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.data-race\.\d+\] line 11 no data race at the write of flag: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+line 9 .*: FAILURE
+--
+A thread writes an atomic variable through a pointer to a plain int: a
+plain access of the atomic object, which races with the other threads'
+accesses (C11 5.1.2.4). Before, all accesses of an _Atomic variable were
+taken for atomic ones, by the variable's type, and race mode proved the
+program race-free.
