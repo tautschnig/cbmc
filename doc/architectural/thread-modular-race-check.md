@@ -1,0 +1,256 @@
+# Data-race freedom in thread-modular verification: design
+
+Status: proposal (2026-12-01), with spike S1 measured (section 6).
+Decisions are open (section 9). Related: `go-data-races.md` (section 16,
+the bounded check `--data-race-check`), `thread-modular-ticket-locks.md`,
+`go-verification-roadmap.md` (item 6).
+
+## 1. Problem
+
+SV-COMP's property `no-data-race` (rules page, 2026): "If there exist two
+or more concurrent accesses to the same memory location and at least one
+is a write access, then all accesses must be atomic." Atomic are
+`__VERIFIER_atomic_*` functions, `__VERIFIER_atomic_begin/end` sections
+(deprecated in the rules, but used by the tasks), C11 `_Atomic` objects and
+the GCC `__atomic` builtins.
+
+CBMC's memory model checks this property for bounded executions
+(`--data-race-check`). On the 137 local `pthread` and `pthread-ext` tasks
+with the property (76 expected race-free, 61 racy; `--unwind` 2, 4 and 10,
+120 s, 6 GiB; `~/bench/e30-dr*`, `e31-dr*`), the best of the three bounds
+finds 42 of the 61 races and proves 10 of the 76 race-free tasks, with no
+wrong verdict (after `b9ed5d6b60`, which removed 8 false races on arrays
+that field sensitivity does not divide). Of the 66 race-free tasks it
+leaves undecided, 37 create threads in a loop (`while(nondet)
+pthread_create(...)`, or a loop whose bound the unwinding does not reach),
+which no bound unwinds completely, and 35 have a modular unreach-call
+proof (`e28`), so the thread-modular mode reaches their state spaces.
+
+## 2. What the thread-modular checks establish
+
+The pass infers, for each shared object (a global variable, a field, or an
+object that threads reach through pointers), what protects it: a mutex
+(pthread, an emulated `__VERIFIER_atomic_acquire` lock, the ghost lock of
+a ticket lock), the atomic sections (as one mutex), ownership by the
+thread that allocated the object, or nothing (read-only while threads
+run). Every shared access gets a check (`__CPROVER_thread_modular_check`
+and its variants in `src/ansi-c/library/thread_modular.c`), which passes
+if, while other threads may run, the thread holds the protecting mutex,
+owns the object, or reads an object that is read-only. Before the first
+`pthread_create` and once all children are joined, every check passes.
+
+For properties of values (unreach-call, memory safety, overflow) the mode
+deliberately accepts accesses that are races:
+
+1. A read without the protecting mutex passes and sees an arbitrary value
+   (a "racy read", the havoc of the object's lock invariant).
+2. The pass makes single plain accesses of variables that the atomic
+   sections protect atomic (`add_implicit_atomic_sections`), and a
+   ticket lock's plain release `s++` an atomic section
+   (`find_ticket_locks`).
+3. A thread's reads of a global that only main writes while threads run
+   are not checked (main's writes are).
+
+These are sound for values: they over-approximate what a read may see.
+They are not sound for races. Measured (`~/bench/e32-tmnormal`, the
+current mode on the no-data-race tasks): 73 successful runs, 39 of them on
+racy tasks, that is 39 wrong race-freedom proofs.
+
+## 3. Race mode, and why it is sound
+
+Race mode removes the three exemptions: a read without the protecting
+mutex fails its check, the pass adds no atomic sections of its own, and
+the threads' reads of globals that main writes while threads run are
+checked. Accesses that the pass generates (the candidates' evaluations, the
+runtime's own reads) are no program accesses and are not checked.
+
+The argument is that of concurrent separation logic (Brookes, TCS 2007,
+Theorem 28) and of the type systems for race freedom (Abadi, Flanagan,
+Freund, TOPLAS 2006, Lemmas 15-17 and Theorem 18). An invariant of every
+reachable state: each shared location's protection tag (the shadow field
+`lock-owner`) is one of: a thread (owned), a mutex, read-only, or none;
+the threads' held locksets are disjoint (mutual exclusion); a check passes
+only for the owner, a holder of the mutex, or a read of a read-only
+location. Two concurrent accesses of a location, one a write, would then
+both pass their checks under one tag: two owners, two holders, or a write
+of a read-only location, each a contradiction. Accesses inside atomic
+sections are atomic; an access outside them of a location that the atomic
+sections protect fails (it does not hold their mutex), which is the race
+between an atomic and a plain access.
+
+What the argument trusts, and how it is discharged:
+
+- Mutual exclusion of the locks: pthread mutexes by the C library's model;
+  emulated locks by their recognition (only the lock functions write the
+  lock variable, atomically) and the check that only the holder releases
+  (`lock-ownership`); the ghost lock of a ticket lock by the lemma of
+  `thread-modular-ticket-locks.md` (section 5.2) and its assertions.
+- Happens-before by creation and join: `find_before_threads` (main before
+  its first thread), the children count (after all joins), and creations
+  that the creator joins right away (`sequentialise_create_join`).
+- The consistency of the protection tags between the threads' separate
+  runs, which the mode's soundness for values needs as well.
+- Every access is seen: accesses through pointers to objects that the pass
+  does not track fail (`__CPROVER_thread_modular_untracked`); a call of a
+  function without a body fails ("undefined function should be
+  unreachable", probe `bodiless-pointer`); a call of a C library function
+  (whose body is linked after the pass) writes the objects that its
+  pointer arguments may point to.
+
+A failed check is no race witness (the protection may be too coarse), so
+race mode proves race freedom but does not find races: as in Goblint
+("unknown") and RacerF ("may" races).
+
+## 4. Prior work
+
+PDFs and a survey (`SURVEY.md`) are in `~/bench/papers/race-mode/` (not in
+the repository); the ASE 2016 Goblint paper (Vojdani et al.) could not be
+fetched.
+
+- Lockset disciplines: Eraser (TOCS 1997, dynamic), Locksmith (PLDI 2006,
+  TOPLAS 2011), RELAY (FSE 2007), RacerD (OOPSLA 2018), Kahlon et al. (CAV
+  2007). RacerD documents the race that ownership without publication
+  misses (an object written after it was published); Eraser's
+  Exclusive-to-Shared transition and Locksmith's uniqueness analysis
+  address the same.
+- Goblint's digests (Schwarz, Erhard, arXiv 2511.11055): on 794 race-free
+  SV-COMP tasks, 15 need no digest (only atomic accesses), locksets alone
+  prove 128, locksets with the single-threaded flag 492, with thread ids
+  535, with joins 681, and all digests 712, without a wrong verdict on the
+  235 racy ones (their Fig. 8). Creation and join ordering matter as much
+  as locks.
+- Concurrent separation logic (O'Hearn, Brookes, TCS 2007): race freedom
+  as a corollary of resource invariants and ownership; ownership moves into
+  a lock's invariant when an object is published under the lock.
+- Thread-modular shape analysis for unboundedly many threads (Gotsman et
+  al., PLDI 2007) and Miné's AstréeA (LMCS 2012).
+- Bounded tools (Deagle, Dartagnan, Ultimate GemCutter) decide race-free
+  tasks only with complete unwinding or a thread bound, as CBMC's
+  `--data-race-check`.
+
+## 5. Options
+
+- A. Race mode of the thread-modular checks (section 3). Spike S1.
+- B. A static lockset and may-happen-in-parallel analysis on GOTO programs
+  (Goblint-like digests: locksets, thread ids, joins). Not prototyped: a
+  separate analysis, imprecise with pointers, but cheap; it would answer
+  "race-free" where its digests suffice and leave the rest to A or C.
+- C. The bounded check alone (measured: section 1).
+- A and C together: a race-mode proof is a TRUE verdict, a race that the
+  bounded check finds is a FALSE verdict (with a trace), and the rest is
+  UNKNOWN. A failure in race mode is not a FALSE verdict.
+
+## 6. Spike S1 (2026-12-01)
+
+The spike (`~/bench/e32-tmrace/spike.patch`, environment variable
+`CBMC_TM_RACE`, on `a25dc5602a`) changes `thread_modular.cpp` and the
+runtime as in section 3: the runtime checks fail a read without the mutex;
+no implicit atomic sections; no atomic section around a ticket lock's
+release; threads' reads of globals in `other_writes` are checked;
+assertions of class `candidate` are no accesses. Runs:
+`--thread-modular-infer --loop-invariant-candidates --unwinding-assertions
+--unwind 10 --no-standard-checks --no-assertions`, 120 s, 6 GiB, 3 jobs.
+
+| Expected | Race mode (S1) | Bounded, best of `--unwind` 2 and 10 | Both |
+|---|---|---|---|
+| race-free (76) | 58 proved, 17 failed, 1 timeout | 10 proved (1 not by S1: `butterfly`) | 59 proved |
+| racy (61) | 0 proved (60 failed, 1 DFCC error) | 40 races found | 40 found |
+
+No wrong verdict. Race mode took 830 s for the 137 tasks (the bounded
+check at `--unwind 10` 7,388 s). `48_ticket_lock_low_contention_vs` is
+proved race-free; its variant `-b`, whose wait and release of `s` are not
+atomic (expected racy), fails the checks of `s`. The DFCC error
+(`41_FreeBSD_abd_kbd_sliced`, racy) is "Found loop body instruction with
+incoming edge from outside the loop": a `goto ERROR` into a loop.
+
+The 17 race-free tasks that S1 does not prove, by cause:
+
+| Cause | Tasks | What would prove them |
+|---|---|---|
+| A variable that one thread initialises under a lock behind a state flag (`lock(L); if(state == 0) { init; state = 1; } unlock(L)`), used under other locks afterwards | 11: `25_stack*` (5), `26_stack_cas*` (5), `08_rand_cas` | a phase per variable (P1) |
+| Reads hold another lock than the one inferred, while every write holds both | 2: `01b_inc`, `39_rand_lock_p0_vs` | the intersection of the writes' locksets (P2) |
+| C11 `atomic_int` accesses only | 1: `butterfly` | atomic objects (P3) |
+| Plain reads of an emulated lock's variable by its holder | 1: `43_NetBSD_sysmon_power_sliced` | holder reads (P4) |
+| Race-free because the protected write happens once (the first thread's) | 2: `09_fmaxsym-zero`, `11_fmaxsymopt-zero` | value-dependent; not planned |
+| Timeout | 1: `queue_ok_longer` | |
+
+Soundness probes (`~/bench/race-mode/probes`, all racy except
+`flag-handoff`): an emulated lock that another thread frees, `memcpy`
+into a shared array, a function without a body that writes through a
+pointer, a read after joining one of two threads, atomic and plain
+accesses of one variable, a thread created in a loop, and an object
+written after its publication. Race mode fails each of them (no missed
+race); `flag-handoff` (data ordered by an atomic flag) is a false alarm,
+as for every lockset discipline. `_Atomic` objects' accesses fail their
+checks too (to be handled by P3).
+
+Three bugs of the modular mode turned up and are fixed: a thread's
+function that main also calls made its variables "private"
+(`f6d21e3e76`, a wrong proof of an assertion); shadow memory failed an
+invariant when no object had shadow memory yet (`8c9f91dd95`, also
+upstream); and a call of a library function counted as a write only of
+the objects whose addresses it got (`memset(&g, ...)`), not of what a
+pointer argument points to (`memset(p, ...)` with `p = g`): the write was
+no access, and an assertion that another thread's `memset` refutes was
+proved (`d2e798b6d0`, `thread-modular-library-pointer1`). With the
+three fixes, SV-COMP's 176 thread task-properties keep their verdicts
+(`e33`), zp2 stays proved and tp1 fails only its real bug.
+
+## 7. Precision improvements, by tasks gained
+
+- P1 (11 tasks). Phases of global variables: the writes of a variable
+  that a thread makes while it holds L and has read `state == 0`, before it
+  writes `state = 1`, where `state` is protected by L, written only there
+  and only from 0 to 1, and every other access of the variable in the
+  threads comes after a critical section of L that read `state != 0` (or
+  after the thread's own initialisation), are ordered before all other
+  accesses. The heap analysis has phases for fields (`find_phases`); this
+  is the same for globals, with a static dominance check and a runtime
+  check that the write holds L.
+- P2 (2 tasks). Each location has the intersection W of the locksets of
+  its writes; a write must hold all of W (it holds the inferred lock now)
+  and a read one lock of W. Pairs of a write and a read then share a lock,
+  and pairs of writes share all of W.
+- P3 (1 local task; Goblint: 15 of its 794 need nothing else). Accesses of
+  objects of `_Atomic` type are atomic: no check, and a read sees an
+  arbitrary value (the object is protected by nothing, so its value must
+  be havocked for the analysis of the rest to stay sound).
+- P4 (1 task). A read of an emulated lock's variable by a thread that
+  holds the lock races with no write: the lock functions write it only
+  when it is free (acquire) or by the holder (release).
+
+## 8. Interface options
+
+- I1. `--data-race-check` with `--thread-modular(-infer)` selects race
+  mode: one option for the property, checked by the mode in use. The
+  memory model's bounded check is not combined with the modular encoding.
+- I2. A separate option (`--thread-modular-race-check`), leaving
+  `--data-race-check` the bounded check only.
+
+In both, race-mode failures could keep the class `thread-modular` or get
+the class `data-race` with a text that says the access is unprotected
+(not that a race exists). Other properties in the same run are checked
+with the exemptions removed, which can only add failures (the exemptions
+over-approximated values that race mode now rejects).
+
+What stays unchanged: the mode without the option, for all other
+properties, keeps its exemptions.
+
+## 9. Decisions (open)
+
+1. Whether to implement race mode (option A), with A and C combined for
+   SV-COMP verdicts.
+2. The interface: I1 or I2, and the property class.
+3. Which of P1 to P4 to implement, in which order (the table of section 7
+   gives the measured gains on the local tasks; the other 38 directories of
+   SV-COMP's ConcurrencySafety category, 1,273 tasks, are not measured).
+4. Whether option B (a static analysis) is worth a spike.
+
+## 10. Tests (planned)
+
+The probes of section 6 as regression tests (the racy ones: race mode
+fails, and the bounded check finds the race; `flag-handoff` as a test of a
+known false alarm), a test per exemption that race mode removes (each a
+racy program that the current mode proves and race mode does not), the
+ticket lock's two variants, and per improvement P1 to P4 a race-free test
+and a racy variant of it.
