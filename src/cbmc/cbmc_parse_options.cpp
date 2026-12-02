@@ -1535,8 +1535,14 @@ bool cbmc_parse_optionst::process_goto_program(
 
   if(options.get_bool_option("loop-invariant-candidates"))
     add_loop_invariant_candidates(goto_model, log.get_message_handler());
-  if(options.is_set(FLAG_DFCC) && apply_contracts(goto_model, options, log))
+  // (not after a proof of race freedom with nothing else to verify, where
+  // contracts are those of the candidates only, static_race_prepass.h)
+  if(
+    options.is_set(FLAG_DFCC) && !options.get_bool_option("static-race-only") &&
+    apply_contracts(goto_model, options, log))
+  {
     return true;
+  }
   if(options.get_bool_option("loop-invariant-candidates"))
     label_loop_invariant_candidates(goto_model);
 

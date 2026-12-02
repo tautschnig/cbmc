@@ -2936,6 +2936,15 @@ void static_race_analysist::record_instruction(
     write(c, i.assign_lhs());
     break;
   case ASSERT:
+    reads(c, i.condition());
+    // (a failing assert() calls __assert_fail, which writes to stderr: it
+    // reads the C library's variable stderr, if the program declares it)
+    if(const symbolt *stream = ns.get_symbol_table().lookup("stderr"))
+    {
+      add_access(
+        c, locationt{stream->name, any_offset, any_offset}, false, false);
+    }
+    break;
   case GOTO:
     reads(c, i.condition());
     break;
@@ -3547,6 +3556,19 @@ void static_race_analysist::check_program()
     if(symbol.type.id() != ID_code)
       continue;
     auto f = functions.find(symbol.name);
+    // (CBMC's hooks of memory-mapped I/O, which a later pass calls at each
+    // access through a pointer, mm_io.h)
+    if(
+      f != functions.end() && f->second.body_available() &&
+      (symbol.name == CPROVER_PREFIX "mm_io_r" || symbol.name == CPROVER_PREFIX
+                                                    "mm_io_w"))
+    {
+      unresolved_at(
+        entry,
+        first,
+        "the program defines " + id2string(symbol.name) +
+          ", which CBMC calls at each access through a pointer");
+    }
     if(
       f != functions.end() && f->second.body_available() && symbol.mode != ID_C)
     {

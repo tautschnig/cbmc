@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: unprotected .* of stderr$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+A failing assert() calls __assert_fail, which writes its message to stderr
+and so reads the variable stderr, which the thread assigns. CBMC makes
+assert() an assertion, so the analysis takes every assertion as reading
+stderr (review round 2 of the pre-pass).

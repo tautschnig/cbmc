@@ -13,6 +13,7 @@ Author: Kiro
 
 #include "static_race_prepass.h"
 
+#include <util/config.h>
 #include <util/cprover_prefix.h>
 #include <util/json.h>
 #include <util/message.h>
@@ -60,12 +61,23 @@ static bool check_options(const optionst &options)
   {
     return true;
   }
-  // (a selection of properties, which may be other ones, and a witness,
-  // which the verification of the other properties writes)
+  // (a selection of properties, which may be other ones, and the outputs
+  // of the verification of the other properties: a witness, a coverage
+  // report)
   if(
     options.get_bool_option("static-race-selected-properties") ||
     !options.get_list_option("property").empty() ||
-    !options.get_option("graphml-witness").empty())
+    !options.get_option("graphml-witness").empty() ||
+    !options.get_option("symex-coverage-report").empty())
+  {
+    return true;
+  }
+  // (the options that only the configuration records: the deadlock check,
+  // malloc's failure assertions)
+  if(
+    config.ansi_c.deadlock_check || config.ansi_c.malloc_failure_mode ==
+                                      configt::ansi_ct::malloc_failure_modet::
+                                        malloc_failure_mode_assert_then_assume)
   {
     return true;
   }

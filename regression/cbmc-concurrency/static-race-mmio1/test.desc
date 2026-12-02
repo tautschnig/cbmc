@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*the program defines __CPROVER_mm_io_w, which CBMC calls at each access through a pointer$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+The program defines CBMC's hook of memory-mapped I/O, which a pass after
+the analysis calls at every store through a pointer; both threads' calls
+increment count (review round 2 of the pre-pass).
