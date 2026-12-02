@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: a list passed to a parameter that holds any value (m's l, which the
+element inference cannot type because m is also used as a value) is boxed as
+a copy and written back after the call. The write-back read each element's
+int payload, so the str m appended became 0 (a false proof of
+`q[1] != "s"`, present at 43e67a737c5). Tagged elements are now written back
+as they are, and into a typed slot only when it holds their type (else the
+model bound). The parameter k of f was also counted as a use of the function
+k as a value, which made k's parameter unknown to the inference.

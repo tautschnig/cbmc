@@ -6892,10 +6892,34 @@ exprt python_convertert::wrap_argument(const exprt &arg)
   for(std::size_t k = 0; k < PYTHON_MAX_LIST_LENGTH; ++k)
   {
     const exprt idx = from_integer(k, i64);
-    exprt back =
-      unwrap_value(index_exprt{copy_data, idx}, data_type.element_type());
+    const index_exprt src{copy_data, idx};
+    // PLR 3.2: the callee may have stored a value of any type; written back
+    // into a typed slot it keeps its value only when the slot holds its
+    // runtime type (as in the by-reference write-back of safe_typecast).
+    const exprt fits = tagged_value_fits_slot(src, data_type.element_type());
+    if(!fits.is_true())
+    {
+      const exprt ok = or_exprt{
+        binary_relation_exprt{
+          idx, ID_ge, member_exprt{copy, "length", signedbv_typet{64}}},
+        fits};
+      source_locationt aloc = current_statement_location;
+      aloc.set_property_class("python-model-bound");
+      aloc.set_comment(
+        "value of another type in a slot of a scalar type (verifier model "
+        "bound)");
+      code_assertt a{ok};
+      a.add_source_location() = aloc;
+      pending_post_checks.push_back(std::move(a));
+      pending_post_checks.push_back(code_assumet{ok});
+    }
+    // A tagged slot takes the value as it is (unwrap_value into a tagged
+    // type read the int payload: a str written back became an int).
+    exprt back = is_python_value_type(data_type.element_type())
+                   ? exprt{src}
+                   : unwrap_value(src, data_type.element_type());
     if(back.type() != data_type.element_type())
-      back = safe_typecast(back, data_type.element_type());
+      back = typecast_exprt::conditional_cast(back, data_type.element_type());
     pending_post_checks.push_back(
       code_frontend_assignt{index_exprt{data, idx}, back});
   }
