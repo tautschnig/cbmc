@@ -2028,15 +2028,33 @@ typet python_convertert::narrowed_container_param_type(
     return param_type;
   auto it = container_narrowed_params.find(param_id);
   if(it == container_narrowed_params.end())
-    return param_type;
+  {
+    // A parameter of a class held by pointer (heap_container_slots) has the
+    // class's type too (a dict of tagged values keeps its key type).
+    it = heap_container_slots.find(param_id);
+    if(it == heap_container_slots.end())
+      return param_type;
+  }
+  // No annotation or Any.
   if(is_python_value_type(param_type))
-    return python_list_type(it->second);
-  if(is_python_list_type(param_type))
+    return it->second;
+  // A bare `list` (list[Any]) or `dict` (dict[Any, Any]).
+  if(is_python_list_type(param_type) && is_python_list_type(it->second))
   {
     const auto &dt =
       to_array_type(to_struct_type(param_type).components()[1].type());
     if(is_python_value_type(dt.element_type()))
-      return python_list_type(it->second);
+      return it->second;
+  }
+  if(is_python_dict_type(param_type) && is_python_dict_type(it->second))
+  {
+    const auto &st = to_struct_type(param_type);
+    if(
+      is_python_value_type(
+        to_array_type(st.get_component("keys").type()).element_type()) &&
+      is_python_value_type(
+        to_array_type(st.get_component("values").type()).element_type()))
+      return it->second;
   }
   return param_type;
 }
@@ -3401,6 +3419,40 @@ exprt python_convertert::bind_receiver_once(const exprt &obj)
   return by_ref ? exprt{dereference_exprt{t}} : exprt{t};
 }
 
+exprt python_convertert::convert_dict_value(
+  const exprt &v,
+  const typet &dict_type)
+{
+  if(v.type() == dict_type || !is_python_dict_type(v.type()))
+    return v;
+  const signedbv_typet i64{64};
+  const auto &dst = to_struct_type(dict_type);
+  const auto &src = to_struct_type(v.type());
+  exprt::operandst ops{member_exprt{v, "length", i64}};
+  for(const char *c : {"keys", "values"})
+  {
+    const auto &dst_arr = to_array_type(dst.get_component(c).type());
+    const auto &src_arr = to_array_type(src.get_component(c).type());
+    std::size_t cap = PYTHON_MAX_DICT_SIZE;
+    mp_integer asz;
+    if(
+      dst_arr.size().is_constant() &&
+      !to_integer(to_constant_expr(dst_arr.size()), asz))
+      cap = std::min(cap, numeric_cast_v<std::size_t>(asz));
+    if(
+      src_arr.size().is_constant() &&
+      !to_integer(to_constant_expr(src_arr.size()), asz))
+      cap = std::min(cap, numeric_cast_v<std::size_t>(asz));
+    exprt::operandst elems;
+    const member_exprt sarr{v, c, src_arr};
+    for(std::size_t k = 0; k < cap; ++k)
+      elems.push_back(coerce_element(
+        index_exprt{sarr, from_integer(k, i64)}, dst_arr.element_type()));
+    ops.push_back(build_list_data(std::move(elems), dst_arr));
+  }
+  return struct_exprt{std::move(ops), dict_type};
+}
+
 exprt python_convertert::convert_list_value(
   const exprt &v,
   const typet &list_type)
@@ -3433,10 +3485,11 @@ exprt python_convertert::convert_list_value(
     list_type};
 }
 
-exprt python_convertert::list_pointer_for(
+exprt python_convertert::container_pointer_for(
   const exprt &value,
   const pointer_typet &ptr_type)
 {
+  // A list or a dict.
   const typet &list_type = ptr_type.base_type();
   if(value.type() == ptr_type)
     return value;
@@ -3452,8 +3505,8 @@ exprt python_convertert::list_pointer_for(
   if(value.id() == ID_if)
   {
     const if_exprt &ie = to_if_expr(value);
-    exprt t = list_pointer_for(ie.true_case(), ptr_type);
-    exprt f = list_pointer_for(ie.false_case(), ptr_type);
+    exprt t = container_pointer_for(ie.true_case(), ptr_type);
+    exprt f = container_pointer_for(ie.false_case(), ptr_type);
     return if_exprt{ie.cond(), std::move(t), std::move(f)};
   }
   // A list made here (a display, a copy, another element type): a new
@@ -3461,11 +3514,13 @@ exprt python_convertert::list_pointer_for(
   exprt v = value;
   if(
     v.type().id() == ID_pointer &&
-    is_python_list_type(to_pointer_type(v.type()).base_type()))
+    (is_python_list_type(to_pointer_type(v.type()).base_type()) ||
+     is_python_dict_type(to_pointer_type(v.type()).base_type())))
     v = dereference_exprt{v};
   if(is_python_value_type(v.type()))
     v = unwrap_value(v, list_type);
-  v = convert_list_value(v, list_type);
+  v = is_python_dict_type(list_type) ? convert_dict_value(v, list_type)
+                                     : convert_list_value(v, list_type);
   if(v.type() != list_type)
     v = safe_typecast(v, list_type);
   static unsigned hl_ctr = 0;
@@ -6043,6 +6098,13 @@ exprt python_convertert::safe_typecast(const exprt &e, const typet &target)
     bool same_container =
       (is_python_list_type(p_base) && is_python_list_type(e.type())) ||
       (is_python_dict_type(p_base) && is_python_dict_type(e.type()));
+    // A list or dict made at the call (a display, a call result): a new
+    // object of the parameter's type per execution (PLR 3.1; a temporary
+    // per call site was one object for every execution, which a parameter
+    // stored into a field shared between instances).
+    if(same_container && p_base != e.type() && !e_lvalue)
+      return typecast_exprt{
+        container_pointer_for(e, pointer_typet{p_base, 64}), target};
     if(same_container && p_base != e.type())
     {
       const auto &dst_st = to_struct_type(p_base);
@@ -6200,9 +6262,11 @@ exprt python_convertert::safe_typecast(const exprt &e, const typet &target)
     // execution of the call (PLR 3.1). A temporary per call site was one
     // object for every execution, which a parameter stored into a field
     // shared between instances.
-    if(!e_lvalue && is_python_list_type(e.type()))
+    if(
+      !e_lvalue &&
+      (is_python_list_type(e.type()) || is_python_dict_type(e.type())))
       return typecast_exprt{
-        list_pointer_for(e, pointer_typet{e.type(), 64}), target};
+        container_pointer_for(e, pointer_typet{e.type(), 64}), target};
     // The callee may mutate the object through the parameter.
     if(e.id() == ID_symbol)
       forget_container_value(to_symbol_expr(e).get_identifier());
@@ -6934,11 +6998,12 @@ exprt python_convertert::coerce_assign_rhs(
     return int_to_handle(v);
   }
 
-  // A slot holding a list by pointer (heap_list_fields, heap_list_slots).
+  // A slot holding a list by pointer (heap_container_fields, heap_container_slots).
   if(
     lhs_type.id() == ID_pointer &&
-    is_python_list_type(to_pointer_type(lhs_type).base_type()))
-    return list_pointer_for(rhs, to_pointer_type(lhs_type));
+    (is_python_list_type(to_pointer_type(lhs_type).base_type()) ||
+     is_python_dict_type(to_pointer_type(lhs_type).base_type())))
+    return container_pointer_for(rhs, to_pointer_type(lhs_type));
 
   return coerce_to_typed_slot(rhs, lhs_type);
 }

@@ -1491,16 +1491,16 @@ private:
   /// infer_container_element_classes): the element type of that category.
   std::map<irep_idt, typet> container_narrowed_params;
   /// Lists reached through a field (infer_container_element_classes): the
-  /// list type of the names and parameters (heap_list_slots), fields
-  /// (heap_list_fields, `C.f`) and function returns (heap_list_returns,
+  /// list type of the names and parameters (heap_container_slots), fields
+  /// (heap_container_fields, `C.f`) and function returns (heap_container_returns,
   /// qualified function name) that refer to them. These slots hold a
   /// pointer to the list.
-  std::map<irep_idt, typet> heap_list_slots;
-  std::map<std::string, typet> heap_list_fields;
-  std::map<std::string, typet> heap_list_returns;
-  /// `name = value` for a name of heap_list_slots: the name holds the
-  /// pointer of list_pointer_for.
-  codet convert_heap_list_binding(
+  std::map<irep_idt, typet> heap_container_slots;
+  std::map<std::string, typet> heap_container_fields;
+  std::map<std::string, typet> heap_container_returns;
+  /// `name = value` for a name of heap_container_slots: the name holds the
+  /// pointer of container_pointer_for.
+  codet convert_heap_container_binding(
     const std::string &name,
     const jsont &value,
     const jsont &stmt);
@@ -2778,10 +2778,13 @@ private:
   /// side effect (PLR 6.3.4: a primary is evaluated once).
   exprt bind_receiver_once(const exprt &obj);
   exprt convert_list_value(const exprt &v, const typet &list_type);
+  /// The dict \p v with the key and value types of \p dict_type.
+  exprt convert_dict_value(const exprt &v, const typet &dict_type);
   /// The pointer a slot of type \p ptr_type holds for the list \p value:
   /// the object \p value denotes when it is one (a dereference), else a
   /// new object holding \p value (allocated per execution).
-  exprt list_pointer_for(const exprt &value, const pointer_typet &ptr_type);
+  exprt
+  container_pointer_for(const exprt &value, const pointer_typet &ptr_type);
   exprt unwrap_value(const exprt &e, const typet &target_type);
 
   /// Structural (by-value) equality of two `python_value` operands with

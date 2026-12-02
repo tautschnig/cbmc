@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: an argument is the object itself. A bare `dict` (or unannotated)
+parameter had type dict[python_value, python_value], so a dict[str, int]
+argument was copied in and written back: the returned parameter and the two
+parameters of both(a, a) were other objects (false proofs). Every dict these
+parameters can refer to has str keys and int values, so the parameters have
+that type and the caller's dict is passed itself.

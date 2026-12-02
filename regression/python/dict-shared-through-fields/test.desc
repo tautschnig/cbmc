@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: a dict stored into an attribute is the same object. Fields held
+dicts by value (`self.d = d` copied a, a false proof); they are held by
+pointer like lists (list-shared-through-fields), with the key type of the
+class and tagged values when the values have two types (w).

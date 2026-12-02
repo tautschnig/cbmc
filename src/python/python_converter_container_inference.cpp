@@ -97,6 +97,11 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   std::set<std::string> unknown;
   // The kinds of object (list, dict, set, tuple) bound to each slot.
   std::map<std::string, std::set<std::string>> kinds;
+  // The categories of the keys stored into each slot's dicts (displays,
+  // `d[k] = v`, setdefault): with the values' (categories), a dict
+  // parameter's key and value types.
+  std::map<std::string, std::set<std::string>> key_categories;
+  std::set<std::string> key_unknown;
   // (a, b, k): the elements of the object a slot a refers to are elements
   // of the object b refers to (`b = a + c`, `b.extend(a)`, `b = list(a)`);
   // with k, b is also of a's kind (`b = a[:]`).
@@ -875,6 +880,17 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       categories[s].insert(cs.begin(), cs.end());
       mutated.insert(s);
     };
+    // The key \p k stored into the dict slot \p s refers to (for a list,
+    // an index: ignored there).
+    auto store_key = [&](const std::string &s, const jsont &k)
+    {
+      if(s.empty())
+        return;
+      const auto kc = cats(k, si, shadow);
+      if(kc.empty())
+        key_unknown.insert(s);
+      key_categories[s].insert(kc.begin(), kc.end());
+    };
     // The elements of the display \p v, stored into slot \p s (by a
     // binding when not \p mutation).
     auto store_display =
@@ -902,6 +918,16 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         escape(*e);
       if(s.empty())
         return;
+      if(is_node_type(v, "Dict"))
+        for(const auto &key : as_array(json_member(v, "keys")))
+        {
+          // A `**d` entry has a null key.
+          const auto kc =
+            key.is_null() ? std::set<std::string>{} : cats(key, si, shadow);
+          if(kc.empty())
+            mark(s);
+          key_categories[s].insert(kc.begin(), kc.end());
+        }
       if(mutation)
         mutated.insert(s);
       if(!k.empty() && !mutation)
@@ -1150,7 +1176,10 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         if(is_node_type(json_member(t, "slice"), "Slice"))
           store_elements(c, v);
         else
+        {
           store(c, v);
+          store_key(c, json_member(t, "slice"));
+        }
       }
       else
       {
@@ -1276,9 +1305,13 @@ void python_convertert::infer_container_element_classes(const jsont &body)
             categories[rs].insert("None");
             mutated.insert(rs);
           }
+          store_key(rs, nth(0));
         }
         else if(m == "setdefault" && n_args >= 2)
+        {
           store(rs, nth(1));
+          store_key(rs, nth(0));
+        }
         else if(readonly_methods.count(m) != 0)
         {
           // No element stored; a key function is called on elements.
@@ -1644,6 +1677,24 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     joined[uf.find(s)].insert(cs.begin(), cs.end());
   for(const auto &[s, ks] : kinds)
     joined_kinds[uf.find(s)].insert(ks.begin(), ks.end());
+  std::map<std::string, std::set<std::string>> joined_keys;
+  for(const auto &[sl, ks] : key_categories)
+    joined_keys[uf.find(sl)].insert(ks.begin(), ks.end());
+  std::set<std::string> key_unknown_roots;
+  for(const auto &sl : key_unknown)
+    key_unknown_roots.insert(uf.find(sl));
+  auto scalar_type_of = [&](const std::string &c) -> typet
+  {
+    if(c == "int")
+      return python_int_type();
+    if(c == "float")
+      return double_type();
+    if(c == "bool")
+      return bool_typet{};
+    if(c == "str")
+      return python_string_type();
+    return typet{ID_nil};
+  };
   std::set<std::string> unknown_roots, mutated_roots;
   for(const auto &s : unknown)
     unknown_roots.insert(uf.find(s));
@@ -1715,18 +1766,23 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       const std::string r = uf.find(ps);
       if(
         unknown_roots.count(r) != 0 || widened_roots.count(r) != 0 ||
-        joined_kinds[r] != std::set<std::string>{"list"} ||
         joined[r].size() != 1)
         continue;
-      const std::string c = *joined[r].begin();
-      if(c == "int")
-        container_narrowed_params[irep_idt{ps}] = python_int_type();
-      else if(c == "float")
-        container_narrowed_params[irep_idt{ps}] = double_type();
-      else if(c == "bool")
-        container_narrowed_params[irep_idt{ps}] = bool_typet{};
-      else if(c == "str")
-        container_narrowed_params[irep_idt{ps}] = python_string_type();
+      const typet ve = scalar_type_of(*joined[r].begin());
+      if(ve.is_nil())
+        continue;
+      if(joined_kinds[r] == std::set<std::string>{"list"})
+        container_narrowed_params[irep_idt{ps}] = python_list_type(ve);
+      else if(
+        joined_kinds[r] == std::set<std::string>{"dict"} &&
+        key_unknown_roots.count(r) == 0 && joined_keys[r].size() == 1)
+      {
+        // Keys of one category (keys of two, such as 1 and True, which are
+        // one key, keep the tagged representation).
+        const typet ke = scalar_type_of(*joined_keys[r].begin());
+        if(!ke.is_nil())
+          container_narrowed_params[irep_idt{ps}] = python_dict_type(ke, ve);
+      }
     }
   // PLR 3.1: a list reached through a field (or an attribute of another
   // object) outlives the call that made it and is shared by every slot
@@ -1743,10 +1799,19 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     class_members[uf.find(m)].insert(m);
   for(const auto &[r, ms] : class_members)
   {
-    if(
-      unknown_roots.count(r) != 0 ||
-      joined_kinds[r] != std::set<std::string>{"list"})
+    const bool is_list = joined_kinds[r] == std::set<std::string>{"list"};
+    const bool is_dict = joined_kinds[r] == std::set<std::string>{"dict"};
+    if(unknown_roots.count(r) != 0 || !(is_list || is_dict))
       continue;
+    typet key;
+    if(is_dict)
+    {
+      if(key_unknown_roots.count(r) != 0 || joined_keys[r].size() != 1)
+        continue;
+      key = scalar_type_of(*joined_keys[r].begin());
+      if(key.is_nil())
+        continue;
+    }
     // A field, or a function returning a list its caller passed in: the
     // object outlives the call.
     // A list held by a field and by a name, a parameter or a (non-special)
@@ -1792,13 +1857,14 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     }
     if(elem.id().empty() || elem.is_nil())
       continue;
-    const typet lt = python_list_type(elem);
+    const typet lt = is_dict ? typet{python_dict_type(key, elem)}
+                             : typet{python_list_type(elem)};
     for(const auto &m : ms)
     {
       if(m.rfind("field:", 0) == 0)
-        heap_list_fields[m.substr(6)] = lt;
+        heap_container_fields[m.substr(6)] = lt;
       else if(m.rfind("python::", 0) == 0)
-        heap_list_slots[irep_idt{m}] = lt;
+        heap_container_slots[irep_idt{m}] = lt;
       else if(m.rfind("ret:", 0) == 0)
       {
         // Special methods are called from the lowering of operators,
@@ -1806,7 +1872,7 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         const std::string q = m.substr(4);
         const std::string simple = q.substr(q.rfind(':') + 1);
         if(simple.rfind("__", 0) != 0)
-          heap_list_returns[q] = lt;
+          heap_container_returns[q] = lt;
       }
     }
   }

@@ -2625,7 +2625,7 @@ bool python_convertert::convert()
     empty_list_inferred_types[s] = python_value_type();
   // Module variables holding a list by pointer: registered now, so the
   // functions converted before the module body read them as pointers.
-  for(const auto &[sid, lt] : heap_list_slots)
+  for(const auto &[sid, lt] : heap_container_slots)
   {
     const std::string q = id2string(sid);
     if(q.find("::", 8) != std::string::npos || symbol_table.lookup(sid))
@@ -3465,8 +3465,8 @@ bool python_convertert::convert()
             maybe_nullable_instance_return(returns, ret_type);
           }
           {
-            auto hr = heap_list_returns.find(fname);
-            if(hr != heap_list_returns.end())
+            auto hr = heap_container_returns.find(fname);
+            if(hr != heap_container_returns.end())
               ret_type = pointer_type(hr->second);
           }
           code_typet fn_type{{}, ret_type};

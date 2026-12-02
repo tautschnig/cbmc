@@ -364,12 +364,13 @@ exprt python_convertert::dispatch_closure_value(
 // empty series of arguments."
 exprt python_convertert::convert_call(const jsont &expr)
 {
-  // A function returning a list by pointer (heap_list_returns): the call
+  // A function returning a list by pointer (heap_container_returns): the call
   // denotes the list.
   exprt r = convert_call_impl(expr);
   if(
     r.type().id() == ID_pointer &&
-    is_python_list_type(to_pointer_type(r.type()).base_type()) &&
+    (is_python_list_type(to_pointer_type(r.type()).base_type()) ||
+     is_python_dict_type(to_pointer_type(r.type()).base_type())) &&
     r.id() == ID_side_effect)
     return dereference_exprt{r};
   return r;

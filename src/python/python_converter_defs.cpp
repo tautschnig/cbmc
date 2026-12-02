@@ -190,8 +190,8 @@ void python_convertert::maybe_pointer_field_return(
   {
     const std::string q = (cls_name.empty() ? "" : cls_name + "::") +
                           json_string(json_member(funcdef, "name"));
-    auto hr = heap_list_returns.find(q);
-    if(hr != heap_list_returns.end())
+    auto hr = heap_container_returns.find(q);
+    if(hr != heap_container_returns.end())
     {
       return_type = pointer_type(hr->second);
       return;
@@ -2156,11 +2156,11 @@ codet python_convertert::convert_function_def(const jsont &stmt)
       // returns None; model the implicit None as python_value{NONE}.
       return_type = python_value_type();
   }
-  // PLR 3.1: returns a list shared with its caller (heap_list_returns).
+  // PLR 3.1: returns a list shared with its caller (heap_container_returns).
   if(!has_yield)
   {
-    auto hr = heap_list_returns.find(qualified_func_name);
-    if(hr != heap_list_returns.end())
+    auto hr = heap_container_returns.find(qualified_func_name);
+    if(hr != heap_container_returns.end())
       return_type = pointer_type(hr->second);
   }
 
@@ -5021,8 +5021,9 @@ codet python_convertert::convert_class_def(const jsont &stmt)
   // other objects holds the list by pointer (infer_container_element_classes).
   for(auto &c : tagged_components)
   {
-    auto hf = heap_list_fields.find(class_name + "." + id2string(c.get_name()));
-    if(hf != heap_list_fields.end())
+    auto hf =
+      heap_container_fields.find(class_name + "." + id2string(c.get_name()));
+    if(hf != heap_container_fields.end())
       c.type() = pointer_type(hf->second);
   }
 

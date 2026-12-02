@@ -38,9 +38,9 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
     const jsont &v = json_member(stmt, "value");
     if(
       is_node_type(t, "Name") && !v.is_null() &&
-      heap_list_slots.count(
+      heap_container_slots.count(
         irep_idt{qualify_name(json_string(json_member(t, "id")))}) != 0)
-      return convert_heap_list_binding(
+      return convert_heap_container_binding(
         json_string(json_member(t, "id")), v, stmt);
   }
   // PLR §7.2.1: Annotated assignment
@@ -1333,8 +1333,8 @@ codet python_convertert::convert_assign(const jsont &stmt)
   {
     const std::string n =
       json_string(json_member(*as_array(targets).begin(), "id"));
-    if(heap_list_slots.count(irep_idt{qualify_name(n)}) != 0)
-      return convert_heap_list_binding(n, value, stmt);
+    if(heap_container_slots.count(irep_idt{qualify_name(n)}) != 0)
+      return convert_heap_container_binding(n, value, stmt);
   }
 
   // PLR §7.2: chained assignment `a = b = <value>` binds ONE object to every
@@ -6714,17 +6714,17 @@ codet python_convertert::havoc_unmodelled_assignment(
   return std::move(b);
 }
 
-codet python_convertert::convert_heap_list_binding(
+codet python_convertert::convert_heap_container_binding(
   const std::string &name,
   const jsont &value,
   const jsont &stmt)
 {
   const irep_idt id{qualify_name(name)};
-  const pointer_typet pt = pointer_type(heap_list_slots.at(id));
+  const pointer_typet pt = pointer_type(heap_container_slots.at(id));
   const source_locationt loc = get_location(stmt);
   code_blockt block;
   exprt rhs = convert_expression(value);
-  exprt p = list_pointer_for(rhs, pt);
+  exprt p = container_pointer_for(rhs, pt);
   for(auto &c : pending_checks)
     block.add(std::move(c));
   pending_checks.clear();

@@ -4171,11 +4171,12 @@ exprt python_convertert::convert_attribute(const jsont &expr)
   // denotes the string strtab(h). One choke point instead of ~20 member
   // construction sites.
   exprt r = convert_attribute_impl(expr);
-  // A field holding a list by pointer denotes the list (an lvalue: stores
+  // A field holding a list or dict by pointer denotes the object (an lvalue: stores
   // through it reach the object every alias refers to).
   if(
     r.id() == ID_member && r.type().id() == ID_pointer &&
-    is_python_list_type(to_pointer_type(r.type()).base_type()))
+    (is_python_list_type(to_pointer_type(r.type()).base_type()) ||
+     is_python_dict_type(to_pointer_type(r.type()).base_type())))
     return dereference_exprt{r};
   if(python_smt_string_native_flag() && is_python_string_handle_type(r.type()))
     return string_handle_to_string(r);
