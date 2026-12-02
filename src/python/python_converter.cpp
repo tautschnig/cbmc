@@ -2020,6 +2020,27 @@ typet python_convertert::list_with_pv_elements(const typet &t)
   return python_list_type(python_value_type());
 }
 
+typet python_convertert::narrowed_container_param_type(
+  const irep_idt &param_id,
+  const typet &param_type) const
+{
+  if(python_check_annotations || function_entry_mode)
+    return param_type;
+  auto it = container_narrowed_params.find(param_id);
+  if(it == container_narrowed_params.end())
+    return param_type;
+  if(is_python_value_type(param_type))
+    return python_list_type(it->second);
+  if(is_python_list_type(param_type))
+  {
+    const auto &dt =
+      to_array_type(to_struct_type(param_type).components()[1].type());
+    if(is_python_value_type(dt.element_type()))
+      return python_list_type(it->second);
+  }
+  return param_type;
+}
+
 typet python_convertert::none_widened_slot_type(
   const irep_idt &id,
   const typet &t) const

@@ -1487,6 +1487,15 @@ private:
   /// container_pv_fields (`C.f`).
   void infer_container_element_classes(const jsont &module_body);
   std::set<irep_idt> container_pv_slots;
+  /// Parameters whose lists all have elements of one category (see
+  /// infer_container_element_classes): the element type of that category.
+  std::map<irep_idt, typet> container_narrowed_params;
+  /// The parameter type \p param_type of parameter \p param_id with the
+  /// element type of container_narrowed_params, when its annotation does
+  /// not fix one (a bare `list`, none, Any).
+  typet narrowed_container_param_type(
+    const irep_idt &param_id,
+    const typet &param_type) const;
   /// Set while converting a dict display stored into a slot of
   /// container_pv_slots or container_pv_fields: build_dict_value gives it
   /// python_value values.

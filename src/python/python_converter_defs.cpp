@@ -1769,6 +1769,9 @@ codet python_convertert::convert_function_def(const jsont &stmt)
       container_pv_slots.count(
         irep_idt{"python::" + qualified_func_name + "::" + param_name}) != 0)
       param_type = list_with_pv_elements(param_type);
+    param_type = narrowed_container_param_type(
+      irep_idt{"python::" + qualified_func_name + "::" + param_name},
+      param_type);
     if(is_python_list_type(param_type) || is_python_dict_type(param_type))
     {
       param_type = pointer_type(param_type);
@@ -5973,6 +5976,11 @@ codet python_convertert::convert_class_def(const jsont &stmt)
                 "python::" + class_name + "::" + method_name +
                 "::" + param_name}) != 0)
               param_type = list_with_pv_elements(param_type);
+            param_type = narrowed_container_param_type(
+              irep_idt{
+                "python::" + class_name + "::" + method_name +
+                "::" + param_name},
+              param_type);
             // PLR §3.1: genuine class instances are passed by
             // reference (matching the free-function path) so mutations
             // to the parameter propagate to the caller. TypedDict

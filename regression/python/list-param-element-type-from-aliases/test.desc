@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: an argument is the object itself. A parameter annotated with a bare
+`list` (or not annotated) had list[python_value] type, so a list of ints was
+copied into a temporary and written back after the call: the returned
+parameter and the second parameter of `f(e, e)` were other objects (false
+proofs). Every list these parameters can refer to holds ints only, so the
+parameters have list[int] type and the caller's list is passed itself.

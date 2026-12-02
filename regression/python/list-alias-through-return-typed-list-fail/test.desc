@@ -7,4 +7,4 @@ main.py
 ^VERIFICATION FAILED$
 --
 --
-Twin of list-alias-through-return-knownbug.
+Typed edition of list-alias-through-return-bare-list-fail (1471e4bfd7e).

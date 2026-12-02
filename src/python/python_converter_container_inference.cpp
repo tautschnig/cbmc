@@ -32,7 +32,9 @@ Module: Python front-end: element types of lists and dicts over aliases
 #include "python_converter.h"
 #include "python_converter_helpers.h"
 
+#include <algorithm>
 #include <functional>
+#include <tuple>
 
 namespace
 {
@@ -58,74 +60,465 @@ public:
 };
 } // namespace
 
+namespace
+{
+/// A scope of the module: the module body (scope ""), a function or
+/// method body (scope "f", "C::m"), or a function nested in one
+/// ("f::g", the converter's qualification of its locals).
+struct inference_scopet
+{
+  std::string scope;
+  std::string cls;
+  const jsont *stmts = nullptr;
+  const jsont *def = nullptr;
+  const inference_scopet *parent = nullptr;
+  std::vector<std::string> params;
+  std::set<std::string> locals, globals, nonlocals;
+};
+} // namespace
+
 void python_convertert::infer_container_element_classes(const jsont &body)
 {
   if(!body.is_array())
     return;
   union_findt uf;
+  // Element categories stored into or bound to each slot.
   std::map<std::string, std::set<std::string>> categories;
-  // Slots with a store into an existing object (not a display bound to a
-  // name, which makes a new object: `zs = [1]; zs = [(1, 2)]` binds two
+  // Slots with a store into an existing object (not just displays bound to
+  // a name, which make new objects: `zs = [1]; zs = [(1, 2)]` binds two
   // lists of one category each).
   std::set<std::string> mutated;
+  // Slots with a binding, a store or a use the pass does not follow (a
+  // value of unknown category, an object passed to an unknown function or
+  // stored as an element, a binding through a for target or a tuple
+  // target, a parameter bound by a call the pass does not see): their
+  // elements may have any category.
+  std::set<std::string> unknown;
+  // The kinds of object (list, dict, set, tuple) bound to each slot.
+  std::map<std::string, std::set<std::string>> kinds;
+  // (a, b, k): the elements of the object a slot a refers to are elements
+  // of the object b refers to (`b = a + c`, `b.extend(a)`, `b = list(a)`);
+  // with k, b is also of a's kind (`b = a[:]`).
+  std::vector<std::tuple<std::string, std::string, bool>> flows;
   // The categories of the values bound to each name (`x = <value>`).
   std::map<std::string, std::set<std::string>> bound_categories;
-  // Functions of the module and methods of its classes: qualified name ->
-  // (FunctionDef, class name or "").
-  std::map<std::string, std::pair<const jsont *, std::string>> functions;
-  std::set<std::string> classes;
+  // Functions of the module, methods of its classes and functions nested
+  // in them: qualified name -> scope.
+  std::map<std::string, inference_scopet> scopes;
+  std::set<std::string> classes, decorated;
+  std::map<std::string, std::set<std::string>> class_bases_of;
+  std::set<std::string> class_level_fields;
+  // Fields of each attribute name: attr -> classes storing self.attr.
+  std::map<std::string, std::set<std::string>> field_classes;
+
+  auto params_of = [&](const jsont &def)
+  {
+    std::vector<std::string> ps;
+    for(const char *g : {"posonlyargs", "args"})
+    {
+      const jsont &a = json_member(json_member(def, "args"), g);
+      if(a.is_array())
+        for(const auto &x : as_array(a))
+          ps.push_back(json_string(json_member(x, "arg")));
+    }
+    return ps;
+  };
+  auto is_scope_node = [&](const jsont &n)
+  {
+    return is_node_type(n, "FunctionDef") ||
+           is_node_type(n, "AsyncFunctionDef") || is_node_type(n, "ClassDef") ||
+           is_node_type(n, "Lambda");
+  };
+  // Names bound in one scope (not in nested scopes; comprehension
+  // variables are their own scope).
+  auto collect_bound = [&](inference_scopet &si)
+  {
+    std::function<void(const jsont &)> target = [&](const jsont &t)
+    {
+      if(is_node_type(t, "Name"))
+        si.locals.insert(json_string(json_member(t, "id")));
+      else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+      {
+        for(const auto &e : as_array(json_member(t, "elts")))
+          target(e);
+      }
+      else if(is_node_type(t, "Starred"))
+        target(json_member(t, "value"));
+    };
+    std::function<void(const jsont &)> walk = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &c : as_array(n))
+          walk(c);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      if(
+        is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
+        is_node_type(n, "ClassDef"))
+      {
+        si.locals.insert(json_string(json_member(n, "name")));
+        return;
+      }
+      if(
+        is_node_type(n, "Lambda") || is_node_type(n, "ListComp") ||
+        is_node_type(n, "SetComp") || is_node_type(n, "DictComp") ||
+        is_node_type(n, "GeneratorExp"))
+        return;
+      if(is_node_type(n, "Global"))
+        for(const auto &g : as_array(json_member(n, "names")))
+          si.globals.insert(json_string(g));
+      if(is_node_type(n, "Nonlocal"))
+        for(const auto &g : as_array(json_member(n, "names")))
+          si.nonlocals.insert(json_string(g));
+      if(is_node_type(n, "Assign"))
+        for(const auto &t : as_array(json_member(n, "targets")))
+          target(t);
+      else if(
+        is_node_type(n, "AnnAssign") || is_node_type(n, "AugAssign") ||
+        is_node_type(n, "For") || is_node_type(n, "AsyncFor") ||
+        is_node_type(n, "NamedExpr"))
+        target(json_member(n, "target"));
+      else if(is_node_type(n, "withitem"))
+        target(json_member(n, "optional_vars"));
+      else if(is_node_type(n, "ExceptHandler"))
+      {
+        const jsont &nm = json_member(n, "name");
+        if(nm.is_string())
+          si.locals.insert(json_string(nm));
+      }
+      else if(is_node_type(n, "Import") || is_node_type(n, "ImportFrom"))
+        for(const auto &a : as_array(json_member(n, "names")))
+        {
+          const jsont &as = json_member(a, "asname");
+          std::string nm = as.is_string() ? json_string(as)
+                                          : json_string(json_member(a, "name"));
+          si.locals.insert(nm.substr(0, nm.find('.')));
+        }
+      for(const auto &kv : to_json_object(n))
+        if(kv.first != "_type")
+          walk(kv.second);
+    };
+    walk(*si.stmts);
+    for(const auto &p : si.params)
+      si.locals.insert(p);
+    for(const auto &g : si.globals)
+      si.locals.erase(g);
+    for(const auto &g : si.nonlocals)
+      si.locals.erase(g);
+  };
+  // Register the functions nested in the statements of scope \p parent.
+  std::function<void(const inference_scopet &)> register_nested =
+    [&](const inference_scopet &parent)
+  {
+    std::function<void(const jsont &)> walk = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &c : as_array(n))
+          walk(c);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      if(is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef"))
+      {
+        const std::string q =
+          parent.scope + "::" + json_string(json_member(n, "name"));
+        if(scopes.count(q) != 0)
+          return;
+        inference_scopet &si = scopes[q];
+        si.scope = q;
+        si.stmts = &json_member(n, "body");
+        si.def = &n;
+        si.parent = &parent;
+        si.params = params_of(n);
+        const jsont &decs = json_member(n, "decorator_list");
+        if(decs.is_array() && !as_array(decs).empty())
+          decorated.insert(q);
+        collect_bound(si);
+        register_nested(si);
+        return;
+      }
+      if(is_node_type(n, "ClassDef") || is_node_type(n, "Lambda"))
+        return;
+      for(const auto &kv : to_json_object(n))
+        if(kv.first != "_type")
+          walk(kv.second);
+    };
+    walk(*parent.stmts);
+  };
+
+  inference_scopet module_scope;
+  module_scope.stmts = &body;
+  collect_bound(module_scope);
   for(const auto &st : as_array(body))
   {
+    auto add_def =
+      [&](const jsont &d, const std::string &q, const std::string &c)
+    {
+      inference_scopet &si = scopes[q];
+      si.scope = q;
+      si.cls = c;
+      si.stmts = &json_member(d, "body");
+      si.def = &d;
+      si.parent = &module_scope;
+      si.params = params_of(d);
+      const jsont &decs = json_member(d, "decorator_list");
+      if(decs.is_array() && !as_array(decs).empty())
+        decorated.insert(q);
+      collect_bound(si);
+    };
     if(is_node_type(st, "FunctionDef"))
-      functions[json_string(json_member(st, "name"))] = {&st, ""};
+      add_def(st, json_string(json_member(st, "name")), "");
     else if(is_node_type(st, "ClassDef"))
     {
       const std::string c = json_string(json_member(st, "name"));
       classes.insert(c);
+      for(const auto &b : as_array(json_member(st, "bases")))
+        if(is_node_type(b, "Name"))
+          class_bases_of[c].insert(json_string(json_member(b, "id")));
+      // A class attribute (`items = []` in the class body, or a field a
+      // decorator's __init__ binds) is reached through self too.
+      for(const auto &m : as_array(json_member(st, "body")))
+      {
+        std::vector<const jsont *> ts;
+        if(is_node_type(m, "Assign"))
+          for(const auto &t : as_array(json_member(m, "targets")))
+            ts.push_back(&t);
+        else if(is_node_type(m, "AnnAssign"))
+          ts.push_back(&json_member(m, "target"));
+        for(const jsont *t : ts)
+          if(is_node_type(*t, "Name"))
+            class_level_fields.insert(
+              "field:" + c + "." + json_string(json_member(*t, "id")));
+      }
+      const jsont &cdecs = json_member(st, "decorator_list");
+      const bool cdec = cdecs.is_array() && !as_array(cdecs).empty();
       for(const auto &m : as_array(json_member(st, "body")))
         if(is_node_type(m, "FunctionDef"))
-          functions[c + "::" + json_string(json_member(m, "name"))] = {&m, c};
+        {
+          const std::string q = c + "::" + json_string(json_member(m, "name"));
+          add_def(m, q, c);
+          if(cdec)
+            decorated.insert(q);
+        }
     }
   }
-  auto params_of = [&](const jsont &def)
   {
-    std::vector<std::string> ps;
-    const jsont &args = json_member(json_member(def, "args"), "args");
-    if(args.is_array())
-      for(const auto &a : as_array(args))
-        ps.push_back(json_string(json_member(a, "arg")));
-    return ps;
+    std::vector<std::string> top;
+    for(const auto &kv : scopes)
+      top.push_back(kv.first);
+    for(const auto &q : top)
+      register_nested(scopes.at(q));
+  }
+
+  // The slot of name \p n in scope \p si (PLR 4.2.2: a name bound in a
+  // function is local to it unless declared global or nonlocal; a free
+  // name refers to the nearest enclosing function that binds it, else to
+  // the module).
+  auto resolve = [&](const std::string &n, const inference_scopet &si)
+  {
+    if(si.scope.empty() || si.globals.count(n) != 0)
+      return "python::" + n;
+    if(si.locals.count(n) != 0)
+      return "python::" + si.scope + "::" + n;
+    for(const inference_scopet *p = si.parent;
+        p != nullptr && !p->scope.empty();
+        p = p->parent)
+      if(p->locals.count(n) != 0 && p->globals.count(n) == 0)
+        return "python::" + p->scope + "::" + n;
+    return "python::" + n;
   };
-  // The categories of the values a function of the module returns
-  // (PLR 8.7: also None for a bare return or a body that can complete).
+  // The function a call of name \p n in \p si calls, and the number of
+  // leading parameters the call does not bind (1 for a constructor).
+  auto callee_of = [&](const std::string &n, const inference_scopet &si)
+    -> std::pair<std::string, std::size_t>
+  {
+    const std::string r = resolve(n, si);
+    const std::string q = r.substr(8);
+    auto it = scopes.find(q);
+    if(it != scopes.end() && it->second.cls.empty())
+      return {q, 0};
+    if(q == n && classes.count(n) != 0 && scopes.count(n + "::__init__") != 0)
+      return {n + "::__init__", 1};
+    return {"", 0};
+  };
+
+  // Scalar categories of names: "?" for a binding of unknown category.
+  std::map<std::string, std::set<std::string>> env;
+  auto annotation_category = [&](const jsont &a) -> std::string
+  {
+    if(!is_node_type(a, "Name"))
+      return "";
+    const std::string id = json_string(json_member(a, "id"));
+    return id == "int" || id == "float" || id == "bool" || id == "str" ? id
+                                                                       : "";
+  };
+  auto annotation_kind = [&](const jsont &a) -> std::string
+  {
+    const jsont &b = is_node_type(a, "Subscript") ? json_member(a, "value") : a;
+    if(!is_node_type(b, "Name"))
+      return "";
+    const std::string id = json_string(json_member(b, "id"));
+    if(id == "list" || id == "List")
+      return "list";
+    if(id == "dict" || id == "Dict")
+      return "dict";
+    return "";
+  };
   std::map<std::string, std::set<std::string>> return_categories;
   std::function<std::set<std::string>(const std::string &)> returns_of;
-  std::function<std::string(const jsont &)> category;
-  // The categories of the value of \p e: one category, or those of a
-  // called function's returns.
-  auto categories_of = [&](const jsont &e) -> std::set<std::string>
+  std::function<std::set<std::string>(
+    const jsont &, const inference_scopet &, const std::set<std::string> &)>
+    cats;
+  cats = [&](
+           const jsont &e,
+           const inference_scopet &si,
+           const std::set<std::string> &shadow) -> std::set<std::string>
   {
+    auto num = [](const std::string &c)
+    { return c == "int" || c == "float" || c == "bool"; };
+    if(is_node_type(e, "Constant"))
+    {
+      const jsont &v = json_member(e, "value");
+      if(v.is_null())
+        return {"None"};
+      if(v.is_true() || v.is_false())
+        return {"bool"};
+      if(v.is_string())
+        return {"str"};
+      if(v.is_number())
+        return {
+          v.value.find_first_of(".eE") == std::string::npos ? "int" : "float"};
+      return {};
+    }
+    if(is_node_type(e, "JoinedStr"))
+      return {"str"};
+    if(is_node_type(e, "List") || is_node_type(e, "ListComp"))
+      return {"list"};
+    if(is_node_type(e, "Dict") || is_node_type(e, "DictComp"))
+      return {"dict"};
+    if(is_node_type(e, "Tuple"))
+      return {"tuple"};
+    if(is_node_type(e, "Set") || is_node_type(e, "SetComp"))
+      return {"set"};
+    if(is_node_type(e, "Compare"))
+      return {"bool"};
+    if(is_node_type(e, "Name"))
+    {
+      const std::string n = json_string(json_member(e, "id"));
+      if(shadow.count(n) != 0)
+        return {};
+      auto it = env.find(resolve(n, si));
+      if(it == env.end() || it->second.empty() || it->second.count("?") != 0)
+        return {};
+      return it->second;
+    }
+    if(is_node_type(e, "UnaryOp"))
+    {
+      const std::string op =
+        json_string(json_member(json_member(e, "op"), "_type"));
+      if(op == "Not")
+        return {"bool"};
+      const auto o = cats(json_member(e, "operand"), si, shadow);
+      std::set<std::string> r;
+      for(const auto &c : o)
+      {
+        if(!num(c) || (op == "Invert" && c == "float"))
+          return {};
+        r.insert(c == "bool" ? "int" : c); // -True is the int -1
+      }
+      return r;
+    }
+    if(is_node_type(e, "BinOp"))
+    {
+      const auto l = cats(json_member(e, "left"), si, shadow);
+      const auto r = cats(json_member(e, "right"), si, shadow);
+      if(l.empty() || r.empty())
+        return {};
+      const std::string op =
+        json_string(json_member(json_member(e, "op"), "_type"));
+      std::set<std::string> out;
+      for(const auto &a : l)
+        for(const auto &b : r)
+        {
+          if(num(a) && num(b))
+          {
+            if(op == "Pow" && a != "float" && b != "float")
+              return {}; // int ** negative int is a float
+            if(op == "Div" || a == "float" || b == "float")
+              out.insert("float");
+            else if(
+              (op == "BitAnd" || op == "BitOr" || op == "BitXor") &&
+              a == "bool" && b == "bool")
+              out.insert("bool");
+            else
+              out.insert("int");
+          }
+          else if(a == "str" && b == "str" && op == "Add")
+            out.insert("str");
+          else if(a == "str" && op == "Mod")
+            out.insert("str");
+          else if(
+            op == "Mult" && ((a == "str" && (b == "int" || b == "bool")) ||
+                             (b == "str" && (a == "int" || a == "bool"))))
+            out.insert("str");
+          else
+            return {};
+        }
+      return out;
+    }
+    if(is_node_type(e, "BoolOp") || is_node_type(e, "IfExp"))
+    {
+      std::vector<const jsont *> ops;
+      if(is_node_type(e, "IfExp"))
+        ops = {&json_member(e, "body"), &json_member(e, "orelse")};
+      else
+        for(const auto &v : as_array(json_member(e, "values")))
+          ops.push_back(&v);
+      std::set<std::string> out;
+      for(const jsont *o : ops)
+      {
+        const auto c = cats(*o, si, shadow);
+        if(c.empty())
+          return {};
+        out.insert(c.begin(), c.end());
+      }
+      return out;
+    }
     if(is_node_type(e, "Call") && is_node_type(json_member(e, "func"), "Name"))
     {
       const std::string f =
         json_string(json_member(json_member(e, "func"), "id"));
-      if(functions.count(f) != 0 && functions.at(f).second.empty())
-        return returns_of(f);
+      if(shadow.count(f) == 0 && resolve(f, si) == "python::" + f)
+      {
+        if(f == "int" || f == "len" || f == "ord")
+          return {"int"};
+        if(f == "float")
+          return {"float"};
+        if(f == "bool")
+          return {"bool"};
+        if(f == "str" || f == "repr" || f == "chr")
+          return {"str"};
+      }
+      const auto ce = callee_of(f, si);
+      if(!ce.first.empty() && ce.second == 0 && shadow.count(f) == 0)
+        return returns_of(ce.first);
     }
-    const std::string c = category(e);
-    if(c.empty())
-      return {};
-    return {c};
+    return {};
   };
   returns_of = [&](const std::string &f) -> std::set<std::string>
   {
     auto it = return_categories.find(f);
     if(it != return_categories.end())
       return it->second;
-    auto &out = return_categories[f]; // empty while computing (recursion)
+    return_categories[f]; // empty while computing (recursion)
+    const inference_scopet &fs = scopes.at(f);
     std::set<std::string> cs;
-    bool unknown = false;
-    const jsont &fbody = json_member(*functions.at(f).first, "body");
+    bool unk = false;
     std::function<void(const jsont &)> rets = [&](const jsont &n)
     {
       if(n.is_array())
@@ -134,37 +527,20 @@ void python_convertert::infer_container_element_classes(const jsont &body)
           rets(c);
         return;
       }
-      if(!n.is_object())
-        return;
-      if(
-        is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
-        is_node_type(n, "ClassDef") || is_node_type(n, "Lambda"))
+      if(!n.is_object() || is_scope_node(n))
         return;
       if(is_node_type(n, "Yield") || is_node_type(n, "YieldFrom"))
-        unknown = true;
+        unk = true;
       if(is_node_type(n, "Return"))
       {
         const jsont &v = json_member(n, "value");
-        std::vector<const jsont *> leaves;
-        std::function<void(const jsont &)> leaf = [&](const jsont &x)
-        {
-          if(is_node_type(x, "IfExp"))
-          {
-            leaf(json_member(x, "body"));
-            leaf(json_member(x, "orelse"));
-          }
-          else
-            leaves.push_back(&x);
-        };
         if(v.is_null())
           cs.insert("None");
         else
-          leaf(v);
-        for(const jsont *l : leaves)
         {
-          const auto lc = categories_of(*l);
+          const auto lc = cats(v, fs, {});
           if(lc.empty())
-            unknown = true;
+            unk = true;
           cs.insert(lc.begin(), lc.end());
         }
       }
@@ -172,154 +548,751 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         if(kv.first != "_type")
           rets(kv.second);
     };
-    rets(fbody);
-    if(!is_stub_body(fbody) && !statements_cannot_complete(fbody))
+    rets(*fs.stmts);
+    if(!is_stub_body(*fs.stmts) && !statements_cannot_complete(*fs.stmts))
       cs.insert("None");
-    // Unknown returns: no categories (no widening from this call).
-    if(!unknown)
-      out = cs;
-    return return_categories[f];
+    std::set<std::string> result;
+    if(!unk)
+      result = cs;
+    return_categories[f] = result;
+    return result;
   };
-  category = [&](const jsont &e) -> std::string
+  // Categories of the parameters: annotations (int, float, bool, str) and
+  // the call-site inference of unannotated ones (pass 0.28); a violated
+  // annotation is widened and unknown here.
+  auto seed_params = [&](const inference_scopet &si)
   {
-    if(is_node_type(e, "Constant"))
+    if(si.def == nullptr)
+      return;
+    std::vector<const jsont *> pnodes;
+    for(const char *g : {"posonlyargs", "args"})
     {
-      const jsont &v = json_member(e, "value");
-      if(v.is_null())
-        return "None";
-      if(v.is_true() || v.is_false())
-        return "bool";
-      if(v.is_string())
-        return "str";
-      if(v.is_number())
-        return v.value.find_first_of(".eE") == std::string::npos ? "int"
-                                                                 : "float";
-      return "";
+      const jsont &a = json_member(json_member(*si.def, "args"), g);
+      if(a.is_array())
+        for(const auto &x : as_array(a))
+          pnodes.push_back(&x);
     }
-    if(is_node_type(e, "JoinedStr"))
-      return "str";
-    if(is_node_type(e, "List") || is_node_type(e, "ListComp"))
-      return "list";
-    if(is_node_type(e, "Dict") || is_node_type(e, "DictComp"))
-      return "dict";
-    if(is_node_type(e, "Tuple"))
-      return "tuple";
-    if(is_node_type(e, "Set") || is_node_type(e, "SetComp"))
-      return "set";
-    if(is_node_type(e, "UnaryOp") && is_node_type(json_member(e, "op"), "USub"))
+    const bool ctor = si.scope.size() > 10 &&
+                      si.scope.rfind("::__init__") == si.scope.size() - 10;
+    auto v_it = violated_annotation_params.find(si.scope);
+    for(std::size_t i = 0; i < pnodes.size(); ++i)
     {
-      const jsont &o = json_member(e, "operand");
-      if(is_node_type(o, "Constant") && json_member(o, "value").is_number())
-        return json_member(o, "value").value.find_first_of(".eE") ==
-                   std::string::npos
-                 ? "int"
-                 : "float";
+      const std::string pn = json_string(json_member(*pnodes[i], "arg"));
+      const std::string ps = "python::" + si.scope + "::" + pn;
+      const jsont &ann = json_member(*pnodes[i], "annotation");
+      std::string c = annotation_category(ann);
+      const std::size_t adj = ctor ? 1 : 0;
+      if(
+        v_it != violated_annotation_params.end() && i >= adj &&
+        v_it->second.count(i - adj) != 0)
+        c.clear();
+      if(ann.is_null() && si.cls.empty())
+      {
+        auto f_it = inferred_param_types.find(si.scope);
+        if(f_it != inferred_param_types.end())
+        {
+          auto p_it = f_it->second.find(i);
+          if(p_it != f_it->second.end())
+          {
+            const typet &t = p_it->second;
+            c = t == python_int_type()      ? "int"
+                : t == double_type()        ? "float"
+                : t == bool_typet{}         ? "bool"
+                : t == python_string_type() ? "str"
+                                            : "";
+          }
+        }
+      }
+      env[ps] = {c.empty() ? std::string{"?"} : c};
+      const std::string k = annotation_kind(ann);
+      if(!k.empty())
+        kinds[ps].insert(k);
     }
-    return "";
   };
-
-  // One scope: a function or method body (scope "f" or "C::m") or the
-  // module body (scope ""). Nested functions, classes and lambdas are
-  // other scopes, not followed.
-  std::function<void(const jsont &, const std::string &, const std::string &)>
-    walk_scope =
-      [&](const jsont &stmts, const std::string &scope, const std::string &cls)
+  // Scalar bindings of names in one scope.
+  auto env_pass = [&](const inference_scopet &si)
   {
-    std::set<std::string> globals;
-    std::function<void(const jsont &)> find_globals = [&](const jsont &n)
+    std::function<void(const jsont &, const std::set<std::string> &)> bind =
+      [&](const jsont &t, const std::set<std::string> &c)
+    {
+      if(is_node_type(t, "Name"))
+      {
+        auto &e = env[resolve(json_string(json_member(t, "id")), si)];
+        if(c.empty())
+          e.insert("?");
+        else
+          e.insert(c.begin(), c.end());
+      }
+      else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+      {
+        for(const auto &x : as_array(json_member(t, "elts")))
+          bind(x, {});
+      }
+      else if(is_node_type(t, "Starred"))
+        bind(json_member(t, "value"), {});
+    };
+    std::function<void(const jsont &)> walk = [&](const jsont &n)
     {
       if(n.is_array())
       {
         for(const auto &c : as_array(n))
-          find_globals(c);
+          walk(c);
         return;
       }
       if(!n.is_object())
         return;
       if(
-        is_node_type(n, "FunctionDef") || is_node_type(n, "ClassDef") ||
-        is_node_type(n, "Lambda"))
+        is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
+        is_node_type(n, "ClassDef"))
+      {
+        env[resolve(json_string(json_member(n, "name")), si)].insert("?");
         return;
-      if(is_node_type(n, "Global"))
-        for(const auto &g : as_array(json_member(n, "names")))
-          globals.insert(json_string(g));
+      }
+      if(
+        is_node_type(n, "Lambda") || is_node_type(n, "ListComp") ||
+        is_node_type(n, "SetComp") || is_node_type(n, "DictComp") ||
+        is_node_type(n, "GeneratorExp"))
+        return;
+      if(is_node_type(n, "Assign"))
+      {
+        const auto c = cats(json_member(n, "value"), si, {});
+        for(const auto &t : as_array(json_member(n, "targets")))
+          bind(t, c);
+      }
+      else if(
+        is_node_type(n, "AnnAssign") && !json_member(n, "value").is_null())
+      {
+        auto c = cats(json_member(n, "value"), si, {});
+        const std::string a = annotation_category(json_member(n, "annotation"));
+        if(c.empty() && !a.empty())
+          c = {a}; // the slot's type; another value is coerced into it
+        bind(json_member(n, "target"), c);
+      }
+      else if(is_node_type(n, "AugAssign"))
+      {
+        json_objectt bin;
+        bin["_type"] = json_stringt{"BinOp"};
+        bin["left"] = json_member(n, "target");
+        bin["op"] = json_member(n, "op");
+        bin["right"] = json_member(n, "value");
+        bind(json_member(n, "target"), cats(bin, si, {}));
+      }
+      else if(is_node_type(n, "For") || is_node_type(n, "AsyncFor"))
+      {
+        const jsont &it = json_member(n, "iter");
+        const bool range =
+          is_node_type(it, "Call") &&
+          is_node_type(json_member(it, "func"), "Name") &&
+          json_string(json_member(json_member(it, "func"), "id")) == "range";
+        bind(
+          json_member(n, "target"),
+          range ? std::set<std::string>{"int"} : std::set<std::string>{});
+      }
+      else if(is_node_type(n, "NamedExpr"))
+        bind(json_member(n, "target"), cats(json_member(n, "value"), si, {}));
+      else if(is_node_type(n, "withitem"))
+      {
+        if(!json_member(n, "optional_vars").is_null())
+          bind(json_member(n, "optional_vars"), {});
+      }
+      else if(is_node_type(n, "ExceptHandler"))
+      {
+        const jsont &nm = json_member(n, "name");
+        if(nm.is_string())
+          env[resolve(json_string(nm), si)].insert("?");
+      }
+      else if(is_node_type(n, "Import") || is_node_type(n, "ImportFrom"))
+        for(const auto &a : as_array(json_member(n, "names")))
+        {
+          const jsont &as = json_member(a, "asname");
+          std::string nm = as.is_string() ? json_string(as)
+                                          : json_string(json_member(a, "name"));
+          env[resolve(nm.substr(0, nm.find('.')), si)].insert("?");
+        }
       for(const auto &kv : to_json_object(n))
         if(kv.first != "_type")
-          find_globals(kv.second);
+          walk(kv.second);
     };
-    if(!scope.empty())
-      find_globals(stmts);
-    const std::string self_name = [&]() -> std::string
+    walk(*si.stmts);
+  };
+  for(auto &kv : scopes)
+    seed_params(kv.second);
+  // Two passes: a name's category is known from its bindings, which may
+  // follow textually (a loop, a function defined before its caller).
+  for(int pass = 0; pass < 2; ++pass)
+  {
+    return_categories.clear();
+    env_pass(module_scope);
+    for(const auto &kv : scopes)
+      env_pass(kv.second);
+  }
+  return_categories.clear();
+
+  // Loads of each name and attribute (annotations excluded) and the calls
+  // of each the walk below binds: a function whose name is loaded other
+  // than as the callee of a call the walk sees (passed as a value,
+  // decorated, called from a class body) may be called with any argument.
+  std::map<std::string, std::size_t> name_loads, attr_loads;
+  std::map<std::string, std::size_t> seen_name_calls, seen_attr_calls;
+  {
+    std::function<void(const jsont &)> count = [&](const jsont &n)
     {
-      if(cls.empty())
-        return "";
-      const auto ps = params_of(*functions.at(scope).first);
-      return ps.empty() ? "" : ps.front();
-    }();
+      if(n.is_array())
+      {
+        for(const auto &c : as_array(n))
+          count(c);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      if(is_node_type(n, "Name"))
+        name_loads[json_string(json_member(n, "id"))]++;
+      else if(is_node_type(n, "Attribute"))
+        attr_loads[json_string(json_member(n, "attr"))]++;
+      for(const auto &kv : to_json_object(n))
+        if(
+          kv.first != "_type" && kv.first != "annotation" &&
+          kv.first != "returns")
+          count(kv.second);
+    };
+    count(body);
+  }
+
+  // One scope's statements.
+  auto walk_scope = [&](const inference_scopet &si)
+  {
+    const std::string self_name =
+      si.cls.empty() || si.params.empty() ? "" : si.params.front();
+    std::set<std::string> shadow;
+    auto mark = [&](const std::string &s)
+    {
+      if(!s.empty())
+        unknown.insert(s);
+    };
     // The slot a container-valued expression denotes, if any.
-    auto slot = [&](const jsont &e) -> std::string
+    std::function<std::string(const jsont &)> slot =
+      [&](const jsont &e) -> std::string
     {
       if(is_node_type(e, "Name"))
       {
         const std::string n = json_string(json_member(e, "id"));
-        if(scope.empty() || globals.count(n) != 0)
-          return "python::" + n;
-        return "python::" + scope + "::" + n;
+        if(shadow.count(n) != 0)
+          return "";
+        return resolve(n, si);
       }
-      if(
-        is_node_type(e, "Attribute") && !self_name.empty() &&
-        is_node_type(json_member(e, "value"), "Name") &&
-        json_string(json_member(json_member(e, "value"), "id")) == self_name)
-        return "field:" + cls + "." + json_string(json_member(e, "attr"));
+      if(is_node_type(e, "Attribute"))
+      {
+        const jsont &v = json_member(e, "value");
+        const std::string a = json_string(json_member(e, "attr"));
+        if(
+          !self_name.empty() && is_node_type(v, "Name") &&
+          json_string(json_member(v, "id")) == self_name &&
+          shadow.count(self_name) == 0)
+          return "field:" + si.cls + "." + a;
+        return "attr:" + a;
+      }
       if(
         is_node_type(e, "Call") && is_node_type(json_member(e, "func"), "Name"))
       {
         const std::string f =
           json_string(json_member(json_member(e, "func"), "id"));
-        if(functions.count(f) != 0)
-          return "ret:" + f;
+        if(shadow.count(f) != 0)
+          return "";
+        const auto ce = callee_of(f, si);
+        if(!ce.first.empty() && ce.second == 0)
+          return "ret:" + ce.first;
       }
       return "";
     };
-    auto store = [&](const jsont &container, const jsont &value)
+    std::function<void(const jsont &)> escape = [&](const jsont &e)
     {
-      const std::string s = slot(container);
-      const auto cs = categories_of(value);
-      if(!s.empty() && !cs.empty())
+      const std::string s = slot(e);
+      if(!s.empty() && s.rfind("ret:", 0) != 0)
+        mark(s);
+      if(is_node_type(e, "IfExp"))
       {
-        categories[s].insert(cs.begin(), cs.end());
-        mutated.insert(s);
+        escape(json_member(e, "body"));
+        escape(json_member(e, "orelse"));
       }
+      else if(is_node_type(e, "BoolOp"))
+      {
+        for(const auto &v : as_array(json_member(e, "values")))
+          escape(v);
+      }
+      else if(is_node_type(e, "NamedExpr"))
+        escape(json_member(e, "value"));
+      else if(
+        is_node_type(e, "List") || is_node_type(e, "Tuple") ||
+        is_node_type(e, "Set"))
+      {
+        for(const auto &v : as_array(json_member(e, "elts")))
+          escape(v);
+      }
+      else if(is_node_type(e, "Dict"))
+      {
+        for(const auto &v : as_array(json_member(e, "values")))
+          escape(v);
+      }
+      else if(is_node_type(e, "Starred"))
+        escape(json_member(e, "value"));
+    };
+    // One element \p v stored into the object slot \p s refers to.
+    auto store = [&](const std::string &s, const jsont &v)
+    {
+      escape(v); // an object stored as an element is reached through it
+      if(s.empty())
+        return;
+      const auto cs = cats(v, si, shadow);
+      if(cs.empty())
+        mark(s);
+      categories[s].insert(cs.begin(), cs.end());
+      mutated.insert(s);
     };
     // The elements of the display \p v, stored into slot \p s (by a
     // binding when not \p mutation).
     auto store_display =
       [&](const std::string &s, const jsont &v, bool mutation)
     {
-      if(s.empty())
-        return;
-      if(mutation)
-        mutated.insert(s);
+      std::vector<const jsont *> elems;
+      std::string k;
       if(
         is_node_type(v, "List") || is_node_type(v, "Set") ||
         is_node_type(v, "Tuple"))
       {
+        k = is_node_type(v, "List")  ? "list"
+            : is_node_type(v, "Set") ? "set"
+                                     : "tuple";
         for(const auto &e : as_array(json_member(v, "elts")))
-        {
-          const auto cs = categories_of(e);
-          categories[s].insert(cs.begin(), cs.end());
-        }
+          elems.push_back(&e);
       }
       else if(is_node_type(v, "Dict"))
       {
+        k = "dict";
         for(const auto &e : as_array(json_member(v, "values")))
-        {
-          const auto cs = categories_of(e);
-          categories[s].insert(cs.begin(), cs.end());
-        }
+          elems.push_back(&e);
+      }
+      for(const jsont *e : elems)
+        escape(*e);
+      if(s.empty())
+        return;
+      if(mutation)
+        mutated.insert(s);
+      if(!k.empty() && !mutation)
+        kinds[s].insert(k);
+      for(const jsont *e : elems)
+      {
+        const auto cs = cats(*e, si, shadow);
+        if(cs.empty() || is_node_type(*e, "Starred"))
+          mark(s);
+        categories[s].insert(cs.begin(), cs.end());
       }
     };
-    std::function<void(const jsont &)> visit = [&](const jsont &n)
+    auto is_display = [&](const jsont &v)
+    {
+      return is_node_type(v, "List") || is_node_type(v, "Set") ||
+             is_node_type(v, "Tuple") || is_node_type(v, "Dict");
+    };
+    // The elements of \p v, added to the object slot \p s refers to
+    // (extend, +=, a slice store).
+    auto store_elements = [&](const std::string &s, const jsont &v)
+    {
+      if(is_display(v))
+      {
+        store_display(s, v, true);
+        return;
+      }
+      if(s.empty())
+        return;
+      mutated.insert(s);
+      const std::string vs = slot(v);
+      if(!vs.empty())
+        flows.emplace_back(vs, s, false);
+      else
+        mark(s);
+    };
+    // Slot \p s bound to the value \p v.
+    std::function<void(const std::string &, const jsont &)> bind_slot =
+      [&](const std::string &s, const jsont &v)
+    {
+      if(is_node_type(v, "IfExp"))
+      {
+        bind_slot(s, json_member(v, "body"));
+        bind_slot(s, json_member(v, "orelse"));
+        return;
+      }
+      if(is_node_type(v, "BoolOp"))
+      {
+        for(const auto &x : as_array(json_member(v, "values")))
+          bind_slot(s, x);
+        return;
+      }
+      if(is_node_type(v, "NamedExpr"))
+      {
+        bind_slot(slot(json_member(v, "target")), json_member(v, "value"));
+        bind_slot(s, json_member(v, "target"));
+        return;
+      }
+      const std::string vs = slot(v);
+      if(!vs.empty())
+      {
+        if(!s.empty())
+          uf.join(s, vs);
+        else if(vs.rfind("ret:", 0) != 0)
+          mark(vs);
+        return;
+      }
+      if(is_display(v))
+      {
+        store_display(s, v, false);
+        return;
+      }
+      if(s.empty())
+        return;
+      // `[d] * n`, a + b, list(a), sorted(a), a[i:j], a comprehension.
+      if(is_node_type(v, "BinOp"))
+      {
+        const std::string op =
+          json_string(json_member(json_member(v, "op"), "_type"));
+        const jsont &l = json_member(v, "left");
+        const jsont &r = json_member(v, "right");
+        if(op == "Mult" && (is_node_type(l, "List") || is_node_type(r, "List")))
+        {
+          store_display(s, is_node_type(l, "List") ? l : r, false);
+          return;
+        }
+        if(op == "Add")
+        {
+          bool any = false;
+          for(const jsont *o : {&l, &r})
+          {
+            if(is_node_type(*o, "List"))
+            {
+              store_display(s, *o, false);
+              any = true;
+            }
+            else if(!slot(*o).empty())
+            {
+              flows.emplace_back(slot(*o), s, true);
+              any = true;
+            }
+            else
+              mark(s);
+          }
+          if(any)
+            return;
+        }
+        mark(s);
+        return;
+      }
+      if(
+        is_node_type(v, "Subscript") &&
+        is_node_type(json_member(v, "slice"), "Slice") &&
+        !slot(json_member(v, "value")).empty())
+      {
+        flows.emplace_back(slot(json_member(v, "value")), s, true);
+        return;
+      }
+      if(
+        is_node_type(v, "Call") && is_node_type(json_member(v, "func"), "Name"))
+      {
+        const std::string f =
+          json_string(json_member(json_member(v, "func"), "id"));
+        const jsont &args = json_member(v, "args");
+        if(
+          (f == "list" || f == "sorted") && shadow.count(f) == 0 &&
+          resolve(f, si) == "python::" + f && args.is_array() &&
+          as_array(args).size() == 1 && json_member(v, "keywords").is_array() &&
+          (f == "sorted" || as_array(json_member(v, "keywords")).empty()))
+        {
+          const jsont &a = *as_array(args).begin();
+          kinds[s].insert("list");
+          if(!slot(a).empty())
+            flows.emplace_back(slot(a), s, false);
+          else if(
+            is_node_type(a, "Call") &&
+            is_node_type(json_member(a, "func"), "Name") &&
+            json_string(json_member(json_member(a, "func"), "id")) == "range")
+            categories[s].insert("int");
+          else if(is_display(a))
+          {
+            for(const auto &e : as_array(json_member(a, "elts")))
+            {
+              const auto cs = cats(e, si, shadow);
+              if(cs.empty())
+                mark(s);
+              categories[s].insert(cs.begin(), cs.end());
+            }
+          }
+          else
+            mark(s);
+          return;
+        }
+      }
+      if(is_node_type(v, "ListComp") || is_node_type(v, "SetComp"))
+      {
+        kinds[s].insert(is_node_type(v, "ListComp") ? "list" : "set");
+        // Element categories with the comprehension's variables: an int
+        // for a range, unknown otherwise.
+        std::set<std::string> saved = shadow;
+        bool ok = true;
+        for(const auto &g : as_array(json_member(v, "generators")))
+        {
+          const jsont &t = json_member(g, "target");
+          const jsont &it = json_member(g, "iter");
+          if(
+            is_node_type(t, "Name") && is_node_type(it, "Call") &&
+            is_node_type(json_member(it, "func"), "Name") &&
+            json_string(json_member(json_member(it, "func"), "id")) == "range")
+            env["comp:" + json_string(json_member(t, "id"))] = {"int"};
+          else
+            ok = false;
+        }
+        std::set<std::string> cs;
+        if(ok)
+        {
+          // Names of the comprehension's variables are ints here.
+          std::function<bool(const jsont &)> only_range_vars =
+            [&](const jsont &x) -> bool
+          {
+            if(is_node_type(x, "Name"))
+              return env.count("comp:" + json_string(json_member(x, "id"))) !=
+                     0;
+            if(is_node_type(x, "Constant"))
+              return json_member(x, "value").is_number();
+            if(is_node_type(x, "BinOp"))
+              return only_range_vars(json_member(x, "left")) &&
+                     only_range_vars(json_member(x, "right")) &&
+                     json_string(json_member(json_member(x, "op"), "_type")) !=
+                       "Div" &&
+                     json_string(json_member(json_member(x, "op"), "_type")) !=
+                       "Pow";
+            return false;
+          };
+          const jsont &elt = json_member(v, "elt");
+          if(only_range_vars(elt))
+          {
+            std::function<bool(const jsont &)> has_float =
+              [&](const jsont &x) -> bool
+            {
+              if(is_node_type(x, "Constant"))
+                return json_member(x, "value").value.find_first_of(".eE") !=
+                       std::string::npos;
+              if(is_node_type(x, "BinOp"))
+                return has_float(json_member(x, "left")) ||
+                       has_float(json_member(x, "right"));
+              return false;
+            };
+            cs.insert(has_float(elt) ? "float" : "int");
+          }
+        }
+        for(auto it = env.begin(); it != env.end();)
+          it = it->first.rfind("comp:", 0) == 0 ? env.erase(it) : std::next(it);
+        shadow = saved;
+        if(cs.empty())
+          mark(s);
+        categories[s].insert(cs.begin(), cs.end());
+        return;
+      }
+      // Any other value: an object the pass does not follow (or no
+      // container at all).
+      mark(s);
+    };
+    std::function<void(const jsont &, const jsont &)> bind_target =
+      [&](const jsont &t, const jsont &v)
+    {
+      if(is_node_type(t, "Name"))
+      {
+        const std::string s = slot(t);
+        const auto cs = cats(v, si, shadow);
+        if(!s.empty())
+          bound_categories[s].insert(cs.begin(), cs.end());
+        bind_slot(s, v);
+      }
+      else if(is_node_type(t, "Attribute"))
+        bind_slot(slot(t), v);
+      else if(is_node_type(t, "Subscript"))
+      {
+        const std::string c = slot(json_member(t, "value"));
+        if(is_node_type(json_member(t, "slice"), "Slice"))
+          store_elements(c, v);
+        else
+          store(c, v);
+      }
+      else
+      {
+        // A tuple or starred target: each element is bound to a value the
+        // pass does not follow.
+        std::function<void(const jsont &)> each = [&](const jsont &x)
+        {
+          if(is_node_type(x, "Tuple") || is_node_type(x, "List"))
+          {
+            for(const auto &e : as_array(json_member(x, "elts")))
+              each(e);
+          }
+          else if(is_node_type(x, "Starred"))
+            each(json_member(x, "value"));
+          else if(is_node_type(x, "Subscript"))
+            mark(slot(json_member(x, "value")));
+          else
+            mark(slot(x));
+        };
+        each(t);
+        escape(v);
+      }
+    };
+    // Parameters of \p callee bound by the arguments of \p call (the
+    // first \p skip parameters are bound otherwise).
+    auto bind_args =
+      [&](const std::string &callee, std::size_t skip, const jsont &call)
+    {
+      const auto &ps = scopes.at(callee).params;
+      const jsont &args = json_member(call, "args");
+      const jsont &kws = json_member(call, "keywords");
+      bool opaque = false;
+      std::size_t i = 0;
+      if(args.is_array())
+        for(const auto &a : as_array(args))
+        {
+          if(is_node_type(a, "Starred"))
+          {
+            opaque = true;
+            escape(a);
+            continue;
+          }
+          if(i + skip < ps.size())
+            bind_slot("python::" + callee + "::" + ps[i + skip], a);
+          else
+            escape(a);
+          ++i;
+        }
+      if(kws.is_array())
+        for(const auto &k : as_array(kws))
+        {
+          const jsont &kn = json_member(k, "arg");
+          const jsont &kv = json_member(k, "value");
+          if(!kn.is_string())
+          {
+            opaque = true;
+            escape(kv);
+            continue;
+          }
+          const std::string n = json_string(kn);
+          if(
+            std::find(ps.begin() + std::min(skip, ps.size()), ps.end(), n) !=
+            ps.end())
+            bind_slot("python::" + callee + "::" + n, kv);
+          else
+            escape(kv);
+        }
+      if(opaque)
+        for(std::size_t j = skip; j < ps.size(); ++j)
+          mark("python::" + callee + "::" + ps[j]);
+    };
+    static const std::set<std::string> readonly_builtins = {
+      "len",    "sum",    "min",        "max",       "sorted", "list",
+      "tuple",  "set",    "frozenset",  "enumerate", "zip",    "reversed",
+      "any",    "all",    "print",      "str",       "repr",   "isinstance",
+      "id",     "iter",   "hash",       "bool",      "int",    "float",
+      "range",  "abs",    "round",      "type",      "ord",    "chr",
+      "format", "divmod", "issubclass", "callable"};
+    static const std::set<std::string> readonly_methods = {
+      "pop",      "remove",     "clear",    "sort",   "reverse", "index",
+      "count",    "copy",       "keys",     "values", "items",   "get",
+      "join",     "startswith", "endswith", "split",  "strip",   "lower",
+      "upper",    "find",       "replace",  "format", "popitem", "discard",
+      "issubset", "issuperset"};
+    std::function<void(const jsont &)> visit;
+    auto visit_call = [&](const jsont &n)
+    {
+      const jsont &f = json_member(n, "func");
+      const jsont &args = json_member(n, "args");
+      const std::size_t n_args = args.is_array() ? as_array(args).size() : 0;
+      auto nth = [&](std::size_t i) -> const jsont &
+      {
+        auto it = as_array(args).begin();
+        std::advance(it, i);
+        return *it;
+      };
+      auto escape_all = [&]()
+      {
+        if(args.is_array())
+          for(const auto &a : as_array(args))
+            escape(a);
+        const jsont &kws = json_member(n, "keywords");
+        if(kws.is_array())
+          for(const auto &k : as_array(kws))
+            escape(json_member(k, "value"));
+      };
+      if(is_node_type(f, "Attribute"))
+      {
+        const std::string m = json_string(json_member(f, "attr"));
+        const jsont &recv = json_member(f, "value");
+        const std::string rs = slot(recv);
+        seen_attr_calls[m]++;
+        if(m == "append" && n_args == 1)
+          store(rs, nth(0));
+        else if(m == "insert" && n_args == 2)
+          store(rs, nth(1));
+        else if(m == "extend" && n_args == 1)
+          store_elements(rs, nth(0));
+        else if(m == "setdefault" && n_args == 1)
+        {
+          if(!rs.empty())
+          {
+            categories[rs].insert("None");
+            mutated.insert(rs);
+          }
+        }
+        else if(m == "setdefault" && n_args >= 2)
+          store(rs, nth(1));
+        else if(readonly_methods.count(m) != 0)
+        {
+          // No element stored; a key function is called on elements.
+        }
+        else
+        {
+          // A method of a class of the module (any class defining it: the
+          // receiver's class is not known here), or an unknown method.
+          bool user = false;
+          for(const auto &c : classes)
+          {
+            const std::string q = c + "::" + m;
+            if(scopes.count(q) == 0)
+              continue;
+            user = true;
+            const bool unbound =
+              is_node_type(recv, "Name") &&
+              classes.count(json_string(json_member(recv, "id"))) != 0 &&
+              resolve(json_string(json_member(recv, "id")), si) ==
+                "python::" + json_string(json_member(recv, "id"));
+            bind_args(q, unbound ? 0 : 1, n);
+          }
+          if(!user)
+          {
+            if(rs.rfind("ret:", 0) != 0)
+              mark(rs);
+            escape_all();
+          }
+        }
+      }
+      else if(is_node_type(f, "Name"))
+      {
+        const std::string fn = json_string(json_member(f, "id"));
+        seen_name_calls[fn]++;
+        const auto ce = shadow.count(fn) != 0
+                          ? std::pair<std::string, std::size_t>{"", 0}
+                          : callee_of(fn, si);
+        if(!ce.first.empty())
+          bind_args(ce.first, ce.second, n);
+        else if(
+          readonly_builtins.count(fn) == 0 || shadow.count(fn) != 0 ||
+          resolve(fn, si) != "python::" + fn)
+          escape_all();
+      }
+      else
+        escape_all();
+    };
+    visit = [&](const jsont &n)
     {
       if(n.is_array())
       {
@@ -329,142 +1302,291 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       if(!n.is_object())
         return;
-      if(
-        is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
-        is_node_type(n, "ClassDef") || is_node_type(n, "Lambda"))
+      if(is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef"))
+      {
+        // Evaluated here: decorators and defaults (a default object is
+        // shared by every call that omits the argument).
+        visit(json_member(n, "decorator_list"));
+        const jsont &a = json_member(n, "args");
+        for(const char *d : {"defaults", "kw_defaults"})
+        {
+          const jsont &ds = json_member(a, d);
+          if(ds.is_array())
+            for(const auto &x : as_array(ds))
+            {
+              escape(x);
+              visit(x);
+            }
+        }
+        return; // the body is its own scope
+      }
+      if(is_node_type(n, "ClassDef"))
+      {
+        if(!si.scope.empty())
+        {
+          // A class defined in a function: its body is not followed; the
+          // names it uses may refer to anything here.
+          std::function<void(const jsont &)> names = [&](const jsont &x)
+          {
+            if(x.is_array())
+            {
+              for(const auto &c : as_array(x))
+                names(c);
+              return;
+            }
+            if(!x.is_object())
+              return;
+            if(is_node_type(x, "Name"))
+              mark(slot(x));
+            for(const auto &kv : to_json_object(x))
+              if(kv.first != "_type")
+                names(kv.second);
+          };
+          names(n);
+        }
         return;
+      }
+      if(is_node_type(n, "Lambda"))
+      {
+        // The body runs in a scope of its own whose free names are this
+        // scope's: followed here, with the parameters shadowing.
+        const jsont &a = json_member(n, "args");
+        const jsont &ds = json_member(a, "defaults");
+        if(ds.is_array())
+          for(const auto &x : as_array(ds))
+          {
+            escape(x);
+            visit(x);
+          }
+        std::set<std::string> saved = shadow;
+        for(const char *g : {"posonlyargs", "args", "kwonlyargs"})
+          if(json_member(a, g).is_array())
+            for(const auto &p : as_array(json_member(a, g)))
+              shadow.insert(json_string(json_member(p, "arg")));
+        for(const char *g : {"vararg", "kwarg"})
+          if(json_member(a, g).is_object())
+            shadow.insert(json_string(json_member(json_member(a, g), "arg")));
+        visit(json_member(n, "body"));
+        shadow = saved;
+        return;
+      }
+      if(
+        is_node_type(n, "ListComp") || is_node_type(n, "SetComp") ||
+        is_node_type(n, "DictComp") || is_node_type(n, "GeneratorExp"))
+      {
+        std::set<std::string> saved = shadow;
+        for(const auto &g : as_array(json_member(n, "generators")))
+        {
+          visit(json_member(g, "iter"));
+          // The variables are bound to elements (or parts of elements).
+          std::function<void(const jsont &)> tv = [&](const jsont &t)
+          {
+            if(is_node_type(t, "Name"))
+              shadow.insert(json_string(json_member(t, "id")));
+            else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+            {
+              for(const auto &e : as_array(json_member(t, "elts")))
+                tv(e);
+            }
+            else if(is_node_type(t, "Starred"))
+              tv(json_member(t, "value"));
+          };
+          tv(json_member(g, "target"));
+          visit(json_member(g, "ifs"));
+        }
+        for(const char *k : {"elt", "key", "value"})
+          if(json_member(n, k).is_object())
+          {
+            escape(json_member(n, k));
+            visit(json_member(n, k));
+          }
+        shadow = saved;
+        return;
+      }
       if(is_node_type(n, "Assign"))
       {
         const jsont &v = json_member(n, "value");
         for(const auto &t : as_array(json_member(n, "targets")))
-        {
-          if(is_node_type(t, "Name"))
-          {
-            const auto cs = categories_of(v);
-            bound_categories[slot(t)].insert(cs.begin(), cs.end());
-          }
-          const std::string a = slot(t), b = slot(v);
-          if(!a.empty() && !b.empty())
-            uf.join(a, b);
-          store_display(a, v, false);
-          // x[k] = v stores v; x[i:j] = <display> stores its elements.
-          if(is_node_type(t, "Subscript"))
-          {
-            if(is_node_type(json_member(t, "slice"), "Slice"))
-              store_display(slot(json_member(t, "value")), v, true);
-            else
-              store(json_member(t, "value"), v);
-          }
-        }
+          bind_target(t, v);
       }
       else if(
         is_node_type(n, "AnnAssign") && !json_member(n, "value").is_null())
+        bind_target(json_member(n, "target"), json_member(n, "value"));
+      else if(is_node_type(n, "AugAssign"))
       {
         const jsont &t = json_member(n, "target");
-        const jsont &v = json_member(n, "value");
-        const std::string a = slot(t), b = slot(v);
-        if(!a.empty() && !b.empty())
-          uf.join(a, b);
-        store_display(a, v, false);
+        const std::string op =
+          json_string(json_member(json_member(n, "op"), "_type"));
+        if(is_node_type(t, "Subscript"))
+          mark(slot(json_member(t, "value")));
+        else if(op == "Add")
+          store_elements(slot(t), json_member(n, "value"));
+        else if(!slot(t).empty())
+          mutated.insert(slot(t));
+        escape(json_member(n, "value"));
       }
-      else if(is_node_type(n, "AugAssign"))
-        store_display(
-          slot(json_member(n, "target")), json_member(n, "value"), true);
-      else if(is_node_type(n, "Return") && !scope.empty())
+      else if(is_node_type(n, "For") || is_node_type(n, "AsyncFor"))
       {
-        const std::string b = slot(json_member(n, "value"));
-        if(!b.empty())
-          uf.join("ret:" + scope, b);
-        store_display("ret:" + scope, json_member(n, "value"), false);
+        std::function<void(const jsont &)> each = [&](const jsont &x)
+        {
+          if(is_node_type(x, "Tuple") || is_node_type(x, "List"))
+          {
+            for(const auto &e : as_array(json_member(x, "elts")))
+              each(e);
+          }
+          else if(is_node_type(x, "Starred"))
+            each(json_member(x, "value"));
+          else if(is_node_type(x, "Subscript"))
+            mark(slot(json_member(x, "value")));
+          else
+            mark(slot(x));
+        };
+        each(json_member(n, "target"));
+      }
+      else if(is_node_type(n, "withitem"))
+      {
+        if(!json_member(n, "optional_vars").is_null())
+          mark(slot(json_member(n, "optional_vars")));
+      }
+      else if(is_node_type(n, "ExceptHandler"))
+      {
+        const jsont &nm = json_member(n, "name");
+        if(nm.is_string())
+          mark(resolve(json_string(nm), si));
+      }
+      else if(is_node_type(n, "NamedExpr"))
+        bind_target(json_member(n, "target"), json_member(n, "value"));
+      else if(is_node_type(n, "Return"))
+      {
+        if(!si.scope.empty() && !json_member(n, "value").is_null())
+          bind_slot("ret:" + si.scope, json_member(n, "value"));
+      }
+      else if(
+        is_node_type(n, "Yield") || is_node_type(n, "YieldFrom") ||
+        is_node_type(n, "Await"))
+      {
+        if(!json_member(n, "value").is_null())
+          escape(json_member(n, "value"));
       }
       else if(is_node_type(n, "Call"))
-      {
-        const jsont &f = json_member(n, "func");
-        const jsont &args = json_member(n, "args");
-        const std::size_t n_args = args.is_array() ? as_array(args).size() : 0;
-        auto nth = [&](std::size_t i) -> const jsont &
-        {
-          auto it = as_array(args).begin();
-          std::advance(it, i);
-          return *it;
-        };
-        if(is_node_type(f, "Attribute"))
-        {
-          const std::string m = json_string(json_member(f, "attr"));
-          const jsont &recv = json_member(f, "value");
-          if(m == "append" && n_args == 1)
-            store(recv, nth(0));
-          else if(m == "insert" && n_args == 2)
-            store(recv, nth(1));
-          else if(m == "extend" && n_args == 1)
-            store_display(slot(recv), nth(0), true);
-          else if(m == "setdefault" && n_args == 1)
-          {
-            const std::string s = slot(recv);
-            if(!s.empty())
-            {
-              categories[s].insert("None");
-              mutated.insert(s);
-            }
-          }
-          else if(m == "setdefault" && n_args >= 2)
-            store(recv, nth(1));
-          // self.m(args): a method of this class.
-          else if(
-            !self_name.empty() && is_node_type(recv, "Name") &&
-            json_string(json_member(recv, "id")) == self_name &&
-            functions.count(cls + "::" + m) != 0)
-          {
-            const auto ps = params_of(*functions.at(cls + "::" + m).first);
-            for(std::size_t i = 0; i < n_args && i + 1 < ps.size(); ++i)
-            {
-              const std::string a = slot(nth(i));
-              if(!a.empty())
-                uf.join(a, "python::" + cls + "::" + m + "::" + ps[i + 1]);
-            }
-          }
-        }
-        else if(is_node_type(f, "Name"))
-        {
-          const std::string fn = json_string(json_member(f, "id"));
-          // f(args) binds f's parameters; C(args) binds C.__init__'s.
-          std::string callee;
-          std::size_t skip = 0;
-          if(functions.count(fn) != 0 && functions.at(fn).second.empty())
-            callee = fn;
-          else if(classes.count(fn) != 0 && functions.count(fn + "::__init__"))
-          {
-            callee = fn + "::__init__";
-            skip = 1;
-          }
-          if(!callee.empty())
-          {
-            const auto ps = params_of(*functions.at(callee).first);
-            for(std::size_t i = 0; i < n_args && i + skip < ps.size(); ++i)
-            {
-              const std::string a = slot(nth(i));
-              if(!a.empty())
-                uf.join(a, "python::" + callee + "::" + ps[i + skip]);
-            }
-          }
-        }
-      }
+        visit_call(n);
       for(const auto &kv : to_json_object(n))
         if(kv.first != "_type")
           visit(kv.second);
     };
-    visit(stmts);
+    visit(*si.stmts);
   };
-  walk_scope(body, "", "");
-  for(const auto &[q, def] : functions)
-    walk_scope(json_member(*def.first, "body"), q, def.second);
+  walk_scope(module_scope);
+  for(const auto &kv : scopes)
+    walk_scope(kv.second);
 
-  std::map<std::string, std::set<std::string>> joined;
+  // A field read or written through another object than self (`c.l`)
+  // may be the field of any class storing self.l.
+  {
+    std::set<std::string> fields;
+    for(const auto &kv : uf.parent)
+      if(kv.first.rfind("field:", 0) == 0)
+        fields.insert(kv.first);
+    for(const auto &kv : categories)
+      if(kv.first.rfind("field:", 0) == 0)
+        fields.insert(kv.first);
+    for(const auto &f : fields)
+    {
+      const std::string a = f.substr(f.find('.') + 1);
+      field_classes[a].insert(f);
+    }
+    std::set<std::string> attrs;
+    for(const auto &kv : uf.parent)
+      if(kv.first.rfind("attr:", 0) == 0)
+        attrs.insert(kv.first);
+    for(const auto &kv : categories)
+      if(kv.first.rfind("attr:", 0) == 0)
+        attrs.insert(kv.first);
+    for(const auto &s : unknown)
+      if(s.rfind("attr:", 0) == 0)
+        attrs.insert(s);
+    for(const auto &a : attrs)
+      for(const auto &f : field_classes[a.substr(5)])
+        uf.join(a, f);
+  }
+  // A field of an instance of a subclass is the field self.f of the base
+  // class's methods too.
+  for(const auto &[c, bs] : class_bases_of)
+    for(const auto &b : bs)
+      if(classes.count(b) != 0)
+        for(const auto &[a, fs] : field_classes)
+        {
+          if(
+            fs.count("field:" + c + "." + a) != 0 ||
+            fs.count("field:" + b + "." + a) != 0)
+            uf.join("field:" + c + "." + a, "field:" + b + "." + a);
+        }
+  for(const auto &f : class_level_fields)
+    unknown.insert(f);
+  // Parameters bound by calls the walk does not see, by defaults, or of a
+  // decorated function (the decorator may call it with anything).
+  for(const auto &[q, si] : scopes)
+  {
+    const std::string simple =
+      q.substr(q.rfind(':') == std::string::npos ? 0 : q.rfind(':') + 1);
+    bool complete;
+    if(si.cls.empty())
+      complete = name_loads[simple] == seen_name_calls[simple];
+    else if(simple == "__init__")
+      complete = name_loads[si.cls] == seen_name_calls[si.cls] &&
+                 attr_loads[simple] == seen_attr_calls[simple];
+    else
+      complete = attr_loads[simple] == seen_attr_calls[simple];
+    const jsont &a = json_member(*si.def, "args");
+    const std::size_t n_defaults =
+      json_member(a, "defaults").is_array()
+        ? as_array(json_member(a, "defaults")).size()
+        : 0;
+    for(std::size_t i = 0; i < si.params.size(); ++i)
+      if(
+        !complete || decorated.count(q) != 0 || function_entry_mode ||
+        i + n_defaults >= si.params.size())
+        unknown.insert("python::" + q + "::" + si.params[i]);
+  }
+
+  std::map<std::string, std::set<std::string>> joined, joined_kinds;
   for(const auto &[s, cs] : categories)
     joined[uf.find(s)].insert(cs.begin(), cs.end());
-  std::set<std::string> mutated_roots;
+  for(const auto &[s, ks] : kinds)
+    joined_kinds[uf.find(s)].insert(ks.begin(), ks.end());
+  std::set<std::string> unknown_roots, mutated_roots;
+  for(const auto &s : unknown)
+    unknown_roots.insert(uf.find(s));
   for(const auto &s : mutated)
     mutated_roots.insert(uf.find(s));
+  // Elements flow along `b = a + c`, `b.extend(a)`, ... to a fixpoint.
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(const auto &[a, b, k] : flows)
+    {
+      const std::string ra = uf.find(a), rb = uf.find(b);
+      if(ra == rb)
+        continue;
+      auto &jb = joined[rb];
+      const std::size_t before = jb.size();
+      const auto ja = joined[ra];
+      jb.insert(ja.begin(), ja.end());
+      changed = changed || jb.size() != before;
+      if(unknown_roots.count(ra) != 0 && unknown_roots.insert(rb).second)
+        changed = true;
+      if(k)
+      {
+        auto &kb = joined_kinds[rb];
+        const std::size_t kbefore = kb.size();
+        const auto ka = joined_kinds[ra];
+        kb.insert(ka.begin(), ka.end());
+        changed = changed || kb.size() != kbefore;
+        if(ka.empty() && unknown_roots.insert(rb).second)
+          changed = true;
+      }
+    }
+  }
   std::set<std::string> widened_roots;
   // Two categories: int, float and bool are distinct types too (a float
   // stored into a list of ints was truncated).
@@ -492,4 +1614,32 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     else if(m.rfind("field:", 0) == 0)
       container_pv_fields.insert(m.substr(6));
   }
+  // PLR 3.1: an argument is the object itself. A parameter whose
+  // annotation does not fix an element type (bare `list`, none, Any) gets
+  // the element type of every list it can refer to when the pass follows
+  // every binding of the parameter, every store into those lists and every
+  // use that could store into them, and all elements have one category:
+  // the caller's list is then passed as is, not copied in and out.
+  if(python_check_annotations)
+    return;
+  for(const auto &[q, si] : scopes)
+    for(const auto &p : si.params)
+    {
+      const std::string ps = "python::" + q + "::" + p;
+      const std::string r = uf.find(ps);
+      if(
+        unknown_roots.count(r) != 0 || widened_roots.count(r) != 0 ||
+        joined_kinds[r] != std::set<std::string>{"list"} ||
+        joined[r].size() != 1)
+        continue;
+      const std::string c = *joined[r].begin();
+      if(c == "int")
+        container_narrowed_params[irep_idt{ps}] = python_int_type();
+      else if(c == "float")
+        container_narrowed_params[irep_idt{ps}] = double_type();
+      else if(c == "bool")
+        container_narrowed_params[irep_idt{ps}] = bool_typet{};
+      else if(c == "str")
+        container_narrowed_params[irep_idt{ps}] = python_string_type();
+    }
 }

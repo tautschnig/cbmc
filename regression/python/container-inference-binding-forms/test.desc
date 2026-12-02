@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1, 4.2.2: the element-type inference over aliases missed a store into a
+module list from a function (the name is free there, so it is the global), a
+store through a nested function's free variable, and a parameter bound by a
+keyword argument. The lists kept int elements and the stored str or float was
+lost (false proofs).
