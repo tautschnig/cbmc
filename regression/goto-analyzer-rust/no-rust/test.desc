@@ -1,0 +1,12 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-no-rust
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 0 findings
+--
+^perf-findings: Rust model
+F7
+--
+Without the Rust lowering the detectors find nothing in Kani's model (the
+state before perf_rust.cpp).

@@ -1,0 +1,15 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:8: F9 \[proven\] in slow_remove_front: std::vec::Vec::<u32>::remove\(&v, 0\)$
+^  cost: each iteration moves all items after the front of the collection: O\(length\) per iteration, O\(n\^2\) for n items removed$
+^src/lib.rs:16: F9 \[proven\] in slow_drain_front: std::vec::Vec::<u32>::drain::<std::ops::RangeTo<usize>>\(&v, .*\)$
+^src/lib.rs:26: F9 \[proven\] in slow_string_remove_front: std::string::String::remove\(&s, 0\)$
+--
+in fast_
+--
+F9 is the class "shift at the front in a loop" (remove(0), drain(..k),
+String::remove(0)); the position argument must be the front (0, or a range
+without a start).

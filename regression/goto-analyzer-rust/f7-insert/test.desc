@@ -1,0 +1,13 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:6: F7 \[proven\] in slow_insert_front: std::vec::Vec::<u32>::insert\(&out, 0, x\)$
+^src/lib.rs:18: F7 \[proven\] in slow_sorted_insert: std::vec::Vec::<u32>::insert\(&out, .*, x\)$
+--
+in fast_push
+F9
+--
+Vec::insert has a summary from the std table: linear in the length, which
+it grows by 1. Insertion at the front is F7, not also F9.

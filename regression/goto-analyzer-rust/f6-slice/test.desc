@@ -1,0 +1,11 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:8: F6 \[proven\] in slow_count_known: contains\(&known, \*x\)$
+--
+in fast_count_known
+--
+The search of a fat pointer passed by value is redirected to a function
+whose summary traverses the slice; the key varies, the slice does not.

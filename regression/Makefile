@@ -34,6 +34,7 @@ DIRS = cbmc-shadow-memory \
        goto-diff \
        test-script \
        goto-analyzer-taint \
+       goto-analyzer-rust \
        goto-bmc/goto-bmc-symex-ready-goto \
        goto-bmc/goto-bmc-non-symex-ready-goto \
        goto-bmc \

@@ -1,0 +1,13 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:9: F7 \[proven\] in slow_dedup_index: inner loop over `out\.len` items$
+^  note: the inner loop \(line 9\) runs `out\.len` times, and `std::vec::Vec::<u32>::push\(&out, .*\)` \(line 17\) grows it by 1
+--
+F7 .* in fast_sums
+--
+`out.len()` becomes a read of `out.len`, and `j += 1` (a checked addition
+through an overflow_result struct) becomes `j = j + 1`, so the inner loop is
+a counted loop whose bound the outer loop's push grows.

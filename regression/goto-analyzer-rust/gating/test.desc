@@ -1,0 +1,14 @@
+CORE
+lib.rs
+--perf-findings
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:8: F7 \[proven\] in slow_dedup_contains: contains\(&out, x\)$
+^  size: large, saving O\(n\^2\) -> O\(n\)$
+^  size evidence: parameter `xs` of exported function `slow_dedup_contains`$
+--
+in fast_
+--
+With the size gating, the trip count of the `for` loop over `xs` (a pointer
+pair) is not known, but the collection grows with the iterations over an
+input of an exported function: a large-saving candidate.
