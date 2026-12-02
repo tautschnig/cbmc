@@ -3,9 +3,9 @@
 Status: decided (2026-12-01, section 9). Implemented: race mode
 (`9eedd8a1c0`), P3 (`2d3e214205`), P2 and P4 (`c6c67a3cd8`): 62 of the 76
 local race-free tasks proved, none of the 61 racy ones (`~/bench/e36-race`);
-P1 (the gates of section 7): 73 of the 76, none of the 61 racy ones
-(`~/bench/e38-race`). Not yet: the static analysis of option B (spike
-running).
+P1 (the gates of section 7, `28b561a993`, with `669a50b4f4`): 73 of the
+76, none of the 61 racy ones (`~/bench/e38-race`). Option B's static
+analysis: a spike (section 12), not merged.
 Related: `go-data-races.md` (section 16, the bounded check
 `--data-race-check`), `thread-modular-ticket-locks.md`,
 `go-verification-roadmap.md` (item 6).
@@ -137,9 +137,10 @@ fetched.
 
 - A. Race mode of the thread-modular checks (section 3). Spike S1.
 - B. A static lockset and may-happen-in-parallel analysis on GOTO programs
-  (Goblint-like digests: locksets, thread ids, joins). Not prototyped: a
-  separate analysis, imprecise with pointers, but cheap; it would answer
+  (Goblint-like digests: locksets, thread ids, joins): a separate
+  analysis, imprecise with pointers, but cheap; it would answer
   "race-free" where its digests suffice and leave the rest to A or C.
+  Prototyped as spike B (section 12).
 - C. The bounded check alone (measured: section 1).
 - A and C together: a race-mode proof is a TRUE verdict, a race that the
   bounded check finds is a FALSE verdict (with a trace), and the rest is
@@ -340,3 +341,39 @@ alarm), and a program access is never skipped unless an instruction that
 contains it is marked by mistake. The pass's transformations that move a
 program access into a new instruction (the implicit atomic sections'
 condition reads) are off in race mode.
+
+## 12. Spike B: a static analysis (2026-12-02)
+
+Option B, prototyped in a worktree of its own (`~/cbmc-go-staticrace`,
+local tag `exp/static-race-spike`, base `60f738a0bd`; results and patch in
+`~/bench/e35-static/README`), not for merging: a flow-insensitive,
+field-insensitive points-to analysis with escape analysis, and Goblint's
+digests of locksets (pthread mutexes, spin locks, read-write locks,
+atomic sections, emulated locks), unique thread ids (creation histories),
+thread creation (main's accesses before a site run before its threads)
+and joins; it answers race-free or unknown, and fails closed on accesses
+through unknown pointers, functions without bodies, recursion, inline
+assembly, and the C library's features that CBMC does not model.
+
+Results on the 137 local tasks: 59 of the 76 race-free ones proved, none
+of the 61 racy ones, in 21 s summed (at most 0.4 s a task; race mode:
+about 800 s). With race mode as it is now (`e38-race`, 73 proofs), it
+adds one task (`queue_ok_longer`, where race mode times out): 74 of 76
+together. The four tasks it proved and race mode did not before P2 to P4
+are those that P2 to P4 then gained. Three rounds of independent review
+found 58 racy probes that it proved; 57 are fixed. The one left,
+`__attribute__((cleanup))`, is CBMC's C front end dropping the cleanup
+call (the bounded check misses it too); the last round still found 13,
+so the list is not known to be complete. Its holes were in trusting
+CBMC's library models and front end, and in pointers rebuilt from
+non-pointer data, not in the digests.
+
+Assessment: as a source of protection facts for race mode it would make
+race mode's soundness depend on a second analysis: not recommended. As a
+pre-pass (its proof a TRUE verdict, else race mode, a FALSE verdict only
+from the bounded check) it is cheap, but on these tasks it adds one
+proof, and its TRUE needs, first, library functions from an explicit list
+of summaries (failing closed otherwise), points-to with offsets, and
+another review round. Open (the user's decision): whether to make it a
+pre-pass now, or keep the spike until a wider set of tasks (SV-COMP's
+other ConcurrencySafety directories) shows what it adds there.

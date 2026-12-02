@@ -2459,6 +2459,25 @@ so this needs the Go front-end to emit the same hooks).
    Items 4 and 5's leftovers (no-overflow bounds, ticket locks with C11
    atomics or wrapping counters, non-constant progress) come after
    these: SV-COMP's tasks need them, the real code did not.
+   SV-COMP's no-data-race property (2026-12-02; design and numbers in
+   `thread-modular-race-check.md`): the harness runs the 137 local tasks
+   of `pthread` and `pthread-ext` with it (`SV_PROPS=no-data-race.prp`).
+   The bounded `--data-race-check` finds 42 of the 61 races and proves 10
+   of the 76 race-free tasks, with no wrong verdict (`e30-dr*`,
+   `e31-dr*`; its false race on undivided arrays is fixed,
+   `b9ed5d6b60`). The thread-modular mode's checks are no race check (39
+   wrong proofs, `e32-tmnormal`), so `--data-race-check` with
+   `--thread-modular(-infer)` selects race mode (`9eedd8a1c0`): every
+   access of a shared location holds its mutex, without the normal
+   mode's exemptions. With the read guards (P2, P4, `c6c67a3cd8`), atomic
+   objects (P3, `2d3e214205`) and initialisation behind a gate (P1,
+   `28b561a993`, with `669a50b4f4`), race mode proves 73 of the 76
+   race-free tasks and none of the racy ones (`e38-race`); the normal
+   mode keeps its 176 verdicts (`e39`).
+   Left: two value-dependent tasks and `queue_ok_longer` (timeout). A
+   failure in race mode means an unprotected access, not a race: the
+   verdicts combine a race-mode proof (TRUE) with a race that the bounded
+   check finds (FALSE); combining them in the harness is still to do.
 7. Array invariants (quantified), designed anew: those of the elements
    of a protected array (a queue's jobs and their function pointers) are
    done (item 6's (a)). Done too (`db33dd9579`): the integer arrays that
