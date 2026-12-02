@@ -1,0 +1,17 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --no-assumptions --unwind 2
+^static race analysis: not run with --no-assumptions$
+^\[main\.data-race\.\d+\] line 24 data race on x with .*: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+static-race\.1
+race freedom
+--
+--no-assumptions removes the assumptions after the analysis, which would
+have relied on them (here the thread's __VERIFIER_assume(0); also those
+of the C library's models of locks and joins): the analysis does not run,
+and the bounded check finds the race of the program without assumptions
+(review round 1 of the pre-pass).

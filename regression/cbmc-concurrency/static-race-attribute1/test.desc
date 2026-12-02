@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*the C front end does not translate the attribute constructor
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+[[gnu::constructor]] creates a thread before main: the C front end drops
+C23 attributes other than the harmless ones and records them (review
+round 1).

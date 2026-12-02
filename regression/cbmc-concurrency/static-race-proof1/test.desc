@@ -2,7 +2,7 @@ CORE pthread
 main.c
 --data-race-check --static-race-check --no-standard-checks
 ^static race analysis: race freedom proved$
-^static race analysis: no other properties$
+^static race analysis: no other properties 
 ^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
 ^\*\* 0 of 1 failed
 ^EXIT=0$

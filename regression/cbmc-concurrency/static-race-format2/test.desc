@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*format of printf$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+glibc's printf stores the count for %In, %Zn and %w32n as for %n: a
+format is accepted only if every conversion is a known reading one
+(review round 1).

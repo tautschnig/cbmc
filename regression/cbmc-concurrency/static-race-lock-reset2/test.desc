@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of x$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+main destroys m before it creates the threads, whose locks then fail
+(EINVAL on glibc): only an initialisation by main before the threads
+keeps a lock reliable (review round 1).

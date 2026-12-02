@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*pthread_exit of main with destructor functions$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+main ends with pthread_exit: the process then ends with its last thread,
+as if it called exit, and runs the destructor d, whose threads race on x
+(review round 1).

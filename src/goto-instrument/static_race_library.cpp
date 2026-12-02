@@ -164,14 +164,12 @@ summaryt printf_like(std::size_t format, std::vector<argumentt> more = {})
 }
 
 /// scanf-like: reads the format and writes the variadic arguments'
-/// objects, plus \p more accesses.
+/// objects (whatever the format), plus \p more accesses.
 summaryt scanf_like(std::size_t format, std::vector<argumentt> more = {})
 {
   summaryt s = accesses(std::move(more));
   s.arguments.push_back(reads(format, extentt::OBJECT));
   s.varargs = static_race_varargst::WRITE;
-  s.has_format = true;
-  s.format_argument = format;
   return s;
 }
 
@@ -204,8 +202,8 @@ void add_threads(tablet &t)
   t["pthread_detach"] = control(st::DETACH);
   t["pthread_self"] = pure();
   t["pthread_equal"] = pure();
-  t["sched_yield"] = pure();
-  t["pthread_yield"] = pure();
+  t["sched_yield"] = accesses({});
+  t["pthread_yield"] = accesses({});
 }
 
 void add_locks(tablet &t)
@@ -358,26 +356,34 @@ void add_strings(tablet &t)
     t[f] = returning_argument(0, {reads(0, et::OBJECT), reads(1, et::OBJECT)});
 }
 
+/// \p s, also reading the C library's global variable \p stream.
+summaryt with_stream(summaryt s, const char *stream)
+{
+  s.reads_globals.push_back(stream);
+  return s;
+}
+
 void add_stdio(tablet &t)
 {
   using et = extentt;
   using ct = contentt;
-  t["printf"] = printf_like(0);
+  // (the functions without a stream argument read the variables stdin,
+  // stdout and stderr, which the program may assign)
+  t["printf"] = with_stream(printf_like(0), "stdout");
   t["fprintf"] = printf_like(1);
   t["dprintf"] = printf_like(1);
   t["sprintf"] = printf_like(1, {writes(0, et::OBJECT, 0, ct::DATA)});
   t["snprintf"] = printf_like(2, {writes(0, et::BYTES, 1, ct::DATA)});
-  t["puts"] = accesses({reads(0, et::OBJECT)});
+  t["puts"] = with_stream(accesses({reads(0, et::OBJECT)}), "stdout");
   t["fputs"] = accesses({reads(0, et::OBJECT)});
-  t["perror"] = accesses({reads(0, et::OBJECT)});
-  for(const char *f :
-      {"putchar", "fputc", "putc", "getchar", "fgetc", "getc", "fflush"})
-  {
+  t["perror"] = with_stream(accesses({reads(0, et::OBJECT)}), "stderr");
+  t["putchar"] = with_stream(accesses({}), "stdout");
+  t["getchar"] = with_stream(accesses({}), "stdin");
+  for(const char *f : {"fputc", "putc", "fgetc", "getc", "fflush"})
     t[f] = accesses({});
-  }
   t["fgets"] = returning_argument(0, {writes(0, et::BYTES, 1, ct::DATA)});
   for(const char *f : {"scanf", "__isoc99_scanf"})
-    t[f] = scanf_like(0);
+    t[f] = with_stream(scanf_like(0), "stdin");
   for(const char *f : {"fscanf", "__isoc99_fscanf"})
     t[f] = scanf_like(1);
   for(const char *f : {"sscanf", "__isoc99_sscanf"})
@@ -420,15 +426,12 @@ void add_time_and_unistd(tablet &t)
 {
   using et = extentt;
   using ct = contentt;
-  // (struct tm holds a pointer to the time zone's name: DATA)
-  for(const char *f : {"localtime_r", "gmtime_r"})
-    t[f] =
-      returning_argument(1, {reads(0), writes(1, et::POINTEE, 0, ct::DATA)});
-  t["mktime"] = accesses({updates(0, et::POINTEE, ct::DATA)});
+  // (not listed: localtime_r, gmtime_r and mktime, which set the time
+  // zone's global variables tzname, timezone and daylight, as tzset does)
   t["time"] = accesses({writes(0)});
   t["nanosleep"] = accesses({reads(0), writes(1)});
   for(const char *f : {"clock", "difftime", "sleep", "usleep", "getpid"})
-    t[f] = pure();
+    t[f] = accesses({});
   t["read"] = accesses({writes(1, et::BYTES, 2, ct::DATA)});
   t["write"] = accesses({reads(1, et::BYTES, 2)});
   t["close"] = accesses({});

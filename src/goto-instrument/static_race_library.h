@@ -163,8 +163,8 @@ struct static_race_summaryt
   /// the accesses of the objects that the arguments point to
   std::vector<static_race_argumentt> arguments;
   static_race_varargst varargs = static_race_varargst::NONE;
-  /// printf and scanf: the format argument (a format that is not a string
-  /// literal, or one with %n, makes the analysis answer "unknown")
+  /// printf: the format argument (a format that is not a string literal
+  /// whose conversions only read makes the analysis answer "unknown")
   bool has_format = false;
   std::size_t format_argument = 0;
   static_race_returnt returns = static_race_returnt::NONE;
@@ -179,6 +179,8 @@ struct static_race_summaryt
   /// may write the calling thread's errno (thread-local, so an access of
   /// another thread only if the program published the address of errno)
   bool sets_errno = true;
+  /// the C library's global variables that it reads (printf reads stdout)
+  std::vector<irep_idt> reads_globals;
 };
 
 /// The summary of the C library function \p name, or nullptr if the

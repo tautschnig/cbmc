@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*which the program declares but does not define
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+__start_myvars is a linker symbol, the address of the variable a: an
+object that the program declares but does not define may be another
+object (review round 1).

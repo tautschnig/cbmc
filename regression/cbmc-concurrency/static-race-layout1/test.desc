@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of m$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+Two views of one union: the members' layouts are the compiler's (CBMC
+aligns _Complex differently from x86_64's ABI), so an access of a member
+of a union is one of the whole object (review round 1).

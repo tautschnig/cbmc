@@ -724,6 +724,9 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
       exit(CPROVER_EXIT_USAGE_ERROR);
     }
     options.set_option("static-race-check", true);
+    // (properties that the user selects, see static_race_prepass.h)
+    if(cmdline.isset("claim") || cmdline.isset("property"))
+      options.set_option("static-race-selected-properties", true);
   }
   // With --thread-modular, the threads are verified one at a time: the
   // data-race check is the mode's own (race mode: every access check

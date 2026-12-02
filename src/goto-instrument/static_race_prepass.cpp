@@ -60,6 +60,15 @@ static bool check_options(const optionst &options)
   {
     return true;
   }
+  // (a selection of properties, which may be other ones, and a witness,
+  // which the verification of the other properties writes)
+  if(
+    options.get_bool_option("static-race-selected-properties") ||
+    !options.get_list_option("property").empty() ||
+    !options.get_option("graphml-witness").empty())
+  {
+    return true;
+  }
   for(const char *option :
       {"enforce-contract",
        "replace-call-with-contract",
@@ -133,6 +142,14 @@ bool static_race_other_properties(
       {
         return true;
       }
+      // (a call through a function pointer gets a property that it calls
+      // one of the possible functions, remove_function_pointers)
+      if(
+        i.is_function_call() && i.call_function().id() != ID_symbol &&
+        options.get_bool_option("built-in-assertions"))
+      {
+        return true;
+      }
       // (lock invariants are properties)
       if(
         i.is_function_call() && i.call_function().id() == ID_symbol &&
@@ -154,6 +171,20 @@ void static_race_prepass(
   if(!options.get_bool_option("static-race-check"))
     return;
   messaget log{message_handler};
+  // (options that change the program's semantics after the analysis: the
+  // assumptions of the C library's models, the initial values)
+  for(const char *option : {"no-assumptions", "nondet-static"})
+  {
+    const bool set = std::string{option} == "no-assumptions"
+                       ? !options.get_bool_option("assumptions")
+                       : options.get_bool_option(option);
+    if(set)
+    {
+      log.warning() << "static race analysis: not run with --" << option
+                    << messaget::eom;
+      return;
+    }
+  }
   log.status() << "Static data-race analysis" << messaget::eom;
   if(!static_race_analysis(goto_model, message_handler).race_free)
     return;
@@ -165,7 +196,9 @@ void static_race_prepass(
     return;
   // nothing else to verify: the instrumentation that serves the other
   // properties is not needed
-  log.status() << "static race analysis: no other properties" << messaget::eom;
+  log.status() << "static race analysis: no other properties (the "
+                  "assertions of CBMC's library models are not checked)"
+               << messaget::eom;
   options.set_option("static-race-only", true);
   for(const char *option :
       {"thread-modular",

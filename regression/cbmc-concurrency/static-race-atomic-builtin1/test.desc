@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of ret$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+GCC's generic __atomic_load stores the value into *ret with an ordinary
+store: both threads write ret. The C front end instantiates the builtin
+with only the access of *ptr in the atomic section (review round 1; the
+bounded check finds the race too, atomic-builtin-race1).

@@ -1,0 +1,16 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks
+^static race analysis: race freedom proved$
+^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
+^\[main\.pointer_dereference\.1\] line 31 dereferenced function pointer must be f: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+no other properties
+--
+Race-free, with a call through a function pointer that may be null: the
+property that the call calls f, which function-pointer removal adds after
+the analysis, is another property, so verification goes on (review round
+1 of the pre-pass).

@@ -61,6 +61,7 @@ Author: Kiro
 #include "static_race_library.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -244,6 +245,9 @@ struct accesst
   bool lock_op = false;
   /// the lock of a lock operation (none: not unique)
   std::optional<lock_idt> lock;
+  /// a static initialisation or a lock's initialisation (see
+  /// find_unreliable_locks)
+  bool initialises = false;
   int tid = 0;
   statet state;
   const instructiont *instruction = nullptr;
@@ -259,6 +263,7 @@ struct accesst
              atomic,
              lock_op,
              lock,
+             initialises,
              tid,
              instruction,
              state) <
@@ -270,6 +275,7 @@ struct accesst
              o.atomic,
              o.lock_op,
              o.lock,
+             o.initialises,
              o.tid,
              o.instruction,
              o.state);
@@ -511,6 +517,7 @@ private:
   void compute_escaped();
   bool is_internal(const irep_idt &object) const;
   bool is_shared(const irep_idt &object) const;
+  bool is_undefined_extern(const irep_idt &object) const;
   bool is_unique_static(const irep_idt &object) const;
   bool is_atomic_lvalue(const exprt &lvalue) const;
   bool holds_only_pointers(const irep_idt &object) const;
@@ -660,6 +667,8 @@ private:
     irep_idt function;
     const instructiont *instruction;
     const statet *state;
+    /// a lock's initialisation (pthread_mutex_init and the like)
+    bool initialises = false;
   };
   void add_access(
     const contextt &c,
@@ -786,6 +795,23 @@ bool static_race_analysist::is_shared(const irep_idt &object) const
   if(symbol->is_static_lifetime && !symbol->is_thread_local)
     return true;
   return escaped.count(object) != 0;
+}
+
+/// Whether \p object is an object that the program declares but does not
+/// define, other than the C library's streams (stdin, stdout, stderr, which
+/// the stdio functions read, see static_race_library.h).
+bool static_race_analysist::is_undefined_extern(const irep_idt &object) const
+{
+  const symbolt *symbol;
+  if(
+    ns.lookup(object, symbol) || !symbol->is_extern || symbol->is_type ||
+    symbol->type.id() == ID_code || symbol->value.is_not_nil() ||
+    is_internal(object))
+  {
+    return false;
+  }
+  static const std::set<irep_idt> streams = {"stdin", "stdout", "stderr"};
+  return streams.count(object) == 0;
 }
 
 bool static_race_analysist::is_atomic_lvalue(const exprt &lvalue) const
@@ -1364,11 +1390,12 @@ targetst static_race_analysist::shift(
   const exprt &distance,
   const typet &base) const
 {
+  // (arithmetic on bytes, through a char or void pointer, depends on the
+  // layout of the object, which CBMC's may not match: unknown offsets;
+  // arithmetic on other types stays in an array of that type)
   auto d = numeric_cast<mp_integer>(simplify_expr(distance, ns));
   auto size = size_of(base);
-  if(base.id() == ID_empty)
-    size = 1;
-  if(!d.has_value() || !size.has_value())
+  if(!d.has_value() || !size.has_value() || *size <= 1)
     return any_offsets(targets);
   targetst r;
   for(const auto &t : targets)
@@ -1597,10 +1624,11 @@ void static_race_analysist::locations_rec(
     std::vector<locationt> inner;
     locations_rec(m.struct_op(), function, i, inner);
     const typet &type = m.struct_op().type();
+    // (a member of a union: the whole object, as the members' layouts are
+    // the compiler's, which CBMC's may not match; the offsets of members
+    // of structs only tell members apart)
     std::optional<mp_integer> offset;
-    if(type.id() == ID_union_tag || type.id() == ID_union)
-      offset = 0;
-    else if(type.id() == ID_struct_tag || type.id() == ID_struct)
+    if(type.id() == ID_struct_tag || type.id() == ID_struct)
     {
       const struct_typet &st = type.id() == ID_struct_tag
                                  ? ns.follow_tag(to_struct_tag_type(type))
@@ -1661,23 +1689,14 @@ void static_race_analysist::locations_rec(
   else if(
     id == ID_byte_extract_little_endian || id == ID_byte_extract_big_endian)
   {
-    const auto &be = to_byte_extract_expr(e);
+    // (bytes of an object of another type: the whole object, as a byte
+    // offset depends on the layout)
     std::vector<locationt> inner;
-    locations_rec(be.op(), function, i, inner);
-    auto offset = numeric_cast<mp_integer>(simplify_expr(be.offset(), ns));
+    locations_rec(to_byte_extract_expr(e).op(), function, i, inner);
     for(auto l : inner)
     {
-      const auto o = offset.has_value() ? to_int64(*offset) : std::nullopt;
-      if(l.offset != any_offset && o.has_value())
-      {
-        l.offset += *o;
-        l.size = n;
-      }
-      else
-      {
-        l.offset = any_offset;
-        l.size = any_offset;
-      }
+      l.offset = any_offset;
+      l.size = any_offset;
       dest.push_back(l);
     }
   }
@@ -1732,20 +1751,35 @@ void static_race_analysist::points_to_assign(
   targetst v = values(rhs, function, i);
   // A store of data into an object that may hold pointers may make up a
   // pointer that the analysis does not follow: a store of a type that is
-  // not a pointer through a dereference (a byte, an integer, a float, a
-  // bit-field), unless it is a constant, or a member of a union.
+  // not a pointer (a byte, an integer, a float, a bit-field, also a
+  // constant other than 0, which may be an address), through a
+  // dereference, into a member of a union (whose other members may be
+  // pointers, read by any route) or into bytes.
   const exprt *root = &lhs;
+  bool overlaid = false;
   while(root->id() == ID_member || root->id() == ID_index ||
         root->id() == ID_byte_extract_little_endian ||
         root->id() == ID_byte_extract_big_endian || root->id() == ID_typecast)
   {
-    root = &root->operands().front();
+    const exprt &op = root->operands().front();
+    if(
+      root->id() == ID_byte_extract_little_endian ||
+      root->id() == ID_byte_extract_big_endian ||
+      (root->id() == ID_member &&
+       (op.type().id() == ID_union_tag || op.type().id() == ID_union)))
+    {
+      overlaid = true;
+    }
+    root = &op;
   }
-  const bool data_store = !rhs.is_constant() && !has_pointer(lhs.type(), ns);
+  const bool data_store =
+    !(rhs.is_constant() && rhs.is_zero()) && !has_pointer(lhs.type(), ns);
   const bool punning_store = data_store && root->id() == ID_dereference;
   for(const auto &o : bases(lhs, function, i))
   {
-    if(punning_store && may_hold_pointers(o))
+    if(data_store && overlaid && may_hold_pointers(o))
+      add_unknown(o);
+    else if(punning_store && may_hold_pointers(o))
     {
       const symbolt *symbol;
       const bool typed = ns.lookup(o, symbol)
@@ -2651,6 +2685,16 @@ void static_race_analysist::add_access(
       "access through a pointer with unknown targets");
     return;
   }
+  if(is_undefined_extern(l.object))
+  {
+    unresolved_at(
+      c.function,
+      *c.instruction,
+      "access of " + id2string(l.object) +
+        ", which the program declares but does not define (it may be "
+        "another object, as linker symbols are)");
+    return;
+  }
   accesst a;
   a.object = l.object;
   if(l.offset != any_offset)
@@ -2661,6 +2705,7 @@ void static_race_analysist::add_access(
   a.write = write;
   a.atomic = atomic || c.state->locks.count(atomic_lock) != 0;
   a.lock_op = lock_op;
+  a.initialises = c.initialises || c.function == CPROVER_PREFIX "initialize";
   a.lock = lock;
   a.tid = c.tid;
   a.state = *c.state;
@@ -2931,8 +2976,74 @@ void static_race_analysist::record_instruction(
   }
 }
 
+/// Whether \p text is a printf format whose conversions only read their
+/// arguments: each is %[n$][flags][width][.precision][length]conversion
+/// with a conversion among diouxXeEfFgGaAcsp% (no %n, which writes, nor
+/// glibc's extensions such as %m, the I flag or the Z and w lengths).
+static bool reading_printf_format(const std::string &text)
+{
+  auto digits = [&text](std::size_t &j)
+  {
+    while(j < text.size() && isdigit(text[j]))
+      ++j;
+  };
+  // a width or precision: digits, or * with an optional position
+  auto amount = [&](std::size_t &j)
+  {
+    if(j < text.size() && text[j] == '*')
+    {
+      ++j;
+      std::size_t k = j;
+      digits(k);
+      if(k > j && k < text.size() && text[k] == '$')
+        j = k + 1;
+    }
+    else
+      digits(j);
+  };
+  for(std::size_t k = 0; k < text.size(); ++k)
+  {
+    if(text[k] != '%')
+      continue;
+    std::size_t j = k + 1;
+    // a position
+    std::size_t p = j;
+    digits(p);
+    if(p > j && p < text.size() && text[p] == '$')
+      j = p + 1;
+    while(j < text.size() &&
+          std::string{"-+ #0'"}.find(text[j]) != std::string::npos)
+    {
+      ++j;
+    }
+    amount(j);
+    if(j < text.size() && text[j] == '.')
+    {
+      ++j;
+      amount(j);
+    }
+    for(const char *length : {"hh", "ll", "h", "l", "L", "q", "j", "z", "t"})
+    {
+      const std::string l = length;
+      if(text.compare(j, l.size(), l) == 0)
+      {
+        j += l.size();
+        break;
+      }
+    }
+    if(
+      j >= text.size() ||
+      std::string{"diouxXeEfFgGaAcsp%"}.find(text[j]) == std::string::npos)
+    {
+      return false;
+    }
+    k = j;
+  }
+  return true;
+}
+
 /// The printf family writes through %n: the format must be a string
-/// literal without %n.
+/// literal whose conversions only read (reading_printf_format).
 void static_race_analysist::check_format(
   const irep_idt &function,
   const instructiont &i,
@@ -2947,29 +3058,7 @@ void static_race_analysist::check_format(
     if(e->id() == ID_index && to_index_expr(*e).index().is_zero())
       e = &to_index_expr(*e).array();
     if(e->id() == ID_string_constant)
-    {
-      const std::string &text = id2string(to_string_constant(*e).value());
-      ok = true;
-      for(std::size_t k = 0; k < text.size(); ++k)
-      {
-        if(text[k] != '%')
-          continue;
-        std::size_t j = k + 1;
-        if(j < text.size() && text[j] == '%')
-        {
-          k = j;
-          continue;
-        }
-        while(j < text.size() && std::string{"0123456789.-+ #'*hlLqjzt$"}.find(
-                                   text[j]) != std::string::npos)
-        {
-          ++j;
-        }
-        if(j < text.size() && text[j] == 'n')
-          ok = false;
-        k = j;
-      }
-    }
+      ok = reading_printf_format(id2string(to_string_constant(*e).value()));
   }
   if(!ok)
     unresolved_at(function, i, "format of " + id2string(callee));
@@ -3056,8 +3145,10 @@ void static_race_analysist::argument_accesses(
       add_target_accesses(at, t, size, false, a.atomic, lock_op, lock);
     if(a.write)
     {
+      contextt init = at;
+      init.initialises = summary_of.sync == st::LOCK_INIT;
       add_target_accesses(
-        at, t, size, true, a.atomic, lock_op && !plain_lock_write, lock);
+        init, t, size, true, a.atomic, lock_op && !plain_lock_write, lock);
     }
   }
   if(summary_of.varargs != static_race_varargst::NONE)
@@ -3068,23 +3159,29 @@ void static_race_analysist::argument_accesses(
       // (a variadic argument that is no pointer may still carry one: its
       // targets, if any, are accessed; none is no error here)
       const targetst t = values(args[k], c.function, *c.instruction);
+      if(
+        t.empty() && args[k].type().id() == ID_pointer &&
+        !strip_casts(args[k]).is_constant())
+      {
+        unresolved_at(
+          c.function, *c.instruction, "pointer argument without targets");
+      }
       if(summary_of.varargs == static_race_varargst::READ)
       {
         for(const auto &o : reachable(objects(t)))
           add_access(c, locationt{o, any_offset, any_offset}, false, false);
       }
       else
-      {
-        if(
-          t.empty() && args[k].type().id() == ID_pointer &&
-          !strip_casts(args[k]).is_constant())
-        {
-          unresolved_at(
-            c.function, *c.instruction, "pointer argument without targets");
-        }
         add_target_accesses(c, t, {}, true);
-      }
     }
+  }
+  // (the C library's global variables that it reads, if the program
+  // declares them)
+  for(const auto &name : summary_of.reads_globals)
+  {
+    const symbolt *symbol;
+    if(!ns.lookup(name, symbol))
+      add_access(c, locationt{name, any_offset, any_offset}, false, false);
   }
   if(summary_of.sets_errno)
     add_access(c, locationt{errno_object, any_offset, any_offset}, true, false);
@@ -3154,6 +3251,14 @@ void static_race_analysist::record_library(
     break;
   case st::EXIT_THREAD:
     note_exit(tid, s);
+    // (if main ends so, the process ends with the last thread, as if it
+    // called exit: the destructors run then, which the analysis does not
+    // follow)
+    if(tid == 0 && has_destructors)
+    {
+      unresolved_at(
+        function, i, "pthread_exit of main with destructor functions");
+    }
     break;
   case st::RELEASE:
     check_release(
@@ -3368,8 +3473,9 @@ std::string static_race_analysist::describe(const accesst &a) const
 }
 
 /// Writes that may break a lock's mutual exclusion: a write of bytes of
-/// the lock other than the lock's own operations, unless main makes it
-/// before it creates any thread and without holding the lock; and a
+/// the lock other than the lock's own operations, unless it is an
+/// initialisation (static, or pthread_mutex_init and the like) that main
+/// makes before it creates any thread and without holding the lock; and a
 /// release through a pointer that may point to the lock while the lock is
 /// not held.
 void static_race_analysist::find_unreliable_locks(
@@ -3405,8 +3511,10 @@ void static_race_analysist::find_unreliable_locks(
       // lock, whose releases check_release examines)
       if(w->lock_op && (!w->lock.has_value() || *w->lock == l.first))
         continue;
+      // (an initialisation by main before any thread exists; a write that
+      // destroys or overwrites the lock then makes its operations fail)
       if(
-        w->tid == 0 && w->state.created.empty() &&
+        w->initialises && w->tid == 0 && w->state.created.empty() &&
         w->state.locks.count(l.first) == 0)
       {
         continue;

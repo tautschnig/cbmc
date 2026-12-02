@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*access through a pointer with unknown targets$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+main stores the bits of &x into a union's integer member; the thread
+reads the pointer member as *&u.p. A store of data into a member of a
+union that may hold pointers makes its pointers unknown, whatever route
+reads them (review round 1).

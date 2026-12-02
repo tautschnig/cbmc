@@ -32,7 +32,9 @@ class optionst;
 #define STATIC_RACE_PROPERTY_ID "static-race.1"
 
 /// Run the analysis on \p goto_model (before remove_asm and
-/// link_to_library), if \p options says --static-race-check. On a proof,
+/// link_to_library), if \p options says --static-race-check and neither
+/// --no-assumptions nor --nondet-static (which change the semantics of the
+/// program after the analysis; a warning says so). On a proof,
 /// set the options: data-race-check and thread-modular-race-check off,
 /// static-race-proved on, and, if the program has no other property
 /// (static_race_other_properties), static-race-only on and the
@@ -46,9 +48,11 @@ void static_race_prepass(
 /// Whether cbmc with \p options would check properties of \p goto_model
 /// (before link_to_library) other than data races: assertions of the
 /// program that the options keep, checks of goto_check_c (options
-/// *-check, --error-label, the program's check pragmas), contracts, lock
-/// invariants, malloc's failure assertions, and the properties of
-/// programs in languages other than C. Not counted: the assertions of
+/// *-check, --error-label, the program's check pragmas), the properties of
+/// calls through function pointers, contracts, lock invariants, malloc's
+/// failure assertions, and the properties of programs in languages other
+/// than C; also if the user selects properties (--property) or asks for a
+/// witness (--graphml-witness). Not counted: the assertions of
 /// CBMC's library models (which are not in the model yet) and the
 /// unwinding assertions (about the completeness of the bounded check,
 /// which does not run then).
