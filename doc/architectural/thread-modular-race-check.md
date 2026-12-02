@@ -1,7 +1,9 @@
 # Data-race freedom in thread-modular verification: design
 
-Status: decided (2026-12-01, section 9), in implementation; spike S1
-measured (section 6).
+Status: decided (2026-12-01, section 9). Implemented: race mode
+(`9eedd8a1c0`), P3 (`2d3e214205`), P2 and P4 (`c6c67a3cd8`): 62 of the 76
+local race-free tasks proved, none of the 61 racy ones (`~/bench/e36-race`).
+Not yet: P1, and the static analysis of option B (spike running).
 Related: `go-data-races.md` (section 16, the bounded check
 `--data-race-check`), `thread-modular-ticket-locks.md`,
 `go-verification-roadmap.md` (item 6).
@@ -219,6 +221,18 @@ three fixes, SV-COMP's 176 thread task-properties keep their verdicts
 - P4 (1 task). A read of an emulated lock's variable by a thread that
   holds the lock races with no write: the lock functions write it only
   when it is free (acquire) or by the holder (release).
+
+Implemented (2026-12-02): P3 for global variables (atomic fields of
+objects that threads reach through pointers not yet); P2 and P4 as one
+mechanism, the read guards of a location: locks whose holding orders a
+read with every write (for P2 the other locks of the writes' lockset,
+each write asserting that it holds them; for P4 the emulated lock, for
+its own variable). Measured (`e36-race`): 62 proofs, +4 (`01b_inc`,
+`39_rand_lock_p0_vs`, `43_NetBSD_sysmon_power_sliced`, `butterfly`); the
+mode without `--data-race-check` keeps SV-COMP's 176 verdicts (`e37`).
+P1 combines with P2: in `25_stack`, without the initialising write the
+other writes of `top` hold `m` and the atomic sections, so `m` protects
+it and the reads in atomic sections are guarded.
 
 ## 8. Interface options
 
