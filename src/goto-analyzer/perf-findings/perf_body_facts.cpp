@@ -3541,7 +3541,12 @@ find_site_conditions(const function_contextt &context, perf_body_factst &facts)
       {
         if(const auto empty = empty_test(context, g))
         {
-          guard.kind = perf_site_conditiont::guardt::kindt::EMPTY;
+          // On the edge on which it is empty: the first item; on the
+          // other edge, the growth of a list that has items.
+          guard.kind =
+            empty->second == (to_target ? g->get_target() : std::next(g))
+              ? perf_site_conditiont::guardt::kindt::EMPTY
+              : perf_site_conditiont::guardt::kindt::NOT_EMPTY;
           guard.searched.insert(empty->first);
         }
         else if(null_parameter_test(context, g->condition()))

@@ -896,7 +896,9 @@ void summarisert::growth_conditions(
       }
       else if(
         guard.kind == guard_kindt::SEARCH || guard.kind == guard_kindt::OTHER ||
-        guard.kind == guard_kindt::EMPTY)
+        guard.kind == guard_kindt::EMPTY ||
+        (guard.kind == guard_kindt::NOT_EMPTY &&
+         guard.searched.count(grown) == 0))
       {
         if(!other)
           other_text = guard.text + guard.where;

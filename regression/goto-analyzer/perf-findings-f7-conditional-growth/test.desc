@@ -22,6 +22,10 @@ main.c
 ^  reason: `shared_list` is rooted at a global, and `open_shared` grows it only for a new key \(the search in open_shared \(line [0-9]+\) finds no match\) and under another condition$
 ^main.c:242: F7 \[assumed\] in wait_all: fdset_add_all\(s, &ps\)$
 ^  note: `fdset_add_all` grows it only for a new key \(the search in fdset_add \(line [0-9]+\) finds no match\): .*$
+^main.c:287: F4 \[proven\] in declare_prefixes: new_ns\(e, .*\)$
+^  note: `new_ns` appends only for a new key \(the search in new_ns \(line [0-9]+\) finds no match\): .*$
+^main.c:293: dropped F4 candidate in declare_xml: new_ns\(e, "xml"\)$
+^main.c:293: dropped F7 candidate in declare_xml: new_ns\(e, "xml"\)$
 --
 ^main.c:73: F7
 ^main.c:121: F[47]
@@ -38,4 +42,7 @@ keys and is reported with that note; with the same key in every iteration
 (a constant) it happens at most once and is dropped, also when the loop
 itself searches and adds only what it did not find (declare_one). A key read
 through a pointer whose object the loop refills is not the same in every
-iteration (wait_all, curl's pollset).
+iteration (wait_all, curl's pollset). A test whether the list is empty
+does not make the append on its other edge conditional (new_ns, libxml2's
+xmlNewNs: the first item, or a duplicate check of the others and an
+append).

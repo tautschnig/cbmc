@@ -242,3 +242,53 @@ void wait_all(struct fdset *s, int n)
     fdset_add_all(s, &ps);
   }
 }
+
+// The first item and the others on two branches (libxml2's xmlNewNs): a
+// duplicate check of the others, then an append at the end.
+struct element
+{
+  struct node *ns;
+};
+
+static struct node *new_ns(struct element *e, const char *prefix)
+{
+  struct node *cur = malloc(sizeof(struct node));
+  if(cur == NULL)
+    return NULL;
+  cur->name = prefix;
+  cur->next = NULL;
+  if(e->ns == NULL)
+    e->ns = cur;
+  else
+  {
+    struct node *prev = e->ns;
+    if(strcmp(prev->name, prefix) == 0)
+    {
+      free(cur);
+      return NULL;
+    }
+    while(prev->next != NULL)
+    {
+      prev = prev->next;
+      if(strcmp(prev->name, prefix) == 0)
+      {
+        free(cur);
+        return NULL;
+      }
+    }
+    prev->next = cur;
+  }
+  return cur;
+}
+
+void declare_prefixes(struct element *e, const char **prefixes, int n)
+{
+  for(int i = 0; i < n; ++i)
+    new_ns(e, prefixes[i]);
+}
+
+void declare_xml(struct element *e, int n)
+{
+  for(int i = 0; i < n; ++i)
+    new_ns(e, "xml");
+}

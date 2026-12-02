@@ -121,9 +121,11 @@ struct perf_site_conditiont
       /// perf_body_factst::calls): a search if a callee's cost is linear in
       /// the grown collection, else an error check.
       RESULT,
-      /// A test whether the collection `searched` is empty (the first
-      /// item of a list, or of a size).
+      /// A test whether the collection `searched` is empty, with the site on
+      /// the edge on which it is (the first item of a list, or of a size),
+      /// or on the other edge.
       EMPTY,
+      NOT_EMPTY,
       /// A pointer parameter compared with NULL (an error check).
       NULL_PARAMETER,
       /// Anything else.
