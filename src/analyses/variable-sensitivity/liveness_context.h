@@ -85,8 +85,8 @@ private:
 
   std::optional<locationt> assign_location;
 
-  context_abstract_object_ptrt
-  update_location_context_internal(const locationst &locations) const override;
+  context_abstract_object_ptrt update_location_context_internal(
+    const locations_ptrt &locations) const override;
 
   bool has_location() const;
 

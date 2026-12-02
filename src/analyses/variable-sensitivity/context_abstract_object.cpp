@@ -108,7 +108,8 @@ abstract_object_pointert context_abstract_objectt::expression_transform(
 abstract_object_pointert context_abstract_objectt::write_location_context(
   const locationt &location) const
 {
-  auto result = update_location_context_internal({location});
+  auto result = update_location_context_internal(
+    std::make_shared<const locationst>(locationst{location}));
 
   auto updated_child = child_abstract_object->write_location_context(location);
   result->set_child(updated_child);

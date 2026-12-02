@@ -107,11 +107,11 @@ abstract_object_pointert liveness_contextt::reset_location_on_merge(
 
 context_abstract_objectt::context_abstract_object_ptrt
 liveness_contextt::update_location_context_internal(
-  const locationst &locations) const
+  const locations_ptrt &locations) const
 {
   auto result = std::dynamic_pointer_cast<liveness_contextt>(mutable_clone());
   result->set_last_written_locations(locations);
-  result->set_location(*locations.cbegin());
+  result->set_location(*locations->cbegin());
   return result;
 }
 

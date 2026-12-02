@@ -125,9 +125,13 @@ protected:
   exprt to_predicate_internal(const exprt &name) const override;
 
   typedef std::set<locationt, goto_programt::target_less_than> locationst;
+  /// Sets of locations are never modified once created, so that copies of an
+  /// abstract object, which are made whenever any part of it changes, can
+  /// share them.
+  using locations_ptrt = std::shared_ptr<const locationst>;
 
   virtual context_abstract_object_ptrt
-  update_location_context_internal(const locationst &locations) const = 0;
+  update_location_context_internal(const locations_ptrt &locations) const = 0;
 };
 
 #endif // CPROVER_ANALYSES_VARIABLE_SENSITIVITY_CONTEXT_ABSTRACT_OBJECT_H

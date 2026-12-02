@@ -10,10 +10,10 @@
 
 #include <algorithm>
 
-context_abstract_objectt::locationst
+const context_abstract_objectt::locationst &
 write_location_contextt::get_last_written_locations() const
 {
-  return last_written_locations;
+  return *last_written_locations;
 }
 
 /**
@@ -58,10 +58,7 @@ abstract_object_pointert write_location_contextt::write(
     std::dynamic_pointer_cast<const write_location_contextt>(value);
 
   if(value_context)
-  {
-    result->set_last_written_locations(
-      value_context->get_last_written_locations());
-  }
+    result->set_last_written_locations(value_context->last_written_locations);
 
   return result;
 }
@@ -122,10 +119,10 @@ abstract_object_pointert write_location_contextt::combine(
 {
   auto combined_child = fn(child_abstract_object, other->child_abstract_object);
 
-  auto location_union = get_location_union(other->get_last_written_locations());
+  auto locations =
+    location_union(last_written_locations, other->last_written_locations);
   // If the union is larger than the initial set, then update.
-  bool merge_locations =
-    location_union.size() > get_last_written_locations().size();
+  bool merge_locations = locations != last_written_locations;
 
   if(combined_child.modified || merge_locations)
   {
@@ -137,7 +134,7 @@ abstract_object_pointert write_location_contextt::combine(
     }
     if(merge_locations)
     {
-      result->set_last_written_locations(location_union);
+      result->set_last_written_locations(locations);
     }
 
     return result;
@@ -168,23 +165,19 @@ write_location_contextt::abstract_object_merge_internal(
 
   if(other_context)
   {
-    auto location_union =
-      get_location_union(other_context->get_last_written_locations());
+    auto locations = location_union(
+      last_written_locations, other_context->last_written_locations);
 
     // If the union is larger than the initial set, then update.
-    if(location_union.size() > get_last_written_locations().size())
-    {
-      auto result =
-        std::dynamic_pointer_cast<write_location_contextt>(mutable_clone());
-      return result->update_location_context_internal(location_union);
-    }
+    if(locations != last_written_locations)
+      return update_location_context_internal(locations);
   }
   return shared_from_this();
 }
 
 context_abstract_objectt::context_abstract_object_ptrt
 write_location_contextt::update_location_context_internal(
-  const locationst &locations) const
+  const locations_ptrt &locations) const
 {
   auto result =
     std::dynamic_pointer_cast<write_location_contextt>(mutable_clone());
@@ -198,9 +191,77 @@ write_location_contextt::update_location_context_internal(
  * \param locations the locations to set
  */
 void write_location_contextt::set_last_written_locations(
-  const locationst &locations)
+  const locations_ptrt &locations)
 {
+  PRECONDITION(locations != nullptr);
   last_written_locations = locations;
+}
+
+const context_abstract_objectt::locations_ptrt &
+write_location_contextt::empty_locations()
+{
+  static const locations_ptrt empty = std::make_shared<const locationst>();
+  return empty;
+}
+
+context_abstract_objectt::locations_ptrt
+write_location_contextt::location_union(
+  const locations_ptrt &first,
+  const locations_ptrt &second)
+{
+  const goto_programt::target_less_than less;
+  if(
+    first == second ||
+    (second->size() <= first->size() &&
+     std::includes(
+       first->begin(), first->end(), second->begin(), second->end(), less)))
+  {
+    return first;
+  }
+  if(
+    first->size() < second->size() &&
+    std::includes(
+      second->begin(), second->end(), first->begin(), first->end(), less))
+  {
+    return second;
+  }
+
+  auto result = std::make_shared<locationst>(*first);
+  result->insert(second->begin(), second->end());
+  return result;
+}
+
+context_abstract_objectt::locations_ptrt
+write_location_contextt::location_intersection(
+  const locations_ptrt &first,
+  const locations_ptrt &second)
+{
+  const goto_programt::target_less_than less;
+  if(
+    first == second ||
+    (first->size() <= second->size() &&
+     std::includes(
+       second->begin(), second->end(), first->begin(), first->end(), less)))
+  {
+    return first;
+  }
+  if(
+    second->size() < first->size() &&
+    std::includes(
+      first->begin(), first->end(), second->begin(), second->end(), less))
+  {
+    return second;
+  }
+
+  auto result = std::make_shared<locationst>();
+  std::set_intersection(
+    first->begin(),
+    first->end(),
+    second->begin(),
+    second->end(),
+    std::inserter(*result, result->end()),
+    less);
+  return result;
 }
 
 /**
@@ -220,7 +281,7 @@ void write_location_contextt::output(
 
   // Output last written locations immediately following the child output
   out << " @ ";
-  output_last_written_locations(out, last_written_locations);
+  output_last_written_locations(out, *last_written_locations);
 }
 
 /**
@@ -275,51 +336,11 @@ bool write_location_contextt::has_been_modified(
   // information to determine if any writes have happened and use that as the
   // proxy for whether the value has changed or not.
   //
-  // For two sets of last written locations to match,
-  // each location in one set must be equal to precisely one location
-  // in the other, since a set can assume at most one match
-  const locationst &first_write_locations =
-    before_context->get_last_written_locations();
-  const locationst &second_write_locations = get_last_written_locations();
-
-  class location_ordert
-  {
-  public:
-    bool operator()(
-      goto_programt::const_targett instruction,
-      goto_programt::const_targett other_instruction) const
-    {
-      return instruction->location_number > other_instruction->location_number;
-    }
-  };
-
-  typedef std::set<goto_programt::const_targett, location_ordert>
-    sorted_locationst;
-
-  sorted_locationst lhs_location;
-  for(const auto &entry : first_write_locations)
-  {
-    lhs_location.insert(entry);
-  }
-
-  sorted_locationst rhs_location;
-  for(const auto &entry : second_write_locations)
-  {
-    rhs_location.insert(entry);
-  }
-
-  locationst intersection;
-  std::set_intersection(
-    lhs_location.cbegin(),
-    lhs_location.cend(),
-    rhs_location.cbegin(),
-    rhs_location.cend(),
-    std::inserter(intersection, intersection.end()),
-    location_ordert());
-  bool all_matched = intersection.size() == first_write_locations.size() &&
-                     intersection.size() == second_write_locations.size();
-
-  return !all_matched;
+  // For two sets of last written locations to match, each location in one
+  // set must be equal to precisely one location in the other. Sets that are
+  // shared are equal.
+  return before_context->last_written_locations != last_written_locations &&
+         *before_context->last_written_locations != *last_written_locations;
 }
 
 /**

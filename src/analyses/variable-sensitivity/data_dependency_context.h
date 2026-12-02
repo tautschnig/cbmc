@@ -26,7 +26,9 @@ public:
     const typet &type,
     bool top,
     bool bottom)
-    : write_location_contextt(child, type, top, bottom)
+    : write_location_contextt(child, type, top, bottom),
+      data_deps(empty_locations()),
+      data_dominators(empty_locations())
   {
   }
 
@@ -35,7 +37,9 @@ public:
     const exprt &expr,
     const abstract_environmentt &environment,
     const namespacet &ns)
-    : write_location_contextt(child, expr, environment, ns)
+    : write_location_contextt(child, expr, environment, ns),
+      data_deps(empty_locations()),
+      data_dominators(empty_locations())
   {
   }
 
@@ -49,10 +53,8 @@ public:
 
   bool has_been_modified(const abstract_object_pointert &before) const override;
 
-  std::set<goto_programt::const_targett, goto_programt::target_less_than>
-  get_data_dependencies() const;
-  std::set<goto_programt::const_targett, goto_programt::target_less_than>
-  get_data_dominators() const;
+  const locationst &get_data_dependencies() const;
+  const locationst &get_data_dominators() const;
 
   void output(std::ostream &out, const class ai_baset &ai, const namespacet &ns)
     const override;
@@ -77,28 +79,16 @@ private:
     const data_dependency_context_ptrt &other,
     const data_dependency_context_ptrt &parent) const;
 
-  class location_ordert
-  {
-  public:
-    bool operator()(
-      goto_programt::const_targett instruction,
-      goto_programt::const_targett other_instruction) const
-    {
-      return instruction->location_number > other_instruction->location_number;
-    }
-  };
-  typedef std::set<goto_programt::const_targett, location_ordert> dependenciest;
-  dependenciest data_deps;
-  dependenciest data_dominators;
+  locations_ptrt data_deps;
+  locations_ptrt data_dominators;
 
   abstract_object_pointert
-  insert_data_deps(const dependenciest &dependencies) const;
+  insert_data_deps(const locations_ptrt &dependencies) const;
 
-  context_abstract_object_ptrt
-  update_location_context_internal(const locationst &locations) const override;
+  context_abstract_object_ptrt update_location_context_internal(
+    const locations_ptrt &locations) const override;
 
-  void set_data_deps(const locationst &locations);
-  void set_data_deps(const dependenciest &dependences);
+  void set_data_deps(const locations_ptrt &dependencies);
 };
 
 #endif // CPROVER_ANALYSES_VARIABLE_SENSITIVITY_DATA_DEPENDENCY_CONTEXT_H
