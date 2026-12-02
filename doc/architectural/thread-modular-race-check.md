@@ -1,8 +1,9 @@
 # Data-race freedom in thread-modular verification: design
 
-Status: proposal (2026-12-01), with spike S1 measured (section 6).
-Decisions are open (section 9). Related: `go-data-races.md` (section 16,
-the bounded check `--data-race-check`), `thread-modular-ticket-locks.md`,
+Status: decided (2026-12-01, section 9), in implementation; spike S1
+measured (section 6).
+Related: `go-data-races.md` (section 16, the bounded check
+`--data-race-check`), `thread-modular-ticket-locks.md`,
 `go-verification-roadmap.md` (item 6).
 
 ## 1. Problem
@@ -236,15 +237,22 @@ over-approximated values that race mode now rejects).
 What stays unchanged: the mode without the option, for all other
 properties, keeps its exemptions.
 
-## 9. Decisions (open)
+## 9. Decisions (2026-12-01)
 
-1. Whether to implement race mode (option A), with A and C combined for
-   SV-COMP verdicts.
-2. The interface: I1 or I2, and the property class.
-3. Which of P1 to P4 to implement, in which order (the table of section 7
-   gives the measured gains on the local tasks; the other 38 directories of
-   SV-COMP's ConcurrencySafety category, 1,273 tasks, are not measured).
-4. Whether option B (a static analysis) is worth a spike.
+1. Race mode (option A) is implemented; for SV-COMP verdicts it is
+   combined with the bounded check (a race-mode proof is TRUE, a race that
+   the bounded check finds is FALSE, the rest UNKNOWN).
+2. Interface I1: `--data-race-check` with `--thread-modular(-infer)`
+   selects race mode (the memory model's bounded check is then off); the
+   access checks get the property class `data-race`, with a text that says
+   the access is unprotected (not that a race was found).
+3. All of P1 to P4, in an order of our choosing, in parallel where
+   feasible.
+4. Option B (a static lockset and may-happen-in-parallel analysis) gets a
+   spike, run in parallel in a worktree of its own.
+5. Throughout: prefer architectural changes that remove a group of point
+   fixes or make a class of bugs impossible (the user's request). The
+   first is the marking of the pass's own instructions (section 11).
 
 ## 10. Tests (planned)
 
@@ -254,3 +262,18 @@ known false alarm), a test per exemption that race mode removes (each a
 racy program that the current mode proves and race mode does not), the
 ticket lock's two variants, and per improvement P1 to P4 a race-free test
 and a racy variant of it.
+
+## 11. Ghost instructions (architecture)
+
+The spike skipped the assertions of property class `candidate`: one kind
+of the pass's own instructions. Others read shared variables too (the
+ticket lock's side conditions, the progress counters' and ghost counts'
+updates), and each new kind would need its own exception. Instead, every
+instruction that the pass generates for its own reasoning is marked ghost
+(a flag on its source location, set where it is created), and race mode
+checks only unmarked instructions. The default is sound: an unmarked
+ghost instruction is checked like the program's (at worst a false
+alarm), and a program access is never skipped unless an instruction that
+contains it is marked by mistake. The pass's transformations that move a
+program access into a new instruction (the implicit atomic sections'
+condition reads) are off in race mode.
