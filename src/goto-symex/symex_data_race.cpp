@@ -67,6 +67,21 @@ bool race_step(race_objectt &object, const irep_idt &step, const namespacet &ns)
     }
     part = compound.get_component(step).type();
   }
+  else if((type.id() == ID_array || type.id() == ID_vector) && !step.empty())
+  {
+    // the array of a member of the elements of an array that field
+    // sensitivity divides by member (see field_sensitivityt): the member of
+    // any element
+    race_objectt element = object;
+    if(
+      !race_step(element, race_index_step(), ns) ||
+      !race_step(element, step, ns))
+    {
+      return false;
+    }
+    object = std::move(element);
+    return true;
+  }
   else
     return false;
 
@@ -90,10 +105,12 @@ std::optional<race_objectt> race_object(const exprt &expr, const namespacet &ns)
     race_objectt object;
     object.object = is_ssa_expr(expr) ? to_ssa_expr(expr).get_object_name()
                                       : to_symbol_expr(expr).identifier();
-    // (the types of expressions may lack the qualifier, see ID_C_atomic in
-    // memory_model_baset::data_races)
+    // (the types of expressions may lack the qualifier, which is a comment:
+    // the equation shares equal types, see
+    // symex_target_equationt::merge_ireps)
     const symbolt *symbol;
     object.type = ns.lookup(object.object, symbol) ? expr.type() : symbol->type;
+    object.object_type = object.type;
     object.atomic = object.type.get_bool(ID_C_atomic);
     return object;
   }
@@ -141,6 +158,28 @@ bool has_atomic_part(const typet &type, const namespacet &ns)
          (element->get_bool(ID_C_atomic) || has_atomic_part(*element, ns));
 }
 
+bool is_all_atomic(const typet &type, const namespacet &ns)
+{
+  if(type.get_bool(ID_C_atomic))
+    return true;
+  const typet &compound = follow_compound(type, ns);
+  if(compound.id() == ID_struct || compound.id() == ID_union)
+  {
+    const auto &components = to_struct_union_type(compound).components();
+    return !components.empty() &&
+           std::all_of(
+             components.begin(),
+             components.end(),
+             [&ns](const struct_union_typet::componentt &component)
+             { return is_all_atomic(component.type(), ns); });
+  }
+  else if(compound.id() == ID_array)
+    return is_all_atomic(to_array_type(compound).element_type(), ns);
+  else if(compound.id() == ID_vector)
+    return is_all_atomic(to_vector_type(compound).element_type(), ns);
+  return false;
+}
+
 /// Whether \p irep, or a part of it that is no comment, has the atomic
 /// qualifier.
 static bool has_atomic_qualifier(const irept &irep)
@@ -181,6 +220,16 @@ bool race_paths_overlap(const race_patht &a, const race_patht &b)
 /// that it declares for \p object do not tell (see
 /// goto_symex_statet::race_views). \p reinterpreted: the program accesses
 /// the bytes of \p object as those of another type.
+///
+/// An atomic access is noted only where the declared types make the part
+/// that the program accesses atomic: the view extends this to the parts
+/// that the access also touches (the other members of a union, the array
+/// that field sensitivity does not divide), whose plain accesses are all
+/// noted (an atomic view of the instruction must not make an access that
+/// is not noted atomic, which would hide its races). So an access through
+/// an atomic lvalue of a part that is not declared atomic (`*(_Atomic int
+/// *)&x` of `int x`) stays plain, and the plain accesses of the elements of
+/// an array with atomic parts are noted.
 static void note_race_view(
   goto_symex_statet &state,
   const namespacet &ns,
@@ -190,19 +239,48 @@ static void note_race_view(
   bool write,
   bool reinterpreted)
 {
-  if(atomic)
+  if(reinterpreted)
+  {
+    // The bytes of the part as those of another type: the whole part. As
+    // atomic, only a member of a union that declares atomic members (the C
+    // front-end makes a member of a union a byte extract of the union),
+    // whose plain accesses are all noted (as the union has an atomic part).
+    bool note;
+    if(atomic)
+    {
+      note = follow_compound(object.type, ns).id() == ID_union &&
+             !object.atomic && has_atomic_part(object.type, ns);
+    }
+    else
+      note = object.atomic || has_atomic_part(object.type, ns);
+    if(note)
+    {
+      state.race_views.push_back(
+        race_viewt{object.object, object.path, atomic, read, write});
+    }
+    return;
+  }
+  // (as atomic, the part must be declared atomic, see above)
+  if(atomic && !object.atomic)
     return;
   // an access of a member of a union also accesses the others
-  const bool in_union = !reinterpreted && object.union_prefix.has_value();
+  const bool in_union = object.union_prefix.has_value();
   const bool declared = in_union ? object.union_atomic : object.atomic;
   const typet &type = in_union ? object.union_type : object.type;
-  if(declared || has_atomic_part(type, ns))
+  race_patht path = object.path;
+  if(in_union)
+    path.resize(*object.union_prefix);
+  // An object that field sensitivity does not divide (a large array) is
+  // atomic only if all its parts are: the view of an atomic element (or of
+  // a part of one) tells, and so do those of the plain accesses of its
+  // elements.
+  const bool element =
+    std::find(path.begin(), path.end(), race_index_step()) != path.end() &&
+    (atomic || has_atomic_part(object.object_type, ns));
+  if(atomic != declared || has_atomic_part(type, ns) || element)
   {
-    race_patht path = object.path;
-    if(in_union)
-      path.resize(*object.union_prefix);
     state.race_views.push_back(
-      race_viewt{object.object, std::move(path), false, read, write});
+      race_viewt{object.object, std::move(path), atomic, read, write});
   }
 }
 
@@ -286,8 +364,14 @@ static void note_race_lvalue(
   const bool aggregate = type_id == ID_struct || type_id == ID_struct_tag ||
                          type_id == ID_union || type_id == ID_union_tag ||
                          type_id == ID_array || type_id == ID_vector;
-  if(root.id() == ID_symbol && !reinterpreted && !aggregate && !through_union)
+  const bool element =
+    std::find(steps.begin(), steps.end(), race_index_step()) != steps.end();
+  if(
+    root.id() == ID_symbol && !reinterpreted && !aggregate && !through_union &&
+    !element)
+  {
     return;
+  }
 
   // the access as the program writes it: from the root, or from the last
   // byte extract (of the type that it extracts)
@@ -434,9 +518,6 @@ void goto_symext::note_race_dereference(
     for(const auto &step : access.get_sub())
       steps.push_back(step.id());
   }
-  if(atomic)
-    return;
-
   std::vector<const exprt *> leaves;
   race_leaves(value, leaves);
   for(const exprt *leaf : leaves)

@@ -781,10 +781,9 @@ atomic): an access is atomic if its lvalue, as the program writes it, is
 of an atomic type (6.2.6.1p9, 6.3.2.1p2), or is a member or element of an
 atomic object (accessing a member of an atomic struct is undefined,
 6.5.2.3p5; the check takes it for atomic, as Go's channel headers need).
-The check
-took every access of an object of atomic type for an atomic one, and so
-missed the race of a plain write through a pointer that is not to an
-atomic type (`*(int *)&flag = 2` of `_Atomic int flag`;
+The check took every access of an object of atomic type for an atomic one,
+and so missed the race of a plain write through a pointer that is not to
+an atomic type (`*(int *)&flag = 2` of `_Atomic int flag`;
 `regression/cbmc-concurrency/data_race19`), of a struct with an atomic
 member read or written as a whole (`data_race21`, `22`), of the bytes of
 an atomic object (`memset`, `memcpy`: `data_race23`, `25`), and of a member
@@ -792,26 +791,54 @@ of an atomic struct through a pointer to its type without the qualifier
 (`data_race24`).
 
 Symex knows the program's lvalue of each access; the equation only has the
-objects. So symex notes, per instruction, the accesses through lvalues that
-are not atomic but whose objects' declared types would make them atomic
-(`goto_symex_statet::race_views`): for an lvalue whose root is a symbol,
-when the lvalue is an aggregate with an atomic part, or a member of a
-union with one (an access of a member accesses the whole union); through
-a pointer, when symex resolves the dereference
-(`goto_symext::note_race_dereference`, which compares the type of the
-lvalue with the declared types of each object that the pointer may point
-to; `note_race_accesses` annotates the dereference with the lvalue's path
-and type first); and for the array builtins of CPROVER's C library
-(`memset`, `memcpy`), whose pointers `process_array_expr` dereferences.
-The shared reads and writes of these objects in the instruction are then
-plain (`SSA_stept::plain_lvalue`), outside the program's atomic sections:
-their accesses synchronise whatever the types of their lvalues
-(`norace_atomic_section1`), as do CPROVER's C11 and GCC atomic builtins,
-which are such sections (`norace_atomic_builtins1`). An instruction that
-accesses an object through both kinds of lvalues makes all its accesses of
-the object (of the kind) plain, which over-approximates
-(`norace_atomic_mixed1`, KNOWNBUG). Without the race check, or without
-atomic types in the program, nothing is noted.
+objects, and the types of its expressions may lack the qualifier: it is a
+comment, which equality ignores, and the equation shares equal types
+(`symex_target_equationt::merge_ireps`), so that the type of `stats.hits`
+(`_Atomic unsigned hits`) became that of a plain `unsigned` variable, and
+the check reported a false race (`norace_atomic_field1`; also for objects
+that threads reach through pointers, `norace_atomic_field2`, `data_race27`).
+So symex decides whether each shared read and write is atomic
+(`SSA_stept::atomic_access`, `goto_symex_statet::race_atomic_access`), and
+the memory model uses that. Symex first notes, per instruction, the
+accesses that are atomic, or not, other than the declared types of their
+objects say (`goto_symex_statet::race_views`, `race_access.h`): for an
+lvalue whose root is a symbol, an aggregate with an atomic part, or a
+member of a union (an access of a member accesses the whole union: in the
+equation, the union and all its members; the C front-end makes a member
+of a union a byte extract of the union; `data_race26`,
+`norace_atomic_union1`); through a pointer, when symex resolves the
+dereference (`goto_symext::note_race_dereference` compares the type of the
+lvalue, which `note_race_accesses` annotates on the dereference first,
+with the declared types of each object that the pointer may point to); and
+the pointers of the array builtins of CPROVER's C library (`memset`,
+`memcpy`), which `process_array_expr` dereferences. The other accesses are
+atomic if the symbol table declares the part of the object atomic, or one
+that contains it (following the path of members and elements from the
+symbol's type), or, for an object that field sensitivity does not divide (a
+large array), all its parts (else the view of an atomic element tells).
+
+A view makes all accesses of its part in the instruction atomic, also those
+that no view notes because the declared types tell. So symex notes an
+atomic access only where the declared types make the accessed part atomic
+(the view extends this to the other members of a union, or to the array
+that is not divided, whose plain accesses are all noted, too): an access
+through an atomic lvalue of an object that is not declared atomic
+(`*(_Atomic int *)&x` of `int x`) stays plain, a false race where it is the
+only access (`norace_atomic_cast1`, KNOWNBUG; `--thread-modular` takes it
+for atomic). Noting it as atomic would hide the race of a plain read of `x`
+in the same instruction (`data_race29`; likewise for a plain member of an
+array of structs that is not divided, `data_race30`).
+
+All this is outside the program's atomic sections: their accesses
+synchronise whatever the types of their lvalues (`norace_atomic_section1`),
+as do CPROVER's C11 and GCC atomic builtins, which are such sections
+(`norace_atomic_builtins1`). An instruction that accesses an object through
+both kinds of lvalues makes all its accesses of the object (of the kind)
+plain, which over-approximates (`norace_atomic_mixed1`, KNOWNBUG). Without
+the race check, or without atomic types in the symbol table, nothing is
+noted, and all accesses outside atomic sections are plain (also through a
+cast to a pointer to an atomic type in a program that declares no atomic
+type: a false race, `norace_atomic_cast2`, KNOWNBUG).
 
 *Why in symex, not before it.* The alternative was a pass over the GOTO
 program that adds `__CPROVER_race_read/_write(&lvalue)` before each access

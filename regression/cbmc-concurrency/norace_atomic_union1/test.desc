@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The threads access the union only through its atomic member a. A write of
+a member writes the whole union (u, u..a and u..b in the equation), all
+atomically here; the check took the events of u and u..b for plain ones by
+their types.

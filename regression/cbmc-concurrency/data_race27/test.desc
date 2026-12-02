@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[worker\.data-race\.\d+\] line 14 data race on .*\.\.id with the write in worker line 14: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[worker\.data-race\.\d+\] line 13 data race on .*\.\.done .*: FAILURE$
+--
+An object that the threads reach through a pointer: the writes of its
+atomic member done are atomic and do not race, those of the plain member
+id do. The check found a race at done: the qualifier was missing from the
+types in the equation.

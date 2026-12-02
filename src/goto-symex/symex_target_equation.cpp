@@ -35,7 +35,7 @@ void symex_target_equationt::shared_read(
   const exprt &access_condition,
   bool plain_access,
   const exprt &access_index,
-  bool plain_lvalue)
+  bool atomic_access)
 {
   SSA_steps.emplace_back(source, goto_trace_stept::typet::SHARED_READ);
   SSA_stept &SSA_step=SSA_steps.back();
@@ -46,7 +46,7 @@ void symex_target_equationt::shared_read(
   SSA_step.access_condition = access_condition;
   SSA_step.plain_access = plain_access;
   SSA_step.access_index = access_index;
-  SSA_step.plain_lvalue = plain_lvalue;
+  SSA_step.atomic_access = atomic_access;
 
   merge_ireps(SSA_step);
 }
@@ -59,7 +59,7 @@ void symex_target_equationt::shared_write(
   const exprt &access_condition,
   bool plain_access,
   const exprt &access_index,
-  bool plain_lvalue)
+  bool atomic_access)
 {
   SSA_steps.emplace_back(source, goto_trace_stept::typet::SHARED_WRITE);
   SSA_stept &SSA_step=SSA_steps.back();
@@ -70,7 +70,7 @@ void symex_target_equationt::shared_write(
   SSA_step.access_condition = access_condition;
   SSA_step.plain_access = plain_access;
   SSA_step.access_index = access_index;
-  SSA_step.plain_lvalue = plain_lvalue;
+  SSA_step.atomic_access = atomic_access;
 
   merge_ireps(SSA_step);
 }

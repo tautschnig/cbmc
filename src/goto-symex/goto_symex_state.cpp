@@ -633,8 +633,8 @@ bool goto_symex_statet::l2_thread_read_encoding(
     note_atomic_index(read_index_in_atomic_section, ssa_l1);
     if(plain_access)
       plain_in_atomic_section.insert(ssa_l1);
-    if(race_plain_lvalue(ssa_l1, false, ns))
-      plain_lvalue_read_in_atomic_section.insert(ssa_l1);
+    if(!race_atomic_access(ssa_l1, false, ns))
+      nonatomic_read_in_atomic_section.insert(ssa_l1);
 
     guardt write_guard{false_exprt{}, guard_manager};
 
@@ -751,32 +751,35 @@ bool goto_symex_statet::l2_thread_read_encoding(
     access_condition(),
     plain_access,
     access_index(obj_identifier),
-    race_plain_lvalue(expr, false, ns));
+    race_atomic_access(expr, false, ns));
 
   return true;
 }
 
-bool goto_symex_statet::race_plain_lvalue(
+bool goto_symex_statet::race_atomic_access(
   const ssa_exprt &l1,
   bool write,
   const namespacet &ns) const
 {
-  if(race_views.empty())
+  if(!race_atomics)
     return false;
   const auto object = race_object(l1, ns);
   if(!object.has_value())
     return false;
+  // (an access of the instruction that is not atomic makes all plain)
+  std::optional<bool> viewed;
   for(const race_viewt &view : race_views)
   {
     if(
-      !view.atomic && (write ? view.write : view.read) &&
-      view.object == object->object &&
+      (write ? view.write : view.read) && view.object == object->object &&
       race_paths_overlap(view.path, object->path))
     {
-      return true;
+      viewed = viewed.value_or(true) && view.atomic;
     }
   }
-  return false;
+  if(viewed.has_value())
+    return *viewed;
+  return object->atomic || is_all_atomic(object->type, ns);
 }
 
 goto_symex_statet::write_is_shared_resultt goto_symex_statet::write_is_shared(
@@ -822,8 +825,8 @@ bool goto_symex_statet::l2_thread_write_encoding(
     note_atomic_index(write_index_in_atomic_section, remove_level_2(expr));
     if(plain_access)
       plain_in_atomic_section.insert(remove_level_2(expr));
-    if(race_plain_lvalue(expr, true, ns))
-      plain_lvalue_write_in_atomic_section.insert(remove_level_2(expr));
+    if(!race_atomic_access(expr, true, ns))
+      nonatomic_write_in_atomic_section.insert(remove_level_2(expr));
     return false;
   }
   case write_is_shared_resultt::SHARED:
@@ -839,7 +842,7 @@ bool goto_symex_statet::l2_thread_write_encoding(
     access_condition(),
     plain_access,
     access_index(expr.get_object_name()),
-    race_plain_lvalue(expr, true, ns));
+    race_atomic_access(expr, true, ns));
 
   // do we have threads?
   return threads.size() > 1;

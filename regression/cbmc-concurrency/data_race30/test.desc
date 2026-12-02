@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks --max-field-sensitivity-array-size 0
+^\[reader\.data-race\.\d+\] line 15 data race on table with the write in writer line 2[45]: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Without field sensitivity, the array of structs is one object. The view of
+the atomic member's read (atomic, as the array's other members are not) must
+not make the plain read of the other member in the same instruction atomic,
+which would hide its race with the write in the atomic section: the plain
+accesses of the elements of an array with atomic parts are noted too.

@@ -145,31 +145,6 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
     exprt clock;
   };
 
-  // whether the object (or an enclosing one) is of an atomic type
-  const auto is_atomic_object = [this](event_it e)
-  {
-    // Comments such as the qualifier may differ between equal types in the
-    // equation (which shares them): the symbol's own type has it.
-    const symbolt *symbol;
-    if(
-      !ns.lookup(to_ssa_expr(e->ssa_lhs).get_object_name(), symbol) &&
-      symbol->type.get_bool(ID_C_atomic))
-    {
-      return true;
-    }
-    for(const exprt *object = &to_ssa_expr(e->ssa_lhs).get_original_expr();;
-        object = &object->operands().front())
-    {
-      const typet &type = object->type().id() == ID_struct_tag
-                            ? static_cast<const typet &>(ns.follow_tag(
-                                to_struct_tag_type(object->type())))
-                            : object->type();
-      if(type.get_bool(ID_C_atomic) || object->type().get_bool(ID_C_atomic))
-        return true;
-      if(object->id() != ID_member && object->id() != ID_index)
-        return false;
-    }
-  };
   // whether the event is part of an atomic section of the program (not
   // one internal to symex)
   const auto in_section = [&equation](event_it e)
@@ -180,14 +155,13 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
   // When the event synchronises: always (true), never (false: a plain
   // access), or unless its atomic section only observes (see
   // __CPROVER_atomic_observe).
-  const auto sync_condition =
-    [&equation, &is_atomic_object, &in_section](event_it e)
+  const auto sync_condition = [&equation, &in_section](event_it e)
   {
     if(e->is_spawn())
       return exprt{true_exprt{}};
     if(e->plain_access)
       return exprt{false_exprt{}};
-    if(!in_section(e) && (e->plain_lvalue || !is_atomic_object(e)))
+    if(!in_section(e) && !e->atomic_access)
       return exprt{false_exprt{}};
     const auto observes =
       equation.observing_atomic_sections.find(e->atomic_section_id);
@@ -249,12 +223,12 @@ void memory_model_baset::data_races(symex_target_equationt &equation)
     {
       sync[e] = sync_condition(e);
       // a plain access (not one in an atomic section, also not one that
-      // only observes); an access through an lvalue that is not atomic is
-      // plain even if the object is atomic (C11 5.1.2.4 decides per access)
+      // only observes): one that is not atomic as the program writes its
+      // lvalue (symex decides, see SSA_stept::atomic_access; C11 5.1.2.4
+      // decides per access)
       if(
         !e->is_spawn() &&
-        (e->plain_access ||
-         (!in_section(e) && (e->plain_lvalue || !is_atomic_object(e)))))
+        (e->plain_access || (!in_section(e) && !e->atomic_access)))
       {
         plain.insert(e);
       }

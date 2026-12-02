@@ -1,0 +1,16 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[reader\.data-race\.\d+\] line 10 data race on x with the write in writer line 16: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The plain read of x races with the write. Symex notes per instruction how
+the program accesses each object (goto_symex_statet::race_views): a view
+that made x atomic for the read through the atomic lvalue also made the
+plain read in the same instruction atomic, which hid the race. Accesses
+through an atomic lvalue of an object that is not declared atomic stay
+plain (see norace_atomic_cast1).

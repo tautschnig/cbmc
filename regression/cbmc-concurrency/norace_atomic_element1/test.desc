@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The threads update the atomic member of an element of an array that field
+sensitivity does not divide (more than 64 elements), whose accesses are
+events of the whole array: they are atomic as the program writes them (the
+array's other members are not, so the array's type alone does not tell).

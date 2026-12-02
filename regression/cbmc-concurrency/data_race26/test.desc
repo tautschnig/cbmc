@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^\[plain_writer\.data-race\.\d+\] line 19 data race on u(\.\.[ab])? with the write in atomic_writer line 12: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[atomic_writer\.data-race\.\d+\] line 12 data race on u(\.\.[ab])? with the write in atomic_writer line 12: FAILURE$
+--
+A write of the plain member b of a union is a plain access of the memory of
+its atomic member a, and races with the writes of a; these are atomic
+accesses of the whole union (the members of a union share their memory),
+which do not race with each other.

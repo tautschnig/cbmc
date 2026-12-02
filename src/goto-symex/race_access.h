@@ -44,8 +44,9 @@ struct race_objectt
   irep_idt object;
   /// The part.
   race_patht path;
-  /// The declared type of the part.
+  /// The declared type of the part, and of the object.
   typet type;
+  typet object_type;
   /// Whether the part, or a part (or object) that contains it, is of an
   /// atomic type (C11's `_Atomic`, ID_C_atomic).
   bool atomic = false;
@@ -73,6 +74,11 @@ bool race_step(
 /// Whether a part of an object of type \p type (not the object itself) is of
 /// an atomic type.
 bool has_atomic_part(const typet &type, const namespacet &ns);
+
+/// Whether \p type is atomic, or all the parts of an object of the type
+/// are of atomic types (a struct of atomic members, an array of atomic
+/// elements).
+bool is_all_atomic(const typet &type, const namespacet &ns);
 
 /// Whether any type that \p symbol_table declares has the atomic qualifier.
 bool has_atomic_types(const symbol_table_baset &symbol_table);

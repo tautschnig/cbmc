@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+As norace_atomic_field1, for an object that the threads reach through a
+pointer.

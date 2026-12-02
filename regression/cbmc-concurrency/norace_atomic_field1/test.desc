@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+The accesses of the atomic member are atomic and do not race. The check
+read the qualifier from the types in the equation, which shares equal types
+(the qualifier is a comment, which equality ignores), so that the type of
+stats.hits became that of before: "data race on stats..hits".

@@ -29,8 +29,8 @@ void goto_symext::symex_atomic_begin(statet &state)
   state.read_access_in_atomic_section.clear();
   state.write_access_in_atomic_section.clear();
   state.plain_in_atomic_section.clear();
-  state.plain_lvalue_read_in_atomic_section.clear();
-  state.plain_lvalue_write_in_atomic_section.clear();
+  state.nonatomic_read_in_atomic_section.clear();
+  state.nonatomic_write_in_atomic_section.clear();
   state.read_index_in_atomic_section.clear();
   state.write_index_in_atomic_section.clear();
 
@@ -82,7 +82,7 @@ void goto_symext::symex_atomic_end(statet &state)
       state.plain_in_atomic_section.count(pair.first) != 0,
       index == state.read_index_in_atomic_section.end() ? exprt{nil_exprt{}}
                                                         : index->second,
-      state.plain_lvalue_read_in_atomic_section.count(pair.first) != 0);
+      state.nonatomic_read_in_atomic_section.count(pair.first) == 0);
   }
 
   for(const auto &pair : state.written_in_atomic_section)
@@ -113,7 +113,7 @@ void goto_symext::symex_atomic_end(statet &state)
       state.plain_in_atomic_section.count(pair.first) != 0,
       index == state.write_index_in_atomic_section.end() ? exprt{nil_exprt{}}
                                                          : index->second,
-      state.plain_lvalue_write_in_atomic_section.count(pair.first) != 0);
+      state.nonatomic_write_in_atomic_section.count(pair.first) == 0);
   }
 
   target.atomic_end(

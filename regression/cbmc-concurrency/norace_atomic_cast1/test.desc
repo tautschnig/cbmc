@@ -1,0 +1,19 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^\[.*\] .* data race .*: FAILURE$
+^warning: ignoring
+--
+Whether an access is atomic is a property of the access (C11 5.1.2.4): of
+the type of its lvalue as the program writes it (as --thread-modular decides
+it, see thread-modular-race-atomic-alias1). Here an atomic lvalue accesses
+an object that is not declared atomic (_Atomic int is a qualified version of
+int, C11 6.5p7), so the writes do not race. The memory model's check takes
+such accesses for plain ones (a false race): symex notes per instruction how
+the program accesses each object (goto_symex_statet::race_views), and a view
+that made x atomic would also make a plain access of x in the same
+instruction atomic, whose race it would hide (data_race29).

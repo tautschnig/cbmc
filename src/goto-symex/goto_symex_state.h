@@ -318,20 +318,23 @@ public:
   /// (it has the check, and declares atomic types).
   bool race_atomics = false;
   /// The accesses of the current instruction (see
-  /// goto_symext::note_race_accesses) whose lvalue as the program writes it
-  /// is not atomic, but that the types of their objects would take for
-  /// atomic ones: `*(int *)&flag` of `_Atomic int flag`, a struct with an
-  /// atomic member as a whole. C11 (5.1.2.4) decides per access.
+  /// goto_symext::note_race_accesses) that are atomic, or not, other than
+  /// the declared types of their objects say: `*(int *)&flag` of
+  /// `_Atomic int flag`, a struct with an atomic member as a whole, a
+  /// member of a union. C11 (5.1.2.4) decides per access.
   std::vector<race_viewt> race_views;
   /// Whether the read (\p write: write) of \p l1 in the current instruction
-  /// is through an lvalue that is not atomic (see race_views), although
-  /// the object may be atomic.
-  bool race_plain_lvalue(const ssa_exprt &l1, bool write, const namespacet &ns)
+  /// is atomic, as the program writes its lvalue: as race_views say, else as
+  /// the symbol table declares the part of the object (or one that contains
+  /// it, see race_object; an object that field sensitivity does not divide,
+  /// such as a large array, if all its parts are atomic). Not without
+  /// race_atomics.
+  bool race_atomic_access(const ssa_exprt &l1, bool write, const namespacet &ns)
     const;
-  /// The objects that the atomic section reads (writes) through such an
-  /// lvalue (see race_plain_lvalue).
-  std::unordered_set<ssa_exprt, irep_hash> plain_lvalue_read_in_atomic_section;
-  std::unordered_set<ssa_exprt, irep_hash> plain_lvalue_write_in_atomic_section;
+  /// The objects that the atomic section reads (writes) through an lvalue
+  /// that is not atomic (see race_atomic_access).
+  std::unordered_set<ssa_exprt, irep_hash> nonatomic_read_in_atomic_section;
+  std::unordered_set<ssa_exprt, irep_hash> nonatomic_write_in_atomic_section;
 
   /// The conjunction of access_context.
   exprt access_condition() const
