@@ -1,0 +1,13 @@
+CORE
+main.c
+--no-standard-checks --variable-sensitivity --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 19 f == 1: UNKNOWN$
+^\[main\.assertion\.2\] line 28 c == 2: UNKNOWN$
+--
+^Invariant check failed
+--
+Reading a member of a union created a top object of the union's type, so
+assigning it to a variable of the member's type failed "Assignment types must
+match" (abstract_environment.cpp).
