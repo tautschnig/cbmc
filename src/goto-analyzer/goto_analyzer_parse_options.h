@@ -149,7 +149,8 @@ class optionst;
   "(show-local-bitvector)" \
   "(perf-findings)(perf-no-bmc)(perf-show-dropped)(sarif):" \
   "(perf-no-gating)(perf-show-small)(perf-bound-time-budget):" \
-  "(perf-no-visibility)(perf-recall)" \
+  "(perf-no-visibility)(perf-recall)(perf-no-rust)" \
+  "(perf-show-rust-lowering)" \
   "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
   "(perf-address-space)(perf-address-space-only)" \
   "(perf-threaded-clients):" \

@@ -158,6 +158,9 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
     options.set_option(
       "perf-no-visibility", cmdline.isset("perf-no-visibility"));
     options.set_option("perf-recall", cmdline.isset("perf-recall"));
+    options.set_option("perf-no-rust", cmdline.isset("perf-no-rust"));
+    options.set_option(
+      "perf-show-rust-lowering", cmdline.isset("perf-show-rust-lowering"));
     options.set_option(
       "perf-input-files",
       optionst::value_listt{cmdline.args.begin(), cmdline.args.end()});
@@ -960,6 +963,11 @@ void goto_analyzer_parse_optionst::help()
     " collections rooted at a global that grow only under a condition,"
     " sizes that grow by a variable amount, and collections that grow only"
     " for a new key when the key is the same in every iteration\n"
+    " {y--perf-no-rust} \t do not rewrite the Rust std operations of a model"
+    " compiled by Kani (length accessors, searches of views) and do not"
+    " summarise them from the table of std collection operations\n"
+    " {y--perf-show-rust-lowering} \t print the rewritten functions of the"
+    " crate (those with relative source paths) and stop\n"
     " {y--perf-bound-time-budget} {un} \t skip the optional parts of the loop"
     " bound analysis of the size gating of a function after {un} seconds\n"
     " {y--perf-no-bmc} \t do not use bounded model checking for side"

@@ -410,6 +410,14 @@ public:
   std::size_t bytes = 0;
   double seconds = 0;
 
+  /// Add \p summary as the summary of \p name, as if read from a summary
+  /// file (the summaries of the Rust std table, perf_rust.h).
+  void add(const irep_idt &name, function_summaryt summary)
+  {
+    summary.from_file = true;
+    summaries.emplace(name, std::move(summary));
+  }
+
 private:
   std::multimap<irep_idt, function_summaryt> summaries;
 };

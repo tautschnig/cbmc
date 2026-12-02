@@ -210,12 +210,14 @@ struct perf_findingt
 /// in the format selected by \p options: `json` (with `outfile`), `sarif`
 /// (file name in `sarif`), or text on standard output.
 /// \param goto_model: the goto model, as read (before the CPROVER library is
-///   linked and before return values are removed)
+///   linked and before return values are removed); a model compiled from
+///   Rust by Kani is rewritten by perf_rust_lower (perf_rust.h) unless
+///   `perf-no-rust` is set
 /// \param options: the command-line options
 /// \param message_handler: for status and error messages
 /// \return a CPROVER exit code
 int perf_findings(
-  const goto_modelt &goto_model,
+  goto_modelt &goto_model,
   const optionst &options,
   message_handlert &message_handler);
 

@@ -20,6 +20,7 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_detect_f6.cpp \
       perf-findings/perf_detect_f7.cpp \
       perf-findings/perf_detect_f8.cpp \
+      perf-findings/perf_detect_f9.cpp \
       perf-findings/perf_detector.cpp \
       perf-findings/perf_findings.cpp \
       perf-findings/perf_function_context.cpp \
@@ -29,6 +30,7 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_library.cpp \
       perf-findings/perf_output.cpp \
       perf-findings/perf_path.cpp \
+      perf-findings/perf_rust.cpp \
       perf-findings/perf_summary.cpp \
       perf-findings/perf_summary_io.cpp \
       perf-findings/perf_util.cpp \

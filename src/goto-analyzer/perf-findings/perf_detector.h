@@ -347,6 +347,9 @@ protected:
   /// cached_appends) of another function, so that the next append copies
   /// the whole text.
   void detect_f8();
+  /// F9: a call in \p loop removes or inserts at the front of an
+  /// array-backed collection (perf_detect_f9.cpp).
+  void detect_f9(const loop_contextt &loop);
   /// F8: \p assignment sets a cache member to the value for which an append
   /// copies.
   void detect_f8_invalidation(goto_programt::const_targett assignment);
@@ -599,6 +602,15 @@ protected:
   /// F7, within one function: an inner loop of \p loop runs a number of
   ///   times that \p loop increases.
   void detect_f7_nested(const loop_contextt &loop);
+  /// F7, nested loops: the inner loop \p inner (with header
+  /// \p inner_header) of \p loop is a counted loop with bound \p bound, a
+  /// size in memory that a call of \p loop grows by a constant.
+  /// \return true if a finding was reported
+  bool detect_f7_nested_size(
+    const loop_contextt &loop,
+    goto_programt::const_targett inner_header,
+    const natural_loopst::loopt &inner,
+    const exprt &bound);
   /// The inner loops that detect_f7_nested reported, by the location
   /// numbers of the outer and inner loop headers.
   std::set<std::pair<unsigned, unsigned>> f7_nested;

@@ -52,6 +52,7 @@ Author: Michael Tautschnig
 #include "perf_gating.h"
 #include "perf_library.h"
 #include "perf_output.h"
+#include "perf_rust.h"
 #include "perf_summary.h"
 #include "perf_util.h"
 #include "perf_visibility.h"
@@ -363,7 +364,7 @@ static std::map<irep_idt, irep_idt> external_summaries(
 }
 
 int perf_findings(
-  const goto_modelt &goto_model,
+  goto_modelt &goto_model,
   const optionst &options,
   message_handlert &message_handler)
 {
@@ -409,6 +410,34 @@ int perf_findings(
   statistics.summaries_loaded = database.size();
   statistics.load_seconds = database.seconds;
   statistics.peak_rss_kb_loaded = peak_rss_kb();
+  if(!options.get_bool_option("perf-no-rust") && perf_is_rust_model(goto_model))
+  {
+    const auto rust = perf_rust_lower(goto_model, database);
+    log.status() << "perf-findings: Rust model: " << rust.accessors
+                 << " accessor calls and " << rust.searches
+                 << " searches of views rewritten (" << rust.views
+                 << " views), " << rust.table_functions
+                 << " std functions summarised from the table" << messaget::eom;
+    if(options.get_bool_option("perf-show-rust-lowering"))
+    {
+      // The rewritten functions of the crate (not those of std).
+      const namespacet lowered_ns{goto_model.symbol_table};
+      for(const auto &entry : goto_model.goto_functions.function_map)
+      {
+        const symbolt *symbol = goto_model.symbol_table.lookup(entry.first);
+        if(!entry.second.body_available() || symbol == nullptr)
+          continue;
+        const std::string &file = id2string(
+          entry.second.body.instructions.front().source_location().get_file());
+        if(file.empty() || file.front() == '/')
+          continue;
+        log.status() << symbol->pretty_name << ":\n";
+        entry.second.body.output(log.status());
+        log.status() << messaget::eom;
+      }
+      return CPROVER_EXIT_SUCCESS;
+    }
+  }
   perf_type_factst type_facts = database.type_facts;
   collect_type_facts(goto_model, type_facts);
 

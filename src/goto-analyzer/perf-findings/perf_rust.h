@@ -1,0 +1,130 @@
+/*******************************************************************\
+
+Module: Performance findings: Rust standard collections
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: Rust standard collections.
+///
+/// Kani compiles Rust to goto programs with the bodies of std, monomorphised.
+/// The detectors cannot see the collections in that code: a Vec's length is
+/// read through accessor calls (`Vec::len`), slices and strings are fat
+/// pointers `{data, len}` passed by value, searches walk pointer pairs inside
+/// std (`slice::contains` through `chunks_exact` and `Iterator::fold`), and
+/// the length is set by `set_len(self, n)` from a value the caller computed.
+///
+/// This module describes the std operations by a table keyed on their
+/// demangled paths (the symbols' pretty names without generic arguments):
+/// what each costs in terms of the collection's length, and whether it grows
+/// or shrinks it. It then
+/// - rewrites calls of length accessors into reads of the length member
+///   (`n = Vec::len(&v)` becomes `n = v.len`), so that index loops are
+///   counted loops;
+/// - follows views (`Deref::deref`, `as_slice`, `iter`, `chars`, ...) back
+///   to the collection they view, and redirects searches of a view
+///   (`v.contains(&x)`, `v.iter().position(..)`, `s.find(..)`) to a function
+///   without a body whose summary walks the collection's length;
+/// - gives the std functions in the table summaries from the table instead
+///   of their bodies (`Vec::insert` walks and grows the length by 1,
+///   `Vec::push` grows it by 1 at amortised constant cost, `Vec::remove`
+///   walks and shrinks it, `HashMap::insert` costs a constant).
+/// The rewritten model is only used by the detectors; it is not a faithful
+/// program (searches return unconstrained values).
+
+#ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_RUST_H
+#define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_RUST_H
+
+#include <util/irep.h>
+
+#include <cstddef>
+#include <optional>
+#include <string>
+
+class goto_modelt;
+class message_handlert;
+class namespacet;
+class perf_summary_databaset;
+
+/// What a std operation does to the collection its receiver points to.
+enum class perf_rust_opt
+{
+  /// Returns the length (`Vec::len`, `str::len`).
+  LEN,
+  /// Returns whether the length is 0.
+  IS_EMPTY,
+  /// Returns a view or an iterator of the collection (`Deref::deref`,
+  /// `as_slice`, `iter`, `chars`): what is searched through the result is
+  /// the collection.
+  VIEW,
+  /// Walks the collection, in time linear in its length, without changing
+  /// it (`contains`, `Iterator::position`, `str::find`, `to_vec`).
+  WALK,
+  /// Grows the length by one item at amortised constant cost (`push`).
+  PUSH,
+  /// Grows the length by a variable amount at a cost linear in what is
+  /// added (`push_str`, `extend_from_slice`).
+  APPEND,
+  /// Walks (shifts) and grows by one (`Vec::insert`, `String::insert`).
+  INSERT,
+  /// Walks (shifts) and shrinks (`Vec::remove`, `drain`, `retain`).
+  REMOVE,
+  /// Shrinks at constant cost (`pop`, `swap_remove`, `VecDeque::pop_front`).
+  POP,
+  /// Sets the length to 0 or a smaller value (`clear`, `truncate`).
+  CLEAR,
+  /// Constant (expected) cost, may modify the receiver: hash map and set
+  /// operations, `VecDeque::push_front`.
+  CONSTANT
+};
+
+/// A row of the table.
+struct perf_rust_operationt
+{
+  perf_rust_opt kind;
+  /// For INSERT and REMOVE: the index of the argument that is the position
+  /// (0 for `remove(0)`, a range for `drain`), if any.
+  std::optional<std::size_t> position;
+  /// True for collections where an operation at the front costs a constant
+  /// (VecDeque): front operations are not shifts.
+  bool deque = false;
+};
+
+/// \param pretty_name: the pretty name of a function symbol of a Kani
+///   model, e.g. `std::vec::Vec::<u32>::insert` or
+///   `<std::vec::Vec<u32> as std::ops::Deref>::deref`
+/// \return the name without generic arguments and without the std, core
+///   or alloc crate prefix, e.g. `vec::Vec::insert` or
+///   `<vec::Vec as ops::Deref>::deref`
+std::string perf_rust_std_name(const std::string &pretty_name);
+
+/// \param function: a function of the model
+/// \param ns: the namespace
+/// \return the table row for \p function, if it is a std operation that the
+///   table describes
+std::optional<perf_rust_operationt>
+perf_rust_operation(const irep_idt &function, const namespacet &ns);
+
+/// \return true if the model was compiled from Rust by Kani (it has
+///   v0-mangled functions with std pretty names)
+bool perf_is_rust_model(const goto_modelt &goto_model);
+
+/// Statistics of perf_rust_lower.
+struct perf_rust_statisticst
+{
+  std::size_t accessors = 0;
+  std::size_t views = 0;
+  std::size_t searches = 0;
+  std::size_t table_functions = 0;
+};
+
+/// Rewrite the calls of std accessors and searches of views (see the file
+/// comment) and add the summaries of the std functions in the table, and of
+/// the functions without a body that the searches are redirected to, to
+/// \p database.
+perf_rust_statisticst
+perf_rust_lower(goto_modelt &goto_model, perf_summary_databaset &database);
+
+#endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_RUST_H

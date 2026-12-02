@@ -1245,6 +1245,8 @@ void perf_detectort::detect_f7_nested(const loop_contextt &loop)
     if(!bound.has_value() || bound->bounds.size() != 1)
       continue;
     const exprt &b = skip_typecast(bound->bounds.front());
+    if(detect_f7_nested_size(loop, inner.first, inner.second, b))
+      continue;
     if(b.id() != ID_symbol)
       continue;
     const irep_idt &v = to_symbol_expr(b).identifier();
@@ -1312,6 +1314,63 @@ void perf_detectort::detect_f7_nested(const loop_contextt &loop)
         f7_loop_caps(loop, *increment, context.lvalue_path(b, true), b)));
     findings.push_back(record);
   }
+}
+
+bool perf_detectort::detect_f7_nested_size(
+  const loop_contextt &loop,
+  goto_programt::const_targett inner_header,
+  const natural_loopst::loopt &inner,
+  const exprt &bound)
+{
+  // The bound is a size in memory (`j < out.len`, read through a local with
+  // a single definition, as Rust's `out.len()` after perf_rust_lower), and
+  // a call of the outer loop, outside the inner loop, grows that size by a
+  // constant: the inner loop walks the collection the outer loop grows.
+  exprt size = bound;
+  if(size.id() == ID_symbol)
+  {
+    const auto definition =
+      context.single_definition(to_symbol_expr(size).identifier());
+    if(!definition.has_value())
+      return false;
+    size = skip_typecast((*definition)->assign_rhs());
+  }
+  if(size.id() != ID_member && size.id() != ID_dereference)
+    return false;
+  const auto path = context.lvalue_path(size, true);
+  if(!path.has_value())
+    return false;
+  for(const auto &growth : f7_sites(loop, true))
+  {
+    if(inner.contains(growth.call) || !constant_increment(growth.increment))
+      continue;
+    const auto object = context.value_path(growth.base, true);
+    if(!object.has_value())
+      continue;
+    const auto grown = perf_substitute(growth.path, *object);
+    if(!grown.has_value() || !(*grown == *path))
+      continue;
+    const std::string name = context.to_string(size);
+    if(!edited.insert({loop.header->location_number, name}).second)
+      return true;
+    perf_findingt record = make_record("F7", loop, inner_header);
+    f7_nested.insert(
+      {loop.header->location_number, inner_header->location_number});
+    record.operation = "inner loop over `" + name + "` items";
+    record.notes.push_back(
+      "the inner loop" + perf_line_of(*inner_header) + " runs `" + name +
+      "` times, and `" + call_text(growth.call) + "`" +
+      perf_line_of(*growth.call) + " grows it by " + growth.increment +
+      " (from the summary of `" + id2string(growth.callee) + "`)");
+    record.size_expression = "each iteration costs O(`" + name +
+                             "`) and grows it: O(n^2) for n iterations";
+    record.fix =
+      "keep an index (e.g. a hash set) of the items collected so far instead "
+      "of searching them in every iteration";
+    findings.push_back(record);
+    return true;
+  }
+  return false;
 }
 
 /// \return true if \p target is reachable from the header of \p loop within

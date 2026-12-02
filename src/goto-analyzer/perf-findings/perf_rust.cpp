@@ -1,0 +1,1129 @@
+/*******************************************************************\
+
+Module: Performance findings: Rust standard collections
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: Rust standard collections
+
+#include "perf_rust.h"
+
+#include <util/arith_tools.h>
+#include <util/c_types.h>
+#include <util/expr_util.h>
+#include <util/find_symbols.h>
+#include <util/namespace.h>
+#include <util/pointer_expr.h>
+#include <util/replace_symbol.h>
+#include <util/std_expr.h>
+#include <util/symbol_table.h>
+
+#include <goto-programs/goto_model.h>
+
+#include "perf_summary.h"
+
+#include <cctype>
+#include <map>
+
+/// \return \p name with generic argument lists removed; the type of an
+///   inherent impl of a slice is written `[T]`
+static std::string strip_generics(const std::string &name)
+{
+  std::string result;
+  const std::size_t n = name.size();
+  for(std::size_t i = 0; i < n; ++i)
+  {
+    const char c = name[i];
+    if(c != '<')
+    {
+      result += c;
+      continue;
+    }
+    const bool after_identifier =
+      !result.empty() &&
+      (std::isalnum(static_cast<unsigned char>(result.back())) != 0 ||
+       result.back() == '_' || result.back() == '\'');
+    const bool turbofish =
+      result.size() >= 2 && result.compare(result.size() - 2, 2, "::") == 0;
+    if(!after_identifier && !turbofish)
+    {
+      // a qualified path `<T as Trait>`
+      result += c;
+      continue;
+    }
+    // find the matching '>' (not the one of `->`)
+    std::size_t depth = 0;
+    std::size_t j = i;
+    for(; j < n; ++j)
+    {
+      if(name[j] == '<')
+        ++depth;
+      else if(name[j] == '>' && !(j > 0 && name[j - 1] == '-'))
+      {
+        if(--depth == 0)
+          break;
+      }
+    }
+    const std::string inner = name.substr(i + 1, j - i - 1);
+    if(turbofish && inner.compare(0, 5, "impl ") == 0)
+    {
+      // `core::slice::<impl [u32]>::contains`: keep the impl, generalise
+      // the element type
+      std::string target = strip_generics(inner.substr(5));
+      std::string generalised;
+      std::size_t brackets = 0;
+      for(const char d : target)
+      {
+        if(d == '[')
+        {
+          if(brackets++ == 0)
+            generalised += "[T";
+        }
+        else if(d == ']')
+        {
+          if(--brackets == 0)
+            generalised += ']';
+        }
+        else if(brackets == 0)
+          generalised += d;
+      }
+      result += "<impl " + generalised + ">";
+    }
+    else if(turbofish)
+      result.resize(result.size() - 2);
+    i = j;
+  }
+  return result;
+}
+
+/// \return \p name without the `std::`, `core::` and `alloc::` prefixes of
+///   its paths
+static std::string strip_crates(const std::string &name)
+{
+  std::string result;
+  for(std::size_t i = 0; i < name.size();)
+  {
+    const bool start =
+      result.empty() ||
+      !(std::isalnum(static_cast<unsigned char>(result.back())) != 0 ||
+        result.back() == '_' || result.back() == ':');
+    bool skipped = false;
+    if(start)
+    {
+      for(const char *prefix : {"std::", "core::", "alloc::"})
+      {
+        const std::size_t length = std::char_traits<char>::length(prefix);
+        if(name.compare(i, length, prefix) == 0)
+        {
+          i += length;
+          skipped = true;
+          break;
+        }
+      }
+    }
+    if(!skipped)
+      result += name[i++];
+  }
+  return result;
+}
+
+std::string perf_rust_std_name(const std::string &pretty_name)
+{
+  return strip_crates(strip_generics(pretty_name));
+}
+
+using opt = perf_rust_opt;
+
+static const std::map<std::string, perf_rust_operationt> &table()
+{
+  // clang-format off
+  static const std::map<std::string, perf_rust_operationt> map = {
+    // Lengths.
+    {"vec::Vec::len", {opt::LEN, {}}},
+    {"string::String::len", {opt::LEN, {}}},
+    {"collections::VecDeque::len", {opt::LEN, {}}},
+    {"collections::vec_deque::VecDeque::len", {opt::LEN, {}}},
+    {"slice::<impl [T]>::len", {opt::LEN, {}}},
+    {"str::<impl str>::len", {opt::LEN, {}}},
+    {"vec::Vec::is_empty", {opt::IS_EMPTY, {}}},
+    {"string::String::is_empty", {opt::IS_EMPTY, {}}},
+    {"collections::VecDeque::is_empty", {opt::IS_EMPTY, {}}},
+    {"collections::vec_deque::VecDeque::is_empty", {opt::IS_EMPTY, {}}},
+    {"slice::<impl [T]>::is_empty", {opt::IS_EMPTY, {}}},
+    {"str::<impl str>::is_empty", {opt::IS_EMPTY, {}}},
+    // Views and iterators of a collection.
+    {"<vec::Vec as ops::Deref>::deref", {opt::VIEW, {}}},
+    {"<vec::Vec as ops::DerefMut>::deref_mut", {opt::VIEW, {}}},
+    {"<vec::Vec as convert::AsRef>::as_ref", {opt::VIEW, {}}},
+    {"<vec::Vec as borrow::Borrow>::borrow", {opt::VIEW, {}}},
+    {"vec::Vec::as_slice", {opt::VIEW, {}}},
+    {"vec::Vec::as_mut_slice", {opt::VIEW, {}}},
+    {"<string::String as ops::Deref>::deref", {opt::VIEW, {}}},
+    {"<string::String as ops::DerefMut>::deref_mut", {opt::VIEW, {}}},
+    {"string::String::as_str", {opt::VIEW, {}}},
+    {"string::String::as_bytes", {opt::VIEW, {}}},
+    {"str::<impl str>::as_bytes", {opt::VIEW, {}}},
+    {"str::<impl str>::chars", {opt::VIEW, {}}},
+    {"str::<impl str>::bytes", {opt::VIEW, {}}},
+    {"str::<impl str>::char_indices", {opt::VIEW, {}}},
+    {"slice::<impl [T]>::iter", {opt::VIEW, {}}},
+    {"slice::<impl [T]>::iter_mut", {opt::VIEW, {}}},
+    {"<&vec::Vec as iter::IntoIterator>::into_iter", {opt::VIEW, {}}},
+    {"<&mut vec::Vec as iter::IntoIterator>::into_iter", {opt::VIEW, {}}},
+    {"slice::iter::<impl iter::IntoIterator for &[T]>::into_iter", {opt::VIEW, {}}},
+    {"collections::VecDeque::iter", {opt::VIEW, {}}},
+    {"collections::vec_deque::VecDeque::iter", {opt::VIEW, {}}},
+    // Walks of a view or of the collection.
+    {"slice::<impl [T]>::contains", {opt::WALK, {}}},
+    {"slice::<impl [T]>::to_vec", {opt::WALK, {}}},
+    {"slice::<impl [T]>::concat", {opt::WALK, {}}},
+    {"slice::<impl [T]>::join", {opt::WALK, {}}},
+    {"<[T] as borrow::ToOwned>::to_owned", {opt::WALK, {}}},
+    {"str::<impl str>::contains", {opt::WALK, {}}},
+    {"str::<impl str>::find", {opt::WALK, {}}},
+    {"str::<impl str>::rfind", {opt::WALK, {}}},
+    {"str::<impl str>::replace", {opt::WALK, {}}},
+    {"str::<impl str>::to_lowercase", {opt::WALK, {}}},
+    {"str::<impl str>::to_uppercase", {opt::WALK, {}}},
+    {"str::<impl str>::repeat", {opt::WALK, {}}},
+    {"<str as string::ToString>::to_string", {opt::WALK, {}}},
+    {"<str as borrow::ToOwned>::to_owned", {opt::WALK, {}}},
+    {"<vec::Vec as clone::Clone>::clone", {opt::WALK, {}}},
+    {"<string::String as clone::Clone>::clone", {opt::WALK, {}}},
+    {"<collections::VecDeque as clone::Clone>::clone", {opt::WALK, {}}},
+    {"collections::VecDeque::contains", {opt::WALK, {}}},
+    {"collections::vec_deque::VecDeque::contains", {opt::WALK, {}}},
+    // Growth.
+    {"vec::Vec::push", {opt::PUSH, {}}},
+    {"vec::Vec::push_mut", {opt::PUSH, {}}},
+    {"string::String::push", {opt::PUSH, {}}},
+    {"collections::VecDeque::push_back", {opt::PUSH, {}, true}},
+    {"collections::VecDeque::push_front", {opt::PUSH, {}, true}},
+    {"collections::vec_deque::VecDeque::push_back", {opt::PUSH, {}, true}},
+    {"collections::vec_deque::VecDeque::push_front", {opt::PUSH, {}, true}},
+    {"string::String::push_str", {opt::APPEND, {}}},
+    {"vec::Vec::extend_from_slice", {opt::APPEND, {}}},
+    {"vec::Vec::append", {opt::APPEND, {}}},
+    {"<vec::Vec as iter::Extend>::extend", {opt::APPEND, {}}},
+    {"<string::String as iter::Extend>::extend", {opt::APPEND, {}}},
+    {"<string::String as ops::AddAssign>::add_assign", {opt::APPEND, {}}},
+    {"<string::String as ops::Add>::add", {opt::APPEND, {}}},
+    {"vec::Vec::insert", {opt::INSERT, 1}},
+    {"vec::Vec::insert_mut", {opt::INSERT, 1}},
+    {"string::String::insert", {opt::INSERT, 1}},
+    {"string::String::insert_str", {opt::INSERT, 1}},
+    {"collections::VecDeque::insert", {opt::INSERT, 1, true}},
+    {"collections::vec_deque::VecDeque::insert", {opt::INSERT, 1, true}},
+    // Shrinking.
+    {"vec::Vec::remove", {opt::REMOVE, 1}},
+    {"vec::Vec::drain", {opt::REMOVE, 1}},
+    {"vec::Vec::split_off", {opt::REMOVE, 1}},
+    {"string::String::remove", {opt::REMOVE, 1}},
+    {"string::String::drain", {opt::REMOVE, 1}},
+    {"string::String::replace_range", {opt::REMOVE, 1}},
+    {"vec::Vec::retain", {opt::REMOVE, {}}},
+    {"vec::Vec::retain_mut", {opt::REMOVE, {}}},
+    {"vec::Vec::dedup", {opt::REMOVE, {}}},
+    {"vec::Vec::dedup_by", {opt::REMOVE, {}}},
+    {"vec::Vec::dedup_by_key", {opt::REMOVE, {}}},
+    {"string::String::retain", {opt::REMOVE, {}}},
+    {"collections::VecDeque::remove", {opt::REMOVE, 1, true}},
+    {"collections::VecDeque::drain", {opt::REMOVE, 1, true}},
+    {"collections::VecDeque::retain", {opt::REMOVE, {}, true}},
+    {"collections::vec_deque::VecDeque::remove", {opt::REMOVE, 1, true}},
+    {"collections::vec_deque::VecDeque::drain", {opt::REMOVE, 1, true}},
+    {"vec::Vec::pop", {opt::POP, {}}},
+    {"vec::Vec::swap_remove", {opt::POP, {}}},
+    {"string::String::pop", {opt::POP, {}}},
+    {"collections::VecDeque::pop_front", {opt::POP, {}, true}},
+    {"collections::VecDeque::pop_back", {opt::POP, {}, true}},
+    {"collections::vec_deque::VecDeque::pop_front", {opt::POP, {}, true}},
+    {"collections::vec_deque::VecDeque::pop_back", {opt::POP, {}, true}},
+    {"vec::Vec::clear", {opt::CLEAR, {}}},
+    {"vec::Vec::truncate", {opt::CLEAR, {}}},
+    {"string::String::clear", {opt::CLEAR, {}}},
+    {"string::String::truncate", {opt::CLEAR, {}}},
+    {"collections::VecDeque::clear", {opt::CLEAR, {}, true}},
+    {"collections::vec_deque::VecDeque::clear", {opt::CLEAR, {}, true}},
+  };
+  // clang-format on
+  return map;
+}
+
+/// Hash maps, hash sets and B-trees: constant (expected) or logarithmic
+/// cost, whatever their bodies' loops (probing, SipHash) look like.
+static bool constant_map_operation(const std::string &name)
+{
+  for(const char *type :
+      {"collections::HashMap::",
+       "collections::HashSet::",
+       "collections::BTreeMap::",
+       "collections::BTreeSet::",
+       "collections::hash_map::Entry::",
+       "collections::hash_map::VacantEntry::",
+       "collections::hash_map::OccupiedEntry::",
+       "collections::btree_map::Entry::",
+       "collections::btree_map::VacantEntry::",
+       "collections::btree_map::OccupiedEntry::",
+       "collections::hash::map::HashMap::",
+       "collections::hash::set::HashSet::"})
+  {
+    const std::size_t length = std::char_traits<char>::length(type);
+    if(name.compare(0, length, type) == 0)
+    {
+      const std::string method = name.substr(length);
+      for(const char *m :
+          {"get",
+           "get_mut",
+           "contains",
+           "contains_key",
+           "insert",
+           "remove",
+           "entry",
+           "or_insert",
+           "or_insert_with",
+           "or_default",
+           "into_mut",
+           "get_key_value",
+           "replace",
+           "take"})
+      {
+        if(method == m)
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// \return the name of the method of a call through the Iterator trait
+///   (`<slice::Iter as iter::Iterator>::position` gives `position`)
+static std::optional<std::string> iterator_method(const std::string &name)
+{
+  for(const char *trait :
+      {" as iter::Iterator>::",
+       " as iter::traits::iterator::Iterator>::",
+       " as iter::DoubleEndedIterator>::"})
+  {
+    const std::size_t at = name.rfind(trait);
+    if(at != std::string::npos && name.front() == '<')
+    {
+      const std::string method =
+        name.substr(at + std::char_traits<char>::length(trait));
+      if(method.find(':') == std::string::npos)
+        return method;
+    }
+  }
+  return {};
+}
+
+/// Iterator methods that return an iterator over the same items.
+static bool iterator_adapter(const std::string &method)
+{
+  for(const char *m :
+      {"enumerate",
+       "rev",
+       "copied",
+       "cloned",
+       "map",
+       "filter",
+       "filter_map",
+       "skip",
+       "skip_while",
+       "peekable",
+       "by_ref",
+       "inspect",
+       "into_iter"})
+  {
+    if(method == m)
+      return true;
+  }
+  return false;
+}
+
+/// Iterator methods that may consume all items.
+static bool iterator_walk(const std::string &method)
+{
+  for(const char *m :
+      {"position", "rposition",  "any",        "all", "find",    "find_map",
+       "rfind",    "count",      "last",       "max", "min",     "max_by",
+       "min_by",   "max_by_key", "min_by_key", "sum", "product", "fold",
+       "nth",      "collect",    "for_each"})
+  {
+    if(method == m)
+      return true;
+  }
+  return false;
+}
+
+static std::optional<perf_rust_operationt>
+operation_of_name(const std::string &name)
+{
+  const auto &map = table();
+  const auto entry = map.find(name);
+  if(entry != map.end())
+    return entry->second;
+  if(constant_map_operation(name))
+    return perf_rust_operationt{opt::CONSTANT, {}};
+  if(const auto method = iterator_method(name))
+  {
+    if(iterator_adapter(*method))
+      return perf_rust_operationt{opt::VIEW, {}};
+    if(iterator_walk(*method))
+      return perf_rust_operationt{opt::WALK, {}};
+  }
+  return {};
+}
+
+std::optional<perf_rust_operationt>
+perf_rust_operation(const irep_idt &function, const namespacet &ns)
+{
+  const symbolt *symbol = nullptr;
+  if(ns.lookup(function, symbol) || symbol->pretty_name.empty())
+    return {};
+  return operation_of_name(perf_rust_std_name(id2string(symbol->pretty_name)));
+}
+
+bool perf_is_rust_model(const goto_modelt &goto_model)
+{
+  for(const auto &entry : goto_model.goto_functions.function_map)
+  {
+    const std::string &name = id2string(entry.first);
+    if(name.compare(0, 2, "_R") != 0)
+      continue;
+    const symbolt *symbol = nullptr;
+    if(goto_model.symbol_table.lookup(entry.first) == nullptr)
+      continue;
+    symbol = goto_model.symbol_table.lookup(entry.first);
+    const std::string &pretty = id2string(symbol->pretty_name);
+    if(
+      pretty.compare(0, 5, "std::") == 0 ||
+      pretty.compare(0, 6, "core::") == 0 ||
+      pretty.compare(0, 7, "alloc::") == 0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// \return the member selections that lead from an object of type \p type
+///   to its length: `.len` for Vec, VecDeque and fat pointers (slices,
+///   `str`), `.vec.len` for String; empty if there is none
+static std::vector<std::pair<irep_idt, irep_idt>>
+length_members(const typet &type, const namespacet &ns, std::size_t depth = 0)
+{
+  if(type.id() != ID_struct_tag || depth > 2)
+    return {};
+  const irep_idt tag = to_struct_tag_type(type).get_identifier();
+  const struct_typet &s = ns.follow_tag(to_struct_tag_type(type));
+  if(s.has_component("len"))
+  {
+    const typet &len = s.get_component("len").type();
+    if(len.id() == ID_unsignedbv || len.id() == ID_signedbv)
+      return {{tag, "len"}};
+  }
+  if(s.has_component("vec"))
+  {
+    auto inner = length_members(s.get_component("vec").type(), ns, depth + 1);
+    if(!inner.empty())
+    {
+      inner.insert(inner.begin(), {tag, "vec"});
+      return inner;
+    }
+  }
+  return {};
+}
+
+/// \return true if \p type is a fat pointer (a slice or `str`) of Kani's
+///   lowering: a struct `{data, len}`
+static bool fat_pointer(const typet &type, const namespacet &ns)
+{
+  if(type.id() != ID_struct_tag)
+    return false;
+  const struct_typet &s = ns.follow_tag(to_struct_tag_type(type));
+  return s.components().size() == 2 && s.has_component("data") &&
+         s.has_component("len");
+}
+
+/// \return the length of the object \p pointer points to
+static exprt length_of(const exprt &pointer, const namespacet &ns)
+{
+  const auto members =
+    length_members(to_pointer_type(pointer.type()).base_type(), ns);
+  exprt result = pointer.id() == ID_address_of
+                   ? to_address_of_expr(pointer).object()
+                   : exprt{dereference_exprt{pointer}};
+  for(const auto &member : members)
+  {
+    const struct_typet &s = ns.follow_tag(to_struct_tag_type(result.type()));
+    result = member_exprt{
+      result, member.second, s.get_component(member.second).type()};
+  }
+  return result;
+}
+
+/// \return the summary path of the length of the object parameter 0
+///   points to
+static std::optional<perf_patht>
+length_path(const typet &pointer_type, const namespacet &ns)
+{
+  if(pointer_type.id() != ID_pointer)
+    return {};
+  const auto members =
+    length_members(to_pointer_type(pointer_type).base_type(), ns);
+  if(members.empty())
+    return {};
+  // The root of a summary path is the object the parameter points to.
+  perf_patht path;
+  path.root = perf_patht::roott::PARAMETER;
+  path.parameter = 0;
+  for(const auto &member : members)
+  {
+    perf_path_stept step;
+    step.field = perf_fieldt{member.first, member.second};
+    if(!path.append(step))
+      return {};
+  }
+  return path;
+}
+
+namespace
+{
+/// Rewrites one function body.
+class rust_lowert
+{
+public:
+  rust_lowert(
+    goto_modelt &goto_model,
+    perf_summary_databaset &database,
+    perf_rust_statisticst &statistics)
+    : goto_model(goto_model),
+      ns(goto_model.symbol_table),
+      database(database),
+      statistics(statistics)
+  {
+  }
+
+  void operator()(goto_programt &body);
+
+  /// The summary of a std function in the table, from its row.
+  void table_summary(
+    const irep_idt &function,
+    const goto_functiont &goto_function,
+    const perf_rust_operationt &operation);
+
+private:
+  goto_modelt &goto_model;
+  const namespacet ns;
+  perf_summary_databaset &database;
+  perf_rust_statisticst &statistics;
+
+  /// Locals holding views or iterators: the pointer to the collection.
+  std::map<irep_idt, exprt> views;
+  /// Number of assignments (and call results) of each symbol.
+  std::map<irep_idt, std::size_t> definitions;
+  /// Single definitions that are assignments.
+  std::map<irep_idt, exprt> assigned;
+  /// The functions searches are redirected to, by parameter and return
+  /// types.
+  std::map<std::pair<std::vector<typet>, typet>, irep_idt> walks;
+
+  std::optional<exprt> collection(const exprt &argument) const;
+  irep_idt
+  walk_function(const std::vector<typet> &parameters, const typet &result);
+  bool stable_object(const exprt &object) const;
+  exprt forward(const exprt &argument) const;
+  std::optional<exprt>
+  checked_result(const exprt &expr, std::size_t depth) const;
+  void propagate_conditions(goto_programt &body) const;
+  void compute_definitions(const goto_programt &body);
+};
+} // namespace
+
+/// \return true if the address of \p object is the same wherever it is
+///   evaluated in the function: a variable, or members of a variable or of
+///   what a pointer that the function never assigns points to
+bool rust_lowert::stable_object(const exprt &object) const
+{
+  if(object.id() == ID_symbol)
+    return true;
+  if(object.id() == ID_member)
+    return stable_object(to_member_expr(object).compound());
+  if(object.id() == ID_dereference)
+  {
+    exprt pointer = to_dereference_expr(object).pointer();
+    while(pointer.id() == ID_typecast)
+      pointer = to_typecast_expr(pointer).op();
+    if(pointer.id() != ID_symbol)
+      return false;
+    const auto d = definitions.find(to_symbol_expr(pointer).get_identifier());
+    return d == definitions.end() || d->second == 0;
+  }
+  return false;
+}
+
+/// \return \p argument, or if it is a local with a single definition that
+///   takes the address of a stable object (MIR's `_5 = &mut _2`, assigned
+///   anew in every iteration of a loop), that address
+exprt rust_lowert::forward(const exprt &argument) const
+{
+  if(argument.id() != ID_symbol)
+    return argument;
+  const auto copy = assigned.find(to_symbol_expr(argument).get_identifier());
+  if(copy == assigned.end())
+    return argument;
+  exprt value = copy->second;
+  while(value.id() == ID_typecast)
+    value = to_typecast_expr(value).op();
+  if(
+    value.id() != ID_address_of ||
+    !stable_object(to_address_of_expr(value).object()) ||
+    value.type() != argument.type())
+  {
+    return argument;
+  }
+  return value;
+}
+
+/// \return the value of a member of a checked arithmetic result, as the
+///   arithmetic it checks: Kani lowers `j += 1` to `t =
+///   overflow_result-+(j, 1); s = {t.result, t.overflowed, ..}; v = s;
+///   j = v.0`, and this returns `j + 1` for `v.0`
+std::optional<exprt>
+rust_lowert::checked_result(const exprt &expr, std::size_t depth) const
+{
+  if(depth > 4 || expr.id() != ID_member)
+    return {};
+  const member_exprt &member = to_member_expr(expr);
+  if(member.compound().id() != ID_symbol)
+    return {};
+  const auto definition =
+    assigned.find(to_symbol_expr(member.compound()).get_identifier());
+  if(definition == assigned.end())
+    return {};
+  const exprt &value = definition->second;
+  if(value.id() == ID_symbol)
+  {
+    return checked_result(
+      member_exprt{value, member.get_component_name(), member.type()},
+      depth + 1);
+  }
+  if(value.id() == ID_struct && value.type().id() == ID_struct_tag)
+  {
+    const struct_typet &s = ns.follow_tag(to_struct_tag_type(value.type()));
+    const std::size_t index = s.component_number(member.get_component_name());
+    if(index >= value.operands().size())
+      return {};
+    const exprt &operand = value.operands()[index];
+    if(const auto inner = checked_result(operand, depth + 1))
+      return inner;
+    return operand;
+  }
+  const std::string &id = id2string(value.id());
+  if(
+    id.compare(0, 16, "overflow_result-") == 0 &&
+    member.get_component_name() == "result" && value.operands().size() == 2)
+  {
+    const exprt &a = value.operands()[0];
+    const exprt b =
+      typecast_exprt::conditional_cast(value.operands()[1], a.type());
+    if(id == "overflow_result-+")
+      return exprt{plus_exprt{a, b}};
+    if(id == "overflow_result--")
+      return exprt{minus_exprt{a, b}};
+    if(id == "overflow_result-*")
+      return exprt{mult_exprt{a, b}};
+  }
+  return {};
+}
+
+/// Substitute, in the conditions of branches, the temporaries that MIR
+/// evaluates just before the branch (`_9 = Lt(_10, _11); switchInt(_9)`
+/// with `_10 = j` and `_11 = out.len`), so that `while j < out.len()` is a
+/// branch on `j < out.len` as in C. A temporary is substituted if it has a
+/// single definition, an assignment, on the straight-line code before the
+/// branch, with no call and no assignment to a symbol it reads in between.
+void rust_lowert::propagate_conditions(goto_programt &body) const
+{
+  for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+  {
+    if(!t->is_goto() || !t->has_condition() || t->condition().is_true())
+      continue;
+    // the straight-line code before t, back to the first instruction that
+    // is reached other than from its predecessor
+    std::map<irep_idt, std::pair<exprt, goto_programt::targett>> available;
+    std::set<irep_idt> written;
+    for(auto p = t; p != body.instructions.begin();)
+    {
+      const auto here = p;
+      --p;
+      bool straight = true;
+      for(const auto &incoming : here->incoming_edges)
+      {
+        if(incoming != p)
+          straight = false;
+      }
+      if(!straight)
+        break;
+      if(
+        p->is_function_call() || (p->is_goto() && !(p->get_target() == here &&
+                                                    p->condition().is_true())))
+        break;
+      if(p->is_assign() && p->assign_lhs().id() == ID_symbol)
+      {
+        const irep_idt &id = to_symbol_expr(p->assign_lhs()).get_identifier();
+        if(written.count(id) == 0 && assigned.count(id) != 0)
+        {
+          bool reads_written = false;
+          for(const auto &symbol : find_symbol_identifiers(p->assign_rhs()))
+            reads_written |= written.count(symbol) != 0;
+          if(!reads_written)
+            available.emplace(id, std::make_pair(p->assign_rhs(), p));
+        }
+        written.insert(id);
+      }
+      else if(p->is_assign())
+        break;
+    }
+    if(available.empty())
+      continue;
+    exprt condition = t->condition();
+    for(std::size_t round = 0; round < 4; ++round)
+    {
+      bool changed = false;
+      // `b = 0` and `b != 0` for a boolean cast of a comparison
+      if(
+        (condition.id() == ID_equal || condition.id() == ID_notequal) &&
+        to_binary_expr(condition).lhs().id() == ID_symbol &&
+        to_binary_expr(condition).rhs().is_zero())
+      {
+        const auto a = available.find(
+          to_symbol_expr(to_binary_expr(condition).lhs()).get_identifier());
+        if(a != available.end())
+        {
+          exprt value = a->second.first;
+          while(value.id() == ID_typecast)
+            value = to_typecast_expr(value).op();
+          if(value.type().id() == ID_bool)
+          {
+            condition =
+              condition.id() == ID_equal ? exprt{not_exprt{value}} : value;
+            changed = true;
+          }
+        }
+      }
+      for(const auto &a : available)
+      {
+        if(has_symbol_expr(condition, a.first, false))
+        {
+          exprt value = a.second.first;
+          replace_symbolt replace;
+          replace.insert(
+            symbol_exprt{a.first, a.second.second->assign_lhs().type()}, value);
+          replace(condition);
+          changed = true;
+        }
+      }
+      if(!changed)
+        break;
+    }
+    if(condition != t->condition())
+      t->condition_nonconst() = condition;
+  }
+}
+
+std::optional<exprt> rust_lowert::collection(const exprt &argument) const
+{
+  exprt a = argument;
+  while(a.id() == ID_typecast)
+    a = to_typecast_expr(a).op();
+  // a local copy of a pointer: `_5 = &_2`
+  for(std::size_t depth = 0; depth < 3 && a.id() == ID_symbol; ++depth)
+  {
+    const irep_idt &id = to_symbol_expr(a).get_identifier();
+    const auto view = views.find(id);
+    if(view != views.end())
+      return view->second;
+    const auto copy = assigned.find(id);
+    if(copy == assigned.end())
+      break;
+    exprt next = copy->second;
+    while(next.id() == ID_typecast)
+      next = to_typecast_expr(next).op();
+    if(next.id() == ID_address_of)
+    {
+      const exprt &object = to_address_of_expr(next).object();
+      if(object.id() == ID_symbol)
+      {
+        const auto pointee =
+          views.find(to_symbol_expr(object).get_identifier());
+        if(pointee != views.end())
+          return pointee->second;
+      }
+      break;
+    }
+    if(next.id() != ID_symbol)
+      break;
+    a = next;
+  }
+  if(a.id() == ID_address_of)
+  {
+    const exprt &object = to_address_of_expr(a).object();
+    if(object.id() == ID_symbol)
+    {
+      const auto view = views.find(to_symbol_expr(object).get_identifier());
+      if(view != views.end())
+        return view->second;
+    }
+  }
+  // a pointer to a collection, or a fat pointer passed by value
+  const exprt &original = argument;
+  if(
+    original.type().id() == ID_pointer &&
+    !length_members(to_pointer_type(original.type()).base_type(), ns).empty())
+  {
+    return forward(original);
+  }
+  if(a.id() == ID_symbol && fat_pointer(a.type(), ns))
+    return exprt{address_of_exprt{a}};
+  return {};
+}
+
+irep_idt rust_lowert::walk_function(
+  const std::vector<typet> &parameters,
+  const typet &result)
+{
+  const auto key = std::make_pair(parameters, result);
+  const auto existing = walks.find(key);
+  if(existing != walks.end())
+    return existing->second;
+  const irep_idt name = "perf_rust_walk$" + std::to_string(walks.size());
+  code_typet type{{}, result};
+  for(std::size_t i = 0; i < parameters.size(); ++i)
+  {
+    const std::string base = i == 0 ? "collection" : "key" + std::to_string(i);
+    const irep_idt parameter = id2string(name) + "::" + base;
+    code_typet::parametert p{parameters[i]};
+    p.set_identifier(parameter);
+    p.set_base_name(base);
+    type.parameters().push_back(p);
+    symbolt parameter_symbol{parameter, parameters[i], ID_C};
+    parameter_symbol.is_parameter = true;
+    parameter_symbol.base_name = base;
+    goto_model.symbol_table.insert(parameter_symbol);
+  }
+  symbolt symbol{name, type, ID_C};
+  symbol.pretty_name = "perf_rust::walk";
+  symbol.base_name = "walk";
+  goto_model.symbol_table.insert(symbol);
+  goto_functiont &function = goto_model.goto_functions.function_map[name];
+  function.set_parameter_identifiers(type);
+
+  function_summaryt summary;
+  if(const auto path = length_path(parameters.front(), ns))
+  {
+    summary.cost.cost_class = perf_costt::classt::LINEAR;
+    summary.cost.paths.insert(*path);
+  }
+  summary.fingerprint = perf_fingerprint(name, function);
+  database.add(name, summary);
+  walks.emplace(key, name);
+  return name;
+}
+
+void rust_lowert::operator()(goto_programt &body)
+{
+  views.clear();
+  compute_definitions(body);
+
+  // Views, in two rounds for views defined after their use in the body.
+  for(int round = 0; round < 2; ++round)
+  {
+    for(const auto &instruction : body.instructions)
+    {
+      if(
+        !instruction.is_function_call() ||
+        instruction.call_function().id() != ID_symbol ||
+        instruction.call_lhs().id() != ID_symbol ||
+        instruction.call_arguments().empty())
+      {
+        continue;
+      }
+      const irep_idt &lhs =
+        to_symbol_expr(instruction.call_lhs()).get_identifier();
+      if(definitions[lhs] != 1 || views.count(lhs) != 0)
+        continue;
+      const auto operation = perf_rust_operation(
+        to_symbol_expr(instruction.call_function()).get_identifier(), ns);
+      if(!operation.has_value() || operation->kind != opt::VIEW)
+        continue;
+      if(const auto c = collection(instruction.call_arguments().front()))
+      {
+        views.emplace(lhs, *c);
+        ++statistics.views;
+      }
+    }
+  }
+
+  // Arguments that are copies of a stable address, for all calls: the
+  // detectors compare the collections of two calls by their arguments.
+  // Checked arithmetic becomes plain arithmetic (counted loops).
+  for(auto &instruction : body.instructions)
+  {
+    if(instruction.is_assign())
+    {
+      const auto value = checked_result(instruction.assign_rhs(), 0);
+      if(
+        value.has_value() &&
+        (value->id() == ID_plus || value->id() == ID_minus ||
+         value->id() == ID_mult) &&
+        value->type() == instruction.assign_lhs().type())
+      {
+        instruction.assign_rhs_nonconst() = *value;
+        ++statistics.accessors;
+      }
+      continue;
+    }
+    if(!instruction.is_function_call())
+      continue;
+    for(auto &argument : instruction.call_arguments())
+      argument = forward(argument);
+  }
+
+  for(auto &instruction : body.instructions)
+  {
+    if(
+      !instruction.is_function_call() ||
+      instruction.call_function().id() != ID_symbol ||
+      instruction.call_arguments().empty())
+    {
+      continue;
+    }
+    const auto operation = perf_rust_operation(
+      to_symbol_expr(instruction.call_function()).get_identifier(), ns);
+    if(!operation.has_value())
+      continue;
+    const exprt lhs = instruction.call_lhs();
+    if(operation->kind == opt::LEN || operation->kind == opt::IS_EMPTY)
+    {
+      const auto c = collection(instruction.call_arguments().front());
+      if(!c.has_value())
+        continue;
+      if(lhs.is_nil())
+      {
+        instruction = goto_programt::make_skip(instruction.source_location());
+        ++statistics.accessors;
+        continue;
+      }
+      exprt value = length_of(*c, ns);
+      if(operation->kind == opt::IS_EMPTY)
+        value = equal_exprt{value, from_integer(0, value.type())};
+      instruction = goto_programt::make_assignment(
+        lhs,
+        typecast_exprt::conditional_cast(value, lhs.type()),
+        instruction.source_location());
+      ++statistics.accessors;
+    }
+    else if(operation->kind == opt::WALK)
+    {
+      const auto c = collection(instruction.call_arguments().front());
+      if(!c.has_value() || c->type().id() != ID_pointer)
+        continue;
+      // A walk of a collection reached directly (a Vec's clone) keeps its
+      // callee, which has a summary from the table.
+      if(*c == forward(instruction.call_arguments().front()))
+        continue;
+      const typet result = lhs.is_nil() ? typet{empty_typet{}} : lhs.type();
+      // The other arguments (the key) are passed on, references to scalars
+      // as the values they point to, so that the detectors see whether the
+      // key changes between iterations.
+      exprt::operandst arguments{*c};
+      for(std::size_t i = 1; i < instruction.call_arguments().size(); ++i)
+      {
+        exprt a = forward(instruction.call_arguments()[i]);
+        if(
+          a.type().id() == ID_pointer &&
+          to_pointer_type(a.type()).base_type().id() != ID_struct_tag &&
+          to_pointer_type(a.type()).base_type().id() != ID_empty &&
+          to_pointer_type(a.type()).base_type().id() != ID_code)
+        {
+          a = a.id() == ID_address_of ? to_address_of_expr(a).object()
+                                      : exprt{dereference_exprt{a}};
+        }
+        arguments.push_back(a);
+      }
+      std::vector<typet> parameters;
+      for(const auto &a : arguments)
+        parameters.push_back(a.type());
+      const irep_idt walk = walk_function(parameters, result);
+      const symbolt &symbol = ns.lookup(walk);
+      instruction.call_function() = symbol.symbol_expr();
+      instruction.call_arguments() = arguments;
+      ++statistics.searches;
+    }
+  }
+  compute_definitions(body);
+  body.compute_incoming_edges();
+  propagate_conditions(body);
+}
+
+void rust_lowert::compute_definitions(const goto_programt &body)
+{
+  definitions.clear();
+  assigned.clear();
+  for(const auto &instruction : body.instructions)
+  {
+    if(instruction.is_assign() && instruction.assign_lhs().id() == ID_symbol)
+    {
+      const irep_idt &id =
+        to_symbol_expr(instruction.assign_lhs()).get_identifier();
+      if(++definitions[id] == 1)
+        assigned[id] = instruction.assign_rhs();
+      else
+        assigned.erase(id);
+    }
+    else if(
+      instruction.is_function_call() &&
+      instruction.call_lhs().id() == ID_symbol)
+    {
+      const irep_idt &id =
+        to_symbol_expr(instruction.call_lhs()).get_identifier();
+      ++definitions[id];
+      assigned.erase(id);
+    }
+  }
+}
+
+void rust_lowert::table_summary(
+  const irep_idt &function,
+  const goto_functiont &goto_function,
+  const perf_rust_operationt &operation)
+{
+  const symbolt &symbol = ns.lookup(function);
+  const code_typet &type = to_code_type(symbol.type);
+  function_summaryt summary;
+  summary.fingerprint = perf_fingerprint(function, goto_function);
+  if(!goto_function.body.instructions.empty())
+  {
+    summary.file =
+      goto_function.body.instructions.front().source_location().get_file();
+  }
+  std::optional<perf_patht> length;
+  if(!type.parameters().empty())
+    length = length_path(type.parameters().front().type(), ns);
+  auto writes_receiver = [&]()
+  {
+    summary.effects.written_arguments.insert(0);
+    summary.effects.allocates = true;
+    if(
+      !type.parameters().empty() &&
+      type.parameters().front().type().id() == ID_pointer)
+    {
+      summary.effects.written_fields = perf_whole_object_fields(
+        to_pointer_type(type.parameters().front().type()).base_type(), ns);
+    }
+  };
+  perf_growth_conditiont unconditional;
+  unconditional.kind = perf_growth_conditiont::kindt::UNCONDITIONAL;
+  switch(operation.kind)
+  {
+  case opt::LEN:
+  case opt::IS_EMPTY:
+  case opt::VIEW:
+    break;
+  case opt::WALK:
+    if(!length.has_value())
+      return;
+    summary.cost.cost_class = perf_costt::classt::LINEAR;
+    summary.cost.paths.insert(*length);
+    summary.effects.allocates = true;
+    break;
+  case opt::PUSH:
+  case opt::APPEND:
+    if(!length.has_value())
+      return;
+    writes_receiver();
+    summary.grown_fields[*length] = operation.kind == opt::PUSH ? "1" : "n";
+    summary.growth_conditions[*length] = unconditional;
+    break;
+  case opt::INSERT:
+    if(!length.has_value())
+      return;
+    writes_receiver();
+    summary.cost.cost_class = perf_costt::classt::LINEAR;
+    summary.cost.paths.insert(*length);
+    summary.grown_fields[*length] = "1";
+    summary.steps[*length] = "1";
+    summary.growth_conditions[*length] = unconditional;
+    break;
+  case opt::REMOVE:
+    if(!length.has_value())
+      return;
+    writes_receiver();
+    summary.cost.cost_class = perf_costt::classt::LINEAR;
+    summary.cost.paths.insert(*length);
+    summary.shrunk_fields.insert(*length);
+    break;
+  case opt::POP:
+    if(!length.has_value())
+      return;
+    writes_receiver();
+    summary.shrunk_fields.insert(*length);
+    break;
+  case opt::CLEAR:
+    if(!length.has_value())
+      return;
+    writes_receiver();
+    summary.reset_fields.insert(*length);
+    break;
+  case opt::CONSTANT:
+  {
+    const std::string name = perf_rust_std_name(id2string(symbol.pretty_name));
+    const std::string method = name.substr(name.rfind(':') + 1);
+    if(
+      method != "get" && method != "contains" && method != "contains_key" &&
+      method != "get_key_value")
+    {
+      writes_receiver();
+    }
+    break;
+  }
+  }
+  database.add(function, summary);
+  ++statistics.table_functions;
+}
+
+perf_rust_statisticst
+perf_rust_lower(goto_modelt &goto_model, perf_summary_databaset &database)
+{
+  perf_rust_statisticst statistics;
+  rust_lowert lower{goto_model, database, statistics};
+  const namespacet ns{goto_model.symbol_table};
+  std::vector<irep_idt> functions;
+  for(const auto &entry : goto_model.goto_functions.function_map)
+    functions.push_back(entry.first);
+  for(const auto &name : functions)
+  {
+    goto_functiont &function = goto_model.goto_functions.function_map[name];
+    if(!function.body_available())
+      continue;
+    if(const auto operation = perf_rust_operation(name, ns))
+    {
+      // std operations are described by the table, not by their bodies
+      if(
+        operation->kind != opt::LEN && operation->kind != opt::IS_EMPTY &&
+        operation->kind != opt::VIEW)
+      {
+        lower.table_summary(name, function, *operation);
+      }
+      continue;
+    }
+    lower(function.body);
+  }
+  goto_model.goto_functions.update();
+  return statistics;
+}
