@@ -712,6 +712,17 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
                 << options.get_option("mm") << " separately" << messaget::eom;
     exit(CPROVER_EXIT_USAGE_ERROR);
   }
+  // With --thread-modular, the threads are verified one at a time: the
+  // data-race check is the mode's own (race mode: every access check
+  // without exceptions, see thread_modular.h), not the memory model's
+  if(
+    options.get_bool_option("data-race-check") &&
+    (options.get_bool_option("thread-modular") ||
+     options.get_bool_option("thread-modular-infer")))
+  {
+    options.set_option("data-race-check", false);
+    options.set_option("thread-modular-race-check", true);
+  }
 
   if(cmdline.isset("refine-strings"))
   {
@@ -1467,7 +1478,8 @@ bool cbmc_parse_optionst::process_goto_program(
     options.get_bool_option("thread-modular-infer"),
     log.get_message_handler(),
     options.get_bool_option("loop-invariant-candidates") ||
-      options.is_set(FLAG_DFCC));
+      options.is_set(FLAG_DFCC),
+    options.get_bool_option("thread-modular-race-check"));
 
   // add the library
   log.status() << "Adding CPROVER library (" << config.ansi_c.arch << ")"
@@ -1759,7 +1771,11 @@ void cbmc_parse_optionst::help()
     " invariant whose mutex the thread holds; ticket locks (a counter of"
     " tickets taken by atomic fetch-and-increments, one of the ticket served,"
     " waits until it is the thread's ticket), recognised or declared by"
-    " __CPROVER_ticket_lock(&next, &served), are mutexes\n"
+    " __CPROVER_ticket_lock(&next, &served), are mutexes; with"
+    " {y--data-race-check}, the accesses' checks are data-race properties"
+    " without exceptions (a read without the mutex fails), so that their"
+    " success proves the program free of data races for any number of"
+    " threads\n"
     " {y--houdini-vacuity} \t with Houdini, report the properties that hold"
     " only because the kept candidates make them unreachable (a"
     " reachability goal per assertion of the program)\n"

@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr1\.data-race\.\d+\] line 21 no data race at the read of s: .*: FAILURE$
+^\[thr1\.data-race\.\d+\] line 27 no data race at the write of s: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+As thread-modular-race-ticket1, but the wait and the release of s are
+plain: they race (SV-COMP's 48_ticket_lock_low_contention_vs-b). Without
+--data-race-check the pass makes the release atomic.

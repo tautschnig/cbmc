@@ -46,11 +46,17 @@ class message_handlert;
 /// program starts many times (see go-verification-roadmap.md, E.6 (f)) are
 /// left out: the loops' contracts would havoc the threads' contributions,
 /// which no loop invariant relates yet.
+/// With \p race_check (race mode, --data-race-check with --thread-modular):
+/// the accesses' checks have no exceptions (a read without the protecting
+/// mutex fails, rather than seeing an arbitrary value; the pass makes no
+/// access atomic), and are data-race properties: their success proves the
+/// absence of data races (see thread-modular-race-check.md).
 void thread_modular(
   goto_modelt &goto_model,
   bool modular,
   bool infer,
   message_handlert &message_handler,
-  bool loop_contracts = false);
+  bool loop_contracts = false,
+  bool race_check = false);
 
 #endif // CPROVER_GOTO_INSTRUMENT_THREAD_MODULAR_H

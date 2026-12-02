@@ -102,6 +102,37 @@ std::pair<irep_idt, irep_idt> split_key(const irep_idt &key)
 /// \p location for ghost code, which the program's checks leave alone.
 static source_locationt ghost_location(source_locationt location);
 
+/// The flag of the source locations of the pass's own instructions (ghost
+/// code): instructions that it generates for its reasoning, such as
+/// candidates, ghost counters and the ticket locks' ghost state. Race mode
+/// checks only the program's accesses, not theirs (see
+/// thread-modular-race-check.md, section 11). An unmarked one is checked
+/// like the program's: at worst a false alarm.
+static const irep_idt &ghost_flag()
+{
+  static const irep_idt flag{"#thread_modular_ghost"};
+  return flag;
+}
+
+/// \p location, marked as that of ghost code (see ghost_flag).
+static source_locationt ghost(source_locationt location)
+{
+  location.set(ghost_flag(), true);
+  return location;
+}
+
+/// Marks the instructions of \p block as ghost code (see ghost_flag).
+static void mark_ghost(goto_programt &block)
+{
+  for(auto &instruction : block.instructions)
+    instruction.source_location_nonconst().set(ghost_flag(), true);
+}
+
+static bool is_ghost(const goto_programt::instructiont &instruction)
+{
+  return instruction.source_location().get_bool(ghost_flag());
+}
+
 /// The prefix of the ghost counts' variables (see thread_modulart::totalt),
 /// which are no variables of the program's.
 const std::string ghost_count_prefix = "thread_modular$ghost_count$";
@@ -127,12 +158,14 @@ public:
   thread_modulart(
     goto_modelt &goto_model,
     message_handlert &message_handler,
-    bool loop_contracts)
+    bool loop_contracts,
+    bool race_mode)
     : goto_model(goto_model),
       ns(goto_model.symbol_table),
       log(message_handler),
       heap(goto_model, message_handler),
-      loop_contracts(loop_contracts)
+      loop_contracts(loop_contracts),
+      race_mode(race_mode)
   {
   }
 
@@ -147,6 +180,9 @@ private:
   heap_protectiont heap;
   /// Whether the loops get contracts (see thread_modular).
   bool loop_contracts;
+  /// Race mode (see thread_modular): the accesses' checks without
+  /// exceptions, as data-race properties.
+  bool race_mode;
 
   /// The functions whose address the program takes.
   std::set<irep_idt> address_taken;
@@ -749,6 +785,17 @@ private:
     goto_programt &dest);
   void fork_threads(const irep_idt &function_id, goto_programt &body);
   void check_accesses(const irep_idt &function_id, goto_programt &body);
+  /// The location of the property of an access's check at \p location,
+  /// with \p text: of class thread-modular, or, in race mode, data-race
+  /// (a failure means that the access is unprotected, not that a race was
+  /// found).
+  source_locationt
+  access_property(source_locationt location, const std::string &text) const
+  {
+    location.set_property_class(race_mode ? "data-race" : "thread-modular");
+    location.set_comment(race_mode ? "no data race at the " + text : text);
+    return location;
+  }
   void own_allocations(goto_programt &body);
 };
 
@@ -2689,7 +2736,7 @@ void thread_modulart::own_allocations(goto_programt &body)
             {code_typet::parametert{void_pointer}},
             it->source_location()),
           {typecast_exprt::conditional_cast(it->call_lhs(), void_pointer)}},
-        it->source_location()));
+        ghost(it->source_location())));
   }
 }
 
@@ -2700,6 +2747,15 @@ void thread_modulart::check_accesses(
   const typet void_pointer = pointer_type(empty_typet{});
   for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
   {
+    // (race mode: the pass's own instructions are no program accesses;
+    // its assertions are all marked, see ghost_flag)
+    if(race_mode && is_ghost(*it))
+      continue;
+    INVARIANT(
+      !race_mode || !it->is_assert() ||
+        (it->source_location().get_property_class() != "candidate" &&
+         it->source_location().get_property_class() != "ticket-lock"),
+      "the pass's assertions are ghost code");
     bool through_pointer = false;
     std::vector<accesst> found = accesses(*it, through_pointer);
     // per variable: whether it is written
@@ -2721,6 +2777,8 @@ void thread_modulart::check_accesses(
         (access.write && thread_reads.count(access.variable) != 0) ||
         (!is_global(access.variable) &&
          other_writes.count(access.variable) != 0 &&
+         thread_functions.count(function_id) != 0) ||
+        (race_mode && other_writes.count(access.variable) != 0 &&
          thread_functions.count(function_id) != 0);
       if(!shared)
         continue;
@@ -2833,8 +2891,6 @@ void thread_modulart::check_accesses(
               it->source_location()),
             arguments},
           it->source_location()));
-        source_locationt property = it->source_location();
-        property.set_property_class("thread-modular");
         // (of the lvalue whose address it is, or of what the pointer
         // points to)
         const std::string accessed =
@@ -2842,11 +2898,12 @@ void thread_modulart::check_accesses(
             ? from_expr(
                 ns, function_id, to_address_of_expr(entry.address).object())
             : "*" + from_expr(ns, function_id, entry.address);
-        property.set_comment(
+        const source_locationt property = access_property(
+          it->source_location(),
           std::string{entry.second ? "write" : "read"} + " of " + accessed +
-          ": the thread owns the object (it allocated it), or a lock "
-          "invariant protects it, whose mutex the thread holds, while other "
-          "threads may run");
+            ": the thread owns the object (it allocated it), or a lock "
+            "invariant protects it, whose mutex the thread holds, while "
+            "other threads may run");
         before.add(goto_programt::make_assertion(
           typecast_exprt{allowed.symbol_expr(), bool_typet{}}, property));
         before.add(goto_programt::make_dead(
@@ -2871,15 +2928,14 @@ void thread_modulart::check_accesses(
         before.add(goto_programt::make_function_call(
           code_function_callt{allowed.symbol_expr(), untracked, {}},
           it->source_location()));
-        source_locationt property = it->source_location();
-        property.set_property_class("thread-modular");
-        property.set_comment(
+        const source_locationt property = access_property(
+          it->source_location(),
           std::string{entry.second ? "write" : "read"} +
-          " through a pointer to an object that is not a global variable "
-          "(" +
-          (entry.first == heap_target ? "on the heap" : "unknown") +
-          "), which --thread-modular does not track, while other threads "
-          "may run");
+            " through a pointer to an object that is not a global variable "
+            "(" +
+            (entry.first == heap_target ? "on the heap" : "unknown") +
+            "), which --thread-modular does not track, while other threads "
+            "may run");
         before.add(goto_programt::make_assertion(
           typecast_exprt{allowed.symbol_expr(), bool_typet{}}, property));
         before.add(goto_programt::make_dead(
@@ -2911,16 +2967,18 @@ void thread_modulart::check_accesses(
              entry.address.is_nil() ? exprt{address_of_exprt{variable}}
                                     : entry.address)}},
         it->source_location()));
-      source_locationt property = it->source_location();
-      property.set_property_class("thread-modular");
-      property.set_comment(
+      const source_locationt property = access_property(
+        it->source_location(),
         std::string{entry.second ? "write" : "read"} + " of " +
-        (entry.address.is_nil()
-           ? id2string(symbol.base_name)
-           : from_expr(
-               ns, function_id, to_address_of_expr(entry.address).object())) +
-        ": a lock invariant protects it, whose mutex the thread holds (or "
-        "whose invariant reads it), while other threads may run");
+          (entry.address.is_nil()
+             ? id2string(symbol.base_name)
+             : from_expr(
+                 ns, function_id, to_address_of_expr(entry.address).object())) +
+          (race_mode ? ": a lock invariant protects it, whose mutex the "
+                       "thread holds, while other threads may run"
+                     : ": a lock invariant protects it, whose mutex the "
+                       "thread holds (or whose invariant reads it), while "
+                       "other threads may run"));
       before.add(goto_programt::make_assertion(
         typecast_exprt{allowed.symbol_expr(), bool_typet{}}, property));
       before.add(
@@ -4136,6 +4194,7 @@ symbol_exprt thread_modulart::started_flag()
 /// \p location for ghost code, which the program's checks leave alone.
 static source_locationt ghost_location(source_locationt location)
 {
+  location.set(ghost_flag(), true);
   for(const char *check :
       {"pointer-check",
        "pointer-primitive-check",
@@ -4825,6 +4884,7 @@ void thread_modulart::instantiate_element_reads(
     const std::size_t n = assumptions.instructions.size();
     if(n == 0)
       continue;
+    mark_ghost(assumptions);
     body.insert_before_swap(it, assumptions);
     std::advance(it, n);
   }
@@ -5505,6 +5565,7 @@ void thread_modulart::declare_invariants()
          address_of_exprt{havoc_expr}}},
       location));
   }
+  mark_ghost(declarations);
   body.insert_before_swap(body.instructions.begin(), declarations);
   // (the mutex that a pointer points to: if any, once, and none of the
   // other lock invariants' mutexes, which the static dispatch of the
@@ -5667,6 +5728,7 @@ void thread_modulart::assert_monotonic(
     const std::size_t n = before.instructions.size();
     if(n == 0)
       continue;
+    mark_ghost(before);
     body.insert_before_swap(it, before);
     std::advance(it, n);
   }
@@ -6161,6 +6223,7 @@ void thread_modulart::own_counted_parts()
     }
   }
   goto_programt &body = functions.at(take.function).body;
+  mark_ghost(marks);
   body.destructive_insert(std::next(take.increment), marks);
   body.update();
   log.status() << "--thread-modular-infer: "
@@ -7007,6 +7070,7 @@ void thread_modulart::find_ticket_locks()
       block.add(goto_programt::make_function_call(
         code_function_callt{acquire, {}}, at));
       block.add(goto_programt::make_assignment(holds, set(holds, 1), at));
+      mark_ghost(block);
       body.insert_before_swap(entry.first, block);
       body.update();
     }
@@ -7028,6 +7092,7 @@ void thread_modulart::find_ticket_locks()
       before.add(goto_programt::make_assignment(ticket, increment.old, at));
       before.add(
         goto_programt::make_assignment(has_ticket, set(has_ticket, 1), at));
+      mark_ghost(before);
       body.insert_before_swap(increment.at, before);
       body.update();
     }
@@ -7045,7 +7110,8 @@ void thread_modulart::find_ticket_locks()
       before.add(
         goto_programt::make_assignment(has_ticket, set(has_ticket, 0), at));
       before.add(goto_programt::make_assignment(holds, set(holds, 0), at));
-      if(!increment.atomic)
+      mark_ghost(before);
+      if(!increment.atomic && !race_mode)
       {
         before.add(goto_programt::make_atomic_begin(at));
         body.insert_after(increment.at, goto_programt::make_atomic_end(at));
@@ -7640,7 +7706,7 @@ void thread_modulart::add_progress_counters()
       goto_model.symbol_table.add(symbol);
       const symbol_exprt count = symbol.symbol_expr();
       // (ghost code: not checked)
-      source_locationt location = it->source_location();
+      source_locationt location = ghost(it->source_location());
       for(const char *check :
           {"signed-overflow-check",
            "unsigned-overflow-check",
@@ -9028,7 +9094,7 @@ void thread_modulart::operator()(bool modular, bool infer)
     find_owned_locks();
     find_before_threads();
     find_thread_accesses();
-    if(infer)
+    if(infer && !race_mode)
     {
       add_implicit_atomic_sections();
       goto_model.goto_functions.update();
@@ -9057,7 +9123,8 @@ void thread_modulart::operator()(bool modular, bool infer)
          CPROVER_PREFIX "thread_modular_user_invariants", invariants),
        std::make_pair(
          CPROVER_PREFIX "thread_modular_atomics_used",
-         atomic_used || invariants)})
+         atomic_used || invariants),
+       std::make_pair(CPROVER_PREFIX "thread_modular_race_mode", race_mode)})
   {
     if(goto_model.symbol_table.has_symbol(flag.first))
       continue;
@@ -9507,8 +9574,9 @@ void thread_modular(
   bool modular,
   bool infer,
   message_handlert &message_handler,
-  bool loop_contracts)
+  bool loop_contracts,
+  bool race_check)
 {
-  thread_modulart{goto_model, message_handler, loop_contracts}(
+  thread_modulart{goto_model, message_handler, loop_contracts, race_check}(
     modular || infer, infer);
 }

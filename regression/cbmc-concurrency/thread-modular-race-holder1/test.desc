@@ -1,0 +1,13 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^\[.*\.data-race\.\d+\] .* no data race at the .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The holder of the emulated lock reads its variable plainly: no other
+thread writes it then (acquisitions wait for 0, releases are the
+holder's), so there is no data race (P4 of thread-modular-race-check.md).

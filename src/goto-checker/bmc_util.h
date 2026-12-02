@@ -254,6 +254,7 @@ void run_property_decider(
   "order graph has a cycle\n"                                                  \
   " {y--data-race-check} \t report data races of concurrent programs: a "      \
   "property per access that fails if it may be concurrent with a "             \
-  "conflicting access of another thread (atomic sections synchronise)\n"
+  "conflicting access of another thread (atomic sections synchronise); "       \
+  "with {y--thread-modular}, see there\n"
 
 #endif // CPROVER_GOTO_CHECKER_BMC_UTIL_H

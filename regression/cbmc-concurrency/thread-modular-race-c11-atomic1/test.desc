@@ -1,0 +1,12 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^\[.*\.data-race\.\d+\] .* no data race at the .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Accesses of an _Atomic object only: no data race. Race mode checks them
+like plain accesses (P3 of thread-modular-race-check.md).

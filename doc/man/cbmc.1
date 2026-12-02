@@ -446,7 +446,10 @@ solve again, until the model satisfies all of them or no model exists
 \fB\-\-data\-race\-check\fR
 report data races of concurrent programs: a property per access that fails
 if it may be concurrent with a conflicting access of another thread (atomic
-sections synchronise)
+sections synchronise); with \fB\-\-thread\-modular\fR or
+\fB\-\-thread\-modular\-infer\fR, the mode's access checks without
+exceptions instead (a read without the protecting mutex fails), whose success
+proves the absence of data races for any number of threads
 .TP
 \fB\-\-malloc\-may\-fail\fR
 allow malloc calls to return a null pointer

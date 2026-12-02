@@ -604,6 +604,7 @@ __CPROVER_thread_local unsigned long __CPROVER_thread_id;
 // whether the havoc of a lock invariant is for a read without its mutex
 // (the havocs of thread_modular_heap.cpp then give the lists' roots
 // pointers that the thread cannot dereference, rather than fresh nodes)
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_race_mode;
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_racy_read;
 signed char __CPROVER_thread_modular_atomic_section;
 // the havoc of the protected fields of the object at anchor, of kind (a
@@ -701,7 +702,7 @@ __CPROVER_HIDE:;
   __CPROVER_TM_EACH(__CPROVER_TM_HELD)
   if(held || (read_held && !write))
     return 1;
-  if(write)
+  if(write || __CPROVER_thread_modular_race_mode)
     return 0;
   // (the atomic sections' case only if they protect objects: symex then
   // leaves it out)
@@ -1114,6 +1115,7 @@ __CPROVER_thread_local _Bool __CPROVER_thread_modular_child;
 __CPROVER_thread_local unsigned __CPROVER_thread_modular_children;
 __CPROVER_thread_local _Bool __CPROVER_lock_invariant_evaluating;
 __CPROVER_thread_local void *__CPROVER_lock_invariant_object;
+__CPROVER_thread_local _Bool __CPROVER_thread_modular_race_mode;
 __CPROVER_thread_local _Bool __CPROVER_thread_modular_racy_read;
 __CPROVER_thread_local void *__CPROVER_locks_held[8];
 __CPROVER_thread_local void *__CPROVER_locks_read_held[8];
@@ -1176,7 +1178,7 @@ __CPROVER_HIDE:;
   __CPROVER_TM_EACH(__CPROVER_TM_FIELD_HELD)
   if(held || (read_held && !write))
     return 1;
-  if(write)
+  if(write || __CPROVER_thread_modular_race_mode)
     return 0;
   __CPROVER_thread_modular_racy_read = 1;
   __CPROVER_thread_modular_heap_havoc(anchor, kind);

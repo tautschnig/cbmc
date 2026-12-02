@@ -1,0 +1,13 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^\[.*\.data-race\.\d+\] .* no data race at the .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Every write of v holds m and the atomic sections; the reads hold one of
+them: no data race. Race mode checks the reads against the one inferred
+mutex (P2 of thread-modular-race-check.md).

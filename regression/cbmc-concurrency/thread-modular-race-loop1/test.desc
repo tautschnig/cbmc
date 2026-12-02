@@ -1,0 +1,11 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.data-race\.\d+\] line 5 no data race at the write of g: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Two instances of one thread function write g: a race.
