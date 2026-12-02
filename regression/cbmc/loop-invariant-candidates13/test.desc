@@ -1,0 +1,21 @@
+CORE paths-lifo-expected-failure no-new-smt
+main.c
+--no-standard-checks --loop-invariant-candidates
+^EXIT=0$
+^SIGNAL=0$
+^Houdini: \d+ of \d+ candidate invariants kept$
+^\[main\.candidate\.\d+\] line 19 candidate invariant: main\.1: x <= 10: SUCCESS$
+^\[main\.assertion\.\d+\] line 21 assertion x <= 10: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^Found loop body instruction with incoming edge from outside the loop$
+--
+A `while(1)` loop that is never left, nested in another loop: DFCC's check of
+the loops' normal form failed on it ("Found loop body instruction with
+incoming edge from outside the loop", exit 6), as it did on thr1 of SV-COMP's
+pthread-ext/41_FreeBSD_abd_kbd_sliced, see
+contracts-dfcc/loop_contracts_nested_never_left. Houdini's candidates of both
+loops include x <= 10, which proves the assertion.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).
