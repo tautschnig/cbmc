@@ -16,6 +16,7 @@
 #include <util/c_types.h>
 #include <util/config.h>
 #include <util/cprover_prefix.h>
+#include <util/expr_util.h>
 #include <util/floatbv_expr.h>
 #include <util/ieee_float.h>
 #include <util/json.h>
@@ -2866,6 +2867,13 @@ std::optional<exprt> python_convertert::try_method_call(
       // vacuity anti-pattern; see scripts/lint_python_frontend.py).
       return side_effect_expr_nondett{python_value_type(), get_location(expr)};
     }
+
+    // PLR 6.3.4: the primary is evaluated once. The container-method
+    // lowerings use the receiver several times (length, data, the store),
+    // so a receiver with a side effect (`k.get().append(5)`) is bound to a
+    // temporary first: the pointer, for a list reached through one, so the
+    // method still mutates that object.
+    obj = bind_receiver_once(obj);
 
     // PLR §3.1/§3.3: an Any (python_value) receiver of an unambiguous built-in
     // container method is a list/dict shared by reference -- unwrap it to the

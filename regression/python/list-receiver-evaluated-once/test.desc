@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.4: the primary of a method call is evaluated once. The list-method
+lowerings used the receiver expression several times, so `k.get().append(5)`
+called get() once per use (k.n was 6, a false proof of `k.n != 1`). A
+receiver with a side effect is bound to a temporary first (the pointer to the
+object it denotes, so the method mutates that object).

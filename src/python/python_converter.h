@@ -2771,6 +2771,9 @@ private:
   exprt boxed_list_argument(const exprt &boxed, const typet &param_type);
   /// The list \p v with the element type of \p list_type (each element
   /// coerced).
+  /// \p obj, or a temporary bound to it before the statement when it has a
+  /// side effect (PLR 6.3.4: a primary is evaluated once).
+  exprt bind_receiver_once(const exprt &obj);
   exprt convert_list_value(const exprt &v, const typet &list_type);
   /// The pointer a slot of type \p ptr_type holds for the list \p value:
   /// the object \p value denotes when it is one (a dereference), else a

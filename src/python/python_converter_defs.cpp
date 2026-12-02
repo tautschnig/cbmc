@@ -7599,7 +7599,8 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
       }
       if(method == "append")
       {
-        exprt obj = convert_expression(json_member(func, "value"));
+        exprt obj =
+          bind_receiver_once(convert_expression(json_member(func, "value")));
         obj = unwrap_any_container_receiver(obj, method);
         const jsont &call_args = json_member(value, "args");
         if(
@@ -7651,7 +7652,8 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
       }
       else if(method == "insert")
       {
-        exprt obj = convert_expression(json_member(func, "value"));
+        exprt obj =
+          bind_receiver_once(convert_expression(json_member(func, "value")));
         obj = unwrap_any_container_receiver(obj, method);
         const jsont &call_args = json_member(value, "args");
         if(

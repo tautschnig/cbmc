@@ -3352,6 +3352,40 @@ codet python_convertert::allocate_generator_cursor(
   return std::move(init);
 }
 
+exprt python_convertert::bind_receiver_once(const exprt &obj)
+{
+  // PLR 6.3.4: the primary is evaluated once. The container-method
+  // lowerings use the receiver several times (length, data, the store), so
+  // a receiver with a side effect (`k.get().append(5)`) is bound to a
+  // temporary first: the pointer, for a list reached through one, so the
+  // method still mutates that object.
+  if(
+    !(is_python_list_type(obj.type()) || is_python_dict_type(obj.type())) ||
+    !has_subexpr(obj, ID_side_effect))
+    return obj;
+  // An object the receiver denotes (a dereference, an element, a field):
+  // its address, so the method mutates that object; a value (a call result
+  // returned by value) is itself the object.
+  const bool by_ref = obj.id() == ID_dereference || obj.id() == ID_index ||
+                      obj.id() == ID_member || obj.id() == ID_symbol;
+  const exprt bound = obj.id() == ID_dereference
+                        ? to_dereference_expr(obj).pointer()
+                      : by_ref ? exprt{address_of_exprt{obj}}
+                               : obj;
+  static unsigned rcv_ctr = 0;
+  const std::string tn = "__method_receiver_" + std::to_string(rcv_ctr++);
+  const irep_idt tid{qualify_name(tn)};
+  symbolt ts{tid, bound.type(), "python"};
+  ts.base_name = tn;
+  ts.is_lvalue = true;
+  ts.is_state_var = true;
+  ts.is_static_lifetime = current_function.empty();
+  symbol_table.add(ts);
+  const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+  pending_checks.push_back(code_frontend_assignt{t, bound});
+  return by_ref ? exprt{dereference_exprt{t}} : exprt{t};
+}
+
 exprt python_convertert::convert_list_value(
   const exprt &v,
   const typet &list_type)
