@@ -834,6 +834,16 @@ irep_idt rust_lowert::walk_function(
   {
     summary.cost.cost_class = perf_costt::classt::LINEAR;
     summary.cost.paths.insert(*path);
+    // A search that reads the collection and stops at a match (F2 if its
+    // arguments are invariant, F6 if only the collection is).
+    perf_traversed_argumentt traversed;
+    traversed.pointer = 0;
+    traversed.path = path->steps;
+    traversed.read_fields = perf_whole_object_fields(
+      to_pointer_type(parameters.front()).base_type(), ns);
+    traversed.reads_untyped = true;
+    summary.traversal.arguments.push_back(traversed);
+    summary.traversal.comparison = true;
   }
   summary.fingerprint = perf_fingerprint(name, function);
   database.add(name, summary);
