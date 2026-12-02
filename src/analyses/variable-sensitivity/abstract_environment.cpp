@@ -577,16 +577,6 @@ static auto inverse_operations =
                                {ID_ge, ID_lt},
                                {ID_gt, ID_le}};
 
-static exprt invert_result(const exprt &result)
-{
-  if(!result.is_boolean())
-    return result;
-
-  if(result == true)
-    return false_exprt();
-  return true_exprt();
-}
-
 static exprt invert_expr(const exprt &expr)
 {
   auto expr_id = expr.id();
@@ -626,8 +616,17 @@ exprt assume_not(
   if(inverse_expression.is_not_nil())
     return env.do_assume(inverse_expression, ns);
 
-  auto result = env.do_assume(not_expr.op(), ns);
-  return invert_result(result);
+  auto value = env.eval(expr, ns)->to_constant();
+  if(value.is_constant())
+    return value;
+
+  // Assuming the operand prunes the state to where the operand holds, and
+  // true only means that the operand may hold. So assume it in a copy of the
+  // state: only if the operand cannot hold, its negation must hold.
+  abstract_environmentt operand_env{env};
+  if(operand_env.do_assume(not_expr.op(), ns) == false)
+    return true_exprt();
+  return nil_exprt();
 }
 
 exprt assume_and(
@@ -658,10 +657,34 @@ exprt assume_or(
 
   auto negated_operands = exprt::operandst{};
   for(auto const &operand : or_expr.operands())
-    negated_operands.push_back(invert_expr(operand));
+  {
+    auto inverse_operand = invert_expr(operand);
+    if(inverse_operand.is_nil())
+      negated_operands.push_back(not_exprt{operand});
+    else
+      negated_operands.push_back(std::move(inverse_operand));
+  }
 
-  auto result = assume_and(env, and_exprt(negated_operands), ns);
-  return invert_result(result);
+  // Assuming an expression prunes the state to where the expression holds, and
+  // true only means that the expression may hold. So assume the operands and
+  // the negation in copies of the state: the disjunction cannot hold if none of
+  // the operands can hold, and must hold if the negation cannot hold.
+  if(std::all_of(
+       or_expr.operands().begin(),
+       or_expr.operands().end(),
+       [&env, &ns](const exprt &operand)
+       {
+         abstract_environmentt operand_env{env};
+         return operand_env.do_assume(operand, ns) == false;
+       }))
+  {
+    return false_exprt();
+  }
+
+  abstract_environmentt negation_env{env};
+  if(assume_and(negation_env, and_exprt(negated_operands), ns) == false)
+    return true_exprt();
+  return nil_exprt();
 }
 
 struct left_and_right_valuest
