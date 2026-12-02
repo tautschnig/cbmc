@@ -1,0 +1,12 @@
+CORE
+main.c
+--no-standard-checks --dependence-graph-vs --show
+^EXIT=0$
+^SIGNAL=0$
+^Data dependencies: [0-9]+ \[tree\]$
+^Data dependencies: [0-9]+ \[u\]$
+--
+^Invariant check failed
+--
+goto-analyzer --dependence-graph-vs failed on zlib's deflate (gen_bitlen's
+f = tree[n].Freq) because a union member was read at the union's type.

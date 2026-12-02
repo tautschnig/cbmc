@@ -223,9 +223,9 @@ struct union_aggregate_typet
   {
     return ID_member;
   }
-  static typet read_type(const typet &, const typet &object_type)
+  static const typet &read_type(const typet &expr_type, const typet &)
   {
-    return object_type;
+    return expr_type;
   }
 
   static void get_statistics(
