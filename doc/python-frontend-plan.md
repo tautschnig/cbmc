@@ -3722,7 +3722,15 @@ of point fixes, with the measurements that support them.
 | **Write-back after a by-reference copy read the payload whatever the tag**: a float (or str) the callee stored into the temporary list of tagged values became the int 0 in the caller's list | 3.2 | **false proof** (`a[1] == 0`) | CLOSED (2026-12-01): the write-back checks each element's tag below the length (model bound `value of another type in a slot of a scalar type`); `byref-writeback-tagged-element-bound`, `-ok`. The bound is reached when the inference does not know the stored category (here `math.sqrt`) |
 | **A tagged bool read through an int or float slot was 0**: `__int_val` of a BOOL was not set | 3.2 (bool is a subtype of int) | **false proof** (`f(True)` with `x: int` saw 0) | CLOSED (2026-12-01): with fixed-width ints a BOOL carries 0 or 1 in `__int_val` too; with unbounded ints `unwrap_value` reads `__bool_val`; `tagged-bool-into-int-slot` |
 | **A boxed list passed to a list parameter**: a free-function call passed `__class_ptr` (null for a list), a method call passed `__int_val` as the address | 3.1 | false alarms (capacity bound; garbage reads) | CLOSED (2026-12-01): `boxed_list_argument` (the boxed list itself for `list[python_value]`, else a checked copy written back), also from `unwrap_value` for any pointer target |
-| **Lists held by value in fields and through method returns**: `self.l = l` copies (reproducer 2, also with `list[int]`), `return self.l` copies, `b = K().ident(a)` copies | 3.1 | **false proofs** | PLANNED (03 phase 2): a list field stored from a parameter or alias of its class holds a pointer, as instance fields do (`python-frontend-instance-reference-semantics-plan.md`, Phase 3), fresh lists stored into fields are allocated per execution, and returns of pointer fields or parameters return the pointer; then the class's element type applies to the field |
+| **Lists held by value in fields and through method returns**: `self.l = l` copies (reproducer 2, also with `list[int]`), `return self.l` copies, `x = c.l` copies, `b = K().ident(a)` copies | 3.1 | **false proofs** | CLOSED (2026-12-02, `72c361b30b3`): an alias class of lists held by a field and by a name, parameter or method return (or returned to the caller that passed it) is held by pointer at every slot (`heap_list_fields`, `heap_list_slots`, `heap_list_returns`); lists made at a binding or a call argument are allocated per execution; `list-shared-through-fields`, `list-alias-through-attribute-fail` (was the KNOWNBUG). Residual rows below |
+| **`is` on lists compared names**: two different names were always different objects (`c.l is not a` verified) | 6.10.3 | **false proof** | CLOSED (2026-12-02): `container_identity`, shared by `is` and `is not` (two copies of the logic before), compares the pointers of lists reached through pointers and is nondeterministic for a pointer against a list held by value; `list-identity-through-references` |
+| **A method call's receiver was evaluated once per use**: `k.get().append(5)` called get() six times, `xs[idx()].append(5)` called idx() as often | 6.3.4 | **false proof** (`k.n != 1`) | CLOSED (2026-12-02, `936d75b8522`): `bind_receiver_once` in the method-call lowering and in the statement-level append/insert emitters (a second implementation of those methods); `list-receiver-evaluated-once` |
+| **A subclass without `__init__` constructed with a list**: the inference did not follow `D(a)` to the base's `__init__`, so the stored list was copied | 3.1 | **false proof** | CLOSED (2026-12-02) |
+| Special methods returning a shared list (`__getitem__` returning `self.rows`) return a copy: the operator, subscript and builtin lowerings that call them expect a list by value | 3.1 | wrong value when the caller mutates the result | OPEN: return the pointer and dereference it at the dispatch sites |
+| A nested function returning a shared list returns a copy (the return-type decision looks the function up as `inner`, the inference names it `outer::inner`) | 3.1 | wrong value (rare) | OPEN; same root as the next row |
+| A function's return type is decided in four places (free functions, methods, forward signatures of the main module, signatures of imported modules), each applying its own subset of the rules | – | the residual rows above and the imported-module row | PLANNED: one function computing a function's signature, used by all four |
+| Lists whose elements have no single known category (an element of unknown category, mixed categories without a store into an existing object) keep one representation per slot: copies remain at the boundaries between their slots | 3.1 | the false proofs above, for such lists | PLANNED: hold every list of a class with a field, name and parameter by pointer regardless of element type, giving the class `list[python_value]` elements when the category is not known (cost to measure) |
+| `str(xs)` of a list (`str([0]) == "[0]"`) is not modelled precisely | 6.9 (`repr` of a list) | false alarm (pre-existing) | OPEN |
 | **Bare `dict` parameters**: `def ident(d: dict) -> dict` copies a `dict[str, int]` argument | 3.1 | **false proof** | PLANNED: the same narrowing for dicts (key and value categories) |
 | **Local aliases through a conditional expression or a tuple target**: `x = l if c else []` and `b, c = a, 1` bind copies (a mutation through `x` or `b` misses `a`) | 3.1, 7.2 | **false proofs** (`len(a) == 1` verified); `b = a or [1]` havocs `a` (sound) | PLANNED: bind the target to the object (a pointer to `a`, or to a fresh object for the display arm) |
 | **Functions of imported user modules are not seen by the element inference** (they are converted at import, before it runs): their bare-list parameters keep the copy; one harness passes lists to such functions, and the write-back tag check adds 1.7% variables there | 3.1 | cost; the residual copy semantics above | PLANNED: run the inference over the main and imported modules before any of them is converted |
@@ -3797,7 +3805,17 @@ representations (fields, method returns, dict parameters, imported
 modules, boxed lists) are the same group: each is a boundary between two
 slots of one alias class that the converter typed separately. The
 remaining steps give every member of a class the class's type and hold
-lists by pointer across the boundary.
+lists by pointer across the boundary. On 2026-12-02 the classes with a field
+or a returned parameter were moved to pointers at every slot (the
+reference model instances already use), which closed the field and
+method-return channels; classes without one category of elements still
+copy (16.1).
+
+**(e), more instances (2026-12-02).** The statement-level append and
+insert emitters duplicated `try_list_method` (each had to be fixed for the
+receiver evaluation), `is` and `is not` each had the list identity logic
+(now one function), and a function's return type is decided in four
+places (16.1).
 
 **(b) Facts about a symbol's current value live in hand-maintained maps.**
 Of 81 symbol-keyed members of `python_convertert`, 9 hold value facts that
