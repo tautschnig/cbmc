@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.13, 3.1: `x = a if c else b` binds x to one of the two objects. The
+name held a copy, so the append through x did not reach a or p (false proofs
+of `len(a) == 1`). Such a name now holds a pointer to the object of the arm
+taken (a new list for a display arm).

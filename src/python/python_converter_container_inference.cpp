@@ -107,6 +107,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   // in them: qualified name -> scope.
   std::map<std::string, inference_scopet> scopes;
   std::set<std::string> classes, decorated;
+  // Names bound to a conditional expression with an arm that is a slot.
+  std::set<std::string> conditional_aliases;
   std::map<std::string, std::set<std::string>> class_bases_of;
   std::set<std::string> class_level_fields;
   // Fields of each attribute name: attr -> classes storing self.attr.
@@ -941,6 +943,13 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     {
       if(is_node_type(v, "IfExp"))
       {
+        // A name bound to one of two objects (PLR 6.13): the converter
+        // can only express that with a pointer.
+        if(
+          s.rfind("python::", 0) == 0 &&
+          (!slot(json_member(v, "body")).empty() ||
+           !slot(json_member(v, "orelse")).empty()))
+          conditional_aliases.insert(s);
         bind_slot(s, json_member(v, "body"));
         bind_slot(s, json_member(v, "orelse"));
         return;
@@ -1759,9 +1768,12 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       else if(m.rfind("python::", 0) == 0)
         has_name = true;
     }
+    bool cond_alias = false;
+    for(const auto &m : ms)
+      cond_alias = cond_alias || conditional_aliases.count(m) != 0;
     if(
       !(has_field && (has_param || has_name || has_ret)) &&
-      !(has_ret && has_param))
+      !(has_ret && has_param) && !cond_alias)
       continue;
     typet elem;
     if(widened_roots.count(r) != 0)

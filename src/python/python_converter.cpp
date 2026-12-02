@@ -3433,6 +3433,14 @@ exprt python_convertert::list_pointer_for(
     value.type().id() == ID_pointer &&
     to_pointer_type(value.type()).base_type() == list_type)
     return typecast_exprt{value, ptr_type};
+  // `a if c else b` (PLR 6.13): one of the two objects.
+  if(value.id() == ID_if)
+  {
+    const if_exprt &ie = to_if_expr(value);
+    exprt t = list_pointer_for(ie.true_case(), ptr_type);
+    exprt f = list_pointer_for(ie.false_case(), ptr_type);
+    return if_exprt{ie.cond(), std::move(t), std::move(f)};
+  }
   // A list made here (a display, a copy, another element type): a new
   // object per execution of the binding (PLR 3.1, 6.2.6).
   exprt v = value;
