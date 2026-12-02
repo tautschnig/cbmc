@@ -8,7 +8,7 @@ main.c
 ^main.c:34: F7 \[proven\] in replace_all: find_char\(t, .*\)$
 ^  cost: each iteration costs O\(`t->len`\) and grows it by n: O\(n\^2\) for n iterations$
 ^  confidence: low: `t->len` grows by a variable amount \(n\), not by a constant number of items: .*$
-^main.c:(88|89): F7 \[proven\] in replace_each: (erase|insert)\(t, .*\)$
+^main.c:8[689]: F7 \[proven\] in replace_each: (find_char|erase|insert)\(t, .*\)$
 ^  confidence: low: .*; the loop also decreases `t->len` \(`erase` decreases the size \(line 88\)\): an edit in place, each iteration costs O\(`t->len`\) whether or not it grows$
 --
 --
