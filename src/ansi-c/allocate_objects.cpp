@@ -205,7 +205,13 @@ exprt allocate_objectst::allocate_non_dynamic_object(
   code.add_source_location() = source_location;
   assignments.add(code);
 
-  if(aoe.id() == ID_typecast)
+  // The object has the allocated type, which may differ from the type that
+  // target_expr points to (for example, char for a void * target, where a
+  // dereference through target_expr's type would have type void). If only
+  // the pointer types differ (as with Java generics), keep the cast.
+  if(
+    aoe.id() == ID_typecast &&
+    to_pointer_type(target_expr.type()).base_type() == allocate_type)
   {
     return dereference_exprt(aoe);
   }
