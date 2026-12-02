@@ -6,8 +6,9 @@ main.c
 ^\[r\.data-race\.\d+\] line 13 no data race at the read of y: .*: FAILURE$
 ^VERIFICATION FAILED$
 --
+^\[.*\] .* no data race at the .* of x: .*: FAILURE$
 ^warning: ignoring
 --
 A plain read of y, which another thread writes atomically (GCC
-__atomic_store_n): a race. (The accesses of the _Atomic x fail too, see
-thread-modular-race-c11-atomic1.)
+__atomic_store_n): a race. The accesses of the _Atomic x are atomic: no
+race, and no check (see thread-modular-race-c11-atomic1).

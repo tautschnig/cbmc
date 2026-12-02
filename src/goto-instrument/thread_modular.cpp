@@ -2767,6 +2767,9 @@ void thread_modulart::check_accesses(
       exprt address;
     };
     std::vector<checkt> checked;
+    // (the _Atomic global variables that nothing protects which the
+    // instruction reads: see below)
+    std::set<irep_idt> atomic_reads;
     for(const auto &access : found)
     {
       // (an object that a pointer points to: also if only main writes it,
@@ -2782,6 +2785,19 @@ void thread_modulart::check_accesses(
          thread_functions.count(function_id) != 0);
       if(!shared)
         continue;
+      // An object of an atomic type that no mutex protects: its accesses
+      // are atomic, so they race with none (C11 5.1.2.4); a read sees an
+      // arbitrary value, as other threads may write it at any time (a
+      // havoc before the instruction). Not checked.
+      if(
+        is_global(access.variable) && access.address.is_nil() &&
+        ns.lookup(access.variable).type.get_bool(ID_C_atomic) &&
+        protected_by.count(access.variable) == 0)
+      {
+        if(!access.write)
+          atomic_reads.insert(access.variable);
+        continue;
+      }
       // (an element of an array: at its own address only where a thread
       // may own the element, see own_counted_parts; elsewhere, as the
       // whole array, whose checks are cheaper: a global variable's, or,
@@ -2812,6 +2828,22 @@ void thread_modulart::check_accesses(
       }
       if(!merged)
         checked.push_back({access.variable, access.write, address});
+    }
+    if(!atomic_reads.empty())
+    {
+      goto_programt havocs;
+      for(const auto &id : atomic_reads)
+      {
+        const symbol_exprt variable = ns.lookup(id).symbol_expr();
+        havocs.add(goto_programt::make_assignment(
+          variable,
+          side_effect_expr_nondett{variable.type(), it->source_location()},
+          it->source_location()));
+      }
+      mark_ghost(havocs);
+      const std::size_t n = havocs.instructions.size();
+      body.insert_before_swap(it, havocs);
+      std::advance(it, n);
     }
     if(checked.empty())
       continue;

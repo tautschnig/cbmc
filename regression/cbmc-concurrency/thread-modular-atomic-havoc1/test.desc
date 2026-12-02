@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[reader\.assertion\.1\] line 15 assertion x == 0: FAILURE$
+^VERIFICATION FAILED$
+--
+^\[.*\] .* (read|write) of x: .*: FAILURE$
+^warning: ignoring
+--
+An _Atomic object that no mutex protects: its accesses are not checked
+(they are atomic), and a read sees an arbitrary value, so the assertion
+fails as plain BMC finds. Before, the accesses failed their checks.
