@@ -162,7 +162,13 @@ private:
     const perf_patht &path) const
   {
     if(path.root == perf_patht::roott::GLOBAL)
-      return path;
+    {
+      if(path.depth >= perf_max_global_depth)
+        return {};
+      perf_patht lifted = path;
+      ++lifted.depth;
+      return lifted;
+    }
     if(path.parameter >= call.object.size() || !call.object[path.parameter])
       return {};
     const perf_patht &argument = *call.object[path.parameter];
@@ -182,6 +188,8 @@ private:
   void growth_conditions(
     const perf_body_factst &facts,
     function_summaryt &summary) const;
+  /// Remove the facts about global scalars (global_scalar) from \p summary.
+  void prune_global_scalars(function_summaryt &summary) const;
   void returns(const perf_body_factst &facts, function_summaryt &summary) const;
   std::optional<perf_accumulatort>
   wrapped_accumulator(const perf_body_factst &facts) const;
@@ -1016,7 +1024,7 @@ void summarisert::growth_conditions(
       if(first_only.count(path) != 0)
       {
         perf_growth_conditiont condition;
-        condition.text = "only while it is empty";
+        condition.text = "it is empty (the first item only)";
         summary.growth_conditions.emplace(path, condition);
       }
       continue;
@@ -1261,7 +1269,44 @@ bool summarisert::summarise(
   steps(facts, summary);
   growth_conditions(facts, summary);
   returns(facts, summary);
+  prune_global_scalars(summary);
   return changed;
+}
+
+/// \return true if \p path is a global variable itself (a scalar, not a
+///   member of a global struct nor what a global pointer points to): not a
+///   collection for F7, and the bulk of global facts (counters and flags)
+static bool global_scalar(const perf_patht &path)
+{
+  return path.root == perf_patht::roott::GLOBAL && path.steps.empty();
+}
+
+void summarisert::prune_global_scalars(function_summaryt &summary) const
+{
+  auto prune_set = [](std::set<perf_patht> &paths)
+  {
+    for(auto it = paths.begin(); it != paths.end();)
+      it = global_scalar(*it) ? paths.erase(it) : std::next(it);
+  };
+  auto prune_map = [](auto &map)
+  {
+    for(auto it = map.begin(); it != map.end();)
+      it = global_scalar(it->first) ? map.erase(it) : std::next(it);
+  };
+  prune_set(summary.cost.paths);
+  prune_set(summary.reset_fields);
+  prune_set(summary.shrunk_fields);
+  prune_set(summary.bounded_fields);
+  prune_set(summary.grown_lists);
+  prune_set(summary.reset_lists);
+  prune_set(summary.empty_growth);
+  prune_map(summary.grown_fields);
+  prune_map(summary.bounded_values);
+  prune_map(summary.steps);
+  prune_map(summary.buckets);
+  prune_map(summary.caps);
+  prune_map(summary.flag_growth);
+  prune_map(summary.growth_conditions);
 }
 
 /// \return the strongly connected components of the call graph \p callees,

@@ -97,7 +97,11 @@ static json_objectt json_path(const perf_patht &path, field_tablet &table)
 {
   json_objectt result;
   if(path.root == perf_patht::roott::GLOBAL)
+  {
     result["global"] = json_stringt{id2string(path.variable)};
+    if(path.depth != 0)
+      result["depth"] = json_index(path.depth);
+  }
   else
     result["root"] = json_index(path.parameter);
   result["steps"] = json_steps(path.steps, table);
@@ -460,6 +464,9 @@ perf_patht path_of(const jsont &json)
   {
     result.root = perf_patht::roott::GLOBAL;
     result.variable = global.value;
+    const jsont &depth = member(json, "depth");
+    if(!depth.is_null())
+      result.depth = index_of(depth);
   }
   else
     result.parameter = index_of(member(json, "root"));

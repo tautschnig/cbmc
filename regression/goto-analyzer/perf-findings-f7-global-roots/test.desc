@@ -7,8 +7,10 @@ main.c
 ^  cost: each iteration costs O\(length of `redefines`\) and grows it by 1: O\(n\^2\) for n iterations$
 ^main.c:70: F7 \[assumed\] in merge_all: remove_temp\(.*\)$
 ^  cost: each iteration costs O\(length of `temps`\) and grows it by 1: O\(n\^2\) for n iterations$
+^main.c:160: F7 \[assumed\] in add_shallow: deep2\(.*\)$
 --
 ^main.c:[0-9]+: F7 .* in run_batches
+^main.c:[0-9]+: F7 .* in add_deep
 ^main.c:[0-9]+: F[67] .* in count_known
 ^low-confidence findings
 --
@@ -18,4 +20,6 @@ the growing call grows it on every call that returns (conditional growth):
 binutils' objcopy redefinition list (search and append per symbol; a
 duplicate is fatal) and coreutils' sort temporary files (prepended, removed
 from the end). Negative: a global list emptied in every iteration, and one
-that the loop only searches.
+that the loop only searches. Facts about globals are lifted through at most
+two calls: add_shallow reaches the growth through two, add_deep through
+three (not a candidate).

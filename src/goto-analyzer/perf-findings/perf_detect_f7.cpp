@@ -397,11 +397,26 @@ perf_detectort::f7_list(const perf_patht &path, const exprt &base) const
   return {};
 }
 
+const std::set<unsigned> &
+perf_detectort::once_region(const loop_contextt &loop) const
+{
+  auto entry = once_regions.find(loop.header->location_number);
+  if(entry == once_regions.end())
+  {
+    entry = once_regions
+              .emplace(
+                loop.header->location_number,
+                perf_once_region(context, true, loop.loop))
+              .first;
+  }
+  return entry->second;
+}
+
 std::vector<perf_detectort::f7_sitet>
 perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
 {
   std::vector<f7_sitet> result;
-  const std::set<unsigned> once = perf_once_region(context, true, loop.loop);
+  const std::set<unsigned> &once = once_region(loop);
   for(const auto &t : loop.calls)
   {
     if(
@@ -541,18 +556,17 @@ std::optional<perf_detectort::f7_sitet> perf_detectort::f7_own_growth(
   const auto size = perf_substitute(walk.path, *object);
   if(!size.has_value())
     return {};
-  const std::set<unsigned> once = perf_once_region(context, true, loop.loop);
   for(const auto &t : *loop.loop)
   {
+    if(!t->is_assign())
+      continue;
+    const auto path = context.lvalue_path(t->assign_lhs(), true);
     if(
-      !t->is_assign() || !continues_iterating(loop, t) ||
-      once.count(t->location_number) != 0)
+      !path.has_value() || !(*path == *size) || !continues_iterating(loop, t) ||
+      once_region(loop).count(t->location_number) != 0)
     {
       continue;
     }
-    const auto path = context.lvalue_path(t->assign_lhs(), true);
-    if(!path.has_value() || !(*path == *size))
-      continue;
     const exprt &rhs = skip_typecast(t->assign_rhs());
     if(rhs.id() != ID_plus || rhs.operands().size() != 2)
       continue;

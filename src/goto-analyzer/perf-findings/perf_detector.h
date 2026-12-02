@@ -470,6 +470,10 @@ protected:
   /// that they never take the place of a finding of the default mode.
   std::map<std::pair<unsigned, unsigned>, std::size_t> f7_reported;
   std::map<std::pair<unsigned, unsigned>, std::size_t> f7_low_reported;
+  /// \return the one-time region of \p loop (perf_once_region with local
+  ///   flags, within the loop), computed once per loop
+  const std::set<unsigned> &once_region(const loop_contextt &loop) const;
+  mutable std::map<unsigned, std::set<unsigned>> once_regions;
   /// \return true if `--perf-recall` is set: candidates that the default
   ///   mode drops for some reasons are reported with low confidence
   bool recall() const;

@@ -204,6 +204,10 @@ struct perf_patht
   std::size_t parameter = 0;
   irep_idt variable;
   std::vector<perf_path_stept> steps;
+  /// GLOBAL: through how many calls summaries have lifted the fact that
+  /// has this path (not part of the path's identity; see
+  /// perf_max_global_depth).
+  std::size_t depth = 0;
 
   /// Paths longer than this are not represented.
   static const std::size_t max_steps = 5;
@@ -239,6 +243,14 @@ struct perf_patht
 /// \return \p callee_path in terms of the caller, if not too long
 std::optional<perf_patht>
 perf_substitute(const perf_patht &callee_path, const perf_patht &argument);
+
+/// Facts about paths rooted at globals are lifted through at most this many
+/// calls: a global is the same object in every function, so without a bound
+/// every caller would inherit the global facts of all its callees (bash's
+/// summaries grew from 20 MB to 120 MB). The loop of an F7 finding over a
+/// global must then be at most this many calls above the function that
+/// walks or grows the global.
+static const std::size_t perf_max_global_depth = 2;
 
 /// \return true if \p path may appear in a summary: rooted at a parameter
 ///   or at a global

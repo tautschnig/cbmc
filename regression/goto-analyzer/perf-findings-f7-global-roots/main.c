@@ -120,3 +120,48 @@ int count_known(const char **names, int count)
     known += lookup(names[i]);
   return known;
 }
+
+// Facts about a global are lifted through at most two calls
+// (perf_max_global_depth): a loop that reaches the growth through two calls
+// is a candidate, one that needs three is not.
+static struct node *deep;
+
+static void deep_add(const char *name)
+{
+  struct node **p;
+  for(p = &deep; *p != NULL; p = &(*p)->next)
+    ;
+  struct node *n = malloc(sizeof(struct node));
+  if(n == NULL)
+    abort();
+  n->name = name;
+  n->next = NULL;
+  *p = n;
+}
+
+static void deep1(const char *name)
+{
+  deep_add(name);
+}
+
+static void deep2(const char *name)
+{
+  deep1(name);
+}
+
+static void deep3(const char *name)
+{
+  deep2(name);
+}
+
+void add_shallow(const char **names, int count)
+{
+  for(int i = 0; i < count; ++i)
+    deep2(names[i]);
+}
+
+void add_deep(const char **names, int count)
+{
+  for(int i = 0; i < count; ++i)
+    deep3(names[i]);
+}
