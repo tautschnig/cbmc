@@ -1,0 +1,19 @@
+CORE
+main.c
+--show-symbol-table
+^Symbol\.+: __CPROVER_dropped_construct::attribute-constructor$
+^Symbol\.+: __CPROVER_dropped_construct::attribute-packed$
+^Symbol\.+: __CPROVER_dropped_construct::attribute-target_clones$
+^Symbol\.+: __CPROVER_dropped_construct::section-init_array$
+^EXIT=0$
+^SIGNAL=0$
+--
+__CPROVER_dropped_construct::attribute-(deprecated|nothrow|leaf|nonnull|warn_unused_result|gnu)$
+--
+The C front end ignores C23 attributes and the GCC attributes that it does
+not implement; it records those that are not known to be harmless
+(dropped_construct1): C23's [[gnu::packed]] (layout) and
+[[gnu::constructor]] (code before main), target_clones (a resolver picks
+the function); and sections whose contents run (.init_array), which it
+does not model. Harmless attributes (deprecated, nothrow, leaf, nonnull,
+warn_unused_result) are not recorded.

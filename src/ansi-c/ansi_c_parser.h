@@ -122,6 +122,21 @@ public:
     parse_tree.dropped.push_back({id, description, source_location()});
   }
 
+  /// Record a section attribute \p name whose contents the linker or the
+  /// loader turns into code that runs (.init_array: functions called
+  /// before main), which the front end does not translate.
+  void note_section(const irep_idt &name)
+  {
+    for(const char *prefix :
+        {".init_array", ".fini_array", ".preinit_array", ".ctors", ".dtors"})
+    {
+      if(id2string(name).rfind(prefix, 0) == 0)
+        note_dropped(
+          "section-" + std::string{prefix + 1},
+          "the section " + id2string(name));
+    }
+  }
+
   void copy_item(const ansi_c_declarationt &declaration)
   {
     PRECONDITION(declaration.id() == ID_declaration);

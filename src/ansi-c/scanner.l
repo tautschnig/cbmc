@@ -32,6 +32,7 @@ static int isatty(int) { return 0; }
 #include <util/unicode.h>
 
 #include <cctype>
+#include <set>
 
 #include "preprocessor_line.h"
 
@@ -72,10 +73,41 @@ int yyansi_cerror(const std::string &error)
 #define loc() \
   { newstack(yyansi_clval); PARSER.set_source_location(parser_stack(yyansi_clval)); }
 
-/// Record an attribute that the scanner ignores but whose effect is code
-/// (cleanup: a call at the end of the variable's scope), other functions
-/// (ifunc: a resolver picks the definition) or calls from outside
-/// (interrupt, signal), see ansi_c_parse_treet::dropped.
+/// The attributes that the scanner ignores and that do not change what a
+/// program does (optimisation hints, diagnostics, calling conventions,
+/// visibility). Any other ignored attribute is recorded as dropped (see
+/// ansi_c_parse_treet::dropped): its effect may be code (cleanup), other
+/// functions (ifunc, target_clones, weakref, symver), layout (C23
+/// [[gnu::packed]]), calls from outside (interrupt) or initialisation
+/// (C23 [[gnu::constructor]]).
+static bool is_harmless_attribute(const std::string &name)
+{
+  static const std::set<std::string> harmless = {
+    // GCC function, variable and type attributes without an effect on the
+    // behaviour of a correct program
+    "access", "alloc_align", "alloc_size", "always_inline", "artificial",
+    "assume_aligned", "cdecl", "cold", "const", "counted_by", "deprecated",
+    "designated_init", "error", "externally_visible", "fastcall",
+    "fd_arg", "fd_arg_read", "fd_arg_write", "flatten", "format",
+    "format_arg", "hot", "leaf", "malloc", "may_alias", "maybe_unused",
+    "no_icf", "no_instrument_function", "no_profile_instrument_function",
+    "no_reorder", "no_sanitize", "no_sanitize_address",
+    "no_sanitize_thread", "no_sanitize_undefined", "no_split_stack",
+    "no_stack_protector", "nocf_check", "noclone", "nodiscard", "noinline",
+    "noipa", "nonnull", "nonstring", "noplt", "nothrow",
+    "null_terminated_string_arg", "optimize", "pure", "regparm",
+    "returns_nonnull", "returns_twice", "sentinel", "stack_protect",
+    "stdcall", "tls_model", "unavailable", "unused", "visibility",
+    "warn_unused_result", "warning", "zero_call_used_regs",
+    // C23's standard attributes
+    "fallthrough", "noreturn", "_Noreturn", "reproducible", "unsequenced",
+    // C23 attribute namespaces (the attribute's own name is checked too)
+    "gnu"};
+  return harmless.count(name) != 0;
+}
+
+/// Record an attribute that the scanner ignores, unless it is harmless
+/// (is_harmless_attribute), see ansi_c_parse_treet::dropped.
 static void note_dropped_attribute(const char *text)
 {
   std::string name = text;
@@ -84,12 +116,8 @@ static void note_dropped_attribute(const char *text)
   {
     name = name.substr(2, name.size() - 4);
   }
-  if(name == "cleanup" || name == "ifunc" || name == "interrupt" ||
-     name == "signal")
-  {
-    PARSER.note_dropped(
-      "attribute-" + name, "the attribute " + name);
-  }
+  if(!is_harmless_attribute(name))
+    PARSER.note_dropped("attribute-" + name, "the attribute " + name);
 }
 
 /// Record a pragma (the text after "#pragma") that changes the program:
@@ -1632,8 +1660,16 @@ enable_or_disable ("enable"|"disable")
 .               { loc(); PARSER.tag_following=false; return yytext[0]; }
 }
 
-<STD_ANNOTATION>"]]" { BEGIN(GRAMMAR); }
-<STD_ANNOTATION>{identifier} { note_dropped_attribute(yytext); }
+<STD_ANNOTATION>"]]" { BEGIN(GRAMMAR); PARSER.parenthesis_counter = 0; }
+<STD_ANNOTATION>"(" { PARSER.parenthesis_counter++; }
+<STD_ANNOTATION>")" { if(PARSER.parenthesis_counter > 0)
+                        PARSER.parenthesis_counter--;
+                    }
+<STD_ANNOTATION>{identifier} {
+                  /* an attribute's name or namespace, not an argument */
+                  if(PARSER.parenthesis_counter == 0)
+                    note_dropped_attribute(yytext);
+                }
 <STD_ANNOTATION>.   { /* ignore */ }
 
 <MSC_ANNOTATION>"]" { BEGIN(GRAMMAR); }
@@ -1755,10 +1791,21 @@ enable_or_disable ("enable"|"disable")
 "__noreturn__"      { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_NORETURN; }
 
 "constructor" |
-"__constructor__"   { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_CONSTRUCTOR; }
+"__constructor__"   { BEGIN(GCC_ATTRIBUTE3); loc();
+                      /* (lost after a declarator of a declaration) */
+                      PARSER.note_dropped(
+                        "attribute-constructor",
+                        "the attribute constructor, which the front end may "
+                        "lose");
+                      return TOK_GCC_ATTRIBUTE_CONSTRUCTOR; }
 
 "destructor" |
-"__destructor__"   { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_DESTRUCTOR; }
+"__destructor__"   { BEGIN(GCC_ATTRIBUTE3); loc();
+                     PARSER.note_dropped(
+                       "attribute-destructor",
+                       "the attribute destructor, which the front end may "
+                       "lose");
+                     return TOK_GCC_ATTRIBUTE_DESTRUCTOR; }
 
 "fallthrough" |
 "__fallthrough__"   { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_FALLTHROUGH; }

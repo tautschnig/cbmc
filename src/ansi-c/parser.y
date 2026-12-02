@@ -1717,7 +1717,10 @@ gcc_type_attribute:
         | TOK_GCC_ATTRIBUTE_ALIAS '(' TOK_STRING ')'
         { $$=$1; set($$, ID_alias); mto($$, $3); }
         | TOK_GCC_ATTRIBUTE_SECTION '(' TOK_STRING ')'
-        { $$=$1; set($$, ID_section); mto($$, $3); }
+        {
+          PARSER.note_section(parser_stack($3).get(ID_value));
+          $$=$1; set($$, ID_section); mto($$, $3);
+        }
         | TOK_GCC_ATTRIBUTE_NORETURN
         { $$=$1; set($$, ID_noreturn); }
         | TOK_GCC_ATTRIBUTE_CONSTRUCTOR
