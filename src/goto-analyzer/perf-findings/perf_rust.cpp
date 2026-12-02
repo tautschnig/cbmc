@@ -214,6 +214,7 @@ static const std::map<std::string, perf_rust_operationt> &table()
     {"<string::String as ops::AddAssign>::add_assign", {opt::APPEND, {}}},
     {"<string::String as ops::Add>::add", {opt::APPEND, {}}},
     {"vec::Vec::insert", {opt::INSERT, 1}},
+    {"vec::Vec::splice", {opt::INSERT, 1}},
     {"vec::Vec::insert_mut", {opt::INSERT, 1}},
     {"string::String::insert", {opt::INSERT, 1}},
     {"string::String::insert_str", {opt::INSERT, 1}},
@@ -792,8 +793,23 @@ std::optional<exprt> rust_lowert::collection(const exprt &argument) const
   {
     return forward(original);
   }
+  // A slice or `str` passed by value: only a parameter that the function
+  // never assigns is the same collection wherever it is used; a local fat
+  // pointer is often a window that the loop moves (`source =
+  // &source[offset..]`, `s[i..].find('\n')`), whose searches are linear
+  // in total.
   if(a.id() == ID_symbol && fat_pointer(a.type(), ns))
-    return exprt{address_of_exprt{a}};
+  {
+    const symbolt *symbol = nullptr;
+    const irep_idt &id = to_symbol_expr(a).get_identifier();
+    const auto d = definitions.find(id);
+    if(
+      !ns.lookup(id, symbol) && symbol->is_parameter &&
+      (d == definitions.end() || d->second == 0))
+    {
+      return exprt{address_of_exprt{a}};
+    }
+  }
   return {};
 }
 
@@ -1071,15 +1087,23 @@ void rust_lowert::table_summary(
     summary.growth_conditions[*length] = unconditional;
     break;
   case opt::INSERT:
+  {
     if(!length.has_value())
       return;
     writes_receiver();
     summary.cost.cost_class = perf_costt::classt::LINEAR;
     summary.cost.paths.insert(*length);
-    summary.grown_fields[*length] = "1";
-    summary.steps[*length] = "1";
+    // splice and insert_str insert a variable number of items
+    const std::string name = perf_rust_std_name(id2string(symbol.pretty_name));
+    const bool variable =
+      name.size() >= 6 &&
+      (name.compare(name.size() - 6, 6, "splice") == 0 ||
+       name.compare(name.size() - 10, 10, "insert_str") == 0);
+    summary.grown_fields[*length] = variable ? "n" : "1";
+    summary.steps[*length] = variable ? "n" : "1";
     summary.growth_conditions[*length] = unconditional;
     break;
+  }
   case opt::REMOVE:
     if(!length.has_value())
       return;
