@@ -98,6 +98,7 @@ SRC = accelerate/accelerate.cpp \
       source_lines.cpp \
       splice_call.cpp \
       stack_depth.cpp \
+      static_race_library.cpp \
       thread_instrumentation.cpp \
       thread_modular.cpp \
       thread_modular_heap.cpp \
