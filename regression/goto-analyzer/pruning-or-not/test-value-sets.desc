@@ -1,0 +1,13 @@
+CORE
+main.c
+--no-standard-checks --variable-sensitivity --vsd-values set-of-constants --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 11 a may be 9: UNKNOWN$
+^\[main\.assertion\.2\] line 12 a may be 1: UNKNOWN$
+^\[main\.assertion\.3\] line 17 b may be 9: UNKNOWN$
+^\[main\.assertion\.4\] line 21 x == 20 \|\| x == 30 cannot hold: SUCCESS \(unreachable\)$
+--
+--
+Assuming a || b or !(a && b) assumed !a && !b, which pruned the state, and
+then took "may hold" for "must hold".
