@@ -944,6 +944,31 @@ exprt python_convertert::convert_compare(const jsont &expr)
       }
     }
 
+    // PLR 6.10.1: ordering two runtime-typed values compares by their
+    // runtime types (numbers by value, strs lexicographically; None, or a
+    // number against a str, raises TypeError). Unwrapping both into one
+    // representation below read their int payloads (2.25 < 2.5 was False).
+    if(
+      ordered_op && is_python_value_type(current_left.type()) &&
+      is_python_value_type(right.type()) &&
+      !is_python_none(current_left, symbol_table) &&
+      !is_python_none(right, symbol_table))
+    {
+      emit_conditional_exception(
+        or_exprt{
+          python_value_is(current_left, python_type_tagt::NONE),
+          python_value_is(right, python_type_tagt::NONE)},
+        "TypeError");
+      if(
+        auto c =
+          python_order_compare(op, current_left, right, get_location(expr)))
+      {
+        result = result.is_nil() ? *c : exprt(and_exprt{result, *c});
+        current_left = right;
+        continue;
+      }
+    }
+
     if(
       op != "In" && op != "NotIn" && op != "Is" && op != "IsNot" &&
       !is_python_none(current_left, symbol_table) &&
@@ -4566,22 +4591,38 @@ std::optional<exprt> python_convertert::python_order_compare(
       "TypeError");
     const auto ints =
       python_order_compare(op, ival(a), ival(b), loc, depth + 1);
+    // An int and a float compare exactly (through the int-float case
+    // above, not a rounding of the int to a double).
+    const auto int_float =
+      python_order_compare(op, ival(a), python_value_float(b), loc, depth + 1);
+    const auto float_int =
+      python_order_compare(op, python_value_float(a), ival(b), loc, depth + 1);
+    const exprt is_float_a = python_value_is(a, python_type_tagt::FLOAT);
+    const exprt is_float_b = python_value_is(b, python_type_tagt::FLOAT);
     const exprt strs = [&]()
     {
       const exprt c =
         string_compare_to(python_value_str(a), python_value_str(b));
       return exprt{binary_relation_exprt{c, rel, from_integer(0, c.type())}};
     }();
+    (void)num;
     return if_exprt{
       and_exprt{is_intlike(a), is_intlike(b)},
       *ints,
       if_exprt{
-        and_exprt{is_num(a), is_num(b)},
-        binary_relation_exprt{num(a), rel, num(b)},
+        and_exprt{is_intlike(a), is_float_b},
+        *int_float,
         if_exprt{
-          and_exprt{is_str(a), is_str(b)},
-          strs,
-          side_effect_expr_nondett{bool_typet{}, loc}}}};
+          and_exprt{is_float_a, is_intlike(b)},
+          *float_int,
+          if_exprt{
+            and_exprt{is_float_a, is_float_b},
+            binary_relation_exprt{
+              python_value_float(a), rel, python_value_float(b)},
+            if_exprt{
+              and_exprt{is_str(a), is_str(b)},
+              strs,
+              side_effect_expr_nondett{bool_typet{}, loc}}}}}};
   }
   return std::nullopt;
 }

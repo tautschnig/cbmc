@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: `a < b` on two runtime-typed values (unannotated parameters
+called with several types) compared their int payloads: `"a" < "b"` and
+`2.25 < 2.5` were False, so `not lt("a", "b")` verified (false proofs,
+present at 43e67a737c5). The comparison now dispatches on the runtime
+types: ints and bools by value, an int and a float exactly, strs
+lexicographically; None, or a number against a str, raises TypeError.
