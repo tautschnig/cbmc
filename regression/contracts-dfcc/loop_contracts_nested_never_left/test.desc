@@ -1,0 +1,25 @@
+CORE dfcc-only
+main.c
+--dfcc main --apply-loop-contracts _ --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.loop_invariant_base\.\d+\] line 11 Check invariant before entry for loop main\.\d+: SUCCESS$
+^\[main\.loop_invariant_step\.\d+\] line 11 Check invariant after step for loop main\.\d+: SUCCESS$
+^\[main\.loop_invariant_base\.\d+\] line 25 Check invariant before entry for loop main\.\d+: SUCCESS$
+^\[main\.loop_invariant_step\.\d+\] line 25 Check invariant after step for loop main\.\d+: SUCCESS$
+^\[main\.assertion\.\d+\] line 31 assertion x <= 10: SUCCESS$
+^\[main\.assertion\.\d+\] line 60 assertion x <= 10: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^Found loop body instruction with incoming edge from outside the loop$
+--
+A `while(1)` (and a `for(;;)`) loop that is never left, nested in a loop with
+a contract. Its exit, a jump with condition false, becomes a SKIP in DFCC
+(simplify_gotos), so the inner loop is no longer in the outer loop's body.
+The incoming edge of that jump at the instruction after the inner loop,
+which is in the outer loop, was stale, and DFCC's check of the loops' normal
+form failed with "Found loop body instruction with incoming edge from outside
+the loop" (exit 6). Both loops get their contracts: the checks of the inner
+loop are at line 25. (Those of the `for(;;)` loops have no source location,
+so they are not matched here.) The failing variant is
+loop_contracts_nested_never_left_fail.

@@ -266,6 +266,12 @@ void simplify_gotos(goto_programt &goto_program, const namespacet &ns)
       simplify_expr(instruction.condition(), ns) == false)
       instruction.turn_into_skip();
   }
+  // A jump that is now a SKIP no longer leads to its former target. Callers
+  // read the incoming edges (DFCC's check of the loops' normal form,
+  // insert_before_and_update_jumps): a stale edge from such a SKIP, for
+  // example from the exit of a `while(1)` loop nested in another loop, made
+  // the target look as if it had an incoming edge from outside its loop.
+  goto_program.compute_incoming_edges();
 }
 
 void mark_contract_checks(goto_programt &program)

@@ -199,6 +199,9 @@ void insert_before_and_update_jumps(
 
 /// Turns goto instructions `IF cond GOTO label` where the condition
 /// statically simplifies to `false` into SKIP instructions.
+/// The incoming edges of the instructions of \p goto_program are then those
+/// of the simplified program (the jumps that are now SKIPs are no longer
+/// incoming edges of their former targets).
 void simplify_gotos(goto_programt &goto_program, const namespacet &ns);
 
 /// Turns the assertions of \p program, the checks of a contract (such as
