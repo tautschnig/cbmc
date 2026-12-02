@@ -1,0 +1,20 @@
+CORE
+main.c
+--show-symbol-table
+^Symbol\.+: __CPROVER_dropped_construct::layout$
+^Symbol\.+: __CPROVER_dropped_construct::alignas-type$
+^Symbol\.+: __CPROVER_dropped_construct::attribute-may_alias$
+^Symbol\.+: __CPROVER_dropped_construct::pragma-fenv-round$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The C front end records structs whose layout it may compute differently
+from the ABI (a _Complex or vector member, packing or an alignment
+attribute: CBMC aligns _Complex and vector types to 1, takes a bare
+aligned attribute as 8 rather than 16, and lets aligned lower a member's
+alignment), _Alignas(type-name) (whose alignment it does not apply), the
+may_alias attribute (the program's own: CBMC's declarations of the
+builtins use it too) and #pragma STDC FENV_ROUND (which changes the
+rounding of constants), for analyses that rely on them (the static race
+analysis answers unknown). struct plain is not recorded.

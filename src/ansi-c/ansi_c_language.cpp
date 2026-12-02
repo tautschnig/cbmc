@@ -176,8 +176,17 @@ bool ansi_c_languaget::typecheck(
   // in code stay consistent.
   adjust_tentative_array_definitions(new_symbol_table);
 
+  // (the type checker's records of constructs that CBMC may translate
+  // differently from the compiler, see ansi_c_parse_treet::dropped, are
+  // used by no other symbol)
+  std::set<irep_idt> keep_dropped = keep;
+  for(const auto &entry : new_symbol_table.symbols)
+  {
+    if(id2string(entry.first).rfind(CPROVER_DROPPED_CONSTRUCT_PREFIX, 0) == 0)
+      keep_dropped.insert(entry.first);
+  }
   remove_internal_symbols(
-    new_symbol_table, message_handler, keep_file_local, keep);
+    new_symbol_table, message_handler, keep_file_local, keep_dropped);
 
   // the constructs that the parser dropped (see ansi_c_parse_treet)
   for(const auto &d : parse_tree.dropped)

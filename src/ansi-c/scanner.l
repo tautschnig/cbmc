@@ -89,7 +89,7 @@ static bool is_harmless_attribute(const std::string &name)
     "assume_aligned", "cdecl", "cold", "const", "counted_by", "deprecated",
     "designated_init", "error", "externally_visible", "fastcall",
     "fd_arg", "fd_arg_read", "fd_arg_write", "flatten", "format",
-    "format_arg", "hot", "leaf", "malloc", "may_alias", "maybe_unused",
+    "format_arg", "hot", "leaf", "malloc", "maybe_unused",
     "no_icf", "no_instrument_function", "no_profile_instrument_function",
     "no_reorder", "no_sanitize", "no_sanitize_address",
     "no_sanitize_thread", "no_sanitize_undefined", "no_split_stack",
@@ -116,6 +116,13 @@ static void note_dropped_attribute(const char *text)
   {
     name = name.substr(2, name.size() - 4);
   }
+  // (CBMC's own declarations of the compiler's builtins use may_alias)
+  const std::string &file = id2string(PARSER.get_file());
+  if(file.find("builtin_headers") != std::string::npos ||
+     file.rfind("<built", 0) == 0)
+  {
+    return;
+  }
   if(!is_harmless_attribute(name))
     PARSER.note_dropped("attribute-" + name, "the attribute " + name);
 }
@@ -129,6 +136,12 @@ static void note_dropped_pragma(const char *text)
   if(start == std::string::npos)
     return;
   pragma = pragma.substr(start);
+  // (C23's #pragma STDC FENV_ROUND changes the rounding of constants)
+  if(pragma.compare(0, 4, "STDC") == 0 &&
+     pragma.find("FENV_ROUND") != std::string::npos)
+  {
+    PARSER.note_dropped("pragma-fenv-round", "#pragma STDC FENV_ROUND");
+  }
   for(const char *word : {"omp", "weak", "redefine_extname", "acc"})
   {
     const std::string w = word;

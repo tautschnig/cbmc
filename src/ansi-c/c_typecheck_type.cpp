@@ -23,6 +23,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "anonymous_tag.h"
 #include "ansi_c_convert_type.h"
 #include "ansi_c_declaration.h"
+#include "ansi_c_parse_tree.h"
 #include "c_qualifiers.h"
 #include "c_typecheck_base.h"
 #include "gcc_conditional_expression.h"
@@ -793,6 +794,44 @@ void c_typecheck_baset::typecheck_vector_type(typet &type)
   type = new_type.with_source_location(source_location);
 }
 
+/// Whether \p type is or contains (in arrays) a type whose alignment CBMC
+/// may compute differently from the ABI: _Complex and vector types.
+static bool has_unusual_alignment(const typet &type)
+{
+  const typet *t = &type;
+  while(t->id() == ID_array)
+    t = &to_array_type(*t).element_type();
+  return t->id() == ID_complex || t->id() == ID_vector;
+}
+
+/// Record (as a dropped construct, see ansi_c_parse_treet::dropped) a
+/// struct or union \p type whose layout CBMC may compute differently from
+/// the ABI: one with a _Complex or vector member, packing or an alignment
+/// attribute (CBMC's alignments of these differ from GCC's on x86_64),
+/// for analyses that rely on the layout of objects.
+void c_typecheck_baset::note_layout(const struct_union_typet &type)
+{
+  bool unusual =
+    type.get_bool(ID_C_packed) || type.find(ID_C_alignment).is_not_nil();
+  for(const auto &c : type.components())
+  {
+    unusual |= has_unusual_alignment(c.type()) ||
+               c.type().get_bool(ID_C_packed) ||
+               c.type().find(ID_C_alignment).is_not_nil();
+  }
+  if(!unusual)
+    return;
+  type_symbolt symbol{
+    CPROVER_DROPPED_CONSTRUCT_PREFIX "layout", empty_typet{}, ID_C};
+  symbol.pretty_name = "the layout of a " + id2string(type.id()) +
+                       " with a _Complex or vector member, packing or an "
+                       "alignment attribute (which CBMC may compute "
+                       "differently from the ABI)";
+  symbol.module = module;
+  symbol.location = type.source_location();
+  symbol_table.insert(std::move(symbol));
+}
+
 void c_typecheck_baset::typecheck_compound_type(struct_union_typet &type)
 {
   // These get replaced by symbol types later.
@@ -1112,6 +1151,8 @@ void c_typecheck_baset::typecheck_compound_body(
       component_type.set(ID_C_flexible_array_member, true);
     }
   }
+
+  note_layout(type);
 
   // We may add some minimal padding inside and at
   // the end of structs and

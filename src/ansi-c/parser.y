@@ -1236,6 +1236,8 @@ alignas_specifier:
         { $$ = $1;
           parser_stack($$).id(ID_aligned);
           parser_stack($3).set(ID_type_arg, parser_stack($3));
+          // (the alignment of the type is not applied)
+          PARSER.note_dropped("alignas-type", "_Alignas(type-name)");
         }
         ;
 
