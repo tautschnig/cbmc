@@ -1546,6 +1546,9 @@ private:
   void invalidate_loop_writes(const jsont &body);
   /// Forget the tracked facts (constants, literals, container kinds,
   /// provable None) about the names \p names of the current scope.
+  /// Forget every tracked fact about the value of the list or dict \p id
+  /// that a mutation through another reference can falsify.
+  void forget_container_value(const irep_idt &id);
   void forget_tracked_values(const std::set<std::string> &names);
 
   /// PLR §7.12: a called function may mutate module globals (via

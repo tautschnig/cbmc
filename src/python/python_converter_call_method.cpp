@@ -71,12 +71,7 @@ void python_convertert::coerce_call_args(
       pt.id() == ID_pointer && args[i].id() == ID_symbol &&
       args[i].type().id() == ID_struct)
     {
-      const irep_idt sid = to_symbol_expr(args[i]).get_identifier();
-      list_literals.erase(sid);
-      dict_literals.erase(sid);
-      tuple_literals.erase(sid);
-      string_constants.erase(sid);
-      float_constants.erase(sid);
+      forget_container_value(to_symbol_expr(args[i]).get_identifier());
     }
     if(args[i].type() == pt)
       continue;

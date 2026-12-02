@@ -3228,6 +3228,21 @@ void python_convertert::invalidate_loop_writes(const jsont &body)
   forget_tracked_values(assigned);
 }
 
+void python_convertert::forget_container_value(const irep_idt &id)
+{
+  // Every fact about the value of a list or dict that a mutation through
+  // another reference (a parameter, a field) can falsify: its literal
+  // contents, the keys known present, the minimum length.
+  list_literals.erase(id);
+  dict_literals.erase(id);
+  tuple_literals.erase(id);
+  string_constants.erase(id);
+  float_constants.erase(id);
+  dict_runtime_value_overrides.erase(id);
+  dict_guaranteed_keys.erase(id);
+  list_min_lengths.erase(id);
+}
+
 void python_convertert::forget_tracked_values(
   const std::set<std::string> &names)
 {
@@ -6117,14 +6132,7 @@ exprt python_convertert::safe_typecast(const exprt &e, const typet &target)
         // 99; the free-call arg path already invalidates, this
         // PROMOTION path did not).
         if(e.id() == ID_symbol)
-        {
-          const irep_idt sid = to_symbol_expr(e).get_identifier();
-          list_literals.erase(sid);
-          dict_literals.erase(sid);
-          tuple_literals.erase(sid);
-          string_constants.erase(sid);
-          float_constants.erase(sid);
-        }
+          forget_container_value(to_symbol_expr(e).get_identifier());
         for(std::size_t c = 1; c < dst_st.components().size(); c++)
         {
           const auto &dst_at = to_array_type(dst_st.components()[c].type());
@@ -6195,6 +6203,9 @@ exprt python_convertert::safe_typecast(const exprt &e, const typet &target)
     if(!e_lvalue && is_python_list_type(e.type()))
       return typecast_exprt{
         list_pointer_for(e, pointer_typet{e.type(), 64}), target};
+    // The callee may mutate the object through the parameter.
+    if(e.id() == ID_symbol)
+      forget_container_value(to_symbol_expr(e).get_identifier());
     exprt obj = e;
     if(!e_lvalue)
     {

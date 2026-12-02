@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A method that stores into a dict passed by reference: after the call the
+keys known present in m (dict_guaranteed_keys) and its other tracked facts
+are stale. The method-call path forgot only some of them, so `"b" in m`
+folded to False (a false proof of `"b" not in m`). One function now forgets
+every fact a mutation through another reference can falsify, at every call
+site that passes a container by reference.

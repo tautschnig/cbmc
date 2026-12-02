@@ -1635,14 +1635,7 @@ exprt python_convertert::convert_user_call(
         // the call don't fold against a pre-call snapshot — the callee
         // may mutate it through the by-reference parameter.
         if(arguments[i].id() == ID_symbol)
-        {
-          irep_idt sid = to_symbol_expr(arguments[i]).get_identifier();
-          list_literals.erase(sid);
-          dict_literals.erase(sid);
-          tuple_literals.erase(sid);
-          string_constants.erase(sid);
-          float_constants.erase(sid);
-        }
+          forget_container_value(to_symbol_expr(arguments[i]).get_identifier());
         // safe_typecast's struct→pointer path performs the address-of
         // (materialising rvalues), the list[T]→list[value] element
         // promotion, and the post-call write-back (PLR §3.1) — the same
@@ -1834,8 +1827,7 @@ exprt python_convertert::convert_user_call(
         {
           const bool is_dict = is_python_dict_type(arguments[i].type());
           const irep_idt sid = to_symbol_expr(arguments[i]).get_identifier();
-          dict_literals.erase(sid);
-          list_literals.erase(sid);
+          forget_container_value(sid);
           typet canon =
             is_dict
               ? python_dict_type(python_string_type(), python_value_type())
