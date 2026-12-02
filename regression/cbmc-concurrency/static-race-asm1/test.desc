@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*inline assembly$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+The thread stores to x with inline assembly, which remove_asm drops:
+the analysis runs before remove_asm and answers unknown (review round 2).

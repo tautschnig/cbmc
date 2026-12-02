@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*the C front end does not translate the attribute cleanup
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+GCC's cleanup attribute calls done(&v) when v leaves its scope, and done
+writes x as main does. CBMC's C front end does not translate the
+attribute (the bounded --data-race-check misses this race too), but
+records it: the answer is unknown (review round 2, the hole the spike
+left).

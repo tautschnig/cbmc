@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks
+^static race analysis: race freedom proved$
+^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+Accesses carry byte ranges: the mutex, S.a (under the mutex) and the two
+elements of S.b (one per thread) are different bytes of S, so there is
+no data race, and the lock in S is a lock at a known offset.

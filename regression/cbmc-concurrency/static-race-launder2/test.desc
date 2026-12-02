@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*access through a pointer with unknown targets$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+A pointer rebuilt by 64-bit integer stores into a pointer object: any
+store of data through a dereference into memory that may hold pointers
+makes its pointers unknown (review round 3).

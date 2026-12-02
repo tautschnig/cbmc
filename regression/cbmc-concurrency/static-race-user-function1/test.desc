@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of x$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+The program defines its own pthread_mutex_lock and unlock (no-ops): they
+are analysed as the program's code, not as the library's lock
+operations (review round 2).

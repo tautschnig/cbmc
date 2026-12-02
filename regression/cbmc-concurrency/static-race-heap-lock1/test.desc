@@ -1,0 +1,11 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks
+^static race analysis: race freedom proved$
+^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+A mutex on the heap, allocated once (by main, not in a loop): one lock.

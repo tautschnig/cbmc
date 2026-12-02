@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks
+^static race analysis: race freedom proved$
+^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+--
+a joins b before it ends, main joins a before it writes x: the joins
+order the writes.

@@ -1,0 +1,11 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks --show-properties
+^static race analysis: race freedom proved$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The barrier orders the thread's write before main's: no data race. The
+analysis does not use barriers (nor condition variables or semaphores)
+for ordering, only creation and joins.

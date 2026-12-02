@@ -1,0 +1,12 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks --show-properties
+^static race analysis: race freedom proved$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+x is written only after a successful trylock, holding m: no data race.
+The analysis takes a trylock as acquiring nothing (it may fail), so the
+writes look unprotected. Not planned: the success path would need the
+branch on the result.

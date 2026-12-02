@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*the C front end does not translate file-scope assembly
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+File-scope assembly defines a function that writes x; the C parser drops
+it, but records it, which makes the answer unknown (review round 3).

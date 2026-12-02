@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of x$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+pthread_join of a detached thread returns at once: no join orders the
+thread's write (review round 3).

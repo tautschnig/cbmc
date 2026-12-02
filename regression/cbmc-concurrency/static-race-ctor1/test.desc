@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*constructor or destructor .* with parameters$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+A constructor with glibc's (argc, argv, envp) parameters creates the
+thread; CBMC only calls constructors without parameters (review round 2).

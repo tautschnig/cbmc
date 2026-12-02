@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of x$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+main holds m and never unlocks it; A re-initialises m and creates B,
+which locks m while main is in its critical section: the
+initialisation of a held lock makes the lock unreliable (a race; review
+round 1, lock resets).

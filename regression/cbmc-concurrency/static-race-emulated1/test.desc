@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of x$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+The acquisition stores 256 into an unsigned char lock, which is 0: the
+lock stays free and both threads enter the critical section. The
+emulated-lock matcher compares the constants in the lock's type (a race;
+review round 1, the emulated-lock matcher).

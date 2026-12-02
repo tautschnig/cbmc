@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*a C library model$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+#line makes the program's no-op pthread_mutex_lock look like CBMC's
+library: a body from a library file is not trusted, the call is
+unknown (review round 3).

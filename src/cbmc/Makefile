@@ -39,6 +39,9 @@ OBJ += ../ansi-c/ansi-c$(LIBEXT) \
       ../goto-instrument/full_slicer$(OBJEXT) \
       ../goto-instrument/function_contract_candidates$(OBJEXT) \
       ../goto-instrument/loop_invariant_candidates$(OBJEXT) \
+      ../goto-instrument/static_race_analysis$(OBJEXT) \
+      ../goto-instrument/static_race_library$(OBJEXT) \
+      ../goto-instrument/static_race_prepass$(OBJEXT) \
       ../goto-instrument/thread_modular$(OBJEXT) \
       ../analyses/analyses$(LIBEXT) \
       ../langapi/langapi$(LIBEXT) \

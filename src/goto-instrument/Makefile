@@ -100,6 +100,7 @@ SRC = accelerate/accelerate.cpp \
       stack_depth.cpp \
       static_race_analysis.cpp \
       static_race_library.cpp \
+      static_race_prepass.cpp \
       thread_instrumentation.cpp \
       thread_modular.cpp \
       thread_modular_heap.cpp \

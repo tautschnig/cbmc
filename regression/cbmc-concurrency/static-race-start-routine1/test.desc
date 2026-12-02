@@ -1,0 +1,12 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*start routine free is no function that the program defines$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+free as a start routine: a start routine must be the program's
+function (review round 2).

@@ -200,7 +200,7 @@ void run_property_decider(
   "(ignore-properties-before-unwind-min)"                                      \
   "(symex-cache-dereferences)"                                                 \
   "(refine-concurrency)(refine-scheduling)(refine-scheduling-time-limit):"     \
-  "(data-race-check)" OPT_UNWINDSET
+  "(data-race-check)(static-race-check)" OPT_UNWINDSET
 
 #define HELP_BMC                                                               \
   " {y--paths} [strategy] \t explore paths one at a time\n"                    \
@@ -255,6 +255,10 @@ void run_property_decider(
   " {y--data-race-check} \t report data races of concurrent programs: a "      \
   "property per access that fails if it may be concurrent with a "             \
   "conflicting access of another thread (atomic sections synchronise); "       \
-  "with {y--thread-modular}, see there\n"
+  "with {y--thread-modular}, see there\n"                                      \
+  " {y--static-race-check} \t with {y--data-race-check}: first try to prove "  \
+  "the absence of data races by a static analysis; a proof is reported as "    \
+  "property {ystatic-race.1} and replaces the data-race check, the other "     \
+  "properties are checked as without {y--data-race-check}\n"
 
 #endif // CPROVER_GOTO_CHECKER_BMC_UTIL_H

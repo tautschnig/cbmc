@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of \$errno$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+main publishes the address of its errno; the thread writes it while
+main's library calls write main's errno. errno is thread-local, so only
+an escaped errno is shared (review round 1, CBMC's objects).

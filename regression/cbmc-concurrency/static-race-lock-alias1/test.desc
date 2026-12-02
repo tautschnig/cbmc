@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of x$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+One mutex reached through two union members: locked as u.a, unlocked as
+u.b. Locks are named by object and byte offset, so both spellings are
+the same lock, which the unlock releases: the increments of x are
+unprotected (a race; review round 1 of the spike, lock identity).

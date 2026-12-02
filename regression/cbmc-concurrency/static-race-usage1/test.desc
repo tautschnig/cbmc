@@ -1,0 +1,9 @@
+CORE pthread
+main.c
+--static-race-check
+^--static-race-check requires --data-race-check$
+^EXIT=1$
+^SIGNAL=0$
+--
+--
+The static analysis is a pre-pass of the data-race check only.

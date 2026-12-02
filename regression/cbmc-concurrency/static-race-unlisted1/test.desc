@@ -1,0 +1,14 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*call of pthread_once, which the program does not define and the library table does not list$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+pthread_once calls the program's function: it is not in the library
+table, so the answer is unknown (review round 2, library functions that
+the analysis does not model; also C11 threads, pthread_cancel, longjmp,
+thread-specific data).

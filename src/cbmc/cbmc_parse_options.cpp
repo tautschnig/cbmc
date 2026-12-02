@@ -49,6 +49,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-checker/multi_path_symex_checker.h>
 #include <goto-checker/multi_path_symex_only_checker.h>
 #include <goto-checker/properties.h>
+#include <goto-checker/report_util.h>
 #include <goto-checker/single_loop_incremental_symex_checker.h>
 #include <goto-checker/single_path_symex_checker.h>
 #include <goto-checker/single_path_symex_only_checker.h>
@@ -61,6 +62,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-instrument/loop_invariant_candidates.h>
 #include <goto-instrument/nondet_static.h>
 #include <goto-instrument/reachability_slicer.h>
+#include <goto-instrument/static_race_prepass.h>
 #include <goto-instrument/thread_modular.h>
 #include <goto-symex/path_storage.h>
 #include <langapi/language.h>
@@ -712,6 +714,17 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
                 << options.get_option("mm") << " separately" << messaget::eom;
     exit(CPROVER_EXIT_USAGE_ERROR);
   }
+  // the static data-race analysis as a pre-pass of the data-race check
+  if(cmdline.isset("static-race-check"))
+  {
+    if(!options.get_bool_option("data-race-check"))
+    {
+      log.error() << "--static-race-check requires --data-race-check"
+                  << messaget::eom;
+      exit(CPROVER_EXIT_USAGE_ERROR);
+    }
+    options.set_option("static-race-check", true);
+  }
   // With --thread-modular, the threads are verified one at a time: the
   // data-race check is the mode's own (race mode: every access check
   // without exceptions, see thread_modular.h), not the memory model's
@@ -1065,6 +1078,22 @@ int cbmc_parse_optionst::doit()
     return CPROVER_EXIT_SUCCESS;
   }
 
+  // a proof of race freedom and nothing else to verify
+  if(options.get_bool_option("static-race-only"))
+  {
+    propertiest properties = initialize_properties(goto_model);
+    for(auto it = properties.begin(); it != properties.end();)
+    {
+      if(it->first == STATIC_RACE_PROPERTY_ID)
+        (it++)->second.status = property_statust::PASS;
+      else
+        it = properties.erase(it);
+    }
+    output_properties(properties, 1, ui_message_handler);
+    output_overall_result(resultt::PASS, ui_message_handler);
+    return CPROVER_EXIT_VERIFICATION_SAFE;
+  }
+
   std::unique_ptr<goto_verifiert> verifier = nullptr;
 
   if(options.is_set("incremental-loop"))
@@ -1183,7 +1212,7 @@ bool cbmc_parse_optionst::set_properties()
 
 int cbmc_parse_optionst::get_goto_program(
   goto_modelt &goto_model,
-  const optionst &options,
+  optionst &options,
   const cmdlinet &cmdline,
   ui_message_handlert &ui_message_handler)
 {
@@ -1460,9 +1489,12 @@ apply_contracts(goto_modelt &goto_model, const optionst &options, messaget &log)
 
 bool cbmc_parse_optionst::process_goto_program(
   goto_modelt &goto_model,
-  const optionst &options,
+  optionst &options,
   messaget &log)
 {
+  // (before any instrumentation of data races, see static_race_prepass.h)
+  static_race_prepass(goto_model, options, log.get_message_handler());
+
   // Remove inline assembler; this needs to happen before
   // adding the library.
   remove_asm(goto_model, log.get_message_handler());
@@ -1617,6 +1649,9 @@ bool cbmc_parse_optionst::process_goto_program(
 
   // remove any skips introduced since coverage instrumentation
   remove_skip(goto_model);
+
+  if(options.get_bool_option("static-race-proved"))
+    add_static_race_property(goto_model);
 
   return false;
 }

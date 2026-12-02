@@ -1,0 +1,13 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --show-properties
+^static race analysis: race freedom not proved
+^static race analysis: .*unprotected .* of seed$
+^EXIT=0$
+^SIGNAL=0$
+--
+^static race analysis: race freedom proved
+--
+rand_r writes the seed that its argument points to (CBMC's model only
+reads it): the table's summary says so, and the threads' calls race on
+the shared seed (review round 2, library models that omit accesses).

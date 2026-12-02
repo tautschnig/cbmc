@@ -451,6 +451,17 @@ sections synchronise); with \fB\-\-thread\-modular\fR or
 exceptions instead (a read without the protecting mutex fails), whose success
 proves the absence of data races for any number of threads
 .TP
+\fB\-\-static\-race\-check\fR
+with \fB\-\-data\-race\-check\fR: first try to prove the absence of data
+races by a static analysis (locksets, thread creation and joins, with the
+C library functions of a table; it answers race-free or unknown). A proof
+is reported as the successful property static\-race.1 and replaces the
+data-race check (the memory model's, or, with \fB\-\-thread\-modular\fR,
+race mode, which then falls back to the normal modular mode); the other
+properties are checked as without \fB\-\-data\-race\-check\fR, and if there
+are none, verification ends after the analysis. Without a proof, the
+reasons are printed and verification proceeds as without this option
+.TP
 \fB\-\-malloc\-may\-fail\fR
 allow malloc calls to return a null pointer
 .TP

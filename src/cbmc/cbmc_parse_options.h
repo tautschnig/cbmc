@@ -127,11 +127,14 @@ public:
   /// This function sets up the default analysis checks as discussed
   /// in RFC https://github.com/diffblue/cbmc/issues/7975.
   static void set_default_analysis_flags(optionst &, const bool enabled);
-  static bool process_goto_program(goto_modelt &, const optionst &, messaget &);
+  /// Process the GOTO program for verification. A proof of the static
+  /// data-race analysis (--static-race-check) changes \p options (see
+  /// static_race_prepass.h).
+  static bool process_goto_program(goto_modelt &, optionst &, messaget &);
 
   static int get_goto_program(
     goto_modelt &,
-    const optionst &,
+    optionst &,
     const cmdlinet &,
     ui_message_handlert &);
 

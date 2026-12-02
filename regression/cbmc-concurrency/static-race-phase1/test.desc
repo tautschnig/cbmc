@@ -1,0 +1,13 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks --show-properties
+^static race analysis: race freedom proved$
+^EXIT=0$
+^SIGNAL=0$
+--
+--
+The first thread through m2 initialises top behind the flag state, before
+any other thread passes m2; the threads then access top under m: no data
+race (race mode proves it with its gates, thread-modular-race-phase1).
+The analysis has no phases: the initialisation holds m2 only, the
+increments m only.
