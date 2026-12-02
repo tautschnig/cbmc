@@ -546,6 +546,11 @@ exprt python_convertert::convert_user_call(
     }
   }
 
+  // The body being converted depends on the callee's signature (its
+  // parameters, defaults and return type), which may not be final yet.
+  note_callee_signature(
+    sym != nullptr && sym->type.id() == ID_code ? sym->name : symbol_id, sym);
+
   // PLR §3.3.5: callable instances via __call__. If the
   // 'function' is actually a symbol naming a class
   // instance (struct-typed), look up its __call__

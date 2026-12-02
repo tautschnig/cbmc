@@ -3914,6 +3914,19 @@ bool python_convertert::convert()
     }
   }
 
+  // PLR 4.2.2: a body calls the function a name refers to when the call
+  // runs, after every definition. Calls converted before their callee's
+  // final signature was known (methods converted before any function,
+  // forward signatures, return types changed by a later conversion) are
+  // converted again.
+  {
+    const tracking_snapshott saved = snapshot_tracking();
+    const auto saved_versions = variable_versions;
+    reconvert_stale_callers(body);
+    restore_tracking(saved);
+    variable_versions = saved_versions;
+  }
+
   // Pass 1.5: update symbols that were registered with placeholder class
   // types during pass 0 (before the full class struct was built in pass 1).
   for(const auto &[cls_name, cls_type] : class_types)
@@ -4229,4 +4242,117 @@ void python_convertert::flush_body_diagnostics()
         log.warning() << msg << messaget::eom;
     }
   deferred_body_diagnostics.clear();
+}
+
+python_convertert::callee_signaturet
+python_convertert::callee_signature_key(const symbolt *sym) const
+{
+  callee_signaturet key;
+  if(sym == nullptr || sym->type.id() != ID_code)
+    return key;
+  key.known = true;
+  key.type = sym->type;
+  // Defaults and *args, keyed by the function's base name.
+  const std::string bn = id2string(sym->base_name);
+  for(auto it = default_values.lower_bound({bn, 0});
+      it != default_values.end() && it->first.first == bn;
+      ++it)
+    key.defaults.push_back(it->first.second);
+  auto va = function_vararg_index.find(sym->name);
+  if(va != function_vararg_index.end())
+    key.vararg = static_cast<long long>(va->second);
+  return key;
+}
+
+void python_convertert::note_callee_signature(
+  const irep_idt &callee_id,
+  const symbolt *sym)
+{
+  if(current_function.empty())
+    return;
+  const std::string root =
+    current_function.substr(0, current_function.find("::"));
+  // A recursive call: the function's own signature changes while its
+  // body is converted (convert_return), and a new conversion would change
+  // it the same way.
+  if(callee_id == irep_idt{"python::" + current_function})
+    return;
+  callee_signatures_seen[root].emplace(callee_id, callee_signature_key(sym));
+}
+
+std::set<std::string> python_convertert::stale_callers() const
+{
+  std::set<std::string> stale;
+  for(const auto &[root, seen] : callee_signatures_seen)
+    for(const auto &[id, key] : seen)
+      if(callee_signature_key(symbol_table.lookup(id)) != key)
+      {
+        stale.insert(root);
+        break;
+      }
+  return stale;
+}
+
+void python_convertert::reconvert_definitions(
+  std::set<std::string> roots,
+  const jsont &body)
+{
+  if(body.is_array())
+    for(const auto &stmt : as_array(body))
+    {
+      const bool is_fn = is_node_type(stmt, "FunctionDef") ||
+                         is_node_type(stmt, "AsyncFunctionDef");
+      if(!is_fn && !is_node_type(stmt, "ClassDef"))
+        continue;
+      const std::string nm = json_string(json_member(stmt, "name"));
+      if(roots.erase(nm) == 0)
+        continue;
+      deferred_body_diagnostics.erase(nm);
+      callee_signatures_seen.erase(nm);
+      if(is_fn)
+        convert_function_def(stmt);
+      else
+        convert_class_def(stmt);
+    }
+  // Definitions of imported user modules.
+  for(const auto &nm : roots)
+  {
+    auto it = imported_user_defs.find(nm);
+    if(it == imported_user_defs.end())
+      continue;
+    deferred_body_diagnostics.erase(nm);
+    callee_signatures_seen.erase(nm);
+    const jsont &stmt = *it->second.first;
+    const std::string saved_filename = filename;
+    filename = it->second.second;
+    const bool saved_processing = processing_import;
+    processing_import = true;
+    if(
+      is_node_type(stmt, "FunctionDef") ||
+      is_node_type(stmt, "AsyncFunctionDef"))
+      reconvert_imported_function_body(stmt);
+    else
+      convert_class_def(stmt);
+    processing_import = saved_processing;
+    filename = saved_filename;
+  }
+}
+
+void python_convertert::reconvert_stale_callers(const jsont &body)
+{
+  // A conversion can change the definition's own signature (its return
+  // type, see convert_return), which makes its callers stale in turn.
+  for(int round = 0; round < 4; ++round)
+  {
+    const std::set<std::string> stale = stale_callers();
+    if(stale.empty())
+      return;
+    reconvert_definitions(stale, body);
+  }
+  const std::set<std::string> stale = stale_callers();
+  if(!stale.empty())
+    log.warning() << "calls in " << *stale.begin()
+                  << " were converted against a signature that changed "
+                     "afterwards"
+                  << messaget::eom;
 }

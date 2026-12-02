@@ -3396,6 +3396,48 @@ private:
   /// global that was unresolved or whose final type differs from its
   /// placeholder is converted again against the final symbol.
   std::map<std::string, std::set<std::string>> function_global_reads;
+  /// The signature of each user function a definition's body called, as
+  /// seen when the call was converted: definition root (a module function
+  /// or class name) -> callee identifier -> callee_signature_key. A call
+  /// converted against a signature that changed later (a forward
+  /// signature, a return type changed by a later conversion, a callee not
+  /// registered yet) is stale; reconvert_stale_callers converts the body
+  /// again.
+  struct callee_signaturet
+  {
+    /// False when the callee was not a function (not registered yet).
+    bool known = false;
+    typet type;
+    /// Indices of the parameters with a default value.
+    std::vector<std::size_t> defaults;
+    /// Index of the *args parameter, or -1.
+    long long vararg = -1;
+    bool operator==(const callee_signaturet &o) const
+    {
+      return known == o.known && type == o.type && defaults == o.defaults &&
+             vararg == o.vararg;
+    }
+    bool operator!=(const callee_signaturet &o) const
+    {
+      return !(*this == o);
+    }
+  };
+  std::map<std::string, std::map<irep_idt, callee_signaturet>>
+    callee_signatures_seen;
+  /// The parts of the signature of \p sym a call's conversion depends on.
+  /// Builds no new identifiers (irep_idt order is the order of interning).
+  callee_signaturet callee_signature_key(const symbolt *sym) const;
+  /// Record the signature of \p callee_id seen by the body being converted.
+  void note_callee_signature(const irep_idt &callee_id, const symbolt *sym);
+  /// The roots whose recorded callee signatures differ from the current
+  /// ones.
+  std::set<std::string> stale_callers() const;
+  /// Convert the definitions \p roots (module functions and classes of the
+  /// main module or of imported user modules) again.
+  void reconvert_definitions(std::set<std::string> roots, const jsont &body);
+  /// Convert stale callers again until no recorded signature changes (at
+  /// most a few rounds).
+  void reconvert_stale_callers(const jsont &body);
   /// Module-level names whose resolution failed inside a function
   /// body during sub-pass 1c (candidates for re-conversion).
   std::set<std::string> globals_unresolved_in_functions;

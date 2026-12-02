@@ -1,0 +1,18 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2.2: a call refers to the function its name is bound to when the call
+runs, after every definition. A call converted before its callee's
+definition saw a forward signature (no parameters, an int return): b's
+tagged result was read as an int (a false proof of `a() == 7` since
+52a93969860 made b's result tagged), d's list[int] result was stored into a
+list of tagged values (a false proof of `c() != [2, 2]`, present at
+43e67a737c5), and the default of f and the *args of h were lost (a false alarm and a
+converter abort). Bodies whose calls saw a signature that changed later are
+now converted again.

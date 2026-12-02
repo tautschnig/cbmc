@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Methods are converted before any module function is registered, so every
+call of a module function from a method had no callee: the result was some
+int and a "no body for callee" property failed, wherever the function was
+defined. Such methods are now converted again once the signatures are known.
