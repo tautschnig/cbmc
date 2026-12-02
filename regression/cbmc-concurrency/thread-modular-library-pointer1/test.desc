@@ -1,0 +1,15 @@
+CORE
+main.c
+--thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 6
+^EXIT=10$
+^SIGNAL=0$
+^\[writer\.thread-modular\.\d+\] line 8 write of g: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+memset writes g through the pointer p: a call of a library function (whose
+body is linked after the pass) writes what its pointer arguments may point
+to, not only the objects whose addresses it gets (&g). Before, the write
+was no access, nothing protected or havocked g, and the reader's assertion
+was proved, which plain BMC refutes.

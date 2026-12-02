@@ -1075,6 +1075,21 @@ std::vector<accesst> thread_modulart::accesses(
             result.push_back({access.variable, true, true, nil_exprt{}, true});
         }
       }
+      else if(e->type().id() == ID_pointer)
+      {
+        // (a pointer, which the function may write through, as memset:
+        // the objects that it may point to; through it, for an object
+        // that threads reach through pointers)
+        for(const auto &target : pointer_targets(*e))
+        {
+          if(target == local_target)
+            continue;
+          if(is_global(target))
+            result.push_back({target, true, true, nil_exprt{}, true});
+          else
+            result.push_back({target, true, true, *e, true});
+        }
+      }
     }
     // (pthread_create writes the new thread's identity where its first
     // argument points, such as into an array of an object that the threads
