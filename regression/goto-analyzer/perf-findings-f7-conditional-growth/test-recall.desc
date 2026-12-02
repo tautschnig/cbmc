@@ -1,0 +1,21 @@
+CORE
+main.c
+--perf-findings --perf-no-gating --perf-recall
+^EXIT=0$
+^SIGNAL=0$
+^main.c:35: F7 \[assumed\] in read_redefines: redefine_append\(.*\)$
+^main.c:130: F4 \[proven\] in intern_all: cache_get\(c, .*\)$
+^main.c:169: F7 \[assumed\] in intern_names: intern\(.*\)$
+^low-confidence findings \(--perf-recall; candidates that the default mode drops\):$
+^main.c:73: F7 \[proven\] in step: connection_blocked\(c, other\)$
+^  confidence: low: `blocked_list` is rooted at a global: .*$
+^main.c:121: F4 \[proven\] in convert_all: cache_get\(c, "UTF-8"\)$
+^main.c:121: F7 \[proven\] in convert_all: cache_get\(c, "UTF-8"\)$
+^  confidence: low: `cache_get` grows `c->entries` only for a new key .*, and the key is the same in every iteration: at most one growth$
+^main.c:14[56]: F7 \[proven\] in declare_one: cache_(find|add)\(c, .*\)$
+^main.c:202: F7 \[proven\] in open_all: open_shared\(.*\)$
+^  confidence: low: `shared_list` is rooted at a global, and `open_shared` grows it only for a new key .* and under another condition$
+--
+--
+With --perf-recall, the candidates that conditional growth drops are
+findings of low confidence, with the reason.

@@ -19,6 +19,7 @@ Author: Michael Tautschnig
 #include <util/find_symbols.h>
 #include <util/options.h>
 #include <util/pointer_expr.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
@@ -236,7 +237,8 @@ bool perf_detectort::lazily_assigned(
 
 std::optional<std::string> perf_detectort::f7_limited(
   const loop_contextt &loop,
-  const f7_sitet &walk) const
+  const f7_sitet &walk,
+  bool decreases) const
 {
   // A call in the loop that resets or decreases the collection, or compares
   // its size with a constant capacity.
@@ -257,7 +259,8 @@ std::optional<std::string> perf_detectort::f7_limited(
         {
           if(
             path.steps == walk.path.steps &&
-            f7_base(path, arguments, context.ns) == walk.base)
+            f7_base(path, arguments, context.ns) == walk.base &&
+            (decreases || pair.first != &summary->shrunk_fields))
           {
             return "`" + id2string(target) + "` " + pair.second + " " +
                    (f7_list(walk.path, walk.base).value_or(false)
@@ -666,17 +669,61 @@ void perf_detectort::f7_report(
       return;
     }
   }
-  // A collection rooted at a global is the same object in every iteration,
-  // so the identity side conditions hold trivially; but a growing call may
-  // grow it only on a rare path (a per-connection or per-table list).
+  // Conditional growth. A collection rooted at a global is the same object
+  // in every iteration, so the identity side conditions hold trivially; but
+  // a growing call may grow it only on a rare path (a per-connection or
+  // per-table list): only growth on every call, or for a new key, counts.
+  // A growth only for a new key happens at most once if the key is the
+  // same in every iteration.
+  const bool global = walk.summary_path.root == perf_patht::roott::GLOBAL ||
+                      growth.summary_path.root == perf_patht::roott::GLOBAL;
+  const f7_conditiont condition = f7_condition(loop, walk, growth);
+  const std::string grower =
+    growth.own ? std::string{"the loop"} : "`" + id2string(growth.callee) + "`";
+  std::optional<std::string> new_key_note;
   if(
-    walk.summary_path.root == perf_patht::roott::GLOBAL ||
-    growth.summary_path.root == perf_patht::roott::GLOBAL)
+    condition.known && condition.kind == perf_growth_conditiont::kindt::NEW_KEY)
+  {
+    if(f7_key_invariant(loop, condition))
+    {
+      if(!low_confidence(
+           grower + " grows `" + text + "` only for a new key (" +
+           condition.text +
+           "), and the key is the same in every iteration: at most one "
+           "growth"))
+      {
+        return;
+      }
+    }
+    else if(global && condition.also_guarded)
+    {
+      if(!low_confidence(
+           "`" + text + "` is rooted at a global, and " + grower +
+           " grows it only for a new key (" + condition.text +
+           ") and under another condition"))
+      {
+        return;
+      }
+    }
+    else
+    {
+      new_key_note = grower + " grows it only for a new key (" +
+                     condition.text +
+                     "): n iterations with D distinct keys cost O(n*D), "
+                     "quadratic if the keys are mostly distinct";
+    }
+  }
+  else if(
+    global && !(condition.known &&
+                condition.kind == perf_growth_conditiont::kindt::UNCONDITIONAL))
   {
     if(!low_confidence(
          "`" + text +
-         "` is rooted at a global: the same object in every iteration, but "
-         "the growing call may grow it only on some of its paths"))
+         "` is rooted at a global: the same object in every iteration, but " +
+         grower +
+         (condition.known && !condition.text.empty()
+            ? " grows it only if " + condition.text
+            : std::string{" may grow it only on some of its paths"})))
     {
       return;
     }
@@ -687,7 +734,22 @@ void perf_detectort::f7_report(
            : growth_limited(walk.path, growing, false);
     if(!limited.has_value())
       limited = f7_limited(loop, walk);
-    if(limited.has_value())
+    // An edit in place: a call in the loop decreases the size and another
+    // increases it by a variable amount (glib's g_string_replace erases and
+    // inserts per match). Each iteration costs O(size) whether or not the
+    // size grows; reported with --perf-recall only.
+    const bool edit = limited.has_value() && !list &&
+                      !constant_increment(growth.increment) && recall() &&
+                      !growth_limited(walk.path, growing, false).has_value() &&
+                      !f7_limited(loop, walk, false).has_value();
+    if(edit)
+    {
+      low_confidence(
+        "the loop also decreases `" + text + "` (" + *limited +
+        "): an edit in place, each iteration costs O(`" + text +
+        "`) whether or not it grows");
+    }
+    else if(limited.has_value())
     {
       record.reason = "no evidence that `" + text + "` grows: " + *limited;
       dropped.push_back(record);
@@ -743,6 +805,17 @@ void perf_detectort::f7_report(
         return;
       }
     }
+  }
+  if(new_key_note.has_value())
+  {
+    record.notes.push_back(*new_key_note);
+  }
+  else if(
+    condition.known &&
+    condition.kind == perf_growth_conditiont::kindt::GUARDED &&
+    !condition.text.empty())
+  {
+    record.notes.push_back(grower + " grows it only if " + condition.text);
   }
   std::set<irep_idt> skip = growing;
   skip.insert(walk.callee);
@@ -1489,4 +1562,203 @@ std::optional<perf_finding_capt> perf_detectort::f7_cap(
     }
   }
   return smallest_cap(caps);
+}
+
+perf_detectort::f7_conditiont perf_detectort::callee_growth_condition(
+  goto_programt::const_targett call,
+  const irep_idt &callee,
+  const perf_patht &path) const
+{
+  f7_conditiont result;
+  const function_summaryt *summary = context.body_summary(callee);
+  if(summary == nullptr)
+    return result;
+  const auto entry = summary->growth_conditions.find(path);
+  if(entry == summary->growth_conditions.end())
+    return result;
+  const perf_growth_conditiont &condition = entry->second;
+  result.known = true;
+  result.kind = condition.kind;
+  result.also_guarded = condition.also_guarded;
+  result.key_other = condition.key_other;
+  result.text = condition.text;
+  const auto &arguments = call->call_arguments();
+  for(const auto k : condition.key_parameters)
+  {
+    if(k < arguments.size())
+      result.key.emplace_back(call, arguments[k]);
+    else
+      result.key_other = true;
+  }
+  return result;
+}
+
+perf_detectort::f7_conditiont perf_detectort::f7_condition(
+  const loop_contextt &loop,
+  const f7_sitet &walk,
+  const f7_sitet &growth) const
+{
+  using kindt = perf_growth_conditiont::kindt;
+  f7_conditiont result;
+  if(growth.own)
+  {
+    result.known = true;
+    result.kind = kindt::UNCONDITIONAL;
+  }
+  else
+  {
+    result =
+      callee_growth_condition(growth.call, growth.callee, growth.summary_path);
+  }
+  // A lookup in the loop: the growth only runs on one edge of a test of the
+  // result of a call that walks the same collection (the walking call, or
+  // another one).
+  for(const auto &t : loop.calls)
+  {
+    if(
+      t == growth.call || !t->is_function_call() ||
+      t->call_lhs().id() != ID_symbol)
+    {
+      continue;
+    }
+    const auto &arguments = t->call_arguments();
+    for(const auto &target : context.call_targets(t))
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr || perf_library_effects(target).has_value())
+        continue;
+      for(const auto &path : summary->cost.paths)
+      {
+        const auto base = f7_base(path, arguments, context.ns);
+        if(
+          !base.has_value() || !(*base == walk.base) ||
+          f7_callee_path(path).steps != walk.path.steps)
+        {
+          continue;
+        }
+        if(const auto lookup = f7_lookup(loop, t, target, path, growth, result))
+          return *lookup;
+      }
+    }
+  }
+  return result;
+}
+
+std::optional<perf_detectort::f7_conditiont> perf_detectort::f7_lookup(
+  const loop_contextt &loop,
+  goto_programt::const_targett search,
+  const irep_idt &callee,
+  const perf_patht &path,
+  const f7_sitet &growth,
+  const f7_conditiont &inner) const
+{
+  using kindt = perf_growth_conditiont::kindt;
+  std::set<irep_idt> results{to_symbol_expr(search->call_lhs()).identifier()};
+  for(std::size_t round = 0; round < 2; ++round)
+  {
+    for(const auto &t : *loop.loop)
+    {
+      if(
+        t->is_assign() && t->assign_lhs().id() == ID_symbol &&
+        skip_typecast(t->assign_rhs()).id() == ID_symbol &&
+        results.count(
+          to_symbol_expr(skip_typecast(t->assign_rhs())).identifier()) != 0)
+      {
+        results.insert(to_symbol_expr(t->assign_lhs()).identifier());
+      }
+    }
+  }
+  for(const auto &g : *loop.loop)
+  {
+    if(
+      !g->is_goto() || !g->has_condition() || g->condition().is_true() ||
+      g->targets.size() != 1 || g->get_target() == std::next(g))
+    {
+      continue;
+    }
+    bool tests = false;
+    for(const auto &symbol : find_symbol_identifiers(g->condition()))
+      tests |= results.count(symbol) != 0;
+    if(!tests)
+      continue;
+    for(const auto &edge : {g->get_target(), std::next(g)})
+    {
+      if(reaches_in_loop_without(context, loop, g, edge, growth.call))
+        continue;
+      // The growth must need the edge on which the search found nothing.
+      const exprt on_edge = simplify_expr(
+        edge == g->get_target() ? g->condition()
+                                : boolean_negate(g->condition()),
+        context.ns);
+      bool not_found = false;
+      for(const auto &symbol : results)
+        not_found |= perf_not_found_test(on_edge, symbol);
+      if(!not_found)
+        return {};
+      f7_conditiont combined;
+      combined.known = true;
+      combined.kind = kindt::NEW_KEY;
+      combined.also_guarded =
+        !inner.known || inner.kind == kindt::GUARDED || inner.also_guarded;
+      const auto &arguments = search->call_arguments();
+      for(std::size_t i = 0; i < arguments.size(); ++i)
+      {
+        if(path.root == perf_patht::roott::PARAMETER && path.parameter == i)
+          continue;
+        combined.key.emplace_back(search, arguments[i]);
+      }
+      if(inner.known && inner.kind == kindt::NEW_KEY)
+      {
+        combined.key.insert(
+          combined.key.end(), inner.key.begin(), inner.key.end());
+        combined.key_other = inner.key_other;
+      }
+      combined.text = "the search by `" + id2string(callee) + "`" +
+                      perf_line_of(*search) + " finds no match";
+      return combined;
+    }
+  }
+  return {};
+}
+
+bool perf_detectort::f7_key_invariant(
+  const loop_contextt &loop,
+  const f7_conditiont &condition) const
+{
+  if(condition.key_other)
+    return false;
+  for(const auto &entry : condition.key)
+  {
+    const goto_programt::const_targett call = entry.first;
+    const exprt &argument = entry.second;
+    const exprt &e = skip_typecast(argument);
+    if(e.is_constant() || e.id() == ID_string_constant)
+      continue;
+    if(e.id() == ID_address_of)
+    {
+      const exprt &object = to_address_of_expr(e).object();
+      if(
+        object.id() == ID_string_constant ||
+        (object.id() == ID_index &&
+         to_index_expr(object).array().id() == ID_string_constant))
+      {
+        continue;
+      }
+    }
+    interferencet why;
+    if(!value_invariant(loop, call, argument, call, why))
+      return false;
+    // A pointer argument: the key is (read from) the object it points to,
+    // which the loop must not change (a string, or a struct whose members
+    // are the key, such as curl's pollset filled per transfer).
+    if(e.type().id() == ID_pointer)
+    {
+      // (calls with unknown effects count: dropping a finding needs proof)
+      interferencet local;
+      object_interference(loop, call, argument, call, local);
+      if(local.found)
+        return false;
+    }
+  }
+  return true;
 }

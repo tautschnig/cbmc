@@ -177,6 +177,11 @@ private:
   void cost(const perf_body_factst &facts, function_summaryt &summary) const;
   void caps(const perf_body_factst &facts, function_summaryt &summary) const;
   void steps(const perf_body_factst &facts, function_summaryt &summary) const;
+  /// Compute function_summaryt::growth_conditions (after cost, caps and
+  /// steps).
+  void growth_conditions(
+    const perf_body_factst &facts,
+    function_summaryt &summary) const;
   void returns(const perf_body_factst &facts, function_summaryt &summary) const;
   std::optional<perf_accumulatort>
   wrapped_accumulator(const perf_body_factst &facts) const;
@@ -712,6 +717,358 @@ void summarisert::caps(
   }
 }
 
+std::string as_string(perf_growth_conditiont::kindt kind)
+{
+  switch(kind)
+  {
+  case perf_growth_conditiont::kindt::UNCONDITIONAL:
+    return "unconditional";
+  case perf_growth_conditiont::kindt::NEW_KEY:
+    return "new key";
+  case perf_growth_conditiont::kindt::GUARDED:
+    return "guarded";
+  }
+  UNREACHABLE;
+}
+
+/// \return the condition of a growth that runs under \p outer (a site in a
+///   caller) of a growth with condition \p inner (in the callee), whose key
+///   parameters \p inner_key are already in terms of the caller
+static perf_growth_conditiont combine_conditions(
+  const perf_growth_conditiont &outer,
+  const perf_growth_conditiont &inner,
+  const perf_value_termst &inner_key)
+{
+  using kindt = perf_growth_conditiont::kindt;
+  perf_growth_conditiont result;
+  const bool new_key =
+    outer.kind == kindt::NEW_KEY || inner.kind == kindt::NEW_KEY;
+  const bool guarded = outer.kind == kindt::GUARDED ||
+                       inner.kind == kindt::GUARDED || outer.also_guarded ||
+                       inner.also_guarded;
+  if(new_key)
+  {
+    result.kind = kindt::NEW_KEY;
+    result.also_guarded = guarded;
+    if(outer.kind == kindt::NEW_KEY)
+    {
+      result.key_parameters = outer.key_parameters;
+      result.key_other = outer.key_other;
+    }
+    if(inner.kind == kindt::NEW_KEY)
+    {
+      result.key_parameters.insert(
+        inner_key.parameters.begin(), inner_key.parameters.end());
+      result.key_other |= inner_key.other;
+    }
+    result.text = inner.kind == kindt::NEW_KEY ? inner.text : outer.text;
+  }
+  else if(guarded)
+  {
+    result.kind = kindt::GUARDED;
+    result.text = inner.kind == kindt::GUARDED && !inner.text.empty()
+                    ? inner.text
+                    : outer.text;
+  }
+  else
+    result.kind = kindt::UNCONDITIONAL;
+  return result;
+}
+
+void summarisert::growth_conditions(
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
+  using kindt = perf_growth_conditiont::kindt;
+  using guard_kindt = perf_site_conditiont::guardt::kindt;
+  summary.growth_conditions.clear();
+  // For each collection, the condition of each site that grows it; sites
+  // that only add the first item (a test that it is empty) separately.
+  std::map<perf_patht, std::vector<perf_growth_conditiont>> sites;
+  std::set<perf_patht> first_only;
+  // The sites that grow each collection whenever they run: the function's
+  // own growths, and calls whose callee grows it on every call. If every
+  // path to a return passes one of them, the growth is unconditional (also
+  // if no single one is on every path: both branches of a sorted insertion
+  // link the node).
+  std::map<perf_patht, std::set<unsigned>> every_run;
+  // The condition of the site at \p location for collection \p grown.
+  auto here = [&](unsigned location, const perf_patht &grown)
+    -> std::optional<perf_growth_conditiont>
+  {
+    perf_growth_conditiont result;
+    const auto entry = facts.site_conditions.find(location);
+    if(entry == facts.site_conditions.end())
+      return result;
+    const perf_site_conditiont &site = entry->second;
+    if(site.unavoidable)
+    {
+      result.kind = kindt::UNCONDITIONAL;
+      return result;
+    }
+    bool search = false;
+    bool other = false;
+    std::string search_text;
+    std::string other_text;
+    for(const auto &guard : site.guards)
+    {
+      if(guard.kind == guard_kindt::EMPTY && guard.searched.count(grown) != 0)
+        return {};
+      bool searches = false;
+      irep_idt lookup;
+      if(guard.kind == guard_kindt::SEARCH && guard.searched.count(grown) != 0)
+      {
+        searches = true;
+        result.key_parameters.insert(
+          guard.key_parameters.begin(), guard.key_parameters.end());
+        result.key_other |= guard.key_other;
+      }
+      else if(guard.kind == guard_kindt::RESULT)
+      {
+        // A test of the result of a call whose cost is linear in the grown
+        // collection (a lookup): the key is its other arguments; the site
+        // must be on the edge on which it found nothing. A test of another
+        // call's result is an error check.
+        bool found = false;
+        perf_value_termst key;
+        for(const auto c : guard.calls)
+        {
+          const perf_call_sitet &call = facts.calls[c];
+          const function_summaryt *callee = find_summary(call.callee);
+          if(callee == nullptr)
+            continue;
+          const std::set<perf_patht> paths = callee->cost.paths;
+          for(const auto &path : paths)
+          {
+            const auto p = lift(call, call.callee, path);
+            if(!p.has_value() || !(*p == grown))
+              continue;
+            found = true;
+            lookup = call.callee;
+            for(std::size_t i = 0; i < call.key_terms.size(); ++i)
+            {
+              if(
+                path.root == perf_patht::roott::PARAMETER &&
+                path.parameter == i)
+              {
+                continue;
+              }
+              key.parameters.insert(
+                call.key_terms[i].parameters.begin(),
+                call.key_terms[i].parameters.end());
+              key.other |= call.key_terms[i].other;
+            }
+          }
+        }
+        if(found && guard.not_found)
+        {
+          searches = true;
+          result.key_parameters.insert(
+            key.parameters.begin(), key.parameters.end());
+          result.key_other |= key.other;
+        }
+        else if(found)
+        {
+          // Grows only if the lookup found something.
+          if(!other)
+            other_text = guard.text + guard.where;
+          other = true;
+        }
+      }
+      if(searches)
+      {
+        if(!search)
+        {
+          search_text = (guard.kind == guard_kindt::RESULT
+                           ? "the search by `" + id2string(lookup) + "`"
+                           : std::string{"the search"}) +
+                        guard.where + " finds no match";
+        }
+        search = true;
+      }
+      else if(
+        guard.kind == guard_kindt::SEARCH || guard.kind == guard_kindt::OTHER ||
+        guard.kind == guard_kindt::EMPTY)
+      {
+        if(!other)
+          other_text = guard.text + guard.where;
+        other = true;
+      }
+    }
+    if(search)
+    {
+      result.kind = kindt::NEW_KEY;
+      result.also_guarded = other;
+      result.text = search_text;
+    }
+    else if(other)
+    {
+      result.kind = kindt::GUARDED;
+      result.text = other_text;
+    }
+    else
+      result.kind = kindt::UNCONDITIONAL;
+    return result;
+  };
+  auto add = [&](
+               const perf_patht &grown,
+               const std::optional<perf_growth_conditiont> &condition)
+  {
+    if(condition.has_value())
+      sites[grown].push_back(*condition);
+    else
+      first_only.insert(grown);
+  };
+  for(const auto *own : {&facts.growth_sites, &facts.append_sites})
+  {
+    for(const auto &entry : *own)
+    {
+      for(const auto location : entry.second)
+      {
+        add(entry.first, here(location, entry.first));
+        every_run[entry.first].insert(location);
+      }
+    }
+  }
+  for(const auto &call : facts.calls)
+  {
+    if(call.once)
+      continue;
+    // As in caps(): the callee, or the steps of each candidate of a call
+    // through a function pointer.
+    std::vector<std::pair<irep_idt, bool>> callees;
+    if(find_summary(call.callee) != nullptr)
+      callees.emplace_back(call.callee, false);
+    else
+    {
+      for(const auto &target : call.targets)
+      {
+        if(find_summary(target) != nullptr && component.count(target) == 0)
+          callees.emplace_back(target, true);
+      }
+    }
+    for(const auto &entry : callees)
+    {
+      const function_summaryt *callee = find_summary(entry.first);
+      std::set<perf_patht> grown;
+      if(entry.second)
+      {
+        for(const auto &step : callee->steps)
+          grown.insert(step.first);
+      }
+      else
+      {
+        for(const auto &g : callee->grown_fields)
+          grown.insert(g.first);
+        grown.insert(callee->grown_lists.begin(), callee->grown_lists.end());
+      }
+      // Copies: the callee may be the function itself.
+      const std::map<perf_patht, perf_growth_conditiont> conditions =
+        callee->growth_conditions;
+      for(const auto &path : grown)
+      {
+        const auto p = lift(call, entry.first, path);
+        if(!p.has_value())
+          continue;
+        const auto outer = here(call.instruction->location_number, *p);
+        if(!outer.has_value())
+        {
+          first_only.insert(*p);
+          continue;
+        }
+        const auto c = conditions.find(path);
+        const perf_growth_conditiont inner =
+          c != conditions.end() ? c->second : perf_growth_conditiont{};
+        if(inner.kind == kindt::UNCONDITIONAL)
+          every_run[*p].insert(call.instruction->location_number);
+        // The callee's key in terms of the arguments of this call.
+        perf_value_termst key;
+        for(const auto k : inner.key_parameters)
+        {
+          if(k < call.key_terms.size())
+          {
+            key.parameters.insert(
+              call.key_terms[k].parameters.begin(),
+              call.key_terms[k].parameters.end());
+            key.other |= call.key_terms[k].other;
+          }
+          else
+            key.other = true;
+        }
+        key.other |= inner.key_other;
+        sites[*p].push_back(combine_conditions(*outer, inner, key));
+      }
+    }
+  }
+  std::set<perf_patht> grown;
+  for(const auto &g : summary.grown_fields)
+    grown.insert(g.first);
+  grown.insert(summary.grown_lists.begin(), summary.grown_lists.end());
+  for(const auto &step : summary.steps)
+    grown.insert(step.first);
+  for(const auto &path : grown)
+  {
+    const auto entry = sites.find(path);
+    if(entry == sites.end())
+    {
+      // Only the first item (while it is empty): at most once per
+      // emptying.
+      if(first_only.count(path) != 0)
+      {
+        perf_growth_conditiont condition;
+        condition.text = "only while it is empty";
+        summary.growth_conditions.emplace(path, condition);
+      }
+      continue;
+    }
+    perf_growth_conditiont result;
+    bool all_new_key = true;
+    bool any_unconditional = false;
+    for(const auto &site : entry->second)
+    {
+      any_unconditional |= site.kind == kindt::UNCONDITIONAL;
+      all_new_key &= site.kind == kindt::NEW_KEY;
+    }
+    const auto runs = every_run.find(path);
+    if(runs != every_run.end() && perf_unavoidable(facts, runs->second))
+      any_unconditional = true;
+    if(any_unconditional)
+      result.kind = kindt::UNCONDITIONAL;
+    else if(all_new_key)
+    {
+      result.kind = kindt::NEW_KEY;
+      for(const auto &site : entry->second)
+      {
+        result.key_parameters.insert(
+          site.key_parameters.begin(), site.key_parameters.end());
+        result.key_other |= site.key_other;
+        result.also_guarded |= site.also_guarded;
+        if(result.text.empty())
+          result.text = site.text;
+      }
+    }
+    else
+    {
+      for(const auto &site : entry->second)
+      {
+        if(site.kind == kindt::GUARDED && result.text.empty())
+          result.text = site.text;
+      }
+    }
+    // The parameter that the collection is rooted at is the collection, not
+    // the key (its object is the owner that the growth writes).
+    if(
+      result.kind == kindt::NEW_KEY &&
+      path.root == perf_patht::roott::PARAMETER &&
+      result.key_parameters.erase(path.parameter) != 0 &&
+      result.key_parameters.empty())
+    {
+      result.key_other = true;
+    }
+    summary.growth_conditions.emplace(path, result);
+  }
+}
+
 std::optional<perf_accumulatort>
 summarisert::wrapped_accumulator(const perf_body_factst &facts) const
 {
@@ -902,6 +1259,7 @@ bool summarisert::summarise(
   cost(facts, summary);
   caps(facts, summary);
   steps(facts, summary);
+  growth_conditions(facts, summary);
   returns(facts, summary);
   return changed;
 }

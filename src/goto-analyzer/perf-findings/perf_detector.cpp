@@ -1118,7 +1118,8 @@ void perf_detectort::operator()()
       detect_f2(loop, call);
       const std::size_t before = findings.size();
       detect_f4(loop, call);
-      if(findings.size() > before)
+      // (a finding of low confidence does not stop F7)
+      if(findings.size() > before && !findings.back().low_confidence)
         f4_reported.emplace(
           loop.header->location_number, call->location_number);
     }

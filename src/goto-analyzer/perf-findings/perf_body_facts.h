@@ -24,6 +24,7 @@ Author: Michael Tautschnig
 #include <map>
 #include <optional>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 class function_contextt;
@@ -65,6 +66,11 @@ struct perf_call_sitet
   /// capacity (it resizes a growable array or a hash table): its cost is
   /// amortised over the additions.
   bool amortised = false;
+  /// For each argument, the parameters its value depends on, also through
+  /// local copies and the arguments of calls that compute it (`other` if
+  /// it depends on something else): the key of a search, for conditional
+  /// growth (perf_growth_conditiont).
+  std::vector<perf_value_termst> key_terms;
 };
 
 /// Where a returned pointer comes from.
@@ -92,6 +98,69 @@ struct perf_return_sourcet
   std::size_t argument = 0;
   /// CALL: the call.
   std::optional<goto_programt::const_targett> call;
+};
+
+/// When an instruction of a function runs, for conditional growth
+/// (perf_growth_conditiont): on every path from the entry to a return, or
+/// only on one edge of some branches.
+struct perf_site_conditiont
+{
+  /// True if the instruction is on every path from the function's entry to
+  /// a return (paths end at calls that do not return).
+  bool unavoidable = false;
+  /// A branch with an edge from which the instruction cannot be reached
+  /// (and one from which it can).
+  struct guardt
+  {
+    enum class kindt
+    {
+      /// The end of a search: an exit of a loop that walks `searched`, or
+      /// a test of a local that such a loop assigns.
+      SEARCH,
+      /// A test of the result of calls (`calls`, indices into
+      /// perf_body_factst::calls): a search if a callee's cost is linear in
+      /// the grown collection, else an error check.
+      RESULT,
+      /// A test whether the collection `searched` is empty (the first
+      /// item of a list, or of a size).
+      EMPTY,
+      /// A pointer parameter compared with NULL (an error check).
+      NULL_PARAMETER,
+      /// Anything else.
+      OTHER
+    };
+    kindt kind = kindt::OTHER;
+    /// SEARCH: the collections that the search walks; EMPTY: the one
+    /// tested.
+    std::set<perf_patht> searched;
+    std::vector<std::size_t> calls;
+    /// RESULT: the site is on the edge on which a result is NULL, 0 or
+    /// negative (perf_not_found_test).
+    bool not_found = false;
+    /// SEARCH: what the items are compared with, as for
+    /// perf_growth_conditiont::key_parameters and key_other.
+    std::set<std::size_t> key_parameters;
+    bool key_other = false;
+    /// The condition under which the instruction may run, as text, and
+    /// where the branch is (the function and line).
+    std::string text;
+    std::string where;
+  };
+  /// Unless `unavoidable`: the branches, the closest one first.
+  std::vector<guardt> guards;
+};
+
+/// The control-flow graph of a function body for conditional growth, by
+/// instruction index: calls that do not return have no successors.
+struct perf_site_grapht
+{
+  std::vector<goto_programt::const_targett> instructions;
+  /// The index of each instruction, by location number.
+  std::unordered_map<unsigned, std::size_t> index;
+  std::vector<std::vector<std::size_t>> successors;
+  std::vector<std::vector<std::size_t>> predecessors;
+  /// The END_FUNCTION instructions.
+  std::vector<std::size_t> ends;
 };
 
 /// Facts about one function body used to compute its summary.
@@ -177,6 +246,16 @@ struct perf_body_factst
   /// The instructions of the function's own code that grow each location
   /// of grown_fields and each list of grown_lists (by location number).
   std::map<perf_patht, std::set<unsigned>> growth_sites;
+  /// The instructions of the function's own code that link a node after a
+  /// walk of a list (appends, sorted insertions), by list and location
+  /// number (for growth_conditions; not in growth_sites, which caps use).
+  std::map<perf_patht, std::set<unsigned>> append_sites;
+  /// When each growth site, append site and call that may grow a
+  /// collection runs, by location number (conditional growth).
+  std::map<unsigned, perf_site_conditiont> site_conditions;
+  /// The graph that site_conditions were computed on (empty if there are
+  /// no sites), for perf_unavoidable.
+  perf_site_grapht site_graph;
   /// Tests whether a collection is empty (its head holder is NULL, or its
   /// size is 0), with the growth sites and calls that only run when it is
   /// (a lazy initialisation): the collection (a list, by its first
@@ -214,6 +293,13 @@ std::vector<perf_limit_testt> perf_limit_tests(
   const function_contextt &context,
   goto_programt::const_targett g);
 
+/// \param condition: a condition, simplified
+/// \param identifier: a variable that holds the result of a search
+/// \return true if \p condition holds only if the search found nothing:
+///   the variable is NULL, 0 or negative (`!x`, `x == NULL`, `x < 0`,
+///   `x == -1`)
+bool perf_not_found_test(const exprt &condition, const irep_idt &identifier);
+
 /// \param body: a function body
 /// \param from: a goto of \p body
 /// \param to: one of its successors
@@ -223,6 +309,14 @@ std::set<unsigned> perf_reachable_without(
   const goto_programt &body,
   goto_programt::const_targett from,
   goto_programt::const_targett to);
+
+/// \param facts: the facts of a function body
+/// \param locations: instructions of the function (location numbers)
+/// \return true if every path from the function's entry to a return passes
+///   one of \p locations (paths end at calls that do not return)
+bool perf_unavoidable(
+  const perf_body_factst &facts,
+  const std::set<unsigned> &locations);
 
 /// \param context: a function
 /// \param test: a comparison of a counter with a limit in the function

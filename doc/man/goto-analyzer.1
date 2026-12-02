@@ -467,12 +467,16 @@ take every function that is not file\-local as exported by a library, instead
 of reading the visibility from the ELF symbol table of the input file
 .TP
 \fB\-\-perf\-recall\fR
-also report F7 candidates that the default mode drops, as findings of low
-confidence with the reason, separately from the other findings (the
+also report F4 and F7 candidates that the default mode drops, as findings of
+low confidence with the reason, separately from the other findings (the
 \fBlowConfidence\fR array of the JSON output): collections rooted at a
-global variable whose growth may happen only on some calls, and sizes that
-grow by a variable amount (a byte count or cursor rather than a number of
-items)
+global variable that grow only under a condition (function summaries record
+whether a function grows a collection on every call, only for a new key, that
+is, after a search of the same collection found nothing, or only under
+another condition), sizes that grow by a variable amount (a byte count or
+cursor rather than a number of items, also when the loop decreases them: an
+edit in place), and collections that grow only for a new key when the key is
+the same in every iteration (at most one growth)
 .TP
 \fB\-\-perf\-show\-small\fR
 also list the findings of \fB\-\-perf\-findings\fR whose saving is small

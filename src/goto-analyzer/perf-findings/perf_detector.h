@@ -459,10 +459,12 @@ protected:
   ///   runs while it is NULL (`if(p == NULL) p = create();`)
   bool
   lazily_assigned(const loop_contextt &loop, const irep_idt &identifier) const;
-  /// \return the reason, if a call in \p loop resets or decreases the
-  ///   collection of \p walk, or compares it with a constant capacity
-  std::optional<std::string>
-  f7_limited(const loop_contextt &loop, const f7_sitet &walk) const;
+  /// \return the reason, if a call in \p loop resets or (if \p decreases)
+  ///   decreases the collection of \p walk
+  std::optional<std::string> f7_limited(
+    const loop_contextt &loop,
+    const f7_sitet &walk,
+    bool decreases = true) const;
   /// The F7 findings by loop and call (location numbers), as indices into
   /// `findings`; those of low confidence (`--perf-recall`) separately, so
   /// that they never take the place of a finding of the default mode.
@@ -471,6 +473,61 @@ protected:
   /// \return true if `--perf-recall` is set: candidates that the default
   ///   mode drops for some reasons are reported with low confidence
   bool recall() const;
+  /// When a growth of an F7 candidate grows its collection, in terms of a
+  /// loop (conditional growth): the condition of the growing callee's
+  /// summary (perf_growth_conditiont), combined with a test in the loop of
+  /// the result of the walking call (a lookup in the loop:
+  /// `if(!find(c, k)) add(c, k);`).
+  struct f7_conditiont
+  {
+    /// False if the condition is not known (the growth may happen only on
+    /// some paths).
+    bool known = false;
+    perf_growth_conditiont::kindt kind = perf_growth_conditiont::kindt::GUARDED;
+    bool also_guarded = false;
+    /// NEW_KEY: the arguments (with their calls) that the key depends on,
+    /// and whether it depends on something else.
+    std::vector<std::pair<goto_programt::const_targett, exprt>> key;
+    bool key_other = false;
+    /// The condition as text.
+    std::string text;
+  };
+  /// \return the condition of \p growth in \p loop, for the walk \p walk
+  f7_conditiont f7_condition(
+    const loop_contextt &loop,
+    const f7_sitet &walk,
+    const f7_sitet &growth) const;
+  /// \return the condition of a lookup in \p loop: \p search, a call of
+  ///   \p callee whose cost is linear in \p path (of its summary), and a
+  ///   test of its result on whose one edge \p growth runs; combined with
+  ///   \p inner, the condition of \p growth itself
+  std::optional<f7_conditiont> f7_lookup(
+    const loop_contextt &loop,
+    goto_programt::const_targett search,
+    const irep_idt &callee,
+    const perf_patht &path,
+    const f7_sitet &growth,
+    const f7_conditiont &inner) const;
+  /// \return the condition of the growth of \p path (of \p callee's
+  ///   summary) at \p call, with the key in terms of its arguments
+  f7_conditiont callee_growth_condition(
+    goto_programt::const_targett call,
+    const irep_idt &callee,
+    const perf_patht &path) const;
+  /// \return the condition of the append of \p fact by \p callee at
+  ///   \p call in \p loop: the callee's, or a lookup of the same list in
+  ///   the loop whose result the append depends on
+  f7_conditiont f4_condition(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const irep_idt &callee,
+    const perf_accumulation_factt &fact) const;
+  /// \return true if the key of \p condition (a NEW_KEY growth) is the
+  ///   same in every iteration of \p loop: constants, and arguments whose
+  ///   value (and, for pointers, whose pointee) the loop does not change
+  bool f7_key_invariant(
+    const loop_contextt &loop,
+    const f7_conditiont &condition) const;
   /// F7: a call in \p loop walks a collection that the loop grows.
   void detect_f7(const loop_contextt &loop);
   /// F7: check the side conditions of \p walk and \p growth (by the calls

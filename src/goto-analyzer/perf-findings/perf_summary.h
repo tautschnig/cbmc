@@ -163,6 +163,44 @@ struct perf_flag_conditiont
   mp_integer mask;
 };
 
+/// When a function grows a collection (conditional growth).
+struct perf_growth_conditiont
+{
+  enum class kindt
+  {
+    /// On every call that returns (paths that end in a call that does not
+    /// return, such as `abort()`, do not count), also if it grows it only
+    /// after checks of a call's result or of a parameter against NULL
+    /// (error checks).
+    UNCONDITIONAL,
+    /// Only if a search of the same collection (a loop that walks it, or a
+    /// call whose cost is linear in it) found no item with the key: an
+    /// insertion of a new key (a cache, a set). n calls with D distinct
+    /// keys grow it D times, and each growth follows a search of all
+    /// earlier items: O(n*D).
+    NEW_KEY,
+    /// Only under another condition (a member or global tested, such as a
+    /// "not yet in the list" flag), or the condition is not known.
+    GUARDED
+  };
+  kindt kind = kindt::GUARDED;
+  /// NEW_KEY: the parameters that the key depends on (the arguments of the
+  /// search other than the collection, through local copies and the
+  /// arguments of calls that compute it).
+  std::set<std::size_t> key_parameters;
+  /// NEW_KEY: the key also depends on something else (a global, a local
+  /// computed in a loop).
+  bool key_other = false;
+  /// NEW_KEY: the growth also depends on another condition (as GUARDED).
+  bool also_guarded = false;
+  /// NEW_KEY and GUARDED: the condition as source text, with its function
+  /// and line; empty if not known.
+  std::string text;
+};
+
+/// \return "unconditional", "new key" or "guarded"
+std::string as_string(perf_growth_conditiont::kindt kind);
+
 /// Summary of a function with a body.
 struct function_summaryt
 {
@@ -223,6 +261,10 @@ struct function_summaryt
   /// grows while they are empty (a lazy initialisation): at most once per
   /// emptying.
   std::set<perf_patht> empty_growth;
+  /// For collections of grown_fields, grown_lists and steps: when the
+  /// function grows them (perf_growth_conditiont). A collection without an
+  /// entry may grow only on some paths (the condition is not known).
+  std::map<perf_patht, perf_growth_conditiont> growth_conditions;
   /// If set, the function returns a capacity that grows geometrically from
   /// this integer parameter (`return cap + (cap + 1) / 2;`, as libxml2's
   /// xmlGrowCapacity), or a constant or another parameter (a minimum or a

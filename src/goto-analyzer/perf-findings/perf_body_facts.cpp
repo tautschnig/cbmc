@@ -28,6 +28,8 @@ Author: Michael Tautschnig
 
 #include <algorithm>
 #include <functional>
+#include <limits>
+#include <unordered_map>
 
 /// Collect into \p terms what integer expression \p expr depends on; if
 /// \p growing, only the terms that \p expr grows with: not subtrahends, not
@@ -903,10 +905,11 @@ static std::optional<perf_patht> walk_start(
   return result;
 }
 
-/// \return true if, outside \p loop, the function writes member \p link
-///   through cursor \p q (appends after the last element), or, for a holder
-///   walk, writes through the holder (`*ph = n`)
-static bool links_after(
+/// \return the location number of an instruction outside \p loop that
+///   writes member \p link through cursor \p q (appends after the last
+///   element), or, for a holder walk, writes through the holder
+///   (`*ph = n`), if there is one
+static std::optional<unsigned> links_after(
   const function_contextt &context,
   const natural_loopst::loopt &loop,
   const list_walkt &walk)
@@ -924,7 +927,7 @@ static bool links_after(
       skip_typecast(to_dereference_expr(lhs).pointer()) == q &&
       skip_typecast(t->assign_rhs()).id() == ID_symbol)
     {
-      return true;
+      return t->location_number;
     }
     if(
       !walk.holder && lhs.id() == ID_member &&
@@ -933,25 +936,26 @@ static bool links_after(
         to_dereference_expr(to_member_expr(lhs).struct_op()).pointer()) == q &&
       perf_member_field(lhs, context.ns) == walk.link)
     {
-      return true;
+      return t->location_number;
     }
   }
-  return false;
+  return {};
 }
 
-/// \return true if the function links a node after the node that a
-///   trailing pointer of \p walk stops at: a local that \p loop only
+/// \return the location number of the instruction that links a node
+///   after the node that a trailing pointer of \p walk stops at, if the
+///   function does so: a local that \p loop only
 ///   assigns the cursor to (`last = q; q = q->next;`), and after the loop
 ///   `last->next = node` with a variable `node`. This is an insertion into
 ///   a sorted list: the walk stops at the insertion point, so in the worst
 ///   case (all keys equal) it walks the whole list, and the list grows.
-static bool links_behind(
+static std::optional<unsigned> links_behind(
   const function_contextt &context,
   const natural_loopst::loopt &loop,
   const list_walkt &walk)
 {
   if(walk.holder)
-    return false;
+    return {};
   const symbol_exprt &q = walk.cursor;
   std::set<irep_idt> trailing;
   for(const auto &entry : context.definitions)
@@ -969,7 +973,7 @@ static bool links_behind(
       trailing.insert(entry.first);
   }
   if(trailing.empty())
-    return false;
+    return {};
   forall_goto_program_instructions(t, context.goto_function.body)
   {
     if(loop.contains(t) || !t->is_assign())
@@ -989,10 +993,10 @@ static bool links_behind(
       node.id() == ID_symbol &&
       trailing.count(to_symbol_expr(node).identifier()) != 0)
     {
-      return true;
+      return t->location_number;
     }
   }
-  return false;
+  return {};
 }
 
 /// \return the parameters that \p loop scans as arrays: it reads through a
@@ -1512,15 +1516,21 @@ static bool list_walk_facts(
     // accumulations and traversals are facts about arguments.
     // A sorted insertion grows the list it walks (a step for F7, not an
     // append to the end for F4).
-    if(links_behind(context, loop, walk))
+    if(const auto behind = links_behind(context, loop, walk))
+    {
       facts.grown_lists.insert(*start);
+      facts.append_sites[*start].insert(*behind);
+    }
+    const std::optional<unsigned> after = links_after(context, loop, walk);
+    if(after.has_value())
+      facts.append_sites[*start].insert(*after);
     if(start->root == perf_patht::roott::GLOBAL)
     {
-      if(links_after(context, loop, walk))
+      if(after.has_value())
         facts.grown_lists.insert(*start);
       continue;
     }
-    if(links_after(context, loop, walk))
+    if(after.has_value())
     {
       perf_accumulation_factt append;
       append.kind = perf_accumulationt::LIST_APPEND;
@@ -2893,6 +2903,655 @@ find_guards(const function_contextt &context, perf_body_factst &facts)
   }
 }
 
+namespace
+{
+/// What a loop of the function searches, for conditional growth: the
+/// collections it walks, and what it compares their items with.
+struct loop_searcht
+{
+  std::set<perf_patht> walked;
+  perf_value_termst key;
+};
+} // namespace
+
+static perf_site_grapht site_graph(const function_contextt &context)
+{
+  perf_site_grapht g;
+  const goto_programt &body = context.goto_function.body;
+  for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+  {
+    g.index.emplace(t->location_number, g.instructions.size());
+    g.instructions.push_back(t);
+  }
+  g.successors.resize(g.instructions.size());
+  g.predecessors.resize(g.instructions.size());
+  for(std::size_t i = 0; i < g.instructions.size(); ++i)
+  {
+    const auto t = g.instructions[i];
+    if(t->is_end_function())
+      g.ends.push_back(i);
+    if(t->is_function_call() && perf_does_not_return(*t, context.ns))
+      continue;
+    for(const auto &successor : body.get_successors(t))
+    {
+      const std::size_t j = g.index.at(successor->location_number);
+      g.successors[i].push_back(j);
+      g.predecessors[j].push_back(i);
+    }
+  }
+  return g;
+}
+
+/// \return the instructions reachable from \p from in \p g (forward, or
+///   backward along predecessors), without entering \p avoid; with the
+///   number of steps to each
+static std::vector<std::size_t> site_reach(
+  const perf_site_grapht &g,
+  const std::vector<std::size_t> &from,
+  bool forward,
+  std::optional<std::size_t> avoid)
+{
+  const std::size_t unreached = std::numeric_limits<std::size_t>::max();
+  std::vector<std::size_t> distance(g.instructions.size(), unreached);
+  std::vector<std::size_t> work;
+  for(const auto i : from)
+  {
+    if(i != avoid && distance[i] == unreached)
+    {
+      distance[i] = 0;
+      work.push_back(i);
+    }
+  }
+  for(std::size_t next = 0; next < work.size(); ++next)
+  {
+    const std::size_t i = work[next];
+    for(const auto j : forward ? g.successors[i] : g.predecessors[i])
+    {
+      if(j == avoid || distance[j] != unreached)
+        continue;
+      distance[j] = distance[i] + 1;
+      work.push_back(j);
+    }
+  }
+  return distance;
+}
+
+/// Add to \p terms the parameters that the value of \p identifier depends
+/// on: a parameter itself, or (through the definitions of a local) the
+/// right-hand sides of its assignments and the arguments of the calls that
+/// assign it (the result of a call is taken to depend on its arguments
+/// only, unless it returns fresh memory); anything else (a global, a local
+/// without definitions, too deep) sets `other`.
+static void key_terms(
+  const function_contextt &context,
+  const irep_idt &identifier,
+  perf_value_termst &terms,
+  std::set<irep_idt> &visiting,
+  std::size_t depth)
+{
+  if(!visiting.insert(identifier).second)
+    return;
+  if(context.is_global(identifier))
+  {
+    // Functions and constants named by address are not values.
+    const symbolt *symbol = nullptr;
+    if(
+      context.ns.lookup(identifier, symbol) || !symbol->is_static_lifetime ||
+      symbol->type.id() == ID_code)
+    {
+      return;
+    }
+    terms.other = true;
+    return;
+  }
+  const auto parameter = context.parameter_index.find(identifier);
+  const auto definitions = context.definitions.find(identifier);
+  if(parameter != context.parameter_index.end())
+  {
+    terms.parameters.insert(parameter->second);
+    if(definitions == context.definitions.end())
+      return;
+  }
+  else if(
+    definitions == context.definitions.end() || depth > 3 ||
+    context.is_dirty(identifier))
+  {
+    terms.other = true;
+    return;
+  }
+  for(const auto &d : definitions->second)
+  {
+    std::vector<exprt> sources;
+    if(d->is_assign())
+      sources.push_back(d->assign_rhs());
+    else if(d->is_function_call() && fresh_call(context, d))
+    {
+      // A new object in every call: a different key.
+      terms.other = true;
+      continue;
+    }
+    else if(d->is_function_call())
+      sources = d->call_arguments();
+    else
+    {
+      terms.other = true;
+      continue;
+    }
+    for(const auto &source : sources)
+    {
+      for(const auto &symbol : find_symbol_identifiers(source))
+        key_terms(context, symbol, terms, visiting, depth + 1);
+    }
+  }
+}
+
+/// \return what \p loop searches: the lists it walks and the sizes it
+///   counts to (rooted at parameters or globals), and the key, which is
+///   what its conditions and the arguments of its calls read other than
+///   its cursors and counter and the locals it assigns (looking through
+///   those)
+static loop_searcht
+loop_search(const function_contextt &context, const natural_loopst::loopt &loop)
+{
+  loop_searcht result;
+  std::set<irep_idt> cursors;
+  for(const auto &walk : list_walks(context, loop))
+  {
+    cursors.insert(walk.cursor.identifier());
+    const auto start = walk_start(context, loop, walk.cursor, walk.holder);
+    if(start.has_value() && perf_summary_root(*start))
+      result.walked.insert(*start);
+  }
+  if(const auto bound = perf_counted_bound(context, loop))
+  {
+    cursors.insert(bound->counter);
+    for(const auto &b : bound->bounds)
+    {
+      for(const auto &path : bound_terms(context, b).paths)
+      {
+        if(perf_summary_root(path))
+          result.walked.insert(path);
+      }
+    }
+  }
+  if(result.walked.empty())
+    return result;
+  // The symbols read by the comparisons, through locals assigned in the
+  // loop.
+  std::set<irep_idt> read;
+  for(const auto &t : loop)
+  {
+    if(t->is_goto() && t->has_condition())
+    {
+      for(const auto &symbol : find_symbol_identifiers(t->condition()))
+        read.insert(symbol);
+    }
+    else if(t->is_function_call())
+    {
+      for(const auto &argument : t->call_arguments())
+      {
+        for(const auto &symbol : find_symbol_identifiers(argument))
+          read.insert(symbol);
+      }
+    }
+  }
+  std::set<irep_idt> seen;
+  std::vector<irep_idt> work{read.begin(), read.end()};
+  std::set<irep_idt> outside;
+  while(!work.empty())
+  {
+    const irep_idt identifier = work.back();
+    work.pop_back();
+    if(cursors.count(identifier) != 0 || !seen.insert(identifier).second)
+      continue;
+    const auto definitions = context.definitions.find(identifier);
+    bool in_loop = false;
+    if(definitions != context.definitions.end())
+    {
+      for(const auto &d : definitions->second)
+      {
+        if(!loop.contains(d))
+          continue;
+        in_loop = true;
+        std::vector<exprt> sources;
+        if(d->is_assign())
+          sources.push_back(d->assign_rhs());
+        else if(d->is_function_call())
+          sources = d->call_arguments();
+        for(const auto &source : sources)
+        {
+          for(const auto &symbol : find_symbol_identifiers(source))
+            work.push_back(symbol);
+        }
+      }
+    }
+    if(!in_loop)
+      outside.insert(identifier);
+  }
+  // The parameters that the walked collections are rooted at are the
+  // collection, not the key.
+  std::set<irep_idt> roots;
+  for(const auto &path : result.walked)
+  {
+    for(const auto &parameter : context.parameter_index)
+    {
+      if(
+        path.root == perf_patht::roott::PARAMETER &&
+        parameter.second == path.parameter)
+      {
+        roots.insert(parameter.first);
+      }
+    }
+  }
+  std::set<irep_idt> visiting;
+  bool any = false;
+  for(const auto &identifier : outside)
+  {
+    if(roots.count(identifier) != 0)
+      continue;
+    key_terms(context, identifier, result.key, visiting, 0);
+    any = true;
+  }
+  // Nothing but the collection and constants: not known what is compared.
+  if(!any)
+    result.key.other = true;
+  return result;
+}
+
+/// \return the condition of goto \p g on its edge to its target (if
+///   \p to_target) or to the next instruction, as text
+static std::string guard_text(
+  const function_contextt &context,
+  goto_programt::const_targett g,
+  bool to_target)
+{
+  const exprt &condition = g->condition();
+  return "`" +
+         context.to_string(simplify_expr(
+           to_target ? condition : boolean_negate(condition), context.ns)) +
+         "`";
+}
+
+/// \return where goto \p g is, as text: the function and line
+static std::string
+guard_where(const function_contextt &context, goto_programt::const_targett g)
+{
+  std::string text = " in " + id2string(context.function_id);
+  const irep_idt &line = g->source_location().get_line();
+  if(!line.empty())
+    text += " (line " + id2string(line) + ")";
+  return text;
+}
+
+/// \return the assignments and calls that assign \p identifier as a whole
+///   and reach instruction \p at of \p g (index), without another such
+///   definition in between
+static std::vector<goto_programt::const_targett> reaching_definitions(
+  const perf_site_grapht &g,
+  std::size_t at,
+  const irep_idt &identifier)
+{
+  auto defines = [&identifier](goto_programt::const_targett t)
+  {
+    const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
+                       : t->is_function_call() ? &t->call_lhs()
+                                               : nullptr;
+    return lhs != nullptr && lhs->id() == ID_symbol &&
+           to_symbol_expr(*lhs).identifier() == identifier;
+  };
+  std::vector<goto_programt::const_targett> result;
+  std::vector<bool> seen(g.instructions.size(), false);
+  std::vector<std::size_t> work{g.predecessors[at]};
+  while(!work.empty())
+  {
+    const std::size_t i = work.back();
+    work.pop_back();
+    if(seen[i])
+      continue;
+    seen[i] = true;
+    if(defines(g.instructions[i]))
+    {
+      result.push_back(g.instructions[i]);
+      continue;
+    }
+    work.insert(work.end(), g.predecessors[i].begin(), g.predecessors[i].end());
+  }
+  return result;
+}
+
+bool perf_unavoidable(
+  const perf_body_factst &facts,
+  const std::set<unsigned> &locations)
+{
+  const perf_site_grapht &g = facts.site_graph;
+  if(g.instructions.empty())
+    return false;
+  std::vector<bool> avoid(g.instructions.size(), false);
+  for(const auto location : locations)
+  {
+    const auto entry = g.index.find(location);
+    if(entry != g.index.end())
+      avoid[entry->second] = true;
+  }
+  if(avoid[0])
+    return true;
+  std::vector<bool> seen(g.instructions.size(), false);
+  std::vector<std::size_t> work{0};
+  seen[0] = true;
+  while(!work.empty())
+  {
+    const std::size_t i = work.back();
+    work.pop_back();
+    if(g.instructions[i]->is_end_function())
+      return false;
+    for(const auto j : g.successors[i])
+    {
+      if(!avoid[j] && !seen[j])
+      {
+        seen[j] = true;
+        work.push_back(j);
+      }
+    }
+  }
+  return true;
+}
+
+bool perf_not_found_test(const exprt &condition, const irep_idt &identifier)
+{
+  const exprt &c = skip_typecast(condition);
+  auto is = [&identifier](const exprt &e)
+  {
+    const exprt &x = skip_typecast(e);
+    return x.id() == ID_symbol && to_symbol_expr(x).identifier() == identifier;
+  };
+  auto value = [](const exprt &e) -> std::optional<mp_integer>
+  {
+    const exprt &x = skip_typecast(e);
+    if(x.is_constant() && to_constant_expr(x).is_null_pointer())
+      return mp_integer{0};
+    return numeric_cast<mp_integer>(x);
+  };
+  if(c.id() == ID_not)
+    return is(to_not_expr(c).op());
+  if(c.operands().size() != 2)
+    return false;
+  const exprt &lhs = to_binary_expr(c).op0();
+  const exprt &rhs = to_binary_expr(c).op1();
+  const bool left = is(lhs);
+  if(!left && !is(rhs))
+    return false;
+  const std::optional<mp_integer> v = value(left ? rhs : lhs);
+  if(!v.has_value())
+    return false;
+  if(c.id() == ID_equal)
+    return *v == 0 || *v == -1;
+  // `x < 0`, `x <= -1` (and `0 > x`, `-1 >= x`)
+  if((c.id() == ID_lt && left) || (c.id() == ID_gt && !left))
+    return *v <= 0;
+  if((c.id() == ID_le && left) || (c.id() == ID_ge && !left))
+    return *v <= -1;
+  return false;
+}
+
+/// \return true if \p condition compares a pointer parameter (that the
+///   function does not assign) with NULL, or tests it alone (`if(p)`)
+static bool
+null_parameter_test(const function_contextt &context, const exprt &condition)
+{
+  const exprt *e = &skip_typecast(condition);
+  while(e->id() == ID_not)
+    e = &skip_typecast(to_not_expr(*e).op());
+  if(e->id() == ID_equal || e->id() == ID_notequal)
+  {
+    const exprt &lhs = skip_typecast(to_binary_expr(*e).lhs());
+    const exprt &rhs = skip_typecast(to_binary_expr(*e).rhs());
+    auto zero = [](const exprt &x)
+    {
+      return x.is_zero() ||
+             (x.is_constant() && to_constant_expr(x).is_null_pointer());
+    };
+    if(zero(rhs))
+      e = &lhs;
+    else if(zero(lhs))
+      e = &rhs;
+    else
+      return false;
+  }
+  if(e->id() != ID_symbol || e->type().id() != ID_pointer)
+    return false;
+  const irep_idt &identifier = to_symbol_expr(*e).identifier();
+  return context.parameter_index.count(identifier) != 0 &&
+         context.definitions.count(identifier) == 0;
+}
+
+/// Record in \p facts when the growth sites, append sites and the calls
+/// that may grow a collection run (perf_site_conditiont), and the key terms
+/// of the arguments of all calls.
+static void
+find_site_conditions(const function_contextt &context, perf_body_factst &facts)
+{
+  std::set<unsigned> sites;
+  for(const auto &entry : facts.growth_sites)
+    sites.insert(entry.second.begin(), entry.second.end());
+  for(const auto &entry : facts.append_sites)
+    sites.insert(entry.second.begin(), entry.second.end());
+  std::map<unsigned, std::size_t> call_index;
+  for(std::size_t c = 0; c < facts.calls.size(); ++c)
+  {
+    perf_call_sitet &call = facts.calls[c];
+    call_index.emplace(call.instruction->location_number, c);
+    for(const auto &argument : call.instruction->call_arguments())
+    {
+      perf_value_termst terms;
+      std::set<irep_idt> visiting;
+      for(const auto &symbol : find_symbol_identifiers(argument))
+        key_terms(context, symbol, terms, visiting, 0);
+      call.key_terms.push_back(std::move(terms));
+    }
+    if(call.once)
+      continue;
+    // Calls whose callees may grow something (or whose summaries are not
+    // complete yet: functions of the same component).
+    for(const auto &target : call.targets)
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(
+        summary != nullptr &&
+        (!summary->grown_fields.empty() || !summary->grown_lists.empty() ||
+         !summary->steps.empty() || target == context.function_id))
+      {
+        sites.insert(call.instruction->location_number);
+        break;
+      }
+    }
+  }
+  if(sites.empty())
+    return;
+  facts.site_graph = site_graph(context);
+  const perf_site_grapht &graph = facts.site_graph;
+  if(graph.instructions.empty())
+    return;
+  natural_loopst loops;
+  loops(context.goto_function.body);
+  std::map<unsigned, loop_searcht> searches;
+  auto search_of = [&](const natural_loopst::loop_mapt::value_type &loop)
+    -> const loop_searcht &
+  {
+    auto entry = searches.find(loop.first->location_number);
+    if(entry == searches.end())
+    {
+      entry =
+        searches
+          .emplace(
+            loop.first->location_number, loop_search(context, loop.second))
+          .first;
+    }
+    return entry->second;
+  };
+  const std::size_t max_guards = 8;
+  const std::vector<std::size_t> reached =
+    site_reach(graph, {0}, true, std::nullopt);
+  for(const auto location : sites)
+  {
+    const auto at = graph.index.find(location);
+    if(at == graph.index.end())
+      continue;
+    const std::size_t l = at->second;
+    perf_site_conditiont &condition = facts.site_conditions[location];
+    // Unavoidable: no return is reachable from the entry without it.
+    const std::vector<std::size_t> avoiding = site_reach(graph, {0}, true, l);
+    condition.unavoidable = true;
+    for(const auto end : graph.ends)
+    {
+      if(avoiding[end] != std::numeric_limits<std::size_t>::max())
+        condition.unavoidable = false;
+    }
+    if(condition.unavoidable)
+      continue;
+    // The branches with an edge from which the site cannot be reached,
+    // and one from which it can, closest first.
+    const std::vector<std::size_t> to_site =
+      site_reach(graph, {l}, false, std::nullopt);
+    auto reaches = [&](std::size_t i)
+    { return to_site[i] != std::numeric_limits<std::size_t>::max(); };
+    std::vector<std::pair<std::size_t, std::size_t>> branches;
+    for(std::size_t i = 0; i < graph.instructions.size(); ++i)
+    {
+      const auto g = graph.instructions[i];
+      if(
+        i == l || !reaches(i) ||
+        reached[i] == std::numeric_limits<std::size_t>::max() ||
+        !g->is_goto() || !g->has_condition() || g->condition().is_true() ||
+        g->targets.size() != 1)
+      {
+        continue;
+      }
+      const std::size_t target =
+        graph.index.at(g->get_target()->location_number);
+      const std::size_t next = graph.index.at(std::next(g)->location_number);
+      if(reaches(target) != reaches(next))
+        branches.emplace_back(to_site[i], i);
+    }
+    std::sort(branches.begin(), branches.end());
+    for(const auto &branch : branches)
+    {
+      if(condition.guards.size() >= max_guards)
+        break;
+      const auto g = graph.instructions[branch.second];
+      const bool to_target =
+        reaches(graph.index.at(g->get_target()->location_number));
+      perf_site_conditiont::guardt guard;
+      guard.text = guard_text(context, g, to_target);
+      guard.where = guard_where(context, g);
+      // The condition on the edge towards the site.
+      const exprt on_edge = simplify_expr(
+        to_target ? g->condition() : boolean_negate(g->condition()),
+        context.ns);
+      // An exit of a loop that walks a collection (a match found), with the
+      // site on the edge that continues the walk: the site runs if no item
+      // matches.
+      for(const auto &loop : loops.loop_map)
+      {
+        if(
+          !loop.second.contains(g) ||
+          (loop.second.contains(g->get_target()) &&
+           loop.second.contains(std::next(g))) ||
+          !loop.second.contains(to_target ? g->get_target() : std::next(g)))
+        {
+          continue;
+        }
+        const loop_searcht &search = search_of(loop);
+        if(search.walked.empty())
+          continue;
+        guard.kind = perf_site_conditiont::guardt::kindt::SEARCH;
+        guard.searched.insert(search.walked.begin(), search.walked.end());
+        guard.key_parameters.insert(
+          search.key.parameters.begin(), search.key.parameters.end());
+        guard.key_other |= search.key.other;
+      }
+      // A test of a local that a search loop assigns (the cursor, or a
+      // "found" flag), or of the result of calls.
+      const auto symbols = find_symbol_identifiers(g->condition());
+      for(const auto &identifier : symbols)
+      {
+        if(
+          guard.kind != perf_site_conditiont::guardt::kindt::OTHER ||
+          context.is_global(identifier) ||
+          context.parameter_index.count(identifier) != 0 ||
+          context.definitions.count(identifier) == 0)
+        {
+          continue;
+        }
+        // The edge on which nothing was found (NULL, 0, negative).
+        const bool not_found = perf_not_found_test(on_edge, identifier);
+        guard.not_found |= not_found;
+        const std::vector<goto_programt::const_targett> reaching =
+          reaching_definitions(graph, branch.second, identifier);
+        for(const auto &d : reaching)
+        {
+          if(!not_found)
+            break;
+          for(const auto &loop : loops.loop_map)
+          {
+            if(!loop.second.contains(d))
+              continue;
+            const loop_searcht &search = search_of(loop);
+            if(search.walked.empty())
+              continue;
+            guard.kind = perf_site_conditiont::guardt::kindt::SEARCH;
+            guard.searched.insert(search.walked.begin(), search.walked.end());
+            guard.key_parameters.insert(
+              search.key.parameters.begin(), search.key.parameters.end());
+            guard.key_other |= search.key.other;
+          }
+        }
+        if(guard.kind != perf_site_conditiont::guardt::kindt::OTHER)
+          break;
+        // Calls that assign it (the definitions that reach the branch),
+        // also through one local copy (goto-cc's `return_value_f = f(x);
+        // n = return_value_f;`).
+        for(const auto &d : reaching)
+        {
+          std::vector<goto_programt::const_targett> sources{d};
+          if(d->is_assign())
+          {
+            const exprt &rhs = skip_typecast(d->assign_rhs());
+            const auto copied =
+              rhs.id() == ID_symbol
+                ? context.definitions.find(to_symbol_expr(rhs).identifier())
+                : context.definitions.end();
+            if(copied != context.definitions.end())
+              sources = copied->second;
+          }
+          for(const auto &source : sources)
+          {
+            const auto c = call_index.find(source->location_number);
+            if(source->is_function_call() && c != call_index.end())
+              guard.calls.push_back(c->second);
+          }
+        }
+      }
+      if(
+        guard.kind == perf_site_conditiont::guardt::kindt::OTHER &&
+        !guard.calls.empty())
+      {
+        guard.kind = perf_site_conditiont::guardt::kindt::RESULT;
+      }
+      else if(guard.kind == perf_site_conditiont::guardt::kindt::OTHER)
+      {
+        if(const auto empty = empty_test(context, g))
+        {
+          guard.kind = perf_site_conditiont::guardt::kindt::EMPTY;
+          guard.searched.insert(empty->first);
+        }
+        else if(null_parameter_test(context, g->condition()))
+          guard.kind = perf_site_conditiont::guardt::kindt::NULL_PARAMETER;
+      }
+      condition.guards.push_back(std::move(guard));
+    }
+  }
+}
+
 /// Record in \p facts if the function returns a capacity that grows
 /// geometrically from one integer parameter (or constants, or other
 /// parameters).
@@ -2973,6 +3632,7 @@ perf_body_factst perf_body_facts(const function_contextt &context)
   find_returns_load(context, facts);
   find_restored_fields(context, facts);
   find_guards(context, facts);
+  find_site_conditions(context, facts);
   find_returns_scaled(context, facts);
   return facts;
 }

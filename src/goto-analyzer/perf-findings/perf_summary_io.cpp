@@ -19,7 +19,8 @@ Author: Michael Tautschnig
 /// function_summaryt; access paths are objects
 /// `{"root": k, "steps": [[dereference, field], ...], "text": ...}`, with
 /// `"global": name` instead of `"root"` for a path rooted at a global
-/// (version 3).
+/// (version 3). Version 3 also has `growthConditions` (conditional
+/// growth).
 
 #include <util/json.h>
 #include <util/message.h>
@@ -316,6 +317,26 @@ to_json(const function_summaryt &summary, field_tablet &table)
   for(const auto &path : summary.empty_growth)
     empty.push_back(json_path(path, table));
   result["emptyGrowth"] = std::move(empty);
+  json_arrayt conditions;
+  for(const auto &entry : summary.growth_conditions)
+  {
+    json_objectt c;
+    c["path"] = json_path(entry.first, table);
+    c["kind"] = json_stringt{as_string(entry.second.kind)};
+    if(entry.second.kind == perf_growth_conditiont::kindt::NEW_KEY)
+    {
+      json_arrayt key;
+      for(const auto parameter : entry.second.key_parameters)
+        key.push_back(json_index(parameter));
+      c["key"] = std::move(key);
+      c["keyOther"] = jsont::json_boolean(entry.second.key_other);
+      c["alsoGuarded"] = jsont::json_boolean(entry.second.also_guarded);
+    }
+    if(!entry.second.text.empty())
+      c["text"] = json_stringt{entry.second.text};
+    conditions.push_back(std::move(c));
+  }
+  result["growthConditions"] = std::move(conditions);
   result["switchedFields"] = json_fields(summary.switched_fields, table);
   if(summary.returns_scaled.has_value())
     result["returnsScaled"] = json_index(*summary.returns_scaled);
@@ -600,6 +621,25 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     result.returns_scaled = optional_index(member(json, "returnsScaled"));
     for(const auto &e : optional_array_of(member(json, "emptyGrowth")))
       result.empty_growth.insert(path_of(e));
+    // Version 3: conditional growth (older files have none: every growth
+    // may then happen only on some paths).
+    for(const auto &c : optional_array_of(member(json, "growthConditions")))
+    {
+      perf_growth_conditiont condition;
+      const std::string kind = member(c, "kind").value;
+      if(kind == "unconditional")
+        condition.kind = perf_growth_conditiont::kindt::UNCONDITIONAL;
+      else if(kind == "new key")
+        condition.kind = perf_growth_conditiont::kindt::NEW_KEY;
+      else if(kind != "guarded")
+        throw malformedt{};
+      for(const auto &k : optional_array_of(member(c, "key")))
+        condition.key_parameters.insert(index_of(k));
+      condition.key_other = boolean_of(member(c, "keyOther"));
+      condition.also_guarded = boolean_of(member(c, "alsoGuarded"));
+      condition.text = member(c, "text").value;
+      result.growth_conditions[path_of(member(c, "path"))] = condition;
+    }
     for(const auto &f : optional_array_of(member(json, "switchedFields")))
       result.switched_fields.insert(field_of(f));
     for(const auto &f : optional_array_of(member(json, "flagGrowth")))

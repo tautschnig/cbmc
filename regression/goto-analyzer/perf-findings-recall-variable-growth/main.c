@@ -63,3 +63,29 @@ void add_all(struct set *s, const int *xs, int n)
     if(!contains(s, xs[i]))
       add(s, xs[i]);
 }
+
+// An edit in place (glib's g_string_replace before e8517e7): each match is
+// erased and the replacement inserted, moving the rest of the string.
+static void erase(struct text *t, unsigned long pos, unsigned long n)
+{
+  memmove(t->data + pos, t->data + pos + n, t->len - pos - n);
+  t->len -= n;
+}
+
+static void
+insert(struct text *t, unsigned long pos, const char *s, unsigned long n)
+{
+  memmove(t->data + pos + n, t->data + pos, t->len - pos);
+  memcpy(t->data + pos, s, n);
+  t->len += n;
+}
+
+void replace_each(struct text *t, char c, const char *r, unsigned long n)
+{
+  long pos;
+  while((pos = find_char(t, c)) >= 0)
+  {
+    erase(t, (unsigned long)pos, 1);
+    insert(t, (unsigned long)pos, r, n);
+  }
+}

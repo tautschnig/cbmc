@@ -372,10 +372,67 @@ bool perf_detectort::detect_f4_callee(
     {
       continue;
     }
-    if(detect_f4_accumulation(loop, call, *summary, fact))
-      return true;
+    const std::size_t before = findings.size();
+    if(!detect_f4_accumulation(loop, call, *summary, fact))
+      continue;
+    // Conditional growth: a list that the callee appends to only for a new
+    // key, with the same key in every iteration, grows at most once.
+    if(fact.kind == perf_accumulationt::LIST_APPEND && findings.size() > before)
+    {
+      const f7_conditiont condition = f4_condition(loop, call, callee, fact);
+      if(
+        condition.known &&
+        condition.kind == perf_growth_conditiont::kindt::NEW_KEY &&
+        !f7_key_invariant(loop, condition))
+      {
+        perf_findingt &record = findings.back();
+        record.notes.push_back(
+          "`" + id2string(callee) + "` appends only for a new key (" +
+          condition.text +
+          "): n iterations with D distinct keys cost O(n*D), quadratic if "
+          "the keys are mostly distinct");
+      }
+      else if(
+        condition.known &&
+        condition.kind == perf_growth_conditiont::kindt::NEW_KEY)
+      {
+        perf_findingt &record = findings.back();
+        const std::string reason =
+          "`" + id2string(callee) + "` appends only for a new key (" +
+          condition.text +
+          "), and the key is the same in every iteration: at most one "
+          "append";
+        if(recall())
+          record.low_confidence = reason;
+        else
+        {
+          record.reason = reason;
+          dropped.push_back(record);
+          findings.pop_back();
+        }
+      }
+    }
+    return true;
   }
   return false;
+}
+
+perf_detectort::f7_conditiont perf_detectort::f4_condition(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const irep_idt &callee,
+  const perf_accumulation_factt &fact) const
+{
+  // The callee's condition, or a lookup of the same list in the loop
+  // (`if(!find(l, k)) append(l, k)`), as for F7.
+  f7_sitet walk;
+  walk.call = call;
+  walk.callee = callee;
+  walk.base = skip_typecast(call->call_arguments()[fact.object.parameter]);
+  walk.path = fact.object;
+  walk.summary_path = fact.object;
+  f7_sitet growth = walk;
+  return f7_condition(loop, walk, growth);
 }
 
 std::optional<std::string> perf_detectort::growth_limited(

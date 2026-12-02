@@ -8,8 +8,11 @@ main.c
 ^main.c:34: F7 \[proven\] in replace_all: find_char\(t, .*\)$
 ^  cost: each iteration costs O\(`t->len`\) and grows it by n: O\(n\^2\) for n iterations$
 ^  confidence: low: `t->len` grows by a variable amount \(n\), not by a constant number of items: .*$
+^main.c:(88|89): F7 \[proven\] in replace_each: (erase|insert)\(t, .*\)$
+^  confidence: low: .*; the loop also decreases `t->len` \(`erase` decreases the size \(line 88\)\): an edit in place, each iteration costs O\(`t->len`\) whether or not it grows$
 --
 --
-With --perf-recall, a size that grows by a variable amount (glib's
-g_string_replace) is a finding of low confidence; growth by a constant
-(add_all) stays a finding of the default mode.
+With --perf-recall, a size that grows by a variable amount is a finding of
+low confidence, also when the loop decreases it by a variable amount (an
+edit in place, glib's g_string_replace before e8517e7); growth by a
+constant (add_all) stays a finding of the default mode.
