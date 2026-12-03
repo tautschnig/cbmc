@@ -1,0 +1,18 @@
+CORE paths-lifo-expected-failure no-new-smt
+main.c
+--no-standard-checks --loop-invariant-candidates --unwind 4 --unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^Houdini: 0 of 0 candidate invariants kept$
+^Houdini: \d+ candidate invariants unused \(their loops have no contracts after the instrumentation\)$
+^\[main\.assertion\.\d+\] line 17 i >= 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The loop's body is entered by a jump from outside: the loop is no natural
+loop, which DFCC does not instrument, so that the loop's candidates are
+asserted nowhere, and the loop is unwound. Houdini counted them as kept
+("18 of 18 candidate invariants kept"), as if they held.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

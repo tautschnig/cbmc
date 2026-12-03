@@ -224,11 +224,34 @@ void houdini_symex_checkert::houdini(propertiest &properties)
     if(!solver_failed && d.rfind(houdini_reachability_prefix, 0) != 0)
       properties.at(id).status = property_statust::UNKNOWN;
   }
+  // (the candidates of loops that the instrumentation left without their
+  // contracts, such as loops that DFCC does not take for loops, have no
+  // properties: they are not counted, the loops are unwound)
+  std::unordered_set<std::string> asserted;
+  for(const auto &property : properties)
+  {
+    const std::string candidate = candidate_of(property.second);
+    if(!candidate.empty())
+      asserted.insert(candidate);
+  }
   std::size_t count = 0;
+  std::size_t used = 0;
   for(const auto &entry : kept)
+  {
+    if(asserted.count(entry.first) == 0)
+      continue;
+    ++used;
     count += entry.second ? 1 : 0;
-  log.status() << "Houdini: " << count << " of " << kept.size()
+  }
+  log.status() << "Houdini: " << count << " of " << used
                << " candidate invariants kept" << messaget::eom;
+  if(used != kept.size())
+  {
+    log.status() << "Houdini: " << kept.size() - used
+                 << " candidate invariants unused (their loops have no "
+                    "contracts after the instrumentation)"
+                 << messaget::eom;
+  }
   // The properties of the dropped candidates (whose variables are false)
   // hold vacuously: say so.
   for(auto &property : properties)
