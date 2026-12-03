@@ -29,6 +29,7 @@ Author: Kiro
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
+#include <util/suffix.h>
 
 #include <goto-programs/goto_model.h>
 
@@ -1016,6 +1017,19 @@ bool thread_modulart::is_global(const irep_idt &id) const
          !has_prefix(id2string(id), ghost_count_prefix);
 }
 
+/// Whether \p type is that of a stdio stream (C's FILE, as the C libraries
+/// of glibc, BSD/macOS and Windows declare it).
+static bool is_stdio_stream(const typet &type)
+{
+  if(type.get(ID_C_typedef) == "FILE")
+    return true;
+  if(type.id() != ID_struct_tag)
+    return false;
+  static const std::set<irep_idt> tags{
+    "tag-_IO_FILE", "tag-__sFILE", "tag-_iobuf"};
+  return tags.count(to_struct_tag_type(type).get_identifier()) != 0;
+}
+
 /// The address of the lvalue \p lvalue for the checks of its accesses
 /// (of the struct that holds it, for a bit-field).
 static exprt access_address(const exprt &lvalue)
@@ -1337,6 +1351,15 @@ std::vector<accesst> thread_modulart::accesses(
       }
       else if(e->type().id() == ID_pointer)
       {
+        // (the stream of a function of stdio: POSIX has them lock it, see
+        // flockfile, except those whose names end in _unlocked, so that
+        // their accesses of it race with no other such access)
+        if(
+          is_stdio_stream(to_pointer_type(e->type()).base_type()) &&
+          !has_suffix(id2string(callee), "_unlocked"))
+        {
+          continue;
+        }
         // (a pointer, which the function may write through, as memset:
         // the objects that it may point to; through it, for an object
         // that threads reach through pointers)

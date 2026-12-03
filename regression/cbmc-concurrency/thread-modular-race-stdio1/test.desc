@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The functions of stdio lock the streams that they use (POSIX, flockfile),
+so that the threads' writes of stderr do not race. Race mode takes a
+library function without a body for one that may write what its pointer
+arguments point to; now that it follows the initial value of stderr (an
+object that it does not know, whose accesses it always checks), it would
+report races of these calls without this rule.
