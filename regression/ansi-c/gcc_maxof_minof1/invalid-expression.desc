@@ -1,0 +1,9 @@
+CORE gcc-only
+invalid.c
+-DEXPRESSION
+^EXIT=(1|64)$
+^SIGNAL=0$
+^PARSING ERROR$
+--
+--
+Unlike sizeof, the operand must be a type name, as with GCC.

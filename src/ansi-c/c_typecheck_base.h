@@ -218,6 +218,11 @@ protected:
   virtual void typecheck_expr_symbol(exprt &expr);
   virtual void typecheck_expr_sizeof(exprt &expr);
   virtual void typecheck_expr_alignof(exprt &expr);
+  /// GCC's _Maxof and _Minof operators: the largest and the smallest value
+  /// of an integer type.
+  /// \param [in,out] expr: the ID_maxof or ID_minof expression, replaced by a
+  ///   constant of the operand's (unqualified) type
+  void typecheck_expr_maxof_minof(exprt &expr);
   virtual void typecheck_expr_function_identifier(exprt &expr);
   virtual void typecheck_side_effect_gcc_conditional_expression(
     side_effect_exprt &expr);
