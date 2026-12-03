@@ -379,6 +379,14 @@ bool function_contextt::may_alias(
   return ta.unknown || tb.unknown || (ta.foreign && tb.foreign);
 }
 
+/// \return true if \p identifier is a global of CBMC's pointer
+///   instrumentation that a model assigns but the program does not read
+///   (Kani's models update `__CPROVER_dead_object` at every `StorageDead`)
+static bool instrumentation_global(const irep_idt &identifier)
+{
+  return identifier == "__CPROVER_dead_object";
+}
+
 perf_effectst function_contextt::write_effect(
   goto_programt::const_targett t,
   const exprt &pointer) const
@@ -392,7 +400,7 @@ perf_effectst function_contextt::write_effect(
     // (Functions are not written.)
     const symbolt *symbol = nullptr;
     if(
-      is_global(object) &&
+      is_global(object) && !instrumentation_global(object) &&
       (ns.lookup(object, symbol) || symbol->type.id() != ID_code))
     {
       result.written_globals.insert(object);
@@ -457,7 +465,7 @@ perf_effectst function_contextt::lhs_effect(
   if(root.id() == ID_symbol)
   {
     const irep_idt &identifier = to_symbol_expr(root).identifier();
-    if(is_global(identifier))
+    if(is_global(identifier) && !instrumentation_global(identifier))
       result.written_globals.insert(identifier);
   }
   else if(root.id() == ID_dereference)
