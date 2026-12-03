@@ -26,6 +26,8 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <goto-programs/remove_skip.h>
 
+#include <ansi-c/expr2c.h>
+
 #include "destructor.h"
 
 static bool is_empty(const goto_programt &goto_program)
@@ -2058,6 +2060,20 @@ bool goto_convertt::get_string_constant(const exprt &expr, irep_idt &value)
   if(expr.id() == ID_typecast)
     return get_string_constant(to_typecast_expr(expr).op(), value);
 
+  // a conditional expression with a constant condition, as in
+  // __assert_fail(VERBOSE ? #cond : "", ...)
+  if(expr.id() == ID_if)
+  {
+    exprt condition = to_if_expr(expr).cond();
+    simplify(condition, ns);
+    if(condition.is_true())
+      return get_string_constant(to_if_expr(expr).true_case(), value);
+    else if(condition.is_false())
+      return get_string_constant(to_if_expr(expr).false_case(), value);
+    else
+      return true;
+  }
+
   if(
     expr.id() == ID_address_of &&
     to_address_of_expr(expr).object().id() == ID_index)
@@ -2104,12 +2120,13 @@ irep_idt goto_convertt::get_string_constant(const exprt &expr)
 {
   irep_idt result;
 
-  const bool res = get_string_constant(expr, result);
-  INVARIANT_WITH_DIAGNOSTICS(
-    !res,
-    "expected string constant",
-    expr.find_source_location(),
-    expr.pretty());
+  if(get_string_constant(expr, result))
+  {
+    error().source_location = expr.find_source_location();
+    error() << "expected string constant, but got '" << expr2c(expr, ns) << "'"
+            << eom;
+    throw 0;
+  }
 
   return result;
 }

@@ -822,6 +822,15 @@ void goto_convertt::do_alloca(
     goto_programt::make_dead(this_alloca_ptr, source_location));
 }
 
+irep_idt goto_convertt::c_library_assertion_description(const exprt &expression)
+{
+  irep_idt text;
+  if(get_string_constant(expression, text))
+    return "assertion";
+  else
+    return "assertion " + id2string(text);
+}
+
 /// add function calls to function queue for later processing
 void goto_convertt::do_function_call_symbol(
   const exprt &lhs,
@@ -1192,8 +1201,7 @@ void goto_convertt::do_function_call_symbol(
       throw 0;
     }
 
-    const irep_idt description =
-      "assertion " + id2string(get_string_constant(arguments[0]));
+    const irep_idt description = c_library_assertion_description(arguments[0]);
 
     source_locationt annotated_location = function.source_location();
     annotated_location.set("user-provided", true);
@@ -1215,11 +1223,11 @@ void goto_convertt::do_function_call_symbol(
 
     if(arguments.size() == 4)
     {
-      description = "assertion " + id2string(get_string_constant(arguments[3]));
+      description = c_library_assertion_description(arguments[3]);
     }
     else if(arguments.size() == 3)
     {
-      description = "assertion " + id2string(get_string_constant(arguments[1]));
+      description = c_library_assertion_description(arguments[1]);
     }
     else
     {
@@ -1253,18 +1261,8 @@ void goto_convertt::do_function_call_symbol(
       throw 0;
     }
 
-    irep_idt description;
-    try
-    {
-      description = "assertion " + id2string(get_string_constant(arguments[3]));
-    }
-    catch(int)
-    {
-      // we might be building newlib, where __assert_func is passed
-      // a pointer-typed symbol; the warning will still have been
-      // printed
-      description = "assertion";
-    }
+    // when building newlib, __assert_func is passed a pointer-typed symbol
+    const irep_idt description = c_library_assertion_description(arguments[3]);
 
     source_locationt annotated_location = function.source_location();
     annotated_location.set("user-provided", true);

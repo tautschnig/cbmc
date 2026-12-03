@@ -635,6 +635,15 @@ protected:
   //
   irep_idt get_string_constant(const exprt &expr);
   bool get_string_constant(const exprt &expr, irep_idt &);
+
+  /// The description of the assertion that a C library function reporting a
+  /// failed assertion, such as glibc's __assert_fail, makes.
+  /// \param expression: the argument that gives the asserted expression's text
+  /// \return "assertion" followed by the text if \p expression is a string
+  ///   constant, otherwise just "assertion": the text may only be known at run
+  ///   time
+  irep_idt c_library_assertion_description(const exprt &expression);
+
   exprt get_constant(const exprt &expr);
 
   // some built-in functions
