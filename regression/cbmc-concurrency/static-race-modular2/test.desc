@@ -1,8 +1,8 @@
 CORE pthread
 main.c
---data-race-check --static-race-check --no-standard-checks --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+--data-race-check --static-race-check --no-standard-checks --thread-modular-infer --loop-invariant-candidates --no-built-in-assertions --unwind 3
 ^static race analysis: race freedom proved$
-^static race analysis: no other properties 
+^static race analysis: no other properties$
 ^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
 ^\*\* 0 of 1 failed
 ^EXIT=0$
@@ -13,4 +13,5 @@ main.c
 thread-modular
 --
 As static-race-proof1, in thread-modular verification: nothing else to
-verify, so neither race mode nor the normal modular mode runs.
+verify (no unwinding assertions, no assertions of CBMC's library
+models), so neither race mode nor the normal modular mode runs.

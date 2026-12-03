@@ -1,8 +1,8 @@
 CORE pthread
 main.c
---data-race-check --static-race-check --no-standard-checks --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+--data-race-check --static-race-check --no-standard-checks --thread-modular-infer --loop-invariant-candidates --no-built-in-assertions --unwind 3
 ^static race analysis: race freedom proved$
-^static race analysis: no other properties 
+^static race analysis: no other properties$
 ^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
 ^EXIT=0$
 ^SIGNAL=0$
@@ -11,6 +11,6 @@ main.c
 ^Instrumenting harness function
 --
 As static-race-modular2, with loops and two start routines (SV-COMP's
-fib_safe): with nothing else to verify, the candidate loop contracts of
+fib_safe): with nothing else to verify (as there), the candidate loop contracts of
 --loop-invariant-candidates are not instrumented either (DFCC replaced
 the entry point, which the later passes then missed).

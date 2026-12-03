@@ -1,0 +1,16 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^static race analysis: race freedom proved$
+^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
+^\[.*unwind\.\d+\] .*: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+ no data race at the 
+^static race analysis: no other properties
+--
+As static-race-modular2, with unwinding assertions and the assertions of
+CBMC's library models: the proof discharges the data-race properties,
+and the normal modular mode (not race mode) verifies the others.

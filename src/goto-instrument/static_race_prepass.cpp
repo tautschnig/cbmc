@@ -132,6 +132,16 @@ bool static_race_other_properties(
 {
   if(check_options(options))
     return true;
+  // (properties that are not in the model yet: the assertions of CBMC's
+  // library models, which link_to_library adds after the analysis, and
+  // the unwinding assertions, which symex adds; a proof of race freedom
+  // checks neither)
+  if(
+    options.get_bool_option("built-in-assertions") ||
+    options.get_bool_option("unwinding-assertions"))
+  {
+    return true;
+  }
   for(const auto &f : goto_model.goto_functions.function_map)
   {
     // (other languages' front ends and passes add properties of their own)
@@ -218,9 +228,7 @@ void static_race_prepass(
     return;
   // nothing else to verify: the instrumentation that serves the other
   // properties is not needed
-  log.status() << "static race analysis: no other properties (the "
-                  "assertions of CBMC's library models are not checked)"
-               << messaget::eom;
+  log.status() << "static race analysis: no other properties" << messaget::eom;
   options.set_option("static-race-only", true);
   for(const char *option :
       {"thread-modular",

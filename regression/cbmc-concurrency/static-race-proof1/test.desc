@@ -1,8 +1,8 @@
 CORE pthread
 main.c
---data-race-check --static-race-check --no-standard-checks
+--data-race-check --static-race-check --no-standard-checks --no-built-in-assertions
 ^static race analysis: race freedom proved$
-^static race analysis: no other properties 
+^static race analysis: no other properties$
 ^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
 ^\*\* 0 of 1 failed
 ^EXIT=0$
@@ -13,6 +13,7 @@ data race on
 --
 The threads and main access x under m, and main writes it before it
 creates the threads: the static analysis proves race freedom, which is
-the only property (no assertions, no standard checks), so verification
-ends after the analysis with one property; the memory model's data-race
+the only property (no assertions, no standard checks, no assertions of
+CBMC's library models), so verification ends after the analysis with one
+property; the memory model's data-race
 check does not run (no "data race on" properties).

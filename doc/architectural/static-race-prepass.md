@@ -57,13 +57,17 @@ data-race properties.
   (recorded in the configuration), a selection of properties
   (`--property`, `--claim`), and the outputs of verification
   (`--graphml-witness`, `--symex-coverage-report`,
-  `--write-solver-stats-to`). Not counted: the
-  assertions of CBMC's library models (for example
-  `pthread_mutex_unlock`'s "must hold lock upon unlock", which are not in
-  the model yet when the analysis runs; with `--no-assertions
-  --no-standard-checks` they are the only assertions that would remain)
-  and unwinding assertions (they are about the completeness of the
-  bounded check, which does not run then).
+  `--write-solver-stats-to`). Also the properties that are not in the
+  model yet when the analysis runs: the assertions of CBMC's library
+  models (for example `pthread_mutex_unlock`'s "must hold lock upon
+  unlock"), unless `--no-built-in-assertions`, and the unwinding
+  assertions, unless they are off (`--no-unwinding-assertions`, or
+  `--no-standard-checks` without `--unwinding-assertions`). No property
+  that cbmc would check is skipped: the user decided (2026-12-03) that
+  soundness rules out skipping properties, also those of the library
+  models; before, these two kinds were not counted, so a proof ended
+  verification without checking them (tests `static-race-proof2`,
+  `static-race-modular4`).
 - The analysis does not run (a warning) with `--no-assumptions` or
   `--nondet-static`, which change the program after it (the assumptions
   of the C library's models of locks and joins; the initial values), or
@@ -471,12 +475,14 @@ twice; assessment (an inference from reading both, not measured):
   default of `--data-race-check` is the user's decision, from data such
   as section 9 (and wider task sets: SV-COMP's other ConcurrencySafety
   directories).
-- The library models' assertions (`pthread_mutex_unlock`'s "must hold
-  lock upon unlock", `memcpy`'s overlap precondition): not other
-  properties now, so the early end does not check them (the status
-  message says so). The alternative, counting them, would end no SV-COMP
-  run early (every task has some), unless the harness also passes
-  `--no-built-in-assertions`.
+- The library models' assertions and the unwinding assertions now count
+  as other properties (section 2), so a run that wants the early end asks
+  for the data-race property alone: SV-COMP's no-data-race needs no other
+  property, so its harness first runs the analysis alone
+  (`--data-race-check --static-race-check --no-assertions
+  --no-built-in-assertions --no-standard-checks --show-properties`, which
+  stops before symex), takes a proof for TRUE, and runs the checks
+  otherwise (`~/bench/run_sv.py`, `SV_STATIC_FIRST`).
 - The front end's layout defects (`~/bench/e40-prepass/defects/`): with
   them fixed, the layout records of section 5 could go, and the analysis
   could answer for programs with `_Complex` or vector members.

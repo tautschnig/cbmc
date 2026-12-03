@@ -1,0 +1,17 @@
+CORE pthread
+main.c
+--data-race-check --static-race-check --no-standard-checks
+^static race analysis: race freedom proved$
+^\[static-race\.1\] no data race \(static analysis\): SUCCESS$
+^\[pthread_mutex_unlock\.assertion\.\d+\] .*: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+data race on
+^static race analysis: no other properties
+--
+As static-race-proof1, with the assertions of CBMC's library models (the
+default): the proof discharges the data-race properties only, and these
+assertions are still checked (before, verification ended after the
+analysis and skipped them).

@@ -52,10 +52,10 @@ void static_race_prepass(
 /// calls through function pointers, contracts, lock invariants, malloc's
 /// failure assertions, and the properties of programs in languages other
 /// than C; also if the user selects properties (--property) or asks for a
-/// witness (--graphml-witness). Not counted: the assertions of
-/// CBMC's library models (which are not in the model yet) and the
-/// unwinding assertions (about the completeness of the bounded check,
-/// which does not run then).
+/// witness (--graphml-witness). Also the properties that are not in the
+/// model yet: with built-in assertions (the default), the assertions of
+/// CBMC's library models, and with unwinding assertions (the default),
+/// those; no property that cbmc would check is skipped.
 bool static_race_other_properties(
   const goto_modelt &goto_model,
   const optionst &options);
