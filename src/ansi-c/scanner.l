@@ -777,6 +777,16 @@ enable_or_disable ("enable"|"disable")
 "_typeof_unqual" { return conditional_keyword(PARSER.c23, TOK_TYPEOF_UNQUAL); }
 
 %{
+/* GCC 16 extensions */
+%}
+
+"_Maxof"        { // GCC 16 accepts it in all C modes, and it is a reserved
+                  // identifier
+                  return conditional_keyword(!PARSER.cpp98, TOK_MAXOF);
+                }
+"_Minof"        { return conditional_keyword(!PARSER.cpp98, TOK_MINOF); }
+
+%{
 /* C++ Keywords and Operators */
 %}
 

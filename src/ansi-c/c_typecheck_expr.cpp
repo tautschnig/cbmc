@@ -218,6 +218,8 @@ void c_typecheck_baset::typecheck_expr_main(exprt &expr)
     typecheck_expr_sizeof(expr);
   else if(expr.id()==ID_alignof)
     typecheck_expr_alignof(expr);
+  else if(expr.id() == ID_maxof || expr.id() == ID_minof)
+    typecheck_expr_maxof_minof(expr);
   else if(
     expr.id() == ID_plus || expr.id() == ID_minus || expr.id() == ID_mult ||
     expr.id() == ID_div || expr.id() == ID_mod || expr.id() == ID_bitand ||
@@ -1145,6 +1147,62 @@ void c_typecheck_baset::typecheck_expr_alignof(exprt &expr)
   tmp.add_source_location()=expr.source_location();
 
   expr.swap(tmp);
+}
+
+void c_typecheck_baset::typecheck_expr_maxof_minof(exprt &expr)
+{
+  const bool is_maxof = expr.id() == ID_maxof;
+  const char *const name = is_maxof ? "_Maxof" : "_Minof";
+
+  typet &type = static_cast<typet &>(expr.add(ID_type_arg));
+  typecheck_type(type);
+
+  // The result has the operand's type, which must be an integer type: an
+  // enumerated type has the range of its compatible integer type.
+  typet result_type = type;
+  c_qualifierst::clear(result_type);
+
+  const typet &integer_type =
+    result_type.id() == ID_c_enum_tag
+      ? follow_tag(to_c_enum_tag_type(result_type)).underlying_type()
+      : result_type;
+
+  exprt result;
+  if(integer_type.id() == ID_c_bool || integer_type.id() == ID_bool)
+    result = from_integer(is_maxof ? 1 : 0, integer_type);
+  else if(
+    integer_type.id() == ID_signedbv || integer_type.id() == ID_unsignedbv)
+  {
+    const auto &bitvector_type = to_integer_bitvector_type(integer_type);
+    result =
+      is_maxof ? bitvector_type.largest_expr() : bitvector_type.smallest_expr();
+  }
+  else if(
+    integer_type.id() == ID_bv &&
+    integer_type.find(ID_C_c_bitint_width).is_not_nil())
+  {
+    // GCC accepts these, but we do not model their values yet
+    error().source_location = expr.source_location();
+    error() << "'" << name << "' of type '" << to_string(type)
+            << "' is not supported" << eom;
+    throw 0;
+  }
+  else
+  {
+    error().source_location = expr.source_location();
+    error() << "invalid application of '" << name << "' to type '"
+            << to_string(type) << "'" << eom;
+    throw 0;
+  }
+
+  if(result.type() != result_type)
+  {
+    result = typecast_exprt{result, result_type};
+    simplify(result, *this);
+  }
+
+  result.add_source_location() = expr.source_location();
+  expr.swap(result);
 }
 
 void c_typecheck_baset::typecheck_expr_typecast(exprt &expr)

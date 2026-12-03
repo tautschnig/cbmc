@@ -1,0 +1,10 @@
+CORE gcc-only
+invalid.c
+-DFLOAT
+^EXIT=(1|64)$
+^SIGNAL=0$
+^.*error: invalid application of '_Maxof' to type
+^CONVERSION ERROR$
+--
+--
+Like GCC, reject operands that are not integer types.
