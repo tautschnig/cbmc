@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3 --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The threads access a heap object only through lvalues of type _Atomic int:
+atomic accesses, as the object has no declared type and its effective type
+is that of the lvalue that stores into it (C11 6.5p6). (A guard for
+thread-modular-race-atomic-cast1: atomic lvalues of heap objects stay
+atomic. Race mode assumes that a heap object is accessed through atomic
+lvalues only, or through plain ones only.)

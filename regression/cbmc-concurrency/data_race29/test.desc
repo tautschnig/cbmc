@@ -13,4 +13,4 @@ the program accesses each object (goto_symex_statet::race_views): a view
 that made x atomic for the read through the atomic lvalue also made the
 plain read in the same instruction atomic, which hid the race. Accesses
 through an atomic lvalue of an object that is not declared atomic stay
-plain (see norace_atomic_cast1).
+plain (see data_race_atomic_cast1).

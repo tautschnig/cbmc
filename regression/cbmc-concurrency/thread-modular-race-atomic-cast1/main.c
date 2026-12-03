@@ -4,7 +4,7 @@ int x;
 
 void *thread(void *arg)
 {
-  // atomic accesses (through an lvalue of atomic type) of a plain object
+  // accesses through an lvalue of atomic type of a plain object
   _Atomic int *atomic = (_Atomic int *)&x;
   *atomic = *atomic + 1;
   return 0;

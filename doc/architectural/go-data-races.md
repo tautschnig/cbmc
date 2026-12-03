@@ -823,9 +823,9 @@ atomic access only where the declared types make the accessed part atomic
 (the view extends this to the other members of a union, or to the array
 that is not divided, whose plain accesses are all noted, too): an access
 through an atomic lvalue of an object that is not declared atomic
-(`*(_Atomic int *)&x` of `int x`) stays plain, a false race where it is the
-only access (`norace_atomic_cast1`, KNOWNBUG; `--thread-modular` takes it
-for atomic). Noting it as atomic would hide the race of a plain read of `x`
+(`*(_Atomic int *)&x` of `int x`) stays plain, which is the answer for
+every conforming implementation (C11 6.2.5p27; `data_race_atomic_cast1`;
+`--thread-modular` answers so too since `thread-modular-race-atomic-cast1`). Noting it as atomic would hide the race of a plain read of `x`
 in the same instruction (`data_race29`; likewise for a plain member of an
 array of structs that is not divided, `data_race30`).
 
@@ -838,7 +838,7 @@ plain, which over-approximates (`norace_atomic_mixed1`, KNOWNBUG). Without
 the race check, or without atomic types in the symbol table, nothing is
 noted, and all accesses outside atomic sections are plain (also through a
 cast to a pointer to an atomic type in a program that declares no atomic
-type: a false race, `norace_atomic_cast2`, KNOWNBUG).
+type: `data_race_atomic_cast2`).
 
 *Why in symex, not before it.* The alternative was a pass over the GOTO
 program that adds `__CPROVER_race_read/_write(&lvalue)` before each access

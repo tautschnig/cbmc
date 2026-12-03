@@ -637,17 +637,21 @@ Atomic accesses, the sound answer per case (C11, N1570):
   (GCC and Clang on x86-64 use the same representation and atomic
   instructions for lock-free sizes). The sound answer for every
   conforming implementation is a plain access: the memory model's check
-  answers so (data_race29; KNOWNBUG norace_atomic_cast1/2 record the
-  false race for such implementations); race mode takes it for atomic
-  (`f14ab2ab76`, by the lvalue's type), which is unsound under this
-  reading. To align: atomic only where the accessed object's declared type
-  (its part) is atomic too, or the object has no declared type (heap: its
-  effective type is that of the lvalue of the store, 6.5p6, so
-  `_Atomic int *a = malloc(...)` is atomic in both checks today); an
-  option could assume the GCC/Clang behaviour, reported as an assumption.
+  answers so (data_race29, data_race_atomic_cast1, formerly the KNOWNBUG
+  norace_atomic_cast1). Race mode took it for atomic (`f14ab2ab76`, by the
+  lvalue's type); aligned since `thread-modular-race-atomic-cast1`
+  (`thread_modulart::through`): atomic only where the accessed part of a
+  global variable is declared atomic (by name, the lvalue's types are the
+  declared ones; through a pointer or a cast, whose part the analysis does
+  not know, all parts of the variable must be atomic), or for a heap object
+  (no declared type: its effective type is that of the lvalue that stores
+  into it, 6.5p6; race mode assumes that a heap object is accessed through
+  atomic lvalues only or plain ones only); plain for objects that the
+  analysis does not know. An option could assume the GCC/Clang behaviour,
+  reported as an assumption (not done).
 - Programs that declare no atomic type (the memory model's gate): all
   accesses are plain, also those through casts to atomic types
-  (norace_atomic_cast2), the sound answer above.
+  (data_race_atomic_cast2), the sound answer above.
 - One instruction that accesses an object through an atomic and a plain
   lvalue on different paths (`c ? *(int *)&flag : flag`): all its
   accesses of the object are plain (norace_atomic_mixed1), a false race at

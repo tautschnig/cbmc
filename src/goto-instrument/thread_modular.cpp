@@ -221,15 +221,30 @@ struct accesst
   exprt lvalue = nil_exprt{};
 };
 
-/// \p access, through the lvalue \p lvalue (see accesst::atomic).
-static accesst through(accesst access, const exprt &lvalue)
+/// Whether every part of an object of type \p type is of an atomic type
+/// (the type itself, or all members of a struct, or the elements of an
+/// array, recursively).
+static bool is_all_atomic(const typet &type, const namespacet &ns)
 {
-  if(lvalue.type().get_bool(ID_C_atomic))
+  if(type.get_bool(ID_C_atomic))
+    return true;
+  if(type.id() == ID_struct_tag || type.id() == ID_struct)
   {
-    access.atomic = true;
-    access.lvalue = lvalue;
+    const struct_typet &struct_type =
+      type.id() == ID_struct_tag ? ns.follow_tag(to_struct_tag_type(type))
+                                 : to_struct_type(type);
+    if(struct_type.components().empty())
+      return false;
+    for(const auto &component : struct_type.components())
+    {
+      if(!is_all_atomic(component.type(), ns))
+        return false;
+    }
+    return true;
   }
-  return access;
+  if(type.id() == ID_array)
+    return is_all_atomic(to_array_type(type).element_type(), ns);
+  return false;
 }
 
 /// \p access, as one of the given kind: a read within an lvalue that the
@@ -899,6 +914,8 @@ private:
 
   bool is_global(const irep_idt &id) const;
   void collect_reads(const exprt &expr, std::vector<accesst> &dest) const;
+  /// \p access, through the lvalue \p lvalue (see accesst::atomic).
+  accesst through(accesst access, const exprt &lvalue) const;
   void collect_lvalue(
     const exprt &lvalue,
     bool write,
@@ -1050,6 +1067,49 @@ static const dereference_exprt *dereference_root(const exprt &lvalue)
   if(e->id() == ID_dereference)
     return &to_dereference_expr(*e);
   return nullptr;
+}
+
+accesst thread_modulart::through(accesst access, const exprt &lvalue) const
+{
+  if(!lvalue.type().get_bool(ID_C_atomic))
+    return access;
+  // An atomic lvalue accesses an object atomically only where the object's
+  // part is of an atomic type too (C11 6.2.5p27 lets an atomic type differ
+  // in size, representation and alignment, and C has no atomic operations
+  // on objects that are not atomic), or where the object has no declared
+  // type: a heap object's effective type is that of the lvalue that stores
+  // into it (6.5p6). Elsewhere, such as `*(_Atomic int *)&x` of `int x`, or
+  // an object that the analysis does not know, the access is plain.
+  bool atomic = access.variable == heap_target;
+  if(!atomic && is_global(access.variable))
+  {
+    const exprt *root = &lvalue;
+    while(root->id() == ID_member || root->id() == ID_index)
+      root = &root->operands().front();
+    if(root->id() == ID_symbol)
+    {
+      // (by name: the lvalue's types are those that the program declares;
+      // a part of an atomic struct or array is atomic too)
+      for(const exprt *e = &lvalue; !atomic; e = &e->operands().front())
+      {
+        atomic = e->type().get_bool(ID_C_atomic);
+        if(e == root)
+          break;
+      }
+    }
+    else
+    {
+      // (through a pointer or a cast, to a part of the object that the
+      // analysis does not know: atomic if all its parts are)
+      atomic = is_all_atomic(ns.lookup(access.variable).type, ns);
+    }
+  }
+  if(atomic)
+  {
+    access.atomic = true;
+    access.lvalue = lvalue;
+  }
+  return access;
 }
 
 /// The global variables that \p expr reads (not those whose address it
