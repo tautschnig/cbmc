@@ -1318,6 +1318,30 @@ exprt python_convertert::symbolic_power(
   // modelled, so each is reported as a model bound where it is possible
   // (overflow is excluded for 0 <= e <= 1, and for |b| in [2^-15, 2^15]
   // with |e| <= 64).
+  // A constant integer exponent of the float power below, when known.
+  std::optional<long> const_exponent;
+  {
+    exprt ex = exponent;
+    while(ex.id() == ID_typecast)
+      ex = to_typecast_expr(ex).op();
+    mp_integer ev;
+    if(
+      ex.is_constant() &&
+      (ex.type().id() == ID_signedbv || ex.type().id() == ID_integer) &&
+      !to_integer(to_constant_expr(ex), ev) && ev >= -1000 && ev <= 1000)
+      const_exponent = ev.to_long();
+    // An int exponent already converted to a double.
+    else if(ex.is_constant() && ex.type().id() == ID_floatbv)
+    {
+      ieee_floatt f{
+        ieee_float_spect::double_precision(),
+        ieee_floatt::rounding_modet::ROUND_TO_EVEN};
+      f.from_expr(to_constant_expr(ex));
+      const double d = f.to_double();
+      if(d == std::floor(d) && d >= -1000 && d <= 1000)
+        const_exponent = static_cast<long>(d);
+    }
+  }
   auto float_power = [&](const exprt &b, const exprt &e) -> exprt
   {
     auto fconst = [&](double d) { return double_to_floatbv(d); };
@@ -1375,6 +1399,49 @@ exprt python_convertert::symbolic_power(
     // Within the range above, the result is a finite double.
     pending_checks.push_back(
       code_assumet{implies_exprt{no_overflow, not_exprt{isinf_exprt{r}}}});
+    // A constant integer exponent 2 <= n <= 64 (PLR 6.5: CPython calls the
+    // platform's pow). Model assumption: pow's error is below one unit in
+    // the last place (glibc documents 0.54 ULP), so its result is one of the
+    // two doubles around the exact |b|**n. The products |b| * ... * |b|
+    // rounded downward and upward at every step are doubles below and above
+    // the exact value, hence below and above those two: the result lies
+    // between them, and is the exact value when they coincide. The sign is
+    // that of b for an odd n. Repeated multiplication rounded to nearest
+    // (the previous lowering) differs from pow in the last bit for most
+    // operands: `x ** 9 != pow(x, 9)` verified.
+    if(
+      const_exponent.has_value() && *const_exponent >= 2 &&
+      *const_exponent <= 64)
+    {
+      const long n = *const_exponent;
+      const exprt ab_s = bind(fabs_of(b));
+      auto mul = [&](const exprt &x, ieee_floatt::rounding_modet m)
+      {
+        return ieee_float_op_exprt{
+          x,
+          ID_floatbv_mult,
+          ab_s,
+          from_integer(static_cast<int>(m), unsigned_int_type())};
+      };
+      exprt lo = ab_s, hi = ab_s;
+      for(long i = 1; i < n; ++i)
+      {
+        lo = bind(mul(lo, ieee_floatt::rounding_modet::ROUND_TO_MINUS_INF));
+        hi = bind(mul(hi, ieee_floatt::rounding_modet::ROUND_TO_PLUS_INF));
+      }
+      const exprt mag =
+        (n % 2 == 1)
+          ? exprt{if_exprt{
+              binary_relation_exprt{b, ID_lt, fzero}, unary_minus_exprt{r}, r}}
+          : exprt{r};
+      // Only when the products are finite (in range): beyond it the
+      // overflow bound above applies.
+      pending_checks.push_back(code_assumet{implies_exprt{
+        and_exprt{not_exprt{isinf_exprt{hi}}, not_exprt{isnan_exprt{b}}},
+        and_exprt{
+          binary_relation_exprt{lo, ID_le, mag},
+          binary_relation_exprt{mag, ID_le, hi}}}});
+    }
     return r;
   };
   // An int converted to a double (rounding to nearest, PLR 6.1).
@@ -2282,6 +2349,10 @@ exprt python_convertert::convert_scalar_bin_op(
         }
       }
 
+      // A float base: the platform's pow (symbolic_power), not a product
+      // rounded at every step (which differs from pow in the last bit).
+      if(left.type().id() == ID_floatbv)
+        return symbolic_power(left, right, expr);
       // Unroll: base * base * ... (up to reasonable limit)
       if(exp_val <= 16)
       {

@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.5: a float raised to a constant int power is the platform's pow (C
+library), not a product rounded at every step: the two differ in the last
+bit for most operands (26-60 % for exponents 3-5 on glibc 2.39). Model
+assumption: pow is within one unit in the last place of the exact power
+(glibc documents 0.54 ULP), so the result lies between the products rounded
+downward and upward at every step, and is exact when they coincide.
