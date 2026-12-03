@@ -3671,6 +3671,10 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
 {
   if(!is_python_value_type(e.type()))
     return e; // already concrete
+  // A tagged slot holds the value as it is (the default below read the int
+  // payload whatever the tag).
+  if(is_python_value_type(target_type))
+    return e;
 
   // PLR §3.2: when unwrapping a NONE-tagged python_value to a
   // typed natural-slot, produce the canonical None marker for
