@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+expected constant expression
+--
+__atomic_always_lock_free(size, ptr) is a constant expression when size is
+one, and depends on the alignment that ptr gives, as with GCC.

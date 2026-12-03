@@ -2637,6 +2637,87 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
     typecheck_function_call_arguments(expr);
 }
 
+exprt c_typecheck_baset::typecheck_atomic_always_lock_free(
+  const side_effect_expr_function_callt &expr)
+{
+  const exprt &f_op = expr.function();
+
+  if(expr.arguments().size() != 2)
+  {
+    error().source_location = f_op.source_location();
+    error() << "__atomic_always_lock_free expects two arguments" << eom;
+    throw 0;
+  }
+
+  exprt size =
+    typecast_exprt::conditional_cast(expr.arguments()[0], size_type());
+  simplify(size, *this);
+  const auto size_int = numeric_cast<mp_integer>(size);
+  // GCC requires a constant size; otherwise use the library's model
+  if(!size_int.has_value())
+    return nil_exprt{};
+
+  // the sizes for which the targets that GCC supports and CBMC models have
+  // lock-free atomic instructions (GCC's __GCC_ATOMIC_LLONG_LOCK_FREE is 2,
+  // while 16-byte objects use libatomic)
+  bool lock_free =
+    *size_int == 1 || *size_int == 2 || *size_int == 4 || *size_int == 8;
+
+  if(lock_free)
+  {
+    // The second argument gives the alignment of the object: a null pointer
+    // means the type's typical alignment, another constant gives the
+    // alignment as its least significant set bit (a "fake pointer"), and a
+    // pointer gives the alignment of the type it points to. Like GCC, look
+    // past the conversion to void * to the original pointer type.
+    exprt value =
+      typecast_exprt::conditional_cast(expr.arguments()[1], size_type());
+    simplify(value, *this);
+    const auto value_int = numeric_cast<mp_integer>(value);
+
+    mp_integer object_alignment;
+    if(value_int.has_value())
+    {
+      if(*value_int == 0)
+        object_alignment = *size_int;
+      else
+      {
+        object_alignment = 1;
+        while(*value_int % (object_alignment * 2) == 0)
+          object_alignment *= 2;
+      }
+    }
+    else
+    {
+      const exprt *pointer = &expr.arguments()[1];
+      while(pointer->id() == ID_typecast &&
+            to_typecast_expr(*pointer).op().type().id() == ID_pointer &&
+            pointer->type().id() == ID_pointer &&
+            to_pointer_type(pointer->type()).base_type().id() == ID_empty)
+      {
+        pointer = &to_typecast_expr(*pointer).op();
+      }
+
+      if(pointer->type().id() != ID_pointer)
+      {
+        error().source_location = f_op.source_location();
+        error() << "__atomic_always_lock_free expects a pointer as second "
+                << "argument, but got '" << to_string(*pointer) << "'" << eom;
+        throw 0;
+      }
+
+      object_alignment =
+        alignment(to_pointer_type(pointer->type()).base_type(), *this).get();
+    }
+
+    lock_free = object_alignment >= *size_int;
+  }
+
+  exprt result = from_integer(lock_free ? 1 : 0, expr.type());
+  result.add_source_location() = expr.source_location();
+  return result;
+}
+
 exprt c_typecheck_baset::do_special_functions(
   side_effect_expr_function_callt &expr)
 {
@@ -3674,6 +3755,10 @@ exprt c_typecheck_baset::do_special_functions(
     typecheck_function_call_arguments(expr);
 
     return typecast_exprt(expr.arguments()[0], expr.type());
+  }
+  else if(identifier == "__atomic_always_lock_free")
+  {
+    return typecheck_atomic_always_lock_free(expr);
   }
   else if(
     identifier == "__builtin_object_size" ||
