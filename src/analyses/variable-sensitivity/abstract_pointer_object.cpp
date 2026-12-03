@@ -111,6 +111,10 @@ abstract_object_pointert abstract_pointer_objectt::eval_ptr_comparison(
   const namespacet &ns) const
 {
   auto result = ptr_comparison_expr(expr, operands, environment, ns);
+  // A nil result means the comparison cannot be decided, for example because
+  // a pointer is top. Its value is then any value of the comparison's type.
+  if(result.is_nil())
+    return environment.abstract_object_factory(expr.type(), ns, true, false);
   return environment.eval(result, ns);
 }
 
