@@ -1,0 +1,17 @@
+CORE pthread
+main.c
+--no-standard-checks --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[t\.thread-modular\.\d+\] line 5 read of \*\(signed int \*\)arg: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+main passes the address of its local variable q to the thread and writes
+q while the thread runs, so that the thread's assertion fails where it
+reads q after main's write. --thread-modular runs the thread at its
+creation, where q is 1, and did not check the thread's read of an object
+that its analysis does not know (main writes q by name, which is no
+access of such an object), so that it proved the assertion. Such accesses
+are now always checked (race mode's thread-modular-race-escape1).

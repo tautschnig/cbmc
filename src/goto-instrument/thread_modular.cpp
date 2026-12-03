@@ -34,6 +34,7 @@ Author: Kiro
 
 #include <ansi-c/c_expr.h>
 #include <langapi/language_util.h>
+#include <linking/static_lifetime_init.h>
 
 #include "lock_operations.h"
 #include "thread_modular_heap.h"
@@ -1413,10 +1414,22 @@ std::set<irep_idt> thread_modulart::pointer_targets(const exprt &pointer) const
   }
   if(e->id() == ID_symbol)
   {
-    const auto found = points_to.find(to_symbol_expr(*e).identifier());
+    const irep_idt &id = to_symbol_expr(*e).identifier();
+    const auto found = points_to.find(id);
     if(found != points_to.end())
       return found->second;
-    return {};
+    // Nothing assigns the symbol a pointer: a global variable keeps its
+    // initial value (compute_points_to follows the initialisers), which is
+    // null. A pointer from an integer (whose assignments the analysis does
+    // not follow) or an uninitialised local variable may point anywhere.
+    const symbolt *symbol = goto_model.symbol_table.lookup(id);
+    if(
+      symbol != nullptr && symbol->is_static_lifetime &&
+      e->type().id() == ID_pointer)
+    {
+      return {};
+    }
+    return {unknown_target};
   }
   if(e->id() == ID_member || e->id() == ID_index)
   {
@@ -1478,6 +1491,41 @@ void thread_modulart::compute_points_to()
            type.id() == ID_union_tag || type.id() == ID_struct ||
            type.id() == ID_union || type.id() == ID_array;
   };
+  // A variable with pointers in it whose address the program takes may get
+  // any value through that address (*pp = q, or a library function such as
+  // pthread_join(t, &result) or memcpy, whose writes the analysis does not
+  // follow): it may point anywhere.
+  for(const auto &f : functions)
+  {
+    for(const auto &instruction : f.second.body.instructions)
+    {
+      instruction.apply(
+        [&](const exprt &operand)
+        {
+          operand.visit_pre(
+            [&](const exprt &e)
+            {
+              if(e.id() != ID_address_of)
+                return;
+              const exprt *object = &to_address_of_expr(e).object();
+              while(object->id() == ID_member || object->id() == ID_index ||
+                    object->id() == ID_typecast)
+              {
+                object = &object->operands().front();
+              }
+              if(
+                object->id() == ID_symbol && has_pointer(object->type()) &&
+                !has_prefix(
+                  id2string(to_symbol_expr(*object).identifier()),
+                  CPROVER_PREFIX))
+              {
+                points_to[to_symbol_expr(*object).identifier()].insert(
+                  unknown_target);
+              }
+            });
+        });
+    }
+  }
   for(bool changed = true; changed;)
   {
     changed = false;
@@ -1485,9 +1533,18 @@ void thread_modulart::compute_points_to()
     {
       if(id.empty())
         return;
+      // (a variable of a thread that a pointer of static lifetime points
+      // to may be any thread's, as other threads may read that pointer:
+      // an object that the analysis does not know)
+      const symbolt *symbol = goto_model.symbol_table.lookup(id);
+      const bool escapes = symbol != nullptr && symbol->is_static_lifetime;
       auto &into = points_to[id];
       for(const auto &t : targets)
-        changed |= into.insert(t).second;
+      {
+        const irep_idt &target =
+          escapes && t == local_target ? unknown_target : t;
+        changed |= into.insert(target).second;
+      }
     };
     auto pass_arguments =
       [&](
@@ -1509,7 +1566,8 @@ void thread_modulart::compute_points_to()
     };
     for(const auto &f : functions)
     {
-      if(!is_program_function(f.first))
+      // (and the initial values of the global variables)
+      if(!is_program_function(f.first) && f.first != INITIALIZE_FUNCTION)
         continue;
       for(const auto &instruction : f.second.body.instructions)
       {
@@ -2973,7 +3031,12 @@ void thread_modulart::check_accesses(
          other_writes.count(access.variable) != 0 &&
          thread_functions.count(function_id) != 0) ||
         (race_mode && other_writes.count(access.variable) != 0 &&
-         thread_functions.count(function_id) != 0);
+         thread_functions.count(function_id) != 0) ||
+        // (an object that the analysis does not know may be any: a global
+        // variable, a heap object, or a variable of another thread, whose
+        // accesses by name the analysis does not see as accesses of
+        // unknown_target)
+        access.variable == unknown_target;
       if(!shared)
         continue;
       // An access through an lvalue of an atomic type is atomic, and races

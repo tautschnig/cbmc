@@ -1,0 +1,17 @@
+KNOWNBUG pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+main passes the address of its local variable q to two threads, which read
+q through it; main writes q only after joining them: no race (the bounded
+check, without --thread-modular, proves it). Race mode checks each
+access of an object that its analysis does not know, such as q through
+the thread's pointer, and such an access is allowed only while no other
+thread runs, or if the thread owns the object: a false race. It would
+need the escaping variable tracked as an object of its own (as the heap
+objects that the threads allocate).

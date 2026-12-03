@@ -1,0 +1,17 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[thr\.data-race\.\d+\] line 9 no data race at the write of g->a: .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+main publishes the address of its local struct through the global pointer
+g (in a function that it calls), and the thread writes the struct through
+g while main writes it: a race. Race mode's analysis took the pointer for
+one to the thread's own variables (local_target), whose accesses are not
+checked, and proved the program race-free. A pointer of static lifetime
+that points to a thread's variable now points to an object that the
+analysis does not know.

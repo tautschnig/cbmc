@@ -1,8 +1,8 @@
 #include <pthread.h>
 
 // a global atomic counter that the threads update through a pointer
-_Atomic int counter;
-_Atomic int *const shared = &counter;
+_Atomic unsigned counter;
+_Atomic unsigned *const shared = &counter;
 
 void *thr(void *arg)
 {
