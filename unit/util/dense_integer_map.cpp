@@ -100,6 +100,36 @@ TEST_CASE("multiple, sparse keys", "[core][util][dense_integer_map]")
   REQUIRE_THROWS_AS(map[11], invariant_failedt);
 }
 
+TEST_CASE("find", "[core][util][dense_integer_map]")
+{
+  dense_integer_mapt<int, int> map;
+  REQUIRE(map.find(1) == map.end());
+
+  std::vector<int> allowed_keys = {-3, 1, 10};
+  map.setup_for_keys(allowed_keys.begin(), allowed_keys.end());
+
+  cbmc_invariants_should_throwt invariants_throw_in_this_scope;
+
+  REQUIRE(map.find(1) == map.end());
+  map.insert({1, 2});
+  map.insert({10, 11});
+
+  auto found = map.find(1);
+  REQUIRE(found != map.end());
+  REQUIRE(found->first == 1);
+  REQUIRE(found->second == 2);
+  REQUIRE(map.find(10)->second == 11);
+
+  // keys that are allowed but not set
+  REQUIRE(map.find(-3) == map.end());
+  REQUIRE(map.find(5) == map.end());
+  // keys outside the range of allowed keys
+  REQUIRE(map.find(-4) == map.end());
+  REQUIRE(map.find(11) == map.end());
+  REQUIRE(map.find(std::numeric_limits<int>::min()) == map.end());
+  REQUIRE(map.find(std::numeric_limits<int>::max()) == map.end());
+}
+
 TEST_CASE("iterators", "[core][util][dense_integer_map]")
 {
   dense_integer_mapt<int, int> map;

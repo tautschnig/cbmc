@@ -313,6 +313,26 @@ public:
     return index_is_set(key_to_index(key));
   }
 
+  /// Returns an iterator to the entry for \p key, or end() if there is none.
+  /// Unlike the other lookup functions, this also accepts keys that map to
+  /// integers outside the range of the keys passed to \ref setup_for_keys.
+  const_iterator find(const K &key) const
+  {
+    if(map.empty())
+      return end();
+    const int64_t key_integer = (int64_t)KeyToDenseInteger{}(key);
+    if(key_integer < offset)
+      return end();
+    const std::size_t index = (std::size_t)key_integer - (std::size_t)offset;
+    if(index >= map.size() || !index_is_set(index))
+      return end();
+    return const_iterator{
+      std::next(
+        map.begin(),
+        static_cast<typename backing_storet::iterator::difference_type>(index)),
+      *this};
+  }
+
   std::size_t size() const
   {
     return n_values_set;
