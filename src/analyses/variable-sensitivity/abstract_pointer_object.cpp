@@ -33,6 +33,7 @@ abstract_pointer_objectt::abstract_pointer_objectt(
 
 static bool is_dereference(const exprt &expr);
 static bool is_typecast_from_void_ptr(const exprt &expr);
+static bool is_typecast_between_function_pointers(const exprt &expr);
 
 abstract_object_pointert abstract_pointer_objectt::expression_transform(
   const exprt &expr,
@@ -43,8 +44,12 @@ abstract_object_pointert abstract_pointer_objectt::expression_transform(
   if(is_dereference(expr))
     return read_dereference(environment, ns);
 
-  if(is_typecast_from_void_ptr(expr))
-    return typecast_from_void_ptr(expr, operands, environment, ns);
+  if(
+    is_typecast_from_void_ptr(expr) ||
+    is_typecast_between_function_pointers(expr))
+  {
+    return eval_typecast(expr, operands, environment, ns);
+  }
 
   if(is_ptr_diff(expr))
     return eval_ptr_diff(expr, operands, environment, ns);
@@ -77,7 +82,7 @@ void abstract_pointer_objectt::get_statistics(
   ++statistics.number_of_pointers;
 }
 
-abstract_object_pointert abstract_pointer_objectt::typecast_from_void_ptr(
+abstract_object_pointert abstract_pointer_objectt::eval_typecast(
   const exprt &expr,
   const std::vector<abstract_object_pointert> &operands,
   const abstract_environmentt &environment,
@@ -126,4 +131,12 @@ static bool is_typecast_from_void_ptr(const exprt &expr)
 
   const typecast_exprt &tce = to_typecast_expr(expr);
   return tce.op().id() == ID_symbol && is_void_pointer(tce.op().type());
+}
+
+/// A conversion of a pointer to a function to another pointer to a function
+/// type yields a pointer to the same function (C11 6.3.2.3p8).
+static bool is_typecast_between_function_pointers(const exprt &expr)
+{
+  return expr.id() == ID_typecast && is_function_pointer(expr.type()) &&
+         is_function_pointer(to_typecast_expr(expr).op().type());
 }

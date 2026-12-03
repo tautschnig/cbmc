@@ -1,0 +1,17 @@
+CORE
+main.c
+--variable-sensitivity --vsd-pointers value-set --vsd-structs every-field --verify
+^\[main\.pointer_dereference\.\d+\] line 28 dereferenced function pointer must be one of \[f, g\]: SUCCESS \(unreachable\)$
+^\[main\.assertion\.1\] line 29 f is called: SUCCESS$
+^\[main\.pointer_dereference\.\d+\] line 34 dereferenced function pointer must be one of \[f, g\]: SUCCESS \(unreachable\)$
+^\[g\.assertion\.1\] line 10 g is not called with 2: FAILURE \(if reachable\)$
+^\[main\.pointer_dereference\.\d+\] line 38 dereferenced function pointer must be one of \[f, g\]: SUCCESS \(unreachable\)$
+^\[main\.assertion\.2\] line 39 f is called through e\.fn: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+--
+^\[main\.pointer_dereference\.\d+\] line (28|34|38) dereferenced function pointer must be one of \[f, g\]: FAILURE
+--
+As test.desc, with value sets of pointers. The cast of the merged pointer
+`either` (line 47) keeps both targets, but the comparisons with &f and &g do
+not narrow the value set, so the fall-through case remains reachable there.

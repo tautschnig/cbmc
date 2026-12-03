@@ -109,12 +109,16 @@ abstract_object_pointert value_set_pointer_abstract_objectt::typecast(
   const abstract_environmentt &environment,
   const namespacet &ns) const
 {
-  INVARIANT(is_void_pointer(type()), "Only allow pointer casting from void*");
+  INVARIANT(
+    is_void_pointer(type()) || is_function_pointer(type()),
+    "Only allow pointer casting from void* or between function pointers");
   abstract_object_sett new_values;
   for(auto value : values)
   {
-    if(value->is_top()) // multiple mallocs in the same scope can cause spurious
-      continue; // TOP values, which we can safely strip out during the cast
+    // multiple mallocs in the same scope can cause spurious TOP values, which
+    // we can safely strip out during a cast from void*
+    if(value->is_top() && is_void_pointer(type()))
+      continue;
 
     auto pointer =
       std::dynamic_pointer_cast<const abstract_pointer_objectt>(value);
