@@ -1506,6 +1506,13 @@ private:
   std::map<irep_idt, typet> heap_container_slots;
   std::map<std::string, typet> heap_container_fields;
   std::map<std::string, typet> heap_container_returns;
+  /// The members of heap_container_slots whose objects are also stored as
+  /// elements of other containers (boxed by their pointer, wrap_value).
+  std::set<irep_idt> escaped_heap_slots;
+  /// The members of heap_container_fields of such classes (`C.f`).
+  std::set<std::string> escaped_heap_fields;
+  /// Whether \p m is a field of escaped_heap_fields.
+  bool escaped_heap_member(const exprt &m) const;
   /// `name = value` for a name of heap_container_slots: the name holds the
   /// pointer of container_pointer_for.
   codet convert_heap_container_binding(

@@ -5711,6 +5711,33 @@ exprt python_convertert::wrap_value(const exprt &e)
     return make_python_value(python_type_tagt::STR, e);
   }
 
+  // PLR 3.1: a list or dict whose class is held by pointer at every slot
+  // (escaped_heap_slots: also stored as elements of other containers) is
+  // boxed by that pointer, so the element and every name refer to the one
+  // object. (Boxing by address is unsound for a list held by value: a
+  // rebinding writes the same storage.)
+  if(
+    (is_python_list_type(e.type()) || is_python_dict_type(e.type())) &&
+    e.id() == ID_dereference)
+  {
+    const exprt &p = to_dereference_expr(e).pointer();
+    const exprt *base = &p;
+    while(base->id() == ID_typecast)
+      base = &to_typecast_expr(*base).op();
+    const bool heap_ptr =
+      (base->id() == ID_symbol &&
+       escaped_heap_slots.count(to_symbol_expr(*base).get_identifier()) != 0) ||
+      (base->id() == ID_member && escaped_heap_member(*base));
+    const typet canon = is_python_dict_type(e.type())
+                          ? canonical_str_dict_type()
+                          : typet{python_list_type(python_value_type())};
+    if(heap_ptr && e.type() == canon)
+      return make_python_value(
+        is_python_dict_type(e.type()) ? python_type_tagt::DICT
+                                      : python_type_tagt::LIST,
+        typecast_exprt::conditional_cast(p, pointer_typet{canon, 64}));
+  }
+
   // List: convert to list[python_value_type] and store pointer
   if(is_python_list_type(e.type()))
   {
@@ -6949,6 +6976,27 @@ void python_convertert::havoc_mutable_arguments(const jsont &args)
     dict_runtime_value_overrides.erase(id);
     dict_guaranteed_keys.erase(id);
   }
+}
+
+bool python_convertert::escaped_heap_member(const exprt &m) const
+{
+  // A field of an escaped heap class: `obj.f` with f in heap_container_fields
+  // and the class's slots in escaped_heap_slots is decided by the field's
+  // type (a pointer to a tagged list or str-keyed dict).
+  if(m.id() != ID_member)
+    return false;
+  const exprt &obj = to_member_expr(m).compound();
+  const typet &ot = obj.type();
+  std::string cls;
+  if(ot.id() == ID_struct)
+    cls = id2string(to_struct_type(ot).get_tag());
+  if(cls.rfind("python_class_", 0) != 0)
+    return false;
+  cls = cls.substr(13);
+  auto it = heap_container_fields.find(
+    cls + "." + id2string(to_member_expr(m).get_component_name()));
+  return it != heap_container_fields.end() &&
+         escaped_heap_fields.count(it->first) != 0;
 }
 
 exprt python_convertert::wrap_argument(const exprt &arg)

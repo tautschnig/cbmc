@@ -1,0 +1,16 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: a list stored as an element of another list (append, insert, a
+display, a subscript store) is that object, not a copy: a mutation through
+the name or through the element is seen through the other, and rebinding the
+name does not change the element. The element was a copy (false proofs of
+`rows[0] == [0]` after `row.append(1)`, present at 43e67a737c5). The class of
+such a list is now held by pointer at every slot, with tagged elements, and
+boxed by that pointer when stored; the holder's elements are tagged.

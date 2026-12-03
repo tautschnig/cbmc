@@ -95,6 +95,11 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   // target, a parameter bound by a call the pass does not see): their
   // elements may have any category.
   std::set<std::string> unknown;
+  // (container slot, element slot): an object of another slot stored as
+  // an element of a container. When the element's class is held by
+  // pointer (escaped heap class, below), the container's elements are
+  // tagged (the object's pointer, boxed).
+  std::set<std::pair<std::string, std::string>> holders;
   // The kinds of object (list, dict, set, tuple) bound to each slot.
   std::map<std::string, std::set<std::string>> kinds;
   // The categories of the keys stored into each slot's dicts (displays,
@@ -889,10 +894,53 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       else if(is_node_type(e, "Starred"))
         escape(json_member(e, "value"));
     };
+    // An object stored as an element: reached through the container.
+    // The container the element goes into (set by store and store_display).
+    std::string holder;
+    std::function<void(const jsont &)> escape_into = [&](const jsont &e)
+    {
+      const std::string s = slot(e);
+      // Into a container slot: recorded (decided below by the holder's
+      // kind). Into an unknown container: unknown, as escape does.
+      if(
+        !s.empty() && s.rfind("ret:", 0) != 0 && s.rfind("mret:", 0) != 0 &&
+        !holder.empty())
+        holders.emplace(holder, s);
+      else if(!s.empty() && s.rfind("ret:", 0) != 0)
+        mark(s);
+      if(is_node_type(e, "IfExp"))
+      {
+        escape_into(json_member(e, "body"));
+        escape_into(json_member(e, "orelse"));
+      }
+      else if(is_node_type(e, "BoolOp"))
+      {
+        for(const auto &v : as_array(json_member(e, "values")))
+          escape_into(v);
+      }
+      else if(is_node_type(e, "NamedExpr"))
+        escape_into(json_member(e, "value"));
+      else if(
+        is_node_type(e, "List") || is_node_type(e, "Tuple") ||
+        is_node_type(e, "Set"))
+      {
+        for(const auto &v : as_array(json_member(e, "elts")))
+          escape_into(v);
+      }
+      else if(is_node_type(e, "Dict"))
+      {
+        for(const auto &v : as_array(json_member(e, "values")))
+          escape_into(v);
+      }
+      else if(is_node_type(e, "Starred"))
+        escape(json_member(e, "value"));
+    };
     // One element \p v stored into the object slot \p s refers to.
     auto store = [&](const std::string &s, const jsont &v)
     {
-      escape(v); // an object stored as an element is reached through it
+      holder = s;
+      escape_into(v); // an object stored as an element is reached through it
+      holder.clear();
       if(s.empty())
         return;
       const auto cs = cats(v, si, shadow);
@@ -935,8 +983,10 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         for(const auto &e : as_array(json_member(v, "values")))
           elems.push_back(&e);
       }
+      holder = s;
       for(const jsont *e : elems)
-        escape(*e);
+        escape_into(*e);
+      holder.clear();
       if(s.empty())
         return;
       if(is_node_type(v, "Dict"))
@@ -1770,6 +1820,19 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   std::set<std::string> unknown_roots, mutated_roots;
   for(const auto &s : unknown)
     unknown_roots.insert(uf.find(s));
+  // Objects stored as elements: held by pointer when every holder is a
+  // list (a list holder's elements become tagged, the object's pointer).
+  // An object stored into a dict (or another holder) is unknown, as
+  // before: widening a dict holder to tagged values doubled two harnesses'
+  // formulas (plan section 16.1).
+  std::set<std::string> escaped_roots;
+  for(const auto &[h, e] : holders)
+  {
+    if(joined_kinds[uf.find(h)] == std::set<std::string>{"list"})
+      escaped_roots.insert(uf.find(e));
+    else
+      unknown_roots.insert(uf.find(e));
+  }
   for(const auto &s : mutated)
     mutated_roots.insert(uf.find(s));
   // Elements flow along `b = a + c`, `b.extend(a)`, ... to a fixpoint.
@@ -1806,6 +1869,24 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &[r, cs] : joined)
     if(cs.size() >= 2 && mutated_roots.count(r) != 0)
       widened_roots.insert(r);
+  // The escaped classes that will be held by pointer (see the heap
+  // classes below): lists, and dicts with str keys, of fully followed
+  // classes. Their holders' elements are tagged.
+  auto escaped_heap_root = [&](const std::string &r)
+  {
+    if(escaped_roots.count(r) == 0 || unknown_roots.count(r) != 0)
+      return false;
+    // Lists only: a dict stored as an element is boxed by pointer already
+    // when its names hold tagged values, and re-typing those names as dict
+    // pointers doubled the formula of two harnesses (dicts held by value
+    // and stored as elements remain copies: plan section 16.1).
+    return joined_kinds[r] == std::set<std::string>{"list"};
+  };
+  for(const auto &[h, e] : holders)
+    if(
+      escaped_heap_root(uf.find(e)) &&
+      joined_kinds[uf.find(h)] == std::set<std::string>{"list"})
+      widened_roots.insert(uf.find(h));
   // PLR 3.2: a name bound to None and to another value (here: a call of
   // a function that may return None, `x = 1; x = f()`) holds a tagged
   // value whichever binding comes first (as collect_tagged_rebound_names
@@ -1892,7 +1973,7 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     {
       const std::string ps = "python::" + q + "::" + p;
       const std::string r = uf.find(ps);
-      if(unknown_roots.count(r) != 0)
+      if(unknown_roots.count(r) != 0 || escaped_roots.count(r) != 0)
         continue;
       // Elements of one category, or of several (the class's lists hold
       // tagged values, container_pv_slots).
@@ -1935,6 +2016,42 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     const bool is_dict = joined_kinds[r] == std::set<std::string>{"dict"};
     if(unknown_roots.count(r) != 0 || !(is_list || is_dict))
       continue;
+    // PLR 3.1: a list stored as an element of another container is that
+    // container's element too: every slot of its class holds a pointer, so
+    // the element can be the same pointer (a copy missed every later
+    // mutation through either). Its elements may be stored through the
+    // container (`rows[0].append(x)`), which the pass does not follow:
+    // tagged elements.
+    if(escaped_roots.count(r) != 0)
+    {
+      if(!escaped_heap_root(r))
+        continue;
+      const typet lt =
+        is_dict
+          ? typet{python_dict_type(python_string_type(), python_value_type())}
+          : typet{python_list_type(python_value_type())};
+      for(const auto &m : ms)
+      {
+        if(m.rfind("field:", 0) == 0)
+        {
+          heap_container_fields[m.substr(6)] = lt;
+          escaped_heap_fields.insert(m.substr(6));
+        }
+        else if(m.rfind("python::", 0) == 0)
+        {
+          heap_container_slots[irep_idt{m}] = lt;
+          escaped_heap_slots.insert(irep_idt{m});
+        }
+        else if(m.rfind("ret:", 0) == 0)
+        {
+          const std::string q = m.substr(4);
+          const std::string simple = q.substr(q.rfind(':') + 1);
+          if(simple.rfind("__", 0) != 0)
+            heap_container_returns[q] = lt;
+        }
+      }
+      continue;
+    }
     typet key;
     if(is_dict)
     {
