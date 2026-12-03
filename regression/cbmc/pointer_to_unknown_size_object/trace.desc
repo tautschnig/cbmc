@@ -1,0 +1,20 @@
+CORE no-new-smt
+main.c
+--trace
+^  p=\(signed int \(\*\)\[\]\)a!0@1 
+^  p=\(signed int \(\*\)\[\]\)b!0@1 
+^  s=\(struct incomplete \*\)c!0@1 
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+Invariant check failed
+^  s=&\{
+--
+Building the counterexample's value of a pointer whose base type has no known
+size failed an invariant for int[] (get_subexpression_at_offset finds no
+subexpression of that type), and yielded the address of an empty struct,
+&{  }, for an incomplete struct.
+Tagged no-new-smt: the incremental SMT back end does not support pointers
+to arrays of unknown size (type_size_mapping.cpp, pointer_size_opt).
