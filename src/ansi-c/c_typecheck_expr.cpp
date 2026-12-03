@@ -885,9 +885,15 @@ void c_typecheck_baset::typecheck_expr_symbol(exprt &expr)
   const symbolt *symbol_ptr;
   if(lookup(identifier, symbol_ptr))
   {
-    error().source_location = expr.source_location();
-    error() << "failed to find symbol '" << identifier << "'" << eom;
-    throw 0;
+    // GCC permits naming a built-in function other than in a call, for
+    // example in __typeof__(__builtin_abs), and declares the built-ins
+    // implicitly; we do so when they are first used
+    if(builtin_factory(identifier) || lookup(identifier, symbol_ptr))
+    {
+      error().source_location = expr.source_location();
+      error() << "failed to find symbol '" << identifier << "'" << eom;
+      throw 0;
+    }
   }
 
   const symbolt &symbol=*symbol_ptr;
