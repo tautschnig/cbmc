@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+__builtin_popcountl takes an unsigned long, so an int argument is converted
+(sign-extended) before its bits are counted.
