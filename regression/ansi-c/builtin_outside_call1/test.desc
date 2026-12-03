@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+failed to find symbol
+^CONVERSION ERROR$
+--
+Built-in functions are declared when first used, also outside calls, as in
+__typeof__(__builtin_abs), which GCC accepts.
