@@ -1,0 +1,19 @@
+CORE paths-lifo-expected-failure no-new-smt
+main.c
+--no-standard-checks --loop-invariant-candidates
+^EXIT=0$
+^SIGNAL=0$
+^Houdini: \d+ of \d+ candidate invariants kept$
+^\[main\.assertion\.\d+\] line 21 x == 0: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^Found loop without contract nested in a loop with a contract
+--
+Two `do { ... } while(0)` loops that share their head, in a loop: DFCC
+failed with "Found loop without contract nested in a loop with a contract"
+(exit 6), see contracts-dfcc/loop_contracts_do_while_zero_shared_head, as on
+SV-COMP's goblint-regression/28-race_reach_* tasks. Houdini's candidates of
+the loop include x == entry value of x, which proves the assertion.
+Not run in the --paths and --incremental-smt2-solver profiles: Houdini
+rejects these options (see houdini-unsupported-options1).

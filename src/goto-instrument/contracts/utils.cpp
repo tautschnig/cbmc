@@ -28,6 +28,9 @@ Date: September 2021
 #include <ansi-c/c_expr.h>
 #include <langapi/language_util.h>
 
+#include <set>
+#include <vector>
+
 static void append_safe_havoc_code_for_expr(
   const source_locationt location,
   const namespacet &ns,
@@ -259,12 +262,54 @@ void insert_before_and_update_jumps(
 
 void simplify_gotos(goto_programt &goto_program, const namespacet &ns)
 {
-  for(auto &instruction : goto_program.instructions)
+  // the jumps whose conditions are true (they never fall through)
+  std::set<goto_programt::const_targett, goto_programt::target_less_than>
+    always;
+  for(auto it = goto_program.instructions.begin();
+      it != goto_program.instructions.end();
+      ++it)
   {
-    if(
-      instruction.is_goto() &&
-      simplify_expr(instruction.condition(), ns) == false)
-      instruction.turn_into_skip();
+    if(!it->is_goto())
+      continue;
+    const exprt condition = simplify_expr(it->condition(), ns);
+    if(condition == false)
+      it->turn_into_skip();
+    else if(condition == true)
+      always.insert(it);
+  }
+  // A jump that never runs is no loop's latch either. Such jumps come from
+  // the fake loops when ensure_one_backedge_per_target has made one latch
+  // of two `do { do { ... } while(0); ... } while(0);` that share a head:
+  // `IF !(0 != 0) GOTO succ; GOTO head; succ:`, whose `GOTO head` never
+  // runs, but made a loop that has no contract.
+  std::set<goto_programt::const_targett, goto_programt::target_less_than>
+    reachable;
+  std::vector<goto_programt::const_targett> work;
+  if(!goto_program.instructions.empty())
+    work.push_back(goto_program.instructions.begin());
+  while(!work.empty())
+  {
+    const auto it = work.back();
+    work.pop_back();
+    if(it == goto_program.instructions.end() || !reachable.insert(it).second)
+      continue;
+    if(always.count(it) != 0)
+    {
+      for(const auto &target : it->targets)
+        work.push_back(target);
+    }
+    else
+    {
+      for(const auto &successor : goto_program.get_successors(it))
+        work.push_back(successor);
+    }
+  }
+  for(auto it = goto_program.instructions.begin();
+      it != goto_program.instructions.end();
+      ++it)
+  {
+    if(it->is_goto() && reachable.count(it) == 0)
+      it->turn_into_skip();
   }
   // A jump that is now a SKIP no longer leads to its former target. Callers
   // read the incoming edges (DFCC's check of the loops' normal form,

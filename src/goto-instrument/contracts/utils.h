@@ -198,7 +198,9 @@ void insert_before_and_update_jumps(
   const goto_programt::instructiont &i);
 
 /// Turns goto instructions `IF cond GOTO label` where the condition
-/// statically simplifies to `false` into SKIP instructions.
+/// statically simplifies to `false` into SKIP instructions, and so the goto
+/// instructions that no execution reaches (where the conditions of the
+/// jumps that simplify to `true` are taken for true).
 /// The incoming edges of the instructions of \p goto_program are then those
 /// of the simplified program (the jumps that are now SKIPs are no longer
 /// incoming edges of their former targets).

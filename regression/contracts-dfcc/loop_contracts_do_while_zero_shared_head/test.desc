@@ -1,0 +1,22 @@
+CORE dfcc-only
+main.c
+--dfcc main --apply-loop-contracts _ --no-standard-checks
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.loop_invariant_base\.\d+\] line 11 Check invariant before entry for loop main\.\d+: SUCCESS$
+^\[main\.loop_invariant_step\.\d+\] line 11 Check invariant after step for loop main\.\d+: SUCCESS$
+^\[main\.assertion\.\d+\] line 29 assertion x == n: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^Found loop without contract nested in a loop with a contract
+--
+Two `do { ... } while(0)` loops that share their head (the inner one is
+the first statement of the outer one), in a loop with a contract. Their
+latches have condition false, but ensure_one_backedge_per_target makes one
+latch of the two: `IF !(0 != 0) GOTO succ; GOTO head; succ:`, whose
+`GOTO head` never runs. simplify_gotos removed only the jumps whose
+conditions are false, so `GOTO head` remained, a loop without a contract
+nested in the loop with one, and DFCC failed with "Found loop without
+contract nested in a loop with a contract" (exit 6), as on SV-COMP's
+goblint-regression/28-race_reach_* tasks, whose macros expand to such
+loops. Jumps that no execution reaches are now removed too.
