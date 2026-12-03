@@ -11,22 +11,130 @@ Intel syntax and name C variables; CBMC treats them as MSVC-style blocks in
 all modes. Before verification, the `remove_asm` pass replaces each
 inline-assembly statement by goto-program instructions:
 
-- If CBMC models every instruction of the statement (see the tables below),
-  the statement is translated into the corresponding fences or calls to
-  library functions, followed by assignments to its output operands.
+- On x86 (`--arch i386`, `--arch x86_64`, or `--arch x32`, which uses the
+  x86-64 instructions with 32-bit pointers; the default on x86 hosts is one
+  of these), a GCC-style statement is **interpreted** if CBMC's x86
+  instruction semantics support all of its instructions (see "x86
+  Instruction Semantics" below): it is translated into goto-program
+  instructions with the same effect on the C program state.
+- Otherwise, if CBMC models every instruction of the statement (see
+  "Supported Instructions" below, on any architecture), the statement is
+  translated into the corresponding fences or calls to library functions,
+  followed by assignments to its output operands.
 - Otherwise the statement is **approximated conservatively**: everything the
   statement may change, as far as CBMC can tell from its operands, is
-  assigned a nondeterministic value, and a warning that names the first
-  instruction that is not modeled is printed. The modeled instructions of
-  such a statement are not translated either.
+  assigned a nondeterministic value, and a warning that says why the
+  statement is not modeled is printed. The modeled instructions of such a
+  statement are not translated either.
 
 A statement with an empty assembly template has no instructions, so CBMC
 models it. Such a statement only writes its output operands (see Output
 Operands below); without outputs, as in the compiler barrier
 `asm volatile("" ::: "memory")`, it does nothing.
 
-None of the modeled instructions jumps, so an `asm goto` statement whose
-instructions are all modeled continues with the next statement.
+None of the instructions in the tables below jumps, so an `asm goto`
+statement whose instructions are all listed there continues with the next
+statement. An interpreted `asm goto` statement jumps to the label that its
+instructions jump to.
+
+### x86 Instruction Semantics
+
+The x86 semantics cover the instructions that kernel and library code
+commonly uses in inline assembly, with AT&T syntax:
+
+- data movement: `mov`, `movabs`, `movzx`/`movz*`, `movsx`/`movs*`, `lea`,
+  `xchg`, `bswap`, `cmov<cc>`, `set<cc>`, sign extensions of the accumulator
+  (`cltq`, `cwtl`, `cltd`, `cqto`, ...);
+- arithmetic and logic, with the flags they set: `add`, `adc`, `sub`, `sbb`,
+  `and`, `or`, `xor`, `not`, `neg`, `inc`, `dec`, `cmp`, `test`, and the
+  carry flag instructions `clc`, `stc`, and `cmc`;
+- shifts and rotates (`shl`, `sal`, `shr`, `sar`, `rol`, `ror`), bit tests
+  (`bt`, `bts`, `btr`, `btc`), and bit scans and counts (`bsf`, `bsr`,
+  `tzcnt`, `lzcnt`, `popcnt`);
+- atomics: the `lock` prefix, `xchg` with a memory operand, `xadd`,
+  `cmpxchg`;
+- control flow within the statement: `jmp`, `j<cc>` to local and C labels
+  (`asm goto`), and flag outputs (`=@cc<cc>`);
+- fences (`mfence`, `lfence`, `sfence`), the x87 control word (`fstcw`,
+  `fnstcw`, `fldcw`), and instructions without effect on the C program state
+  (`nop`, `pause`, `cli`, `sti`, `hlt`, `wrmsr`, `out`); `cpuid`, `rdtsc`,
+  `rdtscp`, `rdmsr`, and `in` produce nondeterministic values.
+
+Operands follow GCC's rules: inputs are evaluated before the first
+instruction (and are subject to the checks CBMC performs), register outputs
+are assigned after the last instruction, and memory operands are accessed in
+place. Values that the architecture leaves undefined (such as some flags, or
+the destination of `bsf` with a zero source) are nondeterministic, and so are
+the bits of a register above the width of the input operand it holds, when
+an instruction may read them. For an operand whose constraint allows both a
+register and memory (such as `"rm"` or `"g"`), the compiler may choose
+either, and the effect of an instruction may depend on the choice (a 32-bit
+write clears the upper half of a 64-bit register, but not of memory): both
+choices are modeled, and one of them is chosen nondeterministically. The
+
+checks for undefined behaviour of C (such as `--signed-overflow-check`) do
+not apply to the instructions, which have defined results on the hardware;
+the checks of memory accesses do.
+
+A statement is not interpreted (and hence approximated, unless all of its
+instructions are listed in the tables below) if it:
+
+- contains an instruction, operand, prefix, or directive that the semantics
+  do not support, or instructions in another section (such as exception
+  fixups, which run when an instruction faults);
+- is in Intel syntax: the x86 semantics read AT&T syntax only. `goto-cc`
+  records the dialect that `-masm=intel` selects on each statement, so that
+  this also applies when another tool processes the goto binary; a template
+  that switches to Intel syntax with `.intel_syntax` is not interpreted
+  either;
+- contains an instruction without a size suffix whose operand size is not
+  given by a register operand (other than the count of a shift): the
+  assembler does not see the C type of a memory operand, and uses a default
+  size instead;
+- has more than three operands that may be in a register or in memory, or a
+  constraint with several alternatives (such as `"r,m"`), or reads an
+  operand that may also be an immediate (such as `"ri"` or `"g"`) in a way
+  that depends on whether it is one (at a width other than its own, or as the
+  bit offset of `bt` into memory);
+- contains data in another section that refers to one of its labels or, for
+  `asm goto`, to one of its C labels, other than in `.smp_locks` (the lock
+  prefixes that the Linux kernel removes on a single processor) and the
+  sections that the linker discards (`.discard.*`): such data records the
+  label for run-time patching, as do the Linux kernel's jump tables (static
+  branches), or as the place where execution continues when an instruction
+  faults, as do exception tables. The approximation of such an `asm goto`
+  statement jumps to any of its labels. Other data in other sections is
+  ignored;
+- relies on more than GCC's operand contract guarantees: it writes an
+  input-only operand that is held in a register (GCC assumes the register
+  unchanged, and may hold two inputs with the same value in one register),
+  or it reads an input operand held in a register, or the address of a
+  memory operand, after it wrote an output operand without the earlyclobber
+  modifier `&` (GCC may allocate both to the same register; for an output
+  that holds its own value when the statement starts, as with `+`, only
+  operands of the same width are considered);
+- stores to memory relative to the `%fs` or `%gs` segment, whose base CBMC
+  does not model (with a zero base, as for `%gs` in x86-64 Linux user space,
+  the store changes the object at the address), at a memory operand, or in
+  a statement with a `"memory"` clobber or a memory output. Other
+  segment-relative stores change no C object, as GCC's operand contract
+  requires, and segment-relative loads produce nondeterministic values;
+- has more than one output operand, or a `"memory"` clobber, and a register
+  output whose address depends on the program state (as `arr[idx]` does):
+  compilers differ in whether they compute that address before the
+  statement or after writing the other outputs;
+- writes a register that is neither bound to an operand nor clobbered: as
+  CBMC does not track register variables (`register long x asm("rax")`),
+  such a write may change a C variable;
+- accesses memory at an address that may be computed from a value that CBMC
+  does not model, such as a register that the statement does not initialise
+  (which may hold a register variable) or a value that is nondeterministic
+  (such as one produced by `rdtsc`): CBMC could not tell which object the
+  access changes.
+
+A lock-prefixed instruction (or `xchg` with a memory operand) is an atomic
+section with a full fence; the other instructions of the statement are not
+part of that atomic section.
 
 ### Supported Instructions
 
