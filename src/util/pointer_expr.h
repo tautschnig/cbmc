@@ -113,6 +113,14 @@ inline bool is_void_pointer(const typet &type)
          to_pointer_type(type).base_type().id() == ID_empty;
 }
 
+/// This method tests,
+/// if the given typet is a pointer to a function.
+inline bool is_function_pointer(const typet &type)
+{
+  return type.id() == ID_pointer &&
+         to_pointer_type(type).base_type().id() == ID_code;
+}
+
 /// The reference type
 ///
 /// Intends to model C++ reference. Comparing to \ref pointer_typet should

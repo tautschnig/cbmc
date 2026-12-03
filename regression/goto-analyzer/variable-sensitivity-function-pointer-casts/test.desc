@@ -1,0 +1,18 @@
+CORE
+main.c
+--variable-sensitivity --vsd-pointers constants --vsd-structs every-field --verify
+^\[main\.pointer_dereference\.\d+\] line 28 dereferenced function pointer must be one of \[f, g\]: SUCCESS \(unreachable\)$
+^\[main\.assertion\.1\] line 29 f is called: SUCCESS$
+^\[main\.pointer_dereference\.\d+\] line 34 dereferenced function pointer must be one of \[f, g\]: SUCCESS \(unreachable\)$
+^\[g\.assertion\.1\] line 10 g is not called with 2: FAILURE \(if reachable\)$
+^\[main\.pointer_dereference\.\d+\] line 38 dereferenced function pointer must be one of \[f, g\]: SUCCESS \(unreachable\)$
+^\[main\.assertion\.2\] line 39 f is called through e\.fn: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+--
+^\[main\.pointer_dereference\.\d+\] line (28|34|38) dereferenced function pointer must be one of \[f, g\]: FAILURE
+--
+Casts between function pointer types do not change the function pointed to
+(C11 6.3.2.3p8). The constant pointer domain used to make such pointers top,
+so the fall-through case of the function pointer removal ("must be one of
+[f, g]") was reachable and the assertions after the calls were UNKNOWN.

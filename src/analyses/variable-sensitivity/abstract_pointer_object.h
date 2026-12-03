@@ -111,7 +111,7 @@ public:
     const namespacet &ns) const = 0;
 
 private:
-  abstract_object_pointert typecast_from_void_ptr(
+  abstract_object_pointert eval_typecast(
     const exprt &expr,
     const std::vector<abstract_object_pointert> &operands,
     const abstract_environmentt &environment,

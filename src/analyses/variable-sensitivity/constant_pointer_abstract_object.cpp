@@ -135,7 +135,10 @@ exprt constant_pointer_abstract_objectt::to_constant() const
   {
     // TODO(tkiley): I think we would like to eval this before using it
     // in the to_constant.
-    return value_stack.to_expression();
+    // The target may have another type than the one this pointer points to,
+    // for example after a cast between pointers to functions.
+    return typecast_exprt::conditional_cast(
+      value_stack.to_expression(), type());
   }
 }
 
@@ -259,7 +262,14 @@ abstract_object_pointert constant_pointer_abstract_objectt::typecast(
   const abstract_environmentt &environment,
   const namespacet &ns) const
 {
-  INVARIANT(is_void_pointer(type()), "Only allow pointer casting from void*");
+  INVARIANT(
+    is_void_pointer(type()) || is_function_pointer(type()),
+    "Only allow pointer casting from void* or between function pointers");
+
+  // A pointer to a function converted to another pointer to a function type
+  // points to the same function (C11 6.3.2.3p8).
+  if(is_function_pointer(type()))
+    return std::make_shared<constant_pointer_abstract_objectt>(new_type, *this);
 
   // Get an expression that we can assign to
   exprt value = to_address_of_expr(value_stack.to_expression()).object();
@@ -387,5 +397,7 @@ exprt constant_pointer_abstract_objectt::ptr_comparison_expr(
 exprt constant_pointer_abstract_objectt::to_predicate_internal(
   const exprt &name) const
 {
-  return equal_exprt(name, value_stack.to_expression());
+  return equal_exprt(
+    name,
+    typecast_exprt::conditional_cast(value_stack.to_expression(), type()));
 }

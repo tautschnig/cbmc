@@ -114,6 +114,16 @@ void write_stackt::construct_stack_to_pointer(
       }
     }
   }
+  else if(
+    expr.id() == ID_typecast && is_function_pointer(expr.type()) &&
+    is_function_pointer(to_typecast_expr(expr).op().type()))
+  {
+    // Converting a pointer to a function into a pointer to another function
+    // type yields a pointer to the same function (C11 6.3.2.3p8), as in
+    // `(void (*)(void))f`. Such pointers cannot be dereferenced to read or
+    // write data, so the stack only needs to identify the function.
+    construct_stack_to_pointer(to_typecast_expr(expr).op(), environment, ns);
+  }
   else
   {
     // unknown expression type - play it safe and set to top

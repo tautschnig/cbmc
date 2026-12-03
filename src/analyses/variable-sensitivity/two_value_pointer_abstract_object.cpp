@@ -59,7 +59,9 @@ abstract_object_pointert two_value_pointer_abstract_objectt::typecast(
   const abstract_environmentt &environment,
   const namespacet &ns) const
 {
-  INVARIANT(is_void_pointer(type()), "Only allow pointer casting from void*");
+  INVARIANT(
+    is_void_pointer(type()) || is_function_pointer(type()),
+    "Only allow pointer casting from void* or between function pointers");
   return std::make_shared<two_value_pointer_abstract_objectt>(
     new_type, is_top(), is_bottom());
 }
