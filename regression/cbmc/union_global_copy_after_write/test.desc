@@ -1,0 +1,18 @@
+CORE
+main.c
+--no-standard-checks
+^\[main\.assertion\.1\] line \d+ assertion y\.a\[i\] == 5: SUCCESS$
+^\[main\.assertion\.2\] line \d+ assertion y\.a\[i\] != 5: FAILURE$
+^\[main\.assertion\.3\] line \d+ assertion wy\.a\[j\] == 7: SUCCESS$
+^\[main\.assertion\.4\] line \d+ assertion wy\.a\[j\] != 7: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+A copy of a global union after a write to an element of its array member
+at a non-constant index must include the write. Field sensitivity divided
+the union into the symbols of its members, the write updated only the
+member's symbol, and the copy took the union's own, older, symbol: the
+first assertion failed and the second passed (a wrong proof). Local
+unions and constant indices were not affected.
