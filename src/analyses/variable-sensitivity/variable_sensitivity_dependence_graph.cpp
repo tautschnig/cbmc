@@ -270,9 +270,7 @@ void variable_sensitivity_dependence_domaint::control_dependencies(
     // successors of M
     for(const auto &edge : m.out)
     {
-      const cfg_post_dominatorst::cfgt::nodet &m_s = pd.cfg[edge.first];
-
-      if(m_s.dominators.find(to) != m_s.dominators.end())
+      if(pd.dominates(to, pd.cfg[edge.first]))
         post_dom_one = true;
       else
         post_dom_all = false;

@@ -151,29 +151,21 @@ void full_slicert::add_jumps(
     }
     else
     {
-      // check whether the nearest post-dominator is different from
-      // lex_succ
+      // the post-dominators of j, nearest first, include lex_succ, which is
+      // in the slice: check whether the nearest one in the slice is a
+      // different one
       goto_programt::const_targett nearest=lex_succ;
-      std::size_t post_dom_size=0;
-      for(cfg_dominatorst::target_sett::const_iterator d_it =
-            j_PC_node.dominators.begin();
-          d_it != j_PC_node.dominators.end();
-          ++d_it)
+      for(const auto &post_dominator : pd.dominators(j_PC_node))
       {
-        const auto &node = cfg.get_node(*d_it);
+        const auto &node = cfg.get_node(post_dominator);
         if(node.node_required)
         {
           const irep_idt &id2 = node.function_id;
           INVARIANT(id==id2,
                     "goto/jump expected to be within a single function");
 
-          const auto &postdom_node = pd.get_node(*d_it);
-
-          if(postdom_node.dominators.size() > post_dom_size)
-          {
-            nearest=*d_it;
-            post_dom_size = postdom_node.dominators.size();
-          }
+          nearest = post_dominator;
+          break;
         }
       }
       if(nearest!=lex_succ)

@@ -39,7 +39,7 @@ static void unreachable_instructions(
       ++it)
   {
     const cfg_dominatorst::cfgt::nodet &n=dominators.cfg[it->second];
-    if(n.dominators.empty())
+    if(!dominators.program_point_reachable(n))
       dest.insert(std::make_pair(it->first->location_number,
                                  it->first));
   }
