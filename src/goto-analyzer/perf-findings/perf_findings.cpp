@@ -426,9 +426,9 @@ int perf_findings(
                  << " std functions summarised from the table, "
                  << rust.view_accessors << " view accessors, "
                  << rust.closure_loops << " closure loops ("
-                 << rust.closure_calls << " calls), "
-                 << rust.devirtualised_calls << " vtable calls devirtualised"
-                 << messaget::eom;
+                 << rust.closure_calls << " calls), " << rust.counted_loops
+                 << " counted for loops, " << rust.devirtualised_calls
+                 << " vtable calls devirtualised" << messaget::eom;
     if(options.get_bool_option("perf-show-rust-lowering"))
     {
       // The rewritten functions of the crate and its dependencies (not

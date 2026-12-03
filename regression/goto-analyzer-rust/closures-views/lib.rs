@@ -87,3 +87,28 @@ pub fn slow_lines(input: &[u8]) -> usize {
     });
     lines
 }
+
+pub struct Stack {
+    items: Vec<u32>,
+}
+
+impl Stack {
+    // A `for` loop over a view: linear in `self.items.len()` (its summary),
+    // so that the caller's loop, which grows the stack, is reported.
+    fn in_scope(&self, x: u32) -> bool {
+        for item in self.items.iter().rev() {
+            if *item == x {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn slow_push_new(&mut self, xs: &[u32]) {
+        for x in xs {
+            if !self.in_scope(*x) {
+                self.items.push(*x);
+            }
+        }
+    }
+}

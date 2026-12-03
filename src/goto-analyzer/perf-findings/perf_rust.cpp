@@ -405,6 +405,19 @@ operation_of_name(const std::string &name)
     return entry->second;
   if(constant_map_operation(name))
     return perf_rust_operationt{opt::CONSTANT, {}};
+  // `IntoIterator::into_iter` of an iterator (a `for` loop over a view)
+  for(const char *into :
+      {" as iter::IntoIterator>::into_iter",
+       " as iter::traits::collect::IntoIterator>::into_iter"})
+  {
+    const std::size_t length = std::char_traits<char>::length(into);
+    if(
+      name.front() == '<' && name.size() > length &&
+      name.compare(name.size() - length, length, into) == 0)
+    {
+      return perf_rust_operationt{opt::VIEW, {}};
+    }
+  }
   if(const auto buffer = appending_read(name))
   {
     perf_rust_operationt read{opt::APPEND, {}};
@@ -742,6 +755,7 @@ private:
   std::optional<exprt>
   range_view(const irep_idt &callee, const exprt::operandst &arguments) const;
   void closure_loops(goto_programt &body);
+  void count_view_loops(goto_programt &body);
   symbol_exprt new_local(const std::string &base, const typet &type);
 };
 } // namespace
@@ -1441,6 +1455,7 @@ void rust_lowert::operator()(const irep_idt &function, goto_programt &body)
   compute_views(body);
   statistics.views += views.size() - views_before;
   closure_loops(body);
+  count_view_loops(body);
   compute_definitions(body);
 
   // Arguments that are copies of a stable address, for all calls: the
@@ -1658,6 +1673,23 @@ void rust_lowert::compute_views(const goto_programt &body)
   {
     for(const auto &instruction : body.instructions)
     {
+      // a copy of a view (`iter = into_iter(..)` in a `for` loop)
+      if(instruction.is_assign() && instruction.assign_lhs().id() == ID_symbol)
+      {
+        const irep_idt &lhs =
+          to_symbol_expr(instruction.assign_lhs()).get_identifier();
+        const exprt rhs = skip_typecast(instruction.assign_rhs());
+        if(
+          definitions[lhs] == 1 && views.count(lhs) == 0 &&
+          rhs.id() == ID_symbol &&
+          rhs.type() == instruction.assign_lhs().type())
+        {
+          const auto view = views.find(to_symbol_expr(rhs).get_identifier());
+          if(view != views.end())
+            views.emplace(lhs, view->second);
+        }
+        continue;
+      }
       if(
         !instruction.is_function_call() ||
         instruction.call_function().id() != ID_symbol ||
@@ -1678,7 +1710,18 @@ void rust_lowert::compute_views(const goto_programt &body)
       if(operation.has_value())
       {
         if(operation->kind == opt::VIEW)
+        {
           c = collection(arguments.front());
+          // `v.into_iter()` of a collection passed by value: the iterator
+          // yields the collection's items
+          const exprt &a = skip_typecast(arguments.front());
+          if(
+            !c.has_value() && a.id() == ID_symbol &&
+            !length_members(a.type(), ns).empty())
+          {
+            c = exprt{address_of_exprt{a}};
+          }
+        }
       }
       else if(const auto range = range_view(callee, arguments))
         c = range;
@@ -1752,6 +1795,146 @@ std::optional<view_accessort> rust_lowert::view_accessor(
       return {};
   }
   return view_accessort{view->second, parameters};
+}
+
+/// A `for` loop over a view of a collection calls `Iterator::next` on the
+/// view in every iteration until it returns None. Before each such call,
+/// add a counter of the calls and a test that leaves the loop (to where the
+/// None case goes) when the counter reaches the collection's length: the
+/// loop is then a counted loop over the collection (its summary is linear
+/// in the length, and the gating sees its trip count). A view's iterator
+/// returns at most as many items as the collection has, and the collection
+/// cannot change while the iterator borrows it.
+void rust_lowert::count_view_loops(goto_programt &body)
+{
+  std::vector<goto_programt::targett> calls;
+  for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+  {
+    if(
+      t->is_function_call() && t->call_function().id() == ID_symbol &&
+      t->call_lhs().id() == ID_symbol && t->call_arguments().size() == 1)
+    {
+      calls.push_back(t);
+    }
+  }
+  std::size_t added = 0;
+  for(auto t : calls)
+  {
+    if(added >= 64)
+      break;
+    const symbolt *symbol = nullptr;
+    if(
+      ns.lookup(to_symbol_expr(t->call_function()).get_identifier(), symbol) ||
+      symbol->pretty_name.empty())
+    {
+      continue;
+    }
+    const auto method =
+      iterator_method(perf_rust_std_name(id2string(symbol->pretty_name)));
+    if(!method.has_value() || *method != "next")
+      continue;
+    // (`_7 = &mut iter; next(_7)`)
+    const exprt argument = skip_typecast(forward(t->call_arguments().front()));
+    if(
+      argument.id() != ID_address_of ||
+      to_address_of_expr(argument).object().id() != ID_symbol)
+    {
+      continue;
+    }
+    const irep_idt iterator =
+      to_symbol_expr(to_address_of_expr(argument).object()).get_identifier();
+    const auto c = collection(argument);
+    if(
+      !c.has_value() || c->type().id() != ID_pointer ||
+      length_members(to_pointer_type(c->type()).base_type(), ns).empty())
+    {
+      continue;
+    }
+    // where the None case goes: the first test `.. == 0` of the result
+    // after the call
+    const irep_idt result = to_symbol_expr(t->call_lhs()).get_identifier();
+    std::optional<goto_programt::targett> none;
+    auto p = std::next(t);
+    for(std::size_t i = 0; i < 8 && p != body.instructions.end(); ++i)
+    {
+      if(p->is_goto() && p->condition().is_true())
+      {
+        p = p->get_target();
+        continue;
+      }
+      if(p->is_assign() || p->is_skip() || p->is_location())
+      {
+        ++p;
+        continue;
+      }
+      // the result, or a temporary computed from it (`_8 = discriminant(_6);
+      // switchInt(_8)`)
+      auto mentions = [&](const exprt &e)
+      {
+        if(has_symbol_expr(e, result, false))
+          return true;
+        for(const auto &symbol : find_symbol_identifiers(e))
+        {
+          const auto value = assigned.find(symbol);
+          if(
+            value != assigned.end() &&
+            has_symbol_expr(value->second, result, false))
+          {
+            return true;
+          }
+        }
+        return false;
+      };
+      if(
+        p->is_goto() && p->condition().id() == ID_equal &&
+        mentions(p->condition()) &&
+        (to_equal_expr(p->condition()).rhs().is_zero() ||
+         to_equal_expr(p->condition()).lhs().is_zero()))
+      {
+        none = p->get_target();
+      }
+      break;
+    }
+    if(!none.has_value())
+      continue;
+    // the iterator's definition, where the counter starts
+    std::optional<goto_programt::targett> start;
+    for(auto d = body.instructions.begin(); d != body.instructions.end(); ++d)
+    {
+      const exprt *lhs = d->is_assign()          ? &d->assign_lhs()
+                         : d->is_function_call() ? &d->call_lhs()
+                                                 : nullptr;
+      if(
+        lhs != nullptr && lhs->id() == ID_symbol &&
+        to_symbol_expr(*lhs).get_identifier() == iterator)
+      {
+        start = d;
+        break;
+      }
+    }
+    if(!start.has_value())
+      continue;
+    const exprt length = length_of(*c, ns);
+    const symbol_exprt count = new_local("item_count", length.type());
+    const source_locationt &location = t->source_location();
+    const auto declaration =
+      body.insert_after(*start, goto_programt::make_decl(count, location));
+    body.insert_after(
+      declaration,
+      goto_programt::make_assignment(
+        count, from_integer(0, count.type()), location));
+    goto_programt::targett here = t;
+    auto increment = goto_programt::make_assignment(
+      count, plus_exprt{count, from_integer(1, count.type())}, location);
+    body.insert_before_swap(here, increment);
+    auto test = goto_programt::make_goto(
+      *none, not_exprt{binary_relation_exprt{count, ID_lt, length}}, location);
+    body.insert_before_swap(here, test);
+    ++added;
+    ++statistics.counted_loops;
+  }
+  if(added != 0)
+    body.update();
 }
 
 symbol_exprt rust_lowert::new_local(const std::string &base, const typet &type)

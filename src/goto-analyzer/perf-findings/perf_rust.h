@@ -136,6 +136,9 @@ struct perf_rust_statisticst
   /// the call, and the closure calls added.
   std::size_t closure_loops = 0;
   std::size_t closure_calls = 0;
+  /// `for` loops over views whose `next` calls were counted against the
+  /// collection's length.
+  std::size_t counted_loops = 0;
   /// Calls through trait-object vtables replaced by direct calls of the
   /// functions the model stores in the vtable member.
   std::size_t devirtualised_calls = 0;
