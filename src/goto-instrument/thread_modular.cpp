@@ -8168,7 +8168,8 @@ void thread_modulart::find_ticket_locks()
       d.at->turn_into_skip();
       continue;
     }
-    source_locationt property = d.at->source_location();
+    // (the pass's own property, no access of the program's: ghost code)
+    source_locationt property = ghost(d.at->source_location());
     property.set_property_class("ticket-lock");
     property.set_comment(
       "the ticket lock " +
@@ -8193,7 +8194,8 @@ void thread_modulart::find_ticket_locks()
     const std::string text = "the ticket lock (" +
                              id2string(t_symbol.base_name) + ", " +
                              id2string(s_symbol.base_name) + ")";
-    auto ghost = [&](const std::string &suffix, const typet &type, bool local)
+    auto ghost_variable =
+      [&](const std::string &suffix, const typet &type, bool local)
     {
       symbolt symbol{name + suffix, type, ID_C};
       symbol.base_name = symbol.name;
@@ -8208,10 +8210,11 @@ void thread_modulart::find_ticket_locks()
     };
     // the ghost lock, the thread's ticket, whether it holds one, and
     // whether it holds the lock
-    const symbol_exprt g = ghost("", c_bool_type(), false);
-    const symbol_exprt ticket = ghost("$ticket", t_symbol.type, true);
-    const symbol_exprt has_ticket = ghost("$has_ticket", c_bool_type(), true);
-    const symbol_exprt holds = ghost("$holds", c_bool_type(), true);
+    const symbol_exprt g = ghost_variable("", c_bool_type(), false);
+    const symbol_exprt ticket = ghost_variable("$ticket", t_symbol.type, true);
+    const symbol_exprt has_ticket =
+      ghost_variable("$has_ticket", c_bool_type(), true);
+    const symbol_exprt holds = ghost_variable("$holds", c_bool_type(), true);
     auto set = [](const symbol_exprt &flag, int value)
     { return from_integer(value, flag.type()); };
     // the ghost lock's acquisition and release: assume(G == from);
@@ -8246,7 +8249,7 @@ void thread_modulart::find_ticket_locks()
                        const std::string &comment,
                        const source_locationt &at)
     {
-      source_locationt property = at;
+      source_locationt property = ghost(at);
       property.set_property_class("ticket-lock");
       property.set_comment(text + ": " + comment);
       return goto_programt::make_assertion(condition, property);

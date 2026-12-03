@@ -1,0 +1,15 @@
+CORE pthread
+main.c
+--data-race-check --thread-modular-infer --loop-invariant-candidates --unwinding-assertions --unwind 3
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.ticket-lock\.\d+\] line 39 the ticket lock t, s: every write of t is an increment of it in an atomic section that stores it before \(a take\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+Invariant check failed
+--
+As thread-modular-ticket-lock6, in race mode: the property of a ticket
+lock declaration that the pass cannot handle is the pass's own (ghost
+code). Before, race mode stopped with "the pass's assertions are ghost
+code", as that property was not marked.
