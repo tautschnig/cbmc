@@ -2456,19 +2456,24 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
 
         // For all atomic/sync polymorphic built-ins (which are the ones handled
         // by typecheck_gcc_polymorphic_builtin), looking at the first parameter
-        // suffices to distinguish different implementations.
+        // suffices to distinguish different implementations. The name of an
+        // instance is that of the built-in followed by a description of the
+        // type, which is bounded in length: a full description of a struct
+        // type, with all the types it contains, may take megabytes, and the
+        // names of the instance's parameters and return value and of its
+        // callers' temporaries all contain it.
         if(parameters.front().type().id() == ID_pointer)
         {
           identifier_with_type =
             id2string(identifier) + "_" +
-            type_to_partial_identifier(
+            type_to_bounded_partial_identifier(
               to_pointer_type(parameters.front().type()).base_type(), *this);
         }
         else
         {
-          identifier_with_type =
-            id2string(identifier) + "_" +
-            type_to_partial_identifier(parameters.front().type(), *this);
+          identifier_with_type = id2string(identifier) + "_" +
+                                 type_to_bounded_partial_identifier(
+                                   parameters.front().type(), *this);
         }
         gcc_polymorphic->identifier(identifier_with_type);
 

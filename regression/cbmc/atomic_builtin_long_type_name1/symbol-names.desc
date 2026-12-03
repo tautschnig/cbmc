@@ -1,0 +1,15 @@
+CORE gcc-only
+main.c
+--show-symbol-table
+^EXIT=0$
+^SIGNAL=0$
+^Symbol\.+: __atomic_load_n_[A-Za-z0-9_]*SYMobject_with_a_long_tag_name_[A-Za-z0-9_]*_[0-9a-f]{16}$
+^Symbol\.+: __atomic_load_n_S32$
+--
+^Symbol\.+: [^ ]{300,}$
+^Symbol\.+: __atomic[^ ]*COLOUR_NUMBER
+--
+The names of the instances of the polymorphic atomic built-ins, of their
+parameters and of their callers' temporaries are bounded in length: a long
+description of the type is replaced by its first characters and a hash, while
+a short one is used in full.
