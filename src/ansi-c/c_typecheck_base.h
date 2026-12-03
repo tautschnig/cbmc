@@ -229,6 +229,13 @@ protected:
   virtual void typecheck_function_call_arguments(
     side_effect_expr_function_callt &expr);
   virtual exprt do_special_functions(side_effect_expr_function_callt &expr);
+  /// GCC's __atomic_always_lock_free(size, ptr) with a constant size is a
+  /// constant: whether objects of size bytes, with the alignment that ptr
+  /// gives, always have lock-free atomic instructions.
+  /// \param expr: the function call
+  /// \return the constant result, or nil if size is not constant
+  exprt typecheck_atomic_always_lock_free(
+    const side_effect_expr_function_callt &expr);
   exprt typecheck_builtin_overflow(
     side_effect_expr_function_callt &expr,
     const irep_idt &arith_op);
