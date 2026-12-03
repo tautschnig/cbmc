@@ -112,3 +112,28 @@ impl Stack {
         }
     }
 }
+
+// A collection in a RefCell (html5ever's open elements): the borrows are
+// views of the cell's value, and a push through `borrow_mut()` grows it.
+pub struct Builder {
+    open: std::cell::RefCell<Vec<u32>>,
+}
+
+impl Builder {
+    fn open_contains(&self, x: u32) -> bool {
+        for e in self.open.borrow().iter().rev() {
+            if *e == x {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn slow_open_all(&self, xs: &[u32]) {
+        for x in xs {
+            if !self.open_contains(*x) {
+                self.open.borrow_mut().push(*x);
+            }
+        }
+    }
+}

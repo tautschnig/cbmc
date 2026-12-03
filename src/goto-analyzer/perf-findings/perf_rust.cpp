@@ -185,6 +185,12 @@ static const std::map<std::string, perf_rust_operationt> &table()
     {"slice::iter::<impl iter::IntoIterator for &[T]>::into_iter", {opt::VIEW, {}}},
     {"collections::VecDeque::iter", {opt::VIEW, {}}},
     {"collections::vec_deque::VecDeque::iter", {opt::VIEW, {}}},
+    // Borrows of a collection in a RefCell (the view is the cell's value).
+    {"cell::RefCell::borrow", {opt::VIEW, {}}},
+    {"cell::RefCell::borrow_mut", {opt::VIEW, {}}},
+    {"<cell::Ref as ops::Deref>::deref", {opt::VIEW, {}}},
+    {"<cell::RefMut as ops::Deref>::deref", {opt::VIEW, {}}},
+    {"<cell::RefMut as ops::DerefMut>::deref_mut", {opt::VIEW, {}}},
     // Walks of a view or of the collection.
     {"slice::<impl [T]>::contains", {opt::WALK, {}}},
     {"slice::<impl [T]>::to_vec", {opt::WALK, {}}},
@@ -746,6 +752,7 @@ private:
     const typet &result);
   bool stable_object(const exprt &object) const;
   bool loaded_once(const exprt &lvalue) const;
+  std::optional<exprt> cell_value(const exprt &pointer) const;
   exprt forward(const exprt &argument) const;
   std::optional<exprt>
   checked_result(const exprt &expr, std::size_t depth) const;
@@ -1071,6 +1078,38 @@ std::optional<exprt> rust_lowert::collection(const exprt &argument) const
         return exprt{address_of_exprt{v}};
       }
     }
+  }
+  return {};
+}
+
+/// \return the collection in the cell that \p pointer points to (a
+///   `RefCell<Vec<T>>`: `&cell.value.value`), if \p pointer is a pointer
+///   to a struct that holds a collection through `value` members (RefCell,
+///   UnsafeCell, Cell)
+std::optional<exprt> rust_lowert::cell_value(const exprt &pointer) const
+{
+  const exprt p = forward(skip_typecast(pointer));
+  if(
+    p.type().id() != ID_pointer ||
+    to_pointer_type(p.type()).base_type().id() != ID_struct_tag)
+  {
+    return {};
+  }
+  exprt object = p.id() == ID_address_of ? to_address_of_expr(p).object()
+                                         : exprt{dereference_exprt{p}};
+  if(p.id() != ID_address_of && p.id() != ID_symbol)
+    return {};
+  for(std::size_t depth = 0; depth < 3; ++depth)
+  {
+    if(object.type().id() != ID_struct_tag)
+      return {};
+    const struct_typet &s = ns.follow_tag(to_struct_tag_type(object.type()));
+    if(!s.has_component("value"))
+      return {};
+    const typet &value = s.get_component("value").type();
+    object = member_exprt{object, "value", value};
+    if(!length_members(value, ns).empty())
+      return exprt{address_of_exprt{object}};
   }
   return {};
 }
@@ -1481,6 +1520,29 @@ void rust_lowert::operator()(const irep_idt &function, goto_programt &body)
       continue;
     for(auto &argument : instruction.call_arguments())
       argument = forward(argument);
+    // A std operation on a view that is a pointer to the collection itself
+    // (`cell.borrow_mut().push(x)`, `guard.deref_mut().push(x)`) operates
+    // on the collection.
+    if(
+      instruction.call_function().id() == ID_symbol &&
+      !instruction.call_arguments().empty())
+    {
+      const auto operation = perf_rust_operation(
+        to_symbol_expr(instruction.call_function()).get_identifier(), ns);
+      if(
+        operation.has_value() && operation->kind != opt::VIEW &&
+        operation->collection < instruction.call_arguments().size())
+      {
+        exprt &receiver = instruction.call_arguments()[operation->collection];
+        const exprt r = skip_typecast(receiver);
+        if(r.id() == ID_symbol)
+        {
+          const auto view = views.find(to_symbol_expr(r).get_identifier());
+          if(view != views.end() && view->second.type() == receiver.type())
+            receiver = view->second;
+        }
+      }
+    }
   }
 
   // Suffix views (`&self.src[self.cursor..]`, views of them, accessors that
@@ -1712,6 +1774,8 @@ void rust_lowert::compute_views(const goto_programt &body)
         if(operation->kind == opt::VIEW)
         {
           c = collection(arguments.front());
+          if(!c.has_value())
+            c = cell_value(arguments.front());
           // `v.into_iter()` of a collection passed by value: the iterator
           // yields the collection's items
           const exprt &a = skip_typecast(arguments.front());

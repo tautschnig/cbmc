@@ -9,6 +9,7 @@ lib.rs
 ^src/lib.rs:67: F7 \[assumed\] in read_all: slow_lines::\{closure#0\}\(.*, &buffer, .*\)$
 ^  cost: each iteration costs O\(`buffer.len`\) and grows it by n: .*$
 ^src/lib.rs:109: F7 \[proven\] in Stack::slow_push_new: Stack::in_scope\(&\(\*self\), .*\)$
+^src/lib.rs:134: F7 \[proven\] in Builder::slow_open_all: Builder::open_contains\(self, .*\)$
 --
 in fast_total
 --
@@ -20,4 +21,6 @@ collection; a call through `&mut dyn FnMut` calls the closures that the
 model stores in the vtable member; `read_to_end` appends to its buffer
 argument; a suffix `&v[start..]` from a parameter is a view of `v`; a
 `for` loop over a view is counted against the collection's length, so the
-summary of `Stack::in_scope` is linear in `self.items.len()`.
+summary of `Stack::in_scope` is linear in `self.items.len()`; borrows of a
+`RefCell<Vec<T>>` are views of the vector, and a push through
+`borrow_mut()` grows it.
