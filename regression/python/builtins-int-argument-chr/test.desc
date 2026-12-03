@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+chr(True) aborted the converter (an invariant of from_integer: chr built
+its range constants in the argument's type, bool), and so did chr of a
+runtime-typed value. A bool is the int 0 or 1 for chr, hex, oct, bin and
+round; a runtime-typed argument of another type than int or bool raises
+TypeError for chr.

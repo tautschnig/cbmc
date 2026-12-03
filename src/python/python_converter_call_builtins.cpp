@@ -467,7 +467,7 @@ std::optional<exprt> python_convertert::tagged_builtin_dispatch(
   // result by the tag; each lowering's checks only on its own view. Any
   // other runtime type: the call as before, with the tagged argument.
   static const std::set<std::string> dispatched = {
-    "round", "pow", "repr", "hex", "oct", "bin", "chr", "format"};
+    "round", "repr", "hex", "oct", "bin", "chr", "format"};
   if(
     dispatched.count(func_name) == 0 || !args.is_array() ||
     as_array(args).empty() || tagged_dispatch_active.count(&expr) != 0 ||
@@ -545,18 +545,36 @@ std::optional<exprt> python_convertert::tagged_builtin_dispatch(
     exprt cond;
     exprt value;
   };
+  // The runtime types each builtin accepts (another type falls into the
+  // lowering with the tagged argument, below).
+  const bool ints_only = func_name == "hex" || func_name == "oct" ||
+                         func_name == "bin" || func_name == "chr";
+  const bool numbers_only = func_name == "round";
   auto views_of = [&](const exprt &v) -> std::vector<viewt>
   {
     if(!is_python_value_type(v.type()))
       return {{true_exprt{}, v}};
-    return {
+    std::vector<viewt> vs{
       {python_value_is(v, python_type_tagt::INT),
        typecast_exprt::conditional_cast(
          python_value_int(v), python_int_type())},
+      // A bool is the int 0 or 1 for the numeric builtins (hex(True) is
+      // "0x1"), itself for the others (repr(True) is "True").
       {python_value_is(v, python_type_tagt::BOOL),
-       typecast_exprt{python_value_bool(v), bool_typet{}}},
-      {python_value_is(v, python_type_tagt::FLOAT), python_value_float(v)},
-      {python_value_is(v, python_type_tagt::STR), python_value_str(v)}};
+       ints_only || numbers_only
+         ? exprt{typecast_exprt{
+             notequal_exprt{
+               python_value_bool(v),
+               from_integer(0, python_value_bool(v).type())},
+             python_int_type()}}
+         : exprt{typecast_exprt{python_value_bool(v), bool_typet{}}}}};
+    if(!ints_only)
+      vs.push_back(
+        {python_value_is(v, python_type_tagt::FLOAT), python_value_float(v)});
+    if(!ints_only && !numbers_only)
+      vs.push_back(
+        {python_value_is(v, python_type_tagt::STR), python_value_str(v)});
+    return vs;
   };
   // Combinations of the arguments' views (at most two tagged arguments).
   std::vector<std::vector<viewt>> per_arg;
@@ -2266,6 +2284,21 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       if(code_point.type().id() == ID_floatbv)
       {
         emit_conditional_exception(true_exprt{}, "TypeError");
+      }
+      // A bool is the int 0 or 1 (chr(True) is "\x01"); a value of
+      // another type than an int (here a tagged value of a type other
+      // than int and bool, see tagged_builtin_dispatch) raises TypeError.
+      if(code_point.type().id() == ID_bool)
+        code_point = typecast_exprt{code_point, python_int_type()};
+      else if(
+        code_point.type().id() != ID_signedbv &&
+        code_point.type().id() != ID_unsignedbv &&
+        code_point.type().id() != ID_integer)
+      {
+        if(code_point.type().id() != ID_floatbv)
+          emit_conditional_exception(true_exprt{}, "TypeError");
+        return side_effect_expr_nondett{
+          python_string_type(), get_location(expr)};
       }
       // PLR §builtins: chr(i) raises ValueError when i is
       // outside [0, 0x10ffff]. Route through the
