@@ -2069,6 +2069,14 @@ parameter_type_list:
           $$=$1;
           to_type_with_subtypes(stack_type($$)).move_to_subtypes(tmp);
         }
+        | TOK_ELLIPSIS
+        {
+          // C23 6.7.7.1: a variadic function need not have named parameters;
+          // GCC accepts this in all C modes
+          init($$, ID_parameters);
+          typet tmp(ID_ellipsis);
+          to_type_with_subtypes(stack_type($$)).move_to_subtypes(tmp);
+        }
         ;
 
 KnR_parameter_list:

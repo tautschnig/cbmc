@@ -1,0 +1,10 @@
+CORE
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^PARSING ERROR$
+--
+A parameter type list may consist of just an ellipsis (C23 6.7.7.1).

@@ -625,9 +625,13 @@ void c_typecheck_baset::typecheck_function_body(symbolt &symbol)
 
   // A function declaration int foo(); does not specify the parameter list, but
   // a function definition int foo() { ... } does fix the parameter list to be
-  // empty.
-  if(code_type.parameters().empty() && code_type.has_ellipsis())
+  // empty. A definition int foo(...) { ... } is variadic.
+  if(
+    code_type.parameters().empty() && code_type.has_ellipsis() &&
+    !code_type.get_bool(ID_C_ellipsis_only))
+  {
     code_type.remove_ellipsis();
+  }
 
   // fix type
   symbol.value.type()=code_type;
