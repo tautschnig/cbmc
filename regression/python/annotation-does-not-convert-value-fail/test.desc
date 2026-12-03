@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 27 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of annotation-does-not-convert-value: x is the int 2**53 + 1.

@@ -108,6 +108,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   std::vector<std::tuple<std::string, std::string, bool>> flows;
   // The categories of the values bound to each name (`x = <value>`).
   std::map<std::string, std::set<std::string>> bound_categories;
+  // The scalar annotations of names (AnnAssign).
+  std::map<std::string, std::set<std::string>> annotated_categories;
   // Functions of the module, methods of its classes and functions nested
   // in them: qualified name -> scope.
   std::map<std::string, inference_scopet> scopes;
@@ -467,7 +469,15 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         {
           if(num(a) && num(b))
           {
-            if(op == "Pow" && a != "float" && b != "float")
+            // int ** int is an int for a non-negative exponent (a
+            // constant here), a float for a negative one.
+            const jsont &ex = json_member(e, "right");
+            const bool nonneg_const =
+              is_node_type(ex, "Constant") &&
+              json_member(ex, "value").is_number() &&
+              json_member(ex, "value").value.find_first_of("-.eE") ==
+                std::string::npos;
+            if(op == "Pow" && a != "float" && b != "float" && !nonneg_const)
               return {}; // int ** negative int is a float
             if(op == "Div" || a == "float" || b == "float")
               out.insert("float");
@@ -1528,7 +1538,16 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       else if(
         is_node_type(n, "AnnAssign") && !json_member(n, "value").is_null())
+      {
         bind_target(json_member(n, "target"), json_member(n, "value"));
+        // PLR 3.2: the annotation does not convert the value: `x: float =
+        // 0` binds the int 0. The annotation's category joins the name's
+        // categories (a second category makes the name tagged).
+        const jsont &t = json_member(n, "target");
+        const std::string a = annotation_category(json_member(n, "annotation"));
+        if(is_node_type(t, "Name") && !a.empty() && !slot(t).empty())
+          annotated_categories[slot(t)].insert(a);
+      }
       else if(is_node_type(n, "AugAssign"))
       {
         const jsont &t = json_member(n, "target");
@@ -1794,6 +1813,62 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &[s, cs] : bound_categories)
     if(cs.count("None") != 0 && cs.size() >= 2)
       tagged_rebound_names.insert(irep_idt{s});
+  // A scalar-annotated name bound to a value of another scalar type.
+  for(const auto &[sl, as] : annotated_categories)
+  {
+    auto b = bound_categories.find(sl);
+    if(b == bound_categories.end())
+      continue;
+    for(const auto &c : b->second)
+      if(
+        as.count(c) == 0 &&
+        (c == "int" || c == "float" || c == "bool" || c == "str"))
+      {
+        tagged_rebound_names.insert(irep_idt{sl});
+        break;
+      }
+  }
+  // PLR 3.2, 8.7: an unannotated function whose every returned value is
+  // an int, float, bool or str (and whose body cannot complete) returns
+  // that type, or a tagged value for several of them. (The return-type
+  // inference of the converter guessed int, or float when a parameter is
+  // a float, for values it did not recognise: `return n` with an int n
+  // and a float parameter was a float.)
+  for(const auto &[q, si] : scopes)
+  {
+    if(si.def == nullptr || !json_member(*si.def, "returns").is_null())
+      continue;
+    const auto cs = returns_of(q);
+    if(cs.empty())
+      continue;
+    bool all_scalar = true;
+    for(const auto &c : cs)
+      all_scalar =
+        all_scalar && (c == "int" || c == "float" || c == "bool" || c == "str");
+    if(!all_scalar)
+      continue;
+    inferred_scalar_returns[q] =
+      cs.size() == 1 ? scalar_type_of(*cs.begin()) : python_value_type();
+  }
+  // PLR 3.2, 8.7: a function annotated to return an int, float, bool or
+  // str that returns a value of another of these types returns that value
+  // (the annotation does not convert it): its result is tagged.
+  if(!python_check_annotations)
+    for(const auto &[q, si] : scopes)
+    {
+      if(si.def == nullptr)
+        continue;
+      const std::string a =
+        annotation_category(json_member(*si.def, "returns"));
+      if(a.empty())
+        continue;
+      for(const auto &c : returns_of(q))
+        if(c != a && (c == "int" || c == "float" || c == "bool" || c == "str"))
+        {
+          tagged_return_functions.insert(q);
+          break;
+        }
+    }
   const std::set<std::string> members = all_slots();
   for(const auto &m : members)
   {

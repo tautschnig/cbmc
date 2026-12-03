@@ -1489,6 +1489,14 @@ private:
   std::set<irep_idt> container_pv_slots;
   /// Parameters whose lists all have elements of one category (see
   /// infer_container_element_classes): the element type of that category.
+  /// Functions annotated to return an int, float, bool or str that return
+  /// a value of another of these types (infer_container_element_classes):
+  /// their result is tagged.
+  std::set<std::string> tagged_return_functions;
+  /// The return type of unannotated functions whose returned values are
+  /// all scalars (infer_container_element_classes): their type, or
+  /// python_value for several.
+  std::map<std::string, typet> inferred_scalar_returns;
   std::map<irep_idt, typet> container_narrowed_params;
   /// Lists reached through a field (infer_container_element_classes): the
   /// list type of the names and parameters (heap_container_slots), fields

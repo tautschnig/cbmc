@@ -2266,6 +2266,36 @@ bool python_convertert::convert()
           }
         return agreed_t;
       }
+      // Arithmetic on numbers (PLR 6.7): int with int is an int (a true
+      // division a float; ** an int for a constant non-negative exponent),
+      // with a float a float; for the distrust check only (the inference
+      // proper keeps its conservative shapes).
+      if(for_distrust && is_node_type(arg, "BinOp"))
+      {
+        const typet l = infer_arg_rec(json_member(arg, "left"), true);
+        const typet r = infer_arg_rec(json_member(arg, "right"), true);
+        const auto num = [&](const typet &t) {
+          return t == python_int_type() || t == double_type() ||
+                 t == bool_typet{};
+        };
+        if(!num(l) || !num(r))
+          return typet{};
+        const std::string op =
+          json_string(json_member(json_member(arg, "op"), "_type"));
+        if(l == double_type() || r == double_type() || op == "Div")
+          return double_type();
+        if(op == "Pow")
+        {
+          const jsont &e = json_member(arg, "right");
+          const bool nonneg_const =
+            is_node_type(e, "Constant") &&
+            json_member(e, "value").is_number() &&
+            json_member(e, "value").value.find_first_of("-.eE") ==
+              std::string::npos;
+          return nonneg_const ? typet{python_int_type()} : typet{};
+        }
+        return python_int_type();
+      }
       if(is_node_type(arg, "UnaryOp"))
       {
         const std::string op =
@@ -2409,18 +2439,12 @@ bool python_convertert::convert()
           !ann_it->second[i].id().empty())
         {
           const typet inferred = infer_arg_distrust(a);
-          const auto numeric = [&](const typet &t) {
-            return t == python_int_type() || t == double_type() ||
-                   t == bool_typet{};
-          };
-          // An int or bool into a float slot keeps its value (converted);
-          // a float into an int or bool slot does not (PLR 3.2: truncated).
-          const bool keeps_value =
-            numeric(inferred) && numeric(ann_it->second[i]) &&
-            !(inferred == double_type() && ann_it->second[i] != double_type());
-          if(
-            !inferred.id().empty() && inferred != ann_it->second[i] &&
-            !keeps_value)
+          // PLR 3.2: int, float and bool are distinct types, and an
+          // annotation does not convert a value: True passed for `x: int`
+          // is the bool True (str(x) is "True"), 3 passed for `x: float`
+          // is the int 3 (2**53 + 1 stays exact). Any other type than the
+          // annotation's makes the parameter tagged.
+          if(!inferred.id().empty() && inferred != ann_it->second[i])
             violated_annotation_params[callee].insert(i);
         }
         ++i;

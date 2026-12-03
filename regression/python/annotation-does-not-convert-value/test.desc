@@ -1,0 +1,19 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2: int, float and bool are distinct types, and an annotation does not
+convert a value: 2**53 + 1 passed for `x: float` is that int (not the float
+2**53), True passed or returned for `int` is the bool True, `v: float = 0`
+binds the int 0. The slot converted the value, so `as_float(2**53 + 1)` was
+False (a false proof of its negation, since one of the commits between
+43e67a737c5 and 81e658b1f80 made int/float comparisons exact) and str() saw
+the converted type. A parameter, name, field or return slot bound to a
+scalar of another type than its annotation is now tagged; an unannotated
+function returning only scalars has their type (it was guessed as float
+when a parameter was a float).

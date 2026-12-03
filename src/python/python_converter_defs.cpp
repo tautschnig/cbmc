@@ -2138,6 +2138,16 @@ codet python_convertert::convert_function_def(const jsont &stmt)
          return_type.id() == ID_floatbv || return_type.id() == ID_bool ||
          is_python_string_type(return_type)))
         return_type = python_value_type();
+      // PLR 3.2: a scalar-annotated function returning a value of another
+      // scalar type returns that value (the annotation does not convert
+      // it; infer_container_element_classes).
+      else if(
+        !is_c_intrinsic &&
+        tagged_return_functions.count(qualified_func_name) != 0 &&
+        (return_type.id() == ID_signedbv || return_type.id() == ID_integer ||
+         return_type.id() == ID_floatbv || return_type.id() == ID_bool ||
+         is_python_string_type(return_type)))
+        return_type = python_value_type();
     }
   }
   else
@@ -2147,8 +2157,12 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     inferred_returnt inf = infer_return_type_from_body(
       json_member(stmt, "body"), parameters, qualified_func_name, "");
     has_yield = inf.has_yield;
+    auto scalar = inferred_scalar_returns.find(qualified_func_name);
     if(inf.has_yield)
       return_type = python_list_type(inf.yield_element_type);
+    // Every returned value a scalar (infer_container_element_classes).
+    else if(scalar != inferred_scalar_returns.end())
+      return_type = scalar->second;
     else if(inf.type.id() != ID_empty)
       return_type = inf.type;
     else
@@ -6221,6 +6235,10 @@ codet python_convertert::convert_class_def(const jsont &stmt)
             generator_functions.insert(class_name + "::" + method_name);
             method_is_generator = true;
           }
+          else if(
+            inferred_scalar_returns.count(class_name + "::" + method_name) != 0)
+            return_type =
+              inferred_scalar_returns.at(class_name + "::" + method_name);
           else if(inf.type.id() != ID_empty)
             return_type = inf.type;
           else
@@ -6241,7 +6259,15 @@ codet python_convertert::convert_class_def(const jsont &stmt)
             parameters,
             class_name + "::" + method_name,
             class_name);
-          if(inf.may_return_none && !inf.has_yield)
+          // As for free functions (convert_function_def): a None result, a
+          // tagged value returned (a parameter of no type), or a value of
+          // another scalar type returned.
+          if(
+            (inf.may_return_none && !inf.has_yield) ||
+            inf.saw_python_value_return ||
+            (!python_check_annotations &&
+             tagged_return_functions.count(class_name + "::" + method_name) !=
+               0))
             return_type = python_value_type();
         }
 
