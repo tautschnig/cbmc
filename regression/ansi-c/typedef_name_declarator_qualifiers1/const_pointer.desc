@@ -1,0 +1,11 @@
+CORE
+const_pointer.c
+
+^EXIT=(1|64)$
+^SIGNAL=0$
+^.*error: .*is constant$
+^CONVERSION ERROR$
+--
+--
+The pointer itself is const and cannot be assigned, as with GCC ("assignment
+of read-only parameter 'T'").
