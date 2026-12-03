@@ -12,12 +12,14 @@ all modes. Before verification, the `remove_asm` pass replaces each
 inline-assembly statement by goto-program instructions:
 
 - On x86 (`--arch i386`, `--arch x86_64`, or `--arch x32`, which uses the
-  x86-64 instructions with 32-bit pointers) and AArch64 (`--arch arm64`), the
-  default being the host architecture, a GCC-style statement is
-  **interpreted** if CBMC's instruction semantics for the architecture
-  support all of its instructions (see "x86 Instruction Semantics" and
-  "AArch64 Instruction Semantics" below): it is translated into goto-program
-  instructions with the same effect on the C program state.
+  x86-64 instructions with 32-bit pointers), AArch64 (`--arch arm64`), and
+  AArch32 (`--arch arm`, `armel`, or `armhf`), the default being the host
+  architecture, a GCC-style statement is **interpreted** if CBMC's
+  instruction semantics for the architecture support all of its
+  instructions (see "x86 Instruction Semantics", "AArch64 Instruction
+  Semantics", and "AArch32 Instruction Semantics" below): it is translated
+  into goto-program instructions with the same effect on the C program
+  state.
 - Otherwise, if CBMC models every instruction of the statement (see
   "Supported Instructions" below, on any architecture), the statement is
   translated into the corresponding fences or calls to library functions,
@@ -194,6 +196,62 @@ control flow: it takes the monitor to be cleared after `clrex` or a
 store-exclusive only until the next label, as a branch to the label may skip
 the clearing instruction; after a label, a store-exclusive succeeds or fails
 nondeterministically.
+
+### AArch32 Instruction Semantics
+
+The AArch32 semantics cover A32 and T32 (Thumb) code in unified or divided
+syntax:
+
+- data processing on general-purpose registers, with the condition flags
+  (`s` suffix) and conditional execution (condition suffixes, and `it`
+  blocks): `mov`, `mvn`, `movw`, `movt`, `add`, `adc`, `sub`, `sbc`, `rsb`,
+  `neg`, `and`, `orr`, `eor`, `bic`, `lsl`, `lsr`, `asr`, `ror`, `mul`,
+  `cmp`, `cmn`, `tst`, `teq`, `clz`, `rev`, `rev16`, `rbit`, `uxtb`, `uxth`,
+  `sxtb`, `sxth`, with register or immediate operands (not shifted
+  registers); the shifts with an `s` suffix set C to the last bit shifted
+  out, while C is nondeterministic after `muls`, and after `movs`, `mvns`,
+  and the logical operations with an immediate operand (for which C depends
+  on the encoding of the immediate);
+- loads and stores of single registers (`ldr`, `ldrb`, `ldrh`, `ldrsb`,
+  `ldrsh`, `str`, `strb`, `strh`) with an immediate or register offset (not
+  with writeback), and load-exclusive/store-exclusive (`ldrex`, `strex`,
+  their byte and halfword forms, and `clrex`), as on AArch64 (see above);
+  a conditional store-exclusive, as in compare-and-swap sequences, is
+  modeled if it is the only store-exclusive of the statement, but a
+  statement with a conditional load-exclusive, or with a conditional
+  store-exclusive and another store-exclusive, is not interpreted;
+- branches within the statement and to the labels of `asm goto` (`b`,
+  `b<cc>`, `cbz`, `cbnz`), and flag outputs (`=@cc<cc>`);
+- barriers (`dmb`, `dsb`, `isb`, and their CP15 forms), `mrs` and `msr` of
+  the flags (`apsr`, `cpsr`), the interrupt masks (`msr` of `cpsr_c`,
+  `cpsid`, `cpsie`), hints (`nop`, `yield`, `wfe`, `pld`, ...), and CP15
+  cache and TLB maintenance and thread ID registers (`mcr`); `mrs` of other
+  special registers and `mrc` produce nondeterministic values. Of the cache
+  maintenance operations, those that invalidate data or unified caches
+  without cleaning them (`mcr p15, 0, Rt, c7, c6, 1`, for example) are not
+  modeled, as they may discard data that is not written back to memory.
+
+In divided syntax, which GCC uses for inline assembly in A32 code and for
+Thumb-1 targets, Thumb-1 instructions such as `add` set the flags without an
+`s` suffix. Unless the statement starts with `.syntax unified`, or uses an
+instruction or form that the assembler does not accept in divided syntax for
+Thumb-1 targets (such as conditional execution, `it`, `.w`, or `clz`;
+ARMv8-M Baseline has `movw`, `movt`, `cbz`, `cbnz`, and `ldrex`), the flags
+are nondeterministic after a data-processing instruction without `s` suffix,
+and after `movs`, which is then `adds` with `#0`. They are so in any case if
+the statement selects divided syntax with `.syntax divided`, which applies to
+Thumb-2 code as well.
+
+A statement that changes the interrupt masks or the processor mode with `msr`
+is not interpreted if it names any of the registers r8 to r14, which are
+banked by mode, or if it uses an operand, which the compiler may allocate to
+one of these registers, after the first such `msr` (the source of that `msr`
+may be an operand). The processor mode itself is not modeled: a statement
+that leaves the processor in another mode, such as `msr cpsr_c, #0x1f`, is
+interpreted as if the mode were unchanged, although the code after it uses
+the banked registers of the new mode (`sp` and `lr`, and r8 to r12 in FIQ
+mode), including the registers from which the compiler reads output
+operands. Reading or writing `pc` is not modeled.
 
 ### Supported Instructions
 
