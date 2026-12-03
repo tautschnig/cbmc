@@ -303,7 +303,8 @@ void interval_abstract_valuet::set_top_internal()
 
 size_t interval_abstract_valuet::internal_hash() const
 {
-  return std::hash<std::string>{}(interval.pretty());
+  // Like internal_equality, ignore comments such as source locations
+  return interval.hash();
 }
 
 bool interval_abstract_valuet::internal_equality(

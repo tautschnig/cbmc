@@ -52,7 +52,8 @@ public:
 
   size_t internal_hash() const override
   {
-    return std::hash<std::string>{}(value.pretty());
+    // Like internal_equality, ignore comments such as source locations
+    return value.hash();
   }
 
   bool internal_equality(const abstract_object_pointert &other) const override

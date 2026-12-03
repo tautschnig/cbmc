@@ -113,6 +113,28 @@ SCENARIO(
         EXPECT_MODIFIED(result, {val1, val2, val3, val4});
       }
     }
+    WHEN("merging { 1, ..., 6 } with { 1, ..., 6 } at another location")
+    {
+      const std::vector<exprt> values{val1, val2, val3, val4, val5, val6};
+      std::vector<exprt> values_elsewhere;
+      for(const auto &value : values)
+      {
+        exprt value_elsewhere = value;
+        value_elsewhere.add_source_location().set_file("other.c");
+        value_elsewhere.add_source_location().set_line(42);
+        values_elsewhere.push_back(value_elsewhere);
+      }
+      auto op1 = make_value_set(values, environment, ns);
+      auto op2 = make_value_set(values_elsewhere, environment, ns);
+
+      auto result = merge(op1, op2);
+
+      THEN("result is unmodified { 1, ..., 6 }")
+      {
+        // source locations are comments, which do not make values different
+        EXPECT_UNMODIFIED(result, {val1, val2, val3, val4, val5, val6});
+      }
+    }
     WHEN("merging {1, 2} with TOP")
     {
       auto op1 = make_value_set({val1, val2}, environment, ns);

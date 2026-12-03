@@ -1,0 +1,12 @@
+CORE
+main.c
+--variable-sensitivity --vsd-values set-of-constants --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[f\.assertion\.1\] line 5 assertion x != 6: SUCCESS$
+--
+^warning: ignoring
+--
+Equal constants with different source locations had different hashes, so the
+value set of f::x held 5 and 7 several times and was compacted into intervals
+that contain 6.
