@@ -17,15 +17,18 @@ Author: Michael Tautschnig
 #include <util/find_symbols.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/rename_symbol.h>
 #include <util/replace_symbol.h>
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
 #include <util/symbol_table.h>
 
 #include <goto-programs/goto_model.h>
+#include <goto-programs/remove_unreachable.h>
 
 #include "perf_findings.h"
 #include "perf_summary.h"
+#include "perf_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1593,10 +1596,350 @@ void rust_lowert::table_summary(
   ++statistics.table_functions;
 }
 
+/// \return true if \p type is a Rust enum as Kani lays out tagged enums: a
+///   struct with the discriminant `case` and the variants' data `cases`
+static bool tagged_enum(const typet &type, const namespacet &ns)
+{
+  if(type.id() != ID_struct_tag)
+    return false;
+  const struct_typet &s = ns.follow_tag(to_struct_tag_type(type));
+  return s.has_component("case") && s.has_component("cases");
+}
+
+/// \return true if \p expr reads the discriminant of the symbol \p id
+static bool reads_case(const exprt &expr, const irep_idt &id)
+{
+  if(
+    expr.id() == ID_member &&
+    to_member_expr(expr).get_component_name() == "case" &&
+    to_member_expr(expr).compound().id() == ID_symbol &&
+    to_symbol_expr(to_member_expr(expr).compound()).get_identifier() == id)
+  {
+    return true;
+  }
+  for(const auto &operand : expr.operands())
+  {
+    if(reads_case(operand, id))
+      return true;
+  }
+  return false;
+}
+
+/// Replace the reads of the discriminant of \p id in \p expr by \p value.
+static void
+replace_case(exprt &expr, const irep_idt &id, const mp_integer &value)
+{
+  if(reads_case(expr, id) && expr.id() == ID_member)
+  {
+    expr = from_integer(value, expr.type());
+    return;
+  }
+  for(auto &operand : expr.operands())
+    replace_case(operand, id, value);
+}
+
+/// \return the indices of the parameters of \p function that are enums
+///   passed by value whose discriminant the body reads (a `match` on them)
+static std::vector<std::size_t>
+dispatch_parameters(const goto_functiont &function, const namespacet &ns)
+{
+  std::vector<std::size_t> result;
+  const auto &parameters = function.parameter_identifiers;
+  for(std::size_t i = 0; i < parameters.size(); ++i)
+  {
+    const symbolt *symbol = nullptr;
+    if(
+      parameters[i].empty() || ns.lookup(parameters[i], symbol) ||
+      !tagged_enum(symbol->type, ns))
+    {
+      continue;
+    }
+    bool reads = false;
+    for(const auto &instruction : function.body.instructions)
+    {
+      if(instruction.has_condition())
+        reads |= reads_case(instruction.condition(), parameters[i]);
+      if(instruction.is_assign())
+        reads |= reads_case(instruction.assign_rhs(), parameters[i]);
+    }
+    if(reads)
+      result.push_back(i);
+  }
+  return result;
+}
+
+/// \return the variant of the enum value \p argument of a call in \p body,
+///   if it is a constant: a local that the function builds once (`t.cases.X
+///   := ..; t.case := K`), possibly through copies
+static std::optional<mp_integer> constant_variant(
+  const goto_programt &body,
+  const exprt &argument,
+  const namespacet &ns)
+{
+  exprt a = skip_typecast(argument);
+  for(std::size_t depth = 0; depth < 4 && a.id() == ID_symbol; ++depth)
+  {
+    const irep_idt &id = to_symbol_expr(a).get_identifier();
+    std::optional<exprt> copy;
+    std::optional<mp_integer> variant;
+    std::size_t whole = 0;
+    std::size_t cases = 0;
+    for(const auto &instruction : body.instructions)
+    {
+      const exprt *lhs = instruction.is_assign() ? &instruction.assign_lhs()
+                         : instruction.is_function_call()
+                           ? &instruction.call_lhs()
+                           : nullptr;
+      if(lhs == nullptr || lhs->is_nil())
+        continue;
+      if(lhs->id() == ID_symbol && to_symbol_expr(*lhs).get_identifier() == id)
+      {
+        ++whole;
+        if(instruction.is_assign())
+          copy = skip_typecast(instruction.assign_rhs());
+        continue;
+      }
+      const exprt &root = perf_lhs_root(*lhs);
+      if(root.id() != ID_symbol || to_symbol_expr(root).get_identifier() != id)
+        continue;
+      if(
+        lhs->id() == ID_member &&
+        to_member_expr(*lhs).get_component_name() == "case" &&
+        to_member_expr(*lhs).compound() == root && instruction.is_assign())
+      {
+        ++cases;
+        const exprt value =
+          simplify_expr(skip_typecast(instruction.assign_rhs()), ns);
+        if(value.is_constant())
+          variant = numeric_cast<mp_integer>(to_constant_expr(value));
+      }
+      else if(
+        !(lhs->id() == ID_member &&
+          to_member_expr(*lhs).get_component_name() == "cases") &&
+        !(lhs->id() == ID_member &&
+          to_member_expr(*lhs).compound().id() == ID_member &&
+          to_member_expr(to_member_expr(*lhs).compound())
+              .get_component_name() == "cases"))
+      {
+        return {};
+      }
+    }
+    if(whole == 0 && cases == 1)
+      return variant;
+    if(whole == 1 && cases == 0 && copy.has_value() && copy->id() == ID_symbol)
+    {
+      a = *copy;
+      continue;
+    }
+    return {};
+  }
+  return {};
+}
+
+/// Make the copy of \p function in which parameter \p parameter has the
+/// variant \p variant: its locals are renamed, the reads of the
+/// discriminant become the constant, and the arms of the other variants are
+/// removed.
+static irep_idt specialise(
+  goto_modelt &goto_model,
+  const irep_idt &function,
+  std::size_t parameter,
+  const mp_integer &variant)
+{
+  const irep_idt name = id2string(function) + "$variant" +
+                        std::to_string(parameter) + "_" +
+                        integer2string(variant);
+  if(goto_model.goto_functions.function_map.count(name) != 0)
+    return name;
+  const symbolt &original = goto_model.symbol_table.lookup_ref(function);
+  const goto_functiont &source =
+    goto_model.goto_functions.function_map.at(function);
+  const std::string prefix = id2string(function) + "::";
+  rename_symbolt rename;
+  std::set<irep_idt> locals;
+  auto collect = [&](const exprt &e)
+  {
+    for(const auto &id : find_symbol_identifiers(e))
+    {
+      if(id2string(id).compare(0, prefix.size(), prefix) == 0)
+        locals.insert(id);
+    }
+  };
+  for(const auto &instruction : source.body.instructions)
+  {
+    instruction.apply(collect);
+    if(instruction.has_condition())
+      collect(instruction.condition());
+  }
+  for(const auto &id : source.parameter_identifiers)
+    locals.insert(id);
+  for(const auto &id : locals)
+  {
+    const irep_idt renamed =
+      id2string(name) + "::" + id2string(id).substr(prefix.size());
+    rename.insert_expr(id, renamed);
+    const symbolt *symbol = goto_model.symbol_table.lookup(id);
+    if(symbol != nullptr)
+    {
+      symbolt copy = *symbol;
+      copy.name = renamed;
+      goto_model.symbol_table.insert(std::move(copy));
+    }
+  }
+  symbolt symbol = original;
+  symbol.name = name;
+  symbol.pretty_name = id2string(original.pretty_name) + " [variant " +
+                       integer2string(variant) + "]";
+  code_typet &type = to_code_type(symbol.type);
+  for(auto &p : type.parameters())
+  {
+    exprt e = symbol_exprt{p.get_identifier(), p.type()};
+    rename(e);
+    p.set_identifier(to_symbol_expr(e).get_identifier());
+  }
+  const irep_idt renamed_parameter =
+    type.parameters()[parameter].get_identifier();
+  goto_model.symbol_table.insert(symbol);
+
+  goto_functiont &copy = goto_model.goto_functions.function_map[name];
+  copy.body.copy_from(source.body);
+  copy.set_parameter_identifiers(type);
+  const namespacet ns{goto_model.symbol_table};
+  // locals with a single definition that becomes a constant (`_3 =
+  // discriminant(token)`)
+  std::map<irep_idt, std::size_t> definitions;
+  for(auto &instruction : copy.body.instructions)
+  {
+    instruction.transform(
+      [&](exprt e) -> std::optional<exprt>
+      {
+        if(rename(e))
+          return {};
+        return e;
+      });
+    if(instruction.has_condition())
+    {
+      exprt c = instruction.condition();
+      rename(c);
+      instruction.condition_nonconst() = c;
+    }
+    if(instruction.is_assign() && instruction.assign_lhs().id() == ID_symbol)
+      ++definitions[to_symbol_expr(instruction.assign_lhs()).get_identifier()];
+    else if(
+      instruction.is_function_call() &&
+      instruction.call_lhs().id() == ID_symbol)
+    {
+      ++definitions[to_symbol_expr(instruction.call_lhs()).get_identifier()];
+    }
+  }
+  replace_symbolt constants;
+  for(auto &instruction : copy.body.instructions)
+  {
+    if(instruction.is_assign())
+    {
+      exprt rhs = instruction.assign_rhs();
+      replace_case(rhs, renamed_parameter, variant);
+      instruction.assign_rhs_nonconst() = rhs;
+      const exprt value = simplify_expr(rhs, ns);
+      if(
+        value.is_constant() && instruction.assign_lhs().id() == ID_symbol &&
+        definitions[to_symbol_expr(instruction.assign_lhs())
+                      .get_identifier()] == 1)
+      {
+        constants.insert(to_symbol_expr(instruction.assign_lhs()), value);
+      }
+    }
+  }
+  for(auto &instruction : copy.body.instructions)
+  {
+    if(!instruction.is_goto() || !instruction.has_condition())
+      continue;
+    exprt c = instruction.condition();
+    replace_case(c, renamed_parameter, variant);
+    constants(c);
+    c = simplify_expr(c, ns);
+    if(c.is_false())
+      instruction.turn_into_skip();
+    else
+      instruction.condition_nonconst() = c;
+  }
+  copy.body.update();
+  remove_unreachable(copy.body);
+  copy.body.update();
+  return name;
+}
+
+/// Specialise the calls of dispatchers (functions that `match` on an enum
+/// parameter passed by value) that pass a constant variant: roxmltree's
+/// `Context::token(Token::Comment(..))` only runs the comment's arm, whose
+/// summary does not grow the namespaces as the element end's arm does.
+/// \return the number of specialised calls
+static std::size_t specialise_dispatchers(goto_modelt &goto_model)
+{
+  const namespacet ns{goto_model.symbol_table};
+  std::map<irep_idt, std::vector<std::size_t>> dispatchers;
+  for(const auto &entry : goto_model.goto_functions.function_map)
+  {
+    if(
+      !entry.second.body_available() ||
+      perf_rust_operation(entry.first, ns).has_value())
+    {
+      continue;
+    }
+    auto parameters = dispatch_parameters(entry.second, ns);
+    if(!parameters.empty())
+      dispatchers.emplace(entry.first, std::move(parameters));
+  }
+  if(dispatchers.empty())
+    return 0;
+  std::vector<irep_idt> callers;
+  for(const auto &entry : goto_model.goto_functions.function_map)
+  {
+    if(entry.second.body_available())
+      callers.push_back(entry.first);
+  }
+  std::size_t count = 0;
+  for(const auto &caller : callers)
+  {
+    std::vector<std::pair<goto_programt::targett, irep_idt>> redirect;
+    goto_programt &body = goto_model.goto_functions.function_map[caller].body;
+    for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+    {
+      if(!t->is_function_call() || t->call_function().id() != ID_symbol)
+        continue;
+      const irep_idt &callee =
+        to_symbol_expr(t->call_function()).get_identifier();
+      const auto dispatcher = dispatchers.find(callee);
+      if(dispatcher == dispatchers.end())
+        continue;
+      for(const std::size_t parameter : dispatcher->second)
+      {
+        if(parameter >= t->call_arguments().size())
+          continue;
+        const auto variant =
+          constant_variant(body, t->call_arguments()[parameter], ns);
+        if(!variant.has_value())
+          continue;
+        redirect.emplace_back(
+          t, specialise(goto_model, callee, parameter, *variant));
+        break;
+      }
+    }
+    for(auto &entry : redirect)
+    {
+      entry.first->call_function() =
+        goto_model.symbol_table.lookup_ref(entry.second).symbol_expr();
+      ++count;
+    }
+  }
+  return count;
+}
+
 perf_rust_statisticst
 perf_rust_lower(goto_modelt &goto_model, perf_summary_databaset &database)
 {
   perf_rust_statisticst statistics;
+  statistics.specialised_calls = specialise_dispatchers(goto_model);
   rust_lowert lower{goto_model, database, statistics};
   const namespacet ns{goto_model.symbol_table};
   std::vector<irep_idt> functions;

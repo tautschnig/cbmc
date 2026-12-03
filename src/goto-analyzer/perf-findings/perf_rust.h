@@ -122,6 +122,8 @@ struct perf_rust_statisticst
   /// suffix views.
   std::size_t tail_searches = 0;
   std::size_t tail_accessors = 0;
+  /// Calls of dispatchers specialised to a constant variant.
+  std::size_t specialised_calls = 0;
   std::size_t table_functions = 0;
 };
 

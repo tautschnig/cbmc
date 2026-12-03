@@ -1,0 +1,15 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: Rust model: .* 3 calls specialised to a variant, .*$
+^src/lib.rs:32: F7 \[proven\] in slow_starts: Ctx::event\(ctx, .*\)$
+--
+in fast_
+--
+A dispatcher that matches on an enum passed by value (roxmltree's
+Context::token): calls that pass a constant variant are redirected to a copy
+of the dispatcher in which the other arms are removed, so only the loop
+whose events reach the arm that walks and grows the collection is reported.
+Without the specialisation, fast_comments and fast_text were reported too.

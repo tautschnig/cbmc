@@ -420,7 +420,8 @@ int perf_findings(
                  << " searches of views rewritten (" << rust.views
                  << " views), " << rust.tail_searches
                  << " searches of suffix views (" << rust.tail_accessors
-                 << " accessors), " << rust.table_functions
+                 << " accessors), " << rust.specialised_calls
+                 << " calls specialised to a variant, " << rust.table_functions
                  << " std functions summarised from the table" << messaget::eom;
     if(options.get_bool_option("perf-show-rust-lowering"))
     {
