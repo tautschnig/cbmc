@@ -96,6 +96,39 @@ static perf_patht f7_callee_path(const perf_patht &path)
   return result;
 }
 
+/// \return \p base and \p path with the members that \p path selects
+///   within the object \p base points to moved into \p base (`p` and
+///   `p->items.len` become `&p->items` and `len`), so that a walk through
+///   `p` and a growth through `q = &p->items` name the same collection
+static std::pair<exprt, std::vector<perf_path_stept>>
+f7_normalised(const exprt &base, const perf_patht &path, const namespacet &ns)
+{
+  exprt b = base;
+  std::vector<perf_path_stept> steps = path.steps;
+  while(steps.size() > 1 && !steps.front().dereference &&
+        b.type().id() == ID_pointer &&
+        to_pointer_type(b.type()).base_type().id() == ID_struct_tag)
+  {
+    const struct_tag_typet &tag =
+      to_struct_tag_type(to_pointer_type(b.type()).base_type());
+    const perf_fieldt &field = steps.front().field;
+    const struct_typet &s = ns.follow_tag(tag);
+    if(
+      field.tag != tag.get_identifier() || field.member.empty() ||
+      !s.has_component(field.member))
+    {
+      break;
+    }
+    const exprt object = b.id() == ID_address_of
+                           ? to_address_of_expr(b).object()
+                           : exprt{dereference_exprt{b}};
+    b = address_of_exprt{
+      member_exprt{object, field.member, s.get_component(field.member).type()}};
+    steps.erase(steps.begin());
+  }
+  return {b, steps};
+}
+
 /// \return true if \p path names a list (the first element, reached by a
 ///   dereference of the head holder) rather than an integer location
 static bool is_list(const perf_patht &path)
@@ -508,10 +541,15 @@ void perf_detectort::detect_f7(const loop_contextt &loop)
   {
     std::set<irep_idt> growing;
     std::optional<f7_sitet> growth;
+    const auto walked = f7_normalised(walk.base, walk.path, context.ns);
     for(const auto &g : growths)
     {
-      if(g.base != walk.base || g.path.steps != walk.path.steps)
+      if(
+        (g.base != walk.base || g.path.steps != walk.path.steps) &&
+        f7_normalised(g.base, g.path, context.ns) != walked)
+      {
         continue;
+      }
       // Every call that grows the collection is not a reset of it.
       growing.insert(g.callee);
       growing.insert(perf_callee_name(g.call->call_function()));
