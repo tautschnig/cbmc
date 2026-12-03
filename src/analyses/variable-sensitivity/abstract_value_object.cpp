@@ -568,6 +568,17 @@ public:
 private:
   abstract_object_pointert transform() const
   {
+    // An expression of a value type may have operands that are not values,
+    // such as the pointer of a byte_extract or of __CPROVER_r_ok. These have
+    // no value range; evaluate the expression as the constants domain does.
+    if(!std::all_of(operands.begin(), operands.end(), is_value))
+    {
+      abstract_object_sett result;
+      result.insert(
+        constants_expression_transform(expression, operands, environment, ns));
+      return value_set_abstract_objectt::make_value_set(result);
+    }
+
     auto ranges = operands_as_ranges();
 
     if(expression.id() == ID_if)
@@ -628,6 +639,12 @@ private:
     auto rewritten_expr =
       exprt(expression.id(), expression.type(), std::move(operands_expr));
     return rewritten_expr;
+  }
+
+  static bool is_value(const abstract_object_pointert &v)
+  {
+    return std::dynamic_pointer_cast<const abstract_value_objectt>(
+             v->unwrap_context()) != nullptr;
   }
 
   static bool is_constant_value(const abstract_object_pointert &v)
