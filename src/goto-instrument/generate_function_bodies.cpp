@@ -8,6 +8,7 @@ Author: Diffblue Ltd.
 
 #include "generate_function_bodies.h"
 
+#include <util/c_types.h>
 #include <util/fresh_symbol.h>
 #include <util/pointer_expr.h>
 #include <util/prefix.h>
@@ -129,6 +130,27 @@ protected:
     function.body.add(goto_programt::make_end_function(location));
   }
 };
+
+/// Returns true if an object that a pointer to \p type points to cannot be
+/// havocked as an object of type \p type, because \p type does not determine
+/// its layout: \p type is `void`, an incomplete struct or union, or an array
+/// whose size is not a constant.
+/// \param type: the type a pointer points to
+/// \param ns: namespace to follow struct and union tags
+/// \return true if the object's type or size is not known
+static bool is_unknown_object_type(const typet &type, const namespacet &ns)
+{
+  if(type.id() == ID_empty)
+    return true;
+  else if(type.id() == ID_struct_tag)
+    return ns.follow_tag(to_struct_tag_type(type)).is_incomplete();
+  else if(type.id() == ID_union_tag)
+    return ns.follow_tag(to_union_tag_type(type)).is_incomplete();
+  else if(type.id() == ID_array)
+    return !to_array_type(type).size().is_constant();
+  else
+    return false;
+}
 
 class havoc_generate_function_bodiest : public generate_function_bodiest
 {
@@ -269,18 +291,32 @@ protected:
               null_pointer_exprt(to_pointer_type(parameter_symbol.type))),
             location));
 
-        dereference_exprt dereference_expr(
-          parameter_symbol.symbol_expr(),
-          to_pointer_type(parameter_symbol.type).base_type());
+        const typet &pointee_type =
+          to_pointer_type(parameter_symbol.type).base_type();
 
         goto_programt dest;
-        havoc_expr_rec(
-          dereference_expr,
-          1, // depth 1 since we pass the dereferenced pointer
-          location,
-          function_name,
-          symbol_table,
-          dest);
+        if(is_unknown_object_type(pointee_type, ns))
+        {
+          // The type of the object, or its size, is not known: havoc all of
+          // the object the parameter points into, as
+          // __CPROVER_havoc_object(void *) does
+          codet havoc{
+            ID_havoc_object,
+            {typecast_exprt::conditional_cast(
+              parameter_symbol.symbol_expr(), pointer_type(void_type()))}};
+          havoc.add_source_location() = location;
+          dest.add(goto_programt::make_other(havoc, location));
+        }
+        else
+        {
+          havoc_expr_rec(
+            dereference_exprt{parameter_symbol.symbol_expr(), pointee_type},
+            1, // depth 1 since we pass the dereferenced pointer
+            location,
+            function_name,
+            symbol_table,
+            dest);
+        }
 
         function.body.destructive_append(dest);
 

@@ -486,6 +486,11 @@ specified either by a regular expression (as above) or by a semicolon-separated
 list of their numbers. For example \fIhavoc,params:0;3;4\fR will assign
 non-deterministic values to the first, fourth, and fifth parameter.
 
+A parameter that points to \fBvoid\fR, to an incomplete struct or union type,
+or to an array of unknown size gives no type to assign non-deterministic values
+to: the whole object it points into is havoced instead, as
+\fB__CPROVER_havoc_object\fR does.
+
 Note that only parameters of pointer type can be havoced and
 \fBgoto\-instrument\fR will produce an error report if given a parameter number
 associated with a non-pointer parameter. Requesting to havoc a parameter with a
