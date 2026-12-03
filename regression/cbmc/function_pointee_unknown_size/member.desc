@@ -1,0 +1,15 @@
+CORE no-new-smt
+main.c
+--function member
+^\[member\.assertion\.1\] line 56 at least one element: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+Pointers to objects of unknown size that are members of an object the entry
+point allocates.
+Tagged no-new-smt: the incremental SMT back end does not support pointers
+to arrays of unknown size (type_size_mapping.cpp, pointer_size_opt).

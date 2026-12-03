@@ -13,17 +13,112 @@ Author: Diffblue Ltd.
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
+#include <util/config.h>
+#include <util/cprover_prefix.h>
+#include <util/exception_utils.h>
 #include <util/fresh_symbol.h>
 #include <util/namespace.h>
 #include <util/nondet_bool.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
+#include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/symbol.h>
+#include <util/symbol_table_base.h>
 
 #include <goto-programs/goto_functions.h>
 
 #include "allocate_objects.h"
 #include "c_object_factory_parameters.h"
+#include "expr2c.h"
+
+/// Returns true if objects of type \p type have no known size: incomplete
+/// struct and union types and arrays whose size is not a constant, such as
+/// `int[]` or a variable-length array type.
+/// \param type: a type
+/// \param ns: namespace to follow struct and union tags
+/// \return true if the size of \p type is not known
+static bool has_unknown_size(const typet &type, const namespacet &ns)
+{
+  if(type.id() == ID_array)
+    return !to_array_type(type).size().is_constant();
+  else if(type.id() == ID_struct_tag)
+    return ns.follow_tag(to_struct_tag_type(type)).is_incomplete();
+  else if(type.id() == ID_union_tag)
+    return ns.follow_tag(to_union_tag_type(type)).is_incomplete();
+  else
+    return false;
+}
+
+void symbol_factoryt::allocate_unknown_size_object(
+  code_blockt &assignments,
+  const exprt &expr,
+  const typet &base_type)
+{
+  // A caller may pass an object of any size: allocate an array with a nondet
+  // number of elements, of the element type of an array of unknown size, or
+  // of char for an incomplete struct or union (whose objects C code can only
+  // access after a cast).
+  const typet element_type = base_type.id() == ID_array
+                               ? to_array_type(base_type).element_type()
+                               : char_type();
+  const auto element_size = pointer_offset_size(element_type, ns);
+  if(!element_size.has_value() || element_size->get() <= 0)
+  {
+    throw invalid_input_exceptiont{
+      "cannot create an object for '" + expr2c(expr, ns) +
+      "' to point to: the size of the elements of '" + type2c(base_type, ns) +
+      "' is not known; write a harness function that passes a suitable "
+      "object and use it as entry point"};
+  }
+
+  // The number of elements is declared, but never assigned, so its value is
+  // nondet, and it is the value that the type of the array declared below
+  // uses. It is at least 1 (C11 6.2.6.1p2, 6.7.6.2p5), and the object must
+  // fit in the address space.
+  const symbol_exprt size =
+    allocate_objects.allocate_automatic_local_object(size_type(), "size");
+  const symbolt *max_malloc_size =
+    symbol_table.lookup(CPROVER_PREFIX "max_malloc_size");
+  const exprt max_size =
+    max_malloc_size ? typecast_exprt::conditional_cast(
+                        max_malloc_size->symbol_expr(), size_type())
+                    : from_integer(config.max_malloc_size(), size_type());
+
+  code_assumet assume_size{and_exprt{
+    binary_relation_exprt{size, ID_ge, from_integer(1, size_type())},
+    binary_relation_exprt{
+      size,
+      ID_le,
+      div_exprt{max_size, from_integer(element_size->get(), size_type())}}}};
+  assume_size.add_source_location() = loc;
+  assignments.add(std::move(assume_size));
+
+  // The array is not assigned: declared and dynamically allocated objects
+  // have nondet contents. (Elements that are pointers or _Bool are thus
+  // unconstrained, unlike those of arrays of known size.)
+  if(lifetime == lifetimet::AUTOMATIC_LOCAL)
+  {
+    allocate_objects.allocate_object(
+      assignments, expr, array_typet{element_type, size}, lifetime);
+  }
+  else
+  {
+    // Allocate the array dynamically (objects of static lifetime cannot have
+    // a variable size), through a pointer to its first element rather than
+    // a pointer of variably modified type.
+    const symbol_exprt malloc_site =
+      allocate_objects.allocate_automatic_local_object(
+        pointer_type(element_type), "malloc_site");
+    assignments.add(make_allocate_code(
+      malloc_site,
+      mult_exprt{size, from_integer(element_size->get(), size_type())}));
+    code_frontend_assignt assign_pointer{
+      expr, typecast_exprt::conditional_cast(malloc_site, expr.type())};
+    assign_pointer.add_source_location() = loc;
+    assignments.add(std::move(assign_pointer));
+  }
+}
 
 /// Creates a nondet for expr, including calling itself recursively to make
 /// appropriate symbols to point to if expr is a pointer.
@@ -82,14 +177,21 @@ void symbol_factoryt::gen_nondet_init(
 
     code_blockt non_null_inst;
 
-    typet object_type = base_type;
-    if(object_type.id() == ID_empty)
-      object_type = char_type();
+    if(has_unknown_size(base_type, ns))
+    {
+      allocate_unknown_size_object(non_null_inst, expr, base_type);
+    }
+    else
+    {
+      typet object_type = base_type;
+      if(object_type.id() == ID_empty)
+        object_type = char_type();
 
-    exprt init_expr = allocate_objects.allocate_object(
-      non_null_inst, expr, object_type, lifetime);
+      exprt init_expr = allocate_objects.allocate_object(
+        non_null_inst, expr, object_type, lifetime);
 
-    gen_nondet_init(non_null_inst, init_expr, depth + 1, recursion_set, true);
+      gen_nondet_init(non_null_inst, init_expr, depth + 1, recursion_set, true);
+    }
 
     if(depth < object_factory_params.min_null_tree_depth)
     {

@@ -1,0 +1,12 @@
+CORE
+main.c
+--function unknown_element_size
+^cannot create an object for 'a' to point to: the size of the elements of 'signed int \[\]\[.*\]' is not known; write a harness function that passes a suitable object and use it as entry point$
+^EXIT=6$
+^SIGNAL=0$
+--
+^warning: ignoring
+Invariant check failed
+--
+An array of unknown size whose elements are variable-length arrays: the
+entry point cannot create an object and reports an error.
