@@ -1,0 +1,16 @@
+CORE
+main.c
+--data-race-check --unwind 3 --no-standard-checks
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.data-race\.\d+\] line 24 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The thread get returns the address of the global array buf, which main
+receives through pthread_join and writes while the thread reader reads it
+under a mutex that main does not hold: a race (SV-COMP's
+pthread-join-result/shared-buffer). The model of pthread_join did not
+store the result (issue #9318), so that b stayed null and the bounded check
+found no race.

@@ -1,0 +1,13 @@
+CORE
+main.c
+--unwind 10 --unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 18 assertion res == &B: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As pthread_join_result1, with the value that the thread passes to
+pthread_exit (issue #9318). (Before, res stayed null, and with the pointer
+checks, pthread_join's read of **value_ptr failed on it.)
