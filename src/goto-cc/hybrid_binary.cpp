@@ -15,8 +15,13 @@ Author: Michael Tautschnig, 2018
 #include <util/run.h>
 #include <util/suffix.h>
 
+#include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <iomanip>
+#include <random>
+#include <sstream>
 
 #if defined(__APPLE__)
 #  include <sys/stat.h>
@@ -34,6 +39,19 @@ std::string objcopy_command(const std::string &compiler_or_linker)
   }
   else
     return "objcopy";
+}
+
+std::string hybrid_binary_unique_suffix()
+{
+  std::random_device random_device;
+  const std::uint64_t random =
+    ((std::uint64_t{random_device()} << 32) | random_device()) ^
+    static_cast<std::uint64_t>(
+      std::chrono::steady_clock::now().time_since_epoch().count());
+
+  std::ostringstream suffix;
+  suffix << '-' << std::hex << std::setw(16) << std::setfill('0') << random;
+  return suffix.str();
 }
 
 int hybrid_binary(

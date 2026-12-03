@@ -18,6 +18,7 @@ Date: June 2006
 #include "goto_cc_mode.h"
 
 #include <list>
+#include <map>
 
 class ld_modet : public goto_cc_modet
 {
@@ -43,10 +44,13 @@ protected:
   /// \param building_executable: set to true iff the target file is an
   ///   executable
   /// \param object_files: object files to be linked
+  /// \param goto_binaries: the output file and the file holding its goto
+  ///   binary, as recorded by compilet (none if the output is /dev/null)
   /// \return zero, unless an error occurred
   int ld_hybrid_binary(
     bool building_executable,
-    const std::list<std::string> &object_files);
+    const std::list<std::string> &object_files,
+    const std::map<std::string, std::string> &goto_binaries);
 };
 
 #endif // CPROVER_GOTO_CC_LD_MODE_H

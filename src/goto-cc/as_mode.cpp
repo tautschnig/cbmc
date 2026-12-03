@@ -246,12 +246,24 @@ int as_modet::doit()
   if(compiler.source_files.empty())
     return run_as(); // exit!
 
+  // We can generate hybrid ELF and Mach-O binaries containing both
+  // executable machine code and the goto-binary. The goto binary is written
+  // to a file of its own (see as_hybrid_binary).
+  if(produce_hybrid_binary)
+    compiler.goto_binary_suffix =
+      ".goto-cc-saved" + hybrid_binary_unique_suffix();
+
   // do all the rest
   if(compiler.doit())
+  {
+    for(const auto &output_and_goto_binary : compiler.goto_binaries_written)
+    {
+      std::error_code ignored;
+      std::filesystem::remove(output_and_goto_binary.second, ignored);
+    }
     return 1; // GCC exit code for all kinds of errors
+  }
 
-  // We can generate hybrid ELF and Mach-O binaries
-  // containing both executable machine code and the goto-binary.
   if(produce_hybrid_binary)
     return as_hybrid_binary(compiler);
 
@@ -284,44 +296,37 @@ int as_modet::run_as()
 
 int as_modet::as_hybrid_binary(const compilet &compiler)
 {
-  std::string output_file="a.out";
-
-  if(cmdline.isset('o'))
+  // As in gcc_modet::gcc_hybrid_binary, the goto binary was written to a file
+  // of its own, so that the output file only ever holds what the native
+  // assembler wrote, and then the hybrid binary.
+  if(compiler.goto_binaries_written.empty())
   {
-    output_file=cmdline.get_value('o');
-  }
-  else if(cmdline.isset('b')) // as86 only
-    output_file=cmdline.get_value('b');
-
-  if(output_file=="/dev/null")
+    // the output is /dev/null
     return EX_OK;
+  }
 
   messaget log{message_handler};
   log.debug() << "Running " << native_tool_name << " to generate hybrid binary"
               << messaget::eom;
 
-  // save the goto-cc output file
-  std::string saved = output_file + ".goto-cc-saved";
-  try
-  {
-    std::filesystem::rename(output_file, saved);
-  }
-  catch(const std::filesystem::filesystem_error &e)
-  {
-    log.error() << "Rename failed: " << e.what() << messaget::eom;
-    return 1;
-  }
-
   int result = run_as();
 
-  if(result == 0)
+  for(const auto &output_and_goto_binary : compiler.goto_binaries_written)
   {
-    result = hybrid_binary(
-      native_tool_name,
-      saved,
-      output_file,
-      compiler.mode == compilet::COMPILE_LINK_EXECUTABLE,
-      message_handler);
+    if(result == 0)
+    {
+      result = hybrid_binary(
+        native_tool_name,
+        output_and_goto_binary.second,
+        output_and_goto_binary.first,
+        compiler.mode == compilet::COMPILE_LINK_EXECUTABLE,
+        message_handler);
+    }
+    else
+    {
+      std::error_code ignored;
+      std::filesystem::remove(output_and_goto_binary.second, ignored);
+    }
   }
 
   return result;

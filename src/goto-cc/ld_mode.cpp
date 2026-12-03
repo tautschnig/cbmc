@@ -55,7 +55,7 @@ linker_name(const cmdlinet &cmdline, const std::string &base_name)
 
 ld_modet::ld_modet(goto_cc_cmdlinet &_cmdline, const std::string &_base_name)
   : goto_cc_modet(_cmdline, _base_name, gcc_message_handler),
-    goto_binary_tmp_suffix(".goto-cc-saved")
+    goto_binary_tmp_suffix(".goto-cc-saved" + hybrid_binary_unique_suffix())
 {
 }
 
@@ -131,14 +131,26 @@ int ld_modet::doit()
   if(compiler.source_files.empty() && compiler.object_files.empty())
     return run_ld(); // exit!
 
+  // We can generate hybrid ELF and Mach-O binaries containing both
+  // executable machine code and the goto-binary. The goto binary is written
+  // to a file of its own (see ld_hybrid_binary).
+  compiler.goto_binary_suffix = goto_binary_tmp_suffix;
+
   // do all the rest
   if(compiler.doit())
+  {
+    for(const auto &output_and_goto_binary : compiler.goto_binaries_written)
+    {
+      std::error_code ignored;
+      std::filesystem::remove(output_and_goto_binary.second, ignored);
+    }
     return 1; // LD exit code for all kinds of errors
+  }
 
-  // We can generate hybrid ELF and Mach-O binaries
-  // containing both executable machine code and the goto-binary.
   return ld_hybrid_binary(
-    compiler.mode == compilet::COMPILE_LINK_EXECUTABLE, compiler.object_files);
+    compiler.mode == compilet::COMPILE_LINK_EXECUTABLE,
+    compiler.object_files,
+    compiler.goto_binaries_written);
 }
 
 int ld_modet::run_ld()
@@ -165,36 +177,26 @@ int ld_modet::run_ld()
 
 int ld_modet::ld_hybrid_binary(
   bool building_executable,
-  const std::list<std::string> &object_files)
+  const std::list<std::string> &object_files,
+  const std::map<std::string, std::string> &goto_binaries)
 {
-  std::string output_file;
-
-  if(cmdline.isset('o'))
+  // As in gcc_modet::gcc_hybrid_binary, the goto binary was written to a file
+  // of its own, so that the output file only ever holds what the native
+  // linker wrote, and then the hybrid binary.
+  if(goto_binaries.empty())
   {
-    output_file = cmdline.get_value('o');
-
-    if(output_file == "/dev/null")
-      return EX_OK;
+    // the output is /dev/null
+    return EX_OK;
   }
-  else
-    output_file = "a.out";
+
+  INVARIANT(
+    goto_binaries.size() == 1, "the linker writes a single output file");
+  const std::string &output_file = goto_binaries.begin()->first;
+  const std::string &goto_binary = goto_binaries.begin()->second;
 
   messaget log{gcc_message_handler};
   log.debug() << "Running " << native_tool_name << " to generate hybrid binary"
               << messaget::eom;
-
-  // save the goto-cc output file
-  std::string goto_binary = output_file + goto_binary_tmp_suffix;
-
-  try
-  {
-    std::filesystem::rename(output_file, goto_binary);
-  }
-  catch(const std::filesystem::filesystem_error &e)
-  {
-    log.error() << "Rename failed: " << e.what() << messaget::eom;
-    return 1;
-  }
 
   const bool linking_efi = cmdline.get_value('m') == "i386pep";
 
@@ -271,6 +273,11 @@ int ld_modet::ld_hybrid_binary(
       building_executable,
       message_handler,
       linking_efi);
+  }
+  else
+  {
+    std::error_code ignored;
+    std::filesystem::remove(goto_binary, ignored);
   }
 
   return result;

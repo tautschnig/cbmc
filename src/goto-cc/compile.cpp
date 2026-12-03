@@ -359,7 +359,7 @@ bool compilet::link(std::optional<symbol_tablet> &&symbol_table)
     mangler.mangle();
   }
 
-  if(write_bin_object_file(output_file_executable, goto_model))
+  if(write_goto_binary_for(output_file_executable, goto_model))
     return true;
 
   return add_written_cprover_symbols(goto_model.symbol_table);
@@ -434,7 +434,7 @@ std::optional<symbol_tablet> compilet::compile()
         mangler.mangle();
       }
 
-      if(write_bin_object_file(cfn, file_goto_model))
+      if(write_goto_binary_for(cfn, file_goto_model))
         return {};
 
       if(add_written_cprover_symbols(file_goto_model.symbol_table))
@@ -568,6 +568,21 @@ bool compilet::parse_stdin(languaget &language)
     }
   }
 
+  return false;
+}
+
+bool compilet::write_goto_binary_for(
+  const std::string &output_file,
+  const goto_modelt &src_goto_model)
+{
+  if(goto_binary_suffix.empty() || output_file == "/dev/null")
+    return write_bin_object_file(output_file, src_goto_model);
+
+  const std::string file_name = output_file + goto_binary_suffix;
+  if(write_bin_object_file(file_name, src_goto_model))
+    return true;
+
+  goto_binaries_written[output_file] = file_name;
   return false;
 }
 

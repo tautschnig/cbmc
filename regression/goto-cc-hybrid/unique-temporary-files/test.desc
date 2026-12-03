@@ -1,0 +1,17 @@
+CORE gnu-ld-only
+test.sh
+
+^goto-gcc exit status 0$
+^f\.o has a goto-cc section$
+^goto-ld exit status 0$
+^g\.o has a goto-cc section$
+^goto-as exit status 0$
+^h\.o has a goto-cc section$
+^EXIT=0$
+^SIGNAL=0$
+--
+^unexpected:
+^Rename failed
+--
+The temporary files that hold goto binaries until they are merged into the
+native outputs have names unique to the goto-cc process.
