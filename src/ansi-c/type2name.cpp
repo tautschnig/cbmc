@@ -19,7 +19,10 @@ Author: Daniel Kroening, kroening@cs.cmu.edu
 #include <util/std_expr.h>
 #include <util/symbol.h>
 
+#include <cstdint>
+#include <iomanip>
 #include <regex>
+#include <sstream>
 
 typedef std::unordered_map<irep_idt, std::pair<size_t, bool>> symbol_numbert;
 
@@ -328,4 +331,39 @@ std::string type_name2type_identifier(const std::string &name)
 std::string type_to_partial_identifier(const typet &type, const namespacet &ns)
 {
   return type_name2type_identifier(type2name(type, ns));
+}
+
+std::string type_to_bounded_partial_identifier(
+  const typet &type,
+  const namespacet &ns,
+  std::size_t max_length,
+  std::size_t prefix_length)
+{
+  PRECONDITION(prefix_length <= max_length);
+
+  const std::string name = type2name(type, ns);
+  if(name.size() <= max_length)
+    return type_name2type_identifier(name);
+
+  // do not split a UTF-8 sequence
+  std::size_t prefix_end = prefix_length;
+  while(prefix_end > 0 &&
+        (static_cast<unsigned char>(name[prefix_end]) & 0xc0) == 0x80)
+  {
+    --prefix_end;
+  }
+
+  // 64-bit FNV-1a: the same value on every platform
+  std::uint64_t hash = 0xcbf29ce484222325;
+  for(const char c : name)
+  {
+    hash ^= static_cast<unsigned char>(c);
+    hash *= 0x100000001b3;
+  }
+
+  std::ostringstream hash_digits;
+  hash_digits << std::hex << std::setw(16) << std::setfill('0') << hash;
+
+  return type_name2type_identifier(name.substr(0, prefix_end)) + "_" +
+         hash_digits.str();
 }
