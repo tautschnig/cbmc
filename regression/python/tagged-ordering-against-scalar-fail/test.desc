@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 22 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of tagged-ordering-against-scalar: 2**53 + 1 > 2**53.

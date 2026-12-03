@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: a runtime-typed value ordered against a number or a str compares
+by its runtime type. The comparison read the value as a double: a str
+against 3 raised no TypeError, and 2**53 + 1 > 2**53 was False (false proofs
+of `not ok` and `not (w > 2**53)`). It now goes to the same runtime-typed
+comparison as two tagged values, the other operand boxed and evaluated once.

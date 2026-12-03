@@ -8,6 +8,7 @@
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
 #include <util/c_types.h>
+#include <util/expr_util.h>
 #include <util/floatbv_expr.h>
 #include <util/json.h>
 #include <util/pointer_expr.h>
@@ -815,6 +816,70 @@ exprt python_convertert::convert_compare(const jsont &expr)
     };
     materialise_side_effect(current_left);
     materialise_side_effect(right);
+    // PLR 6.10.1: ordering two runtime-typed values compares by their
+    // runtime types (numbers by value, strs lexicographically; None, or a
+    // number against a str, raises TypeError). Unwrapping both into one
+    // representation below read their int payloads (2.25 < 2.5 was False).
+    // A runtime-typed value against a number or a str: the same, with the
+    // other operand boxed (the numeric path below read the payload as a
+    // double: no TypeError for a str, ints above 2**53 rounded).
+    auto number_or_str = [&](const exprt &e)
+    {
+      const typet &t = e.type();
+      return t.id() == ID_signedbv || t.id() == ID_integer ||
+             t.id() == ID_floatbv || t.id() == ID_bool ||
+             is_python_string_type(t);
+    };
+    if(
+      ordered_op && !is_python_none(current_left, symbol_table) &&
+      !is_python_none(right, symbol_table) &&
+      ((is_python_value_type(current_left.type()) && number_or_str(right)) ||
+       (is_python_value_type(right.type()) && number_or_str(current_left))))
+    {
+      // Each operand is evaluated once (PLR 6.10): bound to a temporary
+      // when it has a side effect, as the comparison reads it per type.
+      auto box = [&](exprt &e)
+      {
+        if(!is_python_value_type(e.type()))
+          e = wrap_value(e);
+        if(!has_subexpr(e, ID_side_effect))
+          return;
+        static unsigned ord_ctr = 0;
+        const std::string nm = "__ord_operand_" + std::to_string(ord_ctr++);
+        const irep_idt id{qualify_name(nm)};
+        symbolt ts{id, e.type(), "python"};
+        ts.base_name = nm;
+        ts.is_lvalue = true;
+        ts.is_state_var = true;
+        ts.is_static_lifetime = current_function.empty();
+        symbol_table.add(ts);
+        const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
+        pending_checks.push_back(code_frontend_assignt{t, e});
+        e = t;
+      };
+      box(current_left);
+      box(right);
+    }
+    if(
+      ordered_op && is_python_value_type(current_left.type()) &&
+      is_python_value_type(right.type()) &&
+      !is_python_none(current_left, symbol_table) &&
+      !is_python_none(right, symbol_table))
+    {
+      emit_conditional_exception(
+        or_exprt{
+          python_value_is(current_left, python_type_tagt::NONE),
+          python_value_is(right, python_type_tagt::NONE)},
+        "TypeError");
+      if(
+        auto c =
+          python_order_compare(op, current_left, right, get_location(expr)))
+      {
+        result = result.is_nil() ? *c : exprt(and_exprt{result, *c});
+        current_left = right;
+        continue;
+      }
+    }
     // PLR §6.10.1: `bool` is a subtype of `int` (`True == 1`, `False == 0`), so
     // an ordered comparison with a bool operand compares by integer value.
     // Promote a CONCRETE bool operand to int here; otherwise the relation is
@@ -939,31 +1004,6 @@ exprt python_convertert::convert_compare(const jsont &expr)
         }
         exprt cmp_num = op == "Eq" ? eq : exprt{not_exprt{eq}};
         result = result.is_nil() ? cmp_num : exprt{and_exprt{result, cmp_num}};
-        current_left = right;
-        continue;
-      }
-    }
-
-    // PLR 6.10.1: ordering two runtime-typed values compares by their
-    // runtime types (numbers by value, strs lexicographically; None, or a
-    // number against a str, raises TypeError). Unwrapping both into one
-    // representation below read their int payloads (2.25 < 2.5 was False).
-    if(
-      ordered_op && is_python_value_type(current_left.type()) &&
-      is_python_value_type(right.type()) &&
-      !is_python_none(current_left, symbol_table) &&
-      !is_python_none(right, symbol_table))
-    {
-      emit_conditional_exception(
-        or_exprt{
-          python_value_is(current_left, python_type_tagt::NONE),
-          python_value_is(right, python_type_tagt::NONE)},
-        "TypeError");
-      if(
-        auto c =
-          python_order_compare(op, current_left, right, get_location(expr)))
-      {
-        result = result.is_nil() ? *c : exprt(and_exprt{result, *c});
         current_left = right;
         continue;
       }
@@ -4584,10 +4624,30 @@ std::optional<exprt> python_convertert::python_order_compare(
         python_value_float(v),
         typecast_exprt{ival(v), double_type()}};
     };
-    // A number and a str do not compare (TypeError).
+    // A number and a str do not compare, nor a number or a str and a
+    // builtin container or complex number (TypeError; an instance may
+    // define the comparison, its result is left open).
+    auto is_other_builtin = [&](const exprt &v)
+    {
+      return or_exprt{
+        or_exprt{
+          python_value_is(v, python_type_tagt::LIST),
+          python_value_is(v, python_type_tagt::DICT)},
+        or_exprt{
+          or_exprt{
+            python_value_is(v, python_type_tagt::SET),
+            python_value_is(v, python_type_tagt::TUPLE)},
+          python_value_is(v, python_type_tagt::COMPLEX)}};
+    };
+    auto is_num_or_str = [&](const exprt &v)
+    { return or_exprt{is_num(v), is_str(v)}; };
     emit_conditional_exception(
       or_exprt{
-        and_exprt{is_num(a), is_str(b)}, and_exprt{is_str(a), is_num(b)}},
+        or_exprt{
+          and_exprt{is_num(a), is_str(b)}, and_exprt{is_str(a), is_num(b)}},
+        or_exprt{
+          and_exprt{is_num_or_str(a), is_other_builtin(b)},
+          and_exprt{is_other_builtin(a), is_num_or_str(b)}}},
       "TypeError");
     const auto ints =
       python_order_compare(op, ival(a), ival(b), loc, depth + 1);
