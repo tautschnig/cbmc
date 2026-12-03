@@ -36,7 +36,7 @@ std::string type_to_partial_identifier(const typet &type, const namespacet &ns);
 /// and enumerated type that it contains, which may take megabytes. If that
 /// description has more than \p max_length characters, the result is the
 /// identifier for its first \p prefix_length characters followed by '_' and
-/// 16 hexadecimal digits of a hash (64-bit FNV-1a) of the whole description.
+/// type_name_hash of the whole description (see bounded_type_name.h).
 /// So the result names the same type in every translation unit, and different
 /// types with a negligible probability of collision.
 /// \param type: the type to describe
