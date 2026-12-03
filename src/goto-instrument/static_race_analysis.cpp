@@ -58,6 +58,7 @@ Author: Kiro
 
 #include <ansi-c/ansi_c_parse_tree.h>
 
+#include "lock_operations.h"
 #include "static_race_library.h"
 
 #include <algorithm>
@@ -304,9 +305,10 @@ struct fn_resultt
   statet exit;
 };
 
-/// An emulated lock (SV-COMP's __VERIFIER_atomic_acquire/release): an
-/// atomic function whose body is [assume(x == a);] x = k, x a global
-/// variable or *p for a pointer parameter p.
+/// An emulated lock function (SV-COMP's __VERIFIER_atomic_acquire/release,
+/// as find_emulated_locks of lock_operations.h recognises them): an atomic
+/// function whose body is [assume(x == a);] x = k, x a global variable or
+/// *p for a pointer parameter p.
 struct emulated_lockt
 {
   bool acquire = false;
@@ -352,7 +354,8 @@ class static_race_analysist
 {
 public:
   static_race_analysist(const goto_modelt &model, message_handlert &mh)
-    : functions(model.goto_functions.function_map),
+    : goto_functions(model.goto_functions),
+      functions(model.goto_functions.function_map),
       ns(model.symbol_table),
       log(mh)
   {
@@ -361,6 +364,7 @@ public:
   static_race_resultt operator()();
 
 private:
+  const goto_functionst &goto_functions;
   const goto_functionst::function_mapt &functions;
   namespacet ns;
   messaget log;
@@ -389,14 +393,10 @@ private:
   const fn_infot &info(const irep_idt &function);
   bool is_program_function(const irep_idt &function) const;
   const static_race_summaryt *summary(const irep_idt &function) const;
-  bool is_noreturn_library(const irep_idt &function) const;
   calleest
   callees(const irep_idt &function, const instructiont &i, bool report = false);
   std::map<irep_idt, emulated_lockt> emulated_locks;
   void find_emulated_locks();
-  bool is_assume_function(const irep_idt &function) const;
-  std::optional<emulated_lockt>
-  match_emulated_lock(const goto_functionst::goto_functiont &f) const;
   std::map<irep_idt, std::map<irep_idt, int>> multiplicities;
   const std::map<irep_idt, int> &multiplicity(const irep_idt &start);
 
@@ -905,13 +905,6 @@ static_race_analysist::summary(const irep_idt &f) const
   return static_race_library_summary(f);
 }
 
-bool static_race_analysist::is_noreturn_library(const irep_idt &f) const
-{
-  const auto *s = summary(f);
-  return s != nullptr && (s->sync == static_race_synct::NORETURN ||
-                          s->sync == static_race_synct::EXIT);
-}
-
 /// The functions that a call may call, by its function expression: a
 /// function symbol, or the targets of a function pointer. With \p report,
 /// a target that is neither the program's function nor in the table is
@@ -1017,219 +1010,35 @@ const fn_infot &static_race_analysist::info(const irep_idt &function)
   return fi;
 }
 
-static bool is_trivial(const instructiont &instruction)
-{
-  return instruction.is_decl() || instruction.is_dead() ||
-         instruction.is_skip() || instruction.is_location();
-}
-
-/// Whether \p id aborts unless its argument holds (SV-COMP's
-/// assume_abort_if_not): exactly `if(c != 0) goto end; abort(); end:`,
-/// where abort is the C library's.
-bool static_race_analysist::is_assume_function(const irep_idt &id) const
-{
-  const auto f = functions.find(id);
-  if(
-    f == functions.end() || !is_program_function(id) ||
-    f->second.parameter_identifiers.size() != 1)
-  {
-    return false;
-  }
-  const irep_idt &param = f->second.parameter_identifiers.front();
-  std::vector<goto_programt::const_targett> steps;
-  const auto &body = f->second.body;
-  for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
-  {
-    if(!is_trivial(*it))
-      steps.push_back(it);
-  }
-  if(
-    steps.size() != 3 || !steps[0]->is_goto() ||
-    !steps[1]->is_function_call() || !steps[2]->is_end_function())
-  {
-    return false;
-  }
-  const exprt &callee = steps[1]->call_function();
-  if(
-    callee.id() != ID_symbol ||
-    to_symbol_expr(callee).identifier() != "abort" ||
-    !is_noreturn_library("abort"))
-  {
-    return false;
-  }
-  auto target = steps[0]->get_target();
-  while(target != body.instructions.end() && is_trivial(*target))
-    ++target;
-  if(target != steps[2])
-    return false;
-  // the jump over abort() is taken iff the parameter is not zero: c,
-  // c != 0 or !(c == 0)
-  const exprt &cond = steps[0]->condition();
-  const exprt *x = nullptr;
-  if(cond.id() == ID_notequal && to_notequal_expr(cond).rhs().is_zero())
-    x = &to_notequal_expr(cond).lhs();
-  else if(
-    cond.id() == ID_not && to_not_expr(cond).op().id() == ID_equal &&
-    to_equal_expr(to_not_expr(cond).op()).rhs().is_zero())
-  {
-    x = &to_equal_expr(to_not_expr(cond).op()).lhs();
-  }
-  else
-    x = &cond;
-  const exprt &v = strip_casts(*x);
-  return v.id() == ID_symbol && to_symbol_expr(v).identifier() == param;
-}
-
-/// Whether \p e is \p target under casts that keep whether it is zero.
-static bool keeps_zero(const exprt &e, const exprt &target)
-{
-  auto integer = [](const typet &x)
-  {
-    return x.id() == ID_signedbv || x.id() == ID_unsignedbv ||
-           x.id() == ID_c_bool;
-  };
-  const exprt *p = &e;
-  while(p->id() == ID_typecast)
-  {
-    const exprt &op = to_typecast_expr(*p).op();
-    const typet &t = p->type();
-    const typet &ot = op.type();
-    if(t.id() == ID_bool)
-    {
-    }
-    else if(
-      integer(t) && (ot.id() == ID_bool ||
-                     (integer(ot) && to_bitvector_type(t).get_width() >=
-                                       to_bitvector_type(ot).get_width())))
-    {
-    }
-    else
-      return false;
-    p = &op;
-  }
-  return *p == target;
-}
-
-/// The emulated lock that \p f is, if any: an atomic function whose body
-/// is [assume(x == a);] x = k (an acquisition if a == 0 != k, a release if
-/// k == 0 != a or there is no check), x a global variable or *p for a
-/// pointer parameter p, k and a constants in x's type.
-std::optional<emulated_lockt> static_race_analysist::match_emulated_lock(
-  const goto_functionst::goto_functiont &f) const
-{
-  std::vector<const instructiont *> steps;
-  for(const auto &instruction : f.body.instructions)
-  {
-    if(!is_trivial(instruction) && !instruction.is_end_function())
-      steps.push_back(&instruction);
-  }
-  if(
-    steps.size() < 3 || steps.size() > 4 || !steps.front()->is_atomic_begin() ||
-    !steps.back()->is_atomic_end())
-  {
-    return {};
-  }
-  const auto &w = *steps[steps.size() - 2];
-  if(!w.is_assign())
-    return {};
-  const exprt &lhs = w.assign_lhs();
-  // (an integer or _Bool lock variable: no float, whose conversions of the
-  // constants are not exact)
-  if(
-    lhs.type().id() != ID_signedbv && lhs.type().id() != ID_unsignedbv &&
-    lhs.type().id() != ID_c_bool)
-  {
-    return {};
-  }
-  // (the value stored, in the variable's type)
-  const exprt k = simplify_expr(
-    typecast_exprt::conditional_cast(w.assign_rhs(), lhs.type()), ns);
-  if(!k.is_constant())
-    return {};
-  emulated_lockt lock;
-  const auto &params = f.parameter_identifiers;
-  if(
-    lhs.id() == ID_symbol && is_unique_static(to_symbol_expr(lhs).identifier()))
-  {
-    lock.global = to_symbol_expr(lhs).identifier();
-  }
-  else if(
-    lhs.id() == ID_dereference &&
-    strip_casts(to_dereference_expr(lhs).pointer()).id() == ID_symbol)
-  {
-    const irep_idt &p =
-      to_symbol_expr(strip_casts(to_dereference_expr(lhs).pointer()))
-        .identifier();
-    auto pos = std::find(params.begin(), params.end(), p);
-    if(pos == params.end())
-      return {};
-    lock.parameter = pos - params.begin();
-  }
-  else
-    return {};
-  std::optional<exprt> condition;
-  if(steps.size() == 4)
-  {
-    const auto &check = *steps[1];
-    if(check.is_assume())
-      condition = check.condition();
-    else if(
-      check.is_function_call() && check.call_arguments().size() == 1 &&
-      check.call_function().id() == ID_symbol &&
-      is_assume_function(to_symbol_expr(check.call_function()).identifier()))
-    {
-      condition = check.call_arguments()[0];
-    }
-    else
-      return {};
-  }
-  std::optional<exprt> a;
-  if(condition.has_value())
-  {
-    const exprt &cond = strip_casts(*condition);
-    if(cond.id() != ID_equal)
-      return {};
-    const exprt &l = to_equal_expr(cond).lhs();
-    const exprt r = simplify_expr(
-      typecast_exprt::conditional_cast(to_equal_expr(cond).rhs(), lhs.type()),
-      ns);
-    const exprt lc =
-      simplify_expr(typecast_exprt::conditional_cast(l, lhs.type()), ns);
-    if(keeps_zero(l, lhs) && r.is_constant())
-      a = r;
-    else if(keeps_zero(to_equal_expr(cond).rhs(), lhs) && lc.is_constant())
-      a = lc;
-    else
-      return {};
-  }
-  lock.has_check = condition.has_value();
-  lock.type = lhs.type();
-  if(a.has_value() && a->is_zero() && !k.is_zero())
-    lock.acquire = true;
-  else if(k.is_zero() && (!a.has_value() || !a->is_zero()))
-    lock.acquire = false;
-  else
-    return {};
-  return lock;
-}
-
+/// The emulated locks (see lock_operations.h, which the thread-modular pass
+/// shares), of the program's functions.
 void static_race_analysist::find_emulated_locks()
 {
-  for(const auto &f : functions)
+  const emulated_lockst found = ::find_emulated_locks(
+    goto_functions,
+    [this](const irep_idt &id) { return is_unique_static(id); });
+  auto add = [&](const irep_idt &f, lock_operationt operation)
   {
-    if(
-      !is_program_function(f.first) ||
-      !starts_with(f.first, "__VERIFIER_atomic_"))
-    {
-      continue;
-    }
-    if(auto lock = match_emulated_lock(f.second))
-    {
-      emulated_locks[f.first] = *lock;
-      log.debug() << "static race analysis: " << f.first << " is an emulated "
-                  << (lock->acquire ? "acquisition" : "release")
-                  << messaget::eom;
-    }
+    if(!is_program_function(f))
+      return;
+    emulated_lockt &lock = emulated_locks[f];
+    lock.acquire = operation == lock_operationt::ACQUIRE;
+    lock.has_check = found.checks.count(f) != 0;
+    lock.type = found.lock_types.at(f);
+    log.debug() << "static race analysis: " << f << " is an emulated "
+                << (lock.acquire ? "acquisition" : "release") << messaget::eom;
+  };
+  for(const auto &f : found.functions)
+  {
+    add(f.first, f.second.first);
+    if(emulated_locks.count(f.first) != 0)
+      emulated_locks[f.first].global = f.second.second;
+  }
+  for(const auto &f : found.parameter_functions)
+  {
+    add(f.first, f.second.first);
+    if(emulated_locks.count(f.first) != 0)
+      emulated_locks[f.first].parameter = f.second.second;
   }
 }
 
@@ -2136,11 +1945,11 @@ lock_targett static_race_analysist::library_lock_target(
 {
   if(index >= args.size())
     return lock_targett{};
-  static const std::map<static_race_lock_kindt, irep_idt> names = {
-    {static_race_lock_kindt::NONE, "lock"},
-    {static_race_lock_kindt::MUTEX, "mutex"},
-    {static_race_lock_kindt::SPIN, "spin"},
-    {static_race_lock_kindt::RWLOCK, "rwlock"}};
+  static const std::map<lock_kindt, irep_idt> names = {
+    {lock_kindt::NONE, "lock"},
+    {lock_kindt::MUTEX, "mutex"},
+    {lock_kindt::SPIN, "spin"},
+    {lock_kindt::RWLOCK, "rwlock"}};
   // (the lock's size: the parameter's pointee type)
   typet lock_type = empty_typet{};
   const auto &params = to_code_type(ns.lookup(callee).type).parameters();
@@ -3128,7 +2937,7 @@ void static_race_analysist::argument_accesses(
         summary_of.sync == st::CREATE || summary_of.sync == st::JOIN
       ? pc
       : c;
-  const bool lock_family = summary_of.lock_kind != static_race_lock_kindt::NONE;
+  const bool lock_family = summary_of.lock_kind != lock_kindt::NONE;
   for(const auto &a : summary_of.arguments)
   {
     if(a.index >= args.size() || args[a.index].type().id() != ID_pointer)
@@ -3136,9 +2945,16 @@ void static_race_analysist::argument_accesses(
     const targetst t = targets(c.function, *c.instruction, args[a.index]);
     // the lock operations' accesses of their locks
     std::optional<lock_idt> lock;
-    const bool lock_op =
-      lock_family && ((a.index == 0 && summary_of.sync != st::WAIT) ||
-                      (a.index == 1 && summary_of.sync == st::WAIT));
+    // (the lock argument of a lock operation of lock_operations.h, or of
+    // an initialisation or destruction)
+    const bool operates =
+      summary_of.sync == st::ACQUIRE || summary_of.sync == st::ACQUIRE_SHARED ||
+      summary_of.sync == st::RELEASE || summary_of.sync == st::TRY_ACQUIRE ||
+      summary_of.sync == st::WAIT || summary_of.sync == st::LOCK_INIT ||
+      summary_of.sync == st::LOCK_DESTROY;
+    const std::size_t lock_index =
+      summary_of.sync == st::WAIT ? lock_argument(lock_operationt::WAIT) : 0;
+    const bool lock_op = lock_family && operates && a.index == lock_index;
     if(lock_op)
     {
       lock = library_lock_target(
@@ -3275,7 +3091,14 @@ void static_race_analysist::record_library(
     break;
   case st::WAIT:
     check_release(
-      s, library_lock_target(summary_of, callee, args, 1, function, i));
+      s,
+      library_lock_target(
+        summary_of,
+        callee,
+        args,
+        lock_argument(lock_operationt::WAIT),
+        function,
+        i));
     break;
   case st::ALLOCATE:
     note_allocation(tid, function, i);

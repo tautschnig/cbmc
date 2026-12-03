@@ -106,17 +106,38 @@ summaryt returning_argument(std::size_t index, std::vector<argumentt> arguments)
   return s;
 }
 
-/// A lock operation \p sync of a lock of kind \p kind: an atomic access of
-/// the lock (also by those that may fail), plus \p more accesses.
-summaryt lock_operation(
-  static_race_synct sync,
-  static_race_lock_kindt kind,
-  std::vector<argumentt> more = {})
+/// The synchronisation of a lock function with \p operation.
+static_race_synct sync_of(lock_operationt operation)
+{
+  switch(operation)
+  {
+  case lock_operationt::ACQUIRE:
+    return static_race_synct::ACQUIRE;
+  case lock_operationt::ACQUIRE_READ:
+    return static_race_synct::ACQUIRE_SHARED;
+  case lock_operationt::TRY_ACQUIRE:
+  case lock_operationt::TRY_ACQUIRE_READ:
+    return static_race_synct::TRY_ACQUIRE;
+  case lock_operationt::RELEASE:
+    return static_race_synct::RELEASE;
+  case lock_operationt::WAIT:
+    return static_race_synct::WAIT;
+  case lock_operationt::NONE:
+    return static_race_synct::NONE;
+  }
+  UNREACHABLE;
+}
+
+/// The lock function \p name: its operation and kind as lock_operations.h
+/// classifies them (which the thread-modular pass shares), an atomic access
+/// of its lock (also by those that may fail), plus \p more accesses.
+summaryt lock_function(const irep_idt &name, std::vector<argumentt> more = {})
 {
   summaryt s;
-  s.sync = sync;
-  s.lock_kind = kind;
-  s.arguments.push_back(atomic_update(0));
+  const lock_operationt operation = lock_operation(name);
+  s.sync = sync_of(operation);
+  s.lock_kind = lock_kind(name);
+  s.arguments.push_back(atomic_update(lock_argument(operation)));
   for(auto &a : more)
     s.arguments.push_back(a);
   return s;
@@ -124,7 +145,7 @@ summaryt lock_operation(
 
 /// The initialisation of a lock of kind \p kind (a plain write), reading
 /// the attributes that argument 1 points to if \p attributes.
-summaryt lock_init(static_race_lock_kindt kind, bool attributes)
+summaryt lock_init(lock_kindt kind, bool attributes)
 {
   summaryt s = accesses({writes(0)});
   s.sync = static_race_synct::LOCK_INIT;
@@ -135,7 +156,7 @@ summaryt lock_init(static_race_lock_kindt kind, bool attributes)
 }
 
 /// The destruction of a lock of kind \p kind (a plain write).
-summaryt lock_destroy(static_race_lock_kindt kind)
+summaryt lock_destroy(lock_kindt kind)
 {
   summaryt s = accesses({writes(0)});
   s.sync = static_race_synct::LOCK_DESTROY;
@@ -208,49 +229,52 @@ void add_threads(tablet &t)
 
 void add_locks(tablet &t)
 {
-  using st = static_race_synct;
-  using lk = static_race_lock_kindt;
-  const std::pair<const char *, lk> kinds[] = {
-    {"pthread_mutex_", lk::MUTEX}, {"pthread_spin_", lk::SPIN}};
-  for(const auto &k : kinds)
+  using lk = lock_kindt;
+  // (the timed ones are no lock operations for lock_operations.h: they
+  // access their lock atomically, which then protects nothing)
+  for(const char *f :
+      {"pthread_mutex_lock",
+       "pthread_mutex_unlock",
+       "pthread_mutex_trylock",
+       "pthread_spin_lock",
+       "pthread_spin_unlock",
+       "pthread_spin_trylock",
+       "pthread_rwlock_rdlock",
+       "pthread_rwlock_wrlock",
+       "pthread_rwlock_unlock",
+       "pthread_rwlock_tryrdlock",
+       "pthread_rwlock_trywrlock"})
   {
-    const std::string p = k.first;
-    t[p + "lock"] = lock_operation(st::ACQUIRE, k.second);
-    t[p + "unlock"] = lock_operation(st::RELEASE, k.second);
-    t[p + "trylock"] = lock_operation(st::TRY_ACQUIRE, k.second);
-    t[p + "destroy"] = lock_destroy(k.second);
+    t[f] = lock_function(f);
+  }
+  for(const char *f :
+      {"pthread_mutex_timedlock",
+       "pthread_rwlock_timedrdlock",
+       "pthread_rwlock_timedwrlock"})
+  {
+    t[f] = lock_function(f, {reads(1)});
   }
   t["pthread_mutex_init"] = lock_init(lk::MUTEX, true);
   t["pthread_spin_init"] = lock_init(lk::SPIN, false);
-  t["pthread_mutex_timedlock"] =
-    lock_operation(st::TRY_ACQUIRE, lk::MUTEX, {reads(1)});
   t["pthread_rwlock_init"] = lock_init(lk::RWLOCK, true);
+  t["pthread_mutex_destroy"] = lock_destroy(lk::MUTEX);
+  t["pthread_spin_destroy"] = lock_destroy(lk::SPIN);
   t["pthread_rwlock_destroy"] = lock_destroy(lk::RWLOCK);
-  t["pthread_rwlock_rdlock"] = lock_operation(st::ACQUIRE_SHARED, lk::RWLOCK);
-  t["pthread_rwlock_wrlock"] = lock_operation(st::ACQUIRE, lk::RWLOCK);
-  t["pthread_rwlock_unlock"] = lock_operation(st::RELEASE, lk::RWLOCK);
-  t["pthread_rwlock_tryrdlock"] = lock_operation(st::TRY_ACQUIRE, lk::RWLOCK);
-  t["pthread_rwlock_trywrlock"] = lock_operation(st::TRY_ACQUIRE, lk::RWLOCK);
-  t["pthread_rwlock_timedrdlock"] =
-    lock_operation(st::TRY_ACQUIRE, lk::RWLOCK, {reads(1)});
-  t["pthread_rwlock_timedwrlock"] =
-    lock_operation(st::TRY_ACQUIRE, lk::RWLOCK, {reads(1)});
 }
 
 void add_conditions_barriers_semaphores(tablet &t)
 {
-  using st = static_race_synct;
   // condition variables, barriers, semaphores: atomic accesses, no order
   t["pthread_cond_init"] = accesses({writes(0), reads(1)});
   t["pthread_cond_destroy"] = accesses({writes(0)});
   t["pthread_cond_signal"] = accesses({atomic_update(0)});
   t["pthread_cond_broadcast"] = accesses({atomic_update(0)});
-  summaryt wait = control(st::WAIT);
-  wait.lock_kind = static_race_lock_kindt::MUTEX;
-  wait.arguments = {atomic_update(0), atomic_update(1)};
-  t["pthread_cond_wait"] = wait;
-  wait.arguments.push_back(reads(2));
-  t["pthread_cond_timedwait"] = wait;
+  // (pthread_cond_wait releases its mutex and acquires it again; it also
+  // accesses the condition variable atomically)
+  t["pthread_cond_wait"] =
+    lock_function("pthread_cond_wait", {atomic_update(0)});
+  t["pthread_cond_timedwait"] =
+    lock_function("pthread_cond_timedwait", {atomic_update(0), reads(2)});
   t["pthread_barrier_init"] = accesses({writes(0), reads(1)});
   t["pthread_barrier_destroy"] = accesses({writes(0)});
   t["pthread_barrier_wait"] = accesses({atomic_update(0)});

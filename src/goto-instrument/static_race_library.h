@@ -23,6 +23,8 @@ Author: Kiro
 
 #include <util/irep.h>
 
+#include "lock_operations.h"
+
 #include <cstddef>
 #include <vector>
 
@@ -61,16 +63,6 @@ enum class static_race_synct
   EXIT,
   /// allocates the object it returns (malloc, calloc, realloc, strdup)
   ALLOCATE,
-};
-
-/// The kind of lock of a lock operation (a mutex and a spin lock at one
-/// address are different locks).
-enum class static_race_lock_kindt
-{
-  NONE,
-  MUTEX,
-  SPIN,
-  RWLOCK,
 };
 
 /// How many bytes of the object an argument points to an access covers,
@@ -159,7 +151,8 @@ enum class static_race_returnt
 struct static_race_summaryt
 {
   static_race_synct sync = static_race_synct::NONE;
-  static_race_lock_kindt lock_kind = static_race_lock_kindt::NONE;
+  /// the kind of the lock of a lock function (lock_operations.h)
+  lock_kindt lock_kind = lock_kindt::NONE;
   /// the accesses of the objects that the arguments point to
   std::vector<static_race_argumentt> arguments;
   static_race_varargst varargs = static_race_varargst::NONE;
