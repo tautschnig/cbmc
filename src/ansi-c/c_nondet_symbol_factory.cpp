@@ -164,6 +164,40 @@ void symbol_factoryt::gen_nondet_init(
   }
 }
 
+/// Returns true if \ref symbol_factoryt::gen_nondet_init initialises an object
+/// of type \p type by assigning nondet values without constraints to the
+/// object or its members and elements: when the type has no pointers, whose
+/// initialisation allocates objects to point to, and no `_Bool`, whose
+/// nondet values are 0 or 1. Unions are assigned a nondet value as a whole,
+/// whatever their members.
+/// \param type: the type of an array element
+/// \param ns: namespace to follow struct tags
+/// \return true if assigning a nondet value to the whole object initialises
+///   it in the same way
+static bool is_unconstrained_nondet(const typet &type, const namespacet &ns)
+{
+  if(type.id() == ID_pointer || type.id() == ID_c_bool)
+    return false;
+  else if(type.id() == ID_struct_tag)
+  {
+    const auto &struct_type = ns.follow_tag(to_struct_tag_type(type));
+    for(const auto &component : struct_type.components())
+    {
+      if(!is_unconstrained_nondet(component.type(), ns))
+        return false;
+    }
+    return true;
+  }
+  else if(type.id() == ID_array)
+  {
+    const auto &array_type = to_array_type(type);
+    return array_type.size().is_constant() &&
+           is_unconstrained_nondet(array_type.element_type(), ns);
+  }
+  else
+    return true;
+}
+
 void symbol_factoryt::gen_nondet_array_init(
   code_blockt &assignments,
   const exprt &expr,
@@ -177,6 +211,18 @@ void symbol_factoryt::gen_nondet_array_init(
   DATA_INVARIANT(
     array_size.has_value() && *array_size >= 0,
     "Arrays should have positive size");
+
+  // If the elements would each be assigned unconstrained nondet values, assign
+  // one to the whole array rather than generate code for each element.
+  if(*array_size > 0 && is_unconstrained_nondet(array_type.element_type(), ns))
+  {
+    code_frontend_assignt assign{
+      expr, side_effect_expr_nondett{array_type, loc}};
+    assign.add_source_location() = loc;
+    assignments.add(std::move(assign));
+    return;
+  }
+
   for(mp_integer index = 0; index < *array_size; ++index)
   {
     gen_nondet_init(
