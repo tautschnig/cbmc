@@ -1,0 +1,11 @@
+CORE
+main.c
+--variable-sensitivity --vsd-values set-of-constants --show
+^EXIT=0$
+^SIGNAL=0$
+^f::x \(\) -> value-set-begin: 5, 7 :value-set-end
+--
+^warning: ignoring
+^f::x \(\) -> value-set-begin: .*(5, 5|7, 7)
+--
+Each value is listed once.
