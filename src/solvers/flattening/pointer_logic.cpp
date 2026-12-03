@@ -15,6 +15,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/byte_operators.h>
 #include <util/c_types.h>
 #include <util/invariant.h>
+#include <util/namespace.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
 #include <util/pointer_predicates.h>
@@ -64,6 +65,22 @@ exprt pointer_logict::pointer_expr(
   return pointer_expr({object, bytest{0}}, type);
 }
 
+/// \param type: a type
+/// \param ns: namespace to follow struct and union tags
+/// \return true if objects of type \p type have no known size: incomplete
+///   struct and union types and arrays whose size is not a constant
+static bool has_unknown_size(const typet &type, const namespacet &ns)
+{
+  if(type.id() == ID_struct_tag)
+    return ns.follow_tag(to_struct_tag_type(type)).is_incomplete();
+  else if(type.id() == ID_union_tag)
+    return ns.follow_tag(to_union_tag_type(type)).is_incomplete();
+  else if(type.id() == ID_array)
+    return !pointer_offset_size(type, ns).has_value();
+  else
+    return false;
+}
+
 exprt pointer_logict::pointer_expr(
   const pointert &pointer,
   const pointer_typet &type) const
@@ -98,8 +115,13 @@ exprt pointer_logict::pointer_expr(
   // In a counterexample we may up with void pointers with an offset; handle
   // this just like GCC does and treat them as char pointers:
   // https://gcc.gnu.org/onlinedocs/gcc-4.8.0/gcc/Pointer-Arith.html
-  if(subtype.id() == ID_empty)
+  // Do the same for pointers to other types that have no known size, such as
+  // int (*)[] or pointers to incomplete structs, for which there is no
+  // subexpression of the pointed-to type.
+  if(subtype.id() == ID_empty || has_unknown_size(subtype, ns))
+  {
     subtype = char_type();
+  }
   if(object_expr.id() == ID_string_constant)
   {
     subtype = object_expr.type();
