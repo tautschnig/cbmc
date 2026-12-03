@@ -1498,6 +1498,26 @@ bool cbmc_parse_optionst::process_goto_program(
   // (before any instrumentation of data races, see static_race_prepass.h)
   static_race_prepass(goto_model, options, log.get_message_handler());
 
+  // --no-built-in-assertions removes every assertion that is not the
+  // user's (transform_assertions_assumptions), also the checks that these
+  // analyses rely on: the data-race and thread-modular checks, the lock
+  // invariants, the capacity limits of the runtime, the candidates' and the
+  // loop contracts' checks. The analyses would then prove anything. (After
+  // a proof of the static analysis with nothing else to verify, they are
+  // off, see static_race_prepass.h.)
+  if(
+    !options.get_bool_option("built-in-assertions") &&
+    (options.get_bool_option("thread-modular") ||
+     options.get_bool_option("thread-modular-infer") ||
+     options.get_bool_option("loop-invariant-candidates") ||
+     options.get_bool_option("function-contract-candidates")))
+  {
+    throw invalid_command_line_argument_exceptiont{
+      "would remove the checks of --thread-modular, --thread-modular-infer, "
+      "--loop-invariant-candidates and --function-contract-candidates",
+      "--no-built-in-assertions"};
+  }
+
   // Remove inline assembler; this needs to happen before
   // adding the library.
   remove_asm(goto_model, log.get_message_handler());
