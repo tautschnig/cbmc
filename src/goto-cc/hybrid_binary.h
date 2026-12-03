@@ -35,6 +35,12 @@ int hybrid_binary(
   message_handlert &message_handler,
   bool linking_efi = false);
 
+/// A suffix for the names of the files that hold goto binaries until they are
+/// merged into the outputs of the native tools: unique to this process, so
+/// that several processes may produce the same output file at the same time.
+/// \return "-" followed by 16 random hexadecimal digits
+std::string hybrid_binary_unique_suffix();
+
 /// Return the name of the objcopy tool matching the chosen compiler or linker
 /// command.
 /// \param compiler_or_linker: Compiler or linker commmand

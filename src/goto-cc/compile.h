@@ -54,6 +54,17 @@ public:
   // the two options below are mutually exclusive -- use either or
   std::string output_file_object, output_directory_object;
 
+  /// If not empty, each goto binary is written to the name of its output file
+  /// followed by this suffix (other than for /dev/null), and recorded in
+  /// goto_binaries_written: goto-cc's hybrid modes merge them into the output
+  /// files of the native tools, so that an output file never holds just a
+  /// goto binary.
+  std::string goto_binary_suffix;
+
+  /// For each output file that a goto binary was written for (see
+  /// goto_binary_suffix): the name of the file holding the goto binary.
+  std::map<std::string, std::string> goto_binaries_written;
+
   compilet(cmdlinet &_cmdline, message_handlert &mh, bool Werror);
 
   ~compilet();
@@ -118,6 +129,12 @@ protected:
   const std::string file_local_mangle_suffix;
 
   static std::size_t function_body_count(const goto_functionst &);
+
+  /// Write the goto binary for \p output_file, see goto_binary_suffix.
+  /// \return true on error, false otherwise
+  bool write_goto_binary_for(
+    const std::string &output_file,
+    const goto_modelt &src_goto_model);
 
   bool write_bin_object_file(
     const std::string &file_name,

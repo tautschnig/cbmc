@@ -1,0 +1,12 @@
+CORE gnu-ld-only
+test.sh
+
+^goto-gcc exit status 0$
+^f\.o has a goto-cc section$
+^EXIT=0$
+^SIGNAL=0$
+--
+^unexpected:
+--
+goto-gcc writes its goto binary to a temporary file, not to the output file,
+which only the native compiler and then objcopy write.
