@@ -1,0 +1,11 @@
+CORE
+main.c
+--show-symbol-table
+^EXIT=0$
+^SIGNAL=0$
+^Symbol\.+: tag-#anon#ST\[EN\[0'COLOUR_NUMBER_0'.*#[0-9a-f]{16}$
+--
+^Symbol\.+: [^ ]{300,}$
+--
+The tags of anonymous struct and union types are bounded in length: a long
+description of the type is replaced by its first characters and a hash.

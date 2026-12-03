@@ -16,11 +16,13 @@ Author: Michael Tautschnig
 #include <util/irep.h>
 #include <util/prefix.h>
 
+#include "bounded_type_name.h"
+
 #include <string>
 
 /// The C front-end gives an anonymous struct or union type a tag of its own,
-/// named after the type (see type2name): two anonymous types with the same
-/// structure get the same tag.
+/// named after the type (see type2name and bounded_type_name): two anonymous
+/// types with the same structure get the same tag.
 struct anonymous_tag_namet
 {
   irep_idt identifier;
@@ -32,7 +34,9 @@ struct anonymous_tag_namet
 /// \param typestr: the result of type2name for the type
 inline anonymous_tag_namet anonymous_tag_name(const std::string &typestr)
 {
-  return {"tag-#anon#" + typestr, "#anon#" + typestr};
+  // a full description of a struct type may take megabytes
+  const std::string name = bounded_type_name(typestr);
+  return {"tag-#anon#" + name, "#anon#" + name};
 }
 
 /// True if \p identifier is the identifier of the tag of an anonymous struct
