@@ -1,4 +1,4 @@
-KNOWNBUG
+CORE
 main.c
 --variable-sensitivity --vsd-values intervals --verify
 ^EXIT=0$
@@ -7,6 +7,8 @@ main.c
 ^\[main\.assertion\.2\] line 16 w is 0: SUCCESS$
 ^\[main\.assertion\.3\] line 20 v may be 2: UNKNOWN$
 --
+unreachable
 --
-With intervals, x * zero makes the state bottom, so all assertions are
-reported as unreachable.
+x * zero with x top is [0, 0]. Interval multiplication represented 0 as
+min_value_exprt, which as an upper bound means that the interval is empty, so
+the state became bottom and all assertions were reported unreachable.

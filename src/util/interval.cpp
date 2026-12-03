@@ -24,8 +24,10 @@
 #include "std_expr.h"
 #include "symbol_table.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
+#include <vector>
 
 /// The smallest and the largest value of \p type if it is a bit-vector
 /// integer type, whose arithmetic wraps around; an empty optional otherwise.
@@ -280,9 +282,29 @@ constant_interval_exprt::minus(const constant_interval_exprt &other) const
 constant_interval_exprt
 constant_interval_exprt::multiply(const constant_interval_exprt &o) const
 {
+  if(
+    wrapping_integer_range(type()).has_value() && o.type() == type() &&
+    !is_bottom() && !o.is_bottom())
+  {
+    // With one operand fixed, the product is monotonic in the other operand,
+    // so its extremes are among the products of the bounds. A side without
+    // bound stands for the smallest or largest value of the type.
+    const auto range = wrapping_integer_range(type());
+    const mp_integer lower = integer_bound(get_lower()).value_or(range->first);
+    const mp_integer upper = integer_bound(get_upper()).value_or(range->second);
+    const mp_integer o_lower =
+      integer_bound(o.get_lower()).value_or(range->first);
+    const mp_integer o_upper =
+      integer_bound(o.get_upper()).value_or(range->second);
+    const std::vector<mp_integer> products{
+      lower * o_lower, lower * o_upper, upper * o_lower, upper * o_upper};
+    const auto extremes = std::minmax_element(products.begin(), products.end());
+    return wrap_around(*extremes.first, *extremes.second, type());
+  }
+
   if(o.is_single_value_interval() && is_single_value_interval())
   {
-    handle_constant_binary_expression(o, ID_mult);
+    return handle_constant_binary_expression(o, ID_mult);
   }
 
   return get_extremes(*this, o, ID_mult);

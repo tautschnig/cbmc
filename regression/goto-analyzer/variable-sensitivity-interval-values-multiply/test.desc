@@ -1,0 +1,12 @@
+CORE
+main.c
+--variable-sensitivity --vsd-values intervals --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 11 assertion z <= 4: UNKNOWN$
+^\[main\.assertion\.2\] line 15 assertion w >= 10: SUCCESS$
+^\[main\.assertion\.3\] line 16 assertion w <= 15: SUCCESS$
+--
+^warning: ignoring
+--
+[1, 2^30] * 4 is not [0, 4]: products that wrap around make the interval top.
