@@ -1,0 +1,20 @@
+CORE
+main.c
+--generate-function-body 'through_.*' --generate-function-body-options 'havoc,params:.*'
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 14 assertion c\[0\] == 1: FAILURE$
+^\[main\.assertion\.2\] line 15 assertion c\[3\] == 4: FAILURE$
+^\[main\.assertion\.3\] line 19 assertion i == 0: FAILURE$
+^\[main\.assertion\.4\] line 23 assertion a\[1\] == 6: FAILURE$
+^\[main\.assertion\.5\] line 27 assertion j == 7: SUCCESS$
+^\s*HAVOC_OBJECT through_void::p$
+^\s*HAVOC_OBJECT cast\(through_opaque::p, empty\*\)$
+^\s*HAVOC_OBJECT cast\(through_array::p, empty\*\)$
+--
+^warning: ignoring
+ASSIGN \*through_void::p :=
+--
+A pointer to void, to an incomplete struct or union, or to an array of
+unknown size gives no type to assign nondet values to. The whole object it
+points into is havocked: the function may write any part of it.

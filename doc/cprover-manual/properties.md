@@ -388,6 +388,18 @@ Note that no attempt to follow the `next` pointer is made. If an array of
 unknown (or 0) size is encountered, a diagnostic is emitted and the array is not
 further examined.
 
+A parameter that points to `void`, to an incomplete struct or union type, or to
+an array of unknown size gives no type to assign nondet values to. The whole
+object it points into is havocked instead, as `__CPROVER_havoc_object` does:
+
+```C
+void do_something_with_buffer(void *buffer)
+{
+  if(buffer)
+    __CPROVER_havoc_object(buffer);
+}
+```
+
 Some care must be taken when choosing the regular expressions for globals and
 functions. Names starting with `__` are reserved for internal purposes; For
 example, replacing functions or setting global variables with the `__CPROVER`
