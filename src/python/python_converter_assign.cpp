@@ -1337,6 +1337,76 @@ codet python_convertert::convert_assign(const jsont &stmt)
       return convert_heap_container_binding(n, value, stmt);
   }
 
+  // PLR 7.2: `b, c = a, 1` evaluates the display, then binds each target
+  // to the object at its position: b refers to a itself. The tuple path
+  // below built a tuple of copies. When no element reads a target or has a
+  // side effect (so evaluating all elements first and binding them in
+  // order is the same as binding one after another), rewrite it as
+  // `b = a; c = 1`, which the single-target path binds with aliasing.
+  if(as_array(targets).size() == 1)
+  {
+    const jsont &t0 = *as_array(targets).begin();
+    if(
+      (is_node_type(t0, "Tuple") || is_node_type(t0, "List")) &&
+      (is_node_type(value, "Tuple") || is_node_type(value, "List")))
+    {
+      const auto &te = as_array(json_member(t0, "elts"));
+      const auto &ve = as_array(json_member(value, "elts"));
+      std::set<std::string> tnames;
+      bool simple = te.size() == ve.size() && !te.empty();
+      for(const auto &t : te)
+      {
+        if(!is_node_type(t, "Name"))
+          simple = false;
+        else
+          tnames.insert(json_string(json_member(t, "id")));
+      }
+      std::function<bool(const jsont &)> independent = [&](const jsont &n)
+      {
+        if(n.is_array())
+        {
+          for(const auto &c : as_array(n))
+            if(!independent(c))
+              return false;
+          return true;
+        }
+        if(!n.is_object())
+          return true;
+        if(
+          is_node_type(n, "Call") || is_node_type(n, "Await") ||
+          is_node_type(n, "Yield") || is_node_type(n, "YieldFrom") ||
+          is_node_type(n, "NamedExpr") || is_node_type(n, "Starred") ||
+          is_node_type(n, "Lambda") || is_node_type(n, "ListComp") ||
+          is_node_type(n, "SetComp") || is_node_type(n, "DictComp") ||
+          is_node_type(n, "GeneratorExp"))
+          return false;
+        if(
+          is_node_type(n, "Name") &&
+          tnames.count(json_string(json_member(n, "id"))) != 0)
+          return false;
+        for(const auto &kv : to_json_object(n))
+          if(kv.first != "_type" && !independent(kv.second))
+            return false;
+        return true;
+      };
+      if(simple && independent(value))
+      {
+        code_blockt block;
+        auto vt = ve.begin();
+        for(auto tt = te.begin(); tt != te.end(); ++tt, ++vt)
+        {
+          jsont si = stmt;
+          json_arrayt tj;
+          tj.push_back(*tt);
+          to_json_object(si)["targets"] = tj;
+          to_json_object(si)["value"] = *vt;
+          block.add(convert_assign(si));
+        }
+        return std::move(block);
+      }
+    }
+  }
+
   // PLR §7.2: chained assignment `a = b = <value>` binds ONE object to every
   // target. Rewrite it to `a = <value>; b = a; ...` so the later targets go
   // through the proven single-target `b = a` path -- which ALIASES a mutable
@@ -1538,6 +1608,42 @@ codet python_convertert::convert_assign(const jsont &stmt)
         auto it = alias_targets.find(rhs_id);
         irep_idt target_id = (it != alias_targets.end()) ? it->second : rhs_id;
         const symbolt *target_sym = symbol_table.lookup(target_id);
+        // PLR 3.1: the source holds its list, dict or instance by pointer
+        // (a parameter, a name of a class held by pointer): the alias is a
+        // copy of the pointer. (The struct-copy fallback below made
+        // `m = l; m.append(x)` miss the caller's list.)
+        const symbolt *src_sym = symbol_table.lookup(rhs_id);
+        if(
+          src_sym != nullptr && rhs_id != lhs_id &&
+          src_sym->type.id() == ID_pointer &&
+          (is_python_list_type(to_pointer_type(src_sym->type).base_type()) ||
+           is_python_dict_type(to_pointer_type(src_sym->type).base_type()) ||
+           is_instance_pointer(src_sym->type)) &&
+          heap_container_slots.count(lhs_id) == 0 &&
+          (ref_instance_locals.count(rhs_id) == 0))
+        {
+          if(symbol_table.lookup(lhs_id) == nullptr)
+          {
+            symbolt bs{lhs_id, src_sym->type, "python"};
+            bs.base_name = lhs_name;
+            bs.is_lvalue = true;
+            bs.is_state_var = true;
+            bs.is_static_lifetime = current_function.empty();
+            symbol_table.add(bs);
+          }
+          else
+            symbol_table.get_writeable_ref(lhs_id).type = src_sym->type;
+          invalidate_reassigned_symbol(lhs_id);
+          alias_targets[lhs_id] = target_id;
+          if(is_instance_pointer(src_sym->type))
+            ref_instance_locals.insert(lhs_id);
+          forget_container_value(target_id);
+          code_frontend_assignt pa{
+            symbol_table.lookup_ref(lhs_id).symbol_expr(),
+            src_sym->symbol_expr()};
+          pa.add_source_location() = loc;
+          return std::move(pa);
+        }
         // reference-semantics-for-instances (Phase 2): a local instance is a
         // python_class_* struct; `b = a` must alias it (pointer-promote +
         // address_of), exactly like list/dict, so a mutation through `b` is

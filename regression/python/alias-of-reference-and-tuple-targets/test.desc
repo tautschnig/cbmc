@@ -1,0 +1,16 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1, 7.2: `m = l` binds m to the object l refers to, also when l holds
+it by pointer (a list or dict parameter); `b, c = a, 1` binds b to a's
+object. The first copied the parameter's list (the stores through m missed
+the caller's list), the second built a tuple of copies (false proofs,
+present at 43e67a737c5). A name bound to a name holding a pointer now copies
+the pointer; an element-wise tuple assignment whose elements read no target
+and have no side effect is converted as one assignment per target.

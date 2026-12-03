@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 23 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of alias-of-reference-and-tuple-targets: grow([0]) is 3.
