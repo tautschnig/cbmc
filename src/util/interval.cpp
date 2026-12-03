@@ -24,8 +24,10 @@
 #include "std_expr.h"
 #include "symbol_table.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
+#include <vector>
 
 /// The smallest and the largest value of \p type if it is a bit-vector
 /// integer type, whose arithmetic wraps around; an empty optional otherwise.
@@ -130,6 +132,56 @@ static constant_interval_exprt wrap_around(
   }
 
   return constant_interval_exprt::top(type);
+}
+
+/// The interval of `a << b` (\p operation `ID_shl`) or `a >> b` (`ID_ashr`),
+/// with the type of \p a, for intervals whose types are both types for which
+/// \ref wrapping_integer_range is defined (the type of \p b may differ from
+/// that of \p a). A side without bound stands for the smallest or largest
+/// value of the type. The lower bound of \p b must not be negative.
+/// `a >> b` is a / 2^b rounded down, and `a << b` is a * 2^b, mapped into the
+/// type of \p a as by \ref wrap_around. This is CBMC's bit-vector semantics,
+/// also for distances of at least the width: these yield 0 or, for `>>` of a
+/// negative value, -1, as a distance equal to the width does. With one operand
+/// fixed, either shift is monotonic in the other operand, so the extremes are
+/// among the shifts of the bounds.
+/// \param a: interval of the value to shift
+/// \param b: interval of the shift distance
+/// \param operation: `ID_shl` or `ID_ashr`
+/// \return an interval of the type of \p a
+static constant_interval_exprt shift_on_integers(
+  const constant_interval_exprt &a,
+  const constant_interval_exprt &b,
+  const irep_idt &operation)
+{
+  PRECONDITION(operation == ID_shl || operation == ID_ashr);
+  const auto a_range = wrapping_integer_range(a.type());
+  const auto b_range = wrapping_integer_range(b.type());
+  PRECONDITION(a_range.has_value() && b_range.has_value());
+
+  const mp_integer width = to_bitvector_type(a.type()).get_width();
+  const mp_integer a_lower =
+    integer_bound(a.get_lower()).value_or(a_range->first);
+  const mp_integer a_upper =
+    integer_bound(a.get_upper()).value_or(a_range->second);
+  const mp_integer b_lower =
+    std::min(integer_bound(b.get_lower()).value_or(b_range->first), width);
+  const mp_integer b_upper =
+    std::min(integer_bound(b.get_upper()).value_or(b_range->second), width);
+  PRECONDITION(b_lower >= 0);
+
+  std::vector<mp_integer> shifted;
+  for(const mp_integer &value : {a_lower, a_upper})
+  {
+    for(const mp_integer &distance : {b_lower, b_upper})
+    {
+      shifted.push_back(
+        operation == ID_shl ? value << distance : value >> distance);
+    }
+  }
+
+  const auto extremes = std::minmax_element(shifted.begin(), shifted.end());
+  return wrap_around(*extremes.first, *extremes.second, a.type());
 }
 
 const exprt &constant_interval_exprt::get_lower() const
@@ -467,6 +519,14 @@ constant_interval_exprt::left_shift(const constant_interval_exprt &o) const
     return top();
   }
 
+  if(
+    wrapping_integer_range(type()).has_value() &&
+    wrapping_integer_range(o.type()).has_value() && !is_bottom() &&
+    !o.is_bottom())
+  {
+    return shift_on_integers(*this, o, ID_shl);
+  }
+
   return get_extremes(*this, o, ID_shl);
 }
 
@@ -482,6 +542,14 @@ constant_interval_exprt::right_shift(const constant_interval_exprt &o) const
   if(is_negative(o.get_lower()))
   {
     return top();
+  }
+
+  if(
+    wrapping_integer_range(type()).has_value() &&
+    wrapping_integer_range(o.type()).has_value() && !is_bottom() &&
+    !o.is_bottom())
+  {
+    return shift_on_integers(*this, o, ID_ashr);
   }
 
   return get_extremes(*this, o, ID_ashr);
@@ -1081,7 +1149,15 @@ exprt constant_interval_exprt::generate_shift_expression(
 
   if(is_max(rhs))
   {
-    return min_value_exprt(rhs);
+    // The result has the type of lhs, which need not be that of rhs. Without
+    // bounds on the values of the type, a left shift by an unbounded distance
+    // has no bound, and a right shift yields 0 or -1.
+    if(operation == ID_shl)
+    {
+      return is_negative(lhs) ? exprt{min_value_exprt{lhs.type()}}
+                              : exprt{max_value_exprt{lhs.type()}};
+    }
+    return from_integer(is_negative(lhs) ? -1 : 0, lhs.type());
   }
 
   INVARIANT(

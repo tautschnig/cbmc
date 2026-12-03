@@ -1,0 +1,17 @@
+CORE
+main.c
+--variable-sensitivity --vsd-values intervals --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 11 assertion y <= 16: SUCCESS$
+^\[main\.assertion\.2\] line 17 assertion r >= -9: SUCCESS$
+^\[main\.assertion\.3\] line 18 assertion r <= 9: SUCCESS$
+^\[main\.assertion\.4\] line 24 assertion z <= 1: UNKNOWN$
+^\[main\.assertion\.5\] line 25 assertion z != 8: UNKNOWN$
+--
+^warning: ignoring
+Invariant check failed
+--
+A shift's result has the type of its left operand, which need not be that of
+the distance; and 1 << [0, 31] wraps around, so its interval is top, not
+[0, 1].
