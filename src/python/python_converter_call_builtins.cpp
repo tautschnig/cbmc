@@ -15,6 +15,7 @@
 #include <util/c_types.h>
 #include <util/config.h>
 #include <util/cprover_prefix.h>
+#include <util/expr_util.h>
 #include <util/floatbv_expr.h>
 #include <util/ieee_float.h>
 #include <util/json.h>
@@ -443,6 +444,187 @@ python_float_literal_text(const std::string &text)
 }
 
 std::optional<exprt> python_convertert::try_builtin_call(
+  const jsont &expr,
+  const std::string &func_name,
+  const jsont &args)
+{
+  if(auto r = tagged_builtin_dispatch(expr, func_name, args))
+    return r;
+  return try_builtin_call_impl(expr, func_name, args);
+}
+
+std::optional<exprt> python_convertert::tagged_builtin_dispatch(
+  const jsont &expr,
+  const std::string &func_name,
+  const jsont &args)
+{
+  // PLR 6.1, builtins: a builtin's result depends on the runtime types of
+  // its arguments. For a runtime-typed (python_value) argument the lowering
+  // of each builtin below read one payload or gave up (round of a tagged
+  // float was some int, round(v, 1) some float; pow and repr likewise).
+  // Lower the call once per runtime type the argument may have (int, bool,
+  // float, str), with the argument's value of that type, and select the
+  // result by the tag; each lowering's checks only on its own view. Any
+  // other runtime type: the call as before, with the tagged argument.
+  static const std::set<std::string> dispatched = {
+    "round", "pow", "repr", "hex", "oct", "bin", "chr", "format"};
+  if(
+    dispatched.count(func_name) == 0 || !args.is_array() ||
+    as_array(args).empty() || tagged_dispatch_active.count(&expr) != 0 ||
+    !json_member(expr, "keywords").is_array() ||
+    !as_array(json_member(expr, "keywords")).empty())
+    return std::nullopt;
+  std::vector<const jsont *> nodes;
+  for(const auto &a : as_array(args))
+  {
+    if(is_node_type(a, "Starred"))
+      return std::nullopt;
+    nodes.push_back(&a);
+  }
+  // Each argument converted once (PLR 6.3.4), bound to a temporary when
+  // it has a side effect, and reused by every lowering.
+  std::vector<exprt> vals;
+  bool any_tagged = false;
+  for(const jsont *n : nodes)
+  {
+    exprt v = convert_expression(*n);
+    if(v.is_nil())
+      return std::nullopt;
+    if(has_subexpr(v, ID_side_effect))
+    {
+      static unsigned ctr = 0;
+      const std::string nm = "__builtin_arg_" + std::to_string(ctr++);
+      const irep_idt id{qualify_name(nm)};
+      symbolt ts{id, v.type(), "python"};
+      ts.base_name = nm;
+      ts.is_lvalue = true;
+      ts.is_state_var = true;
+      ts.is_static_lifetime = current_function.empty();
+      symbol_table.add(ts);
+      const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
+      pending_checks.push_back(code_frontend_assignt{t, v});
+      v = t;
+    }
+    any_tagged = any_tagged || is_python_value_type(v.type());
+    vals.push_back(std::move(v));
+  }
+  struct guardt
+  {
+    const std::set<const jsont *> &active;
+    std::map<const jsont *, exprt> &pre;
+    const jsont *e;
+    std::vector<const jsont *> ns;
+    ~guardt()
+    {
+      for(const jsont *n : ns)
+        pre.erase(n);
+    }
+  };
+  tagged_dispatch_active.insert(&expr);
+  guardt g{tagged_dispatch_active, preconverted_values, &expr, nodes};
+  struct active_resett
+  {
+    std::set<const jsont *> &s;
+    const jsont *e;
+    ~active_resett()
+    {
+      s.erase(e);
+    }
+  } reset{tagged_dispatch_active, &expr};
+  auto lower = [&](const std::vector<exprt> &as) -> std::optional<exprt>
+  {
+    for(std::size_t i = 0; i < nodes.size(); ++i)
+      preconverted_values[nodes[i]] = as[i];
+    return try_builtin_call_impl(expr, func_name, args);
+  };
+  if(!any_tagged)
+    return lower(vals);
+  // The views of a tagged argument: (condition, value of that type).
+  struct viewt
+  {
+    exprt cond;
+    exprt value;
+  };
+  auto views_of = [&](const exprt &v) -> std::vector<viewt>
+  {
+    if(!is_python_value_type(v.type()))
+      return {{true_exprt{}, v}};
+    return {
+      {python_value_is(v, python_type_tagt::INT),
+       typecast_exprt::conditional_cast(
+         python_value_int(v), python_int_type())},
+      {python_value_is(v, python_type_tagt::BOOL),
+       typecast_exprt{python_value_bool(v), bool_typet{}}},
+      {python_value_is(v, python_type_tagt::FLOAT), python_value_float(v)},
+      {python_value_is(v, python_type_tagt::STR), python_value_str(v)}};
+  };
+  // Combinations of the arguments' views (at most two tagged arguments).
+  std::vector<std::vector<viewt>> per_arg;
+  std::size_t combos = 1;
+  for(const auto &v : vals)
+  {
+    per_arg.push_back(views_of(v));
+    combos *= per_arg.back().size();
+  }
+  if(combos > 16)
+    return std::nullopt;
+  std::vector<std::pair<exprt, exprt>> results;
+  exprt any_view = false_exprt{};
+  for(std::size_t c = 0; c < combos; ++c)
+  {
+    std::vector<exprt> as;
+    exprt cond = true_exprt{};
+    std::size_t k = c;
+    for(const auto &pa : per_arg)
+    {
+      const viewt &w = pa[k % pa.size()];
+      k /= pa.size();
+      as.push_back(w.value);
+      cond = cond.is_true() ? w.cond : exprt{and_exprt{cond, w.cond}};
+    }
+    const std::size_t before = pending_checks.size();
+    auto r = lower(as);
+    if(!r.has_value() || r->is_nil())
+    {
+      pending_checks.erase(
+        pending_checks.begin() + before, pending_checks.end());
+      return std::nullopt;
+    }
+    guard_pending_checks(before, cond);
+    results.emplace_back(cond, *r);
+    any_view = any_view.is_false() ? cond : exprt{or_exprt{any_view, cond}};
+  }
+  // Other runtime types: the lowering with the tagged arguments.
+  {
+    const std::size_t before = pending_checks.size();
+    auto r = lower(vals);
+    if(!r.has_value() || r->is_nil())
+    {
+      pending_checks.erase(
+        pending_checks.begin() + before, pending_checks.end());
+      return std::nullopt;
+    }
+    guard_pending_checks(before, not_exprt{any_view});
+    results.emplace_back(true_exprt{}, *r);
+  }
+  bool same = true;
+  for(const auto &r : results)
+    same = same && r.second.type() == results.front().second.type();
+  exprt out = results.back().second;
+  if(!same)
+    out = wrap_value(out);
+  for(std::size_t i = results.size() - 1; i-- > 0;)
+  {
+    exprt v = results[i].second;
+    if(!same)
+      v = wrap_value(v);
+    out = if_exprt{
+      simplify_expr(results[i].first, namespacet{symbol_table}), v, out};
+  }
+  return out;
+}
+
+std::optional<exprt> python_convertert::try_builtin_call_impl(
   const jsont &expr,
   const std::string &func_name,
   const jsont &args)
@@ -4224,6 +4406,60 @@ std::optional<exprt> python_convertert::try_builtin_call(
         // numeric content. Otherwise accumulate at the element
         // type directly.
         bool elem_is_value = is_python_value_type(data_type.element_type());
+        // PLR builtins sum: start + e0 + e1 + ..., each `+` by the operands'
+        // runtime types. Tagged elements are added by tagged_arithmetic (an
+        // int accumulator read each element's int payload: a float element
+        // counted as 0). A non-numeric element raises TypeError.
+        if(elem_is_value)
+        {
+          exprt acc = wrap_value(from_integer(0, python_int_type()));
+          if(as_array(args).size() >= 2)
+          {
+            exprt st = convert_expression(*std::next(as_array(args).begin()));
+            if(
+              st.is_nil() ||
+              (st.type().id() != ID_signedbv && st.type().id() != ID_integer &&
+               st.type().id() != ID_floatbv && st.type().id() != ID_bool &&
+               !is_python_value_type(st.type())))
+              return side_effect_expr_nondett{
+                python_value_type(), get_location(expr)};
+            acc = is_python_value_type(st.type()) ? st : wrap_value(st);
+          }
+          static unsigned tsum_ctr = 0;
+          const std::string nm = "__tagged_sum_" + std::to_string(tsum_ctr++);
+          const irep_idt id{qualify_name(nm)};
+          symbolt ts{id, python_value_type(), "python"};
+          ts.base_name = nm;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          ts.is_static_lifetime = current_function.empty();
+          symbol_table.add(ts);
+          const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
+          pending_checks.push_back(code_frontend_assignt{t, acc});
+          for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+          {
+            const exprt idx = from_integer(i, signedbv_typet{64});
+            const exprt in_range = and_exprt{
+              binary_relation_exprt{idx, ID_ge, sum_start},
+              binary_relation_exprt{idx, ID_lt, length}};
+            const index_exprt elem{data, idx};
+            const std::size_t before = pending_checks.size();
+            emit_conditional_exception(
+              not_exprt{or_exprt{
+                or_exprt{
+                  python_value_is(elem, python_type_tagt::INT),
+                  python_value_is(elem, python_type_tagt::BOOL)},
+                python_value_is(elem, python_type_tagt::FLOAT)}},
+              "TypeError");
+            exprt v = tagged_arithmetic("Add", t, elem, expr);
+            pending_checks.push_back(code_frontend_assignt{t, v});
+            guard_pending_checks(before, in_range);
+          }
+          if(sum_cursor)
+            pending_checks.push_back(
+              code_frontend_assignt{*sum_cursor, length});
+          return std::move(t);
+        }
         typet acc_type =
           elem_is_value ? python_int_type() : data_type.element_type();
 
@@ -4693,6 +4929,18 @@ std::optional<exprt> python_convertert::try_builtin_call(
       // `double` loses precision above 2^53 — e.g. str(9007199515875289)
       // became "9.0072e+15". Floats legitimately use the double path
       // (it is their representation).
+      // A bool (PLR 3.2, `str(True)` is "True"; the double fold below
+      // printed a folded True as "1").
+      if(arg.type().id() == ID_bool)
+      {
+        const exprt b = simplify_expr(arg, namespacet{symbol_table});
+        if(b.is_true())
+          return python_string_literal("True");
+        if(b.is_false())
+          return python_string_literal("False");
+        return if_exprt{
+          arg, python_string_literal("True"), python_string_literal("False")};
+      }
       if(arg.type().id() != ID_signedbv && arg.type().id() != ID_integer)
       {
         auto ev = try_eval_double(arg);
@@ -4726,52 +4974,11 @@ std::optional<exprt> python_convertert::try_builtin_call(
       // An int: exact (also beyond int64 for constants).
       if(arg.type().id() == ID_signedbv || arg.type().id() == ID_integer)
         return python_string_of_int(arg, get_location(expr));
-      // Symbolic float: emit cprover_string_of_double_func
-      // (Python floats are double-precision) so the solver
-      // knows the result's content precisely.
+      // Symbolic float: string_of_float (Python floats are
+      // double-precision).
       if(arg.type().id() == ID_floatbv)
-      {
-        if(use_smt_string_native)
-        {
-          // No SMT primitive for str(float); sound nondet SMT String.
-          return bounded_nondet_string(get_location(expr));
-        }
-        exprt result = known_ascii(emit_string_function(
-          ID_cprover_string_of_double_func,
-          {arg},
-          symbol_table,
-          pending_checks,
-          loop_depth > 0,
-          current_function));
-        auto ensure_fn2 = [&](const irep_idt &fid)
-        {
-          if(symbol_table.lookup(fid) == nullptr)
-          {
-            array_typet inf_array_type{
-              unsignedbv_typet{8}, infinity_exprt(signedbv_typet{64})};
-            std::vector<typet> at;
-            if(fid == ID_cprover_associate_array_to_pointer_func)
-            {
-              at.push_back(inf_array_type);
-              at.push_back(pointer_typet(unsignedbv_typet{8}, 64));
-            }
-            else
-            {
-              at.push_back(inf_array_type);
-              at.push_back(signedbv_typet{64});
-            }
-            symbolt fs{
-              fid,
-              mathematical_function_typet(std::move(at), signedbv_typet{32}),
-              "python"};
-            fs.base_name = id2string(fid);
-            symbol_table.add(fs);
-          }
-        };
-        ensure_fn2(ID_cprover_associate_array_to_pointer_func);
-        ensure_fn2(ID_cprover_associate_length_to_array_func);
-        return result;
-      }
+        return string_of_float(arg, get_location(expr));
+
       return side_effect_expr_nondett{python_string_type(), get_location(expr)};
     }
     // str() with no arguments → empty string
@@ -7123,30 +7330,73 @@ std::optional<exprt> python_convertert::try_builtin_call(
               python_int_type(), get_location(expr)};
           }
         }
-        if(all_num)
+        // Ints only, or floats only: one type, compared directly.
+        const bool all_int = all_num && std::all_of(
+                                          elems.begin(),
+                                          elems.end(),
+                                          [](const exprt &e) {
+                                            return e.type().id() != ID_floatbv;
+                                          });
+        const bool all_float = std::all_of(
+          elems.begin(),
+          elems.end(),
+          [](const exprt &e) { return e.type().id() == ID_floatbv; });
+        if(all_int || all_float)
         {
-          // Promote to double if any is float.
-          bool any_float = std::any_of(
-            elems.begin(),
-            elems.end(),
-            [](const exprt &e) { return e.type().id() == ID_floatbv; });
-          if(any_float)
-          {
-            for(auto &e : elems)
-              if(e.type().id() != ID_floatbv)
-                e = safe_typecast(e, double_type());
-          }
-          else
-          {
-            for(std::size_t i = 1; i < elems.size(); i++)
-              if(elems[i].type() != elems[0].type())
-                elems[i] = safe_typecast(elems[i], elems[0].type());
-          }
+          for(std::size_t i = 1; i < elems.size(); i++)
+            if(elems[i].type() != elems[0].type())
+              elems[i] = safe_typecast(elems[i], elems[0].type());
           exprt result = elems[0];
           for(std::size_t i = 1; i < elems.size(); i++)
             result = if_exprt{
               binary_relation_exprt{elems[i], op, result}, elems[i], result};
           return result;
+        }
+        // PLR builtins min/max: the first smallest (largest) argument
+        // itself, by the ordering of PLR 6.10.1 (python_order_compare: an
+        // int and a float exactly, strs lexicographically, runtime-typed
+        // values by their types). Converting ints to double lost their
+        // value above 2**53 and their type (max(1, 0.5) is the int 1), and
+        // a relation on two tagged values or strs is not converted by the
+        // back end (any result was possible).
+        {
+          const std::string ord = func_name == "min" ? "Lt" : "Gt";
+          bool same_type = true;
+          for(const auto &e : elems)
+            same_type = same_type && e.type() == elems[0].type();
+          std::vector<exprt> vs = elems;
+          if(!same_type)
+            for(auto &e : vs)
+              if(!is_python_value_type(e.type()))
+                e = wrap_value(e);
+          exprt result = vs[0];
+          bool ok = true;
+          for(std::size_t i = 1; ok && i < vs.size(); i++)
+          {
+            // The accumulated result is read by each later comparison:
+            // a temporary, so the comparisons do not grow with the count.
+            static unsigned mm_ctr = 0;
+            const std::string nm = "__minmax_acc_" + std::to_string(mm_ctr++);
+            const irep_idt id{qualify_name(nm)};
+            symbolt ts{id, result.type(), "python"};
+            ts.base_name = nm;
+            ts.is_lvalue = true;
+            ts.is_state_var = true;
+            ts.is_static_lifetime = current_function.empty();
+            symbol_table.add(ts);
+            const symbol_exprt acc = symbol_table.lookup_ref(id).symbol_expr();
+            pending_checks.push_back(code_frontend_assignt{acc, result});
+            auto better =
+              python_order_compare(ord, vs[i], acc, get_location(expr));
+            if(!better.has_value())
+            {
+              ok = false;
+              break;
+            }
+            result = if_exprt{*better, vs[i], acc};
+          }
+          if(ok)
+            return result;
         }
 
         // Two-arg legacy fallback (preserved for non-numeric mixes that
@@ -7468,4 +7718,52 @@ exprt python_convertert::emit_native_int_parse(
       : valid;
   return if_exprt{
     fits, typecast_exprt{val, it}, side_effect_expr_nondett{it, loc}};
+}
+
+exprt python_convertert::string_of_float(
+  const exprt &arg,
+  const source_locationt &loc)
+{
+  // cprover_string_of_double_func gives the solver the result's content.
+  // No SMT primitive under the native back end: some SMT String.
+  if(use_smt_string_native)
+  {
+    // No SMT primitive for str(float); sound nondet SMT String.
+    return bounded_nondet_string(loc);
+  }
+  exprt result = known_ascii(emit_string_function(
+    ID_cprover_string_of_double_func,
+    {arg},
+    symbol_table,
+    pending_checks,
+    loop_depth > 0,
+    current_function));
+  auto ensure_fn2 = [&](const irep_idt &fid)
+  {
+    if(symbol_table.lookup(fid) == nullptr)
+    {
+      array_typet inf_array_type{
+        unsignedbv_typet{8}, infinity_exprt(signedbv_typet{64})};
+      std::vector<typet> at;
+      if(fid == ID_cprover_associate_array_to_pointer_func)
+      {
+        at.push_back(inf_array_type);
+        at.push_back(pointer_typet(unsignedbv_typet{8}, 64));
+      }
+      else
+      {
+        at.push_back(inf_array_type);
+        at.push_back(signedbv_typet{64});
+      }
+      symbolt fs{
+        fid,
+        mathematical_function_typet(std::move(at), signedbv_typet{32}),
+        "python"};
+      fs.base_name = id2string(fid);
+      symbol_table.add(fs);
+    }
+  };
+  ensure_fn2(ID_cprover_associate_array_to_pointer_func);
+  ensure_fn2(ID_cprover_associate_length_to_array_func);
+  return result;
 }

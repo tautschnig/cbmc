@@ -2495,6 +2495,19 @@ private:
     const jsont &expr,
     const std::string &func_name,
     const jsont &args);
+  /// try_builtin_call without tagged_builtin_dispatch.
+  std::optional<exprt> try_builtin_call_impl(
+    const jsont &expr,
+    const std::string &func_name,
+    const jsont &args);
+  /// A builtin of tagged arguments lowered per runtime type of the
+  /// arguments (nullopt: not dispatched).
+  std::optional<exprt> tagged_builtin_dispatch(
+    const jsont &expr,
+    const std::string &func_name,
+    const jsont &args);
+  /// Builtin calls being dispatched by tagged_builtin_dispatch.
+  std::set<const jsont *> tagged_dispatch_active;
 
   exprt convert_if_exp(const jsont &expr);
   exprt convert_subscript(const jsont &expr);
@@ -4147,6 +4160,8 @@ private:
   /// back end: a variable that is negative, zero or positive as a is less
   /// than, equal to or greater than b.
   exprt string_compare_to(const exprt &a, const exprt &b);
+  /// str() of the symbolic float \p arg.
+  exprt string_of_float(const exprt &arg, const source_locationt &loc);
   /// math.sqrt of \p arg: the correctly rounded square root (ValueError
   /// for a negative argument).
   exprt math_sqrt(const exprt &arg, const source_locationt &loc);

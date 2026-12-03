@@ -1,0 +1,19 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR builtins on runtime-typed values and mixed numbers. round of a tagged
+value was some int; str of a tagged float was some string and of a bool
+"1"; max/min converted ints to double (max(1, 0.5) was the float 1.0,
+max(2**53 + 1, 0.5) lost the int) and compared tagged values or strs by a
+struct relation the back end ignores; sum of tagged elements read each
+element's int payload (a float counted 0: a false proof of
+`total(2.5, 7) != 9.5`, present at 43e67a737c5). round, pow, repr, hex, oct,
+bin, chr and format of tagged arguments are now lowered once per runtime
+type and selected by the tag; min/max order by python_order_compare; sum
+adds by tagged_arithmetic.

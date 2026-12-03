@@ -8380,6 +8380,10 @@ exprt python_convertert::python_value_to_str(
       python_string_of_int(python_value_int(v), loc),
       result};
   result = if_exprt{
+    python_value_is(v, python_type_tagt::FLOAT),
+    string_of_float(python_value_float(v), loc),
+    result};
+  result = if_exprt{
     python_value_is(v, python_type_tagt::STR), python_value_str(v), result};
   return result;
 }
