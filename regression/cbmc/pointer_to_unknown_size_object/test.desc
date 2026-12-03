@@ -1,0 +1,19 @@
+CORE no-new-smt
+main.c
+
+^\[set\.pointer_dereference\.\d+\] line 5 dereference failure: pointer outside object bounds in \*p: SUCCESS$
+^\[set\.array_bounds\.\d+\] line 5 array dynamic object upper bound in \(\*p\)\[\(signed long int\)i\]: FAILURE$
+^\[main\.assertion\.1\] line 17 a\[1\] is set: SUCCESS$
+^\[main\.assertion\.2\] line 23 first byte: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+Invariant check failed
+--
+Dereferencing a pointer to an array of unknown size, *p for int (*p)[], made
+the pointer check fail an invariant, as the size of int[] is unknown. The
+dereference requires one element; the element accessed is checked separately
+(array bounds).
+Tagged no-new-smt: the incremental SMT back end does not support pointers
+to arrays of unknown size (type_size_mapping.cpp, pointer_size_opt).
