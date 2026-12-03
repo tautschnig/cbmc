@@ -1,0 +1,20 @@
+CORE no-new-smt
+main.c
+--function array_of_unknown_size
+^\[array_of_unknown_size\.assertion\.1\] line 8 at least one element: SUCCESS$
+^\[array_of_unknown_size\.assertion\.2\] line 10 whole elements: SUCCESS$
+^\[array_of_unknown_size\.assertion\.3\] line 12 exactly one element: FAILURE$
+^\[array_of_unknown_size\.array_bounds\.\d+\] line 14 .*: SUCCESS$
+^\*\* 1 of \d+ failed
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+Invariant check failed
+--
+The entry point allocates an array with a nondet number of elements (at
+least 1) for a parameter that points to an array of unknown size. It used to
+fail the precondition that arrays have a constant size.
+Tagged no-new-smt: the incremental SMT back end does not support pointers
+to arrays of unknown size (type_size_mapping.cpp, pointer_size_opt).

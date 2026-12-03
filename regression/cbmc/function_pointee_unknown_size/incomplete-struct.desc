@@ -1,0 +1,15 @@
+CORE
+main.c
+--function incomplete_struct
+^\[incomplete_struct\.assertion\.1\] line 33 at least one byte: SUCCESS$
+^\[incomplete_struct\.pointer_dereference\.\d+\] line 34 dereference failure: pointer outside object bounds in c\[.*\]: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The object for a pointer to an incomplete struct is an array of a nondet
+number of chars (at least 1). It used to be an object of the incomplete
+struct type, which has no bytes (c[0] was out of bounds), and which the SMT2
+back ends cannot convert.

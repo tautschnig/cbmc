@@ -1,0 +1,13 @@
+CORE
+main.c
+--function variable_length_array
+^\[variable_length_array\.assertion\.1\] line 22 at least one element: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+A pointer to a variable-length array: the size of the array that the entry
+point allocates does not depend on n.

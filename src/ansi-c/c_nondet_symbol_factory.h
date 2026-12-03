@@ -81,6 +81,18 @@ private:
     const exprt &expr,
     std::size_t depth,
     const recursion_sett &recursion_set);
+
+  /// Make pointer \p expr point to a new array with a nondet number of
+  /// elements, for a pointer whose base type \p base_type has no known size:
+  /// an incomplete struct or union type (the array then has elements of type
+  /// char) or an array type whose size is not a constant.
+  /// \param assignments: The code block to add code to
+  /// \param expr: An expression of pointer type
+  /// \param base_type: The type \p expr points to
+  void allocate_unknown_size_object(
+    code_blockt &assignments,
+    const exprt &expr,
+    const typet &base_type);
 };
 
 symbol_exprt c_nondet_symbol_factory(

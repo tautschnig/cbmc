@@ -1,0 +1,12 @@
+CORE
+main.c
+--function incomplete_union
+^\[incomplete_union\.assertion\.1\] line 42 at least one byte: SUCCESS$
+^\[incomplete_union\.pointer_dereference\.\d+\] line 43 dereference failure: pointer outside object bounds in c\[.*\]: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As incomplete-struct.desc, for an incomplete union.
