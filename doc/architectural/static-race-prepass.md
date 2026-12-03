@@ -79,6 +79,16 @@ data-race properties.
   unknown is no race.
 - The default stays off; whether it becomes the default is the user's
   decision, from data.
+- `--no-built-in-assertions` removes every assertion that is not the
+  user's, also the checks of race mode and of the normal modular mode
+  (and of the candidates' contracts): with them gone, race mode proved a
+  racy program. cbmc rejects the option with `--thread-modular(-infer)`,
+  `--loop-invariant-candidates` and `--function-contract-candidates`
+  (`01015dc0cf`) after the analysis, which turns these options off when
+  it proves race freedom and nothing else is to be verified: the early end
+  with `--no-built-in-assertions` still works, but where the analysis does
+  not prove race freedom, the run stops with a usage error rather than
+  running race mode without its checks.
 
 ## 3. The analysis
 
@@ -482,7 +492,21 @@ twice; assessment (an inference from reading both, not measured):
   (`--data-race-check --static-race-check --no-assertions
   --no-built-in-assertions --no-standard-checks --show-properties`, which
   stops before symex), takes a proof for TRUE, and runs the checks
-  otherwise (`~/bench/run_sv.py`, `SV_STATIC_FIRST`).
+  otherwise (`~/bench/run_sv.py`, `SV_STATIC_FIRST`). Measured on the 1,227
+  no-data-race tasks of Concurrency.set (`thread-modular-race-check.md`
+  section 14): the analysis alone proves 660 (0 wrong) in 204 s, race mode
+  with the pre-pass in one run (with built-in assertions) only 294, as the
+  normal modular mode, which then checks the other properties, fails its
+  own runtime's limits on 391 of the analysis' proofs; the two-step
+  harness gets 697, of which 6 were wrong proofs of race mode (688 and
+  none wrong with its fixes, `b05bd3b0c6`).
+- A single run could get the same if `--no-built-in-assertions` removed
+  only the assertions of CBMC's library models, not the checks that an
+  analysis relies on (race mode's and the modular mode's checks, the
+  limits of their runtime, the contracts' checks): these would need a mark
+  of their own that transform_assertions_assumptions keeps. Then
+  `--data-race-check --static-race-check --no-built-in-assertions` would
+  end after a proof, and run race mode with its checks otherwise.
 - The front end's layout defects (`~/bench/e40-prepass/defects/`): with
   them fixed, the layout records of section 5 could go, and the analysis
   could answer for programs with `_Complex` or vector members.

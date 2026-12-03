@@ -35,6 +35,15 @@ PR branches are prepared in a separate clone (`~/cbmc-upstream`, remotes
 | `1ac56d4446` | Contracts: --no-assertions keeps the checks of contracts | #9576 |
 | `e8d4bfb67e` | DFCC: unwind the inclusion check of a loop's assigns clause to its size | #9577 (for the assigns clauses of contracts too; frees clauses not yet) |
 
+## Cherry-picked from open upstream PRs (drop when merged)
+
+| Commit | Subject | PR |
+|---|---|---|
+| `42a8adff07` | Symex: support assignments to union members | #9544 (`ffd59b1c125`) |
+| `6fab9e38c0` | Field sensitivity: a write to a union member updates the whole union | #9544 (`d24a66be7fd`; fixes the wrong proof of `~/bench/defects/union-copy-stale`, test `6bc276974a`, which could go to #9544) |
+| `0578063849` | Symex: havocking a string literal has no effect | #9496 (`931a93b653f`; DFCC's havocs of write sets in race mode aborted on 15 SV-COMP tasks) |
+| `902ba83a65` | Fix C11 call_once and thrd_create library models | #9255 (`4d6b7ae55b7`) |
+
 Replaced by upstream: `8e5d75e059` (DFCC: the write set of functions with
 a variable number of arguments), reverted in `7c0a65c002` for #9452,
 which passes the write set as the first argument.
@@ -82,6 +91,11 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 | `523f26f509` | contracts-dfcc tests: validate the models that DFCC instrumented | yes textually; needs the five before (develop's other DFCC models not checked) |
 | `5c0fcfeeb8` | DFCC: no stale incoming edges after simplify_gotos | yes (3-way merge onto `cce28f5df7` without conflicts; there it builds, and its tests `loop_contracts_nested_never_left(_fail)` fail with exit 6 without it and pass with it). Its Houdini test is `80c35f2246`, which is this branch's |
 | `38e59a24b3` | cbmc: reject the options Houdini's candidates do not support | no (Houdini is this branch's) |
+| `b5a1d7b2a3` | DFCC: a jump that never runs is no loop's latch | no (needs `5c0fcfeeb8`, whose comment in `utils.h` it extends); the bug is upstream's: goto-instrument --dfcc main --apply-loop-contracts fails on the test's program with `cce28f5df7` |
+| `6bead3e8fa` | Houdini: count only the candidates that the program asserts | no (Houdini is this branch's) |
+| `01015dc0cf` | cbmc: reject --no-built-in-assertions where it removes an analysis' checks | no (the options are this branch's; upstream's contracts lose their checks under --no-built-in-assertions too, see `1ac56d4446`) |
+| `b05bd3b0c6`, `290f29ad98` | --thread-modular: no pointer that the points-to analysis leaves out; race mode: stdio functions lock their streams | no (the thread-modular pass is this branch's) |
+| `c1cde79fb5` | Field sensitivity: follow a union's tag in a member of a divided array | no (fixes this branch's `c964569fec`) |
 | `a4ea138314` | --thread-modular: ticket locks as ghost emulated locks (the builtin `__CPROVER_ticket_lock` in `cprover_builtin_headers.h`, help text in `cbmc_parse_options.cpp`) | no (the thread-modular pass is this branch's) |
 | `9eedd8a1c0` | --thread-modular race mode (`--data-race-check` selects it in `cbmc_parse_options.cpp`, help text in `bmc_util.h`, `doc/man/cbmc.1`) | no (the thread-modular pass is this branch's; `--data-race-check` is `388f8c6a32`) |
 

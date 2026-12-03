@@ -491,3 +491,194 @@ proof of field sensitivity for unions (also on upstream develop): a
 global union's whole copy after a write at a symbolic index of its array
 member takes a stale value (`~/bench/defects/union-copy-stale`, a draft
 report).
+
+Upstream's work on the array theory (2026-12-03, `~/bench/e47-arrays`):
+PR #8905 ("[WIP] Array theory improvements") has the fix of the abort:
+`07ca35095d0` accepts members of any struct operand in `collect_arrays`
+and `add_array_constraints`, and then treats them as base arrays without
+constraints (spurious counterexamples: its own tests
+`arrays-uf-always-member-soundness` and `-large-struct-soundness` fail);
+`7be66fceade` (members of non-symbols are indexed as bit vectors) and
+`f258b247291` (a symbol's literals are tied to its elements, up to
+MAX_FLATTENED_ARRAY_SIZE elements) fix those. Cherry-picked onto this
+branch (a scratch build, not committed): `07ca35095d0` alone removes the
+three aborts and gives the right verdicts on the five affected tasks in
+all four properties; the five commits together too, but 2.5 times slower
+on `queue_ok_longer` and `43_NetBSD_sysmon_power_sliced-pthread`. Branch
+tautschnig/array-theory-improvements (20 commits, April 2026) works on
+QF_AX/QF_ABV benchmarks (weak equivalence graph, lazy constraints) and has
+only the first of these fixes.
+This branch does not need them for a per-array choice: its U_AUTO mode
+(`05551c420c`) already keeps arrays that are members of a bit vector at
+the bit level (indexing reads their bits), and gives the theory's symbols
+bits by their elements. Lowering U_AUTO's threshold MAX_FLATTENED_ARRAY_WIDTH
+(an experiment through an environment variable, `threshold-env.patch`, not
+committed) from 16,384 to 8,192, 1,024 or 0 bits: `queue_ok_longer` is
+proved in all four properties (12 to 25 s), and `sync01`, `40_barrier_vf`
+(-b) and `43_NetBSD_sysmon_power_sliced-pthread` keep their verdicts, with
+no abort; #8905's three soundness tests pass at 0 and 1,024 bits. What is
+missing is the measurement of a lower threshold (or a choice by use) on the
+regression suites, the Go race oracle and the SV-COMP tasks, as above.
+
+## 14. The wide SV-COMP run (2026-12-03)
+
+`~/bench/e46-wide`: the 1,227 no-data-race tasks of the 40 directories of
+SV-COMP's Concurrency.set (sv-benchmarks `7b449fd`; 917 race-free, 310
+racy), `--unwind 10`, 120 s and 6 GiB per run, 4 jobs; cbmc of
+`2c86ff0c45` (built from its tree before the commit, so it reports
+`fba3befdf2-dirty`). Three configurations: the static analysis alone
+(`SV_STATIC_ONLY`, `--no-built-in-assertions`), race mode, and race mode
+with `--static-race-check` (`summary.txt`, `~/bench/tools/e46-summary.py`):
+
+| Configuration | Proofs | Wrong proofs | Time |
+|---|---|---|---|
+| static analysis alone | 660 | 0 | 204 s |
+| race mode | 291 | 6 | 6,945 s |
+| race mode with `--static-race-check` | 294 | 6 | 8,593 s |
+| static analysis, else race mode | 697 | 6 | 3,963 s |
+
+Race mode proves 37 tasks that the analysis does not (25_stack*,
+26_stack_cas*, 08_rand_cas, 09_fmaxsym-zero, 48_ticket_lock..., goblint's
+04-mutex_*, ldv-races, pthread-locked-creation, pthread-race-challenges'
+thread-join-array-*, weaver's parallel-lamport and popl20-counter-fun);
+the analysis proves 406 that race mode does not (283 of pthread-wmm,
+weaver 156 to 45).
+
+The six wrong proofs of race mode came from its points-to analysis
+(`compute_points_to`), which missed what some pointers point to, so that
+accesses through them were not checked: pointers that only their
+initialisers set (`__CPROVER_initialize` was not followed:
+pthread-atomic-qualifier/atomic-qual-atomic-ptr-deref), a thread's
+variable published through a global pointer, taken for the thread's own
+variable (ldv-races/race-3_2b-container_of-global), a pointer that
+pthread_join sets (pthread-join-result/shared-buffer; CBMC's model of
+pthread_join does not even store the result, upstream issue #9318), and
+a thread's variable whose address the new thread gets and its creator
+writes by name (three of pthread-race-patterns). The normal mode had the
+same hole (a thread's assertion on such a variable was proved). Fixed in
+`b05bd3b0c6` (and `290f29ad98`, stdio streams): every access of an
+object that the analysis does not know is checked. Of the 285 race-free
+proofs, 282 remain (`~/bench/e51-fixes/proved.txt`); the 3 lost are
+threads that read a variable of their creator through a pointer while it
+runs (pthread-divine/tls_basic, ldv-races/race-3_1- and
+race-3_2-container_of-global): KNOWNBUG thread-modular-race-escape3. The
+normal mode's 176 verdicts of the local tasks are the same
+(`~/bench/e51-fixes/normal.txt`).
+
+Race mode with the fixes (`~/bench/e52-wide-race`, build of `01015dc0cf`,
+6 jobs while the regression suites ran): 282 proofs, 0 wrong; the
+static analysis, else race mode: 688 proofs, 0 wrong (the 9 proofs that
+changed are the 6 wrong ones and the 3 lost above). The 7
+28-race_reach_* tasks then aborted in symex (havoc_rec, "unsupported
+expression": DFCC's havoc of a write set that may point to a string
+literal of the thread-modular runtime), as 8 others did before; fixed by
+the open PR #9496 (cherry-picked as `0578063849`), after which 14 of
+these 15 run out of
+memory or time (`~/bench/e54-havoc`), and pthread-complex/bounded_buffer
+still fails an invariant (boolbv_equality: "types of expressions on each
+side of equality should match").
+
+Other results that are no verdicts, race mode: exit 6 for 22 tasks, of
+which 7 (goblint-regression/28-race_reach_*) were DFCC's "loop without
+contract nested in a loop with a contract" on fake loops that share a
+head (fixed in `b5a1d7b2a3`; they now time out), and 15 "too many
+addressed objects" (libvsync, pthread-complex/safestack_relacy*,
+pthread-protocols' fork-ordered and lock-recursive; with `--object-bits
+16`, libvsync/caslock runs and finds its race: the harness should retry
+with more object bits, as SV-COMP's wrapper of cbmc does); 8 invariant
+violations (havoc_rec on an unsupported expression: pthread-divine/
+divinefifo*, goblint-regression/09-regions_*; boolbv_equality "types of
+expressions on each side of equality should match":
+pthread-complex/bounded_buffer), 5 out of memory (ldv-linux-3.14-races),
+10 timeouts.
+
+Race mode with `--static-race-check` proves only 3 tasks more than race
+mode alone: with built-in assertions (the harness's default), a static
+proof discharges the data-race properties only (`2c86ff0c45`: no property
+is skipped), and the normal modular mode then checks the others, among
+them its own runtime's limits, which fail on 391 of the analysis' 660
+proofs ("at most 8 lock invariants" on 266 of pthread-wmm). The analysis
+does not use CBMC's library models, so its proof needs none of their
+assertions; the two-step harness (`SV_STATIC_FIRST`: the analysis alone
+with `--no-built-in-assertions`, then race mode with the default options)
+is sound and gets the union. `--no-built-in-assertions` must not reach
+race mode itself: it removed every assertion that is not the user's, also
+race mode's own checks, so that race mode proved a racy program
+(`01015dc0cf` rejects the combination).
+
+Loops that DFCC does not instrument (probes `~/bench/e48-dfcc-loops`,
+with `--loop-invariant-candidates`): a jump into a loop's body (no natural
+loop) and a loop that gotos build with two latches get no contract and
+are unwound (sound with `--unwinding-assertions`; Houdini now counts
+their candidates as unused, `6bead3e8fa`); `continue` in `while` and
+`for` loops, `goto` to the head, and the exit label inside a loop are
+instrumented. Still rejected (exit 6, "loop without contract nested in a
+loop with a contract"): a backward goto from an inner `for` loop's body
+to a label before that loop (`p9_nested_goto_out.c`); no SV-COMP task of
+the wide run has it. Unwinding instead of failing would be sound
+(dropping the contracts of such a loop and of the loops around it), but
+proves only loops with small bounds; DFCC could instead normalise such
+loops (one latch per head, as ensure_one_backedge_per_target does, and
+splitting the nodes of irreducible loops).
+
+Atomic accesses, the sound answer per case (C11, N1570):
+- A copy of a struct (or union) that has atomic members, through an
+  lvalue of the struct's type: a non-atomic access of all its bytes, so
+  a race with any concurrent write of a member, atomic or not (5.1.2.4p25
+  needs both conflicting actions atomic; an access of a member of an
+  atomic struct is undefined, 6.5.2.3p5). Both checks do so (data_race21,
+  22, 28).
+- An access through an atomic lvalue of an object whose declared type is
+  not atomic (`*(_Atomic int *)&x` of `int x`): 6.5p7 permits the access
+  (a qualified version of the effective type), but 6.2.5p27 lets an
+  atomic type differ in size, representation and alignment, and C has no
+  atomic operation on a non-atomic object (C++20 added atomic_ref for
+  that), so whether the access is atomic depends on the implementation
+  (GCC and Clang on x86-64 use the same representation and atomic
+  instructions for lock-free sizes). The sound answer for every
+  conforming implementation is a plain access: the memory model's check
+  answers so (data_race29; KNOWNBUG norace_atomic_cast1/2 record the
+  false race for such implementations); race mode takes it for atomic
+  (`f14ab2ab76`, by the lvalue's type), which is unsound under this
+  reading. To align: atomic only where the accessed object's declared type
+  (its part) is atomic too, or the object has no declared type (heap: its
+  effective type is that of the lvalue of the store, 6.5p6, so
+  `_Atomic int *a = malloc(...)` is atomic in both checks today); an
+  option could assume the GCC/Clang behaviour, reported as an assumption.
+- Programs that declare no atomic type (the memory model's gate): all
+  accesses are plain, also those through casts to atomic types
+  (norace_atomic_cast2), the sound answer above.
+- One instruction that accesses an object through an atomic and a plain
+  lvalue on different paths (`c ? *(int *)&flag : flag`): all its
+  accesses of the object are plain (norace_atomic_mixed1), a false race at
+  worst. Precise would be one event per access, guarded by its path.
+
+Race mode on the racy probes of the static analysis' soundness watch
+(`~/bench/e53-race-probes`: the 242 probes classified racy, `--64
+--unwind 3`, 90 s): with `01015dc0cf` race mode proves 38 of them
+race-free (54 with `2c86ff0c45`; the fixes above removed 16, and added
+none). In 13, the bounded check of the memory model finds the race: the
+lock protocol is not followed, or the program replaces the library's
+functions: a plain copy or clearing of a mutex that another thread holds
+(memcpy-mutex, mutex-memset), its re-initialisation while held
+(mutex-reinit, u-init-after-create), a release by a thread that does not
+hold it (intrinsic-start, u-cross-kind-release, u-cond-wait-unheld,
+u-cond-wait-other-mutex), the program's own pthread_mutex_lock/unlock,
+pthread_join or malloc (user-mutex, line-spoof, user-join, user-malloc),
+and a thread started by a constructor (ctor-spawn). Race mode trusts the
+calls of these names and the protocol. In the other 25 the bounded check
+reports no race either (for p01-fp-create it was not run), as CBMC does
+not model what makes them racy: constructors and destructors, cleanup
+attributes, init_array sections, inline assembly, C11 threads and
+call_once, pointer laundering through integers and unions, the C
+library's own state (localtime_r, mktime, rand_r), stdout assigned, the
+result of pthread_join (join-value-read, issue #9318). The
+static analysis answers "unknown" for all 38: 29 with unresolved constructs
+or unreliable locks, 9 with unprotected pairs only. A gate that lets race
+mode prove only where the analysis finds no unresolved construct and no
+unreliable lock would remove those 29, and cost 14 of race mode's 282
+proofs of the wide run (`race-proved-static.txt`: 04-mutex_07/17/42,
+06-symbeq_15, 28-race_reach_06/07/08/24/41/42, race-1_1-join,
+thread-local-pthread-value, parallel-lamport, popl20-counter-fun), of the
+28 that the analysis does not prove itself. Not done: the decision is the
+user's.
