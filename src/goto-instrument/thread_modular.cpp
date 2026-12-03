@@ -1525,10 +1525,19 @@ std::set<irep_idt> thread_modulart::pointer_targets(const exprt &pointer) const
     }
     if(root->id() == ID_symbol)
     {
-      const auto found = points_to.find(to_symbol_expr(*root).identifier());
+      const irep_idt &id = to_symbol_expr(*root).identifier();
+      const auto found = points_to.find(id);
       if(found != points_to.end())
         return found->second;
-      return {};
+      // (as for a symbol, see above: the global variable's initial value,
+      // which compute_points_to follows, has no pointers)
+      const symbolt *symbol = goto_model.symbol_table.lookup(id);
+      if(
+        symbol != nullptr && symbol->is_static_lifetime &&
+        e->type().id() == ID_pointer)
+      {
+        return {};
+      }
     }
     return {unknown_target};
   }
@@ -1660,6 +1669,26 @@ void thread_modulart::compute_points_to()
           {
             const irep_idt lhs = root(instruction.assign_lhs());
             add(lhs, pointer_targets(instruction.assign_rhs()));
+          }
+          else
+          {
+            // (a write of a member of a union that is no pointer may make
+            // up a pointer of another member: unknown)
+            for(const exprt *e = &instruction.assign_lhs();
+                e->id() == ID_member || e->id() == ID_index ||
+                e->id() == ID_typecast;
+                e = &e->operands().front())
+            {
+              if(
+                e->id() == ID_member &&
+                (to_member_expr(*e).struct_op().type().id() == ID_union ||
+                 to_member_expr(*e).struct_op().type().id() ==
+                   ID_union_tag))
+              {
+                add(root(instruction.assign_lhs()), {unknown_target});
+                break;
+              }
+            }
           }
         }
         else if(instruction.is_set_return_value())
