@@ -12,6 +12,7 @@
 #define V(X) (bvrep2integer(X.get(ID_value).c_str(), 32, true))
 #define V_(X) (bvrep2integer(X.c_str(), 32, true))
 #define CEV(X) (from_integer(mp_integer(X), signedbv_typet(32)))
+#define UEV(X) (from_integer(mp_integer(X), unsignedbv_typet(32)))
 
 SCENARIO("multiply interval domain", "[core][analyses][interval][multiply]")
 {
@@ -142,6 +143,54 @@ SCENARIO("multiply interval domain", "[core][analyses][interval][multiply]")
 
         CHECK(result.has_no_upper_bound());
         CHECK(result.has_no_lower_bound());
+      }
+    }
+
+    WHEN("Multiplying top by zero")
+    {
+      const auto zero = constant_interval_exprt::singleton(CEV(0));
+      const auto signed_top = constant_interval_exprt::top(signedbv_typet(32));
+      const auto unsigned_zero = constant_interval_exprt::singleton(UEV(0));
+      const auto unsigned_top =
+        constant_interval_exprt::top(unsignedbv_typet(32));
+
+      THEN("The result is [0, 0]")
+      {
+        CHECK(
+          constant_interval_exprt::multiply(signed_top, zero) ==
+          constant_interval_exprt::singleton(CEV(0)));
+        CHECK(
+          constant_interval_exprt::multiply(unsigned_top, unsigned_zero) ==
+          constant_interval_exprt::singleton(UEV(0)));
+        CHECK(
+          constant_interval_exprt::multiply(unsigned_zero, unsigned_top) ==
+          constant_interval_exprt::singleton(UEV(0)));
+      }
+    }
+
+    WHEN("A product wraps around")
+    {
+      // 2^30 * 4 is 2^32, which wraps around to 0
+      const constant_interval_exprt a(CEV(1), CEV(1 << 30));
+      const auto four = constant_interval_exprt::singleton(CEV(4));
+
+      THEN("The result is top")
+      {
+        CHECK(constant_interval_exprt::multiply(a, four).is_top());
+      }
+    }
+
+    WHEN("Both bounds wrap around equally often")
+    {
+      // [2^31, 2^31 + 1] * 2 is [2^32, 2^32 + 2], which wraps around to [0, 2]
+      const constant_interval_exprt a(UEV(1u << 31), UEV((1u << 31) + 1));
+      const auto two = constant_interval_exprt::singleton(UEV(2));
+
+      THEN("The result is [0, 2]")
+      {
+        CHECK(
+          constant_interval_exprt::multiply(a, two) ==
+          constant_interval_exprt(UEV(0), UEV(2)));
       }
     }
   }
