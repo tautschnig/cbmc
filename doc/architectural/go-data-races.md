@@ -745,9 +745,9 @@ Status: committed (`46ad19bdbe`, `388f8c6a32`, `dd9a25c2d6`,
 `e51cdae5c9`, then `80f9d48e30`, `ce9e639b74`, `92b1a92479`,
 `2511dcd19c`, `d1af672391`, `9d64406da7` for the gaps below, and
 `004eb4fb75`, `30acb7dead`, `215a1d4a18`, `2436e981e0` for those after
-MM7, `c964569fec` for arrays of structs); `--go-race-check` uses it
-since `9d64406da7`, and the instrumentation of sections 1 to 15 was
-removed after MM10.
+MM7, `c964569fec` for arrays of structs, `825428f5fb` and `e04a555ac8`
+for atomic accesses); `--go-race-check` uses it since `9d64406da7`, and
+the instrumentation of sections 1 to 15 was removed after MM10.
 
 **Encoding.** The memory model orders all events of the equation by
 clocks. For each event, a fresh symbol holds the clock of the last

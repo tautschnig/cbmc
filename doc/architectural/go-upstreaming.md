@@ -154,6 +154,8 @@ tests `regression/cbmc-concurrency/data_race*`; the Go front-end's use is
 | `2436e981e0` | Data-race check: say why it needs no weaker memory model | no (`388f8c6a32`) |
 | `2f1fa54512` | --data-race-check: tests of arrays that field sensitivity does not expand | no (tests of `388f8c6a32`; goes with `b9ed5d6b60`) |
 | `b9ed5d6b60` | Data-race check: accesses of distinct elements of undivided arrays | no (the access contexts of `388f8c6a32`, the atomic sections' accesses of `ce9e639b74`) |
+| `825428f5fb` | --data-race-check: an access through a non-atomic lvalue is plain | no (`388f8c6a32`; the `shared_read`/`shared_write` parameters of `b9ed5d6b60`; new file `src/goto-symex/race_access.h`) |
+| `e04a555ac8` | --data-race-check: decide atomic accesses in symex, by declared types | no (`825428f5fb`; the member arrays of `c964569fec`) |
 
 The Go front-end's use of these is `d1af672391`, and `9d64406da7` makes
 `--go-race-check` use the memory model's check.
