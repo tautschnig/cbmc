@@ -1463,11 +1463,21 @@ void goto_check_ct::pointer_validity_check(
     // address check
     size = from_integer(1, size_type());
   }
+  else if(auto size_of_expr_opt = size_of_expr(expr.type(), ns))
+  {
+    size = *size_of_expr_opt;
+  }
   else
   {
-    auto size_of_expr_opt = size_of_expr(expr.type(), ns);
-    CHECK_RETURN(size_of_expr_opt.has_value());
-    size = size_of_expr_opt.value();
+    // A type without known size, such as the array of unknown size *p for
+    // int (*p)[]. An array has at least one element (the accesses to elements
+    // are checked separately); otherwise, use the smallest possible size, as
+    // for void.
+    const auto element_size =
+      expr.type().id() == ID_array
+        ? size_of_expr(to_array_type(expr.type()).element_type(), ns)
+        : std::optional<exprt>{};
+    size = element_size.value_or(from_integer(1, size_type()));
   }
 
   auto conditions = get_pointer_dereferenceable_conditions(pointer, size);
