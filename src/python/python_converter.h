@@ -4147,6 +4147,9 @@ private:
   /// back end: a variable that is negative, zero or positive as a is less
   /// than, equal to or greater than b.
   exprt string_compare_to(const exprt &a, const exprt &b);
+  /// math.sqrt of \p arg: the correctly rounded square root (ValueError
+  /// for a negative argument).
+  exprt math_sqrt(const exprt &arg, const source_locationt &loc);
 
   /// PLR 6.10.1, value comparisons: `a op b` (op one of Lt, LtE, Gt, GtE)
   /// for numbers (int, bool and float, exactly also across int and float),

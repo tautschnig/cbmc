@@ -27,6 +27,7 @@
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
+#include <util/byte_operators.h>
 #include <util/c_types.h>
 #include <util/config.h>
 #include <util/cprover_prefix.h>
@@ -947,6 +948,87 @@ exprt python_convertert::python_string_literal(const std::string &s)
 /// the attribute-style math.X(...) path so both share a
 /// single source of truth for domain checks and range
 /// constraints.
+exprt python_convertert::math_sqrt(
+  const exprt &arg,
+  const source_locationt &loc)
+{
+  // math.sqrt is the correctly rounded IEEE 754 square root (CPython uses
+  // the C library's sqrt). For x < 0: ValueError. The model is CBMC's C
+  // library sqrt: the result is the nearer of two consecutive doubles
+  // lower <= sqrt(x) < upper, compared exactly with fused multiply-adds.
+  // (The previous axiom result * result == x has no solution for most x,
+  // such as 7, which made every path through the call infeasible: any
+  // assertion after it verified.)
+  exprt x = arg;
+  if(x.type().id() != ID_floatbv)
+    x = safe_typecast(x, double_type());
+  ieee_floatt zf{
+    ieee_float_spect::double_precision(),
+    ieee_floatt::rounding_modet::ROUND_TO_EVEN};
+  zf.from_double(0.0);
+  const exprt zero = zf.to_expr();
+  emit_value_error(
+    or_exprt{binary_relation_exprt{x, ID_ge, zero}, isnan_exprt{x}});
+  auto fresh = [&](const std::string &base, const typet &t)
+  {
+    static unsigned ctr = 0;
+    const std::string nm = base + std::to_string(ctr++);
+    const irep_idt id{qualify_name(nm)};
+    symbolt ts{id, t, "python"};
+    ts.base_name = nm;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+    return symbol_table.lookup_ref(id).symbol_expr();
+  };
+  const symbol_exprt xv = fresh("__sqrt_arg_", double_type());
+  pending_checks.push_back(code_frontend_assignt{xv, x});
+  const symbol_exprt lower = fresh("__sqrt_lower_", double_type());
+  pending_checks.push_back(
+    code_frontend_assignt{lower, side_effect_expr_nondett{double_type(), loc}});
+  // nextUp(lower) for a positive normal lower: the next bit pattern.
+  const unsignedbv_typet u64{64};
+  const exprt bits =
+    make_byte_extract(lower, from_integer(0, signedbv_typet{64}), u64);
+  const exprt upper = make_byte_extract(
+    plus_exprt{bits, from_integer(1, u64)},
+    from_integer(0, signedbv_typet{64}),
+    double_type());
+  auto rm = [](ieee_floatt::rounding_modet m)
+  { return from_integer(static_cast<int>(m), signedbv_typet{32}); };
+  auto fma = [&](const exprt &a, const exprt &b, ieee_floatt::rounding_modet m)
+  { return floatbv_fma_exprt{a, b, unary_minus_exprt{xv}, rm(m)}; };
+  // The cases with a result of their own: 0 (also -0), +inf, NaN.
+  const exprt special = or_exprt{
+    or_exprt{ieee_float_equal_exprt{xv, zero}, isnan_exprt{xv}},
+    and_exprt{isinf_exprt{xv}, binary_relation_exprt{xv, ID_gt, zero}}};
+  const exprt bracket = and_exprt{
+    and_exprt{binary_relation_exprt{lower, ID_gt, zero}, isnormal_exprt{lower}},
+    and_exprt{
+      binary_relation_exprt{
+        fma(lower, lower, ieee_floatt::rounding_modet::ROUND_TO_PLUS_INF),
+        ID_le,
+        zero},
+      binary_relation_exprt{
+        fma(upper, upper, ieee_floatt::rounding_modet::ROUND_TO_PLUS_INF),
+        ID_gt,
+        zero}}};
+  // Only for x > 0 finite (the domain error cuts x < 0).
+  pending_checks.push_back(code_assumet{or_exprt{
+    or_exprt{special, binary_relation_exprt{xv, ID_lt, zero}}, bracket}});
+  // Round to nearest: lower iff x <= lower * upper (no ties).
+  const exprt lower_is_nearer = binary_relation_exprt{
+    floatbv_fma_exprt{
+      lower,
+      upper,
+      unary_minus_exprt{xv},
+      rm(ieee_floatt::rounding_modet::ROUND_TO_MINUS_INF)},
+    ID_ge,
+    zero};
+  return if_exprt{special, xv, if_exprt{lower_is_nearer, lower, upper}};
+}
+
 exprt python_convertert::emit_math_intrinsic_nondet(
   const std::string &domain_kind,
   const std::string &range_kind,

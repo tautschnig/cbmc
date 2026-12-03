@@ -2588,27 +2588,10 @@ std::optional<exprt> python_convertert::try_method_call(
               di != c_intrinsic_domain_map.end() ? di->second : std::string{};
             std::string rng =
               ri != c_intrinsic_range_map.end() ? ri->second : std::string{};
-            // The sqrt-specific extra axiom (result*result == arg)
-            // was a past improvement that the decorator path
-            // doesn't emit; preserve it here for now.
-            exprt tv = emit_math_intrinsic_nondet(
-              dom, rng, math_arg, get_location(expr));
             if(func_name == "sqrt")
-            {
-              ieee_floatt fz{
-                ieee_float_spect::double_precision(),
-                ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-              fz.from_double(0.0);
-              exprt float_arg = math_arg;
-              if(math_arg.type().id() != ID_floatbv)
-                float_arg = typecast_exprt(math_arg, double_type());
-              exprt arg_nonneg =
-                binary_relation_exprt{float_arg, ID_ge, fz.to_expr()};
-              pending_checks.push_back(code_assumet{implies_exprt{
-                arg_nonneg,
-                ieee_float_equal_exprt{mult_exprt{tv, tv}, float_arg}}});
-            }
-            return tv;
+              return math_sqrt(math_arg, get_location(expr));
+            return emit_math_intrinsic_nondet(
+              dom, rng, math_arg, get_location(expr));
           }
         }
         // PLR §8.5: collections module — defaultdict / Counter

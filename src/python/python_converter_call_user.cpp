@@ -2100,6 +2100,8 @@ exprt python_convertert::convert_user_call(
     bool is_math_float_fn =
       fold_it != c_intrinsic_fold_map.end() && arguments.size() == 1 &&
       to_code_type(func_type).return_type().id() == ID_floatbv;
+    if(is_math_float_fn && fold_it->second == "sqrt")
+      return math_sqrt(arguments[0], get_location(expr));
     if(is_math_float_fn)
     {
       std::string dom = domain_it != c_intrinsic_domain_map.end()
