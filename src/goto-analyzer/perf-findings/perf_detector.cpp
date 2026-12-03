@@ -1052,6 +1052,69 @@ std::string perf_detectort::call_text(goto_programt::const_targett call) const
   return text + ')';
 }
 
+std::optional<goto_programt::const_targett> perf_detectort::fresh_in_iteration(
+  const loop_contextt &loop,
+  const exprt &pointer,
+  goto_programt::const_targett site) const
+{
+  exprt p = skip_typecast(pointer);
+  for(std::size_t depth = 0; depth < 3 && p.id() == ID_symbol; ++depth)
+  {
+    const auto definition =
+      context.single_definition(to_symbol_expr(p).get_identifier());
+    if(!definition.has_value())
+      return {};
+    p = skip_typecast((*definition)->assign_rhs());
+  }
+  if(
+    p.id() != ID_address_of || to_address_of_expr(p).object().id() != ID_symbol)
+  {
+    return {};
+  }
+  const irep_idt &object =
+    to_symbol_expr(to_address_of_expr(p).object()).get_identifier();
+  std::set<unsigned> replacements;
+  std::optional<goto_programt::const_targett> first;
+  for(const auto &t : *loop.loop)
+  {
+    const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
+                       : t->is_function_call() ? &t->call_lhs()
+                                               : nullptr;
+    if(
+      lhs != nullptr && lhs->id() == ID_symbol &&
+      to_symbol_expr(*lhs).get_identifier() == object)
+    {
+      replacements.insert(t->location_number);
+      if(!first.has_value())
+        first = t;
+    }
+  }
+  if(!first.has_value())
+    return {};
+  // Is `site` reachable from the header without a replacement?
+  std::set<unsigned> seen;
+  std::vector<goto_programt::const_targett> work{loop.header};
+  while(!work.empty())
+  {
+    const auto t = work.back();
+    work.pop_back();
+    if(
+      !loop.contains(t) || replacements.count(t->location_number) != 0 ||
+      !seen.insert(t->location_number).second)
+    {
+      continue;
+    }
+    if(t == site)
+      return {};
+    for(const auto &successor : context.goto_function.body.get_successors(t))
+    {
+      if(successor != loop.header)
+        work.push_back(successor);
+    }
+  }
+  return first;
+}
+
 perf_findingt perf_detectort::make_record(
   const char *finding_class,
   const loop_contextt &loop,

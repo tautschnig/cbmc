@@ -106,6 +106,13 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
       dropped.push_back(record);
       continue;
     }
+    if(const auto fresh = fresh_in_iteration(loop, arguments.front(), call))
+    {
+      record.reason = "the collection is created anew in each iteration" +
+                      perf_line_of(**fresh);
+      dropped.push_back(record);
+      continue;
+    }
     const bool removal = operation->kind == perf_rust_opt::REMOVE;
     record.size_expression =
       std::string{

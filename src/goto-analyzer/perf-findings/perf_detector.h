@@ -351,6 +351,14 @@ protected:
   /// array-backed collection (perf_detect_f9.cpp).
   void detect_f9(const loop_contextt &loop);
   void detect_f2_tail(const loop_contextt &loop);
+  /// \return the assignment or call in \p loop that replaces the whole
+  ///   local object that \p pointer points to (`parts = Vec::new()`), if
+  ///   one runs before \p site on every path from the loop's header: the
+  ///   collection is created anew in each iteration
+  std::optional<goto_programt::const_targett> fresh_in_iteration(
+    const loop_contextt &loop,
+    const exprt &pointer,
+    goto_programt::const_targett site) const;
   /// F8: \p assignment sets a cache member to the value for which an append
   /// copies.
   void detect_f8_invalidation(goto_programt::const_targett assignment);

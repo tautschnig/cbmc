@@ -53,3 +53,15 @@ pub fn fast_pop(mut v: Vec<u32>) -> u64 {
     }
     sum
 }
+
+// A collection created anew in each iteration (matchit's denormalize_params):
+// the front insertion moves only this iteration's few items.
+pub fn fast_fresh_front(items: &[Vec<u8>]) -> usize {
+    let mut n = 0;
+    for item in items {
+        let mut next = item.clone();
+        next.insert(0, b'{');
+        n += next.len();
+    }
+    n
+}

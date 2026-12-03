@@ -921,6 +921,14 @@ std::optional<std::string> perf_detectort::f7_judge(
   const std::string &text,
   perf_findingt &record) const
 {
+  // A local collection replaced in each iteration before the walk
+  // (`let mut parts = vec![]` in the loop's body) accumulates only within
+  // the iteration.
+  if(const auto fresh = fresh_in_iteration(loop, walk.base, walk.call))
+  {
+    return "`" + text + "` is created anew in each iteration" +
+           perf_line_of(**fresh) + ", before the walk";
+  }
   const bool list = f7_list(walk.path, walk.base).value_or(false);
   // The pointers loaded on the way to the collection (other than the holder
   // of a list's head, which an insertion writes) must not change in the

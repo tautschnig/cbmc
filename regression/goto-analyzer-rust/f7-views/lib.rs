@@ -40,3 +40,19 @@ pub fn fast_concat(parts: &[&str]) -> String {
     }
     s
 }
+
+// A collection created anew in each iteration (globset's tokens_to_regex):
+// the walk sees only what this iteration added.
+pub fn fast_fresh_parts(groups: &[Vec<u32>]) -> usize {
+    let mut total = 0;
+    for g in groups {
+        let mut parts = Vec::new();
+        for &x in g {
+            parts.push(x);
+        }
+        if parts.contains(&7) {
+            total += 1;
+        }
+    }
+    total
+}
