@@ -1,0 +1,11 @@
+CORE
+not_a_string.c
+
+^EXIT=(6|70)$
+^SIGNAL=0$
+expected string constant, but got 'message'
+--
+^Invariant check failed
+--
+The description of __CPROVER_assert must be a string literal: report an error
+rather than failing an invariant.
