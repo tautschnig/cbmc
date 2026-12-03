@@ -4216,6 +4216,8 @@ private:
   /// and PLR-sound; replaces the goto-symex assignment/return type-mismatch
   /// band-aids.
   void finalise_slot_types();
+  /// Sort \p ids by their strings (irep_idt order is interning order).
+  static void sort_by_name(std::vector<irep_idt> &ids);
 
   /// Coerce a single call argument to a declared parameter type.
   ///

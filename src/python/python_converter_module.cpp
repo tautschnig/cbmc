@@ -4183,6 +4183,8 @@ bool python_convertert::convert()
         sp.second.value.id() == ID_code &&
         id2string(sp.first).rfind("python::", 0) == 0)
         bodies.push_back(sp.first);
+    // In name order (see finalise_slot_types).
+    sort_by_name(bodies);
     compute_raising_functions(bodies);
     for(const auto &id : bodies)
     {
@@ -4209,6 +4211,10 @@ void python_convertert::finalise_slot_types()
   for(const auto &named : symbol_table.symbols)
     if(named.second.type.id() == ID_code && named.second.value.is_not_nil())
       fn_ids.push_back(named.first);
+  // In name order: the symbol table is hashed by interning number, and the
+  // coercions below create numbered temporaries, so its order made the
+  // program depend on which strings were interned before (plan 16.1).
+  sort_by_name(fn_ids);
 
   for(const irep_idt &fid : fn_ids)
   {
@@ -4379,4 +4385,13 @@ void python_convertert::reconvert_stale_callers(const jsont &body)
                   << " were converted against a signature that changed "
                      "afterwards"
                   << messaget::eom;
+}
+
+void python_convertert::sort_by_name(std::vector<irep_idt> &ids)
+{
+  std::sort(
+    ids.begin(),
+    ids.end(),
+    [](const irep_idt &a, const irep_idt &b)
+    { return id2string(a) < id2string(b); });
 }

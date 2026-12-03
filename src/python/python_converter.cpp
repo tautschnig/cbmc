@@ -1634,19 +1634,21 @@ void python_convertert::havoc_sibling_extraction_aliases(
   const exprt &source,
   const irep_idt &except_id)
 {
+  // In name order (the map's order is the interning order of the names).
+  std::vector<irep_idt> ids;
   for(const auto &entry : extracted_container_alias)
+    if(entry.first != except_id && entry.second == source)
+      ids.push_back(entry.first);
+  sort_by_name(ids);
+  for(const irep_idt &id : ids)
   {
-    if(entry.first == except_id)
-      continue;
-    if(entry.second != source)
-      continue;
-    const symbolt *als = symbol_table.lookup(entry.first);
+    const symbolt *als = symbol_table.lookup(id);
     if(als == nullptr)
       continue;
     pending_checks.push_back(code_frontend_assignt{
       als->symbol_expr(),
       side_effect_expr_nondett{als->type, source_locationt{}}});
-    invalidate_reassigned_symbol(entry.first);
+    invalidate_reassigned_symbol(id);
   }
 }
 
