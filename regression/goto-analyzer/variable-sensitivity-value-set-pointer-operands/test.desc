@@ -1,0 +1,14 @@
+CORE
+main.c
+--variable-sensitivity --vsd-values set-of-constants --verify
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line 22 n is 1 or 2: SUCCESS$
+^\[main\.assertion\.2\] line 23 p is readable: UNKNOWN$
+--
+^warning: ignoring
+Invariant check failed
+--
+Expressions of a value type can have operands that are not values, such as
+pointers. They have no value range, and the value-set evaluator failed its
+invariant "should be an abstract value object".
