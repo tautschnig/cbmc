@@ -5,8 +5,10 @@ Status: decided (2026-12-01, section 9). Implemented: race mode
 local race-free tasks proved, none of the 61 racy ones (`~/bench/e36-race`);
 P1 (the gates of section 7, `28b561a993`, with `669a50b4f4`): 73 of the
 76, none of the 61 racy ones (`~/bench/e38-race`); P5 (write-once flags,
-section 13): 74 (`~/bench/e42-p5`). Option B's static analysis: a spike
-(section 12), being made a pre-pass.
+section 13): 74 (`~/bench/e42-p5`). Option B's static analysis: the
+opt-in pre-pass `--static-race-check` (section 12,
+`static-race-prepass.md`): with race mode 75 of 76 in about half the
+time (`~/bench/e44-tip`).
 Related: `go-data-races.md` (section 16, the bounded check
 `--data-race-check`), `thread-modular-ticket-locks.md`,
 `go-verification-roadmap.md` (item 6).
@@ -380,9 +382,24 @@ pre-pass (its proof a TRUE verdict, else race mode, a FALSE verdict only
 from the bounded check) it is cheap, but on these tasks it adds one
 proof, and its TRUE needs, first, library functions from an explicit list
 of summaries (failing closed otherwise), points-to with offsets, and
-another review round. Open (the user's decision): whether to make it a
-pre-pass now, or keep the spike until a wider set of tasks (SV-COMP's
-other ConcurrencySafety directories) shows what it adds there.
+another review round. The user decided (2026-12-02) to make it a
+pre-pass now, with those three items done and soundness regressions
+watched: `--static-race-check` (opt-in, with `--data-race-check`;
+`b62d30e730` to `e58ac86fa9`, design in `static-race-prepass.md`). A
+proof discharges the data-race properties only (race mode then falls back
+to the normal modular mode for the other properties, and with none left
+the run ends); library functions come from an explicit table, failing
+closed; points-to tracks byte offsets; the C front end records the
+constructs it drops (cleanup attributes, file-scope assembly, OpenMP,
+...), so that the analysis answers unknown for them. Three more review
+rounds found 31 wrong proofs, all fixed or excluded by stated
+assumptions; the last round's 9 fixes were not reviewed again.
+Measured at `e58ac86fa9` (`~/bench/e44-tip`): race mode alone 74 of 76,
+the pre-pass with race mode 75 (`queue_ok_longer` added), no wrong proof,
+409 s instead of 796 s; the normal mode's 176 verdicts unchanged.
+Sharing the lock-operation recognition (`lock_operations.h`) made the
+stricter emulated-lock matcher of the analysis the pass's too, which
+removed two wrong proofs of race mode (`lock-operations-emulated1/2`).
 
 ## 13. The race-free tasks left (analysis, 2026-12-02)
 

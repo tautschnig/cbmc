@@ -80,7 +80,7 @@ DFCC and contracts (applying to `develop` at `4265f46ec1`):
 | `104c28a3ac` | DFCC: give the functions it changes their new types at their uses | yes (cherry-picks onto `da924fd0d3`) |
 | `d8741a381a` | Contracts are no functions: no goto functions for them | yes (cherry-picks onto `da924fd0d3`) |
 | `523f26f509` | contracts-dfcc tests: validate the models that DFCC instrumented | yes textually; needs the five before (develop's other DFCC models not checked) |
-| `f812a8f7e3` | DFCC: no stale incoming edges after simplify_gotos | yes (3-way merge onto `cce28f5df7` without conflicts; there it builds, and its tests `loop_contracts_nested_never_left(_fail)` fail with exit 6 without it and pass with it). Its Houdini test is `62f8b689b2`, which is this branch's |
+| `5c0fcfeeb8` | DFCC: no stale incoming edges after simplify_gotos | yes (3-way merge onto `cce28f5df7` without conflicts; there it builds, and its tests `loop_contracts_nested_never_left(_fail)` fail with exit 6 without it and pass with it). Its Houdini test is `80c35f2246`, which is this branch's |
 | `38e59a24b3` | cbmc: reject the options Houdini's candidates do not support | no (Houdini is this branch's) |
 | `a4ea138314` | --thread-modular: ticket locks as ghost emulated locks (the builtin `__CPROVER_ticket_lock` in `cprover_builtin_headers.h`, help text in `cbmc_parse_options.cpp`) | no (the thread-modular pass is this branch's) |
 | `9eedd8a1c0` | --thread-modular race mode (`--data-race-check` selects it in `cbmc_parse_options.cpp`, help text in `bmc_util.h`, `doc/man/cbmc.1`) | no (the thread-modular pass is this branch's; `--data-race-check` is `388f8c6a32`) |
@@ -91,6 +91,20 @@ Checks (applying to `develop` at `4265f46ec1`):
 |---|---|---|
 | `3c68ada99b` | Bounds check: the sizes of variable-length arrays are not negative | yes (its test fails on develop; branch `kiro/vla-size-check` in `~/cbmc-vla-up`, suites pass) |
 | `3703b90d0b` | --memory-leak-check: memory that globals still point to is no leak | yes (cherry-picks onto `da924fd0d3`) |
+
+C front end (from the static race pre-pass series, applying to `develop`
+not yet checked):
+
+| Commit | Subject | Alone |
+|---|---|---|
+| `b62d30e730` | C front end: record the constructs that it drops | likely (new type symbols `__CPROVER_dropped_construct::<id>`, no other change; its tests `dropped_construct1..3` are this branch's) |
+| `cfb99b77bc` | C front end: record unknown attributes and sections that run code | no (`b62d30e730`) |
+| `e1f266c12a` | C front end: record layouts it may compute unlike the ABI | no (`b62d30e730`) |
+| `d8c6216a86` | C front end: atomic builtins' other operands are no atomic accesses | likely (the generic `__atomic_load/store/exchange/compare_exchange` read and wrote their non-atomic operands inside the atomic section; not yet tried on develop) |
+
+The pre-pass itself (`c748da2374`, `--static-race-check` in
+`cbmc_parse_options.cpp`, `bmc_util.h`, `cbmc.1`) and the analysis are
+this branch's.
 
 C entry point:
 
