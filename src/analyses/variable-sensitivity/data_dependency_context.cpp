@@ -281,8 +281,7 @@ data_dependency_contextt::get_data_dominators() const
 /// \param locations: the locations to output
 static void output_location_numbers(
   std::ostream &out,
-  const std::set<goto_programt::const_targett, goto_programt::target_less_than>
-    &locations)
+  const std::vector<goto_programt::const_targett> &locations)
 {
   std::set<unsigned, std::greater<unsigned>> location_numbers;
   for(const auto &location : locations)

@@ -9,6 +9,7 @@
 #include "write_location_context.h"
 
 #include <algorithm>
+#include <iterator>
 
 const context_abstract_objectt::locationst &
 write_location_contextt::get_last_written_locations() const
@@ -226,8 +227,15 @@ write_location_contextt::location_union(
     return second;
   }
 
-  auto result = std::make_shared<locationst>(*first);
-  result->insert(second->begin(), second->end());
+  auto result = std::make_shared<locationst>();
+  result->reserve(first->size() + second->size());
+  std::set_union(
+    first->begin(),
+    first->end(),
+    second->begin(),
+    second->end(),
+    std::back_inserter(*result),
+    less);
   return result;
 }
 
@@ -259,7 +267,7 @@ write_location_contextt::location_intersection(
     first->end(),
     second->begin(),
     second->end(),
-    std::inserter(*result, result->end()),
+    std::back_inserter(*result),
     less);
   return result;
 }
@@ -295,10 +303,17 @@ void write_location_contextt::output(
 context_abstract_objectt::locationst
 write_location_contextt::get_location_union(const locationst &locations) const
 {
-  locationst existing_locations = get_last_written_locations();
-  existing_locations.insert(locations.begin(), locations.end());
+  const locationst &existing_locations = get_last_written_locations();
+  locationst result;
+  std::set_union(
+    existing_locations.begin(),
+    existing_locations.end(),
+    locations.begin(),
+    locations.end(),
+    std::back_inserter(result),
+    goto_programt::target_less_than{});
 
-  return existing_locations;
+  return result;
 }
 
 /**

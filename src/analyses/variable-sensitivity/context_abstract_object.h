@@ -10,6 +10,8 @@
 
 #include <analyses/variable-sensitivity/abstract_object.h>
 
+#include <vector>
+
 /**
  * \file
  * General implementation of a an abstract_objectt which can track
@@ -124,7 +126,11 @@ protected:
 
   exprt to_predicate_internal(const exprt &name) const override;
 
-  typedef std::set<locationt, goto_programt::target_less_than> locationst;
+  /// A set of locations: a vector sorted by goto_programt::target_less_than
+  /// without duplicates. The sets are mostly compared and merged, which walks
+  /// them; a vector is contiguous and takes 8 bytes per location, a std::set
+  /// 48.
+  using locationst = std::vector<locationt>;
   /// Sets of locations are never modified once created, so that copies of an
   /// abstract object, which are made whenever any part of it changes, can
   /// share them.
