@@ -110,6 +110,15 @@ bool builtin_factory(
   // we search for "space" "identifier" "("
   const std::string pattern=' '+id2string(identifier)+'(';
 
+  // __builtin_ms_va_start and __builtin_ms_va_end use __builtin_ms_va_list,
+  // which only some targets have
+  if(
+    has_prefix(id2string(identifier), "__builtin_ms_va_") &&
+    !ansi_c_has_builtin_ms_va_list())
+  {
+    return true;
+  }
+
   std::ostringstream s;
 
   std::string code;

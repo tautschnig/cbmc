@@ -1,0 +1,10 @@
+CORE
+builtin_type.i
+--arch x86_64 --os linux
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^CONVERSION ERROR$
+--
+GCC declares __builtin_ms_va_list when targeting x86-64.

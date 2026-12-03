@@ -125,6 +125,18 @@ static std::string architecture_string(T value, const char *s)
   return os.str();
 }
 
+bool ansi_c_has_builtin_ms_va_list()
+{
+  const irep_idt &arch = config.ansi_c.arch;
+
+  if(config.ansi_c.mode == configt::ansi_ct::flavourt::GCC)
+    return arch == "x86_64" || arch == "x32";
+  else if(config.ansi_c.mode == configt::ansi_ct::flavourt::CLANG)
+    return arch == "x86_64" || arch == "x32" || arch == "arm64";
+  else
+    return false;
+}
+
 void ansi_c_internal_additions(std::string &code, bool support_float16_type)
 {
   // clang-format off
@@ -216,6 +228,8 @@ void ansi_c_internal_additions(std::string &code, bool support_float16_type)
     config.ansi_c.mode == configt::ansi_ct::flavourt::ARM)
   {
     code+=gcc_builtin_headers_types;
+    if(ansi_c_has_builtin_ms_va_list())
+      code += "typedef void ** __builtin_ms_va_list;\n";
     if(support_float16_type)
     {
       code +=

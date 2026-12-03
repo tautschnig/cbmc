@@ -106,6 +106,8 @@ void cpp_internal_additions(std::ostream &out)
     config.ansi_c.mode == configt::ansi_ct::flavourt::ARM)
   {
     out << c2cpp(gcc_builtin_headers_types);
+    if(ansi_c_has_builtin_ms_va_list())
+      out << "typedef void ** __builtin_ms_va_list;" << '\n';
 
     if(
       config.ansi_c.arch == "i386" || config.ansi_c.arch == "x86_64" ||

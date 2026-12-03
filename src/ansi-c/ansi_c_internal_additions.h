@@ -15,6 +15,12 @@ Author: Daniel Kroening, kroening@kroening.com
 void ansi_c_internal_additions(std::string &code, bool support_float16_type);
 void ansi_c_architecture_strings(std::string &code);
 
+/// GCC has the type __builtin_ms_va_list, and the built-in functions
+/// __builtin_ms_va_start and __builtin_ms_va_end that use it, only when
+/// targeting x86-64; Clang also has them when targeting AArch64.
+/// \return true if they exist for the configured compiler and architecture
+bool ansi_c_has_builtin_ms_va_list();
+
 extern const char clang_builtin_headers[];
 extern const char cprover_builtin_headers[];
 extern const char gcc_builtin_headers_types[];
