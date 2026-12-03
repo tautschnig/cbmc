@@ -91,6 +91,10 @@ struct perf_rust_operationt
   /// True for collections where an operation at the front costs a constant
   /// (VecDeque): front operations are not shifts.
   bool deque = false;
+  /// The index of the parameter that points to the collection: 0 (the
+  /// receiver), or the buffer argument of `io::Read::read_to_end(&mut self,
+  /// buf)`.
+  std::size_t collection = 0;
 };
 
 /// \param pretty_name: the pretty name of a function symbol of a Kani
@@ -125,6 +129,16 @@ struct perf_rust_statisticst
   /// Calls of dispatchers specialised to a constant variant.
   std::size_t specialised_calls = 0;
   std::size_t table_functions = 0;
+  /// Functions that return a view or iterator of their parameters'
+  /// collections (`fn items(&self) -> impl Iterator + '_`).
+  std::size_t view_accessors = 0;
+  /// Iterator consumers whose closures are called in a loop added after
+  /// the call, and the closure calls added.
+  std::size_t closure_loops = 0;
+  std::size_t closure_calls = 0;
+  /// Calls through trait-object vtables replaced by direct calls of the
+  /// functions the model stores in the vtable member.
+  std::size_t devirtualised_calls = 0;
 };
 
 /// Rewrite the calls of std accessors and searches of views (see the file

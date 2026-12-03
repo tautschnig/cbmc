@@ -1,0 +1,20 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-recall
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:26: F7 \[proven\] in Groups::slow_clone_groups: Groups::clone_one\(self\)$
+^src/lib.rs:38: F7 \[proven\] in Groups::slow_inherit: Groups::exists\(&\(\*self\), start, .*\)$
+^src/lib.rs:47: F6 \[proven\] in slow_indices: slow_indices::\{closure#0\}\(&.*\.f, item\$0\)$
+^src/lib.rs:67: F7 \[assumed\] in read_all: slow_lines::\{closure#0\}\(.*, &buffer, .*\)$
+^  cost: each iteration costs O\(`buffer.len`\) and grows it by n: .*$
+--
+in fast_total
+--
+Iterator chains and closures in Rust models: a function that returns an
+iterator of a parameter's collection (a view accessor) is a view in its
+callers; the closures of an iterator consumer (`collect`, `position`) are
+called in a loop added after the consumer, once per item of the viewed
+collection; a call through `&mut dyn FnMut` calls the closures that the
+model stores in the vtable member; `read_to_end` appends to its buffer
+argument; a suffix `&v[start..]` from a parameter is a view of `v`.

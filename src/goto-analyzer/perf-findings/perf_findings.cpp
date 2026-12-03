@@ -57,6 +57,7 @@ Author: Michael Tautschnig
 #include "perf_util.h"
 #include "perf_visibility.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -422,10 +423,16 @@ int perf_findings(
                  << " searches of suffix views (" << rust.tail_accessors
                  << " accessors), " << rust.specialised_calls
                  << " calls specialised to a variant, " << rust.table_functions
-                 << " std functions summarised from the table" << messaget::eom;
+                 << " std functions summarised from the table, "
+                 << rust.view_accessors << " view accessors, "
+                 << rust.closure_loops << " closure loops ("
+                 << rust.closure_calls << " calls), "
+                 << rust.devirtualised_calls << " vtable calls devirtualised"
+                 << messaget::eom;
     if(options.get_bool_option("perf-show-rust-lowering"))
     {
-      // The rewritten functions of the crate (not those of std).
+      // The rewritten functions of the crate and its dependencies (not
+      // those of std).
       const namespacet lowered_ns{goto_model.symbol_table};
       for(const auto &entry : goto_model.goto_functions.function_map)
       {
@@ -434,8 +441,14 @@ int perf_findings(
           continue;
         const std::string &file = id2string(
           entry.second.body.instructions.front().source_location().get_file());
-        if(file.empty() || file.front() == '/')
+        // the crate's and its dependencies' code, not std's
+        if(
+          file.empty() ||
+          file.find("/rustlib/src/rust/library/") != std::string::npos ||
+          file.find("/kani/library/") != std::string::npos)
+        {
           continue;
+        }
         log.status() << symbol->pretty_name << ":\n";
         entry.second.body.output(log.status());
         log.status() << messaget::eom;
@@ -673,6 +686,21 @@ int perf_findings(
 
   if(rust_model)
   {
+    // A search per item in std's iterator code (`try_fold` calling a
+    // closure that searches) is also reported at the crate's call of the
+    // consumer, where perf_rust_lower adds the loop that calls the closure:
+    // keep only that one.
+    findings.erase(
+      std::remove_if(
+        findings.begin(),
+        findings.end(),
+        [](const perf_findingt &finding)
+        {
+          return finding.finding_class == "F6" &&
+                 id2string(finding.site_location.get_file())
+                     .find("/rustlib/src/rust/library/") != std::string::npos;
+        }),
+      findings.end());
     // Show Rust functions by their demangled names.
     for(auto *list : {&findings, &dropped})
     {

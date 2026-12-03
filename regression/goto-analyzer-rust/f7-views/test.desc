@@ -3,7 +3,7 @@ lib.rs
 --perf-findings --perf-no-gating
 ^EXIT=0$
 ^SIGNAL=0$
-^perf-findings: Rust model: .* std functions summarised from the table$
+^perf-findings: Rust model: .* std functions summarised from the table, .*$
 ^src/lib.rs:8: F7 \[proven\] in slow_dedup_contains: contains\(&out, x\)$
 ^  cost: each iteration costs O\(`out\.len`\) and grows it by 1: O\(n\^2\) for n iterations$
 ^src/lib.rs:18: F7 \[proven\] in slow_dedup_position: position\(&out, .*\)$

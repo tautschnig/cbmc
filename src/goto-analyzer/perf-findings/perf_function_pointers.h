@@ -55,6 +55,14 @@ public:
     const namespacet &ns,
     std::size_t limit = max_candidates) const;
 
+  /// \param function: the function operand of a call
+  /// \return the functions the call may call if it is a call through a
+  ///   member of a struct that the model only sets to the addresses of
+  ///   functions (a vtable), else an empty optional; an empty list if the
+  ///   member holds callbacks of clients
+  std::optional<std::vector<irep_idt>>
+  stored_candidates(const exprt &function) const;
+
   /// A member of a struct or union type: tag and component name.
   using membert = std::pair<irep_idt, irep_idt>;
   /// A parameter: function and index.

@@ -15,6 +15,7 @@ Author: Michael Tautschnig
 #include <util/expr_util.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/symbol.h>
 
@@ -118,6 +119,28 @@ void perf_function_pointerst::collect_stored(
     }
     else if(!is_null(v))
       member_escaped.insert(*member);
+    return;
+  }
+  // An initialiser that is a statement expression (Kani's vtables: `({
+  // checks; {.drop = .., .3 = f, ..}; })`): the value of its last
+  // statement.
+  if(
+    value.id() == ID_side_effect &&
+    to_side_effect_expr(value).get_statement() == ID_statement_expression &&
+    value.operands().size() == 1 && value.operands().front().id() == ID_code)
+  {
+    const codet &code = to_code(value.operands().front());
+    if(code.get_statement() == ID_block && !code.operands().empty())
+    {
+      const exprt &last = code.operands().back();
+      if(
+        last.id() == ID_code &&
+        to_code(last).get_statement() == ID_expression &&
+        last.operands().size() == 1)
+      {
+        collect_stored(last.operands().front(), member, ns);
+      }
+    }
     return;
   }
   // The members of an initialiser of a struct (also in arrays of structs).
@@ -309,6 +332,22 @@ perf_function_pointerst::member_candidates(const exprt &pointer) const
   if(result.empty())
     return {};
   return result;
+}
+
+std::optional<std::vector<irep_idt>>
+perf_function_pointerst::stored_candidates(const exprt &function) const
+{
+  const exprt &f = skip_typecast(function);
+  if(f.id() != ID_dereference)
+    return {};
+  const exprt &pointer = to_dereference_expr(f).pointer();
+  if(
+    pointer.type().id() != ID_pointer ||
+    to_pointer_type(pointer.type()).base_type().id() != ID_code)
+  {
+    return {};
+  }
+  return member_candidates(pointer);
 }
 
 std::optional<std::vector<irep_idt>> perf_function_pointerst::candidates(
