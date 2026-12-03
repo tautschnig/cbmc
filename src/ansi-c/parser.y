@@ -3270,8 +3270,13 @@ clean_typedef_declarator:
         }
         | '*' attribute_type_qualifier_list parameter_typedef_declarator
         {
-          $$=merge($2, $3);
-          do_pointer($1, $2);
+          // as in unary_identifier_declarator: the type qualifiers are for
+          // the pointer
+          stack_type($1).id(ID_frontend_pointer);
+          stack_type($1).add_subtype()=typet(ID_abstract);
+          $2=merge($2, $1); // dest=$2
+          make_subtype($3, $2); // dest=$3
+          $$=$3;
         }
         ;
 
@@ -3296,9 +3301,12 @@ paren_typedef_declarator:
         }
         | '*' attribute_type_qualifier_list '(' simple_paren_typedef_declarator ')'
         {
-          // not sure where the type qualifiers belong
-          $$=merge($2, $4);
-          do_pointer($1, $2);
+          // the type qualifiers are for the pointer
+          stack_type($1).id(ID_frontend_pointer);
+          stack_type($1).add_subtype()=typet(ID_abstract);
+          $2=merge($2, $1); // dest=$2
+          make_subtype($4, $2); // dest=$4
+          $$=$4;
         }
         | '*' paren_typedef_declarator
         {
@@ -3307,8 +3315,12 @@ paren_typedef_declarator:
         }
         | '*' attribute_type_qualifier_list paren_typedef_declarator
         {
-          $$=merge($2, $3);
-          do_pointer($1, $2);
+          // the type qualifiers are for the pointer
+          stack_type($1).id(ID_frontend_pointer);
+          stack_type($1).add_subtype()=typet(ID_abstract);
+          $2=merge($2, $1); // dest=$2
+          make_subtype($3, $2); // dest=$3
+          $$=$3;
         }
         ;
 

@@ -1,0 +1,12 @@
+CORE
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+is constant
+^CONVERSION ERROR$
+--
+In a declarator that names an identifier which is also a typedef name, the
+type qualifiers after '*' belong to the pointer.
