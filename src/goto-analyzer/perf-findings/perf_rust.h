@@ -118,6 +118,10 @@ struct perf_rust_statisticst
   std::size_t accessors = 0;
   std::size_t views = 0;
   std::size_t searches = 0;
+  /// Searches of suffix views (perf_tail.h) and the functions that return
+  /// suffix views.
+  std::size_t tail_searches = 0;
+  std::size_t tail_accessors = 0;
   std::size_t table_functions = 0;
 };
 

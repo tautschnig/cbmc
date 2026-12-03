@@ -27,6 +27,7 @@ Author: Michael Tautschnig
 
 #include "perf_body_facts.h"
 #include "perf_function_context.h"
+#include "perf_tail.h"
 #include "perf_util.h"
 
 #include <algorithm>
@@ -1287,6 +1288,7 @@ bool summarisert::summarise(
   growth_conditions(facts, summary);
   returns(facts, summary);
   summary.cached_appends = facts.own_cached_appends;
+  summary.tail_walks = facts.own_tail_walks;
   prune_global_scalars(summary);
   return changed;
 }
@@ -1492,6 +1494,43 @@ summariest perf_compute_summaries(
       // Not converged: give up on the effects of the component.
       for(const auto &member : component)
         summaries[member].effects.unknown = true;
+    }
+    // The facts were collected before the summaries of the component were
+    // known: lift the tail walks of its members through the calls between
+    // them (a recursive descent parser searches in a function that the
+    // loop of another member reaches through the recursion).
+    for(std::size_t round = 0; recursive && round < 4; ++round)
+    {
+      bool tails_changed = false;
+      for(const auto &member : component)
+      {
+        bool from_component = false;
+        for(const auto &call : facts.at(member).calls)
+        {
+          for(const auto &target : call.targets)
+          {
+            from_component |= summariser.component.count(target) != 0 &&
+                              !summaries[target].tail_walks.empty();
+          }
+        }
+        if(!from_component)
+          continue;
+        function_contextt context{
+          member,
+          goto_functions.function_map.at(member),
+          ns,
+          summaries,
+          type_facts};
+        context.function_pointers = &function_pointers;
+        auto walks = perf_own_tail_walks(context);
+        if(walks != summaries[member].tail_walks)
+        {
+          summaries[member].tail_walks = std::move(walks);
+          tails_changed = true;
+        }
+      }
+      if(!tails_changed)
+        break;
     }
   }
 

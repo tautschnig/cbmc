@@ -418,7 +418,9 @@ int perf_findings(
     log.status() << "perf-findings: Rust model: " << rust.accessors
                  << " accessor calls and " << rust.searches
                  << " searches of views rewritten (" << rust.views
-                 << " views), " << rust.table_functions
+                 << " views), " << rust.tail_searches
+                 << " searches of suffix views (" << rust.tail_accessors
+                 << " accessors), " << rust.table_functions
                  << " std functions summarised from the table" << messaget::eom;
     if(options.get_bool_option("perf-show-rust-lowering"))
     {

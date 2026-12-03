@@ -350,6 +350,7 @@ protected:
   /// F9: a call in \p loop removes or inserts at the front of an
   /// array-backed collection (perf_detect_f9.cpp).
   void detect_f9(const loop_contextt &loop);
+  void detect_f2_tail(const loop_contextt &loop);
   /// F8: \p assignment sets a cache member to the value for which an append
   /// copies.
   void detect_f8_invalidation(goto_programt::const_targett assignment);

@@ -25,6 +25,7 @@ Author: Michael Tautschnig
 #include <analyses/natural_loops.h>
 
 #include "perf_function_context.h"
+#include "perf_tail.h"
 #include "perf_util.h"
 
 #include <algorithm>
@@ -3974,5 +3975,6 @@ perf_body_factst perf_body_facts(const function_contextt &context)
   find_site_conditions(context, facts);
   find_returns_scaled(context, facts);
   find_cached_appends(context, facts);
+  facts.own_tail_walks = perf_own_tail_walks(context);
   return facts;
 }

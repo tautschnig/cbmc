@@ -173,6 +173,9 @@ struct perf_body_factst
   std::vector<perf_call_sitet> calls;
   /// Traversals by loops of the function itself.
   perf_traversalt own_traversal;
+  /// Tail walks of the function's calls that its summary keeps
+  /// (perf_own_tail_walks).
+  std::map<std::pair<perf_patht, perf_patht>, std::string> own_tail_walks;
   std::vector<perf_accumulation_factt> own_accumulations;
   /// Cursors of the list walks of the function's loops: where the walk
   /// starts (rooted at a parameter) and the link it follows.

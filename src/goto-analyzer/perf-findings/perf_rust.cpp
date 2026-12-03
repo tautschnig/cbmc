@@ -18,6 +18,7 @@ Author: Michael Tautschnig
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
 #include <util/replace_symbol.h>
+#include <util/simplify_expr.h>
 #include <util/std_expr.h>
 #include <util/symbol_table.h>
 
@@ -26,6 +27,7 @@ Author: Michael Tautschnig
 #include "perf_findings.h"
 #include "perf_summary.h"
 
+#include <algorithm>
 #include <cctype>
 #include <map>
 #include <tuple>
@@ -494,6 +496,93 @@ length_path(const typet &pointer_type, const namespacet &ns)
   return path;
 }
 
+/// How an index operation of a slice, `str`, String or Vec selects.
+enum class range_kindt
+{
+  /// `c[a..]`: a suffix
+  FROM,
+  /// `c[..b]`, `c[..=b]`: a prefix
+  TO,
+  /// `c[a..b]`: a window
+  RANGE,
+  /// `c[..]`: all
+  FULL
+};
+
+/// \return the range kind of \p function if it is an `Index` operation
+///   with a range (`<impl Index<RangeFrom<usize>> for str>::index`, `<String
+///   as Index<RangeFrom<usize>>>::index`)
+static std::optional<range_kindt>
+range_index(const irep_idt &function, const namespacet &ns)
+{
+  const symbolt *symbol = nullptr;
+  if(ns.lookup(function, symbol))
+    return {};
+  // (the paths are `core::ops::` or `std::ops::`, depending on the crate)
+  const std::string name = strip_crates(id2string(symbol->pretty_name));
+  const auto ends_with = [&name](const std::string &suffix)
+  {
+    return name.size() >= suffix.size() &&
+           name.compare(name.size() - suffix.size(), suffix.size(), suffix) ==
+             0;
+  };
+  if(!ends_with(">::index") && !ends_with(">::index_mut"))
+    return {};
+  const std::size_t at = name.find("Index<ops::");
+  if(at == std::string::npos)
+    return {};
+  const std::string range = name.substr(at + 11);
+  if(range.compare(0, 10, "RangeFrom<") == 0)
+    return range_kindt::FROM;
+  if(range.compare(0, 9, "RangeFull") == 0)
+    return range_kindt::FULL;
+  if(range.compare(0, 7, "RangeTo") == 0)
+    return range_kindt::TO;
+  if(
+    range.compare(0, 6, "Range<") == 0 ||
+    range.compare(0, 15, "RangeInclusive<") == 0)
+  {
+    return range_kindt::RANGE;
+  }
+  return {};
+}
+
+/// \return true if \p key, an argument of a search, is a predicate: a
+///   function pointer or a closure (or a reference to one)
+static bool predicate_key(const exprt &key, const namespacet &ns)
+{
+  const typet *type = &key.type();
+  while(type->id() == ID_pointer)
+    type = &to_pointer_type(*type).base_type();
+  if(type->id() == ID_code)
+    return true;
+  if(type->id() != ID_struct_tag)
+    return false;
+  const symbolt *tag = nullptr;
+  if(ns.lookup(to_struct_tag_type(*type).get_identifier(), tag))
+    return false;
+  return id2string(tag->pretty_name).find("{closure") != std::string::npos;
+}
+
+/// A suffix view `&c[cursor..]` (or a view or iterator of one): the pointer
+/// to the collection and the integer lvalue that holds the start.
+struct tail_viewt
+{
+  exprt collection;
+  exprt cursor;
+};
+
+/// A function that returns a suffix view of its parameters' objects
+/// (`fn src(&self) -> &str { &self.src[self.cursor.cursor..] }`): the view
+/// in terms of its parameter symbols.
+struct tail_accessort
+{
+  tail_viewt view;
+  std::vector<irep_idt> parameters;
+};
+
+using tail_accessorst = std::map<irep_idt, tail_accessort>;
+
 namespace
 {
 /// Rewrites one function body.
@@ -513,6 +602,16 @@ public:
 
   void operator()(goto_programt &body);
 
+  /// \return the suffix view that \p function returns, if it is an
+  ///   accessor (tail_accessort)
+  std::optional<tail_accessort>
+  accessor(const irep_idt &function, const goto_functiont &goto_function);
+
+  void set_accessors(const tail_accessorst &a)
+  {
+    accessors = &a;
+  }
+
   /// The summary of a std function in the table, from its row.
   void table_summary(
     const irep_idt &function,
@@ -527,6 +626,10 @@ private:
 
   /// Locals holding views or iterators: the pointer to the collection.
   std::map<irep_idt, exprt> views;
+  /// Locals holding suffix views (`&s[cursor..]`) or views of them.
+  std::map<irep_idt, tail_viewt> tails;
+  /// The functions that return suffix views, if known.
+  const tail_accessorst *accessors = nullptr;
   /// Number of assignments (and call results) of each symbol.
   std::map<irep_idt, std::size_t> definitions;
   /// Single definitions that are assignments.
@@ -534,8 +637,21 @@ private:
   /// The functions searches are redirected to, by parameter and return
   /// types.
   std::map<std::tuple<std::string, std::vector<typet>, typet>, irep_idt> walks;
+  /// The same for searches of suffix views.
+  std::map<std::tuple<std::string, std::vector<typet>, typet>, irep_idt>
+    tail_walks;
 
   std::optional<exprt> collection(const exprt &argument) const;
+  std::optional<tail_viewt> tail_of(const exprt &argument) const;
+  std::optional<tail_viewt>
+  suffix_view(const exprt &base, const exprt &range) const;
+  std::optional<exprt> range_start(const exprt &range) const;
+  std::optional<tail_viewt>
+  tail_definition(const goto_programt::instructiont &instruction) const;
+  irep_idt tail_function(
+    const std::string &method,
+    const std::vector<typet> &parameters,
+    const typet &result);
   irep_idt walk_function(
     const std::string &method,
     const std::vector<typet> &parameters,
@@ -813,6 +929,300 @@ std::optional<exprt> rust_lowert::collection(const exprt &argument) const
   return {};
 }
 
+/// \return true if \p lvalue is (a member of) an object in memory: its
+///   member selections end in a dereference
+static bool in_memory(const exprt &lvalue)
+{
+  const exprt *e = &lvalue;
+  while(e->id() == ID_member)
+    e = &to_member_expr(*e).compound();
+  return e->id() == ID_dereference;
+}
+
+std::optional<tail_viewt> rust_lowert::tail_of(const exprt &argument) const
+{
+  exprt a = skip_typecast(argument);
+  for(std::size_t depth = 0; depth < 4; ++depth)
+  {
+    if(
+      a.id() == ID_address_of &&
+      to_address_of_expr(a).object().id() == ID_symbol)
+    {
+      a = to_address_of_expr(a).object();
+    }
+    if(a.id() != ID_symbol)
+      return {};
+    const irep_idt &id = to_symbol_expr(a).get_identifier();
+    const auto tail = tails.find(id);
+    if(tail != tails.end())
+      return tail->second;
+    const auto copy = assigned.find(id);
+    if(copy == assigned.end())
+      return {};
+    a = skip_typecast(copy->second);
+  }
+  return {};
+}
+
+/// \return the lvalue that the start of \p range (a `RangeFrom` value, the
+///   argument of an index operation) is read from: a member of an object in
+///   memory that is stable in the function (`self.cursor.cursor`), or a
+///   local variable that the function assigns more than once (`pos`); an
+///   offset added to it (`&s[pos + 1..]`) is ignored
+std::optional<exprt> rust_lowert::range_start(const exprt &range) const
+{
+  exprt r = skip_typecast(range);
+  if(r.id() == ID_symbol)
+  {
+    const auto d = assigned.find(to_symbol_expr(r).get_identifier());
+    if(d == assigned.end())
+      return {};
+    r = skip_typecast(d->second);
+  }
+  if(r.id() != ID_struct || r.operands().size() != 1)
+    return {};
+  exprt x = skip_typecast(r.operands().front());
+  for(std::size_t depth = 0; depth < 6; ++depth)
+  {
+    if(const auto checked = checked_result(x, 0))
+      x = skip_typecast(*checked);
+    if(x.id() == ID_plus || x.id() == ID_minus)
+    {
+      x = skip_typecast(to_binary_expr(x).op0());
+      continue;
+    }
+    if(x.id() == ID_member || x.id() == ID_dereference)
+    {
+      if(
+        in_memory(x) && stable_object(x) &&
+        (x.type().id() == ID_unsignedbv || x.type().id() == ID_signedbv))
+      {
+        return x;
+      }
+      return {};
+    }
+    if(x.id() != ID_symbol)
+      return {};
+    const irep_idt &id = to_symbol_expr(x).get_identifier();
+    const auto d = definitions.find(id);
+    if(d != definitions.end() && d->second > 1)
+      return x;
+    const auto copy = assigned.find(id);
+    if(copy == assigned.end())
+      return {};
+    x = skip_typecast(copy->second);
+  }
+  return {};
+}
+
+/// \return the suffix view `&base[start..]` of an index operation with the
+///   arguments \p base and \p range, if the collection and the start are
+///   known: a suffix of a suffix view is the outer view (its start is an
+///   offset from the cursor)
+std::optional<tail_viewt>
+rust_lowert::suffix_view(const exprt &base, const exprt &range) const
+{
+  if(const auto inner = tail_of(base))
+    return inner;
+  const auto start = range_start(range);
+  if(!start.has_value())
+    return {};
+  const exprt b = skip_typecast(base);
+  std::optional<exprt> c;
+  if(b.type().id() == ID_pointer || fat_pointer(b.type(), ns))
+    c = collection(base);
+  // a fat pointer read from a member of a stable object (`self.src`)
+  if(!c.has_value() && b.id() == ID_symbol && fat_pointer(b.type(), ns))
+  {
+    const auto copy = assigned.find(to_symbol_expr(b).get_identifier());
+    if(copy != assigned.end())
+    {
+      const exprt value = skip_typecast(copy->second);
+      if(
+        (value.id() == ID_member || value.id() == ID_dereference) &&
+        in_memory(value) && stable_object(value))
+      {
+        c = exprt{address_of_exprt{value}};
+      }
+    }
+  }
+  if(!c.has_value() || c->type().id() != ID_pointer)
+    return {};
+  return tail_viewt{*c, *start};
+}
+
+/// \return the suffix view that the call \p instruction returns: a suffix
+///   index operation, a view or full index of a suffix view, or a call of an
+///   accessor that returns one
+std::optional<tail_viewt> rust_lowert::tail_definition(
+  const goto_programt::instructiont &instruction) const
+{
+  if(
+    !instruction.is_function_call() ||
+    instruction.call_function().id() != ID_symbol ||
+    instruction.call_arguments().empty())
+  {
+    return {};
+  }
+  const irep_idt &callee =
+    to_symbol_expr(instruction.call_function()).get_identifier();
+  const auto &arguments = instruction.call_arguments();
+  if(const auto kind = range_index(callee, ns))
+  {
+    if(*kind == range_kindt::FROM && arguments.size() == 2)
+      return suffix_view(arguments[0], arguments[1]);
+    if(*kind == range_kindt::FULL)
+      return tail_of(arguments[0]);
+    return {};
+  }
+  const auto operation = perf_rust_operation(callee, ns);
+  if(operation.has_value())
+  {
+    if(operation->kind == opt::VIEW)
+      return tail_of(arguments[0]);
+    return {};
+  }
+  if(accessors == nullptr)
+    return {};
+  const auto accessor = accessors->find(callee);
+  if(
+    accessor == accessors->end() ||
+    accessor->second.parameters.size() != arguments.size())
+  {
+    return {};
+  }
+  replace_symbolt replace;
+  for(std::size_t i = 0; i < arguments.size(); ++i)
+  {
+    const symbolt *parameter = nullptr;
+    const exprt argument = forward(arguments[i]);
+    if(
+      ns.lookup(accessor->second.parameters[i], parameter) ||
+      parameter->type != argument.type())
+    {
+      return {};
+    }
+    replace.insert(parameter->symbol_expr(), argument);
+  }
+  tail_viewt view = accessor->second.view;
+  replace(view.collection);
+  replace(view.cursor);
+  view.collection = simplify_expr(view.collection, ns);
+  view.cursor = simplify_expr(view.cursor, ns);
+  if(!in_memory(view.cursor) || !stable_object(view.cursor))
+    return {};
+  const exprt &c = view.collection;
+  const bool stable_collection =
+    c.id() == ID_address_of ? stable_object(to_address_of_expr(c).object())
+                            : c.id() == ID_symbol;
+  if(!stable_collection)
+    return {};
+  return view;
+}
+
+std::optional<tail_accessort> rust_lowert::accessor(
+  const irep_idt &function,
+  const goto_functiont &goto_function)
+{
+  const goto_programt &body = goto_function.body;
+  views.clear();
+  tails.clear();
+  compute_definitions(body);
+  std::optional<irep_idt> returned;
+  for(const auto &instruction : body.instructions)
+  {
+    if(!instruction.is_set_return_value())
+      continue;
+    const exprt &value = skip_typecast(instruction.return_value());
+    if(returned.has_value() || value.id() != ID_symbol)
+      return {};
+    returned = to_symbol_expr(value).get_identifier();
+  }
+  if(!returned.has_value() || definitions[*returned] != 1)
+    return {};
+  for(const auto &instruction : body.instructions)
+  {
+    if(
+      !instruction.is_function_call() ||
+      instruction.call_lhs().id() != ID_symbol ||
+      to_symbol_expr(instruction.call_lhs()).get_identifier() != *returned)
+    {
+      continue;
+    }
+    const auto view = tail_definition(instruction);
+    if(!view.has_value())
+      return {};
+    const std::vector<irep_idt> &parameters =
+      goto_function.parameter_identifiers;
+    for(const exprt *e : {&view->collection, &view->cursor})
+    {
+      for(const auto &symbol : find_symbol_identifiers(*e))
+      {
+        if(
+          std::find(parameters.begin(), parameters.end(), symbol) ==
+          parameters.end())
+        {
+          return {};
+        }
+      }
+    }
+    return tail_accessort{*view, parameters};
+  }
+  return {};
+}
+
+irep_idt rust_lowert::tail_function(
+  const std::string &method,
+  const std::vector<typet> &parameters,
+  const typet &result)
+{
+  const auto key = std::make_tuple(method, parameters, result);
+  const auto existing = tail_walks.find(key);
+  if(existing != tail_walks.end())
+    return existing->second;
+  const irep_idt name =
+    "perf_rust::tail::" + method + "$" + std::to_string(tail_walks.size());
+  code_typet type{{}, result};
+  for(std::size_t i = 0; i < parameters.size(); ++i)
+  {
+    const std::string base = i == 0   ? "collection"
+                             : i == 1 ? "cursor"
+                                      : "key" + std::to_string(i - 1);
+    const irep_idt parameter = id2string(name) + "::" + base;
+    code_typet::parametert p{parameters[i]};
+    p.set_identifier(parameter);
+    p.set_base_name(base);
+    type.parameters().push_back(p);
+    symbolt parameter_symbol{parameter, parameters[i], ID_C};
+    parameter_symbol.is_parameter = true;
+    parameter_symbol.base_name = base;
+    goto_model.symbol_table.insert(parameter_symbol);
+  }
+  symbolt symbol{name, type, ID_C};
+  symbol.pretty_name = name;
+  symbol.base_name = method;
+  goto_model.symbol_table.insert(symbol);
+  goto_functiont &function = goto_model.goto_functions.function_map[name];
+  function.set_parameter_identifiers(type);
+
+  // Linear in the collection's length; no traversal facts (F2 and F6 judge
+  // whole-collection searches); the tail walk from the cursor.
+  function_summaryt summary;
+  if(const auto path = length_path(parameters.front(), ns))
+  {
+    summary.cost.cost_class = perf_costt::classt::LINEAR;
+    summary.cost.paths.insert(*path);
+  }
+  perf_patht collection;
+  perf_patht cursor;
+  cursor.parameter = 1;
+  summary.tail_walks.emplace(std::make_pair(collection, cursor), "");
+  summary.fingerprint = perf_fingerprint(name, function);
+  database.add(name, summary);
+  tail_walks.emplace(key, name);
+  return name;
+}
+
 irep_idt rust_lowert::walk_function(
   const std::string &method,
   const std::vector<typet> &parameters,
@@ -870,6 +1280,7 @@ irep_idt rust_lowert::walk_function(
 void rust_lowert::operator()(goto_programt &body)
 {
   views.clear();
+  tails.clear();
   compute_definitions(body);
 
   // Views, in two rounds for views defined after their use in the body.
@@ -926,6 +1337,27 @@ void rust_lowert::operator()(goto_programt &body)
       argument = forward(argument);
   }
 
+  // Suffix views (`&self.src[self.cursor..]`, views of them, accessors that
+  // return them), in two rounds as views.
+  for(int round = 0; round < 2; ++round)
+  {
+    for(const auto &instruction : body.instructions)
+    {
+      if(
+        !instruction.is_function_call() ||
+        instruction.call_lhs().id() != ID_symbol)
+      {
+        continue;
+      }
+      const irep_idt &lhs =
+        to_symbol_expr(instruction.call_lhs()).get_identifier();
+      if(definitions[lhs] != 1 || tails.count(lhs) != 0)
+        continue;
+      if(const auto view = tail_definition(instruction))
+        tails.emplace(lhs, *view);
+    }
+  }
+
   for(auto &instruction : body.instructions)
   {
     if(
@@ -962,18 +1394,36 @@ void rust_lowert::operator()(goto_programt &body)
     }
     else if(operation->kind == opt::WALK)
     {
-      const auto c = collection(instruction.call_arguments().front());
+      const typet result = lhs.is_nil() ? typet{empty_typet{}} : lhs.type();
+      // A search of a suffix view for a pattern (a character, a string, an
+      // item); a predicate's search (`find(|c| !is_digit(c))`) measures a
+      // token and stops at its end.
+      auto tail = tail_of(instruction.call_arguments().front());
+      for(std::size_t i = 1;
+          tail.has_value() && i < instruction.call_arguments().size();
+          ++i)
+      {
+        if(predicate_key(instruction.call_arguments()[i], ns))
+          tail.reset();
+      }
+      const auto c = tail.has_value()
+                       ? std::optional<exprt>{tail->collection}
+                       : collection(instruction.call_arguments().front());
       if(!c.has_value() || c->type().id() != ID_pointer)
         continue;
       // A walk of a collection reached directly (a Vec's clone) keeps its
       // callee, which has a summary from the table.
-      if(*c == forward(instruction.call_arguments().front()))
+      if(
+        !tail.has_value() &&
+        *c == forward(instruction.call_arguments().front()))
         continue;
-      const typet result = lhs.is_nil() ? typet{empty_typet{}} : lhs.type();
       // The other arguments (the key) are passed on, references to scalars
       // as the values they point to, so that the detectors see whether the
-      // key changes between iterations.
+      // key changes between iterations. A search of a suffix view gets the
+      // cursor's address as its second argument.
       exprt::operandst arguments{*c};
+      if(tail.has_value())
+        arguments.push_back(address_of_exprt{tail->cursor});
       for(std::size_t i = 1; i < instruction.call_arguments().size(); ++i)
       {
         exprt a = forward(instruction.call_arguments()[i]);
@@ -994,12 +1444,14 @@ void rust_lowert::operator()(goto_programt &body)
       const std::string std_name = perf_rust_std_name(id2string(
         ns.lookup(to_symbol_expr(instruction.call_function()).get_identifier())
           .pretty_name));
-      const irep_idt walk = walk_function(
-        std_name.substr(std_name.rfind(':') + 1), parameters, result);
+      const std::string method = std_name.substr(std_name.rfind(':') + 1);
+      const irep_idt walk = tail.has_value()
+                              ? tail_function(method, parameters, result)
+                              : walk_function(method, parameters, result);
       const symbolt &symbol = ns.lookup(walk);
       instruction.call_function() = symbol.symbol_expr();
       instruction.call_arguments() = arguments;
-      ++statistics.searches;
+      ++(tail.has_value() ? statistics.tail_searches : statistics.searches);
     }
   }
   compute_definitions(body);
@@ -1150,6 +1602,19 @@ perf_rust_lower(goto_modelt &goto_model, perf_summary_databaset &database)
   std::vector<irep_idt> functions;
   for(const auto &entry : goto_model.goto_functions.function_map)
     functions.push_back(entry.first);
+  // Functions that return a suffix view of their parameters' objects.
+  tail_accessorst accessors;
+  for(const auto &name : functions)
+  {
+    const goto_functiont &function =
+      goto_model.goto_functions.function_map.at(name);
+    if(!function.body_available() || perf_rust_operation(name, ns))
+      continue;
+    if(const auto a = lower.accessor(name, function))
+      accessors.emplace(name, *a);
+  }
+  statistics.tail_accessors = accessors.size();
+  lower.set_accessors(accessors);
   for(const auto &name : functions)
   {
     goto_functiont &function = goto_model.goto_functions.function_map[name];

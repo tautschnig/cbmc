@@ -274,6 +274,13 @@ struct function_summaryt
   /// grown_fields or grown_lists), with the increment; including those of
   /// the candidates of calls through function pointers.
   std::map<perf_patht, std::string> steps;
+  /// Tail walks (perf_tail.h): searches of a collection from the position
+  /// held in a cursor location towards its end, by the function or its
+  /// callees, that the function does not follow by advancing the cursor by
+  /// the search's result; pairs of the collection's path (the object) and
+  /// the cursor's path, with the function and line of the search (for
+  /// reports).
+  std::map<std::pair<perf_patht, perf_patht>, std::string> tail_walks;
   /// The paths of cost.paths and steps that are one bucket of an array of
   /// collections.
   std::map<perf_patht, perf_buckett> buckets;

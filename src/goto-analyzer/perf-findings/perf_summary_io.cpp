@@ -316,6 +316,16 @@ to_json(const function_summaryt &summary, field_tablet &table)
     buckets.push_back(std::move(bucket));
   }
   result["buckets"] = std::move(buckets);
+  json_arrayt tails;
+  for(const auto &walk : summary.tail_walks)
+  {
+    json_objectt tail;
+    tail["collection"] = json_path(walk.first.first, table);
+    tail["cursor"] = json_path(walk.first.second, table);
+    tail["origin"] = json_stringt{walk.second};
+    tails.push_back(std::move(tail));
+  }
+  result["tailWalks"] = std::move(tails);
   if(summary.returns_load.has_value())
     result["returnsLoad"] = json_path(*summary.returns_load, table);
   result["ownWritesFields"] = json_fields(summary.own_written_fields, table);
@@ -695,6 +705,13 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     {
       result.buckets[path_of(member(bucket, "path"))] = perf_buckett{
         path_of(member(bucket, "array")), boolean_of(member(bucket, "fixed"))};
+    }
+    for(const auto &tail : optional_array_of(member(json, "tailWalks")))
+    {
+      result.tail_walks.emplace(
+        std::make_pair(
+          path_of(member(tail, "collection")), path_of(member(tail, "cursor"))),
+        member(tail, "origin").value);
     }
     for(const auto &f : optional_array_of(member(json, "ownWritesFields")))
       result.own_written_fields.insert(field_of(f));

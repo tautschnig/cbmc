@@ -1,0 +1,19 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:27: F2 \[proven\] in Parser::<'_>::slow_escapes: find\(&self->src, &self->pos, 34\)$
+^  cost: per iteration: a search of `self->src` from the cursor `self->pos` towards its end \(up to the first match\), while the loop moves the cursor, but not by the search's result: .*$
+^src/lib.rs:53: F2 \[assumed\] in Parser::<'_>::slow_numbers: Parser::<'_>::number_has_range\(&\(\*self\)\)$
+^  note: `Parser::<'_>::number_has_range` searches `self->src` from `self->pos` towards its end \(from its summary\): Parser::<'_>::number_has_range \(line 47\)$
+^src/lib.rs:104: F2 \[proven\] in slow_local_cursor: contains\(&text, &pos, .*\)$
+--
+in Parser::<'_>::fast_
+--
+F2 tail rescan: a search from a cursor to the end of the input, repeated
+while the cursor moves by less than the search covers (ron's
+escaped_byte_buf and next_bytes_is_float before their fixes, a local
+cursor). Not reported: a scan that advances the cursor to where its search
+stopped (also through a callee that returns the search's result), and a
+search of a window bounded by an end position.

@@ -1128,6 +1128,7 @@ void perf_detectort::operator()()
     detect_f7(loop);
     detect_f6(loop);
     detect_f9(loop);
+    detect_f2_tail(loop);
 
     // A loop with a small constant number of iterations saves only a
     // constant amount of work.
