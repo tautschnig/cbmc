@@ -499,6 +499,11 @@ void c_typecheck_baset::typecheck_code_type(code_typet &type)
     {
       type.make_ellipsis();
       type.parameters().pop_back();
+
+      // C23 permits (...), a variadic function without named parameters,
+      // which unlike () remains variadic when it is defined
+      if(type.parameters().empty())
+        type.set(ID_C_ellipsis_only, true);
     }
 
     parameter_map.clear();
