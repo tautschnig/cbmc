@@ -1,0 +1,20 @@
+CORE no-new-smt
+main.c
+--function f
+^\[f\.assertion\.1\] line 24 assertion p->arr\[0\] == p->arr\[1\]: FAILURE$
+^\[f\.assertion\.2\] line 25 assertion p->in\[0\]\.b\[2\] != 7: FAILURE$
+^\[f\.assertion\.3\] line 27 assertion p->flags\[1\] == 0 \|\| p->flags\[1\] == 1: SUCCESS$
+^\[f\.assertion\.4\] line 30 assertion p->ptrs\[0\] != p->ptrs\[1\]: SUCCESS$
+^\[f\.assertion\.5\] line 31 assertion p->ptrs\[0\] != 0: FAILURE$
+^\[f\.assertion\.6\] line 32 assertion buf\[7\] != 'x': FAILURE$
+^\[f\.assertion\.7\] line 33 assertion matrix\[1\]\[2\] != 42: FAILURE$
+^\[f\.assertion\.8\] line 35 assertion p->next->arr\[3\] != p->arr\[3\]: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The entry point initialises the objects that pointer parameters point to with
+nondet values: the elements of arrays are independent values, _Bool elements
+are 0 or 1, and pointer elements are null or point to objects of their own.

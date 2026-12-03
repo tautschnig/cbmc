@@ -1,0 +1,16 @@
+CORE
+main.c
+--function f --show-goto-functions
+^ +ASSIGN __CPROVER__start::tmp\.arr := side_effect statement="nondet"
+^ +ASSIGN __CPROVER__start::tmp\.in := side_effect statement="nondet"
+^ +ASSIGN __CPROVER__start::tmp\.flags\[1\] := cast\(side_effect statement="nondet"
+^ +ASSIGN __CPROVER__start::tmp\$[0-9]+\.ptrs\[1\] := NULL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+__CPROVER__start::tmp(\$[0-9]+)?\.arr\[
+__CPROVER__start::tmp(\$[0-9]+)?\.in\[
+--
+Arrays whose elements contain no pointers and no _Bool are assigned one nondet
+value as a whole rather than one per element.
