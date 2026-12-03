@@ -305,9 +305,9 @@ std::optional<exprt> field_sensitivityt::member_of_element(
   {
     const typet &type = result.type();
     const struct_union_typet &struct_type =
-      type.id() == ID_struct_tag ? static_cast<const struct_union_typet &>(
-                                     ns.follow_tag(to_struct_tag_type(type)))
-                                 : to_struct_union_type(type);
+      type.id() == ID_struct_tag || type.id() == ID_union_tag
+        ? ns.follow_tag(to_struct_or_union_tag_type(type))
+        : to_struct_union_type(type);
     const auto &component = struct_type.get_component(*it);
     result = member_exprt{std::move(result), *it, component.type()};
   }
