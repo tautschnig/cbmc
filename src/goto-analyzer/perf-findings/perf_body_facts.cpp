@@ -473,6 +473,7 @@ std::set<unsigned> perf_once_region(
   std::set<unsigned> result;
   if(flags.empty())
     return result;
+  std::map<unsigned, std::vector<unsigned>> all_predecessors;
   // Reachability from the entry, without one edge.
   auto reachable = [&body](
                      goto_programt::const_targett from,
@@ -560,7 +561,38 @@ std::set<unsigned> perf_once_region(
               work.push_back(p);
           }
         }
-        result.insert(reaches.begin(), reaches.end());
+        // Not the instructions from which the test can be reached again
+        // without an assignment of the flag: a retry until done
+        // (`if(!done) { if(read(..) == EOF) done = true; }`) repeats them.
+        if(all_predecessors.empty())
+        {
+          forall_goto_program_instructions(n, body)
+          {
+            for(const auto &s : body.get_successors(n))
+              all_predecessors[s->location_number].push_back(
+                n->location_number);
+          }
+        }
+        std::set<unsigned> setters;
+        for(const auto &assignment : set->second)
+          setters.insert(assignment->location_number);
+        std::set<unsigned> again{t->location_number};
+        std::vector<unsigned> back{t->location_number};
+        while(!back.empty())
+        {
+          const unsigned n = back.back();
+          back.pop_back();
+          for(const auto p : all_predecessors[n])
+          {
+            if(setters.count(p) == 0 && again.insert(p).second)
+              back.push_back(p);
+          }
+        }
+        for(const auto n : reaches)
+        {
+          if(again.count(n) == 0)
+            result.insert(n);
+        }
       }
     }
   }
