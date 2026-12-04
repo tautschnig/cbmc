@@ -254,6 +254,36 @@ exprt python_convertert::python_value_structural_eq_same_kind(
 /// instances (PLR 6.10.3). Returns nil when either operand is not
 /// an instance shape, or when both are by-value locals with
 /// distinct canonicals (the caller's alias-chain constant applies).
+bool python_convertert::default_instance_equality(
+  const exprt &a,
+  const exprt &b)
+{
+  auto cls = [this](const exprt &e) -> std::string
+  {
+    std::string c = class_name_of_type(e.type());
+    if(c.empty() && e.type().id() == ID_pointer)
+      c = class_name_of_type(to_pointer_type(e.type()).base_type());
+    return c;
+  };
+  const std::string ca = cls(a), cb = cls(b);
+  // Without __eq__ and __ne__ in either class (and its bases), == and !=
+  // are object.__eq__ and object.__ne__: identity (PLR 3.3.1).
+  return !ca.empty() && !cb.empty() && !class_mro_defines(ca, "__eq__") &&
+         !class_mro_defines(cb, "__eq__") && !class_mro_defines(ca, "__ne__") &&
+         !class_mro_defines(cb, "__ne__");
+}
+
+exprt python_convertert::instance_identity(
+  const exprt &a,
+  const exprt &b,
+  const source_locationt &loc)
+{
+  exprt id = try_instance_identity(a, b, loc);
+  if(id.is_nil())
+    id = container_identity(a, b, loc);
+  return id;
+}
+
 exprt python_convertert::try_instance_identity(
   const exprt &current_left,
   const exprt &right,
@@ -2646,6 +2676,8 @@ exprt python_convertert::convert_compare(const jsont &expr)
           is_python_value_type(right.type()))
           cmp = typecast_exprt::conditional_cast(
             value_equal(current_left, right), bool_typet{});
+        else if(default_instance_equality(current_left, right))
+          cmp = instance_identity(current_left, right, get_location(expr));
         else
           cmp = equal_exprt{current_left, right};
       }
@@ -2914,6 +2946,9 @@ exprt python_convertert::convert_compare(const jsont &expr)
           is_python_value_type(right.type()))
           cmp = not_exprt{typecast_exprt::conditional_cast(
             value_equal(current_left, right), bool_typet{})};
+        else if(default_instance_equality(current_left, right))
+          cmp = not_exprt{
+            instance_identity(current_left, right, get_location(expr))};
         else
           cmp = notequal_exprt{current_left, right};
       }

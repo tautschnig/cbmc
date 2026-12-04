@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: equality of two tagged values compares the values of their
+type. For a tuple, dict or set it compared the int payload, which is 0 for
+each, so any two tuples were equal; it now holds for the same object and is
+otherwise left open (the elements are not compared there).

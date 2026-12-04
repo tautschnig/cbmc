@@ -40,7 +40,7 @@ assert a <= c
 assert not (c <= a)
 
 
-# Non-dunder class: structural equality still works.
+# A class without __eq__: == is identity (PLR 3.3.1, object.__eq__).
 class Plain:
     def __init__(self, v: int) -> None:
         self.v = v
@@ -48,4 +48,5 @@ class Plain:
 
 p1 = Plain(5)
 p2 = Plain(5)
-assert p1 == p2  # same fields
+assert p1 != p2  # equal fields, two objects
+assert p1 == p1

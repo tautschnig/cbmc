@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 7 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+(5, 1) == (7, 1) of two returned (tagged) tuples verified (a false proof,
+introduced by ec0c41b2db4, which compared tagged values with value_equal).

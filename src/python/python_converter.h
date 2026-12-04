@@ -3586,6 +3586,16 @@ private:
     const exprt &left,
     const exprt &right,
     const source_locationt &loc);
+  /// Whether == and != of \p a and \p b (class instances, by value or by
+  /// pointer) are identity: neither class nor its bases define __eq__ or
+  /// __ne__ (PLR 3.3.1, object.__eq__).
+  bool default_instance_equality(const exprt &a, const exprt &b);
+  /// `a is b` of two class instances (try_instance_identity, else
+  /// container_identity).
+  exprt instance_identity(
+    const exprt &a,
+    const exprt &b,
+    const source_locationt &loc);
   exprt try_instance_identity(
     const exprt &current_left,
     const exprt &right,

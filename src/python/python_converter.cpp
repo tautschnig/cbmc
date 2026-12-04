@@ -6109,8 +6109,65 @@ exprt python_convertert::value_equal_same_kind(const exprt &a, const exprt &b)
     member_exprt{b, "__float_val", double_type()}};
   exprt bool_eq = equal_exprt{
     member_exprt{a, "__bool_val", i32}, member_exprt{b, "__bool_val", i32}};
-  // INT default also covers NONE (both payloads are 0).
   exprt int_eq = equal_exprt{python_value_int(a), python_value_int(b)};
+  // PLR 6.10.1: two lists, tuples, dicts or sets are equal when they are
+  // the same object, and otherwise when their elements are, which is not
+  // compared here (some bool); a complex number's parts (a NaN part is not
+  // equal to itself) likewise; closures are equal when identical. Each tag but NONE carries its value in its own member:
+  // the int payload of two of them is 0 (`f(5) == f(7)` of two returned
+  // tuples was true).
+  static unsigned value_eq_ctr = 0;
+  const std::string nm = "__value_eq_nd_" + std::to_string(value_eq_ctr++);
+  const irep_idt nid{qualify_name(nm)};
+  if(symbol_table.lookup(nid) == nullptr)
+  {
+    symbolt ns{nid, bool_typet{}, "python"};
+    ns.base_name = nm;
+    ns.is_lvalue = true;
+    ns.is_state_var = true;
+    symbol_table.add(ns);
+  }
+  const symbol_exprt some_bool = symbol_table.lookup_ref(nid).symbol_expr();
+  pending_checks.push_back(code_frontend_assignt{
+    some_bool, side_effect_expr_nondett{bool_typet{}, source_locationt{}}});
+  const exprt list_eq = or_exprt{
+    equal_exprt{
+      member_exprt{a, "__list_ptr", pointer_typet{empty_typet{}, 64}},
+      member_exprt{b, "__list_ptr", pointer_typet{empty_typet{}, 64}}},
+    some_bool};
+  const exprt same_container = or_exprt{
+    equal_exprt{python_value_class_ptr(a), python_value_class_ptr(b)},
+    some_bool};
+  const exprt closure_eq = and_exprt{
+    equal_exprt{python_value_closure_fn(a), python_value_closure_fn(b)},
+    equal_exprt{python_value_closure_rec(a), python_value_closure_rec(b)}};
+  // An instance: the same object when neither class defines __eq__
+  // (object.__eq__, PLR 3.3.1). Distinct boxes may hold one object (an
+  // instance held by value is boxed by copy), so a difference is open.
+  std::vector<std::string> eq_classes;
+  for(const auto &c : class_types)
+    if(class_mro_defines(c.first, "__eq__"))
+      eq_classes.push_back(c.first);
+  const exprt default_eq =
+    eq_classes.empty() ? exprt{true_exprt{}}
+                       : exprt{and_exprt{
+                           not_exprt{python_value_is_class_of(a, eq_classes)},
+                           not_exprt{python_value_is_class_of(b, eq_classes)}}};
+  const exprt instance_eq = or_exprt{
+    and_exprt{
+      default_eq,
+      equal_exprt{python_value_class_ptr(a), python_value_class_ptr(b)}},
+    some_bool};
+  exprt other_eq = if_exprt{
+    or_exprt{
+      or_exprt{tag_is(python_type_tagt::DICT), tag_is(python_type_tagt::SET)},
+      tag_is(python_type_tagt::TUPLE)},
+    same_container,
+    if_exprt{
+      tag_is(python_type_tagt::CLASS),
+      instance_eq,
+      if_exprt{
+        tag_is(python_type_tagt::CLOSURE), closure_eq, exprt{some_bool}}}};
   return and_exprt{
     tags_eq,
     if_exprt{
@@ -6119,7 +6176,17 @@ exprt python_convertert::value_equal_same_kind(const exprt &a, const exprt &b)
       if_exprt{
         tag_is(python_type_tagt::FLOAT),
         float_eq,
-        if_exprt{tag_is(python_type_tagt::BOOL), bool_eq, int_eq}}}};
+        if_exprt{
+          tag_is(python_type_tagt::BOOL),
+          bool_eq,
+          if_exprt{
+            or_exprt{
+              tag_is(python_type_tagt::INT), tag_is(python_type_tagt::NONE)},
+            int_eq,
+            if_exprt{
+              tag_is(python_type_tagt::LIST),
+              list_eq,
+              std::move(other_eq)}}}}}};
 }
 
 exprt python_convertert::safe_typecast(const exprt &e, const typet &target)
