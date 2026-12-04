@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2: an unannotated function returns the values it returns. When the
+return-type inference does not recognise a returned value it guesses an int;
+`return x` of an instance parameter then returned 0 (same(E()) == same(E())
+verified: a false proof, present at 43e67a737c5), and a str returned after a
+list was converted to the list type. The first returned value now decides a
+guessed type, and a value no slot of the current type holds makes the
+result a tagged value; the definition is converted again against it.

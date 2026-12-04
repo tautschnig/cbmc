@@ -4312,7 +4312,7 @@ void python_convertert::note_callee_signature(
 
 std::set<std::string> python_convertert::stale_callers() const
 {
-  std::set<std::string> stale;
+  std::set<std::string> stale = self_stale_roots;
   for(const auto &[root, seen] : callee_signatures_seen)
     for(const auto &[id, key] : seen)
       if(callee_signature_key(symbol_table.lookup(id)) != key)
@@ -4377,6 +4377,7 @@ void python_convertert::reconvert_stale_callers(const jsont &body)
     const std::set<std::string> stale = stale_callers();
     if(stale.empty())
       return;
+    self_stale_roots.clear();
     reconvert_definitions(stale, body);
   }
   const std::set<std::string> stale = stale_callers();

@@ -3581,11 +3581,36 @@ codet python_convertert::convert_return(const jsont &stmt)
             exprt boxed = coerce_assign_rhs(std::move(src), ft.return_type());
             return code_frontend_returnt{std::move(boxed)};
           }
-          // NO mid-conversion slot mutation: the pointer-vs-value
-          // decision is made at DEF time (maybe_pointer_field_return
-          // covers self-field / Name / ctor return shapes) so every
-          // return path and every call site sees ONE encoding. A
-          // pointer local returned into a still-STRUCT slot
+          // PLR 3.2: an unannotated function whose return type is the
+          // placeholder of infer_return_type_from_body returns the
+          // instance (`def f(x): return x` returned 0, the instance
+          // converted to the placeholder int). A placeholder is decided by
+          // the first returned value; a scalar slot that cannot hold the
+          // instance makes the result a tagged value, and the definition is
+          // converted again (convert_return below, self_stale_roots), so
+          // every return path and call site sees one encoding.
+          if(
+            is_instance_pointer(ret_sym->type) &&
+            guessed_return_functions.erase(current_function) != 0)
+          {
+            ft.return_type() = ret_sym->type;
+            return code_frontend_returnt{ret_sym->symbol_expr()};
+          }
+          if(
+            is_instance_pointer(ret_sym->type) &&
+            unannotated_return_functions.count(current_function) != 0 &&
+            ft.return_type().id() != ID_pointer &&
+            ft.return_type().id() != ID_struct &&
+            ft.return_type().id() != ID_struct_tag)
+          {
+            widened_return_functions.insert(current_function);
+            self_stale_roots.insert(
+              current_function.substr(0, current_function.find("::")));
+            ft.return_type() = python_value_type();
+            return code_frontend_returnt{coerce_assign_rhs(
+              dereference_exprt{ret_sym->symbol_expr()}, python_value_type())};
+          }
+          // A pointer local returned into a still-STRUCT slot
           // value-copies via the deref below -- correct, just
           // identity-losing for shapes the def-time scan rejected
           // (mixed returns with fall-through).
@@ -3750,10 +3775,56 @@ codet python_convertert::convert_return(const jsont &stmt)
         ret_val = from_integer(0, python_int_type());
       }
 
+      // PLR 3.2: the return type of an unannotated function is that of
+      // the values it returns. A placeholder type (no returned value was
+      // recognised before conversion) is the type of the first one
+      // converted; a value no slot of the current type holds (a str
+      // after a list, an instance after an int) makes the result a tagged
+      // value, and the definition is converted again against it (the
+      // earlier returns were converted to the old type).
+      const bool guessed =
+        guessed_return_functions.erase(current_function) != 0;
+      auto numeric = [](const typet &t)
+      {
+        return t.id() == ID_signedbv || t.id() == ID_floatbv ||
+               t.id() == ID_bool || t.id() == ID_integer;
+      };
+      const bool same_kind =
+        (numeric(ret_type) && numeric(ret_val.type())) ||
+        (ret_val.type().id() == ID_struct && ret_type.id() == ID_struct &&
+         to_struct_type(ret_val.type()).get_tag() ==
+           to_struct_type(ret_type).get_tag()) ||
+        (ret_val.type().id() == ID_pointer && ret_type.id() == ID_struct &&
+         to_pointer_type(ret_val.type()).base_type() == ret_type) ||
+        is_python_value_type(ret_type);
+      if(
+        guessed && ret_val.type().id() != ID_code &&
+        ret_val.type().id() != ID_empty)
+      {
+        code_typet new_type = to_code_type(func_sym->type);
+        new_type.return_type() = ret_val.type();
+        symbol_table.get_writeable_ref(func_id).type = new_type;
+      }
+      else if(
+        !same_kind &&
+        unannotated_return_functions.count(current_function) != 0 &&
+        ret_val.type().id() != ID_code && ret_val.type().id() != ID_empty &&
+        !(ret_type == python_int_type() &&
+          (is_python_string_type(ret_val.type()) ||
+           is_python_list_type(ret_val.type()))))
+      {
+        widened_return_functions.insert(current_function);
+        self_stale_roots.insert(
+          current_function.substr(0, current_function.find("::")));
+        code_typet new_type = to_code_type(func_sym->type);
+        new_type.return_type() = python_value_type();
+        symbol_table.get_writeable_ref(func_id).type = new_type;
+        ret_val = wrap_value(ret_val);
+      }
       // If declared type doesn't match actual return, update function type.
       // This handles: int→float, int→string, int→list, and
       // list[X]→list[Y] (same tag, different element types).
-      if(
+      else if(
         (ret_type == python_int_type() &&
          (ret_val.type().id() == ID_floatbv ||
           is_python_value_type(ret_val.type()) ||

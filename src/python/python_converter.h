@@ -1898,6 +1898,19 @@ private:
   /// declared return annotation — otherwise our inferred default
   /// (int) produces spurious mismatches.
   std::set<std::string> annotated_return_functions;
+  /// Unannotated functions and methods (current_function names).
+  std::set<std::string> unannotated_return_functions;
+  /// Unannotated functions whose return type is the placeholder of
+  /// infer_return_type_from_body until their first returned value is
+  /// converted (convert_return).
+  std::set<std::string> guessed_return_functions;
+  /// Unannotated functions returning values of types no single slot holds
+  /// (a list and a str, say): they return a tagged value. Kept across
+  /// conversions (convert_function_def, convert_class_def).
+  std::set<std::string> widened_return_functions;
+  /// Definition roots whose own return type changed while they were
+  /// converted: converted again (stale_callers).
+  std::set<std::string> self_stale_roots;
   /// Per-variable type annotation, keyed by qualified symbol id.
   /// Populated by convert_ann_assign with the original
   /// annotation type (before any subsequent widening). Consulted
@@ -2246,6 +2259,10 @@ private:
     /// to `python_value` for the genuine-union case (avoiding a punning false
     /// proof) without widening a forward-referencing `-> T` function.
     bool saw_python_value_return = false;
+    /// The type is a placeholder (an int, or a float with a float
+    /// parameter) for returned values of types not recognised here: the
+    /// first returned value converted decides it (convert_return).
+    bool guessed = false;
     typet yield_element_type;
   };
 

@@ -942,6 +942,7 @@ python_convertert::infer_return_type_from_body(
     return_type = python_list_type(first_list_elem);
   else if(result.has_value_return && return_type.id() == ID_empty)
   {
+    result.guessed = true;
     bool has_float_param = false;
     for(const auto &p : parameters)
       if(p.type().id() == ID_floatbv)
@@ -2158,13 +2159,22 @@ codet python_convertert::convert_function_def(const jsont &stmt)
       json_member(stmt, "body"), parameters, qualified_func_name, "");
     has_yield = inf.has_yield;
     auto scalar = inferred_scalar_returns.find(qualified_func_name);
+    unannotated_return_functions.insert(qualified_func_name);
+    guessed_return_functions.erase(qualified_func_name);
     if(inf.has_yield)
       return_type = python_list_type(inf.yield_element_type);
     // Every returned value a scalar (infer_container_element_classes).
     else if(scalar != inferred_scalar_returns.end())
       return_type = scalar->second;
+    // Returned values of types no single slot holds (convert_return).
+    else if(widened_return_functions.count(qualified_func_name) != 0)
+      return_type = python_value_type();
     else if(inf.type.id() != ID_empty)
+    {
       return_type = inf.type;
+      if(inf.guessed)
+        guessed_return_functions.insert(qualified_func_name);
+    }
     else
       // PLR §7.6: no value-returning return falls off the end and
       // returns None; model the implicit None as python_value{NONE}.
@@ -6220,8 +6230,10 @@ codet python_convertert::convert_class_def(const jsont &stmt)
         // which covers class-instance / self / dict / list / tuple
         // returns and generator yields.
         bool method_is_generator = false;
+        guessed_return_functions.erase(class_name + "::" + method_name);
         if(returns.is_null() && method_name != "__init__")
         {
+          unannotated_return_functions.insert(class_name + "::" + method_name);
           inferred_returnt inf = infer_return_type_from_body(
             json_member(item, "body"),
             parameters,
@@ -6239,8 +6251,17 @@ codet python_convertert::convert_class_def(const jsont &stmt)
             inferred_scalar_returns.count(class_name + "::" + method_name) != 0)
             return_type =
               inferred_scalar_returns.at(class_name + "::" + method_name);
+          // Returned values of types no single slot holds (convert_return).
+          else if(
+            widened_return_functions.count(class_name + "::" + method_name) !=
+            0)
+            return_type = python_value_type();
           else if(inf.type.id() != ID_empty)
+          {
             return_type = inf.type;
+            if(inf.guessed)
+              guessed_return_functions.insert(class_name + "::" + method_name);
+          }
           else
             // PLR §8.7: no value-returning return; the method returns
             // None (as for free functions, see convert_function_def).
