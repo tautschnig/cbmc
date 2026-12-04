@@ -666,6 +666,15 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
   if(!generators.is_array() || as_array(generators).empty())
     return nil_exprt{};
 
+  // Shapes the lowerings below do not model: the comprehension as the loop
+  // it is (comprehension_as_loop).
+  if(comprehension_needs_loop(expr))
+  {
+    exprt r = comprehension_as_loop(expr);
+    if(r.is_not_nil())
+      return r;
+  }
+
   // Two-generator nested comprehension over a recursive-SoA source
   // (study ex2): witness-pair encoding. Tried FIRST (the nested-
   // comp over-approximation below would otherwise catch it).
@@ -3001,6 +3010,15 @@ exprt python_convertert::convert_dict_comp(const jsont &expr)
   if(!generators.is_array() || as_array(generators).empty())
     return nil_exprt{};
 
+  // Shapes the lowerings below do not model: the comprehension as the loop
+  // it is (comprehension_as_loop).
+  if(comprehension_needs_loop(expr))
+  {
+    exprt r = comprehension_as_loop(expr);
+    if(r.is_not_nil())
+      return r;
+  }
+
   // Filtered single-generator dictcomp over an SoA list: the
   // two-witness asymmetric-clash encoding (study ex7). Tried
   // FIRST -- the constant-iterable path below requires literal
@@ -3494,4 +3512,326 @@ exprt python_convertert::convert_dict_comp(const jsont &expr)
   // entries where Python has 2 (perf-study k1), and len()/iteration
   // over the result were wrong.
   return build_dict_value(std::move(pairs), get_location(expr));
+}
+
+bool python_convertert::comprehension_needs_loop(const jsont &expr)
+{
+  const jsont &generators = json_member(expr, "generators");
+  if(!generators.is_array())
+    return false;
+  // The closed forms under --python-smt-containers keep their shapes.
+  if(python_smt_containers_flag())
+    return false;
+  std::function<bool(const jsont &)> has_comp = [&](const jsont &n) -> bool
+  {
+    if(
+      is_node_type(n, "ListComp") || is_node_type(n, "SetComp") ||
+      is_node_type(n, "DictComp") || is_node_type(n, "GeneratorExp"))
+      return true;
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        if(has_comp(e))
+          return true;
+      return false;
+    }
+    if(!n.is_object())
+      return false;
+    for(const auto &kv : to_json_object(n))
+      if(kv.first != "_type" && has_comp(kv.second))
+        return true;
+    return false;
+  };
+  bool first = true;
+  for(const auto &gen : as_array(generators))
+  {
+    const jsont &target = json_member(gen, "target");
+    // A target that is not a name (`for k, v in d.items()`).
+    if(!is_node_type(target, "Name"))
+      return true;
+    const jsont &it = json_member(gen, "iter");
+    if(first)
+    {
+      // A tuple, displayed or bound to a name.
+      if(is_node_type(it, "Tuple"))
+        return true;
+      if(is_node_type(it, "Name"))
+      {
+        const symbolt *s =
+          symbol_table.lookup(qualify_name(json_string(json_member(it, "id"))));
+        if(s != nullptr && is_python_tuple_type(s->type))
+          return true;
+      }
+    }
+    first = false;
+  }
+  // An element or condition that is itself a comprehension (it is
+  // evaluated again at each iteration).
+  for(const char *k : {"elt", "key", "value"})
+    if(has_comp(json_member(expr, k)))
+      return true;
+  return false;
+}
+
+exprt python_convertert::comprehension_as_loop(const jsont &expr)
+{
+  // PLR 6.2.4: `[E for T1 in I1 if C1 for T2 in I2 ...]` is the list the
+  // loops `for T1 in I1: if C1: for T2 in I2: ... append(E)` build, in a
+  // scope of their own (the targets are not names of the enclosing scope;
+  // I1 is evaluated in it). A set and a dict comprehension add to a set or
+  // a dict; a generator expression is modelled as a list, as elsewhere.
+  // The loops are converted as for statements, so every iterable and
+  // target a for statement accepts is accepted here.
+  const std::string kind = json_string(json_member(expr, "_type"));
+  const jsont &generators = json_member(expr, "generators");
+  // A class body: the comprehension's scope does not see the class's names,
+  // which a rewrite into the class body would.
+  if(current_function.empty() && !current_class.empty())
+    return nil_exprt{};
+  std::function<bool(const jsont &)> impure = [&](const jsont &n) -> bool
+  {
+    if(
+      is_node_type(n, "Call") || is_node_type(n, "Await") ||
+      is_node_type(n, "Yield") || is_node_type(n, "YieldFrom") ||
+      is_node_type(n, "NamedExpr"))
+      return true;
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        if(impure(e))
+          return true;
+      return false;
+    }
+    if(!n.is_object())
+      return false;
+    for(const auto &kv : to_json_object(n))
+      if(kv.first != "_type" && impure(kv.second))
+        return true;
+    return false;
+  };
+  std::set<std::string> names;
+  std::function<void(const jsont &)> target_names = [&](const jsont &t)
+  {
+    if(is_node_type(t, "Name"))
+      names.insert(json_string(json_member(t, "id")));
+    else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+    {
+      for(const auto &e : as_array(json_member(t, "elts")))
+        target_names(e);
+    }
+    else if(is_node_type(t, "Starred"))
+      target_names(json_member(t, "value"));
+  };
+  for(const auto &gen : as_array(generators))
+  {
+    if(json_member(gen, "is_async").is_true())
+      return nil_exprt{};
+    const jsont &t = json_member(gen, "target");
+    if(
+      !is_node_type(t, "Name") && !is_node_type(t, "Tuple") &&
+      !is_node_type(t, "List"))
+      return nil_exprt{};
+    target_names(t);
+    // A generator expression is consumed lazily (any, all and next stop
+    // early): evaluated as a list, its element must not have effects.
+    if(kind == "GeneratorExp" && impure(json_member(gen, "ifs")))
+      return nil_exprt{};
+  }
+  if(kind == "GeneratorExp" && impure(json_member(expr, "elt")))
+    return nil_exprt{};
+
+  static unsigned comp_ctr = 0;
+  const std::string prefix = "__comp" + std::to_string(comp_ctr++) + "_";
+  const std::string result = prefix + "result";
+  std::map<std::string, std::string> ren;
+  for(const auto &n : names)
+    ren[n] = prefix + n;
+  auto located = [&](const char *type)
+  {
+    json_objectt o;
+    for(const char *k :
+        {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      o[k] = json_member(expr, k);
+    o["_type"] = json_stringt{type};
+    return o;
+  };
+  auto name_node = [&](const std::string &id, const char *ctx_type)
+  {
+    json_objectt nm = located("Name");
+    nm["id"] = json_stringt{id};
+    json_objectt ctx;
+    ctx["_type"] = json_stringt{ctx_type};
+    nm["ctx"] = std::move(ctx);
+    return nm;
+  };
+  std::function<jsont(const jsont &)> rename = [&](const jsont &n) -> jsont
+  {
+    if(n.is_array())
+    {
+      json_arrayt a;
+      for(const auto &c : as_array(n))
+        a.push_back(rename(c));
+      return std::move(a);
+    }
+    if(!n.is_object())
+      return n;
+    json_objectt o;
+    for(const auto &kv : to_json_object(n))
+      o[kv.first] = rename(kv.second);
+    if(is_node_type(n, "Name"))
+    {
+      auto r = ren.find(json_string(json_member(n, "id")));
+      if(r != ren.end())
+        o["id"] = json_stringt{r->second};
+    }
+    return std::move(o);
+  };
+
+  // The innermost statement: add the element to the result.
+  json_objectt inner;
+  if(kind == "DictComp")
+  {
+    inner = located("Assign");
+    json_objectt sub = located("Subscript");
+    sub["value"] = name_node(result, "Load");
+    sub["slice"] = rename(json_member(expr, "key"));
+    json_objectt ctx;
+    ctx["_type"] = json_stringt{"Store"};
+    sub["ctx"] = std::move(ctx);
+    json_arrayt targets;
+    targets.push_back(std::move(sub));
+    inner["targets"] = std::move(targets);
+    inner["value"] = rename(json_member(expr, "value"));
+  }
+  else
+  {
+    inner = located("Expr");
+    json_objectt call = located("Call");
+    json_objectt attr = located("Attribute");
+    attr["value"] = name_node(result, "Load");
+    attr["attr"] = json_stringt{kind == "SetComp" ? "add" : "append"};
+    json_objectt actx;
+    actx["_type"] = json_stringt{"Load"};
+    attr["ctx"] = std::move(actx);
+    call["func"] = std::move(attr);
+    json_arrayt args;
+    args.push_back(rename(json_member(expr, "elt")));
+    call["args"] = std::move(args);
+    call["keywords"] = json_arrayt{};
+    inner["value"] = std::move(call);
+  }
+  jsont body = std::move(inner);
+  std::vector<const jsont *> gens;
+  for(const auto &g : as_array(generators))
+    gens.push_back(&g);
+  for(auto g = gens.rbegin(); g != gens.rend(); ++g)
+  {
+    const jsont &ifs = json_member(**g, "ifs");
+    if(ifs.is_array())
+    {
+      std::vector<const jsont *> conds;
+      for(const auto &c : as_array(ifs))
+        conds.push_back(&c);
+      for(auto c = conds.rbegin(); c != conds.rend(); ++c)
+      {
+        json_objectt iff = located("If");
+        iff["test"] = rename(**c);
+        json_arrayt b;
+        b.push_back(std::move(body));
+        iff["body"] = std::move(b);
+        iff["orelse"] = json_arrayt{};
+        body = std::move(iff);
+      }
+    }
+    json_objectt loop = located("For");
+    loop["target"] = rename(json_member(**g, "target"));
+    // The first iterable is evaluated in the enclosing scope.
+    loop["iter"] = std::next(g) == gens.rend()
+                     ? json_member(**g, "iter")
+                     : rename(json_member(**g, "iter"));
+    json_arrayt b;
+    b.push_back(std::move(body));
+    loop["body"] = std::move(b);
+    loop["orelse"] = json_arrayt{};
+    body = std::move(loop);
+  }
+  json_objectt init = located("Assign");
+  {
+    json_arrayt targets;
+    targets.push_back(name_node(result, "Store"));
+    init["targets"] = std::move(targets);
+    if(kind == "DictComp")
+    {
+      json_objectt d = located("Dict");
+      d["keys"] = json_arrayt{};
+      d["values"] = json_arrayt{};
+      init["value"] = std::move(d);
+    }
+    else if(kind == "SetComp")
+    {
+      json_objectt call = located("Call");
+      call["func"] = name_node("set", "Load");
+      call["args"] = json_arrayt{};
+      call["keywords"] = json_arrayt{};
+      init["value"] = std::move(call);
+    }
+    else
+    {
+      json_objectt l = located("List");
+      l["elts"] = json_arrayt{};
+      json_objectt ctx;
+      ctx["_type"] = json_stringt{"Load"};
+      l["ctx"] = std::move(ctx);
+      init["value"] = std::move(l);
+    }
+  }
+  json_arrayt stmts;
+  stmts.push_back(std::move(init));
+  stmts.push_back(std::move(body));
+  fused_asts.push_back(std::move(stmts));
+  const jsont &synth = fused_asts.back();
+
+  // The names are new: no tracked facts; the pre-scans see them.
+  {
+    std::set<std::string> fresh;
+    for(const auto &[n, r] : ren)
+      fresh.insert(r);
+    fresh.insert(result);
+    forget_tracked_values(fresh);
+  }
+  collect_escaped_mutables(synth);
+  collect_empty_list_inferred_types(synth);
+  collect_tagged_rebound_names(synth);
+
+  // Converted as statements, before the expression the comprehension is
+  // part of (its checks so far stay before them).
+  std::vector<codet> saved;
+  saved.swap(pending_checks);
+  code_blockt block;
+  for(const auto &st : as_array(synth))
+    block.add(convert_statement(st));
+  // In a function, the comprehension's names exist for its extent.
+  if(!current_function.empty())
+  {
+    code_blockt decls;
+    auto add_decl = [&](const std::string &base)
+    {
+      const symbolt *s = symbol_table.lookup(qualify_name(base));
+      if(
+        s != nullptr && !s->is_static_lifetime && !s->is_parameter &&
+        s->type.id() != ID_code && s->type.id() != ID_empty)
+        decls.add(code_frontend_declt{s->symbol_expr()});
+    };
+    for(const auto &[n, r] : ren)
+      add_decl(r);
+    auto &st = block.statements();
+    st.insert(st.begin(), decls.statements().begin(), decls.statements().end());
+  }
+  for(auto &c : pending_checks)
+    saved.push_back(std::move(c));
+  pending_checks.swap(saved);
+  block.add_source_location() = get_location(expr);
+  pending_checks.push_back(std::move(block));
+  fused_asts.push_back(name_node(result, "Load"));
+  return convert_expression(fused_asts.back());
 }

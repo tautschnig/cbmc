@@ -2015,6 +2015,17 @@ private:
   std::set<std::string> fusing_generators;
   /// Inlined generator bodies (their nodes are referenced by pointer).
   std::list<jsont> fused_asts;
+  /// Whether the comprehension \p expr has a shape the comprehension
+  /// lowerings do not model (a target that is not a name, a tuple iterable,
+  /// a nested comprehension): comprehension_as_loop.
+  bool comprehension_needs_loop(const jsont &expr);
+  /// PLR 6.2.4: the comprehension \p expr converted as the loops that build
+  /// its result (for statements over its generators, appending, adding or
+  /// storing the element), its targets renamed into a scope of their own;
+  /// the result's value. Nil for shapes it does not take (a class body, an
+  /// async generator, a generator expression whose element or conditions
+  /// call something: it may be consumed lazily).
+  exprt comprehension_as_loop(const jsont &expr);
   /// Fused-loop nesting depth (> 0: the names of an inlined generator are
   /// bit-tracked for UnboundLocalError also at module level).
   unsigned fused_depth = 0;
