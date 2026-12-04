@@ -741,6 +741,7 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
            to_struct_type(v.type()).get_tag() == "python_complex");
         if(not_iterable)
           emit_conditional_exception(true_exprt{}, "TypeError");
+
         // the types of the elements, of a list or a tuple
         std::vector<typet> elements;
         if(is_python_list_type(v.type()) && v.type().id() == ID_struct)
@@ -774,6 +775,10 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
               emit_conditional_exception(true_exprt{}, "ValueError");
           }
         }
+        // One view of the argument for the handlers below (a list), where
+        // a handler reads only lists: a tuple, and a tagged list or tuple.
+        if(auto view = iterable_view(v, func_name))
+          evaluated_arguments[x] = *view;
       }
     }
   }
@@ -7815,4 +7820,100 @@ exprt python_convertert::string_of_float(
   ensure_fn2(ID_cprover_associate_array_to_pointer_func);
   ensure_fn2(ID_cprover_associate_length_to_array_func);
   return result;
+}
+
+std::optional<exprt>
+python_convertert::iterable_view(const exprt &v, const std::string &func_name)
+{
+  // The handlers that read a tuple themselves keep it (list, tuple,
+  // reversed, min, max, dict, iter).
+  static const std::set<std::string> tuple_readers = {
+    "sum", "sorted", "any", "all", "set", "frozenset", "enumerate", "zip"};
+  if(
+    is_python_tuple_type(v.type()) && v.type().id() == ID_struct &&
+    tuple_readers.count(func_name) != 0)
+  {
+    const auto &comps = to_struct_type(v.type()).components();
+    if(comps.size() > PYTHON_MAX_LIST_LENGTH)
+      return std::nullopt;
+    exprt::operandst elems;
+    for(const auto &c : comps)
+      elems.push_back(member_exprt{v, c.get_name(), c.type()});
+    typet elem_type = elems.empty() ? python_int_type() : elems.front().type();
+    for(const auto &e : elems)
+      if(e.type() != elem_type)
+      {
+        elem_type = python_value_type();
+        break;
+      }
+    struct_typet list_type = python_list_type(elem_type);
+    const auto &data_type = to_array_type(list_type.components()[1].type());
+    for(auto &e : elems)
+      if(e.type() != data_type.element_type())
+        e = coerce_element(e, data_type.element_type());
+    const std::size_t n = elems.size();
+    while(elems.size() < PYTHON_MAX_LIST_LENGTH)
+      elems.push_back(safe_zero(data_type.element_type()));
+    return exprt{struct_exprt{
+      {from_integer(static_cast<long long>(n), signedbv_typet{64}),
+       build_list_data(std::move(elems), data_type)},
+      list_type}};
+  }
+  // A tagged value: a list or a tuple (box_tuple) is read through the list
+  // slot; a number (or None, under --python-check-iter-none) raises
+  // TypeError; any other iterable (a str, dict, set, instance) gives some
+  // list.
+  static const std::set<std::string> tagged_readers = {
+    "sum",
+    "sorted",
+    "any",
+    "all",
+    "set",
+    "frozenset",
+    "enumerate",
+    "zip",
+    "list",
+    "tuple",
+    "reversed",
+    "min",
+    "max"};
+  if(!is_python_value_type(v.type()) || tagged_readers.count(func_name) == 0)
+    return std::nullopt;
+  exprt not_iterable = or_exprt{
+    or_exprt{
+      python_value_is(v, python_type_tagt::INT),
+      python_value_is(v, python_type_tagt::FLOAT)},
+    or_exprt{
+      python_value_is(v, python_type_tagt::BOOL),
+      python_value_is(v, python_type_tagt::COMPLEX)}};
+  if(python_check_iter_none)
+    not_iterable =
+      or_exprt{not_iterable, python_value_is(v, python_type_tagt::NONE)};
+  emit_conditional_exception(not_iterable, "TypeError");
+  const typet lt = python_list_type(python_value_type());
+  static unsigned view_ctr = 0;
+  const std::string tn = "__iterable_view_" + std::to_string(view_ctr++);
+  const irep_idt tid{qualify_name(tn)};
+  if(symbol_table.lookup(tid) == nullptr)
+  {
+    symbolt ts{tid, lt, "python"};
+    ts.base_name = tn;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+  }
+  const symbol_exprt tmp = symbol_table.lookup_ref(tid).symbol_expr();
+  code_ifthenelset pick{
+    python_value_is_sequence(v),
+    code_frontend_assignt{tmp, python_value_list(v)},
+    code_frontend_assignt{
+      tmp, side_effect_expr_nondett{lt, source_locationt{}}}};
+  pending_checks.push_back(std::move(pick));
+  const member_exprt len{tmp, "length", signedbv_typet{64}};
+  pending_checks.push_back(code_assumet{and_exprt{
+    binary_relation_exprt{len, ID_ge, from_integer(0, signedbv_typet{64})},
+    binary_relation_exprt{
+      len, ID_le, from_integer(PYTHON_MAX_LIST_LENGTH, signedbv_typet{64})}}});
+  return exprt{tmp};
 }

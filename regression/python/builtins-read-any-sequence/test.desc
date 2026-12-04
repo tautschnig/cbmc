@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.4: a builtin that iterates its argument reads any iterable. sum,
+sorted, any, all, set, enumerate and zip read only a list, not a tuple, and
+most builtins did not read a tagged list or tuple; `sum(h(5))` of a tagged int
+did not raise TypeError (a false proof, present at 43e67a737c5). The argument
+is now given to them as a list (iterable_view): a tuple, and a tagged list or
+tuple through the list slot; a tagged number raises TypeError.

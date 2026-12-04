@@ -1525,6 +1525,13 @@ private:
   /// The tuple of type \p tuple_type a tagged value \p v holds (box_tuple),
   /// or some tuple when \p v is not a tuple of that length.
   exprt unbox_tuple(const exprt &v, const typet &tuple_type);
+  /// PLR 6.3.4: the iterable \p v, an argument of the builtin \p func_name
+  /// that iterates it, as a list for that builtin's handler: a tuple (for a
+  /// handler that reads only lists) and a tagged value (a list or tuple
+  /// through the list slot, some list for another iterable; TypeError for a
+  /// number). Empty when the handler reads \p v itself.
+  std::optional<exprt>
+  iterable_view(const exprt &v, const std::string &func_name);
   /// PLR 3.2: whether the set of small ints \p bitmap_set (a python_set)
   /// and the set held in the list \p list_set have the same elements.
   exprt
