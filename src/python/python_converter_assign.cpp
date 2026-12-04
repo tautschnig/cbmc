@@ -2904,6 +2904,13 @@ codet python_convertert::convert_assign(const jsont &stmt)
           ++i;
         }
       }
+      // PLR 7.2: a tuple value is unpacked as the list of its elements.
+      if(has_starred && elts.is_array() && is_python_tuple_type(rhs.type()))
+      {
+        exprt l = tuple_as_list(rhs);
+        if(l.is_not_nil())
+          rhs = std::move(l);
+      }
       if(
         has_starred && elts.is_array() &&
         (is_python_list_type(rhs.type()) || is_python_tuple_type(rhs.type())))

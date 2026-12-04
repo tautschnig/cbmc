@@ -1532,6 +1532,9 @@ private:
   /// number). Empty when the handler reads \p v itself.
   std::optional<exprt>
   iterable_view(const exprt &v, const std::string &func_name);
+  /// The list of the elements of the tuple \p v (of their common type, or
+  /// tagged); nil for a tuple longer than the list model holds.
+  exprt tuple_as_list(const exprt &v);
   /// PLR 3.2: whether the set of small ints \p bitmap_set (a python_set)
   /// and the set held in the list \p list_set have the same elements.
   exprt

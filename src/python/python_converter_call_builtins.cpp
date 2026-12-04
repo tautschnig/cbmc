@@ -7833,31 +7833,10 @@ python_convertert::iterable_view(const exprt &v, const std::string &func_name)
     is_python_tuple_type(v.type()) && v.type().id() == ID_struct &&
     tuple_readers.count(func_name) != 0)
   {
-    const auto &comps = to_struct_type(v.type()).components();
-    if(comps.size() > PYTHON_MAX_LIST_LENGTH)
+    exprt l = tuple_as_list(v);
+    if(l.is_nil())
       return std::nullopt;
-    exprt::operandst elems;
-    for(const auto &c : comps)
-      elems.push_back(member_exprt{v, c.get_name(), c.type()});
-    typet elem_type = elems.empty() ? python_int_type() : elems.front().type();
-    for(const auto &e : elems)
-      if(e.type() != elem_type)
-      {
-        elem_type = python_value_type();
-        break;
-      }
-    struct_typet list_type = python_list_type(elem_type);
-    const auto &data_type = to_array_type(list_type.components()[1].type());
-    for(auto &e : elems)
-      if(e.type() != data_type.element_type())
-        e = coerce_element(e, data_type.element_type());
-    const std::size_t n = elems.size();
-    while(elems.size() < PYTHON_MAX_LIST_LENGTH)
-      elems.push_back(safe_zero(data_type.element_type()));
-    return exprt{struct_exprt{
-      {from_integer(static_cast<long long>(n), signedbv_typet{64}),
-       build_list_data(std::move(elems), data_type)},
-      list_type}};
+    return l;
   }
   // A tagged value: a list or a tuple (box_tuple) is read through the list
   // slot; a number (or None, under --python-check-iter-none) raises
@@ -7916,4 +7895,35 @@ python_convertert::iterable_view(const exprt &v, const std::string &func_name)
     binary_relation_exprt{
       len, ID_le, from_integer(PYTHON_MAX_LIST_LENGTH, signedbv_typet{64})}}});
   return exprt{tmp};
+}
+
+exprt python_convertert::tuple_as_list(const exprt &v)
+{
+  // PLR 3.2: the list of the tuple's elements, of their common type or
+  // tagged; nil for a tuple longer than the list model holds.
+  const auto &comps = to_struct_type(v.type()).components();
+  if(comps.size() > PYTHON_MAX_LIST_LENGTH)
+    return nil_exprt{};
+  exprt::operandst elems;
+  for(const auto &c : comps)
+    elems.push_back(member_exprt{v, c.get_name(), c.type()});
+  typet elem_type = elems.empty() ? python_int_type() : elems.front().type();
+  for(const auto &e : elems)
+    if(e.type() != elem_type)
+    {
+      elem_type = python_value_type();
+      break;
+    }
+  struct_typet list_type = python_list_type(elem_type);
+  const auto &data_type = to_array_type(list_type.components()[1].type());
+  for(auto &e : elems)
+    if(e.type() != data_type.element_type())
+      e = coerce_element(e, data_type.element_type());
+  const std::size_t n = elems.size();
+  while(elems.size() < PYTHON_MAX_LIST_LENGTH)
+    elems.push_back(safe_zero(data_type.element_type()));
+  return struct_exprt{
+    {from_integer(static_cast<long long>(n), signedbv_typet{64}),
+     build_list_data(std::move(elems), data_type)},
+    list_type};
 }
