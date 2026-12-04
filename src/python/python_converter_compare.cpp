@@ -1437,6 +1437,12 @@ exprt python_convertert::convert_compare(const jsont &expr)
                       re.id() == ID_bool || is_python_value_type(re);
         if(le_num && re_num)
           can_bridge = true;
+        // A list of tagged values and a list of any other element type
+        // (tuples, lists): its elements compared as tagged values. The
+        // never-equal fallback below proved `!=` for [(2, 1)] held as tagged
+        // values against the display [(2, 1)] (a false proof).
+        if(is_python_value_type(le) || is_python_value_type(re))
+          can_bridge = true;
         // Both python_string is also handled here.
         if(is_python_string_type(le) && is_python_string_type(re))
           can_bridge = true;

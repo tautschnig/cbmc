@@ -1,0 +1,14 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: two lists are equal when their elements are. A list of tagged
+values (lists appended in a loop, a list of mixed elements) compared with a
+list of lists or tuples took the never-equal path for element types it did
+not bridge, so `!=` verified (false proofs, present at 43e67a737c5). Its
+elements are now compared as tagged values.
