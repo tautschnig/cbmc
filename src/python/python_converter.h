@@ -1513,6 +1513,10 @@ private:
   std::set<std::string> escaped_heap_fields;
   /// Whether \p m is a field of escaped_heap_fields.
   bool escaped_heap_member(const exprt &m) const;
+  /// Whether \p e is the object of a list or dict class held by pointer at
+  /// every slot (escaped_heap_slots / escaped_heap_member): boxed by that
+  /// pointer where it is stored.
+  bool escaped_heap_object(const exprt &e) const;
   /// `name = value` for a name of heap_container_slots: the name holds the
   /// pointer of container_pointer_for.
   codet convert_heap_container_binding(

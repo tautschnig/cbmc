@@ -7047,6 +7047,25 @@ void python_convertert::havoc_mutable_arguments(const jsont &args)
   }
 }
 
+bool python_convertert::escaped_heap_object(const exprt &e) const
+{
+  if(
+    !(is_python_list_type(e.type()) || is_python_dict_type(e.type())) ||
+    e.id() != ID_dereference)
+    return false;
+  const exprt *base = &to_dereference_expr(e).pointer();
+  while(base->id() == ID_typecast)
+    base = &to_typecast_expr(*base).op();
+  const bool heap_ptr =
+    (base->id() == ID_symbol &&
+     escaped_heap_slots.count(to_symbol_expr(*base).get_identifier()) != 0) ||
+    (base->id() == ID_member && escaped_heap_member(*base));
+  const typet canon = is_python_dict_type(e.type())
+                        ? canonical_str_dict_type()
+                        : typet{python_list_type(python_value_type())};
+  return heap_ptr && e.type() == canon;
+}
+
 bool python_convertert::escaped_heap_member(const exprt &m) const
 {
   // A field of an escaped heap class: `obj.f` with f in heap_container_fields

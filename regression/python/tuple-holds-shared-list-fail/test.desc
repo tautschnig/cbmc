@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 25 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of tuple-holds-shared-list: c is [8, 9] after the loop appended to the
+list held by the tuple in ps.

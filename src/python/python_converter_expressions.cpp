@@ -3056,6 +3056,10 @@ exprt python_convertert::convert_tuple(const jsont &expr)
     exprt e = convert_expression(elt);
     if(e.is_nil())
       return nil_exprt{};
+    // PLR 3.1: a list held by pointer at every slot of its class is the
+    // tuple's element itself (its pointer, boxed), not a copy.
+    if(escaped_heap_object(e))
+      e = wrap_value(e);
     element_types.push_back(e.type());
     elements.push_back(e);
   }

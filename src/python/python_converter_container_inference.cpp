@@ -804,6 +804,9 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       name_loads[id]++;
   };
 
+  // Tuple displays not bound to a slot (an element of a display, an
+  // argument, a loop's iterable): each one a holder of its elements.
+  std::size_t anonymous_tuples = 0;
   // One scope's statements.
   auto walk_scope = [&](const inference_scopet &si)
   {
@@ -862,6 +865,20 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       return "";
     };
+    // The container the element goes into (set by store and store_display).
+    std::string holder;
+    std::function<void(const jsont &)> escape_into;
+    // The elements of the tuple display \p e, held by it (PLR 3.1: a tuple
+    // holds references to its elements): a tuple holder of its own.
+    auto hold_in_tuple = [&](const jsont &e)
+    {
+      const std::string saved = holder;
+      holder = "tuple#" + std::to_string(anonymous_tuples++);
+      kinds[holder].insert("tuple");
+      for(const auto &v : as_array(json_member(e, "elts")))
+        escape_into(v);
+      holder = saved;
+    };
     std::function<void(const jsont &)> escape = [&](const jsont &e)
     {
       const std::string s = slot(e);
@@ -879,9 +896,9 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       else if(is_node_type(e, "NamedExpr"))
         escape(json_member(e, "value"));
-      else if(
-        is_node_type(e, "List") || is_node_type(e, "Tuple") ||
-        is_node_type(e, "Set"))
+      else if(is_node_type(e, "Tuple"))
+        hold_in_tuple(e);
+      else if(is_node_type(e, "List") || is_node_type(e, "Set"))
       {
         for(const auto &v : as_array(json_member(e, "elts")))
           escape(v);
@@ -895,9 +912,7 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         escape(json_member(e, "value"));
     };
     // An object stored as an element: reached through the container.
-    // The container the element goes into (set by store and store_display).
-    std::string holder;
-    std::function<void(const jsont &)> escape_into = [&](const jsont &e)
+    escape_into = [&](const jsont &e)
     {
       const std::string s = slot(e);
       // Into a container slot: recorded (decided below by the holder's
@@ -920,9 +935,9 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       }
       else if(is_node_type(e, "NamedExpr"))
         escape_into(json_member(e, "value"));
-      else if(
-        is_node_type(e, "List") || is_node_type(e, "Tuple") ||
-        is_node_type(e, "Set"))
+      else if(is_node_type(e, "Tuple"))
+        hold_in_tuple(e);
+      else if(is_node_type(e, "List") || is_node_type(e, "Set"))
       {
         for(const auto &v : as_array(json_member(e, "elts")))
           escape_into(v);
@@ -1628,6 +1643,17 @@ void python_convertert::infer_container_element_classes(const jsont &body)
             mark(slot(x));
         };
         each(json_member(n, "target"));
+        // A tuple display iterated (directly or as an element of a list
+        // display): its elements are what the target is bound to.
+        std::function<void(const jsont &)> tuples = [&](const jsont &x)
+        {
+          if(is_node_type(x, "Tuple"))
+            hold_in_tuple(x);
+          else if(is_node_type(x, "List") || is_node_type(x, "Set"))
+            for(const auto &e : as_array(json_member(x, "elts")))
+              tuples(e);
+        };
+        tuples(json_member(n, "iter"));
       }
       else if(is_node_type(n, "withitem"))
       {
@@ -1829,6 +1855,12 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &[h, e] : holders)
   {
     if(joined_kinds[uf.find(h)] == std::set<std::string>{"list"})
+      escaped_roots.insert(uf.find(e));
+    // PLR 3.1: a tuple holds references too. A list element is held by
+    // pointer (convert_tuple boxes it); any other stays unknown, as before.
+    else if(
+      joined_kinds[uf.find(h)] == std::set<std::string>{"tuple"} &&
+      joined_kinds[uf.find(e)] == std::set<std::string>{"list"})
       escaped_roots.insert(uf.find(e));
     else
       unknown_roots.insert(uf.find(e));
