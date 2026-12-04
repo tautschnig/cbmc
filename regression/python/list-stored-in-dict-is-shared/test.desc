@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: storing a list into a dict (`d[k] = xs`, also through a parameter
+or a field) stores the object. The value was a copy, so a later
+`xs.append(1)` missed d["k"] (false proofs, present at 43e67a737c5). A dict
+is now a holder in the element inference as a list is: a list stored into
+one is held by pointer at every slot of its class, and the dict holds
+tagged values (container_pv_dicts), each the list's pointer.

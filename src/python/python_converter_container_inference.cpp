@@ -1856,6 +1856,12 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   {
     if(joined_kinds[uf.find(h)] == std::set<std::string>{"list"})
       escaped_roots.insert(uf.find(e));
+    // PLR 3.1: a dict's values are references too. A list value is held
+    // by pointer (the dict holds tagged values, container_pv_dicts).
+    else if(
+      joined_kinds[uf.find(h)] == std::set<std::string>{"dict"} &&
+      joined_kinds[uf.find(e)] == std::set<std::string>{"list"})
+      escaped_roots.insert(uf.find(e));
     // PLR 3.1: a tuple holds references too. A list element is held by
     // pointer (convert_tuple boxes it); any other stays unknown, as before.
     else if(
@@ -1917,7 +1923,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &[h, e] : holders)
     if(
       escaped_heap_root(uf.find(e)) &&
-      joined_kinds[uf.find(h)] == std::set<std::string>{"list"})
+      (joined_kinds[uf.find(h)] == std::set<std::string>{"list"} ||
+       joined_kinds[uf.find(h)] == std::set<std::string>{"dict"}))
       widened_roots.insert(uf.find(h));
   // PLR 3.2: a name bound to None and to another value (here: a call of
   // a function that may return None, `x = 1; x = f()`) holds a tagged
