@@ -4291,7 +4291,28 @@ python_convertert::callee_signature_key(const symbolt *sym) const
   auto va = function_vararg_index.find(sym->name);
   if(va != function_vararg_index.end())
     key.vararg = static_cast<long long>(va->second);
+  const std::string id = id2string(sym->name);
+  if(
+    is_python_value_type(to_code_type(sym->type).return_type()) &&
+    id.rfind("python::", 0) == 0)
+  {
+    if(const typet *t = returned_tuple_type(id.substr(8)))
+      key.returned_tuple = *t;
+  }
   return key;
+}
+
+const typet *
+python_convertert::returned_tuple_type(const std::string &name) const
+{
+  auto fl = function_returned_literal.find(name);
+  auto rc = function_return_count.find(name);
+  if(
+    fl == function_returned_literal.end() ||
+    rc == function_return_count.end() || rc->second != 1 ||
+    fl->second.id() != ID_struct || !is_python_tuple_type(fl->second.type()))
+    return nullptr;
+  return &fl->second.type();
 }
 
 void python_convertert::note_callee_signature(

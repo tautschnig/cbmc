@@ -1,0 +1,17 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.2: in `x, y = f(5)` the call runs before the targets are bound. For a
+function returning a tagged value (`-> tuple`) the targets were bound from
+the tuple display of f's return statement, without the call: f's side
+effects and assertions were skipped and its parameters read outside the
+call (a false proof, present at 43e67a737c5). The call now runs, and the
+targets are read through the returned box when f has one return statement
+building a tuple (its type is part of the signature a caller is converted
+against).

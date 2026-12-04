@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 2 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of unpack-tagged-call-result: the assertion in f fails for n = 5; the
+call was not converted, so this verified.
