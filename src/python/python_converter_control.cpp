@@ -805,6 +805,62 @@ codet python_convertert::convert_for(const jsont &stmt)
   // loop (PLR 6.2.9), see try_fused_generator_for.
   if(auto fused = try_fused_generator_for(stmt))
     return std::move(*fused);
+  // PLR 8.3: each item is assigned to the target list "using the standard
+  // rules for assignments". A target the loop lowerings below do not bind
+  // (a nested tuple, a starred name, an attribute or subscript) is bound by
+  // an assignment from a fresh loop variable: `for (a, b), c in ps` left a
+  // and b unbound (a false proof).
+  {
+    const jsont &target = json_member(stmt, "target");
+    bool simple = is_node_type(target, "Name");
+    if(is_node_type(target, "Tuple") || is_node_type(target, "List"))
+    {
+      simple = true;
+      for(const auto &e : as_array(json_member(target, "elts")))
+        simple = simple && is_node_type(e, "Name");
+    }
+    if(!simple)
+    {
+      static unsigned for_target_ctr = 0;
+      const std::string tmp = "__for_t" + std::to_string(for_target_ctr++);
+      auto located = [&](const char *type)
+      {
+        json_objectt o;
+        for(const char *k :
+            {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+          o[k] = json_member(stmt, k);
+        o["_type"] = json_stringt{type};
+        return o;
+      };
+      auto name_node = [&](const char *ctx_type)
+      {
+        json_objectt nm = located("Name");
+        nm["id"] = json_stringt{tmp};
+        json_objectt ctx;
+        ctx["_type"] = json_stringt{ctx_type};
+        nm["ctx"] = std::move(ctx);
+        return nm;
+      };
+      json_objectt assign = located("Assign");
+      json_arrayt targets;
+      targets.push_back(target);
+      assign["targets"] = std::move(targets);
+      assign["value"] = name_node("Load");
+      json_arrayt body;
+      body.push_back(std::move(assign));
+      for(const auto &s : as_array(json_member(stmt, "body")))
+        body.push_back(s);
+      json_objectt loop;
+      for(const auto &kv : to_json_object(stmt))
+        loop[kv.first] = kv.second;
+      loop["target"] = name_node("Store");
+      loop["body"] = std::move(body);
+      fused_asts.push_back(std::move(loop));
+      const jsont &rewritten = fused_asts.back();
+      collect_tagged_rebound_names(rewritten);
+      return convert_for(rewritten);
+    }
+  }
   const jsont &target = json_member(stmt, "target");
   const jsont &iter = json_member(stmt, "iter");
   source_locationt loc = get_location(stmt);

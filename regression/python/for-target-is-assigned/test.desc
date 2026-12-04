@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.3: a for statement assigns each item to its target list by the rules
+of assignment. A nested tuple target (`for (a, b), c in ps`), an attribute
+(`for self.x in xs`) or a subscript (`for xs[0] in ys`) was skipped, so the
+names kept their old values (false proofs, present at 43e67a737c5), or the
+loop was not encoded. Such a target is now bound by an assignment from a
+fresh loop variable at the start of the body.
