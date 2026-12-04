@@ -2407,6 +2407,15 @@ skip_string_unroll:;
       return finalize_for(std::move(unrolled));
     }
   }
+  // Any other tuple (a parameter, a call's result, a body with break): the
+  // list of its elements (PLR 8.3). It fell to the fallback below, which
+  // ran the body at most once.
+  if(is_python_tuple_type(iterable.type()))
+  {
+    exprt l = tuple_as_list(iterable);
+    if(l.is_not_nil())
+      iterable = std::move(l);
+  }
 
   bool is_list = is_python_list_type(iterable.type());
   bool is_string = is_python_string_type(iterable.type());
@@ -2804,9 +2813,8 @@ skip_string_unroll:;
     }
 
     log_overapprox(
-      "for-in iteration: unsupported iterable type, body executed once "
-      "with loop variable nondet (so contained call sites are still "
-      "type-checked)");
+      "for-in iteration: unsupported iterable type, body executed any "
+      "number of times with the loop variable nondet");
     {
       code_blockt pre_loop_unsup;
       for(auto &pc : pending_checks)
@@ -2872,7 +2880,12 @@ skip_string_unroll:;
       }
       // After body runs once, set once=false so the next
       // iteration exits.
-      body_once.add(code_frontend_assignt{once_sym, false_exprt{}});
+      // PLR 8.3: the loop runs once per item, and the number of items is
+      // not known here: the next iteration is chosen again (it ran at
+      // most once, so the effects of later items were missing: a false
+      // proof for a loop over a tuple parameter).
+      body_once.add(code_frontend_assignt{
+        skip_sym, side_effect_expr_nondett{bool_typet{}, loc}});
       code_blockt result;
       for(auto &s : pre_loop_unsup.statements())
         result.add(s);

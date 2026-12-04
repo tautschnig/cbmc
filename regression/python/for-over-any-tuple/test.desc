@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.3: a for loop over a tuple runs once per item. Only a tuple display or
+a tracked tuple was unrolled; any other tuple (a parameter, a call's result)
+fell to the unsupported-iterable lowering, which ran the body at most once,
+so `count((1, 2, 3)) <= 1` verified (a false proof, present at 43e67a737c5).
+Such a tuple is now iterated as the list of its elements, and the
+unsupported-iterable lowering runs the body any number of times.
