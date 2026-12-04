@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2, 6.3.2, 7.2: a tuple boxed as a tagged value (returned by a `-> tuple`
+function, passed to a `t: tuple` parameter, appended to a list) held a
+struct whose type the tag did not record, so t[0], ==, len, truthiness,
+membership, unpacking and for-loop unpacking gave some value. It is now
+boxed in the layout of list[python_value] (box_tuple) and read like a list;
+unpacking it into the wrong number of targets raises ValueError.

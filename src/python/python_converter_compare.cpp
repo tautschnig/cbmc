@@ -148,6 +148,8 @@ exprt python_convertert::python_value_structural_eq_same_kind(
       return s;
     }
     case python_type_tagt::LIST:
+    // A tuple has the layout of a list (box_tuple).
+    case python_type_tagt::TUPLE:
     {
       if(depth <= 0)
         return fresh_nondet_bool();
@@ -176,7 +178,6 @@ exprt python_convertert::python_value_structural_eq_same_kind(
     case python_type_tagt::DICT:
     case python_type_tagt::COMPLEX:
     case python_type_tagt::SET:
-    case python_type_tagt::TUPLE:
       return fresh_nondet_bool(); // not yet structurally compared here (sound)
     case python_type_tagt::CLOSURE:
       // PLR: closures have no __eq__; equality is identity. Two
@@ -241,7 +242,7 @@ exprt python_convertert::python_value_structural_eq_same_kind(
           python_value_is(l, python_type_tagt::STR),
           str_identity,
           if_exprt{
-            python_value_is(l, python_type_tagt::LIST),
+            python_value_is_sequence(l),
             list_identity,
             if_exprt{
               python_value_is(l, python_type_tagt::NONE),
@@ -1725,6 +1726,17 @@ exprt python_convertert::convert_compare(const jsont &expr)
         if(auto r = python_order_compare(op, lu, ru, get_location(expr)))
         {
           cmp = *r;
+          goto done_cmp;
+        }
+      // Two tuples of different element types: element by element (the
+      // promotion above casts one to the other's type, a list element
+      // to a tagged one giving some value).
+      if(
+        is_python_tuple_type(lu.type()) && is_python_tuple_type(ru.type()) &&
+        lu.type() != ru.type() && (op == "Eq" || op == "NotEq"))
+        if(auto e = python_order_equal(lu, ru))
+        {
+          cmp = op == "Eq" ? *e : exprt{not_exprt{*e}};
           goto done_cmp;
         }
       if(int_float)
@@ -3916,7 +3928,8 @@ exprt python_convertert::convert_compare(const jsont &expr)
         // Tag dispatch.
         exprt tag_dict = python_value_is(container, python_type_tagt::DICT);
         exprt tag_str = python_value_is(container, python_type_tagt::STR);
-        exprt tag_list = python_value_is(container, python_type_tagt::LIST);
+        // A list or a tuple (box_tuple): the scan.
+        exprt tag_list = python_value_is_sequence(container);
         // SET branch -- sets are boxed by-reference via __class_ptr
         // with the SET tag (mirroring dicts); dereference the payload
         // and reuse the bitmap membership test. Only an int needle
@@ -4788,5 +4801,22 @@ std::optional<exprt> python_convertert::python_order_equal(
   }
   if(is_python_value_type(ta) && is_python_value_type(tb))
     return typecast_exprt::conditional_cast(value_equal(a, b), bool_typet{});
+  // A tagged value and a list or tuple (an element of a tuple holding a
+  // shared list, say), or two lists: compared as tagged values (the boxed
+  // list or tuple is compared element by element, value_equal).
+  auto boxable = [](const typet &t)
+  {
+    return is_python_value_type(t) || is_python_list_type(t) ||
+           is_python_tuple_type(t);
+  };
+  if(
+    boxable(ta) && boxable(tb) &&
+    (is_python_value_type(ta) || is_python_value_type(tb) ||
+     (is_python_list_type(ta) && is_python_list_type(tb))))
+  {
+    const exprt wa = is_python_value_type(ta) ? a : wrap_value(a);
+    const exprt wb = is_python_value_type(tb) ? b : wrap_value(b);
+    return typecast_exprt::conditional_cast(value_equal(wa, wb), bool_typet{});
+  }
   return std::nullopt;
 }

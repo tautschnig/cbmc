@@ -1523,7 +1523,7 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             python_value_is(arg, python_type_tagt::STR),
             str_len,
             if_exprt{
-              python_value_is(arg, python_type_tagt::LIST),
+              python_value_is_sequence(arg),
               list_len,
               if_exprt{
                 python_value_is(arg, python_type_tagt::DICT),

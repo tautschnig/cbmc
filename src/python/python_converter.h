@@ -1517,6 +1517,22 @@ private:
   /// every slot (escaped_heap_slots / escaped_heap_member): boxed by that
   /// pointer where it is stored.
   bool escaped_heap_object(const exprt &e) const;
+  /// \p e, a tuple, boxed: a TUPLE-tagged value holding a list[python_value]
+  /// with its length and its elements (PLR 3.2).
+  exprt box_tuple(const exprt &e);
+  /// The tuple of type \p tuple_type a tagged value \p v holds (box_tuple),
+  /// or some tuple when \p v is not a tuple of that length.
+  exprt unbox_tuple(const exprt &v, const typet &tuple_type);
+  /// PLR 7.2: bind the targets \p elts of a tuple or list target to the
+  /// elements of the tagged value \p rhs (a symbol): a list or tuple of
+  /// their number binds them, another length raises ValueError, a number
+  /// or None TypeError; other values and other target shapes give every
+  /// name some value.
+  void unpack_tagged_sequence(
+    const jsont &elts,
+    const exprt &rhs,
+    code_blockt &block,
+    const source_locationt &loc);
   /// `name = value` for a name of heap_container_slots: the name holds the
   /// pointer of container_pointer_for.
   codet convert_heap_container_binding(
@@ -3444,13 +3460,10 @@ private:
     std::vector<std::size_t> defaults;
     /// Index of the *args parameter, or -1.
     long long vararg = -1;
-    /// For a function returning a tagged value: the type of the tuple its
-    /// one return statement builds (returned_tuple_type), else nil.
-    typet returned_tuple;
     bool operator==(const callee_signaturet &o) const
     {
       return known == o.known && type == o.type && defaults == o.defaults &&
-             vararg == o.vararg && returned_tuple == o.returned_tuple;
+             vararg == o.vararg;
     }
     bool operator!=(const callee_signaturet &o) const
     {
@@ -3464,10 +3477,6 @@ private:
   callee_signaturet callee_signature_key(const symbolt *sym) const;
   /// Record the signature of \p callee_id seen by the body being converted.
   void note_callee_signature(const irep_idt &callee_id, const symbolt *sym);
-  /// The type of the tuple the function \p name (a key of
-  /// function_returned_literal) builds in its one return statement, or
-  /// null.
-  const typet *returned_tuple_type(const std::string &name) const;
   /// The roots whose recorded callee signatures differ from the current
   /// ones.
   std::set<std::string> stale_callers() const;

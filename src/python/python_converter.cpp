@@ -3890,30 +3890,12 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
     // helper; a blanket always-truthy was a false proof -- see
     // pv_class_truthiness).
     exprt class_truthy = pv_class_truthiness(e);
-    // TUPLE tag → truthy iff the tuple is non-empty. Its arity is not
-    // recoverable from the opaque __class_ptr box, so use a SOUND nondet:
-    // treating a boxed tuple as unconditionally truthy would be a FALSE PROOF
-    // for a boxed empty tuple () (which is falsy and would then skip the
-    // else-branch CPython takes). A fresh nondet explores both branches.
-    exprt tuple_truthy;
-    {
-      static unsigned tt_ctr = 0;
-      const std::string nm = "__tuple_truthy_nd_" + std::to_string(tt_ctr++);
-      const irep_idt id{qualify_name(nm)};
-      if(symbol_table.lookup(id) == nullptr)
-      {
-        symbolt s{id, bool_typet{}, "python"};
-        s.base_name = nm;
-        s.is_lvalue = true;
-        s.is_state_var = true;
-        symbol_table.add(s);
-      }
-      symbol_exprt nd = symbol_table.lookup_ref(id).symbol_expr();
-      pending_checks.push_back(code_frontend_assignt{
-        nd, side_effect_expr_nondett{bool_typet{}, source_locationt{}}});
-      tuple_truthy =
-        and_exprt{python_value_is(e, python_type_tagt::TUPLE), std::move(nd)};
-    }
+    // TUPLE tag: truthy iff the tuple is non-empty (box_tuple).
+    const exprt tuple_truthy = and_exprt{
+      python_value_is(e, python_type_tagt::TUPLE),
+      notequal_exprt{
+        member_exprt{python_value_list(e), "length", signedbv_typet{64}},
+        from_integer(0, signedbv_typet{64})}};
     // DICT tag → truthy iff length > 0.
     {
       // Read the length from the dict struct via __class_ptr;
@@ -4034,6 +4016,8 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
       return dereference_exprt{
         typecast_exprt{python_value_class_ptr(e), cplx_ptr_type}, target_type};
     }
+    if(is_python_tuple_type(target_type))
+      return unbox_tuple(e, target_type);
     return side_effect_expr_nondett{target_type, source_locationt{}};
   }
   else if(
@@ -5364,7 +5348,7 @@ exprt python_convertert::python_truthiness(const exprt &e)
         native_or_member_string_length(python_value_str(e)),
         from_integer(0, signedbv_typet{64})}};
     auto list_truthy = and_exprt{
-      python_value_is(e, python_type_tagt::LIST),
+      python_value_is_sequence(e),
       notequal_exprt{
         member_exprt{python_value_list(e), "length", signedbv_typet{64}},
         from_integer(0, signedbv_typet{64})}};
@@ -5740,6 +5724,10 @@ exprt python_convertert::wrap_value(const exprt &e)
         typecast_exprt::conditional_cast(p, pointer_typet{canon, 64}));
   }
 
+  // PLR 3.2: a tuple, boxed in one layout (box_tuple).
+  if(is_python_tuple_type(e.type()))
+    return box_tuple(e);
+
   // List: convert to list[python_value_type] and store pointer
   if(is_python_list_type(e.type()))
   {
@@ -5905,13 +5893,6 @@ exprt python_convertert::wrap_value(const exprt &e)
     {
       return make_python_value(
         python_type_tagt::SET, tmp_ptr_sym.symbol_expr());
-    }
-    // python_tuple struct: use TUPLE tag (not CLASS) so isinstance(x, tuple),
-    // truthiness (empty tuple is falsy) and comparison treat it as a tuple.
-    if(is_python_tuple_type(e.type()))
-    {
-      return make_python_value(
-        python_type_tagt::TUPLE, tmp_ptr_sym.symbol_expr());
     }
     // python_complex struct: use COMPLEX tag (not CLASS).
     // Lets python_truthiness / unwrap_value dereference and
@@ -6084,6 +6065,22 @@ exprt python_convertert::value_equal(const exprt &a, const exprt &b)
 {
   PRECONDITION(
     is_python_value_type(a.type()) && is_python_value_type(b.type()));
+  // A list or a tuple built here (a display: its tag is a constant) is
+  // compared with the other operand element by element (PLR 6.10.1); the
+  // elements' own comparison is bounded (python_value_structural_eq).
+  const namespacet ns{symbol_table};
+  auto static_sequence = [&](const exprt &v)
+  {
+    const exprt s = simplify_expr(v, ns);
+    mp_integer t;
+    return s.id() == ID_struct && !s.operands().empty() &&
+           s.operands()[0].is_constant() &&
+           !to_integer(to_constant_expr(s.operands()[0]), t) &&
+           (t == static_cast<int>(python_type_tagt::LIST) ||
+            t == static_cast<int>(python_type_tagt::TUPLE));
+  };
+  if(static_sequence(a) || static_sequence(b))
+    return python_value_structural_eq(a, b, 3);
   return if_exprt{
     pv_both_numeric(a, b), pv_numeric_equal(a, b), value_equal_same_kind(a, b)};
 }
@@ -6130,6 +6127,11 @@ exprt python_convertert::value_equal_same_kind(const exprt &a, const exprt &b)
   const symbol_exprt some_bool = symbol_table.lookup_ref(nid).symbol_expr();
   pending_checks.push_back(code_frontend_assignt{
     some_bool, side_effect_expr_nondett{bool_typet{}, source_locationt{}}});
+  // Two lists or two tuples (box_tuple) whose tags are not known here: the
+  // same object is equal, otherwise the result is open. (Comparing their
+  // elements here, under symbolic tags, made one harness's formula 88 %
+  // larger, two elements 12 %: plan section 16.1.) A list or tuple built at
+  // the comparison is compared element by element (value_equal).
   const exprt list_eq = or_exprt{
     equal_exprt{
       member_exprt{a, "__list_ptr", pointer_typet{empty_typet{}, 64}},
@@ -6159,9 +6161,7 @@ exprt python_convertert::value_equal_same_kind(const exprt &a, const exprt &b)
       equal_exprt{python_value_class_ptr(a), python_value_class_ptr(b)}},
     some_bool};
   exprt other_eq = if_exprt{
-    or_exprt{
-      or_exprt{tag_is(python_type_tagt::DICT), tag_is(python_type_tagt::SET)},
-      tag_is(python_type_tagt::TUPLE)},
+    or_exprt{tag_is(python_type_tagt::DICT), tag_is(python_type_tagt::SET)},
     same_container,
     if_exprt{
       tag_is(python_type_tagt::CLASS),
@@ -6184,7 +6184,9 @@ exprt python_convertert::value_equal_same_kind(const exprt &a, const exprt &b)
               tag_is(python_type_tagt::INT), tag_is(python_type_tagt::NONE)},
             int_eq,
             if_exprt{
-              tag_is(python_type_tagt::LIST),
+              or_exprt{
+                tag_is(python_type_tagt::LIST),
+                tag_is(python_type_tagt::TUPLE)},
               list_eq,
               std::move(other_eq)}}}}}};
 }
@@ -7085,6 +7087,122 @@ bool python_convertert::escaped_heap_member(const exprt &m) const
     cls + "." + id2string(to_member_expr(m).get_component_name()));
   return it != heap_container_fields.end() &&
          escaped_heap_fields.count(it->first) != 0;
+}
+
+exprt python_convertert::box_tuple(const exprt &e)
+{
+  // A tuple's own struct type is not recorded in the box, so a box holding
+  // that struct could not be read (t[0], ==, len, unpacking and iteration of
+  // a boxed tuple gave some value). The box is a list[python_value]: the
+  // tuple's length and its elements, each boxed.
+  exprt t = e;
+  if(
+    t.id() != ID_symbol && t.id() != ID_struct && t.id() != ID_member &&
+    t.id() != ID_index && t.id() != ID_dereference)
+  {
+    static unsigned tuple_src_counter = 0;
+    const std::string n = "__tuple_src_" + std::to_string(tuple_src_counter++);
+    const irep_idt id{qualify_name(n)};
+    if(symbol_table.lookup(id) == nullptr)
+    {
+      symbolt s{id, e.type(), "python"};
+      s.base_name = n;
+      s.is_lvalue = true;
+      s.is_state_var = true;
+      symbol_table.add(s);
+    }
+    const symbol_exprt s = symbol_table.lookup_ref(id).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{s, e});
+    t = s;
+  }
+  const auto &comps = to_struct_type(e.type()).components();
+  const typet pv_list_type = python_list_type(python_value_type());
+  const auto &pv_data_type =
+    to_array_type(to_struct_type(pv_list_type).components()[1].type());
+  // A tuple longer than the list model holds: the elements beyond it are
+  // not stored (a model bound, as for a list).
+  if(comps.size() > PYTHON_MAX_LIST_LENGTH)
+  {
+    source_locationt aloc;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment("container capacity exceeded (verifier model bound)");
+    code_assertt a{false_exprt{}};
+    a.add_source_location() = aloc;
+    pending_checks.push_back(std::move(a));
+  }
+  exprt::operandst elems;
+  for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+  {
+    if(i < comps.size())
+    {
+      exprt el =
+        t.id() == ID_struct
+          ? t.operands()[i]
+          : exprt{member_exprt{t, comps[i].get_name(), comps[i].type()}};
+      elems.push_back(is_python_value_type(el.type()) ? el : wrap_value(el));
+    }
+    else
+      elems.push_back(make_python_value(python_type_tagt::NONE, nil_exprt{}));
+  }
+  const exprt boxed = struct_exprt{
+    {from_integer(comps.size(), signedbv_typet{64}),
+     array_exprt{std::move(elems), pv_data_type}},
+    pv_list_type};
+  static unsigned tuple_wrap_counter = 0;
+  const std::string tmp_name =
+    "__tuple_val_" + std::to_string(tuple_wrap_counter++);
+  const irep_idt tmp_id{qualify_name(tmp_name)};
+  const pointer_typet ptr_type{pv_list_type, 64};
+  if(symbol_table.lookup(tmp_id) == nullptr)
+  {
+    symbolt tmp_sym{tmp_id, ptr_type, "python"};
+    tmp_sym.base_name = tmp_name;
+    tmp_sym.is_lvalue = true;
+    tmp_sym.is_state_var = true;
+    symbol_table.add(tmp_sym);
+  }
+  const symbol_exprt tmp_ptr = symbol_table.lookup_ref(tmp_id).symbol_expr();
+  {
+    namespacet ns{symbol_table};
+    exprt size = from_integer(
+      pointer_offset_size(pv_list_type, ns).value_or(bytest{8}), size_type());
+    pending_checks.push_back(code_frontend_assignt{
+      tmp_ptr,
+      side_effect_exprt{
+        ID_allocate, {size, false_exprt{}}, ptr_type, source_locationt{}}});
+  }
+  pending_checks.push_back(
+    code_frontend_assignt{dereference_exprt{tmp_ptr}, boxed});
+  return make_python_value(python_type_tagt::TUPLE, tmp_ptr);
+}
+
+exprt python_convertert::unbox_tuple(const exprt &v, const typet &tuple_type)
+{
+  // The boxed tuple's elements, each unboxed to the component's type, when
+  // v is a TUPLE of that length; some tuple otherwise.
+  const auto &comps = to_struct_type(tuple_type).components();
+  const exprt view = python_value_list(v);
+  const auto &vst = to_struct_type(view.type());
+  const member_exprt len{view, "length", signedbv_typet{64}};
+  const member_exprt data{
+    view, "data", to_array_type(vst.components()[1].type())};
+  if(comps.size() > PYTHON_MAX_LIST_LENGTH)
+    return side_effect_expr_nondett{tuple_type, source_locationt{}};
+  exprt::operandst ops;
+  for(std::size_t i = 0; i < comps.size(); ++i)
+  {
+    const exprt el = index_exprt{data, from_integer(i, signedbv_typet{64})};
+    ops.push_back(
+      is_python_value_type(comps[i].type())
+        ? el
+        : coerce_to_typed_slot(el, comps[i].type()));
+  }
+  return if_exprt{
+    and_exprt{
+      python_value_is(v, python_type_tagt::TUPLE),
+      equal_exprt{len, from_integer(comps.size(), signedbv_typet{64})}},
+    struct_exprt{std::move(ops), tuple_type},
+    side_effect_expr_nondett{tuple_type, source_locationt{}}};
 }
 
 exprt python_convertert::wrap_argument(const exprt &arg)

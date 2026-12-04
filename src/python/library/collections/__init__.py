@@ -34,9 +34,9 @@ class Counter(dict):
     """Multiset over hashable elements (stdtypes collections.Counter).
 
     Modelled as a class over one typed dict per key kind -- int keys
-    (`_i`), str keys (`_s`) and 2-tuples of ints (`_d`) -- because a single
-    dict with untyped keys would box keys through the Any channel, which
-    tuples do not round-trip. The front-end dispatches subscripts and `in`
+    (`_i`), str keys (`_s`) and 2-tuples of ints (`_d`) -- because equal
+    untyped tuple keys boxed apart are compared by identity (plan 16.1).
+    The front-end dispatches subscripts and `in`
     to the typed variant (`__getitem_int__`, `__getitem_str__`, ...) when
     the key's static type is known (keyed_dunder_candidates). Counts are
     exact: Counter(iterable) counts every occurrence, missing keys read 0

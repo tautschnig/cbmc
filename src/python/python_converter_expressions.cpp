@@ -2856,12 +2856,10 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
         const auto &list_st = to_struct_type(list_val.type());
         const auto &data_type = to_array_type(list_st.components()[1].type());
         member_exprt data{list_val, "data", data_type};
-        // Only the LIST tag reads the list slot; a TUPLE (or other) tag stores
-        // its data elsewhere (class_ptr), so reading the list slot would be
-        // unsound -- return a sound nondet element for the non-LIST case
-        // (precise boxed-tuple element extraction is a follow-up).
+        // A list or a tuple (box_tuple) is read through the list slot; any
+        // other tag gives some element (or a class's __getitem__).
         // PLR 6.3.2: a negative index counts from the end; an index out
-        // of range raises IndexError (on the LIST tag only).
+        // of range raises IndexError.
         const signedbv_typet i64{64};
         const exprt idx =
           slice.type() == i64 ? slice : safe_typecast(slice, i64);
@@ -2870,7 +2868,7 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
           binary_relation_exprt{idx, ID_lt, from_integer(0, i64)},
           plus_exprt{idx, len},
           idx};
-        const exprt is_list = python_value_is(value, python_type_tagt::LIST);
+        const exprt is_list = python_value_is_sequence(value);
         emit_conditional_exception(
           and_exprt{
             is_list,

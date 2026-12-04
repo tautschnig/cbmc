@@ -3423,16 +3423,11 @@ codet python_convertert::convert_assign(const jsont &stmt)
         }
         continue;
       }
-      // Sound floor: RHS is a python_value (Any / a TUPLE-tagged field like
-      // `t.shape`) whose concrete arity/fields we cannot resolve here. The
-      // concrete-tuple/list branches above did not fire, so WITHOUT this the
-      // targets get NO assignment and the whole statement (plus any later
-      // assertion using the names) is silently DROPPED -- a vacuity false
-      // proof (ESBMC github_4515_attr_fail: `M, N = t.shape; assert M == 99`
-      // proved). Bind each Name target to a sound nondet value so the assert
-      // is a spurious FAIL, never a vacuous proof. (Precise pv-tuple unwrap
-      // -- reading the element values through the stored tuple -- is a
-      // recorded follow-up.)
+      // RHS is a tagged value (Any, a call returning one, a tagged field
+      // like `t.shape`). WITHOUT this the targets got NO assignment and the
+      // statement (plus any later assertion using the names) was silently
+      // DROPPED -- a vacuity false proof (ESBMC github_4515_attr_fail:
+      // `M, N = t.shape; assert M == 99` proved).
       if(elts.is_array() && is_python_value_type(rhs.type()))
       {
         // PLR 7.2: the value is evaluated (a call runs, with its side
@@ -3458,94 +3453,7 @@ codet python_convertert::convert_assign(const jsont &stmt)
           block.add(std::move(eval));
           rhs = ts.symbol_expr();
         }
-        // A call of a function returning a tagged value whose one return
-        // statement builds a tuple of type T (function_returned_literal;
-        // the caller is converted again when T changes, see
-        // callee_signature_key): the value is that tuple, boxed, or (a path
-        // completing the body) None. The targets are read through the box
-        // when its tag is TUPLE.
-        const typet *returned_tuple = nullptr;
-        if(is_node_type(value, "Call"))
-        {
-          const jsont &fnode = json_member(value, "func");
-          const std::string callee = is_node_type(fnode, "Name")
-                                       ? json_string(json_member(fnode, "id"))
-                                       : "";
-          const symbolt *fs =
-            callee.empty() ? nullptr
-                           : symbol_table.lookup(irep_idt{"python::" + callee});
-          if(
-            fs != nullptr && fs->type.id() == ID_code &&
-            is_python_value_type(to_code_type(fs->type).return_type()))
-            returned_tuple = returned_tuple_type(callee);
-        }
-        bool all_names = true;
-        for(const auto &elt : as_array(elts))
-          all_names = all_names && is_node_type(elt, "Name");
-        if(
-          returned_tuple != nullptr && all_names &&
-          to_struct_type(*returned_tuple).components().size() ==
-            as_array(elts).size())
-        {
-          const auto &tst = to_struct_type(*returned_tuple);
-          const exprt boxed = dereference_exprt{typecast_exprt{
-            python_value_class_ptr(rhs), pointer_typet{*returned_tuple, 64}}};
-          const exprt is_tuple = python_value_is(rhs, python_type_tagt::TUPLE);
-          std::size_t li = 0;
-          for(const auto &elt : as_array(elts))
-          {
-            const std::string field = "_" + std::to_string(li++);
-            const typet ft = tst.get_component(field).type();
-            const std::string en = json_string(json_member(elt, "id"));
-            const irep_idt eid{qualify_name(en)};
-            if(symbol_table.lookup(eid) == nullptr)
-            {
-              symbolt es{eid, ft, "python"};
-              es.base_name = en;
-              es.location = loc;
-              es.is_lvalue = true;
-              es.is_state_var = true;
-              es.is_static_lifetime = current_function.empty();
-              symbol_table.add(es);
-            }
-            const symbol_exprt target_sym =
-              symbol_table.lookup_ref(eid).symbol_expr();
-            exprt v = member_exprt{boxed, field, ft};
-            if(target_sym.type() != ft)
-              v = is_python_value_type(target_sym.type())
-                    ? wrap_value(v)
-                    : exprt{side_effect_expr_nondett{target_sym.type(), loc}};
-            block.add(code_frontend_assignt{
-              target_sym,
-              if_exprt{
-                is_tuple,
-                v,
-                side_effect_expr_nondett{target_sym.type(), loc}}});
-          }
-          continue;
-        }
-        for(const auto &elt : as_array(elts))
-        {
-          if(!is_node_type(elt, "Name"))
-            continue;
-          const std::string en = json_string(json_member(elt, "id"));
-          if(en.empty())
-            continue;
-          const irep_idt eid{qualify_name(en)};
-          if(symbol_table.lookup(eid) == nullptr)
-          {
-            symbolt es{eid, python_value_type(), "python"};
-            es.base_name = en;
-            es.location = loc;
-            es.is_lvalue = true;
-            es.is_state_var = true;
-            es.is_static_lifetime = current_function.empty();
-            symbol_table.add(es);
-          }
-          block.add(code_frontend_assignt{
-            symbol_table.lookup_ref(eid).symbol_expr(),
-            side_effect_expr_nondett{symbol_table.lookup_ref(eid).type, loc}});
-        }
+        unpack_tagged_sequence(elts, rhs, block, loc);
         continue;
       }
     }
@@ -6887,4 +6795,123 @@ codet python_convertert::convert_heap_container_binding(
   a.add_source_location() = loc;
   block.add(std::move(a));
   return std::move(block);
+}
+
+void python_convertert::unpack_tagged_sequence(
+  const jsont &elts,
+  const exprt &rhs,
+  code_blockt &block,
+  const source_locationt &loc)
+{
+  // PLR 7.2: a list or a tuple (box_tuple) of as many elements as
+  // there are targets binds them in order; another length raises
+  // ValueError, a value that is not iterable TypeError. Other
+  // iterables (a str, dict, set, instance) give some values.
+  bool all_names = true;
+  for(const auto &elt : as_array(elts))
+    all_names = all_names && is_node_type(elt, "Name");
+  const std::size_t n = as_array(elts).size();
+  auto bind_name = [&](const jsont &elt, const exprt &v)
+  {
+    const std::string en = json_string(json_member(elt, "id"));
+    if(en.empty())
+      return;
+    const irep_idt eid{qualify_name(en)};
+    if(symbol_table.lookup(eid) == nullptr)
+    {
+      symbolt es{eid, python_value_type(), "python"};
+      es.base_name = en;
+      es.location = loc;
+      es.is_lvalue = true;
+      es.is_state_var = true;
+      es.is_static_lifetime = current_function.empty();
+      symbol_table.add(es);
+    }
+    const symbol_exprt ts = symbol_table.lookup_ref(eid).symbol_expr();
+    exprt tv = v;
+    if(tv.type() != ts.type())
+    {
+      const std::size_t before = pending_checks.size();
+      tv = is_python_value_type(tv.type()) ? coerce_to_typed_slot(tv, ts.type())
+                                           : safe_typecast(tv, ts.type());
+      for(std::size_t k = before; k < pending_checks.size(); ++k)
+        block.add(std::move(pending_checks[k]));
+      pending_checks.erase(
+        pending_checks.begin() + before, pending_checks.end());
+    }
+    block.add(code_frontend_assignt{ts, tv});
+  };
+  // Every name of the target, nested ones included, gets some value.
+  std::function<void(const jsont &)> havoc = [&](const jsont &t)
+  {
+    if(is_node_type(t, "Name"))
+    {
+      const std::string en = json_string(json_member(t, "id"));
+      if(en.empty())
+        return;
+      const irep_idt eid{qualify_name(en)};
+      if(symbol_table.lookup(eid) == nullptr)
+      {
+        symbolt es{eid, python_value_type(), "python"};
+        es.base_name = en;
+        es.location = loc;
+        es.is_lvalue = true;
+        es.is_state_var = true;
+        es.is_static_lifetime = current_function.empty();
+        symbol_table.add(es);
+      }
+      const symbolt &ts = symbol_table.lookup_ref(eid);
+      block.add(code_frontend_assignt{
+        ts.symbol_expr(), side_effect_expr_nondett{ts.type, loc}});
+    }
+    else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+    {
+      for(const auto &e : as_array(json_member(t, "elts")))
+        havoc(e);
+    }
+    else if(is_node_type(t, "Starred"))
+      havoc(json_member(t, "value"));
+  };
+  if(all_names && n <= PYTHON_MAX_LIST_LENGTH)
+  {
+    const exprt is_seq = python_value_is_sequence(rhs);
+    const exprt view = python_value_list(rhs);
+    const auto &vst = to_struct_type(view.type());
+    const member_exprt len{view, "length", signedbv_typet{64}};
+    const member_exprt data{
+      view, "data", to_array_type(vst.components()[1].type())};
+    {
+      const std::size_t before = pending_checks.size();
+      emit_conditional_exception(
+        and_exprt{
+          is_seq, notequal_exprt{len, from_integer(n, signedbv_typet{64})}},
+        "ValueError");
+      emit_conditional_exception(
+        or_exprt{
+          or_exprt{
+            python_value_is(rhs, python_type_tagt::NONE),
+            python_value_is(rhs, python_type_tagt::INT)},
+          or_exprt{
+            python_value_is(rhs, python_type_tagt::FLOAT),
+            python_value_is(rhs, python_type_tagt::BOOL)}},
+        "TypeError");
+      for(std::size_t k = before; k < pending_checks.size(); ++k)
+        block.add(std::move(pending_checks[k]));
+      pending_checks.erase(
+        pending_checks.begin() + before, pending_checks.end());
+    }
+    std::size_t li = 0;
+    for(const auto &elt : as_array(elts))
+    {
+      const exprt el =
+        index_exprt{data, from_integer(li++, signedbv_typet{64})};
+      bind_name(
+        elt,
+        if_exprt{
+          is_seq, el, side_effect_expr_nondett{python_value_type(), loc}});
+    }
+    return;
+  }
+  for(const auto &elt : as_array(elts))
+    havoc(elt);
 }

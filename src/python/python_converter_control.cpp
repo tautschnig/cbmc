@@ -2966,7 +2966,14 @@ skip_string_unroll:;
     elem_val = string_handle_to_string(elem_val);
 
   // Handle tuple unpacking: for a, b in list_of_tuples
-  if(is_node_type(target, "Tuple") && is_list)
+  // A tagged element (a boxed tuple or list): unpack_tagged_sequence.
+  if(
+    is_node_type(target, "Tuple") && is_list &&
+    is_python_value_type(elem_val.type()) &&
+    json_member(target, "elts").is_array())
+    unpack_tagged_sequence(
+      json_member(target, "elts"), elem_val, body_block, loc);
+  else if(is_node_type(target, "Tuple") && is_list)
   {
     const jsont &elts = json_member(target, "elts");
     if(elts.is_array())

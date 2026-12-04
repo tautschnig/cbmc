@@ -306,14 +306,14 @@ inline struct_exprt make_python_value(python_type_tagt tag, const exprt &value)
             address_of_exprt{value}, pointer_typet{empty_typet{}, 64}};
     break;
   case python_type_tagt::TUPLE:
-    // Tuples use the class_ptr slot to store the python_tuple-struct address,
-    // tagged TUPLE (not CLASS) so isinstance / truthiness / comparison treat it
-    // as a tuple rather than a user-class instance.
-    class_ptr =
-      value.type().id() == ID_pointer
-        ? typecast_exprt{value, pointer_typet{empty_typet{}, 64}}
-        : typecast_exprt{
-            address_of_exprt{value}, pointer_typet{empty_typet{}, 64}};
+    // PLR 3.2: a tuple is boxed in the layout of list[python_value] (its
+    // length and its elements as tagged values, see box_tuple), held in the
+    // list slot: every reader of a sequence decodes it. Tagged TUPLE so
+    // isinstance and comparison tell it from a list.
+    list_ptr = value.type().id() == ID_pointer
+                 ? typecast_exprt{value, pointer_typet{empty_typet{}, 64}}
+                 : typecast_exprt{
+                     address_of_exprt{value}, pointer_typet{empty_typet{}, 64}};
     break;
   case python_type_tagt::CLOSURE:
     // Built via make_python_closure (needs both fn index and record
@@ -404,6 +404,15 @@ inline equal_exprt python_value_is(const exprt &value, python_type_tagt tag)
   return equal_exprt{
     python_value_tag(value),
     from_integer(static_cast<int>(tag), signedbv_typet{32})};
+}
+
+/// Whether a tagged value is a list or a tuple: both are held in the list
+/// slot in the layout of list[python_value] (python_value_list).
+inline exprt python_value_is_sequence(const exprt &value)
+{
+  return or_exprt{
+    python_value_is(value, python_type_tagt::LIST),
+    python_value_is(value, python_type_tagt::TUPLE)};
 }
 
 /// Build a fat-closure tagged-union value: `fn_index` identifies the
