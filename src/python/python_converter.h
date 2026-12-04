@@ -1487,6 +1487,8 @@ private:
   /// container_pv_fields (`C.f`).
   void infer_container_element_classes(const jsont &module_body);
   std::set<irep_idt> container_pv_slots;
+  /// The dicts of container_pv_slots, with their key type.
+  std::map<irep_idt, typet> container_pv_dicts;
   /// Parameters whose lists all have elements of one category (see
   /// infer_container_element_classes): the element type of that category.
   /// Functions annotated to return an int, float, bool or str that return

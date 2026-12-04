@@ -1988,7 +1988,23 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     if(widened_roots.count(uf.find(m)) == 0)
       continue;
     if(m.rfind("python::", 0) == 0)
+    {
       container_pv_slots.insert(irep_idt{m});
+      // A dict of such a class holds tagged values from its first binding
+      // (an empty dict took the type of its first store).
+      const std::string r = uf.find(m);
+      if(joined_kinds[r] == std::set<std::string>{"dict"})
+      {
+        typet kt = python_value_type();
+        if(key_unknown_roots.count(r) == 0 && joined_keys[r].size() == 1)
+        {
+          const typet k = scalar_type_of(*joined_keys[r].begin());
+          if(!k.is_nil() && !k.id().empty())
+            kt = k;
+        }
+        container_pv_dicts[irep_idt{m}] = kt;
+      }
+    }
     else if(m.rfind("field:", 0) == 0)
       container_pv_fields.insert(m.substr(6));
   }

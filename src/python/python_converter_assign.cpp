@@ -3895,61 +3895,16 @@ codet python_convertert::convert_assign(const jsont &stmt)
               "stored dict value type does not match dict value annotation",
               loc);
 
-          // PLR §3.1, §3.2: when the stored value's type doesn't
-          // match the declared element type and both the dict
-          // and the key are statically resolvable, record the
-          // original RHS in `dict_runtime_value_overrides` so
-          // subsequent `d[<same constant>]` reads see the
-          // actual stored value, not a coerced nondet. When the
-          // key is non-constant, the assignment could affect any
-          // existing entry, so we conservatively clear all
-          // overrides for this dict.
+          // PLR 3.1: the store changes the dict. A recorded value for one
+          // of its keys (dict_runtime_value_overrides) is no longer
+          // recorded: it was the stored expression, read again at each use,
+          // so `d["k"] = n; n = "b"` read "b", and a store through an alias
+          // of the dict (`e = d; e["k"] = ...`) or `d.update(...)` left it
+          // stale (false proofs). A value of another type than the dict's
+          // values is held by a dict of tagged values (container_pv_dicts).
           if(obj.id() == ID_symbol)
-          {
-            irep_idt did = to_symbol_expr(obj).get_identifier();
-            bool key_is_constant = is_node_type(slice_node, "Constant");
-            if(!key_is_constant)
-            {
-              dict_runtime_value_overrides.erase(did);
-            }
-            else if(rhs.type() != vals_type.element_type())
-            {
-              const jsont &kv = json_member(slice_node, "value");
-              std::string key_repr;
-              if(kv.is_string())
-                key_repr = "s:" + kv.value;
-              else if(kv.is_number())
-                key_repr = "n:" + kv.value;
-              else if(kv.is_true())
-                key_repr = "b:1";
-              else if(kv.is_false())
-                key_repr = "b:0";
-              if(!key_repr.empty())
-                dict_runtime_value_overrides[did][key_repr] = rhs;
-            }
-            else
-            {
-              // Type matches: clear any prior override for this
-              // key (the runtime value now agrees with the
-              // declared type).
-              const jsont &kv = json_member(slice_node, "value");
-              std::string key_repr;
-              if(kv.is_string())
-                key_repr = "s:" + kv.value;
-              else if(kv.is_number())
-                key_repr = "n:" + kv.value;
-              else if(kv.is_true())
-                key_repr = "b:1";
-              else if(kv.is_false())
-                key_repr = "b:0";
-              if(!key_repr.empty())
-              {
-                auto it = dict_runtime_value_overrides.find(did);
-                if(it != dict_runtime_value_overrides.end())
-                  it->second.erase(key_repr);
-              }
-            }
-          }
+            dict_runtime_value_overrides.erase(
+              to_symbol_expr(obj).get_identifier());
 
           member_exprt length{obj, "length", signedbv_typet{64}};
           member_exprt keys_arr{obj, "keys", keys_type};

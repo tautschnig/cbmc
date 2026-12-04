@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1, 7.2: `d["k"] = n` stores the object n refers to. A value of another
+type than the dict's values was recorded as the stored expression and read
+again at each use (dict_runtime_value_overrides), so a later `n = "b"`
+changed d["k"], and a store through an alias of d or d.update left the
+recorded value in place (false proofs, present at 43e67a737c5). Nothing is
+recorded now; a dict whose values have several types holds tagged values
+from its first binding (container_pv_dicts).

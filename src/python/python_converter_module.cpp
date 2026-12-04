@@ -2646,7 +2646,10 @@ bool python_convertert::convert()
   // Lists that may hold elements of several categories, over aliases.
   infer_container_element_classes(body);
   for(const auto &s : container_pv_slots)
-    empty_list_inferred_types[s] = python_value_type();
+    if(container_pv_dicts.count(s) == 0)
+      empty_list_inferred_types[s] = python_value_type();
+  for(const auto &[s, kt] : container_pv_dicts)
+    empty_dict_inferred_types[s] = {kt, python_value_type()};
   // Module variables holding a list by pointer: registered now, so the
   // functions converted before the module body read them as pointers.
   for(const auto &[sid, lt] : heap_container_slots)
