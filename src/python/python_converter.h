@@ -1525,6 +1525,10 @@ private:
   /// The tuple of type \p tuple_type a tagged value \p v holds (box_tuple),
   /// or some tuple when \p v is not a tuple of that length.
   exprt unbox_tuple(const exprt &v, const typet &tuple_type);
+  /// PLR 3.2: whether the set of small ints \p bitmap_set (a python_set)
+  /// and the set held in the list \p list_set have the same elements.
+  exprt
+  bitmap_set_equals_list_set(const exprt &bitmap_set, const exprt &list_set);
   /// PLR 7.2: bind the targets \p elts of a tuple or list target to the
   /// elements of the tagged value \p rhs (a symbol): a list or tuple of
   /// their number binds them, another length raises ValueError, a number

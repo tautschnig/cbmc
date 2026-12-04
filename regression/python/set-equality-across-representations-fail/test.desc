@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 2 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of set-equality-across-representations: set((3, 1, 2)) is {1, 2, 3};
+this verified (set() of a tuple was the empty set).

@@ -3336,11 +3336,27 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       if(is_python_list_type(arg.type()))
         return set_of_list(arg, get_location(expr));
     }
-    // PLR §6.10.2: set() with no argument (or with a non-list
-    // argument we can't statically expand) returns an empty set.
-    // Return an empty python_set_type struct (bitmap=0, offset=0)
-    // so set-op and set-compare fast paths fire (they require
-    // python_set_type on both sides).
+    // PLR 4.10.2: set(iterable) has the iterable's elements. An argument
+    // not expanded above (a dict, a str that is not constant, a set, an
+    // instance) gives some set: the empty set it gave made
+    // `set(t) == {1, 2, 3}` of a tuple false (a false proof).
+    if(args.is_array() && !as_array(args).empty())
+    {
+      const exprt arg = convert_expression(*as_array(args).begin());
+      if(is_python_set_type(arg.type()))
+        return arg;
+      const auto &set_st = python_set_struct_def();
+      exprt::operandst ops;
+      for(const auto &c : set_st.components())
+        ops.push_back(
+          c.get_name() == "bitmap"
+            ? exprt{side_effect_expr_nondett{c.type(), get_location(expr)}}
+            : safe_zero(c.type()));
+      return struct_exprt{std::move(ops), python_set_type()};
+    }
+    // set() with no argument: the empty set (bitmap=0, offset=0), so the
+    // set-op and set-compare fast paths fire (they require python_set_type
+    // on both sides).
     {
       typet st_t = python_set_type();
       // Build a constant struct with the underlying field types.

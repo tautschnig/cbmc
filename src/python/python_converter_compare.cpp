@@ -1244,6 +1244,23 @@ exprt python_convertert::convert_compare(const jsont &expr)
     // Only for the same-type case (different element types are handled by the
     // dedicated bridge below); the ref_mutables python_value-element case was
     // already handled above.
+    // PLR 3.2: a set of small ints held as a bitmap and a set held in a
+    // list are equal when they have the same elements. (They had no
+    // comparison: `set(xs) != {1, 3}` verified for xs = [3, 1] of tagged
+    // values, a false proof.)
+    if(op == "Eq" || op == "NotEq")
+    {
+      const bool lb = is_python_set_type(current_left.type()) &&
+                      may_be_list_backed_set(right);
+      const bool rb = is_python_set_type(right.type()) &&
+                      may_be_list_backed_set(current_left);
+      if(lb || rb)
+      {
+        const exprt equal = bitmap_set_equals_list_set(
+          lb ? current_left : right, lb ? right : current_left);
+        return op == "Eq" ? equal : exprt{not_exprt{equal}};
+      }
+    }
     // Sets held in lists are equal when they have the same elements, in any
     // order (PLR §3.2).
     if(
@@ -4819,4 +4836,88 @@ std::optional<exprt> python_convertert::python_order_equal(
     return typecast_exprt::conditional_cast(value_equal(wa, wb), bool_typet{});
   }
   return std::nullopt;
+}
+
+exprt python_convertert::bitmap_set_equals_list_set(
+  const exprt &bitmap_set,
+  const exprt &list_set)
+{
+  const signedbv_typet i64{64};
+  const unsignedbv_typet u64{64};
+  const member_exprt bitmap{bitmap_set, "bitmap", u64};
+  const member_exprt offset{bitmap_set, "offset", i64};
+  const auto &dt =
+    to_array_type(to_struct_type(list_set.type()).components()[1].type());
+  const member_exprt len{list_set, "length", i64};
+  const member_exprt data{list_set, "data", dt};
+  // An int v is in the bitmap: offset <= v < offset + 64 and its bit set.
+  auto has_int = [&](const exprt &v) -> exprt
+  {
+    // In the int's own domain (a mathematical int under
+    // --python-unbounded-ints), so a large int is not wrapped into range.
+    const typet &wt = v.type().id() == ID_integer ? v.type() : typet{i64};
+    const exprt w = typecast_exprt::conditional_cast(v, wt);
+    const exprt rel =
+      minus_exprt{w, typecast_exprt::conditional_cast(offset, wt)};
+    return and_exprt{
+      binary_relation_exprt{rel, ID_ge, from_integer(0, wt)},
+      binary_relation_exprt{rel, ID_lt, from_integer(64, wt)},
+      notequal_exprt{
+        bitand_exprt{
+          lshr_exprt{bitmap, typecast_exprt{rel, u64}}, from_integer(1, u64)},
+        from_integer(0, u64)}};
+  };
+  // Some bool, for an element whose value the bitmap may hold without the
+  // comparison being decided here (a float equal to an int).
+  auto open = [&]() -> exprt
+  {
+    static unsigned ctr = 0;
+    const std::string nm = "__set_bridge_nd_" + std::to_string(ctr++);
+    const irep_idt id{qualify_name(nm)};
+    if(symbol_table.lookup(id) == nullptr)
+    {
+      symbolt s{id, bool_typet{}, "python"};
+      s.base_name = nm;
+      s.is_lvalue = true;
+      s.is_state_var = true;
+      symbol_table.add(s);
+    }
+    const symbol_exprt se = symbol_table.lookup_ref(id).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{
+      se, side_effect_expr_nondett{bool_typet{}, source_locationt{}}});
+    return se;
+  };
+  const typet &et = dt.element_type();
+  exprt::operandst all{
+    equal_exprt{typecast_exprt{popcount_exprt{bitmap, i64}, i64}, len}};
+  for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+  {
+    const exprt idx = from_integer(i, i64);
+    const exprt el = index_exprt{data, idx};
+    exprt in;
+    if(et.id() == ID_signedbv || et.id() == ID_unsignedbv)
+      in = has_int(el);
+    else if(et.id() == ID_bool)
+      in = has_int(typecast_exprt{el, i64});
+    else if(is_python_value_type(et))
+      in = if_exprt{
+        python_value_is(el, python_type_tagt::INT),
+        has_int(python_value_int(el)),
+        if_exprt{
+          python_value_is(el, python_type_tagt::BOOL),
+          has_int(typecast_exprt{
+            notequal_exprt{
+              python_value_bool(el), from_integer(0, signedbv_typet{32})},
+            i64}),
+          if_exprt{
+            python_value_is(el, python_type_tagt::FLOAT),
+            open(),
+            exprt{false_exprt{}}}}};
+    else if(et.id() == ID_floatbv)
+      in = open();
+    else
+      in = false_exprt{};
+    all.push_back(or_exprt{binary_relation_exprt{idx, ID_ge, len}, in});
+  }
+  return conjunction(all);
 }
