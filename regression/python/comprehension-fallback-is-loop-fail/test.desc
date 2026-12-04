@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 4
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 5 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of comprehension-fallback-is-loop: the list is [1, 2].

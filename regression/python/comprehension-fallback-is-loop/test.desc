@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.2.4: a comprehension no comprehension lowering takes (here over a
+tuple-typed parameter or a call returning a tuple) is converted as the loops
+it is (comprehension_as_loop) instead of not being encoded; over a tuple
+parameter the loop ran at most once, so `f((1, 2)) != [1, 2]` verified (a
+false proof, present at 43e67a737c5). A comprehension over range() of a
+non-constant bound keeps its previous lowering.

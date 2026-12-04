@@ -9948,7 +9948,12 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
     }
   }
   else if(node_type == "ListComp")
+  {
     result = convert_list_comp(expr);
+    // A shape no comprehension lowering took: the loops it is.
+    if(result.is_nil() && !python_smt_containers_flag())
+      result = comprehension_as_loop(expr);
+  }
   // PLR §6.2.4 / 6.2.5: GeneratorExp / SetComp share ListComp's AST
   // (elt + generators). A precise model of each container type is
   // not on the Step 1 path, but routing them through
@@ -9959,6 +9964,9 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
   else if(node_type == "GeneratorExp" || node_type == "SetComp")
   {
     result = convert_list_comp(expr);
+    // A shape no comprehension lowering took: the loops it is.
+    if(result.is_nil() && !python_smt_containers_flag())
+      result = comprehension_as_loop(expr);
     // PLR 6.2.6 set-display semantics for a CONCRETE SetComp result:
     // duplicates DEDUP (first occurrence's object retained, later
     // equal elements dropped) -- routing through convert_list_comp
@@ -10035,7 +10043,12 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
   // generator/unrolling logic as list comprehensions but emits a
   // python_dict struct at the end.
   else if(node_type == "DictComp")
+  {
     result = convert_dict_comp(expr);
+    // A shape no comprehension lowering took: the loops it is.
+    if(result.is_nil() && !python_smt_containers_flag())
+      result = comprehension_as_loop(expr);
+  }
   // PLR §6.12: named expressions (walrus operator, 'name := expr').
   //
   // 'x := value' evaluates 'value', assigns it to 'x', and yields

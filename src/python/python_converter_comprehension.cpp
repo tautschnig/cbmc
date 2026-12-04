@@ -3609,6 +3609,21 @@ exprt python_convertert::comprehension_as_loop(const jsont &expr)
         return true;
     return false;
   };
+  // A range() of a non-constant bound: the loop over it terminates only
+  // under an unwinding bound, which a comprehension that was given some
+  // value before must not need (a loop over a list or tuple ends at the
+  // list model's capacity).
+  for(const auto &gen : as_array(generators))
+  {
+    const jsont &it = json_member(gen, "iter");
+    if(
+      is_node_type(it, "Call") &&
+      is_node_type(json_member(it, "func"), "Name") &&
+      json_string(json_member(json_member(it, "func"), "id")) == "range")
+      for(const auto &a : as_array(json_member(it, "args")))
+        if(!is_node_type(a, "Constant"))
+          return nil_exprt{};
+  }
   std::set<std::string> names;
   std::function<void(const jsont &)> target_names = [&](const jsont &t)
   {
