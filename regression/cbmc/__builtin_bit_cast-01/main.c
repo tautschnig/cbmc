@@ -3,7 +3,7 @@
 
 int main()
 {
-#if defined(__clang__) || defined(_GNUC_)
+#if defined(__clang__) || defined(__GNUC__)
   // GCC actually only supports __builtin_bit_cast in C++ mode, but we do it for
   // C as well.
   float f = 1.5;
