@@ -3735,7 +3735,11 @@ of point fixes, with the measurements that support them.
 | **The element inference counted a parameter named like a module function as a use of that function**: `def f(k: int = 4)` made the function `k` "used as a value", so all of k's parameters were unknown and their lists copied | 4.2.2 | precision; with the row above a false proof | CLOSED (2026-12-02): module-name loads are counted in the scope walk with PLR name resolution (pattern (c): a scope-unaware walker) |
 | **A list stored as an element of another list is a copy**: `rows.append(row); row.append(1)` left `rows[0] == [0]`; `rows[0].append(x)` missed `row`; through a parameter (`keep(G); G.append(5)`, `self.rows.append(row)`) likewise | 3.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-03) for list holders: the element inference records (holder, element) pairs; an element class whose holders are all lists is held by pointer at every slot with tagged elements (`escaped_heap_slots`), wrap_value boxes it by that pointer, and the holders' elements are tagged; harness programs unchanged; `list-stored-as-element-is-shared` |
 | A list stored as a value of a dict (`d["k"] = xs; xs.append(1)`, also `put(d, xs)` and `self.m[k] = xs`) was a copy | 3.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-04, `0a3bf27d19a`): a dict is a holder of its values in the element inference; a list stored in one is held by pointer at every slot of its class and the dict holds tagged values (`container_pv_dicts`). Costs: 1p1lo_tight 6079749 -> 6190928 variables (two module lists stored into a dict now have tagged elements), mut_false 5065915 -> 5309467; `list-stored-in-dict-is-shared`. Typed elements behind a tagged value are not possible while every boxed list is a list[python_value] |
-| `d.setdefault("k", []).append(1)` appends to a copy: the dict's value is a display, not a name the inference follows, so the dict keeps values by value and setdefault returns a copy | 3.1 | **false proof** (present at 43e67a737c5) | OPEN: a dict whose values are lists built in place (displays, comprehensions) and that is read by setdefault/get/subscript for mutation holds them by pointer too; same holder rule with anonymous holdees |
+| `d.setdefault("k", []).append(1)`, `d.get(k).append(x)` and `for v in d.values(): v.append(x)` changed a copy of the stored list | 3.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-05, `ea5d2f11858`): a dict on which get, setdefault, values, items, pop or popitem is called and that may hold lists or dicts holds tagged values (references); `dict-value-from-method-is-shared` |
+| **Tuples and dicts compared as structs** (a list inside compared beyond its length; dicts of different value types did not compare): `(a, 1) == ([1], 1)` and `{"k": a} == {"k": [1]}` false for a shrunk a | 6.10.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-05, `f254f853078`): `container_slot_equal` is recursive (lists to their length, tuples by component, dicts by matching keys, a tagged value against a list or tuple through its list slot) and `==`/`!=` of tuples and dicts use it; `container-equality-is-elementwise` |
+| `tuple(xs)` of a non-constant list was some value; `.index`/`.count` of a tagged list or tuple were not dispatched; a tagged value against a tuple display was open when the lengths differ | 4.6.5, 6.10.1 | false alarms (present at 43e67a737c5) | CLOSED (2026-12-05, `aaa5ee62f69`); `tuple-of-any-list`. `enumerate`/`zip` of tagged sequences closed by `f254f853078` |
+| `b in [a, [7]]` (a list among lists) is reported as a model limitation (`python_eq_is_structural` excludes lists) | 6.10.2 | false alarm (property `python-model-limitation`, sound) | OPEN: with the recursive `container_slot_equal`, a list of structural elements is structural; the membership scan must then compare with it |
+| str methods of a tagged str (`h("abca").count("a")`) give some value | 4.7.1 | false alarm | OPEN: dispatch str methods on the STR tag as list methods are |
 | **A dict value of another type than the dict's was recorded as the stored expression** (`dict_runtime_value_overrides`) and evaluated again at each read: `d["k"] = n; n = "b"` made `d["k"]` "b"; a store through an alias of the dict (`e = d; e["k"] = ...`) or `d.update(...)` left it stale | 3.1, 7.2 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-04, `9a9e9234890`): nothing is recorded; a dict the inference sees holding values of two types is a dict of tagged values from its first binding (`container_pv_dicts`); harness formulas unchanged; `dict-store-is-the-stored-value`. The map's reader in `convert_subscript` and its erasures are dead code now (to remove) |
 | `out = out + [row]` builds a list whose elements the comparison does not read precisely | 6.7 | false alarm (pre-existing) | OPEN |
 | **Ordering of two tagged values read both int payloads**: `a < b` with a and b tagged (unannotated parameters with calls of several types) compared `a.__int_val < b.__int_val`, so `2.25 < 2.5` was False and `"a" < "b"` was False | 6.10.1 | **false proofs** (`not lt(2.25, 2.5)`, `not lt("a", "b")` verified; present at 43e67a737c5) | CLOSED (2026-12-02): such a comparison goes to `python_order_compare`'s runtime-typed case (ints and bools by value, int against float exactly, strs lexicographically, None or number against str a TypeError); `tagged-ordering-by-runtime-type` |
@@ -3882,6 +3886,26 @@ builtin per runtime type through `preconverted_values`, so a builtin's
 typed lowering serves its tagged arguments too; seven builtins use it.
 Extending it to every builtin that reads a number or a str is the
 whole-group step for the builtins.
+
+**(e), equality (2026-12-05).** Element equality was implemented in at
+least six places with different answers: struct equality (tuples, dicts,
+and list slots beyond the length), `container_slot_equal` (membership,
+index, count, set construction, key lookup), the list bridges of
+`convert_compare`, `python_order_equal`, `python_value_structural_eq` and
+`value_equal`. `container_slot_equal` is now the recursive definition and
+tuples and dicts compare through it; the list paths of `convert_compare`
+and the tagged-value comparisons remain separate (to be routed through it,
+measuring the formula cost at each step, since a full element-wise
+comparison of two tagged sequences costs 88 % on h1).
+
+**A desugaring layer as an architectural direction.** Three fixes of this
+round were the PLR's own definitions applied literally: a for target is
+assigned (8.3), a comprehension is its loops (6.2.4), a boxed tuple is read
+as the list of its elements. Rewriting such constructs into a smaller core
+before conversion (or at conversion, as these do) makes every later fix to
+the core apply to them; candidates are augmented assignment, `with`
+(already lowered), unpacking assignments with starred targets, and
+`dict.setdefault`/`get` (handled here by holding the values by reference).
 
 **Measurement caveat (2026-12-04).** The harness formulas depend on the
 names of temporaries: the commit `97d1fecb758` changed no harness program
