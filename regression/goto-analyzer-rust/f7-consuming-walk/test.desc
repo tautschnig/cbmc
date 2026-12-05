@@ -9,6 +9,8 @@ lib.rs
 ^src/lib.rs:[0-9]+: .*F7 .* in deferred:
 ^src/lib.rs:[0-9]+: .*F7 .* in queue:
 ^src/lib.rs:[0-9]+: .*F7 .* in section:
+^src/lib.rs:[0-9]+: .*F7 .* in print_tree:
+^src/lib.rs:[0-9]+: .*F7 .* in print_all:
 --
 A walk that empties the collection on every path through it is consuming
 (function_summaryt::consumed_paths): `drain(..)` (Deferred::evaluate_now,
@@ -17,3 +19,6 @@ and BinaryHeap::clear through BinaryHeap::drain), and a walk followed by a
 after it was added, so a loop that calls these and grows the collection on
 other paths is linear. Scan::line walks on the path that grows and clears
 only on another path: quadratic.
+print_tree is recursive: its walk of `extra` is the drain(..) of
+evaluate_now, reached also through the recursive call, so whether it is
+consuming is the greatest fixpoint over the recursive component.

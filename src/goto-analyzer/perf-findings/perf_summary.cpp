@@ -284,6 +284,17 @@ public:
   /// the paths of recursive calls grow with each round.
   std::set<irep_idt> component;
 
+  /// If true, consumption() also uses the consumed_paths and emptied_fields
+  /// of the callees in the component, and only removes paths from them (the
+  /// fixpoint of perf_compute_summaries); otherwise a walk through a callee
+  /// in the component is not consuming.
+  bool component_consumption = false;
+
+  /// Recompute function_summaryt::consumed_paths and emptied_fields of
+  /// \p function from \p facts and the current summaries.
+  /// \return true if they changed
+  bool consume(const irep_idt &function, const perf_body_factst &facts);
+
 private:
   const goto_functionst &goto_functions;
   const namespacet &ns;
@@ -862,16 +873,46 @@ void summarisert::net_growth(
   }
 }
 
+bool summarisert::consume(
+  const irep_idt &function,
+  const perf_body_factst &facts)
+{
+  function_summaryt &summary = summaries[function];
+  const std::set<perf_patht> consumed = summary.consumed_paths;
+  const std::set<perf_patht> emptied = summary.emptied_fields;
+  consumption(function, facts, summary);
+  prune_global_scalars(summary);
+  if(component_consumption)
+  {
+    // Only remove: the sets decrease from the optimistic start.
+    auto intersect =
+      [](std::set<perf_patht> &now, const std::set<perf_patht> &before)
+    {
+      for(auto it = now.begin(); it != now.end();)
+        it = before.count(*it) == 0 ? now.erase(it) : std::next(it);
+    };
+    intersect(summary.consumed_paths, consumed);
+    intersect(summary.emptied_fields, emptied);
+  }
+  return summary.consumed_paths != consumed ||
+         summary.emptied_fields != emptied;
+}
+
 void summarisert::consumption(
   const irep_idt &function,
   const perf_body_factst &facts,
   function_summaryt &summary) const
 {
-  summary.emptied_fields.clear();
-  summary.consumed_paths.clear();
+  // (computed before they are set: the function may call itself)
+  std::set<perf_patht> emptied_fields;
+  std::set<perf_patht> consumed_paths;
   const auto f = goto_functions.function_map.find(function);
   if(f == goto_functions.function_map.end())
+  {
+    summary.emptied_fields.clear();
+    summary.consumed_paths.clear();
     return;
+  }
   const goto_programt &body = f->second.body;
   // What each call does to each path, in terms of the caller: the callee
   // empties it, walks it, or walks it only consumingly. Callees in the
@@ -894,7 +935,8 @@ void summarisert::consumption(
     if(callee == nullptr)
       continue;
     call_factst &c = calls[call.instruction->location_number];
-    const bool final = component.count(call.callee) == 0;
+    const bool final =
+      component_consumption || component.count(call.callee) == 0;
     if(!call.amortised)
     {
       for(const auto &path : callee->cost.paths)
@@ -929,8 +971,6 @@ void summarisert::consumption(
       }
     }
   }
-  if(candidates.empty())
-    return;
   std::vector<goto_programt::const_targett> instructions;
   std::unordered_map<unsigned, std::size_t> index;
   forall_goto_program_instructions(t, body)
@@ -938,8 +978,12 @@ void summarisert::consumption(
     index.emplace(t->location_number, instructions.size());
     instructions.push_back(t);
   }
-  if(instructions.empty())
+  if(candidates.empty() || instructions.empty())
+  {
+    summary.emptied_fields.clear();
+    summary.consumed_paths.clear();
     return;
+  }
   std::vector<std::vector<std::size_t>> successors(instructions.size());
   std::vector<std::vector<std::size_t>> predecessors(instructions.size());
   for(std::size_t i = 0; i < instructions.size(); ++i)
@@ -1017,7 +1061,7 @@ void summarisert::consumption(
       }
     }
     if(emptied)
-      summary.emptied_fields.insert(path);
+      emptied_fields.insert(path);
     if(summary.cost.paths.count(path) == 0)
       continue;
     // Every walk of the path is on paths that empty it: the function's own
@@ -1045,8 +1089,10 @@ void summarisert::consumption(
     // (cost.paths holds the paths of own_cost, which are all in walk_sites,
     // and those of the calls)
     if(walks && consumed)
-      summary.consumed_paths.insert(path);
+      consumed_paths.insert(path);
   }
+  summary.emptied_fields = std::move(emptied_fields);
+  summary.consumed_paths = std::move(consumed_paths);
 }
 
 void summarisert::caps(
@@ -2004,6 +2050,37 @@ summariest perf_compute_summaries(
       // Not converged: give up on the effects of the component.
       for(const auto &member : component)
         summaries[member].effects.unknown = true;
+    }
+    // Consuming walks through the recursion (a printer whose functions call
+    // each other and each append through a buffer that one of them drains):
+    // the greatest fixpoint, from the assumption that every walk of a member
+    // consumes the collection and every reset or decrease empties it.
+    if(recursive)
+    {
+      for(const auto &member : component)
+      {
+        function_summaryt &s = summaries[member];
+        s.consumed_paths = s.cost.paths;
+        s.emptied_fields = s.reset_fields;
+        s.emptied_fields.insert(s.shrunk_fields.begin(), s.shrunk_fields.end());
+      }
+      summariser.component_consumption = true;
+      bool stable = false;
+      for(std::size_t round = 0; round < 16 && !stable; ++round)
+      {
+        stable = true;
+        for(const auto &member : component)
+          stable &= !summariser.consume(member, facts.at(member));
+      }
+      summariser.component_consumption = false;
+      if(!stable)
+      {
+        for(const auto &member : component)
+        {
+          summaries[member].consumed_paths.clear();
+          summaries[member].emptied_fields.clear();
+        }
+      }
     }
     // The facts were collected before the summaries of the component were
     // known: lift the tail walks of its members through the calls between

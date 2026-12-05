@@ -125,3 +125,34 @@ pub fn scan(lines: &[&[u8]]) -> u64 {
     }
     s.hits
 }
+
+// A recursive printer (syn's printing functions call each other) that
+// appends to the batching stream: the walk is the drain(..) in
+// evaluate_now, reached through the recursion.
+pub enum Tree {
+    Leaf(u32),
+    Node(Vec<Tree>),
+}
+
+fn print_tree(t: &Tree, out: &mut Deferred) {
+    match t {
+        Tree::Leaf(x) => out.step(&Token::Push(*x)),
+        Tree::Node(children) => {
+            out.evaluate_now();
+            for c in children {
+                print_tree(c, out);
+            }
+        }
+    }
+}
+
+pub fn print_all(ts: &[Tree]) -> usize {
+    let mut d = Deferred {
+        stream: Vec::new(),
+        extra: Vec::new(),
+    };
+    for t in ts {
+        print_tree(t, &mut d);
+    }
+    d.stream.len()
+}
