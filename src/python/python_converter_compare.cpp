@@ -1046,7 +1046,14 @@ exprt python_convertert::convert_compare(const jsont &expr)
       !is_python_none(right, symbol_table) &&
       !((op == "Eq" || op == "NotEq") &&
         is_python_value_type(current_left.type()) &&
-        is_python_value_type(right.type())))
+        is_python_value_type(right.type())) &&
+      // A tagged value and a tuple: compared below (container_slot_equal),
+      // not read as a tuple of the other's length.
+      !((op == "Eq" || op == "NotEq") &&
+        ((is_python_value_type(current_left.type()) &&
+          is_python_tuple_type(right.type())) ||
+         (is_python_tuple_type(current_left.type()) &&
+          is_python_value_type(right.type())))))
     {
       if(is_python_value_type(current_left.type()))
       {
@@ -1162,7 +1169,8 @@ exprt python_convertert::convert_compare(const jsont &expr)
           !is_python_none(current_left, symbol_table))
           current_left = unwrap_value(current_left, elem_target.value());
       }
-      else
+      else if(!((op == "Eq" || op == "NotEq") &&
+                is_python_tuple_type(right.type())))
         current_left = unwrap_value(current_left, right.type());
     }
     (void)tag_of; // unused for now; reserved for future cross-type compares
@@ -1352,12 +1360,18 @@ exprt python_convertert::convert_compare(const jsont &expr)
     // (container_slot_equal: a list inside compares up to its length, a
     // tagged value by value). Before the promotion, which converts one
     // operand to the other's type (a display of lists into tagged values).
+    // A tagged value and a tuple likewise: the promotion read the tagged
+    // value as a tuple of the other's length, some tuple when the lengths
+    // differ (`t != (1, 2)` for a boxed (1,) was open).
+    auto tuple_or_tagged = [](const typet &t)
+    { return is_python_tuple_type(t) || is_python_value_type(t); };
     if(
       (op == "Eq" || op == "NotEq") &&
       ((is_python_dict_type(current_left.type()) &&
         is_python_dict_type(right.type())) ||
-       (is_python_tuple_type(current_left.type()) &&
-        is_python_tuple_type(right.type()))))
+       (tuple_or_tagged(current_left.type()) && tuple_or_tagged(right.type()) &&
+        (is_python_tuple_type(current_left.type()) ||
+         is_python_tuple_type(right.type())))))
     {
       const exprt eq = container_slot_equal(current_left, right);
       return op == "Eq" ? eq : exprt{not_exprt{eq}};

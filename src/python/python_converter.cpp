@@ -5594,7 +5594,7 @@ std::optional<exprt> python_convertert::dispatch_any_container_method_by_tag(
   // Names shared across more than one built-in container. Disambiguated here
   // at runtime via python_value.__tag.
   static const std::set<std::string> ambiguous = {
-    "pop", "remove", "clear", "copy", "update"};
+    "pop", "remove", "clear", "copy", "update", "index", "count"};
   if(!ambiguous.count(method_name))
     return std::nullopt;
   if(any_user_class_defines_method(method_name))
@@ -5649,6 +5649,9 @@ std::optional<exprt> python_convertert::dispatch_any_container_method_by_tag(
 
   const typet list_type = python_list_type(python_value_type());
   run_branch(python_value_list(obj), list_type, python_type_tagt::LIST);
+  // A tuple has the layout of a list (box_tuple) and its two methods.
+  if(method_name == "index" || method_name == "count")
+    run_branch(python_value_list(obj), list_type, python_type_tagt::TUPLE);
 
   const typet dict_type = canonical_str_dict_type();
   const exprt dict_view = dereference_exprt{

@@ -23,6 +23,7 @@
 #include <util/mathematical_types.h>
 #include <util/mp_arith.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/replace_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
@@ -3425,6 +3426,44 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
           tt.set_tag("python_tuple");
           return struct_exprt{std::move(vals), tt};
         }
+      }
+      // PLR 4.6.5: the tuple of the list's elements, of a length known only
+      // at run time: boxed (box_tuple's layout, list[python_value]), a copy
+      // of the list's elements.
+      if(is_python_list_type(arg.type()))
+      {
+        const auto &dt =
+          to_array_type(to_struct_type(arg.type()).components()[1].type());
+        const exprt pvl = is_python_value_type(dt.element_type())
+                            ? arg
+                            : rebuild_list_as_pv(arg);
+        const typet lt = python_list_type(python_value_type());
+        static unsigned tuple_of_ctr = 0;
+        const std::string tn = "__tuple_of_" + std::to_string(tuple_of_ctr++);
+        const irep_idt tid{qualify_name(tn)};
+        const pointer_typet pt{lt, 64};
+        if(symbol_table.lookup(tid) == nullptr)
+        {
+          symbolt ts{tid, pt, "python"};
+          ts.base_name = tn;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          symbol_table.add(ts);
+        }
+        const symbol_exprt p = symbol_table.lookup_ref(tid).symbol_expr();
+        namespacet ns{symbol_table};
+        pending_checks.push_back(code_frontend_assignt{
+          p,
+          side_effect_exprt{
+            ID_allocate,
+            {from_integer(
+               pointer_offset_size(lt, ns).value_or(bytest{8}), size_type()),
+             false_exprt{}},
+            pt,
+            source_locationt{}}});
+        pending_checks.push_back(
+          code_frontend_assignt{dereference_exprt{p}, pvl});
+        return make_python_value(python_type_tagt::TUPLE, p);
       }
     }
     // Non-constant iterable (e.g. `tuple(zip(...))`): a fixed-arity python_tuple
