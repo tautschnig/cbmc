@@ -1,10 +1,9 @@
 # Fortran Front-End for CBMC — Specifications, Prior Work, and Plan
 
-Status: **Step 0 proposed** (normative reference identified; the
-decisions marked *proposed* in §2 and §5 await confirmation). No
-front-end code yet. Work happens in the worktree
-`/home/ubuntu/cbmc-fortran`, branch `fortran-frontend`, based on
-`develop` at `afd934b212`.
+Status: **Step 0 done** (normative reference and setting policy
+confirmed by the user, 2026-12-05; see §5). No front-end code yet.
+Work happens in the worktree `/home/ubuntu/cbmc-fortran`, branch
+`fortran-frontend`, based on `develop` at `afd934b212`.
 
 This document records which language reference the Fortran front-end
 cites (the role ECMA-262 played for TypeScript, the Python Language
@@ -65,7 +64,7 @@ Legacy code uses all of them, so they must be supported.
 
 ## 2. Normative references (recommended citation targets)
 
-### 2.1 Primary: Fortran 2023 (proposed)
+### 2.1 Primary: Fortran 2023 (decided)
 
 - **ISO/IEC 1539-1:2023** (Edition 5), with **Technical Corrigendum 1
   (ISO/IEC 1539-1:2023/Cor 1:2026)**. The ISO text is sold by ISO; we
@@ -109,7 +108,7 @@ Legacy code uses all of them, so they must be supported.
     undefinition of variables).
   - Annex A (A.1 unspecified items, A.2 processor dependencies) and
     Annex B (deleted and obsolescent features).
-- **Citation convention** (proposed): `F2023 10.1.5.2.4p1` (clause,
+- **Citation convention**: `F2023 10.1.5.2.4p1` (clause,
   then numbered paragraph), `F2023 R1119` for syntax rules and
   `F2023 C1121` for constraints (the document has 502 syntax rules and
   644 constraints). The revision prefix is mandatory: the Fortran 2028
@@ -170,7 +169,7 @@ preprocessing is a compiler convention outside the standard.
 - DataRaceBench Fortran (github.com/llnl/dataracebench) for OpenMP,
   when that is in scope.
 
-### 2.6 Language levels, source forms and dialects (proposed)
+### 2.6 Language levels, source forms and dialects (policy, decided)
 
 Following the C front-end (`--c99`, compiler mode, `--os`) and the Lua
 front-end (`configt::luat`), four independent settings:
@@ -179,7 +178,10 @@ front-end (`configt::luat`), four independent settings:
    which deleted features are accepted and which of the F2023 4.3
    incompatibilities apply. Because the revisions are nearly
    upward-compatible, this mainly affects acceptance, not the meaning
-   of programs that every level accepts.
+   of programs that every level accepts. **FORTRAN 77 is a required
+   target** (user decision): `--f77` accepts the deleted features of
+   §1 with their F77 semantics, fixed source form, and the MIL-STD-1753
+   extensions that FORTRAN 77 code commonly assumes.
 2. **Source form**: free or fixed, chosen per file. The standard
    leaves the means of selection to the processor (A.2, 6.3);
    compilers use the file suffix (`.f`, `.for` fixed; `.f90` and
@@ -247,10 +249,15 @@ Related older work:
   (eli-project.sourceforge.net) encodes the static semantics of
   FORTRAN 77 as attribute relations whose structure follows the
   standard.
-- Blazy and Facon specified a partial evaluator for Fortran with
-  inference rules in the Centaur environment (TAPSOFT 1995; download
-  failed) and used it for program comprehension (ACM Computing
-  Surveys 1998).
+- Blazy and Facon (TAPSOFT 1995) specified a Fortran program
+  specializer with natural-semantics inference rules (plus VDM
+  operators) in the Centaur environment, proved it sound against a
+  dynamic semantics written in the same style, and derived a Prolog
+  prototype. The dynamic semantics covers a small structured subset
+  (assignments, alternatives, loops); the authors note that no
+  official formal semantics exists for any imperative language to
+  prove their rules against. They later used the tool for program
+  comprehension (ACM Computing Surveys 1998).
 
 ### 3.3 Static analysis and lightweight verification
 
@@ -262,7 +269,19 @@ Related older work:
 - **PIPS** (Nguyen, Irigoin): alias verification against the
   dummy-argument aliasing rules (J.UCS 2003), noting that many real
   programs violate them, and array bound checking with array regions
-  (TOPLAS 2005; download failed).
+  (TOPLAS 2005). The TOPLAS paper reports two findings that matter for
+  our checks:
+  - Legacy code uses the Fortran 66 idiom of declaring a dummy array
+    with last bound 1 (`A(1)`) to mean "any size". A literal bounds
+    check flags every such access, which is not useful; they report
+    bound violations of this kind in PerfectClub (mdg, spc77, trfd)
+    and Riceps (linpackd). We will need an option that treats such a
+    declaration like assumed size (`A(*)`) and checks against the
+    actual argument's storage instead.
+  - Accesses through assumed-size dummies (`A(*)`) cannot be checked
+    against the dummy's declaration at all; they need the size of the
+    actual argument, i.e. a check of actual/formal size consistency
+    across the call (sequence association, F2023 15.5.2.12).
 - **Vanderbauwhede** (J. Supercomputing 2022): automated refactoring
   that makes legacy FORTRAN 77 type safe (COMMON, EQUIVALENCE, implicit
   typing), validated on the NIST FCVS.
@@ -274,7 +293,13 @@ Related older work:
 
 - J. Backus, *The History of FORTRAN I, II, and III*, HOPL I.
 - J. Reid, B. Long, J. Steidel, *History of Coarrays and SPMD
-  Parallelism in Fortran*, HOPL IV 2020 (download refused by ACM).
+  Parallelism in Fortran*, HOPL IV 2020. Relevant for a later
+  coarray model: execution on each image is split into *segments* by
+  image control statements; segments on different images are ordered
+  only through those statements, and data changed in one segment must
+  not be accessed in an unordered segment of another image. That rule
+  is the coarray analogue of a data race and the property we would
+  check.
 - J. Reid, *The new features of Fortran 2023*, WG5 N2212.
 - M. Metcalf, J. Reid, M. Cohen, R. Bader, *Modern Fortran Explained:
   Incorporating Fortran 2023*, 6th edition, Oxford University Press
@@ -332,22 +357,21 @@ Related older work:
 
 ---
 
-## 5. Decisions needed
+## 5. Decisions (taken with the user, 2026-12-05)
 
-1. Confirm Fortran 2023 with Corrigendum 1 as the primary reference,
-   cited through J3/24-007, with FORTRAN 77 for deleted features
-   (§2.1, §2.2).
-2. Confirm the four-setting policy and the default language level
-   (§2.6).
-3. Which code to verify first (legacy FORTRAN 77 or modern Fortran
-   2008 and later). This drives the parser choice and the feature
-   order.
-4. Whether to install a Fortran compiler on this host (for example
-   `gfortran` from the distribution) for differential testing; this
-   is a host package.
-5. Help with the three papers that could not be downloaded (§3; listed
-   in `~/fortran-specs/README.md`), and, optionally, access to the ISO
-   text to verify the numbering assumption in §2.1.
+1. **Reference**: Fortran 2023 with Corrigendum 1, cited through
+   J3/24-007, with FORTRAN 77 for deleted features (§2.1, §2.2).
+   Accepted, on the condition that older revisions, FORTRAN 77 in
+   particular, are supported as well (§2.6 item 1).
+2. **Settings**: the four-setting policy of §2.6 with Fortran 2023 as
+   the default language level. Accepted as proposed.
+3. **First target code**: open. It will depend on which code samples
+   we can obtain (§6).
+4. **Tools**: installing compilers, parsers and other tools on this
+   host is approved.
+5. **Papers**: the three missing papers were supplied by the user and
+   are summarised in §3. Still open: the ISO text, to verify the
+   numbering assumption in §2.1.
 
 ---
 
