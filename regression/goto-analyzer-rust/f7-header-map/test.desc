@@ -1,0 +1,15 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:61: F7 \[proven\] in fill_other: other::HeaderMap::append\(map, k, 1\)$
+--
+in fill_headers:
+--
+http's HeaderMap is a hash table whose operations are loops in their
+bodies; the std table makes them constant time. Kani names the type
+`http::HeaderMap` (its re-export), not `http::header::map::HeaderMap`,
+which the table matched before, so HeaderMap::append in h2, hyper,
+reqwest and tungstenite was still summarised as linear. Kani omits the
+crate of local items, so the local module `http` gets the same names.

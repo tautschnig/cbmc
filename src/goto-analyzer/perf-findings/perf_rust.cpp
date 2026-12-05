@@ -330,13 +330,24 @@ static bool constant_map_operation(const std::string &name)
 ///   (`<slice::Iter as iter::Iterator>::position` gives `position`)
 /// \return true if \p name is an operation of http's `HeaderMap`, a hash
 ///   table (Robin Hood hashing over a vector of entries): amortised
-///   constant time, although its body is a loop
+///   constant time, although its body is a loop. Kani names the type by
+///   its re-export `http::HeaderMap` (the definition is in
+///   `http::header::map`).
 static bool header_map_operation(const std::string &name)
 {
-  const std::string type = "http::header::map::HeaderMap::";
-  if(name.compare(0, type.size(), type) != 0)
+  std::string method;
+  for(const char *type :
+      {"http::HeaderMap::", "http::header::map::HeaderMap::"})
+  {
+    const std::size_t length = std::char_traits<char>::length(type);
+    if(name.compare(0, length, type) == 0)
+    {
+      method = name.substr(length);
+      break;
+    }
+  }
+  if(method.empty())
     return false;
-  const std::string method = name.substr(type.size());
   for(const char *m :
       {"get",
        "get_mut",
