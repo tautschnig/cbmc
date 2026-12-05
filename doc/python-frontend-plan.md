@@ -3742,7 +3742,9 @@ of point fixes, with the measurements that support them.
 | **Numbers of different types inside containers compared by a cast**: `1 not in [1.5, 2.5]` refuted (the float truncated), `(1, 2) != (1.5, 2)` refuted once tuples compared element-wise (`f254f853078`), `xs.index(2.0)` of ints a model bound and `xs.index("a")` raised nothing | 6.10.1 | **false proofs** (present at 43e67a737c5, the tuple one since `f254f853078`) | CLOSED (2026-12-05, `91ba1c29b24`): `container_slot_equal` compares numbers exactly and a str with a number as unequal; membership and index/count/remove compare instead of converting; `numbers-in-containers-compare-by-value` |
 | `d.get(1.0)` of a dict with int keys converts the key to the key type (a model bound; `d.get(1.5)` too) | 6.10.1 | model bound (sound) | OPEN: the same compare-instead-of-convert rule for dict keys (a float key equal to an int finds it; another does not) |
 | **A function returning a module list returned a copy** (`f().append(1)` missed the module's list) | 3.1 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-05, `8b5499ae455`): a list class with a module name and a return is held by pointer; `module-list-returned-is-shared` |
-| A special method returning an element of a list field (`__getitem__` returning `self.rows[i]`) returns a copy (`t[0].append(5)` misses `t.rows[0]`) | 3.1 | **false proof** (present at 43e67a737c5) | OPEN: a special method's return is read by value at its dispatch sites (operators, subscripts), and the returned object is an element of a field, not a slot; both need the pointer return |
+| A special method returning an element of a list field (`__getitem__` returning `self.rows[i]`) returns a copy (`t[0].append(5)` misses `t.rows[0]`) | 3.1 | **false proof** (present at 43e67a737c5) | OPEN: the field's elements are references now (`e0cb4723da8`) and an ordinary method returning one returns the reference; a special method's result is read by its declared type at its dispatch sites (operators, subscripts), which do not record the callee's signature, so its return is not widened |
+| **Lists and dicts held by a list were copies**: `for r in grid: r.append(7)`, a method or function returning `rows[i]`, `for rec in recs: rec["a"] = 1` | 3.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-05, `e0cb4723da8`): a list whose elements may be lists or dicts holds references (tagged values); a tagged list or dict returned into a list or dict slot is returned as such; dict comprehensions are converted as loops; no harness program changed; `elements-of-lists-are-references` |
+| **Module statements converted against placeholder signatures**: a function body converted again after the module's statements (it reads a global 1c could not resolve) changed its return type, but the statements and the functions calling it kept the placeholder (`get(1) != [1]` verified) | 4.2.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-05, `a0a11b74429`): the statements' callee signatures are recorded ("<module>"); stale callers and the statements are converted again after the post-module re-conversions; `module-calls-see-final-signatures` |
 | **Lists shared by holders the aliasing patterns did not list**: a function's local stored into a module name (`G = l; l.append(1)`), a nested function returning an enclosing local, a list stored into another object's attribute | 3.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-05, `44aa3b9135d`): a list class with two holders (names, fields, attributes, returns; a parameter only with a field or return) is held by pointer; no harness program changed; `list-with-two-holders-is-shared` |
 | `count`/`index` of a tagged str gave some value | 4.7.1 | false alarm (present at 43e67a737c5) | CLOSED (2026-12-05) for count and index (dispatched on the STR tag); `tagged-receiver-count-index`. OPEN: the other str methods of a tagged receiver; under `--python-smt-strings` Z3 answers unknown for count/index (VERIFICATION ERROR, was a false alarm) |
 | **A dict value of another type than the dict's was recorded as the stored expression** (`dict_runtime_value_overrides`) and evaluated again at each read: `d["k"] = n; n = "b"` made `d["k"]` "b"; a store through an alias of the dict (`e = d; e["k"] = ...`) or `d.update(...)` left it stale | 3.1, 7.2 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-04, `9a9e9234890`): nothing is recorded; a dict the inference sees holding values of two types is a dict of tagged values from its first binding (`container_pv_dicts`); harness formulas unchanged; `dict-store-is-the-stored-value`. The map's reader in `convert_subscript` and its erasures are dead code now (to remove) |
@@ -3891,6 +3893,27 @@ builtin per runtime type through `preconverted_values`, so a builtin's
 typed lowering serves its tagged arguments too; seven builtins use it.
 Extending it to every builtin that reads a number or a str is the
 whole-group step for the builtins.
+
+**(g), the module's statements (2026-12-05, later).** The re-conversion
+of stale bodies covered functions and methods; the main module's
+statements were converted once, and the definitions converted after
+them (bodies reading globals unresolved in 1c) were not followed by
+another round of stale callers. Both are now repeated until no recorded
+callee signature changed (three rounds at most). With this, every body
+of the main module is converted against the final signatures; the
+remaining order dependence is in imported modules' statements (converted
+at import) and in special-method dispatch sites, which do not record the
+callee's signature.
+
+**(a), containers inside containers (2026-12-05, later).** After the
+holder rule, the by-value representation remains for lists the
+inference does not follow and for the elements of containers held by
+value. `e0cb4723da8` makes the lists and dicts held by a list references
+whatever their names; dicts holding lists read through methods are
+references since `ea5d2f11858`. A dict holding lists read only by
+subscript, and a tuple holding a list, are references through the
+holder rules (named elements) or still copies (displays stored directly);
+none of the four harnesses' programs changed under these rules.
 
 **(a), the heap rule was a list of aliasing patterns (2026-12-05).** A
 list class was held by pointer when the element inference recognised a
