@@ -31,12 +31,14 @@ Author: Michael Tautschnig
 
 #include <goto-programs/goto_model.h>
 
-#include <analyses/cfg_dominators.h>
 #include <langapi/language_util.h>
 
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <sstream>
+#include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -528,10 +530,127 @@ void goto_to_its_convertert::compute_cfg()
       ++predecessor_count[s];
 }
 
+namespace
+{
+/// The dominator tree of a function body, on the edges of
+/// goto_programt::get_successors (as cfg_dominatorst): the immediate
+/// dominators by the iterative algorithm of Cooper, Harvey and Kennedy ("A
+/// Simple, Fast Dominance Algorithm", 2001), one entry per instruction.
+/// cfg_dominatorst stores the set of all dominators of each instruction,
+/// whose total size is quadratic in straight-line code: 27 GB for one
+/// Rust function after inlining (rust-viability.md section 19.2).
+class dominator_treet
+{
+public:
+  explicit dominator_treet(const goto_programt &body)
+  {
+    forall_goto_program_instructions(it, body)
+    {
+      index.emplace(it->location_number, nodes.size());
+      nodes.push_back(it);
+    }
+    const std::size_t n = nodes.size();
+    if(n == 0)
+      return;
+    std::vector<std::vector<std::size_t>> successors(n), predecessors(n);
+    for(std::size_t i = 0; i < n; ++i)
+    {
+      for(const auto &s : body.get_successors(nodes[i]))
+      {
+        const std::size_t j = index.at(s->location_number);
+        successors[i].push_back(j);
+        predecessors[j].push_back(i);
+      }
+    }
+    // reverse postorder from the entry
+    order.assign(n, none);
+    std::vector<std::size_t> postorder;
+    std::vector<std::size_t> next(n, 0);
+    std::vector<bool> visited(n, false);
+    std::vector<std::size_t> stack{0};
+    visited[0] = true;
+    while(!stack.empty())
+    {
+      const std::size_t i = stack.back();
+      if(next[i] < successors[i].size())
+      {
+        const std::size_t j = successors[i][next[i]++];
+        if(!visited[j])
+        {
+          visited[j] = true;
+          stack.push_back(j);
+        }
+        continue;
+      }
+      postorder.push_back(i);
+      stack.pop_back();
+    }
+    std::vector<std::size_t> rpo{postorder.rbegin(), postorder.rend()};
+    for(std::size_t k = 0; k < rpo.size(); ++k)
+      order[rpo[k]] = k;
+    idom.assign(n, none);
+    idom[0] = 0;
+    for(bool changed = true; changed;)
+    {
+      changed = false;
+      for(const std::size_t b : rpo)
+      {
+        if(b == 0)
+          continue;
+        std::size_t candidate = none;
+        for(const std::size_t p : predecessors[b])
+        {
+          if(idom[p] == none)
+            continue;
+          candidate = candidate == none ? p : intersect(p, candidate);
+        }
+        if(candidate != none && idom[b] != candidate)
+        {
+          idom[b] = candidate;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  /// \return true if \p a dominates \p b (every instruction that is
+  ///   reachable from the entry dominates itself; an unreachable one is
+  ///   dominated by nothing, as in cfg_dominatorst)
+  bool dominates(targett a, targett b) const
+  {
+    const std::size_t i = index.at(a->location_number);
+    std::size_t j = index.at(b->location_number);
+    if(idom[j] == none || idom[i] == none)
+      return false;
+    while(j != i && j != 0)
+      j = idom[j];
+    return j == i;
+  }
+
+private:
+  static constexpr std::size_t none = std::numeric_limits<std::size_t>::max();
+  std::vector<goto_programt::const_targett> nodes;
+  std::unordered_map<unsigned, std::size_t> index;
+  std::vector<std::size_t> order;
+  std::vector<std::size_t> idom;
+
+  std::size_t intersect(std::size_t a, std::size_t b) const
+  {
+    while(a != b)
+    {
+      while(order[a] > order[b])
+        a = idom[a];
+      while(order[b] > order[a])
+        b = idom[b];
+    }
+    return a;
+  }
+};
+} // namespace
+
 void goto_to_its_convertert::check_reducible_and_find_loops()
 {
-  cfg_dominatorst dominators;
-  dominators(body);
+  const dominator_treet dominators{body};
 
   // iterative depth-first search; an edge to an instruction on the stack is
   // retreating, and the CFG is reducible iff every retreating edge is a back
