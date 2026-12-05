@@ -1,0 +1,10 @@
+CORE clang-only
+main.c
+-DNOT_ATOMIC
+^EXIT=(1|64)$
+^SIGNAL=0$
+__c11_atomic_load takes a pointer to an _Atomic type as first argument, but got 'signed int \*'
+^CONVERSION ERROR$
+--
+--
+Clang rejects a pointer to a non-atomic object.

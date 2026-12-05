@@ -2239,6 +2239,15 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
         return;
       }
       else if(
+        config.ansi_c.mode == configt::ansi_ct::flavourt::CLANG &&
+        (identifier == "__c11_atomic_thread_fence" ||
+         identifier == "__c11_atomic_signal_fence" ||
+         identifier == "__c11_atomic_is_lock_free"))
+      {
+        if(typecheck_c11_atomic_fence_or_lock_free(expr))
+          return;
+      }
+      else if(
         identifier == CPROVER_PREFIX "saturating_minus" ||
         identifier == CPROVER_PREFIX "saturating_plus" ||
         identifier == "__builtin_elementwise_add_sat" ||

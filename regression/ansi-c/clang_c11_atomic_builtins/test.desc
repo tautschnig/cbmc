@@ -1,0 +1,11 @@
+CORE clang-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+is not declared
+^CONVERSION ERROR$
+--
+Clang's <stdatomic.h> and WebKit's libpas use Clang's __c11_atomic_* built-ins,
+which goto-cc did not know in Clang mode.

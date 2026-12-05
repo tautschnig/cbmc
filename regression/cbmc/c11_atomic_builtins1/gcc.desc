@@ -1,0 +1,12 @@
+CORE
+main.i
+--arch arm64 --os linux
+^EXIT=6$
+^SIGNAL=0$
+function '__c11_atomic_is_lock_free' is not declared
+^CONVERSION ERROR$
+--
+--
+GCC does not have Clang's __c11_atomic_* built-ins (GCC 16.2: "implicit
+declaration of function '__c11_atomic_load'"), so they remain undeclared in GCC
+mode (--os linux).

@@ -1,0 +1,10 @@
+CORE clang-only
+main.c
+-DBITWISE_FLOAT
+^EXIT=(1|64)$
+^SIGNAL=0$
+__c11_atomic_fetch_and takes a pointer to an atomic integer as first argument
+^CONVERSION ERROR$
+--
+--
+Clang rejects bitwise operations on floating-point objects.
