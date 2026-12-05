@@ -2,6 +2,7 @@ analyses
 ansi-c
 assembler
 cpp
+fortran
 goto-checker
 goto-instrument
 goto-programs

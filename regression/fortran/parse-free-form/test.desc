@@ -1,0 +1,26 @@
+CORE
+main.f90
+--show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^module shapes$
+^public :: area, sq$
+^interface area$
+^module procedure :: area_square$
+^end interface area$
+^pure function area_square\(side\) result\(a\)$
+^integer function sq\(n\)$
+^integer, intent\(in\) :: n$
+^use shapes, only: area, sq$
+^integer :: i, n = 4$
+^allocate\(v\(n\), stat=i\)$
+^v = \[\(real\(i\)\*\*2, i = 1, n\)\]$
+^case \(:0\)$
+^case \(1:9, 16\)$
+^print \*, 'small', area\(v\(1\)\)$
+^outer: do i = 1, n$
+^if \(v\(i\) > 4\.0 \.and\. \.not\. v\(i\) >= 9\.0\) exit outer$
+^end do outer$
+^end program main$
+--
+^warning: ignoring

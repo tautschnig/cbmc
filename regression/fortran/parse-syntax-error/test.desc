@@ -1,0 +1,9 @@
+CORE
+main.f
+--show-parse-tree
+^EXIT=6$
+^SIGNAL=0$
+^file main.f line 2 column \d+: syntax error: expected '\)'$
+^PARSING ERROR$
+--
+^program main$

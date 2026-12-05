@@ -1,0 +1,9 @@
+CORE
+main.f90
+--show-parse-tree
+^EXIT=6$
+^SIGNAL=0$
+^file main.f90 line 3 column 3: syntax error: specification statement after executable statements$
+--
+--
+A type declaration may not follow an executable statement (F2023 R509).

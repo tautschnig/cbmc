@@ -13,6 +13,7 @@ target_link_libraries(cbmc-lib
     assembler
     big-int
     cpp
+    fortran-frontend
     goto-checker
     goto-instrument-lib
     goto-programs

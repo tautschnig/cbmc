@@ -1,0 +1,26 @@
+CORE
+main.f
+--show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^program main$
+^implicit double precision \(a-h, o-z\)$
+^character\*8 :: name$
+^common /blk/ n, y$
+^data k /10\*0/, name /'ABC'/$
+^f\(t\) = t \* t \+ 1\.d0$
+^do10i = 1\.10$
+^do 20 i = 1, 10$
+^k\(i\) = i \* 2$
+^if \(y\) 30, 40, 30$
+^30 go to \(40, 40\), n$
+^40 call xerror\(26hABNORMAL RETURN FROM DQAG , 26\)$
+^write \(6, 100\) \(k\(i\), i = 1, 10\)$
+^100 format\(1x,5hK IS ,10i3\)$
+^if \(x > 1\.e5 \.and\. n == 1\) go to 10$
+^end$
+--
+^warning: ignoring
+--
+The parse tree is printed as free-form source. Columns 73-80 hold a
+sequence number, and `DO 10 I = 1.10` assigns to the variable DO10I.
