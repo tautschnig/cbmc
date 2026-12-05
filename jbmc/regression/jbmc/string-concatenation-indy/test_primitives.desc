@@ -1,0 +1,11 @@
+CORE
+Concat
+--function Concat.primitives -cp `../../../../scripts/format_classpath.sh target/classes ../../../lib/java-models-library/target/core-models.jar`
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The arguments of the call site select the append overloads (char and
+boolean, which the models library implements).

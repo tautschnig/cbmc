@@ -3100,6 +3100,19 @@ std::optional<exprt> java_bytecode_convert_methodt::convert_invoke_dynamic(
   // method or not
   code_function_callt::argumentst arguments = pop(parameters.size());
 
+  // String concatenation as javac and kotlinc compile it for Java 9 and
+  // later (StringConcatFactory), annotated by the front end with its parts
+  const irept &parts = arg0.find(ID_java_string_concat);
+  if(parts.is_not_nil())
+  {
+    return convert_string_concatenation(
+      location,
+      static_cast<const exprt &>(parts),
+      method_type,
+      arguments,
+      result_code);
+  }
+
   irep_idt synthetic_class_name =
     lambda_synthetic_class_name(method_id, instruction_address);
 
@@ -3155,6 +3168,138 @@ std::optional<exprt> java_bytecode_convert_methodt::convert_invoke_dynamic(
     return {};
   else
     return new_instance;
+}
+
+/// \return the method \p name with descriptor \p descriptor of
+///   java.lang.StringBuilder, created as a stub if it does not exist (as for
+///   a call, see convert_invoke), and marked as needed for lazy loading
+symbol_exprt java_bytecode_convert_methodt::string_builder_method(
+  const std::string &name,
+  const std::string &descriptor)
+{
+  const irep_idt class_id = "java::java.lang.StringBuilder";
+  const irep_idt identifier =
+    id2string(class_id) + "." + name + ":" + descriptor;
+  if(!symbol_table.has_symbol(identifier))
+  {
+    const auto type = java_type_from_string(descriptor);
+    INVARIANT(type.has_value(), "StringBuilder descriptors are valid");
+    java_method_typet method_type = to_java_method_type(*type);
+    java_method_typet::parametert this_p{
+      java_reference_type(struct_tag_typet{class_id})};
+    this_p.set_this();
+    this_p.set_base_name(ID_this);
+    method_type.parameters().insert(method_type.parameters().begin(), this_p);
+    if(name == "<init>")
+      method_type.set_is_constructor();
+    create_method_stub_symbol(
+      identifier,
+      name,
+      "java.lang.StringBuilder." + name + "()",
+      method_type,
+      class_id,
+      symbol_table,
+      log.get_message_handler());
+  }
+  if(needed_lazy_methods)
+  {
+    needed_lazy_methods->add_needed_method(identifier);
+    needed_lazy_methods->add_needed_class(class_id);
+  }
+  return ns.lookup(identifier).symbol_expr();
+}
+
+/// Convert a string concatenation by invokedynamic (StringConcatFactory) to
+/// what javac emits for Java 8:
+/// `new StringBuilder().append(p1).append(p2)...toString()`, with the
+/// append overload that the type of each part selects.
+/// \param location: the location of the invokedynamic instruction
+/// \param parts: the parts of the result in order (ID_java_string_concat):
+///   the address of a String literal, or the index of an argument
+/// \param method_type: the type of the call site
+/// \param arguments: the arguments of the call site
+/// \param [out] result_code: the code that computes the result
+/// \return the result, a String
+exprt java_bytecode_convert_methodt::convert_string_concatenation(
+  const source_locationt &location,
+  const exprt &parts,
+  const java_method_typet &method_type,
+  const code_function_callt::argumentst &arguments,
+  codet &result_code)
+{
+  const reference_typet builder_type =
+    java_reference_type(struct_tag_typet{"java::java.lang.StringBuilder"});
+  const reference_typet string_type =
+    java_reference_type(struct_tag_typet{"java::java.lang.String"});
+
+  code_blockt block;
+  const exprt builder = tmp_variable("concat_builder", builder_type);
+  block.add(code_assignt{
+    builder, side_effect_exprt{ID_java_new, builder_type, location}});
+  code_function_callt init{string_builder_method("<init>", "()V"), {builder}};
+  init.add_source_location() = location;
+  block.add(std::move(init));
+
+  for(const exprt &part : parts.operands())
+  {
+    exprt value;
+    std::string descriptor;
+    if(part.id() == ID_address_of)
+    {
+      value = part;
+      descriptor = "(Ljava/lang/String;)";
+    }
+    else
+    {
+      const std::size_t index =
+        numeric_cast_v<std::size_t>(to_constant_expr(part));
+      PRECONDITION(index < arguments.size());
+      const typet &type = method_type.parameters()[index].type();
+      value = arguments[index];
+      if(type == java_boolean_type())
+        descriptor = "(Z)";
+      else if(type == java_char_type())
+        descriptor = "(C)";
+      else if(
+        type == java_byte_type() || type == java_short_type() ||
+        type == java_int_type())
+      {
+        descriptor = "(I)";
+      }
+      else if(type == java_long_type())
+        descriptor = "(J)";
+      else if(type == java_float_type())
+        descriptor = "(F)";
+      else if(type == java_double_type())
+        descriptor = "(D)";
+      else if(type == string_type)
+        descriptor = "(Ljava/lang/String;)";
+      else
+        descriptor = "(Ljava/lang/Object;)";
+    }
+    const symbol_exprt append =
+      string_builder_method("append", descriptor + "Ljava/lang/StringBuilder;");
+    // (values on the operand stack are promoted to int)
+    const auto &append_parameters = to_code_type(append.type()).parameters();
+    INVARIANT(append_parameters.size() == 2, "append takes this and the value");
+    value =
+      typecast_exprt::conditional_cast(value, append_parameters[1].type());
+    const exprt appended = tmp_variable("concat_append", builder_type);
+    code_function_callt call{appended, append, {builder, value}};
+    call.add_source_location() = location;
+    block.add(std::move(call));
+  }
+
+  const exprt result = tmp_variable("concat", method_type.return_type());
+  code_function_callt to_string{
+    result,
+    string_builder_method("toString", "()Ljava/lang/String;"),
+    {builder}};
+  to_string.add_source_location() = location;
+  block.add(std::move(to_string));
+  block.add_source_location() = location;
+  result_code = std::move(block);
+  return result;
 }
 
 void java_bytecode_convert_methodt::draw_edges_from_ret_to_jsr(

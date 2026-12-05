@@ -579,6 +579,81 @@ static exprt get_ldc_result(
   }
 }
 
+/// If \p instruction, an invokedynamic, is a string concatenation
+/// (java_bytecode_parse_treet::classt::string_concatenationt), annotate its
+/// argument with the parts of the result in order (ID_java_string_concat):
+/// the address of a String literal for the text between the arguments, or
+/// the index of an argument of the call site (an integer constant).
+/// \param [in,out] instruction: the invokedynamic instruction
+/// \param parsed_class: the class whose method contains \p instruction
+/// \param symbol_table: global symbol table, to which String literals are
+///   added
+/// \param string_refinement_enabled: true if `--refine-strings` is active
+static void annotate_string_concatenation(
+  java_bytecode_parse_treet::instructiont &instruction,
+  const java_bytecode_parse_treet::classt &parsed_class,
+  symbol_table_baset &symbol_table,
+  bool string_refinement_enabled)
+{
+  if(instruction.args.empty())
+    return;
+  exprt &arg0 = instruction.args[0];
+  if(arg0.type().id() != ID_code)
+    return;
+  const auto concatenation = parsed_class.string_concatenations.find(
+    arg0.type().get_size_t(ID_java_lambda_method_handle_index));
+  if(concatenation == parsed_class.string_concatenations.end())
+    return;
+  const std::size_t arguments =
+    to_java_method_type(arg0.type()).parameters().size();
+
+  exprt parts{ID_java_string_concat};
+  std::string text;
+  auto add_text = [&]()
+  {
+    if(text.empty())
+      return;
+    parts.add_to_operands(address_of_exprt{get_or_create_string_literal_symbol(
+      java_string_literal_exprt{text},
+      symbol_table,
+      string_refinement_enabled)});
+    text.clear();
+  };
+  std::size_t argument = 0;
+  if(!concatenation->second.recipe.has_value())
+  {
+    // makeConcat: all arguments
+    for(; argument < arguments; ++argument)
+      parts.add_to_operands(from_integer(argument, size_type()));
+  }
+  else
+  {
+    std::size_t constant = 0;
+    for(const char c : *concatenation->second.recipe)
+    {
+      if(c == '\1')
+      {
+        add_text();
+        parts.add_to_operands(from_integer(argument++, size_type()));
+      }
+      else if(c == '\2')
+      {
+        // a constant that is not inlined into the recipe
+        if(constant >= concatenation->second.constants.size())
+          return;
+        text += concatenation->second.constants[constant++];
+      }
+      else
+        text += c;
+    }
+    add_text();
+  }
+  // a recipe that does not match the call site is left alone
+  if(argument != arguments)
+    return;
+  arg0.add(ID_java_string_concat) = std::move(parts);
+}
+
 /// Creates global variables for constants mentioned in a given method. These
 /// are either string literals, or class literals (the java.lang.Class instance
 /// returned by `(some_reference_typed_expression).class`). The method parse
@@ -617,6 +692,14 @@ static void generate_constant_global_variables(
             instruction.args[0],
             symbol_table,
             string_refinement_enabled);
+      }
+      else if(statement == "invokedynamic")
+      {
+        annotate_string_concatenation(
+          instruction,
+          parse_tree.parsed_class,
+          symbol_table,
+          string_refinement_enabled);
       }
     }
   }

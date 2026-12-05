@@ -271,6 +271,21 @@ struct java_bytecode_parse_treet
       lambda_method_handle_mapt;
     lambda_method_handle_mapt lambda_method_handle_map;
 
+    /// A string concatenation of an invokedynamic call site whose bootstrap
+    /// method is java.lang.invoke.StringConcatFactory.makeConcat or
+    /// makeConcatWithConstants (javac and kotlinc for Java 9 and later).
+    struct string_concatenationt
+    {
+      /// The recipe of makeConcatWithConstants: the text, with \1 for the
+      /// next argument of the call site and \2 for the next constant; not
+      /// set for makeConcat, which concatenates all arguments
+      std::optional<std::string> recipe;
+      /// The constants that \2 refers to (String constants only)
+      std::vector<std::string> constants;
+    };
+    /// The string concatenations by bootstrap method index
+    std::map<std::size_t, string_concatenationt> string_concatenations;
+
     typedef std::list<irep_idt> implementst;
     implementst implements;
     std::optional<std::string> signature;
