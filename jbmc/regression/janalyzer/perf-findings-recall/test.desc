@@ -1,0 +1,12 @@
+CORE
+Recall1
+--no-lazy-methods --perf-findings --perf-no-gating --perf-recall -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^low-confidence findings
+Recall1\.java:13: F9 \[proven\] in Recall1\.drain\(java\.util\.List\): remove
+Recall1\.java:22: F6 \[\w+\] in Recall1\.minus\(java\.util\.List, java\.util\.Collection\): contains
+--
+--
+With --perf-recall, Collection and List receivers whose implementation is not
+known are assumed to be ArrayLists, and the findings have low confidence.

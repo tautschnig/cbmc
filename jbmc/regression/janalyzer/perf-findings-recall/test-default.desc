@@ -1,0 +1,11 @@
+CORE
+Recall1
+--no-lazy-methods --perf-findings --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+perf-findings: 0 findings
+--
+: F\d+ \[
+--
+Without --perf-recall, operations whose cost depends on the unknown
+implementation of a Collection or List parameter are not reported.

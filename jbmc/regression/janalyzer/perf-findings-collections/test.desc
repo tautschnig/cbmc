@@ -1,0 +1,18 @@
+CORE
+Collections1
+--no-lazy-methods --perf-findings --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+Collections1\.java:15: F7 \[proven\] in Collections1\.dedup\(int\[\]\): contains
+Collections1\.java:34: F9 \[proven\] in Collections1\.drain\(java\.util\.ArrayList\): remove
+Collections1\.java:52: F9 \[proven\] in Collections1\.subtract\(java\.util\.List, java\.util\.List\): remove
+Collections1\.java:61: F6 \[proven\] in Collections1\.sumLinked\(java\.util\.LinkedList\): get
+Collections1\.java:70: F6 \[proven\] in Collections1\.common\(java\.lang\.String\[\], java\.util\.ArrayList\): contains
+Collections1\.java:80: F7 \[proven\] in Collections1\.reverse\(int\[\]\): add
+--
+in Collections1\.dedupSet
+in Collections1\.drainDeque
+--
+The JDK's collections are stubs: perf_jvm_lower describes them by a table.
+Searches and front removals on array-backed lists are found; the same loops
+over a hash set and a deque are not.

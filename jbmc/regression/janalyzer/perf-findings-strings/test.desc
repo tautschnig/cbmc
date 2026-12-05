@@ -1,0 +1,14 @@
+CORE
+Strings1
+--no-lazy-methods --perf-findings --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+Strings1\.java:8: F7 \[proven\] in Strings1\.join\(java\.lang\.String\[\]\): concat_into
+Strings1\.java:26: F9 \[proven\] in Strings1\.reverseJoin\(java\.lang\.String\[\]\): insert
+Strings1\.java:38: F7 \[proven\] in Strings1\.scan\(java\.lang\.String\): toString
+Strings1\.java:49: F6 \[proven\] in Strings1\.count\(java\.lang\.String, java\.lang\.String\[\]\): indexOf
+--
+in Strings1\.joinBuilder
+--
+`s = s + p` compiles (for Java 8) to a StringBuilder chain whose first append
+is s; perf_jvm_lower turns it into a call that walks and grows s.

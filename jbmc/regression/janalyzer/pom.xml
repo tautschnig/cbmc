@@ -17,6 +17,10 @@
     <modules>
         <module>string-initializer</module>
         <module>too-many-args</module>
+        <module>perf-findings-collections</module>
+        <module>perf-findings-iterators</module>
+        <module>perf-findings-recall</module>
+        <module>perf-findings-strings</module>
     </modules>
 
 </project>

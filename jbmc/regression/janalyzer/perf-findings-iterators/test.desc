@@ -1,0 +1,13 @@
+CORE
+Iterators1
+--no-lazy-methods --perf-findings --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+Iterators1\.java:22: F7 \[proven\] in Iterators1\.addAll\(java\.lang\.String\[\]\): add
+Iterators1\.java:\d+: F7 \[proven\] in Iterators1\.merge\(java\.util\.Map, java\.lang\.String\[\]\): inner loop over
+Iterators1\.java:33: F1 \[proven\] in Iterators1\.merge\(java\.util\.Map, java\.lang\.String\[\]\): `found = 1`
+--
+in Iterators1\.total
+--
+Loops over iterators (for (x : c), keySet()) are counted against the size of
+the collection.
