@@ -1771,6 +1771,17 @@ static std::string demangle_text(const std::string &text, const namespacet &ns)
   return result;
 }
 
+bool perf_jvm_platform_method(const irep_idt &function)
+{
+  std::string name = id2string(function);
+  const std::string opaque = "perf_jvm::opaque::";
+  if(name.compare(0, opaque.size(), opaque) == 0)
+    name = name.substr(opaque.size());
+  const auto method = split_method(name);
+  return method.has_value() && platform_class(method->class_name) &&
+         !jdk_constructor(*method) && !pure_method(*method);
+}
+
 void perf_jvm_demangle(perf_findingt &finding, const namespacet &ns)
 {
   finding.function = demangle_text(id2string(finding.function), ns);

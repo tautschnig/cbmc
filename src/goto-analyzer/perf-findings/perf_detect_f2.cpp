@@ -22,6 +22,7 @@ Author: Michael Tautschnig
 
 #include "perf_bmc_check.h"
 #include "perf_detector.h"
+#include "perf_jvm.h"
 #include "perf_library.h"
 #include "perf_util.h"
 
@@ -558,6 +559,17 @@ bool perf_detectort::path_traversal_invariant(
     const perf_effectst effects = context.call_effects(t);
     if(effects.unknown)
       continue; // handled by field_interference
+    // The writes through arguments that perf_jvm_lower gives methods of the
+    // Java platform without a model are an assumption: with --perf-recall, a
+    // call that is not passed the traversed object is taken to leave it
+    // alone, as a call with unknown effects is.
+    if(
+      why.ignore_unknown_calls && context.jvm &&
+      perf_jvm_platform_method(callee) && !passes_object(t, pointer))
+    {
+      why.assumed_callees.insert(id2string(callee));
+      continue;
+    }
     bool writes = effects.untyped_writes_anywhere;
     const auto &arguments = t->call_arguments();
     for(std::size_t i = 0; i < arguments.size(); ++i)

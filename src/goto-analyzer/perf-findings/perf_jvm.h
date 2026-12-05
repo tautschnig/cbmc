@@ -123,6 +123,12 @@ perf_jvm_statisticst perf_jvm_lower(
 ///   perf_jvm_lower assumed to be an ArrayList
 bool perf_jvm_assumed_list(const perf_findingt &finding);
 
+/// \return true if \p function is a method of the Java platform or of the
+///   Kotlin and Scala standard libraries, other than a constructor, that the
+///   table does not describe (`java::java.util.Iterator.remove:()V`):
+///   perf_jvm_lower gives it writes through its arguments, an assumption
+bool perf_jvm_platform_method(const irep_idt &function);
+
 /// Replace the identifiers of Java methods (`java::p.C.m:(I)V`) in the texts
 /// of \p finding by their pretty names (`p.C.m(int)`), for reports.
 void perf_jvm_demangle(perf_findingt &finding, const namespacet &ns);
