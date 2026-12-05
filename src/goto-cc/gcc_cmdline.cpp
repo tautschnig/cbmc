@@ -100,6 +100,11 @@ const char *gcc_options_with_separated_argument[]=
   "-Xpreprocessor",
   "-Xassembler",
   "-Xlinker",
+  "-Xclang", // Clang only, as are the next four
+  "-Xclangas",
+  "-Xanalyzer",
+  "-Xcuda-fatbinary",
+  "-Xcuda-ptxas",
   "-b",
   "-std",
   "--std",
@@ -113,6 +118,17 @@ const char *gcc_options_with_separated_argument[]=
   "-target",
   "--target",
   "-z",
+  nullptr
+};
+
+// Clang only: options whose name has a variable suffix (possibly empty), such
+// as -Xarch_x86_64 or -Xopenmp-target=<triple>, followed by a separated
+// argument
+const char *gcc_options_with_prefix_and_separated_argument[]=
+{
+  "-Xarch_",
+  "-Xoffload-linker",
+  "-Xopenmp-target",
   nullptr
 };
 
@@ -391,6 +407,26 @@ bool gcc_cmdlinet::parse_arguments(
         {
           found=true;
           set(*o, argv_i.substr(strlen(*o)+1));
+        }
+      }
+
+      // a prefix of the option, followed by a separated argument
+      for(const char **o = gcc_options_with_prefix_and_separated_argument;
+          *o != nullptr && !found;
+          ++o)
+      {
+        if(has_prefix(argv_i, *o))
+        {
+          found = true;
+          if(next != args_to_parse.end())
+          {
+            set(argv_i, *next);
+            if(!in_spec_file)
+              add_arg(*next);
+            ++it;
+          }
+          else
+            set(argv_i, "");
         }
       }
 
