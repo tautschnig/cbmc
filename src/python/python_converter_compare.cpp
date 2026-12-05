@@ -3335,6 +3335,18 @@ exprt python_convertert::convert_compare(const jsont &expr)
             // Wrap the element and dispatch on the runtime tag.
             match = value_equal(current_left, wrap_value(elem));
           }
+          else if(
+            is_python_list_type(elem.type()) ||
+            is_python_tuple_type(elem.type()) ||
+            is_python_dict_type(elem.type()) ||
+            is_python_list_type(current_left.type()) ||
+            is_python_tuple_type(current_left.type()) ||
+            is_python_dict_type(current_left.type()))
+          {
+            // Containers element by element (a list up to its length), of
+            // any element types.
+            match = container_slot_equal(current_left, elem);
+          }
           else
           {
             // Ensure types match for equality comparison

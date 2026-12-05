@@ -906,6 +906,11 @@ bool python_convertert::python_eq_is_structural(const typet &t) const
         return false;
     return true;
   }
+  // Lists: element by element up to the length (container_slot_equal),
+  // structural iff the elements are.
+  if(is_python_list_type(t))
+    return python_eq_is_structural(
+      to_array_type(to_struct_type(t).components()[1].type()).element_type());
   // Class instances (identity / user __eq__), python_value (may hold
   // one), lists/dicts/sets (may contain one; also Python compares
   // them element-wise through the same rules): NOT structural.
