@@ -1,0 +1,13 @@
+CORE clang-only
+main.c
+-Xclang -include -Xclang header1.h -Xclang=-include -Xclang=header2.h
+^EXIT=0$
+^SIGNAL=0$
+--
+^Warning: uninterpreted gcc option
+^CONVERSION ERROR$
+--
+Clang's -Xclang <arg> (and -Xclang=<arg>) passes <arg> to the Clang compiler
+proper, here an -include option with its file. goto-cc took -Xclang for an
+option without an argument, so -include took the next -Xclang as its file,
+and header1.h was taken for an input file.
