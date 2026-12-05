@@ -18,6 +18,7 @@ Author: Michael Tautschnig
 /// a removal by value (`List.remove(Object)`) per iteration is reported too:
 /// each call searches the list and moves the items after the match.
 
+#include <util/arith_tools.h>
 #include <util/expr_util.h>
 #include <util/std_expr.h>
 
@@ -63,6 +64,71 @@ front_position(const function_contextt &context, const exprt &position)
   return false;
 }
 
+/// \return \p e without type casts and, for a local with a single
+///   assignment (up to three in a chain), its assigned value
+static exprt assigned_value(const function_contextt &context, const exprt &e)
+{
+  exprt p = skip_typecast(e);
+  for(std::size_t depth = 0; depth < 3 && p.id() == ID_symbol; ++depth)
+  {
+    const auto definition =
+      context.single_definition(to_symbol_expr(p).identifier());
+    if(!definition.has_value() || !(*definition)->is_assign())
+      break;
+    p = skip_typecast((*definition)->assign_rhs());
+  }
+  return p;
+}
+
+/// \return true if \p position, an index argument, is the last item of a
+///   JVM collection: `size - 1`, where either value may be a local with a
+///   single definition (`list.remove(list.size() - 1)`)
+static bool
+end_position(const function_contextt &context, const exprt &position)
+{
+  const exprt p = assigned_value(context, position);
+  if(p.id() != ID_minus || p.operands().size() != 2)
+    return false;
+  const exprt size = assigned_value(context, to_minus_expr(p).op0());
+  return skip_typecast(to_minus_expr(p).op1()).is_one() &&
+         size.id() == ID_member &&
+         to_member_expr(size).get_component_name() == "size";
+}
+
+/// \return true if \p position is a variable that \p loop decrements: a
+///   loop that walks a collection backwards and removes at its index removes
+///   the last item in the common case (`for(i = size - 1; ...; --i)
+///   remove(i)` after the items behind it were removed)
+static bool
+decremented_in_loop(const loop_contextt &loop, const exprt &position)
+{
+  const exprt &p = skip_typecast(position);
+  if(p.id() != ID_symbol)
+    return false;
+  for(const auto &t : *loop.loop)
+  {
+    if(!t->is_assign() || t->assign_lhs() != p)
+      continue;
+    const exprt &rhs = skip_typecast(t->assign_rhs());
+    if(
+      rhs.id() == ID_minus && skip_typecast(to_minus_expr(rhs).op0()) == p &&
+      skip_typecast(to_minus_expr(rhs).op1()).is_constant())
+    {
+      return true;
+    }
+    if(
+      rhs.id() == ID_plus && skip_typecast(to_plus_expr(rhs).op0()) == p &&
+      skip_typecast(to_plus_expr(rhs).op1()).is_constant())
+    {
+      const auto step =
+        numeric_cast<mp_integer>(skip_typecast(to_plus_expr(rhs).op1()));
+      if(step.has_value() && *step < 0)
+        return true;
+    }
+  }
+  return false;
+}
+
 void perf_detectort::detect_f9(const loop_contextt &loop)
 {
   for(const auto &call : loop.calls)
@@ -92,9 +158,19 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
       continue;
     }
     const auto &arguments = call->call_arguments();
+    if(!by_value && *operation->position >= arguments.size())
+      continue;
+    // JVM collections and builders: a removal at any index but the last
+    // moves the items after it (list.remove(i) in a filtering loop,
+    // StringBuilder.deleteCharAt(i) and replace)
+    const bool at_index =
+      !by_value && jvm && operation->kind == perf_rust_opt::REMOVE &&
+      !front_position(context, arguments[*operation->position]) &&
+      !end_position(context, arguments[*operation->position]) &&
+      !decremented_in_loop(loop, arguments[*operation->position]);
     if(
-      !by_value && (*operation->position >= arguments.size() ||
-                    !front_position(context, arguments[*operation->position])))
+      !by_value && !at_index &&
+      !front_position(context, arguments[*operation->position]))
     {
       continue;
     }
@@ -125,6 +201,21 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
       continue;
     }
     const bool removal = operation->kind == perf_rust_opt::REMOVE;
+    if(at_index)
+    {
+      record.size_expression =
+        "each iteration moves the items after the removed index: "
+        "O(length) per iteration, O(n*m) for n removals from m items";
+      record.fix =
+        "remove the items in one pass (removeIf, or copy the items to keep "
+        "into a new list or builder)";
+      record.notes.push_back(
+        "`" + id2string(context.ns.lookup(callee).pretty_name) +
+        "` at an index other than the last shifts the items after it");
+      record.work.kind = perf_workt::kindt::QUADRATIC;
+      findings.push_back(record);
+      continue;
+    }
     if(by_value)
     {
       record.size_expression =

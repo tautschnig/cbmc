@@ -505,6 +505,10 @@ table_row(kindt kind, const std::string &method, const std::string &parameters)
       return positional(opt::REMOVE, 1);
     if(method == "delete" && parameters == "(II)")
       return positional(opt::REMOVE, 1);
+    // moves the rest of the buffer, even for a replacement of the same
+    // length
+    if(method == "replace" && parameters == "(IILjava/lang/String;)")
+      return positional(opt::REMOVE, 1);
     if(method == "setLength" && parameters == "(I)")
       return row(opt::CLEAR);
     if((method == "toString" || method == "reverse") && parameters == "()")

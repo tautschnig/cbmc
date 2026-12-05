@@ -80,4 +80,34 @@ public class Collections1
       out.add(0, x);
     return out;
   }
+
+  // F9: a removal at an index in a filtering loop moves the items after it
+  public static void dropNegative(ArrayList<Integer> l)
+  {
+    int i = 0;
+    while(i < l.size())
+    {
+      if(l.get(i) < 0)
+        l.remove(i);
+      else
+        i++;
+    }
+  }
+
+  // not reported: a backward walk removes the last item in the common case
+  public static void dropNegativeBackward(ArrayList<Integer> l)
+  {
+    for(int i = l.size() - 1; i >= 0; i--)
+      if(l.get(i) < 0)
+        l.remove(i);
+  }
+
+  // not reported: removal of the last item
+  public static int pop(ArrayList<Integer> work)
+  {
+    int s = 0;
+    while(!work.isEmpty())
+      s += work.remove(work.size() - 1);
+    return s;
+  }
 }

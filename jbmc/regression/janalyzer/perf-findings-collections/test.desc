@@ -9,10 +9,15 @@ Collections1\.java:52: F9 \[proven\] in Collections1\.subtract\(java\.util\.List
 Collections1\.java:61: F6 \[proven\] in Collections1\.sumLinked\(java\.util\.LinkedList\): get
 Collections1\.java:70: F6 \[proven\] in Collections1\.common\(java\.lang\.String\[\], java\.util\.ArrayList\): contains
 Collections1\.java:80: F7 \[proven\] in Collections1\.reverse\(int\[\]\): add
+Collections1\.java:91: F9 \[proven\] in Collections1\.dropNegative\(java\.util\.ArrayList\): remove
 --
 in Collections1\.dedupSet
 in Collections1\.drainDeque
+in Collections1\.dropNegativeBackward
+in Collections1\.pop
 --
 The JDK's collections are stubs: perf_jvm_lower describes them by a table.
 Searches and front removals on array-backed lists are found; the same loops
-over a hash set and a deque are not.
+over a hash set and a deque are not. A removal at an index moves the items
+after it, unless it is the last item (`size() - 1`) or the loop walks
+backwards.

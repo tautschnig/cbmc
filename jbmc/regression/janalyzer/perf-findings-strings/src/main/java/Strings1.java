@@ -50,4 +50,13 @@ public class Strings1
         n++;
     return n;
   }
+
+  // F9: StringBuilder.replace moves the rest of the buffer, even for a
+  // replacement of the same length
+  public static String mask(StringBuilder sb, int[] at)
+  {
+    for(int j : at)
+      sb.replace(j, j + 1, "*");
+    return sb.toString();
+  }
 }
