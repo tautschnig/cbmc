@@ -581,7 +581,11 @@ int perf_findings(
   std::set<irep_idt> jvm_exported;
   if(jvm_model)
   {
-    const auto jvm = perf_jvm_lower(goto_model, database, jvm_exported);
+    const auto jvm = perf_jvm_lower(
+      goto_model,
+      database,
+      jvm_exported,
+      options.get_bool_option("perf-recall"));
     log.status() << "perf-findings: JVM model: " << jvm.accessors
                  << " accessor calls rewritten, " << jvm.table_calls
                  << " calls of " << jvm.table_functions << " table operations ("
@@ -881,6 +885,20 @@ int perf_findings(
 
   if(jvm_model)
   {
+    // Findings that depend on a Collection or List assumed to be an
+    // ArrayList (recall mode only) have low confidence.
+    for(auto &finding : findings)
+    {
+      if(perf_jvm_assumed_list(finding))
+      {
+        const std::string reason =
+          "the receiver's implementation is not known: an ArrayList is "
+          "assumed";
+        finding.low_confidence = finding.low_confidence.has_value()
+                                   ? *finding.low_confidence + "; " + reason
+                                   : reason;
+      }
+    }
     for(auto *list : {&findings, &dropped})
     {
       for(auto &finding : *list)

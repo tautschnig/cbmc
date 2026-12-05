@@ -568,6 +568,10 @@ table_row(kindt kind, const std::string &method, const std::string &parameters)
   return {};
 }
 
+/// Appended to the kind of table functions for receivers whose
+/// implementation is assumed.
+const char *const assumed_list_suffix = "(assumed ArrayList)";
+
 /// The synthetic struct type whose member `size` stands for the size of
 /// collections and the length of strings.
 const irep_idt collection_tag = "java::perf$collection";
@@ -606,12 +610,14 @@ public:
   jvm_lowert(
     goto_modelt &goto_model,
     perf_summary_databaset &database,
-    perf_jvm_statisticst &statistics)
+    perf_jvm_statisticst &statistics,
+    bool recall)
     : goto_model(goto_model),
       ns(goto_model.symbol_table),
       database(database),
       statistics(statistics),
-      class_hierarchy(goto_model.symbol_table)
+      class_hierarchy(goto_model.symbol_table),
+      recall(recall)
   {
     add_collection_type();
   }
@@ -626,6 +632,9 @@ private:
   perf_summary_databaset &database;
   perf_jvm_statisticst &statistics;
   class_hierarchyt class_hierarchy;
+  /// Assume an ArrayList for Collection and List receivers whose
+  /// implementation is not known.
+  const bool recall;
   irep_idt function_id;
 
   /// The kinds of the objects stored in fields, where all assignments of
@@ -655,7 +664,8 @@ private:
     kindt kind,
     const methodt &method,
     const rowt &r,
-    const code_typet &type);
+    const code_typet &type,
+    bool assumed = false);
   irep_idt concat_function(const typet &variable_type);
   void summarise(
     const irep_idt &name,
@@ -820,6 +830,16 @@ void jvm_lowert::summarise(
     summary.effects.written_arguments.insert(receiver);
     summary.effects.allocates = true;
   };
+  auto search = [&]()
+  {
+    perf_traversed_argumentt traversed;
+    traversed.pointer = receiver;
+    traversed.path = length.steps;
+    traversed.read_fields.insert(perf_fieldt{collection_tag, "size"});
+    traversed.reads_untyped = true;
+    summary.traversal.arguments.push_back(traversed);
+    summary.traversal.comparison = true;
+  };
   perf_growth_conditiont unconditional;
   unconditional.kind = perf_growth_conditiont::kindt::UNCONDITIONAL;
   switch(operation.kind)
@@ -835,13 +855,7 @@ void jvm_lowert::summarise(
     summary.effects.allocates = true;
     // a search that reads the collection (F2 if its arguments are
     // invariant, F6 if only the collection is)
-    perf_traversed_argumentt traversed;
-    traversed.pointer = receiver;
-    traversed.path = length.steps;
-    traversed.read_fields.insert(perf_fieldt{collection_tag, "size"});
-    traversed.reads_untyped = true;
-    summary.traversal.arguments.push_back(traversed);
-    summary.traversal.comparison = true;
+    search();
     break;
   }
   case opt::PUSH:
@@ -864,6 +878,10 @@ void jvm_lowert::summarise(
     summary.cost.cost_class = perf_costt::classt::LINEAR;
     summary.cost.paths.insert(length);
     summary.shrunk_fields.insert(length);
+    // a removal by value searches the collection (F6 when the loop removes
+    // one item per iteration: index the items to remove instead)
+    if(!operation.position.has_value())
+      search();
     break;
   case opt::POP:
     writes_receiver();
@@ -885,10 +903,14 @@ irep_idt jvm_lowert::table_function(
   kindt kind,
   const methodt &method,
   const rowt &r,
-  const code_typet &type)
+  const code_typet &type,
+  bool assumed)
 {
-  const irep_idt name = "perf_jvm::" + std::string{kind_name(kind)} + "." +
-                        method.name + ":" + method.parameters;
+  const std::string kind_text =
+    assumed ? std::string{kind_name(kind)} + assumed_list_suffix
+            : std::string{kind_name(kind)};
+  const irep_idt name =
+    "perf_jvm::" + kind_text + "." + method.name + ":" + method.parameters;
   if(goto_model.symbol_table.has_symbol(name))
     return name;
   code_typet t{{}, type.return_type()};
@@ -910,7 +932,7 @@ irep_idt jvm_lowert::table_function(
   symbol.pretty_name =
     (kind == kindt::KOTLIN_COLLECTIONS || kind == kindt::KOTLIN_STRINGS)
       ? method.class_name + "." + method.name
-      : std::string{kind_name(kind)} + "." + method.name;
+      : kind_text + "." + method.name;
   goto_model.symbol_table.insert(symbol);
   perf_rust_operationt operation;
   operation.kind = r.kind;
@@ -1266,10 +1288,24 @@ void jvm_lowert::operator()(const irep_idt &function, goto_programt &body)
       }
     }
     auto r = table_row(kind, method->name, method->parameters);
-    if(!r.has_value() && kind == kindt::COLLECTION)
+    // A Collection or List whose implementation is not known: searches and
+    // positional operations cost what they cost on an ArrayList, the most
+    // used implementation, but only in recall mode, where the findings are
+    // reported with low confidence (perf_jvm_assumed_list).
+    bool assumed = false;
+    if(!r.has_value() && (kind == kindt::COLLECTION || kind == kindt::LIST))
     {
-      if(table_row(kindt::ARRAY_LIST, method->name, method->parameters))
+      const auto list_row =
+        table_row(kindt::ARRAY_LIST, method->name, method->parameters);
+      if(list_row.has_value())
+      {
         ++statistics.unresolved_receivers;
+        if(recall && list_row->kind != opt::CONSTANT)
+        {
+          r = list_row;
+          assumed = true;
+        }
+      }
     }
     if(!r.has_value())
       continue;
@@ -1334,7 +1370,7 @@ void jvm_lowert::operator()(const irep_idt &function, goto_programt &body)
       table_method.parameters = "(I)";
       table_method.name = "remove";
     }
-    const irep_idt name = table_function(kind, table_method, *r, type);
+    const irep_idt name = table_function(kind, table_method, *r, type, assumed);
     for(std::size_t i = 0; i < new_arguments.size(); ++i)
     {
       new_arguments[i] = typecast_exprt::conditional_cast(
@@ -1539,13 +1575,28 @@ perf_jvm_operation(const irep_idt &function, const namespacet &)
   return entry->second;
 }
 
+bool perf_jvm_assumed_list(const perf_findingt &finding)
+{
+  auto mentions = [](const std::string &text)
+  { return text.find(assumed_list_suffix) != std::string::npos; };
+  if(mentions(id2string(finding.callee)) || mentions(finding.operation))
+    return true;
+  for(const auto &note : finding.notes)
+  {
+    if(mentions(note))
+      return true;
+  }
+  return false;
+}
+
 perf_jvm_statisticst perf_jvm_lower(
   goto_modelt &goto_model,
   perf_summary_databaset &database,
-  std::set<irep_idt> &exported)
+  std::set<irep_idt> &exported,
+  bool recall)
 {
   perf_jvm_statisticst statistics;
-  jvm_lowert lower{goto_model, database, statistics};
+  jvm_lowert lower{goto_model, database, statistics, recall};
   lower.field_kinds();
   std::vector<irep_idt> functions;
   for(const auto &entry : goto_model.goto_functions.function_map)

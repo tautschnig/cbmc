@@ -102,10 +102,18 @@ struct perf_jvm_statisticst
 /// summaries of the table functions to \p database.
 /// \param [out] exported: the public and protected methods of the model,
 ///   the entry points for the size gating
+/// \param recall: give receivers of type Collection or List whose
+///   implementation is not known the costs of an ArrayList (the findings
+///   that depend on it are reported with low confidence)
 perf_jvm_statisticst perf_jvm_lower(
   goto_modelt &goto_model,
   perf_summary_databaset &database,
-  std::set<irep_idt> &exported);
+  std::set<irep_idt> &exported,
+  bool recall);
+
+/// \return true if \p finding depends on a receiver whose implementation
+///   perf_jvm_lower assumed to be an ArrayList
+bool perf_jvm_assumed_list(const perf_findingt &finding);
 
 /// Replace the identifiers of Java methods (`java::p.C.m:(I)V`) in the texts
 /// of \p finding by their pretty names (`p.C.m(int)`), for reports.
