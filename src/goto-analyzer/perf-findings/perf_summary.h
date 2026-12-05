@@ -283,6 +283,13 @@ struct function_summaryt
   /// with a constant; as for grown_fields, not on one-time paths.
   std::set<perf_patht> reset_fields;
   std::set<perf_patht> shrunk_fields;
+  /// Fields of grown_fields that are also in reset_fields or shrunk_fields
+  /// and that the function may still increase in net: on some path from its
+  /// entry to a return, the field grows and nothing resets or decreases it
+  /// (a parser that pushes on a start tag and pops on an end tag). A field
+  /// whose every growing path also undoes the growth (push, work, pop) is
+  /// not included.
+  std::set<perf_patht> net_grown_fields;
   std::set<perf_patht> bounded_fields;
   /// The smallest constant that the function compares each field of
   /// bounded_fields with.

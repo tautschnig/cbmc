@@ -283,6 +283,16 @@ std::optional<std::string> perf_detectort::f7_limited(
       const function_summaryt *summary = context.body_summary(target);
       if(summary == nullptr)
         continue;
+      // A call that may increase the size in net (it also resets or
+      // decreases it on other paths) is growth, not a limit.
+      bool net = false;
+      for(const auto &path : summary->net_grown_fields)
+      {
+        net |= path.steps == walk.path.steps &&
+               f7_base(path, arguments, context.ns) == walk.base;
+      }
+      if(net)
+        continue;
       for(const auto &pair :
           {std::make_pair(&summary->reset_fields, "resets"),
            std::make_pair(&summary->shrunk_fields, "decreases"),

@@ -251,6 +251,14 @@ struct perf_body_factst
   /// The instructions of the function's own code that grow each location
   /// of grown_fields and each list of grown_lists (by location number).
   std::map<perf_patht, std::set<unsigned>> growth_sites;
+  /// The instructions of the function's own code that reset or decrease
+  /// each location of reset_fields and shrunk_fields (by location number).
+  std::map<perf_patht, std::set<unsigned>> undo_sites;
+  /// The locations of undo_sites that the function's own code also tests in
+  /// a branch condition (`if(s->idx > s->half) s->idx = 0;`): the resets
+  /// keep the field bounded, so it does not grow in net
+  /// (function_summaryt::net_grown_fields).
+  std::set<perf_patht> tested_undo_fields;
   /// The instructions of the function's own code that link a node after a
   /// walk of a list (appends, sorted insertions), by list and location
   /// number (for growth_conditions; not in growth_sites, which caps use).

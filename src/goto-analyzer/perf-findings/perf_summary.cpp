@@ -333,6 +333,12 @@ private:
   void cost(const perf_body_factst &facts, function_summaryt &summary) const;
   void caps(const perf_body_factst &facts, function_summaryt &summary) const;
   void steps(const perf_body_factst &facts, function_summaryt &summary) const;
+  /// Compute function_summaryt::net_grown_fields of \p function (after
+  /// cost).
+  void net_growth(
+    const irep_idt &function,
+    const perf_body_factst &facts,
+    function_summaryt &summary) const;
   /// Compute function_summaryt::growth_conditions (after cost, caps and
   /// steps).
   void growth_conditions(
@@ -675,6 +681,171 @@ void summarisert::cost(
   {
     summary.reset_fields.erase(path);
     summary.shrunk_fields.erase(path);
+  }
+}
+
+void summarisert::net_growth(
+  const irep_idt &function,
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
+  summary.net_grown_fields.clear();
+  std::vector<perf_patht> candidates;
+  for(const auto &grown : summary.grown_fields)
+  {
+    if(
+      (summary.reset_fields.count(grown.first) != 0 ||
+       summary.shrunk_fields.count(grown.first) != 0) &&
+      facts.tested_undo_fields.count(grown.first) == 0)
+    {
+      candidates.push_back(grown.first);
+    }
+  }
+  const auto f = goto_functions.function_map.find(function);
+  if(candidates.empty() || f == goto_functions.function_map.end())
+    return;
+  const goto_programt &body = f->second.body;
+  std::map<unsigned, const perf_call_sitet *> calls;
+  for(const auto &call : facts.calls)
+    calls.emplace(call.instruction->location_number, &call);
+  std::vector<goto_programt::const_targett> instructions;
+  std::unordered_map<unsigned, std::size_t> index;
+  forall_goto_program_instructions(t, body)
+  {
+    index.emplace(t->location_number, instructions.size());
+    instructions.push_back(t);
+  }
+  enum class eventt
+  {
+    NONE,
+    OWN_GROWTH,
+    CALL_GROWTH,
+    UNDO
+  };
+  for(const auto &path : candidates)
+  {
+    auto own = [&path](
+                 const std::map<perf_patht, std::set<unsigned>> &sites,
+                 unsigned location)
+    {
+      const auto entry = sites.find(path);
+      return entry != sites.end() && entry->second.count(location) != 0;
+    };
+    auto event = [&](goto_programt::const_targett t)
+    {
+      if(own(facts.undo_sites, t->location_number))
+        return eventt::UNDO;
+      if(own(facts.growth_sites, t->location_number))
+        return eventt::OWN_GROWTH;
+      const auto c = calls.find(t->location_number);
+      if(c == calls.end() || c->second->callee.empty() || c->second->once)
+        return eventt::NONE;
+      const perf_call_sitet &call = *c->second;
+      const function_summaryt *callee = find_summary(call.callee);
+      if(callee == nullptr)
+        return eventt::NONE;
+      auto lifts_to = [&](const perf_patht &p)
+      { return lift(call, call.callee, p) == path; };
+      bool grows = false;
+      for(const auto &grown : callee->grown_fields)
+        grows |= lifts_to(grown.first);
+      bool undoes = false;
+      for(const auto *set : {&callee->reset_fields, &callee->shrunk_fields})
+      {
+        for(const auto &p : *set)
+          undoes |= lifts_to(p);
+      }
+      bool net = false;
+      for(const auto &p : callee->net_grown_fields)
+        net |= lifts_to(p);
+      if(undoes && !net)
+        return eventt::UNDO;
+      return grows ? eventt::CALL_GROWTH : eventt::NONE;
+    };
+    std::vector<eventt> events;
+    events.reserve(instructions.size());
+    for(const auto &t : instructions)
+      events.push_back(event(t));
+    // A growth from which an undo is reachable may be undone in the same
+    // call (push, work, pop; or a buffer that is flushed after an append):
+    // the instructions that can reach an undo.
+    std::vector<bool> undone(instructions.size(), false);
+    {
+      std::vector<std::vector<std::size_t>> predecessors(instructions.size());
+      for(std::size_t i = 0; i < instructions.size(); ++i)
+      {
+        for(const auto &successor : body.get_successors(instructions[i]))
+          predecessors[index.at(successor->location_number)].push_back(i);
+      }
+      std::vector<std::size_t> pending;
+      for(std::size_t i = 0; i < instructions.size(); ++i)
+      {
+        if(events[i] == eventt::UNDO)
+          pending.push_back(i);
+      }
+      while(!pending.empty())
+      {
+        const std::size_t i = pending.back();
+        pending.pop_back();
+        for(const std::size_t p : predecessors[i])
+        {
+          if(!undone[p])
+          {
+            undone[p] = true;
+            pending.push_back(p);
+          }
+        }
+      }
+    }
+    // Bit 1: a path from the entry without growth or undoing, bit 2: one
+    // with growth and without undoing.
+    std::vector<unsigned char> in(instructions.size(), 0);
+    std::vector<std::size_t> work;
+    if(!instructions.empty())
+    {
+      in[0] = 1;
+      work.push_back(0);
+    }
+    bool net = false;
+    while(!work.empty() && !net)
+    {
+      const std::size_t i = work.back();
+      work.pop_back();
+      const goto_programt::const_targett t = instructions[i];
+      unsigned char out = in[i];
+      switch(events[i])
+      {
+      case eventt::NONE:
+        break;
+      case eventt::OWN_GROWTH:
+        if(!undone[i])
+          out = out != 0 ? 2 : 0;
+        break;
+      case eventt::CALL_GROWTH:
+        if(!undone[i])
+          out = out != 0 ? (out | 2) : 0;
+        break;
+      case eventt::UNDO:
+        out = 0;
+        break;
+      }
+      if(t->is_end_function())
+      {
+        net = (out & 2) != 0;
+        continue;
+      }
+      for(const auto &successor : body.get_successors(t))
+      {
+        const std::size_t j = index.at(successor->location_number);
+        if((in[j] | out) != in[j])
+        {
+          in[j] |= out;
+          work.push_back(j);
+        }
+      }
+    }
+    if(net)
+      summary.net_grown_fields.insert(path);
   }
 }
 
@@ -1417,6 +1588,7 @@ bool summarisert::summarise(
   traversals(facts, summary);
   accumulations(facts, summary);
   cost(facts, summary);
+  net_growth(function, facts, summary);
   caps(facts, summary);
   steps(facts, summary);
   growth_conditions(facts, summary);

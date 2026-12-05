@@ -504,9 +504,12 @@ std::optional<std::string> perf_detectort::growth_limited(
     const function_summaryt *summary = context.body_summary(name);
     if(summary == nullptr || summary->grown_fields.count(counter) == 0)
       continue;
-    if(summary->reset_fields.count(counter) != 0)
+    // (unless it may increase it in net: a parser that pushes on a start
+    // tag and pops on an end tag)
+    const bool net = summary->net_grown_fields.count(counter) != 0;
+    if(!net && summary->reset_fields.count(counter) != 0)
       return "`" + id2string(name) + "` also resets the size it increases";
-    if(summary->shrunk_fields.count(counter) != 0)
+    if(!net && summary->shrunk_fields.count(counter) != 0)
       return "`" + id2string(name) + "` also decreases the size it increases";
     if(bounded && summary->bounded_fields.count(counter) != 0)
     {

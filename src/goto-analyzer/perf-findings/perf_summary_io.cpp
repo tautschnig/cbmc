@@ -288,6 +288,7 @@ to_json(const function_summaryt &summary, field_tablet &table)
   for(const auto &pair :
       {std::make_pair("resetFields", &summary.reset_fields),
        std::make_pair("shrunkFields", &summary.shrunk_fields),
+       std::make_pair("netGrownFields", &summary.net_grown_fields),
        std::make_pair("boundedFields", &summary.bounded_fields),
        std::make_pair("grownLists", &summary.grown_lists),
        std::make_pair("resetLists", &summary.reset_lists)})
@@ -692,6 +693,7 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     for(const auto &pair :
         {std::make_pair("resetFields", &result.reset_fields),
          std::make_pair("shrunkFields", &result.shrunk_fields),
+         std::make_pair("netGrownFields", &result.net_grown_fields),
          std::make_pair("boundedFields", &result.bounded_fields),
          std::make_pair("grownLists", &result.grown_lists),
          std::make_pair("resetLists", &result.reset_lists)})

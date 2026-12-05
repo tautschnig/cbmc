@@ -1,0 +1,17 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:54: F7 \[proven\] in parse: Parser::step\(&parser, .*\)$
+^  cost: each iteration costs O\(`parser\.stack\.len`\) and grows it by 1: O\(n\^2\) for n iterations$
+^src/lib.rs:65: dropped F7 candidate in parse_balanced: Parser::balanced_step\(&parser, .*\)$
+^  reason: no evidence that `parser\.stack\.len` grows: `Parser::balanced_step` also decreases the size it increases$
+--
+^src/lib.rs:[0-9]+: F7 .* in parse_balanced:
+--
+Parser::step pushes on one path and pops on another: its summary has
+`stack.len` in net_grown_fields (a path through it grows the size and does
+not decrease it), so the pop does not stop F7. balanced_step pops on every
+path after its push, which makes the push a growth that the same call
+undoes: no net growth.

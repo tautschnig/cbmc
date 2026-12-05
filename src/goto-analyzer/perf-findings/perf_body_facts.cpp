@@ -302,6 +302,7 @@ static void find_growth(
       if(value.has_value() && *value <= -1)
       {
         facts.shrunk_fields.insert(*path);
+        facts.undo_sites[*path].insert(t->location_number);
         return;
       }
       // An increment of unknown sign: neither growth nor a reset.
@@ -313,6 +314,7 @@ static void find_growth(
     reads_path(context, to_minus_expr(rhs).op0(), *path))
   {
     facts.shrunk_fields.insert(*path);
+    facts.undo_sites[*path].insert(t->location_number);
     return;
   }
   // `P = P` (a copy through a local) changes nothing; any other value that
@@ -328,6 +330,7 @@ static void find_growth(
     return;
   }
   facts.reset_fields.insert(*path);
+  facts.undo_sites[*path].insert(t->location_number);
 }
 
 /// \return true if \p expr is a constant of at least 16 (a capacity, not a
@@ -3966,6 +3969,7 @@ perf_body_factst perf_body_facts(const function_contextt &context)
 {
   perf_body_factst facts;
   facts.once = perf_once_region(context, false);
+  std::vector<goto_programt::const_targett> conditions;
   forall_goto_program_instructions(t, context.goto_function.body)
   {
     own_effects(context, t, facts);
@@ -3976,6 +3980,7 @@ perf_body_factst perf_body_facts(const function_contextt &context)
       facts.once.count(t->location_number) == 0)
     {
       find_bounds(context, t, facts);
+      conditions.push_back(t);
     }
     if(!t->is_function_call())
       continue;
@@ -3989,6 +3994,17 @@ perf_body_factst perf_body_facts(const function_contextt &context)
       facts.own_cost.cost_class = perf_costt::classt::UNKNOWN;
     }
     find_accumulating_call(context, facts.calls.size() - 1, facts);
+  }
+  for(const auto &undo : facts.undo_sites)
+  {
+    for(const auto &condition : conditions)
+    {
+      if(reads_path_anywhere(context, condition->condition(), undo.first))
+      {
+        facts.tested_undo_fields.insert(undo.first);
+        break;
+      }
+    }
   }
   // After all growth facts are known (capacity_guarded).
   for(auto &call : facts.calls)
