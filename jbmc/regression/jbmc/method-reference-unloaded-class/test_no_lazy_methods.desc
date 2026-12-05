@@ -1,0 +1,11 @@
+CORE
+Property
+--function Property.check --no-lazy-methods -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+As test_static.desc, converting all methods up front.

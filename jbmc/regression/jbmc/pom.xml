@@ -277,6 +277,7 @@
         <module>main-args-non-null1</module>
         <module>main-class-from-function</module>
         <module>main-inner-class</module>
+        <module>method-reference-unloaded-class</module>
         <module>method_parameters1</module>
         <module>method_parameters2</module>
         <module>monitorenter1</module>
