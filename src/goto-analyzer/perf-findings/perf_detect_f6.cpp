@@ -434,7 +434,10 @@ void perf_detectort::detect_f6(const loop_contextt &loop)
       if(bound->bounds.size() != 1)
         continue;
       const exprt &b = skip_typecast(bound->bounds.front());
-      if(b.is_constant())
+      // A constant bound, also one written as an expression (`5 - 1`,
+      // `CHAR_BIT * sizeof(x)`, `ARRAY_SIZE(t)`, `1 << 15`): a table of
+      // fixed size.
+      if(simplify_expr(b, context.ns).is_constant())
         continue;
       interferencet why;
       why.ignore_unknown_calls = true;

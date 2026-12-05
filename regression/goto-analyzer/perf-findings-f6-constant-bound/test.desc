@@ -1,0 +1,12 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:66: F6 \[proven\] in known: inner loop over `m` items$
+--
+^main.c:[0-9]+: F6 .*in (known_names|bits|cells):
+--
+F6 does not report an inner loop whose bound is a constant written as an
+expression: a sizeof quotient, a product with sizeof, a difference and a
+shift of constants. Positive: a bound that is not constant.
