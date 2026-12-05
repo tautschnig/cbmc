@@ -5632,6 +5632,8 @@ std::optional<exprt> python_convertert::dispatch_any_container_method_by_tag(
       r = try_dict_method(expr, view, view_type, method_name, args);
     else if(is_python_set_type(view_type))
       r = try_set_method(expr, view, view_type, method_name, args);
+    else if(is_python_string_type(view_type))
+      r = try_string_method(expr, view, view_type, method_name, args);
     if(!r.has_value())
     {
       // Handler declined: drop anything it may have emitted.
@@ -5649,9 +5651,16 @@ std::optional<exprt> python_convertert::dispatch_any_container_method_by_tag(
 
   const typet list_type = python_list_type(python_value_type());
   run_branch(python_value_list(obj), list_type, python_type_tagt::LIST);
-  // A tuple has the layout of a list (box_tuple) and its two methods.
+  // A tuple has the layout of a list (box_tuple) and its two methods; a
+  // str has them too.
   if(method_name == "index" || method_name == "count")
+  {
     run_branch(python_value_list(obj), list_type, python_type_tagt::TUPLE);
+    run_branch(
+      unwrap_value(obj, python_string_type()),
+      python_string_type(),
+      python_type_tagt::STR);
+  }
 
   const typet dict_type = canonical_str_dict_type();
   const exprt dict_view = dereference_exprt{

@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.6.1, 4.7.1: count and index of a str, list or tuple held as a tagged
+value. They were not dispatched on the runtime tag and gave some value
+(false alarms, present at 43e67a737c5); they now run the method of the
+receiver's type (the str one on the STR tag).
