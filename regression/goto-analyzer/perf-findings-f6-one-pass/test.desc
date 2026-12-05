@@ -1,0 +1,18 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:67: F6 \[proven\] in count_known: inner loop over `n` items$
+^main.c:81: F6 \[proven\] in later_duplicate: inner loop over `n` items$
+--
+^main.c:[0-9]+: F6 .*in (runs|segments|lines):
+--
+F6 reports an inner loop as a search only if it starts from the collection
+in every iteration of the outer loop. Negative (one pass with the outer
+loop): an inner loop that advances the outer loop's counter and is never
+restarted, and inner loops that start at the outer loop's index or cursor,
+which the outer loop then moves to where the inner loop stopped (directly,
+or through a length computed from it). Positive: an inner loop that
+restarts at the first item, and one that starts after the outer index,
+which the outer loop only increments.

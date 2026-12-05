@@ -612,6 +612,17 @@ protected:
     const loop_contextt &loop,
     const exprt &key,
     goto_programt::const_targett at) const;
+  /// F6: \return true if the counted inner loop \p inner of \p loop, with
+  ///   counter \p counter, makes one pass with \p loop instead of searching
+  ///   from the start of the collection in every iteration: the counter is
+  ///   never restarted in \p loop (`src`, `p`, `i` advanced by both loops),
+  ///   or every restart is at a cursor of \p loop that \p loop then moves
+  ///   to where the inner loop stopped (`eol = buffer; ...; buffer = eol +
+  ///   1`, `j = i; ...; i += j - i`)
+  bool f6_one_pass(
+    const loop_contextt &loop,
+    const natural_loopst::loopt &inner,
+    const irep_idt &counter) const;
   /// F6: \return the first conditional jump of \p inner (an inner loop of
   ///   \p loop) whose condition compares, with `==` or `!=`, an item that
   ///   \p inner reads through \p ivs with a key that varies

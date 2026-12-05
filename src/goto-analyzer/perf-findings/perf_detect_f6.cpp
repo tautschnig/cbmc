@@ -272,6 +272,114 @@ static bool only_decreased(
   return any;
 }
 
+/// \return true if \p expr mentions \p counter, or a local variable that
+///   \p loop assigns outside \p inner from an expression that mentions it
+///   (`length = j - i`)
+static bool derived_from(
+  const function_contextt &context,
+  const loop_contextt &loop,
+  const natural_loopst::loopt &inner,
+  const exprt &expr,
+  const irep_idt &counter)
+{
+  if(has_symbol_expr(expr, counter, false))
+    return true;
+  for(const auto &identifier : find_symbol_identifiers(expr))
+  {
+    if(context.is_global(identifier))
+      continue;
+    const auto definitions = context.definitions.find(identifier);
+    if(definitions == context.definitions.end())
+      continue;
+    for(const auto &d : definitions->second)
+    {
+      if(
+        loop.contains(d) && !inner.contains(d) && d->is_assign() &&
+        has_symbol_expr(d->assign_rhs(), counter, false))
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool perf_detectort::f6_one_pass(
+  const loop_contextt &loop,
+  const natural_loopst::loopt &inner,
+  const irep_idt &counter) const
+{
+  if(context.is_global(counter) || context.is_dirty(counter))
+    return false;
+  const auto definitions = context.definitions.find(counter);
+  if(definitions == context.definitions.end())
+    return false;
+  // The starts of the inner loop: assignments of the counter in the outer
+  // loop, outside the inner loop, that do not advance it.
+  std::vector<goto_programt::const_targett> starts;
+  for(const auto &d : definitions->second)
+  {
+    if(!loop.contains(d) || inner.contains(d))
+      continue;
+    if(!d->is_assign() || !has_symbol_expr(d->assign_rhs(), counter, false))
+      starts.push_back(d);
+  }
+  // Never restarted (`src`, `i`, `p` advanced by both loops): the inner
+  // loop continues where it stopped.
+  if(starts.empty())
+    return true;
+  for(const auto &start : starts)
+  {
+    if(!start->is_assign())
+      return false;
+    // A start at the outer loop's cursor (`eol = buffer`, `j = i`) is one
+    // pass if the outer loop then moves the cursor to where the inner loop
+    // stopped (`buffer = eol + 1`, `i += length - 1` with `length = j - i`,
+    // or a loop that advances it up to there).
+    bool advanced = false;
+    for(const auto &cursor : find_symbol_identifiers(start->assign_rhs()))
+    {
+      if(
+        cursor == counter || context.is_global(cursor) ||
+        context.is_dirty(cursor) || loop.assigned.count(cursor) == 0)
+      {
+        continue;
+      }
+      const auto cursor_definitions = context.definitions.find(cursor);
+      if(cursor_definitions != context.definitions.end())
+      {
+        for(const auto &d : cursor_definitions->second)
+        {
+          advanced |=
+            loop.contains(d) && !inner.contains(d) && d->is_assign() &&
+            derived_from(context, loop, inner, d->assign_rhs(), counter);
+        }
+      }
+      for(const auto &other : natural_loops.loop_map)
+      {
+        if(
+          &other.second == &inner || !loop.contains(other.first) ||
+          other.first == loop.header)
+        {
+          continue;
+        }
+        const auto other_bound = perf_counted_bound(context, other.second);
+        if(
+          other_bound.has_value() && other_bound->counter == cursor &&
+          other_bound->bounds.size() == 1 &&
+          derived_from(
+            context, loop, inner, other_bound->bounds.front(), counter))
+        {
+          advanced = true;
+        }
+      }
+    }
+    if(!advanced)
+      return false;
+  }
+  return true;
+}
+
 bool perf_detectort::f6_search_call(
   const irep_idt &callee,
   const f2_candidatet &candidate) const
@@ -343,6 +451,10 @@ void perf_detectort::detect_f6(const loop_contextt &loop)
         if(b.id() != ID_symbol || !only_decreased(context, loop, b))
           continue;
       }
+      // A search starts from the collection in every iteration; an inner
+      // loop that shares the outer loop's cursor makes one pass with it.
+      if(f6_one_pass(loop, inner.second, bound->counter))
+        continue;
       ivs.insert(bound->counter);
       collection = "`" + context.to_string(b) + "` items";
     }
