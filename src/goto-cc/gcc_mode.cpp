@@ -940,15 +940,19 @@ int gcc_modet::preprocess(
   return run(new_argv[0], new_argv, cmdline.stdin_file, stdout_file, "");
 }
 
-int gcc_modet::run_gcc(const compilet &compiler)
+int gcc_modet::run_gcc(
+  const compilet &compiler,
+  const std::vector<std::string> &extra_arguments)
 {
   PRECONDITION(!cmdline.parsed_argv.empty());
 
   // build new argv
   std::vector<std::string> new_argv;
-  new_argv.reserve(cmdline.parsed_argv.size());
+  new_argv.reserve(cmdline.parsed_argv.size() + extra_arguments.size());
   for(const auto &a : cmdline.parsed_argv)
     new_argv.push_back(a.arg);
+  new_argv.insert(
+    new_argv.end(), extra_arguments.begin(), extra_arguments.end());
 
   if(compiler.wrote_object_files())
   {
@@ -982,6 +986,40 @@ int gcc_modet::run_gcc(const compilet &compiler)
   log.debug() << messaget::eom;
 
   return run(new_argv[0], new_argv, cmdline.stdin_file, "", "");
+}
+
+bool gcc_modet::native_clang_lto() const
+{
+#if defined(__linux__) || defined(__FreeBSD_kernel__) ||                       \
+  defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||       \
+  defined(__gnu_hurd__)
+  // Clang supports fat LTO objects as of version 18, for ELF targets only.
+  if(
+    gcc_version.flavor != gcc_versiont::flavort::CLANG ||
+    !gcc_version.is_at_least(18))
+  {
+    return false;
+  }
+
+  // The last of -flto, -flto=<kind> and -fno-lto takes effect. -emit-llvm
+  // writes bitcode with or without -ffat-lto-objects.
+  bool lto = false;
+  for(const auto &argument : cmdline.parsed_argv)
+  {
+    if(argument.is_infile_name)
+      continue;
+    else if(argument.arg == "-flto" || has_prefix(argument.arg, "-flto="))
+      lto = true;
+    else if(argument.arg == "-fno-lto")
+      lto = false;
+    else if(argument.arg == "-emit-llvm")
+      return false;
+  }
+
+  return lto;
+#else
+  return false;
+#endif
 }
 
 int gcc_modet::gcc_hybrid_binary(compilet &compiler)
@@ -1057,7 +1095,17 @@ int gcc_modet::gcc_hybrid_binary(compilet &compiler)
     goto_binaries.push_back(bin_name);
   }
 
-  int result=run_gcc(compiler);
+  // Clang writes LLVM bitcode for -flto (GCC writes ELF object files with
+  // the GIMPLE in sections), to which objcopy cannot add a goto-cc section.
+  // With -ffat-lto-objects it writes ELF object files that hold the same
+  // bitcode in a section .llvm.lto, which a link with -flto uses as before:
+  // the LLVM gold plugin always does, and Clang tells lld to do so
+  // (--fat-lto-objects) if -ffat-lto-objects is given when linking, too.
+  std::vector<std::string> extra_arguments;
+  if(native_clang_lto())
+    extra_arguments.push_back("-ffat-lto-objects");
+
+  int result = run_gcc(compiler, extra_arguments);
 
   if(result==0 &&
      cmdline.isset('T') &&

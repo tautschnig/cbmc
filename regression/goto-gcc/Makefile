@@ -14,6 +14,16 @@ ifeq ($(BUILD_ENV_),OSX)
   # flags (e.g. -fsingle-precision-constant), so exclude gcc-only tests too.
   not_gnu_ld = -X gnu-ld-only -X gcc-only
 endif
+# Tests that use Clang's fat LTO objects need clang 18 or later as the native
+# compiler, with ELF object files.
+clang_major := $(shell clang -dumpversion 2>/dev/null | cut -d. -f1)
+clang_fat_lto := $(shell test "0$(clang_major)" -ge 18 && echo yes)
+ifeq ($(BUILD_ENV_),OSX)
+  clang_fat_lto :=
+endif
+ifneq ($(clang_fat_lto),yes)
+  not_gnu_ld += -X clang-fat-lto
+endif
 test: ../../src/goto-cc/goto-gcc
 	@PATH=../../../scripts:$$PATH \
 		../test.pl -e -p -c ../../../src/goto-cc/goto-gcc $(not_gnu_ld)

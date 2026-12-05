@@ -1,0 +1,15 @@
+CORE clang-fat-lto
+main.c
+--native-compiler clang -flto -c -o main.o --verbosity 10
+^EXIT=0$
+^SIGNAL=0$
+^RUN: clang .* -ffat-lto-objects( |$)
+^merging main.o and main.o.goto-cc-saved using objcopy$
+--
+file format not recognized
+^warning: ignoring
+--
+clang -flto writes LLVM bitcode, to which objcopy cannot add a goto-cc
+section, unless it is given -ffat-lto-objects (Clang 18 and later on ELF
+targets): then it writes an ELF object file that holds the bitcode in a
+section .llvm.lto.

@@ -1,0 +1,11 @@
+CORE clang-fat-lto
+main.c
+--native-compiler clang -flto -fno-lto -c -o main.o --verbosity 10
+^EXIT=0$
+^SIGNAL=0$
+^merging main.o and main.o.goto-cc-saved using objcopy$
+--
+-ffat-lto-objects
+^warning: ignoring
+--
+The last of -flto and -fno-lto takes effect: no LTO, no fat LTO objects.

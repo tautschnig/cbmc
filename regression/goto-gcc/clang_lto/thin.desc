@@ -1,0 +1,12 @@
+CORE clang-fat-lto
+main.c
+--native-compiler clang -flto=thin -c -o main.o --verbosity 10
+^EXIT=0$
+^SIGNAL=0$
+^RUN: clang .* -ffat-lto-objects( |$)
+^merging main.o and main.o.goto-cc-saved using objcopy$
+--
+file format not recognized
+^warning: ignoring
+--
+ThinLTO writes bitcode, too.
