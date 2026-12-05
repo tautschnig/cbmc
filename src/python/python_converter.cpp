@@ -6081,6 +6081,22 @@ exprt python_convertert::value_equal(const exprt &a, const exprt &b)
   };
   if(static_sequence(a) || static_sequence(b))
     return python_value_structural_eq(a, b, 3);
+  // A number built here (a constant tag): equal to a number of equal value
+  // only (the comparison of the other kinds, a str's content among them,
+  // is not built).
+  auto static_number = [&](const exprt &v)
+  {
+    const exprt s = simplify_expr(v, ns);
+    mp_integer t;
+    return s.id() == ID_struct && !s.operands().empty() &&
+           s.operands()[0].is_constant() &&
+           !to_integer(to_constant_expr(s.operands()[0]), t) &&
+           (t == static_cast<int>(python_type_tagt::INT) ||
+            t == static_cast<int>(python_type_tagt::BOOL) ||
+            t == static_cast<int>(python_type_tagt::FLOAT));
+  };
+  if(static_number(a) || static_number(b))
+    return and_exprt{pv_both_numeric(a, b), pv_numeric_equal(a, b)};
   return if_exprt{
     pv_both_numeric(a, b), pv_numeric_equal(a, b), value_equal_same_kind(a, b)};
 }

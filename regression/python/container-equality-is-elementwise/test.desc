@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: tuples and dicts compare their elements, a list in them up to
+its length. Equality of a tuple or dict compared its struct, including the
+slots of a list beyond its length (a list that had shrunk was unequal to its
+display), and dicts of different value types (tagged and not) did not
+compare (false proofs, present at 43e67a737c5). container_slot_equal now
+compares lists, tuples and dicts element by element, and == and != of
+tuples and dicts use it.

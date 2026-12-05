@@ -51,6 +51,24 @@ exprt python_convertert::container_slot_equal(
   // payloads under a tag guard.
   const bool a_pv = is_python_value_type(a.type());
   const bool b_pv = is_python_value_type(b.type());
+  // A tagged value and a list or tuple: a list (tuple) of the same
+  // elements, read through the list slot (box_tuple) -- boxing the list
+  // to compare it would allocate a copy at each comparison.
+  if(a_pv != b_pv)
+  {
+    const exprt &v = a_pv ? a : b;
+    const exprt &c = a_pv ? b : a;
+    if(is_python_list_type(c.type()) || is_python_tuple_type(c.type()))
+    {
+      const bool list = is_python_list_type(c.type());
+      const exprt seq = list ? c : tuple_as_list(c);
+      if(seq.is_not_nil())
+        return and_exprt{
+          python_value_is(
+            v, list ? python_type_tagt::LIST : python_type_tagt::TUPLE),
+          container_slot_equal(python_value_list(v), seq, sink)};
+    }
+  }
   if(a_pv || b_pv)
     return value_equal(a_pv ? a : wrap_value(a), b_pv ? b : wrap_value(b));
 
@@ -70,6 +88,124 @@ exprt python_convertert::container_slot_equal(
       eq = typecast_exprt{std::move(eq), bool_typet{}};
     return eq;
   }
+
+  // PLR 6.10.1: lists are equal when their lengths and their elements at
+  // each index are; tuples when their elements are; dicts when they hold
+  // the same keys with equal values. (Plain equality of the structs also
+  // compared the slots of a list beyond its length, and the values of a
+  // dict in storage order: a list that had shrunk, inside a tuple or a
+  // dict, was unequal to its display.)
+  const signedbv_typet i64{64};
+  if(is_python_list_type(a.type()) && is_python_list_type(b.type()))
+  {
+    const auto &ad =
+      to_array_type(to_struct_type(a.type()).components()[1].type());
+    const auto &bd =
+      to_array_type(to_struct_type(b.type()).components()[1].type());
+    const member_exprt alen{a, "length", i64};
+    const member_exprt blen{b, "length", i64};
+    exprt::operandst all{equal_exprt{alen, blen}};
+    for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+    {
+      const exprt idx = from_integer(i, i64);
+      all.push_back(or_exprt{
+        binary_relation_exprt{idx, ID_ge, alen},
+        list_element_equal(
+          index_exprt{member_exprt{a, "data", ad}, idx},
+          index_exprt{member_exprt{b, "data", bd}, idx})});
+    }
+    return conjunction(all);
+  }
+  if(is_python_tuple_type(a.type()) && is_python_tuple_type(b.type()))
+  {
+    const auto &ac = to_struct_type(a.type()).components();
+    const auto &bc = to_struct_type(b.type()).components();
+    if(ac.size() != bc.size())
+      return false_exprt{};
+    // Tuples of one type whose elements are ints or bools: equal structs.
+    bool ints = a.type() == b.type();
+    for(const auto &c : ac)
+      ints = ints &&
+             (c.type().id() == ID_signedbv || c.type().id() == ID_bool ||
+              c.type().id() == ID_unsignedbv) &&
+             !is_python_string_handle_type(c.type());
+    if(ints)
+      return equal_exprt{a, b};
+    exprt::operandst all;
+    for(std::size_t i = 0; i < ac.size(); i++)
+      all.push_back(container_slot_equal(
+        member_exprt{a, ac[i].get_name(), ac[i].type()},
+        member_exprt{b, bc[i].get_name(), bc[i].type()},
+        sink));
+    return conjunction(all);
+  }
+  if(is_python_dict_type(a.type()) && is_python_dict_type(b.type()))
+  {
+    const auto &as = to_struct_type(a.type());
+    const auto &bs = to_struct_type(b.type());
+    const auto &akt = to_array_type(as.components()[1].type());
+    const auto &avt = to_array_type(as.components()[2].type());
+    const auto &bkt = to_array_type(bs.components()[1].type());
+    const auto &bvt = to_array_type(bs.components()[2].type());
+    const member_exprt alen{a, "length", i64};
+    const member_exprt blen{b, "length", i64};
+    // Every key of a is a key of b with an equal value (the keys of each
+    // are distinct, so equal lengths make the converse hold). The value is
+    // compared once per key, with b's value at the index of the matching
+    // key (comparing it with every value of b built 256 comparisons).
+    exprt::operandst all{equal_exprt{alen, blen}};
+    for(std::size_t i = 0; i < PYTHON_MAX_DICT_SIZE; i++)
+    {
+      const exprt iv = from_integer(i, i64);
+      const exprt ak =
+        python_dict_unbox_key(index_exprt{member_exprt{a, "keys", akt}, iv});
+      const exprt av = index_exprt{member_exprt{a, "values", avt}, iv};
+      exprt::operandst found;
+      exprt at = from_integer(0, i64);
+      for(std::size_t j = PYTHON_MAX_DICT_SIZE; j-- > 0;)
+      {
+        const exprt jv = from_integer(j, i64);
+        const exprt bk =
+          python_dict_unbox_key(index_exprt{member_exprt{b, "keys", bkt}, jv});
+        const exprt match = and_exprt{
+          binary_relation_exprt{jv, ID_lt, blen}, list_element_equal(ak, bk)};
+        found.push_back(match);
+        at = if_exprt{match, jv, at};
+      }
+      // b's value for the key, read once into a temporary (the comparison
+      // reads it at each of its elements).
+      static unsigned dict_eq_ctr = 0;
+      const std::string tn = "__dict_eq_v" + std::to_string(dict_eq_ctr++);
+      const irep_idt tid{qualify_name(tn)};
+      if(symbol_table.lookup(tid) == nullptr)
+      {
+        symbolt ts{tid, bvt.element_type(), "python"};
+        ts.base_name = tn;
+        ts.is_lvalue = true;
+        ts.is_state_var = true;
+        ts.is_static_lifetime = current_function.empty();
+        symbol_table.add(ts);
+      }
+      const symbol_exprt bv = symbol_table.lookup_ref(tid).symbol_expr();
+      (sink != nullptr ? *sink : pending_checks)
+        .push_back(code_frontend_assignt{
+          bv, index_exprt{member_exprt{b, "values", bvt}, at}});
+      all.push_back(or_exprt{
+        binary_relation_exprt{iv, ID_ge, alen},
+        and_exprt{disjunction(found), list_element_equal(av, bv)}});
+    }
+    return conjunction(all);
+  }
+  // Containers of different kinds are unequal (a list and a tuple, say).
+  auto container = [](const typet &t)
+  {
+    return is_python_list_type(t) || is_python_tuple_type(t) ||
+           is_python_dict_type(t) || is_python_set_type(t);
+  };
+  if(
+    (container(a.type()) || container(b.type())) &&
+    !(is_python_set_type(a.type()) && is_python_set_type(b.type())))
+    return false_exprt{};
 
   // Scalars / identical layouts: plain equality, with a
   // value-preserving cast when the scalar types differ
