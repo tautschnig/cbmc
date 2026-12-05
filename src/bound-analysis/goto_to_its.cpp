@@ -3707,7 +3707,8 @@ std::size_t its_inline_callees(
   goto_modelt &goto_model,
   const irep_idt &function,
   std::size_t size_limit,
-  message_handlert &message_handler)
+  message_handlert &message_handler,
+  std::size_t max_instructions)
 {
   auto &functions = goto_model.goto_functions;
   auto it = functions.function_map.find(function);
@@ -3736,13 +3737,26 @@ std::size_t its_inline_callees(
   {
     goto_programt &body = functions.function_map.at(function).body;
     goto_inlinet::call_listt calls;
+    std::size_t size = body.instructions.size();
+    bool exhausted = false;
     for(auto i_it = body.instructions.begin(); i_it != body.instructions.end();
         ++i_it)
     {
       if(!i_it->is_function_call() || i_it->call_function().id() != ID_symbol)
         continue;
-      if(eligible(to_symbol_expr(i_it->call_function()).get_identifier()))
-        calls.emplace_back(i_it, false);
+      const irep_idt &callee =
+        to_symbol_expr(i_it->call_function()).get_identifier();
+      if(!eligible(callee))
+        continue;
+      const std::size_t callee_size =
+        functions.function_map.at(callee).body.instructions.size();
+      if(size + callee_size > max_instructions)
+      {
+        exhausted = true;
+        continue;
+      }
+      size += callee_size;
+      calls.emplace_back(i_it, false);
     }
     if(calls.empty())
       break;
@@ -3750,6 +3764,8 @@ std::size_t its_inline_callees(
     inliner.goto_inline(calls, body, false);
     inlined += calls.size();
     functions.update();
+    if(exhausted)
+      break;
   }
   return inlined;
 }

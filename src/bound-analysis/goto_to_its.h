@@ -162,12 +162,17 @@ itst goto_to_its(
 /// Inlines the calls in \p function to callees that have a body, contain
 /// no loop (no backward goto), have at most \p size_limit instructions, and
 /// are not \p function itself. Inlining is repeated for calls exposed by
-/// inlining, up to a nesting depth of 8, which also stops recursion.
+/// inlining, up to a nesting depth of 8, which also stops recursion, and
+/// while the body of \p function has at most \p max_instructions
+/// instructions: calls that would make it larger are not inlined (virtual
+/// calls resolved to many implementations otherwise grow the body
+/// exponentially in the nesting depth).
 /// \return the number of inlined calls
 std::size_t its_inline_callees(
   goto_modelt &goto_model,
   const irep_idt &function,
   std::size_t size_limit,
-  message_handlert &message_handler);
+  message_handlert &message_handler,
+  std::size_t max_instructions = 8192);
 
 #endif // CPROVER_BOUND_ANALYSIS_GOTO_TO_ITS_H
