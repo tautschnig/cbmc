@@ -1,0 +1,13 @@
+KNOWNBUG clang-only
+header.c
+-target aarch64-linux-gnu -ffreestanding -march=armv8-a+sve
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+^PARSING ERROR$
+--
+Clang's arm_sve.h also declares overloaded intrinsics (svreinterpret_s8, ...)
+with __attribute__((overloadable)), which goto-cc does not support in C:
+"function symbol 'svreinterpret_s8' redefined with a different type".

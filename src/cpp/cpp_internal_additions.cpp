@@ -161,6 +161,9 @@ void cpp_internal_additions(std::ostream &out)
       // The SVE types, which glibc's math.h uses, too.
       std::string sve_types;
       gcc_aarch64_sve_builtin_types(sve_types);
+      // Clang's SVE tuple types, which its arm_sve.h uses
+      if(config.ansi_c.mode == configt::ansi_ct::flavourt::CLANG)
+        clang_aarch64_sve_tuple_types(sve_types);
       out << sve_types;
     }
 
