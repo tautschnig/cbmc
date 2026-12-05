@@ -1,0 +1,14 @@
+CORE
+tuples.i
+--arch arm64 --os freebsd --pointer-check
+^\[main\.assertion\.\d+\] line \d+ vld1q_s32_x2: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vst1q_s32_x2: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vdups_laneq_s32: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+no body for callee
+--
+The loads and stores of two to four vectors copy their bytes.

@@ -22,6 +22,7 @@ SRC = allocate_objects.cpp \
       c_storage_spec.cpp \
       c_typecast.cpp \
       c_typecheck_base.cpp \
+      c_typecheck_clang_neon_builtins.cpp \
       c_typecheck_code.cpp \
       c_typecheck_expr.cpp \
       c_typecheck_gcc_polymorphic_builtins.cpp \

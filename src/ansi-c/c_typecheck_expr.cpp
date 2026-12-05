@@ -2656,6 +2656,8 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
     typecheck_function_call_arguments(expr);
 
     exprt intrinsic = typecheck_gcc_aarch64_neon_intrinsic(expr);
+    if(intrinsic.is_nil())
+      intrinsic = typecheck_clang_neon_builtin(expr);
     if(intrinsic.is_not_nil())
       expr.swap(intrinsic);
   }

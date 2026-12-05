@@ -1,0 +1,23 @@
+CORE
+main.i
+--arch arm64 --os freebsd --pointer-check
+^\[main\.assertion\.\d+\] line \d+ vgetq_lane_s32: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vsetq_lane_s32: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vst1q_s32: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vst1q_lane_s32: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vld1q_lane_u16: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vld1q_dup_u16: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vget_lane_f32: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vgetq_lane_s8: SUCCESS$
+^\[main\.pointer_dereference\.\d+\] line \d+ dereference failure: pointer outside object bounds in .*small.*: FAILURE$
+^\[main\.no-body\.__builtin_neon_vabdq_v\] line \d+ no body for callee __builtin_neon_vabdq_v: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+no body for callee __builtin_neon_v(ld|st|get|set|dup)
+--
+In Clang mode (here selected with --os freebsd), the builtins of Clang's
+<arm_neon.h> that access lanes, load or store vectors have their meaning; the
+others have no body.
