@@ -4037,89 +4037,134 @@ bool python_convertert::convert()
     for(auto &c : init.statements())
       import_inits.add(std::move(c));
   }
-  code_blockt module_body = convert_module_body(body);
-  if(!import_inits.statements().empty())
+  // The module's statements, converted against the signatures of the
+  // definitions; then the definitions whose conversion depended on what
+  // the statements bind (below), and again the statements while a callee's
+  // signature changed after they were converted.
+  code_blockt module_body;
+  const code_blockt module_import_inits = import_inits;
+  for(int module_round = 0; module_round < 3; ++module_round)
   {
-    for(auto &c : module_body.statements())
-      import_inits.add(std::move(c));
-    module_body = std::move(import_inits);
-  }
-
-  // Re-convert function bodies that read a module global which was
-  // unresolved during sub-pass 1c, or whose final type (after pass 2
-  // ran the module-level assignments) differs from the pass-0
-  // placeholder the body was converted against. PLR 4.2.2: a function
-  // body reads the global binding at call time, so its type is the
-  // module's, not the placeholder's. Without this, an unregistered
-  // global (built by a comprehension or an arithmetic expression)
-  // dropped whole statements, and a mis-guessed one (a literal list of
-  // empty lists guessed as list[int]) punned the reads. The
-  // re-conversion runs in the tracking state of sub-pass 1c so the
-  // body cannot fold reads to end-of-module values.
-  if(body.is_array() && !function_global_reads.empty())
-  {
-    std::set<std::string> stale_roots;
-    for(const auto &[root, names] : function_global_reads)
-      for(const auto &nm : names)
-      {
-        const irep_idt gid{"python::" + nm};
-        const symbolt *gs = symbol_table.lookup(gid);
-        if(gs == nullptr)
-          continue;
-        auto p0 = pass0_global_types.find(gid);
-        if(
-          globals_unresolved_in_functions.count(nm) > 0 ||
-          p0 == pass0_global_types.end() || p0->second != gs->type)
-        {
-          stale_roots.insert(root);
-          break;
-        }
-      }
-    if(!stale_roots.empty())
+    // A later round: the names and temporaries the previous conversion of
+    // the statements created are made again (their types were decided
+    // against the old signatures).
+    std::set<irep_idt> before_module;
+    for(const auto &sp : symbol_table.symbols)
+      before_module.insert(sp.first);
+    converting_main_module_body = true;
+    module_body = convert_module_body(body);
+    converting_main_module_body = false;
+    std::vector<irep_idt> made;
+    for(const auto &sp : symbol_table.symbols)
+      if(before_module.count(sp.first) == 0)
+        made.push_back(sp.first);
+    if(!module_import_inits.statements().empty())
     {
-      const tracking_snapshott post_module_tracking = snapshot_tracking();
-      const auto post_module_versions = variable_versions;
+      code_blockt with_inits = module_import_inits;
+      for(auto &c : module_body.statements())
+        with_inits.add(std::move(c));
+      module_body = std::move(with_inits);
+    }
+
+    // Re-convert function bodies that read a module global which was
+    // unresolved during sub-pass 1c, or whose final type (after pass 2
+    // ran the module-level assignments) differs from the pass-0
+    // placeholder the body was converted against. PLR 4.2.2: a function
+    // body reads the global binding at call time, so its type is the
+    // module's, not the placeholder's. Without this, an unregistered
+    // global (built by a comprehension or an arithmetic expression)
+    // dropped whole statements, and a mis-guessed one (a literal list of
+    // empty lists guessed as list[int]) punned the reads. The
+    // re-conversion runs in the tracking state of sub-pass 1c so the
+    // body cannot fold reads to end-of-module values.
+    if(body.is_array() && !function_global_reads.empty())
+    {
+      std::set<std::string> stale_roots;
+      for(const auto &[root, names] : function_global_reads)
+        for(const auto &nm : names)
+        {
+          const irep_idt gid{"python::" + nm};
+          const symbolt *gs = symbol_table.lookup(gid);
+          if(gs == nullptr)
+            continue;
+          auto p0 = pass0_global_types.find(gid);
+          if(
+            globals_unresolved_in_functions.count(nm) > 0 ||
+            p0 == pass0_global_types.end() || p0->second != gs->type)
+          {
+            stale_roots.insert(root);
+            break;
+          }
+        }
+      if(!stale_roots.empty())
+      {
+        const tracking_snapshott post_module_tracking = snapshot_tracking();
+        const auto post_module_versions = variable_versions;
+        restore_tracking(pre_module_tracking);
+        variable_versions = pre_module_versions;
+        for(const auto &stmt : as_array(body))
+        {
+          const bool is_fn = is_node_type(stmt, "FunctionDef") ||
+                             is_node_type(stmt, "AsyncFunctionDef");
+          if(!is_fn && !is_node_type(stmt, "ClassDef"))
+            continue;
+          const std::string nm = json_string(json_member(stmt, "name"));
+          if(stale_roots.erase(nm) == 0)
+            continue;
+          deferred_body_diagnostics.erase(nm);
+          if(is_fn)
+            convert_function_def(stmt);
+          else
+            convert_class_def(stmt);
+        }
+        // Remaining roots: definitions of imported user modules.
+        for(const auto &nm : stale_roots)
+        {
+          auto it = imported_user_defs.find(nm);
+          if(it == imported_user_defs.end())
+            continue;
+          deferred_body_diagnostics.erase(nm);
+          const jsont &stmt = *it->second.first;
+          const std::string saved_filename = filename;
+          filename = it->second.second;
+          const bool saved_processing = processing_import;
+          processing_import = true;
+          if(
+            is_node_type(stmt, "FunctionDef") ||
+            is_node_type(stmt, "AsyncFunctionDef"))
+            reconvert_imported_function_body(stmt);
+          else
+            convert_class_def(stmt);
+          processing_import = saved_processing;
+          filename = saved_filename;
+        }
+        restore_tracking(post_module_tracking);
+        variable_versions = post_module_versions;
+      }
+    }
+
+    // PLR 4.2.2: the re-conversions above can change a function's
+    // signature (a return type decided by its body, now that the globals it
+    // reads are known): the functions calling it are converted again, and
+    // so are the module's statements when they were converted against the
+    // old signature (a call of a function whose return type was a
+    // placeholder read the placeholder: `get(1) != [1]` verified).
+    {
+      const tracking_snapshott saved = snapshot_tracking();
+      const auto saved_versions = variable_versions;
       restore_tracking(pre_module_tracking);
       variable_versions = pre_module_versions;
-      for(const auto &stmt : as_array(body))
-      {
-        const bool is_fn = is_node_type(stmt, "FunctionDef") ||
-                           is_node_type(stmt, "AsyncFunctionDef");
-        if(!is_fn && !is_node_type(stmt, "ClassDef"))
-          continue;
-        const std::string nm = json_string(json_member(stmt, "name"));
-        if(stale_roots.erase(nm) == 0)
-          continue;
-        deferred_body_diagnostics.erase(nm);
-        if(is_fn)
-          convert_function_def(stmt);
-        else
-          convert_class_def(stmt);
-      }
-      // Remaining roots: definitions of imported user modules.
-      for(const auto &nm : stale_roots)
-      {
-        auto it = imported_user_defs.find(nm);
-        if(it == imported_user_defs.end())
-          continue;
-        deferred_body_diagnostics.erase(nm);
-        const jsont &stmt = *it->second.first;
-        const std::string saved_filename = filename;
-        filename = it->second.second;
-        const bool saved_processing = processing_import;
-        processing_import = true;
-        if(
-          is_node_type(stmt, "FunctionDef") ||
-          is_node_type(stmt, "AsyncFunctionDef"))
-          reconvert_imported_function_body(stmt);
-        else
-          convert_class_def(stmt);
-        processing_import = saved_processing;
-        filename = saved_filename;
-      }
-      restore_tracking(post_module_tracking);
-      variable_versions = post_module_versions;
+      reconvert_stale_callers(body);
+      restore_tracking(saved);
+      variable_versions = saved_versions;
     }
+    if(stale_callers().count("<module>") == 0)
+      break;
+    callee_signatures_seen.erase("<module>");
+    restore_tracking(pre_module_tracking);
+    variable_versions = pre_module_versions;
+    for(const auto &id : made)
+      symbol_table.remove(id);
   }
 
   // Store the module body as a function symbol for later use by
@@ -4301,8 +4346,15 @@ void python_convertert::note_callee_signature(
   const irep_idt &callee_id,
   const symbolt *sym)
 {
+  // The main module's statements: the root "<module>" (convert_module_body
+  // converts them again when a callee's signature changed afterwards).
   if(current_function.empty())
+  {
+    if(converting_main_module_body)
+      callee_signatures_seen["<module>"].emplace(
+        callee_id, callee_signature_key(sym));
     return;
+  }
   const std::string root =
     current_function.substr(0, current_function.find("::"));
   // A recursive call: the function's own signature changes while its
@@ -4377,13 +4429,16 @@ void python_convertert::reconvert_stale_callers(const jsont &body)
   // type, see convert_return), which makes its callers stale in turn.
   for(int round = 0; round < 4; ++round)
   {
-    const std::set<std::string> stale = stale_callers();
+    std::set<std::string> stale = stale_callers();
+    // The main module's statements are converted again by convert().
+    stale.erase("<module>");
     if(stale.empty())
       return;
     self_stale_roots.clear();
     reconvert_definitions(stale, body);
   }
-  const std::set<std::string> stale = stale_callers();
+  std::set<std::string> stale = stale_callers();
+  stale.erase("<module>");
   if(!stale.empty())
     log.warning() << "calls in " << *stale.begin()
                   << " were converted against a signature that changed "

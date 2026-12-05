@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2.2: a call runs the function a name refers to, after every
+definition. A function body reading a module global that sub-pass 1c could
+not resolve is converted again after the module's statements, and its
+return type can change then (here from the placeholder int to a list);
+the module's statements and the functions calling it had been converted
+against the placeholder, so `get(1) != [1]` verified (a false proof, present
+at 43e67a737c5). The functions calling it are now converted again, and so
+are the module's statements (their callee signatures are recorded too).

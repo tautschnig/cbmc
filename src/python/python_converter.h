@@ -1927,6 +1927,9 @@ private:
   /// Definition roots whose own return type changed while they were
   /// converted: converted again (stale_callers).
   std::set<std::string> self_stale_roots;
+  /// While the main module's statements are converted: their callee
+  /// signatures are recorded under "<module>" (note_callee_signature).
+  bool converting_main_module_body = false;
   /// Per-variable type annotation, keyed by qualified symbol id.
   /// Populated by convert_ann_assign with the original
   /// annotation type (before any subsequent widening). Consulted
