@@ -480,21 +480,14 @@ void create_parameter_names(
   }
 
   // The variables is a expanding_vectort, and the loop above may have expanded
-  // the vector introducing gaps where the entries are empty vectors. We now
-  // make sure that the vector of each LV slot contains exactly one variablet,
-  // which we will add below
+  // the vector introducing gaps where the entries are empty vectors. A slot
+  // of a parameter may have several entries: the JVM does not require a
+  // parameter's entry to cover the whole method, and kotlinc splits the live
+  // ranges of the parameters of suspend functions into several entries, none
+  // of which need start at address 0. Every entry of a parameter's slot
+  // denotes the parameter (see `is_parameter`); the parameter is named after
+  // the entry that starts first.
   std::size_t param_index = 0;
-  for(const auto &param : parameters)
-  {
-    INVARIANT(
-      variables[param_index].size() <= 1,
-      "should have at most one entry per index");
-    param_index += java_local_variable_slots(param.type());
-  }
-  INVARIANT(
-    param_index == slots_for_parameters,
-    "java_parameter_count and local computation must agree");
-  param_index = 0;
   for(auto &param : parameters)
   {
     irep_idt base_name, identifier;
@@ -513,8 +506,16 @@ void create_parameter_names(
     else if(!variables[param_index].empty())
     {
       // if already present in the LVT ...
-      base_name = variables[param_index][0].symbol_expr.get(ID_C_base_name);
-      identifier = variables[param_index][0].symbol_expr.get(ID_identifier);
+      const auto &entries = variables[param_index];
+      const auto first = std::min_element(
+        entries.begin(),
+        entries.end(),
+        [](
+          const java_bytecode_convert_methodt::variablet &a,
+          const java_bytecode_convert_methodt::variablet &b)
+        { return a.start_pc < b.start_pc; });
+      base_name = first->symbol_expr.get(ID_C_base_name);
+      identifier = first->symbol_expr.get(ID_identifier);
     }
     else
     {
