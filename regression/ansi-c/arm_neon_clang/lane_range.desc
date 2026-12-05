@@ -1,0 +1,10 @@
+CORE clang-only
+lane_range.c
+-target aarch64-linux-gnu -ffreestanding
+^EXIT=1$
+^SIGNAL=0$
+argument value 4 of '__builtin_neon_vgetq_lane_i32' is outside the valid range \[0, 3\]
+--
+^warning: ignoring
+--
+As in Clang, the lane of a lane access must be a constant within the vector.
