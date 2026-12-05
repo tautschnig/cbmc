@@ -1,0 +1,364 @@
+# Fortran Front-End for CBMC — Specifications, Prior Work, and Plan
+
+Status: **Step 0 proposed** (normative reference identified; the
+decisions marked *proposed* in §2 and §5 await confirmation). No
+front-end code yet. Work happens in the worktree
+`/home/ubuntu/cbmc-fortran`, branch `fortran-frontend`, based on
+`develop` at `afd934b212`.
+
+This document records which language reference the Fortran front-end
+cites (the role ECMA-262 played for TypeScript, the Python Language
+Reference for Python, and the Lua 5.5 manual for Lua), what academic
+and tooling work exists, and a first list of modelling problems. The
+generic guidance in `building-a-new-frontend.md` and
+`cbmc-frontend-architecture.md` applies; in particular, the per-spec
+soundness review needs a reference with stable, citable clause
+numbers.
+
+Local copies of all material are in `~/fortran-specs/` (outside the
+repository; `README.md` there records provenance and checksums).
+
+---
+
+## 1. The standards landscape
+
+Unlike Lua, Fortran has an ISO standard, ISO/IEC 1539-1, revised
+about every five to ten years. Each revision is close to a superset of
+the previous one: the incompatibilities with each earlier standard are
+listed in one place (F2023 4.3.3–4.3.8), and removed features are
+listed in Annex B.
+
+| Revision | Standard | Main additions | Where it still matters |
+|----------|----------|----------------|------------------------|
+| FORTRAN 66 | ANSI X3.9-1966 | first standard | very old code |
+| FORTRAN 77 | ANSI X3.9-1978, ISO 1539:1980 | CHARACTER, block IF, OPEN/CLOSE | large legacy corpus, usually with MIL-STD-1753 extensions (DO WHILE, END DO, IMPLICIT NONE, INCLUDE) |
+| Fortran 90 | ISO/IEC 1539:1991 | free source form, modules, array syntax, ALLOCATABLE, POINTER, derived types, RECURSIVE | most "modern" code bases started here |
+| Fortran 95 | ISO/IEC 1539-1:1997 | PURE, ELEMENTAL, FORALL | |
+| Fortran 2003 | ISO/IEC 1539-1:2004 | type extension and polymorphism, C interoperability, IEEE modules, stream I/O | |
+| Fortran 2008 | ISO/IEC 1539-1:2010 | coarrays, DO CONCURRENT, submodules, BLOCK | |
+| Fortran 2018 | ISO/IEC 1539-1:2018 | teams, events, collectives, assumed rank, further C interoperability | |
+| Fortran 2023 | ISO/IEC 1539-1:2023, Cor 1:2026 | conditional expressions (10.1.2.3), enumeration types (7.6.2), TYPEOF/CLASSOF, SIMPLE procedures, DO CONCURRENT REDUCE, degree trigonometry, longer statements (J. Reid, WG5 N2212) | current standard |
+| Fortran 2028 | in development | templates (new clause 16), further work items (WG5 N2261) | committee draft N2258 is not public; J3/26-007r1 working draft is |
+
+Deleted features (F2023 B.1, B.2) are features the standard no longer
+describes (F2023 4.4.2). A processor may still accept them as
+additional forms (4.2p4), but it must be able to detect and report
+their use (4.2p1 item (3)). All eight predate Fortran 90:
+
+| Deleted feature | Deleted in | Defined in FORTRAN 77 |
+|-----------------|------------|-----------------------|
+| real and double precision DO variables | F95 (B.1 (1)) | 11.10 |
+| branch to END IF from outside its block | F95 (B.1 (2)) | 11.6–11.9 |
+| PAUSE statement | F95 (B.1 (3)) | 11.13 |
+| ASSIGN, assigned GO TO, assigned format | F95 (B.1 (4)) | 10.3, 11.3, 12.4 |
+| H edit descriptor | F95 (B.1 (5)) | 13.5.2 |
+| vertical format control | F2003 (B.1 (6)) | 12.9.5.2.3 |
+| arithmetic IF | F2018 (B.2 (1)) | 11.4 |
+| nonblock DO (shared and action-statement termination) | F2018 (B.2 (2)) | 11.10 |
+
+Obsolescent features (F2023 B.3, still part of the language) include
+fixed source form, COMMON, EQUIVALENCE, BLOCK DATA, ENTRY, statement
+functions, computed GO TO, alternate return, label DO and FORALL.
+Legacy code uses all of them, so they must be supported.
+
+---
+
+## 2. Normative references (recommended citation targets)
+
+### 2.1 Primary: Fortran 2023 (proposed)
+
+- **ISO/IEC 1539-1:2023** (Edition 5), with **Technical Corrigendum 1
+  (ISO/IEC 1539-1:2023/Cor 1:2026)**. The ISO text is sold by ISO; we
+  cite it through the committee's free **interpretation document
+  J3/24-007** (18 Dec 2023, 688 pages; local
+  `~/fortran-specs/24-007.pdf`), which WG5 and J3 use as their
+  working reference with numbered paragraphs. Corrigendum 1 edits are
+  in WG5 N2244 (annotated with the interpretations F23/003–F23/018 in
+  N2244-annotated).
+- **Unverified assumption**: J3/24-007 has the same clause numbering as
+  the published ISO text. The ISO preview pages could not be fetched
+  (HTTP 403), so this has not been checked.
+- Clause index: `~/fortran-specs/24-007-clauses-full.txt` lists 1248
+  headings with line references into the extracted text, including all
+  218 intrinsic procedures (16.9.1–16.9.218) and the Annex subclauses.
+- The parts we expect to cite most:
+  - 4.2 Conformance; 4.3 Compatibility; 4.4 deleted and obsolescent
+    features.
+  - 5 Fortran concepts (program units, execution sequence, 5.3.7
+    termination).
+  - 6 Lexical tokens and source form (6.3.2 free, 6.3.3 fixed form).
+  - 7 Types (7.4.3 numeric types and kinds, 7.4.4 character, 7.5
+    derived types, 7.6 enumerations).
+  - 8 Attributes (8.5.3 ALLOCATABLE, 8.5.10 INTENT, 8.5.14 POINTER,
+    8.5.16 SAVE; 8.10 storage association: EQUIVALENCE and COMMON).
+  - 9 Use of data objects (9.5.3.3 array element order, 9.7
+    allocation).
+  - 10 Expressions and assignment (10.1.5 intrinsic operations,
+    10.1.7 evaluation of operands, 10.1.8 integrity of parentheses,
+    10.2.3 WHERE).
+  - 11 Execution control (11.1.7 DO, 11.1.7.5 DO CONCURRENT, 11.4
+    STOP and ERROR STOP, 11.7 image execution control).
+  - 12–13 Input/output (late priority).
+  - 15 Procedures (15.5.2 argument association, 15.5.2.12 sequence
+    association, 15.5.2.14 restrictions on entities associated with
+    dummy arguments, 15.7 pure, 15.9 elemental).
+  - 16 Intrinsic procedures and modules (16.3 bit model, 16.4 numeric
+    models, 16.9 the 218 intrinsics).
+  - 17 IEEE arithmetic; 18 interoperability with C.
+  - 19 Scope, association, and definition (19.6 definition and
+    undefinition of variables).
+  - Annex A (A.1 unspecified items, A.2 processor dependencies) and
+    Annex B (deleted and obsolescent features).
+- **Citation convention** (proposed): `F2023 10.1.5.2.4p1` (clause,
+  then numbered paragraph), `F2023 R1119` for syntax rules and
+  `F2023 C1121` for constraints (the document has 502 syntax rules and
+  644 constraints). The revision prefix is mandatory: the Fortran 2028
+  working draft inserts a new clause 16 (templates), so clauses 16–19
+  of Fortran 2023 become 17–20.
+- **Licence**: the document is copyright material of ISO/IEC and
+  INCITS, unlike the MIT-licensed Lua manual. Code comments and commit
+  messages should cite clause numbers and paraphrase; quote only short
+  phrases.
+- **Why Fortran 2023**: it is the current standard, it has a published
+  corrigendum, its full working text is freely available, and pinning
+  the newest version is what we did for Go, POSIX and Lua. Because the
+  revisions are nearly upward-compatible, one primary reference covers
+  all code except the deleted features (§2.2).
+
+### 2.2 Secondary: FORTRAN 77 for deleted features
+
+F2023 does not describe the deleted features (B.1 refers to ISO/IEC
+1539:1991 for their rules). All of them exist in FORTRAN 77, whose
+full text is available from the WG5 archive (local
+`~/fortran-specs/Fortran77.html`, plain text in `Fortran77.txt`).
+Citations use `F77 11.4`. MIL-STD-1753 (local copy) defines the DoD
+extensions that most FORTRAN 77 code assumes; they all became standard
+in Fortran 90, so they need no separate citation.
+
+### 2.3 Processor dependencies and reference compilers
+
+F2023 A.2 lists 153 processor dependencies (for example the means of
+selecting the source form, kind values, and many I/O details) and A.1
+the unspecified items. As with `luaconf.h` for Lua and
+implementation-defined behaviour for C, each one that we model needs a
+decision: front-end configuration, nondeterminism, or a property
+check. Where a compiler's behaviour is used as a tie-breaker, cite the
+compiler and version (gfortran, LLVM Flang, Intel ifx). No Fortran
+compiler is installed on this host (`gfortran`, `flang`, `lfortran`
+are all absent); installing one needs approval (§5).
+
+### 2.4 Forward look: Fortran 2028 working draft
+
+J3/26-007r1 (3 Mar 2026, 790 pages, local copy) shows where the
+language is going (templates, asynchronous collectives, default kinds,
+scoped enumerators). It is not a target. A standard preprocessor is a
+Fortran 202Y work item (J3/25-114); until then, `.F`/`.F90`
+preprocessing is a compiler convention outside the standard.
+
+### 2.5 Conformance and test corpora
+
+- **NIST FORTRAN 77 Compiler Validation System (FCVS 2.1)**, a public
+  conformance suite; a Fortran 95-compatible copy is in
+  `llvm-test-suite/Fortran/UnitTests/fcvs21_f95` and in
+  github.com/gklimowicz/FCVS_95. It plays the role the official test
+  suite played for Lua.
+- The gfortran test suite (`gcc/testsuite/gfortran.dg`) and the LLVM
+  Flang tests: large, per-feature, with expected diagnostics.
+- The CIVL Fortran benchmarks (§3.1): 22 programs from the SMACK suite,
+  13 CIVL programs and 4 equivalence pairs, with expected verdicts
+  (vsl.cis.udel.edu/tacas2022).
+- DataRaceBench Fortran (github.com/llnl/dataracebench) for OpenMP,
+  when that is in scope.
+
+### 2.6 Language levels, source forms and dialects (proposed)
+
+Following the C front-end (`--c99`, compiler mode, `--os`) and the Lua
+front-end (`configt::luat`), four independent settings:
+
+1. **Language level** (`--f77` … `--f2023`, default Fortran 2023):
+   which deleted features are accepted and which of the F2023 4.3
+   incompatibilities apply. Because the revisions are nearly
+   upward-compatible, this mainly affects acceptance, not the meaning
+   of programs that every level accepts.
+2. **Source form**: free or fixed, chosen per file. The standard
+   leaves the means of selection to the processor (A.2, 6.3);
+   compilers use the file suffix (`.f`, `.for` fixed; `.f90` and
+   later suffixes free).
+3. **Dialect** (later): vendor extensions such as `REAL*8`, DEC
+   STRUCTURE/RECORD, Cray pointers, and gfortran's legacy modes, as a
+   separate setting like the C compiler mode.
+4. **Parallel models** (later): coarrays are in the standard (11.7,
+   16.9 collectives); OpenMP and OpenACC are directives in comments;
+   MPI is a library to model.
+
+---
+
+## 3. Prior academic and tooling work
+
+Downloaded papers are in `~/fortran-specs/papers/`; bibliographic
+details are in the README there.
+
+### 3.1 Verification of Fortran programs
+
+- **CIVL** (Wu, Hückelheim, Hovland, Siegel, TACAS 2022) is the
+  closest prior work: a Fortran front-end for the CIVL symbolic
+  executor and model checker, parsed with an ANTLR grammar derived
+  from the Open Fortran Project and converted to CIVL-C. Its supported
+  subset is small (main programs, subroutines, functions; about 20
+  statement kinds; seven intrinsics). Lessons that apply to us:
+  - Translation must be **defect-preserving** (its §3). The authors
+    show that both f2c and the Flang compiler can remove defects that
+    are present in the source, because a compiler may choose one of
+    several permitted translations or assume the absence of
+    prohibited behaviour. This argues for converting from a
+    source-level AST, as the Python and TypeScript front-ends do,
+    rather than from LLVM IR or C produced by another tool.
+  - Short-circuit evaluation is disabled by default, since the
+    standard does not require it (F2023 10.1.7). A footnote proposes
+    nondeterministic choice per logical expression as the
+    conservative model.
+  - INTENT(OUT) dummy arguments start with an "undefined" value so
+    that reads before writes are reported.
+  - Arrays are modelled as data plus a view (bounds, strides), which
+    supports sections and reshaping without copying.
+  - Some attribute rules (POINTER/TARGET for pointer assignment,
+    RECURSIVE for recursion) are checked statically before
+    translation.
+- **SMACK** (Garzella, Baranowski, He, Rakamarić, VMCAI 2020) added
+  six languages, including Fortran via Flang, to an LLVM-IR verifier.
+  The Fortran support is a prototype on micro-benchmarks; CIVL reports
+  wrong results or exceptions from SMACK on some of its Fortran
+  examples.
+- **F-IKOS** (Zou, Chen, Fan, Huang, Yin, QuASoQ 2024) analyses
+  Fortran with abstract interpretation by compiling with Flang to LLVM
+  IR and extending NASA's IKOS with sound floating-point domains. It
+  targets division by zero, overflow and similar numerical run-time
+  errors.
+- **ESBMC** lists C, C++, CUDA, CHERI, Kotlin, Python, Rust and
+  Solidity in its README; we found no Fortran front-end.
+
+### 3.2 Formal semantics
+
+We found no mechanised (Coq, Isabelle, K) semantics of Fortran 90 or
+later; this is a negative search result, not proof of absence.
+Related older work:
+
+- The Eli project's *FORTRAN 77 Semantic Analysis*
+  (eli-project.sourceforge.net) encodes the static semantics of
+  FORTRAN 77 as attribute relations whose structure follows the
+  standard.
+- Blazy and Facon specified a partial evaluator for Fortran with
+  inference rules in the Centaur environment (TAPSOFT 1995; download
+  failed) and used it for program comprehension (ACM Computing
+  Surveys 1998).
+
+### 3.3 Static analysis and lightweight verification
+
+- **CamFort** (Orchard, Contrastin, Danish, Rice): units-of-measure
+  checking (CiSE 2016; incremental annotation, arXiv:2406.02174) and
+  stencil specifications for array computations (OOPSLA 2017). Its
+  parser library **fortran-src** (Haskell; FORTRAN 66 to Fortran 95,
+  partial Fortran 2003; JOSS 2025) is a parser candidate (§3.5).
+- **PIPS** (Nguyen, Irigoin): alias verification against the
+  dummy-argument aliasing rules (J.UCS 2003), noting that many real
+  programs violate them, and array bound checking with array regions
+  (TOPLAS 2005; download failed).
+- **Vanderbauwhede** (J. Supercomputing 2022): automated refactoring
+  that makes legacy FORTRAN 77 type safe (COMMON, EQUIVALENCE, implicit
+  typing), validated on the NIST FCVS.
+- **ISO/IEC DIS 24772-8** (WG23 N1593, 2026): vulnerability
+  descriptions for Fortran, usable as a catalogue of properties to
+  check (local copy).
+
+### 3.4 Language history and design
+
+- J. Backus, *The History of FORTRAN I, II, and III*, HOPL I.
+- J. Reid, B. Long, J. Steidel, *History of Coarrays and SPMD
+  Parallelism in Fortran*, HOPL IV 2020 (download refused by ACM).
+- J. Reid, *The new features of Fortran 2023*, WG5 N2212.
+- M. Metcalf, J. Reid, M. Cohen, R. Bader, *Modern Fortran Explained:
+  Incorporating Fortran 2023*, 6th edition, Oxford University Press
+  (not obtained; a secondary reference for reading the standard).
+
+### 3.5 Parser candidates (input to the next step, not yet evaluated)
+
+| Candidate | Language | Coverage claimed by the project | Notes |
+|-----------|----------|---------------------------------|-------|
+| LLVM Flang | C++ | FORTRAN 77 to Fortran 2008 except PDTs with length parameters and most coarray features; Fortran 2018 except mostly multi-image features; Fortran 2023 partial (flang.llvm.org, *Fortran Standards Support*) | full semantic analysis; parse-tree dumps |
+| LFortran | C++ | a subset, with full Fortran 2018 as the goal (docs.lfortran.org) | AST and a semantically checked representation (ASR) |
+| fparser2 (STFC) | Python | Fortran 2003, some 2008 (project README) | used by PSyclone; pure Python |
+| fortran-src | Haskell | FORTRAN 66 to Fortran 95, partial 2003 (JOSS 2025) | used by CamFort |
+| OFP grammar | ANTLR | not checked | used by CIVL (Wu et al. 2022) |
+| gfortran | C | not checked | no machine-readable AST that we know of |
+
+---
+
+## 4. Key semantic modelling problems (first cut)
+
+- **Prohibited numeric operations** (F2023 10.1.5.2.4p1): an operation
+  whose result is not defined by the processor's arithmetic is
+  prohibited, and so is raising a negative real to a real power.
+  Integer overflow and integer division by zero therefore make a
+  program non-conforming, as undefined behaviour does in C; these
+  become property checks.
+- **Freedom of evaluation**: operands need not be evaluated
+  (10.1.7), and the processor may evaluate any mathematically
+  equivalent expression (10.1.5.2.4p2) subject to parentheses
+  (10.1.8). A sound model must cover both short-circuit and full
+  evaluation (CIVL §3.3) and must not assume one rounding order where
+  reassociation is allowed.
+- **Argument aliasing** (15.5.2.14): restrictions on defining an
+  entity through a dummy argument while it is also accessible another
+  way. Violations are common in real code (Nguyen and Irigoin) and
+  should be reported as properties.
+- **Definition status** (19.6.5, 19.6.6; 8.5.10 INTENT): variables
+  become undefined on many events, and INTENT(OUT) dummies are
+  undefined on entry. This needs undefined-value tracking.
+- **Arrays**: column-major element order (9.5.3.3), sections with
+  strides, assumed-shape and assumed-size dummies, sequence
+  association (15.5.2.12), automatic arrays, ALLOCATABLE and POINTER,
+  and array-valued intrinsics (16.9).
+- **Storage association** (8.10): COMMON and EQUIVALENCE overlay
+  storage across types; CBMC's byte-level memory model fits this.
+- **Numeric model**: kinds (7.4.3), the numeric and bit models (16.3,
+  16.4), IEEE modules (17); real and complex arithmetic maps to CBMC's
+  floating-point support.
+- **Characters**: fixed lengths with blank padding and truncation,
+  deferred and automatic lengths.
+- **Processor dependencies** (A.2, 153 items) to classify as
+  configuration, nondeterminism or properties (§2.3).
+- **Later**: I/O (clauses 12–13), coarrays and DO CONCURRENT
+  semantics, OpenMP directives, C interoperability.
+
+---
+
+## 5. Decisions needed
+
+1. Confirm Fortran 2023 with Corrigendum 1 as the primary reference,
+   cited through J3/24-007, with FORTRAN 77 for deleted features
+   (§2.1, §2.2).
+2. Confirm the four-setting policy and the default language level
+   (§2.6).
+3. Which code to verify first (legacy FORTRAN 77 or modern Fortran
+   2008 and later). This drives the parser choice and the feature
+   order.
+4. Whether to install a Fortran compiler on this host (for example
+   `gfortran` from the distribution) for differential testing; this
+   is a host package.
+5. Help with the three papers that could not be downloaded (§3; listed
+   in `~/fortran-specs/README.md`), and, optionally, access to the ISO
+   text to verify the numbering assumption in §2.1.
+
+---
+
+## 6. Next steps
+
+1. Parser evaluation spike over the candidates in §3.5, as done for
+   Lua (§6.1 of the Lua plan). Criteria: coverage of fixed and free
+   form and of Fortran 2003+ features; semantic information (implicit
+   typing, kinds, resolved generics and operators); source locations;
+   machine-readable output; licence and installation footprint;
+   robustness on FCVS and on a real code base.
+2. Choose the approach from `building-a-new-frontend.md` (external
+   parser via subprocess or built-in parser) based on the spike.
+3. Feature census of the chosen target corpus to order the work.
