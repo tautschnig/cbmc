@@ -14,7 +14,9 @@ Author: Michael Tautschnig
 /// O(n^2); a double-ended queue (`VecDeque::pop_front`/`push_front`), an
 /// index, or one `drain` after the loop costs O(n). F7 covers insertions
 /// (they walk and grow the collection) unless it reported the call already;
-/// removals shrink the collection and are only found here.
+/// removals shrink the collection and are only found here. For JVM lists,
+/// a removal by value (`List.remove(Object)`) per iteration is reported too:
+/// each call searches the list and moves the items after the match.
 
 #include <util/expr_util.h>
 #include <util/std_expr.h>
@@ -76,9 +78,14 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
     const bool jvm = !operation.has_value();
     if(jvm)
       operation = perf_jvm_operation(callee, context.ns);
+    // JVM collections: a removal by value (List.remove(Object)) searches
+    // the list and moves the items after the match, wherever it is
+    const bool by_value = jvm && operation.has_value() &&
+                          operation->kind == perf_rust_opt::REMOVE &&
+                          !operation->position.has_value() && !operation->deque;
     if(
       !operation.has_value() || operation->deque ||
-      !operation->position.has_value() ||
+      (!operation->position.has_value() && !by_value) ||
       (operation->kind != perf_rust_opt::REMOVE &&
        operation->kind != perf_rust_opt::INSERT))
     {
@@ -86,8 +93,8 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
     }
     const auto &arguments = call->call_arguments();
     if(
-      *operation->position >= arguments.size() ||
-      !front_position(context, arguments[*operation->position]))
+      !by_value && (*operation->position >= arguments.size() ||
+                    !front_position(context, arguments[*operation->position])))
     {
       continue;
     }
@@ -118,6 +125,22 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
       continue;
     }
     const bool removal = operation->kind == perf_rust_opt::REMOVE;
+    if(by_value)
+    {
+      record.size_expression =
+        "each iteration searches the collection for a value and moves the "
+        "items after it: O(length) per iteration, O(n*m) for n removals "
+        "from m items";
+      record.fix =
+        "collect the values to remove in a hash set and remove them in one "
+        "pass (removeIf with the set, or filter into a new list)";
+      record.notes.push_back(
+        "`" + id2string(context.ns.lookup(callee).pretty_name) +
+        "` searches the list by value and shifts the remaining items down");
+      record.work.kind = perf_workt::kindt::QUADRATIC;
+      findings.push_back(record);
+      continue;
+    }
     record.size_expression =
       std::string{
         "each iteration moves all items after the front of the "
