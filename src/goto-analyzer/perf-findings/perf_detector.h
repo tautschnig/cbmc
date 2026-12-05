@@ -510,6 +510,10 @@ protected:
     const loop_contextt &loop,
     const f7_sitet &walk,
     bool decreases = true) const;
+  /// \return true if every call in \p loop that decreases the collection of
+  ///   \p walk only truncates it (function_summaryt::truncated_fields)
+  bool
+  f7_truncations_only(const loop_contextt &loop, const f7_sitet &walk) const;
   /// The F7 findings by loop and call (location numbers), as indices into
   /// `findings`; those of low confidence (`--perf-recall`) separately, so
   /// that they never take the place of a finding of the default mode.

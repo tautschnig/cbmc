@@ -1,0 +1,16 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-recall --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:20: F7 \[proven\] in Serializer::path: Serializer::shorten\(.*\)$
+^  confidence: low: the loop also decreases `self->out\.vec\.len` \(`Serializer::shorten` decreases the size \(line 20\)\): an edit in place, each iteration costs O\(`self->out\.vec\.len`\) whether or not it grows$
+^src/lib.rs:36: dropped F7 candidate in Serializer::path_reset: Serializer::restart\(self\)$
+^  reason: no evidence that `self->out\.vec\.len` grows: `Serializer::restart` resets the size \(line 36\)$
+--
+^src/lib.rs:[0-9]+: F7 .* in Serializer::path_reset:
+--
+String::truncate is a decrease (function_summaryt::shrunk_fields and
+truncated_fields), String::clear a reset. A loop whose decreases of the
+walked size are all truncations is an edit in place (as one with a
+variable growth): reported with --perf-recall, at low confidence.

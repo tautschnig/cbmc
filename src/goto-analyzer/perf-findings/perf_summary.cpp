@@ -563,6 +563,7 @@ void summarisert::cost(
   summary.grown_fields = facts.grown_fields;
   summary.reset_fields = facts.reset_fields;
   summary.shrunk_fields = facts.shrunk_fields;
+  summary.truncated_fields.clear();
   summary.bounded_fields = facts.bounded_fields;
   summary.bounded_values = facts.bounded_values;
   summary.grown_lists = facts.grown_lists;
@@ -648,6 +649,7 @@ void summarisert::cost(
     for(const auto &pair :
         {std::make_pair(&callee->reset_fields, &summary.reset_fields),
          std::make_pair(&callee->shrunk_fields, &summary.shrunk_fields),
+         std::make_pair(&callee->truncated_fields, &summary.truncated_fields),
          std::make_pair(&callee->bounded_fields, &summary.bounded_fields)})
     {
       const std::set<perf_patht> fields = *pair.first;
@@ -681,7 +683,12 @@ void summarisert::cost(
   {
     summary.reset_fields.erase(path);
     summary.shrunk_fields.erase(path);
+    summary.truncated_fields.erase(path);
   }
+  // A field that the function also decreases in its own code is not only
+  // truncated.
+  for(const auto &path : facts.shrunk_fields)
+    summary.truncated_fields.erase(path);
 }
 
 void summarisert::net_growth(
@@ -1622,6 +1629,7 @@ void summarisert::prune_global_scalars(function_summaryt &summary) const
   prune_set(summary.cost.paths);
   prune_set(summary.reset_fields);
   prune_set(summary.shrunk_fields);
+  prune_set(summary.truncated_fields);
   prune_set(summary.bounded_fields);
   prune_set(summary.grown_lists);
   prune_set(summary.reset_lists);

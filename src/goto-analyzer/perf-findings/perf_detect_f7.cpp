@@ -318,6 +318,33 @@ std::optional<std::string> perf_detectort::f7_limited(
   return {};
 }
 
+bool perf_detectort::f7_truncations_only(
+  const loop_contextt &loop,
+  const f7_sitet &walk) const
+{
+  for(const auto &t : loop.calls)
+  {
+    const auto &arguments = t->call_arguments();
+    for(const auto &target : context.call_targets(t))
+    {
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr)
+        continue;
+      for(const auto &path : summary->shrunk_fields)
+      {
+        if(
+          path.steps == walk.path.steps &&
+          f7_base(path, arguments, context.ns) == walk.base &&
+          summary->truncated_fields.count(path) == 0)
+        {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 /// \return the type of member \p field, if it can be looked up
 static std::optional<typet>
 member_type(const namespacet &ns, const perf_fieldt &field)
@@ -798,10 +825,15 @@ void perf_detectort::f7_report(
       limited = f7_limited(loop, walk);
     // An edit in place: a call in the loop decreases the size and another
     // increases it by a variable amount (glib's g_string_replace erases and
-    // inserts per match). Each iteration costs O(size) whether or not the
-    // size grows; reported with --perf-recall only.
+    // inserts per match), or only truncates it to a position (url's path
+    // parser: each `..` truncates the serialization to a slash and searches
+    // it from its end, and the part before the path stays). Each iteration
+    // costs O(size) whether or not the size grows; reported with
+    // --perf-recall only.
     const bool edit = limited.has_value() && !list &&
-                      !constant_increment(growth.increment) && recall() &&
+                      (!constant_increment(growth.increment) ||
+                       f7_truncations_only(loop, walk)) &&
+                      recall() &&
                       !growth_limited(walk.path, growing, false).has_value() &&
                       !f7_limited(loop, walk, false).has_value();
     if(edit)

@@ -283,6 +283,10 @@ struct function_summaryt
   /// with a constant; as for grown_fields, not on one-time paths.
   std::set<perf_patht> reset_fields;
   std::set<perf_patht> shrunk_fields;
+  /// The fields of shrunk_fields that the function only decreases to a
+  /// position it is given (Rust's `truncate(n)`): it keeps a prefix, so a
+  /// walk of the collection after it still covers what the prefix holds.
+  std::set<perf_patht> truncated_fields;
   /// Fields of grown_fields that are also in reset_fields or shrunk_fields
   /// and that the function may still increase in net: on some path from its
   /// entry to a return, the field grows and nothing resets or decreases it

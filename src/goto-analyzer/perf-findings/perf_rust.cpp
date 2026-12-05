@@ -2440,11 +2440,21 @@ void rust_lowert::table_summary(
     summary.shrunk_fields.insert(*length);
     break;
   case opt::CLEAR:
+  {
     if(!length.has_value())
       return;
     writes_receiver();
-    summary.reset_fields.insert(*length);
+    // `truncate(n)` keeps the first n items: a decrease, not a reset
+    const std::string name = perf_rust_std_name(id2string(symbol.pretty_name));
+    if(name.size() >= 8 && name.compare(name.size() - 8, 8, "truncate") == 0)
+    {
+      summary.shrunk_fields.insert(*length);
+      summary.truncated_fields.insert(*length);
+    }
+    else
+      summary.reset_fields.insert(*length);
     break;
+  }
   case opt::CONSTANT:
   {
     const std::string name = perf_rust_std_name(id2string(symbol.pretty_name));
@@ -3131,6 +3141,8 @@ void perf_rust_demangle(perf_findingt &finding, const namespacet &ns)
   finding.operation = demangle_text(finding.operation, ns);
   finding.size_expression = demangle_text(finding.size_expression, ns);
   finding.reason = demangle_text(finding.reason, ns);
+  if(finding.low_confidence.has_value())
+    finding.low_confidence = demangle_text(*finding.low_confidence, ns);
   for(auto &note : finding.notes)
     note = demangle_text(note, ns);
   if(finding.size.has_value())
