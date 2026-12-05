@@ -27,7 +27,9 @@ Author: Michael Tautschnig
 #include "perf_findings.h"
 #include "perf_summary.h"
 
+#include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1404,7 +1406,7 @@ void jvm_lowert::operator()(const irep_idt &function, goto_programt &body)
 
 void jvm_lowert::devirtualise(const irep_idt &function, goto_programt &body)
 {
-  static const std::size_t max_targets = 4;
+  static const std::size_t max_targets = 16;
   std::vector<goto_programt::targett> calls;
   for(auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
   {
@@ -1443,10 +1445,29 @@ void jvm_lowert::devirtualise(const irep_idt &function, goto_programt &body)
       ++statistics.dispatched_calls;
       continue;
     }
+    // the implementations without a body (stubs of the platform's classes
+    // that library classes inherit from)
+    std::set<irep_idt> stubs;
+    for(const auto &entry : table)
+    {
+      if(entry.symbol_expr.has_value())
+        stubs.insert(entry.symbol_expr->identifier());
+    }
     irep_idt callee;
     if(targets.size() == 1)
     {
       callee = *targets.begin();
+      ++statistics.direct_calls;
+    }
+    else if(
+      targets.empty() && stubs.size() == 1 &&
+      goto_model.symbol_table.has_symbol(*stubs.begin()))
+    {
+      // `tracker.clear()` on a class that inherits Reference.clear
+      callee = *stubs.begin();
+      auto &f = goto_model.goto_functions.function_map[callee];
+      if(!f.body_available())
+        f.set_parameter_identifiers(to_code_type(ns.lookup(callee).type));
       ++statistics.direct_calls;
     }
     else
@@ -1539,6 +1560,19 @@ bool pure_method(const methodt &method)
   }
   if(method.name == "compareTo" || method.name == "compare")
     return true;
+  return false;
+}
+
+/// \return true if \p class_name is a class of the Java platform or of
+///   the Kotlin and Scala standard libraries (stubs: not on the class path)
+bool platform_class(const std::string &class_name)
+{
+  for(const char *prefix :
+      {"java.", "javax.", "jdk.", "sun.", "com.sun.", "kotlin.", "scala."})
+  {
+    if(class_name.compare(0, std::strlen(prefix), prefix) == 0)
+      return true;
+  }
   return false;
 }
 
@@ -1647,11 +1681,37 @@ perf_jvm_statisticst perf_jvm_lower(
     if(!method.has_value())
       continue;
     const bool constructor = jdk_constructor(*method);
-    if(!constructor && !pure_method(*method))
+    const bool pure = pure_method(*method);
+    const bool platform = platform_class(method->class_name);
+    if(
+      (!constructor && !pure && !platform) ||
+      database.find(entry.first) != nullptr)
+    {
       continue;
+    }
     function_summaryt summary;
     if(constructor)
       summary.effects.written_arguments.insert(0);
+    else if(!pure)
+    {
+      // A method of the platform without a model: its cost is not known, it
+      // may perform input and output, and write the objects passed to it,
+      // but not the fields of the library's objects that it is not given
+      // (an assumption: callbacks into the library are not followed).
+      const symbolt *symbol = goto_model.symbol_table.lookup(entry.first);
+      if(symbol == nullptr || symbol->type.id() != ID_code)
+        continue;
+      const auto &parameters = to_code_type(symbol->type).parameters();
+      for(std::size_t i = 0; i < parameters.size(); ++i)
+      {
+        if(parameters[i].type().id() == ID_pointer)
+          summary.effects.written_arguments.insert(i);
+      }
+      summary.effects.io = true;
+      summary.effects.allocates = true;
+      summary.cost.cost_class = perf_costt::classt::UNKNOWN;
+      ++statistics.platform_functions;
+    }
     summary.fingerprint = perf_fingerprint(entry.first, entry.second);
     database.add(entry.first, summary);
   }

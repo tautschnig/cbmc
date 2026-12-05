@@ -596,7 +596,8 @@ int perf_findings(
                  << jvm.concatenations << " concatenations into a variable, "
                  << jvm.direct_calls << " virtual calls resolved, "
                  << jvm.dispatched_calls << " dispatched, " << jvm.opaque_calls
-                 << " opaque" << messaget::eom;
+                 << " opaque, " << jvm.platform_functions
+                 << " platform methods without a model" << messaget::eom;
     if(options.get_bool_option("perf-show-jvm-lowering"))
     {
       const namespacet lowered_ns{goto_model.symbol_table};

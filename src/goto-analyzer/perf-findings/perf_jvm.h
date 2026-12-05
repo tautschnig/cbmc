@@ -41,8 +41,13 @@ Author: Michael Tautschnig
 ///   where the result is assigned back to its first operand, into a call that
 ///   walks and grows the object `s` points to (the copy per append of F4);
 /// - resolves the remaining virtual calls by the class hierarchy of the
-///   model (calls with more than a few implementations become calls of a
-///   function without a body: unknown cost).
+///   model (calls with more than 16 implementations become calls of a
+///   function without a body: unknown cost);
+/// - gives the methods of the platform (JDK, Kotlin and Scala standard
+///   libraries) that the table does not describe an unknown cost and writes
+///   through their arguments only: they cannot write the fields of the
+///   library's objects they are not given, unless through callbacks, which
+///   are not followed.
 /// The rewritten model is only used by the detectors.
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_JVM_H
@@ -96,6 +101,9 @@ struct perf_jvm_statisticst
   std::size_t direct_calls = 0;
   std::size_t dispatched_calls = 0;
   std::size_t opaque_calls = 0;
+  /// Platform methods without a model given an unknown cost and writes
+  /// through their arguments only.
+  std::size_t platform_functions = 0;
 };
 
 /// Rewrite the model as described in the file comment and add the
