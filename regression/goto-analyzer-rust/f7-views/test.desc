@@ -7,6 +7,7 @@ lib.rs
 ^src/lib.rs:8: F7 \[proven\] in slow_dedup_contains: contains\(&out, x\)$
 ^  cost: each iteration costs O\(`out\.len`\) and grows it by 1: O\(n\^2\) for n iterations$
 ^src/lib.rs:18: F7 \[proven\] in slow_dedup_position: position\(&out, .*\)$
+^src/lib.rs:65: F7 \[proven\] in slow_validate_each: from_utf8\(&out\)$
 --
 in fast_
 --
@@ -14,3 +15,4 @@ Kani lowers `out.contains(&x)` to a call of Deref::deref, which returns a
 fat pointer, and slice::contains, which walks a pointer pair inside std;
 perf_rust_lower redirects the search to the Vec. HashSet::insert costs a
 constant (std table) and push_str grows by a variable amount.
+std::str::from_utf8 validates its whole slice: a walk (std table).

@@ -198,6 +198,11 @@ static const std::map<std::string, perf_rust_operationt> &table()
     {"slice::<impl [T]>::concat", {opt::WALK, {}}},
     {"slice::<impl [T]>::join", {opt::WALK, {}}},
     {"<[T] as borrow::ToOwned>::to_owned", {opt::WALK, {}}},
+    // (UTF-8 validation reads the whole slice)
+    {"str::from_utf8", {opt::WALK, {}}},
+    {"str::from_utf8_mut", {opt::WALK, {}}},
+    {"str::converts::from_utf8", {opt::WALK, {}}},
+    {"str::converts::from_utf8_mut", {opt::WALK, {}}},
     {"str::<impl str>::contains", {opt::WALK, {}}},
     {"str::<impl str>::find", {opt::WALK, {}}},
     {"str::<impl str>::rfind", {opt::WALK, {}}},
@@ -323,6 +328,33 @@ static bool constant_map_operation(const std::string &name)
 
 /// \return the name of the method of a call through the Iterator trait
 ///   (`<slice::Iter as iter::Iterator>::position` gives `position`)
+/// \return true if \p name is an operation of http's `HeaderMap`, a hash
+///   table (Robin Hood hashing over a vector of entries): amortised
+///   constant time, although its body is a loop
+static bool header_map_operation(const std::string &name)
+{
+  const std::string type = "http::header::map::HeaderMap::";
+  if(name.compare(0, type.size(), type) != 0)
+    return false;
+  const std::string method = name.substr(type.size());
+  for(const char *m :
+      {"get",
+       "get_mut",
+       "contains_key",
+       "insert",
+       "append",
+       "remove",
+       "entry",
+       "try_insert",
+       "try_append",
+       "try_entry"})
+  {
+    if(method == m)
+      return true;
+  }
+  return false;
+}
+
 static std::optional<std::string> iterator_method(const std::string &name)
 {
   for(const char *trait :
@@ -410,7 +442,7 @@ operation_of_name(const std::string &name)
   const auto entry = map.find(name);
   if(entry != map.end())
     return entry->second;
-  if(constant_map_operation(name))
+  if(constant_map_operation(name) || header_map_operation(name))
     return perf_rust_operationt{opt::CONSTANT, {}};
   // `IntoIterator::into_iter` of an iterator (a `for` loop over a view)
   for(const char *into :

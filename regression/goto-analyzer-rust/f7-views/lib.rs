@@ -56,3 +56,15 @@ pub fn fast_fresh_parts(groups: &[Vec<u32>]) -> usize {
     }
     total
 }
+
+// UTF-8 validation of the whole buffer per byte (std::str::from_utf8 walks
+// its slice).
+pub fn slow_validate_each(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &b in bytes {
+        if std::str::from_utf8(&out).is_ok() {
+            out.push(b);
+        }
+    }
+    out
+}
