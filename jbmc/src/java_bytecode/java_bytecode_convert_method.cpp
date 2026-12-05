@@ -3105,6 +3105,35 @@ std::optional<exprt> java_bytecode_convert_methodt::convert_invoke_dynamic(
 
   if(!symbol_table.has_symbol(synthetic_class_name))
   {
+    // String concatenation as javac and kotlinc compile it for Java 9 and
+    // later (StringConcatFactory): a call of a function without a body, so
+    // that the result is a string that depends on the operands, not null.
+    const irep_idt &call_site_name = arg0.get(ID_C_base_name);
+    if(
+      call_site_name == "makeConcatWithConstants" ||
+      call_site_name == "makeConcat")
+    {
+      const irep_idt function_id =
+        "java::java.lang.invoke.StringConcatFactory." +
+        id2string(call_site_name) + ":" + id2string(method_id) + "$" +
+        std::to_string(instruction_address);
+      if(!symbol_table.has_symbol(function_id))
+      {
+        symbolt function_symbol{function_id, method_type, ID_java};
+        function_symbol.base_name = call_site_name;
+        function_symbol.pretty_name =
+          "java.lang.invoke.StringConcatFactory." + id2string(call_site_name);
+        symbol_table.add(function_symbol);
+      }
+      adjust_invoke_argument_types(parameters, arguments);
+      const symbol_exprt result = tmp_variable("concat", return_type);
+      code_function_callt call{
+        result, ns.lookup(function_id).symbol_expr(), arguments};
+      call.add_source_location() = location;
+      result_code = std::move(call);
+      return result;
+    }
+
     // We failed to parse the invokedynamic handle as a Java 8+ lambda;
     // give up and return null.
     const auto value = zero_initializer(return_type, location, ns);

@@ -832,6 +832,8 @@ void java_bytecode_parsert::rconstant_pool()
       {
         entry.expr.id("invokedynamic");
         const pool_entryt &nameandtype_entry = pool_entry(entry.ref2);
+        // the name of the call site, e.g. makeConcatWithConstants
+        entry.expr.set(ID_C_base_name, pool_entry(nameandtype_entry.ref1).s);
         typet type=type_entry(nameandtype_entry.ref2);
         type.set(ID_java_lambda_method_handle_index, entry.ref1);
         entry.expr.type() = type;
