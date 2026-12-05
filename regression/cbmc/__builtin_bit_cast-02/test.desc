@@ -1,0 +1,11 @@
+CORE
+main.c
+--little-endian
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+The operand of __builtin_bit_cast is an expression (Clang's grammar), and the
+result has the bits of the operand.
