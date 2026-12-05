@@ -238,6 +238,15 @@ protected:
     const irep_idt &identifier,
     const exprt::operandst &arguments,
     const source_locationt &source_location);
+  /// Type check a call of Clang's __c11_atomic_thread_fence,
+  /// __c11_atomic_signal_fence or __c11_atomic_is_lock_free, see
+  /// https://clang.llvm.org/docs/LanguageExtensions.html#c11-atomic-builtins
+  /// \param [in,out] expr: the call, whose arguments have been type checked
+  /// \return true if \p expr has been replaced by its constant value, false if
+  ///   its function has been replaced by the GCC built-in that has the same
+  ///   semantics, which remains to be type checked
+  bool typecheck_c11_atomic_fence_or_lock_free(
+    side_effect_expr_function_callt &expr);
   virtual code_blockt instantiate_gcc_polymorphic_builtin(
     const irep_idt &identifier,
     const symbol_exprt &function_symbol);

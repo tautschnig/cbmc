@@ -1,0 +1,15 @@
+CORE
+main.i
+--arch arm64 --os freebsd
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+is not declared
+--
+Clang's __c11_atomic_* built-ins (Clang mode, as with --os freebsd) have the
+types and values of C11's atomic operations: the first argument points to an
+_Atomic object, results have its non-atomic type, fetch_add on a pointer is
+pointer arithmetic, and fetch_max/fetch_min on floating-point values ignore
+NaN, as LLVM's atomicrmw fmax and fmin do.
