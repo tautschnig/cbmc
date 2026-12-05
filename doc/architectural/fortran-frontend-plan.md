@@ -1,7 +1,9 @@
 # Fortran Front-End for CBMC — Specifications, Prior Work, and Plan
 
 Status: **Step 0 done** (normative reference and setting policy
-confirmed by the user, 2026-12-05; see §5). No front-end code yet.
+confirmed by the user, 2026-12-05; see §5). **Parser evaluation done**
+(§6.1); the parser route and the first target code await the user's
+decision (§6.3). No front-end code yet.
 Work happens in the worktree `/home/ubuntu/cbmc-fortran`, branch
 `fortran-frontend`, based on `develop` at `afd934b212`.
 
@@ -305,7 +307,7 @@ Related older work:
   Incorporating Fortran 2023*, 6th edition, Oxford University Press
   (not obtained; a secondary reference for reading the standard).
 
-### 3.5 Parser candidates (input to the next step, not yet evaluated)
+### 3.5 Parser candidates (evaluated in §6.1)
 
 | Candidate | Language | Coverage claimed by the project | Notes |
 |-----------|----------|---------------------------------|-------|
@@ -366,7 +368,7 @@ Related older work:
 2. **Settings**: the four-setting policy of §2.6 with Fortran 2023 as
    the default language level. Accepted as proposed.
 3. **First target code**: open. It will depend on which code samples
-   we can obtain (§6).
+   we can obtain; §6.2 makes a proposal from the corpus.
 4. **Tools**: installing compilers, parsers and other tools on this
    host is approved.
 5. **Papers**: the three missing papers were supplied by the user and
@@ -375,14 +377,211 @@ Related older work:
 
 ---
 
-## 6. Next steps
+## 6. Parser evaluation and next steps
 
-1. Parser evaluation spike over the candidates in §3.5, as done for
-   Lua (§6.1 of the Lua plan). Criteria: coverage of fixed and free
-   form and of Fortran 2003+ features; semantic information (implicit
-   typing, kinds, resolved generics and operators); source locations;
-   machine-readable output; licence and installation footprint;
-   robustness on FCVS and on a real code base.
-2. Choose the approach from `building-a-new-frontend.md` (external
-   parser via subprocess or built-in parser) based on the spike.
-3. Feature census of the chosen target corpus to order the work.
+### 6.1 Parser evaluation (spike results)
+
+The scripts are in `scripts/fortran-frontend-spikes/`. Its `README.md`
+lists the tool versions and the commands that reproduce every number
+below, and `fetch_corpus.sh` there pins the corpus revisions and
+checksums.
+
+**Corpus.** 15,062 files (5,628 fixed form, 9,434 free form):
+
+- conformance and legacy libraries: FCVS (192 files), SLATEC (735) and
+  its checks (406), MINPACK (23), QUADPACK (70), LAPACK (3,713);
+- modern projects: minpack-mod, json-fortran, fpm, stdlib (424 files;
+  the `.fypp` templates are skipped), DataRaceBench (168), the CIVL
+  TACAS 2022 benchmarks (53);
+- the gfortran test suite `gfortran.dg` (8,977).
+
+Outside `gfortran.dg`, 5,098 of the 6,085 files are fixed form. Files
+with an upper-case suffix are preprocessed with `gfortran-14 -E -cpp
+-P` first, because only gfortran and Flang preprocess by themselves.
+
+**Oracle.** `gfortran-14 -fsyntax-only -std=legacy`, one file at a
+time, accepts 11,917 files. This is weaker than the reference
+compilers were for Lua. A per-file run rejects every file that uses a
+module defined in another file, which is why only 279 of the 946
+modern-project files are in the accepted set. Many `gfortran.dg` files
+contain deliberate errors. We therefore report only how many
+gfortran-accepted files each candidate also accepts.
+
+**Results** (files accepted / files gfortran accepts):
+
+| Tool (mode) | Legacy libraries (5,130) | Modern projects (279) | `gfortran.dg` (6,508) | All (11,917) | Median s/file |
+|---|---:|---:|---:|---:|---:|
+| gfortran 14.2 (oracle) | | | | | 0.02 |
+| Flang 20.1.2, parse only | 100.0% | 100.0% | 99.8% | 99.9% | 0.06 |
+| Flang 20.1.2, semantics | 100.0% | 99.3% | 97.5% | 98.6% | 0.08 |
+| Flang libraries, stand-alone helper | 100.0% | 99.3% | 97.4% | 98.6% | 0.03 |
+| LFortran 0.69.0, AST | 99.1% | 100.0% | 97.6% | 98.3% | 0.02 |
+| LFortran 0.69.0, ASR | 99.0% | 96.8% | 90.6% | 94.4% | 0.03 |
+| fparser 0.2.5 (fparser2) | 99.0% | 98.9% | 91.4% | 94.9% | 0.29 |
+
+fortran-src (Haskell) and the OFP grammar (ANTLR) from §3.5 were not
+run: neither a Haskell tool chain nor ANTLR is installed here, and
+fortran-src's own coverage claim stops at partial Fortran 2003.
+
+Whole projects compiled in module-dependency order
+(`project_sema.py`): json-fortran and minpack-mod (9 files) pass with
+gfortran 9/9, Flang 9/9 and LFortran 7/9. fpm (57 files) needs
+external modules such as `regex_module`, so its 4/57 for every tool is
+inconclusive.
+
+**Failure modes and fidelity.**
+
+- *Flang.* All 13 parse failures on accepted files and 162 of the 164
+  semantic failures are in `gfortran.dg`; the other 2 are DataRaceBench
+  files. They were not classified further. Flang
+  provides a parse tree with source provenance and, after semantics,
+  symbols with their declared types, including implicitly typed ones.
+  Its *typed expressions* are constant-folded:
+  `flang-20 -fc1 -fdebug-unparse` prints `K = HUGE(K) + 1` as
+  `k=-2147483648_4`, with only the warning "INTEGER(4) addition
+  overflowed", and `i+2*3` as `i+6_4`. That removes exactly the
+  defects we want to report (F2023 10.1.5.2.4p1; CIVL §3, §3.1 above).
+  The parse tree itself is unfolded (`-fdebug-unparse-no-sema` keeps
+  `DO 10 i=1,10`). Any Flang-based route must therefore convert from
+  the parse tree and the symbols, not from typed expressions.
+- *Flang resource use.* Semantic analysis builds large constants in
+  full. `pr49540-1.f90` (`data b /10000000 * 0.0/`) took 17 s and
+  176 MiB; `string_1.f90` (character entities with lengths near 2^31
+  and 2^32) reached 4.1 GiB resident; `c_f_strpointer-3.f90` aborts
+  under a 4 GiB address-space limit and took 33 s in the batch run.
+  gfortran needs at most 14 MiB and 0.01 s for each of the three. Our
+  first batch run of the helper with 16 parallel jobs was killed by its
+  16 GiB scope limit for this reason. A Flang-based front end needs its
+  own memory and time limits.
+- *LFortran.* Rejects Hollerith actual arguments, as in QUADPACK's
+  `call xerror(26habnormal return from dqag ,26,ier,lvl)`; this causes
+  all 27 of its failures on the netlib libraries. Hollerith constants
+  are a FORTRAN 66 feature that FORTRAN 77 removed (F77 A2(3)) but
+  that compilers still accept. LFortran also rejects sequence
+  association ("Passing a scalar argument to an array dummy argument is
+  not allowed" in minpack-mod's `minpack.f90`; F2023 15.5.2.12 permits
+  it) and rejects `7 / 0` with "semantic error: Division by zero",
+  where a verifier must report a run-time property instead. 35 ASR
+  failures on accepted files print no message; re-running two of them,
+  `pr91945.f90` and `adjustl_1.f90`, ends in a segmentation fault.
+  The ASR keeps both the unfolded expression and its folded value, but
+  its JSON is invalid for infinities (`"r": inf`).
+- *fparser.* Parse tree only: no implicit typing, kind resolution or
+  name resolution. Fixed form needs `strict=True`, because the relaxed
+  mode reads columns 73–80 as code; FCVS then reaches 89.1%. 24 files
+  raise an internal `IndexError`. Its median of 0.29 s per file is 4
+  to 15 times that of the other tools.
+
+**Footprint and licences.**
+
+| Route | Build-time dependency | Run-time dependency | Licence |
+|---|---|---|---|
+| Flang stand-alone helper (`flang-standalone/`) | `libflang-20-dev` (669 MiB installed) and `llvm-20-dev` (370 MiB) | `libLLVM.so.20.1` (`libllvm20`, 137 MiB), 17 intrinsic module files (296 KiB), the 40 MiB helper | Apache-2.0 with LLVM exception |
+| Flang plugin (`flang-plugin/`) | the same headers | the `flang-20` driver (87 MiB) of exactly the release the plugin was built for | same |
+| LFortran | none | conda environment, 1.4 GiB | BSD-3-Clause |
+| fparser | none | Python, 20 MiB venv | BSD-3-Clause |
+
+The stand-alone helper links Flang's parser, semantics and evaluation
+libraries and does not need the `flang` driver. It agrees with the
+driver's accept/reject result on 15,000 of 15,062 files. Of the
+others, 54 are accepted only by the helper: most use the UNSIGNED
+extension, which the driver enables only with `-funsigned` and the
+spike's default feature set enables, and several are PDT tests that
+the driver reports as "not yet implemented". 6 are accepted only by
+the driver (IEEE tests; the spike copies only part of the driver's
+target setup), and 2 abort under the 4 GiB limit (above). Flang offers
+no stable C++ interface, so both Flang routes are built against one
+LLVM major release and must be ported when that release changes.
+
+**A native parser** (requested by the user; the route taken by the C,
+C++ and Lua front ends). Sizes for comparison, in lines (`wc -l`):
+
+| Implementation | Parser and lexer | Semantic analysis |
+|---|---:|---:|
+| CBMC `ansi-c/` | 5,612 (`parser.y` 3,827, `scanner.l` 1,785) | 11,676 (`c_typecheck_*.cpp`) |
+| CBMC `cpp/` | 8,440 (`parse.cpp`, hand-written) | 13,544 (`cpp_typecheck*`) |
+| LFortran 0.69.0 | 6,408 (`parser.yy` 2,912, `tokenizer.re` 1,060, `fixedform_tokenizer.cpp` 2,436) | 55,778 |
+| Flang 20.1.2 | 27,179 (`lib/Parser` 17,304, `include/flang/Parser` 9,875) | 77,474 (`lib/Semantics` 53,359, `lib/Evaluate` 24,115) |
+
+What makes Fortran harder to parse than C:
+
+- *Source form.* In fixed form, columns 1–5 hold labels, column 6
+  marks continuation, text after column 72 is ignored (F2023 6.3.3),
+  and blanks are insignificant outside character context
+  (6.3.3.1p2). The classic consequence is that `DO 10 I = 1.10`
+  assigns to a variable `DO10I`. Flang normalises the text in a
+  prescanner before parsing; LFortran has a separate 2,436-line
+  fixed-form tokenizer.
+- *No reserved words* (5.5.2p1). Classifying a statement needs
+  lookahead over the whole statement (`IF (A) = B` is an assignment).
+  LFortran's bison grammar uses GLR mode and declares 189
+  shift/reduce and 189 reduce/reduce conflicts (`%expect 189`,
+  `%expect-rr 189`); Flang uses backtracking parser combinators.
+  CBMC's C++ parser is a precedent for a hand-written backtracking
+  parser in-tree.
+- *Hollerith constants*, FORMAT specifications (13.3), INCLUDE lines
+  (6.4), and C preprocessing of `.F`/`.F90` files (a compiler
+  convention, §2.4).
+
+Semantic analysis dominates the cost, as it did for Go (Go plan §4.2).
+For modern Fortran it covers implicit typing (8.7), host and use
+association (19.5) with module information across compilation units,
+generic resolution (15.5.5.2), derived types including PDTs, and
+constant expressions for kinds and bounds (10.1.12). It is much
+smaller for FORTRAN 77, which has no modules, generics, derived types,
+pointers or allocatable arrays. Two differences from Go weaken the
+case for an external checker: Fortran has no source-level standard
+library to process, and CBMC must model the semantics of the 218
+intrinsic procedures (16.9) on every route, since Flang supplies only
+their types. A native front end also avoids the constant-folding risk
+by construction, and it adds no build or run-time dependency.
+
+### 6.2 First target code (proposal)
+
+The corpus favours FORTRAN 77 in fixed form: the six legacy
+collections are 5,130 of the 5,409 files outside `gfortran.dg` that
+gfortran accepts on their own, and every parser handles them. Modern
+projects mostly need a module-aware build or the fypp preprocessor
+first.
+Proposed order:
+
+1. **FCVS** (192 self-checking programs) as the conformance suite,
+   in the role the official test suite played for Lua. All 192 write
+   their results with `WRITE` or `PRINT`, so a minimal model of output
+   statements (evaluate the arguments, discard the output) is needed
+   from the start.
+2. **MINPACK** (23 files) and **QUADPACK** (70, with Hollerith
+   arguments) as the first real libraries, then **SLATEC** and
+   **LAPACK** (`COMPLEX*16`, `DOUBLE COMPLEX` and `INTEGER*4` make 900
+   of its files legacy-only; §2.6 item 3).
+3. The **CIVL benchmarks** (53 files, mostly free form, with expected
+   verdicts) as the first verification benchmarks, once Fortran 90
+   free form and modules work.
+
+### 6.3 Decisions needed
+
+1. **Parser route.** Whatever the route, the converter should consume
+   an in-memory Fortran AST (`src/fortran/fortran_parse_tree.h`)
+   rather than a tool's output format, so that a native and an
+   external parser can produce the same tree (Go plan §4.3). Options:
+   - *(a) Native first.* Start a native parser for FORTRAN 77 fixed
+     form, measured against `flang-20 -fc1 -fdebug-unparse-no-sema`
+     on the 5,130 legacy files, as Lua's parser was measured against
+     `luac`. Extend it to free form and Fortran 90 and later
+     incrementally. Decide about an external checker for modern
+     semantics once that data exists, keeping the Flang helper spike
+     as the fallback and as a test oracle.
+   - *(b) Flang helper first* (the Go route): build the stand-alone
+     helper when `libflang-20-dev` is present, convert from its parse
+     tree and symbols, and keep a native parser as a later option.
+   - LFortran and fparser are not recommended as primary parsers, for
+     the reasons in §6.1.
+
+   Recommendation: (a). It matches the proposed first target, adds no
+   dependency, preserves defects by construction, and fits CBMC's C
+   and C++ front ends. The main risk is the effort of modern Fortran
+   semantics, which (a) postpones to a decision point with data.
+2. **First target code**: the order in §6.2.
+
+After these decisions: a feature census of the chosen target code (as
+done for Lua) to order the work.
