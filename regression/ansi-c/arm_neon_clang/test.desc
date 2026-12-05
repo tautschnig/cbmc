@@ -1,0 +1,14 @@
+CORE clang-only
+main.c
+-target aarch64-linux-gnu -ffreestanding
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+^PARSING ERROR$
+--
+Clang's <arm_neon.h> for AArch64 type-checks in full: it uses
+neon_vector_type and neon_polyvector_type, __builtin_bit_cast, the __mfp8 type
+and the __builtin_neon_* builtins, including those of the FP8 extension.
+-ffreestanding avoids including the host's <stdint.h>.

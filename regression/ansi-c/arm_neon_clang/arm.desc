@@ -1,0 +1,11 @@
+CORE clang-only
+main.c
+-target arm-linux-gnueabihf -ffreestanding -mfpu=neon -mfloat-abi=hard
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+^PARSING ERROR$
+--
+Clang's <arm_neon.h> for 32-bit ARM uses the same __builtin_neon_* builtins.
