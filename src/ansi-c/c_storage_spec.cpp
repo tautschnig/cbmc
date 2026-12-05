@@ -34,6 +34,18 @@ void c_storage_spect::read(const typet &type)
     is_weak=true;
   else if(type.id() == ID_used)
     is_used = true;
+  else if(type.id() == ID_overloadable)
+    is_overloadable = true;
+  else if(type.id() == ID_unavailable)
+    is_unavailable = true;
+  else if(type.id() == ID_enable_if)
+  {
+    const exprt &condition = static_cast<const exprt &>(type.find(ID_cond));
+    if(condition.is_constant() && !condition.is_zero())
+      enable_if_conditions.push_back(condition);
+    else
+      has_unsupported_enable_if = true;
+  }
   else if(type.id()==ID_auto)
   {
     // ignore

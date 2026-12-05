@@ -18,9 +18,12 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/symbol.h>
 #include <util/typecheck.h>
 
+#include "c_storage_spec.h"
 #include "designator.h"
 
 #include <map>
+#include <optional>
+#include <set>
 
 class ansi_c_declarationt;
 class bitvector_typet;
@@ -324,6 +327,63 @@ protected:
   asm_label_mapt asm_label_map;
 
   void apply_asm_label(const irep_idt &asm_label, symbolt &symbol);
+
+  /// Clang's overloadable functions in C: for each identifier, the names of
+  /// the functions declared with that identifier and
+  /// __attribute__((overloadable)), see
+  /// https://clang.llvm.org/docs/AttributeReference.html#overloadable
+  std::map<irep_idt, std::set<irep_idt>> overloadable_functions;
+
+  /// Record Clang's attributes "unavailable" and "enable_if" in the type of
+  /// the function \p symbol and, if it is declared with
+  /// __attribute__((overloadable)), give it Clang's (Itanium C++ ABI) mangled
+  /// name and add it to \ref overloadable_functions.
+  /// \param spec: the storage specification of the declaration
+  /// \param [in,out] symbol: the function, whose type has been type checked
+  /// \return the names of the function's parameters as used in its body,
+  ///   if the function has been renamed, which have been added to
+  ///   \ref asm_label_map to rename them, too
+  std::vector<irep_idt> typecheck_clang_function_attributes(
+    const c_storage_spect &spec,
+    symbolt &symbol);
+
+  /// \param symbol: an overloadable function, whose type has been type checked
+  /// \param internal_linkage: whether the function has internal linkage
+  /// \return the name that Clang gives \p symbol: the Itanium C++ ABI mangled
+  ///   name of a function with the parameter types of \p symbol
+  std::string
+  mangle_overloadable_function(const symbolt &symbol, bool internal_linkage);
+
+  /// \param identifier: an identifier that names overloadable functions
+  /// \return the name of the function with this identifier that is not
+  ///   overloadable (Clang allows at most one), if there is one
+  std::optional<irep_idt> plain_function(const irep_idt &identifier) const;
+
+  /// Overload resolution for a call of an identifier that names overloadable
+  /// functions. Implements the subset of Clang's rules (C++ overload
+  /// resolution, [over.match]) for which goto-cc can rank the implicit
+  /// conversions, and reports an error rather than choosing a function when
+  /// the choice depends on the rules it does not implement.
+  /// \param identifier: the identifier that the call uses
+  /// \param overloads: the overloadable functions with that identifier
+  /// \param expr: the call, whose arguments have been type checked
+  /// \return the name of the function to call
+  irep_idt resolve_overloaded_call(
+    const irep_idt &identifier,
+    const std::set<irep_idt> &overloads,
+    const side_effect_expr_function_callt &expr);
+
+  /// Choose the function that an identifier that names overloadable functions
+  /// designates when it is not called: the only one whose address can be
+  /// taken (which a function with pass_object_size parameters cannot).
+  /// \param identifier: the identifier
+  /// \param overloads: the overloadable functions with that identifier
+  /// \param source_location: location of the use
+  /// \return the name of the function
+  irep_idt resolve_overloaded_function_designator(
+    const irep_idt &identifier,
+    const std::set<irep_idt> &overloads,
+    const source_locationt &source_location);
 };
 
 class already_typechecked_exprt : public expr_protectedt

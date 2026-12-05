@@ -38,6 +38,10 @@ public:
     is_inline=false;
     is_weak=false;
     is_used = false;
+    is_overloadable = false;
+    is_unavailable = false;
+    enable_if_conditions.clear();
+    has_unsupported_enable_if = false;
     alias.clear();
     asm_label.clear();
     section.clear();
@@ -45,6 +49,12 @@ public:
 
   bool is_typedef, is_extern, is_static, is_register,
        is_inline, is_thread_local, is_weak, is_used;
+
+  // Clang's __attribute__((overloadable)), __attribute__((unavailable)) and
+  // __attribute__((enable_if(condition, message))), of which goto-cc only
+  // supports conditions that are non-zero integer constants
+  bool is_overloadable, is_unavailable, has_unsupported_enable_if;
+  irept::subt enable_if_conditions;
 
   // __attribute__((alias("foo")))
   irep_idt alias;
@@ -55,17 +65,17 @@ public:
 
   bool operator==(const c_storage_spect &other) const
   {
-    return is_typedef==other.is_typedef &&
-           is_extern==other.is_extern &&
-           is_static==other.is_static &&
-           is_register==other.is_register &&
-           is_thread_local==other.is_thread_local &&
-           is_inline==other.is_inline &&
-           is_weak==other.is_weak &&
+    return is_typedef == other.is_typedef && is_extern == other.is_extern &&
+           is_static == other.is_static && is_register == other.is_register &&
+           is_thread_local == other.is_thread_local &&
+           is_inline == other.is_inline && is_weak == other.is_weak &&
            is_used == other.is_used &&
-           alias==other.alias &&
-           asm_label==other.asm_label &&
-           section==other.section;
+           is_overloadable == other.is_overloadable &&
+           is_unavailable == other.is_unavailable &&
+           enable_if_conditions == other.enable_if_conditions &&
+           has_unsupported_enable_if == other.has_unsupported_enable_if &&
+           alias == other.alias && asm_label == other.asm_label &&
+           section == other.section;
   }
 
   bool operator!=(const c_storage_spect &other) const
@@ -83,6 +93,11 @@ public:
     is_thread_local |=other.is_thread_local;
     is_weak         |=other.is_weak;
     is_used         |=other.is_used;
+    is_overloadable |= other.is_overloadable;
+    is_unavailable |= other.is_unavailable;
+    if(enable_if_conditions.empty())
+      enable_if_conditions = other.enable_if_conditions;
+    has_unsupported_enable_if |= other.has_unsupported_enable_if;
     if(alias.empty())
       alias=other.alias;
     if(asm_label.empty())

@@ -1,0 +1,11 @@
+CORE clang-only
+main.c
+-DUNAVAILABLE
+^EXIT=(1|64)$
+^SIGNAL=0$
+'h' is unavailable
+^CONVERSION ERROR$
+--
+--
+As in Clang, overload resolution chooses the unavailable function, which is an
+error.

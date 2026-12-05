@@ -862,6 +862,17 @@ void c_typecheck_baset::typecheck_expr_symbol(exprt &expr)
 {
   irep_idt identifier = to_symbol_expr(expr).identifier();
 
+  // Clang's overloadable functions, when not called
+  const auto overloads = overloadable_functions.find(identifier);
+  if(expr.get_bool(ID_C_overload_resolved))
+    expr.remove(ID_C_overload_resolved);
+  else if(overloads != overloadable_functions.end())
+  {
+    identifier = resolve_overloaded_function_designator(
+      identifier, overloads->second, expr.source_location());
+    to_symbol_expr(expr).identifier(identifier);
+  }
+
   // Is it a parameter? We do this while checking parameter lists.
   id_type_mapt::const_iterator p_it=parameter_map.find(identifier);
   if(p_it!=parameter_map.end())
@@ -2164,6 +2175,15 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
   if(f_op.id()==ID_symbol)
   {
     irep_idt identifier = to_symbol_expr(f_op).identifier();
+
+    // Clang's overloadable functions
+    const auto overloads = overloadable_functions.find(identifier);
+    if(overloads != overloadable_functions.end())
+    {
+      identifier = resolve_overloaded_call(identifier, overloads->second, expr);
+      to_symbol_expr(f_op).identifier(identifier);
+      f_op.set(ID_C_overload_resolved, true);
+    }
 
     asm_label_mapt::const_iterator entry=
       asm_label_map.find(identifier);

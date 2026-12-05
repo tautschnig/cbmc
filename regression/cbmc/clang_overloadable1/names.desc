@@ -1,0 +1,25 @@
+CORE
+main.i
+--arch arm64 --os freebsd --show-symbol-table
+^EXIT=0$
+^SIGNAL=0$
+^Symbol\.+: _Z1fi$
+^Symbol\.+: _Z1fii$
+^Symbol\.+: _Z1mi$
+^Symbol\.+: _Z1ml$
+^Symbol\.+: _ZL1mPKc$
+^Symbol\.+: _Z1nP1SS0_PKS_S2_$
+^Symbol\.+: _Z1n1Tdb$
+^Symbol\.+: _Z1nPFiizEPFvvE$
+^Symbol\.+: _Z1nUa9enable_ifILi1EEi$
+^Symbol\.+: _Z4openPKcU17pass_object_size1i$
+^Symbol\.+: _Z4openPKcU17pass_object_size1ij$
+^Symbol\.+: _Z6open64Ua9enable_ifILi1EEPKcU17pass_object_size1i$
+^Symbol\.+: open$
+--
+^warning: ignoring
+--
+Clang gives overloadable functions their Itanium C++ ABI mangled names, with
+Clang's vendor qualifiers for enable_if and pass_object_size; clang 21.1.8 (nm)
+gives the external functions that it emits these names. The unmarked open is
+not renamed.

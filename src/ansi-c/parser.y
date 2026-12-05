@@ -178,6 +178,11 @@ int yyansi_cerror(const std::string &error);
 %token TOK_GCC_ATTRIBUTE_DESTRUCTOR "destructor"
 %token TOK_GCC_ATTRIBUTE_FALLTHROUGH "fallthrough"
 %token TOK_GCC_ATTRIBUTE_USED "used"
+%token TOK_GCC_ATTRIBUTE_OVERLOADABLE "overloadable"
+%token TOK_GCC_ATTRIBUTE_PASS_OBJECT_SIZE "pass_object_size"
+%token TOK_GCC_ATTRIBUTE_PASS_DYNAMIC_OBJECT_SIZE "pass_dynamic_object_size"
+%token TOK_GCC_ATTRIBUTE_ENABLE_IF "enable_if"
+%token TOK_GCC_ATTRIBUTE_UNAVAILABLE "unavailable"
 %token TOK_GCC_LABEL   "__label__"
 %token TOK_MSC_ASM     "__asm"
 %token TOK_MSC_BASED   "__based"
@@ -1726,6 +1731,18 @@ gcc_type_attribute:
         { $$=$1; set($$, ID_destructor); }
         | TOK_GCC_ATTRIBUTE_USED
         { $$=$1; set($$, ID_used); }
+        | TOK_GCC_ATTRIBUTE_OVERLOADABLE
+        { $$=$1; set($$, ID_overloadable); }
+        | TOK_GCC_ATTRIBUTE_PASS_OBJECT_SIZE '(' comma_expression ')'
+        { $$=$1; set($$, ID_pass_object_size); parser_stack($$).add(ID_size)=parser_stack($3); }
+        | TOK_GCC_ATTRIBUTE_PASS_DYNAMIC_OBJECT_SIZE '(' comma_expression ')'
+        { $$=$1; set($$, ID_pass_dynamic_object_size); parser_stack($$).add(ID_size)=parser_stack($3); }
+        | TOK_GCC_ATTRIBUTE_ENABLE_IF '(' assignment_expression ',' TOK_STRING ')'
+        { $$=$1; set($$, ID_enable_if); parser_stack($$).add(ID_cond)=parser_stack($3); }
+        | TOK_GCC_ATTRIBUTE_UNAVAILABLE
+        { $$=$1; set($$, ID_unavailable); }
+        | TOK_GCC_ATTRIBUTE_UNAVAILABLE '(' TOK_STRING ')'
+        { $$=$1; set($$, ID_unavailable); }
         ;
 
 gcc_attribute:

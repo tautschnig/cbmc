@@ -1720,6 +1720,68 @@ enable_or_disable ("enable"|"disable")
 "used" |
 "__used__"          { BEGIN(GCC_ATTRIBUTE3); loc(); return TOK_GCC_ATTRIBUTE_USED; }
 
+  /* Clang only, and not (yet) in the C++ front end: GCC ignores these
+     attributes */
+"overloadable" |
+"__overloadable__"  { if(PARSER.mode == configt::ansi_ct::flavourt::CLANG &&
+                         !PARSER.cpp98)
+                      {
+                        BEGIN(GCC_ATTRIBUTE3);
+                        loc();
+                        return TOK_GCC_ATTRIBUTE_OVERLOADABLE;
+                      }
+                      else
+                        BEGIN(GCC_ATTRIBUTE4);
+                    }
+
+"pass_object_size" |
+"__pass_object_size__" { if(PARSER.mode == configt::ansi_ct::flavourt::CLANG &&
+                         !PARSER.cpp98)
+                      {
+                        BEGIN(GCC_ATTRIBUTE3);
+                        loc();
+                        return TOK_GCC_ATTRIBUTE_PASS_OBJECT_SIZE;
+                      }
+                      else
+                        BEGIN(GCC_ATTRIBUTE4);
+                    }
+
+"pass_dynamic_object_size" |
+"__pass_dynamic_object_size__" { if(PARSER.mode == configt::ansi_ct::flavourt::CLANG &&
+                         !PARSER.cpp98)
+                      {
+                        BEGIN(GCC_ATTRIBUTE3);
+                        loc();
+                        return TOK_GCC_ATTRIBUTE_PASS_DYNAMIC_OBJECT_SIZE;
+                      }
+                      else
+                        BEGIN(GCC_ATTRIBUTE4);
+                    }
+
+"enable_if" |
+"__enable_if__"     { if(PARSER.mode == configt::ansi_ct::flavourt::CLANG &&
+                         !PARSER.cpp98)
+                      {
+                        BEGIN(GCC_ATTRIBUTE3);
+                        loc();
+                        return TOK_GCC_ATTRIBUTE_ENABLE_IF;
+                      }
+                      else
+                        BEGIN(GCC_ATTRIBUTE4);
+                    }
+
+"unavailable" |
+"__unavailable__"   { if(PARSER.mode == configt::ansi_ct::flavourt::CLANG &&
+                         !PARSER.cpp98)
+                      {
+                        BEGIN(GCC_ATTRIBUTE3);
+                        loc();
+                        return TOK_GCC_ATTRIBUTE_UNAVAILABLE;
+                      }
+                      else
+                        BEGIN(GCC_ATTRIBUTE4);
+                    }
+
 {ws}                { /* ignore */ }
 {newline}           { /* ignore */ }
 {identifier}        { BEGIN(GCC_ATTRIBUTE4); }
