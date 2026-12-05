@@ -1,0 +1,14 @@
+CORE
+main.py
+--unwind 5
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: dict.setdefault, dict.get, values() and items() hand out the stored
+objects. A dict held its list values by value, so the object they returned
+was a copy and `d.setdefault(k, []).append(x)` changed nothing (false
+proofs, present at 43e67a737c5). A dict whose values a method or view hands
+out and that may hold lists or dicts now holds tagged values (references).

@@ -100,6 +100,10 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   // pointer (escaped heap class, below), the container's elements are
   // tagged (the object's pointer, boxed).
   std::set<std::pair<std::string, std::string>> holders;
+  // Dicts whose values a method returns or a view yields (get, setdefault,
+  // values, items, pop, popitem): the caller may change such a value in
+  // place, so a list or dict value is held by reference (widened below).
+  std::set<std::string> value_reads;
   // The kinds of object (list, dict, set, tuple) bound to each slot.
   std::map<std::string, std::set<std::string>> kinds;
   // The categories of the keys stored into each slot's dicts (displays,
@@ -1378,6 +1382,10 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         const jsont &recv = json_member(f, "value");
         const std::string rs = slot(recv);
         seen_attr_calls[m]++;
+        if(
+          !rs.empty() && (m == "get" || m == "setdefault" || m == "values" ||
+                          m == "items" || m == "pop" || m == "popitem"))
+          value_reads.insert(rs);
         if(m == "append" && n_args == 1)
           store(rs, nth(0));
         else if(m == "insert" && n_args == 2)
@@ -1907,6 +1915,17 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &[r, cs] : joined)
     if(cs.size() >= 2 && mutated_roots.count(r) != 0)
       widened_roots.insert(r);
+  // PLR 3.1: a dict value that a method or a view hands out is the stored
+  // object; a list or dict held by value there was a copy
+  // (`d.setdefault(k, []).append(x)` changed nothing).
+  for(const auto &v : value_reads)
+  {
+    const std::string r = uf.find(v);
+    if(
+      joined_kinds[r] == std::set<std::string>{"dict"} &&
+      (joined[r].count("list") != 0 || joined[r].count("dict") != 0))
+      widened_roots.insert(r);
+  }
   // The escaped classes that will be held by pointer (see the heap
   // classes below): lists, and dicts with str keys, of fully followed
   // classes. Their holders' elements are tagged.
