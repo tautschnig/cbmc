@@ -1,0 +1,11 @@
+CORE clang-only
+main.c
+--verbosity 10 -x c-header -c -o x_c_header.gb
+^Not compiling 'main.c', which is input for a precompiled header$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Writing binary format object
+--
+With -x c-header, Clang writes a precompiled header (here named
+x_c_header.gb). goto-cc must run Clang rather than write a goto binary.

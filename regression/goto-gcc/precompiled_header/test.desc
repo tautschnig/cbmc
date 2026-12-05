@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+-x c-header -c -o main.gb
+^EXIT=0$
+^SIGNAL=0$
+--
+objcopy
+--
+With -x c-header, GCC writes a precompiled header (here named main.gb), which
+cannot hold a goto-cc section. goto-gcc compiled main.c and then failed when
+objcopy did not recognise the precompiled header.

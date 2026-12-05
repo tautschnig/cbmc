@@ -1,0 +1,13 @@
+CORE clang-only
+main.c
+--verbosity 10 -Xclang -emit-pch -c -o emit_pch.gb
+^Writing a precompiled header, which has no goto code$
+^EXIT=0$
+^SIGNAL=0$
+--
+^Writing binary format object
+--
+With -Xclang -emit-pch, Clang writes a precompiled header (here named
+emit_pch.gb) whatever the language of the input. goto-cc must run Clang
+rather than write a goto binary, as users of the precompiled header pass it
+to Clang (-Xclang -include-pch emit_pch.gb).

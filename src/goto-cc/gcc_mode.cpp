@@ -449,6 +449,24 @@ int gcc_modet::doit()
      !cmdline.have_infile_arg())
     return run_gcc(compiler); // exit!
 
+  // With "-Xclang -emit-pch", Clang writes a precompiled header whatever the
+  // language of the input. A precompiled header cannot hold goto code, nor
+  // does it need to: preprocessing a translation unit that uses it with
+  // "-Xclang -include-pch <file>", as goto-cc does, includes the text of the
+  // header it was made from.
+  if(cmdline.isset("Xclang"))
+  {
+    for(const auto &value : cmdline.get_values("Xclang"))
+    {
+      if(value == "-emit-pch")
+      {
+        log.debug() << "Writing a precompiled header, which has no goto code"
+                    << messaget::eom;
+        return run_gcc(compiler); // exit!
+      }
+    }
+  }
+
   // get configuration
   config.set(cmdline);
 
@@ -773,7 +791,15 @@ int gcc_modet::doit()
       {
         // do any preprocessing needed
 
-        if(language=="cpp-output" || language=="c++-cpp-output")
+        if(has_suffix(language, "-header"))
+        {
+          // -x c-header, -x c++-header etc. make GCC and Clang write a
+          // precompiled header, see "-Xclang -emit-pch" above
+          log.debug() << "Not compiling '" << arg_it->arg
+                      << "', which is input for a precompiled header"
+                      << messaget::eom;
+        }
+        else if(language == "cpp-output" || language == "c++-cpp-output")
         {
           compiler.add_input_file(arg_it->arg);
         }
