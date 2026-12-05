@@ -3739,6 +3739,10 @@ of point fixes, with the measurements that support them.
 | **Tuples and dicts compared as structs** (a list inside compared beyond its length; dicts of different value types did not compare): `(a, 1) == ([1], 1)` and `{"k": a} == {"k": [1]}` false for a shrunk a | 6.10.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-05, `f254f853078`): `container_slot_equal` is recursive (lists to their length, tuples by component, dicts by matching keys, a tagged value against a list or tuple through its list slot) and `==`/`!=` of tuples and dicts use it; `container-equality-is-elementwise` |
 | `tuple(xs)` of a non-constant list was some value; `.index`/`.count` of a tagged list or tuple were not dispatched; a tagged value against a tuple display was open when the lengths differ | 4.6.5, 6.10.1 | false alarms (present at 43e67a737c5) | CLOSED (2026-12-05, `aaa5ee62f69`); `tuple-of-any-list`. `enumerate`/`zip` of tagged sequences closed by `f254f853078` |
 | `b in [a, [7]]` (a list among lists) was reported as a model limitation, and a list against a list of tagged values stopped the conversion (an invariant failure) | 6.10.2 | false alarm and a crash (present at 43e67a737c5) | CLOSED (2026-12-05, `5c309542891`); `list-membership-among-lists` |
+| **Numbers of different types inside containers compared by a cast**: `1 not in [1.5, 2.5]` refuted (the float truncated), `(1, 2) != (1.5, 2)` refuted once tuples compared element-wise (`f254f853078`), `xs.index(2.0)` of ints a model bound and `xs.index("a")` raised nothing | 6.10.1 | **false proofs** (present at 43e67a737c5, the tuple one since `f254f853078`) | CLOSED (2026-12-05, `91ba1c29b24`): `container_slot_equal` compares numbers exactly and a str with a number as unequal; membership and index/count/remove compare instead of converting; `numbers-in-containers-compare-by-value` |
+| `d.get(1.0)` of a dict with int keys converts the key to the key type (a model bound; `d.get(1.5)` too) | 6.10.1 | model bound (sound) | OPEN: the same compare-instead-of-convert rule for dict keys (a float key equal to an int finds it; another does not) |
+| **A function returning a module list returned a copy** (`f().append(1)` missed the module's list) | 3.1 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-05, `8b5499ae455`): a list class with a module name and a return is held by pointer; `module-list-returned-is-shared` |
+| A special method returning an element of a list field (`__getitem__` returning `self.rows[i]`), and a nested function returning an enclosing local, return copies (`t[0].append(5)` misses `t.rows[0]`) | 3.1 | **false proof** (r1 shape) and false alarm (present at 43e67a737c5) | OPEN: the special method's return and the field's elements are two holders; the heap rule (next paragraph of 16.2) does not cover them |
 | `count`/`index` of a tagged str gave some value | 4.7.1 | false alarm (present at 43e67a737c5) | CLOSED (2026-12-05) for count and index (dispatched on the STR tag); `tagged-receiver-count-index`. OPEN: the other str methods of a tagged receiver; under `--python-smt-strings` Z3 answers unknown for count/index (VERIFICATION ERROR, was a false alarm) |
 | **A dict value of another type than the dict's was recorded as the stored expression** (`dict_runtime_value_overrides`) and evaluated again at each read: `d["k"] = n; n = "b"` made `d["k"]` "b"; a store through an alias of the dict (`e = d; e["k"] = ...`) or `d.update(...)` left it stale | 3.1, 7.2 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-04, `9a9e9234890`): nothing is recorded; a dict the inference sees holding values of two types is a dict of tagged values from its first binding (`container_pv_dicts`); harness formulas unchanged; `dict-store-is-the-stored-value`. The map's reader in `convert_subscript` and its erasures are dead code now (to remove) |
 | `out = out + [row]` builds a list whose elements the comparison does not read precisely | 6.7 | false alarm (pre-existing) | OPEN |
@@ -3771,7 +3775,7 @@ of point fixes, with the measurements that support them.
 | `a, *b, c = t` of a tuple was not encoded | 7.2 | false alarm (present at 43e67a737c5) | CLOSED (2026-12-04, `53783871694`): unpacked as the list of its elements (`tuple_as_list`); `starred-unpack-of-tuple` |
 | **A for loop over a tuple that is not a display or a tracked tuple (a parameter, a call's result) ran its body at most once** (the unsupported-iterable lowering) | 8.3 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-04, `97d1fecb758`): iterated as its list; the unsupported-iterable lowering runs the body any number of times; `for-over-any-tuple` |
 | A comprehension over a tuple-typed parameter or a call returning a tuple was not encoded (or, over a parameter, ran at most once) | 6.2.4 | false alarm and **false proof** (present at 43e67a737c5) | CLOSED (2026-12-04, `3a529637236`): a comprehension whose lowering gives nothing is converted as its loops; `comprehension-fallback-is-loop`. OPEN: a comprehension over `range()` of a non-constant bound keeps its previous lowering (a nested one is some list), since its loop would need an unwinding bound |
-| `for i, (a, b) in enumerate(ps):` (a nested target) is reported as not encoded | 7.2, 8.3 | false alarm (property `python-not-encoded`, present at 43e67a737c5) | OPEN |
+| `for i, (a, b) in enumerate(ps):` (a nested target) was reported as not encoded | 7.2, 8.3 | false alarm (present at 43e67a737c5) | CLOSED (2026-12-04, `c433405ccf8`, the for target assigned) |
 | **`x, y = f(5)` with f returning a tagged value (`-> tuple`) did not call f**: the targets were bound from the tuple display of f's return statement (`function_returned_literal`), which reads f's parameters outside the call, so f's side effects and assertions were skipped | 7.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-03): the value is evaluated into a temporary first; when f has one return statement building a tuple of type T, the targets are read through the box (`returned_tuple_type`; T is part of the signature a caller is converted against, so a caller converted against an older T is converted again), otherwise they get some value; `unpack-tagged-call-result`, `limit-tuple-return` (was KNOWNBUG) |
 | **`==` of two tagged lists, tuples, dicts, sets, instances or complex numbers compared their int payloads** (0 for each): `f(5) == f(7)` of two returned tuples verified | 6.10.1 | **false proof** (introduced by `ec0c41b2db4`, which compared tagged values with `value_equal`) | CLOSED (2026-12-03): `value_equal` has a case per tag: the same object is equal (an instance only when neither class defines `__eq__`), otherwise the result is open; closures by identity; `tagged-equality-of-containers`. Costs h1 0.7 % more variables (keys compared while h1 builds a `collections.Counter` of tagged values) |
 | Two distinct tagged lists or tuples with equal elements are not proved equal, nor two with different elements unequal (`g([1]) == g([1])` with g's parameter tagged; `f(5) != f(7)` of returned tuples) | 6.10.1 | false alarms (as at 43e67a737c5; `ec0c41b2db4` made any two equal) | OPEN. A list or tuple built at the comparison (a display) is compared element by element (2026-12-04). For two whose tags are known only at run time, comparing all elements in `value_equal` made h1's formula 88 % larger (638842 -> 1203506 variables; the keys compared while h1 builds a `collections.Counter` of tagged values), comparing the first two 12 %, and the same comparison as a statement guarded by the tags gained nothing (the tags are symbolic in symex too). Pattern (a): the elements' types are not known |
@@ -3886,6 +3890,31 @@ builtin per runtime type through `preconverted_values`, so a builtin's
 typed lowering serves its tagged arguments too; seven builtins use it.
 Extending it to every builtin that reads a number or a str is the
 whole-group step for the builtins.
+
+**(a), the heap rule is a list of aliasing patterns (2026-12-05).** A list
+class is held by pointer when the element inference recognises a pattern
+by which two live holders share it: a field and a name, parameter or
+return; a return and a parameter; a return and a module name (added by
+`8b5499ae455`); an element of a list, dict or tuple; a conditional alias.
+Every pattern missing from the list is a false proof (by-value copies
+miss mutations), as each one added this month was. The sound default is
+the converse: hold a list by pointer unless the inference proves it has
+one holder at a time. With harness programs compared directly (below),
+the cost of that default can now be measured; the typed-element heap
+lists (`heap_container_slots` with their element type) keep the
+elements untagged where the list is not itself an element of a tagged
+container.
+
+**Measurement: names change formulas (2026-12-05).** A second instance:
+`91ba1c29b24` changed no harness program, but 1p1lo_tight's formula grew
+5.4 % (5931775 -> 6253909 variables) and its time 400 -> 464 s, mut_false's
+5.6 %, from the renumbering of temporaries (253 sites name temporaries
+from global counters, so a change anywhere renumbers later ones). Cost
+checks now compare harness programs with temporaries normalised. Open:
+why CBMC's formula depends on symbol names (a candidate: the order of
+string-refinement or array-theory work, by symbol interning order); a
+naming discipline (temporaries numbered per function) would at least
+confine the renumbering to the function a change touches.
 
 **(e), equality (2026-12-05).** Element equality was implemented in at
 least six places with different answers: struct equality (tuples, dicts,
