@@ -13,6 +13,7 @@ Author: Michael Tautschnig
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
+#include <util/expr_iterator.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
 #include <util/namespace.h>
@@ -2967,10 +2968,61 @@ static std::size_t devirtualise(goto_modelt &goto_model)
   return count;
 }
 
+/// Reduce the integer constants of the model's instructions whose value
+/// does not fit their type modulo 2^width, as rustc wraps a niche value
+/// around the niche's type (`codegen_tag_value`). Kani 0.68 writes the
+/// niche value of a variant below the niche range (an uninhabited variant,
+/// in code that cannot run) unwrapped, and CBMC's conversions of such a
+/// constant fail an invariant.
+/// \return the number of constants changed
+static std::size_t wrap_wide_constants(goto_modelt &goto_model)
+{
+  std::size_t count = 0;
+  auto wrap = [&count](exprt expr) -> std::optional<exprt>
+  {
+    bool changed = false;
+    for(auto it = expr.depth_begin(); it != expr.depth_end(); ++it)
+    {
+      if(
+        it->id() != ID_constant ||
+        (it->type().id() != ID_unsignedbv && it->type().id() != ID_signedbv))
+      {
+        continue;
+      }
+      const auto &type = to_bitvector_type(it->type());
+      const irep_idt &value = to_constant_expr(*it).get_value();
+      const std::size_t width = type.get_width();
+      const std::string &digits = id2string(value);
+      // a bvrep is hexadecimal with 4 bits per digit
+      if(width == 0 || digits.size() * 4 <= width)
+        continue;
+      mp_integer v = string2integer(digits, 16);
+      if(v < power(2, width))
+        continue;
+      v %= power(2, width);
+      if(type.id() == ID_signedbv && v >= power(2, width - 1))
+        v -= power(2, width);
+      it.mutate() = from_integer(v, type);
+      ++count;
+      changed = true;
+    }
+    if(!changed)
+      return {};
+    return expr;
+  };
+  for(auto &entry : goto_model.goto_functions.function_map)
+  {
+    for(auto &instruction : entry.second.body.instructions)
+      instruction.transform(wrap);
+  }
+  return count;
+}
+
 perf_rust_statisticst
 perf_rust_lower(goto_modelt &goto_model, perf_summary_databaset &database)
 {
   perf_rust_statisticst statistics;
+  statistics.wide_constants = wrap_wide_constants(goto_model);
   // (calls through vtables first: they may pass a constant variant)
   statistics.devirtualised_calls = devirtualise(goto_model);
   statistics.specialised_calls = specialise_dispatchers(goto_model);

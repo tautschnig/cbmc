@@ -142,6 +142,10 @@ struct perf_rust_statisticst
   /// Calls through trait-object vtables replaced by direct calls of the
   /// functions the model stores in the vtable member.
   std::size_t devirtualised_calls = 0;
+  /// Integer constants whose value does not fit their type, reduced modulo
+  /// 2^width (Kani 0.68 writes the niche value of an uninhabited enum
+  /// variant without wrapping it around the niche's type).
+  std::size_t wide_constants = 0;
 };
 
 /// Rewrite the calls of std accessors and searches of views (see the file

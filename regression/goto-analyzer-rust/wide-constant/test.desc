@@ -1,0 +1,18 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: Rust model: .*, 1 constants wider than their type wrapped$
+^src/lib.rs:41: F7 \[proven\] in dedup: contains\(&out, x\)$
+--
+Invariant check failed
+--
+With Kani 0.68.0 the model of make::<Empty> assigns 0x100000000 to the
+8-bit tag of E (codegen_set_discriminant computes the niche value of V0,
+which is below the niche range, with a wrapping u32 subtraction and does
+not wrap the sum around the tag's type). CBMC's conversions of the
+constant fail the precondition of bvrep2integer; the lowering reduces it
+modulo 2^8 first. lol_html's generated crate had one such constant
+(selectors' SimpleSelectorParseResult::PseudoElement with lol_html's
+uninhabited pseudo-element type).
