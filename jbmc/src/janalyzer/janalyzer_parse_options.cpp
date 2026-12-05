@@ -24,6 +24,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <goto-programs/set_properties.h>
 #include <goto-programs/show_properties.h>
 #include <goto-programs/show_symbol_table.h>
+#include <goto-programs/write_goto_binary.h>
 
 #include <analyses/constant_propagator.h>
 #include <analyses/dependence_graph.h>
@@ -39,6 +40,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <java_bytecode/lazy_goto_model.h>
 #include <java_bytecode/remove_exceptions.h>
 #include <java_bytecode/remove_instanceof.h>
+#include <java_bytecode/remove_java_new.h>
 #include <langapi/language.h>
 #include <langapi/mode.h>
 #include <linking/static_lifetime_init.h>
@@ -74,6 +76,12 @@ void janalyzer_parse_optionst::get_command_line_options(optionst &options)
 
   if(cmdline.isset("function"))
     options.set_option("function", cmdline.get_value("function"));
+
+  if(cmdline.isset("write-goto-binary"))
+  {
+    options.set_option(
+      "write-goto-binary", cmdline.get_value("write-goto-binary"));
+  }
 
   parse_java_language_options(cmdline, options);
 
@@ -416,6 +424,15 @@ int janalyzer_parse_optionst::doit()
     return CPROVER_EXIT_SUCCESS;
   }
 
+  if(cmdline.isset("write-goto-binary"))
+  {
+    const std::string file = cmdline.get_value("write-goto-binary");
+    log.status() << "Writing GOTO program to " << file << messaget::eom;
+    if(write_goto_binary(file, goto_model, ui_message_handler))
+      return CPROVER_EXIT_CONVERSION_FAILED;
+    return CPROVER_EXIT_SUCCESS;
+  }
+
   // show it?
   if(
     cmdline.isset("show-goto-functions") ||
@@ -650,8 +667,36 @@ bool janalyzer_parse_optionst::process_goto_functions(
   log.status() << "Running GOTO functions transformation passes"
                << messaget::eom;
 
-  // remove catch and throw
-  remove_exceptions(goto_model, *class_hierarchy.get(), ui_message_handler);
+  if(options.is_set("write-goto-binary"))
+  {
+    // remove_exceptions needs calls of symbols, but the virtual calls are
+    // kept for --write-goto-binary. A throw leaves the function and the
+    // handlers are not entered, which is what the performance detectors need.
+    for(auto &entry : goto_model.goto_functions.function_map)
+    {
+      goto_programt &body = entry.second.body;
+      if(body.instructions.empty())
+        continue;
+      const auto end = std::prev(body.instructions.end());
+      for(auto &instruction : body.instructions)
+      {
+        if(instruction.is_throw())
+        {
+          auto labels = instruction.labels;
+          instruction = goto_programt::make_goto(
+            end, true_exprt{}, instruction.source_location());
+          instruction.labels = std::move(labels);
+        }
+        else if(instruction.is_catch())
+          instruction.turn_into_skip();
+      }
+    }
+  }
+  else
+  {
+    // remove catch and throw
+    remove_exceptions(goto_model, *class_hierarchy.get(), ui_message_handler);
+  }
 
   // recalculate numbers, etc.
   goto_model.goto_functions.update();
@@ -685,6 +730,22 @@ void janalyzer_parse_optionst::process_goto_function(
     symbol_table,
     *class_hierarchy,
     ui_message_handler);
+
+  if(options.is_set("write-goto-binary"))
+  {
+    // The program is written for analyses that resolve virtual calls and
+    // read the values of calls themselves (goto-analyzer --perf-findings):
+    // keep both, and replace the Java-specific allocations by C ones.
+    remove_java_new(
+      function.get_function_id(),
+      goto_function,
+      symbol_table,
+      ui_message_handler);
+    transform_assertions_assumptions(
+      options, function.get_goto_function().body);
+    return;
+  }
+
   // Java virtual functions -> explicit dispatch tables:
   remove_virtual_functions(function, *class_hierarchy);
 
@@ -785,6 +846,8 @@ void janalyzer_parse_optionst::help()
     " {y--show-parse-tree} \t show parse tree\n"
     " {y--show-symbol-table} \t show loaded symbol table\n"
     HELP_SHOW_GOTO_FUNCTIONS
+    " {y--write-goto-binary} {ufile} \t write the GOTO program to {ufile},"
+    " with virtual calls and the return values of calls kept, and exit\n"
     HELP_SHOW_PROPERTIES
     "\n"
     "Program instrumentation options:\n"

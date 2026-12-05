@@ -129,6 +129,7 @@ class optionst;
   OPT_SHOW_PROPERTIES \
   "(no-assertions)(no-assumptions)" \
   "(show-symbol-table)(show-parse-tree)" \
+  "(write-goto-binary):" \
   "(property):" \
   "(verbosity):(version)" \
   "(arch):" \
