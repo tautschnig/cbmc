@@ -762,8 +762,10 @@ unary_expression:
           parser_stack($$).id(ID_alignof);
           parser_stack($$).add(ID_type_arg).swap(parser_stack($3));
         }
-        | TOK_BIT_CAST '(' type_name ',' unary_expression ')'
-        { $$=$1;
+        | TOK_BIT_CAST '(' type_name ',' comma_expression ')'
+        { // Clang parses the operand as an expression (ParseExpression),
+          // which includes the comma operator.
+          $$=$1;
           set($$, ID_bit_cast);
           mto($$, $5);
           parser_stack($$).type().swap(parser_stack($3));
