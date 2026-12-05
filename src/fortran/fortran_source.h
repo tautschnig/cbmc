@@ -32,8 +32,8 @@ enum class fortran_source_formt
 };
 
 /// The source form that compilers infer from a file name: `.f`, `.for`,
-/// `.ftn`, `.f77` (and their upper-case variants) are fixed form, all
-/// other suffixes free form. The standard leaves the choice to the
+/// `.ftn`, `.f77`, `.fpp` (and their upper-case variants) are fixed form,
+/// all other suffixes free form. The standard leaves the choice to the
 /// processor (F2023 6.3.1).
 fortran_source_formt fortran_source_form_from_path(const std::string &path);
 

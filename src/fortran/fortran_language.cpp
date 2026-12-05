@@ -14,6 +14,7 @@ Author: Kiro
 #include <util/message.h>
 
 #include "fortran_parser.h"
+#include "fortran_preprocess.h"
 #include "fortran_source.h"
 
 #include <filesystem>
@@ -53,8 +54,15 @@ bool fortran_languaget::parse(
   message_handlert &message_handler)
 {
   messaget log{message_handler};
-  const std::string source{
+  std::string source{
     std::istreambuf_iterator<char>{instream}, std::istreambuf_iterator<char>{}};
+  if(fortran_needs_preprocessing(path, source))
+  {
+    std::string preprocessed;
+    if(fortran_preprocess(path, source, preprocessed, message_handler))
+      return true;
+    source = std::move(preprocessed);
+  }
   try
   {
     const auto prescanned = fortran_prescan(

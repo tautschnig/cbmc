@@ -55,8 +55,12 @@ fortran_source_formt fortran_source_form_from_path(const std::string &path)
     suffix.begin(),
     [](char c)
     { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
-  if(suffix == "f" || suffix == "for" || suffix == "ftn" || suffix == "f77")
+  if(
+    suffix == "f" || suffix == "for" || suffix == "ftn" || suffix == "f77" ||
+    suffix == "fpp")
+  {
     return fortran_source_formt::FIXED;
+  }
   return fortran_source_formt::FREE;
 }
 
@@ -199,6 +203,13 @@ protected:
     std::size_t begin,
     std::size_t end,
     std::uint32_t line_no);
+
+  /// for each line, the file (an index into result.files) and line
+  /// number it comes from, after C preprocessor line markers
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> origins;
+  /// Record the origin of each line; line markers (`# 12 "file"`, `#line
+  /// 12`) become empty lines.
+  void read_line_markers(std::vector<std::string> &lines);
 
   void scan_fixed(const std::vector<std::string> &lines);
   void scan_free(const std::vector<std::string> &lines);
@@ -548,12 +559,61 @@ static std::vector<std::string> split_lines(const std::string &text)
   return lines;
 }
 
+void prescannert::read_line_markers(std::vector<std::string> &lines)
+{
+  origins.resize(lines.size());
+  std::uint32_t file = file_index;
+  std::uint32_t next_line = 1;
+  for(std::size_t index = 0; index < lines.size(); ++index)
+  {
+    std::string &line = lines[index];
+    std::size_t i = 1;
+    if(line.empty() || line[0] != '#')
+    {
+      origins[index] = {file, next_line++};
+      continue;
+    }
+    while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
+      ++i;
+    if(line.compare(i, 4, "line") == 0)
+    {
+      i += 4;
+      while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
+        ++i;
+    }
+    if(i >= line.size() || !is_digit(line[i]))
+    {
+      origins[index] = {file, next_line++}; // another directive
+      continue;
+    }
+    std::uint32_t number = 0;
+    while(i < line.size() && is_digit(line[i]))
+      number = number * 10 + static_cast<std::uint32_t>(line[i++] - '0');
+    while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
+      ++i;
+    if(i < line.size() && line[i] == '"')
+    {
+      const std::size_t end = line.find('"', i + 1);
+      const std::string name = line.substr(i + 1, end - i - 1);
+      const auto found =
+        std::find(result.files.begin(), result.files.end(), name);
+      file = static_cast<std::uint32_t>(found - result.files.begin());
+      if(found == result.files.end())
+        result.files.push_back(name);
+    }
+    origins[index] = {file, 0};
+    next_line = number;
+    line.clear();
+  }
+}
+
 void prescannert::scan_fixed(const std::vector<std::string> &lines)
 {
   for(std::size_t index = 0; index < lines.size(); ++index)
   {
     const std::string &line = lines[index];
-    const auto line_no = static_cast<std::uint32_t>(index + 1);
+    file_index = origins[index].first;
+    const auto line_no = origins[index].second;
 
     if(line.empty())
       continue;
@@ -563,7 +623,7 @@ void prescannert::scan_fixed(const std::vector<std::string> &lines)
       first == 'd' || first == 'D')
       continue;
     if(first == '#')
-      error(line_no, 1, "preprocessor directives are not supported");
+      error(line_no, 1, "preprocessor directive in a file not preprocessed");
 
     // label field and continuation mark; a tab ends the label field
     std::string label;
@@ -654,7 +714,8 @@ void prescannert::scan_free(const std::vector<std::string> &lines)
   for(std::size_t index = 0; index < lines.size(); ++index)
   {
     const std::string &line = lines[index];
-    const auto line_no = static_cast<std::uint32_t>(index + 1);
+    file_index = origins[index].first;
+    const auto line_no = origins[index].second;
 
     std::size_t i = 0;
     while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
@@ -667,7 +728,7 @@ void prescannert::scan_free(const std::vector<std::string> &lines)
         continue;
     }
     if(!continued && i < line.size() && line[i] == '#' && i == 0)
-      error(line_no, 1, "preprocessor directives are not supported");
+      error(line_no, 1, "preprocessor directive in a file not preprocessed");
 
     if(continued && quote_maybe_closed)
     {
@@ -791,7 +852,8 @@ void prescannert::scan(
   form = _form;
   file_index = static_cast<std::uint32_t>(result.files.size());
   result.files.push_back(path);
-  const auto lines = split_lines(text);
+  auto lines = split_lines(text);
+  read_line_markers(lines);
   if(form == fortran_source_formt::FIXED)
     scan_fixed(lines);
   else

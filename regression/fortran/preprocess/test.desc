@@ -1,0 +1,11 @@
+CORE
+main.F90
+-DDOUBLE --show-parse-tree
+^EXIT=6$
+^SIGNAL=0$
+^file main\.F90 line 12 column 10: syntax error: expected '\)'$
+--
+^warning: ignoring
+--
+Preprocessing keeps the line numbers of the original file: the error is
+reported at line 12 of main.F90.

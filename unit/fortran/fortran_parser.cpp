@@ -250,6 +250,29 @@ TEST_CASE("Fortran coarrays", "[fortran]")
   REQUIRE_THROWS_AS(free_form("real :: c[*, 2]\nend\n"), fortran_syntax_errort);
 }
 
+TEST_CASE("Fortran C preprocessor line markers", "[fortran]")
+{
+  // the output of the C preprocessor names the original lines
+  const std::string source =
+    "# 1 \"main.F90\"\n"
+    "program p\n"
+    "# 1 \"inc.h\" 1\n"
+    "integer :: i\n"
+    "# 7 \"main.F90\" 2\n"
+    "x = (1\n"
+    "end\n";
+  const auto prescanned =
+    fortran_prescan(source, "main.F90", fortran_source_formt::FREE);
+  REQUIRE(prescanned.statements.size() == 4);
+  const auto location = [&](std::size_t i)
+  { return prescanned.location(prescanned.statements[i].start); };
+  REQUIRE(location(1).get_file() == "inc.h");
+  REQUIRE(location(1).get_line() == "1");
+  REQUIRE(location(2).get_file() == "main.F90");
+  REQUIRE(location(2).get_line() == "7");
+  REQUIRE_THROWS_AS(fortran_parse(prescanned), fortran_syntax_errort);
+}
+
 TEST_CASE("Fortran syntax errors", "[fortran]")
 {
   REQUIRE_THROWS_AS(free_form("x = \n"), fortran_syntax_errort);

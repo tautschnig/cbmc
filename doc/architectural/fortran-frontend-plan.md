@@ -3,7 +3,7 @@
 Status: **Step 0 done** (normative reference and setting policy
 confirmed by the user, 2026-12-05; see §5). **Parser evaluation done**
 (§6.1); the user chose a native parser (§5). **Native parser**: parses
-14,581 of the 14,721 corpus files that Flang parses, including all of
+14,612 of the 14,721 corpus files that Flang parses, including all of
 the FORTRAN 77 libraries (§7); no conversion to GOTO programs yet.
 Work happens in the worktree `/home/ubuntu/cbmc-fortran`, branch
 `fortran-frontend`, based on `develop` at `afd934b212`.
@@ -614,8 +614,16 @@ The parser is in `src/fortran/` and has no dependency outside CBMC.
   (`flang/lib/Parser/prescan.cpp`): not after a name (`DO 10 H = ...`)
   and not after a `*` unless the statement has a `/` (`CHARACTER*2 H`
   versus `DATA C/N*2H  /`). Compiler directives (`CDIR$`, `!DIR$`) are
-  comments. C preprocessing is not supported: a `#` line is an error,
-  and upper-case suffixes (`.F`, `.F90`) are not registered.
+  comments.
+- **C preprocessing** (`fortran_preprocess.{h,cpp}`): files with an
+  upper-case suffix (`.F`, `.F90`, ...) or `.fpp`, as with compilers,
+  and, as with Flang, files with a line starting with `#`, go through
+  the C preprocessor CBMC is configured to use (gcc or clang) in
+  traditional mode, which is what gfortran's `-cpp` does: `//` and
+  apostrophes are left alone. `-D`, `-U` and `-I` apply and
+  `__CPROVER__` is defined. The prescanner reads the line markers of
+  the output, so positions refer to the original files and to headers
+  included with `#include`.
 - **Parser** (`fortran_parser*.cpp`): recursive descent over the
   normalised characters of one statement, like CBMC's C++ parser.
   Because keywords are not reserved (5.5.2p1) and fixed form has no
@@ -678,18 +686,22 @@ precedence, and regression tests (`regression/fortran/`) the
 ### 7.3 Results (2026-12-05)
 
 `check_native_parser.py --group all` on the corpus of §6.1, after the
-commits that added the Fortran 2003-2018 constructs:
+commits that added the Fortran 2003-2018 constructs and C
+preprocessing:
 
 | Group | Files | Valid | Accepted | Same dump | False rejections | False acceptances |
 |---|---:|---:|---:|---:|---:|---:|
 | Legacy libraries | 5,139 | 5,139 | 5,139 | 5,139 | 0 | 0 |
-| Modern projects | 946 | 936 | 928 | 928 | 8 | 0 |
-| `gfortran.dg` | 8,977 | 8,646 | 8,514 | 8,513 | 132 | 17 |
-| All | 15,062 | 14,721 | 14,581 | 14,580 | 140 | 17 |
+| Modern projects | 946 | 936 | 935 | 935 | 1 | 2 |
+| `gfortran.dg` | 8,977 | 8,646 | 8,538 | 8,537 | 108 | 18 |
+| All | 15,062 | 14,721 | 14,612 | 14,611 | 109 | 20 |
 
 All files of the legacy libraries, the CIVL benchmarks, DataRaceBench,
-json-fortran, minpack-mod and stdlib parse, and all fpm files except 8
-that use C preprocessor directives. The one accepted file whose dump
+json-fortran, minpack-mod and stdlib parse, and all fpm files but one,
+a free-form file with the suffix `.f` (fpm's manifest sets its form).
+The 186 corpus files that need preprocessing (an upper-case suffix or a
+`#` line) were also checked in their original form, which Flang
+preprocesses itself: all 178 that Flang accepts give identical dumps. The one accepted file whose dump
 differs, `gfortran.dg/dtio_14.f90`, shows a Flang defect: Flang's own
 dump lower-cases the characters of the literal `4_"  Charlie ..."`.
 Flang 20 also lower-cases Hollerith constants in free-form source, so
@@ -697,10 +709,10 @@ the checker compares those without case. `cbmc --show-parse-tree` takes
 0.03 s for the largest legacy file, `lapack/CBLAS/testing/c_zblat3.f`
 (127 KB, 3,523 lines), and 0.01 s for a one-line file.
 
-The false rejections are, in order of frequency: C preprocessor
-directives (31 files), DEC `STRUCTURE`/`RECORD` (an extension; 39
-messages "expected a construct" or "expected a program unit
-statement"), `CHANGE TEAM` constructs (20), and smaller items.
+The false rejections are, in order of frequency: DEC
+`STRUCTURE`/`RECORD` (an extension; 39 messages "expected a construct"
+or "expected a program unit statement"), `CHANGE TEAM` constructs (20),
+and smaller items.
 Six of them are deliberate, each in 2 files: `WRITE` with `END=`
 (C1222), coarray components without a deferred coshape, and the DEC
 `READONLY` specifier, which Flang's parser leaves to semantic
@@ -710,14 +722,12 @@ The false acceptances are `gfortran.dg` tests that expect a diagnostic
 and that Flang rejects in its parser but we would leave to semantic
 analysis, such as coarray rules (6 files), comparisons of character
 and Hollerith operands (3), and form feeds in the source, which Flang
-rejects and gfortran accepts (2).
+rejects and gfortran accepts (2). In 3 files, Flang's preprocessor
+rejects `#if defined(NAME)`, which gcc's accepts.
 
 ### 7.4 Next steps
 
-1. Preprocessing of `.F` and `.F90` files and of files with `#`
-   directives, as gfortran (C preprocessor in traditional mode) and
-   Flang (its own preprocessor) do; `CHANGE TEAM`; DEC `STRUCTURE` if
-   target code needs it.
+1. `CHANGE TEAM`; DEC `STRUCTURE` if target code needs it.
 2. Language-level settings (§2.6): reject or diagnose the deleted and
    obsolescent features according to `--f77` ... `--f2023`; the parser
    currently accepts all levels.

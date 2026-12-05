@@ -59,12 +59,13 @@ public:
     return "Fortran";
   }
 
-  /// File name suffixes of fixed-form and free-form source. Upper-case
-  /// suffixes, which compilers run through a preprocessor, are not
-  /// registered: preprocessing is not supported yet.
+  /// File name suffixes of fixed-form and free-form source; upper-case
+  /// ones and `.fpp` are run through the C preprocessor first.
   std::set<std::string> extensions() const override
   {
-    return {"f", "for", "ftn", "f77", "f90", "f95", "f03", "f08", "f18", "f23"};
+    return {"f",   "for", "ftn", "f77", "fpp", "f90", "f95", "f03",
+            "f08", "f18", "f23", "F",   "FOR", "FTN", "F77", "FPP",
+            "F90", "F95", "F03", "F08", "F18", "F23"};
   }
 
 protected:

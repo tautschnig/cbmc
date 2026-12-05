@@ -1,0 +1,15 @@
+CORE
+main.F90
+-DDOUBLE --show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^character\(len=12\) :: s$
+^real\(kind=8\) :: x$
+^s = 'hello, ' // 'world'$
+^x = 1\.0$
+--
+^real :: x$
+^warning: ignoring
+--
+C preprocessing of a .F90 file with a macro, a conditional selected by -D
+and an #include.
