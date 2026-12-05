@@ -393,6 +393,8 @@ fortran_expr_ptrt fortran_parsert::parse_array_constructor()
     else
       pos = saved;
   }
+  if(at_close() && result->text.empty())
+    fail("an empty array constructor needs a type-spec"); // R770
   if(!at_close())
   {
     do

@@ -16,6 +16,7 @@ Author: Kiro
 #include "fortran_parser.h"
 #include "fortran_source.h"
 
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -32,6 +33,9 @@ load_include(const std::string &name, const std::string &including_file)
   candidates.push_back(name);
   for(const auto &candidate : candidates)
   {
+    std::error_code ec;
+    if(!std::filesystem::is_regular_file(candidate, ec))
+      continue;
     std::ifstream in{candidate, std::ios::binary};
     if(in)
     {

@@ -239,6 +239,24 @@ fortran_array_spect fortran_parsert::parse_array_spec()
     result.push_back(std::move(dimension));
   } while(accept(','));
   expect(')');
+
+  // R815: explicit shape, possibly with an assumed-size last dimension;
+  // assumed or deferred shape; implied shape; or assumed rank
+  using dk = fortran_dimensiont::kindt;
+  std::size_t explicit_dims = 0, colons = 0, stars = 0, ranks = 0;
+  for(const auto &d : result)
+  {
+    explicit_dims += d.kind == dk::EXPLICIT;
+    colons += d.kind == dk::COLON;
+    stars += d.kind == dk::ASSUMED_SIZE;
+    ranks += d.kind == dk::ASSUMED_RANK;
+  }
+  const std::size_t n = result.size();
+  const bool consistent =
+    explicit_dims == n || colons == n || stars == n || (ranks == 1 && n == 1) ||
+    (explicit_dims == n - 1 && result.back().kind == dk::ASSUMED_SIZE);
+  if(!consistent)
+    fail("inconsistent array specification");
   return result;
 }
 
@@ -442,7 +460,8 @@ fortran_stmt_ptrt fortran_parsert::parse_unit_statement(bool unit_header)
     fortran_unit_stmtt entry;
     entry.name = expect_name();
     parse_dummy_list(entry);
-    parse_suffix(entry);
+    if(entry.has_dummy_list)
+      parse_suffix(entry); // R1541
     expect_end();
     stmt->data = std::move(entry);
     return stmt;
@@ -464,7 +483,8 @@ fortran_stmt_ptrt fortran_parsert::parse_unit_statement(bool unit_header)
              result = make_stmt(fortran_stmt_kindt::SUBROUTINE);
              unit.name = expect_name();
              parse_dummy_list(unit);
-             parse_suffix(unit);
+             if(unit.has_dummy_list)
+               parse_suffix(unit); // R1535
              if(!unit.result.empty())
                fail("a subroutine has no result");
              break;
@@ -1079,7 +1099,19 @@ fortran_stmt_ptrt fortran_parsert::parse_procedure_declaration()
     procedure.interface = text->substr(begin, pos - begin - 1);
   }
   while(accept(','))
+  {
     parse_attribute(procedure.attributes);
+    // R1514 proc-attr-spec
+    using kt = fortran_attributet::kindt;
+    const kt kind = procedure.attributes.back().kind;
+    if(
+      kind != kt::PUBLIC && kind != kt::PRIVATE && kind != kt::BIND &&
+      kind != kt::INTENT && kind != kt::OPTIONAL && kind != kt::POINTER &&
+      kind != kt::PROTECTED && kind != kt::SAVE)
+    {
+      fail("attribute not allowed for a procedure");
+    }
+  }
   procedure.has_double_colon = accept("::");
   do
   {

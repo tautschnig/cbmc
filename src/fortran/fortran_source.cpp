@@ -256,7 +256,7 @@ void prescannert::end_statement()
     if(!current.label.empty())
     {
       const auto &p = current.start;
-      warning(p.line, p.column, "label on an empty statement is ignored");
+      error(p.line, p.column, "statement label without a statement");
     }
     return;
   }
@@ -727,6 +727,13 @@ bool prescannert::try_include(const fortran_source_statementt &statement)
   std::size_t i = 0;
   if(t.compare(0, 7, "include") != 0)
     return false;
+  // an INCLUDE line is not continued (6.4p3)
+  if(
+    statement.positions.front().line != statement.positions.back().line ||
+    statement.positions.front().file != statement.positions.back().file)
+  {
+    return false;
+  }
   i = 7;
   if(i < t.size() && t[i] == ' ')
     ++i;

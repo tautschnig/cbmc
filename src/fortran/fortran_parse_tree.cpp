@@ -254,14 +254,15 @@ public:
   {
   }
 
-  void print_unit(const fortran_program_unitt &);
+  void print_unit(const fortran_program_unitt &, unsigned depth);
   std::string expr(const fortran_exprt &);
 
 protected:
   std::ostream &out;
 
-  void line(const fortran_stmtt &, const std::string &);
-  void print_stmt(const fortran_stmtt &);
+  void line(const fortran_stmtt &, const std::string &, unsigned depth);
+  void print_stmt(const fortran_stmtt &, unsigned depth);
+  void print_block(const fortran_blockt &, unsigned depth);
   std::string stmt_text(const fortran_stmtt &);
 
   std::string expr(const fortran_exprt &, int min_precedence, bool after);
@@ -636,11 +637,14 @@ std::string printert::io(const fortran_io_stmtt &io, const char *keyword)
   return s;
 }
 
-void printert::line(const fortran_stmtt &stmt, const std::string &body)
+void printert::line(
+  const fortran_stmtt &stmt,
+  const std::string &body,
+  unsigned depth)
 {
   if(!stmt.label.empty())
     out << stmt.label << ' ';
-  out << body << '\n';
+  out << std::string(2 * depth, ' ') << body << '\n';
 }
 
 std::string printert::stmt_text(const fortran_stmtt &stmt)
@@ -1038,39 +1042,57 @@ std::string printert::stmt_text(const fortran_stmtt &stmt)
   UNREACHABLE;
 }
 
-void printert::print_stmt(const fortran_stmtt &stmt)
+void printert::print_stmt(const fortran_stmtt &stmt, unsigned depth)
 {
-  line(stmt, stmt_text(stmt));
+  line(stmt, stmt_text(stmt), depth);
   if(stmt.kind == fortran_stmt_kindt::INTERFACE)
   {
     const auto &block = stmt.get<fortran_interface_blockt>();
     for(const auto &item : block.items)
     {
       if(item.body)
-        print_unit(*item.body);
+        print_unit(*item.body, depth + 1);
       else
-        print_stmt(*item.procedure);
+        print_stmt(*item.procedure, depth + 1);
     }
     if(block.end)
-      print_stmt(*block.end);
+      print_stmt(*block.end, depth);
   }
 }
 
-void printert::print_unit(const fortran_program_unitt &unit)
+void printert::print_block(const fortran_blockt &block, unsigned depth)
 {
-  for(const auto &stmt : unit.statements)
-    print_stmt(*stmt);
+  for(const auto &node : block)
+  {
+    if(node.stmt != nullptr)
+    {
+      print_stmt(*node.stmt, depth);
+      continue;
+    }
+    for(const auto &part : node.construct->parts)
+    {
+      print_stmt(*part.stmt, depth);
+      print_block(part.block, depth + 1);
+    }
+    if(node.construct->end != nullptr)
+      print_stmt(*node.construct->end, depth);
+  }
+}
+
+void printert::print_unit(const fortran_program_unitt &unit, unsigned depth)
+{
+  print_block(unit.body, depth);
   for(const auto &subprogram : unit.subprograms)
-    print_unit(*subprogram);
+    print_unit(*subprogram, depth + 1);
   if(unit.end)
-    print_stmt(*unit.end);
+    print_stmt(*unit.end, depth);
 }
 
 void print_fortran(std::ostream &out, const fortran_filet &file)
 {
   printert printer{out};
   for(const auto &unit : file.units)
-    printer.print_unit(*unit);
+    printer.print_unit(*unit, 0);
 }
 
 void print_fortran(std::ostream &out, const fortran_exprt &e)

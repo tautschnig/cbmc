@@ -121,7 +121,7 @@ protected:
   fortran_stmt_ptrt parse_statement(bool unit_start);
   fortran_stmt_ptrt parse_action_statement();
   std::unique_ptr<fortran_program_unitt>
-  parse_program_unit(fortran_stmt_ptrt first);
+  parse_program_unit(fortran_stmt_ptrt first, bool interface_body);
   void parse_interface_block(fortran_stmtt &);
   bool is_unit_end(const fortran_stmtt &) const;
 
@@ -205,6 +205,7 @@ protected:
   fortran_stmt_ptrt parse_io(fortran_stmt_kindt);
   void parse_io_control(fortran_io_stmtt &);
   void parse_io_items(fortran_exprst &);
+  void check_io_specifiers(fortran_stmt_kindt, const fortran_io_stmtt &);
 
   // ---- helpers ----
   fortran_stmt_ptrt make_stmt(fortran_stmt_kindt) const;

@@ -28,7 +28,29 @@ fortran_stmt_ptrt fortran_parsert::parse_assignment()
   fortran_assignment_stmtt assignment;
   assignment.lhs = parse_designator();
   if(accept("=>"))
+  {
     stmt->kind = fortran_stmt_kindt::POINTER_ASSIGNMENT;
+    const auto &lhs = *assignment.lhs;
+    if(lhs.kind == fortran_exprt::kindt::PART_REF)
+    {
+      // R1033: a bounds-spec-list (lower:) or bounds-remapping-list
+      // (lower:upper)
+      std::size_t specs = 0, remappings = 0;
+      for(std::size_t i = 1; i < lhs.operands.size(); ++i)
+      {
+        const auto &b = *lhs.operands[i];
+        if(
+          b.kind != fortran_exprt::kindt::RANGE || !b.operands[0] ||
+          b.operands[2])
+        {
+          fail("expected bounds in a pointer assignment");
+        }
+        (b.operands[1] ? remappings : specs) += 1;
+      }
+      if(specs != 0 && remappings != 0)
+        fail("expected bounds in a pointer assignment");
+    }
+  }
   else if(peek() == '=' && peek_at(1) != '=')
     ++pos;
   else
@@ -515,6 +537,227 @@ void fortran_parsert::parse_io_control(fortran_io_stmtt &io)
   expect(')');
 }
 
+namespace
+{
+/// What the value of an input/output specifier must be.
+enum class io_valuet
+{
+  /// an expression
+  EXPR,
+  /// a variable (R902), i.e. a designator
+  VARIABLE,
+  /// a statement label (R611)
+  LABEL,
+  /// an expression or `*` (R1201, R1215)
+  UNIT_OR_FORMAT,
+  /// a namelist group name
+  NAME
+};
+
+struct io_specifiert
+{
+  const char *keyword;
+  io_valuet value;
+};
+
+using iv = io_valuet;
+
+// R1213 io-control-spec
+const io_specifiert data_transfer_specifiers[] = {
+  {"unit", iv::UNIT_OR_FORMAT},
+  {"fmt", iv::UNIT_OR_FORMAT},
+  {"nml", iv::NAME},
+  {"advance", iv::EXPR},
+  {"asynchronous", iv::EXPR},
+  {"blank", iv::EXPR},
+  {"decimal", iv::EXPR},
+  {"delim", iv::EXPR},
+  {"end", iv::LABEL},
+  {"eor", iv::LABEL},
+  {"err", iv::LABEL},
+  {"id", iv::VARIABLE},
+  {"iomsg", iv::VARIABLE},
+  {"iostat", iv::VARIABLE},
+  {"pad", iv::EXPR},
+  {"pos", iv::EXPR},
+  {"rec", iv::EXPR},
+  {"round", iv::EXPR},
+  {"sign", iv::EXPR},
+  {"size", iv::VARIABLE}};
+
+// R1205 connect-spec, with the extensions CARRIAGECONTROL=, CONVERT=,
+// DISPOSE= and NAME= (for FILE=) that Flang accepts
+const io_specifiert open_specifiers[] = {
+  {"unit", iv::UNIT_OR_FORMAT}, {"access", iv::EXPR},
+  {"action", iv::EXPR},         {"asynchronous", iv::EXPR},
+  {"blank", iv::EXPR},          {"decimal", iv::EXPR},
+  {"delim", iv::EXPR},          {"encoding", iv::EXPR},
+  {"err", iv::LABEL},           {"file", iv::EXPR},
+  {"name", iv::EXPR},           {"form", iv::EXPR},
+  {"iomsg", iv::VARIABLE},      {"iostat", iv::VARIABLE},
+  {"newunit", iv::VARIABLE},    {"pad", iv::EXPR},
+  {"position", iv::EXPR},       {"recl", iv::EXPR},
+  {"round", iv::EXPR},          {"sign", iv::EXPR},
+  {"status", iv::EXPR},         {"carriagecontrol", iv::EXPR},
+  {"convert", iv::EXPR},        {"dispose", iv::EXPR}};
+
+// R1209 close-spec
+const io_specifiert close_specifiers[] = {
+  {"unit", iv::UNIT_OR_FORMAT},
+  {"err", iv::LABEL},
+  {"iomsg", iv::VARIABLE},
+  {"iostat", iv::VARIABLE},
+  {"status", iv::EXPR},
+  {"dispose", iv::EXPR}};
+
+// R1231 inquire-spec: all but UNIT=, FILE=, ERR= and ID= return values
+const io_specifiert inquire_specifiers[] = {
+  {"unit", iv::UNIT_OR_FORMAT},
+  {"file", iv::EXPR},
+  {"err", iv::LABEL},
+  {"id", iv::EXPR},
+  {"access", iv::VARIABLE},
+  {"action", iv::VARIABLE},
+  {"asynchronous", iv::VARIABLE},
+  {"blank", iv::VARIABLE},
+  {"decimal", iv::VARIABLE},
+  {"delim", iv::VARIABLE},
+  {"direct", iv::VARIABLE},
+  {"encoding", iv::VARIABLE},
+  {"exist", iv::VARIABLE},
+  {"form", iv::VARIABLE},
+  {"formatted", iv::VARIABLE},
+  {"iomsg", iv::VARIABLE},
+  {"iostat", iv::VARIABLE},
+  {"name", iv::VARIABLE},
+  {"named", iv::VARIABLE},
+  {"nextrec", iv::VARIABLE},
+  {"number", iv::VARIABLE},
+  {"opened", iv::VARIABLE},
+  {"pad", iv::VARIABLE},
+  {"pending", iv::VARIABLE},
+  {"pos", iv::VARIABLE},
+  {"position", iv::VARIABLE},
+  {"read", iv::VARIABLE},
+  {"readwrite", iv::VARIABLE},
+  {"recl", iv::VARIABLE},
+  {"round", iv::VARIABLE},
+  {"sequential", iv::VARIABLE},
+  {"sign", iv::VARIABLE},
+  {"size", iv::VARIABLE},
+  {"stream", iv::VARIABLE},
+  {"unformatted", iv::VARIABLE},
+  {"write", iv::VARIABLE},
+  {"carriagecontrol", iv::VARIABLE},
+  {"convert", iv::VARIABLE},
+  {"iolength", iv::VARIABLE}};
+
+// R1227 position-spec, R1229 flush-spec
+const io_specifiert position_specifiers[] = {
+  {"unit", iv::UNIT_OR_FORMAT},
+  {"err", iv::LABEL},
+  {"iomsg", iv::VARIABLE},
+  {"iostat", iv::VARIABLE}};
+
+// R1223 wait-spec
+const io_specifiert wait_specifiers[] = {
+  {"unit", iv::UNIT_OR_FORMAT},
+  {"end", iv::LABEL},
+  {"eor", iv::LABEL},
+  {"err", iv::LABEL},
+  {"id", iv::EXPR},
+  {"iomsg", iv::VARIABLE},
+  {"iostat", iv::VARIABLE}};
+
+bool is_variable(const fortran_exprt &e)
+{
+  using kt = fortran_exprt::kindt;
+  return e.kind == kt::NAME || e.kind == kt::PART_REF ||
+         e.kind == kt::COMPONENT || e.kind == kt::SUBSTRING;
+}
+
+bool is_label(const fortran_exprt &e)
+{
+  return e.kind == fortran_exprt::kindt::INTEGER_LITERAL &&
+         e.kind_param.empty() && e.text.size() <= 5;
+}
+} // namespace
+
+/// Check the specifiers of an input/output statement against the
+/// specifier list of its kind and the form their values must have.
+void fortran_parsert::check_io_specifiers(
+  fortran_stmt_kindt kind,
+  const fortran_io_stmtt &io)
+{
+  using sk = fortran_stmt_kindt;
+  const io_specifiert *begin = nullptr, *end = nullptr;
+  auto use = [&](const auto &table)
+  {
+    begin = std::begin(table);
+    end = std::end(table);
+  };
+  const bool data_transfer = kind == sk::READ || kind == sk::WRITE;
+  if(data_transfer)
+    use(data_transfer_specifiers);
+  else if(kind == sk::OPEN)
+    use(open_specifiers);
+  else if(kind == sk::CLOSE)
+    use(close_specifiers);
+  else if(kind == sk::INQUIRE)
+    use(inquire_specifiers);
+  else if(kind == sk::WAIT)
+    use(wait_specifiers);
+  else
+    use(position_specifiers);
+
+  for(std::size_t i = 0; i < io.control.size(); ++i)
+  {
+    const fortran_exprt &spec = *io.control[i];
+    io_valuet value_kind;
+    const fortran_exprt *value = &spec;
+    if(spec.kind == fortran_exprt::kindt::KEYWORD)
+    {
+      const io_specifiert *found = nullptr;
+      for(const io_specifiert *s = begin; s != end; ++s)
+        if(spec.text == s->keyword)
+          found = s;
+      if(found == nullptr)
+        fail("specifier " + spec.text + "= is not allowed here");
+      // C1222: no END=, EOR= or SIZE= in a WRITE statement
+      if(
+        kind == sk::WRITE &&
+        (spec.text == "end" || spec.text == "eor" || spec.text == "size"))
+      {
+        fail("specifier " + spec.text + "= is not allowed in WRITE");
+      }
+      value_kind = found->value;
+      value = spec.operands[0].get();
+    }
+    else if(i == 0)
+      value_kind = io_valuet::UNIT_OR_FORMAT; // the unit
+    else if(
+      i == 1 && data_transfer &&
+      io.control[0]->kind != fortran_exprt::kindt::KEYWORD)
+    {
+      value_kind = io_valuet::UNIT_OR_FORMAT; // the format or namelist
+    }
+    else
+      fail("expected a keyword specifier");
+
+    const bool star = value->kind == fortran_exprt::kindt::STAR;
+    if(star && value_kind != io_valuet::UNIT_OR_FORMAT)
+      fail("'*' is not allowed here");
+    if(value_kind == io_valuet::VARIABLE && !is_variable(*value))
+      fail("expected a variable");
+    if(value_kind == io_valuet::LABEL && !is_label(*value))
+      fail("expected a statement label");
+    if(
+      value_kind == io_valuet::NAME &&
+      value->kind != fortran_exprt::kindt::NAME)
+      fail("expected a namelist group name");
+  }
+}
+
 void fortran_parsert::parse_io_items(fortran_exprst &items)
 {
   do
@@ -621,6 +864,8 @@ fortran_stmt_ptrt fortran_parsert::parse_io(fortran_stmt_kindt kind)
       io.format = parse_expr();
   }
   expect_end();
+  if(io.has_control_list)
+    check_io_specifiers(kind, io);
   stmt->data = std::move(io);
   return stmt;
 }

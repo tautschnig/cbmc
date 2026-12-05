@@ -60,7 +60,7 @@ TEST_CASE("Fortran fixed source form", "[fortran]")
             "      END\n") ==
       "do10i = 1.10\n"
       "do 10 i = 1, 10\n"
-      "10 continue\n"
+      "10   continue\n"
       "end\n");
   }
 
@@ -128,10 +128,12 @@ TEST_CASE("Fortran free source form", "[fortran]")
     REQUIRE(
       free_form("integerx = 1\n"
                 "endif = 2\n"
+                "if (endif == 2) then\n"
                 "end if\n"
                 "end\n") ==
       "integerx = 1\n"
       "endif = 2\n"
+      "if (endif == 2) then\n"
       "end if\n"
       "end\n");
   }
@@ -167,6 +169,50 @@ TEST_CASE("Fortran expressions", "[fortran]")
             "      END\n") ==
       "l = 1 == 2 .and. 1.e2 > x\n"
       "end\n");
+  }
+}
+
+TEST_CASE("Fortran constructs", "[fortran]")
+{
+  SECTION("nesting is shown by indentation")
+  {
+    REQUIRE(
+      fixed("      DO 10 I = 1, N\n"
+            "      DO 10 J = 1, N\n"
+            "      IF (I .EQ. J) THEN\n"
+            "        A(I, J) = 1\n"
+            "      ELSE\n"
+            "        A(I, J) = 0\n"
+            "      END IF\n"
+            "   10 CONTINUE\n"
+            "      END\n") ==
+      "do 10 i = 1, n\n"
+      "  do 10 j = 1, n\n"
+      "    if (i == j) then\n"
+      "      a(i, j) = 1\n"
+      "    else\n"
+      "      a(i, j) = 0\n"
+      "    end if\n"
+      "10     continue\n"
+      "end\n");
+  }
+
+  SECTION("construct names and nesting are checked (R1134, R1119)")
+  {
+    REQUIRE_THROWS_AS(
+      free_form("a: if (x) then\nend if b\nend\n"), fortran_syntax_errort);
+    REQUIRE_THROWS_AS(
+      free_form("do i = 1, 2\nif (x) then\nend do\nend if\nend\n"),
+      fortran_syntax_errort);
+    REQUIRE_THROWS_AS(
+      free_form("do 10 i = 1, 2\nend do\nend\n"), fortran_syntax_errort);
+    REQUIRE_THROWS_AS(
+      free_form("select case (i)\nx = 1\ncase (1)\nend select\nend\n"),
+      fortran_syntax_errort);
+    REQUIRE_THROWS_AS(
+      free_form("if (x) then\nelse\nelse\nend if\nend\n"),
+      fortran_syntax_errort);
+    REQUIRE_THROWS_AS(free_form("do i = 1, 2\nend\n"), fortran_syntax_errort);
   }
 }
 

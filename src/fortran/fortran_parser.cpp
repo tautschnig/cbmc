@@ -521,7 +521,7 @@ static bool has_statement_function_form(const fortran_stmtt &stmt)
 /// unit of kind `unit` (F2023 Table 14.1), and update `part`.
 static void check_statement_order(
   const fortran_stmtt &stmt,
-  fortran_program_unitt::kindt unit,
+  bool specification_only,
   unit_partt &part)
 {
   using sk = fortran_stmt_kindt;
@@ -589,7 +589,9 @@ static void check_statement_order(
       pt::DECLARATIONS, "specification statement after executable statements");
     return;
   case sk::ASSIGNMENT:
-    if(part < pt::EXECUTION && has_statement_function_form(stmt))
+    if(
+      !specification_only && part < pt::EXECUTION &&
+      has_statement_function_form(stmt))
     {
       part = pt::DECLARATIONS;
       return;
@@ -641,17 +643,244 @@ static void check_statement_order(
     break;
   }
   // an executable statement
-  if(
-    unit == fortran_program_unitt::kindt::MODULE ||
-    unit == fortran_program_unitt::kindt::BLOCK_DATA)
-  {
-    error("executable statement in a module or block data unit");
-  }
+  if(specification_only)
+    error("executable statement in a specification-only scoping unit");
   part = pt::EXECUTION;
 }
 
-std::unique_ptr<fortran_program_unitt>
-fortran_parsert::parse_program_unit(fortran_stmt_ptrt first)
+namespace
+{
+/// Builds the nested view of a program unit's statements and checks that
+/// constructs are properly nested (R1101, R1119-R1133, R1134-R1138,
+/// R1140-R1145) and that their names match (C1105-C1150).
+class construct_buildert
+{
+public:
+  explicit construct_buildert(fortran_blockt &root)
+  {
+    stack.push_back(framet{nullptr, &root, "", ""});
+  }
+
+  void add(const fortran_stmtt &);
+  void finish();
+
+protected:
+  struct framet
+  {
+    fortran_constructt *construct;
+    fortran_blockt *block;
+    /// the terminal label of a labelled DO
+    std::string do_label;
+    std::string name;
+  };
+  std::vector<framet> stack;
+
+  [[noreturn]] static void
+  error(const fortran_stmtt &stmt, const std::string &message)
+  {
+    throw fortran_syntax_errort{stmt.location, message};
+  }
+
+  framet &top()
+  {
+    return stack.back();
+  }
+
+  void open(
+    fortran_constructt::kindt,
+    const fortran_stmtt &,
+    const std::string &do_label,
+    const std::string &name);
+  /// the next part of the innermost construct, which must be of `kind`
+  void next_part(
+    fortran_constructt::kindt,
+    const fortran_stmtt &,
+    const std::string &name,
+    const char *what);
+  void close(
+    fortran_constructt::kindt,
+    const fortran_stmtt &,
+    const std::string &name,
+    const char *what);
+  void close_labelled_loops(const fortran_stmtt &);
+  static const char *describe(fortran_constructt::kindt);
+};
+} // namespace
+
+const char *construct_buildert::describe(fortran_constructt::kindt kind)
+{
+  switch(kind)
+  {
+  case fortran_constructt::kindt::IF:
+    return "IF construct lacks END IF";
+  case fortran_constructt::kindt::DO:
+    return "DO loop lacks its END DO or terminal statement";
+  case fortran_constructt::kindt::SELECT_CASE:
+    return "SELECT CASE construct lacks END SELECT";
+  }
+  UNREACHABLE;
+}
+
+void construct_buildert::open(
+  fortran_constructt::kindt kind,
+  const fortran_stmtt &stmt,
+  const std::string &do_label,
+  const std::string &name)
+{
+  fortran_nodet node;
+  node.construct = std::make_unique<fortran_constructt>();
+  node.construct->kind = kind;
+  node.construct->parts.emplace_back();
+  node.construct->parts.back().stmt = &stmt;
+  fortran_constructt *construct = node.construct.get();
+  top().block->push_back(std::move(node));
+  stack.push_back(
+    framet{construct, &construct->parts.back().block, do_label, name});
+}
+
+void construct_buildert::next_part(
+  fortran_constructt::kindt kind,
+  const fortran_stmtt &stmt,
+  const std::string &name,
+  const char *what)
+{
+  if(top().construct == nullptr || top().construct->kind != kind)
+    error(stmt, std::string{what} + " outside its construct");
+  if(!name.empty() && name != top().name)
+    error(stmt, "construct name does not match");
+  auto &parts = top().construct->parts;
+  if(
+    kind == fortran_constructt::kindt::IF &&
+    parts.back().stmt->kind == fortran_stmt_kindt::ELSE)
+  {
+    error(stmt, std::string{what} + " after ELSE");
+  }
+  parts.emplace_back();
+  parts.back().stmt = &stmt;
+  top().block = &parts.back().block;
+}
+
+void construct_buildert::close(
+  fortran_constructt::kindt kind,
+  const fortran_stmtt &stmt,
+  const std::string &name,
+  const char *what)
+{
+  if(top().construct == nullptr || top().construct->kind != kind)
+    error(stmt, std::string{what} + " outside its construct");
+  if(name != top().name)
+    error(stmt, "construct name does not match");
+  if(!top().do_label.empty() && stmt.label != top().do_label)
+    error(stmt, "END DO of a labelled DO loop must have its label");
+  top().construct->end = &stmt;
+  stack.pop_back();
+}
+
+void construct_buildert::close_labelled_loops(const fortran_stmtt &stmt)
+{
+  // the loops whose terminal statement this is; more than one is shared
+  // termination (deleted, F2023 B.2)
+  while(!stmt.label.empty() && top().construct != nullptr &&
+        top().do_label == stmt.label)
+  {
+    stack.pop_back();
+  }
+}
+
+void construct_buildert::add(const fortran_stmtt &stmt)
+{
+  using sk = fortran_stmt_kindt;
+  using ck = fortran_constructt::kindt;
+  if(
+    top().construct != nullptr && top().construct->kind == ck::SELECT_CASE &&
+    top().construct->parts.size() == 1 && stmt.kind != sk::CASE &&
+    !(stmt.kind == sk::END &&
+      stmt.get<fortran_end_stmtt>().kind == fortran_end_stmtt::kindt::SELECT))
+  {
+    error(stmt, "expected CASE after SELECT CASE");
+  }
+  if(stmt.kind == sk::IF_THEN)
+  {
+    open(ck::IF, stmt, "", stmt.get<fortran_if_stmtt>().construct_name);
+    return;
+  }
+  if(stmt.kind == sk::ELSE_IF)
+  {
+    next_part(
+      ck::IF, stmt, stmt.get<fortran_if_stmtt>().construct_name, "ELSE IF");
+    return;
+  }
+  if(stmt.kind == sk::ELSE)
+  {
+    next_part(ck::IF, stmt, stmt.get<fortran_simple_stmtt>().name, "ELSE");
+    return;
+  }
+  if(stmt.kind == sk::DO)
+  {
+    const auto &loop = stmt.get<fortran_do_stmtt>();
+    open(ck::DO, stmt, loop.label, loop.construct_name);
+    return;
+  }
+  if(stmt.kind == sk::SELECT_CASE)
+  {
+    open(
+      ck::SELECT_CASE, stmt, "", stmt.get<fortran_case_stmtt>().construct_name);
+    return;
+  }
+  if(stmt.kind == sk::CASE)
+  {
+    next_part(
+      ck::SELECT_CASE,
+      stmt,
+      stmt.get<fortran_case_stmtt>().construct_name,
+      "CASE");
+    return;
+  }
+  if(stmt.kind == sk::END)
+  {
+    using et = fortran_end_stmtt::kindt;
+    const auto &end = stmt.get<fortran_end_stmtt>();
+    if(end.kind == et::IF)
+    {
+      close(ck::IF, stmt, end.name, "END IF");
+      close_labelled_loops(stmt);
+      return;
+    }
+    if(end.kind == et::DO)
+    {
+      close(ck::DO, stmt, end.name, "END DO");
+      return;
+    }
+    if(end.kind == et::SELECT)
+    {
+      close(ck::SELECT_CASE, stmt, end.name, "END SELECT");
+      close_labelled_loops(stmt);
+      return;
+    }
+  }
+  if(stmt.kind == sk::CONTAINS && stack.size() > 1)
+  {
+    error(
+      *top().construct->parts.front().stmt, describe(top().construct->kind));
+  }
+  fortran_nodet node;
+  node.stmt = &stmt;
+  top().block->push_back(std::move(node));
+  close_labelled_loops(stmt);
+}
+
+void construct_buildert::finish()
+{
+  if(stack.size() > 1)
+  {
+    error(
+      *top().construct->parts.front().stmt, describe(top().construct->kind));
+  }
+}
+
+std::unique_ptr<fortran_program_unitt> fortran_parsert::parse_program_unit(
+  fortran_stmt_ptrt first,
+  bool interface_body)
 {
   using sk = fortran_stmt_kindt;
   using ut = fortran_program_unitt::kindt;
@@ -669,6 +898,10 @@ fortran_parsert::parse_program_unit(fortran_stmt_ptrt first)
       throw fortran_syntax_errort{
         end->location, "END statement does not match the program unit"};
     unit->end = std::move(end);
+    construct_buildert builder{unit->body};
+    for(const auto &stmt : unit->statements)
+      builder.add(*stmt);
+    builder.finish();
   };
 
   if(is_unit_end(*first))
@@ -676,8 +909,12 @@ fortran_parsert::parse_program_unit(fortran_stmt_ptrt first)
     check_end(std::move(first));
     return unit;
   }
+  // a module, block data unit or interface body has no execution part
+  // (R1404, R1420, R1505)
+  const bool specification_only =
+    interface_body || unit->kind == ut::MODULE || unit->kind == ut::BLOCK_DATA;
   unit_partt part = unit_partt::USE;
-  check_statement_order(*first, unit->kind, part);
+  check_statement_order(*first, specification_only, part);
   if(first->kind == fortran_stmt_kindt::INTERFACE)
     parse_interface_block(*first);
   bool in_contains = first->kind == fortran_stmt_kindt::CONTAINS;
@@ -703,10 +940,10 @@ fortran_parsert::parse_program_unit(fortran_stmt_ptrt first)
         throw fortran_syntax_errort{
           stmt->location, "expected a subprogram after CONTAINS"};
       }
-      unit->subprograms.push_back(parse_program_unit(std::move(stmt)));
+      unit->subprograms.push_back(parse_program_unit(std::move(stmt), false));
       continue;
     }
-    check_statement_order(*stmt, unit->kind, part);
+    check_statement_order(*stmt, specification_only, part);
     if(stmt->kind == fortran_stmt_kindt::INTERFACE)
       parse_interface_block(*stmt);
     else if(stmt->kind == fortran_stmt_kindt::CONTAINS)
@@ -760,7 +997,7 @@ void fortran_parsert::parse_interface_block(fortran_stmtt &interface_stmt)
       throw fortran_syntax_errort{stmt->location, "expected an interface body"};
     }
     block.items.emplace_back();
-    block.items.back().body = parse_program_unit(std::move(stmt));
+    block.items.back().body = parse_program_unit(std::move(stmt), true);
   }
 }
 
@@ -770,7 +1007,7 @@ fortran_filet fortran_parsert::parse_file()
   while(next_statement())
   {
     auto first = parse_statement(true);
-    file.units.push_back(parse_program_unit(std::move(first)));
+    file.units.push_back(parse_program_unit(std::move(first), false));
   }
   return file;
 }

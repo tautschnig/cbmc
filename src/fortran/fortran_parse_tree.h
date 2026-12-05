@@ -669,6 +669,48 @@ struct fortran_stmtt
   }
 };
 
+struct fortran_constructt;
+
+/// A statement or construct of a program unit, in a nested view of the
+/// unit's statements (R509, R514). The statements are owned by
+/// fortran_program_unitt::statements.
+struct fortran_nodet
+{
+  /// a statement other than one that opens or closes a construct
+  const fortran_stmtt *stmt = nullptr;
+  /// or a construct
+  std::unique_ptr<fortran_constructt> construct;
+};
+
+using fortran_blockt = std::vector<fortran_nodet>;
+
+/// An IF construct (R1134), DO construct (R1119) or CASE construct
+/// (R1140).
+struct fortran_constructt
+{
+  enum class kindt
+  {
+    IF,
+    DO,
+    SELECT_CASE
+  };
+  kindt kind;
+  /// IF: the IF THEN, ELSE IF and ELSE statements with the blocks that
+  /// follow them; DO: the DO statement and the loop body; SELECT CASE:
+  /// the SELECT CASE statement with an empty block, then each CASE
+  /// statement with its block
+  struct partt
+  {
+    const fortran_stmtt *stmt = nullptr;
+    fortran_blockt block;
+  };
+  std::vector<partt> parts;
+  /// END IF, END DO or END SELECT; null for a DO loop that ends with a
+  /// labelled statement other than END DO (the last statement of its
+  /// body, possibly shared with enclosing loops: deleted, F2023 B.2)
+  const fortran_stmtt *end = nullptr;
+};
+
 /// A program unit (R502) or, after CONTAINS, an internal or module
 /// subprogram.
 struct fortran_program_unitt
@@ -685,6 +727,8 @@ struct fortran_program_unitt
   /// all statements from the unit's first statement up to and including
   /// CONTAINS, if present
   std::vector<fortran_stmt_ptrt> statements;
+  /// the same statements, with constructs nested
+  fortran_blockt body;
   /// subprograms after CONTAINS
   std::vector<std::unique_ptr<fortran_program_unitt>> subprograms;
   fortran_stmt_ptrt end;
