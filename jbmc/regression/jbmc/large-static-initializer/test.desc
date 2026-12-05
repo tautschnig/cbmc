@@ -1,0 +1,15 @@
+CORE symex-driven-lazy-loading-expected-failure
+Table
+--function Table.get --show-goto-functions -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^\s*ASSIGN \*\(\*java::Table\.<clinit>:\(\)V::newarray_tmp\d+\.data \+ cast\(7999, signedbv\[32\]\)\) := cast\(cast\(99, signedbv\[32\]\), signedbv\[8\]\)$
+--
+--
+The static initializer of Table fills an array of 8000 elements: about
+32,000 straight-line instructions. Converting it computed the dominator
+tree of <clinit> although the method has no local variable table entries
+to merge; the dominator sets of a straight-line method take memory
+quadratic in its length (24 GB and 14 s for this class before the fix,
+0.3 GB and 0.7 s after). symex-driven-lazy-loading-expected-failure: that
+mode does not support --show-goto-functions.
