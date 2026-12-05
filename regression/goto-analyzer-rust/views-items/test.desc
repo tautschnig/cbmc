@@ -1,0 +1,14 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-recall
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:18: F2 \[proven\] in count_with_rescan: all\(&s\)$
+--
+^src/lib.rs:[0-9]+: F[0-9] .* in count_numeric:
+--
+`segment.bytes()` of a local `&str` used to make the local itself the
+collection (the rule for `v.into_iter()` of a collection passed by
+value), and F2 took the walk of the segment for a walk of an unchanged
+object (semver's Prerelease::cmp, criterion's violin). Local slices and
+strings are no longer collections there; the parameter `s` still is.

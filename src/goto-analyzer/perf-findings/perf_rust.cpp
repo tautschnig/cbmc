@@ -1781,11 +1781,13 @@ void rust_lowert::compute_views(const goto_programt &body)
           if(!c.has_value())
             c = cell_value(arguments.front());
           // `v.into_iter()` of a collection passed by value: the iterator
-          // yields the collection's items
+          // yields the collection's items (not of a local slice or `str`,
+          // which is often a window or the item of a loop: semver's
+          // `for lhs in s.split('.') { lhs.bytes().all(..) }`)
           const exprt &a = skip_typecast(arguments.front());
           if(
             !c.has_value() && a.id() == ID_symbol &&
-            !length_members(a.type(), ns).empty())
+            !length_members(a.type(), ns).empty() && !fat_pointer(a.type(), ns))
           {
             c = exprt{address_of_exprt{a}};
           }
