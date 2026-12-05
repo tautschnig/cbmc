@@ -634,9 +634,21 @@ int perf_findings(
     {
       ++statistics.skipped_functions;
       log.warning() << "perf-findings: skipping " << entry.first << " ("
-                    << entry.second.body.instructions.size() << " instructions)"
+                    << entry.second.body.instructions.size()
+                    << " instructions, alias estimate "
+                    << perf_alias_cells(entry.second) << ", dominator estimate "
+                    << perf_dominator_cells(entry.second) << ")"
                     << messaget::eom;
       continue;
+    }
+    if(entry.second.body.instructions.size() > perf_max_function_instructions)
+    {
+      log.status() << "perf-findings: analysing large function " << entry.first
+                   << " (" << entry.second.body.instructions.size()
+                   << " instructions, alias estimate "
+                   << perf_alias_cells(entry.second) << ", dominator estimate "
+                   << perf_dominator_cells(entry.second) << ")"
+                   << messaget::eom;
     }
     // Functions whose code was analysed in another model (a library whose
     // code is copied into this one) are not analysed again.

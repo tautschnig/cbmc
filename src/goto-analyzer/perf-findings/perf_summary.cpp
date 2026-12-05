@@ -21,6 +21,7 @@ Author: Michael Tautschnig
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/expr_util.h>
+#include <util/pointer_expr.h>
 #include <util/std_expr.h>
 
 #include <goto-programs/goto_functions.h>
@@ -32,6 +33,7 @@ Author: Michael Tautschnig
 
 #include <algorithm>
 #include <tuple>
+#include <unordered_set>
 
 /// The suffix of the names under which libxml2 and libxslt define their
 /// exported functions.
@@ -40,11 +42,143 @@ static const char *const internal_alias_suffix = "__internal_alias";
 /// `name` as an alias (fcalias.h, gtkalias.h).
 static const char *const internal_alias_prefix = "IA__";
 
+std::size_t perf_alias_cells(const goto_functiont &goto_function)
+{
+  std::unordered_set<irep_idt> objects;
+  for(const auto &instruction : goto_function.body.instructions)
+  {
+    instruction.apply(
+      [&objects](const exprt &expr)
+      {
+        expr.visit_pre(
+          [&objects](const exprt &e)
+          {
+            if(e.id() == ID_symbol && e.type().id() == ID_pointer)
+              objects.insert(to_symbol_expr(e).identifier());
+            else if(e.id() == ID_address_of)
+            {
+              const exprt &root = object_descriptor_exprt::root_object(
+                to_address_of_expr(e).object());
+              if(root.id() == ID_symbol)
+                objects.insert(to_symbol_expr(root).identifier());
+            }
+          });
+      });
+  }
+  // (the unknown, null and dynamic objects)
+  return goto_function.body.instructions.size() * (objects.size() + 3);
+}
+
+std::size_t perf_dominator_cells(const goto_functiont &goto_function)
+{
+  // The immediate dominators by the iterative algorithm of Cooper, Harvey
+  // and Kennedy ("A Simple, Fast Dominance Algorithm"), on the instructions
+  // in reverse postorder; the result is the sum of the depths in the
+  // dominator tree, which is the number of entries of the dominator sets
+  // that cfg_dominators_templatet stores.
+  const goto_programt &body = goto_function.body;
+  std::vector<goto_programt::const_targett> instructions;
+  std::unordered_map<unsigned, std::size_t> index;
+  forall_goto_program_instructions(t, body)
+  {
+    index.emplace(t->location_number, instructions.size());
+    instructions.push_back(t);
+  }
+  const std::size_t n = instructions.size();
+  if(n == 0)
+    return 0;
+  std::vector<std::vector<std::size_t>> successors(n), predecessors(n);
+  for(std::size_t i = 0; i < n; ++i)
+  {
+    for(const auto &successor : body.get_successors(instructions[i]))
+    {
+      const std::size_t j = index.at(successor->location_number);
+      successors[i].push_back(j);
+      predecessors[j].push_back(i);
+    }
+  }
+  // reverse postorder from the entry, iteratively
+  const std::size_t none = n;
+  std::vector<std::size_t> order(n, none), postorder;
+  std::vector<std::size_t> next(n, 0);
+  std::vector<bool> visited(n, false);
+  std::vector<std::size_t> stack{0};
+  visited[0] = true;
+  while(!stack.empty())
+  {
+    const std::size_t i = stack.back();
+    if(next[i] < successors[i].size())
+    {
+      const std::size_t j = successors[i][next[i]++];
+      if(!visited[j])
+      {
+        visited[j] = true;
+        stack.push_back(j);
+      }
+      continue;
+    }
+    stack.pop_back();
+    order[i] = postorder.size();
+    postorder.push_back(i);
+  }
+  std::vector<std::size_t> idom(n, none);
+  idom[0] = 0;
+  auto intersect = [&](std::size_t a, std::size_t b)
+  {
+    while(a != b)
+    {
+      while(order[a] < order[b])
+        a = idom[a];
+      while(order[b] < order[a])
+        b = idom[b];
+    }
+    return a;
+  };
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(auto it = postorder.rbegin(); it != postorder.rend(); ++it)
+    {
+      const std::size_t i = *it;
+      if(i == 0)
+        continue;
+      std::size_t dominator = none;
+      for(const std::size_t p : predecessors[i])
+      {
+        if(idom[p] == none)
+          continue;
+        dominator = dominator == none ? p : intersect(p, dominator);
+      }
+      if(dominator != none && idom[i] != dominator)
+      {
+        idom[i] = dominator;
+        changed = true;
+      }
+    }
+  }
+  // depths, in reverse postorder (a dominator comes before what it
+  // dominates)
+  std::vector<std::size_t> depth(n, 0);
+  std::size_t cells = 0;
+  for(auto it = postorder.rbegin(); it != postorder.rend(); ++it)
+  {
+    const std::size_t i = *it;
+    depth[i] = i == 0 ? 1 : depth[idom[i]] + 1;
+    cells += depth[i];
+  }
+  return cells;
+}
+
 bool perf_analysed(const goto_functiont &goto_function)
 {
-  return goto_function.body_available() &&
-         goto_function.body.instructions.size() <=
-           perf_max_function_instructions;
+  if(!goto_function.body_available())
+    return false;
+  const std::size_t size = goto_function.body.instructions.size();
+  if(size <= perf_max_function_instructions)
+    return true;
+  return size <= perf_max_large_function_instructions &&
+         perf_alias_cells(goto_function) <= perf_max_alias_cells &&
+         perf_dominator_cells(goto_function) <= perf_max_dominator_cells;
 }
 
 std::string as_string(perf_costt::classt cost_class)

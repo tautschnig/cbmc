@@ -55,14 +55,40 @@ class goto_functionst;
 class messaget;
 class namespacet;
 
-/// Functions with more instructions than this are not analysed: the memory
-/// needed by local_may_aliast grows with the product of the number of
-/// instructions and the number of pointer-valued objects. Their effects are
-/// taken to be unknown.
+/// Functions with at most this many instructions are always analysed.
 static const std::size_t perf_max_function_instructions = 10000;
 
+/// Larger functions, up to this many instructions, are analysed if the
+/// estimate of perf_alias_cells is at most perf_max_alias_cells: the memory
+/// needed by local_may_aliast grows with the product of the number of
+/// instructions and the number of pointer-valued objects (one union-find
+/// node of 8 bytes per object and location). The effects of the functions
+/// that are not analysed are taken to be unknown.
+static const std::size_t perf_max_large_function_instructions = 100000;
+static const std::size_t perf_max_alias_cells = 150000000;
+/// ... and if the estimate of perf_dominator_cells is at most this: the
+/// dominator sets of cfg_dominators_templatet (one tree node of about 48
+/// bytes per entry), which natural_loopst computes, grow with the depth of
+/// the dominator tree, quadratically in long straight-line code.
+static const std::size_t perf_max_dominator_cells = 40000000;
+
 /// \param goto_function: a function of the model
-/// \return true if \p goto_function is analysed
+/// \return an estimate of the number of union-find nodes that
+///   local_may_aliast allocates for \p goto_function: its instructions times
+///   the pointer-typed symbols and address-taken objects it mentions
+std::size_t perf_alias_cells(const goto_functiont &goto_function);
+
+/// \param goto_function: a function of the model
+/// \return the number of entries of the dominator sets of the instructions
+///   of \p goto_function (the sum of their depths in the dominator tree)
+std::size_t perf_dominator_cells(const goto_functiont &goto_function);
+
+/// \param goto_function: a function of the model
+/// \return true if \p goto_function is analysed: it has a body of at most
+///   perf_max_function_instructions instructions, or of at most
+///   perf_max_large_function_instructions whose perf_alias_cells and
+///   perf_dominator_cells are at most perf_max_alias_cells and
+///   perf_max_dominator_cells
 bool perf_analysed(const goto_functiont &goto_function);
 
 /// An accumulation that a function performs on an object reachable from one

@@ -1,0 +1,17 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: analysing large function .*Machine8dispatch \([0-9]+ instructions, alias estimate [0-9]+, dominator estimate [0-9]+\)$
+^src/lib.rs:448: F7 \[proven\] in run: Machine::dispatch\(&m, op\)$
+^  cost: each iteration costs O\(`m\.stack\.len`\) and grows it by 1: O\(n\^2\) for n iterations$
+--
+skipping
+--
+Machine::dispatch has about 13,000 instructions (Kani lowers the integer
+match to a chain of tests, so the dominator tree is deep): more than
+perf_max_function_instructions, but its estimated alias and dominator
+costs are within the limits, so it is analysed and the contains/push in
+its first arm makes the loop in run an F7. Before, functions of more than
+10,000 instructions were skipped and their effects unknown.
