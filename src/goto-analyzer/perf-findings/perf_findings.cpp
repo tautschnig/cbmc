@@ -39,6 +39,7 @@ Author: Michael Tautschnig
 #include <util/namespace.h>
 #include <util/options.h>
 #include <util/pointer_expr.h>
+#include <util/prefix.h>
 #include <util/std_expr.h>
 
 #include <goto-programs/goto_model.h>
@@ -47,13 +48,17 @@ Author: Michael Tautschnig
 
 #include "perf_detector.h"
 #include "perf_gating.h"
+#include "perf_library.h"
 #include "perf_output.h"
 #include "perf_summary.h"
 #include "perf_util.h"
 #include "perf_visibility.h"
 
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
 #include <functional>
+#include <iostream>
 #include <memory>
 
 std::string as_string(perf_evidencet evidence)
@@ -149,6 +154,20 @@ collect_type_facts(const goto_modelt &goto_model, perf_type_factst &type_facts)
   }
 }
 
+/// \return the peak resident set size of this process in KB (`VmHWM` of
+///   /proc/self/status), or 0 where that is not available
+static std::size_t peak_rss_kb()
+{
+  std::ifstream in{"/proc/self/status"};
+  std::string line;
+  while(std::getline(in, line))
+  {
+    if(line.compare(0, 6, "VmHWM:") == 0)
+      return std::strtoul(line.c_str() + 6, nullptr, 10);
+  }
+  return 0;
+}
+
 /// \param options: the command-line options
 /// \param interface: the interface of the input file, if it is a shared
 ///   object
@@ -171,6 +190,176 @@ static perf_summary_headert summary_header(
   return header;
 }
 
+/// \param name: a function without a body in the model
+/// \param summaries: the summaries of the model
+/// \param database: the summary files read
+/// \param [out] origin: the library of the summary used, if any
+/// \return how calls of \p name are described: "summary", "alternative",
+///   "ambiguous", "table", "builtin" or "none" (perf_statisticst)
+static std::string callee_status(
+  const irep_idt &name,
+  const summariest &summaries,
+  const perf_summary_databaset &database,
+  irep_idt &origin)
+{
+  const auto summary = summaries.find(name);
+  if(summary != summaries.end() && summary->second.from_file)
+  {
+    origin = summary->second.origin;
+    return summary->second.alternative ? "alternative" : "summary";
+  }
+  if(database.lookup(name) == perf_summary_databaset::lookupt::AMBIGUOUS)
+    return "ambiguous";
+  if(
+    perf_library_effects(name).has_value() ||
+    perf_library_traversal(name) != nullptr ||
+    perf_library_accumulator(name) != nullptr)
+  {
+    return "table";
+  }
+  const std::string &s = id2string(name);
+  if(
+    has_prefix(s, "__builtin_") || has_prefix(s, "__atomic_") ||
+    has_prefix(s, "__sync_") || has_prefix(s, "__CPROVER"))
+  {
+    return "builtin";
+  }
+  return "none";
+}
+
+/// Count the direct calls of functions without a body in \p goto_model by
+/// how they are described into \p statistics, and if \p file is not
+/// empty, write them by callee to \p file (standard output if it is "-";
+/// tab-separated: callee, call sites, status, library, cost class and
+/// unknown effects of the summary).
+/// \return false if \p file cannot be written
+static bool external_calls(
+  const goto_modelt &goto_model,
+  const summariest &summaries,
+  const perf_summary_databaset &database,
+  perf_statisticst &statistics,
+  const std::string &file)
+{
+  const auto &function_map = goto_model.goto_functions.function_map;
+  std::map<irep_idt, std::size_t> sites;
+  for(const auto &entry : function_map)
+  {
+    if(!entry.second.body_available())
+      continue;
+    for(const auto &instruction : entry.second.body.instructions)
+    {
+      if(!instruction.is_function_call())
+        continue;
+      const irep_idt callee = perf_callee_name(instruction.call_function());
+      if(callee.empty())
+        continue;
+      const auto function = function_map.find(callee);
+      if(function == function_map.end() || !function->second.body_available())
+        ++sites[callee];
+    }
+  }
+  std::ofstream file_out;
+  std::ostream *out = nullptr;
+  if(file == "-")
+    out = &std::cout;
+  else if(!file.empty())
+  {
+    file_out.open(file);
+    if(!file_out)
+      return false;
+    out = &file_out;
+  }
+  if(out != nullptr)
+    *out << "callee\tsites\tstatus\tlibrary\tcost\teffects_unknown\n";
+  for(const auto &entry : sites)
+  {
+    irep_idt origin;
+    const std::string status =
+      callee_status(entry.first, summaries, database, origin);
+    statistics.external_calls[status] += entry.second;
+    if(out == nullptr)
+      continue;
+    std::string cost;
+    std::string unknown;
+    const auto summary = summaries.find(entry.first);
+    if(summary != summaries.end())
+    {
+      cost = as_string(summary->second.cost.cost_class);
+      unknown = summary->second.effects.unknown ? "1" : "0";
+    }
+    *out << entry.first << '\t' << entry.second << '\t' << status << '\t'
+         << origin << '\t' << cost << '\t' << unknown << '\n';
+  }
+  return out == nullptr || static_cast<bool>(*out);
+}
+
+/// Add the direct callees of the instructions from \p begin to \p last
+/// (inclusive) whose summaries were read from summary files, with their
+/// libraries, to \p result.
+static void add_external_summaries(
+  goto_programt::const_targett begin,
+  goto_programt::const_targett last,
+  const summariest &summaries,
+  std::map<irep_idt, irep_idt> &result)
+{
+  for(auto it = begin;; ++it)
+  {
+    if(it->is_function_call())
+    {
+      const irep_idt callee = perf_callee_name(it->call_function());
+      const auto summary = summaries.find(callee);
+      if(summary != summaries.end() && summary->second.from_file)
+        result.emplace(callee, summary->second.origin);
+    }
+    if(it == last)
+      break;
+  }
+}
+
+/// \return the callees with summaries from summary files that \p finding
+///   may rest on: those of the calls in its loop (the loops whose header is
+///   at its loop location), or in its function if no loop is there, and its
+///   callee
+static std::map<irep_idt, irep_idt> external_summaries(
+  const perf_findingt &finding,
+  const goto_functionst &goto_functions,
+  const summariest &summaries)
+{
+  std::map<irep_idt, irep_idt> result;
+  const auto function = goto_functions.function_map.find(finding.function);
+  if(
+    function == goto_functions.function_map.end() ||
+    !function->second.body_available())
+  {
+    return result;
+  }
+  const auto &instructions = function->second.body.instructions;
+  bool found = false;
+  for(auto it = instructions.begin(); it != instructions.end(); ++it)
+  {
+    if(!it->is_backwards_goto())
+      continue;
+    const auto head = it->get_target();
+    const source_locationt &location = head->source_location();
+    if(
+      location.get_file() == finding.loop_location.get_file() &&
+      location.get_line() == finding.loop_location.get_line())
+    {
+      found = true;
+      add_external_summaries(head, it, summaries, result);
+    }
+  }
+  if(!found)
+  {
+    add_external_summaries(
+      instructions.begin(), std::prev(instructions.end()), summaries, result);
+  }
+  const auto summary = summaries.find(finding.callee);
+  if(summary != summaries.end() && summary->second.from_file)
+    result.emplace(finding.callee, summary->second.origin);
+  return result;
+}
+
 int perf_findings(
   const goto_modelt &goto_model,
   const optionst &options,
@@ -180,20 +369,33 @@ int perf_findings(
   const namespacet ns{goto_model.symbol_table};
   const auto start = std::chrono::steady_clock::now();
 
+  perf_statisticst statistics;
+  statistics.peak_rss_kb_model = peak_rss_kb();
   perf_summary_databaset database;
   for(const auto &file : options.get_list_option("perf-summaries"))
   {
     if(!database.load(file, log))
       return CPROVER_EXIT_INCORRECT_TASK;
   }
+  statistics.summary_files = database.files;
+  statistics.summary_bytes = database.bytes;
+  statistics.summaries_loaded = database.size();
+  statistics.load_seconds = database.seconds;
+  statistics.peak_rss_kb_loaded = peak_rss_kb();
   perf_type_factst type_facts = database.type_facts;
   collect_type_facts(goto_model, type_facts);
 
   perf_function_pointerst function_pointers;
   function_pointers.collect(goto_model);
 
+  const auto summaries_start = std::chrono::steady_clock::now();
   const summariest summaries = perf_compute_summaries(
     goto_model.goto_functions, ns, type_facts, function_pointers, database);
+  statistics.summaries_seconds =
+    std::chrono::duration<double>(
+      std::chrono::steady_clock::now() - summaries_start)
+      .count();
+  statistics.peak_rss_kb_summarised = peak_rss_kb();
   const auto input_files = options.get_list_option("perf-input-files");
   // The interface of the input file, if it is a shared object (for the
   // header and the interface summary).
@@ -255,10 +457,22 @@ int perf_findings(
                    << " types" << messaget::eom;
     }
   }
+  if(!external_calls(
+       goto_model,
+       summaries,
+       database,
+       statistics,
+       options.get_option("perf-callee-report")))
+  {
+    log.error() << "failed to write '"
+                << options.get_option("perf-callee-report") << "'"
+                << messaget::eom;
+    return CPROVER_EXIT_INTERNAL_ERROR;
+  }
 
+  const auto detectors_start = std::chrono::steady_clock::now();
   std::vector<perf_findingt> findings;
   std::vector<perf_findingt> dropped;
-  perf_statisticst statistics;
   std::unique_ptr<perf_gatingt> gating;
   if(!options.get_bool_option("perf-no-gating"))
   {
@@ -326,9 +540,16 @@ int perf_findings(
         .count(),
       entry.first);
   }
-  statistics.seconds =
-    std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-      .count();
+  for(auto &finding : findings)
+  {
+    finding.external_summaries =
+      external_summaries(finding, goto_model.goto_functions, summaries);
+  }
+  const auto end = std::chrono::steady_clock::now();
+  statistics.detectors_seconds =
+    std::chrono::duration<double>(end - detectors_start).count();
+  statistics.seconds = std::chrono::duration<double>(end - start).count();
+  statistics.peak_rss_kb_end = peak_rss_kb();
   if(gating)
   {
     statistics.bound_functions = gating->bound_functions;

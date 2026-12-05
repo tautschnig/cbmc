@@ -186,10 +186,10 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
         "perf-summaries-meta",
         cmdline.get_comma_separated_values("perf-summaries-meta"));
     }
-    if(cmdline.isset("perf-interface-out"))
+    for(const char *option : {"perf-interface-out", "perf-callee-report"})
     {
-      options.set_option(
-        "perf-interface-out", cmdline.get_value("perf-interface-out"));
+      if(cmdline.isset(option))
+        options.set_option(option, cmdline.get_value(option));
     }
   }
   else if(cmdline.isset("sarif"))
@@ -200,7 +200,8 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
   else if(
     cmdline.isset("perf-summaries") || cmdline.isset("perf-summaries-out") ||
     cmdline.isset("perf-skip-summarised") ||
-    cmdline.isset("perf-summaries-meta") || cmdline.isset("perf-interface-out"))
+    cmdline.isset("perf-summaries-meta") ||
+    cmdline.isset("perf-interface-out") || cmdline.isset("perf-callee-report"))
   {
     throw invalid_command_line_argument_exceptiont(
       "summary files are only supported with --perf-findings",
@@ -938,6 +939,9 @@ void goto_analyzer_parse_optionst::help()
     " shared library to {ufile}: the summaries of its exported functions,"
     " under their exported names, and the type facts of the types they"
     " reach\n"
+    " {y--perf-callee-report} {ufile} \t write the calls to functions"
+    " without a body, by callee, with how they are described (summary,"
+    " library table, none), to {ufile}\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

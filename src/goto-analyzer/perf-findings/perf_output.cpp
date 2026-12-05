@@ -122,6 +122,18 @@ static json_objectt json_record(const perf_findingt &record, bool is_dropped)
       notes.push_back(json_stringt{note});
     result["notes"] = std::move(notes);
   }
+  if(!record.external_summaries.empty())
+  {
+    json_arrayt external;
+    for(const auto &entry : record.external_summaries)
+    {
+      json_objectt e;
+      e["callee"] = json_stringt{entry.first};
+      e["library"] = json_stringt{entry.second};
+      external.push_back(std::move(e));
+    }
+    result["externalSummaries"] = std::move(external);
+  }
   return result;
 }
 
@@ -338,6 +350,26 @@ static json_objectt json_report(
   statistics["sizeCategories"] = std::move(by_size);
   statistics["dropped"] = std::move(dropped_by_class);
   statistics["slowestFunctions"] = std::move(slowest);
+  json_objectt loading;
+  loading["files"] = json_numbert{std::to_string(run.summary_files)};
+  loading["bytes"] = json_numbert{std::to_string(run.summary_bytes)};
+  loading["summaries"] = json_numbert{std::to_string(run.summaries_loaded)};
+  loading["seconds"] = json_numbert{std::to_string(run.load_seconds)};
+  statistics["summaryFiles"] = std::move(loading);
+  statistics["summariesSeconds"] =
+    json_numbert{std::to_string(run.summaries_seconds)};
+  statistics["detectorsSeconds"] =
+    json_numbert{std::to_string(run.detectors_seconds)};
+  json_objectt rss;
+  rss["model"] = json_numbert{std::to_string(run.peak_rss_kb_model)};
+  rss["loaded"] = json_numbert{std::to_string(run.peak_rss_kb_loaded)};
+  rss["summarised"] = json_numbert{std::to_string(run.peak_rss_kb_summarised)};
+  rss["end"] = json_numbert{std::to_string(run.peak_rss_kb_end)};
+  statistics["peakRssKB"] = std::move(rss);
+  json_objectt calls;
+  for(const auto &c : run.external_calls)
+    calls[c.first] = json_numbert{std::to_string(c.second)};
+  statistics["externalCalls"] = std::move(calls);
 
   report["findings"] = std::move(findings_json);
   report["assumed"] = std::move(assumed_json);

@@ -1,0 +1,15 @@
+CORE
+client.c
+--perf-findings --perf-summaries main.summaries --json -
+activate-multi-line-match
+"externalCalls": \{\n\s*"summary": 2\n
+"summaryFiles": \{\n\s*"bytes": [0-9]+,\n\s*"files": 1,
+"externalSummaries": \[\n\s*\{\n\s*"callee": "table_add",\n\s*"library": "libtable.so.1"
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning
+--
+The JSON statistics count the calls of functions without a body by how they
+are described and the summary files read; each finding names the summaries
+of other models it may rest on.

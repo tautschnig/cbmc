@@ -36,6 +36,7 @@ Author: Michael Tautschnig
 
 #include "perf_summary.h"
 
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -705,11 +706,25 @@ static std::optional<function_summaryt> from_json(const jsont &json)
 
 bool perf_summary_databaset::load(const std::string &file, messaget &log)
 {
+  const auto start = std::chrono::steady_clock::now();
+  const auto elapsed = [this, &start]()
+  {
+    seconds +=
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+        .count();
+  };
+  ++files;
+  {
+    std::ifstream in{file, std::ios::binary | std::ios::ate};
+    if(in)
+      bytes += static_cast<std::size_t>(in.tellg());
+  }
   jsont json;
   if(parse_json(file, log.get_message_handler(), json))
   {
     log.error() << "failed to read summary file '" << file << "'"
                 << messaget::eom;
+    elapsed();
     return false;
   }
   try
@@ -720,11 +735,15 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
     if(version < oldest_format_version || version > format_version)
       throw malformedt{};
     // Version 4: what the file describes.
+    irep_idt origin = file;
     bool alternative = false;
     bool converged = true;
     const jsont &library = member(json, "library");
     if(!library.is_null())
     {
+      const jsont &soname = member(library, "soname");
+      if(soname.is_string() && !soname.value.empty())
+        origin = soname.value;
       alternative = member(library, "flavour").value == "alternative";
       converged = member(library, "converged").value != "false";
     }
@@ -759,6 +778,7 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
       }
       cached_appends.insert(
         summary->cached_appends.begin(), summary->cached_appends.end());
+      summary->origin = origin;
       summary->alternative = alternative;
       if(!converged)
       {
@@ -781,8 +801,10 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
     fields_read = nullptr;
     log.error() << "summary file '" << file << "' is malformed"
                 << messaget::eom;
+    elapsed();
     return false;
   }
+  elapsed();
   return true;
 }
 
@@ -846,6 +868,16 @@ perf_summary_databaset::find(const irep_idt &name) const
 {
   const auto range = summaries.equal_range(name);
   return agreed(range.first, range.second);
+}
+
+perf_summary_databaset::lookupt
+perf_summary_databaset::lookup(const irep_idt &name) const
+{
+  const auto range = summaries.equal_range(name);
+  if(range.first == range.second)
+    return lookupt::ABSENT;
+  return agreed(range.first, range.second) != nullptr ? lookupt::FOUND
+                                                      : lookupt::AMBIGUOUS;
 }
 
 /// \return \p header as the `library` member of a summary file

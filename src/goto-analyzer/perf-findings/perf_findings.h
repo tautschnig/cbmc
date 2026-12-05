@@ -50,6 +50,7 @@ Author: Michael Tautschnig
 
 #include <goto-programs/goto_program.h>
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -185,6 +186,11 @@ struct perf_findingt
   /// separately (a collection rooted at a global that may grow only on some
   /// calls, or a size that grows by a variable amount).
   std::optional<std::string> low_confidence;
+  /// The callees of the direct calls in the loop (in the function for a
+  /// finding without a loop) whose summaries were read from summary files,
+  /// with the library of each (perf_summary_databaset): the summaries of
+  /// other models that the finding may rest on.
+  std::map<irep_idt, irep_idt> external_summaries;
 };
 
 /// Run the detectors on all functions of \p goto_model and write findings

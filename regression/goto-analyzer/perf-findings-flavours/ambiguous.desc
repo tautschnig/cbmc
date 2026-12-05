@@ -1,8 +1,10 @@
 CORE
 client.c
---perf-findings --perf-summaries main.summaries,debug.summaries
+--perf-findings --perf-summaries main.summaries,debug.summaries --perf-callee-report -
 ^EXIT=0$
 ^SIGNAL=0$
+^table_add\t1\tambiguous\t
+^table_find\t1\tambiguous\t
 ^perf-findings: 0 findings, 0 dropped candidates
 --
 ^client.c:[0-9]+: F[124]

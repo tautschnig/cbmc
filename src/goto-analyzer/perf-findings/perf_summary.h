@@ -319,6 +319,9 @@ struct function_summaryt
   irep_idt file;
   /// True if the summary was read from a summary file.
   bool from_file = false;
+  /// For summaries read from a summary file: the library it describes (its
+  /// soname, or the file name if the file does not say), for reports.
+  irep_idt origin;
   /// For summaries read from a summary file: true if the file describes an
   /// alternative flavour of its library (a debug, test or installer build
   /// of a library whose regular build has its own file), whose summaries
@@ -360,6 +363,23 @@ public:
   /// \return false if the file cannot be read or is malformed
   bool load(const std::string &file, messaget &log);
 
+  /// How a name is found in the summary files.
+  enum class lookupt
+  {
+    /// No summary file has a summary of the name.
+    ABSENT,
+    /// One summary, or several of the same code, or several of which only
+    /// one is from a file that is not an alternative flavour.
+    FOUND,
+    /// Several summaries of different code, none preferred: the functions
+    /// of that name in different models differ, and the one called is not
+    /// known.
+    AMBIGUOUS
+  };
+
+  /// \return how \p name is found
+  lookupt lookup(const irep_idt &name) const;
+
   /// \return the summary of \p name with fingerprint \p fingerprint, or
   ///   nullptr
   const function_summaryt *
@@ -379,6 +399,11 @@ public:
   {
     return summaries.size();
   }
+
+  /// The number of files read, their size in bytes, and the time it took.
+  std::size_t files = 0;
+  std::size_t bytes = 0;
+  double seconds = 0;
 
 private:
   std::multimap<irep_idt, function_summaryt> summaries;

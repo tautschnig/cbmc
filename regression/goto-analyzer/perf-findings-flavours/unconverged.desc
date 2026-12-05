@@ -1,8 +1,9 @@
 CORE
 client.c
---perf-findings --perf-summaries unconverged.summaries
+--perf-findings --perf-summaries unconverged.summaries --perf-callee-report -
 ^EXIT=0$
 ^SIGNAL=0$
+^table_add\t1\tsummary\tlibtable.so.1\tunknown\t1$
 ^client.c:22: F4 \[assumed\] in load: table_add\(t, .*\)$
 --
 ^client.c:22: F4 \[proven\]
