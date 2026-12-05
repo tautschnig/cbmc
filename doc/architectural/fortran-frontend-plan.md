@@ -3,8 +3,8 @@
 Status: **Step 0 done** (normative reference and setting policy
 confirmed by the user, 2026-12-05; see §5). **Parser evaluation done**
 (§6.1); the user chose a native parser (§5). **Native parser**: parses
-all of the FORTRAN 77 libraries of the corpus (§7); no conversion to
-GOTO programs yet.
+14,581 of the 14,721 corpus files that Flang parses, including all of
+the FORTRAN 77 libraries (§7); no conversion to GOTO programs yet.
 Work happens in the worktree `/home/ubuntu/cbmc-fortran`, branch
 `fortran-frontend`, based on `develop` at `afd934b212`.
 
@@ -628,22 +628,35 @@ The parser is in `src/fortran/` and has no dependency outside CBMC.
   are accepted in both. The parser checks the statement order of R504,
   R505 and R509.
 - **Parse tree** (`fortran_parse_tree.{h,cpp}`): program units with
-  their statements in source order. Like a compiler's parse tree before
+  their statements in source order, and a nested view of the same
+  statements by construct. Like a compiler's parse tree before
   semantic analysis, it leaves to name resolution what only
   declarations decide: `a(i)` is a part reference whether `a` is an
   array or a function, and `f(x) = e` is an assignment even where it
   defines a statement function. Parentheses are kept, since they
-  constrain evaluation (10.1.8). Constructs (IF, DO, SELECT CASE) are
-  sequences of statements; building their nesting is left to the next
-  phase.
+  constrain evaluation (10.1.8). The nesting of constructs and their
+  names are checked (R1101-R1160), labelled DO loops included.
+- **Coverage**: FORTRAN 77 to Fortran 2018 and the Fortran 2023
+  additions in the corpus: derived types with type parameters and
+  type-bound procedures, enumerations, interfaces, modules and
+  submodules, WHERE, FORALL, DO CONCURRENT, BLOCK, ASSOCIATE, SELECT
+  TYPE, SELECT RANK, CRITICAL, coarrays and image control statements.
+  Besides statement order and construct nesting, the parser checks the
+  syntax rules that Flang's parser checks for specifier lists of
+  input/output and allocation statements, FORMAT specifications (13.3),
+  array and coarray specifications, pointer initialisation and
+  assignment bounds, type parameter definitions and procedure
+  components.
 - **Extensions**, accepted as gfortran and Flang accept them: Hollerith
   constants, `REAL*8` and other `*n` sizes, `DOUBLE COMPLEX`, `BYTE`,
+  `UNSIGNED` and `1u` literals, Cray pointers, `%VAL`, `%REF`, `%LOC`,
   DEC initialisation `INTEGER X /1/`, tab-format lines, debugging lines
   (`D` in column 1, as comments), `<>` for `/=`, repeated `.NOT.`, a
   sign after a binary operator (`a*-b`, with Flang's grouping), `Q`
-  exponents, and `(x, y)` with arbitrary expressions as a complex
-  constructor. `.XOR.` and abbreviations such as `.A.` are parsed as
-  defined operators, as Flang does by default.
+  exponents, edit descriptors without a width, and `(x, y)` with
+  arbitrary expressions as a complex constructor. `.XOR.` and
+  abbreviations such as `.A.` are parsed as defined operators, as
+  Flang does by default.
 
 `cbmc --show-parse-tree` prints the parse tree as free-form source.
 
@@ -664,46 +677,49 @@ precedence, and regression tests (`regression/fortran/`) the
 
 ### 7.3 Results (2026-12-05)
 
-`check_native_parser.py --group all` on the corpus of §6.1:
+`check_native_parser.py --group all` on the corpus of §6.1, after the
+commits that added the Fortran 2003-2018 constructs:
 
 | Group | Files | Valid | Accepted | Same dump | False rejections | False acceptances |
 |---|---:|---:|---:|---:|---:|---:|
 | Legacy libraries | 5,139 | 5,139 | 5,139 | 5,139 | 0 | 0 |
-| Modern projects | 946 | 936 | 814 | 814 | 122 | 0 |
-| `gfortran.dg` | 8,977 | 8,646 | 5,341 | 5,341 | 3,305 | 50 |
-| All | 15,062 | 14,721 | 11,294 | 11,294 | 3,427 | 50 |
+| Modern projects | 946 | 936 | 928 | 928 | 8 | 0 |
+| `gfortran.dg` | 8,977 | 8,646 | 8,514 | 8,513 | 132 | 17 |
+| All | 15,062 | 14,721 | 14,581 | 14,580 | 140 | 17 |
 
-Every accepted file gives the same dump as the original. The legacy
-libraries, the proposed first target, are complete. `cbmc
---show-parse-tree` takes 0.03 s for the largest legacy file,
-`lapack/CBLAS/testing/c_zblat3.f` (127 KB, 3,523 lines), and 0.01 s
-for a one-line file.
+All files of the legacy libraries, the CIVL benchmarks, DataRaceBench,
+json-fortran, minpack-mod and stdlib parse, and all fpm files except 8
+that use C preprocessor directives. The one accepted file whose dump
+differs, `gfortran.dg/dtio_14.f90`, shows a Flang defect: Flang's own
+dump lower-cases the characters of the literal `4_"  Charlie ..."`.
+Flang 20 also lower-cases Hollerith constants in free-form source, so
+the checker compares those without case. `cbmc --show-parse-tree` takes
+0.03 s for the largest legacy file, `lapack/CBLAS/testing/c_zblat3.f`
+(127 KB, 3,523 lines), and 0.01 s for a one-line file.
 
-The false rejections are constructs not implemented yet: derived-type
-definitions (`TYPE t ... END TYPE`, most of the 2,409 "expected '('"
-messages), WHERE, FORALL, DO CONCURRENT, BLOCK, ASSOCIATE, SELECT TYPE,
-SELECT RANK, submodules, ENUM, coarrays, and C preprocessing (31
-files).
+The false rejections are, in order of frequency: C preprocessor
+directives (31 files), DEC `STRUCTURE`/`RECORD` (an extension; 39
+messages "expected a construct" or "expected a program unit
+statement"), `CHANGE TEAM` constructs (20), and smaller items.
+Six of them are deliberate, each in 2 files: `WRITE` with `END=`
+(C1222), coarray components without a deferred coshape, and the DEC
+`READONLY` specifier, which Flang's parser leaves to semantic
+analysis.
 
-The false acceptances are all `gfortran.dg` tests that expect a
-diagnostic. They are syntax rules that Flang's parser checks and ours
-does not yet: the nesting of constructs and their names, the specifiers
-allowed in each input/output statement and the form of their values
-(`IOMSG=1`), FORMAT specifications, consistent array specifications
-(`x(:, *)`), bounds in pointer assignments, the attributes allowed on
-PROCEDURE declarations, where statement functions may appear, a label
-without a statement, a `RESULT` or `BIND` suffix without an argument
-list, and INCLUDE of a directory. Two files contain form feeds, which
-Flang rejects and gfortran accepts.
+The false acceptances are `gfortran.dg` tests that expect a diagnostic
+and that Flang rejects in its parser but we would leave to semantic
+analysis, such as coarray rules (6 files), comparisons of character
+and Hollerith operands (3), and form feeds in the source, which Flang
+rejects and gfortran accepts (2).
 
 ### 7.4 Next steps
 
-1. Check the syntax rules behind the false acceptances, and build the
-   nesting of constructs into the parse tree, which the converter
-   needs as well.
-2. Implement the remaining Fortran 2003-2018 constructs until the
-   modern projects and `gfortran.dg` parse, and preprocessing of `.F`
-   and `.F90` files with the C preprocessor in traditional mode, as
-   gfortran does.
+1. Preprocessing of `.F` and `.F90` files and of files with `#`
+   directives, as gfortran (C preprocessor in traditional mode) and
+   Flang (its own preprocessor) do; `CHANGE TEAM`; DEC `STRUCTURE` if
+   target code needs it.
+2. Language-level settings (§2.6): reject or diagnose the deleted and
+   obsolescent features according to `--f77` ... `--f2023`; the parser
+   currently accepts all levels.
 3. Semantic analysis and conversion to GOTO programs for FORTRAN 77,
    starting with FCVS (§6.2).
