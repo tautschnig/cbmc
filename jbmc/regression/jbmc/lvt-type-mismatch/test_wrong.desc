@@ -1,0 +1,12 @@
+CORE
+LvtTest
+--function LvtTest.checkWrong -cp target/classes
+^EXIT=10$
+^SIGNAL=0$
+^\[java::LvtTest\.checkWrong:\(I\)V\.assertion\.1\] line 16 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+Invariant check failed
+--
+As test.desc: f(x) returns x + 2, so the assertion that it is x + 1 fails.
