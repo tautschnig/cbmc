@@ -1116,6 +1116,7 @@ java_bytecode_convert_methodt::convert_instructions(const methodt &method)
 
     // clang-format off
     if(bytecode != BC_goto &&
+       bytecode != BC_goto_w &&
        bytecode != BC_return &&
        bytecode != patternt("?return") &&
        bytecode != BC_athrow &&
@@ -1159,6 +1160,7 @@ java_bytecode_convert_methodt::convert_instructions(const methodt &method)
 
     // clang-format off
     if(bytecode == BC_goto ||
+       bytecode == BC_goto_w ||
        bytecode == patternt("if_?cmp??") ||
        bytecode == patternt("if??") ||
        bytecode == BC_ifnonnull ||

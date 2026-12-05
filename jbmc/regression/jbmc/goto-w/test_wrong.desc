@@ -1,0 +1,11 @@
+CORE
+Big
+--function Big.checkWrong -cp target/classes
+^EXIT=10$
+^SIGNAL=0$
+^\[java::Big.checkWrong:\(\)V.assertion.1\] .*: FAILURE$
+^VERIFICATION FAILED$
+--
+goto label .* not found
+--
+As test.desc, with an assertion that does not hold.

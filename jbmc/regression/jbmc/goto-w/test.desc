@@ -1,0 +1,15 @@
+CORE
+Big
+--function Big.check -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+goto label .* not found
+--
+javac compiles the jumps of the loop in Big.f to goto_w (a 4-byte offset),
+because the loop body is more than 32 KB of bytecode. The converter did not
+record goto_w targets as jump targets, so no label was created for them
+("goto label 'pc...' not found"), and it took goto_w to fall through to the
+next instruction.
