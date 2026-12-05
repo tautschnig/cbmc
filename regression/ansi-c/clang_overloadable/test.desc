@@ -1,0 +1,12 @@
+CORE clang-only
+main.c
+-O2 -D_FORTIFY_SOURCE=2
+^EXIT=0$
+^SIGNAL=0$
+--
+^CONVERSION ERROR$
+--
+Clang's __attribute__((overloadable)) in C: functions with the same name and
+different parameter types, chosen by overload resolution. With
+-D_FORTIFY_SOURCE=2, glibc 2.40 and later declare an unmarked variadic open and
+two overloadable ones for Clang.

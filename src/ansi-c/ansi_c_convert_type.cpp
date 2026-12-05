@@ -172,6 +172,18 @@ void ansi_c_convert_typet::read_rec(const typet &type)
     c_storage_spec.is_weak=true;
   else if(type.id() == ID_used)
     c_storage_spec.is_used = true;
+  else if(type.id() == ID_overloadable)
+    c_storage_spec.is_overloadable = true;
+  else if(type.id() == ID_unavailable)
+    c_storage_spec.is_unavailable = true;
+  else if(type.id() == ID_enable_if)
+    c_storage_spec.read(type);
+  else if(
+    type.id() == ID_pass_object_size ||
+    type.id() == ID_pass_dynamic_object_size)
+  {
+    pass_object_size = type;
+  }
   else if(type.id()==ID_auto)
   {
     // ignore
@@ -689,4 +701,7 @@ void ansi_c_convert_typet::set_attributes(typet &type) const
 
   if(aligned)
     type.set(ID_C_alignment, alignment);
+
+  if(pass_object_size.is_not_nil())
+    type.add(ID_C_pass_object_size, pass_object_size);
 }

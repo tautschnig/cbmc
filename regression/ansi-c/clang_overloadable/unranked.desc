@@ -1,0 +1,11 @@
+CORE clang-only
+main.c
+-DUNRANKED
+^EXIT=(1|64)$
+^SIGNAL=0$
+cannot resolve the call of overloaded function 'g': goto-cc does not rank the viable functions
+^CONVERSION ERROR$
+--
+--
+goto-cc reports an error rather than choose an overloadable function by rules
+of C++ overload resolution that it does not implement.

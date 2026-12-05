@@ -45,6 +45,10 @@ public:
   exprt msc_based; // this is Visual Studio
   bool constructor, destructor;
 
+  // Clang's __attribute__((pass_object_size(N))) or
+  // __attribute__((pass_dynamic_object_size(N))) of a parameter
+  irept pass_object_size;
+
   // contracts
   exprt::operandst c_assigns, c_frees, c_ensures, c_requires;
 
@@ -113,6 +117,7 @@ protected:
       msc_based(nil_exprt{}),
       constructor(false),
       destructor(false),
+      pass_object_size(get_nil_irep()),
       message_handler(_message_handler)
   {
   }

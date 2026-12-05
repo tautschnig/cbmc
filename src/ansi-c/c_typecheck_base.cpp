@@ -813,6 +813,15 @@ void c_typecheck_baset::typecheck_declaration(
       // now check other half of type
       typecheck_type(symbol.type);
 
+      std::vector<irep_idt> renamed_parameters;
+      if(
+        config.ansi_c.mode == configt::ansi_ct::flavourt::CLANG &&
+        symbol.type.id() == ID_code && !symbol.is_type)
+      {
+        renamed_parameters =
+          typecheck_clang_function_attributes(full_spec, symbol);
+      }
+
       if(!full_spec.alias.empty())
       {
         if(symbol.value.is_not_nil())
@@ -877,6 +886,9 @@ void c_typecheck_baset::typecheck_declaration(
       declarator.set_name(identifier);
 
       typecheck_symbol(symbol);
+
+      for(const auto &parameter : renamed_parameters)
+        asm_label_map.erase(parameter);
 
       // check the contract, if any
       symbolt &new_symbol = symbol_table.get_writeable_ref(identifier);

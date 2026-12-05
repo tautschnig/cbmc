@@ -1,0 +1,14 @@
+CORE
+main.i
+--arch arm64 --os freebsd
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Clang's __attribute__((overloadable)) in C (Clang mode, as with --os freebsd):
+functions with the same name and different parameter types, chosen by
+overload resolution, including glibc's fortified open for Clang (an unmarked
+variadic open and overloadable ones with pass_object_size parameters) and
+open64 with an unavailable variadic overload.

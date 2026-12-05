@@ -1,0 +1,10 @@
+CORE clang-only
+main.c
+-DAMBIGUOUS
+^EXIT=(1|64)$
+^SIGNAL=0$
+call to 'k' is ambiguous
+^CONVERSION ERROR$
+--
+--
+As in Clang, neither function is better.

@@ -1,0 +1,11 @@
+CORE
+main.i
+--arch arm64 --os linux
+^EXIT=6$
+^SIGNAL=0$
+^CONVERSION ERROR$
+--
+--
+GCC ignores __attribute__((overloadable)) ("'overloadable' attribute directive
+ignored", GCC 16.2) and rejects the redefinitions of open, so in GCC mode
+(--os linux) goto-cc rejects them, too.
