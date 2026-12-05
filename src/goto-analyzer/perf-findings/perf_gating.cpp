@@ -962,6 +962,11 @@ void perf_gatingt::gate(
     break;
   }
   }
+  if(gate.category == perf_size_categoryt::LARGE && finding.not_large)
+  {
+    gate.category = perf_size_categoryt::UNKNOWN;
+    gate.reason = *finding.not_large;
+  }
   if(gate.category == perf_size_categoryt::LARGE)
     gate.reason.clear();
   finding.size = std::move(gate);

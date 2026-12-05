@@ -554,6 +554,15 @@ void perf_detectort::detect_f6(const loop_contextt &loop)
     record.size_expression =
       "each iteration " + std::string{exits ? "searches" : "scans"} + " " +
       collection + ": O(n*m) for n iterations and m " + "items";
+    // Selections (no exit at a match) were large savings in none of 20
+    // triaged findings (breadth triage B): a per-item join over two
+    // collections, large only if both grow with the input.
+    if(!exits)
+    {
+      record.not_large =
+        "the inner loop does not stop at a match (a selection, not a "
+        "search): large only if both collections grow with the input";
+    }
     record.fix =
       "index the items once (e.g. a hash table or a table by "
       "key) instead of searching them in every iteration";

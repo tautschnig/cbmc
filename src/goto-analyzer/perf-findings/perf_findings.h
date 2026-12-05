@@ -180,6 +180,10 @@ struct perf_findingt
   std::optional<perf_finding_capt> cap;
   /// The size gating, if it was run.
   std::optional<perf_size_gatet> size;
+  /// If set, the size gating does not make the finding a large-saving
+  /// candidate, for this reason: the category is unknown instead of large
+  /// (a form of the pattern whose findings were rarely large savings).
+  std::optional<std::string> not_large;
   /// If set, the finding has low confidence, for this reason: a candidate
   /// that the default mode drops and that `--perf-recall` reports
   /// separately (a collection rooted at a global that may grow only on some

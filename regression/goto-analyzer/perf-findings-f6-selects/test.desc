@@ -1,0 +1,15 @@
+CORE
+main.c
+--perf-findings
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^main.c:42: F6 \[proven\] in count_known: inner loop over `m` items$
+^findings of unknown size:$
+^main.c:28: F6 \[proven\] in sections_of: inner loop over `count` items$
+^  size reason: the inner loop does not stop at a match \(a selection, not a search\): large only if both collections grow with the input$
+--
+--
+The size gating does not call an F6 selection (an inner loop that does not
+stop at a match) a large-saving candidate: it is of unknown size, with the
+reason. A search of the same shape that stops at a match is large.
