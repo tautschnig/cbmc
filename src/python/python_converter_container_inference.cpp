@@ -2141,7 +2141,7 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     // method's return, or returned to the caller that passed it: two
     // holders, so the list cannot be held by value in each.
     bool has_field = false, has_ret = false, has_param = false,
-         has_name = false;
+         has_name = false, has_global = false;
     for(const auto &m : ms)
     {
       if(m.rfind("field:", 0) == 0)
@@ -2154,14 +2154,20 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       else if(param_slots.count(m) != 0)
         has_param = true;
       else if(m.rfind("python::", 0) == 0)
+      {
         has_name = true;
+        // A name of the module (it outlives every call).
+        has_global = has_global || m.find("::", 8) == std::string::npos;
+      }
     }
     bool cond_alias = false;
     for(const auto &m : ms)
       cond_alias = cond_alias || conditional_aliases.count(m) != 0;
+    // A module list returned by a function: the caller and the module
+    // name hold one object (`f().append(1)` with f returning a global).
     if(
       !(has_field && (has_param || has_name || has_ret)) &&
-      !(has_ret && has_param) && !cond_alias)
+      !(has_ret && has_param) && !(has_ret && has_global) && !cond_alias)
       continue;
     typet elem;
     if(widened_roots.count(r) != 0)

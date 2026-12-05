@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: a function returning a module's list returns that list. The result
+was a copy, so `f().append(1)` missed the module's list (a false proof,
+present at 43e67a737c5). A list class with a module name and a function's
+return is now held by pointer at every slot.
