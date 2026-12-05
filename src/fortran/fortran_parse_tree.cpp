@@ -156,6 +156,40 @@ std::string to_string(fortran_stmt_kindt kind)
   case sk::REWIND: return "REWIND";
   case sk::FLUSH: return "FLUSH";
   case sk::WAIT: return "WAIT";
+  case sk::SUBMODULE: return "SUBMODULE";
+  case sk::MODULE_PROCEDURE: return "MODULE PROCEDURE";
+  case sk::DERIVED_TYPE: return "TYPE";
+  case sk::SEQUENCE: return "SEQUENCE";
+  case sk::TYPE_BOUND_PROCEDURE: return "PROCEDURE binding";
+  case sk::GENERIC: return "GENERIC";
+  case sk::FINAL: return "FINAL";
+  case sk::ENUM: return "ENUM";
+  case sk::ENUMERATOR: return "ENUMERATOR";
+  case sk::WHERE_CONSTRUCT: return "WHERE construct";
+  case sk::WHERE: return "WHERE";
+  case sk::ELSEWHERE: return "ELSEWHERE";
+  case sk::FORALL_CONSTRUCT: return "FORALL construct";
+  case sk::FORALL: return "FORALL";
+  case sk::BLOCK: return "BLOCK";
+  case sk::ASSOCIATE: return "ASSOCIATE";
+  case sk::SELECT_TYPE: return "SELECT TYPE";
+  case sk::TYPE_GUARD: return "type guard";
+  case sk::SELECT_RANK: return "SELECT RANK";
+  case sk::RANK_CASE: return "RANK";
+  case sk::CRITICAL: return "CRITICAL";
+  case sk::CODIMENSION: return "CODIMENSION";
+  case sk::BIND: return "BIND";
+  case sk::CRAY_POINTER: return "Cray POINTER";
+  case sk::SYNC_ALL: return "SYNC ALL";
+  case sk::SYNC_IMAGES: return "SYNC IMAGES";
+  case sk::SYNC_MEMORY: return "SYNC MEMORY";
+  case sk::SYNC_TEAM: return "SYNC TEAM";
+  case sk::LOCK: return "LOCK";
+  case sk::UNLOCK: return "UNLOCK";
+  case sk::EVENT_POST: return "EVENT POST";
+  case sk::EVENT_WAIT: return "EVENT WAIT";
+  case sk::FORM_TEAM: return "FORM TEAM";
+  case sk::FAIL_IMAGE: return "FAIL IMAGE";
     // clang-format on
   }
   UNREACHABLE;
@@ -269,8 +303,10 @@ protected:
   std::string expr_or_empty(const fortran_expr_ptrt &);
   std::string list(const fortran_exprst &);
   std::string type_spec(const fortran_type_spect &);
-  std::string array_spec(const fortran_array_spect &);
+  std::string array_spec(const fortran_array_spect &, bool coarray);
   std::string char_length(const fortran_exprt &);
+  std::string derived_type_spec(const fortran_type_spect &);
+  std::string concurrent_header(const fortran_concurrent_headert &);
   std::string attribute(const fortran_attributet &);
   std::string entity(const fortran_entityt &);
   std::string data_value(const fortran_data_valuet &);
@@ -387,6 +423,13 @@ printert::expr(const fortran_exprt &e, int min_precedence, bool after)
     return "*" + e.text;
   case kt::STAR:
     return e.text.empty() ? "*" : e.text;
+  case kt::IMAGE_SELECTOR:
+  {
+    std::string s = expr(*e.operands[0], PREC_PRIMARY, false) + "[";
+    for(std::size_t i = 1; i < e.operands.size(); ++i)
+      s += (i > 1 ? ", " : "") + expr(*e.operands[i]);
+    return s + "]";
+  }
   case kt::UNARY:
   {
     const auto &operand = *e.operands[0];
@@ -472,10 +515,13 @@ std::string printert::type_spec(const fortran_type_spect &t)
     break;
   case kt::BYTE:
     return "byte";
+  case kt::UNSIGNED:
+    s = "unsigned";
+    break;
   case kt::DERIVED:
-    return "type(" + t.derived_name + ")";
+    return "type(" + derived_type_spec(t) + ")";
   case kt::CLASS:
-    return "class(" + t.derived_name + ")";
+    return "class(" + derived_type_spec(t) + ")";
   case kt::CHARACTER:
     s = "character";
     if(t.star_length)
@@ -496,6 +542,14 @@ std::string printert::type_spec(const fortran_type_spect &t)
   return s;
 }
 
+/// R754 derived-type-spec: the name and its type parameters
+std::string printert::derived_type_spec(const fortran_type_spect &t)
+{
+  if(!t.has_type_parameters)
+    return t.derived_name;
+  return t.derived_name + "(" + list(t.type_parameters) + ")";
+}
+
 /// `*len` (R723)
 std::string printert::char_length(const fortran_exprt &length)
 {
@@ -506,9 +560,28 @@ std::string printert::char_length(const fortran_exprt &length)
   return "*(" + expr(length) + ")";
 }
 
-std::string printert::array_spec(const fortran_array_spect &spec)
+/// R1125 concurrent-header
+std::string printert::concurrent_header(const fortran_concurrent_headert &h)
 {
   std::string s = "(";
+  if(!h.type.empty())
+    s += type_spec(h.type) + " :: ";
+  for(std::size_t i = 0; i < h.controls.size(); ++i)
+  {
+    const auto &c = h.controls[i];
+    s += (i > 0 ? ", " : "") + c.name + " = " + expr(*c.lower) + ":" +
+         expr(*c.upper);
+    if(c.step)
+      s += ":" + expr(*c.step);
+  }
+  if(h.mask)
+    s += ", " + expr(*h.mask);
+  return s + ")";
+}
+
+std::string printert::array_spec(const fortran_array_spect &spec, bool coarray)
+{
+  std::string s = coarray ? "[" : "(";
   for(std::size_t i = 0; i < spec.size(); ++i)
   {
     if(i > 0)
@@ -531,7 +604,7 @@ std::string printert::array_spec(const fortran_array_spect &spec)
       break;
     }
   }
-  return s + ")";
+  return s + (coarray ? "]" : ")");
 }
 
 std::string printert::attribute(const fortran_attributet &a)
@@ -555,9 +628,17 @@ std::string printert::attribute(const fortran_attributet &a)
   case kt::TARGET: return "target";
   case kt::VALUE: return "value";
   case kt::VOLATILE: return "volatile";
+  case kt::CODIMENSION: return "codimension" + array_spec(a.array_spec, true);
+  case kt::KIND: return "kind";
+  case kt::LEN: return "len";
+  case kt::NOPASS: return "nopass";
+  case kt::NON_OVERRIDABLE: return "non_overridable";
+  case kt::DEFERRED: return "deferred";
   // clang-format on
+  case kt::PASS:
+    return a.intent.empty() ? "pass" : "pass(" + a.intent + ")";
   case kt::DIMENSION:
-    return "dimension" + array_spec(a.array_spec);
+    return "dimension" + array_spec(a.array_spec, false);
   case kt::INTENT:
     return "intent(" + a.intent + ")";
   case kt::BIND:
@@ -578,7 +659,9 @@ std::string printert::entity(const fortran_entityt &e)
     return "/" + e.name + "/";
   std::string s = e.name;
   if(!e.array_spec.empty())
-    s += array_spec(e.array_spec);
+    s += array_spec(e.array_spec, false);
+  if(!e.coarray_spec.empty())
+    s += array_spec(e.coarray_spec, true);
   if(e.char_length)
     s += char_length(*e.char_length);
   if(e.initializer)
@@ -697,6 +780,12 @@ std::string printert::stmt_text(const fortran_stmtt &stmt)
     case et::TYPE: s = "end type"; break;
     case et::WHERE: s = "end where"; break;
     case et::FORALL: s = "end forall"; break;
+    case et::BLOCK: s = "end block"; break;
+    case et::ASSOCIATE: s = "end associate"; break;
+    case et::CRITICAL: s = "end critical"; break;
+    case et::ENUM: s = "end enum"; break;
+    case et::SUBMODULE: s = "end submodule"; break;
+    case et::PROCEDURE: s = "end procedure"; break;
       // clang-format on
     }
     return s + suffix_name(end.name);
@@ -817,6 +906,8 @@ std::string printert::stmt_text(const fortran_stmtt &stmt)
   case sk::TARGET:
   case sk::VALUE:
   case sk::VOLATILE:
+  case sk::FINAL:
+  case sk::CODIMENSION:
   {
     const auto &a = stmt.get<fortran_attribute_stmtt>();
     std::string s;
@@ -953,6 +1044,22 @@ std::string printert::stmt_text(const fortran_stmtt &stmt)
     case fortran_do_stmtt::controlt::WHILE:
       s += " while (" + expr(*d.exprs[0]) + ")";
       break;
+    case fortran_do_stmtt::controlt::CONCURRENT:
+      s += " concurrent " + concurrent_header(d.concurrent);
+      for(const auto &l : d.locality)
+      {
+        std::string names;
+        for(std::size_t i = 0; i < l.second.size(); ++i)
+          names += (i > 0 ? ", " : "") + l.second[i];
+        if(l.first == "default(none)")
+          s += " default(none)";
+        else if(l.first.compare(0, 7, "reduce(") == 0)
+          s += " reduce(" + l.first.substr(7, l.first.size() - 8) + ": " +
+               names + ")";
+        else
+          s += " " + l.first + "(" + names + ")";
+      }
+      break;
     case fortran_do_stmtt::controlt::COUNTED:
       s += " " + expr(*d.exprs[0]) + " = " + expr(*d.exprs[1]) + ", " +
            expr(*d.exprs[2]);
@@ -976,6 +1083,8 @@ std::string printert::stmt_text(const fortran_stmtt &stmt)
       s += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if(simple.expr)
       s += " " + expr(*simple.expr);
+    if(simple.quiet)
+      s += ", quiet=" + expr(*simple.quiet);
     return s + suffix_name(simple.name);
   }
   case sk::CALL:
@@ -1008,13 +1117,178 @@ std::string printert::stmt_text(const fortran_stmtt &stmt)
                     : stmt.kind == sk::DEALLOCATE ? "deallocate("
                                                   : "nullify(";
     if(a.type.kind == fortran_type_spect::kindt::DERIVED)
-      s += a.type.derived_name + " :: "; // R929 type-spec, not TYPE(name)
+      s += derived_type_spec(a.type) + " :: "; // R702, not TYPE(name)
     else if(!a.type.empty())
       s += type_spec(a.type) + " :: ";
     s += list(a.objects);
     if(!a.options.empty())
       s += ", " + list(a.options);
     return s + ")";
+  }
+  case sk::BIND:
+  {
+    const auto &a = stmt.get<fortran_attribute_stmtt>();
+    std::string s = a.bind_name ? "bind(c, name=" + expr(*a.bind_name) + ") :: "
+                                : "bind(c) :: ";
+    for(std::size_t i = 0; i < a.entities.size(); ++i)
+      s += (i > 0 ? ", " : "") + entity(a.entities[i]);
+    return s;
+  }
+  case sk::CRAY_POINTER:
+  {
+    const auto &c = stmt.get<fortran_cray_pointer_stmtt>();
+    std::string s = "pointer ";
+    for(std::size_t i = 0; i < c.pairs.size(); ++i)
+      s += (i > 0 ? ", (" : "(") + c.pairs[i].first + ", " +
+           entity(c.pairs[i].second) + ")";
+    return s;
+  }
+  case sk::SYNC_ALL:
+  case sk::SYNC_IMAGES:
+  case sk::SYNC_MEMORY:
+  case sk::SYNC_TEAM:
+  case sk::LOCK:
+  case sk::UNLOCK:
+  case sk::EVENT_POST:
+  case sk::EVENT_WAIT:
+  case sk::FORM_TEAM:
+  case sk::FAIL_IMAGE:
+  {
+    std::string keyword;
+    for(char c : to_string(stmt.kind))
+      keyword += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return io(stmt.get<fortran_io_stmtt>(), keyword.c_str());
+  }
+  case sk::SUBMODULE:
+  {
+    const auto &u = stmt.get<fortran_unit_stmtt>();
+    return "submodule (" + u.parent + ") " + u.name;
+  }
+  case sk::MODULE_PROCEDURE:
+    return "module procedure " + stmt.get<fortran_unit_stmtt>().name;
+  case sk::DERIVED_TYPE:
+  {
+    const auto &def = stmt.get<fortran_type_deft>();
+    std::string s = "type";
+    for(const auto &a : def.attributes)
+      s += ", " + a;
+    s += " :: " + def.name;
+    if(!def.parameters.empty())
+    {
+      s += "(";
+      for(std::size_t i = 0; i < def.parameters.size(); ++i)
+        s += (i > 0 ? ", " : "") + def.parameters[i];
+      s += ")";
+    }
+    return s;
+  }
+  case sk::ENUM:
+    return "enum, bind(c)";
+  case sk::ENUMERATOR:
+  {
+    const auto &a = stmt.get<fortran_attribute_stmtt>();
+    std::string s = "enumerator :: ";
+    for(std::size_t i = 0; i < a.entities.size(); ++i)
+      s += (i > 0 ? ", " : "") + entity(a.entities[i]);
+    return s;
+  }
+  case sk::SEQUENCE:
+    return "sequence";
+  case sk::TYPE_BOUND_PROCEDURE:
+  {
+    const auto &p = stmt.get<fortran_procedure_stmtt>();
+    std::string s = "procedure";
+    if(!p.interface.empty())
+      s += "(" + p.interface + ")";
+    for(const auto &a : p.attributes)
+      s += ", " + attribute(a);
+    s += " :: ";
+    for(std::size_t i = 0; i < p.entities.size(); ++i)
+      s += (i > 0 ? ", " : "") + entity(p.entities[i]);
+    return s;
+  }
+  case sk::GENERIC:
+  {
+    const auto &g = stmt.get<fortran_generic_stmtt>();
+    std::string s = "generic";
+    if(!g.access.empty())
+      s += ", " + g.access;
+    s += " :: " + g.generic_spec + " => ";
+    for(std::size_t i = 0; i < g.bindings.size(); ++i)
+      s += (i > 0 ? ", " : "") + g.bindings[i];
+    return s;
+  }
+  case sk::WHERE_CONSTRUCT:
+  case sk::WHERE:
+  {
+    const auto &w = stmt.get<fortran_if_stmtt>();
+    std::string s =
+      construct(w.construct_name) + "where (" + expr(*w.condition) + ")";
+    if(w.action)
+      s += " " + stmt_text(*w.action);
+    return s;
+  }
+  case sk::ELSEWHERE:
+  {
+    const auto &w = stmt.get<fortran_if_stmtt>();
+    std::string s = "elsewhere";
+    if(w.condition)
+      s += " (" + expr(*w.condition) + ")";
+    return s + suffix_name(w.construct_name);
+  }
+  case sk::FORALL_CONSTRUCT:
+  case sk::FORALL:
+  {
+    const auto &f = stmt.get<fortran_forall_stmtt>();
+    std::string s =
+      construct(f.construct_name) + "forall " + concurrent_header(f.header);
+    if(f.action)
+      s += " " + stmt_text(*f.action);
+    return s;
+  }
+  case sk::BLOCK:
+    return construct(stmt.get<fortran_simple_stmtt>().name) + "block";
+  case sk::CRITICAL:
+    return construct(stmt.get<fortran_simple_stmtt>().name) + "critical";
+  case sk::ASSOCIATE:
+  case sk::SELECT_TYPE:
+  case sk::SELECT_RANK:
+  {
+    const auto &a = stmt.get<fortran_associate_stmtt>();
+    std::string s = construct(a.construct_name) +
+                    (stmt.kind == sk::ASSOCIATE     ? "associate ("
+                     : stmt.kind == sk::SELECT_TYPE ? "select type ("
+                                                    : "select rank (");
+    for(std::size_t i = 0; i < a.associations.size(); ++i)
+    {
+      const auto &assoc = a.associations[i];
+      s += i > 0 ? ", " : "";
+      if(!assoc.first.empty())
+        s += assoc.first + " => ";
+      s += expr(*assoc.second);
+    }
+    return s + ")";
+  }
+  case sk::TYPE_GUARD:
+  {
+    using gk = fortran_type_guard_stmtt::kindt;
+    const auto &g = stmt.get<fortran_type_guard_stmtt>();
+    std::string s;
+    if(g.kind == gk::CLASS_DEFAULT)
+      s = "class default";
+    else if(g.type.kind == fortran_type_spect::kindt::DERIVED)
+      s = std::string{g.kind == gk::TYPE_IS ? "type is (" : "class is ("} +
+          derived_type_spec(g.type) + ")";
+    else
+      s = "type is (" + type_spec(g.type) + ")";
+    return s + suffix_name(g.construct_name);
+  }
+  case sk::RANK_CASE:
+  {
+    const auto &r = stmt.get<fortran_case_stmtt>();
+    if(r.is_default)
+      return "rank default" + suffix_name(r.construct_name);
+    return "rank (" + expr(*r.exprs[0]) + ")" + suffix_name(r.construct_name);
   }
   case sk::READ:
     return io(stmt.get<fortran_io_stmtt>(), "read");
@@ -1045,6 +1319,16 @@ std::string printert::stmt_text(const fortran_stmtt &stmt)
 void printert::print_stmt(const fortran_stmtt &stmt, unsigned depth)
 {
   line(stmt, stmt_text(stmt), depth);
+  if(
+    stmt.kind == fortran_stmt_kindt::DERIVED_TYPE ||
+    stmt.kind == fortran_stmt_kindt::ENUM)
+  {
+    const auto &def = stmt.get<fortran_type_deft>();
+    for(const auto &s : def.statements)
+      print_stmt(*s, depth + 1);
+    if(def.end)
+      print_stmt(*def.end, depth);
+  }
   if(stmt.kind == fortran_stmt_kindt::INTERFACE)
   {
     const auto &block = stmt.get<fortran_interface_blockt>();

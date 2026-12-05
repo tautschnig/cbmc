@@ -1,0 +1,28 @@
+CORE
+main.f90
+--show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^ *type, abstract :: shape$
+^ *procedure\(area_if\), deferred, pass\(self\) :: area$
+^ *generic :: print => show$
+^ *type, extends\(shape\) :: circle$
+^ *procedure\(area_if\), pointer, nopass :: f => null\(\)$
+^ *integer, kind :: k = 4$
+^ *type\(pt\(8, :\)\), allocatable :: p$
+^ *enumerator :: red = 1, green$
+^ *select type \(s => self\)$
+^ *type is \(circle\)$
+^ *class default$
+^ *elsewhere \(a < 0\)$
+^ *where \(a > 5\) a = 5$
+^ *forall \(i = 1:10:2, a\(i\) > 0\) a\(i\) = 0$
+^ *do concurrent \(i = 1:10\) local\(p\) shared\(a\)$
+^ *blk: block$
+^ *end block blk$
+^ *associate \(z => a\(1\) \+ 1\)$
+--
+^warning: ignoring
+--
+Derived-type definitions, enumerations and the constructs of Fortran
+90-2008 other than IF, DO and SELECT CASE.

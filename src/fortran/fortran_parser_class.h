@@ -33,6 +33,7 @@ Author: Kiro
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
 
 class fortran_parsert
 {
@@ -58,6 +59,14 @@ protected:
   const std::string *text = nullptr;
   std::size_t pos = 0;
   bool fixed = true;
+
+  /// parsing the body of a derived-type definition, where type
+  /// parameter, component and binding attributes are allowed
+  bool in_type_definition = false;
+  /// the SELECT CASE, SELECT TYPE and SELECT RANK constructs open at the
+  /// current statement, innermost last: `TYPE IS (T)` is a type guard
+  /// in a SELECT TYPE construct and could otherwise define a type IS
+  std::vector<fortran_stmt_kindt> open_selects;
 
   // the furthest point any alternative reached in the current statement,
   // for error messages
@@ -164,8 +173,13 @@ protected:
   void parse_kind_selector(fortran_type_spect &);
   void parse_char_selector(fortran_type_spect &);
   fortran_expr_ptrt parse_char_length();
-  fortran_array_spect parse_array_spec();
+  /// after the opening `(` or, for a coarray spec (R811), `[`
+  fortran_array_spect parse_array_spec(bool coarray);
   fortran_entityt parse_entity(bool allow_init);
+  void check_pointer_initialization(const fortran_exprt &, bool procedure);
+  fortran_stmt_ptrt parse_bind_statement();
+  fortran_stmt_ptrt parse_cray_pointer();
+  fortran_stmt_ptrt parse_image_control(fortran_stmt_kindt);
   void parse_attribute(std::vector<fortran_attributet> &);
   fortran_stmt_ptrt parse_type_declaration();
   fortran_stmt_ptrt parse_unit_statement(bool allow_function_prefix);
@@ -191,6 +205,7 @@ protected:
   // ---- executable statements (fortran_parser_exec.cpp) ----
   fortran_stmt_ptrt parse_assignment();
   fortran_stmt_ptrt parse_executable(const std::string &construct_name);
+  fortran_stmt_ptrt parse_construct_statement(const std::string &name);
   fortran_stmt_ptrt parse_if(const std::string &construct_name);
   fortran_stmt_ptrt parse_else();
   fortran_stmt_ptrt parse_do(const std::string &construct_name);
@@ -206,6 +221,28 @@ protected:
   void parse_io_control(fortran_io_stmtt &);
   void parse_io_items(fortran_exprst &);
   void check_io_specifiers(fortran_stmt_kindt, const fortran_io_stmtt &);
+
+  // ---- Fortran 2003 and later (fortran_parser_f2003.cpp) ----
+  fortran_stmt_ptrt parse_type_definition();
+  void parse_type_definition_body(fortran_stmtt &);
+  void check_type_body_statement(const fortran_stmtt &, bool &seen_component);
+  fortran_stmt_ptrt parse_type_bound_procedure();
+  fortran_stmt_ptrt parse_generic_binding();
+  fortran_stmt_ptrt parse_enum();
+  void parse_enum_body(fortran_stmtt &);
+  void parse_concurrent_header(fortran_concurrent_headert &);
+  void parse_locality(fortran_do_stmtt &);
+  fortran_stmt_ptrt parse_where(const std::string &construct_name);
+  fortran_stmt_ptrt parse_elsewhere();
+  fortran_stmt_ptrt parse_forall(const std::string &construct_name);
+  fortran_stmt_ptrt
+  parse_block(fortran_stmt_kindt, const std::string &construct_name);
+  fortran_stmt_ptrt parse_associate(const std::string &construct_name);
+  fortran_stmt_ptrt
+  parse_select_type(fortran_stmt_kindt, const std::string &construct_name);
+  fortran_stmt_ptrt parse_type_guard();
+  fortran_stmt_ptrt parse_rank_case();
+  void parse_type_parameter_values(fortran_exprst &);
 
   // ---- helpers ----
   fortran_stmt_ptrt make_stmt(fortran_stmt_kindt) const;

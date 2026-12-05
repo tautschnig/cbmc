@@ -360,7 +360,34 @@ fortran_expr_ptrt fortran_parsert::parse_primary()
   if(c == '[')
     return parse_array_constructor();
   if(auto literal = parse_literal())
+  {
+    // R909 a substring of a character literal, 'abc'(1:2)
+    if(
+      literal->kind == fortran_exprt::kindt::CHARACTER_LITERAL && peek() == '(')
+    {
+      const std::size_t saved = pos;
+      fortran_expr_ptrt substring;
+      if(attempt(
+           [&]()
+           {
+             ++pos;
+             auto range = parse_argument(false);
+             if(range->kind != fortran_exprt::kindt::RANGE)
+               fail("expected a substring range");
+             expect(')');
+             substring =
+               std::make_unique<fortran_exprt>(fortran_exprt::kindt::SUBSTRING);
+             substring->location = literal->location;
+             substring->operands.push_back(std::move(literal));
+             substring->operands.push_back(std::move(range));
+           }))
+      {
+        return substring;
+      }
+      pos = saved;
+    }
     return literal;
+  }
   if(is_letter(c))
     return parse_designator();
   fail("expected an expression");
@@ -650,8 +677,29 @@ fortran_expr_ptrt fortran_parsert::continue_designator(fortran_expr_ptrt base)
       if(substring)
         break;
     }
+    else if(c == '[')
+    {
+      // R924 image-selector
+      auto selector =
+        std::make_unique<fortran_exprt>(fortran_exprt::kindt::IMAGE_SELECTOR);
+      selector->location = base->location;
+      ++pos;
+      selector->operands.push_back(std::move(base));
+      do
+        selector->operands.push_back(parse_argument(false));
+      while(accept(','));
+      expect(']');
+      base = std::move(selector);
+    }
     else if(c == '%')
     {
+      // a function reference has no components (R911, R1520)
+      if(
+        base->kind == fortran_exprt::kindt::PART_REF &&
+        base->operands.size() == 1)
+      {
+        break;
+      }
       const std::size_t saved = pos;
       ++pos;
       auto name = accept_name();
@@ -710,7 +758,7 @@ fortran_expr_ptrt fortran_parsert::parse_argument(bool allow_alt_return)
   if(peek() == ':')
     return parse_range_rest(nullptr);
   auto value = parse_expr();
-  if(peek() == ':' && peek_at(1) != ':')
+  if(peek() == ':')
     return parse_range_rest(std::move(value));
   return value;
 }

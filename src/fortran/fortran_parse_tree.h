@@ -121,7 +121,10 @@ struct fortran_exprt
     /// `*label` as an actual argument (R1524); text: the label
     ALT_RETURN,
     /// `*`, e.g. a list-directed format or a default unit
-    STAR
+    STAR,
+    /// `base[cosubscripts]` (R924); operands[0] is the base, operands[1..]
+    /// the cosubscripts and, as KEYWORDs, STAT=, TEAM=, TEAM_NUMBER=
+    IMAGE_SELECTOR
   };
 
   kindt kind;
@@ -158,6 +161,8 @@ struct fortran_type_spect
     LOGICAL,
     /// `BYTE` (extension)
     BYTE,
+    /// `UNSIGNED` (extension of gfortran and Flang)
+    UNSIGNED,
     /// `TYPE(name)`
     DERIVED,
     /// `CLASS(name)` or `CLASS(*)`
@@ -175,8 +180,12 @@ struct fortran_type_spect
   /// CHARACTER only: the length was given as `*len` (R723), not in
   /// parentheses (R721)
   bool star_length = false;
-  /// DERIVED, CLASS: the type name, "*" for CLASS(*)
+  /// DERIVED, CLASS: the type name, "*" for TYPE(*) and CLASS(*)
   std::string derived_name;
+  /// DERIVED, CLASS: type parameter values (R754), possibly KEYWORDs,
+  /// STARs (`*`) and STARs with text ":"
+  fortran_exprst type_parameters;
+  bool has_type_parameters = false;
 
   bool empty() const
   {
@@ -227,12 +236,22 @@ struct fortran_attributet
     SAVE,
     TARGET,
     VALUE,
-    VOLATILE
+    VOLATILE,
+    /// `CODIMENSION [coarray-spec]` (R802)
+    CODIMENSION,
+    /// type parameter definitions (R732)
+    KIND,
+    LEN,
+    /// procedure components and bindings (R742, R752)
+    PASS,
+    NOPASS,
+    NON_OVERRIDABLE,
+    DEFERRED
   };
   kindt kind;
-  /// INTENT: "in", "out" or "inout"
+  /// INTENT: "in", "out" or "inout"; PASS: the argument name, if any
   std::string intent;
-  /// DIMENSION only
+  /// DIMENSION: the array spec; CODIMENSION: the coarray spec (R811)
   fortran_array_spect array_spec;
   /// BIND only: the NAME= value, if any
   fortran_expr_ptrt bind_name;
@@ -252,6 +271,8 @@ struct fortran_entityt
 {
   std::string name;
   fortran_array_spect array_spec;
+  /// `[coarray-spec]` (R811)
+  fortran_array_spect coarray_spec;
   /// `*len` after the name (CHARACTER, and the size extension): an
   /// INTEGER_LITERAL for `*n`, a STAR for `*(*)` or `*(:)`, a PAREN for
   /// `*(expr)`
@@ -285,6 +306,8 @@ struct fortran_unit_stmtt
   std::vector<std::string> dummies;
   bool has_dummy_list = false;
   std::string result;
+  /// SUBMODULE: the parent identifier, `ancestor[:parent]` (R1418)
+  std::string parent;
   bool has_bind = false;
   fortran_expr_ptrt bind_name;
 };
@@ -307,7 +330,13 @@ struct fortran_end_stmtt
     SELECT,
     TYPE,
     WHERE,
-    FORALL
+    FORALL,
+    BLOCK,
+    ASSOCIATE,
+    CRITICAL,
+    ENUM,
+    SUBMODULE,
+    PROCEDURE
   };
   kindt kind;
   std::string name;
@@ -328,6 +357,8 @@ struct fortran_attribute_stmtt
 {
   /// INTENT: "in", "out" or "inout"
   std::string intent;
+  /// BIND: the NAME= value, if any
+  fortran_expr_ptrt bind_name;
   std::vector<fortran_entityt> entities;
 };
 
@@ -430,7 +461,7 @@ struct fortran_interface_blockt
 struct fortran_procedure_stmtt
 {
   bool is_module = false;
-  /// declaration statement only: the interface name, if any
+  /// declaration statement and binding: the interface name, if any
   std::string interface;
   std::vector<fortran_attributet> attributes;
   bool has_double_colon = false;
@@ -463,6 +494,30 @@ struct fortran_if_stmtt
   fortran_stmt_ptrt action;
 };
 
+/// A concurrent header (R1125) of FORALL and DO CONCURRENT.
+struct fortran_concurrent_headert
+{
+  fortran_type_spect type;
+  struct controlt
+  {
+    std::string name;
+    fortran_expr_ptrt lower;
+    fortran_expr_ptrt upper;
+    fortran_expr_ptrt step;
+  };
+  std::vector<controlt> controls;
+  fortran_expr_ptrt mask;
+};
+
+/// FORALL statement (R1055) and FORALL construct statement (R1051).
+struct fortran_forall_stmtt
+{
+  std::string construct_name;
+  fortran_concurrent_headert header;
+  /// FORALL statement only
+  fortran_stmt_ptrt action;
+};
+
 /// DO statement (R1121).
 struct fortran_do_stmtt
 {
@@ -473,7 +528,9 @@ struct fortran_do_stmtt
     /// `DO [label] [,] v = first, last [, step]`
     COUNTED,
     /// `DO [label] [,] WHILE (condition)`
-    WHILE
+    WHILE,
+    /// `DO [label] [,] CONCURRENT header [locality]` (R1123)
+    CONCURRENT
   };
   std::string construct_name;
   /// the terminating statement's label, empty for a block DO
@@ -482,6 +539,62 @@ struct fortran_do_stmtt
   /// COUNTED: variable (a NAME), first, last, step (possibly null);
   /// WHILE: the condition
   fortran_exprst exprs;
+  /// CONCURRENT only
+  fortran_concurrent_headert concurrent;
+  /// CONCURRENT only: locality specs (R1130) as (kind, names), the kind
+  /// being "local", "local_init", "shared", "default(none)" or
+  /// "reduce(op)"
+  std::vector<std::pair<std::string, std::vector<std::string>>> locality;
+};
+
+/// ASSOCIATE (R1103), SELECT TYPE (R1153) and SELECT RANK (R1149)
+/// statements: `name => selector` pairs, the name possibly empty.
+struct fortran_associate_stmtt
+{
+  std::string construct_name;
+  std::vector<std::pair<std::string, fortran_expr_ptrt>> associations;
+};
+
+/// TYPE IS, CLASS IS and CLASS DEFAULT (R1154).
+struct fortran_type_guard_stmtt
+{
+  enum class kindt
+  {
+    TYPE_IS,
+    CLASS_IS,
+    CLASS_DEFAULT
+  };
+  kindt kind;
+  /// TYPE IS: an intrinsic type or a DERIVED one (printed as its name)
+  fortran_type_spect type;
+  std::string construct_name;
+};
+
+/// A derived-type definition (R726) or an enumeration (R759), including
+/// its END TYPE or END ENUM statement.
+struct fortran_type_deft
+{
+  /// type-attr-specs (R728) as lower-case text: "abstract", "public",
+  /// "private", "bind(c)", "extends(parent)"; for ENUM, "bind(c)"
+  std::vector<std::string> attributes;
+  bool has_double_colon = false;
+  std::string name;
+  /// type parameter names (R727)
+  std::vector<std::string> parameters;
+  /// the statements of the definition: type parameter and component
+  /// definitions, PRIVATE, SEQUENCE, CONTAINS and type-bound procedure
+  /// bindings (R746); or ENUMERATOR statements
+  std::vector<fortran_stmt_ptrt> statements;
+  fortran_stmt_ptrt end;
+};
+
+/// GENERIC binding (R751).
+struct fortran_generic_stmtt
+{
+  /// "", "public" or "private"
+  std::string access;
+  std::string generic_spec;
+  std::vector<std::string> bindings;
 };
 
 /// Statements with at most one expression and one name: CONTINUE, STOP,
@@ -490,6 +603,14 @@ struct fortran_simple_stmtt
 {
   fortran_expr_ptrt expr;
   std::string name;
+  /// STOP and ERROR STOP: the QUIET= value, if any (R1162)
+  fortran_expr_ptrt quiet;
+};
+
+/// Cray pointer statement (extension): `POINTER (pointer, pointee) ...`
+struct fortran_cray_pointer_stmtt
+{
+  std::vector<std::pair<std::string, fortran_entityt>> pairs;
 };
 
 /// CALL statement (R1521).
@@ -546,6 +667,9 @@ enum class fortran_stmt_kindt
   END,
   CONTAINS,
   INTERFACE,
+  SUBMODULE,
+  /// a separate module subprogram (R1538)
+  MODULE_PROCEDURE,
   // specification
   USE,
   IMPORT,
@@ -571,11 +695,25 @@ enum class fortran_stmt_kindt
   TARGET,
   VALUE,
   VOLATILE,
+  CODIMENSION,
+  /// R833 bind-stmt
+  BIND,
+  CRAY_POINTER,
   COMMON,
   EQUIVALENCE,
   DATA,
   NAMELIST,
   FORMAT,
+  /// a derived-type definition, with its body
+  DERIVED_TYPE,
+  SEQUENCE,
+  /// a type-bound procedure binding (R749)
+  TYPE_BOUND_PROCEDURE,
+  GENERIC,
+  FINAL,
+  /// an enumeration, with its body
+  ENUM,
+  ENUMERATOR,
   // executable
   ASSIGNMENT,
   POINTER_ASSIGNMENT,
@@ -612,7 +750,31 @@ enum class fortran_stmt_kindt
   ENDFILE,
   REWIND,
   FLUSH,
-  WAIT
+  WAIT,
+  WHERE_CONSTRUCT,
+  WHERE,
+  ELSEWHERE,
+  FORALL_CONSTRUCT,
+  FORALL,
+  BLOCK,
+  ASSOCIATE,
+  SELECT_TYPE,
+  TYPE_GUARD,
+  SELECT_RANK,
+  RANK_CASE,
+  CRITICAL,
+  // image control statements (11.7); their specifiers are kept as a
+  // fortran_io_stmtt control list
+  SYNC_ALL,
+  SYNC_IMAGES,
+  SYNC_MEMORY,
+  SYNC_TEAM,
+  LOCK,
+  UNLOCK,
+  EVENT_POST,
+  EVENT_WAIT,
+  FORM_TEAM,
+  FAIL_IMAGE
 };
 
 std::string to_string(fortran_stmt_kindt);
@@ -647,7 +809,13 @@ struct fortran_stmtt
     fortran_call_stmtt,
     fortran_case_stmtt,
     fortran_allocation_stmtt,
-    fortran_io_stmtt>
+    fortran_io_stmtt,
+    fortran_forall_stmtt,
+    fortran_associate_stmtt,
+    fortran_type_guard_stmtt,
+    fortran_type_deft,
+    fortran_generic_stmtt,
+    fortran_cray_pointer_stmtt>
     data;
 
   explicit fortran_stmtt(fortran_stmt_kindt _kind) : kind(_kind)
@@ -684,15 +852,21 @@ struct fortran_nodet
 
 using fortran_blockt = std::vector<fortran_nodet>;
 
-/// An IF construct (R1134), DO construct (R1119) or CASE construct
-/// (R1140).
+/// A construct of the execution part (R1101).
 struct fortran_constructt
 {
   enum class kindt
   {
     IF,
     DO,
-    SELECT_CASE
+    SELECT_CASE,
+    WHERE,
+    FORALL,
+    BLOCK,
+    ASSOCIATE,
+    SELECT_TYPE,
+    SELECT_RANK,
+    CRITICAL
   };
   kindt kind;
   /// IF: the IF THEN, ELSE IF and ELSE statements with the blocks that
@@ -721,7 +895,10 @@ struct fortran_program_unitt
     SUBROUTINE,
     FUNCTION,
     BLOCK_DATA,
-    MODULE
+    MODULE,
+    SUBMODULE,
+    /// a separate module subprogram (R1538)
+    MODULE_PROCEDURE
   };
   kindt kind = kindt::MAIN_PROGRAM;
   /// all statements from the unit's first statement up to and including

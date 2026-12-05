@@ -105,6 +105,24 @@ fortran_parsert::parse_executable(const std::string &construct_name)
     if(try_if(entry.first, parser))
       return result;
   }
+  static const std::pair<const char *, sk> image_control[] = {
+    {"sync", sk::SYNC_ALL},
+    {"sync", sk::SYNC_IMAGES},
+    {"sync", sk::SYNC_MEMORY},
+    {"sync", sk::SYNC_TEAM},
+    {"lock", sk::LOCK},
+    {"unlock", sk::UNLOCK},
+    {"event", sk::EVENT_POST},
+    {"event", sk::EVENT_WAIT},
+    {"form", sk::FORM_TEAM},
+    {"fail", sk::FAIL_IMAGE}};
+  for(const auto &entry : image_control)
+  {
+    const sk kind = entry.second;
+    const auto parser = [&]() { return parse_image_control(kind); };
+    if(try_if(entry.first, parser))
+      return result;
+  }
   static const std::pair<const char *, sk> allocation[] = {
     {"allocate", sk::ALLOCATE},
     {"deallocate", sk::DEALLOCATE},
@@ -117,18 +135,47 @@ fortran_parsert::parse_executable(const std::string &construct_name)
       return result;
   }
   if(
-    try_if("if", [&]() { return parse_if(construct_name); }) ||
+    try_parse([&]() { return parse_construct_statement(construct_name); }) ||
+    try_if("else", [&]() { return parse_elsewhere(); }) ||
     try_if("else", [&]() { return parse_else(); }) ||
-    try_if("do", [&]() { return parse_do(construct_name); }) ||
     try_if("go", [&]() { return parse_goto(); }) ||
     try_if("call", [&]() { return parse_call(); }) ||
     try_if("assign", [&]() { return parse_assign(); }) ||
-    try_if("select", [&]() { return parse_select_case(construct_name); }) ||
     try_if("case", [&]() { return parse_case(); }))
   {
     return result;
   }
   fail(error_message.empty() ? "unrecognised statement" : error_message);
+}
+
+/// The statements that open a construct, which may have a construct
+/// name (R1101).
+fortran_stmt_ptrt
+fortran_parsert::parse_construct_statement(const std::string &name)
+{
+  using sk = fortran_stmt_kindt;
+  fortran_stmt_ptrt result;
+  auto try_parse = [&](auto parser)
+  { return attempt([&]() { result = parser(); }); };
+  auto try_if = [&](const char *prefix, auto parser)
+  { return starts_with(prefix) && try_parse(parser); };
+  if(
+    try_if("if", [&]() { return parse_if(name); }) ||
+    try_if("do", [&]() { return parse_do(name); }) ||
+    try_if("select", [&]() { return parse_select_case(name); }) ||
+    try_if(
+      "select", [&]() { return parse_select_type(sk::SELECT_TYPE, name); }) ||
+    try_if(
+      "select", [&]() { return parse_select_type(sk::SELECT_RANK, name); }) ||
+    try_if("where", [&]() { return parse_where(name); }) ||
+    try_if("forall", [&]() { return parse_forall(name); }) ||
+    try_if("block", [&]() { return parse_block(sk::BLOCK, name); }) ||
+    try_if("associate", [&]() { return parse_associate(name); }) ||
+    try_if("critical", [&]() { return parse_block(sk::CRITICAL, name); }))
+  {
+    return result;
+  }
+  fail(error_message.empty() ? "expected a construct" : error_message);
 }
 
 // R1139 if-stmt, R1136 if-then-stmt, arithmetic IF (deleted, F2023 B.2)
@@ -233,6 +280,16 @@ fortran_stmt_ptrt fortran_parsert::parse_do(const std::string &construct_name)
   }
   {
     const std::size_t saved = pos;
+    if(accept_keyword("concurrent") && peek() == '(')
+    {
+      loop.control = fortran_do_stmtt::controlt::CONCURRENT;
+      parse_concurrent_header(loop.concurrent);
+      parse_locality(loop);
+      expect_end();
+      stmt->data = std::move(loop);
+      return stmt;
+    }
+    pos = saved;
     if(accept_keyword("while") && peek() == '(')
     {
       loop.control = fortran_do_stmtt::controlt::WHILE;
@@ -390,12 +447,20 @@ fortran_stmt_ptrt fortran_parsert::parse_simple(
   auto stmt = make_stmt(kind);
   fortran_simple_stmtt simple;
   expect_keyword(keyword);
-  if(!at_end())
+  const bool stop = kind == sk::STOP || kind == sk::ERROR_STOP;
+  if(!at_end() && !(stop && peek() == ','))
   {
     if(allow_expr)
       simple.expr = parse_expr();
     else if(allow_name)
       simple.name = expect_name();
+  }
+  if(stop && accept(','))
+  {
+    // R1160 stop-stmt: [, QUIET = scalar-logical-expr]
+    expect_keyword("quiet");
+    expect('=');
+    simple.quiet = parse_expr();
   }
   expect_end();
   stmt->data = std::move(simple);
@@ -473,6 +538,11 @@ fortran_stmt_ptrt fortran_parsert::parse_allocation(fortran_stmt_kindt kind)
            {
              allocation.type.kind = fortran_type_spect::kindt::DERIVED;
              allocation.type.derived_name = expect_name();
+             if(accept('('))
+             {
+               allocation.type.has_type_parameters = true;
+               parse_type_parameter_values(allocation.type.type_parameters);
+             }
            }
            expect("::");
          }))
@@ -488,10 +558,19 @@ fortran_stmt_ptrt fortran_parsert::parse_allocation(fortran_stmt_kindt kind)
       auto keyword = accept_keyword_equals();
       if(keyword.has_value())
       {
+        // R928 alloc-opt, R941 dealloc-opt
+        const bool variable = *keyword == "stat" || *keyword == "errmsg";
+        if(
+          !variable && (kind != sk::ALLOCATE ||
+                        (*keyword != "source" && *keyword != "mold")))
+        {
+          fail("specifier " + *keyword + "= is not allowed here");
+        }
         auto option = make_expr(fortran_exprt::kindt::KEYWORD);
         option->location = location_at(saved);
         option->text = *keyword;
-        option->operands.push_back(parse_expr());
+        option->operands.push_back(
+          variable ? parse_designator() : parse_expr());
         allocation.options.push_back(std::move(option));
         continue;
       }
@@ -499,6 +578,14 @@ fortran_stmt_ptrt fortran_parsert::parse_allocation(fortran_stmt_kindt kind)
     if(!allocation.options.empty())
       fail("objects must come before options");
     allocation.objects.push_back(parse_designator());
+    // R938 pointer-object: a name or a structure component
+    const auto object_kind = allocation.objects.back()->kind;
+    if(
+      kind == sk::NULLIFY && object_kind != fortran_exprt::kindt::NAME &&
+      object_kind != fortran_exprt::kindt::COMPONENT)
+    {
+      fail("expected a pointer name or component");
+    }
   } while(accept(','));
   expect(')');
   expect_end();
@@ -867,5 +954,48 @@ fortran_stmt_ptrt fortran_parsert::parse_io(fortran_stmt_kindt kind)
   if(io.has_control_list)
     check_io_specifiers(kind, io);
   stmt->data = std::move(io);
+  return stmt;
+}
+
+/// Image control statements (11.7): SYNC ALL (R1164), SYNC IMAGES (R1166),
+/// SYNC MEMORY (R1168), SYNC TEAM (R1169), LOCK and UNLOCK (R1179,
+/// R1181), EVENT POST and EVENT WAIT (R1170, R1172), FORM TEAM (R1175)
+/// and FAIL IMAGE (R1163)
+fortran_stmt_ptrt fortran_parsert::parse_image_control(fortran_stmt_kindt kind)
+{
+  using sk = fortran_stmt_kindt;
+  static const std::pair<sk, const char *> keywords[] = {
+    {sk::SYNC_ALL, "sync all"},
+    {sk::SYNC_IMAGES, "sync images"},
+    {sk::SYNC_MEMORY, "sync memory"},
+    {sk::SYNC_TEAM, "sync team"},
+    {sk::LOCK, "lock"},
+    {sk::UNLOCK, "unlock"},
+    {sk::EVENT_POST, "event post"},
+    {sk::EVENT_WAIT, "event wait"},
+    {sk::FORM_TEAM, "form team"},
+    {sk::FAIL_IMAGE, "fail image"}};
+  const char *keyword = nullptr;
+  for(const auto &entry : keywords)
+    if(entry.first == kind)
+      keyword = entry.second;
+  INVARIANT(keyword != nullptr, "image control statement has a keyword");
+
+  auto stmt = make_stmt(kind);
+  fortran_io_stmtt control;
+  expect_keyword(keyword);
+  const bool optional_list = kind == sk::SYNC_ALL || kind == sk::SYNC_MEMORY;
+  if(kind != sk::FAIL_IMAGE)
+  {
+    if(peek() == '(' && peek_at(1) == ')' && optional_list)
+    {
+      pos += 2;
+      control.has_control_list = true;
+    }
+    else if(peek() == '(' || !optional_list)
+      parse_io_control(control);
+  }
+  expect_end();
+  stmt->data = std::move(control);
   return stmt;
 }

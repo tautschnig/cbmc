@@ -52,6 +52,8 @@ bool fortran_parsert::parse_type_spec(
     type.kind = kt::CHARACTER;
   else if(accept_keyword("byte"))
     type.kind = kt::BYTE;
+  else if(accept_keyword("unsigned"))
+    type.kind = kt::UNSIGNED;
   else if(peek_keyword("type") || peek_keyword("class"))
   {
     const bool is_class = accept_keyword("class");
@@ -59,10 +61,17 @@ bool fortran_parsert::parse_type_spec(
       expect_keyword("type");
     expect('(');
     type.kind = is_class ? kt::CLASS : kt::DERIVED;
-    if(is_class && accept('*'))
-      type.derived_name = "*";
+    if(accept('*'))
+      type.derived_name = "*"; // TYPE(*), CLASS(*)
     else
+    {
       type.derived_name = expect_name();
+      if(accept('('))
+      {
+        type.has_type_parameters = true;
+        parse_type_parameter_values(type.type_parameters);
+      }
+    }
     expect(')');
     return true;
   }
@@ -199,20 +208,21 @@ fortran_expr_ptrt fortran_parsert::parse_char_length()
 
 // R815 array-spec, after the opening parenthesis, including the
 // closing one
-fortran_array_spect fortran_parsert::parse_array_spec()
+fortran_array_spect fortran_parsert::parse_array_spec(bool coarray)
 {
+  const char close = coarray ? ']' : ')';
   fortran_array_spect result;
   do
   {
     fortran_dimensiont dimension;
     if(accept(".."))
       dimension.kind = fortran_dimensiont::kindt::ASSUMED_RANK;
-    else if(peek() == '*' && (peek_at(1) == ')' || peek_at(1) == ','))
+    else if(peek() == '*' && (peek_at(1) == close || peek_at(1) == ','))
     {
       ++pos;
       dimension.kind = fortran_dimensiont::kindt::ASSUMED_SIZE;
     }
-    else if(peek() == ':' && (peek_at(1) == ')' || peek_at(1) == ','))
+    else if(peek() == ':' && (peek_at(1) == close || peek_at(1) == ','))
     {
       ++pos;
       dimension.kind = fortran_dimensiont::kindt::COLON;
@@ -223,12 +233,12 @@ fortran_array_spect fortran_parsert::parse_array_spec()
       if(accept(':'))
       {
         dimension.lower = std::move(first);
-        if(peek() == '*' && (peek_at(1) == ')' || peek_at(1) == ','))
+        if(peek() == '*' && (peek_at(1) == close || peek_at(1) == ','))
         {
           ++pos;
           dimension.kind = fortran_dimensiont::kindt::ASSUMED_SIZE;
         }
-        else if(peek() == ',' || peek() == ')')
+        else if(peek() == ',' || peek() == close)
           dimension.kind = fortran_dimensiont::kindt::COLON;
         else
           dimension.upper = parse_expr();
@@ -238,7 +248,7 @@ fortran_array_spect fortran_parsert::parse_array_spec()
     }
     result.push_back(std::move(dimension));
   } while(accept(','));
-  expect(')');
+  expect(close);
 
   // R815: explicit shape, possibly with an assumed-size last dimension;
   // assumed or deferred shape; implied shape; or assumed rank
@@ -252,6 +262,18 @@ fortran_array_spect fortran_parsert::parse_array_spec()
     ranks += d.kind == dk::ASSUMED_RANK;
   }
   const std::size_t n = result.size();
+  if(coarray)
+  {
+    // R811: deferred coshape, or explicit coshape ending in `*`
+    const bool deferred = colons == n && !result.front().lower;
+    if(
+      !deferred &&
+      !(explicit_dims == n - 1 && result.back().kind == dk::ASSUMED_SIZE))
+    {
+      fail("inconsistent coarray specification");
+    }
+    return result;
+  }
   const bool consistent =
     explicit_dims == n || colons == n || stars == n || (ranks == 1 && n == 1) ||
     (explicit_dims == n - 1 && result.back().kind == dk::ASSUMED_SIZE);
@@ -268,8 +290,10 @@ fortran_entityt fortran_parsert::parse_entity(bool allow_init)
   if(peek() == '(' && peek_at(1) != '/')
   {
     ++pos;
-    entity.array_spec = parse_array_spec();
+    entity.array_spec = parse_array_spec(false);
   }
+  if(accept('['))
+    entity.coarray_spec = parse_array_spec(true);
   if(peek() == '*' && peek_at(1) != '*')
   {
     ++pos;
@@ -279,8 +303,10 @@ fortran_entityt fortran_parsert::parse_entity(bool allow_init)
     return entity;
   if(accept("=>"))
   {
+    // R806 null-init or initial-data-target
     entity.is_pointer_init = true;
-    entity.initializer = parse_expr();
+    entity.initializer = parse_designator();
+    check_pointer_initialization(*entity.initializer, false);
   }
   else if(peek() == '=' && peek_at(1) != '=')
   {
@@ -297,6 +323,24 @@ fortran_entityt fortran_parsert::parse_entity(bool allow_init)
     expect('/');
   }
   return entity;
+}
+
+/// R806 null-init (`NULL()`) or initial-data-target, or for a procedure
+/// pointer (R1517) `NULL()` or a procedure name
+void fortran_parsert::check_pointer_initialization(
+  const fortran_exprt &target,
+  bool procedure)
+{
+  using kt = fortran_exprt::kindt;
+  const bool null_reference = target.kind == kt::PART_REF &&
+                              target.operands[0]->kind == kt::NAME &&
+                              target.operands[0]->text == "null";
+  if(null_reference && target.operands.size() == 1)
+    return; // NULL()
+  if(null_reference)
+    fail("expected NULL() without arguments");
+  if(procedure && target.kind != kt::NAME)
+    fail("expected NULL() or a procedure name");
 }
 
 // R802 attr-spec
@@ -329,11 +373,48 @@ void fortran_parsert::parse_attribute(std::vector<fortran_attributet> &attrs)
       return;
     }
   }
-  if(accept_keyword("dimension"))
+  if(in_type_definition)
+  {
+    // R732 type-param-attr-spec, R742 proc-component-attr-spec, R752
+    // binding-attr
+    static const std::pair<const char *, kt> type_attributes[] = {
+      {"kind", kt::KIND},
+      {"len", kt::LEN},
+      {"nopass", kt::NOPASS},
+      {"non_overridable", kt::NON_OVERRIDABLE},
+      {"deferred", kt::DEFERRED}};
+    for(const auto &entry : type_attributes)
+    {
+      if(accept_keyword(entry.first))
+      {
+        attribute.kind = entry.second;
+        attrs.push_back(std::move(attribute));
+        return;
+      }
+    }
+    if(accept_keyword("pass"))
+    {
+      attribute.kind = kt::PASS;
+      if(accept('('))
+      {
+        attribute.intent = expect_name();
+        expect(')');
+      }
+      attrs.push_back(std::move(attribute));
+      return;
+    }
+  }
+  if(accept_keyword("codimension"))
+  {
+    attribute.kind = kt::CODIMENSION;
+    expect('[');
+    attribute.array_spec = parse_array_spec(true);
+  }
+  else if(accept_keyword("dimension"))
   {
     attribute.kind = kt::DIMENSION;
     expect('(');
-    attribute.array_spec = parse_array_spec();
+    attribute.array_spec = parse_array_spec(false);
   }
   else if(accept_keyword("intent"))
   {
@@ -532,6 +613,31 @@ fortran_stmt_ptrt fortran_parsert::parse_unit_statement(bool unit_header)
     return result;
   }
 
+  if(accept_keyword("module procedure"))
+  {
+    // R1539 mp-subprogram-stmt
+    auto stmt = make_stmt(fortran_stmt_kindt::MODULE_PROCEDURE);
+    fortran_unit_stmtt unit;
+    unit.name = expect_name();
+    expect_end();
+    stmt->data = std::move(unit);
+    return stmt;
+  }
+  if(accept_keyword("submodule"))
+  {
+    // R1417 submodule-stmt
+    auto stmt = make_stmt(fortran_stmt_kindt::SUBMODULE);
+    fortran_unit_stmtt unit;
+    expect('(');
+    unit.parent = expect_name();
+    if(accept(':'))
+      unit.parent += ":" + expect_name();
+    expect(')');
+    unit.name = expect_name();
+    expect_end();
+    stmt->data = std::move(unit);
+    return stmt;
+  }
   if(accept_keyword("program"))
   {
     auto stmt = make_stmt(fortran_stmt_kindt::PROGRAM);
@@ -577,7 +683,13 @@ fortran_stmt_ptrt fortran_parsert::parse_end_statement()
     {"end subroutine", kt::SUBROUTINE},
     {"end function", kt::FUNCTION},
     {"end block data", kt::BLOCK_DATA},
+    {"end block", kt::BLOCK},
     {"end module", kt::MODULE},
+    {"end submodule", kt::SUBMODULE},
+    {"end procedure", kt::PROCEDURE},
+    {"end associate", kt::ASSOCIATE},
+    {"end critical", kt::CRITICAL},
+    {"end enum", kt::ENUM},
     {"end interface", kt::INTERFACE},
     {"end if", kt::IF},
     {"end do", kt::DO},
@@ -736,7 +848,9 @@ fortran_parsert::parse_attribute_statement(fortran_stmt_kindt kind, bool arrays)
     {sk::PROTECTED, "protected"},
     {sk::ASYNCHRONOUS, "asynchronous"},
     {sk::CONTIGUOUS, "contiguous"},
-    {sk::IMPORT, "import"}};
+    {sk::IMPORT, "import"},
+    {sk::FINAL, "final"},
+    {sk::CODIMENSION, "codimension"}};
   const char *keyword = nullptr;
   for(const auto &entry : keywords)
     if(entry.first == kind)
@@ -780,10 +894,19 @@ fortran_parsert::parse_attribute_statement(fortran_stmt_kindt kind, bool arrays)
       if(arrays && peek() == '(')
       {
         ++pos;
-        entity.array_spec = parse_array_spec();
+        entity.array_spec = parse_array_spec(false);
       }
       else if(kind == sk::DIMENSION)
         fail("expected an array specification");
+      if(
+        (kind == sk::CODIMENSION || kind == sk::ALLOCATABLE ||
+         kind == sk::TARGET) &&
+        accept('['))
+      {
+        entity.coarray_spec = parse_array_spec(true);
+      }
+      else if(kind == sk::CODIMENSION)
+        fail("expected a coarray specification");
     }
     attributes.entities.push_back(std::move(entity));
   } while(accept(','));
@@ -819,7 +942,7 @@ fortran_stmt_ptrt fortran_parsert::parse_common()
     if(peek() == '(')
     {
       ++pos;
-      object.array_spec = parse_array_spec();
+      object.array_spec = parse_array_spec(false);
     }
     block.objects.push_back(std::move(object));
     if(accept(','))
@@ -1104,13 +1227,15 @@ fortran_stmt_ptrt fortran_parsert::parse_procedure_declaration()
     // R1514 proc-attr-spec
     using kt = fortran_attributet::kindt;
     const kt kind = procedure.attributes.back().kind;
-    if(
-      kind != kt::PUBLIC && kind != kt::PRIVATE && kind != kt::BIND &&
-      kind != kt::INTENT && kind != kt::OPTIONAL && kind != kt::POINTER &&
-      kind != kt::PROTECTED && kind != kt::SAVE)
-    {
+    const bool allowed =
+      in_type_definition
+        ? (kind == kt::PUBLIC || kind == kt::PRIVATE || kind == kt::POINTER ||
+           kind == kt::PASS || kind == kt::NOPASS)
+        : (kind == kt::PUBLIC || kind == kt::PRIVATE || kind == kt::BIND ||
+           kind == kt::INTENT || kind == kt::OPTIONAL || kind == kt::POINTER ||
+           kind == kt::PROTECTED || kind == kt::SAVE);
+    if(!allowed)
       fail("attribute not allowed for a procedure");
-    }
   }
   procedure.has_double_colon = accept("::");
   do
@@ -1119,8 +1244,10 @@ fortran_stmt_ptrt fortran_parsert::parse_procedure_declaration()
     entity.name = expect_name();
     if(accept("=>"))
     {
+      // R1517 proc-pointer-init: null-init or a procedure name
       entity.is_pointer_init = true;
-      entity.initializer = parse_expr();
+      entity.initializer = parse_designator();
+      check_pointer_initialization(*entity.initializer, true);
     }
     procedure.entities.push_back(std::move(entity));
   } while(accept(','));
@@ -1171,5 +1298,62 @@ fortran_parsert::parse_access_statement(fortran_stmt_kindt kind)
   } while(accept(','));
   expect_end();
   stmt->data = std::move(access);
+  return stmt;
+}
+
+// R833 bind-stmt
+fortran_stmt_ptrt fortran_parsert::parse_bind_statement()
+{
+  auto stmt = make_stmt(fortran_stmt_kindt::BIND);
+  fortran_attribute_stmtt bind;
+  expect_keyword("bind");
+  expect('(');
+  expect_keyword("c");
+  if(accept(','))
+  {
+    expect_keyword("name");
+    expect('=');
+    bind.bind_name = parse_expr();
+  }
+  expect(')');
+  accept("::");
+  do
+  {
+    fortran_entityt entity;
+    if(accept('/'))
+    {
+      entity.name = expect_name();
+      entity.is_common_block = true;
+      expect('/');
+    }
+    else
+      entity.name = expect_name();
+    bind.entities.push_back(std::move(entity));
+  } while(accept(','));
+  expect_end();
+  stmt->data = std::move(bind);
+  return stmt;
+}
+
+/// Cray pointer statement (extension): `POINTER (p, pointee) [, ...]`
+fortran_stmt_ptrt fortran_parsert::parse_cray_pointer()
+{
+  auto stmt = make_stmt(fortran_stmt_kindt::CRAY_POINTER);
+  fortran_cray_pointer_stmtt cray;
+  expect_keyword("pointer");
+  do
+  {
+    expect('(');
+    std::string pointer = expect_name();
+    expect(',');
+    fortran_entityt pointee;
+    pointee.name = expect_name();
+    if(accept('('))
+      pointee.array_spec = parse_array_spec(false);
+    expect(')');
+    cray.pairs.emplace_back(pointer, std::move(pointee));
+  } while(accept(','));
+  expect_end();
+  stmt->data = std::move(cray);
   return stmt;
 }

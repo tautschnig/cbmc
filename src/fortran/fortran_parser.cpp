@@ -349,15 +349,27 @@ fortran_stmt_ptrt fortran_parsert::parse_statement(bool unit_start)
     {
       ++pos;
       const std::string construct_name = *name;
-      if(
-        try_if("if", [&]() { return parse_if(construct_name); }) ||
-        try_if("do", [&]() { return parse_do(construct_name); }) ||
-        try_if("select", [&]() { return parse_select_case(construct_name); }))
-      {
+      const auto construct = [&]()
+      { return parse_construct_statement(construct_name); };
+      if(try_parse(construct))
         return result;
-      }
     }
     pos = saved;
+  }
+
+  // TYPE IS (...) in a SELECT TYPE construct, RANK (...) in SELECT RANK
+  if(!open_selects.empty())
+  {
+    const auto guard = [&]() { return parse_type_guard(); };
+    const auto rank = [&]() { return parse_rank_case(); };
+    if(
+      open_selects.back() == sk::SELECT_TYPE &&
+      (try_if("type", guard) || try_if("class", guard)))
+    {
+      return result;
+    }
+    if(open_selects.back() == sk::SELECT_RANK && try_if("rank", rank))
+      return result;
   }
 
   static const char *const type_keywords[] = {
@@ -368,6 +380,7 @@ fortran_stmt_ptrt fortran_parsert::parse_statement(bool unit_start)
     "logical",
     "character",
     "byte",
+    "unsigned",
     "type",
     "class"};
   const auto type_declaration = [&]() { return parse_type_declaration(); };
@@ -392,7 +405,11 @@ fortran_stmt_ptrt fortran_parsert::parse_statement(bool unit_start)
     {"volatile", sk::VOLATILE},
     {"protected", sk::PROTECTED},
     {"asynchronous", sk::ASYNCHRONOUS},
-    {"contiguous", sk::CONTIGUOUS}};
+    {"contiguous", sk::CONTIGUOUS},
+    {"codimension", sk::CODIMENSION}};
+  const auto cray_pointer = [&]() { return parse_cray_pointer(); };
+  if(try_if("pointer", cray_pointer))
+    return result;
   for(const auto &entry : attribute_statements)
   {
     const sk kind = entry.second;
@@ -407,6 +424,9 @@ fortran_stmt_ptrt fortran_parsert::parse_statement(bool unit_start)
   }
 
   if(
+    try_if("type", [&]() { return parse_type_definition(); }) ||
+    try_if("enum", [&]() { return parse_enum(); }) ||
+    try_if("bind", [&]() { return parse_bind_statement(); }) ||
     try_if("implicit", [&]() { return parse_implicit(); }) ||
     try_if("parameter", [&]() { return parse_parameter(); }) ||
     try_if("common", [&]() { return parse_common(); }) ||
@@ -467,7 +487,8 @@ bool fortran_parsert::is_unit_end(const fortran_stmtt &stmt) const
   using et = fortran_end_stmtt::kindt;
   const et kind = stmt.get<fortran_end_stmtt>().kind;
   return kind == et::UNIT || kind == et::PROGRAM || kind == et::SUBROUTINE ||
-         kind == et::FUNCTION || kind == et::BLOCK_DATA || kind == et::MODULE;
+         kind == et::FUNCTION || kind == et::BLOCK_DATA || kind == et::MODULE ||
+         kind == et::SUBMODULE || kind == et::PROCEDURE;
 }
 
 static bool
@@ -479,7 +500,9 @@ end_matches(fortran_program_unitt::kindt unit, fortran_end_stmtt::kindt end)
          (end == et::SUBROUTINE && unit == ut::SUBROUTINE) ||
          (end == et::FUNCTION && unit == ut::FUNCTION) ||
          (end == et::BLOCK_DATA && unit == ut::BLOCK_DATA) ||
-         (end == et::MODULE && unit == ut::MODULE);
+         (end == et::MODULE && unit == ut::MODULE) ||
+         (end == et::SUBMODULE && unit == ut::SUBMODULE) ||
+         (end == et::PROCEDURE && unit == ut::MODULE_PROCEDURE);
 }
 
 namespace
@@ -585,6 +608,16 @@ static void check_statement_order(
   case sk::EQUIVALENCE:
   case sk::NAMELIST:
   case sk::INTERFACE:
+  case sk::DERIVED_TYPE:
+  case sk::SEQUENCE:
+  case sk::TYPE_BOUND_PROCEDURE:
+  case sk::GENERIC:
+  case sk::FINAL:
+  case sk::ENUM:
+  case sk::ENUMERATOR:
+  case sk::CODIMENSION:
+  case sk::BIND:
+  case sk::CRAY_POINTER:
     at_most(
       pt::DECLARATIONS, "specification statement after executable statements");
     return;
@@ -602,8 +635,32 @@ static void check_statement_order(
   case sk::FUNCTION:
   case sk::BLOCK_DATA:
   case sk::MODULE:
+  case sk::SUBMODULE:
+  case sk::MODULE_PROCEDURE:
   case sk::CONTAINS:
     return;
+  case sk::WHERE_CONSTRUCT:
+  case sk::WHERE:
+  case sk::ELSEWHERE:
+  case sk::FORALL_CONSTRUCT:
+  case sk::FORALL:
+  case sk::BLOCK:
+  case sk::ASSOCIATE:
+  case sk::SELECT_TYPE:
+  case sk::TYPE_GUARD:
+  case sk::SELECT_RANK:
+  case sk::RANK_CASE:
+  case sk::CRITICAL:
+  case sk::SYNC_ALL:
+  case sk::SYNC_IMAGES:
+  case sk::SYNC_MEMORY:
+  case sk::SYNC_TEAM:
+  case sk::LOCK:
+  case sk::UNLOCK:
+  case sk::EVENT_POST:
+  case sk::EVENT_WAIT:
+  case sk::FORM_TEAM:
+  case sk::FAIL_IMAGE:
   case sk::END:
   case sk::POINTER_ASSIGNMENT:
   case sk::ASSIGN:
@@ -717,6 +774,20 @@ const char *construct_buildert::describe(fortran_constructt::kindt kind)
     return "DO loop lacks its END DO or terminal statement";
   case fortran_constructt::kindt::SELECT_CASE:
     return "SELECT CASE construct lacks END SELECT";
+  case fortran_constructt::kindt::WHERE:
+    return "WHERE construct lacks END WHERE";
+  case fortran_constructt::kindt::FORALL:
+    return "FORALL construct lacks END FORALL";
+  case fortran_constructt::kindt::BLOCK:
+    return "BLOCK construct lacks END BLOCK";
+  case fortran_constructt::kindt::ASSOCIATE:
+    return "ASSOCIATE construct lacks END ASSOCIATE";
+  case fortran_constructt::kindt::SELECT_TYPE:
+    return "SELECT TYPE construct lacks END SELECT";
+  case fortran_constructt::kindt::SELECT_RANK:
+    return "SELECT RANK construct lacks END SELECT";
+  case fortran_constructt::kindt::CRITICAL:
+    return "CRITICAL construct lacks END CRITICAL";
   }
   UNREACHABLE;
 }
@@ -792,12 +863,79 @@ void construct_buildert::add(const fortran_stmtt &stmt)
   using sk = fortran_stmt_kindt;
   using ck = fortran_constructt::kindt;
   if(
-    top().construct != nullptr && top().construct->kind == ck::SELECT_CASE &&
+    top().construct != nullptr &&
+    (top().construct->kind == ck::SELECT_CASE ||
+     top().construct->kind == ck::SELECT_TYPE ||
+     top().construct->kind == ck::SELECT_RANK) &&
     top().construct->parts.size() == 1 && stmt.kind != sk::CASE &&
+    stmt.kind != sk::TYPE_GUARD && stmt.kind != sk::RANK_CASE &&
     !(stmt.kind == sk::END &&
       stmt.get<fortran_end_stmtt>().kind == fortran_end_stmtt::kindt::SELECT))
   {
-    error(stmt, "expected CASE after SELECT CASE");
+    error(stmt, "expected CASE after SELECT");
+  }
+  struct openert
+  {
+    sk kind;
+    ck construct;
+  };
+  static const openert openers[] = {
+    {sk::WHERE_CONSTRUCT, ck::WHERE},
+    {sk::FORALL_CONSTRUCT, ck::FORALL},
+    {sk::BLOCK, ck::BLOCK},
+    {sk::ASSOCIATE, ck::ASSOCIATE},
+    {sk::SELECT_TYPE, ck::SELECT_TYPE},
+    {sk::SELECT_RANK, ck::SELECT_RANK},
+    {sk::CRITICAL, ck::CRITICAL}};
+  for(const auto &opener : openers)
+  {
+    if(stmt.kind != opener.kind)
+      continue;
+    std::string name;
+    if(stmt.kind == sk::WHERE_CONSTRUCT)
+      name = stmt.get<fortran_if_stmtt>().construct_name;
+    else if(stmt.kind == sk::FORALL_CONSTRUCT)
+      name = stmt.get<fortran_forall_stmtt>().construct_name;
+    else if(stmt.kind == sk::BLOCK || stmt.kind == sk::CRITICAL)
+      name = stmt.get<fortran_simple_stmtt>().name;
+    else
+      name = stmt.get<fortran_associate_stmtt>().construct_name;
+    open(opener.construct, stmt, "", name);
+    return;
+  }
+  if(stmt.kind == sk::ELSEWHERE)
+  {
+    if(
+      top().construct != nullptr && top().construct->kind == ck::WHERE &&
+      !top().construct->parts.back().stmt->get<fortran_if_stmtt>().condition &&
+      top().construct->parts.back().stmt->kind == sk::ELSEWHERE)
+    {
+      error(stmt, "ELSEWHERE after ELSEWHERE");
+    }
+    next_part(
+      ck::WHERE,
+      stmt,
+      stmt.get<fortran_if_stmtt>().construct_name,
+      "ELSEWHERE");
+    return;
+  }
+  if(stmt.kind == sk::TYPE_GUARD)
+  {
+    next_part(
+      ck::SELECT_TYPE,
+      stmt,
+      stmt.get<fortran_type_guard_stmtt>().construct_name,
+      "type guard");
+    return;
+  }
+  if(stmt.kind == sk::RANK_CASE)
+  {
+    next_part(
+      ck::SELECT_RANK,
+      stmt,
+      stmt.get<fortran_case_stmtt>().construct_name,
+      "RANK");
+    return;
   }
   if(stmt.kind == sk::IF_THEN)
   {
@@ -853,9 +991,29 @@ void construct_buildert::add(const fortran_stmtt &stmt)
     }
     if(end.kind == et::SELECT)
     {
-      close(ck::SELECT_CASE, stmt, end.name, "END SELECT");
+      const ck kind = top().construct != nullptr &&
+                          (top().construct->kind == ck::SELECT_TYPE ||
+                           top().construct->kind == ck::SELECT_RANK)
+                        ? top().construct->kind
+                        : ck::SELECT_CASE;
+      close(kind, stmt, end.name, "END SELECT");
       close_labelled_loops(stmt);
       return;
+    }
+    static const std::pair<et, ck> closers[] = {
+      {et::WHERE, ck::WHERE},
+      {et::FORALL, ck::FORALL},
+      {et::BLOCK, ck::BLOCK},
+      {et::ASSOCIATE, ck::ASSOCIATE},
+      {et::CRITICAL, ck::CRITICAL}};
+    for(const auto &closer : closers)
+    {
+      if(end.kind == closer.first)
+      {
+        close(closer.second, stmt, end.name, "END");
+        close_labelled_loops(stmt);
+        return;
+      }
     }
   }
   if(stmt.kind == sk::CONTAINS && stack.size() > 1)
@@ -886,11 +1044,14 @@ std::unique_ptr<fortran_program_unitt> fortran_parsert::parse_program_unit(
   using ut = fortran_program_unitt::kindt;
   auto unit = std::make_unique<fortran_program_unitt>();
   const sk first_kind = first->kind;
-  unit->kind = first_kind == sk::SUBROUTINE   ? ut::SUBROUTINE
-               : first_kind == sk::FUNCTION   ? ut::FUNCTION
-               : first_kind == sk::BLOCK_DATA ? ut::BLOCK_DATA
-               : first_kind == sk::MODULE     ? ut::MODULE
-                                              : ut::MAIN_PROGRAM;
+  unit->kind = first_kind == sk::SUBROUTINE         ? ut::SUBROUTINE
+               : first_kind == sk::FUNCTION         ? ut::FUNCTION
+               : first_kind == sk::BLOCK_DATA       ? ut::BLOCK_DATA
+               : first_kind == sk::MODULE           ? ut::MODULE
+               : first_kind == sk::SUBMODULE        ? ut::SUBMODULE
+               : first_kind == sk::MODULE_PROCEDURE ? ut::MODULE_PROCEDURE
+                                                    : ut::MAIN_PROGRAM;
+  open_selects.clear();
 
   auto check_end = [&](fortran_stmt_ptrt end)
   {
@@ -911,12 +1072,50 @@ std::unique_ptr<fortran_program_unitt> fortran_parsert::parse_program_unit(
   }
   // a module, block data unit or interface body has no execution part
   // (R1404, R1420, R1505)
-  const bool specification_only =
-    interface_body || unit->kind == ut::MODULE || unit->kind == ut::BLOCK_DATA;
+  const bool specification_only = interface_body || unit->kind == ut::MODULE ||
+                                  unit->kind == ut::SUBMODULE ||
+                                  unit->kind == ut::BLOCK_DATA;
   unit_partt part = unit_partt::USE;
-  check_statement_order(*first, specification_only, part);
-  if(first->kind == fortran_stmt_kindt::INTERFACE)
-    parse_interface_block(*first);
+  // the parts of the scoping units around the current BLOCK construct
+  std::vector<unit_partt> enclosing_parts;
+
+  // check the order of a statement and parse what belongs to it
+  auto handle = [&](fortran_stmtt &stmt)
+  {
+    check_statement_order(stmt, specification_only, part);
+    if(stmt.kind == sk::INTERFACE)
+      parse_interface_block(stmt);
+    else if(stmt.kind == sk::DERIVED_TYPE)
+      parse_type_definition_body(stmt);
+    else if(stmt.kind == sk::ENUM)
+      parse_enum_body(stmt);
+    else if(
+      stmt.kind == sk::SELECT_CASE || stmt.kind == sk::SELECT_TYPE ||
+      stmt.kind == sk::SELECT_RANK)
+    {
+      open_selects.push_back(stmt.kind);
+    }
+    else if(stmt.kind == sk::BLOCK)
+    {
+      // a BLOCK construct has its own specification part (R1107)
+      enclosing_parts.push_back(part);
+      part = unit_partt::USE;
+    }
+    else if(stmt.kind == sk::END)
+    {
+      const auto end = stmt.get<fortran_end_stmtt>().kind;
+      if(end == fortran_end_stmtt::kindt::SELECT && !open_selects.empty())
+        open_selects.pop_back();
+      else if(
+        end == fortran_end_stmtt::kindt::BLOCK && !enclosing_parts.empty())
+      {
+        part = enclosing_parts.back();
+        enclosing_parts.pop_back();
+      }
+    }
+  };
+
+  handle(*first);
   bool in_contains = first->kind == fortran_stmt_kindt::CONTAINS;
   const source_locationt start = first->location;
   unit->statements.push_back(std::move(first));
@@ -935,7 +1134,8 @@ std::unique_ptr<fortran_program_unitt> fortran_parsert::parse_program_unit(
     {
       if(
         stmt->kind != fortran_stmt_kindt::SUBROUTINE &&
-        stmt->kind != fortran_stmt_kindt::FUNCTION)
+        stmt->kind != fortran_stmt_kindt::FUNCTION &&
+        stmt->kind != fortran_stmt_kindt::MODULE_PROCEDURE)
       {
         throw fortran_syntax_errort{
           stmt->location, "expected a subprogram after CONTAINS"};
@@ -943,10 +1143,8 @@ std::unique_ptr<fortran_program_unitt> fortran_parsert::parse_program_unit(
       unit->subprograms.push_back(parse_program_unit(std::move(stmt), false));
       continue;
     }
-    check_statement_order(*stmt, specification_only, part);
-    if(stmt->kind == fortran_stmt_kindt::INTERFACE)
-      parse_interface_block(*stmt);
-    else if(stmt->kind == fortran_stmt_kindt::CONTAINS)
+    handle(*stmt);
+    if(stmt->kind == fortran_stmt_kindt::CONTAINS)
       in_contains = true;
     unit->statements.push_back(std::move(stmt));
   }
