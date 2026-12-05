@@ -1,0 +1,13 @@
+CORE
+Constructor
+--function Constructor.check -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The constructor reference ArrayList::new refers to a constructor of a class
+that is not on the class path and that no call instruction refers to; the
+stub created for it takes the new object as `this`.

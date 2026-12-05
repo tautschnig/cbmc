@@ -1,0 +1,15 @@
+CORE
+Boxing
+--function Boxing.check --java-assume-inputs-non-null -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The lambda synthesised for the method reference Boxing::twice unboxes its
+argument with Long.longValue and boxes the result with Long.valueOf.
+java.lang.Long is not on the class path and no call instruction refers to
+these methods, so no stub had been created for them, and converting the
+lambda failed an invariant ("must exist in the symbol table").

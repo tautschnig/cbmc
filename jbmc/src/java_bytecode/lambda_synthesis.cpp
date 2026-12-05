@@ -652,6 +652,50 @@ exprt make_function_expr(
                                        function_symbol.base_name};
 }
 
+/// \return the symbol of the boxing method (`java.lang.Long.valueOf(J)`,
+///   static) or unboxing method (`java.lang.Number.longValue()`, an instance
+///   method if \p instance) \p identifier, created as a stub if it does not
+///   exist: without lazy method loading, no call in the converted code may
+///   have created it
+static const symbolt &get_or_create_boxing_method(
+  const irep_idt &identifier,
+  bool instance,
+  symbol_table_baset &symbol_table)
+{
+  if(const auto *existing = symbol_table.lookup(identifier))
+    return *existing;
+  const std::string &name = id2string(identifier);
+  // (after the `java::` prefix)
+  const std::size_t colon = name.find(':', 6);
+  const std::size_t dot = name.rfind('.', colon);
+  INVARIANT(
+    colon != std::string::npos && dot != std::string::npos,
+    "boxing methods are named class.method:descriptor");
+  const irep_idt class_id = name.substr(0, dot);
+  const std::string base_name = name.substr(dot + 1, colon - dot - 1);
+  const auto type = java_type_from_string(name.substr(colon + 1));
+  INVARIANT(type.has_value(), "boxing methods have a valid descriptor");
+  java_method_typet method_type = to_java_method_type(*type);
+  if(instance)
+  {
+    java_method_typet::parametert this_p(
+      java_reference_type(struct_tag_typet(class_id)));
+    this_p.set_this();
+    this_p.set_base_name(ID_this);
+    method_type.parameters().insert(method_type.parameters().begin(), this_p);
+  }
+  null_message_handlert null_message_handler;
+  create_method_stub_symbol(
+    identifier,
+    base_name,
+    id2string(class_id).substr(6) + "." + base_name + "()",
+    method_type,
+    class_id,
+    symbol_table,
+    null_message_handler);
+  return symbol_table.lookup_ref(identifier);
+}
+
 /// If \p expr needs (un)boxing to satisfy \p required_type, add the required
 /// symbols to \p symbol_table and code to \p code_block, then return an
 /// expression giving the adjusted expression. Otherwise return \p expr
@@ -721,8 +765,8 @@ exprt box_or_unbox_type_if_necessary(
           .value_or(primitive_type_info->unboxing_function_name)
       : primitive_type_info->boxed_type_factory_method;
 
-  const symbolt &transform_function_symbol =
-    symbol_table.lookup_ref(transform_function_id);
+  const symbolt &transform_function_symbol = get_or_create_boxing_method(
+    transform_function_id, original_is_pointer, symbol_table);
 
   const typet &transform_function_param_type =
     to_code_type(transform_function_symbol.type).parameters()[0].type();
@@ -823,8 +867,6 @@ codet invokedynamic_synthetic_method(
     static_cast<const java_class_typet::java_lambda_method_handlet &>(
       class_type.find(ID_java_lambda_method_handle));
 
-  const auto &lambda_method_symbol =
-    ns.lookup(lambda_method_handle.get_lambda_method_identifier());
   const auto handle_type = lambda_method_handle.get_handle_kind();
   const auto is_constructor_lambda =
     handle_type ==
@@ -832,6 +874,42 @@ codet invokedynamic_synthetic_method(
   const auto use_virtual_dispatch =
     handle_type ==
     java_class_typet::method_handle_kindt::LAMBDA_VIRTUAL_METHOD_HANDLE;
+
+  const auto &lambda_method_descriptor =
+    lambda_method_handle.get_lambda_method_descriptor();
+  const irep_idt &lambda_method_identifier =
+    lambda_method_handle.get_lambda_method_identifier();
+  if(!symbol_table.has_symbol(lambda_method_identifier))
+  {
+    // A method reference (`ArrayList::new`, `System::getProperty`) to a
+    // method that no call in the converted code refers to, of a class that
+    // is not loaded: without lazy method loading, no stub was created for
+    // it. Create one, as for a call.
+    java_method_typet type =
+      to_java_method_type(lambda_method_descriptor.type());
+    if(
+      (is_constructor_lambda || use_virtual_dispatch) &&
+      (type.parameters().empty() || !type.parameters()[0].get_this()))
+    {
+      java_method_typet::parametert this_p(java_reference_type(
+        struct_tag_typet(lambda_method_descriptor.class_id())));
+      this_p.set_this();
+      this_p.set_base_name(ID_this);
+      type.parameters().insert(type.parameters().begin(), this_p);
+    }
+    if(is_constructor_lambda)
+      type.set_is_constructor();
+    create_method_stub_symbol(
+      lambda_method_identifier,
+      lambda_method_descriptor.base_method_name(),
+      id2string(lambda_method_descriptor.class_id()).substr(6) + "." +
+        id2string(lambda_method_descriptor.base_method_name()) + "()",
+      type,
+      lambda_method_descriptor.class_id(),
+      symbol_table,
+      message_handler);
+  }
+  const auto &lambda_method_symbol = ns.lookup(lambda_method_identifier);
 
   if(is_constructor_lambda)
   {
@@ -842,8 +920,6 @@ codet invokedynamic_synthetic_method(
     lambda_method_args.insert(lambda_method_args.begin(), new_instance_var);
   }
 
-  const auto &lambda_method_descriptor =
-    lambda_method_handle.get_lambda_method_descriptor();
   exprt callee;
   if(use_virtual_dispatch)
     callee = lambda_method_descriptor;

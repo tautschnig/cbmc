@@ -1,0 +1,13 @@
+CORE
+Property
+--function Property.check -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The method reference System::getProperty refers to a method of a class that
+is not on the class path; no call instruction refers to it, so it had no
+stub, and converting the lambda failed an invariant in namespacet::lookup.
