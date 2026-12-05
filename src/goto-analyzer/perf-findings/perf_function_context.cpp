@@ -44,6 +44,18 @@ function_contextt::function_contextt(
   {
     parameter_index[goto_function.parameter_identifiers[i]] = i;
   }
+  const symbolt *symbol = nullptr;
+  if(!ns.lookup(function_id, symbol) && symbol->type.id() == ID_code)
+  {
+    const auto &parameters = to_code_type(symbol->type).parameters();
+    if(parameters.size() == goto_function.parameter_identifiers.size())
+    {
+      // (an irep comment, so that it does not take part in type equality)
+      static const irep_idt rust_reference{"#rust_reference"};
+      for(const auto &parameter : parameters)
+        rust_references.push_back(parameter.get(rust_reference));
+    }
+  }
   forall_goto_program_instructions(t, goto_function.body)
   {
     const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
@@ -372,11 +384,60 @@ bool function_contextt::may_alias(
   const exprt &a,
   const exprt &b) const
 {
+  // Rust: a `&mut` reference parameter does not alias any other reference
+  // parameter while the function runs (not even through pointers derived
+  // from them, which are in their referents).
+  const auto pa = reference_parameter(a);
+  const auto pb = reference_parameter(b);
+  if(pa.has_value() && pb.has_value() && distinct_references(*pa, *pb))
+    return false;
   if(local_may_alias.aliases(t, a, b))
     return true;
   const pointer_targetst ta = targets(t, a);
   const pointer_targetst tb = targets(t, b);
   return ta.unknown || tb.unknown || (ta.foreign && tb.foreign);
+}
+
+std::optional<std::size_t>
+function_contextt::reference_parameter(const exprt &pointer) const
+{
+  const exprt *p = &skip_typecast(pointer);
+  for(std::size_t depth = 0; depth < 16; ++depth)
+  {
+    if(p->id() == ID_symbol)
+    {
+      const irep_idt &identifier = to_symbol_expr(*p).identifier();
+      const auto parameter = parameter_index.find(identifier);
+      if(
+        parameter == parameter_index.end() ||
+        parameter->second >= rust_references.size() ||
+        rust_references[parameter->second].empty() ||
+        definitions.count(identifier) != 0 || is_dirty(identifier))
+      {
+        return {};
+      }
+      return parameter->second;
+    }
+    if(p->id() != ID_address_of)
+      return {};
+    // the object of `&...`: a member or element of the referent
+    const exprt *object = &to_address_of_expr(*p).object();
+    while(object->id() == ID_member || object->id() == ID_index)
+      object = &to_multi_ary_expr(*object).op0();
+    if(object->id() != ID_dereference)
+      return {};
+    p = &skip_typecast(to_dereference_expr(*object).pointer());
+  }
+  return {};
+}
+
+bool function_contextt::distinct_references(std::size_t i, std::size_t j) const
+{
+  if(i == j || i >= rust_references.size() || j >= rust_references.size())
+    return false;
+  const irep_idt &ri = rust_references[i];
+  const irep_idt &rj = rust_references[j];
+  return !ri.empty() && !rj.empty() && (ri == "mut" || rj == "mut");
 }
 
 /// \return true if \p identifier is a global of CBMC's pointer

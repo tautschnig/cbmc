@@ -1,0 +1,18 @@
+CORE kani-references
+lib.rs
+--perf-findings --perf-no-gating --perf-recall --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:23: F7 \[proven\] in Parser::path: Parser::shorten\(self, start\)$
+^src/lib.rs:34: dropped F7 candidate in Parser::path_raw: Parser::shorten\(self, start\)$
+^  reason: the loop writes `\*has_host` \(line 36\), which may be `self->out\.len`$
+--
+^src/lib.rs:[0-9]+: F7 .* in Parser::path_raw:
+--
+Needs a Kani that writes `#rust_reference` on the parameters of function
+types (the patched3 build of rust-viability.md section 18): the test.pl
+profile with tag kani-references runs it with KANI_REFERENCES_HOME (CMake:
+default ~/.kani-patched3/kani-0.68.0); the default profile excludes it.
+self (`&mut Parser`) and has_host (`&mut bool`) are distinct reference
+parameters, so the write through has_host does not alias self's
+referent (function_contextt::reference_parameter, distinct_references).

@@ -27,6 +27,7 @@ Author: Michael Tautschnig
 #include "perf_summary.h"
 
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 
@@ -76,6 +77,11 @@ public:
   const perf_type_factst &type_facts;
   local_may_aliast local_may_alias;
   std::map<irep_idt, std::size_t> parameter_index;
+  /// For each parameter, the kind of Rust reference it is, if the model
+  /// records it (`#rust_reference` of the code type's parameter, written by
+  /// a Kani patched to record it): `shared`, `shared_interior` or `mut`;
+  /// empty for other parameters and models.
+  std::vector<irep_idt> rust_references;
   /// Local pointers assigned the result of a call. local_may_aliast
   /// represents such a value by the variable alone, without any object.
   std::set<irep_idt> opaque_pointers;
@@ -87,6 +93,15 @@ public:
   /// The candidates of calls through function pointers; nullptr means that
   /// such calls are not resolved.
   const perf_function_pointerst *function_pointers = nullptr;
+
+  /// \return the index of the Rust reference parameter (rust_references)
+  ///   that \p pointer is, or points into (`&(*p).x`, `&(*p)[i]`), if the
+  ///   function never assigns the parameter nor takes its address
+  std::optional<std::size_t> reference_parameter(const exprt &pointer) const;
+  /// \return true if parameters \p i and \p j are two distinct Rust
+  ///   reference parameters of which at least one is `&mut`: their
+  ///   referents do not overlap
+  bool distinct_references(std::size_t i, std::size_t j) const;
 
   /// \param identifier: a global pointer variable
   /// \param limit: a size in bytes
