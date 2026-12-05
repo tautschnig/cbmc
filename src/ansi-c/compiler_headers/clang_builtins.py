@@ -128,6 +128,12 @@ vector_map = {
             8: '__gcc_v8hf',
             16: '__gcc_v16hf',
             32: '__gcc_v32hf'
+            },
+        # The FP8 vectors of AArch64, which GCC provides as built-in types,
+        # too (see gcc_builtin_headers_aarch64_types.h).
+        '__mfp8': {
+            8: '__Mfloat8x8_t',
+            16: '__Mfloat8x16_t'
             }
         }
 
@@ -476,6 +482,7 @@ encoding_typespec_map = {
         'f': 'float',
         'h': '__fp16',     # Clang's "half"; '_Float16' is 'x'
         'i': 'int',
+        'm': '__mfp8',     # AArch64's FP8 type (Clang's MFloat8Ty)
         's': 'short',
         'v': 'void',
         'x': '_Float16',
@@ -718,6 +725,8 @@ def run_self_test():
             'UsV8Us': 'unsigned short foo(__gcc_v8uhi);',
             'dV1dIi': 'double foo(__gcc_v1df, int);',
             'yV4yIi': '__bf16 foo(__gcc_v4hf, int);',
+            'V8yV8mUWi': '__gcc_v8hf foo(__Mfloat8x8_t, unsigned long long);',
+            'mV16mIi': '__mfp8 foo(__Mfloat8x16_t, int);',
             }
     for encoding, expected in cases.items():
         assert decode_encoding('foo', encoding) == expected, encoding
