@@ -29,6 +29,13 @@ void gcc_aarch64_sve_builtin_types(std::string &code);
 /// \ref ansi_c_internal_additions.
 void gcc_aarch64_sve_types(std::string &code);
 
+/// Append to \p code the SVE tuple types that Clang (11 and later) provides on
+/// AArch64 as built-in types (`__clang_svint8x2_t`, ..., `__clang_svboolx4_t`),
+/// and to which its arm_sve.h gives the names of the ACLE (`svint8x2_t`, ...).
+/// They are the structs of the tuple types of \ref gcc_aarch64_sve_types.
+/// \param [out] code: the declarations are appended to this
+void clang_aarch64_sve_tuple_types(std::string &code);
+
 extern const char clang_builtin_headers[];
 extern const char clang_builtin_headers_neon[];
 extern const char cprover_builtin_headers[];

@@ -318,6 +318,10 @@ void ansi_c_internal_additions(std::string &code, bool support_float16_type)
       // The SVE types (GCC 10, Clang 11), which glibc's math.h uses, too.
       gcc_aarch64_sve_builtin_types(code);
 
+      // Clang's SVE tuple types, which its arm_sve.h uses
+      if(config.ansi_c.mode == configt::ansi_ct::flavourt::CLANG)
+        clang_aarch64_sve_tuple_types(code);
+
       code += gcc_builtin_headers_aarch64_types;
     }
 
@@ -388,50 +392,66 @@ void ansi_c_architecture_strings(std::string &code)
   code+=architecture_string(config.ansi_c.NULL_is_zero, "NULL_is_zero");
 }
 
-void gcc_aarch64_sve_types(std::string &code)
+/// The SVE vector types, which have tuple types: the name in the typedefs of
+/// the ACLE (such as `svint8_t`) without `sv` and `_t`, and the name of the
+/// built-in type (see gcc_aarch64_sve_builtin_types).
+static const std::pair<const char *, const char *> sve_vector_types[] = {
+  {"int8", "__SVInt8_t"},
+  {"int16", "__SVInt16_t"},
+  {"int32", "__SVInt32_t"},
+  {"int64", "__SVInt64_t"},
+  {"uint8", "__SVUint8_t"},
+  {"uint16", "__SVUint16_t"},
+  {"uint32", "__SVUint32_t"},
+  {"uint64", "__SVUint64_t"},
+  {"float16", "__SVFloat16_t"},
+  {"float32", "__SVFloat32_t"},
+  {"float64", "__SVFloat64_t"},
+  {"bfloat16", "__SVBfloat16_t"},
+  {"mfloat8", "__SVMfloat8_t"}};
+
+/// Append to \p code the SVE tuple types: tuples of 2, 3 and 4 vectors of
+/// each of sve_vector_types, and of 2 and 4 predicates (as in GCC's
+/// aarch64-sve-builtins.cc and Clang's AArch64SVEACLETypes.def). These are
+/// sizeless types, too, accessed with svget, svset and svcreate. CBMC's
+/// structs have a member `__val` that is an array of the vectors; GCC and
+/// Clang name the types differently, but they use the same struct tags.
+/// \param [out] code: the declarations are appended to this
+/// \param typedef_prefix: the prefix of the typedef names, which is followed
+///   by, e.g., `svint8x2_t`
+static void
+sve_tuple_types(std::string &code, const std::string &typedef_prefix)
 {
-  // The SVE vector types, which have tuple types, with the name of the
-  // built-in type (see gcc_aarch64_sve_builtin_types).
-  static const std::pair<const char *, const char *> vector_types[] = {
-    {"int8", "__SVInt8_t"},
-    {"int16", "__SVInt16_t"},
-    {"int32", "__SVInt32_t"},
-    {"int64", "__SVInt64_t"},
-    {"uint8", "__SVUint8_t"},
-    {"uint16", "__SVUint16_t"},
-    {"uint32", "__SVUint32_t"},
-    {"uint64", "__SVUint64_t"},
-    {"float16", "__SVFloat16_t"},
-    {"float32", "__SVFloat32_t"},
-    {"float64", "__SVFloat64_t"},
-    {"bfloat16", "__SVBfloat16_t"},
-    {"mfloat8", "__SVMfloat8_t"}};
-
-  code +=
-    "typedef __SVBool_t svbool_t;\n"
-    "typedef __SVCount_t svcount_t;\n";
-
-  // As in GCC's aarch64-sve-builtins.cc, tuples of 2, 3 and 4 vectors (which
-  // are sizeless types, too, accessed with svget, svset and svcreate), and of
-  // 2 and 4 predicates. CBMC's structs have a member `__val` that is an array
-  // of the vectors.
-  const auto tuple =
-    [&code](const std::string &name, const char *element, int n)
+  const auto tuple = [&code, &typedef_prefix](
+                       const std::string &name, const char *element, int n)
   {
     const std::string tuple_name = name + 'x' + std::to_string(n);
     code += "typedef struct " CPROVER_PREFIX "sv" + tuple_name + "_t { " +
-            element + " __val[" + std::to_string(n) + "]; } sv" + tuple_name +
-            "_t;\n";
+            element + " __val[" + std::to_string(n) + "]; } " + typedef_prefix +
+            "sv" + tuple_name + "_t;\n";
   };
-  for(const auto &vector_type : vector_types)
+  for(const auto &vector_type : sve_vector_types)
   {
-    code += "typedef " + std::string{vector_type.second} + " sv" +
-            vector_type.first + "_t;\n";
     for(int n = 2; n <= 4; ++n)
       tuple(vector_type.first, vector_type.second, n);
   }
   tuple("bool", "__SVBool_t", 2);
   tuple("bool", "__SVBool_t", 4);
+}
+
+void gcc_aarch64_sve_types(std::string &code)
+{
+  code +=
+    "typedef __SVBool_t svbool_t;\n"
+    "typedef __SVCount_t svcount_t;\n";
+
+  for(const auto &vector_type : sve_vector_types)
+  {
+    code += "typedef " + std::string{vector_type.second} + " sv" +
+            vector_type.first + "_t;\n";
+  }
+
+  sve_tuple_types(code, "");
 
   // the operands of svptrue_pat, svcnt*_pat, svprf* and others
   code +=
@@ -444,4 +464,12 @@ void gcc_aarch64_sve_types(std::string &code)
     "SV_PLDL3STRM = 5, SV_PSTL1KEEP = 8, SV_PSTL1STRM = 9, "
     "SV_PSTL2KEEP = 10, SV_PSTL2STRM = 11, SV_PSTL3KEEP = 12, "
     "SV_PSTL3STRM = 13 };\n";
+}
+
+void clang_aarch64_sve_tuple_types(std::string &code)
+{
+  // Clang's arm_sve.h declares the vector types itself, as typedefs of the
+  // built-in types, and the tuple types as typedefs of further built-in types,
+  // e.g., "typedef __clang_svint8x2_t svint8x2_t;".
+  sve_tuple_types(code, "__clang_");
 }
