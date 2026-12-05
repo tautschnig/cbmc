@@ -2135,39 +2135,37 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       if(key.is_nil())
         continue;
     }
-    // A field, or a function returning a list its caller passed in: the
-    // object outlives the call.
-    // A list held by a field and by a name, a parameter or a (non-special)
-    // method's return, or returned to the caller that passed it: two
-    // holders, so the list cannot be held by value in each.
-    bool has_field = false, has_ret = false, has_param = false,
-         has_name = false, has_global = false;
-    for(const auto &m : ms)
-    {
-      if(m.rfind("field:", 0) == 0)
-        has_field = true;
-      else if(m.rfind("ret:", 0) == 0)
-      {
-        const std::string q = m.substr(4);
-        has_ret = has_ret || q.substr(q.rfind(':') + 1).rfind("__", 0) != 0;
-      }
-      else if(param_slots.count(m) != 0)
-        has_param = true;
-      else if(m.rfind("python::", 0) == 0)
-      {
-        has_name = true;
-        // A name of the module (it outlives every call).
-        has_global = has_global || m.find("::", 8) == std::string::npos;
-      }
-    }
     bool cond_alias = false;
     for(const auto &m : ms)
       cond_alias = cond_alias || conditional_aliases.count(m) != 0;
-    // A module list returned by a function: the caller and the module
-    // name hold one object (`f().append(1)` with f returning a global).
-    if(
-      !(has_field && (has_param || has_name || has_ret)) &&
-      !(has_ret && has_param) && !(has_ret && has_global) && !cond_alias)
+    // PLR 3.1: a list one slot holds cannot be observed through another,
+    // so it may be held by value; a list two slots of the class may hold at
+    // once (names, fields, returns) is held by pointer at every slot. A
+    // parameter is the caller's object, passed by its address: it is a
+    // second holder only together with a field or a return, which outlive
+    // the call. (The patterns this replaces -- a field with a name,
+    // parameter or return, a return with a parameter, a return with a
+    // module name -- each closed a false proof when it was added; any
+    // pattern missing from the list was another.) A special method's return
+    // is not counted: its callers read it by value.
+    std::size_t holders = 0, params = 0, lasting = 0;
+    for(const auto &m : ms)
+    {
+      if(m.rfind("ret:", 0) == 0)
+      {
+        const std::string q = m.substr(4);
+        if(q.substr(q.rfind(':') + 1).rfind("__", 0) == 0)
+          continue;
+        ++lasting;
+      }
+      else if(m.rfind("field:", 0) == 0 || m.rfind("attr:", 0) == 0)
+        ++lasting;
+      if(param_slots.count(m) != 0)
+        ++params;
+      else
+        ++holders;
+    }
+    if(holders < 2 && !(params != 0 && lasting != 0) && !cond_alias)
       continue;
     typet elem;
     if(widened_roots.count(r) != 0)

@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: a list bound to two names (or a name and a field, a return, an
+enclosing function's local) is one object. The element inference held a
+list by pointer only for listed aliasing patterns; a local stored into a
+module name, a nested function returning an enclosing local and a list
+stored into another object's attribute were copies (false proofs, present
+at 43e67a737c5; the first is also present at 8b5499ae455). A list class
+with two holders (names, fields, returns; a parameter only together with a
+field or return) is now held by pointer at every slot.
