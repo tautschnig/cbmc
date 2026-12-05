@@ -1,0 +1,16 @@
+CORE
+LvtTest
+--function LvtTest.check -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+In lvt_mismatch.f (lvt_mismatch.j), the local variable table types slots 1
+and 2 as String and long, but the code stores and loads ints in them, as
+kotlinc emits for inlined functions. Converting the iload of slot 1 failed
+the invariant "iload can be used for boolean, byte, short, int and char".
+The entries whose type does not fit the instruction are not used; the
+values flow through anonymous locals.
