@@ -104,6 +104,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <ansi-c/goto-conversion/goto_check_c.h>
 #include <langapi/language.h>
 
+#include "perf-findings/perf_findings.h"
+
 class optionst;
 
 // clang-format off
@@ -147,17 +149,7 @@ class optionst;
   "(taint):(show-taint)" \
   "(show-local-may-alias)" \
   "(show-local-bitvector)" \
-  "(perf-findings)(perf-no-bmc)(perf-show-dropped)(sarif):" \
-  "(perf-no-gating)(perf-show-small)(perf-bound-time-budget):" \
-  "(perf-no-visibility)(perf-recall)(perf-no-rust)" \
-  "(perf-show-rust-lowering)" \
-  "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
-  "(perf-address-space)(perf-address-space-only)" \
-  "(perf-threaded-clients):" \
-  "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
-  "(perf-critical-sections)(perf-critical-sections-only)" \
-  "(perf-critical-sections-no-bounds)" \
-  "(perf-loop-callees):(perf-client-loops):"
+  OPT_PERF_FINDINGS
 
 #define GOTO_ANALYSER_OPTIONS \
   OPT_FUNCTIONS \

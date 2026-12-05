@@ -83,6 +83,8 @@ void janalyzer_parse_optionst::get_command_line_options(optionst &options)
       "write-goto-binary", cmdline.get_value("write-goto-binary"));
   }
 
+  perf_findings_options(cmdline, options);
+
   parse_java_language_options(cmdline, options);
 
   // check assertions
@@ -424,6 +426,11 @@ int janalyzer_parse_optionst::doit()
     return CPROVER_EXIT_SUCCESS;
   }
 
+  // The performance detectors resolve virtual calls themselves and need
+  // the return values of calls (see process_goto_function).
+  if(options.get_bool_option("perf-findings"))
+    return perf_findings(goto_model, options, ui_message_handler);
+
   if(cmdline.isset("write-goto-binary"))
   {
     const std::string file = cmdline.get_value("write-goto-binary");
@@ -667,7 +674,9 @@ bool janalyzer_parse_optionst::process_goto_functions(
   log.status() << "Running GOTO functions transformation passes"
                << messaget::eom;
 
-  if(options.is_set("write-goto-binary"))
+  if(
+    options.is_set("write-goto-binary") ||
+    options.get_bool_option("perf-findings"))
   {
     // remove_exceptions needs calls of symbols, but the virtual calls are
     // kept for --write-goto-binary. A throw leaves the function and the
@@ -731,7 +740,9 @@ void janalyzer_parse_optionst::process_goto_function(
     *class_hierarchy,
     ui_message_handler);
 
-  if(options.is_set("write-goto-binary"))
+  if(
+    options.is_set("write-goto-binary") ||
+    options.get_bool_option("perf-findings"))
   {
     // The program is written for analyses that resolve virtual calls and
     // read the values of calls themselves (goto-analyzer --perf-findings):
@@ -854,6 +865,9 @@ void janalyzer_parse_optionst::help()
     " {y--no-assertions} \t ignore user assertions\n"
     " {y--no-assumptions} \t ignore user assumptions\n"
     " {y--property} {uid} \t enable selected properties only\n"
+    "\n"
+    "Performance findings:\n"
+    HELP_PERF_FINDINGS
     "\n"
     "Other options:\n"
     " {y--version} \t show version and exit\n"

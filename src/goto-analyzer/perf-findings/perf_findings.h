@@ -59,9 +59,109 @@ Author: Michael Tautschnig
 #include <string>
 #include <vector>
 
+class cmdlinet;
 class goto_modelt;
 class message_handlert;
 class optionst;
+
+// clang-format off
+#define OPT_PERF_FINDINGS \
+  "(perf-findings)(perf-no-bmc)(perf-show-dropped)(sarif):" \
+  "(perf-no-gating)(perf-show-small)(perf-bound-time-budget):" \
+  "(perf-no-visibility)(perf-recall)(perf-no-rust)" \
+  "(perf-show-rust-lowering)(perf-no-jvm)(perf-show-jvm-lowering)" \
+  "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
+  "(perf-address-space)(perf-address-space-only)" \
+  "(perf-threaded-clients):" \
+  "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
+  "(perf-critical-sections)(perf-critical-sections-only)" \
+  "(perf-critical-sections-no-bounds)" \
+  "(perf-loop-callees):(perf-client-loops):"
+
+#define HELP_PERF_FINDINGS \
+  " {y--perf-findings} \t report loops whose result could be computed with" \
+  " asymptotically less work (F1 resultless iterations, F2 redundant" \
+  " traversals, F4 quadratic accumulation); use with {y--json}," \
+  " {y--sarif} {ufile_name}, or text output\n" \
+  " {y--perf-no-gating} \t do not gate the findings of {y--perf-findings}" \
+  " by size; by default, findings are classified by the trip count of the" \
+  " loop and the work per iteration as large-saving candidates (both grow" \
+  " with the input), small (not reported), or of unknown size\n" \
+  " {y--perf-show-small} \t also list the findings with a small saving" \
+  " (text output; JSON always includes them)\n" \
+  " {y--perf-no-visibility} \t take every function that is not file-local" \
+  " as exported, instead of reading the visibility from the ELF symbol" \
+  " table of the input file\n" \
+  " {y--perf-recall} \t also report, separately and with confidence" \
+  " \"low\", F4 and F7 candidates that the default mode drops:" \
+  " collections rooted at a global that grow only under a condition," \
+  " sizes that grow by a variable amount, and collections that grow only" \
+  " for a new key when the key is the same in every iteration\n" \
+  " {y--perf-no-rust} \t do not rewrite the Rust std operations of a model" \
+  " compiled by Kani (length accessors, searches of views) and do not" \
+  " summarise them from the table of std collection operations\n" \
+  " {y--perf-show-rust-lowering} \t print the rewritten functions of the" \
+  " crate (those with relative source paths) and stop\n" \
+  " {y--perf-no-jvm} \t do not rewrite the JDK and Kotlin collection and" \
+  " string operations of a model converted from JVM bytecode (janalyzer)" \
+  " and do not summarise them from the table\n" \
+  " {y--perf-show-jvm-lowering} \t print the rewritten Java functions and" \
+  " stop\n" \
+  " {y--perf-bound-time-budget} {un} \t skip the optional parts of the loop" \
+  " bound analysis of the size gating of a function after {un} seconds\n" \
+  " {y--perf-no-bmc} \t do not use bounded model checking for side" \
+  " conditions of {y--perf-findings}\n" \
+  " {y--perf-show-dropped} \t also list candidates that failed a side" \
+  " condition (text output; JSON always includes them)\n" \
+  " {y--perf-summaries} {ufile}[,{ufile}...] \t use the function" \
+  " summaries in the given files (written by {y--perf-summaries-out} for" \
+  " other models, e.g. libraries); functions with the same code are not" \
+  " analysed again\n" \
+  " {y--perf-summaries-out} {ufile} \t write the function summaries of the" \
+  " model to {ufile}\n" \
+  " {y--perf-skip-summarised} \t do not report findings in functions whose" \
+  " code is in a summary file (they were analysed with another model)\n" \
+  " {y--perf-address-space} \t also report P1 findings: mappings, large" \
+  " allocations and descriptors per request in multi-threaded programs\n" \
+  " {y--perf-address-space-only} \t report only the P1 findings\n" \
+  " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
+  " packages that start threads and call it (lines: function, count," \
+  " packages separated by commas); a library's P1 finding needs that the" \
+  " library starts threads or that such a client calls a function on its" \
+  " path\n" \
+  " {y--perf-summaries-meta} {ukey}={uvalue}[,...] \t record what the" \
+  " summary files written describe (soname, source, version, build," \
+  " flavour, converged); a file with flavour=alternative is used only" \
+  " for names no other file has, one with converged=false with unknown" \
+  " effects and cost\n" \
+  " {y--perf-interface-out} {ufile} \t write the interface summary of a" \
+  " shared library to {ufile}: the summaries of its exported functions," \
+  " under their exported names, and the type facts of the types they" \
+  " reach\n" \
+  " {y--perf-callee-report} {ufile} \t write the calls to functions" \
+  " without a body, by callee, with how they are described (summary," \
+  " library table, none), to {ufile}\n" \
+  " {y--perf-critical-sections} \t also report critical sections with" \
+  " expensive work (C1: input/output, sleeping calls, allocation," \
+  " input-dependent loops while a lock is held), ranked by a score; the" \
+  " JSON report lists all critical sections in {ycriticalSections}\n" \
+  " {y--perf-critical-sections-only} \t run only the critical-section" \
+  " census, not the loop detectors\n" \
+  " {y--perf-critical-sections-no-bounds} \t do not run the loop bound" \
+  " analysis for the loops in critical sections\n" \
+  " {y--perf-loop-callees} {ufile} \t write the functions without a body" \
+  " that the model calls in a loop, and the functions it exports, to" \
+  " {ufile} ({y-}: standard output), for {y--perf-client-loops}\n" \
+  " {y--perf-client-loops} {ufile} \t read, per function, the client" \
+  " packages that call it in a loop (lines: function, count, packages" \
+  " separated by commas); short regions of global locks on paths from" \
+  " such functions rank by the number of clients\n"
+// clang-format on
+
+/// Set the options of perf_findings from \p cmdline (OPT_PERF_FINDINGS).
+/// \throws invalid_command_line_argument_exceptiont if an option is given
+///   that needs `--perf-findings` without it
+void perf_findings_options(const cmdlinet &cmdline, optionst &options);
 
 /// How a side condition of a finding was established.
 enum class perf_evidencet

@@ -562,9 +562,12 @@ bool perf_detectort::path_traversal_invariant(
     const auto &arguments = t->call_arguments();
     for(std::size_t i = 0; i < arguments.size(); ++i)
     {
+      // JVM references are typed: only a write through a reference to the
+      // traversed object can change the data it reaches
       writes |= effects.written_arguments.count(i) != 0 &&
                 arguments[i].type().id() == ID_pointer &&
-                !private_locals_only(t, arguments[i]);
+                (context.jvm ? context.may_alias(t, arguments[i], pointer)
+                             : !private_locals_only(t, arguments[i]));
     }
     if(writes)
     {

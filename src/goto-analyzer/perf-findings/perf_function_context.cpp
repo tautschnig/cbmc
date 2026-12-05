@@ -16,6 +16,7 @@ Author: Michael Tautschnig
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
 #include <util/prefix.h>
+#include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/string_constant.h>
 #include <util/symbol.h>
@@ -56,6 +57,9 @@ function_contextt::function_contextt(
         rust_references.push_back(parameter.get(rust_reference));
     }
   }
+  const symbolt *function_symbol = nullptr;
+  jvm = !ns.lookup(function_id, function_symbol) &&
+        function_symbol->mode == ID_java;
   forall_goto_program_instructions(t, goto_function.body)
   {
     const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
@@ -379,6 +383,66 @@ void function_contextt::call_result_targets(
   resolving.erase(identifier);
 }
 
+/// \return the allocation that \p pointer, a local of a JVM function, holds
+///   in all its definitions (through copies), if there is one
+static std::optional<goto_programt::const_targett> jvm_allocation_site(
+  const function_contextt &context,
+  const exprt &pointer,
+  std::size_t depth = 0)
+{
+  const exprt &p = skip_typecast(pointer);
+  if(p.id() != ID_symbol || depth > 4)
+    return {};
+  const irep_idt &identifier = to_symbol_expr(p).identifier();
+  if(
+    context.parameter_index.count(identifier) != 0 ||
+    context.is_global(identifier))
+    return {};
+  const auto d = context.definitions.find(identifier);
+  if(d == context.definitions.end() || d->second.empty())
+    return {};
+  std::optional<goto_programt::const_targett> site;
+  for(const auto &definition : d->second)
+  {
+    if(!definition->is_assign())
+      return {};
+    const exprt &rhs = skip_typecast(definition->assign_rhs());
+    std::optional<goto_programt::const_targett> s;
+    if(
+      rhs.id() == ID_side_effect &&
+      to_side_effect_expr(rhs).get_statement() == ID_allocate)
+    {
+      s = definition;
+    }
+    else
+      s = jvm_allocation_site(context, rhs, depth + 1);
+    if(!s.has_value() || (site.has_value() && *site != *s))
+      return {};
+    site = s;
+  }
+  return site;
+}
+
+bool function_contextt::distinct_jvm_objects(const exprt &a, const exprt &b)
+  const
+{
+  if(!jvm)
+    return false;
+  const auto site_a = jvm_allocation_site(*this, a);
+  const auto site_b = jvm_allocation_site(*this, b);
+  if(site_a.has_value() && site_b.has_value())
+    return *site_a != *site_b;
+  auto unassigned_parameter = [this](const exprt &pointer)
+  {
+    const exprt &p = skip_typecast(pointer);
+    return p.id() == ID_symbol &&
+           parameter_index.count(to_symbol_expr(p).identifier()) != 0 &&
+           definitions.count(to_symbol_expr(p).identifier()) == 0;
+  };
+  return (site_a.has_value() && unassigned_parameter(b)) ||
+         (site_b.has_value() && unassigned_parameter(a));
+}
+
 bool function_contextt::may_alias(
   goto_programt::const_targett t,
   const exprt &a,
@@ -390,6 +454,8 @@ bool function_contextt::may_alias(
   const auto pa = reference_parameter(a);
   const auto pb = reference_parameter(b);
   if(pa.has_value() && pb.has_value() && distinct_references(*pa, *pb))
+    return false;
+  if(distinct_jvm_objects(a, b))
     return false;
   if(local_may_alias.aliases(t, a, b))
     return true;

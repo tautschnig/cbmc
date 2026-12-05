@@ -193,6 +193,18 @@ public:
   bool may_alias(goto_programt::const_targett t, const exprt &a, const exprt &b)
     const;
 
+  /// For functions converted from JVM bytecode: true if \p a and \p b are
+  /// references that cannot be the same object, because one is a local that
+  /// only holds objects allocated at one site of this function and the other
+  /// is a parameter that the function does not assign, or a local that only
+  /// holds objects allocated at another site. (Java passes references by
+  /// value: a callee cannot make a parameter refer to the caller's new
+  /// object.)
+  bool distinct_jvm_objects(const exprt &a, const exprt &b) const;
+
+  /// True if the function was converted from JVM bytecode.
+  bool jvm = false;
+
   /// \param t: an instruction of the function
   /// \param pointer: a pointer-typed expression
   /// \return the effect of an untyped write through \p pointer (one that

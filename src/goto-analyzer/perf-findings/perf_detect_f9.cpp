@@ -20,6 +20,7 @@ Author: Michael Tautschnig
 #include <util/std_expr.h>
 
 #include "perf_detector.h"
+#include "perf_jvm.h"
 #include "perf_rust.h"
 #include "perf_util.h"
 
@@ -71,7 +72,10 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
       continue;
     }
     const irep_idt &callee = to_symbol_expr(call->call_function()).identifier();
-    const auto operation = perf_rust_operation(callee, context.ns);
+    auto operation = perf_rust_operation(callee, context.ns);
+    const bool jvm = !operation.has_value();
+    if(jvm)
+      operation = perf_jvm_operation(callee, context.ns);
     if(
       !operation.has_value() || operation->deque ||
       !operation->position.has_value() ||
@@ -119,12 +123,24 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
         "each iteration moves all items after the front of the "
         "collection: O(length) per iteration, O(n^2) for n "} +
       (removal ? "items removed" : "items inserted");
-    record.fix =
-      removal ? "use a double-ended queue (VecDeque::pop_front), or walk the "
-                "items with an index or an iterator and drain them once after "
-                "the loop"
-              : "use a double-ended queue (VecDeque::push_front), or push at "
-                "the back and reverse once after the loop";
+    if(jvm)
+    {
+      record.fix =
+        removal ? "use a double-ended queue (ArrayDeque.pollFirst), or walk "
+                  "the items with an index and clear the list once after the "
+                  "loop"
+                : "use a double-ended queue (ArrayDeque.addFirst), or add at "
+                  "the end and reverse once after the loop";
+    }
+    else
+    {
+      record.fix =
+        removal ? "use a double-ended queue (VecDeque::pop_front), or walk the "
+                  "items with an index or an iterator and drain them once "
+                  "after the loop"
+                : "use a double-ended queue (VecDeque::push_front), or push at "
+                  "the back and reverse once after the loop";
+    }
     record.notes.push_back(
       "`" + id2string(context.ns.lookup(callee).pretty_name) +
       "` at the front " +

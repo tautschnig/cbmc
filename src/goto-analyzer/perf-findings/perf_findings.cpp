@@ -34,6 +34,8 @@ Author: Michael Tautschnig
 
 #include "perf_findings.h"
 
+#include <util/cmdline.h>
+#include <util/exception_utils.h>
 #include <util/exit_codes.h>
 #include <util/message.h>
 #include <util/namespace.h>
@@ -50,6 +52,7 @@ Author: Michael Tautschnig
 #include "perf_critical_sections.h"
 #include "perf_detector.h"
 #include "perf_gating.h"
+#include "perf_jvm.h"
 #include "perf_library.h"
 #include "perf_output.h"
 #include "perf_rust.h"
@@ -364,6 +367,115 @@ static std::map<irep_idt, irep_idt> external_summaries(
   return result;
 }
 
+void perf_findings_options(const cmdlinet &cmdline, optionst &options)
+{
+  if(cmdline.isset("perf-findings"))
+  {
+    options.set_option("perf-findings", true);
+    options.set_option("perf-no-bmc", cmdline.isset("perf-no-bmc"));
+    options.set_option("perf-show-dropped", cmdline.isset("perf-show-dropped"));
+    options.set_option("perf-no-gating", cmdline.isset("perf-no-gating"));
+    options.set_option("perf-show-small", cmdline.isset("perf-show-small"));
+    options.set_option(
+      "perf-no-visibility", cmdline.isset("perf-no-visibility"));
+    options.set_option("perf-recall", cmdline.isset("perf-recall"));
+    options.set_option("perf-no-rust", cmdline.isset("perf-no-rust"));
+    options.set_option(
+      "perf-show-rust-lowering", cmdline.isset("perf-show-rust-lowering"));
+    options.set_option("perf-no-jvm", cmdline.isset("perf-no-jvm"));
+    options.set_option(
+      "perf-show-jvm-lowering", cmdline.isset("perf-show-jvm-lowering"));
+    options.set_option(
+      "perf-input-files",
+      optionst::value_listt{cmdline.args.begin(), cmdline.args.end()});
+    if(cmdline.isset("perf-bound-time-budget"))
+    {
+      options.set_option(
+        "perf-bound-time-budget", cmdline.get_value("perf-bound-time-budget"));
+    }
+    if(cmdline.isset("sarif"))
+      options.set_option("sarif", cmdline.get_value("sarif"));
+    if(cmdline.isset("perf-summaries"))
+    {
+      options.set_option(
+        "perf-summaries", cmdline.get_comma_separated_values("perf-summaries"));
+    }
+    if(cmdline.isset("perf-summaries-out"))
+    {
+      options.set_option(
+        "perf-summaries-out", cmdline.get_value("perf-summaries-out"));
+    }
+    options.set_option(
+      "perf-skip-summarised", cmdline.isset("perf-skip-summarised"));
+    options.set_option(
+      "perf-address-space", cmdline.isset("perf-address-space"));
+    options.set_option(
+      "perf-address-space-only", cmdline.isset("perf-address-space-only"));
+    if(cmdline.isset("perf-threaded-clients"))
+    {
+      options.set_option(
+        "perf-threaded-clients", cmdline.get_value("perf-threaded-clients"));
+    }
+    if(cmdline.isset("perf-summaries-meta"))
+    {
+      options.set_option(
+        "perf-summaries-meta",
+        cmdline.get_comma_separated_values("perf-summaries-meta"));
+    }
+    for(const char *option : {"perf-interface-out", "perf-callee-report"})
+    {
+      if(cmdline.isset(option))
+        options.set_option(option, cmdline.get_value(option));
+    }
+    options.set_option(
+      "perf-critical-sections",
+      cmdline.isset("perf-critical-sections") ||
+        cmdline.isset("perf-critical-sections-only"));
+    options.set_option(
+      "perf-critical-sections-only",
+      cmdline.isset("perf-critical-sections-only"));
+    options.set_option(
+      "perf-critical-sections-no-bounds",
+      cmdline.isset("perf-critical-sections-no-bounds"));
+    if(cmdline.isset("perf-loop-callees"))
+    {
+      options.set_option(
+        "perf-loop-callees", cmdline.get_value("perf-loop-callees"));
+    }
+    if(cmdline.isset("perf-client-loops"))
+    {
+      options.set_option(
+        "perf-client-loops", cmdline.get_value("perf-client-loops"));
+    }
+  }
+  else if(cmdline.isset("sarif"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "--sarif is only supported with --perf-findings", "--sarif");
+  }
+  else if(
+    cmdline.isset("perf-summaries") || cmdline.isset("perf-summaries-out") ||
+    cmdline.isset("perf-skip-summarised") ||
+    cmdline.isset("perf-summaries-meta") ||
+    cmdline.isset("perf-interface-out") || cmdline.isset("perf-callee-report"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "summary files are only supported with --perf-findings",
+      cmdline.isset("perf-summaries") ? "--perf-summaries"
+                                      : "--perf-summaries-out");
+  }
+  else if(
+    cmdline.isset("perf-critical-sections") ||
+    cmdline.isset("perf-critical-sections-only") ||
+    cmdline.isset("perf-critical-sections-no-bounds") ||
+    cmdline.isset("perf-loop-callees") || cmdline.isset("perf-client-loops"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "the critical-section census is only supported with --perf-findings",
+      "--perf-critical-sections");
+  }
+}
+
 int perf_findings(
   goto_modelt &goto_model,
   const optionst &options,
@@ -452,6 +564,44 @@ int perf_findings(
           file.empty() ||
           file.find("/rustlib/src/rust/library/") != std::string::npos ||
           file.find("/kani/library/") != std::string::npos)
+        {
+          continue;
+        }
+        log.status() << symbol->pretty_name << ":\n";
+        entry.second.body.output(log.status());
+        log.status() << messaget::eom;
+      }
+      return CPROVER_EXIT_SUCCESS;
+    }
+  }
+  const bool jvm_model = !rust_model &&
+                         !options.get_bool_option("perf-no-jvm") &&
+                         perf_is_jvm_model(goto_model);
+  // The public and protected methods of a JVM model, for the size gating.
+  std::set<irep_idt> jvm_exported;
+  if(jvm_model)
+  {
+    const auto jvm = perf_jvm_lower(goto_model, database, jvm_exported);
+    log.status() << "perf-findings: JVM model: " << jvm.accessors
+                 << " accessor calls rewritten, " << jvm.table_calls
+                 << " calls of " << jvm.table_functions << " table operations ("
+                 << jvm.resolved_receivers
+                 << " receivers resolved from allocations, "
+                 << jvm.unresolved_receivers << " unresolved), "
+                 << jvm.iterator_loops << " iterator loops counted, "
+                 << jvm.concatenations << " concatenations into a variable, "
+                 << jvm.direct_calls << " virtual calls resolved, "
+                 << jvm.dispatched_calls << " dispatched, " << jvm.opaque_calls
+                 << " opaque" << messaget::eom;
+    if(options.get_bool_option("perf-show-jvm-lowering"))
+    {
+      const namespacet lowered_ns{goto_model.symbol_table};
+      for(const auto &entry : goto_model.goto_functions.function_map)
+      {
+        const symbolt *symbol = goto_model.symbol_table.lookup(entry.first);
+        if(
+          !entry.second.body_available() || symbol == nullptr ||
+          symbol->mode != ID_java)
         {
           continue;
         }
@@ -629,6 +779,8 @@ int perf_findings(
         gating_options.exported_functions = exported->functions;
       }
     }
+    if(jvm_model)
+      gating_options.exported_functions = jvm_exported;
     gating = std::make_unique<perf_gatingt>(
       goto_model, ns, gating_options, message_handler);
   }
@@ -724,6 +876,15 @@ int perf_findings(
     {
       for(auto &finding : *list)
         perf_rust_demangle(finding, ns);
+    }
+  }
+
+  if(jvm_model)
+  {
+    for(auto *list : {&findings, &dropped})
+    {
+      for(auto &finding : *list)
+        perf_jvm_demangle(finding, ns);
     }
   }
 

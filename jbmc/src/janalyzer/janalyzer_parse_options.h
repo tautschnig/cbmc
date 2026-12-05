@@ -103,12 +103,12 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/parse_options.h>
 #include <util/timestamper.h>
 
-#include <langapi/language.h>
-
 #include <goto-programs/show_goto_functions.h>
 #include <goto-programs/show_properties.h>
 
+#include <goto-analyzer/perf-findings/perf_findings.h>
 #include <java_bytecode/java_bytecode_language.h>
+#include <langapi/language.h>
 
 class abstract_goto_modelt;
 class ai_baset;
@@ -130,6 +130,7 @@ class optionst;
   "(no-assertions)(no-assumptions)" \
   "(show-symbol-table)(show-parse-tree)" \
   "(write-goto-binary):" \
+  OPT_PERF_FINDINGS \
   "(property):" \
   "(verbosity):(version)" \
   "(arch):" \
