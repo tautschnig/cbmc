@@ -103,7 +103,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(its-assume-no-alias)(its-assume-strict-aliasing)" \
   "(show-loop-bounds)(loop-bounds-complete-runs)(loop-bounds-no-per-entry)" \
   "(loop-bounds-show-dcp)(loop-bounds-no-contextualize)" \
-  "(loop-bounds-time-budget):" \
+  "(loop-bounds-time-budget):(loop-bounds-max-instructions):" \
   "(verbosity):(version)(xml-ui)(json-ui)" \
   "(accelerate)(constant-propagator)" \
   "(k-induction):(step-case)(base-case)" \

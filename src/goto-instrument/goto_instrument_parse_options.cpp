@@ -1137,6 +1137,11 @@ int goto_instrument_parse_optionst::show_loop_bounds()
     options.time_budget_seconds =
       unsafe_string2unsigned(cmdline.get_value("loop-bounds-time-budget"));
   }
+  if(cmdline.isset("loop-bounds-max-instructions"))
+  {
+    options.max_instructions =
+      unsafe_string2size_t(cmdline.get_value("loop-bounds-max-instructions"));
+  }
 
   goto_model.goto_functions.update();
   loop_bound_analysist analysis{goto_model, options, ui_message_handler};
@@ -2295,6 +2300,8 @@ void goto_instrument_parse_optionst::help()
     " their incoming transitions\n"
     " {y--loop-bounds-time-budget} {us} \t skip the optional parts of the"
     " analysis of a function after {us} seconds\n"
+    " {y--loop-bounds-max-instructions} {un} \t do not analyse functions of"
+    " more than {un} instructions after inlining\n"
     "\n"
     "Memory model instrumentations:\n"
     HELP_WMM_FULL

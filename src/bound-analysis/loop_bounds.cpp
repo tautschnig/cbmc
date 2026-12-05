@@ -715,6 +715,10 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
     its_inline_callees(
       *working_copy, function, options.inline_limit, message_handler);
     working_copy->goto_functions.update();
+    messaget{message_handler}.debug()
+      << "loop bounds of " << function << ": " << body.instructions.size()
+      << " instructions after inlining (" << original.instructions.size()
+      << " before)" << messaget::eom;
     for(const auto &h : headers)
       header_by_location_number.emplace(h.second->location_number, h.first);
     model = working_copy.get();
@@ -729,6 +733,18 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
       if(loop_ids.count(index) != 0)
         header_by_location_number.emplace(it->location_number, index);
     }
+  }
+
+  const std::size_t size =
+    model->goto_functions.function_map.at(function).body.instructions.size();
+  if(options.max_instructions > 0 && size > options.max_instructions)
+  {
+    result.error = "more than " + std::to_string(options.max_instructions) +
+                   " instructions after inlining (" + std::to_string(size) +
+                   ")";
+    result.cost = bound_exprt::infinity();
+    result.statistics.seconds = seconds_since(start);
+    return result;
   }
 
   std::optional<itst> its;

@@ -101,6 +101,11 @@ struct loop_bound_optionst
   /// Inline loop-free callees with at most this many instructions; 0
   /// disables inlining
   std::size_t inline_limit = 64;
+  /// If positive, functions with more instructions (after inlining) are not
+  /// analysed: their bounds are unknown, with an error that says why. The
+  /// translation's cost grows with the inlined body, which can be many
+  /// times the original (a Rust `quote!` expansion)
+  std::size_t max_instructions = 0;
   /// Options of the abstraction into a DCP
   its_to_dcp_optionst abstraction;
   /// Bound complete runs only (runs that return from the function), see the
