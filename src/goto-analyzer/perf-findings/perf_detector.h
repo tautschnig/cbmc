@@ -594,6 +594,33 @@ protected:
   ///   reached through members of its argument
   bool
   f6_search_call(const irep_idt &callee, const f2_candidatet &candidate) const;
+  /// F6: \return true if \p key, the side of a comparison at \p at in an
+  ///   inner loop of \p loop that does not read the inner loop's items
+  ///   (through its counters or cursors \p ivs), can be the key of a
+  ///   search: not a constant (after simplification), not computed from
+  ///   \p ivs, and not the same in every iteration of \p loop or of a
+  ///   loop that contains it (f6_value_changes)
+  bool f6_key_varies(
+    const loop_contextt &loop,
+    const std::set<irep_idt> &ivs,
+    const exprt &key,
+    goto_programt::const_targett at) const;
+  /// F6: \return true if the value of \p key at \p at, or (for a pointer:
+  ///   `&value`, `line + 1`) the object it points to, may differ between
+  ///   iterations of \p loop
+  bool f6_value_changes(
+    const loop_contextt &loop,
+    const exprt &key,
+    goto_programt::const_targett at) const;
+  /// F6: \return the first conditional jump of \p inner (an inner loop of
+  ///   \p loop) whose condition compares, with `==` or `!=`, an item that
+  ///   \p inner reads through \p ivs with a key that varies
+  ///   (f6_key_varies), or the result of a call that is passed such an item
+  ///   with an argument that is such a key (`strcmp(q->name, key) == 0`)
+  std::optional<goto_programt::const_targett> f6_key_comparison(
+    const loop_contextt &loop,
+    const natural_loopst::loopt &inner,
+    const std::set<irep_idt> &ivs) const;
   /// F6: an inner loop of \p loop searches a collection that \p loop does
   ///   not grow (a counted loop with a bound that \p loop does not change,
   ///   or the items before \p loop's index, or a list walk from a head

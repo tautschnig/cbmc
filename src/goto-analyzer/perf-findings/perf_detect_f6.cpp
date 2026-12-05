@@ -20,6 +20,7 @@ Author: Michael Tautschnig
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
 #include <util/pointer_expr.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
@@ -27,6 +28,8 @@ Author: Michael Tautschnig
 #include "perf_detector.h"
 #include "perf_library.h"
 #include "perf_util.h"
+
+#include <algorithm>
 
 /// \return true if \p expr reads (through local variables that \p inner
 ///   assigns, and the arguments of calls that assign them) one of the
@@ -81,19 +84,117 @@ static bool reads_element(
   return false;
 }
 
-/// \return the first conditional jump of \p inner (other than its own
-///   bound tests) whose condition compares, with `==` or `!=`, an element
-///   that \p inner reads through \p ivs with something else: the
-///   comparison of a search or a selection by key
-static std::optional<goto_programt::const_targett> element_comparison(
+/// \return the calls in \p inner whose result \p expr is (through local
+///   variables that \p inner assigns): `r = strcmp(q->name, key)` for `r`
+static std::vector<goto_programt::const_targett> result_calls(
   const function_contextt &context,
   const natural_loopst::loopt &inner,
-  const std::set<irep_idt> &ivs)
+  const exprt &expr,
+  std::size_t depth = 0)
 {
+  std::vector<goto_programt::const_targett> result;
+  const exprt &e = skip_typecast(expr);
+  if(e.id() != ID_symbol || depth >= 3)
+    return result;
+  const irep_idt &identifier = to_symbol_expr(e).identifier();
+  if(context.is_global(identifier))
+    return result;
+  const auto definitions = context.definitions.find(identifier);
+  if(definitions == context.definitions.end())
+    return result;
+  for(const auto &d : definitions->second)
+  {
+    if(!inner.contains(d))
+      continue;
+    if(d->is_function_call())
+      result.push_back(d);
+    else if(d->is_assign())
+    {
+      const auto more =
+        result_calls(context, inner, d->assign_rhs(), depth + 1);
+      result.insert(result.end(), more.begin(), more.end());
+    }
+  }
+  return result;
+}
+
+bool perf_detectort::f6_value_changes(
+  const loop_contextt &loop,
+  const exprt &key,
+  goto_programt::const_targett at) const
+{
+  interferencet why;
+  if(!value_invariant(loop, at, key, at, why))
+    return true;
+  if(key.type().id() != ID_pointer)
+    return false;
+  // `&value`, `line + 1`: the key is what the pointer points to.
+  const exprt &k = skip_typecast(key);
+  if(k.id() == ID_address_of)
+  {
+    interferencet object;
+    if(!value_invariant(loop, at, to_address_of_expr(k).object(), at, object))
+      return true;
+  }
+  interferencet pointee;
+  object_interference(loop, at, key, at, pointee);
+  return pointee.found;
+}
+
+bool perf_detectort::f6_key_varies(
+  const loop_contextt &loop,
+  const std::set<irep_idt> &ivs,
+  const exprt &key,
+  goto_programt::const_targett at) const
+{
+  const exprt simplified = simplify_expr(skip_typecast(key), context.ns);
+  if(simplified.is_constant() || simplified.id() == ID_string_constant)
+    return false;
+  for(const auto &iv : ivs)
+  {
+    if(has_symbol_expr(key, iv, false))
+      return false;
+  }
+  if(f6_value_changes(loop, key, at))
+    return true;
+  // A key of an enclosing loop (libidn's pr29_4: the row of the outermost
+  // loop's character, searched for after each combining mark): the same
+  // search repeats in the iterations of the outer loop.
+  for(const auto &other : natural_loops.loop_map)
+  {
+    if(
+      other.first == loop.header || !other.second.contains(loop.header) ||
+      loop.contains(other.first))
+    {
+      continue;
+    }
+    if(f6_value_changes(make_loop_context(other.first, other.second), key, at))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<goto_programt::const_targett> perf_detectort::f6_key_comparison(
+  const loop_contextt &loop,
+  const natural_loopst::loopt &inner,
+  const std::set<irep_idt> &ivs) const
+{
+  // In program order (the loop's instruction set is ordered by address).
+  std::vector<goto_programt::const_targett> jumps;
   for(const auto &t : inner)
   {
-    if(!t->is_goto() || !t->has_condition())
-      continue;
+    if(t->is_goto() && t->has_condition())
+      jumps.push_back(t);
+  }
+  std::sort(
+    jumps.begin(),
+    jumps.end(),
+    [](goto_programt::const_targett a, goto_programt::const_targett b)
+    { return a->location_number < b->location_number; });
+  for(const auto &t : jumps)
+  {
     std::vector<const exprt *> work{&t->condition()};
     while(!work.empty())
     {
@@ -113,8 +214,26 @@ static std::optional<goto_programt::const_targett> element_comparison(
       const exprt &b = to_binary_expr(c).rhs();
       const bool reads_a = reads_element(context, inner, a, ivs);
       const bool reads_b = reads_element(context, inner, b, ivs);
-      if(reads_a != reads_b)
+      if(reads_a == reads_b)
+        continue;
+      const exprt &element = reads_a ? a : b;
+      const exprt &key = reads_a ? b : a;
+      if(f6_key_varies(loop, ivs, key, t))
         return t;
+      // `strcmp(q->name, key) == 0`, `if(match(&a[j], &value))`: the key is
+      // another argument of the call that compares.
+      for(const auto &call : result_calls(context, inner, element))
+      {
+        for(const auto &argument : call->call_arguments())
+        {
+          if(
+            !reads_element(context, inner, argument, ivs) &&
+            f6_key_varies(loop, ivs, argument, t))
+          {
+            return t;
+          }
+        }
+      }
     }
   }
   return {};
@@ -279,7 +398,11 @@ void perf_detectort::detect_f6(const loop_contextt &loop)
         continue;
     }
 
-    const auto comparison = element_comparison(context, inner.second, ivs);
+    // A search compares the items with a key that varies with the outer
+    // loop: not with a constant (`q->type == T`, `a[j] == NULL`), with a
+    // value that is the same in every iteration, or with arithmetic on the
+    // inner counter (`(i + j) % 2 == 0`), which filter or traverse.
+    const auto comparison = f6_key_comparison(loop, inner.second, ivs);
     if(!comparison.has_value())
       continue;
     // A triangular loop is a search for an earlier item only if it stops at

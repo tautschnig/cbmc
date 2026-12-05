@@ -1,0 +1,24 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main.c:84: F6 \[proven\] in count_known: inner loop over `m` items$
+^main.c:101: F6 \[proven\] in count_matching: inner loop over `m` items$
+^main.c:116: F6 \[proven\] in find_values: inner loop over `m` items$
+^  note: the inner loop \(line 116\) searches `m` items by comparing them with a key \(line 120\)$
+^main.c:140: F6 \[proven\] in find_lines: inner loop over `num` items$
+^main.c:160: F6 \[proven\] in scopes: inner loop over `m` items$
+^main.c:182: F6 \[proven\] in problem: inner loop over `len` items$
+--
+^main.c:[0-9]+: F6 .*in (count_grids|any_null|is_opaque|checker|count_named):
+--
+F6 reports an inner loop as a search only if it compares the items with a
+key that varies with the outer loop. Negative: comparisons with an
+enumeration constant, with NULL, with a value that is the same in every
+iteration, of arithmetic on the counters with a constant, and a string
+comparison with a constant name. Positive: a string comparison and a
+comparison callee passed a key of the outer iteration, a key comparison
+after a type check (only the second comparison of the inner loop is a key
+comparison), a key that is the contents of a buffer the outer loop refills
+or a local passed by address, and a key set by an enclosing loop.
