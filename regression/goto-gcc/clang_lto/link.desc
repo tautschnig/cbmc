@@ -1,0 +1,13 @@
+CORE clang-fat-lto
+main.c
+--native-compiler clang -flto --verbosity 10
+^EXIT=0$
+^SIGNAL=0$
+^RUN: clang .* -ffat-lto-objects( |$)
+^merging a.out and a.out.goto-cc-saved using objcopy$
+--
+^warning: ignoring
+--
+When linking with -flto, -ffat-lto-objects makes Clang tell lld to use the
+bitcode of fat LTO objects (--fat-lto-objects); the LLVM gold plugin uses it
+anyway.

@@ -54,7 +54,18 @@ protected:
     bool act_as_bcc);
 
   /// \brief call gcc with original command line
-  int run_gcc(const compilet &compiler);
+  /// \param compiler: the compiler that produced the goto binaries, if any
+  /// \param extra_arguments: arguments to append to the command line
+  /// \return the exit status of the native tool
+  int run_gcc(
+    const compilet &compiler,
+    const std::vector<std::string> &extra_arguments = {});
+
+  /// Clang writes LLVM bitcode instead of an ELF object file for `-flto`,
+  /// unless given `-ffat-lto-objects` (Clang 18 and later).
+  /// \return true if the native compiler is Clang 18 or later on a host with
+  ///   ELF object files, and the command line enables LTO
+  bool native_clang_lto() const;
 
   int gcc_hybrid_binary(compilet &compiler);
 
