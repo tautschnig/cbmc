@@ -1402,7 +1402,8 @@ summariest perf_compute_summaries(
   summariest summaries;
   // Functions without a body (or too large to analyse) are summarised by
   // the summary files, if they have one, under their name or under the
-  // name of their body in a library that exports them as an alias.
+  // name of their body in a library that exports them as an alias (full
+  // summary files have the latter; interface summary files the former).
   for(const auto &entry : goto_functions.function_map)
   {
     if(perf_analysed(entry.second))

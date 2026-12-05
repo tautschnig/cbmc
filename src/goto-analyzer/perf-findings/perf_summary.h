@@ -339,7 +339,9 @@ std::string perf_fingerprint(
 struct perf_summary_headert
 {
   /// "full": the summaries computed for one model (all its functions with a
-  /// body).
+  /// body); "interface": those of the functions a shared library exports,
+  /// under their exported names, with the type facts of the types its
+  /// exported functions and objects can reach.
   std::string kind = "full";
   /// Key-value pairs given by the driver (`--perf-summaries-meta`), such as
   /// `soname`, `source`, `version`, `build` (a fingerprint of the library
@@ -395,6 +397,47 @@ bool perf_write_summaries(
   const summariest &summaries,
   const perf_type_factst &type_facts,
   const perf_summary_headert &header);
+
+/// What an interface summary file contains.
+struct perf_interface_statisticst
+{
+  /// Exported functions, those with a summary (under their own name or
+  /// under an alias), and those found under an alias.
+  std::size_t exported = 0;
+  std::size_t written = 0;
+  std::size_t aliased = 0;
+  /// Struct and union tags that the exported functions and objects reach.
+  std::size_t tags = 0;
+};
+
+/// Write the interface summary of a shared library to \p file: the
+/// summaries of the functions in \p exported (also those read from
+/// summary files), under their exported names (a function whose body the
+/// goto program has only under another name at the same address, in
+/// \p aliases, gets that summary), and the type facts of \p type_facts
+/// about the struct and union types that the exported functions and the
+/// objects in \p objects can reach through their types, and that the
+/// written summaries refer to.
+/// \param file: the file
+/// \param summaries: the summaries of the model
+/// \param type_facts: the type facts of the model and its summary files
+/// \param exported: the exported functions
+/// \param objects: the exported data objects
+/// \param aliases: other names of the exported functions
+/// \param ns: the namespace of the model
+/// \param header: what the file describes (kind is set to "interface")
+/// \param [out] statistics: what was written
+/// \return false if the file cannot be written
+bool perf_write_interface_summaries(
+  const std::string &file,
+  const summariest &summaries,
+  const perf_type_factst &type_facts,
+  const std::set<irep_idt> &exported,
+  const std::set<irep_idt> &objects,
+  const std::map<irep_idt, std::set<irep_idt>> &aliases,
+  const namespacet &ns,
+  perf_summary_headert header,
+  perf_interface_statisticst &statistics);
 
 /// Compute the summaries of all functions with a body, bottom-up over the
 /// call graph. Functions whose summary (with the same fingerprint) is in

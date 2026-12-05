@@ -150,9 +150,14 @@ collect_type_facts(const goto_modelt &goto_model, perf_type_factst &type_facts)
 }
 
 /// \param options: the command-line options
+/// \param interface: the interface of the input file, if it is a shared
+///   object
 /// \return the header of the summary files to write: the key-value pairs
-///   of `--perf-summaries-meta`
-static perf_summary_headert summary_header(const optionst &options)
+///   of `--perf-summaries-meta`, and the soname of the input file unless
+///   they give one
+static perf_summary_headert summary_header(
+  const optionst &options,
+  const std::optional<perf_elf_interfacet> &interface)
 {
   perf_summary_headert header;
   for(const auto &pair : options.get_list_option("perf-summaries-meta"))
@@ -161,6 +166,8 @@ static perf_summary_headert summary_header(const optionst &options)
     if(equals != std::string::npos)
       header.values[pair.substr(0, equals)] = pair.substr(equals + 1);
   }
+  if(interface.has_value() && !interface->soname.empty())
+    header.values.emplace("soname", interface->soname);
   return header;
 }
 
@@ -187,7 +194,17 @@ int perf_findings(
 
   const summariest summaries = perf_compute_summaries(
     goto_model.goto_functions, ns, type_facts, function_pointers, database);
-  const perf_summary_headert header = summary_header(options);
+  const auto input_files = options.get_list_option("perf-input-files");
+  // The interface of the input file, if it is a shared object (for the
+  // header and the interface summary).
+  std::optional<perf_elf_interfacet> interface;
+  if(
+    input_files.size() == 1 && (options.is_set("perf-summaries-out") ||
+                                options.is_set("perf-interface-out")))
+  {
+    interface = perf_read_elf_interface(input_files.front());
+  }
+  const perf_summary_headert header = summary_header(options, interface);
   const std::set<irep_idt> globals = modified_globals(goto_model);
   // The appends with a cache, by the type of their cache (F8).
   std::set<perf_cached_appendt> cached_appends = database.cached_appends;
@@ -206,6 +223,38 @@ int perf_findings(
       return CPROVER_EXIT_INTERNAL_ERROR;
     }
   }
+  if(options.is_set("perf-interface-out"))
+  {
+    const std::string file = options.get_option("perf-interface-out");
+    if(!interface.has_value())
+    {
+      log.warning() << "perf-findings: no interface summary: the input is "
+                    << "not one ELF shared object" << messaget::eom;
+    }
+    else
+    {
+      perf_interface_statisticst written;
+      if(!perf_write_interface_summaries(
+           file,
+           summaries,
+           type_facts,
+           interface->functions,
+           interface->objects,
+           interface->aliases,
+           ns,
+           header,
+           written))
+      {
+        log.error() << "failed to write summary file '" << file << "'"
+                    << messaget::eom;
+        return CPROVER_EXIT_INTERNAL_ERROR;
+      }
+      log.status() << "perf-findings: interface summary of " << written.written
+                   << " of " << written.exported << " exported functions ("
+                   << written.aliased << " under an alias), " << written.tags
+                   << " types" << messaget::eom;
+    }
+  }
 
   std::vector<perf_findingt> findings;
   std::vector<perf_findingt> dropped;
@@ -221,7 +270,7 @@ int perf_findings(
     }
     // The visibility of the functions, from the ELF file the model is read
     // from (goto-cc records none in the goto program).
-    const auto files = options.get_list_option("perf-input-files");
+    const auto &files = input_files;
     if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
     {
       if(const auto exported = perf_read_exported_functions(files.front()))

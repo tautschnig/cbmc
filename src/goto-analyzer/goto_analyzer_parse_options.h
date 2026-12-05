@@ -151,7 +151,7 @@ class optionst;
   "(perf-no-gating)(perf-show-small)(perf-bound-time-budget):" \
   "(perf-no-visibility)(perf-recall)" \
   "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
-  "(perf-summaries-meta):"
+  "(perf-summaries-meta):(perf-interface-out):"
 
 #define GOTO_ANALYSER_OPTIONS \
   OPT_FUNCTIONS \

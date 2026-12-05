@@ -186,6 +186,11 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
         "perf-summaries-meta",
         cmdline.get_comma_separated_values("perf-summaries-meta"));
     }
+    if(cmdline.isset("perf-interface-out"))
+    {
+      options.set_option(
+        "perf-interface-out", cmdline.get_value("perf-interface-out"));
+    }
   }
   else if(cmdline.isset("sarif"))
   {
@@ -195,7 +200,7 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
   else if(
     cmdline.isset("perf-summaries") || cmdline.isset("perf-summaries-out") ||
     cmdline.isset("perf-skip-summarised") ||
-    cmdline.isset("perf-summaries-meta"))
+    cmdline.isset("perf-summaries-meta") || cmdline.isset("perf-interface-out"))
   {
     throw invalid_command_line_argument_exceptiont(
       "summary files are only supported with --perf-findings",
@@ -929,6 +934,10 @@ void goto_analyzer_parse_optionst::help()
     " flavour, converged); a file with flavour=alternative is used only"
     " for names no other file has, one with converged=false with unknown"
     " effects and cost\n"
+    " {y--perf-interface-out} {ufile} \t write the interface summary of a"
+    " shared library to {ufile}: the summaries of its exported functions,"
+    " under their exported names, and the type facts of the types they"
+    " reach\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

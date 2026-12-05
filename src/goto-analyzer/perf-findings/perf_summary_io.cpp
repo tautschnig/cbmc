@@ -21,13 +21,16 @@ Author: Michael Tautschnig
 /// `"global": name` instead of `"root"` for a path rooted at a global
 /// (version 3). Version 3 also has `growthConditions` (conditional
 /// growth). Version 4 adds `library`, an object of strings that says what
-/// the file describes (perf_summary_headert): `kind` ("full"), and the
-/// soname, source package and version, build fingerprint, flavour and
-/// convergence given by the driver.
+/// the file describes (perf_summary_headert): `kind` ("full" or
+/// "interface"), and the soname, source package and version, build
+/// fingerprint, flavour and convergence given by the driver.
 
 #include <util/json.h>
 #include <util/message.h>
 #include <util/mp_arith.h>
+#include <util/namespace.h>
+#include <util/std_types.h>
+#include <util/symbol.h>
 
 #include <json/json_parser.h>
 
@@ -855,23 +858,14 @@ static json_objectt json_header(const perf_summary_headert &header)
   return result;
 }
 
-bool perf_write_summaries(
-  const std::string &file,
-  const summariest &summaries,
+/// \return the summary file of \p functions (with fields as indices into
+///   \p table) and \p type_facts
+static json_objectt json_report(
+  json_arrayt functions,
   const perf_type_factst &type_facts,
-  const perf_summary_headert &header)
+  const perf_summary_headert &header,
+  field_tablet &table)
 {
-  field_tablet table;
-  json_arrayt functions;
-  for(const auto &entry : summaries)
-  {
-    // Summaries read from other files are not repeated.
-    if(entry.second.from_file)
-      continue;
-    json_objectt f = to_json(entry.second, table);
-    f["name"] = json_stringt{entry.first};
-    functions.push_back(std::move(f));
-  }
   json_objectt report;
   report["format"] = json_stringt{format_name};
   report["version"] = json_numbert{std::to_string(format_version)};
@@ -903,6 +897,13 @@ bool perf_write_summaries(
     fields.push_back(json_pair(field));
   report["fields"] = std::move(fields);
   report["functions"] = std::move(functions);
+  return report;
+}
+
+/// Write \p report to \p file (standard output if \p file is "-").
+/// \return false if the file cannot be written
+static bool write_report(const std::string &file, const json_objectt &report)
+{
   if(file == "-")
   {
     std::cout << report << '\n';
@@ -913,4 +914,121 @@ bool perf_write_summaries(
     return false;
   out << report << '\n';
   return static_cast<bool>(out);
+}
+
+bool perf_write_summaries(
+  const std::string &file,
+  const summariest &summaries,
+  const perf_type_factst &type_facts,
+  const perf_summary_headert &header)
+{
+  field_tablet table;
+  json_arrayt functions;
+  for(const auto &entry : summaries)
+  {
+    // Summaries read from other files are not repeated.
+    if(entry.second.from_file)
+      continue;
+    json_objectt f = to_json(entry.second, table);
+    f["name"] = json_stringt{entry.first};
+    functions.push_back(std::move(f));
+  }
+  return write_report(
+    file, json_report(std::move(functions), type_facts, header, table));
+}
+
+/// Add the struct and union tags that objects of \p type can reach (through
+/// pointers, arrays, members and the parameters of function pointers) to
+/// \p tags.
+static void reachable_tags(
+  const typet &type,
+  const namespacet &ns,
+  std::set<irep_idt> &tags)
+{
+  if(type.id() == ID_struct_tag || type.id() == ID_union_tag)
+  {
+    const irep_idt &tag = to_tag_type(type).get_identifier();
+    const symbolt *symbol = nullptr;
+    if(!tags.insert(tag).second || ns.lookup(tag, symbol))
+      return;
+    if(symbol->type.id() == ID_struct || symbol->type.id() == ID_union)
+    {
+      for(const auto &component :
+          to_struct_union_type(symbol->type).components())
+      {
+        reachable_tags(component.type(), ns, tags);
+      }
+    }
+  }
+  else if(type.id() == ID_code)
+  {
+    const code_typet &code = to_code_type(type);
+    reachable_tags(code.return_type(), ns, tags);
+    for(const auto &parameter : code.parameters())
+      reachable_tags(parameter.type(), ns, tags);
+  }
+  else if(type.has_subtype())
+    reachable_tags(to_type_with_subtype(type).subtype(), ns, tags);
+}
+
+bool perf_write_interface_summaries(
+  const std::string &file,
+  const summariest &summaries,
+  const perf_type_factst &type_facts,
+  const std::set<irep_idt> &exported,
+  const std::set<irep_idt> &objects,
+  const std::map<irep_idt, std::set<irep_idt>> &aliases,
+  const namespacet &ns,
+  perf_summary_headert header,
+  perf_interface_statisticst &statistics)
+{
+  header.kind = "interface";
+  field_tablet table;
+  json_arrayt functions;
+  std::set<irep_idt> tags;
+  const auto reach = [&ns, &tags](const irep_idt &name)
+  {
+    const symbolt *symbol = nullptr;
+    if(!ns.lookup(name, symbol))
+      reachable_tags(symbol->type, ns, tags);
+  };
+  for(const auto &name : exported)
+  {
+    ++statistics.exported;
+    // The body may be under another name at the same address (an alias
+    // attribute, a versioned implementation).
+    irep_idt found;
+    if(summaries.count(name) != 0)
+      found = name;
+    else if(const auto other = aliases.find(name); other != aliases.end())
+    {
+      for(const auto &alias : other->second)
+      {
+        if(summaries.count(alias) != 0)
+        {
+          found = alias;
+          break;
+        }
+      }
+    }
+    if(found.empty())
+      continue;
+    ++statistics.written;
+    if(found != name)
+      ++statistics.aliased;
+    reach(found);
+    json_objectt f = to_json(summaries.at(found), table);
+    f["name"] = json_stringt{name};
+    functions.push_back(std::move(f));
+  }
+  for(const auto &name : objects)
+    reach(name);
+  // The types that the written summaries refer to.
+  for(const auto &field : table.fields)
+    tags.insert(field.tag);
+  statistics.tags = tags.size();
+  return write_report(
+    file,
+    json_report(
+      std::move(functions), type_facts.restricted(tags), header, table));
 }
