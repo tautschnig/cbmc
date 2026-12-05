@@ -3522,6 +3522,12 @@ bool python_convertert::comprehension_needs_loop(const jsont &expr)
   // The closed forms under --python-smt-containers keep their shapes.
   if(python_smt_containers_flag())
     return false;
+  // A dict comprehension: its lowering takes literal and range() iterables
+  // of names, and read the elements' contents imprecisely
+  // (`{x["k"]: x["v"] for x in items}` lost the keys); the loop takes every
+  // iterable a for statement takes.
+  if(is_node_type(expr, "DictComp"))
+    return true;
   std::function<bool(const jsont &)> has_comp = [&](const jsont &n) -> bool
   {
     if(

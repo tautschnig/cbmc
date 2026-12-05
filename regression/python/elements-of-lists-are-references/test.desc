@@ -1,0 +1,19 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: the lists and dicts held by a list are objects; iterating the list,
+returning an element or binding one to a name refers to the element. A list
+held its list and dict elements by value, so `for r in grid: r.append(7)`,
+`t.get(0).append(5)` and `for rec in recs: rec["a"] = 1` changed copies
+(false proofs, present at 43e67a737c5). A list whose elements may be lists
+or dicts now holds tagged values, each the element's reference; a function
+returning such an element into a list or dict slot returns the tagged value
+(the annotation does not convert it) and is converted again. A dict
+comprehension is converted as its loop (it read the elements' contents
+imprecisely).

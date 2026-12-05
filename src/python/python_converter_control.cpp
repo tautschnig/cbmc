@@ -3890,6 +3890,28 @@ codet python_convertert::convert_return(const jsont &stmt)
         symbol_table.get_writeable_ref(func_id).type = new_type;
         ret_val = wrap_value(ret_val);
       }
+      // PLR 3.1: a list or dict held as a tagged value (an element of a list
+      // of lists, say) returned into a list or dict slot is the object
+      // itself: reading it into the slot made a copy, which the caller then
+      // changed (`get(0).append(5)` missed the element). The result is a
+      // tagged value whatever the annotation (it does not convert the
+      // value); the definition is converted again. Not for a special method,
+      // whose callers read its result by its declared type.
+      else if(
+        is_python_value_type(ret_val.type()) &&
+        (is_python_list_type(ret_type) || is_python_dict_type(ret_type)) &&
+        id2string(func_id)
+            .substr(id2string(func_id).rfind(':') + 1)
+            .rfind("__", 0) != 0 &&
+        !python_check_annotations)
+      {
+        widened_return_functions.insert(current_function);
+        self_stale_roots.insert(
+          current_function.substr(0, current_function.find("::")));
+        code_typet new_type = to_code_type(func_sym->type);
+        new_type.return_type() = python_value_type();
+        symbol_table.get_writeable_ref(func_id).type = new_type;
+      }
       // If declared type doesn't match actual return, update function type.
       // This handles: int→float, int→string, int→list, and
       // list[X]→list[Y] (same tag, different element types).

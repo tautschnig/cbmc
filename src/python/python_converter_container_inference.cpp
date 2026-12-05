@@ -1915,6 +1915,16 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &[r, cs] : joined)
     if(cs.size() >= 2 && mutated_roots.count(r) != 0)
       widened_roots.insert(r);
+  // PLR 3.1: a list or dict element of a list is the stored object; held
+  // by value, every read of it that is kept (an iteration variable, a
+  // returned element, a bound name) is a copy (`for r in rows: r.append(x)`
+  // changed nothing). Such a list holds tagged values, each the element's
+  // reference (wrap_value allocates a list or dict stored into it).
+  for(const auto &[r, cs] : joined)
+    if(
+      joined_kinds[r] == std::set<std::string>{"list"} &&
+      (cs.count("list") != 0 || cs.count("dict") != 0))
+      widened_roots.insert(r);
   // PLR 3.1: a dict value that a method or a view hands out is the stored
   // object; a list or dict held by value there was a copy
   // (`d.setdefault(k, []).append(x)` changed nothing).

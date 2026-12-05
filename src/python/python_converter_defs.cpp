@@ -2180,8 +2180,12 @@ codet python_convertert::convert_function_def(const jsont &stmt)
       // returns None; model the implicit None as python_value{NONE}.
       return_type = python_value_type();
   }
+  // A function returning a list or dict held as a tagged value
+  // (convert_return): a tagged result, also when annotated.
+  if(!has_yield && widened_return_functions.count(qualified_func_name) != 0)
+    return_type = python_value_type();
   // PLR 3.1: returns a list shared with its caller (heap_container_returns).
-  if(!has_yield)
+  else if(!has_yield)
   {
     auto hr = heap_container_returns.find(qualified_func_name);
     if(hr != heap_container_returns.end())
@@ -6292,6 +6296,12 @@ codet python_convertert::convert_class_def(const jsont &stmt)
             return_type = python_value_type();
         }
 
+        // A method returning a list or dict held as a tagged value
+        // (convert_return): a tagged result, also when annotated.
+        if(
+          !method_is_generator && method_name != "__init__" &&
+          widened_return_functions.count(class_name + "::" + method_name) != 0)
+          return_type = python_value_type();
         if(!method_is_generator && method_name != "__init__")
           maybe_pointer_field_return(item, class_name, return_type);
 
