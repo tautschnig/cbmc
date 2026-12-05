@@ -1,0 +1,14 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:17: F7 \[proven\] in prepend: .*insert\(&body->stmts, 0, .*\)$
+^src/lib.rs:24: dropped F7 candidate in prepend_each: .*$
+--
+^src/lib.rs:[0-9]+: F[79] .* in prepend_each:
+--
+The temporary `&mut (*body).stmts` of each call is forwarded to the call
+when the pointer `body` has at most one definition; value_invariant then
+finds that `body` is not assigned in the loop of prepend, and that `b` is
+assigned in each iteration of prepend_each.

@@ -784,8 +784,11 @@ bool rust_lowert::stable_object(const exprt &object) const
       pointer = to_typecast_expr(pointer).op();
     if(pointer.id() != ID_symbol)
       return false;
+    // A pointer with at most one definition (a parameter, or a local
+    // reborrow such as `if let Some(body) = &mut f.body`): the detectors
+    // check that it is not assigned in the loop (value_invariant).
     const auto d = definitions.find(to_symbol_expr(pointer).get_identifier());
-    return d == definitions.end() || d->second == 0;
+    return d == definitions.end() || d->second <= 1;
   }
   return false;
 }
