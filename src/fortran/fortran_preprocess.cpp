@@ -12,11 +12,18 @@ Author: Kiro
 /// concatenation operator, is not a comment, and an unmatched apostrophe
 /// (as in a comment `! don't`) ends at the end of the line. Macro
 /// expansion can move fixed-form text past column 72, as with gfortran.
+///
+/// The predefined macros are those of gfortran rather than those of the
+/// C preprocessor (which `-undef` removes), so that code that selects
+/// compiler-specific paths sees one compiler, gfortran, the one whose
+/// extensions the front end accepts. Their values follow CBMC's target
+/// configuration, not the host. Unlike CBMC's C front end, and like
+/// goto-cc, `__CPROVER__` is not defined: preprocessing gives what
+/// gfortran gives, and `-D__CPROVER__` restores the macro where wanted.
 
 #include "fortran_preprocess.h"
 
 #include <util/config.h>
-#include <util/cprover_prefix.h>
 #include <util/message.h>
 #include <util/run.h>
 #include <util/tempfile.h>
@@ -48,6 +55,76 @@ bool fortran_needs_preprocessing(
   // of its directives
   return !source.empty() &&
          (source[0] == '#' || source.find("\n#") != std::string::npos);
+}
+
+/// The gfortran version whose predefined macros are emulated
+static const char *const gfortran_major = "14";
+static const char *const gfortran_minor = "2";
+static const char *const gfortran_patchlevel = "0";
+
+std::vector<std::string> fortran_predefined_macros()
+{
+  const auto &c = config.ansi_c;
+  auto bytes = [](std::size_t bits) { return std::to_string(bits / 8); };
+  const std::string version = std::string{gfortran_major} + "." +
+                              gfortran_minor + "." + gfortran_patchlevel;
+  const bool x86 = c.arch == "i386" || c.arch == "x86_64" || c.arch == "x32";
+  const std::string order =
+    c.endianness == configt::ansi_ct::endiannesst::IS_BIG_ENDIAN
+      ? "__ORDER_BIG_ENDIAN__"
+      : "__ORDER_LITTLE_ENDIAN__";
+
+  // gfortran 14.2.0 on x86_64-linux-gnu, from `gfortran -cpp -E -dM`,
+  // without __PIC__, __PIE__ and __BIGGEST_ALIGNMENT__, which describe
+  // code generation
+  std::vector<std::string> macros{
+    "__GFORTRAN__=1",
+    "_LANGUAGE_FORTRAN=1",
+    std::string{"__GNUC__="} + gfortran_major,
+    std::string{"__GNUC_MINOR__="} + gfortran_minor,
+    std::string{"__GNUC_PATCHLEVEL__="} + gfortran_patchlevel,
+    "__VERSION__=\"" + version + "\"",
+    "__GFC_INT_1__=1",
+    "__GFC_INT_2__=1",
+    "__GFC_INT_8__=1",
+    "__ATOMIC_RELAXED=0",
+    "__ATOMIC_CONSUME=1",
+    "__ATOMIC_ACQUIRE=2",
+    "__ATOMIC_RELEASE=3",
+    "__ATOMIC_ACQ_REL=4",
+    "__ATOMIC_SEQ_CST=5",
+    "__ORDER_LITTLE_ENDIAN__=1234",
+    "__ORDER_BIG_ENDIAN__=4321",
+    "__ORDER_PDP_ENDIAN__=3412",
+    "__BYTE_ORDER__=" + order,
+    "__FLOAT_WORD_ORDER__=" + order,
+    "__CHAR_BIT__=" + std::to_string(c.char_width),
+    "__SIZEOF_SHORT__=" + bytes(c.short_int_width),
+    "__SIZEOF_INT__=" + bytes(c.int_width),
+    "__SIZEOF_LONG__=" + bytes(c.long_int_width),
+    "__SIZEOF_LONG_LONG__=" + bytes(c.long_long_int_width),
+    "__SIZEOF_POINTER__=" + bytes(c.pointer_width),
+    "__SIZEOF_SIZE_T__=" + bytes(c.pointer_width),
+    "__SIZEOF_FLOAT__=" + bytes(c.single_width),
+    "__SIZEOF_DOUBLE__=" + bytes(c.double_width),
+    "__SIZEOF_LONG_DOUBLE__=" + bytes(c.long_double_width),
+    "__FINITE_MATH_ONLY__=0",
+    "__NO_MATH_ERRNO__=1",
+    "__STDC_HOSTED__=0"};
+  // kinds beyond the default ones: INTEGER(16) on 64-bit targets,
+  // REAL(10) on x86, REAL(16) where gfortran provides it
+  if(c.pointer_width == 64)
+    macros.push_back("__GFC_INT_16__=1");
+  if(x86)
+    macros.push_back("__GFC_REAL_10__=1");
+  if(x86 || c.long_double_width == 128)
+    macros.push_back("__GFC_REAL_16__=1");
+  if(c.long_int_width == 64 && c.pointer_width == 64)
+  {
+    macros.push_back("_LP64=1");
+    macros.push_back("__LP64__=1");
+  }
+  return macros;
 }
 
 bool fortran_preprocess(
@@ -96,7 +173,13 @@ bool fortran_preprocess(
     "c",
     // no implicit include of stdc-predef.h
     "-ffreestanding",
-    "-D" CPROVER_PREFIX "_"};
+    // none of the C preprocessor's own predefined macros
+    "-undef",
+    "-U__STDC_VERSION__",
+    "-U__STDC_UTF_16__",
+    "-U__STDC_UTF_32__"};
+  for(const auto &macro : fortran_predefined_macros())
+    argv.push_back("-D" + macro);
   for(const auto &define : config.ansi_c.defines)
     argv.push_back("-D" + define);
   for(const auto &undefine : config.ansi_c.undefines)

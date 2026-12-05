@@ -9,5 +9,10 @@ program main
   real :: x
 #endif
   s = GREETING
+! the predefined macros are gfortran's, without __CPROVER__
+#if defined(__GFORTRAN__) && !defined(__CPROVER__) && !defined(__flang__)
   x = 1.0
+#else
+  x = 2.0
+#endif
 end program main

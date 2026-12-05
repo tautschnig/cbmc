@@ -14,7 +14,11 @@ the parse tree's grouping differs from what the operator precedence of
 F2023 10.1.2 gives, so a grouping error shows up as an extra
 `Parentheses` node in the second dump. Compiler directives such as
 `CDIR$ IVDEP` are removed from Flang's dumps because the native front end
-reads them as the comments they are in the standard.
+reads them as the comments they are in the standard. Files that CBMC
+preprocesses (an upper-case suffix, `.fpp`, or a line starting with `#`)
+are given to Flang with `-cpp` and the macros CBMC predefines on x86_64
+Linux instead of Flang's own (`CBMC_MACROS` in the script, which must
+match `src/fortran/fortran_preprocess.cpp`).
 
 A file counts as valid if Flang parses it without an error. The checker
 reports, per corpus:

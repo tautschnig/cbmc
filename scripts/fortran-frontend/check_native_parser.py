@@ -8,7 +8,8 @@ prints. The dump has no source positions, so the two agree exactly when
 CBMC's parser classified every statement, split every token and grouped
 every expression as Flang did; the printer adds parentheses wherever the
 parse tree's grouping differs from what operator precedence gives, so
-grouping errors show up as extra Parentheses nodes. Compiler directives
+grouping errors show up as extra Parentheses nodes. Flang preprocesses
+with the macros that CBMC predefines instead of its own. Compiler directives
 (`!DIR$`, `CDIR$`) are removed from Flang's dump, since the native front
 end reads them as comments.
 
@@ -99,9 +100,48 @@ def without_directives(dump):
     return "\n".join(kept) + "\n"
 
 
+# The macros that CBMC predefines when it preprocesses Fortran on
+# x86_64 Linux (src/fortran/fortran_preprocess.cpp, plus the architecture
+# macros of src/util/config.cpp), so that Flang's preprocessor takes the
+# same paths through #if as CBMC's.
+CBMC_MACROS = [
+    "__GFORTRAN__=1", "_LANGUAGE_FORTRAN=1", "__GNUC__=14",
+    "__GNUC_MINOR__=2", "__GNUC_PATCHLEVEL__=0", '__VERSION__="14.2.0"',
+    "__GFC_INT_1__=1", "__GFC_INT_2__=1", "__GFC_INT_8__=1",
+    "__GFC_INT_16__=1", "__GFC_REAL_10__=1", "__GFC_REAL_16__=1",
+    "__ATOMIC_RELAXED=0", "__ATOMIC_CONSUME=1", "__ATOMIC_ACQUIRE=2",
+    "__ATOMIC_RELEASE=3", "__ATOMIC_ACQ_REL=4", "__ATOMIC_SEQ_CST=5",
+    "__ORDER_LITTLE_ENDIAN__=1234", "__ORDER_BIG_ENDIAN__=4321",
+    "__ORDER_PDP_ENDIAN__=3412", "__BYTE_ORDER__=__ORDER_LITTLE_ENDIAN__",
+    "__FLOAT_WORD_ORDER__=__ORDER_LITTLE_ENDIAN__", "__CHAR_BIT__=8",
+    "__SIZEOF_SHORT__=2", "__SIZEOF_INT__=4", "__SIZEOF_LONG__=8",
+    "__SIZEOF_LONG_LONG__=8", "__SIZEOF_POINTER__=8", "__SIZEOF_SIZE_T__=8",
+    "__SIZEOF_FLOAT__=4", "__SIZEOF_DOUBLE__=8", "__SIZEOF_LONG_DOUBLE__=16",
+    "__FINITE_MATH_ONLY__=0", "__NO_MATH_ERRNO__=1", "__STDC_HOSTED__=0",
+    "_LP64=1", "__LP64__=1", "__x86_64=1", "__x86_64__=1", "__amd64__=1",
+    "__amd64=1"]
+FLANG_MACROS = ["__flang__", "__flang_major__", "__flang_minor__",
+                "__flang_patchlevel__", "__linux__"]
+MACRO_OPTIONS = (["-U" + m for m in FLANG_MACROS] +
+                 ["-D" + m for m in CBMC_MACROS])
+
+
+def needs_preprocessing(path):
+    """The rule of fortran_needs_preprocessing: an upper-case suffix,
+    `.fpp`, or a line starting with `#`."""
+    suffix = os.path.splitext(path)[1][1:]
+    if suffix != suffix.lower() or suffix == "fpp":
+        return True
+    with open(path, errors="replace") as f:
+        return any(line.startswith("#") for line in f)
+
+
 def flang_dump(path, form, cwd):
-    rc, out, err = run([FLANG, "-fc1", "-f%s-form" % form,
-                        "-fdebug-dump-parse-tree-no-sema", path], cwd)
+    # without -cpp, Flang handles the directives of a lower-case file
+    # but ignores -D
+    cpp = ["-cpp"] + MACRO_OPTIONS if needs_preprocessing(path) else []
+    rc, out, err = run([FLANG, "-fc1", "-f%s-form" % form] + cpp +
+                       ["-fdebug-dump-parse-tree-no-sema", path], cwd)
     if rc != 0 or "error:" in err:
         return None, err.strip().splitlines()[:1]
     return normalise(without_directives(out)), None

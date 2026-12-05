@@ -9,7 +9,8 @@ main.F90
 ^x = 1\.0$
 --
 ^real :: x$
+^x = 2\.0$
 ^warning: ignoring
 --
-C preprocessing of a .F90 file with a macro, a conditional selected by -D
-and an #include.
+C preprocessing of a .F90 file with a macro, a conditional selected by -D,
+an #include and the predefined macros of gfortran.

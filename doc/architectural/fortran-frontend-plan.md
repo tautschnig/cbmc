@@ -3,7 +3,7 @@
 Status: **Step 0 done** (normative reference and setting policy
 confirmed by the user, 2026-12-05; see §5). **Parser evaluation done**
 (§6.1); the user chose a native parser (§5). **Native parser**: parses
-14,612 of the 14,721 corpus files that Flang parses, including all of
+14,615 of the 14,724 corpus files that Flang parses, including all of
 the FORTRAN 77 libraries (§7); no conversion to GOTO programs yet.
 Work happens in the worktree `/home/ubuntu/cbmc-fortran`, branch
 `fortran-frontend`, based on `develop` at `afd934b212`.
@@ -620,10 +620,18 @@ The parser is in `src/fortran/` and has no dependency outside CBMC.
   and, as with Flang, files with a line starting with `#`, go through
   the C preprocessor CBMC is configured to use (gcc or clang) in
   traditional mode, which is what gfortran's `-cpp` does: `//` and
-  apostrophes are left alone. `-D`, `-U` and `-I` apply and
-  `__CPROVER__` is defined. The prescanner reads the line markers of
-  the output, so positions refer to the original files and to headers
-  included with `#include`.
+  apostrophes are left alone. The C preprocessor's own macros are
+  removed (`-undef`); instead, gfortran's predefined macros are defined
+  (`__GFORTRAN__`, `__GNUC__` of gfortran 14.2.0, `__GFC_REAL_16__` and
+  the other kind macros, `__SIZEOF_POINTER__` and the other size and
+  byte-order macros), with values from CBMC's target configuration, so
+  that code that selects compiler-specific paths sees one compiler,
+  the one whose extensions the front end accepts. Flang's macros
+  (`__flang__`) are not defined, nor is `__CPROVER__`, as with goto-cc;
+  `-D__CPROVER__` restores it. CBMC's architecture macros
+  (`__x86_64__`, ...), `-D`, `-U` and `-I` apply as for C. The
+  prescanner reads the line markers of the output, so positions refer
+  to the original files and to headers included with `#include`.
 - **Parser** (`fortran_parser*.cpp`): recursive descent over the
   normalised characters of one statement, like CBMC's C++ parser.
   Because keywords are not reserved (5.5.2p1) and fixed form has no
@@ -692,16 +700,17 @@ preprocessing:
 | Group | Files | Valid | Accepted | Same dump | False rejections | False acceptances |
 |---|---:|---:|---:|---:|---:|---:|
 | Legacy libraries | 5,139 | 5,139 | 5,139 | 5,139 | 0 | 0 |
-| Modern projects | 946 | 936 | 935 | 935 | 1 | 2 |
-| `gfortran.dg` | 8,977 | 8,646 | 8,538 | 8,537 | 108 | 18 |
-| All | 15,062 | 14,721 | 14,612 | 14,611 | 109 | 20 |
+| Modern projects | 946 | 938 | 937 | 937 | 1 | 0 |
+| `gfortran.dg` | 8,977 | 8,647 | 8,539 | 8,538 | 108 | 17 |
+| All | 15,062 | 14,724 | 14,615 | 14,614 | 109 | 17 |
 
 All files of the legacy libraries, the CIVL benchmarks, DataRaceBench,
 json-fortran, minpack-mod and stdlib parse, and all fpm files but one,
 a free-form file with the suffix `.f` (fpm's manifest sets its form).
 The 186 corpus files that need preprocessing (an upper-case suffix or a
 `#` line) were also checked in their original form, which Flang
-preprocesses itself: all 178 that Flang accepts give identical dumps. The one accepted file whose dump
+preprocesses itself (with `-cpp` and CBMC's predefined macros instead
+of its own): all 181 that Flang accepts give identical dumps. The one accepted file whose dump
 differs, `gfortran.dg/dtio_14.f90`, shows a Flang defect: Flang's own
 dump lower-cases the characters of the literal `4_"  Charlie ..."`.
 Flang 20 also lower-cases Hollerith constants in free-form source, so
@@ -722,8 +731,7 @@ The false acceptances are `gfortran.dg` tests that expect a diagnostic
 and that Flang rejects in its parser but we would leave to semantic
 analysis, such as coarray rules (6 files), comparisons of character
 and Hollerith operands (3), and form feeds in the source, which Flang
-rejects and gfortran accepts (2). In 3 files, Flang's preprocessor
-rejects `#if defined(NAME)`, which gcc's accepts.
+rejects and gfortran accepts (2).
 
 ### 7.4 Next steps
 

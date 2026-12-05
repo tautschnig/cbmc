@@ -14,6 +14,7 @@ Author: Kiro
 #define CPROVER_FORTRAN_FORTRAN_PREPROCESS_H
 
 #include <string>
+#include <vector>
 
 class message_handlert;
 
@@ -25,10 +26,16 @@ bool fortran_needs_preprocessing(
   const std::string &path,
   const std::string &source);
 
+/// The macros that preprocessing predefines, as `NAME=VALUE`: those of
+/// gfortran (`__GFORTRAN__`, `__GNUC__`, `__GFC_REAL_16__`, ...), with
+/// sizes and byte order from CBMC's target configuration.
+std::vector<std::string> fortran_predefined_macros();
+
 /// Run the C preprocessor that CBMC is configured to use (gcc or clang)
-/// in traditional mode, which leaves `//` and apostrophes alone. Macros
-/// given with -D and -U and include paths given with -I apply, and
-/// `__CPROVER__` is defined. The output keeps line markers.
+/// in traditional mode, which leaves `//` and apostrophes alone, with
+/// the macros of fortran_predefined_macros() instead of its own. Macros
+/// given with -D and -U and include paths given with -I apply. The
+/// output keeps line markers.
 /// \param path: the file name, used if the file exists
 /// \param source: the file's contents, used if it does not
 /// \param [out] output: the preprocessed source
