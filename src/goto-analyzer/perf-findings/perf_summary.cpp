@@ -35,6 +35,9 @@ Author: Michael Tautschnig
 /// The suffix of the names under which libxml2 and libxslt define their
 /// exported functions.
 static const char *const internal_alias_suffix = "__internal_alias";
+/// fontconfig and GTK 2 define their functions as `IA__name` and export
+/// `name` as an alias (fcalias.h, gtkalias.h).
+static const char *const internal_alias_prefix = "IA__";
 
 bool perf_analysed(const goto_functiont &goto_function)
 {
@@ -1398,7 +1401,8 @@ summariest perf_compute_summaries(
 {
   summariest summaries;
   // Functions without a body (or too large to analyse) are summarised by
-  // the summary files, if they have one.
+  // the summary files, if they have one, under their name or under the
+  // name of their body in a library that exports them as an alias.
   for(const auto &entry : goto_functions.function_map)
   {
     if(perf_analysed(entry.second))
@@ -1410,6 +1414,12 @@ summariest perf_compute_summaries(
         id2string(entry.first) + std::string{internal_alias_suffix}))
     {
       summaries.emplace(entry.first, *alias);
+    }
+    else if(
+      const auto *prefixed = database.find(
+        std::string{internal_alias_prefix} + id2string(entry.first)))
+    {
+      summaries.emplace(entry.first, *prefixed);
     }
   }
 

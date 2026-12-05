@@ -180,6 +180,12 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
     }
     options.set_option(
       "perf-skip-summarised", cmdline.isset("perf-skip-summarised"));
+    if(cmdline.isset("perf-summaries-meta"))
+    {
+      options.set_option(
+        "perf-summaries-meta",
+        cmdline.get_comma_separated_values("perf-summaries-meta"));
+    }
   }
   else if(cmdline.isset("sarif"))
   {
@@ -188,7 +194,8 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
   }
   else if(
     cmdline.isset("perf-summaries") || cmdline.isset("perf-summaries-out") ||
-    cmdline.isset("perf-skip-summarised"))
+    cmdline.isset("perf-skip-summarised") ||
+    cmdline.isset("perf-summaries-meta"))
   {
     throw invalid_command_line_argument_exceptiont(
       "summary files are only supported with --perf-findings",
@@ -917,6 +924,11 @@ void goto_analyzer_parse_optionst::help()
     " model to {ufile}\n"
     " {y--perf-skip-summarised} \t do not report findings in functions whose"
     " code is in a summary file (they were analysed with another model)\n"
+    " {y--perf-summaries-meta} {ukey}={uvalue}[,...] \t record what the"
+    " summary files written describe (soname, source, version, build,"
+    " flavour, converged); a file with flavour=alternative is used only"
+    " for names no other file has, one with converged=false with unknown"
+    " effects and cost\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

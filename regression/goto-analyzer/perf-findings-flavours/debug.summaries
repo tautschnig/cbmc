@@ -1,0 +1,109 @@
+{
+  "addressTakenFields": [],
+  "fields": [
+    [
+      "tag-table",
+      "lookups"
+    ],
+    [
+      "tag-table",
+      "head"
+    ],
+    [
+      "",
+      ""
+    ],
+    [
+      "tag-entry",
+      "next"
+    ],
+    [
+      "tag-entry",
+      "name"
+    ]
+  ],
+  "format": "cbmc-perf-summaries",
+  "functions": [
+    {
+      "accumulations": [],
+      "boundedFields": [],
+      "cost": {
+        "class": "unknown",
+        "parameters": [],
+        "paths": []
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": true,
+        "untypedWritesAnywhere": false,
+        "writesArguments": [],
+        "writesFields": [
+          0
+        ],
+        "writesGlobals": []
+      },
+      "file": "lib.c",
+      "fingerprint": "lib.c:21:40:1",
+      "grownFields": [
+        {
+          "by": "1",
+          "path": {
+            "root": 0,
+            "steps": [
+              [
+                false,
+                0
+              ]
+            ],
+            "text": "p0->lookups"
+          }
+        }
+      ],
+      "name": "table_find",
+      "resetFields": [],
+      "returnsFresh": false,
+      "shrunkFields": [],
+      "traversal": {
+        "arguments": [],
+        "comparison": false,
+        "list": false
+      }
+    },
+    {
+      "accumulations": [],
+      "boundedFields": [],
+      "cost": {
+        "class": "unknown",
+        "parameters": [],
+        "paths": []
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": true,
+        "untypedWritesAnywhere": false,
+        "writesArguments": [],
+        "writesFields": [
+          3,
+          1
+        ],
+        "writesGlobals": []
+      },
+      "file": "lib.c",
+      "fingerprint": "lib.c:31:40:1",
+      "grownFields": [],
+      "name": "table_add",
+      "resetFields": [],
+      "returnsFresh": false,
+      "shrunkFields": [],
+      "traversal": {
+        "arguments": [],
+        "comparison": false,
+        "list": false
+      }
+    }
+  ],
+  "mergedTags": [],
+  "version": 2
+}

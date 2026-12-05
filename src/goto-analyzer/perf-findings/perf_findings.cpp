@@ -149,6 +149,21 @@ collect_type_facts(const goto_modelt &goto_model, perf_type_factst &type_facts)
   }
 }
 
+/// \param options: the command-line options
+/// \return the header of the summary files to write: the key-value pairs
+///   of `--perf-summaries-meta`
+static perf_summary_headert summary_header(const optionst &options)
+{
+  perf_summary_headert header;
+  for(const auto &pair : options.get_list_option("perf-summaries-meta"))
+  {
+    const std::size_t equals = pair.find('=');
+    if(equals != std::string::npos)
+      header.values[pair.substr(0, equals)] = pair.substr(equals + 1);
+  }
+  return header;
+}
+
 int perf_findings(
   const goto_modelt &goto_model,
   const optionst &options,
@@ -172,6 +187,7 @@ int perf_findings(
 
   const summariest summaries = perf_compute_summaries(
     goto_model.goto_functions, ns, type_facts, function_pointers, database);
+  const perf_summary_headert header = summary_header(options);
   const std::set<irep_idt> globals = modified_globals(goto_model);
   // The appends with a cache, by the type of their cache (F8).
   std::set<perf_cached_appendt> cached_appends = database.cached_appends;
@@ -183,7 +199,7 @@ int perf_findings(
   if(options.is_set("perf-summaries-out"))
   {
     const std::string file = options.get_option("perf-summaries-out");
-    if(!perf_write_summaries(file, summaries, type_facts))
+    if(!perf_write_summaries(file, summaries, type_facts, header))
     {
       log.error() << "failed to write summary file '" << file << "'"
                   << messaget::eom;

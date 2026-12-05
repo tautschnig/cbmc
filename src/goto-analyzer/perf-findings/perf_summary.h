@@ -319,6 +319,11 @@ struct function_summaryt
   irep_idt file;
   /// True if the summary was read from a summary file.
   bool from_file = false;
+  /// For summaries read from a summary file: true if the file describes an
+  /// alternative flavour of its library (a debug, test or installer build
+  /// of a library whose regular build has its own file), whose summaries
+  /// are used only where no other file has a summary of the name.
+  bool alternative = false;
 };
 
 using summariest = std::map<irep_idt, function_summaryt>;
@@ -329,6 +334,21 @@ using summariest = std::map<irep_idt, function_summaryt>;
 std::string perf_fingerprint(
   const irep_idt &function_id,
   const goto_functiont &goto_function);
+
+/// What a summary file describes: the `library` member of the file.
+struct perf_summary_headert
+{
+  /// "full": the summaries computed for one model (all its functions with a
+  /// body).
+  std::string kind = "full";
+  /// Key-value pairs given by the driver (`--perf-summaries-meta`), such as
+  /// `soname`, `source`, `version`, `build` (a fingerprint of the library
+  /// file), `flavour` ("canonical" or "alternative") and `converged`
+  /// ("false" for a library of a dependency cycle whose summaries had not
+  /// converged when the rounds ended: its summaries are read with unknown
+  /// effects and cost).
+  std::map<std::string, std::string> values;
+};
 
 /// Summaries read from summary files.
 class perf_summary_databaset
@@ -365,11 +385,16 @@ private:
 /// Write \p summaries and \p type_facts to \p file (standard output if
 /// \p file is "-"). Summaries that were read from summary files are not
 /// written.
+/// \param file: the file
+/// \param summaries: the summaries
+/// \param type_facts: the type facts
+/// \param header: what the file describes
 /// \return false if the file cannot be written
 bool perf_write_summaries(
   const std::string &file,
   const summariest &summaries,
-  const perf_type_factst &type_facts);
+  const perf_type_factst &type_facts,
+  const perf_summary_headert &header);
 
 /// Compute the summaries of all functions with a body, bottom-up over the
 /// call graph. Functions whose summary (with the same fingerprint) is in

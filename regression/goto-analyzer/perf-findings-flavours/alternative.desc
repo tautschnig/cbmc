@@ -1,0 +1,12 @@
+CORE
+client.c
+--perf-findings --perf-summaries main.summaries,debug-alternative.summaries
+^EXIT=0$
+^SIGNAL=0$
+^client.c:22: F4 \[proven\] in load: table_add\(t, .*\)$
+^client.c:29: F2 \[proven\] in count: table_find\(t, .*\)$
+--
+^warning
+--
+The second build is marked as an alternative flavour (a debug, test or
+installer build): the summaries of the regular build are used.

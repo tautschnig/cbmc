@@ -1,0 +1,237 @@
+{
+  "addressTakenFields": [],
+  "fields": [
+    [
+      "tag-table",
+      "lookups"
+    ],
+    [
+      "tag-table",
+      "head"
+    ],
+    [
+      "",
+      ""
+    ],
+    [
+      "tag-entry",
+      "next"
+    ],
+    [
+      "tag-entry",
+      "name"
+    ]
+  ],
+  "format": "cbmc-perf-summaries",
+  "functions": [
+    {
+      "accumulations": [],
+      "boundedFields": [],
+      "cost": {
+        "class": "linear",
+        "parameters": [],
+        "paths": [
+          {
+            "root": 0,
+            "steps": [
+              [
+                false,
+                1
+              ],
+              [
+                true,
+                2
+              ]
+            ],
+            "text": "*p0->head"
+          },
+          {
+            "root": 1,
+            "steps": [],
+            "text": "*p1"
+          }
+        ]
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": false,
+        "untypedWritesAnywhere": false,
+        "writesArguments": [],
+        "writesFields": [
+          0
+        ],
+        "writesGlobals": []
+      },
+      "file": "lib.c",
+      "fingerprint": "lib.c:21:19:752563143",
+      "grownFields": [
+        {
+          "by": "1",
+          "path": {
+            "root": 0,
+            "steps": [
+              [
+                false,
+                0
+              ]
+            ],
+            "text": "p0->lookups"
+          }
+        }
+      ],
+      "name": "table_find",
+      "resetFields": [],
+      "returnsFresh": false,
+      "returnsLast": {
+        "link": 3,
+        "start": {
+          "root": 0,
+          "steps": [
+            [
+              false,
+              1
+            ],
+            [
+              true,
+              2
+            ]
+          ],
+          "text": "*p0->head"
+        }
+      },
+      "shrunkFields": [],
+      "traversal": {
+        "arguments": [
+          {
+            "argument": 0,
+            "link": 3,
+            "list": true,
+            "readsFields": [
+              4,
+              3,
+              1
+            ],
+            "readsUntyped": true,
+            "steps": [
+              [
+                false,
+                1
+              ],
+              [
+                true,
+                2
+              ]
+            ]
+          },
+          {
+            "argument": 1,
+            "list": false,
+            "readsFields": [],
+            "readsUntyped": true,
+            "steps": []
+          }
+        ],
+        "comparison": false,
+        "list": true
+      }
+    },
+    {
+      "accumulations": [
+        {
+          "increment": "",
+          "kind": "listAppend",
+          "link": 3,
+          "object": {
+            "root": 0,
+            "steps": [
+              [
+                false,
+                1
+              ],
+              [
+                true,
+                2
+              ]
+            ],
+            "text": "*p0->head"
+          },
+          "via": ""
+        }
+      ],
+      "boundedFields": [],
+      "cost": {
+        "class": "linear",
+        "parameters": [],
+        "paths": [
+          {
+            "root": 0,
+            "steps": [
+              [
+                false,
+                1
+              ],
+              [
+                true,
+                2
+              ]
+            ],
+            "text": "*p0->head"
+          }
+        ]
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": false,
+        "untypedWritesAnywhere": false,
+        "writesArguments": [],
+        "writesFields": [
+          3,
+          1
+        ],
+        "writesGlobals": []
+      },
+      "file": "lib.c",
+      "fingerprint": "lib.c:31:14:295320819",
+      "grownFields": [],
+      "name": "table_add",
+      "resetFields": [],
+      "returnsFresh": false,
+      "shrunkFields": [],
+      "traversal": {
+        "arguments": [
+          {
+            "argument": 0,
+            "link": 3,
+            "list": true,
+            "readsFields": [
+              3,
+              1
+            ],
+            "readsUntyped": false,
+            "steps": [
+              [
+                false,
+                1
+              ],
+              [
+                true,
+                2
+              ]
+            ]
+          }
+        ],
+        "comparison": false,
+        "list": true
+      }
+    }
+  ],
+  "library": {
+    "converged": "false",
+    "kind": "interface",
+    "soname": "libtable.so.1"
+  },
+  "mergedTags": [],
+  "version": 4
+}

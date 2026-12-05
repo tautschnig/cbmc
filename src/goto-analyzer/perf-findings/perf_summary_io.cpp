@@ -20,7 +20,10 @@ Author: Michael Tautschnig
 /// `{"root": k, "steps": [[dereference, field], ...], "text": ...}`, with
 /// `"global": name` instead of `"root"` for a path rooted at a global
 /// (version 3). Version 3 also has `growthConditions` (conditional
-/// growth).
+/// growth). Version 4 adds `library`, an object of strings that says what
+/// the file describes (perf_summary_headert): `kind` ("full"), and the
+/// soname, source package and version, build fingerprint, flavour and
+/// convergence given by the driver.
 
 #include <util/json.h>
 #include <util/message.h>
@@ -35,7 +38,7 @@ Author: Michael Tautschnig
 #include <map>
 
 static const char *const format_name = "cbmc-perf-summaries";
-static const int format_version = 3;
+static const int format_version = 4;
 /// Version 2 files (no paths rooted at globals) are read as well.
 static const int oldest_format_version = 2;
 
@@ -713,6 +716,15 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
     const std::size_t version = index_of(member(json, "version"));
     if(version < oldest_format_version || version > format_version)
       throw malformedt{};
+    // Version 4: what the file describes.
+    bool alternative = false;
+    bool converged = true;
+    const jsont &library = member(json, "library");
+    if(!library.is_null())
+    {
+      alternative = member(library, "flavour").value == "alternative";
+      converged = member(library, "converged").value != "false";
+    }
     std::vector<perf_fieldt> fields;
     for(const auto &f : array_of(member(json, "fields")))
       fields.push_back(pair_of(f));
@@ -744,6 +756,14 @@ bool perf_summary_databaset::load(const std::string &file, messaget &log)
       }
       cached_appends.insert(
         summary->cached_appends.begin(), summary->cached_appends.end());
+      summary->alternative = alternative;
+      if(!converged)
+      {
+        // A library of a dependency cycle whose summaries still changed in
+        // the last round: what it writes and costs is not known.
+        summary->effects.unknown = true;
+        summary->cost.cost_class = perf_costt::classt::UNKNOWN;
+      }
       summaries.emplace(member(f, "name").value, std::move(*summary));
     }
     fields_read = nullptr;
@@ -776,26 +796,70 @@ const function_summaryt *perf_summary_databaset::find(
   return nullptr;
 }
 
+/// \return \p fingerprint without the directory of its file: builds of
+///   the same code in different directories (libxml2's
+///   `../../xmlstring.c:133:35:500128085` and
+///   `xmlstring.c:133:35:500128085`) agree
+static std::string same_code(const std::string &fingerprint)
+{
+  const std::size_t colon = fingerprint.find(':');
+  const std::size_t slash = fingerprint.rfind('/', colon);
+  if(slash == std::string::npos)
+    return fingerprint;
+  return fingerprint.substr(slash + 1);
+}
+
+/// \return the summary that the summaries in [\p begin, \p end) agree on,
+///   preferring those not from alternative flavours, or nullptr
+template <typename iteratort>
+static const function_summaryt *agreed(iteratort begin, iteratort end)
+{
+  // Copies of the same code (in several libraries) have the same
+  // fingerprint; different code of the same name is ambiguous, unless only
+  // one of them is from a file that is not an alternative flavour (a debug,
+  // test or installer build of the library).
+  for(const bool preferred_only : {false, true})
+  {
+    const function_summaryt *first = nullptr;
+    bool agree = true;
+    for(auto it = begin; it != end && agree; ++it)
+    {
+      if(preferred_only && it->second.alternative)
+        continue;
+      if(first == nullptr)
+        first = &it->second;
+      else
+        agree =
+          same_code(it->second.fingerprint) == same_code(first->fingerprint);
+    }
+    if(agree && first != nullptr)
+      return first;
+  }
+  return nullptr;
+}
+
 const function_summaryt *
 perf_summary_databaset::find(const irep_idt &name) const
 {
   const auto range = summaries.equal_range(name);
-  if(range.first == range.second)
-    return nullptr;
-  // Copies of the same code (in several libraries) have the same
-  // fingerprint; different code of the same name is ambiguous.
-  for(auto it = std::next(range.first); it != range.second; ++it)
-  {
-    if(it->second.fingerprint != range.first->second.fingerprint)
-      return nullptr;
-  }
-  return &range.first->second;
+  return agreed(range.first, range.second);
+}
+
+/// \return \p header as the `library` member of a summary file
+static json_objectt json_header(const perf_summary_headert &header)
+{
+  json_objectt result;
+  for(const auto &entry : header.values)
+    result[entry.first] = json_stringt{entry.second};
+  result["kind"] = json_stringt{header.kind};
+  return result;
 }
 
 bool perf_write_summaries(
   const std::string &file,
   const summariest &summaries,
-  const perf_type_factst &type_facts)
+  const perf_type_factst &type_facts,
+  const perf_summary_headert &header)
 {
   field_tablet table;
   json_arrayt functions;
@@ -811,6 +875,7 @@ bool perf_write_summaries(
   json_objectt report;
   report["format"] = json_stringt{format_name};
   report["version"] = json_numbert{std::to_string(format_version)};
+  report["library"] = json_header(header);
   report["addressTakenFields"] = json_fields(type_facts.address_taken, table);
   json_arrayt merged;
   for(const auto &entry : type_facts.merged())
