@@ -193,6 +193,31 @@ symbol_exprt java_bytecode_convert_methodt::tmp_variable(
 ///   declares to be live and living in the slot pointed by `arg` for this
 ///   bytecode
 /// \return symbol_exprt or type-cast symbol_exprt
+/// \return false if \p type cannot be the type of a local variable that an
+///   instruction of kind \p type_char (`i`, `l`, `f`, `d`, `a`) loads or
+///   stores
+static bool local_type_fits(const typet &type, char type_char)
+{
+  switch(type_char)
+  {
+  case 'i':
+  {
+    const auto bv = type_try_dynamic_cast<bitvector_typet>(type);
+    return bv != nullptr && type.id() != ID_floatbv && bv->get_width() <= 32;
+  }
+  case 'l':
+    return type.id() == ID_signedbv && to_signedbv_type(type).get_width() == 64;
+  case 'f':
+    return type.id() == ID_floatbv && to_floatbv_type(type).get_width() == 32;
+  case 'd':
+    return type.id() == ID_floatbv && to_floatbv_type(type).get_width() == 64;
+  case 'a':
+    return type.id() == ID_pointer;
+  default:
+    return true;
+  }
+}
+
 exprt java_bytecode_convert_methodt::variable(
   const exprt &arg,
   char type_char,
@@ -206,8 +231,15 @@ exprt java_bytecode_convert_methodt::variable(
   const variablet &var=
     find_variable_for_slot(address, var_list);
 
-  if(!var.symbol_expr.identifier().empty())
+  // The local variable table is debug information: an entry whose type does
+  // not fit the instruction (kotlinc emits such ranges for inlined
+  // functions) is not used.
+  if(
+    !var.symbol_expr.identifier().empty() &&
+    local_type_fits(var.symbol_expr.type(), type_char))
+  {
     return var.symbol_expr;
+  }
 
   // an unnamed local variable
   irep_idt base_name = "anonlocal::" + std::to_string(number_int) + type_char;
