@@ -216,6 +216,40 @@ TEST_CASE("Fortran constructs", "[fortran]")
   }
 }
 
+TEST_CASE("Fortran format specifications", "[fortran]")
+{
+  // F2023 13.3, with Flang's extensions
+  REQUIRE(
+    fixed("  100 FORMAT(1X,I5,2(F8.3,1PE15.8),A,'X''Y',3HABC,T10,TL2,/,:,$)\n"
+          "      END\n") ==
+    "100 format(1x,i5,2(f8.3,1pe15.8),a,'X''Y',3hABC,t10,tl2,/,:,$)\n"
+    "end\n");
+  REQUIRE_THROWS_AS(
+    fixed("   10 FORMAT(I5,)\n      END\n"), fortran_syntax_errort);
+  REQUIRE_THROWS_AS(
+    fixed("   10 FORMAT(F8)\n      END\n"), fortran_syntax_errort);
+  REQUIRE_THROWS_AS(
+    fixed("   10 FORMAT(Q5)\n      END\n"), fortran_syntax_errort);
+}
+
+TEST_CASE("Fortran coarrays", "[fortran]")
+{
+  REQUIRE(
+    free_form("integer, allocatable :: a(:)[:], b[:, :]\n"
+              "real :: c[*]\n"
+              "allocate(a(10)[*], b[2, *])\n"
+              "a(1)[2] = c[3]\n"
+              "sync all\n"
+              "end\n") ==
+    "integer, allocatable :: a(:)[:], b[:, :]\n"
+    "real :: c[*]\n"
+    "allocate(a(10)[*], b[2, *])\n"
+    "a(1)[2] = c[3]\n"
+    "sync all\n"
+    "end\n");
+  REQUIRE_THROWS_AS(free_form("real :: c[*, 2]\nend\n"), fortran_syntax_errort);
+}
+
 TEST_CASE("Fortran syntax errors", "[fortran]")
 {
   REQUIRE_THROWS_AS(free_form("x = \n"), fortran_syntax_errort);

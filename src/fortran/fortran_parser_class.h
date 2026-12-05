@@ -78,6 +78,8 @@ protected:
   bool at_end();
   char peek();
   char peek_at(std::size_t offset);
+  /// the character of the token after the next one, skipping blanks
+  char peek_next();
   bool accept(char);
   bool accept(const char *);
   void expect(char);
@@ -152,6 +154,7 @@ protected:
   fortran_expr_ptrt parse_number();
   fortran_expr_ptrt parse_char_literal(const std::string &kind_prefix);
   fortran_expr_ptrt parse_array_constructor();
+  fortran_expr_ptrt parse_percent_function();
   /// `name`, `name(args)`, `x%name`, substrings
   fortran_expr_ptrt parse_designator();
   fortran_expr_ptrt continue_designator(fortran_expr_ptrt base);

@@ -15,6 +15,8 @@ Author: Kiro
 
 #include <util/invariant.h>
 
+#include "fortran_format.h"
+
 #include <cctype>
 #include <functional>
 
@@ -127,13 +129,13 @@ void fortran_parsert::parse_char_selector(fortran_type_spect &type)
   expect('(');
   auto len_value = [&]() -> fortran_expr_ptrt
   {
-    if(peek() == '*' && (peek_at(1) == ')' || peek_at(1) == ','))
+    if(peek() == '*' && (peek_next() == ')' || peek_next() == ','))
     {
       auto star = make_expr(fortran_exprt::kindt::STAR);
       ++pos;
       return star;
     }
-    if(peek() == ':' && (peek_at(1) == ')' || peek_at(1) == ','))
+    if(peek() == ':' && (peek_next() == ')' || peek_next() == ','))
     {
       auto colon = make_expr(fortran_exprt::kindt::STAR);
       colon->text = ":";
@@ -176,12 +178,12 @@ fortran_expr_ptrt fortran_parsert::parse_char_length()
   if(accept('('))
   {
     fortran_expr_ptrt result;
-    if(peek() == '*' && peek_at(1) == ')')
+    if(peek() == '*' && peek_next() == ')')
     {
       result = make_expr(fortran_exprt::kindt::STAR);
       ++pos;
     }
-    else if(peek() == ':' && peek_at(1) == ')')
+    else if(peek() == ':' && peek_next() == ')')
     {
       result = make_expr(fortran_exprt::kindt::STAR);
       result->text = ":";
@@ -217,12 +219,12 @@ fortran_array_spect fortran_parsert::parse_array_spec(bool coarray)
     fortran_dimensiont dimension;
     if(accept(".."))
       dimension.kind = fortran_dimensiont::kindt::ASSUMED_RANK;
-    else if(peek() == '*' && (peek_at(1) == close || peek_at(1) == ','))
+    else if(peek() == '*' && (peek_next() == close || peek_next() == ','))
     {
       ++pos;
       dimension.kind = fortran_dimensiont::kindt::ASSUMED_SIZE;
     }
-    else if(peek() == ':' && (peek_at(1) == close || peek_at(1) == ','))
+    else if(peek() == ':' && (peek_next() == close || peek_next() == ','))
     {
       ++pos;
       dimension.kind = fortran_dimensiont::kindt::COLON;
@@ -233,7 +235,7 @@ fortran_array_spect fortran_parsert::parse_array_spec(bool coarray)
       if(accept(':'))
       {
         dimension.lower = std::move(first);
-        if(peek() == '*' && (peek_at(1) == close || peek_at(1) == ','))
+        if(peek() == '*' && (peek_next() == close || peek_next() == ','))
         {
           ++pos;
           dimension.kind = fortran_dimensiont::kindt::ASSUMED_SIZE;
@@ -1093,6 +1095,9 @@ fortran_stmt_ptrt fortran_parsert::parse_format()
   skip_blanks();
   if(peek() != '(' || text->back() != ')')
     fail("expected a format specification in parentheses");
+  const std::string error = fortran_check_format(*text, pos, *statement);
+  if(!error.empty())
+    fail(error);
   fortran_format_stmtt format;
   format.specification = text->substr(pos);
   pos = text->size();

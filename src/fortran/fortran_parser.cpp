@@ -59,6 +59,15 @@ char fortran_parsert::peek_at(std::size_t offset)
   return pos + offset < text->size() ? (*text)[pos + offset] : '\0';
 }
 
+char fortran_parsert::peek_next()
+{
+  skip_blanks();
+  std::size_t i = pos + 1;
+  while(i < text->size() && (*text)[i] == ' ')
+    ++i;
+  return i < text->size() ? (*text)[i] : '\0';
+}
+
 bool fortran_parsert::accept(char c)
 {
   if(peek() != c)

@@ -245,12 +245,6 @@ void prescannert::end_statement()
     current.holleriths.emplace_back(hollerith_begin, current.text.size());
     context = contextt::NONE;
   }
-  // a trailing blank (free form) is not part of the statement
-  while(!current.text.empty() && current.text.back() == ' ')
-  {
-    current.text.pop_back();
-    current.positions.pop_back();
-  }
   if(current.text.empty())
   {
     if(!current.label.empty())
@@ -416,6 +410,16 @@ bool prescannert::cook(
     if(is_digit(c))
     {
       // a digit string, possibly the count of a Hollerith constant
+      if(pending_blank)
+      {
+        pending_blank = false;
+        if(!current.text.empty())
+        {
+          current.text.push_back(' ');
+          current.positions.push_back(
+            fortran_positiont{file_index, line_no, column(i)});
+        }
+      }
       std::size_t n = 0;
       const std::size_t digits_begin = current.text.size();
       bool counting = true;

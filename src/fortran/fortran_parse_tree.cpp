@@ -356,6 +356,8 @@ printert::expr(const fortran_exprt &e, int min_precedence, bool after)
   case kt::INTEGER_LITERAL:
   case kt::REAL_LITERAL:
     return with_kind(e.text);
+  case kt::UNSIGNED_LITERAL:
+    return with_kind(e.text + "u");
   case kt::LOGICAL_LITERAL:
     return with_kind("." + e.text + ".");
   case kt::BOZ_LITERAL:

@@ -87,6 +87,23 @@ void fortran_parsert::check_type_body_statement(
       parameter = parameter || a.kind == kt::KIND || a.kind == kt::LEN;
     if(!parameter)
     {
+      // R740 component-array-spec: explicit or deferred shape; R744
+      // component coarrays have a deferred coshape
+      using dk = fortran_dimensiont::kindt;
+      for(const auto &e : decl.entities)
+      {
+        bool explicit_shape = true, deferred = true;
+        for(const auto &d : e.array_spec)
+        {
+          explicit_shape = explicit_shape && d.kind == dk::EXPLICIT;
+          deferred = deferred && d.kind == dk::COLON && !d.lower;
+        }
+        if(!explicit_shape && !deferred)
+          error("a component has an explicit or deferred shape");
+        for(const auto &d : e.coarray_spec)
+          if(d.kind != dk::COLON || d.lower)
+            error("a coarray component has a deferred coshape");
+      }
       seen_component = true;
       return;
     }
@@ -626,7 +643,7 @@ fortran_stmt_ptrt fortran_parsert::parse_rank_case()
   else
   {
     expect('(');
-    if(peek() == '*' && peek_at(1) == ')')
+    if(peek() == '*' && peek_next() == ')')
     {
       rank.exprs.push_back(make_expr(fortran_exprt::kindt::STAR));
       ++pos;
@@ -650,12 +667,12 @@ void fortran_parsert::parse_type_parameter_values(fortran_exprst &values)
     const std::size_t saved = pos;
     auto keyword = accept_keyword_equals();
     fortran_expr_ptrt value;
-    if(peek() == '*' && (peek_at(1) == ',' || peek_at(1) == ')'))
+    if(peek() == '*' && (peek_next() == ',' || peek_next() == ')'))
     {
       value = make_expr(fortran_exprt::kindt::STAR);
       ++pos;
     }
-    else if(peek() == ':' && (peek_at(1) == ',' || peek_at(1) == ')'))
+    else if(peek() == ':' && (peek_next() == ',' || peek_next() == ')'))
     {
       value = make_expr(fortran_exprt::kindt::STAR);
       value->text = ":";

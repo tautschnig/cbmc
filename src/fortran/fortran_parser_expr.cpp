@@ -359,6 +359,11 @@ fortran_expr_ptrt fortran_parsert::parse_primary()
   }
   if(c == '[')
     return parse_array_constructor();
+  if(c == '%')
+  {
+    if(auto legacy = parse_percent_function())
+      return legacy;
+  }
   if(auto literal = parse_literal())
   {
     // R909 a substring of a character literal, 'abc'(1:2)
@@ -594,6 +599,15 @@ fortran_expr_ptrt fortran_parsert::parse_number()
   result->text = text->substr(begin, pos - begin);
   if(real)
     result->kind = fortran_exprt::kindt::REAL_LITERAL;
+  else if(
+    pos < text->size() && (*text)[pos] == 'u' &&
+    (pos + 1 >= text->size() || !is_name_char((*text)[pos + 1]) ||
+     (*text)[pos + 1] == '_'))
+  {
+    // 1u, 1u_8: an unsigned literal (extension of gfortran and Flang)
+    result->kind = fortran_exprt::kindt::UNSIGNED_LITERAL;
+    ++pos;
+  }
   if(pos + 1 < text->size() && (*text)[pos] == '_')
   {
     const char next = (*text)[pos + 1];
@@ -659,22 +673,23 @@ fortran_expr_ptrt fortran_parsert::continue_designator(fortran_expr_ptrt base)
     const char c = peek();
     if(c == '(' && peek_at(1) != '/')
     {
-      const bool substring = base->kind == fortran_exprt::kindt::PART_REF;
-      auto ref = std::make_unique<fortran_exprt>(
-        substring ? fortran_exprt::kindt::SUBSTRING
-                  : fortran_exprt::kindt::PART_REF);
+      // after a PART_REF, a second list is a substring range (R908) or,
+      // after a type name with type parameters, the component values of
+      // a structure constructor (R756), `t(k)(a, b)`
+      const bool after_part_ref = base->kind == fortran_exprt::kindt::PART_REF;
+      auto ref =
+        std::make_unique<fortran_exprt>(fortran_exprt::kindt::PART_REF);
       ref->location = base->location;
       ++pos;
       ref->operands.push_back(std::move(base));
       parse_arguments(ref->operands, false);
-      if(
-        substring && (ref->operands.size() != 2 ||
-                      ref->operands[1]->kind != fortran_exprt::kindt::RANGE))
-      {
-        fail("expected a substring range");
-      }
-      base = std::move(ref);
+      const bool substring =
+        after_part_ref && ref->operands.size() == 2 &&
+        ref->operands[1]->kind == fortran_exprt::kindt::RANGE;
       if(substring)
+        ref->kind = fortran_exprt::kindt::SUBSTRING;
+      base = std::move(ref);
+      if(after_part_ref)
         break;
     }
     else if(c == '[')
@@ -686,8 +701,29 @@ fortran_expr_ptrt fortran_parsert::continue_designator(fortran_expr_ptrt base)
       ++pos;
       selector->operands.push_back(std::move(base));
       do
-        selector->operands.push_back(parse_argument(false));
-      while(accept(','));
+      {
+        if(peek() == '*' && (peek_next() == ']' || peek_next() == ','))
+        {
+          // `[*]` of an allocation (R934)
+          selector->operands.push_back(make_expr(fortran_exprt::kindt::STAR));
+          ++pos;
+          continue;
+        }
+        auto item = parse_argument(false);
+        // R926 image-selector-spec: STAT= is a variable
+        if(item->kind == fortran_exprt::kindt::KEYWORD && item->text == "stat")
+        {
+          const auto k = item->operands[0]->kind;
+          if(
+            k != fortran_exprt::kindt::NAME &&
+            k != fortran_exprt::kindt::PART_REF &&
+            k != fortran_exprt::kindt::COMPONENT)
+          {
+            fail("STAT= needs a variable");
+          }
+        }
+        selector->operands.push_back(std::move(item));
+      } while(accept(','));
       expect(']');
       base = std::move(selector);
     }
@@ -736,6 +772,8 @@ void fortran_parsert::parse_arguments(
 // R1523 actual-arg-spec, R920 section-subscript
 fortran_expr_ptrt fortran_parsert::parse_argument(bool allow_alt_return)
 {
+  if(auto legacy = parse_percent_function())
+    return legacy;
   if(allow_alt_return && (peek() == '*' || peek() == '&'))
   {
     auto result = make_expr(fortran_exprt::kindt::ALT_RETURN);
@@ -772,8 +810,15 @@ fortran_expr_ptrt fortran_parsert::parse_range_rest(fortran_expr_ptrt lower)
   auto bound = [&]() -> fortran_expr_ptrt
   {
     const char c = peek();
-    if(c == ',' || c == ')' || c == ':' || c == '\0')
+    if(c == ',' || c == ')' || c == ']' || c == ':' || c == '\0')
       return nullptr;
+    if(c == '*' && (peek_next() == ']' || peek_next() == ','))
+    {
+      // the last upper cobound of an allocation, `[1:*]` (R934)
+      auto star = make_expr(fortran_exprt::kindt::STAR);
+      ++pos;
+      return star;
+    }
     return parse_expr();
   };
   result->operands.push_back(bound());
@@ -782,4 +827,30 @@ fortran_expr_ptrt fortran_parsert::parse_range_rest(fortran_expr_ptrt lower)
   else
     result->operands.push_back(nullptr);
   return result;
+}
+
+/// `%VAL(x)`, `%REF(x)` and `%LOC(x)`, legacy extensions that Flang and
+/// gfortran accept; a PART_REF whose base name includes the `%`. Null if
+/// there is none here.
+fortran_expr_ptrt fortran_parsert::parse_percent_function()
+{
+  if(peek() != '%')
+    return nullptr;
+  const std::size_t saved = pos;
+  ++pos;
+  for(const char *name : {"val", "ref", "loc"})
+  {
+    if(accept_keyword(name) && peek() == '(')
+    {
+      auto function = make_expr(fortran_exprt::kindt::NAME);
+      function->text = std::string{"%"} + name;
+      auto ref = make_expr(fortran_exprt::kindt::PART_REF);
+      ++pos;
+      ref->operands.push_back(std::move(function));
+      parse_arguments(ref->operands, false);
+      return ref;
+    }
+  }
+  pos = saved;
+  return nullptr;
 }

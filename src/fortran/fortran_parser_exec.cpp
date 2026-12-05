@@ -603,7 +603,7 @@ void fortran_parsert::parse_io_control(fortran_io_stmtt &io)
     const std::size_t saved = pos;
     auto keyword = accept_keyword_equals();
     fortran_expr_ptrt value;
-    if(peek() == '*' && (peek_at(1) == ',' || peek_at(1) == ')'))
+    if(peek() == '*' && (peek_next() == ',' || peek_next() == ')'))
     {
       value = make_expr(fortran_exprt::kindt::STAR);
       ++pos;
@@ -987,7 +987,7 @@ fortran_stmt_ptrt fortran_parsert::parse_image_control(fortran_stmt_kindt kind)
   const bool optional_list = kind == sk::SYNC_ALL || kind == sk::SYNC_MEMORY;
   if(kind != sk::FAIL_IMAGE)
   {
-    if(peek() == '(' && peek_at(1) == ')' && optional_list)
+    if(peek() == '(' && peek_next() == ')' && optional_list)
     {
       pos += 2;
       control.has_control_list = true;

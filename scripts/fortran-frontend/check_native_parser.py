@@ -64,11 +64,19 @@ SIGNED_LITERAL = re.compile(
     r"(Signed(?:Int|Real)LiteralConstant(?: -> Real)? = ')([^']*)(')")
 
 
+HOLLERITH = re.compile(r"(HollerithLiteralConstant -> string = ')(.*)('$)",
+                       re.MULTILINE)
+
+
 def normalise(dump):
     """Flang's dump shows the source text of signed literal constants,
-    blanks included (`- 1`); the printer writes `-1`."""
-    return SIGNED_LITERAL.sub(
+    blanks included (`- 1`); the printer writes `-1`. Flang 20 lower-cases
+    the characters of Hollerith constants in free-form source, so these
+    are compared without case."""
+    dump = SIGNED_LITERAL.sub(
         lambda m: m.group(1) + m.group(2).replace(" ", "") + m.group(3), dump)
+    return HOLLERITH.sub(
+        lambda m: m.group(1) + m.group(2).lower() + m.group(3), dump)
 
 
 def without_directives(dump):

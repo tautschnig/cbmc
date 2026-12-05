@@ -76,6 +76,9 @@ struct fortran_exprt
   {
     /// text: digits; kind_param: optional kind (R708)
     INTEGER_LITERAL,
+    /// text: digits, written with a `u` suffix (extension); kind_param:
+    /// optional kind
+    UNSIGNED_LITERAL,
     /// text: the literal as written, in lower case (R714)
     REAL_LITERAL,
     /// operands: real part, imaginary part (R718)
