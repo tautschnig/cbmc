@@ -593,12 +593,13 @@ static void merge_variable_table_entries(
 ///   all of which should concern the same slot index.
 /// \param varlimit: end of sequence of variable table entries
 /// \param amap: map from bytecode address to instruction
-/// \param dominator_analysis: already-calculated dominator tree
+/// \param dominator_analysis: returns the dominator tree of the method,
+///   computing it on the first call (only merges need it)
 void java_bytecode_convert_methodt::find_initializers_for_slot(
   local_variable_table_with_holest::iterator firstvar,
   local_variable_table_with_holest::iterator varlimit,
   const address_mapt &amap,
-  const java_cfg_dominatorst &dominator_analysis)
+  const lazy_dominatorst &dominator_analysis)
 {
   // Build a simple map from instruction PC to the variable
   // live in this slot at that PC, and a map from each variable
@@ -653,7 +654,7 @@ void java_bytecode_convert_methodt::find_initializers_for_slot(
     INVARIANT(merge_vars.size()>=2, "merging requires at least 2 variables");
 
     merge_variable_table_entries(
-      *merge_into, merge_vars, dominator_analysis, log.status());
+      *merge_into, merge_vars, dominator_analysis(), log.status());
   }
 }
 
@@ -686,12 +687,12 @@ static void walk_to_next_index(
 /// Combines entries in `vars` which flow together.
 /// \param vars: Local variable table
 /// \param amap: Map from bytecode index to instruction
-/// \param dominator_analysis: Already computed dominator tree for the Java
-///   function described by `amap`
+/// \param dominator_analysis: Returns the dominator tree for the Java
+///   function described by `amap`, computing it on the first call
 void java_bytecode_convert_methodt::find_initializers(
   local_variable_table_with_holest &vars,
   const address_mapt &amap,
-  const java_cfg_dominatorst &dominator_analysis)
+  const lazy_dominatorst &dominator_analysis)
 {
   // Sort table entries by local slot index:
   std::sort(vars.begin(), vars.end(), lt_index);
@@ -741,10 +742,22 @@ void java_bytecode_convert_methodt::setup_local_variables(
   const methodt &m,
   const address_mapt &amap)
 {
-  // Compute CFG dominator tree
-  java_cfg_dominatorst dominator_analysis;
+  // The CFG dominator tree is only needed to merge variable table entries
+  // (find_initializers_for_slot). Its dominator sets take memory quadratic
+  // in the length of the method (every instruction of a straight-line
+  // static initializer dominates all later ones), so compute it on demand.
+  std::optional<java_cfg_dominatorst> dominators;
   method_with_amapt dominator_args(m, amap);
-  dominator_analysis(dominator_args);
+  const lazy_dominatorst dominator_analysis =
+    [&dominators, &dominator_args]() -> const java_cfg_dominatorst &
+  {
+    if(!dominators.has_value())
+    {
+      dominators.emplace();
+      (*dominators)(dominator_args);
+    }
+    return *dominators;
+  };
 
 #ifdef DEBUG
   log.debug() << "jcm: setup-local-vars: m.is_static " << m.is_static

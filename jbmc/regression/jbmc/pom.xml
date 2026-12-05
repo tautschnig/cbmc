@@ -232,6 +232,7 @@
         <module>lambda2</module>
         <module>lambda3</module>
         <module>lambda4</module>
+        <module>large-static-initializer</module>
         <module>lazyloading1</module>
         <module>lazyloading10</module>
         <module>lazyloading11</module>

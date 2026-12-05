@@ -25,7 +25,9 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "ci_lazy_methods_needed.h"
 #include "java_bytecode_parse_tree.h"
 
+#include <functional>
 #include <list>
+#include <optional>
 #include <vector>
 
 class class_hierarchyt;
@@ -259,18 +261,20 @@ public:
   };
   typedef cfg_dominators_templatet<method_with_amapt, method_offsett, false>
     java_cfg_dominatorst;
+  /// Returns the dominator tree of a method, computed on the first call
+  typedef std::function<const java_cfg_dominatorst &()> lazy_dominatorst;
 
 protected:
   void find_initializers(
     local_variable_table_with_holest &vars,
     const address_mapt &amap,
-    const java_cfg_dominatorst &doms);
+    const lazy_dominatorst &doms);
 
   void find_initializers_for_slot(
     local_variable_table_with_holest::iterator firstvar,
     local_variable_table_with_holest::iterator varlimit,
     const address_mapt &amap,
-    const java_cfg_dominatorst &doms);
+    const lazy_dominatorst &doms);
 
   void setup_local_variables(const methodt &m, const address_mapt &amap);
 
