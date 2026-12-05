@@ -270,6 +270,7 @@
         <module>loop1</module>
         <module>lots_local_variables_manual</module>
         <module>lots_of_local_variables</module>
+        <module>lvt-parameter-ranges</module>
         <module>lvt-unexpected</module>
         <module>main-args-elements-non-null1</module>
         <module>main-args-elements-non-null2</module>

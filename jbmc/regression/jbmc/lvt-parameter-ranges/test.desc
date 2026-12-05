@@ -1,0 +1,14 @@
+CORE
+LvtParamTest
+--function LvtParamTest.check -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The local variable table of lvt_param_ranges.f describes its parameter x in
+two ranges, neither from address 0, as kotlinc does for the parameters of
+suspend functions. create_parameter_names required at most one entry per
+parameter slot ("should have at most one entry per index").
