@@ -339,6 +339,12 @@ private:
     const irep_idt &function,
     const perf_body_factst &facts,
     function_summaryt &summary) const;
+  /// Compute function_summaryt::emptied_fields and consumed_paths of
+  /// \p function (after cost).
+  void consumption(
+    const irep_idt &function,
+    const perf_body_factst &facts,
+    function_summaryt &summary) const;
   /// Compute function_summaryt::growth_conditions (after cost, caps and
   /// steps).
   void growth_conditions(
@@ -853,6 +859,193 @@ void summarisert::net_growth(
     }
     if(net)
       summary.net_grown_fields.insert(path);
+  }
+}
+
+void summarisert::consumption(
+  const irep_idt &function,
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
+  summary.emptied_fields.clear();
+  summary.consumed_paths.clear();
+  const auto f = goto_functions.function_map.find(function);
+  if(f == goto_functions.function_map.end())
+    return;
+  const goto_programt &body = f->second.body;
+  // What each call does to each path, in terms of the caller: the callee
+  // empties it, walks it, or walks it only consumingly. Callees in the
+  // component are not used (their summaries may not be final).
+  struct call_factst
+  {
+    std::set<perf_patht> emptied;
+    std::set<perf_patht> walked;
+    std::set<perf_patht> consumed;
+  };
+  std::map<unsigned, call_factst> calls;
+  std::set<perf_patht> candidates;
+  for(const auto &[path, sites] : facts.empty_sites)
+    candidates.insert(path);
+  for(const auto &call : facts.calls)
+  {
+    if(call.callee.empty() || call.once)
+      continue;
+    const function_summaryt *callee = find_summary(call.callee);
+    if(callee == nullptr)
+      continue;
+    call_factst &c = calls[call.instruction->location_number];
+    const bool final = component.count(call.callee) == 0;
+    if(!call.amortised)
+    {
+      for(const auto &path : callee->cost.paths)
+      {
+        if(const auto p = lift(call, call.callee, path))
+        {
+          c.walked.insert(*p);
+          if(final && callee->consumed_paths.count(path) != 0)
+          {
+            c.consumed.insert(*p);
+            candidates.insert(*p);
+          }
+        }
+      }
+      for(const auto parameter : callee->cost.parameters)
+      {
+        if(parameter < call.value.size())
+        {
+          const auto &terms = call.value[parameter].paths;
+          c.walked.insert(terms.begin(), terms.end());
+        }
+      }
+    }
+    if(!final)
+      continue;
+    for(const auto &path : callee->emptied_fields)
+    {
+      if(const auto p = lift(call, call.callee, path))
+      {
+        c.emptied.insert(*p);
+        candidates.insert(*p);
+      }
+    }
+  }
+  if(candidates.empty())
+    return;
+  std::vector<goto_programt::const_targett> instructions;
+  std::unordered_map<unsigned, std::size_t> index;
+  forall_goto_program_instructions(t, body)
+  {
+    index.emplace(t->location_number, instructions.size());
+    instructions.push_back(t);
+  }
+  if(instructions.empty())
+    return;
+  std::vector<std::vector<std::size_t>> successors(instructions.size());
+  std::vector<std::vector<std::size_t>> predecessors(instructions.size());
+  for(std::size_t i = 0; i < instructions.size(); ++i)
+  {
+    for(const auto &successor : body.get_successors(instructions[i]))
+    {
+      const std::size_t j = index.at(successor->location_number);
+      successors[i].push_back(j);
+      predecessors[j].push_back(i);
+    }
+  }
+  auto sites_of = [](
+                    const std::map<perf_patht, std::set<unsigned>> &sites,
+                    const perf_patht &path) -> const std::set<unsigned> *
+  {
+    const auto entry = sites.find(path);
+    return entry == sites.end() ? nullptr : &entry->second;
+  };
+  for(const auto &path : candidates)
+  {
+    // The instructions that empty the path.
+    std::vector<bool> empties(instructions.size(), false);
+    for(std::size_t i = 0; i < instructions.size(); ++i)
+    {
+      const unsigned location = instructions[i]->location_number;
+      const auto *own = sites_of(facts.empty_sites, path);
+      const auto c = calls.find(location);
+      empties[i] = (own != nullptr && own->count(location) != 0) ||
+                   (c != calls.end() && c->second.emptied.count(path) != 0);
+    }
+    // Instructions reachable from the entry, and those from which the end
+    // is reachable, on paths that do not empty the path.
+    std::vector<bool> from_entry(instructions.size(), false);
+    std::vector<bool> to_end(instructions.size(), false);
+    std::vector<std::size_t> work;
+    if(!empties[0])
+    {
+      from_entry[0] = true;
+      work.push_back(0);
+    }
+    while(!work.empty())
+    {
+      const std::size_t i = work.back();
+      work.pop_back();
+      for(const std::size_t j : successors[i])
+      {
+        if(!empties[j] && !from_entry[j])
+        {
+          from_entry[j] = true;
+          work.push_back(j);
+        }
+      }
+    }
+    bool emptied = true;
+    for(std::size_t i = 0; i < instructions.size(); ++i)
+    {
+      if(instructions[i]->is_end_function() && !empties[i])
+      {
+        emptied &= !from_entry[i];
+        to_end[i] = true;
+        work.push_back(i);
+      }
+    }
+    while(!work.empty())
+    {
+      const std::size_t i = work.back();
+      work.pop_back();
+      for(const std::size_t j : predecessors[i])
+      {
+        if(!empties[j] && !to_end[j])
+        {
+          to_end[j] = true;
+          work.push_back(j);
+        }
+      }
+    }
+    if(emptied)
+      summary.emptied_fields.insert(path);
+    if(summary.cost.paths.count(path) == 0)
+      continue;
+    // Every walk of the path is on paths that empty it: the function's own
+    // walks (walk_sites) and its calls that walk it, unless the callee's
+    // walk consumes it itself.
+    bool walks = false;
+    bool consumed = true;
+    for(std::size_t i = 0; i < instructions.size() && consumed; ++i)
+    {
+      const unsigned location = instructions[i]->location_number;
+      const auto *own = sites_of(facts.walk_sites, path);
+      const auto c = calls.find(location);
+      const bool own_walk = own != nullptr && own->count(location) != 0;
+      const bool call_walk =
+        c != calls.end() && c->second.walked.count(path) != 0;
+      if(!own_walk && !call_walk)
+        continue;
+      walks = true;
+      if(!own_walk && c != calls.end() && c->second.consumed.count(path) != 0)
+      {
+        continue;
+      }
+      consumed = empties[i] || !from_entry[i] || !to_end[i];
+    }
+    // (cost.paths holds the paths of own_cost, which are all in walk_sites,
+    // and those of the calls)
+    if(walks && consumed)
+      summary.consumed_paths.insert(path);
   }
 }
 
@@ -1596,6 +1789,7 @@ bool summarisert::summarise(
   accumulations(facts, summary);
   cost(facts, summary);
   net_growth(function, facts, summary);
+  consumption(function, facts, summary);
   caps(facts, summary);
   steps(facts, summary);
   growth_conditions(facts, summary);
@@ -1630,6 +1824,8 @@ void summarisert::prune_global_scalars(function_summaryt &summary) const
   prune_set(summary.reset_fields);
   prune_set(summary.shrunk_fields);
   prune_set(summary.truncated_fields);
+  prune_set(summary.emptied_fields);
+  prune_set(summary.consumed_paths);
   prune_set(summary.bounded_fields);
   prune_set(summary.grown_lists);
   prune_set(summary.reset_lists);

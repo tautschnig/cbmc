@@ -294,6 +294,18 @@ struct function_summaryt
   /// whose every growing path also undoes the growth (push, work, pop) is
   /// not included.
   std::set<perf_patht> net_grown_fields;
+  /// Fields of reset_fields or shrunk_fields that every path of the
+  /// function from its entry to a return sets to a constant, in its own
+  /// code or in callees that empty them (Rust's `clear`, `drain(..)`):
+  /// after a call, the collection holds at most what the call added after
+  /// emptying it.
+  std::set<perf_patht> emptied_fields;
+  /// The paths of cost.paths that the function walks only on paths that
+  /// also empty them (a consuming walk: `v.drain(..)`, or a walk followed
+  /// or preceded by `v.clear()`; also in callees). A sequence of calls
+  /// walks each item at most once after it was added, so the walk is not
+  /// linear per call for F7.
+  std::set<perf_patht> consumed_paths;
   std::set<perf_patht> bounded_fields;
   /// The smallest constant that the function compares each field of
   /// bounded_fields with.

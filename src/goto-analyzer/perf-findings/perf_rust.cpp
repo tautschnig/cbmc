@@ -2471,13 +2471,27 @@ void rust_lowert::table_summary(
     break;
   }
   case opt::REMOVE:
+  {
     if(!length.has_value())
       return;
     writes_receiver();
     summary.cost.cost_class = perf_costt::classt::LINEAR;
     summary.cost.paths.insert(*length);
     summary.shrunk_fields.insert(*length);
+    // `drain(..)` removes all items: its walk consumes the collection
+    const std::string name = perf_rust_std_name(id2string(symbol.pretty_name));
+    const std::string pretty = id2string(symbol.pretty_name);
+    const std::string full = "ops::RangeFull>";
+    if(
+      name.size() >= 7 && name.compare(name.size() - 7, 7, "::drain") == 0 &&
+      pretty.size() >= full.size() &&
+      pretty.compare(pretty.size() - full.size(), full.size(), full) == 0)
+    {
+      summary.emptied_fields.insert(*length);
+      summary.consumed_paths.insert(*length);
+    }
     break;
+  }
   case opt::POP:
     if(!length.has_value())
       return;
@@ -2497,7 +2511,10 @@ void rust_lowert::table_summary(
       summary.truncated_fields.insert(*length);
     }
     else
+    {
       summary.reset_fields.insert(*length);
+      summary.emptied_fields.insert(*length);
+    }
     break;
   }
   case opt::CONSTANT:

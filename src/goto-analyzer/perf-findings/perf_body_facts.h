@@ -259,6 +259,14 @@ struct perf_body_factst
   /// keep the field bounded, so it does not grow in net
   /// (function_summaryt::net_grown_fields).
   std::set<perf_patht> tested_undo_fields;
+  /// The instructions of the function's own code that set each location of
+  /// reset_fields to a constant (`v.len = 0`: the collection is emptied),
+  /// by location number (function_summaryt::emptied_fields).
+  std::map<perf_patht, std::set<unsigned>> empty_sites;
+  /// Where the function's own code walks each path of own_cost.paths: the
+  /// headers of its loops and its calls whose cost the library tables give,
+  /// by location number (function_summaryt::consumed_paths).
+  std::map<perf_patht, std::set<unsigned>> walk_sites;
   /// The instructions of the function's own code that link a node after a
   /// walk of a list (appends, sorted insertions), by list and location
   /// number (for growth_conditions; not in growth_sites, which caps use).

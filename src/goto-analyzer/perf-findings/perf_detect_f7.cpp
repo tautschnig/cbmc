@@ -526,11 +526,19 @@ perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
           site.bucket = bucket->second;
         result.push_back(site);
       };
+      // A walk that consumes the collection (it is emptied on every path
+      // through the walk: `drain(..)`, a walk and a `clear`) costs O(n)
+      // once per n additions: not a walk per iteration.
+      auto consumed = [&](const perf_patht &path)
+      { return !growth && summary->consumed_paths.count(path) != 0; };
       // Through a function pointer only the steps of one candidate (walk
       // and growth in the same call) make a finding; the growths of all
       // candidates count as growth, not as resets.
       for(const auto &step : summary->steps)
-        add(step.first, step.second);
+      {
+        if(!consumed(step.first))
+          add(step.first, step.second);
+      }
       if(through_pointer && !growth)
         continue;
       if(growth)
@@ -543,7 +551,10 @@ perf_detectort::f7_sites(const loop_contextt &loop, bool growth) const
       else
       {
         for(const auto &path : summary->cost.paths)
-          add(path, {});
+        {
+          if(!consumed(path))
+            add(path, {});
+        }
       }
     }
   }

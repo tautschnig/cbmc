@@ -1,0 +1,19 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:124: F7 \[proven\] in scan: Scan::line\(&s, .*\)$
+^  cost: each iteration costs O\(`s\.buf\.len`\) and grows it by 1: O\(n\^2\) for n iterations$
+--
+^src/lib.rs:[0-9]+: .*F7 .* in deferred:
+^src/lib.rs:[0-9]+: .*F7 .* in queue:
+^src/lib.rs:[0-9]+: .*F7 .* in section:
+--
+A walk that empties the collection on every path through it is consuming
+(function_summaryt::consumed_paths): `drain(..)` (Deferred::evaluate_now,
+and BinaryHeap::clear through BinaryHeap::drain), and a walk followed by a
+`clear` in the same call (Section::line). Each item is walked at most once
+after it was added, so a loop that calls these and grows the collection on
+other paths is linear. Scan::line walks on the path that grows and clears
+only on another path: quadratic.

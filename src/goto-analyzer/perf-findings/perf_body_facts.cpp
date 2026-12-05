@@ -331,6 +331,8 @@ static void find_growth(
   }
   facts.reset_fields.insert(*path);
   facts.undo_sites[*path].insert(t->location_number);
+  if(rhs.is_constant())
+    facts.empty_sites[*path].insert(t->location_number);
 }
 
 /// \return true if \p expr is a constant of at least 16 (a capacity, not a
@@ -1820,6 +1822,10 @@ find_own_loops(const function_contextt &context, perf_body_factst &facts)
   for(const auto *loop_entry : iterating_loops(loops, context.ns))
   {
     const auto &loop = loop_entry->second;
+    // The paths that this loop adds to own_cost.paths are walked at its
+    // header (walk_sites).
+    std::set<perf_patht> earlier;
+    earlier.swap(facts.own_cost.paths);
     const std::size_t member_walks = dest.arguments.size();
     std::set<std::size_t> walked;
     const bool walks = list_walk_facts(context, loop, walked, facts);
@@ -1869,6 +1875,9 @@ find_own_loops(const function_contextt &context, perf_body_factst &facts)
       counted_loop_facts(context, loop_entry->first, loop, facts);
     if(!walks && traversed.empty() && !counted)
       facts.own_cost.cost_class = perf_costt::classt::UNKNOWN;
+    for(const auto &path : facts.own_cost.paths)
+      facts.walk_sites[path].insert(loop_entry->first->location_number);
+    facts.own_cost.paths.insert(earlier.begin(), earlier.end());
   }
   dest.comparison = comparison_scan && !single_scan;
 }
@@ -4010,8 +4019,16 @@ perf_body_factst perf_body_facts(const function_contextt &context)
   for(auto &call : facts.calls)
   {
     call.amortised = capacity_guarded(context, facts, call.instruction, {});
-    if(!call.once)
-      library_call_cost(context, call, facts);
+    if(call.once)
+      continue;
+    // The paths that the call adds to own_cost.paths are walked at the
+    // call (walk_sites).
+    std::set<perf_patht> earlier;
+    earlier.swap(facts.own_cost.paths);
+    library_call_cost(context, call, facts);
+    for(const auto &path : facts.own_cost.paths)
+      facts.walk_sites[path].insert(call.instruction->location_number);
+    facts.own_cost.paths.insert(earlier.begin(), earlier.end());
   }
   find_own_loops(context, facts);
   find_return_sources(context, facts);
