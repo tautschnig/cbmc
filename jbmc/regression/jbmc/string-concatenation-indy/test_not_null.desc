@@ -1,0 +1,10 @@
+CORE
+Concat
+--function Concat.notNull -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The result of a string concatenation is a String, not null.

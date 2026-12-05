@@ -374,6 +374,16 @@ protected:
     const exprt &arg0,
     codet &result_code);
 
+  exprt convert_string_concatenation(
+    const source_locationt &location,
+    const exprt &parts,
+    const java_method_typet &method_type,
+    const code_function_callt::argumentst &arguments,
+    codet &result_code);
+
+  symbol_exprt
+  string_builder_method(const std::string &name, const std::string &descriptor);
+
   code_blockt convert_astore(
     const irep_idt &statement,
     const exprt::operandst &op,

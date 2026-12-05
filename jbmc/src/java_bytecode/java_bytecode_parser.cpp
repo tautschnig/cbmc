@@ -114,6 +114,9 @@ private:
   std::optional<lambda_method_handlet>
   parse_method_handle(const class method_handle_infot &entry);
   void read_bootstrapmethods_entry();
+  std::optional<classt::string_concatenationt> parse_string_concatenation(
+    const class method_handle_infot &bootstrap_method,
+    const std::vector<u2> &arguments);
 
   void skip_bytes(std::size_t bytes)
   {
@@ -521,6 +524,10 @@ void java_bytecode_parsert::get_class_refs()
     default: {}
     }
   }
+
+  // string concatenations are converted to calls of StringBuilder methods
+  if(!parse_tree.parsed_class.string_concatenations.empty())
+    parse_tree.class_refs.insert("java.lang.StringBuilder");
 
   get_annotation_class_refs(parse_tree.parsed_class.annotations);
 
@@ -2001,6 +2008,16 @@ void java_bytecode_parsert::read_bootstrapmethods_entry()
     for(size_t i = 0; i < num_bootstrap_arguments; i++)
       u2_values[i] = read<u2>();
 
+    // string concatenation (StringConcatFactory)
+    if(
+      auto concatenation = parse_string_concatenation(method_handle, u2_values))
+    {
+      parse_tree.parsed_class.string_concatenations.emplace(
+        bootstrap_method_index, std::move(*concatenation));
+      store_unknown_method_handle(bootstrap_method_index);
+      continue;
+    }
+
     // try parsing bootstrap method handle
     // each entry contains a MethodHandle structure
     // u2 tag
@@ -2109,6 +2126,53 @@ void java_bytecode_parsert::read_bootstrapmethods_entry()
     parse_tree.parsed_class.add_method_handle(
       bootstrap_method_index, *lambda_method_handle);
   }
+}
+
+/// \param bootstrap_method: the method handle of a bootstrap method
+/// \param arguments: the constant pool indices of its static arguments
+/// \return the recipe and constants if \p bootstrap_method is
+///   java.lang.invoke.StringConcatFactory.makeConcatWithConstants, with a
+///   String recipe and String constants, or makeConcat; nothing otherwise
+std::optional<java_bytecode_parsert::classt::string_concatenationt>
+java_bytecode_parsert::parse_string_concatenation(
+  const method_handle_infot &bootstrap_method,
+  const std::vector<u2> &arguments)
+{
+  if(
+    bootstrap_method.get_handle_kind() !=
+    method_handle_infot::method_handle_kindt::REF_invokeStatic)
+  {
+    return {};
+  }
+  const std::function<pool_entryt &(u2)> pool_entry_lambda =
+    [this](u2 index) -> pool_entryt & { return pool_entry(index); };
+  const base_ref_infot &reference =
+    bootstrap_method.get_reference(pool_entry_lambda);
+  if(
+    reference.get_class(pool_entry_lambda).get_name(pool_entry_lambda) !=
+    "java/lang/invoke/StringConcatFactory")
+  {
+    return {};
+  }
+  const irep_idt name =
+    reference.get_name_and_type(pool_entry_lambda).get_name(pool_entry_lambda);
+  classt::string_concatenationt result;
+  if(name == "makeConcat")
+    return arguments.empty() ? std::optional{result} : std::nullopt;
+  if(name != "makeConcatWithConstants" || arguments.empty())
+    return {};
+  for(std::size_t i = 0; i < arguments.size(); ++i)
+  {
+    const pool_entryt &argument = pool_entry(arguments[i]);
+    if(argument.tag != CONSTANT_String)
+      return {};
+    const std::string text = id2string(pool_entry(argument.ref1).s);
+    if(i == 0)
+      result.recipe = text;
+    else
+      result.constants.push_back(text);
+  }
+  return result;
 }
 
 /// Creates an unknown method handle and puts it into the parsed_class

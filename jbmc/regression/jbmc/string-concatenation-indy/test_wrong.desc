@@ -1,0 +1,13 @@
+CORE
+Concat
+--function Concat.stringsWrong --java-assume-inputs-non-null --max-nondet-string-length 100 -cp target/classes
+^EXIT=10$
+^SIGNAL=0$
+^\[java::Concat\.stringsWrong:\(Ljava/lang/String;Ljava/lang/String;\)V\.assertion\.1\] line 22 .*: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The constant "/" of the recipe is part of the result. (Without a bound on
+the length of nondet strings, building the trace runs out of memory, also
+for the same method compiled for Java 8.)

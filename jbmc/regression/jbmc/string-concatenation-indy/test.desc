@@ -1,0 +1,13 @@
+CORE
+Concat
+--function Concat.strings --java-assume-inputs-non-null -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+javac compiles `a + "/" + b` for Java 11 to invokedynamic with the bootstrap
+method StringConcatFactory.makeConcatWithConstants and the recipe "\1/\1".
+The front end converts it to what javac emits for Java 8, a StringBuilder
+whose appends the string solver models. It used to give null.
