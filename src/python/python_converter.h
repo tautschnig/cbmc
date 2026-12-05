@@ -3128,6 +3128,10 @@ private:
   /// container_slot_equal, after reading a native string-id handle back as
   /// its string (two handles of equal strings need not be equal).
   exprt list_element_equal(const exprt &a, const exprt &b);
+  /// The value \p v searched for in a list of \p element_type (index,
+  /// count, remove), as it is compared with the elements: \p v itself (a
+  /// str for a list of string-id handles: its handle).
+  exprt search_value_for(const typet &element_type, const exprt &v);
 
   /// The set of the elements \p elems (PLR §6.2.6: later elements equal to
   /// an earlier one are dropped), as a set-semantic list held in a fresh

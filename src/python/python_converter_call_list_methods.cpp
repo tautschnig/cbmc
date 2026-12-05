@@ -811,7 +811,7 @@ std::optional<exprt> python_convertert::try_list_method(
     {
       exprt search = convert_expression(*as_array(args).begin());
       if(search.type() != data_type.element_type())
-        search = coerce_element(search, data_type.element_type());
+        search = search_value_for(data_type.element_type(), search);
 
       // Closed-form index (comprehension-closedform plan, P3;
       // --python-smt-containers): PLR list.index returns the FIRST
@@ -827,7 +827,7 @@ std::optional<exprt> python_convertert::try_list_method(
       {
         const std::size_t pc_before = pending_checks.size();
         symbol_exprt qj = fresh_bound_index("__idx_j_");
-        exprt qmatch = container_slot_equal(index_exprt{data, qj}, search);
+        exprt qmatch = list_element_equal(index_exprt{data, qj}, search);
         if(
           pending_checks.size() == pc_before && !qmatch.is_nil() &&
           quantifier_safe_term(qmatch))
@@ -835,12 +835,12 @@ std::optional<exprt> python_convertert::try_list_method(
           exprt found = exists_in_range(qj, length, qmatch);
           const typet k_t = signedbv_typet{64};
           symbol_exprt k = mint_witness_symbol("__idx_k_", k_t);
-          exprt k_match = container_slot_equal(index_exprt{data, k}, search);
+          exprt k_match = list_element_equal(index_exprt{data, k}, search);
           symbol_exprt pj = fresh_bound_index("__idx_p_");
           exprt k_min = forall_in_range(
             pj,
             k,
-            not_exprt{container_slot_equal(index_exprt{data, pj}, search)});
+            not_exprt{list_element_equal(index_exprt{data, pj}, search)});
           exprt k_constraints = and_exprt{
             binary_relation_exprt{from_integer(0, k_t), ID_le, k},
             binary_relation_exprt{k, ID_lt, length},
@@ -863,7 +863,7 @@ std::optional<exprt> python_convertert::try_list_method(
       {
         exprt idx = from_integer(i, signedbv_typet{64});
         exprt in_range = binary_relation_exprt{idx, ID_lt, length};
-        exprt match = container_slot_equal(index_exprt{data, idx}, search);
+        exprt match = list_element_equal(index_exprt{data, idx}, search);
         result = if_exprt{and_exprt{in_range, match}, idx, result};
       }
       // PLR list.index: raise ValueError when the value is absent.
@@ -882,14 +882,14 @@ std::optional<exprt> python_convertert::try_list_method(
     {
       exprt search = convert_expression(*as_array(args).begin());
       if(search.type() != data_type.element_type())
-        search = coerce_element(search, data_type.element_type());
+        search = search_value_for(data_type.element_type(), search);
       exprt count = from_integer(0, python_int_type());
       for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
       {
         exprt idx = from_integer(i, signedbv_typet{64});
         exprt match = and_exprt{
           binary_relation_exprt{idx, ID_lt, length},
-          container_slot_equal(index_exprt{data, idx}, search)};
+          list_element_equal(index_exprt{data, idx}, search)};
         count = plus_exprt{
           count,
           if_exprt{
@@ -1025,7 +1025,7 @@ std::optional<exprt> python_convertert::try_list_method(
     {
       exprt val = convert_expression(*as_array(args).begin());
       if(val.type() != data_type.element_type())
-        val = coerce_element(val, data_type.element_type());
+        val = search_value_for(data_type.element_type(), val);
       // Find first occurrence and shift left
       // Use a found flag to track if we've found the element
       static unsigned rm_counter = 0;
@@ -1047,7 +1047,7 @@ std::optional<exprt> python_convertert::try_list_method(
         exprt idx = from_integer(i, signedbv_typet{64});
         exprt next = from_integer(i + 1, signedbv_typet{64});
         exprt in_bounds = binary_relation_exprt{idx, ID_lt, length};
-        exprt is_match = container_slot_equal(index_exprt{data, idx}, val);
+        exprt is_match = list_element_equal(index_exprt{data, idx}, val);
         // If not found yet and matches, set found
         code_blockt on_match;
         on_match.add(code_frontend_assignt{found, true_exprt{}});

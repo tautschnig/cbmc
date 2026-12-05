@@ -3347,6 +3347,14 @@ exprt python_convertert::convert_compare(const jsont &expr)
             // any element types.
             match = container_slot_equal(current_left, elem);
           }
+          else if(
+            current_left.type() != elem.type() && !list_of_strings &&
+            !is_python_string_handle_type(elem.type()))
+          {
+            // Values of different types (an int among floats: the cast
+            // below truncated the float, so `1 in [1.5]` held).
+            match = container_slot_equal(current_left, elem);
+          }
           else
           {
             // Ensure types match for equality comparison

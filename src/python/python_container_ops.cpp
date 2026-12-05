@@ -207,9 +207,38 @@ exprt python_convertert::container_slot_equal(
     !(is_python_set_type(a.type()) && is_python_set_type(b.type())))
     return false_exprt{};
 
+  // PLR 6.10.1: numbers of different types compare by their exact values
+  // (1 == 1.0 is True, 1 == 1.5 is False): casting the float to the int's
+  // type truncated it.
+  auto number = [](const typet &t)
+  {
+    return t.id() == ID_signedbv || t.id() == ID_unsignedbv ||
+           t.id() == ID_integer || t.id() == ID_floatbv || t.id() == ID_bool;
+  };
+  if(
+    a.type() != b.type() && number(a.type()) && number(b.type()) &&
+    !is_python_string_handle_type(a.type()) &&
+    !is_python_string_handle_type(b.type()))
+  {
+    const exprt ai = a.type().id() == ID_bool
+                       ? exprt{typecast_exprt{a, python_int_type()}}
+                       : a;
+    const exprt bi = b.type().id() == ID_bool
+                       ? exprt{typecast_exprt{b, python_int_type()}}
+                       : b;
+    if(auto e = python_order_equal(ai, bi))
+      return *e;
+  }
+  // A str and a number are unequal (a cast of one to the other's type
+  // compared representations).
+  auto stringy = [](const typet &t)
+  { return is_python_string_type(t) || is_python_string_handle_type(t); };
+  if(
+    (stringy(a.type()) && number(b.type()) && !stringy(b.type())) ||
+    (stringy(b.type()) && number(a.type()) && !stringy(a.type())))
+    return false_exprt{};
   // Scalars / identical layouts: plain equality, with a
-  // value-preserving cast when the scalar types differ
-  // (PLR §6.10.1: 1 == 1.0 is True).
+  // value-preserving cast when the scalar types differ.
   exprt rhs = b;
   if(a.type() != rhs.type())
     rhs = safe_typecast(rhs, a.type());
@@ -2103,4 +2132,20 @@ exprt python_convertert::dict_of_pairs(
   }
   pending_checks.push_back(std::move(block));
   return result;
+}
+
+exprt python_convertert::search_value_for(
+  const typet &element_type,
+  const exprt &v)
+{
+  // The value searched for in a list (index, count, remove) is compared
+  // with each element (list_element_equal), not converted to the elements'
+  // type: a float searched in a list of ints was converted to an int (a
+  // model bound), a str in a list of ints likewise. Only a str searched
+  // in a list of string-id handles is read the same way the elements are.
+  if(
+    is_python_string_handle_type(element_type) &&
+    is_python_string_type(v.type()))
+    return coerce_element(v, element_type);
+  return v;
 }
