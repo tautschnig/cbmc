@@ -1338,6 +1338,79 @@ codet python_convertert::convert_assign(const jsont &stmt)
       return convert_heap_container_binding(n, value, stmt);
   }
 
+  // PLR 7.2: a target list in parentheses or brackets is assigned
+  // recursively, the item being the value. `(a, b), [c, d] = v` is
+  // converted as `t0, t1 = v; a, b = t0; c, d = t1` with fresh names, so
+  // each level goes through the one-level paths below (the nested cases
+  // each path handled read a component by its static type only: a list
+  // component held as a tagged value left c and d unbound).
+  if(as_array(targets).size() == 1)
+  {
+    const jsont &t0 = *as_array(targets).begin();
+    bool nested = false;
+    if(is_node_type(t0, "Tuple") || is_node_type(t0, "List"))
+      for(const auto &e : as_array(json_member(t0, "elts")))
+        nested = nested || is_node_type(e, "Tuple") || is_node_type(e, "List");
+    if(nested)
+    {
+      static unsigned nested_target_ctr = 0;
+      auto located = [&](const char *type)
+      {
+        json_objectt o;
+        for(const char *k :
+            {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+          o[k] = json_member(stmt, k);
+        o["_type"] = json_stringt{type};
+        return o;
+      };
+      auto name_node = [&](const std::string &id, const char *ctx_type)
+      {
+        json_objectt nm = located("Name");
+        nm["id"] = json_stringt{id};
+        json_objectt ctx;
+        ctx["_type"] = json_stringt{ctx_type};
+        nm["ctx"] = std::move(ctx);
+        return nm;
+      };
+      auto assignment = [&](jsont target, jsont from)
+      {
+        json_objectt a = located("Assign");
+        json_arrayt ts;
+        ts.push_back(std::move(target));
+        a["targets"] = std::move(ts);
+        a["value"] = std::move(from);
+        return a;
+      };
+      json_arrayt outer_elts;
+      std::vector<jsont> inner;
+      for(const auto &e : as_array(json_member(t0, "elts")))
+      {
+        if(is_node_type(e, "Tuple") || is_node_type(e, "List"))
+        {
+          const std::string tmp =
+            "__nested_t" + std::to_string(nested_target_ctr++);
+          outer_elts.push_back(name_node(tmp, "Store"));
+          inner.push_back(assignment(e, name_node(tmp, "Load")));
+        }
+        else
+          outer_elts.push_back(e);
+      }
+      json_objectt outer_target;
+      for(const auto &kv : to_json_object(t0))
+        outer_target[kv.first] = kv.second;
+      outer_target["elts"] = std::move(outer_elts);
+      fused_asts.push_back(assignment(std::move(outer_target), value));
+      code_blockt block;
+      block.add(convert_statement(fused_asts.back()));
+      for(auto &s : inner)
+      {
+        fused_asts.push_back(std::move(s));
+        block.add(convert_statement(fused_asts.back()));
+      }
+      return std::move(block);
+    }
+  }
+
   // PLR 7.2: `b, c = a, 1` evaluates the display, then binds each target
   // to the object at its position: b refers to a itself. The tuple path
   // below built a tuple of copies. When no element reads a target or has a

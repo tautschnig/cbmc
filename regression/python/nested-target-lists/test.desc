@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.2: a target list in parentheses or brackets is assigned
+recursively, left to right. `(x[i], i), j = (5, 1), 7` stores x[0] then
+binds i; x was left unchanged (a false proof, present at 43e67a737c5), and
+a list component held as a tagged value left its names unbound. Nested targets are now bound through fresh names, one level at a
+time.
