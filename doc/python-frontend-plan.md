@@ -3744,7 +3744,16 @@ of point fixes, with the measurements that support them.
 | **A function returning a module list returned a copy** (`f().append(1)` missed the module's list) | 3.1 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-05, `8b5499ae455`): a list class with a module name and a return is held by pointer; `module-list-returned-is-shared` |
 | A special method returning an element of a list field (`__getitem__` returning `self.rows[i]`) returns a copy (`t[0].append(5)` misses `t.rows[0]`) | 3.1 | **false proof** (present at 43e67a737c5) | OPEN: the field's elements are references now (`e0cb4723da8`) and an ordinary method returning one returns the reference; a special method's result is read by its declared type at its dispatch sites (operators, subscripts), which do not record the callee's signature, so its return is not widened |
 | **Lists and dicts held by a list were copies**: `for r in grid: r.append(7)`, a method or function returning `rows[i]`, `for rec in recs: rec["a"] = 1` | 3.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-05, `e0cb4723da8`): a list whose elements may be lists or dicts holds references (tagged values); a tagged list or dict returned into a list or dict slot is returned as such; dict comprehensions are converted as loops; no harness program changed; `elements-of-lists-are-references` |
-| A list display held by a tuple is a copy when the tuple is unpacked or iterated: `t = ([0], 1); x, y = t; x.append(1)` and `for a, b in [([0], 1)]: a.append(1)` miss the tuple's list | 3.1 | **false proofs** (present at 43e67a737c5) | OPEN: boxing every list or dict component of a tuple (as named lists are, by the holder rule) fixes both, changes no harness program, but loses precision in five suite tests (nested tuple unpacking, tuple membership, which treats tagged components as not comparable, exception arguments); those paths need the tagged component first |
+| **A list display held by a tuple was a copy** when the tuple was unpacked or iterated: `t = ([0], 1); x, y = t; x.append(1)`, `for a, b in [([0], 1)]: a.append(1)` | 3.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-06, `2e9fa7b1fa3`): every list or dict component of a tuple display is boxed; the paths that read components by static type were made to take tagged ones first (hashing `b2e7c1c1c38`, nested unpacking `9737b86e2e0`, bytes(), tuple membership); no harness program changed; `tuple-components-are-references` |
+| **Hashability read the static type**: hash(), set elements and dict keys of a tagged list, dict or set (or a tuple holding one, or an instance of a class defining `__eq__` without `__hash__`) raised nothing | 3.2, 3.3.1 | **false proofs** (the tagged-list case appeared between 81e658b1f80 and bafe43c8a97, with tagged results of unannotated functions; the set() and instance cases present at 43e67a737c5) | CLOSED (2026-12-06, `b2e7c1c1c38`, `a03896bedb6`): `unhashable_condition` at the hashability sites; a boxed tuple records its unhashability in `__bool_val` when made (reading the elements through the box doubled a harness's solver time); `unhashable-tagged-values`, `unhashable-elements-and-instances` |
+| **Nested target lists** read components by static type: `(x[i], i), j = (5, 1), 7` left x unchanged | 7.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-06, `9737b86e2e0`): converted as `t0, t1 = v; <nested> = t0` with fresh names (the for statement's desugaring); `nested-target-lists` |
+| **Returned tuples of two shapes** were one kind of return: the other shape became some value (`f(0)[1] != [2]` verified) | 3.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-06, `c36b0841270`): the result is a tagged value; `return-tuples-of-two-shapes` |
+| **A tagged value into a str slot** read its `__str` payload: an int key of a `dict[str, int]` was stored as `""`, and `d.get(f())` found `d[""]` | 3.2 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-06, `bcb14e38d18`): the tag-guarded model bound, as for numeric slots (fail-closed); `tagged-value-into-str-slot-bound` |
+| A dict lookup converts its key to the key slot type instead of comparing: `d.get(1)` of a dict with str keys reports the model bound (CPython: None); `d.get(1.5)` of int keys likewise | 6.10.1 | imprecision (fail-closed since `bcb14e38d18`) | OPEN: lookups (get, pop, setdefault, `in`, subscript read, del) should pass the key uncoerced to `dict_slot_match`, whose `container_slot_equal` already compares a tagged probe by value; only stores convert. Counter._count's accesses are lookups and stores of a tagged key, so this changes harness programs |
+| A list, dict or set key stored into a dict whose key slot is numeric reports the model bound, not TypeError | 3.2 | imprecision (fail-closed) | OPEN: the slot's tag-guarded bound comes first; checking hashability there too cost a harness its solver time doubling (a satisfiable formula), so the check is skipped for numeric slots |
+| An instance of a class defining `__eq__` without `__hash__`, held as a tagged value inside a boxed tuple, does not make the tuple unhashable | 3.3.1 | **false proof** (by construction; not probed) | OPEN: `python_value_unhashable` (the box's flag) knows the tags only; the class test needs the converter's class table at box time |
+| `dict(pairs)` checks the pairs' key type statically: a tagged unhashable key raises nothing | 3.2 | **false proof** (by construction; not probed) | OPEN: `dict_of_pairs` should use `unhashable_condition` per pair |
+| A raising pending check does not guard the later pending checks of the same statement: a model bound after a TypeError of the same statement is still asserted on the raising path; and `raise_if(false)` produces a check that is not a skip, which sends an assignment in a try block down the call-split path (`method-unknown-container` lost its dict literal tracking until `raise_if_unhashable` skipped false conditions) | 7 | imprecision (fail-closed) | OPEN: convert_statement_body could guard each pending check after a raising one; `emit_conditional_exception` could drop false conditions (both change harness programs) |
 | **Module statements converted against placeholder signatures**: a function body converted again after the module's statements (it reads a global 1c could not resolve) changed its return type, but the statements and the functions calling it kept the placeholder (`get(1) != [1]` verified) | 4.2.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-05, `a0a11b74429`): the statements' callee signatures are recorded ("<module>"); stale callers and the statements are converted again after the post-module re-conversions; `module-calls-see-final-signatures` |
 | **Lists shared by holders the aliasing patterns did not list**: a function's local stored into a module name (`G = l; l.append(1)`), a nested function returning an enclosing local, a list stored into another object's attribute | 3.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-05, `44aa3b9135d`): a list class with two holders (names, fields, attributes, returns; a parameter only with a field or return) is held by pointer; no harness program changed; `list-with-two-holders-is-shared` |
 | `count`/`index` of a tagged str gave some value | 4.7.1 | false alarm (present at 43e67a737c5) | CLOSED (2026-12-05) for count and index (dispatched on the STR tag); `tagged-receiver-count-index`. OPEN: the other str methods of a tagged receiver; under `--python-smt-strings` Z3 answers unknown for count/index (VERIFICATION ERROR, was a false alarm) |
@@ -3905,6 +3914,31 @@ of the main module is converted against the final signatures; the
 remaining order dependence is in imported modules' statements (converted
 at import) and in special-method dispatch sites, which do not record the
 callee's signature.
+
+**A check written for static types misses tagged values (2026-12-06).**
+The by-reference work makes more values tagged (elements of lists,
+components of tuples, results of unannotated functions), and each
+check that decides by `x.type()` then stops deciding: hashability (nine
+sites), bytes(), the membership equality guard, the str slot
+conversion, nested unpacking. Each was fixed at a choke point that
+reads the tag (`unhashable_condition`, `coerce_element`,
+`python_eq_is_structural(t, true)`), not per caller; the nested
+unpacking was replaced by the desugaring that reuses the one-level
+paths. The remaining instances found are rows of 16.1 (dict(pairs),
+lookups that convert instead of comparing). A value that is tagged
+should be read through one decoder per question (is it hashable, what
+is its sequence, does it equal this): the decoders now exist for the
+first and the last; the sequence decoder (`iterable_view`) covers the
+iterating builtins but not bytes() or the other single-argument
+builtins.
+
+Two costs learned: reading a tagged tuple's elements through its box
+pointer makes symex dereference a pointer with many targets at each
+check (a harness's solver time doubled), so facts about an immutable
+value are recorded in the box when it is made; and code added to the
+statement block after expressions were converted runs after the
+statement's pending checks, so temporaries made in the block must
+have their dependent checks moved after them.
 
 **(a), containers inside containers (2026-12-05, later).** After the
 holder rule, the by-value representation remains for lists the
