@@ -1,0 +1,14 @@
+CORE clang-only
+main.c
+-S -emit-llvm -o -
+^EXIT=0$
+^SIGNAL=0$
+^define .*@main\(
+--
+^Warning: uninterpreted gcc option
+GOTO-CC
+--
+With -emit-llvm, Clang writes LLVM IR (with -S) or bitcode (with -c), not
+assembly or an object file. goto-cc did not know the option and treated the
+output as assembly: it appended its goto binary ("## GOTO-CC") to the IR, which
+llc then rejects (eBPF programs in suricata and nsd are built this way).

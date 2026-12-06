@@ -441,13 +441,18 @@ int gcc_modet::doit()
   // In gcc mode, we have just pass on to gcc to handle the following:
   // * if -M or -MM is given, we do dependencies only
   // * preprocessing (-E)
+  // * Clang's -emit-llvm and -emit-ast, which write LLVM IR, bitcode or a
+  //   serialised AST rather than an object or assembly file, so there is
+  //   no native output that a goto binary could be added to
   // * no input files given
 
-  if(cmdline.isset('M') ||
-     cmdline.isset("MM") ||
-     cmdline.isset('E') ||
-     !cmdline.have_infile_arg())
+  if(
+    cmdline.isset('M') || cmdline.isset("MM") || cmdline.isset('E') ||
+    cmdline.isset("emit-llvm") || cmdline.isset("emit-ast") ||
+    !cmdline.have_infile_arg())
+  {
     return run_gcc(compiler); // exit!
+  }
 
   // get configuration
   config.set(cmdline);

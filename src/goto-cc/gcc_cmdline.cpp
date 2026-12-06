@@ -138,6 +138,10 @@ const char *gcc_options_without_argument[]=
   "-pass-exit-codes",
   "-v",
   "-###",
+  // Clang: write LLVM IR or bitcode, or a serialised AST, instead of an
+  // object or assembly file
+  "-emit-llvm",
+  "-emit-ast",
   "-help",
   "-target-help",
   "--version",
