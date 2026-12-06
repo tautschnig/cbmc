@@ -712,10 +712,11 @@ preprocessing:
 All files of the legacy libraries, the CIVL benchmarks, DataRaceBench,
 json-fortran, minpack-mod and stdlib parse, and all fpm files but one,
 a free-form file with the suffix `.f` (fpm's manifest sets its form).
-The 186 corpus files that need preprocessing (an upper-case suffix or a
+The 187 corpus files that need preprocessing (an upper-case suffix or a
 `#` line) were also checked in their original form, which Flang
 preprocesses itself (with `-cpp` and CBMC's predefined macros instead
-of its own): all 181 that Flang accepts give identical dumps. The one accepted file whose dump
+of its own): all 182 that Flang accepts give identical dumps (rerun at
+`2c6cf32ef5`; the earlier run counted 186 and 181). The one accepted file whose dump
 differs, `gfortran.dg/dtio_14.f90`, shows a Flang defect: Flang's own
 dump lower-cases the characters of the literal `4_"  Charlie ..."`.
 Flang 20 also lower-cases Hollerith constants in free-form source, so
@@ -746,3 +747,6 @@ rejects and gfortran accepts (2).
    currently accepts all levels.
 3. Semantic analysis and conversion to GOTO programs for FORTRAN 77,
    starting with FCVS (§6.2).
+4. Code shared with the C and C++ front-ends, and small Fortran-only
+   fixes found while comparing them: see
+   `fortran-parser-shared-code.md`. Not urgent.
