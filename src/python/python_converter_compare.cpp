@@ -3204,10 +3204,11 @@ exprt python_convertert::convert_compare(const jsont &expr)
           // python_value items/elements are exempt (tag-aware
           // value_equal: sound-nondet for class tags; no
           // conversion-time fold can match per-instance wraps).
+          // Neither are tagged values inside a tuple or a list, which
+          // container_slot_equal compares by value_equal.
           if(
-            (!python_eq_is_structural(item.type()) &&
-             !is_python_value_type(item.type())) ||
-            (!python_eq_is_structural(lelem) && !is_python_value_type(lelem)))
+            !python_eq_is_structural(item.type(), true) ||
+            !python_eq_is_structural(lelem, true))
           {
             emit_eq_semantics_guard(get_location(expr), "list membership");
           }

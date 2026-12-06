@@ -2262,6 +2262,60 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       // a str needs an encoding
       emit_conditional_exception(true_exprt{}, "TypeError");
     }
+    // A tagged list or tuple (a list's element, a tuple's component): its
+    // elements, each an int (or bool) in range(256); a non-int element
+    // raises TypeError, an int out of range ValueError.
+    const auto bytes_size = numeric_cast<std::size_t>(data_type.size());
+    if(
+      as_array(args).size() == 1 && is_python_value_type(arg.type()) &&
+      bytes_size.has_value())
+    {
+      const exprt seq = python_value_is_sequence(arg);
+      const dereference_exprt l = python_value_list(arg);
+      const typet lt = python_list_type(python_value_type());
+      const array_typet arr_t =
+        to_array_type(to_struct_type(lt).components()[1].type());
+      const auto size = numeric_cast<std::size_t>(arr_t.size());
+      if(size.has_value() && *size <= *bytes_size)
+      {
+        const member_exprt len{l, "length", i64};
+        const member_exprt data{l, "data", arr_t};
+        exprt::operandst not_int, out_of_range, elems;
+        for(std::size_t i = 0; i < *size; ++i)
+        {
+          const index_exprt e{data, from_integer(i, i64)};
+          const exprt in =
+            binary_relation_exprt{from_integer(i, i64), ID_lt, len};
+          const exprt is_int = python_value_is(e, python_type_tagt::INT);
+          const exprt is_bool = python_value_is(e, python_type_tagt::BOOL);
+          not_int.push_back(
+            and_exprt{in, not_exprt{or_exprt{is_int, is_bool}}});
+          const exprt iv = python_value_int(e);
+          out_of_range.push_back(and_exprt{
+            in,
+            is_int,
+            or_exprt{
+              binary_relation_exprt{iv, ID_lt, from_integer(0, iv.type())},
+              binary_relation_exprt{iv, ID_gt, from_integer(255, iv.type())}}});
+          elems.push_back(if_exprt{
+            is_bool,
+            typecast_exprt{
+              notequal_exprt{
+                python_value_bool(e), from_integer(0, signedbv_typet{32})},
+              u8},
+            typecast_exprt{iv, u8}});
+        }
+        emit_conditional_exception(
+          and_exprt{seq, disjunction(not_int)}, "TypeError");
+        emit_conditional_exception(
+          and_exprt{seq, disjunction(out_of_range)}, "ValueError");
+        return exprt{if_exprt{
+          seq,
+          struct_exprt{
+            {len, build_list_data(std::move(elems), data_type)}, bytes_t},
+          side_effect_expr_nondett{bytes_t, get_location(expr)}}};
+      }
+    }
     return side_effect_expr_nondett{bytes_t, get_location(expr)};
   }
   else if(func_name == "hash")

@@ -3657,7 +3657,11 @@ private:
   /// defined) and for anything that may hold one (python_value,
   /// containers) -- every equality-consuming encoding must reject or
   /// fall back for those (the __eq__ soundness audit).
-  bool python_eq_is_structural(const typet &t) const;
+  /// With \p tagged_compared, a tagged value inside the type counts as
+  /// modelled: the caller compares it by value_equal (a case per tag,
+  /// identity or user __eq__ for instances), as container_slot_equal does.
+  bool
+  python_eq_is_structural(const typet &t, bool tagged_compared = false) const;
   /// Shared `is`/`is not` identity tiers for class instances
   /// (alias-chain / pointer equality / sound nondet); nil when
   /// inapplicable.

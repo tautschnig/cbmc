@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: a tuple holds references to its elements. A list or dict
+display held by a tuple was a copy when the tuple was unpacked or iterated:
+`x, y = t; x.append(1)` and `for a, b in ps: a.append(1)` left the tuple
+unchanged (false proofs, present at 43e67a737c5). Such a component is now
+boxed (a reference). bytes() of a tagged list or tuple reads its elements,
+and membership of tuples compares their tagged components by value.

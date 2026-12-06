@@ -3054,9 +3054,14 @@ exprt python_convertert::convert_tuple(const jsont &expr)
     exprt e = convert_expression(elt);
     if(e.is_nil())
       return nil_exprt{};
-    // PLR 3.1: a list held by pointer at every slot of its class is the
-    // tuple's element itself (its pointer, boxed), not a copy.
-    if(escaped_heap_object(e))
+    // PLR 3.1: a tuple holds references. A list held by pointer at every
+    // slot of its class is the tuple's element itself (its pointer,
+    // boxed); another list or dict (a display, say) is boxed into an object
+    // of its own, which every copy of the tuple refers to (held by value,
+    // `x, y = t; x.append(1)` changed a copy).
+    if(
+      escaped_heap_object(e) || is_python_list_type(e.type()) ||
+      is_python_dict_type(e.type()))
       e = wrap_value(e);
     element_types.push_back(e.type());
     elements.push_back(e);

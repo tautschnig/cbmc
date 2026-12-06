@@ -910,8 +910,12 @@ exprt python_convertert::emit_user_eq_match(
   return match;
 }
 
-bool python_convertert::python_eq_is_structural(const typet &t) const
+bool python_convertert::python_eq_is_structural(
+  const typet &t,
+  bool tagged_compared) const
 {
+  if(tagged_compared && is_python_value_type(t))
+    return true;
   const irep_idt &tid = t.id();
   if(
     tid == ID_signedbv || tid == ID_unsignedbv || tid == ID_integer ||
@@ -931,7 +935,7 @@ bool python_convertert::python_eq_is_structural(const typet &t) const
   if(is_python_tuple_type(t))
   {
     for(const auto &c : to_struct_type(t).components())
-      if(!python_eq_is_structural(c.type()))
+      if(!python_eq_is_structural(c.type(), tagged_compared))
         return false;
     return true;
   }
@@ -939,7 +943,8 @@ bool python_convertert::python_eq_is_structural(const typet &t) const
   // structural iff the elements are.
   if(is_python_list_type(t))
     return python_eq_is_structural(
-      to_array_type(to_struct_type(t).components()[1].type()).element_type());
+      to_array_type(to_struct_type(t).components()[1].type()).element_type(),
+      tagged_compared);
   // Class instances (identity / user __eq__), python_value (may hold
   // one), lists/dicts/sets (may contain one; also Python compares
   // them element-wise through the same rules): NOT structural.
