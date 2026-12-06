@@ -3862,7 +3862,10 @@ codet python_convertert::convert_return(const jsont &stmt)
         (numeric(ret_type) && numeric(ret_val.type())) ||
         (ret_val.type().id() == ID_struct && ret_type.id() == ID_struct &&
          to_struct_type(ret_val.type()).get_tag() ==
-           to_struct_type(ret_type).get_tag()) ||
+           to_struct_type(ret_type).get_tag() &&
+         // tuples of another shape: (1, [2]) after (1, (2, 3)) is not
+         // converted to the other's components (it became nondet)
+         (!is_python_tuple_type(ret_type) || ret_val.type() == ret_type)) ||
         (ret_val.type().id() == ID_pointer && ret_type.id() == ID_struct &&
          to_pointer_type(ret_val.type()).base_type() == ret_type) ||
         is_python_value_type(ret_type);

@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2: an unannotated function returning tuples of two shapes returns
+either. Tuples counted as one kind of return whatever their components, so
+the return of the other shape became some value: `f(0)[1] != [2]` verified
+(a false proof, present at 43e67a737c5). The result is now a tagged value.
