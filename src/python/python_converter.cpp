@@ -7437,7 +7437,29 @@ exprt python_convertert::coerce_element(
     const bool string_slot = is_python_string_handle_type(element_type) ||
                              is_python_string_type(element_type);
     if(string_slot)
-      return coerce_element(python_value_str(elem), element_type);
+    {
+      // PLR 3.2: the slot holds a str (or the None marker, which a NONE
+      // tag reads as). Any other value read the __str payload: an int key
+      // of a dict[str, int] was the key "" (`d[f()] = 1` stored "", and
+      // `d.get(f())` found d[""]). Reported as the model bound, guarded by
+      // the tag, as for the numeric slots (coerce_to_typed_slot).
+      exprt v = evaluate_once(elem);
+      const exprt fits = or_exprt{
+        python_value_is(v, python_type_tagt::STR),
+        python_value_is(v, python_type_tagt::NONE)};
+      source_locationt aloc = current_statement_location;
+      aloc.set_property_class("python-model-bound");
+      aloc.set_comment(
+        "value of another type in a slot of a scalar type (verifier model "
+        "bound)");
+      code_assertt a{fits};
+      a.add_source_location() = aloc;
+      pending_checks.push_back(std::move(a));
+      code_assumet c{fits};
+      c.add_source_location() = current_statement_location;
+      pending_checks.push_back(std::move(c));
+      return coerce_element(python_value_str(v), element_type);
+    }
   }
   // Native string-id handles: a str value stored into a HANDLE element/
   // value slot (dict values, list elements -- the aggregate constructors

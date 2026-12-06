@@ -3932,6 +3932,9 @@ codet python_convertert::convert_assign(const jsont &stmt)
              !is_python_string_handle_type(key_slot)) ||
             key_slot.id() == ID_integer || key_slot.id() == ID_floatbv ||
             key_slot.id() == ID_bool;
+          // The store (and the key's conversion, with its checks) runs
+          // only when the TypeError was not raised.
+          bool store_guarded = false;
           if(
             !scalar_key_slot && (is_python_value_type(key.type()) ||
                                  (is_python_tuple_type(key.type()) &&
@@ -3958,10 +3961,15 @@ codet python_convertert::convert_assign(const jsont &stmt)
                 has_subexpr(rhs, ID_side_effect) && rhs.type().id() != ID_empty)
                 materialize(rhs, "__store_value_");
               materialize(key, "__store_key_");
+              // (the key's conversion checks then follow the temporaries)
+              store_guarded = true;
             }
             const exprt unhashable = unhashable_condition(key);
             if(!unhashable.is_false())
+            {
               block.add(raise_if(unhashable, "TypeError"));
+              store_guarded = true;
+            }
           }
           // First `d[k] = v` on an unannotated empty dict: rebuild the
           // dict with the actual key/value types so e.g. distinct int
@@ -4036,6 +4044,7 @@ codet python_convertert::convert_assign(const jsont &stmt)
           member_exprt length{obj, "length", signedbv_typet{64}};
           member_exprt keys_arr{obj, "keys", keys_type};
           member_exprt vals_arr{obj, "values", vals_type};
+          const std::size_t checks_before = pending_checks.size();
           exprt typed_key = key;
           {
             const typet lkt =
@@ -4048,8 +4057,23 @@ codet python_convertert::convert_assign(const jsont &stmt)
             typed_val = coerce_element(typed_val, vals_type.element_type());
           // Replace-or-insert through the store choke point (witness
           // under --python-smt-containers, bounded scan otherwise).
-          emit_dict_store(
-            block, keys_arr, vals_arr, length, typed_key, typed_val, loc);
+          const symbolt *exc_active =
+            symbol_table.lookup("python::__exception_active");
+          if(store_guarded && exc_active != nullptr)
+          {
+            code_blockt store;
+            for(std::size_t i = checks_before; i < pending_checks.size(); ++i)
+              store.add(std::move(pending_checks[i]));
+            pending_checks.erase(
+              pending_checks.begin() + checks_before, pending_checks.end());
+            emit_dict_store(
+              store, keys_arr, vals_arr, length, typed_key, typed_val, loc);
+            block.add(code_ifthenelset{
+              not_exprt{exc_active->symbol_expr()}, std::move(store)});
+          }
+          else
+            emit_dict_store(
+              block, keys_arr, vals_arr, length, typed_key, typed_val, loc);
 
           // Variable (non-constant) key store: the key-set / values cannot be
           // tracked statically, so DROP the dict_literals snapshot -- later

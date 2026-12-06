@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A tagged str stored as a key of a dict[str, int] and looked up with get.
+See tagged-value-into-str-slot-bound for the other tags.

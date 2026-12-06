@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-model-bound\.\d+\] .* line 6 value of another type in a slot of a scalar type \(verifier model bound\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 3.2: a dict annotated dict[str, int] holds the int key 1 at run time
+(annotations are not enforced). The model's str key slot cannot hold it:
+the tagged value's __str payload was read, so the key "" was stored
+(`"" in d` verified, a false proof present at 43e67a737c5; d.get likewise
+found d[""]). A tagged value converted into a str slot now reports the
+model bound unless its tag is str or None, as for the numeric slots.
