@@ -188,6 +188,103 @@ std::optional<perf_detectort::f2_candidatet> perf_detectort::f2_bounded_check(
     {}};
 }
 
+/// \return true if an exit of \p loop depends on the result of \p call: a
+///   conditional jump out of the loop whose condition reads the variable
+///   that the call assigns, or a local variable assigned from it
+static bool exits_on_result(
+  const function_contextt &context,
+  const loop_contextt &loop,
+  goto_programt::const_targett call)
+{
+  const exprt &lhs = call->call_lhs();
+  if(lhs.id() != ID_symbol)
+    return false;
+  std::set<irep_idt> results{to_symbol_expr(lhs).identifier()};
+  for(const auto &t : *loop.loop)
+  {
+    if(
+      t->is_assign() && t->assign_lhs().id() == ID_symbol &&
+      has_symbol_expr(t->assign_rhs(), *results.begin(), false))
+    {
+      results.insert(to_symbol_expr(t->assign_lhs()).identifier());
+    }
+  }
+  const auto end = context.goto_function.body.instructions.end();
+  for(const auto &t : *loop.loop)
+  {
+    if(!t->is_goto() || !t->has_condition())
+      continue;
+    bool exits = false;
+    for(const auto &target : t->targets)
+      exits |= !loop.contains(target);
+    const auto next = std::next(t);
+    exits |= next == end || !loop.contains(next);
+    if(!exits)
+      continue;
+    for(const auto &result : results)
+    {
+      if(has_symbol_expr(t->condition(), result, false))
+        return true;
+    }
+  }
+  return false;
+}
+
+std::optional<std::string> perf_detectort::f2_search_partner(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const perf_traversed_argumentt &traversed) const
+{
+  if(!exits_on_result(context, loop, call))
+    return {};
+  // The variables that hold the call's result (`prev = header` after
+  // `header = curl_easy_nextheader(..., prev)`).
+  std::set<irep_idt> results;
+  if(call->call_lhs().id() == ID_symbol)
+    results.insert(to_symbol_expr(call->call_lhs()).identifier());
+  for(const auto &t : *loop.loop)
+  {
+    if(
+      t->is_assign() && t->assign_lhs().id() == ID_symbol &&
+      skip_typecast(t->assign_rhs()).id() == ID_symbol &&
+      results.count(
+        to_symbol_expr(skip_typecast(t->assign_rhs())).identifier()) != 0)
+    {
+      results.insert(to_symbol_expr(t->assign_lhs()).identifier());
+    }
+  }
+  const auto &arguments = call->call_arguments();
+  for(std::size_t i = 0; i < arguments.size(); ++i)
+  {
+    if(i == traversed.pointer)
+      continue;
+    const exprt &argument = arguments[i];
+    // An iterator passed its previous result (curl-a15c4a7's
+    // curl_easy_nextheader) may walk from the start every time: a
+    // repeated traversal, not a search of the loop's items.
+    const exprt &plain = skip_typecast(argument);
+    if(
+      plain.id() == ID_symbol &&
+      results.count(to_symbol_expr(plain).identifier()) != 0)
+    {
+      return {};
+    }
+    interferencet why;
+    why.ignore_unknown_calls = true;
+    bool changes = !value_invariant(loop, call, argument, call, why);
+    if(!changes && argument.type().id() == ID_pointer)
+    {
+      // `strcmp(line, s)` with `fgets(line, ...)` in the loop.
+      interferencet pointee;
+      object_interference(loop, call, argument, call, pointee);
+      changes = pointee.found;
+    }
+    if(changes)
+      return context.to_string(argument);
+  }
+  return {};
+}
+
 void perf_detectort::detect_f2(
   const loop_contextt &loop,
   goto_programt::const_targett call)
@@ -286,6 +383,19 @@ void perf_detectort::detect_f2(
   {
     drop(search.first_reason);
     return;
+  }
+
+  // `while(fgets(line, ...)) if(strcmp(line, user) == 0) return 1;`: the
+  // loop compares an item that changes in every iteration and stops at the
+  // first match; it searches its own items rather than traversing the
+  // same object again (breadth triage A: cron, libsepol, gstreamer).
+  if(
+    const auto partner = f2_search_partner(loop, call, *search.best->traversed))
+  {
+    record.not_large = "the call is also passed `" + *partner +
+                       "`, which changes in every iteration, and the loop "
+                       "stops on its result: a search of the loop's own "
+                       "items rather than a repeated traversal";
   }
 
   f2_report(

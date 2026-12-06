@@ -1,0 +1,21 @@
+CORE
+main.c
+--perf-findings
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^main.c:28: F2 \[proven\] in total: strlen\(s\)$
+^main.c:61: F2 \[proven\] in count_headers: next_header\(h, prev\)$
+^findings of unknown size:$
+^main.c:17: F2 \[proven\] in in_file: strcmp\(line, user\)$
+^  size reason: the call is also passed `line`, which changes in every iteration, and the loop stops on its result: a search of the loop's own items rather than a repeated traversal$
+--
+^  size reason: the call is also passed `prev`
+--
+An F2 comparison whose other argument changes in every iteration (here the
+contents of a buffer that fgets refills), in a loop that stops on its
+result, is a search of the loop's own items: of unknown size, not a
+large-saving candidate. A traversal of the same string in every iteration
+stays large, and so does an iterator that is passed its previous result
+(it may walk from the start every time, as curl-a15c4a7's
+curl_easy_nextheader).

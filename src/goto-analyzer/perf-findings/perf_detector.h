@@ -291,6 +291,16 @@ protected:
     const perf_traversalt &traversal,
     const f2_searcht &search,
     perf_findingt &record);
+  /// F2: \return the argument of \p call, other than the one that
+  ///   \p traversed traverses, whose value or (for a pointer) whose pointee
+  ///   changes in \p loop, if \p loop also stops on the call's result: the
+  ///   call compares the loop's own items with the traversed object (a
+  ///   search, not a repeated traversal); nothing if an argument is the
+  ///   call's previous result (an iterator, which may restart its walk)
+  std::optional<std::string> f2_search_partner(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_traversed_argumentt &traversed) const;
   /// Complete \p record, an F2 finding for \p candidate (evidence, notes,
   /// cost and fix), and report it.
   void f2_report(
