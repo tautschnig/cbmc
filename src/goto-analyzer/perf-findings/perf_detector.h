@@ -391,6 +391,11 @@ protected:
     const exprt &target,
     bool rebound,
     std::set<std::string> &assumed) const;
+  /// F4: \return the size in bytes of the largest object \p pointer may
+  ///   point to at \p t, if it only points to arrays of known size
+  std::optional<mp_integer> f4_fixed_array_size(
+    goto_programt::const_targett t,
+    const exprt &pointer) const;
   /// F4: \p call accumulates (according to its callee's summary) into an
   /// object that is the same in every iteration of \p loop.
   /// \return true if a finding was reported

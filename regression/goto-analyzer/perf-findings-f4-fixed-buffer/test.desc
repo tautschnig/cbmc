@@ -1,0 +1,20 @@
+CORE
+main.c
+--perf-findings --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^main.c:48: F4 \[proven\] in join: append\(result, .*\)$
+^small findings \(not reported by default\):$
+^main.c:36: F4 \[proven\] in join_lines: append\(line, .*\)$
+^  size reason: the collection is capped at 8192 items, below 10000: `line` is an array of 8192 bytes$
+^main.c:23: dropped F4 candidate in check_names: append\(name, "."\)$
+^main.c:24: dropped F4 candidate in check_names: append\(name, .*\)$
+^  reason: the buffer may be reset in the loop by `strcpy` \(line 22\)$
+--
+^main.c:2[34]: F4 \[proven\] in check_names
+--
+F4 appends through a function with a body: a buffer that the loop
+overwrites from its start (strcpy) does not accumulate across iterations
+(dropped, as for library appends), and an array of fixed size caps the
+accumulation (small). An append to a heap buffer stays large.

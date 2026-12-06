@@ -15,6 +15,7 @@ Author: Michael Tautschnig
 #include <util/find_symbols.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 
@@ -23,6 +24,7 @@ Author: Michael Tautschnig
 #include "perf_library.h"
 #include "perf_util.h"
 
+#include <algorithm>
 #include <functional>
 
 void perf_detectort::detect_f4_realloc(
@@ -248,6 +250,32 @@ bool perf_detectort::accumulation_target_invariant(
   return !why.found;
 }
 
+std::optional<mp_integer> perf_detectort::f4_fixed_array_size(
+  goto_programt::const_targett t,
+  const exprt &pointer) const
+{
+  const pointer_targetst target = context.targets(t, pointer);
+  if(
+    target.unknown || target.heap || target.foreign ||
+    !target.parameters.empty() || !target.global_pointers.empty() ||
+    target.objects.empty())
+  {
+    return {};
+  }
+  mp_integer result = 0;
+  for(const auto &object : target.objects)
+  {
+    const typet &type = context.ns.lookup(object).type;
+    if(type.id() != ID_array)
+      return {};
+    const auto size = pointer_offset_size(type, context.ns);
+    if(!size.has_value())
+      return {};
+    result = std::max(result, size->get());
+  }
+  return result;
+}
+
 bool perf_detectort::detect_f4_accumulation(
   const loop_contextt &loop,
   goto_programt::const_targett call,
@@ -293,6 +321,34 @@ bool perf_detectort::detect_f4_accumulation(
       record.notes.push_back(
         "assumes that `" + name +
         "` does not change where the loop accumulates");
+    }
+  }
+  const bool string_target =
+    (fact.kind == perf_accumulationt::STRING_APPEND ||
+     fact.kind == perf_accumulationt::STRING_CONCAT_NEW) &&
+    fact.object.steps.empty();
+  if(string_target)
+  {
+    // As for library appends: a buffer that the loop overwrites from its
+    // start (`strcpy(name, prefix); strcat(name, ".")`) or frees does not
+    // accumulate across iterations.
+    std::optional<std::string> reset = f4_buffer_reset(loop, target);
+    std::set<std::string> assumed;
+    if(!reset.has_value())
+      reset = f4_buffer_calls(loop, call, target, false, assumed);
+    if(reset.has_value())
+    {
+      record.reason = *reset;
+      dropped.push_back(record);
+      return false;
+    }
+    // An array of fixed size holds at most that many characters.
+    if(const auto size = f4_fixed_array_size(call, target))
+    {
+      record.cap = perf_finding_capt{
+        *size,
+        "`" + context.to_string(target) + "` is an array of " +
+          integer2string(*size) + " bytes"};
     }
   }
   if(summary.effects.unknown)
@@ -615,9 +671,14 @@ std::optional<std::string> perf_detectort::f4_buffer_calls(
       continue;
     const irep_idt name = perf_callee_name(t->call_function());
     const auto &args = t->call_arguments();
+    // `strcpy$link1`: a body of a library function linked into the model
+    // under a renamed copy.
+    const std::string plain = id2string(name).substr(
+      0, std::min(id2string(name).find('$'), id2string(name).size()));
     if(
-      perf_library_string_overwrite(name) && !args.empty() &&
-      args[0].type().id() == ID_pointer &&
+      (perf_library_string_overwrite(name) ||
+       perf_library_string_overwrite(plain)) &&
+      !args.empty() && args[0].type().id() == ID_pointer &&
       skip_typecast(args[0]).id() != ID_plus &&
       context.may_alias(t, args[0], target))
     {
@@ -735,6 +796,17 @@ void perf_detectort::detect_f4_library(
     {
       record.notes.push_back(
         "assumes that `" + name + "` does not reset the buffer");
+    }
+  }
+  // An array of fixed size holds at most that many characters.
+  if(accumulator.kind == perf_accumulationt::STRING_APPEND && !rebound)
+  {
+    if(const auto size = f4_fixed_array_size(call, target))
+    {
+      record.cap = perf_finding_capt{
+        *size,
+        "`" + context.to_string(target) + "` is an array of " +
+          integer2string(*size) + " bytes"};
     }
   }
 
