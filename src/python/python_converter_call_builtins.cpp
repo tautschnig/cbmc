@@ -760,6 +760,33 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
           for(const auto &t : elements)
             if(is_unhashable_type(t))
               emit_conditional_exception(true_exprt{}, "TypeError");
+          // A list of tagged values: each element by its runtime type.
+          if(
+            is_python_list_type(v.type()) && v.type().id() == ID_struct &&
+            elements.size() == 1 && is_python_value_type(elements.front()) &&
+            !has_subexpr(v, ID_side_effect))
+          {
+            const auto &data_t =
+              to_array_type(to_struct_type(v.type()).components()[1].type());
+            const auto cap = numeric_cast<std::size_t>(data_t.size());
+            exprt::operandst any;
+            for(std::size_t i = 0; cap.has_value() && i < *cap; ++i)
+            {
+              exprt el = index_exprt{
+                member_exprt{v, "data", data_t},
+                from_integer(i, signedbv_typet{64})};
+              const exprt c = unhashable_condition(el);
+              if(!c.is_false())
+                any.push_back(and_exprt{
+                  binary_relation_exprt{
+                    from_integer(i, signedbv_typet{64}),
+                    ID_lt,
+                    member_exprt{v, "length", signedbv_typet{64}}},
+                  c});
+            }
+            if(!any.empty())
+              emit_conditional_exception(disjunction(any), "TypeError");
+          }
         }
         else if(func_name == "dict" && x == &*a.begin())
         {
