@@ -1,0 +1,19 @@
+CORE
+main.c
+--perf-findings --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^main.c:49: F2 \[proven\] in count_in: strchr\(set, .*\)$
+^small findings \(not reported by default\):$
+^main.c:15: F2 \[proven\] in strrcspn: strchr\(reject, .*\)$
+^  size reason: every call in the model passes `reject` a string literal of at most 2 bytes$
+^main.c:28: F2 \[proven\] in count_delims: strchr\(delim, .*\)$
+^  size reason: every call in the model passes `delim` a string literal of at most 3 bytes$
+--
+--
+The traversed object of an F2 finding is small if it is a parameter that
+every call in the model passes a short string literal, also through a
+parameter of the caller, although the function is exported. One call that
+passes something else (a parameter of an exported function) keeps it
+large.

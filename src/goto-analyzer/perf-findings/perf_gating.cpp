@@ -27,6 +27,7 @@ Author: Michael Tautschnig
 #include "perf_library.h"
 #include "perf_util.h"
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 
@@ -750,6 +751,99 @@ std::optional<mp_integer> perf_gatingt::fixed_object_size(
   return result;
 }
 
+std::optional<mp_integer> perf_gatingt::literal_arguments(
+  const irep_idt &function,
+  std::size_t index,
+  std::size_t depth)
+{
+  if(!call_sites_done)
+  {
+    call_sites_done = true;
+    const auto &functions = goto_model.goto_functions.function_map;
+    for(const auto &entry : functions)
+    {
+      for(auto t = entry.second.body.instructions.begin();
+          t != entry.second.body.instructions.end();
+          ++t)
+      {
+        // The expressions that may take a function's address.
+        std::vector<exprt> uses;
+        if(t->is_function_call())
+        {
+          const exprt &f = t->call_function();
+          if(f.id() == ID_symbol)
+            call_sites[to_symbol_expr(f).identifier()].emplace_back(
+              entry.first, t);
+          else
+            uses.push_back(f);
+          for(const auto &argument : t->call_arguments())
+            uses.push_back(argument);
+        }
+        else
+          uses = perf_read_expressions(*t);
+        for(const exprt &e : uses)
+        {
+          for(const auto &identifier : find_symbol_identifiers(e))
+          {
+            if(functions.count(identifier) != 0)
+              address_taken.insert(identifier);
+          }
+        }
+      }
+    }
+    // Static initialisers (tables of function pointers in object files).
+    for(const auto &entry : goto_model.symbol_table.symbols)
+    {
+      if(entry.second.is_type || entry.second.type.id() == ID_code)
+        continue;
+      for(const auto &identifier : find_symbol_identifiers(entry.second.value))
+      {
+        if(functions.count(identifier) != 0)
+          address_taken.insert(identifier);
+      }
+    }
+  }
+  if(address_taken.count(function) != 0)
+    return {};
+  const auto sites = call_sites.find(function);
+  if(sites == call_sites.end() || sites->second.empty())
+    return {};
+  mp_integer largest = 0;
+  for(const auto &site : sites->second)
+  {
+    const auto &arguments = site.second->call_arguments();
+    if(index >= arguments.size())
+      return {};
+    if(const auto literal = perf_string_literal(arguments[index]))
+    {
+      largest = std::max(largest, mp_integer{literal->size() + 1});
+      continue;
+    }
+    // A parameter of the caller, passed on.
+    const exprt &argument = skip_typecast(arguments[index]);
+    const auto caller = goto_model.goto_functions.function_map.find(site.first);
+    if(
+      depth == 0 || argument.id() != ID_symbol || site.first == function ||
+      caller == goto_model.goto_functions.function_map.end())
+    {
+      return {};
+    }
+    const auto &parameters = caller->second.parameter_identifiers;
+    const auto k = std::find(
+      parameters.begin(),
+      parameters.end(),
+      to_symbol_expr(argument).identifier());
+    if(k == parameters.end())
+      return {};
+    const auto passed = literal_arguments(
+      site.first, static_cast<std::size_t>(k - parameters.begin()), depth - 1);
+    if(!passed.has_value())
+      return {};
+    largest = std::max(largest, *passed);
+  }
+  return largest;
+}
+
 std::optional<perf_quantityt> perf_gatingt::callee_bound_size(
   const function_contextt &context,
   goto_programt::const_targett call)
@@ -818,6 +912,30 @@ perf_quantityt perf_gatingt::work_size(
       result.reason = "`" + pointer_text + "` points to an object of at most " +
                       integer2string(*size) + " bytes";
       return result;
+    }
+  }
+  // A parameter that every call in the model passes a short string literal
+  // (an exported helper called with " \t" or "-"): the parameter of an
+  // exported function is weak evidence of a large object.
+  const exprt &pointer = skip_typecast(work.pointer);
+  if(pointer.id() == ID_symbol)
+  {
+    const auto index =
+      context.parameter_index.find(to_symbol_expr(pointer).identifier());
+    if(index != context.parameter_index.end())
+    {
+      const auto size =
+        literal_arguments(context.function_id, index->second, 3);
+      if(size.has_value() && *size <= options.small_size)
+      {
+        perf_quantityt result;
+        result.category = perf_size_categoryt::SMALL;
+        result.text = text;
+        result.reason = "every call in the model passes `" + pointer_text +
+                        "` a string literal of at most " +
+                        integer2string(*size) + " bytes";
+        return result;
+      }
     }
   }
   if(work.length.is_not_nil())

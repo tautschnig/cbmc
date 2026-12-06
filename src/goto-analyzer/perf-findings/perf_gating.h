@@ -191,6 +191,24 @@ private:
   void record_bound_time(
     const irep_idt &function,
     std::chrono::steady_clock::time_point start);
+  /// \return the size in bytes (with the terminator) of the longest string
+  ///   literal that the calls of \p function in the model pass as its
+  ///   parameter \p index, also through parameters of the calling
+  ///   functions (up to \p depth levels); nothing if a call passes
+  ///   something else, if there is no call, or if the address of a function
+  ///   on the way is taken (it may be called through a pointer)
+  std::optional<mp_integer> literal_arguments(
+    const irep_idt &function,
+    std::size_t index,
+    std::size_t depth);
+  /// The direct calls of each function with a body, by caller, and the
+  /// functions whose address is taken (computed on first use).
+  std::map<
+    irep_idt,
+    std::vector<std::pair<irep_idt, goto_programt::const_targett>>>
+    call_sites;
+  std::set<irep_idt> address_taken;
+  bool call_sites_done = false;
   /// \return the fixed size in bytes of the object \p pointer points to at
   ///   \p t, if it is an array (or a string literal) of known size
   std::optional<mp_integer> fixed_object_size(
