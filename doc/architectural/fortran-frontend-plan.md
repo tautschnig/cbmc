@@ -628,8 +628,13 @@ The parser is in `src/fortran/` and has no dependency outside CBMC.
   that code that selects compiler-specific paths sees one compiler,
   the one whose extensions the front end accepts. Flang's macros
   (`__flang__`) are not defined, nor is `__CPROVER__`, as with goto-cc;
-  `-D__CPROVER__` restores it. CBMC's architecture macros
-  (`__x86_64__`, ...), `-D`, `-U` and `-I` apply as for C. The
+  `-D__CPROVER__` restores it. CBMC's architecture macros for C
+  (`__x86_64__`, ...) are not defined, since gfortran does not define
+  them; `-D`, `-U` and `-I` apply as for C. With the excluded macros
+  (`__PIC__`, `__PIE__`, `__BIGGEST_ALIGNMENT__` and the date and
+  file macros) left out, the macro names, and the values of the size
+  macros and `_LP64`, equal those of `gfortran-14 -cpp -E -dM` with
+  `-m64` (CBMC's default on x86_64) and with `-m32` (`--32`). The
   prescanner reads the line markers of the output, so positions refer
   to the original files and to headers included with `#include`.
 - **Parser** (`fortran_parser*.cpp`): recursive descent over the

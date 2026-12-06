@@ -1,0 +1,15 @@
+CORE
+main.F90
+--32 --show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^print \*, 'gfortran'$
+--
+x86 macro
+arm macro
+LP64 macro
+^warning: ignoring
+--
+The Fortran preprocessing passes the -D options, but not the C
+compiler's architecture macros, which gfortran does not define. With
+--32, _LP64 must not be defined either.

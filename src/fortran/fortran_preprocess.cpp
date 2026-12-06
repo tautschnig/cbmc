@@ -180,6 +180,8 @@ bool fortran_preprocess(
     "-U__STDC_UTF_32__"};
   for(const auto &macro : fortran_predefined_macros())
     argv.push_back("-D" + macro);
+  // only the -D options: gfortran does not define the C compiler's
+  // architecture macros in config.ansi_c.arch_defines, such as __x86_64__
   for(const auto &define : config.ansi_c.defines)
     argv.push_back("-D" + define);
   for(const auto &undefine : config.ansi_c.undefines)

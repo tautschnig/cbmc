@@ -101,9 +101,8 @@ def without_directives(dump):
 
 
 # The macros that CBMC predefines when it preprocesses Fortran on
-# x86_64 Linux (src/fortran/fortran_preprocess.cpp, plus the architecture
-# macros of src/util/config.cpp), so that Flang's preprocessor takes the
-# same paths through #if as CBMC's.
+# x86_64 Linux (src/fortran/fortran_preprocess.cpp), so that Flang's
+# preprocessor takes the same paths through #if as CBMC's.
 CBMC_MACROS = [
     "__GFORTRAN__=1", "_LANGUAGE_FORTRAN=1", "__GNUC__=14",
     "__GNUC_MINOR__=2", "__GNUC_PATCHLEVEL__=0", '__VERSION__="14.2.0"',
@@ -118,10 +117,10 @@ CBMC_MACROS = [
     "__SIZEOF_LONG_LONG__=8", "__SIZEOF_POINTER__=8", "__SIZEOF_SIZE_T__=8",
     "__SIZEOF_FLOAT__=4", "__SIZEOF_DOUBLE__=8", "__SIZEOF_LONG_DOUBLE__=16",
     "__FINITE_MATH_ONLY__=0", "__NO_MATH_ERRNO__=1", "__STDC_HOSTED__=0",
-    "_LP64=1", "__LP64__=1", "__x86_64=1", "__x86_64__=1", "__amd64__=1",
-    "__amd64=1"]
+    "_LP64=1", "__LP64__=1"]
 FLANG_MACROS = ["__flang__", "__flang_major__", "__flang_minor__",
-                "__flang_patchlevel__", "__linux__"]
+                "__flang_patchlevel__", "__linux__", "__x86_64",
+                "__x86_64__"]
 MACRO_OPTIONS = (["-U" + m for m in FLANG_MACROS] +
                  ["-D" + m for m in CBMC_MACROS])
 
