@@ -3020,6 +3020,15 @@ private:
   /// True iff \p t is a built-in mutable container (list/dict/set), which is
   /// unhashable -- using one as a dict key or set element raises TypeError.
   bool is_unhashable_type(const typet &t);
+  /// PLR 3.2: the condition under which \p v is unhashable: true for a
+  /// list, dict or set (is_unhashable_type), the runtime tag for a tagged
+  /// value (a list, dict or set, or a tuple holding one at its first
+  /// level), and the components' conditions for a tuple. \p v is replaced
+  /// by its value evaluated once when the condition reads it.
+  exprt unhashable_condition(exprt &v);
+  /// Emit TypeError into pending_checks when \p v may be unhashable at
+  /// run time (unhashable_condition is not false).
+  void raise_if_unhashable(exprt &v);
 
   /// PLR §3: the canonical integer key for a constant that participates in
   /// Python numeric key/element equality (`1 == 1.0 == True`, and all hash

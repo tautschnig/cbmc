@@ -415,6 +415,42 @@ inline exprt python_value_is_sequence(const exprt &value)
     python_value_is(value, python_type_tagt::TUPLE)};
 }
 
+/// PLR 3.2: whether a tagged value is unhashable: a list, dict or set, or
+/// a tuple holding one at any depth. A tuple's box records this in its
+/// __bool_val (unused by a tuple; see tuple_box_with_hashability), fixed
+/// when the tuple is made since its elements cannot change.
+inline exprt python_value_unhashable(const exprt &value)
+{
+  return disjunction(
+    {python_value_is(value, python_type_tagt::LIST),
+     python_value_is(value, python_type_tagt::DICT),
+     python_value_is(value, python_type_tagt::SET),
+     and_exprt{
+       python_value_is(value, python_type_tagt::TUPLE),
+       notequal_exprt{
+         member_exprt{value, "__bool_val", signedbv_typet{32}},
+         from_integer(0, signedbv_typet{32})}}});
+}
+
+/// A TUPLE-tagged value \p boxed whose list (of \p capacity tagged
+/// elements, \p length of them used) is \p elements, with its
+/// unhashability recorded (python_value_unhashable).
+inline exprt tuple_box_with_hashability(
+  exprt boxed,
+  const exprt &length,
+  const exprt &elements,
+  std::size_t capacity)
+{
+  exprt::operandst any;
+  for(std::size_t i = 0; i < capacity; ++i)
+    any.push_back(and_exprt{
+      binary_relation_exprt{from_integer(i, length.type()), ID_lt, length},
+      python_value_unhashable(
+        index_exprt{elements, from_integer(i, signedbv_typet{64})})});
+  boxed.operands()[3] = typecast_exprt{disjunction(any), signedbv_typet{32}};
+  return boxed;
+}
+
 /// Build a fat-closure tagged-union value: `fn_index` identifies the
 /// closure in the converter's registry (stored in __int_val) and
 /// `record_ptr` points at its per-instance heap capture record (stored

@@ -10,6 +10,7 @@
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
 #include <util/c_types.h>
+#include <util/expr_util.h>
 #include <util/floatbv_expr.h>
 #include <util/ieee_float.h>
 #include <util/json.h>
@@ -3842,6 +3843,52 @@ codet python_convertert::convert_assign(const jsont &stmt)
             type_error.add(raise_if(true_exprt{}, "TypeError"));
             block.add(std::move(type_error));
             continue;
+          }
+          // A tagged key: by its runtime type. PLR 7.2: the value is
+          // evaluated before the subscript, so a key with a side effect is
+          // evaluated after the value, each into a temporary. A key slot of
+          // a numeric type takes a tagged key through the tag-guarded model
+          // bound (coerce_to_typed_slot), which rejects a list, dict or set
+          // (fail-closed); the check would repeat it. A str slot has no
+          // such bound (its key reads the __str payload).
+          const typet &key_slot =
+            to_array_type(to_struct_type(obj.type()).components()[1].type())
+              .element_type();
+          const bool scalar_key_slot =
+            (key_slot.id() == ID_signedbv &&
+             !is_python_string_handle_type(key_slot)) ||
+            key_slot.id() == ID_integer || key_slot.id() == ID_floatbv ||
+            key_slot.id() == ID_bool;
+          if(
+            !scalar_key_slot && (is_python_value_type(key.type()) ||
+                                 (is_python_tuple_type(key.type()) &&
+                                  key.type().id() == ID_struct)))
+          {
+            auto materialize = [&](exprt &e, const char *prefix)
+            {
+              static unsigned store_ctr = 0;
+              const std::string tn = prefix + std::to_string(store_ctr++);
+              const irep_idt tid{qualify_name(tn)};
+              symbolt ts{tid, e.type(), "python"};
+              ts.base_name = tn;
+              ts.is_lvalue = true;
+              ts.is_state_var = true;
+              ts.is_static_lifetime = current_function.empty();
+              symbol_table.add(ts);
+              const symbol_exprt v = ts.symbol_expr();
+              block.add(code_frontend_assignt{v, e});
+              e = v;
+            };
+            if(has_subexpr(key, ID_side_effect))
+            {
+              if(
+                has_subexpr(rhs, ID_side_effect) && rhs.type().id() != ID_empty)
+                materialize(rhs, "__store_value_");
+              materialize(key, "__store_key_");
+            }
+            const exprt unhashable = unhashable_condition(key);
+            if(!unhashable.is_false())
+              block.add(raise_if(unhashable, "TypeError"));
           }
           // First `d[k] = v` on an unannotated empty dict: rebuild the
           // dict with the actual key/value types so e.g. distinct int

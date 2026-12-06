@@ -3919,6 +3919,44 @@ bool python_convertert::is_unhashable_type(const typet &t)
   return false;
 }
 
+exprt python_convertert::unhashable_condition(exprt &v)
+{
+  if(v.is_nil())
+    return false_exprt{};
+  if(is_unhashable_type(v.type()))
+    return true_exprt{};
+  auto reads_tagged = [&](const typet &t)
+  {
+    if(is_python_value_type(t))
+      return true;
+    if(!is_python_tuple_type(t) || t.id() != ID_struct)
+      return false;
+    for(const auto &c : to_struct_type(t).components())
+      if(is_python_value_type(c.type()))
+        return true;
+    return false;
+  };
+  if(!reads_tagged(v.type()))
+    return false_exprt{};
+  v = evaluate_once(v);
+  // A tagged value by its tag (and a tuple's recorded unhashability).
+  if(is_python_value_type(v.type()))
+    return python_value_unhashable(v);
+  exprt::operandst parts;
+  for(const auto &c : to_struct_type(v.type()).components())
+    if(is_python_value_type(c.type()))
+      parts.push_back(
+        python_value_unhashable(member_exprt{v, c.get_name(), c.type()}));
+  return disjunction(parts);
+}
+
+void python_convertert::raise_if_unhashable(exprt &v)
+{
+  const exprt c = unhashable_condition(v);
+  if(!c.is_false())
+    emit_conditional_exception(c, "TypeError");
+}
+
 std::optional<mp_integer>
 python_convertert::python_numeric_key(const exprt &v) const
 {
@@ -5368,8 +5406,7 @@ exprt python_convertert::convert_dict(const jsont &expr)
     exprt k = convert_expression(*key_it);
     // PLR §3.2: a dict key must be hashable; a list/dict/set key raises
     // TypeError ('unhashable type').
-    if(!k.is_nil() && is_unhashable_type(k.type()))
-      emit_conditional_exception(true_exprt{}, "TypeError");
+    raise_if_unhashable(k);
     exprt v;
     // PLR §3.1: if the value is a Name resolving to an escaped
     // list/dict-typed symbol, wrap as `make_python_value(LIST/DICT,

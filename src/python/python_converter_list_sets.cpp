@@ -504,13 +504,14 @@ std::optional<exprt> python_convertert::try_list_backed_set_method(
     const auto nodes = argument_nodes(args);
     if(nodes.size() != 1)
       return none;
-    const exprt value = convert_expression(*nodes.front());
+    exprt value = convert_expression(*nodes.front());
     // PLR §3.2: a list, dict or set element is unhashable.
     if(is_unhashable_type(value.type()))
     {
       emit_conditional_exception(true_exprt{}, "TypeError");
       return none;
     }
+    raise_if_unhashable(value);
     const symbol_exprt e = fresh_list_set_symbol("__set_elem_", value.type());
     pending_checks.push_back(code_frontend_assignt{e, value});
     const std::size_t bound = list_bound(set);

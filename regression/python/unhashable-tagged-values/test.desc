@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2: a list, dict or set, and a tuple holding one, is unhashable:
+hash(), a set element and a dict key raise TypeError. The checks read the
+static type only, so a tagged value (the result of a function returning a
+list or an int) raised nothing (a false proof since the tagged returns of
+unannotated functions; 43e67a737c5 raised the TypeError). They now read the
+tag; a boxed tuple records whether it holds an unhashable value. PLR 7.2: in
+d[k()] = v(), v() runs before k().

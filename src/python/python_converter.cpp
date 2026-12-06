@@ -7201,7 +7201,12 @@ exprt python_convertert::box_tuple(const exprt &e)
   }
   pending_checks.push_back(
     code_frontend_assignt{dereference_exprt{tmp_ptr}, boxed});
-  return make_python_value(python_type_tagt::TUPLE, tmp_ptr);
+  const dereference_exprt stored{tmp_ptr};
+  return tuple_box_with_hashability(
+    make_python_value(python_type_tagt::TUPLE, tmp_ptr),
+    from_integer(comps.size(), signedbv_typet{64}),
+    member_exprt{stored, "data", pv_data_type},
+    std::min<std::size_t>(comps.size(), PYTHON_MAX_LIST_LENGTH));
 }
 
 exprt python_convertert::unbox_tuple(const exprt &v, const typet &tuple_type)
@@ -9721,6 +9726,8 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
         // set element raises TypeError (tuple is fine).
         if(is_unhashable_type(val.type()))
           unhashable_elt = true;
+        else
+          raise_if_unhashable(val);
         // PLR §3: an int / bool / INTEGRAL-float constant participates in
         // numeric element equality (1 == 1.0 == True, all hash equal), so it
         // maps to the SAME bitmap bit and dedups. A non-integral float / string

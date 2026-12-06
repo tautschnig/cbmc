@@ -2270,10 +2270,8 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
     // value raises TypeError.
     if(args.is_array() && !as_array(args).empty())
     {
-      const exprt arg =
-        evaluate_once(convert_expression(*as_array(args).begin()));
-      if(is_unhashable_type(arg.type()))
-        emit_conditional_exception(true_exprt{}, "TypeError");
+      exprt arg = evaluate_once(convert_expression(*as_array(args).begin()));
+      raise_if_unhashable(arg);
     }
     return side_effect_expr_nondett{python_int_type(), get_location(expr)};
   }
@@ -3463,7 +3461,14 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             source_locationt{}}});
         pending_checks.push_back(
           code_frontend_assignt{dereference_exprt{p}, pvl});
-        return make_python_value(python_type_tagt::TUPLE, p);
+        const dereference_exprt stored{p};
+        const array_typet data_t =
+          to_array_type(to_struct_type(lt).components()[1].type());
+        return tuple_box_with_hashability(
+          make_python_value(python_type_tagt::TUPLE, p),
+          member_exprt{stored, "length", signedbv_typet{64}},
+          member_exprt{stored, "data", data_t},
+          numeric_cast_v<std::size_t>(to_constant_expr(data_t.size())));
       }
     }
     // Non-constant iterable (e.g. `tuple(zip(...))`): a fixed-arity python_tuple

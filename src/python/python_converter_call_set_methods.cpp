@@ -80,6 +80,7 @@ std::optional<exprt> python_convertert::try_set_method(
       emit_conditional_exception(true_exprt{}, "TypeError");
       return side_effect_expr_nondett{python_int_type(), get_location(expr)};
     }
+    raise_if_unhashable(val);
     // The set is a 64-bit int BITMAP -- only int/bool elements have a precise
     // bit. A non-int element (tuple/str/...) cannot be represented: casting it
     // to a bit position can COLLIDE with another element's bit (false-proving
