@@ -143,6 +143,7 @@ SRC += analyses/ai/ai.cpp \
        solvers/strings/string_refinement/substitute_array_list.cpp \
        solvers/strings/string_refinement/union_find_replace.cpp \
        util/bitvector_expr.cpp \
+       util/c_types.cpp \
        util/case_expr.cpp \
        util/cmdline.cpp \
        util/config.cpp \

@@ -264,6 +264,15 @@ std::string expr2ct::convert_rec(
   {
     std::size_t width=to_floatbv_type(src).get_width();
 
+    // float and double have the same width on some targets (AVR)
+    const irep_idt &c_type = src.get(ID_C_c_type);
+    if(c_type == ID_float)
+      return q + "float" + d;
+    else if(c_type == ID_double)
+      return q + "double" + d;
+    else if(c_type == ID_long_double)
+      return q + "long double" + d;
+
     if(width==config.ansi_c.single_width)
       return q+"float"+d;
     else if(width==config.ansi_c.double_width)
