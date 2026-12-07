@@ -278,6 +278,26 @@ TEST_CASE("Fortran C preprocessor line markers", "[fortran]")
   REQUIRE_THROWS_AS(fortran_parse(prescanned), fortran_syntax_errort);
 }
 
+TEST_CASE("Fortran line markers and other directives", "[fortran]")
+{
+  // file names are unescaped; a directive that the C preprocessor
+  // passes on is ignored with a warning, as gfortran does
+  const std::string source =
+    "# 1 \"dir\\\\main.F90\"\n"
+    "#pragma omp parallel\n"
+    "program p\n"
+    "end\n";
+  const auto prescanned =
+    fortran_prescan(source, "main.F90", fortran_source_formt::FREE);
+  REQUIRE(prescanned.statements.size() == 2);
+  const auto location = prescanned.location(prescanned.statements[0].start);
+  REQUIRE(location.get_file() == "dir\\main.F90");
+  REQUIRE(location.get_line() == "2");
+  REQUIRE(prescanned.warnings.size() == 1);
+  REQUIRE(prescanned.warnings[0].first.line == 1);
+  REQUIRE(prescanned.warnings[0].second == "preprocessor directive ignored");
+}
+
 TEST_CASE("Fortran syntax errors", "[fortran]")
 {
   REQUIRE_THROWS_AS(free_form("x = \n"), fortran_syntax_errort);

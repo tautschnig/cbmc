@@ -39,6 +39,7 @@ Author: Kiro
 #include "fortran_source.h"
 
 #include <util/invariant.h>
+#include <util/line_marker.h>
 
 #include "fortran_characters.h"
 
@@ -559,42 +560,34 @@ void prescannert::read_line_markers(std::vector<std::string> &lines)
   for(std::size_t index = 0; index < lines.size(); ++index)
   {
     std::string &line = lines[index];
-    std::size_t i = 1;
     if(line.empty() || line[0] != '#')
     {
       origins[index] = {file, next_line++};
       continue;
     }
-    while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
-      ++i;
-    if(line.compare(i, 4, "line") == 0)
+    const auto marker = parse_line_marker(line);
+    if(!marker.has_value())
     {
-      i += 4;
-      while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
-        ++i;
-    }
-    if(i >= line.size() || !fortran_is_digit(line[i]))
-    {
-      origins[index] = {file, next_line++}; // another directive
+      // a directive that the C preprocessor passes on, such as #pragma,
+      // or one in a file that was not preprocessed, such as an INCLUDE'd
+      // file: gfortran warns and ignores it, Flang rejects it
+      result.warnings.emplace_back(
+        fortran_positiont{file, next_line, 1},
+        "preprocessor directive ignored");
+      origins[index] = {file, next_line++};
+      line.clear();
       continue;
     }
-    std::uint32_t number = 0;
-    while(i < line.size() && fortran_is_digit(line[i]))
-      number = number * 10 + static_cast<std::uint32_t>(line[i++] - '0');
-    while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
-      ++i;
-    if(i < line.size() && line[i] == '"')
+    if(marker->file_name.has_value())
     {
-      const std::size_t end = line.find('"', i + 1);
-      const std::string name = line.substr(i + 1, end - i - 1);
       const auto found =
-        std::find(result.files.begin(), result.files.end(), name);
+        std::find(result.files.begin(), result.files.end(), *marker->file_name);
       file = static_cast<std::uint32_t>(found - result.files.begin());
       if(found == result.files.end())
-        result.files.push_back(name);
+        result.files.push_back(*marker->file_name);
     }
     origins[index] = {file, 0};
-    next_line = number;
+    next_line = marker->line_number;
     line.clear();
   }
 }
@@ -614,9 +607,6 @@ void prescannert::scan_fixed(const std::vector<std::string> &lines)
       first == 'c' || first == 'C' || first == '*' || first == '!' ||
       first == 'd' || first == 'D')
       continue;
-    if(first == '#')
-      error(line_no, 1, "preprocessor directive in a file not preprocessed");
-
     // label field and continuation mark; a tab ends the label field
     std::string label;
     bool continuation = false;
@@ -719,9 +709,6 @@ void prescannert::scan_free(const std::vector<std::string> &lines)
       if(i == line.size() || line[i] == '!')
         continue;
     }
-    if(!continued && i < line.size() && line[i] == '#' && i == 0)
-      error(line_no, 1, "preprocessor directive in a file not preprocessed");
-
     if(continued && quote_maybe_closed)
     {
       quote_maybe_closed = false;

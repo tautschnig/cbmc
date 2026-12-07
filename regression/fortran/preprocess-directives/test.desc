@@ -1,0 +1,16 @@
+CORE
+main.F90
+--show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^file main\.F90 line 4 column 1: preprocessor directive ignored$
+^file main\.F90 line 5 column 1: preprocessor directive ignored$
+^file decls\.fi line 1 column 1: preprocessor directive ignored$
+^real :: x$
+^x = 1\.0$
+--
+^warning: ignoring
+--
+Directives that the C preprocessor passes on, and directives in files
+included with INCLUDE, which are not preprocessed, are ignored with a
+warning, as gfortran does.
