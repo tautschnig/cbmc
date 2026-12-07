@@ -3749,7 +3749,11 @@ of point fixes, with the measurements that support them.
 | **Nested target lists** read components by static type: `(x[i], i), j = (5, 1), 7` left x unchanged | 7.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-06, `9737b86e2e0`): converted as `t0, t1 = v; <nested> = t0` with fresh names (the for statement's desugaring); `nested-target-lists` |
 | **Returned tuples of two shapes** were one kind of return: the other shape became some value (`f(0)[1] != [2]` verified) | 3.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-06, `c36b0841270`): the result is a tagged value; `return-tuples-of-two-shapes` |
 | **A tagged value into a str slot** read its `__str` payload: an int key of a `dict[str, int]` was stored as `""`, and `d.get(f())` found `d[""]` | 3.2 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-06, `bcb14e38d18`): the tag-guarded model bound, as for numeric slots (fail-closed); `tagged-value-into-str-slot-bound` |
-| A dict lookup converts its key to the key slot type instead of comparing: `d.get(1)` of a dict with str keys reports the model bound (CPython: None); `d.get(1.5)` of int keys likewise | 6.10.1 | imprecision (fail-closed since `bcb14e38d18`) | OPEN: lookups (get, pop, setdefault, `in`, subscript read, del) should pass the key uncoerced to `dict_slot_match`, whose `container_slot_equal` already compares a tagged probe by value; only stores convert. Counter._count's accesses are lookups and stores of a tagged key, so this changes harness programs |
+| **Membership took a key of another type as unequal**: `1.0 in {1: "x"}` and `f() in d` (f returning "a", tagged, among str keys) were false | 6.10.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-07, `1d411d06890`): such a key is compared by `container_slot_equal`; a typed scalar against a tagged value by tag and payload (`typed_scalar_equal_tagged`, `6fdc89e5d5f`); `dict-membership-compares-key` |
+| get, pop, setdefault and del convert their key to the key slot type instead of comparing: `d.get(1)` of str keys and `e.get(1.0)` of int keys report the model bound (CPython: None and the value) | 6.10.1 | imprecision (fail-closed since `bcb14e38d18`) | OPEN: passing the key unconverted (a `dict_lookup_probe` that keeps a tagged or other-numeric key for scalar slots) is correct on 14 probes; it changes the library's Counter._count, where the key is tagged but inside `isinstance` branches, and 1p1lo_tight's solver time went from 295 to 350 s (mut_false 127 to 93 s). With the type analysis (16.3) the key in those branches is known to be an int or a str and needs neither the conversion's bound nor the comparison by tag |
+| A dict store `d[k] = v` repeats the value expression at each of the 16 slots of its scan and at the append; `d[k] = d.get(k, 0) + 1` repeats the get's scan 17 times | 7.2 | performance | OPEN: evaluating the value once into a temporary before the scan (correct by PLR 7.2, the value is evaluated first) shrinks 1p1lo_tight by 13 % of its variables, mut_false's solver time goes from 127 to 85 s, but 1p1lo_tight's from 300 to 339 s (measured three times under the same load, within 1 %); set aside |
+| The functional TypedDict syntax `DF = TypedDict("DF", {"N": list[str]})` fails verification ("no body for callee TypedDict") | typing | imprecision (fail-closed) | OPEN |
+| A TypedDict annotation on a parameter does not type the reads of its keys: `d: DF` gives the same program as an unannotated `d`, the values held as tagged values | typing | performance | OPEN: the per-key types are what the type analysis (16.3) would give to unannotated dicts too |
 | A list, dict or set key stored into a dict whose key slot is numeric reports the model bound, not TypeError | 3.2 | imprecision (fail-closed) | OPEN: the slot's tag-guarded bound comes first; checking hashability there too cost a harness its solver time doubling (a satisfiable formula), so the check is skipped for numeric slots |
 | An instance of a class defining `__eq__` without `__hash__`, held as a tagged value inside a boxed tuple, does not make the tuple unhashable | 3.3.1 | **false proof** (by construction; not probed) | OPEN: `python_value_unhashable` (the box's flag) knows the tags only; the class test needs the converter's class table at box time |
 | `dict(pairs)` checks the pairs' key type statically: a tagged unhashable key raises nothing | 3.2 | **false proof** (by construction; not probed) | OPEN: `dict_of_pairs` should use `unhashable_condition` per pair |
@@ -4134,6 +4138,66 @@ Order: (a) for container elements first (it unblocks 16.1 rows 1-2 and 03),
 when a walker is next touched, (b) before the next new fact map.
 
 ---
+
+### 16.3 A type analysis before conversion (proposal, 2026-12-07)
+
+**Measurement.** In the converted harness programs, 3375 of 11373
+instructions (29.7 %) of 1p1lo_tight test or read a value's runtime type
+tag (`__tag`); mut_false 3375 of 10361 (32.6 %), h1 2266 of 7754
+(29.2 %), def none. In 1p1lo_tight, 3011 of the 3375 come from one
+unannotated dict parameter: 1699 from reads of its values (each
+`d["key"][i]` dispatches over every possible type of the value) and 1312
+from method calls on the elements read (receivers dispatched the same
+way). The dict is a display with four constant str keys whose values are
+`list[str]` (three) and `list[int]` (one); its only call site passes it.
+Its values are tagged because they have two types; the type of each key's
+value is known.
+
+**Proposal.** An abstract interpretation of the Python program, run
+before conversion, that gives each expression and each slot (name,
+attribute, parameter, return, container element, dict key) a set of
+possible types: int, float, bool, str, None, list[T], tuple[T...], dicts
+as records (constant str keys, a type per key) or dict[K, V], instances
+of each class, functions, and "any" for what it cannot follow (library
+code without a model, setattr, globals(), eval, star imports). It is
+flow-sensitive within a function (assignments, `isinstance`, `is None`,
+`type(x) is`), joins over branches and loop iterations to a fixpoint, and
+is interprocedural by joining the argument types of every call site into
+the parameters and computing return types, to a fixpoint over the call
+graph. Mutation is followed through the alias classes the element
+inference already computes (an `append` adds its argument's type to the
+list's class; a store adds to the key's or the element type). Every set
+is an over-approximation: a set that excludes a type is a proof that the
+type does not occur.
+
+**Uses, in stages.**
+1. Pruning, with the representation unchanged: where the converter
+   dispatches on a tag (`value_equal`, `unwrap_value`, subscripts and
+   method calls on a tagged receiver, `coerce_to_typed_slot`'s bound,
+   `unhashable_condition`, `iterable_view`), it emits only the cases of the
+   possible types, and a check whose condition the set makes false is not
+   emitted (the hashability and bound checks in Counter._count's
+   `isinstance` branches). Sound by construction if the sets are.
+2. Checks written for static types (16.2) ask the analysis, not
+   `x.type()`.
+3. Representation: a slot whose set is one type gets that type, a record
+   dict a struct or per-key typed storage. This replaces the placeholder
+   and widened returns, stale callers and module rounds (pattern g),
+   which exist because types are discovered during conversion, and the
+   element inference over alias classes, which is a part of it.
+
+**Validation.** The prototype runs over the regression suite and the
+harnesses; its soundness is tested against CPython by running each suite
+program with every predicted set asserted at its expression (an AST
+rewrite), and its use is measured by the share of tag instructions it
+removes. Gate for stage 1: no predicted set violated by CPython on the
+suite, and harness programs that differ only by removed cases.
+
+**Risks.** The analysis's own soundness (aliasing, mutation through
+references and through closures, generators, exceptions, dynamic
+attributes); "any" must reach everything it can flow to. Maintenance:
+a second model of Python's semantics next to the converter's; the
+converter's existing inferences should be replaced, not kept beside it.
 
 ## ESBMC-suite refresh worklist (2026-07-22, updated clone)
 
