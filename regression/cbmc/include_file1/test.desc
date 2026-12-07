@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+--include macros.h
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+error:
+^warning: ignoring
+--
+--include takes a file name. It used to take no argument, so the file
+name was read as a second source file.
