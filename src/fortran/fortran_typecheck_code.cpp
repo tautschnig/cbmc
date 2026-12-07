@@ -774,6 +774,24 @@ void fortran_typecheckt::convert_io_items(
     if(is_input)
     {
       // the value read is not modelled
+      if(is_substring(*item))
+      {
+        const exprt string = convert_designator(substring_parent(*item));
+        const auto range =
+          substring_range(string, *item->operands[1], item->location);
+        for(std::size_t i = 0; i < range.second; ++i)
+        {
+          const exprt index = simplify_expr(
+            plus_exprt{
+              range.first, from_integer(mp_integer{i} - 1, integer_type(8))},
+            ns);
+          dest.add(assign(
+            character_at(string, index),
+            side_effect_expr_nondett{unsignedbv_typet{8}, location},
+            location));
+        }
+        continue;
+      }
       if(item->kind == kt::NAME)
       {
         entityt &entity = lookup(item->text, location);
@@ -781,9 +799,32 @@ void fortran_typecheckt::convert_io_items(
         {
           if(!has_own_storage(entity))
           {
-            error(
-              location,
-              "reading a whole dummy or common array is not supported yet");
+            // each element, in a loop
+            const auto count = element_count(entity);
+            if(!count.has_value())
+            {
+              error(
+                location,
+                "reading an assumed-size or adjustable array is not "
+                "supported yet");
+            }
+            const symbol_exprt k = new_temporary(integer_type(8), location);
+            dest.add(assign(k, from_integer(0, integer_type(8)), location));
+            code_blockt body;
+            const exprt element = element_at(entity, k, location);
+            body.add(assign(
+              element,
+              side_effect_expr_nondett{element.type(), location},
+              location));
+            body.add(assign(
+              k, plus_exprt{k, from_integer(1, integer_type(8))}, location));
+            code_whilet loop{
+              binary_relation_exprt{
+                k, ID_lt, from_integer(*count, integer_type(8))},
+              std::move(body)};
+            loop.add_source_location() = location;
+            dest.add(std::move(loop));
+            continue;
           }
           const symbol_exprt array =
             symbol_expr(variable_symbol(entity), location);
@@ -815,13 +856,16 @@ void fortran_typecheckt::convert_io(
   const fortran_stmtt &stmt,
   code_blockt &dest)
 {
-  // Input/output is not modelled: the program reads nondeterministic
-  // values and its output is discarded. The statements succeed, so
-  // ERR=, END= and EOR= branches are not taken.
+  // Input/output is not modelled. Output is discarded and succeeds. The
+  // input is unknown: READ gives the variables nondeterministic values,
+  // and may meet an end-of-file, end-of-record or error condition
+  // (F2023 12.11), which IOSTAT=, END=, EOR= and ERR= then report.
   const auto &io = stmt.get<fortran_io_stmtt>();
   using kt = fortran_exprt::kindt;
   using sk = fortran_stmt_kindt;
   const bool is_input = stmt.kind == sk::READ;
+  const fortran_exprt *iostat = nullptr;
+  std::map<std::string, std::string> branches;
   for(std::size_t i = 0; i < io.control.size(); ++i)
   {
     const fortran_exprt &specifier = *io.control[i];
@@ -843,10 +887,13 @@ void fortran_typecheckt::convert_io(
         "iostat",
         "iomsg"};
       if(keyword == "iostat")
+        iostat = specifier.operands[0].get();
+      else if(keyword == "err" || keyword == "end" || keyword == "eor")
       {
-        const exprt variable = convert_designator(*specifier.operands[0]);
-        dest.add(assign(
-          variable, from_integer(0, integer_type()), specifier.location));
+        const fortran_exprt &label = *specifier.operands[0];
+        if(label.kind != kt::INTEGER_LITERAL)
+          error(label.location, "the " + keyword + "= specifier is a label");
+        branches[keyword] = label.text;
       }
       else if(
         (stmt.kind == sk::INQUIRE && not_defined.count(keyword) == 0) ||
@@ -899,4 +946,50 @@ void fortran_typecheckt::convert_io(
   }
   else if(!io.items.empty())
     error(stmt.location, "unexpected input/output list");
+
+  const source_locationt &location = stmt.location;
+  if(!is_input)
+  {
+    if(iostat != nullptr)
+    {
+      dest.add(assign(
+        convert_designator(*iostat),
+        from_integer(0, integer_type()),
+        location));
+    }
+    return;
+  }
+  // the outcome as gfortran's IOSTAT= value: 0, an error (positive),
+  // end of file (-1) or end of record (-2)
+  const symbol_exprt outcome = new_temporary(integer_type(), location);
+  dest.add(assign(
+    outcome, side_effect_expr_nondett{integer_type(), location}, location));
+  const exprt zero = from_integer(0, integer_type());
+  const exprt is_error = binary_relation_exprt{outcome, ID_gt, zero};
+  const exprt is_end = equal_exprt{outcome, from_integer(-1, integer_type())};
+  const exprt is_eor = equal_exprt{outcome, from_integer(-2, integer_type())};
+  exprt::operandst possible{equal_exprt{outcome, zero}};
+  if(iostat != nullptr || branches.count("err") != 0)
+    possible.push_back(is_error);
+  if(iostat != nullptr || branches.count("end") != 0)
+    possible.push_back(is_end);
+  if(iostat != nullptr || branches.count("eor") != 0)
+    possible.push_back(is_eor);
+  // a condition that the statement does not handle terminates the
+  // program (F2023 12.11.1)
+  code_assumet handled{disjunction(possible)};
+  handled.add_source_location() = location;
+  dest.add(std::move(handled));
+  if(iostat != nullptr)
+    dest.add(assign(convert_designator(*iostat), outcome, location));
+  for(const auto &branch : branches)
+  {
+    const exprt &condition = branch.first == "err"   ? is_error
+                             : branch.first == "end" ? is_end
+                                                     : is_eor;
+    code_ifthenelset code{
+      condition, code_gotot{branch_target(branch.second, location)}};
+    code.add_source_location() = location;
+    dest.add(std::move(code));
+  }
 }

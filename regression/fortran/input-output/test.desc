@@ -5,9 +5,12 @@ fail.c
 ^SIGNAL=0$
 ^\[fail_\.assertion\.1\] line 4 check failed: SUCCESS$
 ^\[found_\.assertion\.1\] line 10 value read: FAILURE$
+^\[atend_\.assertion\.1\] line 16 end of file: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
 --
-The value read may be any value; IOSTAT= is 0 and the implied-DO
-variable has its final value.
+The value read may be any value, and a READ with END= may branch there.
+IOSTAT= of the OPEN is 0, and the implied-DO variable of the first READ
+has its final value: without END= or IOSTAT=, the end of the file would
+terminate the program.

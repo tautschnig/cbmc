@@ -792,9 +792,13 @@ Modules and internal procedures are not converted yet.
   labels; computed, assigned and arithmetic-IF branches are
   conditional jumps. STOP is an assumption that cannot hold, which ends
   every execution there.
-* **Input/output** is not modelled: READ gives the variables
-  nondeterministic values, the output list is evaluated (so checks of
-  subscripts apply) and discarded, and IOSTAT= is 0.
+* **Input/output** is not modelled. The output list is evaluated (so
+  checks of subscripts apply) and discarded, and output succeeds. The
+  input is unknown: READ gives its variables nondeterministic values,
+  and may meet an error, end-of-file or end-of-record condition that
+  IOSTAT=, ERR=, END= or EOR= handles; a condition that the statement
+  does not handle ends the execution (F2023 12.11). INQUIRE gives the
+  variables of its specifiers nondeterministic values.
 * **Intrinsics**: the arithmetic and conversion functions are
   expressions; `**` with an INTEGER exponent is a generated function
   that multiplies; the mathematical functions call the C library, whose

@@ -9,3 +9,9 @@ void found_(void)
 {
   __CPROVER_assert(0, "value read");
 }
+
+/* reached if the program can meet the end of the file */
+void atend_(void)
+{
+  __CPROVER_assert(0, "end of file");
+}

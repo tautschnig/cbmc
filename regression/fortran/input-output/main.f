@@ -1,5 +1,5 @@
-C     Input/output is not modelled: READ gives nondeterministic values,
-C     output is discarded, and the statements succeed
+C     Input/output is not modelled: READ gives nondeterministic values
+C     and may meet the end of the file; output is discarded and succeeds
       PROGRAM IO
       INTEGER I, N, IOS, A(3)
       LOGICAL EX
@@ -13,4 +13,10 @@ C     output is discarded, and the statements succeed
       INQUIRE (UNIT=10, EXIST=EX)
       CLOSE (10)
       IF (N .EQ. 42) CALL FOUND
+C     the end of the file may be reached, which END= reports
+      READ (10, *, END=200, IOSTAT=IOS) N
+      IF (IOS .EQ. -1) CALL FAIL(4)
+      GO TO 300
+  200 CALL ATEND
+  300 CONTINUE
       END
