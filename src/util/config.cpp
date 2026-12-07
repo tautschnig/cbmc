@@ -147,6 +147,17 @@ void configt::ansi_ct::set_LP32()
   memory_operand_size=int_width/8;
 }
 
+/// Reports that the Visual Studio flavour, which --os windows selects
+/// unless --gcc is given, is not supported for architecture \p arch.
+[[noreturn]] static void unsupported_by_visual_studio(const irep_idt &arch)
+{
+  throw invalid_command_line_argument_exceptiont(
+    "architecture " + id2string(arch) +
+      " is not supported with the Visual Studio flavour, which --os "
+      "windows selects unless --gcc is given",
+    "--arch");
+}
+
 void configt::ansi_ct::set_arch_spec_i386()
 {
   arch_defines.clear();
@@ -395,8 +406,7 @@ void configt::ansi_ct::set_arch_spec_mips(const irep_idt &subarch)
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio(subarch);
 
   case flavourt::CLANG:
   case flavourt::CODEWARRIOR:
@@ -452,8 +462,7 @@ void configt::ansi_ct::set_arch_spec_s390()
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio("s390");
 
   case flavourt::CLANG:
   case flavourt::CODEWARRIOR:
@@ -481,8 +490,7 @@ void configt::ansi_ct::set_arch_spec_s390x()
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio("s390x");
 
   case flavourt::CLANG:
   case flavourt::CODEWARRIOR:
@@ -522,8 +530,7 @@ void configt::ansi_ct::set_arch_spec_sparc(const irep_idt &subarch)
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio(subarch);
 
   case flavourt::CLANG:
   case flavourt::CODEWARRIOR:
@@ -590,8 +597,7 @@ void configt::ansi_ct::set_arch_spec_x32()
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio("x32");
 
   case flavourt::CLANG:
   case flavourt::CODEWARRIOR:
@@ -645,8 +651,7 @@ void configt::ansi_ct::set_arch_spec_hppa()
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio("hppa");
 
   case flavourt::CLANG:
   case flavourt::CODEWARRIOR:
@@ -676,8 +681,7 @@ void configt::ansi_ct::set_arch_spec_sh4()
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio("sh4");
 
   case flavourt::CLANG:
   case flavourt::CODEWARRIOR:
@@ -706,8 +710,7 @@ void configt::ansi_ct::set_arch_spec_loongarch64()
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio("loongarch64");
 
   case flavourt::CODEWARRIOR:
   case flavourt::CLANG:
@@ -736,8 +739,7 @@ void configt::ansi_ct::set_arch_spec_emscripten()
     break;
 
   case flavourt::VISUAL_STUDIO:
-    UNREACHABLE; // not supported by Visual Studio
-    break;
+    unsupported_by_visual_studio("emscripten");
 
   case flavourt::GCC:
   case flavourt::CODEWARRIOR:
