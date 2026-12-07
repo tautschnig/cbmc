@@ -4199,6 +4199,65 @@ attributes); "any" must reach everything it can flow to. Maintenance:
 a second model of Python's semantics next to the converter's; the
 converter's existing inferences should be replaced, not kept beside it.
 
+**Prototype (2026-12-08): `scripts/python_type_analysis/`.**
+`tyan.py` is the analysis (about 2100 lines): sets of type atoms,
+containers by allocation site with a flow-insensitive heap (dicts with
+constant str keys as records), flow-insensitive variables per scope with
+`isinstance` / `is None` / truthiness narrowing of a local the guarded
+branch does not assign, context-insensitive calls (arguments joined into
+parameters, returns joined), decorators applied (PLR 8.7), dataclass
+constructors, generators, `super()`, and escape: a value reaching code
+the analysis does not follow (an unknown call, an exception, an unknown
+decorator, a dunder invoked implicitly) gets its contents, fields and
+the parameters of its functions set to "any". Operations that always
+raise on builtin scalars (`None + 1`, `None[0]`) give no value. The
+front end's nondet builtins are modelled (`nondet_int` is an int).
+`check.py` runs a program in CPython with every analysed load and call
+wrapped in a check that its value is one the analysis predicted (nondet
+builtins give random values, `__CPROVER_assume` ends a run when false).
+`measure.py` relates the converted program's type-tag instructions, by
+source line, to the analysis' precision on that line.
+
+Results:
+- Soundness check over the regression suite (1789 programs, 3 runs
+  each): 71263 checks at 19945 of 26818 sites (74 %; the others did not
+  run), no violation. 22 adversarial probes (aliasing through calls,
+  nonlocal and global rebinding, exceptions carrying lists, mutable
+  defaults, record dicts with a non-constant `setdefault`, subclass
+  fields, generator `send`, `*args`/`**kwargs` forwarding, class
+  attributes rebound from outside, bound methods kept and called,
+  walrus in comprehensions, cyclic dicts, `copy`): no violation. The
+  harnesses with 300 random runs: no violation; 182 to 224 of about 550
+  sites run (the assumptions end most runs early), including the hot
+  lines below. The check found nine analysis bugs along the way (data
+  attributes of builtin values, decorators not applied, classes with
+  attribute hooks or `__get__`, unknown bases, class-body names,
+  properties on the class, complex powers), each fixed.
+- Precision: 81 % of the suite's 26944 analysed expressions have one kind
+  of value (and one kind of element for containers); 13 % contain "any".
+- The harnesses: of the 3317 tag instructions on 1p1lo_tight's (and
+  mut_false's) own lines, 2879 (87 %) are on lines where every analysed
+  expression has one kind; another 183 are on the parameter line of the
+  function holding the record dict parameter. The hot line (2608 tag
+  instructions) has all 10 of its expressions precise: the parameter is
+  a record {3 keys: list[str], 1 key: list[int]}. h1 (its code is in a
+  module it star-imports; analysed with the module concatenated): 2057
+  of 2266 (91 %).
+- This share is an upper estimate of what stage 1 removes: the
+  instructions on a precise line are not all type dispatch.
+
+Limits of the prototype: one module (star imports make the module
+"any"; local imports were concatenated by hand); context-insensitive;
+the converter's library models (Counter, deque) are not used, their
+results are "any"; dynamic checking covers executed sites only.
+
+Integration: the converter receives its AST as JSON from
+`src/python/python_ast_server.py`, which already adds computed facts
+(`_all_bound_names`). The analysis can run there and annotate the
+expression nodes with their type sets, so stage 1 needs no second
+implementation in C++: the converter's dispatch choke points read the
+annotation when present.
+
 ## ESBMC-suite refresh worklist (2026-07-22, updated clone)
 
 The upstream suite grew 2832 -> 4079 runnable tests (many adversarial,
