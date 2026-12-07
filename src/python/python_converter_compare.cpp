@@ -4090,12 +4090,14 @@ exprt python_convertert::convert_compare(const jsont &expr)
                 // Representation-neutral string content equality.
                 match = string_equal(item, key_i);
               }
+              else if(item.type() == key_i.type())
+                match = equal_exprt{item, key_i};
               else
               {
-                if(item.type() == key_i.type())
-                  match = equal_exprt{item, key_i};
-                else
-                  match = false_exprt{}; // type mismatch → not equal
+                // PLR 6.10.1: a key of another type by value (a tagged
+                // probe by its tag, 1.0 equals the key 1); "type mismatch
+                // -> not equal" made `1.0 in {1: x}` false.
+                match = container_slot_equal(key_i, item, nullptr);
               }
               in_expr = or_exprt{in_expr, and_exprt{in_range, match}};
             }

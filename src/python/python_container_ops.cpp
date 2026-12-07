@@ -1685,17 +1685,28 @@ python_convertert::dict_key_matcher(const exprt &keys, const exprt &key)
   // Wrap the query once (not per slot): value_equal compares it
   // against each value-typed key in the value domain.
   const exprt wrapped_key = keys_are_values ? wrap_value(key) : key;
+  // A probe of another type than the slots (membership passes it
+  // unconverted): by value (a tagged probe by its tag, a number of
+  // another type numerically).
+  const bool probe_by_value = !keys_are_values &&
+                              key.type() != keys_arr.element_type() &&
+                              (is_python_value_type(key.type()) ||
+                               ((key.type().id() == ID_floatbv) !=
+                                (keys_arr.element_type().id() == ID_floatbv)));
   return [this,
           keys,
           key,
           wrapped_key,
           keys_are_strings,
           keys_are_values,
-          slots_are_handles](const exprt &idx_e) -> exprt
+          slots_are_handles,
+          probe_by_value](const exprt &idx_e) -> exprt
   {
     exprt key_i = python_dict_unbox_key(index_exprt{keys, idx_e});
     if(keys_are_values)
       return value_equal(key_i, wrapped_key);
+    if(probe_by_value)
+      return container_slot_equal(key_i, key, nullptr);
     // HANDLE probe against handle slots: compare by strtab DENOTATION
     // (String equality), never by handle identity -- string_to_handle
     // mints a FRESH handle per allocation, so two handles for equal

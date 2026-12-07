@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: `x in d` holds when a key equals x; 1.0 equals the key 1, and
+a str known only at run time equals the key "a". The membership scan took
+keys of another type as unequal, so `1.0 in {1: "x"}` and `f() in d` with
+f returning "a" were false (false proofs, present at 43e67a737c5). Such a
+key is now compared by value (container_slot_equal), with a typed scalar
+compared to a tagged value by the tag and the payload only.
