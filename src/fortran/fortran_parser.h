@@ -12,21 +12,23 @@ Author: Kiro
 #ifndef CPROVER_FORTRAN_FORTRAN_PARSER_H
 #define CPROVER_FORTRAN_FORTRAN_PARSER_H
 
+#include <util/exception_utils.h>
 #include <util/source_location.h>
 
 #include "fortran_parse_tree.h"
 #include "fortran_source.h"
 
-#include <stdexcept>
-
-class fortran_syntax_errort : public std::runtime_error
+/// A statement or program unit that does not parse; the reason starts
+/// with "syntax error: ".
+class fortran_syntax_errort : public invalid_source_file_exceptiont
 {
 public:
-  fortran_syntax_errort(const source_locationt &_location, const std::string &m)
-    : std::runtime_error(m), location(_location)
+  fortran_syntax_errort(
+    const source_locationt &location,
+    const std::string &message)
+    : invalid_source_file_exceptiont("syntax error: " + message, location)
   {
   }
-  source_locationt location;
 };
 
 /// Parse the statements of a source file into program units.

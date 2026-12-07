@@ -11,6 +11,7 @@ Author: Kiro
 
 #include "fortran_language.h"
 
+#include <util/exception_utils.h>
 #include <util/message.h>
 
 #include "fortran_parser.h"
@@ -74,16 +75,10 @@ bool fortran_languaget::parse(
     }
     file = std::make_unique<fortran_filet>(fortran_parse(prescanned));
   }
-  catch(const fortran_source_errort &e)
+  catch(const invalid_source_file_exceptiont &e)
   {
-    log.error().source_location = e.location;
-    log.error() << e.what() << messaget::eom;
-    return true;
-  }
-  catch(const fortran_syntax_errort &e)
-  {
-    log.error().source_location = e.location;
-    log.error() << "syntax error: " << e.what() << messaget::eom;
+    log.error().source_location = e.get_source_location();
+    log.error() << e.get_reason() << messaget::eom;
     return true;
   }
   return false;

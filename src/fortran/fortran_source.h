@@ -15,13 +15,13 @@ Author: Kiro
 #ifndef CPROVER_FORTRAN_FORTRAN_SOURCE_H
 #define CPROVER_FORTRAN_FORTRAN_SOURCE_H
 
+#include <util/exception_utils.h>
 #include <util/source_location.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -81,14 +81,17 @@ struct fortran_prescan_resultt
   source_locationt location(const fortran_positiont &) const;
 };
 
-class fortran_source_errort : public std::runtime_error
+/// Source text that violates the rules of the source form, for example
+/// an unterminated character literal.
+class fortran_source_errort : public invalid_source_file_exceptiont
 {
 public:
-  fortran_source_errort(const source_locationt &_location, const std::string &m)
-    : std::runtime_error(m), location(_location)
+  fortran_source_errort(
+    const source_locationt &location,
+    const std::string &message)
+    : invalid_source_file_exceptiont(message, location)
   {
   }
-  source_locationt location;
 };
 
 /// Reads an INCLUDE'd file (F2023 6.4): given the name as written and the
