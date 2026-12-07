@@ -67,6 +67,12 @@ public:
 
   void show_parse(std::ostream &out, message_handlert &) override;
 
+  bool from_expr(const exprt &expr, std::string &code, const namespacet &ns)
+    override;
+
+  bool from_type(const typet &type, std::string &code, const namespacet &ns)
+    override;
+
   bool to_expr(
     const std::string &code,
     const std::string &module,

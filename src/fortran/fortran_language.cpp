@@ -22,6 +22,7 @@ Author: Kiro
 
 #include <linking/static_lifetime_init.h>
 
+#include "expr2fortran.h"
 #include "fortran_parser.h"
 #include "fortran_preprocess.h"
 #include "fortran_source.h"
@@ -360,6 +361,24 @@ void fortran_languaget::show_parse(std::ostream &out, message_handlert &)
 {
   if(file)
     print_fortran(out, *file);
+}
+
+bool fortran_languaget::from_expr(
+  const exprt &expr,
+  std::string &code,
+  const namespacet &ns)
+{
+  code = expr2fortran(expr, ns);
+  return false;
+}
+
+bool fortran_languaget::from_type(
+  const typet &type,
+  std::string &code,
+  const namespacet &ns)
+{
+  code = type2fortran(type, ns);
+  return false;
 }
 
 bool fortran_languaget::to_expr(
