@@ -1,0 +1,16 @@
+CORE
+main.F90
+--preprocess
+^EXIT=0$
+^SIGNAL=0$
+^# [0-9]+ "main\.F90"
+^  real\(8\) :: x$
+^  x = 1\.0$
+--
+^#define
+^#ifdef
+KIND
+^warning: ignoring
+--
+cbmc --preprocess on a Fortran file prints what the C preprocessor
+makes of it, which the prescanner then reads.

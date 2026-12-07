@@ -21,6 +21,16 @@ Author: Kiro
 class fortran_languaget : public languaget
 {
 public:
+  /// Runs the C preprocessor on files that need it (see
+  /// fortran_needs_preprocessing) and copies other files unchanged.
+  bool preprocess(
+    std::istream &instream,
+    const std::string &path,
+    std::ostream &outstream,
+    message_handlert &message_handler) override;
+
+  /// Preprocesses as preprocess() does, then splits the source into
+  /// statements and parses them.
   bool parse(
     std::istream &instream,
     const std::string &path,

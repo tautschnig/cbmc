@@ -49,21 +49,36 @@ load_include(const std::string &name, const std::string &including_file)
   return {};
 }
 
+bool fortran_languaget::preprocess(
+  std::istream &instream,
+  const std::string &path,
+  std::ostream &outstream,
+  message_handlert &message_handler)
+{
+  const std::string source{
+    std::istreambuf_iterator<char>{instream}, std::istreambuf_iterator<char>{}};
+  if(!fortran_needs_preprocessing(path, source))
+  {
+    outstream << source;
+    return false;
+  }
+  std::string preprocessed;
+  if(fortran_preprocess(path, source, preprocessed, message_handler))
+    return true;
+  outstream << preprocessed;
+  return false;
+}
+
 bool fortran_languaget::parse(
   std::istream &instream,
   const std::string &path,
   message_handlert &message_handler)
 {
   messaget log{message_handler};
-  std::string source{
-    std::istreambuf_iterator<char>{instream}, std::istreambuf_iterator<char>{}};
-  if(fortran_needs_preprocessing(path, source))
-  {
-    std::string preprocessed;
-    if(fortran_preprocess(path, source, preprocessed, message_handler))
-      return true;
-    source = std::move(preprocessed);
-  }
+  std::ostringstream preprocessed;
+  if(preprocess(instream, path, preprocessed, message_handler))
+    return true;
+  const std::string source = preprocessed.str();
   try
   {
     const auto prescanned = fortran_prescan(
