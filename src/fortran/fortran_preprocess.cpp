@@ -76,7 +76,9 @@ std::vector<std::string> fortran_predefined_macros()
 
   // gfortran 14.2.0 on x86_64-linux-gnu, from `gfortran -cpp -E -dM`,
   // without __PIC__, __PIE__ and __BIGGEST_ALIGNMENT__, which describe
-  // code generation
+  // code generation, and without __STDC_HOSTED__ (0), which the C
+  // preprocessor defines because of -ffreestanding; defining it again
+  // would make it warn
   std::vector<std::string> macros{
     "__GFORTRAN__=1",
     "_LANGUAGE_FORTRAN=1",
@@ -109,8 +111,7 @@ std::vector<std::string> fortran_predefined_macros()
     "__SIZEOF_DOUBLE__=" + bytes(c.double_width),
     "__SIZEOF_LONG_DOUBLE__=" + bytes(c.long_double_width),
     "__FINITE_MATH_ONLY__=0",
-    "__NO_MATH_ERRNO__=1",
-    "__STDC_HOSTED__=0"};
+    "__NO_MATH_ERRNO__=1"};
   // kinds beyond the default ones: INTEGER(16) on 64-bit targets,
   // REAL(10) on x86, REAL(16) where gfortran provides it
   if(c.pointer_width == 64)
@@ -173,11 +174,11 @@ bool fortran_preprocess(
     "c",
     // no implicit include of stdc-predef.h
     "-ffreestanding",
-    // none of the C preprocessor's own predefined macros
+    // none of the C preprocessor's own predefined macros; with C89,
+    // neither __STDC_VERSION__ nor __STDC_UTF_16__ and __STDC_UTF_32__,
+    // which -U would remove only with a warning
     "-undef",
-    "-U__STDC_VERSION__",
-    "-U__STDC_UTF_16__",
-    "-U__STDC_UTF_32__"};
+    "-std=gnu89"};
   for(const auto &macro : fortran_predefined_macros())
     argv.push_back("-D" + macro);
   // only the -D options: gfortran does not define the C compiler's

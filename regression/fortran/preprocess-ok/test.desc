@@ -11,6 +11,8 @@ main.F90
 ^real :: x$
 ^x = 2\.0$
 ^warning: ignoring
+undefining
+redefined
 --
 C preprocessing of a .F90 file with a macro, a conditional selected by -D,
 an #include and the predefined macros of gfortran.

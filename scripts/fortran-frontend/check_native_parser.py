@@ -101,7 +101,8 @@ def without_directives(dump):
 
 
 # The macros that CBMC predefines when it preprocesses Fortran on
-# x86_64 Linux (src/fortran/fortran_preprocess.cpp), so that Flang's
+# x86_64 Linux (src/fortran/fortran_preprocess.cpp, where the C
+# preprocessor itself defines __STDC_HOSTED__), so that Flang's
 # preprocessor takes the same paths through #if as CBMC's.
 CBMC_MACROS = [
     "__GFORTRAN__=1", "_LANGUAGE_FORTRAN=1", "__GNUC__=14",
