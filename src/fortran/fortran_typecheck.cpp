@@ -12,6 +12,7 @@ Author: Kiro
 #include "fortran_typecheck.h"
 
 #include <util/arith_tools.h>
+#include <util/byte_operators.h>
 #include <util/c_types.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_initializer.h>
@@ -171,6 +172,9 @@ irep_idt fortran_typecheckt::procedure_id(const fortran_program_unitt &unit)
   if(unit.kind == fortran_program_unitt::kindt::MAIN_PROGRAM)
     return "MAIN__";
   const auto &first = unit.statements.front()->get<fortran_unit_stmtt>();
+  // a block data program unit has no code; the name scopes its entities
+  if(unit.kind == fortran_program_unitt::kindt::BLOCK_DATA)
+    return "__BLOCK_DATA__" + first.name;
   return first.name + "_";
 }
 
@@ -983,13 +987,6 @@ void fortran_typecheckt::process_data(const fortran_stmtt &stmt)
         error(
           stmt.location,
           "dummy argument '" + entity.name + "' cannot be initialized");
-      if(!entity.storage.empty())
-      {
-        error(
-          stmt.location,
-          "initializing objects in common blocks or equivalence classes is "
-          "not supported yet");
-      }
       if(
         entity.kind != entityt::kindt::UNKNOWN &&
         entity.kind != entityt::kindt::VARIABLE)
@@ -1021,6 +1018,40 @@ void fortran_typecheckt::apply_data()
   for(const auto &initialized : unit.data)
   {
     entityt &entity = unit.entities.at(initialized.first);
+    if(!entity.storage.empty())
+    {
+      // the bytes of the elements in the array of bytes that holds the
+      // object, which has static storage then (F2023 8.5.16, 8.6.7)
+      symbolt &storage = symbol_table.get_writeable_ref(entity.storage);
+      if(!storage.is_static_lifetime)
+      {
+        storage.is_static_lifetime = true;
+        storage.is_thread_local = false;
+        unit.locals.erase(
+          std::remove(unit.locals.begin(), unit.locals.end(), storage.name),
+          unit.locals.end());
+      }
+      exprt value = storage.value;
+      if(value.is_nil())
+      {
+        const auto zero = zero_initializer(storage.type, storage.location, ns);
+        CHECK_RETURN(zero.has_value());
+        value = *zero;
+      }
+      const auto element_size = pointer_offset_size(entity.type, ns);
+      CHECK_RETURN(element_size.has_value());
+      for(const auto &element : initialized.second)
+      {
+        value = make_byte_update(
+          value,
+          from_integer(
+            entity.storage_offset + element.first * *element_size,
+            integer_type(8)),
+          element.second);
+      }
+      storage.value = simplify_expr(value, ns);
+      continue;
+    }
     // F2023 8.5.16p4: a variable with an initial value has the SAVE
     // attribute
     entity.is_saved = true;
@@ -1267,7 +1298,8 @@ void fortran_typecheckt::add_interfaces(const fortran_filet &file)
     if(
       program_unit->kind != kt::MAIN_PROGRAM &&
       program_unit->kind != kt::SUBROUTINE &&
-      program_unit->kind != kt::FUNCTION)
+      program_unit->kind != kt::FUNCTION &&
+      program_unit->kind != kt::BLOCK_DATA)
     {
       continue;
     }
@@ -1287,6 +1319,13 @@ void fortran_typecheckt::add_interfaces(const fortran_filet &file)
     scratch.begin_unit(*program_unit);
     const source_locationt &location =
       program_unit->statements.front()->location;
+    // a block data program unit contributes the sizes of its blocks
+    if(program_unit->kind == kt::BLOCK_DATA)
+    {
+      for(const auto &block : scratch.unit.common_sizes)
+        ensure_common_block(block.first, block.second, location);
+      continue;
+    }
     const irep_idt id = scratch.unit.function;
     if(symbol_table.lookup(id) != nullptr)
       error(location, "'" + scratch.unit.name + "' is defined more than once");
@@ -1311,9 +1350,12 @@ void fortran_typecheckt::convert(
       continue;
     using kt = fortran_program_unitt::kindt;
     if(program_unit->kind == kt::BLOCK_DATA)
-      error(
-        program_unit->statements.front()->location,
-        "BLOCK DATA is not supported yet");
+    {
+      // F2023 14.3: initial values for objects in named common blocks;
+      // the DATA statements are applied when the unit is processed
+      begin_unit(*program_unit);
+      continue;
+    }
     if(
       program_unit->kind != kt::MAIN_PROGRAM &&
       program_unit->kind != kt::SUBROUTINE &&

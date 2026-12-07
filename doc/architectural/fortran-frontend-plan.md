@@ -756,8 +756,8 @@ rejects and gfortran accepts (2).
 `fortran_typecheckt` (`src/fortran/fortran_typecheck*.cpp`) converts
 the main programs, external subroutines and external functions of a
 file into symbols and code that `goto_convert` turns into GOTO
-programs. Modules, internal procedures and BLOCK DATA are not converted
-yet.
+programs, and applies the DATA statements of block data program units.
+Modules and internal procedures are not converted yet.
 
 ### 8.1 Representation
 
@@ -783,7 +783,10 @@ yet.
   in common, is an array of bytes; each object in it is accessed
   through a pointer at its offset. Units may declare a block with
   different objects (F2023 8.10.2.5).
-* **DATA** gives variables static storage and initial values.
+* **DATA** gives variables static storage and initial values. For an
+  object in a common block or an equivalence class, the initial value
+  of the array of bytes is a byte update of it, which BLOCK DATA and
+  other program units may contribute to.
 * **Control flow**: DO loops run for the iteration count of F77 11.10.3
   and F2023 11.1.7.4.1, computed when the loop starts; labels are code
   labels; computed, assigned and arithmetic-IF branches are
