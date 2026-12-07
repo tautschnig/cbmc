@@ -54,7 +54,9 @@ static bool is_primary(const exprt &expr)
          expr.id() == ID_index || expr.id() == ID_array ||
          expr.id() == ID_typecast || expr.id() == ID_side_effect ||
          expr.id() == ID_if || expr.id() == ID_abs || expr.id() == ID_mod ||
-         expr.id() == ID_address_of || expr.id() == ID_dereference;
+         expr.id() == ID_complex || expr.id() == ID_complex_real ||
+         expr.id() == ID_complex_imag || expr.id() == ID_address_of ||
+         expr.id() == ID_dereference;
 }
 
 std::string expr2fortrant::operand(const exprt &expr)
@@ -214,6 +216,13 @@ std::string expr2fortrant::convert(const exprt &expr)
       return convert(op);
     return convert(op);
   }
+  if(id == ID_complex && expr.operands().size() == 2)
+    return "(" + convert(expr.operands()[0]) + ", " +
+           convert(expr.operands()[1]) + ")";
+  if(id == ID_complex_real)
+    return call("REAL", expr.operands());
+  if(id == ID_complex_imag)
+    return call("AIMAG", expr.operands());
   if(id == ID_mod)
     return call("MOD", expr.operands());
   if(id == ID_abs)
@@ -245,6 +254,13 @@ std::string expr2fortrant::convert(const typet &type)
   if(id == ID_floatbv)
     return "REAL(" + std::to_string(to_floatbv_type(type).get_width() / 8) +
            ")";
+  if(id == ID_complex)
+  {
+    return "COMPLEX(" +
+           std::to_string(
+             to_floatbv_type(to_complex_type(type).subtype()).get_width() / 8) +
+           ")";
+  }
   if(id == ID_c_bool)
     return "LOGICAL(" + std::to_string(to_c_bool_type(type).get_width() / 8) +
            ")";

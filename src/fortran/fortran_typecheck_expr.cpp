@@ -27,9 +27,12 @@ Author: Kiro
 
 #include <algorithm>
 
-/// the kind of an INTEGER, REAL or LOGICAL type: its size in bytes
+/// the kind of an INTEGER, REAL or LOGICAL type: its size in bytes; of
+/// a COMPLEX type, that of its parts
 static std::size_t kind_of(const typet &type)
 {
+  if(type.id() == ID_complex)
+    return kind_of(to_complex_type(type).subtype());
   return to_bitvector_type(type).get_width() / 8;
 }
 
@@ -62,8 +65,22 @@ exprt fortran_typecheckt::convert_to(const exprt &value, const typet &type)
   }
   if(is_numeric(type) && is_numeric(from))
   {
-    if(is_complex(type) || is_complex(from))
-      error(value.source_location(), "COMPLEX is not supported yet");
+    // F2023 Table 10.10: a COMPLEX value from its parts; another type
+    // from the real part
+    if(is_complex(type))
+    {
+      const typet &part = to_complex_type(type).subtype();
+      exprt result = complex_exprt{
+        is_complex(from) ? convert_to(complex_real_exprt{value}, part)
+                         : convert_to(value, part),
+        is_complex(from) ? convert_to(complex_imag_exprt{value}, part)
+                         : from_integer(0, part),
+        to_complex_type(type)};
+      result.add_source_location() = value.source_location();
+      return result;
+    }
+    if(is_complex(from))
+      return convert_to(complex_real_exprt{value}, type);
     return typecast_exprt{value, type};
   }
   error(value.source_location(), "incompatible types in conversion");
@@ -76,9 +93,18 @@ typet fortran_typecheckt::numeric_result_type(
 {
   if(!is_numeric(a) || !is_numeric(b))
     error(location, "a numeric operand is required");
+  // F2023 Table 10.2: INTEGER < REAL < COMPLEX; within a type, the
+  // larger kind, where the kind of a COMPLEX type is that of its parts
   if(is_complex(a) || is_complex(b))
-    error(location, "COMPLEX is not supported yet");
-  // F2023 Table 10.2: INTEGER < REAL; within a type, the larger kind
+  {
+    std::size_t kind = 0;
+    for(const typet *t : {&a, &b})
+    {
+      if(!is_integer(*t))
+        kind = std::max(kind, kind_of(*t));
+    }
+    return complex_type(kind);
+  }
   if(is_real(a) && is_real(b))
     return kind_of(a) >= kind_of(b) ? a : b;
   if(is_real(a))
@@ -102,7 +128,7 @@ static bool is_constant_value(const exprt &value)
 {
   if(value.is_constant())
     return true;
-  if(value.id() != ID_array)
+  if(value.id() != ID_array && value.id() != ID_complex)
     return false;
   for(const auto &element : value.operands())
   {
@@ -346,6 +372,27 @@ exprt fortran_typecheckt::convert_literal(const fortran_exprt &expr)
     result.add_source_location() = expr.location;
     return result;
   }
+  case kt::COMPLEX_LITERAL:
+  {
+    // F2023 7.4.3.3: the kind of the part with the greater precision
+    exprt real = constant_value(*expr.operands[0]);
+    exprt imag = constant_value(*expr.operands[1]);
+    std::size_t complex_kind = 4;
+    for(const exprt *part : {&real, &imag})
+    {
+      if(!is_integer(part->type()) && !is_real(part->type()))
+        error(expr.location, "the parts of a complex literal are numbers");
+      if(is_real(part->type()))
+        complex_kind = std::max(complex_kind, kind_of(part->type()));
+    }
+    const typet part_type = real_type(complex_kind);
+    exprt result = complex_exprt{
+      simplify_expr(convert_to(real, part_type), ns),
+      simplify_expr(convert_to(imag, part_type), ns),
+      to_complex_type(complex_type(complex_kind))};
+    result.add_source_location() = expr.location;
+    return result;
+  }
   case kt::CHARACTER_LITERAL:
   {
     if(kind > 1)
@@ -360,7 +407,6 @@ exprt fortran_typecheckt::convert_literal(const fortran_exprt &expr)
     result.add_source_location() = expr.location;
     return std::move(result);
   }
-  case kt::COMPLEX_LITERAL:
   case kt::UNSIGNED_LITERAL:
   case kt::BOZ_LITERAL:
   case kt::HOLLERITH_LITERAL:
@@ -575,9 +621,14 @@ static irep_idt power_function(
   const typet &exponent_type,
   const source_locationt &location)
 {
+  const bool is_complex = base_type.id() == ID_complex;
+  const bool is_float = base_type.id() == ID_floatbv || is_complex;
   const std::string name =
-    std::string{"__fortran_pow_"} + (base_type.id() == ID_floatbv ? "r" : "i") +
-    std::to_string(to_bitvector_type(base_type).get_width()) + "_i" +
+    std::string{"__fortran_pow_"} +
+    (is_complex ? "c"
+     : is_float ? "r"
+                : "i") +
+    std::to_string(8 * kind_of(base_type)) + "_i" +
     std::to_string(to_bitvector_type(exponent_type).get_width());
   if(symbol_table.lookup(name) != nullptr)
     return name;
@@ -614,17 +665,26 @@ static irep_idt power_function(
   symbol_exprt result = result_symbol.symbol_expr();
   result.add_source_location() = location;
 
-  const exprt one =
-    base_type.id() == ID_floatbv
-      ? exprt{ieee_floatt::one(to_floatbv_type(base_type)).to_expr()}
-      : from_integer(1, base_type);
+  exprt one = nil_exprt{};
+  if(base_type.id() == ID_signedbv)
+    one = from_integer(1, base_type);
+  else if(base_type.id() == ID_floatbv)
+    one = ieee_floatt::one(to_floatbv_type(base_type)).to_expr();
+  else if(is_complex)
+  {
+    const auto &part = to_floatbv_type(to_complex_type(base_type).subtype());
+    one = complex_exprt{
+      ieee_floatt::one(part).to_expr(),
+      ieee_floatt::zero(part).to_expr(),
+      to_complex_type(base_type)};
+  }
   const exprt zero_n = from_integer(0, exponent_type);
   const exprt one_n = from_integer(1, exponent_type);
 
   code_blockt body;
   body.add(code_frontend_declt{result});
   body.add(code_frontend_assignt{result, one});
-  if(base_type.id() == ID_floatbv)
+  if(is_float)
   {
     // x ** -n is 1 / x ** n
     code_blockt invert;
@@ -698,6 +758,8 @@ static symbol_exprt c_library_function(
 /// sqrtl
 static std::string c_suffix(const typet &type)
 {
+  if(type.id() == ID_complex)
+    return c_suffix(to_complex_type(type).subtype());
   const std::size_t width = to_floatbv_type(type).get_width();
   return width == 32 ? "f" : width == 64 ? "" : "l";
 }
@@ -721,11 +783,15 @@ exprt fortran_typecheckt::convert_power(
       location};
     return result;
   }
-  // a REAL exponent: pow from the C library
+  // a REAL or COMPLEX exponent: pow or cpow from the C library
   const typet type =
     numeric_result_type(base.type(), exponent.type(), location);
   const symbol_exprt pow = c_library_function(
-    symbol_table, "pow" + c_suffix(type), {type, type}, type, location);
+    symbol_table,
+    (is_complex(type) ? "cpow" : "pow") + c_suffix(type),
+    {type, type},
+    type,
+    location);
   return side_effect_expr_function_callt{
     pow, {convert_to(base, type), convert_to(exponent, type)}, type, location};
 }
@@ -788,9 +854,21 @@ exprt fortran_typecheckt::convert_binary(const fortran_exprt &expr)
                         : expr.binary_op == op::LE ? ID_le
                         : expr.binary_op == op::GT ? ID_gt
                                                    : ID_ge;
+    if(is_complex(type))
+    {
+      // F2023 10.1.5.5.1: only == and /= for COMPLEX, part by part
+      if(id != ID_equal && id != ID_notequal)
+        error(location, "COMPLEX values are not ordered");
+      const exprt equal = and_exprt{
+        ieee_float_equal_exprt{
+          complex_real_exprt{lhs}, complex_real_exprt{rhs}},
+        ieee_float_equal_exprt{
+          complex_imag_exprt{lhs}, complex_imag_exprt{rhs}}};
+      result = id == ID_equal ? equal : exprt{not_exprt{equal}};
+    }
     // REAL values compare as IEEE 754 numbers: -0.0 equals 0.0 and a
     // NaN equals nothing
-    if(is_real(type) && id == ID_equal)
+    else if(is_real(type) && id == ID_equal)
       result = ieee_float_equal_exprt{lhs, rhs};
     else if(is_real(type) && id == ID_notequal)
       result = ieee_float_notequal_exprt{lhs, rhs};
@@ -1203,8 +1281,11 @@ exprt fortran_typecheckt::convert_intrinsic(
       x, from_integer(mode, signed_int_type())};
   };
 
-  const typet i4 = integer_type(), r4 = real_type(4), r8 = real_type(8);
-  auto type_of = [&](char c) { return c == 'i' ? i4 : c == 'r' ? r4 : r8; };
+  const typet i4 = integer_type(), r4 = real_type(4), r8 = real_type(8),
+              c4 = complex_type(4);
+  auto type_of = [&](char c) {
+    return c == 'i' ? i4 : c == 'r' ? r4 : c == 'c' ? c4 : r8;
+  };
   auto specific = [&](char argument_type)
   {
     for(auto &a : args)
@@ -1231,7 +1312,10 @@ exprt fortran_typecheckt::convert_intrinsic(
     {"sngl", {"real", 'd'}},    {"max0", {"max", 'i'}},
     {"amax1", {"max", 'r'}},    {"dmax1", {"max", 'd'}},
     {"min0", {"min", 'i'}},     {"amin1", {"min", 'r'}},
-    {"dmin1", {"min", 'd'}}};
+    {"dmin1", {"min", 'd'}},    {"cabs", {"abs", 'c'}},
+    {"csqrt", {"sqrt", 'c'}},   {"cexp", {"exp", 'c'}},
+    {"clog", {"log", 'c'}},     {"csin", {"sin", 'c'}},
+    {"ccos", {"cos", 'c'}}};
   std::string generic = name;
   char specific_type = 0;
   if(auto it = specifics.find(name); it != specifics.end())
@@ -1240,11 +1324,12 @@ exprt fortran_typecheckt::convert_intrinsic(
     specific_type = it->second.second;
   }
   static const std::set<std::string> generics{
-    "abs",   "mod",  "sign",  "dim",   "sqrt", "exp",  "log",   "log10",
-    "sin",   "cos",  "tan",   "asin",  "acos", "atan", "atan2", "sinh",
-    "cosh",  "tanh", "aint",  "anint", "nint", "int",  "real",  "dble",
-    "max",   "min",  "amax0", "amin0", "max1", "min1", "dprod", "len",
-    "ichar", "char", "lge",   "lgt",   "lle",  "llt"};
+    "abs",   "mod",  "sign",  "dim",   "sqrt",  "exp",   "log",
+    "log10", "sin",  "cos",   "tan",   "asin",  "acos",  "atan",
+    "atan2", "sinh", "cosh",  "tanh",  "aint",  "anint", "nint",
+    "int",   "real", "dble",  "max",   "min",   "amax0", "amin0",
+    "max1",  "min1", "dprod", "len",   "ichar", "char",  "lge",
+    "lgt",   "lle",  "llt",   "cmplx", "aimag", "conjg"};
   if(generics.count(generic) == 0)
     return nil_exprt{};
 
@@ -1296,10 +1381,22 @@ exprt fortran_typecheckt::convert_intrinsic(
   if(generic == "abs")
   {
     expect(1);
-    require(
-      args[0],
-      is_integer(args[0].type()) || is_real(args[0].type()),
-      "an INTEGER or REAL argument");
+    require(args[0], is_numeric(args[0].type()), "a numeric argument");
+    if(is_complex(args[0].type()))
+    {
+      // F2023 16.9.2: the square root of the sum of the squares of the
+      // parts
+      const typet &part = to_complex_type(args[0].type()).subtype();
+      const exprt re = complex_real_exprt{args[0]};
+      const exprt im = complex_imag_exprt{args[0]};
+      const symbol_exprt sqrt = c_library_function(
+        symbol_table, "sqrt" + c_suffix(part), {part}, part, location);
+      return side_effect_expr_function_callt{
+        sqrt,
+        {plus_exprt{mult_exprt{re, re}, mult_exprt{im, im}}},
+        part,
+        location};
+    }
     return with_location(abs_exprt{args[0]});
   }
   if(generic == "mod")
@@ -1379,7 +1476,37 @@ exprt fortran_typecheckt::convert_intrinsic(
   {
     expect(1);
     require(args[0], is_numeric(args[0].type()), "a numeric argument");
-    return with_location(convert_to(args[0], generic == "real" ? r4 : r8));
+    // the real part of a COMPLEX value keeps its kind (F2023 16.9.165)
+    typet type = generic == "dble" ? r8 : r4;
+    if(generic == "real" && is_complex(args[0].type()))
+      type = real_type(kind_of(args[0].type()));
+    return with_location(convert_to(args[0], type));
+  }
+  if(generic == "cmplx")
+  {
+    if(args.size() != 1 && args.size() != 2)
+      error(location, "'cmplx' takes one or two arguments");
+    for(const auto &a : args)
+      require(a, is_numeric(a.type()), "numeric arguments");
+    if(args.size() == 1)
+      return with_location(convert_to(args[0], c4));
+    require(
+      args[0],
+      !is_complex(args[0].type()) && !is_complex(args[1].type()),
+      "INTEGER or REAL arguments");
+    return with_location(complex_exprt{
+      convert_to(args[0], r4), convert_to(args[1], r4), to_complex_type(c4)});
+  }
+  if(generic == "aimag" || generic == "conjg")
+  {
+    expect(1);
+    require(args[0], is_complex(args[0].type()), "a COMPLEX argument");
+    if(generic == "aimag")
+      return with_location(complex_imag_exprt{args[0]});
+    return with_location(complex_exprt{
+      complex_real_exprt{args[0]},
+      unary_minus_exprt{complex_imag_exprt{args[0]}},
+      to_complex_type(args[0].type())});
   }
   if(generic == "aint" || generic == "anint")
   {
@@ -1398,15 +1525,20 @@ exprt fortran_typecheckt::convert_intrinsic(
     error(location, "'" + name + "' requires a REAL argument");
   for(const auto &a : args)
     type = numeric_result_type(type, a.type(), location);
-  if(!is_real(type))
+  if(!is_real(type) && !is_complex(type))
     error(location, "'" + name + "' requires a REAL argument");
   expect(generic == "atan2" ? 2 : 1);
   std::vector<typet> parameters(args.size(), type);
   exprt::operandst converted;
   for(const auto &a : args)
     converted.push_back(convert_to(a, type));
+  // csqrtf, csqrt and csqrtl for COMPLEX arguments
   const symbol_exprt function = c_library_function(
-    symbol_table, generic + c_suffix(type), parameters, type, location);
+    symbol_table,
+    (is_complex(type) ? "c" : "") + generic + c_suffix(type),
+    parameters,
+    type,
+    location);
   return side_effect_expr_function_callt{
     function, std::move(converted), type, location};
 }

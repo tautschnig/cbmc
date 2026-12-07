@@ -767,8 +767,10 @@ yet.
   Local entities of `p_` are `p_::name`. `__CPROVER_start` initializes
   the static objects and calls `MAIN__`.
 * **Types**: INTEGER(k) is a signed bit vector of 8k bits, REAL(k) the
-  IEEE binary format of k bytes, LOGICAL(k) a `c_bool` of 8k bits, and
-  CHARACTER(len=n) an array of n bytes.
+  IEEE binary format of k bytes, COMPLEX(k) CBMC's complex type of two
+  REAL(k) parts, LOGICAL(k) a `c_bool` of 8k bits, and
+  CHARACTER(len=n) an array of n bytes. REAL and COMPLEX values compare
+  as IEEE numbers.
 * **Arguments** are passed by reference, as gfortran passes them: each
   dummy argument is a pointer to its type (to the first element, for
   an array). An expression is passed as a temporary. Procedures that no
