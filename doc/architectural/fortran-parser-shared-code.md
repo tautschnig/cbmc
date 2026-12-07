@@ -37,8 +37,12 @@ as they were at `2c6cf32ef5`:
   `preprocessor_options` in Fortran. `0779ef5b8b` adds a unit test
   missing from `unit/Makefile`.
 
-Not done: `modules_provided` (2.6) and `INCLUDE` lines searching the
-`-I` paths (2.8), which the document leaves open.
+The two items the document leaves open followed: `208ed5991b`
+implements `modules_provided` and `dependencies` (2.6), naming Fortran
+modules `m.mod` and submodules `a@s.smod` as gfortran names its module
+files, and `03adff450d` searches `INCLUDE` files as gfortran 14 does
+(2.8): in the directory of the file being compiled, then in the `-I`
+directories, and not in the working directory.
 
 ## 1. Summary
 
