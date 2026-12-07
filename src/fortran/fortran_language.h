@@ -36,6 +36,18 @@ public:
     const std::string &path,
     message_handlert &message_handler) override;
 
+  /// Names, in the module map of language_filest, of what the file
+  /// provides: `m.mod` for each module m, `a@s.smod` for each submodule s
+  /// of module a (as gfortran names its module files), and the base name
+  /// of the file for its other program units, if any.
+  void modules_provided(std::set<std::string> &modules) override;
+
+  /// The modules that the program units of \p module use, other than
+  /// the intrinsic modules of the standard, and for a submodule its
+  /// parent, so that they are typechecked first.
+  void dependencies(const std::string &module, std::set<std::string> &modules)
+    override;
+
   bool generate_support_functions(
     symbol_table_baset &symbol_table,
     message_handlert &message_handler) override;
@@ -80,6 +92,10 @@ public:
 
 protected:
   std::unique_ptr<fortran_filet> file;
+  std::string parse_path;
+
+  /// The name in the module map that \p unit is typechecked under.
+  std::string module_name(const fortran_program_unitt &unit) const;
 };
 
 std::unique_ptr<languaget> new_fortran_language();

@@ -12,6 +12,7 @@ Author: Kiro
 #include "fortran_language.h"
 
 #include <util/exception_utils.h>
+#include <util/get_base_name.h>
 #include <util/message.h>
 
 #include "fortran_parser.h"
@@ -75,6 +76,7 @@ bool fortran_languaget::parse(
   message_handlert &message_handler)
 {
   messaget log{message_handler};
+  parse_path = path;
   std::ostringstream preprocessed;
   if(preprocess(instream, path, preprocessed, message_handler))
     return true;
@@ -97,6 +99,115 @@ bool fortran_languaget::parse(
     return true;
   }
   return false;
+}
+
+/// The intrinsic modules of the standard (F2023 16.10.2, 17.1, 18.2).
+/// gfortran also provides omp_lib, omp_lib_kinds and openacc as
+/// intrinsic modules; here they are ordinary modules that a file has to
+/// provide, as CBMC will have to model them.
+static bool is_intrinsic_module(const std::string &name)
+{
+  static const std::set<std::string> intrinsic{
+    "iso_fortran_env",
+    "iso_c_binding",
+    "ieee_exceptions",
+    "ieee_arithmetic",
+    "ieee_features"};
+  return intrinsic.count(name) != 0;
+}
+
+static std::string module_entry(const std::string &module)
+{
+  return module + ".mod";
+}
+
+static std::string
+submodule_entry(const std::string &ancestor, const std::string &submodule)
+{
+  return ancestor + "@" + submodule + ".smod";
+}
+
+/// The entry of the module or submodule that a SUBMODULE statement's
+/// parent identifier `ancestor[:parent]` (R1418) names.
+static std::string parent_entry(const std::string &parent)
+{
+  const auto colon = parent.find(':');
+  if(colon == std::string::npos)
+    return module_entry(parent);
+  return submodule_entry(parent.substr(0, colon), parent.substr(colon + 1));
+}
+
+/// Adds the modules that USE statements of \p unit, its interface bodies
+/// and its subprograms name, other than intrinsic ones. If a USE
+/// statement without a module nature names a module that is both
+/// intrinsic and nonintrinsic, it accesses the nonintrinsic one
+/// (F2023 14.2.2p3); this would need knowledge of the other files, so
+/// such a USE is taken to name the intrinsic module here.
+static void
+collect_uses(const fortran_program_unitt &unit, std::set<std::string> &modules)
+{
+  for(const auto &stmt : unit.statements)
+  {
+    if(stmt->kind == fortran_stmt_kindt::USE)
+    {
+      const auto &use = stmt->get<fortran_use_stmtt>();
+      const bool intrinsic =
+        use.nature == "intrinsic" ||
+        (use.nature.empty() && is_intrinsic_module(use.module));
+      if(!intrinsic)
+        modules.insert(module_entry(use.module));
+    }
+    else if(stmt->kind == fortran_stmt_kindt::INTERFACE)
+    {
+      for(const auto &item : stmt->get<fortran_interface_blockt>().items)
+      {
+        if(item.body)
+          collect_uses(*item.body, modules);
+      }
+    }
+  }
+  for(const auto &subprogram : unit.subprograms)
+    collect_uses(*subprogram, modules);
+}
+
+std::string
+fortran_languaget::module_name(const fortran_program_unitt &unit) const
+{
+  using kindt = fortran_program_unitt::kindt;
+  if(unit.kind != kindt::MODULE && unit.kind != kindt::SUBMODULE)
+    return get_base_name(parse_path, true);
+  const auto &first = unit.statements.front()->get<fortran_unit_stmtt>();
+  if(unit.kind == kindt::MODULE)
+    return module_entry(first.name);
+  const std::string ancestor = first.parent.substr(0, first.parent.find(':'));
+  return submodule_entry(ancestor, first.name);
+}
+
+void fortran_languaget::modules_provided(std::set<std::string> &modules)
+{
+  if(!file)
+    return;
+  for(const auto &unit : file->units)
+    modules.insert(module_name(*unit));
+}
+
+void fortran_languaget::dependencies(
+  const std::string &module,
+  std::set<std::string> &modules)
+{
+  if(!file)
+    return;
+  for(const auto &unit : file->units)
+  {
+    if(module_name(*unit) != module)
+      continue;
+    collect_uses(*unit, modules);
+    if(unit->kind == fortran_program_unitt::kindt::SUBMODULE)
+    {
+      modules.insert(parent_entry(
+        unit->statements.front()->get<fortran_unit_stmtt>().parent));
+    }
+  }
 }
 
 bool fortran_languaget::generate_support_functions(

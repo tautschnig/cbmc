@@ -1,0 +1,12 @@
+CORE
+main.f90
+
+^EXIT=6$
+^SIGNAL=0$
+^found no file that provides module missing\.mod$
+--
+iso_c_binding
+^warning: ignoring
+--
+A module that no file provides is reported; intrinsic modules need no
+file.
