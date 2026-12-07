@@ -1,0 +1,288 @@
+# Data-model options: documentation, behaviour and replacements
+
+This note checks, for each of the options `--16`, `--32`, `--64`,
+`--LP64`, `--ILP64`, `--LLP64`, `--ILP32` and `--LP32`, whether the
+help text and the man pages describe what the implementation does, and
+whether a configuration with `--arch` and `--os` (or a preset such as
+`--i386-linux`) describes the same target better. It prepares a
+decision on deprecating them.
+
+Evidence: branch `fortran-frontend` at `03adff450d`, which includes
+`10202a8df6` (on x86, a change of pointer width selects i386 or
+x86_64). cbmc was built there with gcc 13.3.0 and run on x86_64 Linux.
+Line numbers refer to that revision.
+
+## 1. Summary
+
+- **The documentation understates what the options change.** It says
+  they "set width of int, long and pointers". They also reset char
+  signedness, the width of `long double`, and the width and signedness
+  of `wchar_t` to fixed values (section 3). As a result:
+  - `--32` and `--ILP32` leave unchanged only 2 of the 38 measured
+    combinations whose architecture is already ILP32 (i386 on Linux and
+    macOS). On arm they make `char` signed and `long double` 96 bits.
+  - `--64` and `--LP64` leave unchanged 14 of 30 LP64 combinations. On
+    arm64, ppc64, ppc64le, riscv64 and s390x Linux they make `char`
+    signed. On arm64 macOS they make `long double` 128 bits.
+  - `--LLP64` on Windows x64, the LLP64 platform, makes `wchar_t` 32
+    bits.
+- **Outside x86 the architecture keeps its macros.** For example,
+  `--32` on ppc64 keeps `__powerpc64__`, and on mips64 it keeps
+  `_MIPS_SZPTR=64`. The result is a combination that no compiler
+  produces.
+- **"On Windows" refers to the host.** `--64` depends on the host
+  that CBMC runs on, not on `--os`.
+- **goto-cc accepts the options, but its preprocessor does not see
+  them.** With `goto-cc --32`, the program sees `_LP64` and
+  `__x86_64__` while the goto binary records i386 with 32-bit pointers.
+- **Only two kinds of result are consistent:**
+  - the option has no effect, because the architecture already has
+    that data model and the default properties;
+  - the result equals an existing configuration: `--32` on x86_64
+    Linux or macOS equals `--arch i386`, and `--64` on i386 or x32
+    Linux or macOS equals `--arch x86_64`.
+- **Some data models have no architecture in CBMC.** ILP64 and LP32
+  (`--16`) match none, and LLP64 matches no architecture other than
+  Windows x64.
+
+Recommendation (section 6): deprecate all eight options in favour of
+`--arch`/`--os` and the presets, and remove them in a later major
+version.
+
+## 2. What the documentation says
+
+- **Help text** (`src/util/config.h:127-133`, the same in all tools
+  that use `HELP_CONFIG_PLATFORM`):
+  - `--LP64`, `--ILP64`, `--LLP64`, `--ILP32`, `--LP32`: "set width of
+    int, long and pointers, but don't override default architecture and
+    operating system, except that a change of pointer width selects
+    i386 or x86_64 on i386, x32 and x86_64".
+  - `--16`, `--32`, `--64`: "equivalent to --LP32, --ILP32, --LP64 (on
+    Windows: --LLP64)".
+- **Man pages:** the same text in `doc/man/cbmc.1:212-219`,
+  `goto-analyzer.1:475-482`, `jbmc.1:91-98` and `janalyzer.1`. The
+  effect on Java programs was not examined here.
+- **CPROVER manual** (`doc/cprover-manual/goto-cc.md:149,158`): "The
+  word-width can be set with `--16`, `--32`, `--64`", given there among
+  the "command-line arguments [that] can be passed to the CPROVER
+  tools".
+
+## 3. What the implementation does
+
+Each option calls one setter (`src/util/config.cpp:27-148`):
+
+- `set_16` calls `set_LP32`, and `set_32` calls `set_ILP32`.
+- `set_64` calls `set_LLP64` if CBMC was compiled for Windows
+  (`#ifdef _WIN32`) and `set_LP64` otherwise (`config.cpp:37-44`).
+
+Every setter assigns all of the following fields, not only `int`, `long`
+and pointers:
+
+| setter | int | long | pointer | long double | char unsigned | wchar_t | memory operand |
+|---|---:|---:|---:|---:|:---:|---|---:|
+| LP64  | 32 | 64 | 64 | 128 | no | 32, signed | 4 |
+| ILP64 | 64 | 64 | 64 | 64  | no | 32, signed | 8 |
+| LLP64 | 32 | 32 | 64 | 64  | no | 32, signed | 4 |
+| ILP32 | 32 | 32 | 32 | 96  | no | 32, signed | 4 |
+| LP32  | 16 | 32 | 32 | 64  | no | 32, signed | 2 |
+
+All setters also set `bool`, `char`, `short`, `long long`, `float` and
+`double` to 8, 8, 16, 64, 32 and 64 bits, and `alignment` to 1. No
+architecture in CBMC differs from these values, so those fields never
+changed in the measurements.
+
+`configt::set` applies these settings in this order:
+
+1. the architecture's `set_arch_spec_*`;
+2. the adjustments for the operating system (`config.cpp:1086-1115`):
+   LLP64 and a 16-bit unsigned `wchar_t` for Windows, and signed `char`
+   and a 64-bit `long double` for arm64 macOS;
+3. the data-model option (`config.cpp:1162-1189`), which overwrites
+   both of the above;
+4. on i386, x32 and x86_64, if the pointer width changed, the
+   architecture gcc's `-m32`/`-m64` selects, followed by steps 2 and 3
+   again (`config.cpp:1191-1202`).
+
+The macros of the architecture (`arch_defines`) therefore change only
+on x86. Elsewhere they stay those of the original architecture, for
+example `__aarch64__` (`config.cpp:307`), `__powerpc64__` (254),
+`__s390x__` (480), `__arch64__` (521), and `_MIPS_SZPTR` with the
+pointer width at the time the architecture was set (394).
+
+## 4. Method
+
+For every value of `--arch` (29, including `none`), `--os linux`,
+`macos` and `windows`, and each option or none, cbmc ran
+`--show-symbol-table` on an empty `.i` file. That is 783 runs. Each run
+recorded the values of the `__CPROVER_architecture_*` symbols: widths,
+signedness, endianness, alignment, `arch` and `os`.
+
+135 combinations abort with an invariant failure and are excluded. They
+combine `--os windows`, whose default Visual Studio flavour CBMC does not
+support for these architectures, with emscripten, hppa, loongarch64,
+the mips variants, s390, s390x, sh4, sparc, sparc64 or x32
+(`config.cpp:398`, "Unreachable"). That leaves 648 runs.
+
+For each option and each architecture/OS pair, the analysis then asked
+three questions:
+
+- Which fields differ from the run without the option?
+- Is the result identical to the run of some architecture without the
+  option, on the same OS?
+- Is it identical except for the architecture name?
+
+The scripts are in `scripts/data-model-options/`: `matrix.py` runs
+cbmc and writes `matrix.json`, `analyse.py` and `noop.py` summarise it.
+Run them in that directory, which contains `empty.i`, as
+`./matrix.py <path to cbmc> && ./analyse.py && ./noop.py`.
+
+## 5. Findings per option
+
+**`--16`**
+- `--16` equals `--LP32` in every measured combination, as
+  documented.
+- The name suggests a 16-bit target, but only `int` is 16 bits;
+  pointers are 32 bits. So "word-width" in the manual misleads.
+- Common 16-bit targets such as msp430 or avr have 16-bit pointers as
+  well, which `--16` does not model. (This is from general knowledge,
+  not checked here.)
+- `--16` is not identical to any configuration without the option, and
+  CBMC has no LP32 architecture.
+
+**`--32` and `--ILP32`**
+- `--32` equals `--ILP32` everywhere, as documented.
+- **Identical to an existing configuration:** on x86_64 Linux and
+  macOS, the result is identical to `--arch i386` (`--i386-linux`,
+  `--i386-macos`).
+- **Not identical on Windows:** `--winx64 --32` gives a 32-bit signed
+  `wchar_t` and a 96-bit `long double`, whereas `--win32` gives a
+  16-bit unsigned `wchar_t` and a 64-bit `long double`.
+- **Where the architecture is already ILP32, the option should have no
+  effect:**
+
+  | combination | changes |
+  |---|---|
+  | i386 Linux and macOS | none (the only 2 unchanged of 38) |
+  | arm, armel, armhf | `char` signed, `long double` 64→96 |
+  | powerpc, s390 | `char` signed, `long double` 128→96 |
+  | mips, mipsel, mipsn32, mipsn32el, hppa, sh4, v850 | `long double` 64→96 |
+  | x32, sparc, emscripten | `long double` 128→96 |
+  | Windows (i386, v850, arm, powerpc) | additionally a 32-bit signed `wchar_t` |
+
+- **Elsewhere the result is a hybrid.** On 32 combinations it is
+  identical to i386 except for the architecture name: i386's
+  properties, with the original architecture's macros (arm64, ppc64le,
+  riscv64, loongarch64 and others). On 33 combinations, the big-endian
+  ones and Windows, nothing matches.
+- **Better-defined models** are the 32-bit architectures:
+  - `--arch armhf`, `armel` or `arm` for arm64;
+  - `powerpc` for ppc64;
+  - `mips` or `mipsn32` for mips64;
+  - `sparc` for sparc64;
+  - `s390` for s390x;
+  - `x32` for the ILP32 ABI of x86_64.
+
+  Their properties differ from what `--32` produces, for example
+  unsigned `char` on powerpc.
+
+**`--64` and `--LP64`**
+- `--64` equals `--LP64` in all combinations measured on this Linux
+  host, including the 13 Windows ones. "On Windows: `--LLP64`" holds
+  only for a Windows host, by `#ifdef _WIN32`; this was not run on
+  Windows.
+- For a Windows target on a Linux host, `--winx64 --64` gives a 64-bit
+  `long`, which is wrong for Windows.
+- **Identical to an existing configuration:**
+  - on i386 and x32 Linux and macOS, the result is `--arch x86_64`;
+  - on alpha, ia64, loongarch64, mips64, mips64el, sparc64 and x86_64
+    (Linux and macOS), the option has no effect.
+- **Changes where the architecture is already LP64:**
+  - `char` becomes signed on arm64 Linux, ppc64, ppc64le, riscv64 and
+    s390x (Linux and macOS);
+  - `long double` becomes 128 bits on arm64 macOS;
+  - on Windows, `wchar_t` changes as well.
+- **Better-defined models** for 32-bit architectures are their 64-bit
+  counterparts (`arm64`, `ppc64`, `mips64`, `sparc64`, `s390x`), and
+  `--winx64` for Windows.
+
+**`--LLP64`**
+- `--LLP64` is never identical to any configuration without the option.
+- On x86_64 Windows, `--winx64 --LLP64` differs from `--winx64` in
+  `wchar_t` (32 signed instead of 16 unsigned).
+- Its model is `--winx64`.
+- A separate defect, outside the options: `--arch arm64 --os windows`
+  gives a 64-bit `long` and an unsigned `char`, because the Windows
+  adjustment applies LLP64 only to x86_64 (`config.cpp:1093`).
+  Microsoft documents Windows on ARM64 as LLP64 with a signed `char` by
+  default. That comes from Microsoft's documentation and was not
+  checked here.
+
+**`--ILP64`**
+- `--ILP64` is never identical to any configuration without the option.
+- No architecture in CBMC is ILP64.
+- It also sets the memory operand size to 8 bytes.
+
+**`--LP32`**: as `--16`.
+
+**Parts of the documentation that do hold:**
+- The operating system never changes.
+- The architecture changes only in the documented x86 cases: x86_64 to
+  i386 for 32-bit pointers, and i386 or x32 to x86_64 for 64-bit
+  pointers.
+
+**goto-cc**
+- goto-cc accepts `--32`, but runs the native gcc without `-m32`.
+- With `goto-cc --32`, a test program saw `_LP64` and `__x86_64__`,
+  while the goto binary records i386 with 32-bit `long` and pointers.
+  A `_Static_assert(sizeof(long) == __SIZEOF_LONG__)` fails.
+- With `goto-cc -m32`, both agree.
+
+**Use in the test suite**
+- 11 CORE tests in `regression/cbmc` use `--16`, `--32` or `--64`;
+  so do 2 KNOWNBUG tests there and 7 FUTURE tests in
+  `regression/cbmc-with-incr`.
+- No test uses the five explicit options.
+- Promotion4 (`--16`) checks 16-bit `int` with a `.i` file. The others
+  fix the pointer width regardless of the host.
+
+## 6. Recommendation
+
+Deprecate all eight options. In the deprecation release, a warning
+should name the replacement:
+
+| option | replacement |
+|---|---|
+| `--32`, `--ILP32` | `--arch i386`, `--i386-linux`, `--i386-macos` or `--win32`; for other targets, their 32-bit architecture (`armhf`, `powerpc`, `mips`, `sparc`, `s390`, `x32`) |
+| `--64`, `--LP64` | `--arch x86_64` or `--winx64`; for other targets, their 64-bit architecture |
+| `--LLP64` | `--winx64` |
+| `--16`, `--LP32`, `--ILP64` | none in CBMC; adding an architecture, for example a 16-bit target, would be the well-defined way to keep that use (a suggestion) |
+
+Remove the options in a later major version, for example 7.0.
+
+Before removal, the 11 CORE tests need another way to fix the pointer
+width. `--arch i386` and `--arch x86_64` work where the host can
+preprocess for x86. On arm64 hosts, such as the macOS runners, tests
+that include system headers may need preprocessed `.i` inputs. This
+was not checked.
+
+If the options are kept instead, they should do what the documentation
+says:
+
+- change only the widths of `int`, `long` and pointers (and the memory
+  operand size that derives from `int`), keeping the architecture's and
+  the operating system's other properties;
+- make `--64` follow `--os` rather than the host;
+- pass `-m32` and `-m64` from goto-cc's own options to the native
+  compiler.
+
+The macros of 64-bit architectures other than x86 would still not
+match.
+
+## 7. Other findings
+
+- **Help text:** the `--arch` help omits `loongarch64` and
+  `emscripten`, which `set_arch` supports (`config.cpp:838-841`).
+- **Visual Studio flavour:** combined with mips, s390, sparc and other
+  architectures it does not support, it aborts with an invariant
+  failure rather than an error message (`config.cpp:398`, 455, 484 and
+  others).
