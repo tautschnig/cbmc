@@ -15,6 +15,7 @@ Date:   September 2014
 
 #include <util/arith_tools.h>
 #include <util/std_expr.h>
+#include <util/std_types.h>
 
 #include "goto_model.h"
 
@@ -91,6 +92,17 @@ static bool have_to_remove_complex(const typet &type)
     return have_to_remove_complex(to_type_with_subtype(type).subtype());
   else if(type.id()==ID_complex)
     return true;
+  else if(type.id() == ID_code)
+  {
+    const code_typet &code_type = to_code_type(type);
+    if(have_to_remove_complex(code_type.return_type()))
+      return true;
+    for(const auto &parameter : code_type.parameters())
+    {
+      if(have_to_remove_complex(parameter.type()))
+        return true;
+    }
+  }
 
   return false;
 }
@@ -295,6 +307,15 @@ static void remove_complex(typet &type)
           type.id()==ID_array)
   {
     remove_complex(to_type_with_subtype(type).subtype());
+  }
+  else if(type.id() == ID_code)
+  {
+    // the types of parameters and of the return value, which symex uses
+    // when it assigns the arguments and the result of a call
+    code_typet &code_type = to_code_type(type);
+    remove_complex(code_type.return_type());
+    for(auto &parameter : code_type.parameters())
+      remove_complex(parameter.type());
   }
   else if(type.id()==ID_complex)
   {
