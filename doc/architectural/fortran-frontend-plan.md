@@ -804,3 +804,16 @@ Modules and internal procedures are not converted yet.
   that multiplies; the mathematical functions call the C library, whose
   CBMC models are partly over-approximations (sin and cos give any
   value in [-1, 1]; atan, tan, sinh and others have no model).
+
+### 8.2 FCVS
+
+`integration/fortran-fcvs/run_fcvs.py` makes each failure report of an
+FCVS program an assertion and runs CBMC on all 192 programs; its
+`README.md` records and explains the results. With the front-end of
+that commit, 93 programs pass, 14 have only inspection tests, 72 reach
+failure reports because input/output is not modelled (30), because the
+C library models of mathematical functions are over-approximations or
+missing (41), or by design (FM001), 10 use features not supported yet
+(dummy procedures, ENTRY, assumed-length CHARACTER, substrings in DATA
+and of variable length), and 3 time out.
+
