@@ -256,7 +256,8 @@ should name the replacement:
 | `--32`, `--ILP32` | `--arch i386`, `--i386-linux`, `--i386-macos` or `--win32`; for other targets, their 32-bit architecture (`armhf`, `powerpc`, `mips`, `sparc`, `s390`, `x32`) |
 | `--64`, `--LP64` | `--arch x86_64` or `--winx64`; for other targets, their 64-bit architecture |
 | `--LLP64` | `--winx64` |
-| `--16`, `--LP32`, `--ILP64` | none in CBMC; adding an architecture, for example a 16-bit target, would be the well-defined way to keep that use (a suggestion) |
+| `--16`, `--LP32` | `--arch msp430` (16-bit `int` and pointers), `--arch msp430x` (LP32), `--arch avr` (section 10) |
+| `--ILP64` | `--arch cray-t3e` (section 10) |
 
 Remove the options in a later major version, for example 7.0.
 
@@ -377,3 +378,46 @@ bits, unsigned in the EABI and signed in clang 18.
   today.
 - **The signedness of plain `char` must be chosen.** TI's EABI makes
   it unsigned for MSP430, clang 18 signed.
+
+## 10. New architectures
+
+Following section 9, these architectures were added, so that the uses
+of `--16`, `--LP32` and `--ILP64` have real targets:
+
+| `--arch` | data model | commit |
+|---|---|---|
+| `cray-t3e` | ILP64, 32-bit `short`, big-endian | `90bc4991a8` |
+| `avr` | 16-bit `int` and pointers, 32-bit `double` | `81a4a2eaa8` |
+| `msp430` | 16-bit `int` and pointers (small memory model) | `81a4a2eaa8` |
+| `msp430x` | 16-bit `int`, pointers stored in 32 bits (large data model, LP32) | `81a4a2eaa8` |
+
+Where GCC and clang differ, the flavour decides:
+
+- **Plain `char`:** unsigned for MSP430 in the GCC flavour, as in GCC
+  and TI's EABI, and signed in the Clang flavour. For the T3E, signed in
+  the GCC flavour, as in GCC's port, and unsigned otherwise, as with
+  Cray's compiler.
+- **AVR's `long double`:** 64 bits in the GCC flavour, 32 bits in the
+  Clang flavour.
+
+Commits that support them:
+
+- `d1abcd55ff`: `double_type()` follows `double_width`, which AVR needs.
+- `c1ec35233f`: `--clang` selects the Clang flavour on any operating
+  system.
+- `407bbbe715`: with `--clang`, the C preprocessor is called with
+  `--target=avr` or `--target=msp430`. clang then preprocesses with its
+  own freestanding headers. In the GCC flavour, cbmc warns that the
+  host's gcc cannot preprocess for these targets.
+- `fb9af91ebf`: goto-cc maps clang's `-target avr` and `-target msp430`
+  to the new architectures.
+
+**Remaining limits:**
+- clang has no large data model, so with `--arch msp430x --clang` its
+  `intptr_t` and `size_t` keep 16 bits, and cbmc warns about that.
+- With 16-bit pointers, the default of 8 object bits leaves 8 offset
+  bits. Tested with a 300-byte array: with `--arch avr`,
+  `p - a == i` fails for a pointer `p = a + i` beyond offset 255, and
+  holds with `--object-bits 4`.
+- The T3E has no preprocessor that targets it. Its macros come from
+  `arch_defines`; the host's other macros remain.
