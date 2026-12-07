@@ -15,7 +15,7 @@ Author: Kiro
 
 #include "fortran_format.h"
 
-#include <cctype>
+#include "fortran_characters.h"
 
 namespace
 {
@@ -82,8 +82,7 @@ protected:
   {
     skip_blanks();
     const std::size_t begin = pos;
-    while(pos < text.size() &&
-          std::isdigit(static_cast<unsigned char>(text[pos])))
+    while(pos < text.size() && fortran_is_digit(text[pos]))
       ++pos;
     return pos > begin;
   }
@@ -197,7 +196,7 @@ protected:
       ++pos;
       return;
     }
-    if(!std::isalpha(static_cast<unsigned char>(d)))
+    if(!fortran_is_letter(d))
       throw std::string{"expected an edit descriptor"};
     edit_descriptor(repeat);
   }

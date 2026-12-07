@@ -14,12 +14,7 @@ Author: Kiro
 
 #include <util/invariant.h>
 
-#include <cctype>
-
-static bool is_digit(char c)
-{
-  return c >= '0' && c <= '9';
-}
+#include "fortran_characters.h"
 
 // R1032 assignment-stmt, R1033 pointer-assignment-stmt
 fortran_stmt_ptrt fortran_parsert::parse_assignment()
@@ -203,7 +198,7 @@ fortran_stmt_ptrt fortran_parsert::parse_if(const std::string &construct_name)
   if(!construct_name.empty())
     fail("expected THEN");
 
-  if(is_digit(peek()))
+  if(fortran_is_digit(peek()))
   {
     stmt->kind = fortran_stmt_kindt::ARITHMETIC_IF;
     fortran_goto_stmtt arithmetic;
@@ -342,7 +337,7 @@ fortran_stmt_ptrt fortran_parsert::parse_goto()
     accept(',');
     go_to.expr = parse_expr();
   }
-  else if(is_digit(peek()))
+  else if(fortran_is_digit(peek()))
     go_to.labels.push_back(expect_label());
   else
   {

@@ -15,20 +15,10 @@ Author: Kiro
 
 #include <util/invariant.h>
 
+#include "fortran_characters.h"
 #include "fortran_format.h"
 
-#include <cctype>
 #include <functional>
-
-static bool is_letter(char c)
-{
-  return std::isalpha(static_cast<unsigned char>(c)) != 0;
-}
-
-static bool is_digit(char c)
-{
-  return c >= '0' && c <= '9';
-}
 
 // R702 type-spec, R703 declaration-type-spec, R704 intrinsic-type-spec,
 // with the `*n` size extension
@@ -93,11 +83,11 @@ bool fortran_parsert::parse_type_spec(
     return true;
   }
 
-  if(peek() == '*' && is_digit(peek_at(1)))
+  if(peek() == '*' && fortran_is_digit(peek_at(1)))
   {
     ++pos;
     const std::size_t begin = pos;
-    while(pos < text->size() && is_digit((*text)[pos]))
+    while(pos < text->size() && fortran_is_digit((*text)[pos]))
       ++pos;
     type.star_size = text->substr(begin, pos - begin);
   }
@@ -198,11 +188,11 @@ fortran_expr_ptrt fortran_parsert::parse_char_length()
     expect(')');
     return result;
   }
-  if(!is_digit(peek()))
+  if(!fortran_is_digit(peek()))
     fail("expected a length");
   auto result = make_expr(fortran_exprt::kindt::INTEGER_LITERAL);
   const std::size_t begin = pos;
-  while(pos < text->size() && is_digit((*text)[pos]))
+  while(pos < text->size() && fortran_is_digit((*text)[pos]))
     ++pos;
   result->text = text->substr(begin, pos - begin);
   return result;
@@ -762,19 +752,19 @@ fortran_stmt_ptrt fortran_parsert::parse_implicit()
     do
     {
       skip_blanks();
-      if(pos >= text->size() || !is_letter((*text)[pos]))
+      if(pos >= text->size() || !fortran_is_letter((*text)[pos]))
         fail("expected a letter");
       const char first = (*text)[pos++];
-      if(pos < text->size() && is_letter((*text)[pos]))
+      if(pos < text->size() && fortran_is_letter((*text)[pos]))
         fail("expected a single letter");
       char last = first;
       if(accept('-'))
       {
         skip_blanks();
-        if(pos >= text->size() || !is_letter((*text)[pos]))
+        if(pos >= text->size() || !fortran_is_letter((*text)[pos]))
           fail("expected a letter");
         last = (*text)[pos++];
-        if(pos < text->size() && is_letter((*text)[pos]))
+        if(pos < text->size() && fortran_is_letter((*text)[pos]))
           fail("expected a single letter");
       }
       spec.letters.emplace_back(first, last);
@@ -997,15 +987,16 @@ fortran_data_valuet fortran_parsert::parse_data_value()
     fortran_expr_ptrt candidate;
     const char c = peek();
     std::size_t hollerith_end;
-    if(is_digit(c) && !statement->is_hollerith_start(pos, hollerith_end))
+    if(
+      fortran_is_digit(c) && !statement->is_hollerith_start(pos, hollerith_end))
     {
       candidate = make_expr(fortran_exprt::kindt::INTEGER_LITERAL);
       const std::size_t begin = pos;
-      while(pos < text->size() && is_digit((*text)[pos]))
+      while(pos < text->size() && fortran_is_digit((*text)[pos]))
         ++pos;
       candidate->text = text->substr(begin, pos - begin);
     }
-    else if(is_letter(c))
+    else if(fortran_is_letter(c))
     {
       candidate = make_expr(fortran_exprt::kindt::NAME);
       candidate->text = expect_name();

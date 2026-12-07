@@ -30,22 +30,7 @@ Author: Kiro
 
 #include <util/invariant.h>
 
-#include <cctype>
-
-static bool is_letter(char c)
-{
-  return std::isalpha(static_cast<unsigned char>(c)) != 0;
-}
-
-static bool is_digit(char c)
-{
-  return c >= '0' && c <= '9';
-}
-
-static bool is_name_char(char c)
-{
-  return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
-}
+#include "fortran_characters.h"
 
 fortran_expr_ptrt fortran_parsert::make_binary(
   fortran_binary_opt op,
@@ -393,7 +378,7 @@ fortran_expr_ptrt fortran_parsert::parse_primary()
     }
     return literal;
   }
-  if(is_letter(c))
+  if(fortran_is_letter(c))
     return parse_designator();
   fail("expected an expression");
 }
@@ -486,17 +471,17 @@ fortran_expr_ptrt fortran_parsert::parse_literal()
 {
   const char c = peek();
   std::size_t hollerith_end;
-  if(is_digit(c) && statement->is_hollerith_start(pos, hollerith_end))
+  if(fortran_is_digit(c) && statement->is_hollerith_start(pos, hollerith_end))
   {
     auto result = make_expr(fortran_exprt::kindt::HOLLERITH_LITERAL);
     std::size_t h = pos;
-    while(is_digit((*text)[h]))
+    while(fortran_is_digit((*text)[h]))
       ++h;
     result->text = text->substr(h + 1, hollerith_end - h - 1);
     pos = hollerith_end;
     return result;
   }
-  if(is_digit(c) || (c == '.' && is_digit(peek_at(1))))
+  if(fortran_is_digit(c) || (c == '.' && fortran_is_digit(peek_at(1))))
     return parse_number();
   if(c == '\'' || c == '"')
     return parse_char_literal("");
@@ -508,11 +493,11 @@ fortran_expr_ptrt fortran_parsert::parse_literal()
       auto result = make_expr(fortran_exprt::kindt::LOGICAL_LITERAL);
       pos += name->size() + 2;
       result->text = (*name)[0] == 't' ? "true" : "false";
-      if(peek() == '_' && is_name_char(peek_at(1)))
+      if(peek() == '_' && fortran_is_name_char(peek_at(1)))
       {
         ++pos;
         const std::size_t begin = pos;
-        while(pos < text->size() && is_name_char((*text)[pos]))
+        while(pos < text->size() && fortran_is_name_char((*text)[pos]))
           ++pos;
         result->kind_param = text->substr(begin, pos - begin);
       }
@@ -538,10 +523,10 @@ fortran_expr_ptrt fortran_parsert::parse_literal()
     return result;
   }
   // kind_'...': a character literal with a kind parameter
-  if(is_letter(c))
+  if(fortran_is_letter(c))
   {
     std::size_t i = pos;
-    while(i < text->size() && is_name_char((*text)[i]))
+    while(i < text->size() && fortran_is_name_char((*text)[i]))
       ++i;
     if(
       i > pos + 1 && (*text)[i - 1] == '_' && i < text->size() &&
@@ -561,7 +546,7 @@ fortran_expr_ptrt fortran_parsert::parse_number()
   skip_blanks();
   auto result = make_expr(fortran_exprt::kindt::INTEGER_LITERAL);
   const std::size_t begin = pos;
-  while(pos < text->size() && is_digit((*text)[pos]))
+  while(pos < text->size() && fortran_is_digit((*text)[pos]))
     ++pos;
   bool real = false;
   if(pos < text->size() && (*text)[pos] == '.')
@@ -574,7 +559,7 @@ fortran_expr_ptrt fortran_parsert::parse_number()
     {
       real = true;
       ++pos;
-      while(pos < text->size() && is_digit((*text)[pos]))
+      while(pos < text->size() && fortran_is_digit((*text)[pos]))
         ++pos;
     }
   }
@@ -587,9 +572,9 @@ fortran_expr_ptrt fortran_parsert::parse_number()
       std::size_t i = pos + 1;
       if(i < text->size() && ((*text)[i] == '+' || (*text)[i] == '-'))
         ++i;
-      if(i < text->size() && is_digit((*text)[i]))
+      if(i < text->size() && fortran_is_digit((*text)[i]))
       {
-        while(i < text->size() && is_digit((*text)[i]))
+        while(i < text->size() && fortran_is_digit((*text)[i]))
           ++i;
         pos = i;
         real = true;
@@ -601,7 +586,7 @@ fortran_expr_ptrt fortran_parsert::parse_number()
     result->kind = fortran_exprt::kindt::REAL_LITERAL;
   else if(
     pos < text->size() && (*text)[pos] == 'u' &&
-    (pos + 1 >= text->size() || !is_name_char((*text)[pos + 1]) ||
+    (pos + 1 >= text->size() || !fortran_is_name_char((*text)[pos + 1]) ||
      (*text)[pos + 1] == '_'))
   {
     // 1u, 1u_8: an unsigned literal (extension of gfortran and Flang)
@@ -618,11 +603,11 @@ fortran_expr_ptrt fortran_parsert::parse_number()
       pos += 1;
       return parse_char_literal(kind);
     }
-    if(is_name_char(next))
+    if(fortran_is_name_char(next))
     {
       // a kind parameter (R709)
       std::size_t i = pos + 1;
-      while(i < text->size() && is_name_char((*text)[i]))
+      while(i < text->size() && fortran_is_name_char((*text)[i]))
         ++i;
       result->kind_param = text->substr(pos + 1, i - pos - 1);
       pos = i;

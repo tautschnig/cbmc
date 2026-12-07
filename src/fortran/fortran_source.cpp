@@ -40,6 +40,8 @@ Author: Kiro
 
 #include <util/invariant.h>
 
+#include "fortran_characters.h"
+
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -91,21 +93,6 @@ fortran_prescan_resultt::location(const fortran_positiont &position) const
   result.set_line(position.line);
   result.set_column(position.column);
   return result;
-}
-
-static bool is_letter(char c)
-{
-  return std::isalpha(static_cast<unsigned char>(c)) != 0;
-}
-
-static bool is_digit(char c)
-{
-  return c >= '0' && c <= '9';
-}
-
-static bool is_name_char(char c)
-{
-  return is_letter(c) || is_digit(c) || c == '_' || c == '$';
 }
 
 static char to_lower(char c)
@@ -412,7 +399,7 @@ bool prescannert::cook(
       continue;
     }
 
-    if(is_letter(c) || (in_name && is_name_char(c)))
+    if(fortran_is_letter(c) || (in_name && fortran_is_name_char(c)))
     {
       emit(to_lower(c), line_no, column(i));
       in_name = true;
@@ -421,7 +408,7 @@ bool prescannert::cook(
       continue;
     }
 
-    if(is_digit(c))
+    if(fortran_is_digit(c))
     {
       // a digit string, possibly the count of a Hollerith constant
       if(pending_blank)
@@ -439,7 +426,7 @@ bool prescannert::cook(
       bool counting = true;
       while(i < end)
       {
-        if(is_digit(line[i]))
+        if(fortran_is_digit(line[i]))
         {
           if(counting)
           {
@@ -467,7 +454,9 @@ bool prescannert::cook(
         in_name = false;
         continue;
       }
-      if(i < end && is_letter(line[i]) && paren_depth > 0 && !prevent_hollerith)
+      if(
+        i < end && fortran_is_letter(line[i]) && paren_depth > 0 &&
+        !prevent_hollerith)
       {
         const char e = to_lower(line[i]);
         // an exponent (1E5, 1D0, 1Q0) or kind is part of the number;
@@ -475,10 +464,10 @@ bool prescannert::cook(
         std::size_t j = i + 1;
         while(fixed && j < end && line[j] == ' ')
           ++j;
-        const bool exponent =
-          (e == 'e' || e == 'd' || e == 'q') && j < end &&
-          (is_digit(line[j]) || ((line[j] == '+' || line[j] == '-') &&
-                                 j + 1 < end && is_digit(line[j + 1])));
+        const bool exponent = (e == 'e' || e == 'd' || e == 'q') && j < end &&
+                              (fortran_is_digit(line[j]) ||
+                               ((line[j] == '+' || line[j] == '-') &&
+                                j + 1 < end && fortran_is_digit(line[j + 1])));
         if(!exponent)
         {
           emit(e, line_no, column(i));
@@ -584,13 +573,13 @@ void prescannert::read_line_markers(std::vector<std::string> &lines)
       while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
         ++i;
     }
-    if(i >= line.size() || !is_digit(line[i]))
+    if(i >= line.size() || !fortran_is_digit(line[i]))
     {
       origins[index] = {file, next_line++}; // another directive
       continue;
     }
     std::uint32_t number = 0;
-    while(i < line.size() && is_digit(line[i]))
+    while(i < line.size() && fortran_is_digit(line[i]))
       number = number * 10 + static_cast<std::uint32_t>(line[i++] - '0');
     while(i < line.size() && (line[i] == ' ' || line[i] == '\t'))
       ++i;
@@ -663,7 +652,7 @@ void prescannert::scan_fixed(const std::vector<std::string> &lines)
         text_begin = std::string::npos;
         break;
       }
-      if(!is_digit(c))
+      if(!fortran_is_digit(c))
         error(
           line_no,
           static_cast<std::uint32_t>(col + 1),
@@ -764,7 +753,7 @@ void prescannert::scan_free(const std::vector<std::string> &lines)
     {
       std::string label;
       std::size_t j = i;
-      while(j < line.size() && is_digit(line[j]) && j - i < 6)
+      while(j < line.size() && fortran_is_digit(line[j]) && j - i < 6)
         ++j;
       if(
         j > i && (j == line.size() || line[j] == ' ' || line[j] == '\t' ||

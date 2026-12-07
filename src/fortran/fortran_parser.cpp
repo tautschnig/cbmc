@@ -15,23 +15,9 @@ Author: Kiro
 
 #include <util/invariant.h>
 
-#include <cctype>
+#include "fortran_characters.h"
+
 #include <cstring>
-
-static bool is_name_char(char c)
-{
-  return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
-}
-
-static bool is_letter(char c)
-{
-  return std::isalpha(static_cast<unsigned char>(c)) != 0;
-}
-
-static bool is_digit(char c)
-{
-  return c >= '0' && c <= '9';
-}
 
 // ---- characters and tokens ----
 
@@ -118,7 +104,7 @@ bool fortran_parsert::accept_keyword(const char *keyword)
       return false;
     }
   }
-  if(!fixed && pos < text->size() && is_name_char((*text)[pos]))
+  if(!fixed && pos < text->size() && fortran_is_name_char((*text)[pos]))
   {
     pos = saved;
     return false;
@@ -143,10 +129,10 @@ void fortran_parsert::expect_keyword(const char *keyword)
 std::optional<std::string> fortran_parsert::accept_name()
 {
   skip_blanks();
-  if(pos >= text->size() || !is_letter((*text)[pos]))
+  if(pos >= text->size() || !fortran_is_letter((*text)[pos]))
     return {};
   const std::size_t begin = pos;
-  while(pos < text->size() && is_name_char((*text)[pos]))
+  while(pos < text->size() && fortran_is_name_char((*text)[pos]))
     ++pos;
   return text->substr(begin, pos - begin);
 }
@@ -177,7 +163,7 @@ std::optional<std::string> fortran_parsert::accept_label()
 {
   skip_blanks();
   const std::size_t begin = pos;
-  while(pos < text->size() && is_digit((*text)[pos]))
+  while(pos < text->size() && fortran_is_digit((*text)[pos]))
     ++pos;
   if(pos == begin)
     return {};
@@ -212,7 +198,7 @@ std::optional<std::string> fortran_parsert::peek_dot_name()
   if(pos >= text->size() || (*text)[pos] != '.')
     return {};
   std::size_t i = pos + 1;
-  while(i < text->size() && is_letter((*text)[i]))
+  while(i < text->size() && fortran_is_letter((*text)[i]))
     ++i;
   if(i == pos + 1 || i >= text->size() || (*text)[i] != '.')
     return {};
