@@ -10,6 +10,36 @@ differ from `c1c7627b62`, and their citations were rechecked. Nothing
 was built or run; statements about behaviour come from reading the
 code unless marked otherwise.
 
+**Status:** the recommendations of section 4, steps 1 to 3, are
+implemented on the same branch, with citations in this document left
+as they were at `2c6cf32ef5`:
+
+- Step 1 (Fortran only): `22b57cb899` (error classes),
+  `cfae0f6d61` (working directory), `7a92d34f81` (character classes),
+  `cc9caf7f4f` (`preprocess`). Implementing `preprocess` showed that
+  every preprocessed Fortran file produced four gcc warnings and a note
+  about predefined macros; `fb2c95853e` removes them.
+- Step 2: `05b3c55281` moves `error_parse` to
+  `util/preprocessor_diagnostics.{h,cpp}` as
+  `report_preprocessor_diagnostics`; `10b44f4b58` uses it for Fortran.
+- Step 3: `39b7889a44` pins `preprocessor_line` on markers recorded
+  from gcc 13.3.0 and clang 18.1.3; `91ab7061ee` moves
+  `unescape_string` to `util`; `28d9afc181` adds `parse_line_marker`
+  in `util/line_marker.{h,cpp}`, with `preprocessor_line` as a wrapper.
+  A `\"` no longer ends the file name, which fixes an invariant
+  failure for C files whose path contains a double quote.
+  `4e8cae9be4` uses it for Fortran and ignores passed-on directives
+  such as `#pragma` with a warning, as gfortran does.
+- Observations of 2.5: `e87dc0a7f8` adds `-U` to cbmc and
+  goto-analyzer and passes it to the gcc/clang, Visual Studio and ARM
+  preprocessors; `7ee52046e1` makes `--include` take its file name,
+  which it never did; `b79dcd3e0b` passes `--include` files and
+  `preprocessor_options` in Fortran. `0779ef5b8b` adds a unit test
+  missing from `unit/Makefile`.
+
+Not done: `modules_provided` (2.6) and `INCLUDE` lines searching the
+`-I` paths (2.8), which the document leaves open.
+
 ## 1. Summary
 
 The Fortran parser follows the approach of `src/cpp/parse.cpp`
