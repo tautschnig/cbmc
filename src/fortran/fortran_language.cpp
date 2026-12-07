@@ -11,6 +11,7 @@ Author: Kiro
 
 #include "fortran_language.h"
 
+#include <util/config.h>
 #include <util/exception_utils.h>
 #include <util/get_base_name.h>
 #include <util/message.h>
@@ -24,16 +25,29 @@ Author: Kiro
 #include <iterator>
 #include <sstream>
 
-/// Resolve an INCLUDE line (F2023 6.4) relative to the directory of the
-/// including file, then relative to the working directory.
+/// Resolve an INCLUDE line (F2023 6.4), whose search the standard leaves
+/// to the processor, as gfortran 14 does: relative to the directory of
+/// the file being compiled, also for an INCLUDE line in an included file,
+/// then relative to each directory given with -I. The working directory
+/// is not searched, unless it is the directory of the file being
+/// compiled or given with -I. (Flang searches the directory of the
+/// including file first, then the working directory.)
+/// \param name: the file name as written in the INCLUDE line
+/// \param source_file: the file being compiled
 static std::optional<std::pair<std::string, std::string>>
-load_include(const std::string &name, const std::string &including_file)
+load_include(const std::string &name, const std::string &source_file)
 {
   std::vector<std::string> candidates;
-  const auto slash = including_file.find_last_of('/');
-  if(slash != std::string::npos && (name.empty() || name[0] != '/'))
-    candidates.push_back(including_file.substr(0, slash + 1) + name);
-  candidates.push_back(name);
+  if(std::filesystem::path{name}.is_absolute())
+    candidates.push_back(name);
+  else
+  {
+    const auto directory = std::filesystem::path{source_file}.parent_path();
+    candidates.push_back((directory / name).string());
+    for(const auto &include_path : config.ansi_c.include_paths)
+      candidates.push_back(
+        (std::filesystem::path{include_path} / name).string());
+  }
   for(const auto &candidate : candidates)
   {
     std::error_code ec;
@@ -84,7 +98,11 @@ bool fortran_languaget::parse(
   try
   {
     const auto prescanned = fortran_prescan(
-      source, path, fortran_source_form_from_path(path), load_include);
+      source,
+      path,
+      fortran_source_form_from_path(path),
+      [&path](const std::string &name, const std::string &)
+      { return load_include(name, path); });
     for(const auto &warning : prescanned.warnings)
     {
       log.warning().source_location = prescanned.location(warning.first);

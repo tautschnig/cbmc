@@ -1,0 +1,14 @@
+CORE
+main.f
+-I idir --show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^print \*, 'directory of main\.f'$
+^print \*, 'idir'$
+--
+directory of y\.fi
+^warning: ignoring
+--
+An INCLUDE line is resolved relative to the directory of the file being
+compiled, also in an included file, then relative to each -I directory,
+as with gfortran 14.
