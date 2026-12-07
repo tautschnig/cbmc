@@ -25,12 +25,14 @@ Author: Kiro
 
 #include <util/config.h>
 #include <util/message.h>
+#include <util/preprocessor_diagnostics.h>
 #include <util/run.h>
 #include <util/tempfile.h>
 
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <sstream>
 
@@ -128,6 +130,19 @@ std::vector<std::string> fortran_predefined_macros()
   return macros;
 }
 
+/// Replaces each occurrence of \p from in \p text by \p to.
+static void replace_file_name(
+  std::string &text,
+  const std::string &from,
+  const std::string &to)
+{
+  for(std::size_t i = text.find(from); i != std::string::npos;
+      i = text.find(from, i + to.size()))
+  {
+    text.replace(i, from.size(), to);
+  }
+}
+
 bool fortran_preprocess(
   const std::string &path,
   const std::string &source,
@@ -195,15 +210,14 @@ bool fortran_preprocess(
   std::ostringstream out;
   const int result = run(argv[0], argv, "", out, stderr_file());
 
-  std::ifstream errors{stderr_file()};
-  std::string line;
-  while(std::getline(errors, line))
-  {
-    if(result != 0)
-      log.error() << line << messaget::eom;
-    else
-      log.warning() << line << messaget::eom;
-  }
+  std::ifstream stderr_stream{stderr_file()};
+  std::string diagnostics{
+    std::istreambuf_iterator<char>{stderr_stream},
+    std::istreambuf_iterator<char>{}};
+  if(copy)
+    replace_file_name(diagnostics, input, path);
+  std::istringstream errors{diagnostics};
+  report_preprocessor_diagnostics(errors, result == 0, log);
   if(result != 0)
   {
     log.error() << "preprocessing " << path << " failed" << messaget::eom;
@@ -214,13 +228,7 @@ bool fortran_preprocess(
   if(copy)
   {
     // line markers should name the original file
-    const std::string from = '"' + input + '"';
-    const std::string to = '"' + path + '"';
-    for(std::size_t i = output.find(from); i != std::string::npos;
-        i = output.find(from, i + to.size()))
-    {
-      output.replace(i, from.size(), to);
-    }
+    replace_file_name(output, '"' + input + '"', '"' + path + '"');
   }
   return false;
 }

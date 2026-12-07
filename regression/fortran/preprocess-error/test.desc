@@ -1,0 +1,13 @@
+CORE
+main.F90
+--arch x86_64 --show-parse-tree
+^EXIT=6$
+^SIGNAL=0$
+^file main\.F90 line 6: main\.F90:6:2: error: #error "64-bit pointers"$
+^preprocessing main\.F90 failed$
+--
+not gfortran
+^warning: ignoring
+--
+The preprocessor's diagnostics are reported with the file and line they
+name, as for C. x86_64 has 64-bit pointers.
