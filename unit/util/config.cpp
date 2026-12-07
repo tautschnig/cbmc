@@ -96,9 +96,11 @@ TEST_CASE("Data model options select the x86 architecture", "[core][util]")
 
 TEST_CASE("Architecture macros are kept apart from -D options", "[core][util]")
 {
-  set_config({"--arch", "x86_64", "--os", "linux", "-DFOO=1"});
+  set_config({"--arch", "x86_64", "--os", "linux", "-DFOO=1", "-UBAR"});
   REQUIRE(
     config.ansi_c.defines == std::list<std::string>{std::string{"FOO=1"}});
+  REQUIRE(
+    config.ansi_c.undefines == std::list<std::string>{std::string{"BAR"}});
   REQUIRE(has_arch_define("__x86_64__"));
 
   // goto-cc calls set_arch_spec_* after configt::set, e.g. for -m32
