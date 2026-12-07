@@ -1,0 +1,12 @@
+CORE
+main.F90
+-DFOO -UFOO -U__GFORTRAN__ --include macros.fi --show-parse-tree
+^EXIT=0$
+^SIGNAL=0$
+^print \*, 'from the --include file'$
+--
+still defined
+^warning: ignoring
+--
+The Fortran preprocessing honours -U and --include as the C
+preprocessing does.

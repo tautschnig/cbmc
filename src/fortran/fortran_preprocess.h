@@ -33,9 +33,10 @@ std::vector<std::string> fortran_predefined_macros();
 
 /// Run the C preprocessor that CBMC is configured to use (gcc or clang)
 /// in traditional mode, which leaves `//` and apostrophes alone, with
-/// the macros of fortran_predefined_macros() instead of its own. Macros
-/// given with -D and -U and include paths given with -I apply. The
-/// output keeps line markers.
+/// the macros of fortran_predefined_macros() instead of its own. As for
+/// C, macros given with -D and -U, include paths given with -I, files
+/// given with --include and the preprocessor options that goto-cc
+/// collects apply. The output keeps line markers.
 /// \param path: the file name, used if the file exists
 /// \param source: the file's contents, used if it does not
 /// \param [out] output: the preprocessed source

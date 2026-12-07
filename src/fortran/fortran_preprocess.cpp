@@ -204,6 +204,13 @@ bool fortran_preprocess(
     argv.push_back("-U" + undefine);
   for(const auto &include_path : config.ansi_c.include_paths)
     argv.push_back("-I" + include_path);
+  for(const auto &include_file : config.ansi_c.include_files)
+  {
+    argv.push_back("-include");
+    argv.push_back(include_file);
+  }
+  for(const auto &option : config.ansi_c.preprocessor_options)
+    argv.push_back(option);
   argv.push_back(input);
 
   temporary_filet stderr_file{"fortran_cpp", ".stderr"};
