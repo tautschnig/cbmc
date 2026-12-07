@@ -1,0 +1,387 @@
+/*******************************************************************\
+
+Module: Fortran Type Checking and Conversion
+
+Author: Kiro
+
+\*******************************************************************/
+
+/// \file
+/// Semantic analysis of Fortran program units and their conversion to
+/// symbols and code that goto_convert turns into GOTO programs.
+///
+/// Naming follows gfortran, so that Fortran and C code can be linked:
+/// an external procedure `name` is the function `name_`, the main
+/// program is `MAIN__`, a common block `/blk/` is the object `blk_` and
+/// blank common is `__BLNK__`. Local entities of a procedure `p_` are
+/// `p_::name`.
+///
+/// Arguments are passed by reference: each dummy argument is a pointer
+/// to its type (for arrays, to the first element). Arrays are stored in
+/// column-major order as one-dimensional arrays, and subscripts are
+/// converted into an offset from the first element.
+
+#ifndef CPROVER_FORTRAN_FORTRAN_TYPECHECK_H
+#define CPROVER_FORTRAN_FORTRAN_TYPECHECK_H
+
+#include <util/exception_utils.h>
+#include <util/message.h>
+#include <util/namespace.h>
+#include <util/std_code.h>
+#include <util/std_expr.h>
+#include <util/symbol.h>
+#include <util/symbol_table_base.h>
+
+#include "fortran_parse_tree.h"
+
+#include <array>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+/// A program that violates the rules of the language, found during
+/// semantic analysis.
+class fortran_semantic_errort : public invalid_source_file_exceptiont
+{
+public:
+  fortran_semantic_errort(
+    const source_locationt &location,
+    const std::string &message)
+    : invalid_source_file_exceptiont(message, location)
+  {
+  }
+};
+
+/// The language id of symbols that the Fortran front-end creates.
+#define ID_fortran "fortran"
+
+class fortran_typecheckt
+{
+public:
+  fortran_typecheckt(
+    symbol_table_baset &symbol_table,
+    message_handlert &message_handler);
+
+  /// Adds a symbol for each external procedure and the main program of
+  /// \p file, with its type but without its body, so that calls in
+  /// other files can be typed.
+  void add_interfaces(const fortran_filet &file);
+
+  /// Converts the program units of \p file for which \p selected holds.
+  void convert(
+    const fortran_filet &file,
+    const std::function<bool(const fortran_program_unitt &)> &selected);
+
+  /// The function name that gfortran gives the external procedure, or
+  /// the main program, \p unit.
+  static irep_idt procedure_id(const fortran_program_unitt &unit);
+
+  /// Adds the symbols that the conversion of floating-point operations
+  /// needs, if they are missing.
+  static void add_support_symbols(symbol_table_baset &symbol_table);
+
+  /// the expression of \p symbol, at \p location
+  static symbol_exprt
+  symbol_expr(const symbolt &symbol, const source_locationt &location)
+  {
+    symbol_exprt result = symbol.symbol_expr();
+    result.add_source_location() = location;
+    return result;
+  }
+
+protected:
+  symbol_table_baset &symbol_table;
+  namespacet ns;
+  messaget log;
+
+  // ---- types ----
+
+  /// The type of a type specifier, or of the implicit type rule.
+  typet convert_type(const fortran_type_spect &, const source_locationt &);
+  static typet integer_type(std::size_t kind = 4);
+  static typet real_type(std::size_t kind = 4);
+  static typet logical_type(std::size_t kind = 4);
+  static typet complex_type(std::size_t kind = 4);
+  static typet character_type(std::size_t length);
+  static bool is_integer(const typet &);
+  static bool is_real(const typet &);
+  static bool is_complex(const typet &);
+  static bool is_logical(const typet &);
+  static bool is_character(const typet &);
+  static bool is_numeric(const typet &);
+
+  // ---- entities of the current program unit ----
+
+  /// One dimension of an array: bounds as expressions of default
+  /// integer type; upper is nil for the last dimension of an
+  /// assumed-size array.
+  struct dimensiont
+  {
+    exprt lower;
+    exprt upper;
+  };
+
+  /// A name in the current scoping unit (F2023 19.3).
+  struct entityt
+  {
+    enum class kindt
+    {
+      /// not yet classified: only an implicit or explicit type
+      UNKNOWN,
+      VARIABLE,
+      /// a named constant (PARAMETER)
+      CONSTANT,
+      EXTERNAL,
+      INTRINSIC,
+      STATEMENT_FUNCTION
+    };
+    kindt kind = kindt::UNKNOWN;
+    std::string name;
+    /// the type of the entity, or of an element of an array; nil until
+    /// known
+    typet type = typet{ID_nil};
+    bool has_explicit_type = false;
+    /// the array specification, converted into dimensions once all
+    /// declarations are known
+    const fortran_array_spect *array_spec = nullptr;
+    std::vector<dimensiont> dimensions;
+    bool is_dummy = false;
+    bool is_saved = false;
+    /// the position of the dummy argument, for a dummy argument
+    std::size_t dummy_index = 0;
+    /// the symbol of the variable; for a dummy, a pointer to the actual
+    /// argument
+    irep_idt symbol;
+    /// for an object in a common block or an equivalence class: the
+    /// symbol of the array of bytes that holds it, and its offset there
+    irep_idt storage;
+    mp_integer storage_offset = 0;
+    /// CONSTANT: the value
+    exprt value;
+    /// STATEMENT_FUNCTION: the dummy argument names and the expression
+    const fortran_exprt *definition = nullptr;
+    std::vector<std::string> statement_function_dummies;
+    source_locationt location;
+  };
+
+  /// The program unit being converted.
+  struct unitt
+  {
+    const fortran_program_unitt *unit = nullptr;
+    fortran_program_unitt::kindt kind;
+    std::string name;
+    irep_idt function;
+    /// implicit typing rules for the letters a to z; nil after
+    /// IMPLICIT NONE
+    std::array<typet, 26> implicit_types;
+    std::map<std::string, entityt> entities;
+    std::vector<std::string> dummies;
+    /// the number of alternate return dummies `*`
+    std::size_t alternate_returns = 0;
+    /// FUNCTION: the result variable
+    std::string result;
+    /// statements before the first executable one
+    std::set<const fortran_stmtt *> specification;
+    /// the labels of ASSIGN statements
+    std::set<std::string> assigned_labels;
+    std::size_t temporaries = 0;
+    /// SAVE without a list: every local variable is saved
+    bool save_all = false;
+    /// the local variables, which the body declares
+    std::vector<irep_idt> locals;
+    /// the objects of each common block, in order
+    std::map<irep_idt, std::vector<std::string>> common_members;
+    /// the size in bytes of each common block as this unit declares it
+    std::map<irep_idt, mp_integer> common_sizes;
+    /// the initial values from DATA statements: per entity, per element
+    std::map<std::string, std::map<mp_integer, exprt>> data;
+    /// the labels of executable statements, normalised
+    std::set<std::string> branch_targets;
+    /// the EQUIVALENCE statements
+    std::vector<const fortran_stmtt *> equivalences;
+  };
+  unitt unit;
+
+  void begin_unit(const fortran_program_unitt &);
+  void process_specification_part();
+  void process_specification(const fortran_stmtt &);
+  void process_type_declaration(const fortran_stmtt &);
+  /// records the array specification of an entity
+  void process_dimension(const fortran_array_spect &, entityt &);
+  /// converts the bounds of the array specification of an entity
+  void convert_dimensions(entityt &);
+  void process_parameter(const std::string &, const fortran_exprt &);
+  void process_implicit(const fortran_stmtt &);
+  void process_common(const fortran_stmtt &);
+  /// computes the offsets of the objects in common blocks
+  void layout_common_blocks();
+  /// gives the objects of each equivalence class (F2023 8.10.1) storage
+  /// in common or of their own
+  void process_equivalences();
+  /// creates the symbol of a common block, or enlarges it
+  void ensure_common_block(
+    const irep_idt &id,
+    const mp_integer &size,
+    const source_locationt &);
+  void process_data(const fortran_stmtt &);
+  /// the elements that a DATA statement object (R839) designates
+  void data_targets(
+    const fortran_exprt &object,
+    std::vector<std::pair<entityt *, mp_integer>> &targets);
+  /// gives the variables initialised by DATA statements their values
+  void apply_data();
+  /// the offset from the first element of an array of the element that
+  /// \p part_ref designates with constant subscripts
+  mp_integer
+  constant_element_offset(const entityt &, const fortran_exprt &part_ref);
+  void add_statement_function(const fortran_stmtt &);
+  /// the number of elements of an array with constant bounds, or 1
+  std::optional<mp_integer> element_count(const entityt &);
+  /// the size in bytes of an object
+  mp_integer object_size(const entityt &);
+
+  entityt &lookup(const std::string &name, const source_locationt &);
+  typet implicit_type(const std::string &name, const source_locationt &);
+  /// creates the symbol of a variable on first use
+  const symbolt &variable_symbol(entityt &);
+  symbol_exprt new_temporary(const typet &, const source_locationt &);
+
+  /// the type of the procedure \p unit as gfortran passes its arguments
+  code_typet procedure_type();
+
+  // ---- expressions ----
+
+  /// The value of an expression; logical values have type bool.
+  exprt convert_expr(const fortran_exprt &);
+  exprt convert_literal(const fortran_exprt &);
+  exprt convert_name(const fortran_exprt &);
+  exprt convert_part_ref(const fortran_exprt &);
+  exprt convert_binary(const fortran_exprt &);
+  exprt convert_unary(const fortran_exprt &);
+  exprt convert_power(exprt base, exprt exponent, const source_locationt &);
+  exprt convert_function_call(entityt &, const fortran_exprt &);
+  exprt convert_intrinsic(const std::string &name, const fortran_exprt &);
+  exprt convert_statement_function(entityt &, const fortran_exprt &);
+
+  /// The object that a variable, array element or dummy argument
+  /// designates.
+  exprt convert_designator(const fortran_exprt &);
+  exprt array_element(
+    entityt &,
+    const fortran_exprt &subscripts_of,
+    const source_locationt &);
+  /// the element of an array at an offset from its first element
+  exprt element_at(entityt &, const exprt &offset, const source_locationt &);
+  /// the address of the first element of an array, or of a scalar
+  exprt address_of_entity(entityt &, const source_locationt &);
+  /// whether an entity is a local variable with a symbol of its own
+  /// (not a dummy argument, or an object in a common block or an
+  /// equivalence class)
+  static bool has_own_storage(const entityt &);
+
+  /// the arguments of a call by reference, with the types of the
+  /// dummies if known
+  exprt::operandst convert_arguments(
+    const fortran_exprst &arguments,
+    std::size_t first,
+    const code_typet *callee_type,
+    const source_locationt &);
+
+  /// \p value converted to \p type, as assignment and argument
+  /// association do (F2023 10.2.1.3)
+  exprt convert_to(const exprt &value, const typet &type);
+  /// the value as a bool, for a logical value
+  exprt to_bool(const exprt &);
+  /// the type that a numeric operation on \p a and \p b has
+  typet
+  numeric_result_type(const typet &a, const typet &b, const source_locationt &);
+  /// the value of a constant expression (array bounds, PARAMETER, DATA)
+  exprt constant_value(const fortran_exprt &);
+  /// \p value, a CHARACTER value, blank-padded or truncated to \p length
+  exprt character_value(const exprt &value, std::size_t length);
+  static std::size_t character_length(const typet &);
+  /// the character at the 0-based \p index of a CHARACTER value
+  static exprt character_at(const exprt &value, const exprt &index);
+  /// a CHARACTER relation (F2023 10.1.5.5.1): the shorter operand is
+  /// padded with blanks, and characters compare as their ASCII codes
+  exprt character_relation(
+    const exprt &lhs,
+    const irep_idt &relation,
+    const exprt &rhs);
+  /// whether \p expr is a substring designator (R908), `name(range)` or
+  /// `element(range)`
+  static bool is_substring(const fortran_exprt &expr);
+  /// the start (1-based) and the length of a substring, which must be
+  /// constant
+  std::pair<exprt, std::size_t> substring_range(
+    const exprt &string,
+    const fortran_exprt &range,
+    const source_locationt &);
+  /// the CHARACTER variable or array element of a substring designator
+  const fortran_exprt &substring_parent(const fortran_exprt &expr);
+  std::optional<mp_integer> integer_constant(const fortran_exprt &);
+
+  // ---- statements ----
+
+  code_blockt convert_body();
+  /// collects the labels of branch targets and of ASSIGN statements
+  void collect_labels();
+  void convert_block(const fortran_blockt &, code_blockt &dest);
+  void convert_node(const fortran_nodet &, code_blockt &dest);
+  void convert_construct(const fortran_constructt &, code_blockt &dest);
+  void convert_do(const fortran_constructt &, code_blockt &dest);
+  void convert_if(const fortran_constructt &, code_blockt &dest);
+  /// converts a statement; its label is added by the caller
+  void convert_stmt(const fortran_stmtt &, code_blockt &dest);
+  void convert_assignment(const fortran_stmtt &, code_blockt &dest);
+  void convert_call(const fortran_stmtt &, code_blockt &dest);
+  void convert_io(const fortran_stmtt &, code_blockt &dest);
+  /// the items of an input/output list: input items are given
+  /// nondeterministic values, output items are evaluated
+  void convert_io_items(
+    const fortran_exprst &items,
+    bool is_input,
+    code_blockt &dest);
+  void convert_goto(const fortran_stmtt &, code_blockt &dest);
+  void convert_exit_cycle(const fortran_stmtt &, code_blockt &dest);
+  void add_label(const fortran_stmtt &, code_blockt &dest);
+  /// the code label of a statement label, and whether it is a branch
+  /// target
+  irep_idt branch_target(const std::string &label, const source_locationt &);
+  /// a return; for a subroutine with alternate returns, the number of
+  /// the alternate return \p alternate, or of none
+  codet return_code(
+    const source_locationt &,
+    const exprt &alternate = static_cast<const exprt &>(get_nil_irep()));
+  /// code that assigns \p value to \p target (F2023 10.2.1.3)
+  codet
+  assign(const exprt &target, const exprt &value, const source_locationt &);
+  /// \p value in a temporary, unless it is a constant
+  exprt evaluate_once(
+    const exprt &value,
+    code_blockt &dest,
+    const source_locationt &);
+
+  /// the labels that EXIT and CYCLE jump to, for the enclosing DO
+  /// constructs
+  struct loopt
+  {
+    std::string name;
+    irep_idt cycle_label;
+    irep_idt exit_label;
+  };
+  std::vector<loopt> loops;
+  std::size_t next_internal_label = 0;
+  irep_idt new_internal_label(const std::string &prefix);
+
+  [[noreturn]] void
+  error(const source_locationt &location, const std::string &message) const
+  {
+    throw fortran_semantic_errort{location, message};
+  }
+};
+
+#endif // CPROVER_FORTRAN_FORTRAN_TYPECHECK_H

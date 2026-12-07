@@ -1,0 +1,10 @@
+CORE
+main.f90
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+EXIT and CYCLE with and without a construct name.

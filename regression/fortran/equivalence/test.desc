@@ -1,0 +1,11 @@
+CORE
+main.f
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+An equivalence class is an array of bytes of its own, or part of the
+common block of one of its objects.

@@ -48,6 +48,14 @@ public:
   void dependencies(const std::string &module, std::set<std::string> &modules)
     override;
 
+  /// Adds the symbols of the procedures that the file defines, so that
+  /// references in other files have their types.
+  bool interfaces(
+    symbol_table_baset &symbol_table,
+    message_handlert &message_handler) override;
+
+  /// Adds `__CPROVER_start`, which initializes the variables with static
+  /// storage and calls the main program, if there is one.
   bool generate_support_functions(
     symbol_table_baset &symbol_table,
     message_handlert &message_handler) override;

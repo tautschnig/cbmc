@@ -1,0 +1,10 @@
+CORE
+main.f
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A main program without statements has no properties to check.

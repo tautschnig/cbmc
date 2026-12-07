@@ -1,9 +1,0 @@
-CORE
-main.f
-
-^EXIT=6$
-^SIGNAL=0$
-^conversion of Fortran programs is not implemented yet$
---
---
-Only parsing is implemented so far.

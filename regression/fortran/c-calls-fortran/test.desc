@@ -1,0 +1,12 @@
+CORE
+main.c
+proc.f
+^EXIT=0$
+^SIGNAL=0$
+^\[main\.assertion\.1\] .* function result: SUCCESS$
+^\[main\.assertion\.2\] .* array argument: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A C main function calls Fortran procedures by their gfortran names.

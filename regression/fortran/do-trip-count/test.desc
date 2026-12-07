@@ -1,0 +1,11 @@
+CORE
+main.f
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+DO loops run for the iteration count of F77 11.10.3, computed when the
+loop starts.

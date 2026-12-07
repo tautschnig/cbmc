@@ -1,0 +1,11 @@
+CORE
+main.f
+fail.c
+^EXIT=10$
+^SIGNAL=0$
+^\[fail_\.assertion\.1\] line 4 check failed: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A check that fails is reported.

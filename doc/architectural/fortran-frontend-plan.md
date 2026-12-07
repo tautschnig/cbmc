@@ -746,7 +746,52 @@ rejects and gfortran accepts (2).
    obsolescent features according to `--f77` ... `--f2023`; the parser
    currently accepts all levels.
 3. Semantic analysis and conversion to GOTO programs for FORTRAN 77,
-   starting with FCVS (§6.2).
+   starting with FCVS (§6.2): begun, see §8.
 4. Code shared with the C and C++ front-ends, and small Fortran-only
    fixes found while comparing them: see
    `fortran-parser-shared-code.md`. Not urgent.
+
+## 8. Conversion to GOTO programs
+
+`fortran_typecheckt` (`src/fortran/fortran_typecheck*.cpp`) converts
+the main programs, external subroutines and external functions of a
+file into symbols and code that `goto_convert` turns into GOTO
+programs. Modules, internal procedures and BLOCK DATA are not converted
+yet.
+
+### 8.1 Representation
+
+* **Names** follow gfortran, so that Fortran and C code link: an
+  external procedure `p` is the function `p_`, the main program is
+  `MAIN__`, a common block `/b/` is `b_` and blank common `__BLNK__`.
+  Local entities of `p_` are `p_::name`. `__CPROVER_start` initializes
+  the static objects and calls `MAIN__`.
+* **Types**: INTEGER(k) is a signed bit vector of 8k bits, REAL(k) the
+  IEEE binary format of k bytes, LOGICAL(k) a `c_bool` of 8k bits, and
+  CHARACTER(len=n) an array of n bytes.
+* **Arguments** are passed by reference, as gfortran passes them: each
+  dummy argument is a pointer to its type (to the first element, for
+  an array). An expression is passed as a temporary. Procedures that no
+  Fortran file defines are declared as C functions with the types of
+  the first reference. CHARACTER lengths are not passed.
+* **Arrays** are one-dimensional arrays in column-major order; a
+  subscript becomes the offset from the first element. A dummy array
+  may be adjustable or assumed-size.
+* **Storage association**: a common block, and an equivalence class not
+  in common, is an array of bytes; each object in it is accessed
+  through a pointer at its offset. Units may declare a block with
+  different objects (F2023 8.10.2.5).
+* **DATA** gives variables static storage and initial values.
+* **Control flow**: DO loops run for the iteration count of F77 11.10.3
+  and F2023 11.1.7.4.1, computed when the loop starts; labels are code
+  labels; computed, assigned and arithmetic-IF branches are
+  conditional jumps. STOP is an assumption that cannot hold, which ends
+  every execution there.
+* **Input/output** is not modelled: READ gives the variables
+  nondeterministic values, the output list is evaluated (so checks of
+  subscripts apply) and discarded, and IOSTAT= is 0.
+* **Intrinsics**: the arithmetic and conversion functions are
+  expressions; `**` with an INTEGER exponent is a generated function
+  that multiplies; the mathematical functions call the C library, whose
+  CBMC models are partly over-approximations (sin and cos give any
+  value in [-1, 1]; atan, tan, sinh and others have no model).

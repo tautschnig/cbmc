@@ -1,0 +1,1377 @@
+/*******************************************************************\
+
+Module: Fortran Type Checking and Conversion
+
+Author: Kiro
+
+\*******************************************************************/
+
+/// \file
+/// Fortran type checking: program units, declarations and symbols.
+
+#include "fortran_typecheck.h"
+
+#include <util/arith_tools.h>
+#include <util/c_types.h>
+#include <util/cprover_prefix.h>
+#include <util/expr_initializer.h>
+#include <util/ieee_float.h>
+#include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
+#include <util/simplify_expr.h>
+#include <util/std_types.h>
+#include <util/symbol.h>
+#include <util/symbol_table.h>
+
+#include <algorithm>
+
+fortran_typecheckt::fortran_typecheckt(
+  symbol_table_baset &_symbol_table,
+  message_handlert &message_handler)
+  : symbol_table(_symbol_table), ns(_symbol_table), log(message_handler)
+{
+}
+
+// ---- types ----
+
+typet fortran_typecheckt::integer_type(std::size_t kind)
+{
+  return signedbv_typet{8 * kind};
+}
+
+typet fortran_typecheckt::real_type(std::size_t kind)
+{
+  if(kind == 8)
+    return ieee_float_spect::double_precision().to_type();
+  if(kind == 16)
+    return ieee_float_spect::quadruple_precision().to_type();
+  return ieee_float_spect::single_precision().to_type();
+}
+
+typet fortran_typecheckt::logical_type(std::size_t kind)
+{
+  return c_bool_typet{8 * kind};
+}
+
+typet fortran_typecheckt::complex_type(std::size_t kind)
+{
+  return complex_typet{real_type(kind)};
+}
+
+typet fortran_typecheckt::character_type(std::size_t length)
+{
+  return array_typet{
+    unsignedbv_typet{8}, from_integer(length, integer_type(8))};
+}
+
+bool fortran_typecheckt::is_integer(const typet &type)
+{
+  return type.id() == ID_signedbv;
+}
+
+bool fortran_typecheckt::is_real(const typet &type)
+{
+  return type.id() == ID_floatbv;
+}
+
+bool fortran_typecheckt::is_complex(const typet &type)
+{
+  return type.id() == ID_complex;
+}
+
+bool fortran_typecheckt::is_logical(const typet &type)
+{
+  return type.id() == ID_c_bool || type.id() == ID_bool;
+}
+
+bool fortran_typecheckt::is_character(const typet &type)
+{
+  return type.id() == ID_array;
+}
+
+bool fortran_typecheckt::is_numeric(const typet &type)
+{
+  return is_integer(type) || is_real(type) || is_complex(type);
+}
+
+typet fortran_typecheckt::convert_type(
+  const fortran_type_spect &spec,
+  const source_locationt &location)
+{
+  using kt = fortran_type_spect::kindt;
+  // the kind: KIND=k, (k) or the *n extension
+  std::size_t kind = 4;
+  if(spec.kind == kt::DOUBLE_PRECISION || spec.kind == kt::DOUBLE_COMPLEX)
+    kind = 8;
+  if(spec.kind == kt::BYTE)
+    kind = 1;
+  if(spec.kind_selector && spec.kind != kt::CHARACTER)
+  {
+    const auto k = integer_constant(*spec.kind_selector);
+    if(!k.has_value())
+      error(location, "kind type parameter is not a constant");
+    kind = numeric_cast_v<std::size_t>(*k);
+  }
+  if(!spec.star_size.empty() && spec.kind != kt::CHARACTER)
+  {
+    kind = std::stoul(spec.star_size);
+    // COMPLEX*16 is COMPLEX(8)
+    if(spec.kind == kt::COMPLEX)
+      kind /= 2;
+  }
+
+  switch(spec.kind)
+  {
+  case kt::INTEGER:
+  case kt::BYTE:
+    if(kind != 1 && kind != 2 && kind != 4 && kind != 8 && kind != 16)
+      error(location, "unsupported INTEGER kind " + std::to_string(kind));
+    return integer_type(kind);
+  case kt::REAL:
+  case kt::DOUBLE_PRECISION:
+    if(kind != 4 && kind != 8 && kind != 16)
+      error(location, "unsupported REAL kind " + std::to_string(kind));
+    return real_type(kind);
+  case kt::COMPLEX:
+  case kt::DOUBLE_COMPLEX:
+    if(kind != 4 && kind != 8 && kind != 16)
+      error(location, "unsupported COMPLEX kind " + std::to_string(kind));
+    return complex_type(kind);
+  case kt::LOGICAL:
+    if(kind != 1 && kind != 2 && kind != 4 && kind != 8)
+      error(location, "unsupported LOGICAL kind " + std::to_string(kind));
+    return logical_type(kind);
+  case kt::CHARACTER:
+  {
+    std::size_t length = 1;
+    if(spec.char_length)
+    {
+      if(spec.char_length->kind == fortran_exprt::kindt::STAR)
+        error(location, "assumed-length CHARACTER is not supported yet");
+      const auto l = integer_constant(*spec.char_length);
+      if(!l.has_value())
+        error(location, "CHARACTER length is not a constant");
+      length = *l < 0 ? 0 : numeric_cast_v<std::size_t>(*l);
+    }
+    return character_type(length);
+  }
+  case kt::NONE:
+  case kt::UNSIGNED:
+  case kt::DERIVED:
+  case kt::CLASS:
+    break;
+  }
+  error(location, "unsupported type");
+}
+
+// ---- program units ----
+
+irep_idt fortran_typecheckt::procedure_id(const fortran_program_unitt &unit)
+{
+  if(unit.kind == fortran_program_unitt::kindt::MAIN_PROGRAM)
+    return "MAIN__";
+  const auto &first = unit.statements.front()->get<fortran_unit_stmtt>();
+  return first.name + "_";
+}
+
+void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
+{
+  unit = unitt{};
+  loops.clear();
+  next_internal_label = 0;
+  unit.unit = &program_unit;
+  unit.kind = program_unit.kind;
+  unit.function = procedure_id(program_unit);
+
+  const fortran_stmtt &first = *program_unit.statements.front();
+  const bool has_unit_stmt = first.kind == fortran_stmt_kindt::PROGRAM ||
+                             first.kind == fortran_stmt_kindt::SUBROUTINE ||
+                             first.kind == fortran_stmt_kindt::FUNCTION ||
+                             first.kind == fortran_stmt_kindt::BLOCK_DATA;
+  if(has_unit_stmt)
+  {
+    const auto &header = first.get<fortran_unit_stmtt>();
+    unit.name = header.name;
+    for(const auto &dummy : header.dummies)
+    {
+      if(dummy == "*")
+      {
+        if(unit.kind != fortran_program_unitt::kindt::SUBROUTINE)
+          error(first.location, "only a subroutine has alternate returns");
+        ++unit.alternate_returns;
+        continue;
+      }
+      unit.dummies.push_back(dummy);
+    }
+    if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+      unit.result = header.result.empty() ? header.name : header.result;
+  }
+  else
+    unit.name = "main";
+
+  // F2023 8.7: I to N are INTEGER, other letters REAL
+  for(char c = 'a'; c <= 'z'; ++c)
+    unit.implicit_types[c - 'a'] =
+      (c >= 'i' && c <= 'n') ? integer_type() : real_type();
+
+  for(std::size_t i = 0; i < unit.dummies.size(); ++i)
+  {
+    entityt &dummy = lookup(unit.dummies[i], first.location);
+    dummy.is_dummy = true;
+    dummy.dummy_index = i;
+    dummy.kind = entityt::kindt::VARIABLE;
+    dummy.symbol = id2string(unit.function) + "::" + unit.dummies[i];
+  }
+
+  if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+  {
+    const auto &header = first.get<fortran_unit_stmtt>();
+    entityt &result = lookup(unit.result, first.location);
+    result.kind = entityt::kindt::VARIABLE;
+    if(!header.prefix.type.empty())
+    {
+      result.type = convert_type(header.prefix.type, first.location);
+      result.has_explicit_type = true;
+    }
+  }
+
+  process_specification_part();
+  // arrays other than dummy arrays have constant bounds, which give the
+  // layout of common blocks and equivalence classes; the bounds of a
+  // dummy array may refer to objects in common blocks
+  for(auto &entry : unit.entities)
+  {
+    if(entry.second.array_spec != nullptr && !entry.second.is_dummy)
+      convert_dimensions(entry.second);
+  }
+  layout_common_blocks();
+  process_equivalences();
+  for(const auto &block : unit.common_sizes)
+    ensure_common_block(block.first, block.second, first.location);
+  for(auto &entry : unit.entities)
+  {
+    if(entry.second.array_spec != nullptr && entry.second.dimensions.empty())
+      convert_dimensions(entry.second);
+  }
+  for(const auto &stmt : program_unit.statements)
+  {
+    if(stmt->kind == fortran_stmt_kindt::DATA)
+      process_data(*stmt);
+  }
+  apply_data();
+}
+
+/// Whether a statement belongs to the specification part (F2023 R504,
+/// Table 14.1), or may appear anywhere (FORMAT, DATA, ENTRY).
+static bool is_specification_kind(fortran_stmt_kindt kind)
+{
+  using sk = fortran_stmt_kindt;
+  static const std::set<sk> kinds{
+    sk::USE,
+    sk::IMPORT,
+    sk::IMPLICIT,
+    sk::PARAMETER,
+    sk::TYPE_DECLARATION,
+    sk::PROCEDURE_DECLARATION,
+    sk::ALLOCATABLE,
+    sk::ASYNCHRONOUS,
+    sk::CONTIGUOUS,
+    sk::DIMENSION,
+    sk::EXTERNAL,
+    sk::INTENT,
+    sk::INTRINSIC,
+    sk::OPTIONAL,
+    sk::POINTER,
+    sk::PRIVATE,
+    sk::PROTECTED,
+    sk::PUBLIC,
+    sk::SAVE,
+    sk::TARGET,
+    sk::VALUE,
+    sk::VOLATILE,
+    sk::CODIMENSION,
+    sk::BIND,
+    sk::CRAY_POINTER,
+    sk::COMMON,
+    sk::EQUIVALENCE,
+    sk::DATA,
+    sk::NAMELIST,
+    sk::FORMAT,
+    sk::DERIVED_TYPE,
+    sk::ENUM,
+    sk::INTERFACE,
+    sk::ENTRY,
+  };
+  return kinds.count(kind) != 0;
+}
+
+void fortran_typecheckt::process_specification_part()
+{
+  const auto &statements = unit.unit->statements;
+  bool in_specification = true;
+  for(std::size_t i = 1; i < statements.size(); ++i)
+  {
+    const fortran_stmtt &stmt = *statements[i];
+    if(stmt.kind == fortran_stmt_kindt::CONTAINS)
+      error(stmt.location, "internal procedures are not supported yet");
+    if(is_specification_kind(stmt.kind))
+    {
+      unit.specification.insert(&stmt);
+      process_specification(stmt);
+      continue;
+    }
+    if(in_specification && stmt.kind == fortran_stmt_kindt::ASSIGNMENT)
+    {
+      // a statement function (R1544): `f(x, y) = expr`, f not an array
+      const auto &lhs = *stmt.get<fortran_assignment_stmtt>().lhs;
+      if(
+        lhs.kind == fortran_exprt::kindt::PART_REF &&
+        lhs.operands[0]->kind == fortran_exprt::kindt::NAME)
+      {
+        auto it = unit.entities.find(lhs.operands[0]->text);
+        const bool is_array =
+          it != unit.entities.end() && it->second.array_spec != nullptr;
+        bool dummies_are_names = true;
+        for(std::size_t j = 1; j < lhs.operands.size(); ++j)
+          dummies_are_names &=
+            lhs.operands[j]->kind == fortran_exprt::kindt::NAME;
+        if(!is_array && dummies_are_names)
+        {
+          unit.specification.insert(&stmt);
+          add_statement_function(stmt);
+          continue;
+        }
+      }
+    }
+    in_specification = false;
+  }
+}
+
+void fortran_typecheckt::process_implicit(const fortran_stmtt &stmt)
+{
+  const auto &implicit = stmt.get<fortran_implicit_stmtt>();
+  if(implicit.is_none)
+  {
+    for(auto &type : unit.implicit_types)
+      type = typet{ID_nil};
+    return;
+  }
+  for(const auto &spec : implicit.specs)
+  {
+    const typet type = convert_type(spec.type, stmt.location);
+    for(const auto &range : spec.letters)
+      for(char c = range.first; c <= range.second; ++c)
+        unit.implicit_types[c - 'a'] = type;
+  }
+}
+
+void fortran_typecheckt::process_dimension(
+  const fortran_array_spect &array_spec,
+  entityt &entity)
+{
+  if(array_spec.empty())
+    return;
+  if(entity.array_spec != nullptr)
+    error(entity.location, "array '" + entity.name + "' is dimensioned twice");
+  if(
+    entity.kind != entityt::kindt::UNKNOWN &&
+    entity.kind != entityt::kindt::VARIABLE)
+  {
+    error(entity.location, "'" + entity.name + "' cannot be an array");
+  }
+  entity.kind = entityt::kindt::VARIABLE;
+  entity.array_spec = &array_spec;
+}
+
+void fortran_typecheckt::convert_dimensions(entityt &entity)
+{
+  const fortran_array_spect &array_spec = *entity.array_spec;
+  for(std::size_t k = 0; k < array_spec.size(); ++k)
+  {
+    const fortran_dimensiont &dimension = array_spec[k];
+    if(
+      dimension.kind == fortran_dimensiont::kindt::COLON ||
+      dimension.kind == fortran_dimensiont::kindt::ASSUMED_RANK)
+    {
+      error(entity.location, "assumed-shape arrays are not supported yet");
+    }
+    dimensiont d;
+    d.lower = dimension.lower
+                ? convert_to(convert_expr(*dimension.lower), integer_type())
+                : from_integer(1, integer_type());
+    if(dimension.kind == fortran_dimensiont::kindt::ASSUMED_SIZE)
+    {
+      if(!entity.is_dummy || k + 1 != array_spec.size())
+      {
+        error(
+          entity.location,
+          "only the last dimension of a dummy array may be assumed-size");
+      }
+      d.upper = nil_exprt{};
+    }
+    else
+      d.upper = convert_to(convert_expr(*dimension.upper), integer_type());
+    d.lower = simplify_expr(d.lower, ns);
+    if(d.upper.is_not_nil())
+      d.upper = simplify_expr(d.upper, ns);
+    entity.dimensions.push_back(std::move(d));
+  }
+}
+
+void fortran_typecheckt::process_type_declaration(const fortran_stmtt &stmt)
+{
+  const auto &decl = stmt.get<fortran_type_declt>();
+  const typet base_type = convert_type(decl.type, stmt.location);
+  bool is_parameter = false;
+  const fortran_attributet *dimension = nullptr;
+  for(const auto &attribute : decl.attributes)
+  {
+    using ak = fortran_attributet::kindt;
+    if(attribute.kind == ak::PARAMETER)
+      is_parameter = true;
+    else if(attribute.kind == ak::DIMENSION)
+      dimension = &attribute;
+    else if(
+      attribute.kind != ak::SAVE && attribute.kind != ak::EXTERNAL &&
+      attribute.kind != ak::INTRINSIC && attribute.kind != ak::INTENT)
+    {
+      error(stmt.location, "unsupported attribute in a type declaration");
+    }
+  }
+  for(const auto &declared : decl.entities)
+  {
+    entityt &entity = lookup(declared.name, stmt.location);
+    if(entity.has_explicit_type)
+    {
+      error(
+        stmt.location, "'" + declared.name + "' has its type declared twice");
+    }
+    entity.type = base_type;
+    entity.has_explicit_type = true;
+    if(declared.char_length)
+    {
+      if(declared.char_length->kind == fortran_exprt::kindt::STAR)
+        error(stmt.location, "assumed-length CHARACTER is not supported yet");
+      const auto length = integer_constant(*declared.char_length);
+      if(!length.has_value())
+        error(stmt.location, "the length is not a constant");
+      if(is_character(base_type))
+      {
+        entity.type = character_type(
+          *length < 0 ? 0 : numeric_cast_v<std::size_t>(*length));
+      }
+      else
+      {
+        // the size extension, e.g. `INTEGER X*2`
+        fortran_type_spect sized;
+        sized.kind = decl.type.kind;
+        sized.star_size = integer2string(*length);
+        entity.type = convert_type(sized, stmt.location);
+      }
+    }
+    for(const auto &attribute : decl.attributes)
+    {
+      using ak = fortran_attributet::kindt;
+      if(attribute.kind == ak::SAVE)
+        entity.is_saved = true;
+      else if(attribute.kind == ak::EXTERNAL)
+        entity.kind = entityt::kindt::EXTERNAL;
+      else if(attribute.kind == ak::INTRINSIC)
+        entity.kind = entityt::kindt::INTRINSIC;
+    }
+    if(!declared.array_spec.empty())
+      process_dimension(declared.array_spec, entity);
+    else if(dimension != nullptr)
+      process_dimension(dimension->array_spec, entity);
+    if(declared.initializer)
+    {
+      if(!is_parameter)
+      {
+        error(
+          stmt.location,
+          "initialization in a declaration is not supported yet");
+      }
+      process_parameter(declared.name, *declared.initializer);
+    }
+    else if(is_parameter)
+    {
+      error(
+        stmt.location, "named constant '" + declared.name + "' has no value");
+    }
+    if(!declared.data_values.empty())
+      error(stmt.location, "DATA values in a declaration are not supported");
+  }
+}
+
+void fortran_typecheckt::process_common(const fortran_stmtt &stmt)
+{
+  for(const auto &block : stmt.get<fortran_common_stmtt>().blocks)
+  {
+    // gfortran's names: blk_ for /blk/, __BLNK__ for blank common
+    const irep_idt id = block.name.empty() ? "__BLNK__" : block.name + "_";
+    for(const auto &object : block.objects)
+    {
+      entityt &entity = lookup(object.name, stmt.location);
+      if(entity.is_dummy)
+      {
+        error(
+          stmt.location,
+          "dummy argument '" + object.name + "' cannot be in a common block");
+      }
+      if(!entity.storage.empty())
+      {
+        error(
+          stmt.location, "'" + object.name + "' is in a common block twice");
+      }
+      if(
+        entity.kind != entityt::kindt::UNKNOWN &&
+        entity.kind != entityt::kindt::VARIABLE)
+      {
+        error(
+          stmt.location, "'" + object.name + "' cannot be in a common block");
+      }
+      entity.kind = entityt::kindt::VARIABLE;
+      entity.storage = id;
+      process_dimension(object.array_spec, entity);
+      unit.common_members[id].push_back(object.name);
+    }
+    // a block may be empty, but it still exists
+    unit.common_members[id];
+  }
+}
+
+std::optional<mp_integer>
+fortran_typecheckt::element_count(const entityt &entity)
+{
+  mp_integer count = 1;
+  for(const auto &d : entity.dimensions)
+  {
+    const auto lower = numeric_cast<mp_integer>(d.lower);
+    const auto upper = d.upper.is_nil() ? std::optional<mp_integer>{}
+                                        : numeric_cast<mp_integer>(d.upper);
+    if(!lower.has_value() || !upper.has_value())
+      return {};
+    const mp_integer extent = *upper - *lower + 1;
+    count *= extent < 0 ? 0 : extent;
+  }
+  return count;
+}
+
+mp_integer fortran_typecheckt::object_size(const entityt &entity)
+{
+  const auto count = element_count(entity);
+  if(!count.has_value())
+  {
+    error(
+      entity.location,
+      "the bounds of array '" + entity.name + "' are not constant");
+  }
+  const auto element = pointer_offset_size(entity.type, ns);
+  CHECK_RETURN(element.has_value());
+  return *count * *element;
+}
+
+void fortran_typecheckt::layout_common_blocks()
+{
+  // F2023 8.10.2.2: the storage sequence of a common block is that of
+  // its objects in order; gfortran inserts padding only where alignment
+  // needs it, the standard's storage units need none
+  for(const auto &block : unit.common_members)
+  {
+    mp_integer offset = 0;
+    for(const auto &name : block.second)
+    {
+      entityt &entity = unit.entities.at(name);
+      if(entity.type.is_nil())
+        entity.type = implicit_type(name, entity.location);
+      entity.storage_offset = offset;
+      offset += object_size(entity);
+    }
+    unit.common_sizes[block.first] = offset;
+  }
+}
+
+void fortran_typecheckt::ensure_common_block(
+  const irep_idt &id,
+  const mp_integer &size,
+  const source_locationt &location)
+{
+  const typet type =
+    array_typet{unsignedbv_typet{8}, from_integer(size, integer_type(8))};
+  if(symbolt *existing = symbol_table.get_writeable(id))
+  {
+    const auto existing_size =
+      numeric_cast<mp_integer>(to_array_type(existing->type).size());
+    CHECK_RETURN(existing_size.has_value());
+    // F2023 8.10.2.5: a named common block has the same size everywhere,
+    // blank common need not; the largest size is used
+    if(*existing_size < size)
+      existing->type = type;
+    return;
+  }
+  symbolt symbol{id, type, ID_fortran};
+  symbol.base_name = id;
+  symbol.pretty_name =
+    id == "__BLNK__"
+      ? "//"
+      : "/" + id2string(id).substr(0, id2string(id).size() - 1) + "/";
+  symbol.location = location;
+  symbol.is_static_lifetime = true;
+  symbol.is_lvalue = true;
+  symbol_table.add(symbol);
+}
+
+void fortran_typecheckt::process_parameter(
+  const std::string &name,
+  const fortran_exprt &value)
+{
+  entityt &entity = lookup(name, value.location);
+  if(entity.kind != entityt::kindt::UNKNOWN)
+    error(value.location, "'" + name + "' cannot be a named constant");
+  if(entity.type.is_nil())
+    entity.type = implicit_type(name, value.location);
+  entity.kind = entityt::kindt::CONSTANT;
+  entity.value = convert_to(constant_value(value), entity.type);
+}
+
+void fortran_typecheckt::data_targets(
+  const fortran_exprt &object,
+  std::vector<std::pair<entityt *, mp_integer>> &targets)
+{
+  using kt = fortran_exprt::kindt;
+  if(object.kind == kt::NAME)
+  {
+    // a whole array, in array element order (F2023 8.6.7p6)
+    entityt &entity = lookup(object.text, object.location);
+    const auto count = element_count(entity);
+    if(!count.has_value())
+      error(
+        object.location,
+        "the bounds of '" + object.text + "' are not constant");
+    for(mp_integer k = 0; k < *count; ++k)
+      targets.emplace_back(&entity, k);
+    return;
+  }
+  if(object.kind == kt::PART_REF && object.operands[0]->kind == kt::NAME)
+  {
+    entityt &entity = lookup(object.operands[0]->text, object.location);
+    if(entity.dimensions.empty())
+      error(
+        object.location, "substrings in DATA statements are not supported yet");
+    targets.emplace_back(&entity, constant_element_offset(entity, object));
+    return;
+  }
+  if(object.kind == kt::IMPLIED_DO)
+  {
+    // F2023 8.6.7p5: the implied-DO variable has the scope of the
+    // implied DO, and here acts as a named constant
+    const std::string &variable = object.control[0]->text;
+    const auto first = integer_constant(*object.control[1]);
+    const auto last = integer_constant(*object.control[2]);
+    const auto step = object.control.size() > 3 && object.control[3]
+                        ? integer_constant(*object.control[3])
+                        : std::optional<mp_integer>{1};
+    if(!first.has_value() || !last.has_value() || !step.has_value())
+      error(
+        object.location,
+        "the bounds of an implied DO in DATA are not constant");
+    if(*step == 0)
+      error(object.location, "the step of an implied DO is zero");
+    const mp_integer count = (*last - *first + *step) / *step;
+    std::optional<entityt> outer;
+    if(auto it = unit.entities.find(variable); it != unit.entities.end())
+      outer = it->second;
+    for(mp_integer k = 0; k < count; ++k)
+    {
+      entityt bound;
+      bound.kind = entityt::kindt::CONSTANT;
+      bound.name = variable;
+      bound.type = integer_type();
+      bound.value = from_integer(*first + k * *step, integer_type());
+      bound.location = object.location;
+      unit.entities[variable] = std::move(bound);
+      for(const auto &operand : object.operands)
+        data_targets(*operand, targets);
+    }
+    if(outer.has_value())
+      unit.entities[variable] = std::move(*outer);
+    else
+      unit.entities.erase(variable);
+    return;
+  }
+  error(object.location, "unsupported object in a DATA statement");
+}
+
+mp_integer fortran_typecheckt::constant_element_offset(
+  const entityt &entity,
+  const fortran_exprt &part_ref)
+{
+  const std::size_t rank = entity.dimensions.size();
+  const std::size_t subscripts = part_ref.operands.size() - 1;
+  // a single subscript of an array of higher rank: the position in
+  // array element order (an extension of gfortran for EQUIVALENCE)
+  const bool linear = subscripts == 1 && rank > 1;
+  if(subscripts != rank && !linear)
+  {
+    error(
+      part_ref.location,
+      "array '" + entity.name + "' has rank " + std::to_string(rank));
+  }
+  mp_integer offset = 0;
+  mp_integer stride = 1;
+  for(std::size_t k = 0; k < subscripts; ++k)
+  {
+    const auto subscript = integer_constant(*part_ref.operands[k + 1]);
+    const auto lower = numeric_cast<mp_integer>(entity.dimensions[k].lower);
+    const auto upper = numeric_cast<mp_integer>(entity.dimensions[k].upper);
+    if(!subscript.has_value())
+      error(part_ref.location, "the subscript is not constant");
+    if(!lower.has_value() || !upper.has_value())
+    {
+      error(
+        part_ref.location,
+        "the bounds of '" + entity.name + "' are not constant");
+    }
+    const auto count = element_count(entity);
+    if(
+      *subscript < *lower ||
+      (linear ? *subscript - *lower >= *count : *subscript > *upper))
+    {
+      error(part_ref.location, "the subscript is out of bounds");
+    }
+    offset += (*subscript - *lower) * stride;
+    stride *= *upper - *lower + 1;
+  }
+  return offset;
+}
+
+void fortran_typecheckt::process_equivalences()
+{
+  // F2023 8.10.1.4: the objects of a set share a storage unit. The
+  // position of each object relative to the root of its class, by
+  // union and find.
+  std::map<std::string, std::pair<std::string, mp_integer>> parent;
+  std::function<std::pair<std::string, mp_integer>(const std::string &)> find =
+    [&](const std::string &name) -> std::pair<std::string, mp_integer>
+  {
+    auto it = parent.find(name);
+    if(it == parent.end())
+    {
+      parent[name] = {name, 0};
+      return {name, 0};
+    }
+    if(it->second.first == name)
+      return it->second;
+    const auto root = find(it->second.first);
+    it->second = {root.first, root.second + it->second.second};
+    return it->second;
+  };
+  std::vector<std::string> order;
+
+  for(const fortran_stmtt *stmt : unit.equivalences)
+  {
+    for(const auto &set : stmt->get<fortran_equivalence_stmtt>().sets)
+    {
+      std::string first;
+      mp_integer first_offset = 0;
+      for(const auto &object : set)
+      {
+        using kt = fortran_exprt::kindt;
+        const bool is_element =
+          object->kind == kt::PART_REF && object->operands[0]->kind == kt::NAME;
+        if(object->kind != kt::NAME && !is_element)
+        {
+          error(
+            object->location,
+            "substrings in EQUIVALENCE statements are not supported yet");
+        }
+        const std::string &name =
+          is_element ? object->operands[0]->text : object->text;
+        entityt &entity = lookup(name, object->location);
+        if(entity.is_dummy)
+        {
+          error(
+            object->location,
+            "dummy argument '" + name + "' cannot be equivalenced");
+        }
+        if(
+          entity.kind != entityt::kindt::UNKNOWN &&
+          entity.kind != entityt::kindt::VARIABLE)
+        {
+          error(object->location, "'" + name + "' is not a variable");
+        }
+        entity.kind = entityt::kindt::VARIABLE;
+        if(entity.type.is_nil())
+          entity.type = implicit_type(name, entity.location);
+        if(is_element && entity.dimensions.empty())
+        {
+          error(
+            object->location,
+            "substrings in EQUIVALENCE statements are not supported yet");
+        }
+        const auto element_size = pointer_offset_size(entity.type, ns);
+        CHECK_RETURN(element_size.has_value());
+        const mp_integer offset =
+          is_element ? constant_element_offset(entity, *object) * *element_size
+                     : 0;
+        if(parent.count(name) == 0)
+          order.push_back(name);
+        if(first.empty())
+        {
+          first = name;
+          first_offset = offset;
+          find(name);
+          continue;
+        }
+        // position(name) - position(first) = first_offset - offset
+        const auto a = find(first);
+        const auto b = find(name);
+        const mp_integer delta = first_offset - offset;
+        if(a.first == b.first)
+        {
+          if(b.second - a.second != delta)
+          {
+            error(
+              object->location,
+              "the EQUIVALENCE of '" + name + "' is inconsistent");
+          }
+          continue;
+        }
+        parent[b.first] = {a.first, a.second + delta - b.second};
+      }
+    }
+  }
+
+  // the classes, in the order their objects first appear
+  std::map<std::string, std::vector<std::pair<entityt *, mp_integer>>> classes;
+  std::vector<std::string> roots;
+  for(const auto &name : order)
+  {
+    const auto position = find(name);
+    if(classes.count(position.first) == 0)
+      roots.push_back(position.first);
+    classes[position.first].emplace_back(
+      &unit.entities.at(name), position.second);
+  }
+
+  std::size_t count = 0;
+  for(const auto &root : roots)
+  {
+    const auto &members = classes.at(root);
+    const source_locationt &location = members.front().first->location;
+    // an object in a common block places the class there
+    // (F2023 8.10.3.1)
+    const entityt *in_common = nullptr;
+    mp_integer base = 0;
+    for(const auto &member : members)
+    {
+      if(member.first->storage.empty())
+        continue;
+      const mp_integer member_base =
+        member.first->storage_offset - member.second;
+      if(in_common == nullptr)
+      {
+        in_common = member.first;
+        base = member_base;
+      }
+      else if(
+        member.first->storage != in_common->storage || member_base != base)
+      {
+        error(
+          location,
+          "'" + member.first->name + "' and '" + in_common->name +
+            "' are in common and cannot be equivalenced");
+      }
+    }
+    if(in_common != nullptr)
+    {
+      mp_integer &size = unit.common_sizes.at(in_common->storage);
+      for(const auto &member : members)
+      {
+        entityt &entity = *member.first;
+        if(!entity.storage.empty())
+          continue;
+        entity.storage = in_common->storage;
+        entity.storage_offset = base + member.second;
+        if(entity.storage_offset < 0)
+        {
+          error(
+            location,
+            "the EQUIVALENCE of '" + entity.name +
+              "' extends a common block before its start");
+        }
+        size = std::max(size, entity.storage_offset + object_size(entity));
+      }
+      continue;
+    }
+
+    // storage of the class's own, an array of bytes
+    mp_integer lowest = 0;
+    mp_integer end = 0;
+    bool saved = unit.save_all;
+    for(const auto &member : members)
+    {
+      lowest = std::min(lowest, member.second);
+      end = std::max(end, member.second + object_size(*member.first));
+      saved |= member.first->is_saved;
+    }
+    symbolt symbol{
+      id2string(unit.function) + "::$equivalence" + std::to_string(++count),
+      array_typet{
+        unsignedbv_typet{8}, from_integer(end - lowest, integer_type(8))},
+      ID_fortran};
+    symbol.base_name = "$equivalence" + std::to_string(count);
+    symbol.pretty_name = symbol.base_name;
+    symbol.module = unit.name;
+    symbol.location = location;
+    symbol.is_lvalue = true;
+    symbol.is_file_local = true;
+    if(saved)
+      symbol.is_static_lifetime = true;
+    else
+    {
+      symbol.is_thread_local = true;
+      unit.locals.push_back(symbol.name);
+    }
+    symbol_table.add(symbol);
+    for(const auto &member : members)
+    {
+      member.first->storage = symbol.name;
+      member.first->storage_offset = member.second - lowest;
+    }
+  }
+}
+
+void fortran_typecheckt::process_data(const fortran_stmtt &stmt)
+{
+  for(const auto &set : stmt.get<fortran_data_stmtt>().sets)
+  {
+    std::vector<std::pair<entityt *, mp_integer>> targets;
+    for(const auto &object : set.objects)
+      data_targets(*object, targets);
+    std::vector<exprt> values;
+    for(const auto &value : set.values)
+    {
+      mp_integer repeat = 1;
+      if(value.repeat)
+      {
+        const auto r = integer_constant(*value.repeat);
+        if(!r.has_value() || *r < 0)
+          error(
+            stmt.location, "the repeat factor is not a nonnegative constant");
+        repeat = *r;
+      }
+      const exprt constant = constant_value(*value.value);
+      for(mp_integer k = 0; k < repeat && values.size() <= targets.size(); ++k)
+        values.push_back(constant);
+    }
+    if(values.size() != targets.size())
+    {
+      error(
+        stmt.location,
+        "the DATA statement has " + std::to_string(targets.size()) +
+          " objects but " +
+          (values.size() > targets.size()
+             ? "more"
+             : "only " + std::to_string(values.size())) +
+          " values");
+    }
+    for(std::size_t i = 0; i < targets.size(); ++i)
+    {
+      entityt &entity = *targets[i].first;
+      if(entity.is_dummy)
+        error(
+          stmt.location,
+          "dummy argument '" + entity.name + "' cannot be initialized");
+      if(!entity.storage.empty())
+      {
+        error(
+          stmt.location,
+          "initializing objects in common blocks or equivalence classes is "
+          "not supported yet");
+      }
+      if(
+        entity.kind != entityt::kindt::UNKNOWN &&
+        entity.kind != entityt::kindt::VARIABLE)
+      {
+        error(stmt.location, "'" + entity.name + "' is not a variable");
+      }
+      entity.kind = entityt::kindt::VARIABLE;
+      if(entity.type.is_nil())
+        entity.type = implicit_type(entity.name, entity.location);
+      exprt value = values[i];
+      if(is_character(entity.type))
+      {
+        value = character_value(
+          value,
+          numeric_cast_v<std::size_t>(
+            to_constant_expr(to_array_type(entity.type).size())));
+      }
+      else
+        value = simplify_expr(convert_to(value, entity.type), ns);
+      auto &elements = unit.data[entity.name];
+      if(!elements.emplace(targets[i].second, value).second)
+        error(stmt.location, "'" + entity.name + "' is initialized twice");
+    }
+  }
+}
+
+void fortran_typecheckt::apply_data()
+{
+  for(const auto &initialized : unit.data)
+  {
+    entityt &entity = unit.entities.at(initialized.first);
+    // F2023 8.5.16p4: a variable with an initial value has the SAVE
+    // attribute
+    entity.is_saved = true;
+    const symbolt &symbol = variable_symbol(entity);
+    exprt value;
+    if(entity.dimensions.empty())
+      value = initialized.second.at(0);
+    else
+    {
+      // elements without an initial value are zero, as in a
+      // program that gfortran compiles
+      const array_typet &type = to_array_type(symbol.type);
+      const auto count =
+        numeric_cast_v<mp_integer>(to_constant_expr(type.size()));
+      const auto zero = zero_initializer(entity.type, entity.location, ns);
+      CHECK_RETURN(zero.has_value());
+      array_exprt elements{{}, type};
+      for(mp_integer k = 0; k < count; ++k)
+      {
+        auto it = initialized.second.find(k);
+        elements.operands().push_back(
+          it == initialized.second.end() ? *zero : it->second);
+      }
+      value = std::move(elements);
+    }
+    symbol_table.get_writeable_ref(symbol.name).value = std::move(value);
+  }
+}
+
+void fortran_typecheckt::process_specification(const fortran_stmtt &stmt)
+{
+  using sk = fortran_stmt_kindt;
+  if(stmt.kind == sk::IMPLICIT)
+    process_implicit(stmt);
+  else if(stmt.kind == sk::TYPE_DECLARATION)
+    process_type_declaration(stmt);
+  else if(stmt.kind == sk::PARAMETER)
+  {
+    for(const auto &definition :
+        stmt.get<fortran_parameter_stmtt>().definitions)
+    {
+      process_parameter(definition.first, *definition.second);
+    }
+  }
+  else if(stmt.kind == sk::DIMENSION)
+  {
+    for(const auto &declared : stmt.get<fortran_attribute_stmtt>().entities)
+    {
+      process_dimension(
+        declared.array_spec, lookup(declared.name, stmt.location));
+    }
+  }
+  else if(stmt.kind == sk::COMMON)
+    process_common(stmt);
+  else if(stmt.kind == sk::EQUIVALENCE)
+    unit.equivalences.push_back(&stmt);
+  else if(stmt.kind == sk::EXTERNAL || stmt.kind == sk::INTRINSIC)
+  {
+    for(const auto &declared : stmt.get<fortran_attribute_stmtt>().entities)
+    {
+      entityt &entity = lookup(declared.name, stmt.location);
+      if(entity.kind != entityt::kindt::UNKNOWN)
+        error(stmt.location, "'" + declared.name + "' cannot be a procedure");
+      entity.kind = stmt.kind == sk::EXTERNAL ? entityt::kindt::EXTERNAL
+                                              : entityt::kindt::INTRINSIC;
+    }
+  }
+  else if(stmt.kind == sk::SAVE)
+  {
+    const auto &save = stmt.get<fortran_attribute_stmtt>();
+    if(save.entities.empty())
+    {
+      // SAVE without a list saves everything
+      for(auto &entry : unit.entities)
+        entry.second.is_saved = true;
+      unit.save_all = true;
+    }
+    for(const auto &declared : save.entities)
+    {
+      // common blocks are saved anyway
+      if(!declared.is_common_block)
+        lookup(declared.name, stmt.location).is_saved = true;
+    }
+  }
+  else if(stmt.kind == sk::DATA || stmt.kind == sk::FORMAT)
+  {
+    // DATA statements are processed after all declarations
+  }
+  else if(stmt.kind == sk::ENTRY)
+    error(stmt.location, "ENTRY is not supported yet");
+  else
+  {
+    error(
+      stmt.location,
+      "unsupported specification statement " + to_string(stmt.kind));
+  }
+}
+
+void fortran_typecheckt::add_statement_function(const fortran_stmtt &stmt)
+{
+  const auto &assignment = stmt.get<fortran_assignment_stmtt>();
+  const auto &lhs = *assignment.lhs;
+  entityt &entity = lookup(lhs.operands[0]->text, stmt.location);
+  if(entity.kind != entityt::kindt::UNKNOWN)
+    error(
+      stmt.location, "'" + entity.name + "' cannot be a statement function");
+  entity.kind = entityt::kindt::STATEMENT_FUNCTION;
+  if(entity.type.is_nil())
+    entity.type = implicit_type(entity.name, stmt.location);
+  entity.definition = assignment.rhs.get();
+  for(std::size_t i = 1; i < lhs.operands.size(); ++i)
+    entity.statement_function_dummies.push_back(lhs.operands[i]->text);
+}
+
+// ---- entities and symbols ----
+
+typet fortran_typecheckt::implicit_type(
+  const std::string &name,
+  const source_locationt &location)
+{
+  const char first = name.empty() ? 'a' : name[0];
+  if(first < 'a' || first > 'z')
+    error(location, "'" + name + "' has no implicit type");
+  const typet &type = unit.implicit_types[first - 'a'];
+  if(type.is_nil())
+    error(
+      location, "'" + name + "' has no type, and IMPLICIT NONE is in effect");
+  return type;
+}
+
+fortran_typecheckt::entityt &fortran_typecheckt::lookup(
+  const std::string &name,
+  const source_locationt &location)
+{
+  auto it = unit.entities.find(name);
+  if(it != unit.entities.end())
+    return it->second;
+  entityt &entity = unit.entities[name];
+  entity.name = name;
+  entity.location = location;
+  entity.is_saved = unit.save_all;
+  return entity;
+}
+
+symbol_exprt fortran_typecheckt::new_temporary(
+  const typet &type,
+  const source_locationt &location)
+{
+  symbolt symbol{
+    id2string(unit.function) + "::$tmp" + std::to_string(++unit.temporaries),
+    type,
+    ID_fortran};
+  symbol.base_name = "$tmp" + std::to_string(unit.temporaries);
+  symbol.pretty_name = symbol.base_name;
+  symbol.is_lvalue = true;
+  symbol.is_file_local = true;
+  symbol.is_auxiliary = true;
+  symbol.is_thread_local = true;
+  symbol.location = location;
+  symbol_table.add(symbol);
+  unit.locals.push_back(symbol.name);
+  return symbol_expr(symbol, location);
+}
+
+const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
+{
+  PRECONDITION(entity.storage.empty());
+  if(entity.kind == entityt::kindt::UNKNOWN)
+    entity.kind = entityt::kindt::VARIABLE;
+  if(entity.type.is_nil())
+    entity.type = implicit_type(entity.name, entity.location);
+  if(entity.symbol.empty())
+    entity.symbol = id2string(unit.function) + "::" + entity.name;
+  if(const symbolt *existing = symbol_table.lookup(entity.symbol))
+    return *existing;
+
+  typet type = entity.type;
+  if(entity.is_dummy)
+    type = pointer_type(entity.type);
+  else if(!entity.dimensions.empty())
+  {
+    const auto count = element_count(entity);
+    if(!count.has_value())
+    {
+      error(
+        entity.location,
+        "the bounds of local array '" + entity.name + "' are not constant");
+    }
+    type = array_typet{entity.type, from_integer(*count, integer_type(8))};
+  }
+
+  symbolt symbol{entity.symbol, type, ID_fortran};
+  symbol.base_name = entity.name;
+  symbol.pretty_name = entity.name;
+  symbol.module = unit.name;
+  symbol.location = entity.location;
+  symbol.is_lvalue = true;
+  symbol.is_file_local = true;
+  if(entity.is_dummy)
+    symbol.is_parameter = true;
+  else if(entity.is_saved)
+    symbol.is_static_lifetime = true;
+  else
+  {
+    symbol.is_thread_local = true;
+    unit.locals.push_back(symbol.name);
+  }
+  symbol_table.add(symbol);
+  return *symbol_table.lookup(entity.symbol);
+}
+
+code_typet fortran_typecheckt::procedure_type()
+{
+  code_typet::parameterst parameters;
+  for(const auto &name : unit.dummies)
+  {
+    entityt &dummy = unit.entities.at(name);
+    if(dummy.type.is_nil())
+      dummy.type = implicit_type(name, dummy.location);
+    code_typet::parametert parameter{pointer_type(dummy.type)};
+    parameter.set_identifier(dummy.symbol);
+    parameter.set_base_name(name);
+    parameters.push_back(std::move(parameter));
+  }
+  typet return_type =
+    unit.alternate_returns != 0 ? integer_type() : typet{empty_typet{}};
+  if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+  {
+    entityt &result = unit.entities.at(unit.result);
+    if(result.type.is_nil())
+      result.type = implicit_type(unit.result, result.location);
+    if(is_character(result.type))
+      error(result.location, "CHARACTER functions are not supported yet");
+    return_type = result.type;
+  }
+  return code_typet{std::move(parameters), std::move(return_type)};
+}
+
+void fortran_typecheckt::add_interfaces(const fortran_filet &file)
+{
+  for(const auto &program_unit : file.units)
+  {
+    using kt = fortran_program_unitt::kindt;
+    if(
+      program_unit->kind != kt::MAIN_PROGRAM &&
+      program_unit->kind != kt::SUBROUTINE &&
+      program_unit->kind != kt::FUNCTION)
+    {
+      continue;
+    }
+    // the interface of a unit that uses a module depends on the module,
+    // which is typechecked later: it is added when the unit is converted
+    const bool uses_module = std::any_of(
+      program_unit->statements.begin(),
+      program_unit->statements.end(),
+      [](const fortran_stmt_ptrt &stmt)
+      { return stmt->kind == fortran_stmt_kindt::USE; });
+    if(uses_module)
+      continue;
+    // the specification part is processed again when the unit is
+    // converted; the symbols that processing it creates are discarded
+    symbol_tablet scratch_table;
+    fortran_typecheckt scratch{scratch_table, log.get_message_handler()};
+    scratch.begin_unit(*program_unit);
+    const source_locationt &location =
+      program_unit->statements.front()->location;
+    const irep_idt id = scratch.unit.function;
+    if(symbol_table.lookup(id) != nullptr)
+      error(location, "'" + scratch.unit.name + "' is defined more than once");
+    symbolt symbol{id, scratch.procedure_type(), ID_fortran};
+    symbol.base_name = scratch.unit.name;
+    symbol.pretty_name = scratch.unit.name;
+    symbol.module = scratch.unit.name;
+    symbol.location = location;
+    symbol_table.add(symbol);
+    for(const auto &block : scratch.unit.common_sizes)
+      ensure_common_block(block.first, block.second, location);
+  }
+}
+
+void fortran_typecheckt::convert(
+  const fortran_filet &file,
+  const std::function<bool(const fortran_program_unitt &)> &selected)
+{
+  for(const auto &program_unit : file.units)
+  {
+    if(!selected(*program_unit))
+      continue;
+    using kt = fortran_program_unitt::kindt;
+    if(program_unit->kind == kt::BLOCK_DATA)
+      error(
+        program_unit->statements.front()->location,
+        "BLOCK DATA is not supported yet");
+    if(
+      program_unit->kind != kt::MAIN_PROGRAM &&
+      program_unit->kind != kt::SUBROUTINE &&
+      program_unit->kind != kt::FUNCTION)
+    {
+      error(
+        program_unit->statements.front()->location,
+        "modules are not supported yet");
+    }
+    begin_unit(*program_unit);
+    symbolt *existing = symbol_table.get_writeable(unit.function);
+    if(existing == nullptr || existing->mode != ID_fortran)
+    {
+      // a unit whose interface add_interfaces left to its conversion; a
+      // declaration of it, from a reference or from C, is replaced
+      if(existing != nullptr && existing->value.is_not_nil())
+      {
+        error(
+          program_unit->statements.front()->location,
+          "'" + unit.name + "' is also defined in another language");
+      }
+      symbolt symbol{unit.function, procedure_type(), ID_fortran};
+      symbol.base_name = unit.name;
+      symbol.pretty_name = unit.name;
+      symbol.module = unit.name;
+      symbol.location = program_unit->statements.front()->location;
+      if(existing != nullptr)
+        *existing = std::move(symbol);
+      else
+        symbol_table.add(symbol);
+    }
+
+    // the dummy arguments are the parameters
+    for(const auto &name : unit.dummies)
+    {
+      entityt &dummy = unit.entities.at(name);
+      if(dummy.type.is_nil())
+        dummy.type = implicit_type(name, dummy.location);
+      variable_symbol(dummy);
+    }
+
+    code_blockt body = convert_body();
+    symbol_table.get_writeable_ref(unit.function).value = std::move(body);
+  }
+}
+
+void fortran_typecheckt::add_support_symbols(symbol_table_baset &symbol_table)
+{
+  const irep_idt rounding_id = CPROVER_PREFIX "rounding_mode";
+  if(symbol_table.lookup(rounding_id) == nullptr)
+  {
+    symbolt rounding{rounding_id, signed_int_type(), ID_fortran};
+    rounding.base_name = rounding_id;
+    rounding.is_thread_local = true;
+    rounding.is_static_lifetime = true;
+    rounding.is_lvalue = true;
+    rounding.value =
+      from_integer(ieee_floatt::ROUND_TO_EVEN, signed_int_type());
+    symbol_table.add(rounding);
+  }
+}

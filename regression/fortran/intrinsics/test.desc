@@ -1,0 +1,11 @@
+CORE
+main.f
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Generic and specific intrinsic functions, and exponentiation with
+INTEGER exponents by repeated multiplication.

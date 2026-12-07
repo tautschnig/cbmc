@@ -15,10 +15,17 @@ Author: Kiro
 #include <util/exception_utils.h>
 #include <util/get_base_name.h>
 #include <util/message.h>
+#include <util/std_code.h>
+#include <util/symbol_table_base.h>
+
+#include <goto-programs/goto_functions.h>
+
+#include <linking/static_lifetime_init.h>
 
 #include "fortran_parser.h"
 #include "fortran_preprocess.h"
 #include "fortran_source.h"
+#include "fortran_typecheck.h"
 
 #include <filesystem>
 #include <fstream>
@@ -188,6 +195,21 @@ collect_uses(const fortran_program_unitt &unit, std::set<std::string> &modules)
     collect_uses(*subprogram, modules);
 }
 
+/// \p module without the suffix `#n` that language_filest appends to
+/// the name when two files provide the same module, for example two
+/// files of the same base name in different directories.
+static std::string without_collision_suffix(const std::string &module)
+{
+  const auto hash = module.rfind('#');
+  if(
+    hash == std::string::npos || hash + 1 == module.size() ||
+    module.find_first_not_of("0123456789", hash + 1) != std::string::npos)
+  {
+    return module;
+  }
+  return module.substr(0, hash);
+}
+
 std::string
 fortran_languaget::module_name(const fortran_program_unitt &unit) const
 {
@@ -215,9 +237,10 @@ void fortran_languaget::dependencies(
 {
   if(!file)
     return;
+  const std::string name = without_collision_suffix(module);
   for(const auto &unit : file->units)
   {
-    if(module_name(*unit) != module)
+    if(module_name(*unit) != name)
       continue;
     collect_uses(*unit, modules);
     if(unit->kind == fortran_program_unitt::kindt::SUBMODULE)
@@ -228,22 +251,109 @@ void fortran_languaget::dependencies(
   }
 }
 
-bool fortran_languaget::generate_support_functions(
-  symbol_table_baset &,
-  message_handlert &)
+/// Reports a semantic error, which conversion throws.
+static void report(
+  const invalid_source_file_exceptiont &e,
+  message_handlert &message_handler)
 {
+  messaget log{message_handler};
+  log.error().source_location = e.get_source_location();
+  log.error() << e.get_reason() << messaget::eom;
+}
+
+bool fortran_languaget::interfaces(
+  symbol_table_baset &symbol_table,
+  message_handlert &message_handler)
+{
+  if(!file)
+    return false;
+  try
+  {
+    fortran_typecheckt{symbol_table, message_handler}.add_interfaces(*file);
+  }
+  catch(const invalid_source_file_exceptiont &e)
+  {
+    report(e, message_handler);
+    return true;
+  }
+  return false;
+}
+
+bool fortran_languaget::generate_support_functions(
+  symbol_table_baset &symbol_table,
+  message_handlert &message_handler)
+{
+  if(symbol_table.has_symbol(goto_functionst::entry_point()))
+    return false;
+  // the main program, if a Fortran file has one; otherwise, for
+  // example, a C main function may call Fortran procedures
+  const symbolt *main_program = symbol_table.lookup("MAIN__");
+  if(
+    main_program == nullptr || main_program->mode != ID_fortran ||
+    main_program->value.is_nil())
+  {
+    return false;
+  }
+  if(config.main.has_value())
+  {
+    messaget log{message_handler};
+    log.error() << "--function is not supported for Fortran programs yet"
+                << messaget::eom;
+    return true;
+  }
+
+  fortran_typecheckt::add_support_symbols(symbol_table);
+  if(!symbol_table.has_symbol(INITIALIZE_FUNCTION))
+  {
+    symbolt initialize{
+      INITIALIZE_FUNCTION, code_typet{{}, empty_typet{}}, ID_fortran};
+    initialize.base_name = INITIALIZE_FUNCTION;
+    initialize.pretty_name = INITIALIZE_FUNCTION;
+    initialize.location = main_program->location;
+    symbol_table.add(initialize);
+  }
+  static_lifetime_init(symbol_table, main_program->location);
+
+  code_blockt body;
+  const symbolt &initialize = symbol_table.lookup_ref(INITIALIZE_FUNCTION);
+  body.add(code_function_callt{
+    fortran_typecheckt::symbol_expr(initialize, main_program->location)});
+  code_function_callt call{
+    fortran_typecheckt::symbol_expr(*main_program, main_program->location)};
+  call.add_source_location() = main_program->location;
+  body.add(std::move(call));
+
+  symbolt start{
+    goto_functionst::entry_point(), code_typet{{}, empty_typet{}}, ID_fortran};
+  start.base_name = goto_functionst::entry_point();
+  start.pretty_name = goto_functionst::entry_point();
+  start.value = std::move(body);
+  symbol_table.add(start);
   return false;
 }
 
 bool fortran_languaget::typecheck(
-  symbol_table_baset &,
-  const std::string &,
+  symbol_table_baset &symbol_table,
+  const std::string &module,
   message_handlert &message_handler)
 {
-  messaget log{message_handler};
-  log.error() << "conversion of Fortran programs is not implemented yet"
-              << messaget::eom;
-  return true;
+  if(!file)
+    return false;
+  const std::string name = without_collision_suffix(module);
+  try
+  {
+    fortran_typecheckt::add_support_symbols(symbol_table);
+    fortran_typecheckt{symbol_table, message_handler}.convert(
+      *file,
+      [this, &name](const fortran_program_unitt &unit)
+      { return module_name(unit) == name; });
+  }
+  catch(const invalid_source_file_exceptiont &e)
+  {
+    report(e, message_handler);
+    return true;
+  }
+  return false;
 }
 
 void fortran_languaget::show_parse(std::ostream &out, message_handlert &)

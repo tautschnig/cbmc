@@ -1,0 +1,12 @@
+CORE
+main.f
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A computed GO TO with its selector out of range does not branch; an
+assigned GO TO without a list may branch to any label of an ASSIGN
+statement.
