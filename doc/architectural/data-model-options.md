@@ -10,7 +10,8 @@ decision on deprecating them.
 Evidence: branch `fortran-frontend` at `03adff450d`, which includes
 `10202a8df6` (on x86, a change of pointer width selects i386 or
 x86_64). cbmc was built there with gcc 13.3.0 and run on x86_64 Linux.
-Line numbers refer to that revision.
+Line numbers and numbers of combinations refer to that revision.
+Section 8 records what changed after the fixes of section 7.
 
 ## 1. Summary
 
@@ -282,7 +283,97 @@ match.
 
 - **Help text:** the `--arch` help omits `loongarch64` and
   `emscripten`, which `set_arch` supports (`config.cpp:838-841`).
+  Fixed in `fca9dfc0b0`.
 - **Visual Studio flavour:** combined with mips, s390, sparc and other
   architectures it does not support, it aborts with an invariant
   failure rather than an error message (`config.cpp:398`, 455, 484 and
-  others).
+  others). Fixed in `a38ac1104a`: these combinations are now reported
+  as invalid user input for `--arch`.
+- **Windows on arm and arm64** (section 5, `--LLP64`): fixed in
+  `f7d5484cb8`. Every Windows target with 64-bit pointers is now LLP64,
+  and `char` is signed on all Windows targets.
+
+## 8. After the fixes
+
+The measurements were repeated at `fca9dfc0b0`; only Windows targets
+changed:
+
+- **`--64` and `--LP64`:** the Windows targets with 64-bit pointers are
+  now LLP64 without the option, so they no longer count as already
+  LP64. The option leaves 14 of the remaining 24 LP64 combinations
+  unchanged; the changes on arm64, ppc64, ppc64le, riscv64, s390x and
+  arm64 macOS are as before. On those Windows targets, `--64` now
+  changes `long` from 32 to 64 bits.
+- **`--LLP64`:** the 7 Windows targets with 64-bit pointers (alpha,
+  arm64, ia64, ppc64, ppc64le, riscv64 and x86_64) are already LLP64,
+  and on all 7 the option changes `wchar_t` to 32 bits, signed.
+- **`--32` and `--ILP32`:** still 2 of 38 unchanged. On arm, armel,
+  armhf and powerpc Windows the option no longer changes `char`, since
+  Windows `char` is now signed. On all 32-bit Windows targets (also
+  i386 and v850) it still changes `long double` (64 to 96 bits) and
+  `wchar_t`.
+- **Combinations that abort:** the 135 combinations of section 4 now
+  end with that error message instead of an invariant failure.
+
+## 9. Platforms with LP32, ILP64 or a 16-bit int
+
+These were looked up to decide whether a real architecture could
+replace `--16`, `--LP32` and `--ILP64`. Type sizes are in bits.
+
+**ILP64.** The Cray C/C++ Reference Manual (004-2179-001), Table 9-1
+([archived copy](https://web.archive.org/web/20131016001801/http:/docs.cray.com/books/004-2179-001/html-004-2179-001/rvc5mrwh.html)),
+gives 64-bit `int`, `long` and pointers both for the Cray vector
+systems (UNICOS) and for the massively parallel ones (UNICOS/mk, such
+as the T3E). On the vector systems `short` is also stored in 64 bits,
+a model also called SILP64; on the parallel systems it is 32 bits.
+Plain `char` is unsigned and `wchar_t` has 64 bits. These systems are
+historical. HAL Computer Systems' port of Solaris to SPARC64 is also
+often cited as ILP64; no primary source was found for it.
+
+**LP32.**
+- **m68k with GCC's `-mshort`.** The
+  [GCC M680x0 options](https://gcc.gnu.org/onlinedocs/gcc/M680x0-Options.html)
+  make `int` 16 bits wide with this option, while m68k pointers stay 32
+  bits. clang 18 targets m68k but rejects `-mshort`.
+- **MSP430X with the large data model.** The
+  [MSP430 EABI (SLAA534A)](https://www.ti.com/lit/an/slaa534a/slaa534a.pdf),
+  Tables 2-1 and 2-2, gives 16-bit `int`, 32-bit `long`, and data
+  pointers of 20 bits stored in 32 bits. GCC selects this model with
+  `-mlarge`
+  ([MSP430 options](https://gcc.gnu.org/onlinedocs/gcc/MSP430-Options.html)).
+- 16-bit Windows and the MS-DOS large memory model are the usual
+  examples; no primary source was found for their type sizes.
+
+**16-bit `int`.**
+
+| target | int | long | pointer | double | plain char | sources |
+|---|---:|---:|---:|---:|---|---|
+| MSP430, small model | 16 | 32 | 16 | 64 | unsigned (TI EABI), signed (clang 18) | SLAA534A Tables 2-1, 2-2; `clang-18 --target=msp430 -dM -E` |
+| MSP430X, large data model | 16 | 32 | 20 in 32 | 64 | as above | SLAA534A Table 2-2; GCC `-mlarge` |
+| AVR | 16 | 32 | 16 | 32 by default, 64 with `-mdouble=64` | signed | [avr-gcc ABI](https://gcc.gnu.org/wiki/avr-gcc); `clang-18 --target=avr -dM -E` |
+| m68k with `-mshort` | 16 | 32 | 32 | 64 | signed | GCC M680x0 options |
+| H8/300 | 16 unless `-mint32` | | | | | [GCC H8/300 options](https://gcc.gnu.org/onlinedocs/gcc/H8_002f300-Options.html) |
+| PDP-11 | 16 unless `-mint32` | | | | | [GCC PDP-11 options](https://gcc.gnu.org/onlinedocs/gcc/PDP-11-Options.html) |
+
+All of the MSP430, AVR and m68k values were confirmed with clang 18 on
+this host, except the large data model (clang 18 has no `-mlarge`) and
+`-mshort`. MSP430 and AVR are little-endian; MSP430's `wchar_t` is 16
+bits, unsigned in the EABI and signed in clang 18.
+
+**What a real architecture would need in CBMC.**
+- **MSP430 is the closest match.** It gives a real target for both
+  `--16`-like uses: the small model has 16-bit `int` and pointers, and
+  the large data model is LP32. Its `double` is 64 bits.
+- **AVR's 32-bit `double` cannot be modelled today.** `double_type()`
+  always returns IEEE binary64 (`src/util/c_types.cpp:185`), whatever
+  `config.ansi_c.double_width` says.
+- **Small pointers leave little room for offsets.** With 16-bit
+  pointers, the default of 8 object bits (`src/util/config.h:333`)
+  leaves 8 offset bits, so objects larger than 255 bytes need a smaller
+  `--object-bits`.
+- **Preprocessing would need clang.** No host gcc preprocesses for these
+  targets. clang 18 does, with `--target=msp430` (marked experimental)
+  or `--target=avr`, but CBMC's preprocessor call passes no `--target`
+  today.
+- **The signedness of plain `char` must be chosen.** TI's EABI makes
+  it unsigned for MSP430, clang 18 signed.
