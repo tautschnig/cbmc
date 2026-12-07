@@ -69,6 +69,77 @@ exprt python_convertert::pv_numeric_equal(const exprt &l, const exprt &r)
         float_int_eq(python_value_float(r), ival(l))}}};
 }
 
+exprt python_convertert::typed_scalar_equal_tagged(
+  const exprt &c,
+  const exprt &v)
+{
+  const typet it = python_int_type();
+  const typet &ct = c.type();
+  auto intlike = [&]() -> exprt
+  {
+    return or_exprt{
+      python_value_is(v, python_type_tagt::INT),
+      python_value_is(v, python_type_tagt::BOOL)};
+  };
+  const exprt ival_v = if_exprt{
+    python_value_is(v, python_type_tagt::BOOL),
+    if_exprt{
+      typecast_exprt{python_value_bool(v), bool_typet{}},
+      from_integer(1, it),
+      from_integer(0, it)},
+    typecast_exprt::conditional_cast(python_value_int(v), it)};
+  auto float_int_eq = [&](const exprt &f, const exprt &n) -> exprt
+  {
+    return and_exprt{
+      and_exprt{
+        binary_relation_exprt{n, ID_le, from_integer(mp_integer{1} << 53, it)},
+        binary_relation_exprt{
+          n, ID_ge, from_integer(-(mp_integer{1} << 53), it)}},
+      ieee_float_equal_exprt{f, typecast_exprt{n, double_type()}}};
+  };
+  const exprt is_float = python_value_is(v, python_type_tagt::FLOAT);
+  if(
+    ct.id() == ID_signedbv || ct.id() == ID_integer || ct.id() == ID_bool ||
+    ct.id() == ID_c_bool)
+  {
+    if(is_python_string_handle_type(ct))
+      return nil_exprt{};
+    const exprt ival_c =
+      ct.id() == ID_bool
+        ? exprt{if_exprt{c, from_integer(1, it), from_integer(0, it)}}
+        : typecast_exprt::conditional_cast(
+            ct.id() == ID_c_bool ? typecast_exprt{c, bool_typet{}} : c, it);
+    // A float equals an int when it is integral (and |f| <= 2^53, as
+    // pv_numeric_equal takes it): its int conversion, which depends on v
+    // only, is then compared, so a scan over int keys converts the probe
+    // once and not each key to a float.
+    const exprt f = python_value_float(v);
+    const exprt f_int = typecast_exprt{f, it};
+    const exprt integral = and_exprt{
+      and_exprt{
+        binary_relation_exprt{
+          f_int, ID_le, from_integer(mp_integer{1} << 53, it)},
+        binary_relation_exprt{
+          f_int, ID_ge, from_integer(-(mp_integer{1} << 53), it)}},
+      ieee_float_equal_exprt{f, typecast_exprt{f_int, double_type()}}};
+    const exprt probe_ok = or_exprt{intlike(), and_exprt{is_float, integral}};
+    const exprt probe_int = if_exprt{is_float, f_int, ival_v};
+    return and_exprt{probe_ok, equal_exprt{probe_int, ival_c}};
+  }
+  if(ct.id() == ID_floatbv)
+  {
+    const exprt f = typecast_exprt::conditional_cast(c, double_type());
+    return or_exprt{
+      and_exprt{is_float, ieee_float_equal_exprt{f, python_value_float(v)}},
+      and_exprt{intlike(), float_int_eq(f, ival_v)}};
+  }
+  if(is_python_string_type(ct))
+    return and_exprt{
+      python_value_is(v, python_type_tagt::STR),
+      string_equal(c, python_value_str(v))};
+  return nil_exprt{};
+}
+
 exprt python_convertert::pv_both_numeric(const exprt &l, const exprt &r)
 {
   auto num = [&](const exprt &v) -> exprt

@@ -6107,8 +6107,39 @@ exprt python_convertert::value_equal(const exprt &a, const exprt &b)
             t == static_cast<int>(python_type_tagt::BOOL) ||
             t == static_cast<int>(python_type_tagt::FLOAT));
   };
+  // (Simplified here: the constant tag's tests fold away; unsimplified,
+  // the cases of both tags were built at each use, 82 KB per dict lookup
+  // of a 16-slot dict.)
   if(static_number(a) || static_number(b))
-    return and_exprt{pv_both_numeric(a, b), pv_numeric_equal(a, b)};
+    return simplify_expr(
+      and_exprt{pv_both_numeric(a, b), pv_numeric_equal(a, b)}, ns);
+  // A str built here (a constant tag): equal to a str of equal content
+  // only. The general comparison below builds every kind's comparison and
+  // a fresh nondet for the open ones, at each use (a dict lookup of a key
+  // known only at run time among str keys built 16 of them).
+  auto static_str = [&](const exprt &v)
+  {
+    const exprt s = simplify_expr(v, ns);
+    mp_integer t;
+    return s.id() == ID_struct && !s.operands().empty() &&
+           s.operands()[0].is_constant() &&
+           !to_integer(to_constant_expr(s.operands()[0]), t) &&
+           t == static_cast<int>(python_type_tagt::STR);
+  };
+  if(static_str(a) || static_str(b))
+  {
+    exprt str_eq = emit_string_bool_function(
+      ID_cprover_string_equal_func,
+      python_value_str(a),
+      python_value_str(b),
+      symbol_table,
+      pending_checks);
+    if(str_eq.type() != bool_typet{})
+      str_eq = typecast_exprt{std::move(str_eq), bool_typet{}};
+    return and_exprt{
+      python_value_is(static_str(a) ? b : a, python_type_tagt::STR),
+      std::move(str_eq)};
+  }
   return if_exprt{
     pv_both_numeric(a, b), pv_numeric_equal(a, b), value_equal_same_kind(a, b)};
 }

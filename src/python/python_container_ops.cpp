@@ -68,6 +68,10 @@ exprt python_convertert::container_slot_equal(
             v, list ? python_type_tagt::LIST : python_type_tagt::TUPLE),
           container_slot_equal(python_value_list(v), seq, sink)};
     }
+    // A typed number or str: by the tagged value's tag, then its payload.
+    exprt scalar = typed_scalar_equal_tagged(c, v);
+    if(scalar.is_not_nil())
+      return scalar;
   }
   if(a_pv || b_pv)
     return value_equal(a_pv ? a : wrap_value(a), b_pv ? b : wrap_value(b));

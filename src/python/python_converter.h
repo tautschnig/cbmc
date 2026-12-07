@@ -3886,6 +3886,11 @@ private:
     const exprt &typed_val,
     const source_locationt &loc);
 
+  /// PLR 6.10.1: whether the typed int, bool, float or str \p c equals
+  /// the tagged value \p v (by its tag, then the payload), or nil when
+  /// \p c is of another type. One comparison per tag of \p v, not the
+  /// cases of both operands value_equal builds.
+  exprt typed_scalar_equal_tagged(const exprt &c, const exprt &v);
   exprt dict_slot_match(
     const exprt &keys_array,
     const exprt &length,
