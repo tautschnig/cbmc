@@ -73,6 +73,9 @@ struct fortran_source_statementt
 struct fortran_prescan_resultt
 {
   std::vector<std::string> files;
+  /// the working directory when the files were read, which relative
+  /// file names are relative to
+  std::string working_directory;
   std::vector<fortran_source_statementt> statements;
   /// warnings for constructs that compilers accept but the standard
   /// does not, with their positions

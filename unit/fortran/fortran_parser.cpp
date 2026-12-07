@@ -10,6 +10,7 @@ Author: Kiro
 #include <fortran/fortran_source.h>
 #include <testing-utils/use_catch.h>
 
+#include <filesystem>
 #include <sstream>
 #include <string>
 
@@ -270,6 +271,10 @@ TEST_CASE("Fortran C preprocessor line markers", "[fortran]")
   REQUIRE(location(1).get_line() == "1");
   REQUIRE(location(2).get_file() == "main.F90");
   REQUIRE(location(2).get_line() == "7");
+  // relative file names are relative to the working directory
+  REQUIRE(
+    location(2).get_working_directory() ==
+    std::filesystem::current_path().string());
   REQUIRE_THROWS_AS(fortran_parse(prescanned), fortran_syntax_errort);
 }
 

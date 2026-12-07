@@ -42,6 +42,7 @@ Author: Kiro
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 
 fortran_source_formt fortran_source_form_from_path(const std::string &path)
 {
@@ -85,6 +86,8 @@ fortran_prescan_resultt::location(const fortran_positiont &position) const
   source_locationt result;
   if(position.file < files.size())
     result.set_file(files[position.file]);
+  if(!working_directory.empty())
+    result.set_working_directory(working_directory);
   result.set_line(position.line);
   result.set_column(position.column);
   return result;
@@ -867,6 +870,8 @@ fortran_prescan_resultt fortran_prescan(
   const fortran_include_loadert &load_include)
 {
   fortran_prescan_resultt result;
+  // as parsert::set_file does for the C front-end
+  result.working_directory = std::filesystem::current_path().string();
   prescannert scanner{result, load_include, 0};
   scanner.scan(text, path, form);
   return result;
