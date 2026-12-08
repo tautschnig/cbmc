@@ -1,0 +1,11 @@
+CORE
+main.f90
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f90 line 7 column 7: unsupported intrinsic procedure 'len_trim'$
+--
+^warning: ignoring
+--
+A standard intrinsic that the front-end does not implement is an error,
+not a call to an external procedure without a body.

@@ -702,8 +702,17 @@ void fortran_typecheckt::convert_call(
     error(stmt.location, "type-bound procedures are not supported yet");
   const std::string &name = call.callee->text;
   entityt &entity = lookup(name, stmt.location);
-  if(entity.kind == entityt::kindt::INTRINSIC)
-    error(stmt.location, "intrinsic subroutines are not supported yet");
+  // an intrinsic subroutine, unless declared EXTERNAL or a dummy
+  // argument (F2023 15.5.5.4)
+  if(
+    entity.kind == entityt::kindt::INTRINSIC ||
+    (entity.kind == entityt::kindt::UNKNOWN && !entity.is_dummy &&
+     is_standard_intrinsic(name, true)))
+  {
+    error(
+      stmt.location,
+      "intrinsic subroutine '" + name + "' is not supported yet");
+  }
   if(
     entity.kind != entityt::kindt::UNKNOWN &&
     entity.kind != entityt::kindt::EXTERNAL)

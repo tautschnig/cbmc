@@ -454,6 +454,11 @@ protected:
   exprt convert_power(exprt base, exprt exponent, const source_locationt &);
   exprt convert_function_call(entityt &, const fortran_exprt &);
   exprt convert_intrinsic(const std::string &name, const fortran_exprt &);
+  /// whether \p name is that of a standard intrinsic function, or with
+  /// \p subroutine of a standard intrinsic subroutine (F2023 Tables
+  /// 16.1, 16.2 and 16.3): a reference of that kind to a name that the
+  /// scoping unit does not establish is to the intrinsic (15.5.5.4)
+  static bool is_standard_intrinsic(const std::string &name, bool subroutine);
   /// the intrinsic inquiry functions about the type of their argument
   /// (F2023 16.7, 16.9) and SELECTED_INT_KIND and SELECTED_REAL_KIND, all
   /// of them constant expressions if their arguments are (10.1.12); nil
