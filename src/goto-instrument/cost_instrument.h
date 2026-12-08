@@ -58,7 +58,9 @@ struct cost_instrument_optionst
   /// Add one counter per loop.
   bool per_loop_counters = false;
   /// Pairs of counter name and bound: after each update of the named counter
-  /// assert that its value does not exceed the bound. Counter names are
+  /// assert that its value does not exceed the bound. A counter may be given
+  /// several bounds; each gives its own assertion, so that a single run of
+  /// cbmc decides all of them. Counter names are
   /// `steps`, `allocated-bytes`, `live-bytes`, `peak-live-bytes`,
   /// `unknown-calls`, or `loop:F.N` (requires per-loop counters).
   std::list<std::pair<std::string, mp_integer>> bounds;
@@ -98,7 +100,8 @@ void cost_instrument(
   " {y--cost-loop-counters} \t add a counter of taken back-edges for each" \
   " loop\n" \
   " {y--cost-assert} {uc}:{un} \t assert that counter {uc} never exceeds" \
-  " {un} (may be repeated); {uc} is one of {ysteps}, {yallocated-bytes}," \
+  " {un} (may be repeated, also for the same counter: one assertion per" \
+  " bound); {uc} is one of {ysteps}, {yallocated-bytes}," \
   " {ylive-bytes}, {ypeak-live-bytes}, {yunknown-calls}, {yloop:}{uf}.{ui}\n"
 // clang-format on
 

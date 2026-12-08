@@ -115,8 +115,9 @@ protected:
   symbol_exprt peak_live_bytes;
   symbol_exprt unknown_calls;
 
-  /// Symbol identifiers of bounded counters, with their bounds.
-  std::map<irep_idt, mp_integer> bounds;
+  /// Symbol identifiers of bounded counters, with their bounds (each bound
+  /// gives one assertion).
+  std::map<irep_idt, std::set<mp_integer>> bounds;
   /// Symbol identifiers of the per-loop counters that were created.
   std::set<irep_idt> loop_counters;
   /// The helper function implementing library_cost_shapet::STRING_LENGTHS,
@@ -248,7 +249,7 @@ cost_instrumentert::cost_instrumentert(
     unknown_calls(add_counter(COST_PREFIX "unknown_calls"))
 {
   for(const auto &bound : options.bounds)
-    bounds[counter_identifier(bound.first)] = bound.second;
+    bounds[counter_identifier(bound.first)].insert(bound.second);
 }
 
 irep_idt cost_instrumentert::counter_identifier(const std::string &name)
@@ -349,19 +350,22 @@ void cost_instrumentert::add_update(
 {
   dest.add(goto_programt::make_assignment(counter, value, source_location));
 
-  const auto bound = bounds.find(counter.get_identifier());
-  if(bound == bounds.end())
+  const auto counter_bounds = bounds.find(counter.get_identifier());
+  if(counter_bounds == bounds.end())
     return;
 
-  source_locationt assertion_location = source_location;
-  assertion_location.set_property_class("cost-bound");
-  assertion_location.set_comment(
-    "cost counter " + id2string(counter.get_identifier()) +
-    " does not exceed " + integer2string(bound->second));
-  dest.add(goto_programt::make_assertion(
-    binary_relation_exprt{
-      counter, ID_le, from_integer(bound->second, counter.type())},
-    assertion_location));
+  for(const auto &bound : counter_bounds->second)
+  {
+    source_locationt assertion_location = source_location;
+    assertion_location.set_property_class("cost-bound");
+    assertion_location.set_comment(
+      "cost counter " + id2string(counter.get_identifier()) +
+      " does not exceed " + integer2string(bound));
+    dest.add(goto_programt::make_assertion(
+      binary_relation_exprt{
+        counter, ID_le, from_integer(bound, counter.type())},
+      assertion_location));
+  }
 }
 
 exprt cost_instrumentert::to_counter_type(const exprt &value) const

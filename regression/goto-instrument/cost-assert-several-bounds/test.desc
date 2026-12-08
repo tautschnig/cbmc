@@ -1,0 +1,18 @@
+CORE
+main.c
+--cost-instrument --cost-loop-counters --cost-assert loop:main.0:5 --cost-assert loop:main.0:2 --cost-assert loop:main.0:4 --cost-assert loop:main.0:3 --cost-assert steps:2 _ --unwind 6
+^EXIT=10$
+^SIGNAL=0$
+^\[main\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_loop_main_0 does not exceed 2: FAILURE$
+^\[main\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_loop_main_0 does not exceed 3: FAILURE$
+^\[main\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_loop_main_0 does not exceed 4: SUCCESS$
+^\[main\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_loop_main_0 does not exceed 5: SUCCESS$
+^\[main\.cost-bound\.\d+\] .* cost counter __CPROVER_cost_steps does not exceed 2: FAILURE$
+--
+^\[.*\.unwind\.\d+\] .*: FAILURE$
+--
+Several bounds for the same counter each give their own assertion, so that a
+single cbmc run tells which bounds the counter can exceed: the loop runs at
+most four times, so its counter can exceed 2 and 3 but not 4 or 5. Before,
+only the last bound given for a counter was kept. A bound for another counter
+(steps) is still checked alongside.

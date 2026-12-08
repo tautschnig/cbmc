@@ -288,7 +288,9 @@ after each update of counter \fIc\fR, assert that its value does not exceed
 \fIn\fR (property class \fBcost-bound\fR); \fIc\fR is one of \fBsteps\fR,
 \fBallocated-bytes\fR, \fBlive-bytes\fR, \fBpeak-live-bytes\fR,
 \fBunknown-calls\fR, or \fBloop:\fR\fIf\fR.\fIn\fR (requires
-\fB\-\-cost\-loop\-counters\fR). May be repeated. The script
+\fB\-\-cost\-loop\-counters\fR). May be repeated, also for the same
+counter: each bound gives its own assertion, so that one run of cbmc tells
+which of the bounds the counter can exceed. The script
 \fBscripts/cost_witness.py\fR in the CBMC sources uses this option to find,
 for small input sizes, the maximal value of a counter and an input that
 attains it.
