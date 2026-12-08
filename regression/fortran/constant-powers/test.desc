@@ -1,0 +1,15 @@
+CORE
+main.f90
+fail.c --bounds-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+At execution time, x ** n calls a function that the front-end generates;
+a constant expression cannot call it and evaluates the same operations
+during translation instead.
+gfortran 13.3 rounds the constant (1.0d0, 2.0d0) ** (-3) correctly, which
+differs from its own value at execution time in the last bits of both
+parts; this test requires the two values to agree.

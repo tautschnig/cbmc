@@ -860,6 +860,20 @@ allocatables, pointers) are not converted yet.
   that multiplies; the mathematical functions call the C library, whose
   CBMC models are partly over-approximations (sin and cos give any
   value in [-1, 1]; atan, tan, sinh and others have no model).
+* **Constant expressions** (F2023 10.1.12) convert as other expressions
+  and are then folded by the simplifier with the rounding mode bound to
+  nearest (17.4); COMPLEX arithmetic and conversions fold part by part,
+  with the operations that `remove_complex` lowers them to at execution
+  time. `**` with an INTEGER exponent performs the generated function's
+  multiplications during translation, so that a constant has the value
+  that the same expression has at execution time (gfortran's constant
+  folding rounds correctly instead, which can differ in the last bits).
+  An INTEGER operation or conversion whose value its kind cannot
+  represent is an error there (10.1.5.2.4), rather than wrapping around.
+  The operations that call the C library (`**` with a REAL or COMPLEX
+  exponent, SQRT, EXP, ABS of a COMPLEX value, ...) are not evaluated
+  during translation; a constant expression that needs one is an
+  error.
 
 ### 8.2 FCVS
 

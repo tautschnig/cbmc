@@ -1,0 +1,9 @@
+CORE
+main.f90
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f90 line 5 column 29: INTEGER zero raised to a negative power$
+--
+^warning: ignoring
+--

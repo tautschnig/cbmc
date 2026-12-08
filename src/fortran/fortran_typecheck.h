@@ -460,6 +460,15 @@ protected:
   exprt convert_binary(const fortran_exprt &);
   exprt convert_unary(const fortran_exprt &);
   exprt convert_power(exprt base, exprt exponent, const source_locationt &);
+  /// The value of \p base ** \p exponent, with an INTEGER \p exponent, in
+  /// a constant expression: the operations that the function of
+  /// power_function performs at execution time, evaluated during
+  /// translation with round-to-nearest. Nothing if \p base or
+  /// \p exponent does not evaluate to a constant.
+  std::optional<exprt> constant_power(
+    const exprt &base,
+    const exprt &exponent,
+    const source_locationt &);
   exprt convert_function_call(entityt &, const fortran_exprt &);
   exprt convert_intrinsic(const std::string &name, const fortran_exprt &);
   /// the name of the function of the C library that computes \p base for

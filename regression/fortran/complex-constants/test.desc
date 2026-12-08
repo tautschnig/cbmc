@@ -1,0 +1,12 @@
+CORE
+main.f90
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The simplifier folds complex arithmetic and conversions on complex
+constants with a bound rounding mode part by part, with the operations
+that remove_complex lowers them to.

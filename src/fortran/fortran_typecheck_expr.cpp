@@ -693,6 +693,22 @@ exprt fortran_typecheckt::convert_unary(const fortran_exprt &expr)
   error(expr.location, "defined operators are not supported");
 }
 
+/// the value 1 of the INTEGER, REAL or COMPLEX type \p type
+static exprt power_one(const typet &type)
+{
+  if(type.id() == ID_complex)
+  {
+    const auto &part = to_floatbv_type(to_complex_type(type).subtype());
+    return complex_exprt{
+      ieee_floatt::one(part).to_expr(),
+      ieee_floatt::zero(part).to_expr(),
+      to_complex_type(type)};
+  }
+  if(type.id() == ID_floatbv)
+    return ieee_floatt::one(to_floatbv_type(type)).to_expr();
+  return from_integer(1, type);
+}
+
 /// Creates, on first use, the function that computes `base ** exponent`
 /// for an INTEGER exponent by repeated squaring (F2023 10.1.5.2.2).
 static irep_idt power_function(
@@ -746,19 +762,7 @@ static irep_idt power_function(
   symbol_exprt result = result_symbol.symbol_expr();
   result.add_source_location() = location;
 
-  exprt one = nil_exprt{};
-  if(base_type.id() == ID_signedbv)
-    one = from_integer(1, base_type);
-  else if(base_type.id() == ID_floatbv)
-    one = ieee_floatt::one(to_floatbv_type(base_type)).to_expr();
-  else if(is_complex)
-  {
-    const auto &part = to_floatbv_type(to_complex_type(base_type).subtype());
-    one = complex_exprt{
-      ieee_floatt::one(part).to_expr(),
-      ieee_floatt::zero(part).to_expr(),
-      to_complex_type(base_type)};
-  }
+  exprt one = power_one(base_type);
   const exprt zero_n = from_integer(0, exponent_type);
   const exprt one_n = from_integer(1, exponent_type);
 
@@ -870,6 +874,60 @@ std::string fortran_typecheckt::c_math_name(
       "architecture");
 }
 
+std::optional<exprt> fortran_typecheckt::constant_power(
+  const exprt &base,
+  const exprt &exponent,
+  const source_locationt &location)
+{
+  auto evaluate = [this, &location](exprt expr)
+  {
+    round_constant_to_nearest(expr);
+    check_integer_range(expr, location);
+    return simplify_expr(std::move(expr), ns);
+  };
+  exprt x = evaluate(base);
+  const auto exponent_value = numeric_cast<mp_integer>(evaluate(exponent));
+  if(!is_constant_value(x) || !exponent_value.has_value())
+    return {};
+  mp_integer n = *exponent_value;
+  const typet &type = base.type();
+  const exprt one = power_one(type);
+
+  if(n < 0)
+  {
+    if(is_integer(type))
+    {
+      // 1 / x ** -n, an integer quotient (F2023 10.1.5.2.1): 1 for x = 1,
+      // +-1 for x = -1, 0 otherwise, and undefined for x = 0, which
+      // 10.1.5.2.4 prohibits
+      const mp_integer value = numeric_cast_v<mp_integer>(to_constant_expr(x));
+      if(value == 0)
+        error(location, "INTEGER zero raised to a negative power");
+      if(value == 1 || (value == -1 && n % 2 == 0))
+        return one;
+      if(value == -1)
+        return from_integer(-1, type);
+      return from_integer(0, type);
+    }
+    x = evaluate(div_exprt{one, x});
+    n = -n;
+  }
+
+  exprt result = one;
+  while(n > 0)
+  {
+    if(n % 2 != 0)
+      result = evaluate(mult_exprt{result, x});
+    n /= 2;
+    if(n > 0)
+      x = evaluate(mult_exprt{x, x});
+  }
+  if(!is_constant_value(result))
+    return {};
+  result.add_source_location() = location;
+  return result;
+}
+
 exprt fortran_typecheckt::convert_power(
   exprt base,
   exprt exponent,
@@ -879,6 +937,12 @@ exprt fortran_typecheckt::convert_power(
     error(location, "a numeric operand is required");
   if(is_integer(exponent.type()))
   {
+    // a constant expression is evaluated during translation
+    if(constant_only)
+    {
+      if(auto value = constant_power(base, exponent, location))
+        return *value;
+    }
     const irep_idt function = power_function(
       symbol_table, base.type(), exponent.type(), checks.div_by_zero, location);
     const typet type = base.type();
