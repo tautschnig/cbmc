@@ -1,0 +1,22 @@
+CORE
+min_max.i
+--arch arm64 --os freebsd
+^\[main\.assertion\.\d+\] line \d+ vminq_s8, vmaxq_s8: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vminq_u8, vmaxq_u8: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vmin_s16: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ quiet NaN: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ signalling NaN: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ zeros: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ signalling first: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vmin_f64, vmax_f64: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vminq_f16, vmaxq_f16: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+no body for callee
+--
+In Clang mode on AArch64 (here selected with --os freebsd), the element-wise
+minimum and maximum builtins compute what SMIN, UMIN, FMIN, SMAX, UMAX and FMAX
+compute, including the NaN that a floating-point lane gets.

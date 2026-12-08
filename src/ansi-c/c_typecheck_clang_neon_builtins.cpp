@@ -11,10 +11,14 @@ Author: Michael Tautschnig
 /// arm_neon.h implements the lane access, load and store intrinsics
 
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
 #include <util/byte_operators.h>
 #include <util/c_types.h>
 #include <util/config.h>
+#include <util/expr_util.h>
+#include <util/floatbv_expr.h>
+#include <util/ieee_float.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
 #include <util/prefix.h>
@@ -113,6 +117,148 @@ store(const exprt &lhs, const exprt &rhs, const source_locationt &location)
 {
   return typecast_exprt{
     side_effect_expr_assignt{lhs, rhs, location}, empty_typet{}};
+}
+
+/// The minimum or maximum of two floating-point lanes as AArch64's FMIN and
+/// FMAX compute it (with the default FPCR of Linux: no flush to zero, NaNs
+/// propagated): a signalling NaN operand, made quiet, the first one first;
+/// then a quiet NaN operand, the first one first; then the smaller (larger)
+/// number, where -0 is smaller than +0.
+/// \param a_bits: the bits of the first lane
+/// \param b_bits: the bits of the second lane, of the type of \p a_bits
+/// \param type: the floating-point type of the lanes
+/// \param min: whether to compute the minimum (else the maximum)
+/// \return the bits of the result, of the type of \p a_bits
+static exprt float_min_max(
+  const exprt &a_bits,
+  const exprt &b_bits,
+  const floatbv_typet &type,
+  bool min)
+{
+  const std::size_t quiet_bit = type.get_f() - 1;
+  const exprt a_value = bit_cast_exprt{a_bits, type}.lower();
+  const exprt b_value = bit_cast_exprt{b_bits, type}.lower();
+  const auto signalling = [quiet_bit](const exprt &value, const exprt &bits)
+  {
+    return and_exprt{
+      isnan_exprt{value},
+      not_exprt{extractbit_exprt{bits, from_integer(quiet_bit, size_type())}}};
+  };
+  const auto quiet = [quiet_bit](const exprt &bits)
+  { return bitor_exprt{bits, from_integer(power(2, quiet_bit), bits.type())}; };
+  const irep_idt relation = min ? ID_lt : ID_gt;
+  // equal numbers have the same bits, except for zeros of different signs
+  const exprt equal = min ? exprt{bitor_exprt{a_bits, b_bits}}
+                          : exprt{bitand_exprt{a_bits, b_bits}};
+  return if_exprt{
+    signalling(a_value, a_bits),
+    quiet(a_bits),
+    if_exprt{
+      signalling(b_value, b_bits),
+      quiet(b_bits),
+      if_exprt{
+        isnan_exprt{a_value},
+        a_bits,
+        if_exprt{
+          isnan_exprt{b_value},
+          b_bits,
+          if_exprt{
+            binary_relation_exprt{a_value, relation, b_value},
+            a_bits,
+            if_exprt{
+              binary_relation_exprt{b_value, relation, a_value},
+              b_bits,
+              equal}}}}}};
+}
+
+/// The value of an element-wise minimum or maximum: vmin_v, vminq_v, vmax_v
+/// and vmaxq_v (vector, vector, type code), and vmin_f16, vminq_f16, vmax_f16
+/// and vmaxq_f16, which Clang passes the type code of float16, too. Clang
+/// generates SMIN, UMIN, FMIN, SMAX, UMAX or FMAX for them on AArch64 (and
+/// arm.neon.vmins, vminu, vmaxs or vmaxu on 32-bit ARM). Each lane of the
+/// value uses the arguments, so that a call with arguments that have side
+/// effects is left as it is.
+/// \param builtin: the name of the builtin without `__builtin_neon_`
+/// \param expr: the call, with type-checked arguments
+/// \param aarch64: whether the target is AArch64; on 32-bit ARM, where the
+///   floating-point semantics of NEON differ, only integer lanes are handled
+/// \param ns: the namespace
+/// \return the value, or nil if the call is not of this form
+static exprt neon_min_max(
+  const std::string &builtin,
+  const side_effect_expr_function_callt &expr,
+  bool aarch64,
+  const namespacet &ns)
+{
+  const bool min = builtin == "vmin_v" || builtin == "vminq_v" ||
+                   builtin == "vmin_f16" || builtin == "vminq_f16";
+  const bool max = builtin == "vmax_v" || builtin == "vmaxq_v" ||
+                   builtin == "vmax_f16" || builtin == "vmaxq_f16";
+  const exprt::operandst &arguments = expr.arguments();
+  if(
+    (!min && !max) || arguments.size() != 3 ||
+    arguments[0].type().id() != ID_vector ||
+    arguments[1].type() != arguments[0].type() ||
+    expr.type() != arguments[0].type() ||
+    has_subexpr(arguments[0], ID_side_effect) ||
+    has_subexpr(arguments[1], ID_side_effect))
+  {
+    return nil_exprt{};
+  }
+
+  const auto code = numeric_cast<mp_integer>(simplify_expr(arguments[2], ns));
+  const auto vector_size = pointer_offset_size(arguments[0].type(), ns);
+  if(!code.has_value() || *code < 0 || *code > 0x3f || !vector_size)
+    return nil_exprt{};
+  const std::size_t vector_bytes = numeric_cast_v<std::size_t>(*vector_size);
+  // NeonTypeFlags: Int8 to Int64, Float16, Float32 and Float64
+  const std::size_t element_kind = numeric_cast_v<std::size_t>(*code % 16);
+  const bool is_unsigned = (*code / 16) % 2 == 1;
+  std::optional<floatbv_typet> float_type;
+  std::size_t element_bytes;
+  if(element_kind <= 3)
+    element_bytes = std::size_t{1} << element_kind;
+  else if(element_kind >= 8 && element_kind <= 10 && aarch64)
+  {
+    const ieee_float_spect spec =
+      element_kind == 8   ? ieee_float_spect::half_precision()
+      : element_kind == 9 ? ieee_float_spect::single_precision()
+                          : ieee_float_spect::double_precision();
+    float_type = spec.to_type();
+    element_bytes = std::size_t{2} << (element_kind - 8);
+  }
+  else
+    return nil_exprt{};
+  if(vector_bytes % element_bytes != 0)
+    return nil_exprt{};
+  const std::size_t lanes = vector_bytes / element_bytes;
+
+  const unsignedbv_typet bits_type{element_bytes * 8};
+  const typet lane_type = float_type.has_value() || is_unsigned
+                            ? typet{bits_type}
+                            : typet{signedbv_typet{element_bytes * 8}};
+  const vector_typet lane_vector_type{
+    c_index_type(), lane_type, from_integer(lanes, c_index_type())};
+  const exprt a = reinterpret(arguments[0], lane_vector_type);
+  const exprt b = reinterpret(arguments[1], lane_vector_type);
+  exprt::operandst result;
+  result.reserve(lanes);
+  for(std::size_t k = 0; k < lanes; ++k)
+  {
+    const exprt index = from_integer(k, c_index_type());
+    const index_exprt a_lane{a, index}, b_lane{b, index};
+    if(float_type.has_value())
+      result.push_back(float_min_max(a_lane, b_lane, *float_type, min));
+    else
+    {
+      result.push_back(if_exprt{
+        binary_relation_exprt{a_lane, min ? ID_lt : ID_gt, b_lane},
+        a_lane,
+        b_lane});
+    }
+  }
+  return reinterpret(
+    vector_exprt{std::move(result), lane_vector_type}, expr.type());
 }
 
 /// The value of a lane access: vget_lane_*, vgetq_lane_* and vdup[bhsd]_lane*
@@ -264,12 +410,12 @@ static exprt neon_load_store(
   else if(load && dup_variant && arguments.size() == 2)
   {
     // (pointer, code): the loaded lane in every lane
-    const vector_typet lanes_type{
+    const vector_typet lane_vector_type{
       c_index_type(), element_type, from_integer(lanes, c_index_type())};
     return reinterpret(
       vector_exprt{
         exprt::operandst(lanes, object(arguments[0], element_type)),
-        lanes_type},
+        lane_vector_type},
       expr.type());
   }
   else if(load && !lane_variant && arguments.size() == 2)
@@ -329,7 +475,10 @@ exprt c_typecheck_baset::typecheck_clang_neon_builtin(
   }
 
   const std::string builtin = name.substr(prefix.size());
-  exprt result = neon_lane_access(builtin, expr, *this);
+  exprt result =
+    neon_min_max(builtin, expr, config.ansi_c.arch == "arm64", *this);
+  if(result.is_nil())
+    result = neon_lane_access(builtin, expr, *this);
   if(result.is_nil())
     result = neon_load_store(builtin, expr, *this);
 

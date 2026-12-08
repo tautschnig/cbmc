@@ -1,0 +1,19 @@
+CORE no-new-smt
+min_max.i
+--arch armhf --os freebsd
+^\[main\.assertion\.\d+\] line \d+ vminq_s8, vmaxq_s8: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vminq_u8, vmaxq_u8: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vmin_s16: SUCCESS$
+^\[main\.no-body\.__builtin_neon_vminq_v\] line \d+ no body for callee __builtin_neon_vminq_v: FAILURE$
+^\[main\.no-body\.__builtin_neon_vminq_f16\] line \d+ no body for callee __builtin_neon_vminq_f16: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[main\.assertion\.\d+\] line \d+ vm(in|ax)q?_[su](8|16): FAILURE$
+--
+On 32-bit ARM, only integer lanes have semantics: NEON's floating-point
+minimum and maximum are not modelled there, so these calls keep their
+"no body" failure. The incremental SMT back end does not support the
+floating-point comparisons of the results that have no semantics.
