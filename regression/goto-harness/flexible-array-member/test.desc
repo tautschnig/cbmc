@@ -1,0 +1,16 @@
+CORE
+main.c
+harness.gb --harness-type call-function --function entry_function --min-null-tree-depth 1
+^\[entry_function.assertion.1\] line \d+ assertion s->rows == 0: SUCCESS$
+^\[entry_function.assertion.2\] line \d+ assertion s->length == 0: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+A struct with a pointer to an array of unknown size and a flexible array
+member can be initialised: the pointer is set to NULL, the flexible array
+member is skipped, and the other members are set to non-deterministic
+values. goto-harness used to fail the precondition of to_constant_expr when
+building a name for the pointer's type.

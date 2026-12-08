@@ -135,11 +135,31 @@ recursive_initializationt::recursive_initializationt(
     this->initialization_config.pointers_to_treat_equal.size());
 }
 
+/// Whether \p type is an array type without a constant size, such as a
+/// flexible array member or an array declared without a size.
+static bool is_array_of_unknown_size(const typet &type)
+{
+  return type.id() == ID_array && !to_array_type(type).size().is_constant();
+}
+
 void recursive_initializationt::initialize(
   const exprt &lhs,
   const exprt &depth,
   code_blockt &body)
 {
+  // No object of an array type without a constant size can be built: a
+  // flexible array member has no elements in the object built here, and a
+  // pointer to such an array type is set to NULL.
+  if(is_array_of_unknown_size(lhs.type()))
+    return;
+  if(
+    lhs.type().id() == ID_pointer &&
+    is_array_of_unknown_size(to_pointer_type(lhs.type()).base_type()))
+  {
+    body.add(
+      code_assignt{lhs, null_pointer_exprt{to_pointer_type(lhs.type())}});
+    return;
+  }
   if(lhs.id() == ID_symbol && !initialization_config.selection_specs.empty())
   {
     auto lhs_id = to_symbol_expr(lhs).identifier();
