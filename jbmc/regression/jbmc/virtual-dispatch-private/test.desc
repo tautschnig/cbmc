@@ -1,0 +1,16 @@
+CORE
+q.Main
+--function q.Main.check -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^\[java::q\.Main\.samePackage:\(\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.otherPackage:\(\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.bothPrivate:\(\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.bothPrivate:\(\)V\.assertion\.2\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+From Java 11 on (class file version 55), javac calls private methods with
+invokevirtual. A virtual call of a private method calls that method (JVMS
+5.4.6), not methods of the same name and descriptor declared in subclasses.

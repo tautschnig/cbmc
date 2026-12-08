@@ -1,0 +1,23 @@
+CORE
+q.Main
+--function q.Main.check -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^\[java::q\.Main\.staticMethod:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.otherPackage:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.samePackage:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.samePackageCalledFromOtherPackage:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.inherited:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.transitive:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.transitiveThroughPublic:\(\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.notTransitive:\(\)V\.assertion\.1\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Virtual calls of a method with default (package) access dispatch only to
+methods that can override it (JVMS 5.4.5, 5.4.6): a method of the same name
+and descriptor in a subclass is no override if it is static, or if it is
+declared in another package and does not override a method between the two
+classes that overrides the called method (transitive overriding). p.J is
+written in Jasmin because javac rejects its weaker access.

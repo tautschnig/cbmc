@@ -1,0 +1,19 @@
+CORE
+q.Main
+--function q.Main.check --no-lazy-methods -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^\[java::q\.Main\.staticMethod:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.otherPackage:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.samePackage:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.samePackageCalledFromOtherPackage:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.inherited:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.transitive:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.transitiveThroughPublic:\(\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.notTransitive:\(\)V\.assertion\.1\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As test.desc, but with --no-lazy-methods: all methods of all classes are
+converted and in the symbol table when the dispatch tables are built.

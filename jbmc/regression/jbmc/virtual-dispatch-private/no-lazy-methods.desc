@@ -1,0 +1,14 @@
+CORE
+q.Main
+--function q.Main.check --no-lazy-methods -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^\[java::q\.Main\.samePackage:\(\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.otherPackage:\(\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.bothPrivate:\(\)V\.assertion\.1\] .*: SUCCESS$
+^\[java::q\.Main\.bothPrivate:\(\)V\.assertion\.2\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As test.desc, but with all methods converted.

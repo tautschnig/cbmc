@@ -1,0 +1,14 @@
+CORE
+q.Main
+--function q.Main.staticMethod -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^\[java::q\.Main\.staticMethod:\(I\)V\.assertion\.1\] .*: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+function overrides must have matching argument counts
+--
+q.B declares a static method of the same name and descriptor as p.A.scale,
+which has default access. A virtual call of p.A.scale on a q.B object calls
+p.A.scale; dispatching it to the static method violated an invariant.
