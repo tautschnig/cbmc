@@ -1,0 +1,11 @@
+CORE
+main.py
+--python-type-analysis
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 3 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of type-analysis-module-exports: f(1.5) is 2.5.

@@ -1,0 +1,12 @@
+CORE
+main.py
+--unwind 4 --python-type-analysis
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 11 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+^\[python-type-analysis\.\d+\] .*: FAILURE$
+--
+Twin of type-analysis-narrow: f(df) is 1.

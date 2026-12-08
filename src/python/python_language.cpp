@@ -24,6 +24,7 @@
 
 #include "expr2python.h"
 #include "python_converter.h"
+#include "python_type_analysis.h"
 #include "python_value_type.h"
 
 #include <cstdlib>
@@ -38,6 +39,13 @@
 #include <vector>
 
 std::string &python_type_annotations_path();
+
+/// --python-type-analysis: run python_type_analysis on each parsed module.
+static bool &python_type_analysis_enabled()
+{
+  static bool enabled = false;
+  return enabled;
+}
 
 std::set<std::string> python_languaget::extensions() const
 {
@@ -108,6 +116,8 @@ void python_languaget::set_language_options(
   // The dedicated dict-size flag wins over the list-length coupling.
   python_type_annotations_path() =
     options.get_option("python-type-annotations");
+  python_type_analysis_enabled() =
+    options.get_bool_option("python-type-analysis");
   std::string max_dict = options.get_option("python-max-dict-size");
   if(!max_dict.empty())
     python_max_dict_size_config() = std::stoul(max_dict);
@@ -896,6 +906,8 @@ bool python_languaget::parse(
 
   parse_tree.filename = path;
   qualify_local_classes(parse_tree.ast_json);
+  if(python_type_analysis_enabled())
+    python_type_analysis(parse_tree.ast_json, true);
   apply_type_annotations(path, parse_tree.ast_json, message_handler);
 
   return false;
@@ -1349,6 +1361,19 @@ const jsont *python_languaget::resolve_module(
   }
 
   qualify_local_classes(module_ast);
+  if(python_type_analysis_enabled())
+  {
+    // Not the library's models: they are written against the converter's
+    // model (intrinsics, representation fields), and a narrowing there
+    // changed a model's result (decimal-p3; plan section 16.3).
+    init_library_paths_if_needed();
+    bool library = false;
+    for(const auto &lib : library_paths)
+      library =
+        library || found_path.compare(0, lib.size() + 1, lib + "/") == 0;
+    if(!library)
+      python_type_analysis(module_ast, false);
+  }
   apply_type_annotations(found_path, module_ast, handler);
   parsed_modules[module_name] = std::move(module_ast);
   parsed_module_paths[module_name] = found_path;

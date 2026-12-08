@@ -176,6 +176,8 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
   if(cmdline.isset("python-max-dict-size"))
     options.set_option(
       "python-max-dict-size", cmdline.get_value("python-max-dict-size"));
+  if(cmdline.isset("python-type-analysis"))
+    options.set_option("python-type-analysis", true);
   if(cmdline.isset("python-type-annotations"))
     options.set_option(
       "python-type-annotations", cmdline.get_value("python-type-annotations"));
@@ -1285,6 +1287,8 @@ void cbmc_parse_optionst::help()
     "Python frontend options:\n"
     " {y--python-max-dict-size} {uN} \t model dicts with {uN} slots"
     " (defaults to the list capacity)\n"
+    " {y--python-type-analysis} \t (experimental) narrow values by a sound"
+    " type analysis of each module\n"
     " {y--python-type-annotations} {ufile} \t (experimental) the types of"
     " expressions, from a sound type analysis\n"
     " {y--python-max-list-length} {uN} \t model lists/dicts with capacity {uN}"

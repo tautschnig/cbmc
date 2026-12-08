@@ -4288,10 +4288,33 @@ are checked, not trusted. Results with annotations:
 - Symex time (about 110 s on 1p1lo_tight and mut_false, 80 s on h1) did
   not change: it is the next cost, and not type dispatch.
 
-Next: the C++ analysis (16.3 recommendation), with the prototype as its
-reference on the suite; then the other consumers (`len`, iteration,
-`in`, the hashability and slot checks, dict views for record dicts) and
-stage 3.
+**The C++ analysis (2026-12-08).** `src/python/python_type_analysis.cpp`
+ports tyan.py (atoms as strings, the same heap, scopes, calls, escape and
+narrowing; class decorators, dataclass included, make a class opaque, a
+coarsening of the prototype's dataclass constructor). `--python-type-analysis`
+runs it on the main module and on each imported user module (not on the
+library's models: a narrowing in the decimal model changed its result,
+decimal-p3, not investigated); a module other than the main one is
+analysed alone, so its module-level definitions escape and its globals
+may hold anything. Checks:
+- the programs of the suite with the C++ analysis and with the
+  prototype's annotations of main.py are identical for every test that
+  imports nothing (the 37 that differ import modules the prototype did
+  not annotate, or rename local classes);
+- the suite passes with `--python-type-analysis` for every test, no
+  `python-type-analysis` property fails, pyhard 0 of 133 failed;
+- harnesses with `--python-type-analysis`: 1p1lo_tight 4794
+  instructions (283 tag), 412 to 247 s (solver 287 to 134 s); mut_false
+  173 s (solver 61 s); h1 unchanged (7754 instructions, 90 s): its code
+  is in a star-imported module, analysed alone, whose functions take
+  anything. The prototype analysed them together (2057 of 2266 tag
+  instructions on precise lines).
+
+Next: analyse the main module with the user modules it imports as one
+program (h1), then the other consumers (`len`, iteration, `in`, the
+hashability and slot checks, per-key dict views) and stage 3. The
+decimal-p3 difference is a converter or analysis error to find before
+the library's models are analysed.
 
 **Fuzzing (2026-12-08).** `scripts/python_type_analysis/fuzz_oracle.sh`
 runs three oracles on generated programs that CPython runs: the
