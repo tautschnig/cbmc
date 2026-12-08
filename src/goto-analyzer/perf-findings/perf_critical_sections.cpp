@@ -31,6 +31,7 @@ Author: Michael Tautschnig
 #include <bound-analysis/loop_bounds.h>
 #include <langapi/language_util.h>
 
+#include "perf_cache_tests.h"
 #include "perf_library.h"
 #include "perf_util.h"
 
@@ -39,6 +40,7 @@ Author: Michael Tautschnig
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iomanip>
 #include <iterator>
 #include <list>
@@ -699,6 +701,11 @@ struct own_factst
   std::vector<irep_idt> callees;
   /// Calls of functions that report errors or do not return.
   std::size_t cold_calls = 0;
+  /// Cache tests whose miss side (lazy initialisation, cache fills) is not
+  /// counted, as text.
+  std::vector<std::string> lazy_tests;
+  /// Calls on the miss sides of cache tests (not counted).
+  std::size_t lazy_calls = 0;
   /// Locks it acquires, as text.
   std::vector<std::string> locks;
   /// The maximum number of locks its own regions hold at once.
@@ -749,6 +756,10 @@ struct factst
   std::size_t wait_loops = 0;
   /// Calls of functions that report errors or do not return (not counted).
   std::size_t cold_calls = 0;
+  /// Cache tests of the functions it may call whose miss sides are not
+  /// counted (with the call chain), and the calls there.
+  std::vector<std::string> callee_lazy_tests;
+  std::size_t lazy_calls = 0;
 };
 
 /// A critical section (or the acquisition path of a lock wrapper) with its
@@ -800,6 +811,15 @@ struct recordt
   /// The region has expensive work (a C1 finding).
   bool expensive = false;
   std::vector<std::string> sub_patterns;
+  /// For a region with cache tests: the hit path, whose facts are scored
+  /// (the region's work on miss paths runs once per object or key), the
+  /// tests and the work of the whole region.
+  const regiont *scored = nullptr;
+  std::vector<std::string> lazy_tests;
+  std::map<workt, std::pair<std::string, std::size_t>> miss_work;
+  /// The acquisition lies only on miss sides of cache tests before it in
+  /// its function (`if(zone->component) return; lock(); ...`), as text.
+  std::string lazy_acquisition;
   json_objectt json;
 };
 
@@ -1056,6 +1076,21 @@ private:
     const regiont *region,
     own_factst &facts) const;
   const own_factst &own_facts(const irep_idt &id);
+  /// \return the calls that cannot fill a cache (lock operations of the
+  ///   function \p id, error reports)
+  std::function<bool(targett)> no_fill(const irep_idt &id) const;
+  /// \return the cache tests of the whole function \p id (none for
+  ///   functions with more than max_lazy_instructions instructions)
+  struct function_cache_testst
+  {
+    std::vector<perf_cache_testt> tests;
+    /// The instructions reachable from the entry without a miss edge.
+    perf_target_sett hit;
+  };
+  const function_cache_testst &function_cache_tests(const irep_idt &id);
+  std::map<irep_idt, function_cache_testst> cache_tests_of;
+  /// Functions larger than this are not searched for cache tests.
+  static const std::size_t max_lazy_instructions = 3000;
   std::map<irep_idt, own_factst> function_facts;
   std::size_t region_depth(
     const irep_idt &id,
@@ -1068,6 +1103,8 @@ private:
   std::vector<recordt> records;
   /// The regions of the acquisition paths (stable addresses).
   std::list<regiont> acquisition_regions;
+  /// The hit paths of regions with cache tests (stable addresses).
+  std::list<regiont> hit_regions;
   census_countst counts;
 
   /// Find the lock events and regions of all functions, with the lock
@@ -3148,6 +3185,16 @@ void censust::frequency(recordt &record)
   record.init_only = init_only.count(id) != 0;
   if(!record.acquisition)
   {
+    // the acquisition lies only on the miss sides of cache tests: the
+    // per-object form of the once-guard (`if(zone->component) return;
+    // lock(); ...`)
+    const function_cache_testst &lazy = function_cache_tests(id);
+    if(!lazy.tests.empty() && lazy.hit.count(region.acquire) == 0)
+    {
+      record.once_guard = true;
+      record.lazy_acquisition =
+        perf_cache_test_text(lazy.tests.front(), ns, id);
+    }
     // a check of a global before the acquisition, which the region sets:
     // if(!cache) { lock(); if(!cache) cache = create(); unlock(); }, or
     // with an early return, also of a static local variable (rdma-core's
@@ -3619,6 +3666,39 @@ void censust::classify_call(
     facts.unknown_calls.insert(callee);
 }
 
+std::function<bool(targett)> censust::no_fill(const irep_idt &id) const
+{
+  const function_lockst &fl = locks_of(id);
+  return [this, &fl](targett t)
+  {
+    if(fl.events.count(t) != 0)
+      return true;
+    const irep_idt callee = callee_of(*t);
+    return !callee.empty() && (primitive(callee) != nullptr || is_cold(callee));
+  };
+}
+
+const censust::function_cache_testst &
+censust::function_cache_tests(const irep_idt &id)
+{
+  const auto known = cache_tests_of.find(id);
+  if(known != cache_tests_of.end())
+    return known->second;
+  function_cache_testst result;
+  const goto_functiont *f = body_of(id);
+  if(
+    f != nullptr && !f->body.instructions.empty() &&
+    f->body.instructions.size() <= max_lazy_instructions)
+  {
+    const auto start = f->body.instructions.begin();
+    result.tests =
+      perf_find_cache_tests(f->body, nullptr, start, ns, no_fill(id));
+    if(!result.tests.empty())
+      result.hit = perf_hit_path(f->body, nullptr, start, result.tests);
+  }
+  return cache_tests_of[id] = std::move(result);
+}
+
 const own_factst &censust::own_facts(const irep_idt &id)
 {
   const auto found = function_facts.find(id);
@@ -3630,6 +3710,15 @@ const own_factst &censust::own_facts(const irep_idt &id)
   {
     facts.instructions = f->body.instructions.size();
     const target_sett &cold = cold_instructions(id);
+    // (the miss sides of cache tests run once per object or key)
+    const function_cache_testst &lazy = function_cache_tests(id);
+    for(const auto &test : lazy.tests)
+    {
+      if(facts.lazy_tests.size() < 3)
+        facts.lazy_tests.push_back(perf_cache_test_text(test, ns, id));
+    }
+    auto on_miss_side = [&lazy](targett t)
+    { return !lazy.tests.empty() && lazy.hit.count(t) == 0; };
     for(auto t = f->body.instructions.begin(); t != f->body.instructions.end();
         ++t)
     {
@@ -3638,13 +3727,19 @@ const own_factst &censust::own_facts(const irep_idt &id)
       // (the calls of a block that ends in abort() are its error report)
       if(cold.count(t) != 0)
         ++facts.cold_calls;
+      else if(on_miss_side(t))
+        ++facts.lazy_calls;
       else
         classify_call(id, t, nullptr, facts);
     }
     for(const auto &loop : natural_loops(id).loop_map)
     {
-      if(!iterates(loop.first, loop.second, ns) || cold.count(loop.first) != 0)
+      if(
+        !iterates(loop.first, loop.second, ns) || cold.count(loop.first) != 0 ||
+        on_miss_side(loop.first))
+      {
         continue;
+      }
       std::string bound_text;
       bound_exprt bound = bound_exprt::infinity();
       const loop_classt c = classify_loop(id, loop.first, bound_text, bound);
@@ -3940,6 +4035,12 @@ factst censust::region_facts(const irep_idt &id, const regiont &region)
     facts.callee_lock_depth =
       std::max(facts.callee_lock_depth, callee.lock_depth);
     facts.cold_calls += callee.cold_calls;
+    facts.lazy_calls += callee.lazy_calls;
+    for(const auto &test : callee.lazy_tests)
+    {
+      if(facts.callee_lazy_tests.size() < 3)
+        facts.callee_lazy_tests.push_back(item.chain + ": " + test);
+    }
     if(item.depth >= options.max_call_depth)
     {
       if(!callee.callees.empty())
@@ -4165,8 +4266,10 @@ void censust::score(recordt &record) const
                            count(facts.loops, loop_classt::UNBOUNDED) +
                            count(facts.loops, loop_classt::UNKNOWN) !=
                          0;
+  const std::size_t own_size =
+    record.scored != nullptr ? record.scored->body.size() : region.body.size();
   const double size_estimate =
-    static_cast<double>(region.body.size() + facts.callee_instructions);
+    static_cast<double>(own_size + facts.callee_instructions);
   record.global_hot = !record.acquisition && record.scope == scopet::GLOBAL &&
                       region.event.kind != lock_kindt::RCU &&
                       !record.signal_wait && !record.init_only &&
@@ -4191,8 +4294,7 @@ void censust::score(recordt &record) const
     record.atomic_sleep |= !record.acquisition && !region.event.may_sleep &&
                            is_blocking(w.first) && w.second.second <= 1;
   }
-  const double size =
-    static_cast<double>(region.body.size() + facts.callee_instructions);
+  const double size = static_cast<double>(own_size + facts.callee_instructions);
   record.score = factor * work * (1 + std::log2(1 + size) / 16);
   record.expensive = expensive;
   if(expensive)
@@ -4275,6 +4377,36 @@ void censust::describe(recordt &record) const
   j["calleeLoopBounds"] = std::move(callee_loop_bounds);
   j["calleesTruncated"] = jsont::json_boolean(facts.callees_truncated);
   j["coldCalls"] = json_numbert{std::to_string(facts.cold_calls)};
+  if(record.scored != nullptr)
+  {
+    json_objectt lazy;
+    json_arrayt tests;
+    for(const auto &t : record.lazy_tests)
+      tests.push_back(json_stringt{t});
+    lazy["tests"] = std::move(tests);
+    lazy["hitInstructions"] =
+      json_numbert{std::to_string(record.scored->body.size())};
+    json_objectt miss;
+    for(const auto &w : record.miss_work)
+    {
+      json_objectt entry;
+      entry["site"] = json_stringt{w.second.first};
+      entry["depth"] = json_numbert{std::to_string(w.second.second)};
+      miss[as_string(w.first)] = std::move(entry);
+    }
+    lazy["missWork"] = std::move(miss);
+    j["lazy"] = std::move(lazy);
+  }
+  if(!facts.callee_lazy_tests.empty())
+  {
+    json_arrayt tests;
+    for(const auto &t : facts.callee_lazy_tests)
+      tests.push_back(json_stringt{t});
+    j["calleeLazyTests"] = std::move(tests);
+    j["lazyCalls"] = json_numbert{std::to_string(facts.lazy_calls)};
+  }
+  if(!record.lazy_acquisition.empty())
+    j["lazyAcquisition"] = json_stringt{record.lazy_acquisition};
   if(facts.cost_complete)
   {
     std::ostringstream out;
@@ -4364,7 +4496,48 @@ void censust::add_record(
   record.function = id;
   record.region = &region;
   record.acquisition = acquisition;
-  record.facts = region_facts(id, region);
+  // a region with cache tests is scored by its hit path: what runs when
+  // the object, key or flag is present
+  const auto start = std::next(region.acquire);
+  if(!acquisition && region.body.count(start) != 0)
+  {
+    const goto_programt &body = body_of(id)->body;
+    const auto tests =
+      perf_find_cache_tests(body, &region.body, start, ns, no_fill(id));
+    if(!tests.empty())
+    {
+      const perf_target_sett hit =
+        perf_hit_path(body, &region.body, start, tests);
+      if(hit.size() < region.body.size())
+      {
+        regiont scored = region;
+        scored.body = hit;
+        hit_regions.push_back(std::move(scored));
+        record.scored = &hit_regions.back();
+        for(const auto &test : tests)
+          record.lazy_tests.push_back(perf_cache_test_text(test, ns, id));
+      }
+    }
+  }
+  record.facts = region_facts(id, record.scored ? *record.scored : region);
+  if(record.scored != nullptr)
+  {
+    // (only if the miss sides have work of their own)
+    const factst full = region_facts(id, region);
+    for(const auto &w : full.work)
+    {
+      if(record.facts.work.count(w.first) == 0)
+        record.miss_work[w.first] = w.second;
+    }
+    if(
+      record.miss_work.empty() && full.loops == record.facts.loops &&
+      full.callee_loops.size() == record.facts.callee_loops.size())
+    {
+      record.scored = nullptr;
+      record.lazy_tests.clear();
+      record.facts = full;
+    }
+  }
   record.scope = scope_of(region.event.key, infos.at(id));
   record.signal_wait = !acquisition && is_signal_wait(id, region);
   if(!acquisition)

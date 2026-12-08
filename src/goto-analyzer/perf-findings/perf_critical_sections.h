@@ -66,6 +66,13 @@ Author: Michael Tautschnig
 /// sleep-in-atomic (a correctness bug if the path is feasible, not a
 /// performance finding).
 ///
+/// Lazy initialisation per object or key (perf_cache_tests.h): a region
+/// that tests a pointer, flag or key and fills it only on the miss side is
+/// scored by its hit path, with the miss side's work reported separately;
+/// the miss sides of such tests in the functions a region calls are not
+/// counted; an acquisition that only runs on the miss side of a test before
+/// it is once-guarded.
+///
 /// Regions with expensive work are reported as findings of class C1. No
 /// concurrency semantics is used: whether the lock is contended is not
 /// decided, and the score is a static ranking, not a measured cost.

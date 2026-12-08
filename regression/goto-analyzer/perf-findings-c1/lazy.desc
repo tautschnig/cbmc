@@ -1,0 +1,28 @@
+CORE
+lazy.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"function": "lang_string",\n(.*\n){0,12}.*"lazy": \{\n.*"hitInstructions": [0-9]+,\n.*"missWork": \{\n.*"allocation": \{\n(.*\n){0,6}.*"io": \{\n(.*\n){0,4}.*"tests": \[ "lang->strings != \(\(char \*\)NULL\) \(lazy.c:47\), filled at line 48" \]
+"function": "tree_lookup",\n(.*\n){0,12}.*"lazy": \{\n(.*\n){0,12}.*"tests": \[ ".*tree->for_write == for_write\) \(lazy.c:68\), filled at line 7[56]" \]
+"function": "plugin_load",\n(.*\n){0,12}.*"lazy": \{\n(.*\n){0,12}.*"tests": \[ ".*\(lazy.c:96\), filled at line 107", ".*plugin->module.*\(lazy.c:98\), filled at line 111" \]
+"frequency": "once",\n.*"function": "load_builtin",\n(.*\n){0,30}.*"lazyAcquisition": "zone->component != NULL \(lazy.c:127\), filled at line 136",
+"function": "queue_flush",\n(.*\n){0,40}.*"subPatterns": \[ "C1a", "C1a-io"
+"function": "log_text",\n(.*\n){0,40}.*"subPatterns": \[ "C1a", "C1a-io"
+"calleeLazyTests": \[ "load_builtin: zone->component != NULL \(lazy.c:127\), filled at line 136".*\],\n(.*\n){0,30}.*"function": "utc_offset",\n(.*\n){0,40}.*"work": \{\},
+"C1/proven": 2
+--
+"function": "(lang_string|tree_lookup|plugin_load)",\n(.*\n){0,40}.*"subPatterns": \[ "C1a"
+--
+Lazy initialisation per object or key: a test of a pointer, a flag or a
+key whose miss side fills what it reads (an assignment, a call that gets
+the object or the lookup's container) is a cache test; the region is scored
+by its hit path, and the work of the miss side is reported as missWork
+(CUPS' language catalogue, gvfs' tree cache, GStreamer's plugin loading).
+An acquisition that only runs on the miss side of a test before it
+(libical's per-zone check before the lock) is a once-guard, and the
+miss side of such a test in a called function is not work of the caller's
+region (calleeLazyTests). Early exits on
+an empty queue or a closed log descriptor are not cache tests: the I/O
+after them stays work under the lock.
