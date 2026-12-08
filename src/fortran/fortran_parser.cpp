@@ -515,7 +515,7 @@ enum class unit_partt
 };
 } // namespace
 
-/// `name([name, ...]) = expr`, the form of a statement function (R1544).
+/// `name([name, ...]) = expr`, the form of a statement function (R1547).
 /// In a specification part, Flang's parser takes it for one, as we do
 /// for checking the statement order; semantic analysis decides.
 static bool has_statement_function_form(const fortran_stmtt &stmt)

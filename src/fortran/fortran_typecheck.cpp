@@ -372,7 +372,7 @@ void fortran_typecheckt::process_specification_part()
     }
     if(in_specification && stmt.kind == fortran_stmt_kindt::ASSIGNMENT)
     {
-      // a statement function (R1544): `f(x, y) = expr`, f not an array
+      // a statement function (R1547): `f(x, y) = expr`, f not an array
       const auto &lhs = *stmt.get<fortran_assignment_stmtt>().lhs;
       if(
         lhs.kind == fortran_exprt::kindt::PART_REF &&
@@ -1945,7 +1945,7 @@ void fortran_typecheckt::classify_dummy_procedures()
   };
   for(const auto &stmt : unit.unit->statements)
   {
-    // the expression of a statement function (R1544) may reference
+    // the expression of a statement function (R1547) may reference
     // procedures as well; its own dummy arguments are scalars
     if(
       unit.specification.count(stmt.get()) != 0 &&
