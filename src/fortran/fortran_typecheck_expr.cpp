@@ -212,6 +212,7 @@ std::optional<exprt> fortran_typecheckt::try_constant(const fortran_exprt &expr)
 {
   const bool outer = constant_only;
   constant_only = true;
+  library_operation_in_constant.clear();
   std::optional<exprt> value;
   try
   {
@@ -220,8 +221,9 @@ std::optional<exprt> fortran_typecheckt::try_constant(const fortran_exprt &expr)
     check_integer_range(converted, expr.location);
     value = simplify_expr(std::move(converted), ns);
   }
-  catch(const not_constantt &)
+  catch(const not_constantt &not_constant)
   {
+    library_operation_in_constant = not_constant.library_operation;
   }
   catch(...)
   {
@@ -259,6 +261,15 @@ static bool is_constant_value(const exprt &value)
 exprt fortran_typecheckt::constant_value(const fortran_exprt &expr)
 {
   const auto value = try_constant(expr);
+  if(!value.has_value() && !library_operation_in_constant.empty())
+  {
+    // F2023 10.1.12 allows it, but CBMC evaluates it with the C library
+    // during execution only
+    error(
+      expr.location,
+      "evaluating " + library_operation_in_constant +
+        " in a constant expression is not supported");
+  }
   if(!value.has_value() || !is_constant_value(*value))
     error(expr.location, "a constant expression is required");
   return *value;
@@ -874,6 +885,24 @@ std::string fortran_typecheckt::c_math_name(
       "architecture");
 }
 
+symbol_exprt fortran_typecheckt::c_math_function(
+  const std::string &operation,
+  const std::string &base,
+  const typet &type,
+  const std::vector<typet> &parameters,
+  const typet &return_type,
+  const source_locationt &location)
+{
+  if(constant_only)
+    throw not_constantt{operation};
+  return c_library_function(
+    symbol_table,
+    c_math_name(base, type, location),
+    parameters,
+    return_type,
+    location);
+}
+
 std::optional<exprt> fortran_typecheckt::constant_power(
   const exprt &base,
   const exprt &exponent,
@@ -956,9 +985,10 @@ exprt fortran_typecheckt::convert_power(
   // a REAL or COMPLEX exponent: pow or cpow from the C library
   const typet type =
     numeric_result_type(base.type(), exponent.type(), location);
-  const symbol_exprt pow = c_library_function(
-    symbol_table,
-    c_math_name(is_complex(type) ? "cpow" : "pow", type, location),
+  const symbol_exprt pow = c_math_function(
+    "'**' with a REAL or COMPLEX exponent",
+    is_complex(type) ? "cpow" : "pow",
+    type,
     {type, type},
     type,
     location);
@@ -2524,12 +2554,8 @@ exprt fortran_typecheckt::convert_intrinsic(
       const typet &part = to_complex_type(args[0].type()).subtype();
       const exprt re = complex_real_exprt{args[0]};
       const exprt im = complex_imag_exprt{args[0]};
-      const symbol_exprt sqrt = c_library_function(
-        symbol_table,
-        c_math_name("sqrt", part, location),
-        {part},
-        part,
-        location);
+      const symbol_exprt sqrt = c_math_function(
+        "'abs' of a COMPLEX argument", "sqrt", part, {part}, part, location);
       return side_effect_expr_function_callt{
         sqrt,
         {plus_exprt{mult_exprt{re, re}, mult_exprt{im, im}}},
@@ -2679,9 +2705,10 @@ exprt fortran_typecheckt::convert_intrinsic(
   for(const auto &a : args)
     converted.push_back(convert_to(a, type));
   // csqrtf, csqrt and csqrtl for COMPLEX arguments
-  const symbol_exprt function = c_library_function(
-    symbol_table,
-    c_math_name((is_complex(type) ? "c" : "") + generic, type, location),
+  const symbol_exprt function = c_math_function(
+    "'" + name + "'",
+    (is_complex(type) ? "c" : "") + generic,
+    type,
     parameters,
     type,
     location);

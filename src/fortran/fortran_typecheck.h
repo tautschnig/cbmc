@@ -478,6 +478,17 @@ protected:
     const std::string &base,
     const typet &type,
     const source_locationt &);
+  /// The function of the C library, named by c_math_name, that computes
+  /// \p operation, described as in a diagnostic. In a constant
+  /// expression, whose value CBMC does not compute with the C library
+  /// during translation, it throws not_constantt instead.
+  symbol_exprt c_math_function(
+    const std::string &operation,
+    const std::string &base,
+    const typet &type,
+    const std::vector<typet> &parameters,
+    const typet &return_type,
+    const source_locationt &);
   /// whether \p name is that of a standard intrinsic function, or with
   /// \p subroutine of a standard intrinsic subroutine (F2023 Tables
   /// 16.1, 16.2 and 16.3): a reference of that kind to a name that the
@@ -603,10 +614,16 @@ protected:
 
   /// Thrown while a constant expression (F2023 10.1.12) is converted when
   /// the expression refers to a variable or to a procedure that is not
-  /// intrinsic: the expression is not constant.
+  /// intrinsic: the expression is not constant. It is also thrown for an
+  /// operation that would call the C library, which CBMC does not
+  /// evaluate during translation; \p library_operation then describes it.
   struct not_constantt
   {
+    std::string library_operation;
   };
+  /// the library_operation of the not_constantt that the last
+  /// try_constant caught, if any
+  std::string library_operation_in_constant;
   /// set while an expression converts that must be constant; a
   /// reference to a variable or a procedure then throws not_constantt
   /// before it creates a symbol or classifies an entity
