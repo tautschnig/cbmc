@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 4 --python-type-annotations types.json
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+An unannotated parameter holding a dict of a list of str and a list of
+int: its values are tagged, and each read dispatched over every type a
+tagged value can have. types.json, from the type analysis
+(scripts/python_type_analysis/tyan.py --annotate), gives d["N"] the kind
+list and d["N"][i] the kind str: the converter reads the list and the
+str directly, each with the tag asserted (python-type-analysis).

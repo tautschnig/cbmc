@@ -2212,7 +2212,73 @@ def analyze_source(src, name='<prog>'):
     return an
 
 
+def atom_kind(d):
+    """The name of a type atom's kind in the annotations."""
+    if d in SCALARS:
+        return d[0]
+    if d[0] in HEAPKINDS or d[0] in ('gen', 'inst', 'class', 'module'):
+        return d[0]
+    return 'callable'
+
+
+def annotations(an):
+    """The type annotation of every analysed load and call whose set
+    holds no "any": [lineno, col, end_lineno, end_col, node type, kinds].
+    A set with "any" is left out (nothing is known of it)."""
+    out = []
+    for nid, v in an.exprs.items():
+        n = an.nodes[nid]
+        if not isinstance(n, (ast.Name, ast.Attribute, ast.Subscript,
+                              ast.Call)):
+            continue
+        if not v or ANY in v:
+            continue
+        out.append([n.lineno, n.col_offset, n.end_lineno, n.end_col_offset,
+                    type(n).__name__, sorted({atom_kind(d) for d in v})])
+    return out
+
+
 if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] == '--annotate':
+        # tyan.py --annotate OUT.json SRC...: annotations of each source
+        import json
+        import os
+        files = {}
+        for path in sys.argv[3:]:
+            an = analyze_source(open(path).read(), path)
+            files[os.path.abspath(path)] = annotations(an)
+        with open(sys.argv[2], 'w') as f:
+            json.dump({'version': 1, 'files': files}, f)
+        sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == '--annotate-program':
+        # tyan.py --annotate-program OUT.json MAIN MODULE...: the modules
+        # MAIN star-imports, analysed as one source (modules first, the
+        # `from MODULE import *` lines of MAIN left out: a sound
+        # over-approximation of the copied bindings), annotations mapped
+        # back to each file
+        import json
+        import os
+        main_path, mods = sys.argv[3], sys.argv[4:]
+        names = {os.path.splitext(os.path.basename(m))[0] for m in mods}
+        parts, segs, line = [], [], 1
+        for path in mods + [main_path]:
+            lines = open(path).read().split('\n')
+            if path == main_path:
+                lines = ['' if any(l.strip() == 'from %s import *' % n
+                                   for n in names) else l for l in lines]
+            segs.append((line, line + len(lines), os.path.abspath(path)))
+            parts.extend(lines)
+            line += len(lines)
+        an = analyze_source('\n'.join(parts))
+        files = {}
+        for a in annotations(an):
+            for start, end, path in segs:
+                if start <= a[0] < end:
+                    files.setdefault(path, []).append(
+                        [a[0] - start + 1, a[1], a[2] - start + 1] + a[3:])
+        with open(sys.argv[2], 'w') as f:
+            json.dump({'version': 1, 'files': files}, f)
+        sys.exit(0)
     src = open(sys.argv[1]).read()
     an = analyze_source(src)
     print('iterations', an.iterations)

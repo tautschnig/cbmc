@@ -784,6 +784,7 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
 {
   if(value.is_nil())
     return nil_exprt{};
+  value = view_by_type_analysis(json_member(expr, "value"), std::move(value));
 
   // SPIKE structure-of-arrays: a BARE xs[i] row read outside the
   // safe consumers (the chained field read arm above; the

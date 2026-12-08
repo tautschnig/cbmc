@@ -1,0 +1,13 @@
+CORE
+main.py
+--python-type-annotations types.json
+^EXIT=10$
+^SIGNAL=0$
+^\[python-type-analysis\.\d+\] .* line 6 value of the type the type analysis gives \(int; analysis consistency\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A wrong annotation (v, a str, given the kind int) is reported by the
+assertion of the tag where the converter narrows, never assumed: the
+annotations are checked, not trusted.

@@ -29,9 +29,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <sstream>
+#include <tuple>
 #include <unistd.h>
 #include <vector>
+
+std::string &python_type_annotations_path();
 
 std::set<std::string> python_languaget::extensions() const
 {
@@ -100,9 +104,126 @@ void python_languaget::set_language_options(
     python_max_dict_size_config() = max_list_length;
   }
   // The dedicated dict-size flag wins over the list-length coupling.
+  python_type_annotations_path() =
+    options.get_option("python-type-annotations");
   std::string max_dict = options.get_option("python-max-dict-size");
   if(!max_dict.empty())
     python_max_dict_size_config() = std::stoul(max_dict);
+}
+
+/// The file of type annotations (--python-type-annotations), or empty.
+std::string &python_type_annotations_path()
+{
+  static std::string path;
+  return path;
+}
+
+namespace
+{
+/// The location and node type of an annotated expression.
+using type_annotation_keyt = std::tuple<long, long, long, long, std::string>;
+using type_annotation_tablet = std::map<type_annotation_keyt, jsont>;
+
+long json_long(const jsont &j)
+{
+  return j.is_number() ? std::stol(j.value) : -1;
+}
+
+/// The annotations of each source file (by its real path), loaded once.
+const std::map<std::string, type_annotation_tablet> &
+type_annotations(message_handlert &message_handler)
+{
+  static std::map<std::string, type_annotation_tablet> table;
+  static bool loaded = false;
+  if(loaded || python_type_annotations_path().empty())
+    return table;
+  loaded = true;
+  jsont j;
+  if(parse_json(python_type_annotations_path(), message_handler, j))
+  {
+    messaget log{message_handler};
+    log.warning() << "cannot read the type annotations "
+                  << python_type_annotations_path() << messaget::eom;
+    return table;
+  }
+  const jsont &files = to_json_object(j)["files"];
+  if(!files.is_object())
+    return table;
+  for(const auto &f : to_json_object(files))
+  {
+    char *real = realpath(f.first.c_str(), nullptr);
+    const std::string key = real != nullptr ? std::string{real} : f.first;
+    free(real);
+    if(!f.second.is_array())
+      continue;
+    for(const auto &e : to_json_array(f.second))
+    {
+      if(!e.is_array() || to_json_array(e).size() != 6)
+        continue;
+      const auto &a = to_json_array(e);
+      auto it = a.begin();
+      const long l = json_long(*it++);
+      const long c = json_long(*it++);
+      const long el = json_long(*it++);
+      const long ec = json_long(*it++);
+      const std::string t = it->is_string() ? it->value : std::string{};
+      ++it;
+      table[key][type_annotation_keyt{l, c, el, ec, t}] = *it;
+    }
+  }
+  return table;
+}
+
+void attach_type_annotations(jsont &node, const type_annotation_tablet &tab)
+{
+  if(node.is_array())
+  {
+    for(auto &e : to_json_array(node))
+      attach_type_annotations(e, tab);
+    return;
+  }
+  if(!node.is_object())
+    return;
+  auto &obj = to_json_object(node);
+  for(auto &kv : obj)
+    attach_type_annotations(kv.second, tab);
+  const auto t = obj.find("_type");
+  const auto l = obj.find("lineno");
+  if(t == obj.end() || l == obj.end() || !t->second.is_string())
+    return;
+  const auto c = obj.find("col_offset");
+  const auto el = obj.find("end_lineno");
+  const auto ec = obj.find("end_col_offset");
+  if(c == obj.end() || el == obj.end() || ec == obj.end())
+    return;
+  const auto a = tab.find(type_annotation_keyt{
+    json_long(l->second),
+    json_long(c->second),
+    json_long(el->second),
+    json_long(ec->second),
+    t->second.value});
+  if(a != tab.end())
+    obj["_ty"] = a->second;
+}
+} // namespace
+
+/// Attach the type annotations of \p path to its AST: each annotated
+/// expression node gets the member "_ty", the kinds of value it can have
+/// (python_convertert::narrow_by_type_analysis reads it).
+static void apply_type_annotations(
+  const std::string &path,
+  jsont &ast,
+  message_handlert &message_handler)
+{
+  const auto &table = type_annotations(message_handler);
+  if(table.empty())
+    return;
+  char *real = realpath(path.c_str(), nullptr);
+  const std::string key = real != nullptr ? std::string{real} : path;
+  free(real);
+  const auto f = table.find(key);
+  if(f != table.end())
+    attach_type_annotations(ast, f->second);
 }
 
 /// The Python code that converts a .py file to a JSON AST.
@@ -402,6 +523,7 @@ bool python_languaget::parse(
   }
 
   parse_tree.filename = path;
+  apply_type_annotations(path, parse_tree.ast_json, message_handler);
 
   return false;
 }
@@ -853,6 +975,7 @@ const jsont *python_languaget::resolve_module(
     return nullptr;
   }
 
+  apply_type_annotations(found_path, module_ast, handler);
   parsed_modules[module_name] = std::move(module_ast);
   parsed_module_paths[module_name] = found_path;
   return &parsed_modules[module_name];

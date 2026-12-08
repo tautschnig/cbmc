@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 4 --python-type-annotations types.json
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 11 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of type-annotations-narrow: f(df) is 1.

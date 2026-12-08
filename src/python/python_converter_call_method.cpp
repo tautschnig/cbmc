@@ -2852,6 +2852,7 @@ std::optional<exprt> python_convertert::try_method_call(
     // temporary first: the pointer, for a list reached through one, so the
     // method still mutates that object.
     obj = bind_receiver_once(obj);
+    obj = view_by_type_analysis(json_member(func, "value"), std::move(obj));
 
     // PLR §3.1/§3.3: an Any (python_value) receiver of an unambiguous built-in
     // container method is a list/dict shared by reference -- unwrap it to the

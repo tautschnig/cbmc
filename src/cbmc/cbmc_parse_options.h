@@ -75,6 +75,7 @@ class optionst;
   "(python-max-string-length):" \
   "(python-max-list-length):" \
   "(python-max-dict-size):" \
+  "(python-type-annotations):" \
   "(python-ref-mutables)" \
   "(python-no-body-check)" \
   "(python-strict-warnings)" \

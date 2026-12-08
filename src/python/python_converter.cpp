@@ -9665,7 +9665,7 @@ exprt python_convertert::convert_expression(const jsont &expr)
   if(it == evaluated_arguments.end())
   {
     ++expression_depth;
-    exprt result = convert_expression_impl(expr);
+    exprt result = narrow_by_type_analysis(expr, convert_expression_impl(expr));
     --expression_depth;
     // A call within another expression is evaluated exactly once, where it
     // occurs: the conversions that use its result may read it several
@@ -9697,6 +9697,84 @@ exprt python_convertert::convert_expression(const jsont &expr)
     return result;
   }
   return *it->second;
+}
+
+exprt python_convertert::narrow_by_type_analysis(
+  const jsont &expr,
+  exprt result)
+{
+  if(!is_python_value_type(result.type()))
+    return result;
+  const jsont &ty = json_member(expr, "_ty");
+  if(!ty.is_array() || to_json_array(ty).size() != 1)
+    return result;
+  const jsont &ctx = json_member(json_member(expr, "ctx"), "_type");
+  if(ctx.is_string() && ctx.value != "Load")
+    return result;
+  const std::string kind = json_string(*to_json_array(ty).begin());
+  python_type_tagt tag;
+  typet target;
+  if(kind == "int")
+  {
+    tag = python_type_tagt::INT;
+    target = python_int_type();
+  }
+  else if(kind == "float")
+  {
+    tag = python_type_tagt::FLOAT;
+    target = double_type();
+  }
+  else if(kind == "bool")
+  {
+    tag = python_type_tagt::BOOL;
+    target = bool_typet{};
+  }
+  else if(kind == "str")
+  {
+    tag = python_type_tagt::STR;
+    target = python_string_type();
+  }
+  else
+    return result;
+  const exprt v = evaluate_once(std::move(result));
+  const exprt holds = python_value_is(v, tag);
+  source_locationt aloc = get_location(expr);
+  aloc.set_property_class("python-type-analysis");
+  aloc.set_comment(
+    "value of the type the type analysis gives (" + kind +
+    "; analysis consistency)");
+  code_assertt a{holds};
+  a.add_source_location() = aloc;
+  pending_checks.push_back(std::move(a));
+  code_assumet c{holds};
+  c.add_source_location() = get_location(expr);
+  pending_checks.push_back(std::move(c));
+  return unwrap_value(v, target);
+}
+
+exprt python_convertert::view_by_type_analysis(const jsont &node, exprt value)
+{
+  if(!is_python_value_type(value.type()))
+    return value;
+  const jsont &ty = json_member(node, "_ty");
+  if(
+    !ty.is_array() || to_json_array(ty).size() != 1 ||
+    json_string(*to_json_array(ty).begin()) != "list")
+    return value;
+  const exprt v = evaluate_once(std::move(value));
+  const exprt holds = python_value_is(v, python_type_tagt::LIST);
+  source_locationt aloc = get_location(node);
+  aloc.set_property_class("python-type-analysis");
+  aloc.set_comment(
+    "value of the type the type analysis gives (list; analysis "
+    "consistency)");
+  code_assertt a{holds};
+  a.add_source_location() = aloc;
+  pending_checks.push_back(std::move(a));
+  code_assumet c{holds};
+  c.add_source_location() = get_location(node);
+  pending_checks.push_back(std::move(c));
+  return python_value_list(v);
 }
 
 exprt python_convertert::convert_expression_impl(const jsont &expr)

@@ -2156,6 +2156,19 @@ private:
   /// assigned to a temporary, so that it is evaluated exactly once even
   /// when the conversion of the call uses it several times, or not at all.
   exprt convert_expression(const jsont &expr);
+  /// The type analysis (--python-type-annotations, plan section 16.3)
+  /// gives \p expr one scalar kind (int, float, bool, str): a tagged
+  /// \p result is that kind's payload. The tag is asserted (property
+  /// class python-type-analysis): a converter or analysis error is
+  /// reported, never assumed away.
+  exprt narrow_by_type_analysis(const jsont &expr, exprt result);
+  /// The type analysis gives the node \p node of a tagged \p value the
+  /// one kind list: the list the value refers to (its list slot, the
+  /// object itself, so a mutation through it changes that object), with
+  /// the tag asserted as in narrow_by_type_analysis. For the consumers
+  /// that read or mutate the value in place: a subscript's base, a
+  /// method's receiver (not a binding, which would copy it).
+  exprt view_by_type_analysis(const jsont &node, exprt value);
   exprt convert_expression_impl(const jsont &expr);
   /// convert_expression for an expression whose value a statement reads
   /// more than once (a test, an iterable): a call is evaluated once, as
