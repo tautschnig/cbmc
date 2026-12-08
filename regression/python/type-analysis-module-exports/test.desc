@@ -8,8 +8,7 @@ main.py
 ^warning: ignoring
 ^\[python-type-analysis\.\d+\] .*: FAILURE$
 --
-A module other than the main one is analysed alone: its functions may be
-called from other modules with anything (here f with a float, from the
-main module), so its definitions escape and their parameters take
-anything. Analysed as if only its own calls existed, x would have had no
-type at all.
+A function of an imported user module called with a float from the main
+module: the module is analysed with the main module as one program, so x
+takes the float (a module analysed alone, which the converter imports
+later, has its functions take anything).

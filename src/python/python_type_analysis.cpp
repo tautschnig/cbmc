@@ -20,6 +20,7 @@ Author: CBMC contributors
 #include "python_type_analysis.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <set>
@@ -235,6 +236,9 @@ struct classt
   std::map<std::string, std::string> methods;
   std::map<std::string, vsett> attrs, fields;
   bool escaped = false;
+  /// @dataclass: the generated __init__ binds the annotated fields
+  bool dataclass = false;
+  std::vector<std::pair<std::string, const jsont *>> dc_fields;
 };
 
 struct ctxt
@@ -507,36 +511,81 @@ const std::map<std::pair<std::string, std::string>, vsett> &builtin_data_attrs()
 class analysist
 {
 public:
-  analysist(const jsont &tree, bool main_module)
-    : tree(tree), main_module(main_module)
+  /// \p modules: the program's modules, by name, the main module first
+  /// (its name empty). \p closed: the program is all of them; otherwise
+  /// (one module analysed alone) code outside may use what it defines.
+  analysist(
+    const std::vector<std::pair<std::string, const jsont *>> &modules,
+    bool closed)
+    : modules(modules), closed(closed)
   {
-    prepass();
+    for(const auto &m : modules)
+      prepass(m.first, *m.second);
+    // `from m import *` of a module of the program binds its public names
+    // (or __all__'s) in the importing scope; chains of them to a fixpoint
+    for(bool grew = true; grew;)
+    {
+      grew = false;
+      for(const auto &si : star_imports)
+      {
+        if(!in_program(si.second))
+          continue;
+        const scopet &ms = scopes.at(module_root(si.second));
+        const bool has_all = ms.locals.count("__all__") != 0;
+        for(const auto &x : ms.locals)
+          if(has_all || x.empty() || x[0] != '_')
+            grew = si.first->locals.insert(x).second || grew;
+      }
+    }
   }
 
-  /// Another module may call this module's functions and methods with
-  /// anything and rebind its globals.
+  std::vector<std::pair<scopet *, std::string>> star_imports;
+
+  /// The root scope qualifier of a module.
+  static std::string module_root(const std::string &name)
+  {
+    return name.empty() ? std::string{"M"} : "M:" + name;
+  }
+
+  bool in_program(const std::string &name) const
+  {
+    for(const auto &m : modules)
+      if(!m.first.empty() && m.first == name)
+        return true;
+    return false;
+  }
+
+  /// A module analysed alone may be imported: another module may call its
+  /// functions and methods with anything and rebind its globals.
   void exports_escape()
   {
-    if(main_module)
+    if(closed)
       return;
-    scopet &mod = scopes.at("M");
-    for(const auto &nm : mod.locals)
+    for(const auto &m : modules)
     {
-      vsett &v = getvar("M", nm);
-      vsett esc = v;
-      escape(esc);
-      join_into(v, {ANY});
+      if(m.first.empty())
+        continue;
+      const std::string root = module_root(m.first);
+      for(const auto &nm : scopes.at(root).locals)
+      {
+        vsett &v = getvar(root, nm);
+        vsett esc = v;
+        escape(esc);
+        join_into(v, {ANY});
+      }
     }
   }
 
   void run(unsigned max_iter = 60)
   {
-    scopet *mod = &scopes.at("M");
     for(unsigned it = 0; it < max_iter; ++it)
     {
       changed = false;
-      ctxt c{mod, {}};
-      exec_body(mem(tree, "body"), c);
+      for(const auto &m : modules)
+      {
+        ctxt c{&scopes.at(module_root(m.first)), {}};
+        exec_body(mem(*m.second, "body"), c);
+      }
       exports_escape();
       for(auto &kv : scopes)
         if(kv.second.kind == "func")
@@ -548,8 +597,8 @@ public:
     failed = true;
   }
 
-  const jsont &tree;
-  const bool main_module;
+  const std::vector<std::pair<std::string, const jsont *>> modules;
+  const bool closed;
   std::map<std::string, scopet> scopes;
   std::map<const jsont *, scopet *> scope_of_node;
   std::map<std::string, classt> classes;
@@ -582,10 +631,11 @@ public:
     return s;
   }
 
-  void prepass()
+  void prepass(const std::string &name, const jsont &tree)
   {
-    scopet &mod = scopes["M"];
-    mod.qual = "M";
+    const std::string root = module_root(name);
+    scopet &mod = scopes[root];
+    mod.qual = root;
     mod.node = &tree;
     mod.kind = "module";
     scope_of_node[&tree] = &mod;
@@ -683,6 +733,10 @@ public:
         scope.locals.insert(sval(mem(*n, "name")));
       else if(t == "Import" || t == "ImportFrom")
       {
+        if(t == "ImportFrom" && ival(mem(*n, "level")) == 0)
+          for(const jsont *a : items(mem(*n, "names")))
+            if(sval(mem(*a, "name")) == "*")
+              star_imports.emplace_back(&scope, sval(mem(*n, "module")));
         for(const jsont *a : items(mem(*n, "names")))
         {
           std::string nm = mem(*a, "asname").is_string()
@@ -762,10 +816,20 @@ public:
         }
         if(!items(mem(*n, "keywords")).empty())
           ci.opaque_base = true;
-        // a class decorator (dataclass included): what it makes is not
-        // followed
-        if(!items(mem(*n, "decorator_list")).empty())
-          ci.opaque_base = true;
+        // a class decorator: what it makes is not followed, but for
+        // @dataclass, whose __init__ binds the annotated fields
+        for(const jsont *d : items(mem(*n, "decorator_list")))
+        {
+          if(decorator_name(*d) == "dataclass")
+            ci.dataclass = true;
+          else
+            ci.opaque_base = true;
+        }
+        for(const jsont *st : items(mem(*n, "body")))
+          if(is(*st, "AnnAssign") && is(mem(*st, "target"), "Name"))
+            ci.dc_fields.emplace_back(
+              sval(mem(mem(*st, "target"), "id")),
+              mem(*st, "value").is_object() ? &mem(*st, "value") : nullptr);
         collect(*n, s);
         for(const jsont *st : items(mem(*n, "body")))
           if(is(*st, "FunctionDef") || is(*st, "AsyncFunctionDef"))
@@ -790,17 +854,20 @@ public:
   resolve(scopet *scope, const std::string &name, bool store)
   {
     scopet *s = scope;
+    scopet *root = scope;
+    while(root->parent != nullptr)
+      root = root->parent;
     if(store)
     {
       if(s->globals.count(name))
-        return {"M", name};
+        return {root->qual, name};
       if(s->nonlocals.count(name))
       {
         for(scopet *p = s->parent; p != nullptr; p = p->parent)
           if(
             (p->kind == "func" || p->kind == "lambda") && p->locals.count(name))
             return {p->qual, name};
-        return {"M", name};
+        return {root->qual, name};
       }
       if(s->kind == "comp" && !s->locals.count(name))
       {
@@ -814,8 +881,8 @@ public:
     while(s != nullptr)
     {
       if(s->globals.count(name))
-        return scopes.at("M").locals.count(name)
-                 ? std::pair<std::string, std::string>{"M", name}
+        return root->locals.count(name)
+                 ? std::pair<std::string, std::string>{root->qual, name}
                  : std::pair<std::string, std::string>{"builtin", ""};
       if(!s->nonlocals.count(name) && s->locals.count(name))
         return {s->qual, name};
@@ -856,8 +923,9 @@ public:
 
   std::string site_of(const jsont &n, const std::string &tag)
   {
-    return type_of(n).substr(0, 1) + std::to_string(ival(mem(n, "lineno"))) +
-           ":" + std::to_string(ival(mem(n, "col_offset"))) + ":" + tag;
+    // the node's identity: unique across the modules of the program
+    return type_of(n).substr(0, 1) +
+           std::to_string(reinterpret_cast<std::uintptr_t>(&n)) + ":" + tag;
   }
 
   void add_elems(objt &o, vsett values)
@@ -1140,6 +1208,10 @@ public:
     const std::map<std::string, vsett> &kw,
     ctxt &c,
     const jsont &node);
+  void dataclass_init(
+    const std::string &cn,
+    const std::vector<argt> &args,
+    const std::map<std::string, vsett> &kw);
   vsett all_args(
     const std::vector<argt> &args,
     const std::map<std::string, vsett> &kw);
@@ -1442,24 +1514,54 @@ void analysist::exec_stmt(const jsont &st, ctxt &c)
   {
     for(const jsont *a : items(mem(st, "names")))
     {
-      std::string nm = mem(*a, "asname").is_string() ? sval(mem(*a, "asname"))
-                                                     : sval(mem(*a, "name"));
-      nm = nm.substr(0, nm.find('.'));
-      store_name(nm, {"module:" + sval(mem(*a, "name"))}, c);
+      const std::string full = sval(mem(*a, "name"));
+      // `import a.b` binds a (the package), `import a.b as k` binds k to
+      // a.b (PLR 7.11)
+      if(mem(*a, "asname").is_string())
+        store_name(sval(mem(*a, "asname")), {"module:" + full}, c);
+      else
+        store_name(
+          full.substr(0, full.find('.')),
+          {"module:" + full.substr(0, full.find('.'))},
+          c);
     }
   }
   else if(t == "ImportFrom")
   {
+    const std::string mod = sval(mem(st, "module"));
+    const bool here = ival(mem(st, "level")) == 0 && in_program(mod);
     for(const jsont *a : items(mem(st, "names")))
     {
       const std::string nm = sval(mem(*a, "name"));
-      if(nm == "*")
+      const std::string as =
+        mem(*a, "asname").is_string() ? sval(mem(*a, "asname")) : nm;
+      if(!here)
       {
-        dynamic_attrs = true;
+        if(nm == "*")
+          dynamic_attrs = true;
+        else
+          store_name(as, {ANY}, c);
         continue;
       }
-      store_name(
-        mem(*a, "asname").is_string() ? sval(mem(*a, "asname")) : nm, {ANY}, c);
+      // a module of the program: its bindings (PLR 7.11 copies them; the
+      // analysis joins them, flow-insensitively)
+      const std::string root = module_root(mod);
+      const scopet &ms = scopes.at(root);
+      if(nm == "*")
+      {
+        // the public names, or all of them when __all__ selects
+        const bool has_all = ms.locals.count("__all__") != 0;
+        for(const auto &x : ms.locals)
+          if(has_all || x.empty() || x[0] != '_')
+            store_name(x, vsett{getvar(root, x)}, c);
+        continue;
+      }
+      if(ms.locals.count(nm))
+        store_name(as, vsett{getvar(root, nm)}, c);
+      else if(in_program(mod + "." + nm))
+        store_name(as, {"module:" + mod + "." + nm}, c);
+      else
+        store_name(as, {ANY}, c);
     }
   }
   else if(t == "Match")
@@ -1581,6 +1683,8 @@ void analysist::store_attr(
       if(it != classes.end())
         join_into(it->second.attrs[a], v);
     }
+    else if(k == "module" && in_program(payload(d)))
+      join_into(getvar(module_root(payload(d)), a), v);
     else
       escape(v);
   }
@@ -1948,7 +2052,7 @@ vsett analysist::ev_name_load(const jsont &e, ctxt &c)
     return {ANY};
   }
   vsett v = getvar(key.first, key.second);
-  if(key.first == "M" && dynamic_attrs)
+  if(scopes.at(key.first).kind == "module" && dynamic_attrs)
     v.insert(ANY);
   auto f = c.narrow.find(id);
   if(f != c.narrow.end() && key.first == c.scope->qual)
@@ -2500,6 +2604,21 @@ vsett analysist::attr(
       if(!found || class_opaque(cn))
         out.insert(ANY);
     }
+    else if(k == "module" && in_program(payload(d)))
+    {
+      const std::string root = module_root(payload(d));
+      if(scopes.at(root).locals.count(a))
+      {
+        const vsett &v = getvar(root, a);
+        out.insert(v.begin(), v.end());
+        if(dynamic_attrs)
+          out.insert(ANY);
+      }
+      else if(in_program(payload(d) + "." + a))
+        out.insert("module:" + payload(d) + "." + a);
+      else
+        out.insert(ANY);
+    }
     else if(k == "super")
     {
       const auto parts = split_bar(payload(d));
@@ -2766,6 +2885,62 @@ vsett analysist::iter_elems(const vsett &v)
 
 // ---- calls -------------------------------------------------------------
 
+/// The __init__ @dataclass generates: positional arguments bind the
+/// fields in order (a base's first), keywords by name, the rest their
+/// defaults (a call, field(default_factory=...), gives anything).
+void analysist::dataclass_init(
+  const std::string &cn,
+  const std::vector<argt> &args,
+  const std::map<std::string, vsett> &kw)
+{
+  classt &ci = classes.at(cn);
+  std::vector<std::string> names;
+  const auto m = mro(cn);
+  for(auto it = m.rbegin(); it != m.rend(); ++it)
+  {
+    auto c = classes.find(*it);
+    if(c == classes.end() || !c->second.dataclass)
+      continue;
+    for(const auto &f : c->second.dc_fields)
+      if(std::find(names.begin(), names.end(), f.first) == names.end())
+        names.push_back(f.first);
+  }
+  std::size_t pos = 0;
+  for(const auto &a : args)
+  {
+    if(a.starred)
+    {
+      const vsett el = iter_elems(a.v);
+      for(std::size_t j = pos; j < names.size(); ++j)
+        join_into(ci.fields[names[j]], el);
+      pos = names.size();
+      continue;
+    }
+    if(pos < names.size())
+      join_into(ci.fields[names[pos]], a.v);
+    ++pos;
+  }
+  for(const auto &k : kw)
+  {
+    if(k.first == "**")
+      for(const auto &n : names)
+        join_into(ci.fields[n], {ANY});
+    else
+      join_into(ci.fields[k.first], k.second);
+  }
+  for(const auto &x : m)
+  {
+    auto c = classes.find(x);
+    if(c == classes.end())
+      continue;
+    for(const auto &f : c->second.dc_fields)
+      if(f.second != nullptr)
+        join_into(
+          ci.fields[f.first],
+          is(*f.second, "Call") ? vsett{ANY} : exprs[f.second]);
+  }
+}
+
 vsett analysist::all_args(
   const std::vector<argt> &args,
   const std::map<std::string, vsett> &kw)
@@ -2889,6 +3064,8 @@ vsett analysist::call_desc(
     const vsett selfv{"inst:" + cn};
     if(!q.empty())
       call_user(q, args, kw, c, node, &selfv);
+    else if(classes.at(cn).dataclass)
+      dataclass_init(cn, args, kw);
     else if(!args.empty() || !kw.empty())
       escape(all_args(args, kw));
     return inst;
@@ -3621,9 +3798,31 @@ std::size_t python_type_analysis(jsont &module_ast, bool main_module)
 {
   if(!module_ast.is_object())
     return 0;
-  analysist an{module_ast, main_module};
+  // a module other than the main one, alone: named so its exports escape
+  analysist an{{{main_module ? "" : "<imported>", &module_ast}}, main_module};
   an.run();
   if(an.failed)
     return 0;
   return annotate(an, module_ast);
+}
+
+std::size_t python_type_analysis_program(
+  jsont &main_ast,
+  const std::vector<std::pair<std::string, jsont *>> &modules)
+{
+  if(!main_ast.is_object())
+    return 0;
+  std::vector<std::pair<std::string, const jsont *>> all{{"", &main_ast}};
+  for(const auto &m : modules)
+    if(m.second != nullptr && m.second->is_object())
+      all.emplace_back(m.first, m.second);
+  analysist an{all, true};
+  an.run();
+  if(an.failed)
+    return 0;
+  std::size_t n = annotate(an, main_ast);
+  for(const auto &m : modules)
+    if(m.second != nullptr)
+      n += annotate(an, *m.second);
+  return n;
 }

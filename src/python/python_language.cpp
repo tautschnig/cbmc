@@ -47,6 +47,68 @@ static bool &python_type_analysis_enabled()
   return enabled;
 }
 
+/// The user modules analysed with the main module (no analysis of their
+/// own when the converter resolves them), and whether the discovery of
+/// them is running.
+static std::set<std::string> &program_analysed_modules()
+{
+  static std::set<std::string> m;
+  return m;
+}
+static bool &discovering_program_modules()
+{
+  static bool d = false;
+  return d;
+}
+
+/// The module names \p ast imports absolutely (`import a.b`: a and a.b;
+/// `from m import x`: m).
+static void imported_module_names(const jsont &ast, std::set<std::string> &out)
+{
+  if(ast.is_array())
+  {
+    for(const auto &e : to_json_array(ast))
+      imported_module_names(e, out);
+    return;
+  }
+  if(!ast.is_object())
+    return;
+  const auto &obj = to_json_object(ast);
+  const auto t = obj.find("_type");
+  if(t != obj.end() && t->second.is_string())
+  {
+    if(t->second.value == "Import")
+    {
+      const auto names = obj.find("names");
+      if(names != obj.end() && names->second.is_array())
+        for(const auto &a : to_json_array(names->second))
+        {
+          if(!a.is_object())
+            continue;
+          const auto nm = to_json_object(a).find("name");
+          if(nm == to_json_object(a).end() || !nm->second.is_string())
+            continue;
+          const std::string full = nm->second.value;
+          for(std::size_t p = full.find('.'); p != std::string::npos;
+              p = full.find('.', p + 1))
+            out.insert(full.substr(0, p));
+          out.insert(full);
+        }
+    }
+    else if(t->second.value == "ImportFrom")
+    {
+      const auto lvl = obj.find("level");
+      const auto mod = obj.find("module");
+      const bool absolute = lvl == obj.end() || !lvl->second.is_number() ||
+                            lvl->second.value == "0";
+      if(absolute && mod != obj.end() && mod->second.is_string())
+        out.insert(mod->second.value);
+    }
+  }
+  for(const auto &kv : obj)
+    imported_module_names(kv.second, out);
+}
+
 std::set<std::string> python_languaget::extensions() const
 {
   return {"py"};
@@ -907,7 +969,55 @@ bool python_languaget::parse(
   parse_tree.filename = path;
   qualify_local_classes(parse_tree.ast_json);
   if(python_type_analysis_enabled())
-    python_type_analysis(parse_tree.ast_json, true);
+  {
+    // The user modules the main module imports, transitively, analysed
+    // with it as one program (their functions take what the importers
+    // pass). Resolved now; the converter finds them in the cache.
+    discovering_program_modules() = true;
+    std::vector<std::string> todo;
+    {
+      std::set<std::string> names;
+      imported_module_names(parse_tree.ast_json, names);
+      todo.assign(names.begin(), names.end());
+    }
+    std::set<std::string> seen;
+    std::vector<std::pair<std::string, jsont *>> user;
+    init_library_paths_if_needed();
+    while(!todo.empty())
+    {
+      const std::string name = todo.back();
+      todo.pop_back();
+      if(!seen.insert(name).second)
+        continue;
+      const bool cached = parsed_modules.count(name) != 0;
+      const jsont *m = resolve_module(name, message_handler);
+      if(m == nullptr || m->is_null())
+      {
+        // not found: leave no trace, the converter resolves it itself
+        if(!cached)
+        {
+          parsed_modules.erase(name);
+          parsed_module_paths.erase(name);
+        }
+        continue;
+      }
+      const auto p = parsed_module_paths.find(name);
+      bool library = p == parsed_module_paths.end();
+      for(const auto &lib : library_paths)
+        library =
+          library || p->second.compare(0, lib.size() + 1, lib + "/") == 0;
+      if(library)
+        continue;
+      user.emplace_back(name, &parsed_modules.at(name));
+      std::set<std::string> names;
+      imported_module_names(*m, names);
+      todo.insert(todo.end(), names.begin(), names.end());
+    }
+    discovering_program_modules() = false;
+    for(const auto &u : user)
+      program_analysed_modules().insert(u.first);
+    python_type_analysis_program(parse_tree.ast_json, user);
+  }
   apply_type_annotations(path, parse_tree.ast_json, message_handler);
 
   return false;
@@ -1371,7 +1481,10 @@ const jsont *python_languaget::resolve_module(
     for(const auto &lib : library_paths)
       library =
         library || found_path.compare(0, lib.size() + 1, lib + "/") == 0;
-    if(!library)
+    // analysed with the main module, as one program (see parse)
+    if(
+      !library && !discovering_program_modules() &&
+      program_analysed_modules().count(module_name) == 0)
       python_type_analysis(module_ast, false);
   }
   apply_type_annotations(found_path, module_ast, handler);

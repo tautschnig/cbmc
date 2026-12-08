@@ -3760,6 +3760,9 @@ of point fixes, with the measurements that support them.
 | Class attributes of a local class: `def c(): class Pt: n = 3; return Pt.n` gives some value | 9 | imprecision (fail-closed) | OPEN |
 | A class redefined in one scope: `class Pt` (get returns 1), `p = Pt()`, `class Pt` again (get returns 2): `p.get() == 1` fails and its negation verifies | 9 | **false proof** (probe r1, 2026-12-08) | OPEN: a positional rename is right for straight-line uses only; a function body reads the name when it is called (late binding), which may be between the definitions. Needs the converter's classes to be values bound to a variable, or the type analysis' binding sites (16.3) |
 | Two nested classes of one name in different classes (`A.Inner`, `B.Inner`) | 9 | imprecision (fail-closed: `A.Inner().get()` gives some value) | OPEN: nested classes are not modelled as class attributes |
+| **A module's global rebound from another module** is not seen by the module's functions: `import m2; m2.COUNT = 4; assert m2.scale(1) == 3` (scale returns x * COUNT) verifies | 4.2.2, 7.11 | **false proof** (present at 43e67a737c5; found 2026-12-08) | OPEN: the store `m2.COUNT = 4` does not reach the global the function reads |
+| A function of a package's submodule (`from pkg.util import twice`) gives some value without the type analysis (`twice("ab") == "abab"` fails; it verifies with it) | 7.11 | imprecision | OPEN |
+| Bytes literals reach the converter as their repr (`b'x'` is the JSON string "b'x'"), so a str literal `"b'x'"` is converted as bytes | 2.4.1 | **wrong value** (not probed for a false proof) | OPEN: the AST server and the inline parse script should serialise bytes distinctly (as complex numbers are); the type analysis gives such a literal the kinds str and bytes |
 | get, pop, setdefault and del convert their key to the key slot type instead of comparing: `d.get(1)` of str keys and `e.get(1.0)` of int keys report the model bound (CPython: None and the value) | 6.10.1 | imprecision (fail-closed since `bcb14e38d18`) | OPEN: passing the key unconverted (a `dict_lookup_probe` that keeps a tagged or other-numeric key for scalar slots) is correct on 14 probes; it changes the library's Counter._count, where the key is tagged but inside `isinstance` branches, and 1p1lo_tight's solver time went from 295 to 350 s (mut_false 127 to 93 s). With the type analysis (16.3) the key in those branches is known to be an int or a str and needs neither the conversion's bound nor the comparison by tag |
 | A dict store `d[k] = v` repeats the value expression at each of the 16 slots of its scan and at the append; `d[k] = d.get(k, 0) + 1` repeats the get's scan 17 times | 7.2 | performance | OPEN: evaluating the value once into a temporary before the scan (correct by PLR 7.2, the value is evaluated first) shrinks 1p1lo_tight by 13 % of its variables, mut_false's solver time goes from 127 to 85 s, but 1p1lo_tight's from 300 to 339 s (measured three times under the same load, within 1 %); set aside |
 | The functional TypedDict syntax `DF = TypedDict("DF", {"N": list[str]})` fails verification ("no body for callee TypedDict") | typing | imprecision (fail-closed) | OPEN |
@@ -4310,11 +4313,24 @@ may hold anything. Checks:
   anything. The prototype analysed them together (2057 of 2266 tag
   instructions on precise lines).
 
-Next: analyse the main module with the user modules it imports as one
-program (h1), then the other consumers (`len`, iteration, `in`, the
-hashability and slot checks, per-key dict views) and stage 3. The
-decimal-p3 difference is a converter or analysis error to find before
-the library's models are analysed.
+**The program (2026-12-08, later).** With `--python-type-analysis`, the
+main module and the user modules it imports (absolutely, transitively)
+are resolved when it is parsed and analysed as one program
+(`python_type_analysis_program`): `import m` and `m.f` follow m's
+globals, `from m import x` and `from m import *` join m's bindings into
+the importer's (a star import's names, or `__all__`'s, are the
+importer's locals), `m.x = v` joins into m's x. A module the converter
+imports later (not found then, or imported relatively) is still analysed
+alone, its exports escaping. The C++ analysis also binds @dataclass
+constructors now, as the prototype did. h1: 7754 to 3143 instructions
+(the prototype's figure), 86 to 83 s; 1p1lo_tight 246 s, mut_false 172
+s; no `python-type-analysis` property fails; the suite with the
+analysis on every test passes.
+
+Next: the other consumers (`len`, iteration, `in`, the hashability and
+slot checks, per-key dict views) and stage 3. The decimal-p3 difference
+is a converter or analysis error to find before the library's models
+are analysed.
 
 **Fuzzing (2026-12-08).** `scripts/python_type_analysis/fuzz_oracle.sh`
 runs three oracles on generated programs that CPython runs: the

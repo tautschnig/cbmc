@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 4 --python-type-analysis
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 3 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of type-analysis-program: chk([3, 4]) is -2.
