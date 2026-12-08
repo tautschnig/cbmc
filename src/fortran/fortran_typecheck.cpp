@@ -267,6 +267,9 @@ void fortran_typecheckt::begin_unit(
   }
 
   process_specification_part();
+  // the specification expressions may inquire about the lengths that
+  // dummy arguments assume
+  resolve_assumed_lengths();
   classify_dummy_procedures();
   // the objects of common blocks and equivalence classes have constant
   // bounds and lengths (C8110, C8123), which give the layout of their
@@ -278,7 +281,6 @@ void fortran_typecheckt::begin_unit(
     ensure_common_block(block.first, block.second, first.location);
   for(auto &entry : unit.entities)
     complete_specification(entry.second);
-  resolve_assumed_lengths();
   // initializations in type declarations, as DATA statements
   for(const auto &initializer : unit.initializers)
   {
@@ -2031,7 +2033,7 @@ void fortran_typecheckt::resolve_assumed_lengths()
       result.is_dummy = true;
       result.is_result = true;
       result.symbol = id2string(unit.function) + "::$result";
-      if(is_assumed_length(result.type))
+      if(is_assumed_length(result.type) && result.length_spec == nullptr)
       {
         result.type = character_type(typecast_exprt{
           hidden_parameter("$result_len", size_type()), integer_type(8)});
@@ -2041,7 +2043,8 @@ void fortran_typecheckt::resolve_assumed_lengths()
   for(auto &entry : unit.entities)
   {
     entityt &entity = entry.second;
-    if(!is_assumed_length(entity.type))
+    // a length that is a specification expression converts later
+    if(!is_assumed_length(entity.type) || entity.length_spec != nullptr)
       continue;
     if(entity.kind == entityt::kindt::CONSTANT)
       entity.type = entity.value.type();
