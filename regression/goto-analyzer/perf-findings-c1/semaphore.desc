@@ -1,0 +1,18 @@
+CORE
+semaphore.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"function": "outbound_thread_feed",\n(.*\n){0,40}.*"score": 0.00,\n(.*\n){0,2}.*"signalWait": true,
+"function": "stop_world",\n(.*\n){0,40}.*"score": 0.00,\n(.*\n){0,2}.*"signalWait": true,
+"function": "log_line",\n(.*\n){0,40}.*"signalWait": false,
+"findings": 1,
+"signalWaits": 2,
+--
+--
+Waits on semaphores that count events are not critical sections that hold
+a lock: dequeue()'s semaphore is initialised to 0 (audit's auplugin), and
+stop_world() waits for acknowledgements that only other functions post
+(Boehm GC's GC_suspend_ack_sem); both regions score 0 and are no findings.
+The binary semaphore initialised to 1 and posted after the write is a lock.

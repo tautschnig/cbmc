@@ -785,6 +785,9 @@ struct recordt
   /// read-side section) and the region, or a function it calls directly,
   /// blocks.
   bool atomic_sleep = false;
+  /// The region is a wait on a semaphore that counts events (initialised
+  /// to 0, or never posted in the region's function), not a lock.
+  bool signal_wait = false;
   /// A global lock on a path called per request or per item.
   bool global_hot = false;
   /// For the kernel: the region's function is called (within a few levels)
@@ -809,6 +812,7 @@ struct census_countst
   std::size_t global_hot = 0;
   std::size_t init_only = 0;
   std::size_t once_guard = 0;
+  std::size_t signal_wait = 0;
   std::size_t callback = 0;
   std::size_t unpaired = 0;
   std::size_t escaping = 0;
@@ -987,6 +991,16 @@ private:
   bool is_wrapper_fragment(const irep_idt &id, const regiont &region) const;
 
   void find_thread_functions();
+  /// Find the semaphores that sem_init (or the kernel's sema_init)
+  /// initialises to 0: counters of events, whose waits are no locks.
+  void find_event_semaphores();
+  /// The keys and lock classes of the semaphores of find_event_semaphores.
+  std::set<exprt> event_semaphores;
+  std::set<std::string> event_semaphore_classes;
+  /// \return true if \p region of function \p id waits on a semaphore that
+  ///   counts events rather than holding a lock: it is initialised to 0, or
+  ///   the function never posts it
+  bool is_signal_wait(const irep_idt &id, const regiont &region) const;
   /// Compute call_sites, entries, kernel and init_only.
   void compute_call_graph();
   /// \return true if \p function is an initialisation or finalisation
@@ -2573,6 +2587,60 @@ bool censust::is_wrapper_fragment(const irep_idt &id, const regiont &region)
   return false;
 }
 
+void censust::find_event_semaphores()
+{
+  // (sem_init(sem, pshared, value); the kernel's sema_init(sem, value))
+  static const std::map<irep_idt, std::size_t> initialisers = {
+    {"sem_init", 2}, {"sema_init", 1}};
+  for(const auto &entry : infos)
+  {
+    const auto &instructions = entry.second.function->body.instructions;
+    for(auto t = instructions.begin(); t != instructions.end(); ++t)
+    {
+      const auto init = initialisers.find(without_link_suffix(callee_of(*t)));
+      if(init == initialisers.end())
+        continue;
+      const auto &arguments = t->call_arguments();
+      if(arguments.size() <= init->second)
+        continue;
+      const exprt value = simplify_expr(arguments[init->second], ns);
+      if(!value.is_constant() || !value.is_zero())
+        continue;
+      const exprt key = normalise(arguments[0], entry.second, t);
+      event_semaphores.insert(key);
+      event_semaphore_classes.insert(lock_class(key, entry.second));
+    }
+  }
+}
+
+bool censust::is_signal_wait(const irep_idt &id, const regiont &region) const
+{
+  if(region.event.kind != lock_kindt::SEMAPHORE || region.event.key.is_nil())
+    return false;
+  if(
+    event_semaphores.count(region.event.key) != 0 ||
+    event_semaphore_classes.count(lock_class(region.event.key, infos.at(id))) !=
+      0)
+  {
+    return true;
+  }
+  if(!region.releases.empty() || !region.hand_offs.empty())
+    return false;
+  for(const auto &events : locks_of(id).events)
+  {
+    for(const auto &event : events.second)
+    {
+      if(
+        event.operation == lock_operationt::RELEASE &&
+        same_lock(event, region.event))
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 void censust::find_thread_functions()
 {
   // the start routines of the threads (as find_thread_functions of the
@@ -4025,6 +4093,12 @@ void censust::score(recordt &record) const
     expensive = false;
     factor *= 0.1;
   }
+  // (a wait for an event counted by a semaphore holds no lock)
+  if(record.signal_wait)
+  {
+    expensive = false;
+    factor = 0;
+  }
   const bool hot =
     record.in_loop || !record.called_in_loop.empty() || !record.entry.empty();
   const bool own_loops = count(facts.loops, loop_classt::SYMBOLIC) +
@@ -4035,7 +4109,8 @@ void censust::score(recordt &record) const
     static_cast<double>(region.body.size() + facts.callee_instructions);
   record.global_hot = !record.acquisition && record.scope == scopet::GLOBAL &&
                       region.event.kind != lock_kindt::RCU &&
-                      !record.init_only && !record.once_guard && hot &&
+                      !record.signal_wait && !record.init_only &&
+                      !record.once_guard && hot &&
                       (expensive || own_loops || size_estimate >= 64);
   // (the kernel's entries are nearly all address-taken: only data-path
   // entries make a path per request; control paths rank down)
@@ -4210,6 +4285,7 @@ void censust::describe(recordt &record) const
     j["controlPath"] = json_stringt{record.control_path};
   j["initOnly"] = jsont::json_boolean(record.init_only);
   j["onceGuard"] = jsont::json_boolean(record.once_guard);
+  j["signalWait"] = jsont::json_boolean(record.signal_wait);
   j["globalHot"] = jsont::json_boolean(record.global_hot);
   j["atomicSleep"] = jsont::json_boolean(record.atomic_sleep);
   json_arrayt patterns;
@@ -4230,6 +4306,7 @@ void censust::add_record(
   record.acquisition = acquisition;
   record.facts = region_facts(id, region);
   record.scope = scope_of(region.event.key, infos.at(id));
+  record.signal_wait = !acquisition && is_signal_wait(id, region);
   if(!acquisition)
   {
     ++counts.by_scope[as_string(record.scope)];
@@ -4245,6 +4322,7 @@ void censust::add_record(
     counts.global_hot += record.global_hot ? 1 : 0;
     counts.init_only += record.init_only ? 1 : 0;
     counts.once_guard += record.once_guard ? 1 : 0;
+    counts.signal_wait += record.signal_wait ? 1 : 0;
     counts.callback += std::count(
       record.sub_patterns.begin(), record.sub_patterns.end(), "C1a-callback");
   }
@@ -4429,6 +4507,7 @@ json_objectt censust::statistics(double seconds) const
   result["globalHot"] = number(counts.global_hot);
   result["initOnly"] = number(counts.init_only);
   result["onceGuarded"] = number(counts.once_guard);
+  result["signalWaits"] = number(counts.signal_wait);
   result["callbackRegions"] = number(counts.callback);
   result["entryFunctions"] = number(entries.size());
   result["initOnlyFunctions"] = number(init_only.size());
@@ -4461,6 +4540,7 @@ jsont censust::operator()(std::vector<perf_findingt> &findings)
 {
   const auto start = std::chrono::steady_clock::now();
   compute_locks();
+  find_event_semaphores();
   find_thread_functions();
   compute_call_graph();
   add_region_records();
