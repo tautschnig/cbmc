@@ -1838,6 +1838,47 @@ std::set<irep_idt> symbols_of(const exprt &expr)
   return result;
 }
 
+/// \return the value of \p condition if it compares the address of a
+///   function with a null pointer (`if(pthread_mutex_lock != NULL)` in
+///   libraries that declare the POSIX thread functions weak, as
+///   libselinux's __pthread_mutex_lock()): the function is taken to
+///   exist, as in a process that runs threads; nothing otherwise
+std::optional<bool> function_address_test(const exprt &condition)
+{
+  const exprt &c = skip_typecast(condition);
+  if(c.id() == ID_not)
+  {
+    const auto inner = function_address_test(to_not_expr(c).op());
+    if(inner.has_value())
+      return !*inner;
+    return {};
+  }
+  if(c.id() != ID_equal && c.id() != ID_notequal)
+    return {};
+  const auto &relation = to_binary_relation_expr(c);
+  auto is_function = [](const exprt &e)
+  {
+    const exprt &x = skip_typecast(e);
+    const exprt &object = x.id() == ID_address_of
+                            ? skip_typecast(to_address_of_expr(x).object())
+                            : x;
+    return object.id() == ID_symbol && object.type().id() == ID_code;
+  };
+  auto is_null = [](const exprt &e)
+  {
+    const exprt &x = skip_typecast(e);
+    return x.is_constant() &&
+           (x.is_zero() || to_constant_expr(x).is_null_pointer());
+  };
+  if(
+    (is_function(relation.lhs()) && is_null(relation.rhs())) ||
+    (is_function(relation.rhs()) && is_null(relation.lhs())))
+  {
+    return c.id() == ID_notequal;
+  }
+  return {};
+}
+
 std::vector<targett>
 censust::jumps_over(const function_infot &info, targett acquire) const
 {
@@ -1984,6 +2025,16 @@ void censust::traverse(
     {
       work.emplace_back(std::next(t), next_state);
       continue;
+    }
+    // (a test whether a weak lock function exists, before the release)
+    if(t->is_goto())
+    {
+      const auto exists = function_address_test(t->condition());
+      if(exists.has_value())
+      {
+        work.emplace_back(*exists ? t->get_target() : std::next(t), next_state);
+        continue;
+      }
     }
     if(t->is_goto() && !result_symbols.empty())
     {

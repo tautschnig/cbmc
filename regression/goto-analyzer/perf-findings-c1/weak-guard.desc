@@ -1,0 +1,17 @@
+CORE
+weak-guard.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"escapes": false,\n(.*\n){0,4}.*"function": "restorecon",
+"closed": 1,\n.*\n.*"escaping": 0,
+"site": "registered callback: log_callback
+--
+"io": \{
+--
+libselinux's weak-symbol lock guards: `if(pthread_mutex_unlock != NULL)`
+before the unlock is taken to hold (the function exists), so the region of
+the selinux_log macro closes at the unlock and the open and close after it
+are not work under the log lock. Before, the test's false edge skipped the
+unlock and the region ran on through the rest of the function.
