@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.11, 4.2.2: `m2.COUNT = 4` rebinds m2's global COUNT, which
+m2.scale reads. The store was dropped and `m2.COUNT` read folded the
+initial value: `m2.scale(1) == 3` after the store verified (a false
+proof, present at 43e67a737c5). The store now assigns the module's
+global, a read through the module does not fold a global stored that
+way, and a store the model cannot hold (a new attribute of a module)
+fails as not encoded.

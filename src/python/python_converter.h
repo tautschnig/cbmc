@@ -1671,6 +1671,10 @@ private:
 
   /// Known imported module names (for `import math` style)
   std::set<std::string> imported_modules;
+  /// The attributes `m.x = v` stores into an imported module m, anywhere in
+  /// the main module (a read of m.x must not fold x's initial value).
+  const std::set<std::string> &module_attributes_stored();
+  std::optional<std::set<std::string>> module_attributes_stored_cache;
 
   /// Root B (import scoping). Top-level function/class names defined
   /// in IMPORTED modules (populated by process_imported_module). A

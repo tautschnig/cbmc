@@ -4412,7 +4412,11 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
     if(imported_modules.count(obj_name) > 0)
     {
       const symbolt *cs = symbol_table.lookup(irep_idt{"python::" + attr});
-      if(cs != nullptr && cs->value.is_not_nil() && cs->value.is_constant())
+      // (not a global rebound through the module somewhere: its initial
+      // value is not its value then)
+      if(
+        cs != nullptr && cs->value.is_not_nil() && cs->value.is_constant() &&
+        module_attributes_stored().count(attr) == 0)
         return cs->value;
       // Non-constant module-level variable (e.g. `sys.argv`, a list struct):
       // return the SYMBOL as an lvalue read -- len()/subscript then operate on

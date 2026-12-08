@@ -4355,6 +4355,52 @@ codet python_convertert::convert_assign(const jsont &stmt)
     // Handle attribute assignment: self.x = value
     if(is_node_type(target, "Attribute"))
     {
+      // PLR 7.11, 4.2.2: `m.x = v` with m an imported module rebinds m's
+      // global x, which m's functions read. It was dropped (the attribute
+      // base is a module, not an object): `m2.COUNT = 4` left m2.scale
+      // reading 3 (a false proof). An imported module's globals are the
+      // symbols python::<name> (the flattened module namespace, plan
+      // section 16.1).
+      {
+        const jsont &base = json_member(target, "value");
+        const std::string attr = json_string(json_member(target, "attr"));
+        const symbolt *msym =
+          is_node_type(base, "Name")
+            ? symbol_table.lookup(
+                irep_idt{"python::" + json_string(json_member(base, "id"))})
+            : nullptr;
+        if(
+          is_node_type(base, "Name") &&
+          imported_modules.count(json_string(json_member(base, "id"))) != 0 &&
+          (msym == nullptr || is_python_value_type(msym->type)) &&
+          symbol_table.lookup(irep_idt{
+            qualify_name(json_string(json_member(base, "id")))}) == msym)
+        {
+          const symbolt *g = symbol_table.lookup(irep_idt{"python::" + attr});
+          if(
+            g != nullptr && g->is_lvalue && g->is_state_var &&
+            g->type.id() != ID_code)
+          {
+            code_frontend_assignt store{
+              g->symbol_expr(), coerce_assign_rhs(rhs, g->type)};
+            store.add_source_location() = loc;
+            block.add(std::move(store));
+          }
+          else
+          {
+            // a new attribute of the module, or one the model does not
+            // hold as a variable: not encoded (never dropped silently)
+            source_locationt nloc = loc;
+            nloc.set_property_class("python-not-encoded");
+            nloc.set_comment(
+              "assignment to an attribute of a module is not encoded");
+            code_assertt na{false_exprt{}};
+            na.add_source_location() = nloc;
+            block.add(std::move(na));
+          }
+          continue;
+        }
+      }
       exprt obj = convert_expression(json_member(target, "value"));
       std::string attr = json_string(json_member(target, "attr"));
       if(!obj.is_nil())
@@ -7020,4 +7066,57 @@ void python_convertert::unpack_tagged_sequence(
   }
   for(const auto &elt : as_array(elts))
     havoc(elt);
+}
+
+const std::set<std::string> &python_convertert::module_attributes_stored()
+{
+  if(module_attributes_stored_cache.has_value())
+    return *module_attributes_stored_cache;
+  std::set<std::string> out;
+  // the names imported as modules, and the attributes stored through them
+  std::set<std::string> modules;
+  std::function<void(const jsont &)> collect = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        collect(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    if(is_node_type(n, "Import"))
+      for(const auto &a : as_array(json_member(n, "names")))
+      {
+        const jsont &as = json_member(a, "asname");
+        const std::string full = json_string(json_member(a, "name"));
+        modules.insert(
+          as.is_string() ? json_string(as) : full.substr(0, full.find('.')));
+      }
+    for(const auto &kv : to_json_object(n))
+      collect(kv.second);
+  };
+  collect(parse_tree.ast_json);
+  std::function<void(const jsont &)> stores = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        stores(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    if(
+      is_node_type(n, "Attribute") &&
+      json_string(json_member(json_member(n, "ctx"), "_type")) == "Store" &&
+      is_node_type(json_member(n, "value"), "Name") &&
+      modules.count(json_string(json_member(json_member(n, "value"), "id"))))
+      out.insert(json_string(json_member(n, "attr")));
+    for(const auto &kv : to_json_object(n))
+      stores(kv.second);
+  };
+  stores(parse_tree.ast_json);
+  module_attributes_stored_cache = std::move(out);
+  return *module_attributes_stored_cache;
 }
