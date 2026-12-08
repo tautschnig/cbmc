@@ -1,0 +1,17 @@
+CORE
+setup-map.c
+--perf-findings --perf-address-space-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^setup-map.c:27: P1 \[assumed\] in qedi_open: mmap\(.*\)\n(  .*\n)*?  note: set-up: on the path through qedi_open, which sets an object up\n(  .*\n)*?  note: rank: [0-9]+ \(set-up x0.3\)
+^setup-map.c:44: P1 \[assumed\] in cached_file_name: mmap\(.*\)\n(  .*\n)*?  note: set-up: on the path through _XimLocalOpenIM, which sets an object up
+^setup-map.c:75: P1 \[assumed\] in apr_mmap_create: mmap\(.*\)
+--
+^setup-map.c:75: P1 \[assumed\] in apr_mmap_create: mmap\(.*\)\n(  .*\n)*?  note: set-up
+--
+A mapping on a path through a function that opens, loads, creates,
+registers or attaches an object (qedi_open, _XimLocalOpenIM, whose last
+word IM is a short object name after Open) is made once per object: the
+finding has a set-up note and its rank is multiplied by 0.3. APR's
+apr_mmap_create, whose name describes the mapping, is not a set-up path.

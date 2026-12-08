@@ -51,7 +51,9 @@ Author: Michael Tautschnig
 /// and released per call (transient) and ranks twice as high; one that a
 /// function on that path only reaches on the miss side of a cache test
 /// (perf_cache_tests.h) or when a flag or predicate named for a change is
-/// set is made once per object or change (lazy) and ranks at 0.3.
+/// set is made once per object or change (lazy) and ranks at 0.3, as does
+/// one on a path through a function that opens, loads, creates, registers
+/// or attaches an object (set-up).
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H

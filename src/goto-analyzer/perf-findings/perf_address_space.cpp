@@ -359,6 +359,53 @@ bool is_init_name(const irep_idt &function)
 
 /// \return true if a callback registered with \p registrar runs at
 ///   start-up or configuration time (httpd's `ap_hook_post_config`)
+/// \return true if the name of \p function says that it sets an object
+///   up: it has an initialisation word (is_init_name), or its last word,
+///   before qualifiers such as `internal`, `unix` or `if_necessary`, is
+///   open, load, new, create, register, attach, setup, install or require
+///   (also before a short object name: `_XimLocalOpenIM`); names that
+///   describe a mapping (`apr_mmap_create`) are not set-up names
+bool is_setup_name(const irep_idt &function)
+{
+  if(is_init_name(function))
+    return true;
+  static const std::set<std::string> setup = {
+    "open",
+    "load",
+    "new",
+    "create",
+    "register",
+    "attach",
+    "setup",
+    "install",
+    "require"};
+  static const std::set<std::string> qualifiers = {
+    "internal", "impl",      "real",   "common", "unix",   "posix",
+    "linux",    "full",      "ex",     "sync",   "locked", "unlocked",
+    "priv",     "private",   "helper", "cb",     "func",   "fn",
+    "if",       "necessary", "needed", "silent"};
+  static const std::set<std::string> mapping = {
+    "map", "mmap", "mapping", "mapped", "remap", "munmap"};
+  std::vector<std::string> words = words_of(display_name(function));
+  for(const auto &word : words)
+  {
+    if(mapping.count(word) != 0)
+      return false;
+  }
+  while(!words.empty() &&
+        (qualifiers.count(words.back()) != 0 ||
+         std::isdigit(static_cast<unsigned char>(words.back()[0]))))
+  {
+    words.pop_back();
+  }
+  if(words.empty())
+    return false;
+  if(setup.count(words.back()) != 0)
+    return true;
+  return words.size() >= 2 && words.back().size() <= 3 &&
+         setup.count(words[words.size() - 2]) != 0;
+}
+
 bool is_init_registrar(const irep_idt &registrar)
 {
   static const std::set<std::string> words = {
@@ -2673,6 +2720,26 @@ void aspace_analysist::findings(
           record.notes.push_back("transient: " + transient);
           rank *= 2;
           factors.push_back("transient x2");
+        }
+      }
+      // (set-up of an object: a function on the path opens, loads,
+      // creates, registers or attaches it)
+      {
+        std::vector<irep_idt> on_path;
+        for(const auto &step : frequency.path)
+          on_path.push_back(step.function);
+        on_path.push_back(f.first);
+        for(const auto &g : on_path)
+        {
+          if(is_setup_name(g))
+          {
+            record.notes.push_back(
+              "set-up: on the path through " + display_name(g) +
+              ", which sets an object up");
+            rank *= 0.3;
+            factors.push_back("set-up x0.3");
+            break;
+          }
         }
       }
       // (lazy initialisation and re-mapping after a change run once per
