@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A str passed to a parameter annotated int: CPython raises TypeError at
+`n + 1`; the model types n by its annotation and raises the TypeError at
+the binding (the boundary approximation it already made for a tagged
+argument). A typed str argument raised nothing (a false proof, present at
+43e67a737c5): the obligation was emitted for tagged arguments only.

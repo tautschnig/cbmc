@@ -7396,6 +7396,36 @@ exprt python_convertert::coerce_call_argument(
         side_effect_expr_nondett{param_type, arg.source_location()}};
     }
   }
+  // The same obligation for a typed argument, whose type is known here: a
+  // str bound to an int parameter raised nothing when the str was typed
+  // (a method call `obj.bar("s")` with `def bar(self, n: int)` verified
+  // `n + 1`; the tagged argument raised).
+  if(
+    !param_id.empty() && explicitly_annotated_params.count(param_id) &&
+    !is_python_value_type(arg.type()) && !is_python_none(arg, symbol_table))
+  {
+    const typet &at = arg.type();
+    const bool arg_str =
+      is_python_string_type(at) || is_python_string_handle_type(at);
+    const bool arg_float = at.id() == ID_floatbv;
+    const bool arg_intlike =
+      (at.id() == ID_signedbv && !is_python_string_handle_type(at)) ||
+      at.id() == ID_integer || at.id() == ID_bool || at.id() == ID_c_bool;
+    const bool param_int = param_type.id() == ID_signedbv ||
+                           param_type.id() == ID_integer ||
+                           param_type == python_int_type();
+    const bool param_float = param_type.id() == ID_floatbv;
+    const bool param_str = is_python_string_type(param_type);
+    const bool mismatch =
+      (param_int && !is_python_string_handle_type(param_type) &&
+       (arg_str || arg_float)) ||
+      (param_float && arg_str) || (param_str && (arg_float || arg_intlike));
+    if(mismatch)
+    {
+      emit_conditional_exception(true_exprt{}, "TypeError");
+      return side_effect_expr_nondett{param_type, arg.source_location()};
+    }
+  }
   return coerce_to_typed_slot(arg, param_type);
 }
 
