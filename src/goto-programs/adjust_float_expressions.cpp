@@ -21,9 +21,6 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "goto_model.h"
 
-/// Iterate over an expression and check it or any of its subexpressions are
-/// floating point operations that haven't been adjusted with a rounding mode
-/// yet.
 /// The type of the parts of a value of complex type \p type, otherwise
 /// \p type itself.
 static const typet &part_type(const typet &type)
@@ -31,6 +28,9 @@ static const typet &part_type(const typet &type)
   return type.id() == ID_complex ? to_complex_type(type).subtype() : type;
 }
 
+/// Iterate over an expression and check it or any of its subexpressions are
+/// floating point operations that haven't been adjusted with a rounding mode
+/// yet.
 static bool have_to_adjust_float_expressions(const exprt &expr)
 {
   if(expr.id()==ID_floatbv_plus ||
