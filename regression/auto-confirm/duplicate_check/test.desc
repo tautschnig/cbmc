@@ -1,0 +1,15 @@
+CORE
+main.c
+--function unique_items --loop-line 11 --site-line 14 --sizes 2,3,4,5
+^EXIT=0$
+^SIGNAL=0$
+^failure: none$
+^growth __CPROVER_cost_loop_unique_items_0: O\(n\^2\) \(2: 1, 3: 3, 4: 6, 5: 10\)$
+^growth __CPROVER_cost_loop_unique_items_1: O\(n\) \(2: 2, 3: 3, 4: 4, 5: 5\)$
+--
+--
+read_item has no body: it gets a generated body that returns any value. The
+search loop (loop 0, line 14) runs up to kept times for each item, kept grows
+by one per new item, and every loop runs at most n times (n = 2 to 5): the
+search takes 0 + 1 + ... + (n - 1) = n(n-1)/2 back-edges in total, the
+outer loop n.

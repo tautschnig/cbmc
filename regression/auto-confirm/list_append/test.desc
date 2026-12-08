@@ -1,0 +1,15 @@
+CORE
+main.c
+--function read_list --loop-line 32 --site-line 33 --callee append --sizes 2,3,4,5
+^EXIT=0$
+^SIGNAL=0$
+^failure: none$
+^growth __CPROVER_cost_loop_append_0: O\(n\^2\) \(2: 2, 3: 4, 4: 7, 5: 11\)$
+^growth __CPROVER_cost_loop_read_list_0: O\(n\) \(2: 2, 3: 3, 4: 4, 5: 5\)$
+^growth __CPROVER_cost_steps: O\(n\^2\) .*$
+--
+--
+The callee append keeps its body (--callee) and walks the list to its end:
+its loop is measured as well (1 + 2 + ... + (n - 1) back-edges, plus one
+more per entry at the unwinding bound), and it and the steps counter grow
+quadratically, while the loop of the finding grows linearly.

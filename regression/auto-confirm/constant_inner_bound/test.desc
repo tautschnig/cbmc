@@ -1,0 +1,14 @@
+CORE
+main.c
+--function count_known --loop-line 11 --site-line 13 --sizes 4,5,6,7
+^EXIT=0$
+^SIGNAL=0$
+^failure: none$
+^growth __CPROVER_cost_loop_count_known_0: O\(n\) \(4: \d+, 5: 20, 6: 24, 7: 28\)$
+--
+O\(n\^2\)
+--
+The table seen is a global that the entry function uses, so the harness sets
+it to non-deterministic values (--nondet-reachable-globals). The inner loop
+has the constant bound 4: from n = 4 on, its total grows linearly (4 taken
+back-edges per item from n = 5), unlike a search of a collection that grows.

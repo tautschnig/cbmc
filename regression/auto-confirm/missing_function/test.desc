@@ -1,0 +1,11 @@
+CORE
+main.c
+--function g --loop-line 4 --sizes 2
+^EXIT=0$
+^SIGNAL=0$
+^failure: function not in binary \(g\)$
+--
+^growth
+--
+A finding whose function is not in the goto binary is reported as a failure
+of the pipeline, with its reason.

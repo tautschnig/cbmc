@@ -25,6 +25,7 @@ DIRS = cbmc-shadow-memory \
        goto-instrument-wmm-core \
        goto-instrument-typedef \
        cost-witness \
+       auto-confirm \
        goto-inspect \
        smt2_solver \
        smt2_strings \

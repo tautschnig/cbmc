@@ -1,0 +1,14 @@
+CORE
+main.c
+--function unique_items --loop-line 11 --site-line 15 --sizes 2,3,4,5
+^EXIT=0$
+^SIGNAL=0$
+^failure: none$
+^growth __CPROVER_cost_loop_unique_items_0: O\(n\^2\) .*$
+^growth __CPROVER_cost_loop_unique_items_1: O\(n\) .*$
+--
+loop not found
+--
+The finding's loop (line 11) is matched with the first loop whose back-edge
+is reported after the site (line 15): loop 1, the do-while loop, whose
+back-edge is at line 20; loop 0 is the search loop at the site.
