@@ -1,0 +1,22 @@
+CORE
+setup.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"frequency": "setup",\n.*"function": "snd_pcm_share_open",
+"frequency": "setup",\n.*"function": "ebsql_new_internal",
+"frequency": "setup",\n.*"function": "dotlock_create_unix",
+"frequency": "setup",\n.*"function": "freerdp_handle_signals",
+"frequency": "entry",\n.*"function": "g_time_zone_new_local",
+"frequency": "entry",\n.*"function": "config_update",
+"setupOnly": 4,
+--
+"frequency": "setup",\n.*"function": "(g_time_zone_new_local|config_update)",
+--
+Set-up entry names: a function whose last word (before qualifiers such
+as `internal` or `unix`) is open, load, new, create, register, attach,
+setup or install, or that installs signal handlers, and the helpers that
+only such functions call, are set-up paths: frequency "setup", score factor
+0.3, not C1c-global-hot. g_time_zone_new_local ends in `local`, and a
+helper that a read function also calls, are not.

@@ -783,6 +783,8 @@ struct recordt
   bool atomic_candidate = false;
   /// The function is only called during initialisation or finalisation.
   bool init_only = false;
+  /// The function is only called on set-up paths (see setup_only).
+  bool setup_only = false;
   /// The acquisition is behind a check of a global that the region sets
   /// (double-checked lazy initialisation).
   bool once_guard = false;
@@ -831,6 +833,7 @@ struct census_countst
   std::size_t atomic_sleep = 0;
   std::size_t global_hot = 0;
   std::size_t init_only = 0;
+  std::size_t setup_only = 0;
   std::size_t once_guard = 0;
   std::size_t signal_wait = 0;
   std::size_t callback = 0;
@@ -883,6 +886,9 @@ private:
   std::set<irep_idt> entries;
   /// Functions only called during initialisation or finalisation.
   std::set<irep_idt> init_only;
+  /// Functions only called on set-up paths: opening, loading, creating,
+  /// registering or attaching an object (see is_setup_root).
+  std::set<irep_idt> setup_only;
   /// The model is the Linux kernel (it has start_kernel).
   bool kernel = false;
   /// The instructions of each function that are in a loop.
@@ -1035,6 +1041,12 @@ private:
   /// \return true if \p function is an initialisation or finalisation
   ///   function by its section (the kernel's .init and .exit) or name
   bool is_init_root(const irep_idt &function) const;
+  /// \return true if the name of \p function says that it sets an object
+  ///   up: its last word, before qualifiers such as `internal` or `unix`,
+  ///   is open, load, new, create, register, attach, setup or install
+  ///   (snd_pcm_share_open, ebsql_new_internal, dotlock_create_unix), or it
+  ///   installs signal handlers (freerdp_handle_signals)
+  bool is_setup_root(const irep_idt &function) const;
   /// \return true if \p t is in a loop of function \p id
   bool in_loop(const irep_idt &id, targett t);
   /// Set the frequency hints of \p record: init_only, once_guard,
@@ -2842,6 +2854,67 @@ bool censust::is_init_root(const irep_idt &function) const
   return ends_word();
 }
 
+bool censust::is_setup_root(const irep_idt &function) const
+{
+  if(kernel)
+    return false;
+  static const std::set<std::string> setup = {
+    "open", "load", "new", "create", "register", "attach", "setup", "install"};
+  // (words after the verb that do not change what the function does)
+  static const std::set<std::string> qualifiers = {
+    "internal",
+    "impl",
+    "real",
+    "common",
+    "unix",
+    "posix",
+    "linux",
+    "full",
+    "ex",
+    "sync",
+    "locked",
+    "unlocked",
+    "priv",
+    "private",
+    "helper",
+    "cb",
+    "func",
+    "fn"};
+  const std::string name = id2string(without_link_suffix(function));
+  std::vector<std::string> words{std::string{}};
+  for(std::size_t i = 0; i < name.size(); ++i)
+  {
+    const unsigned char c = static_cast<unsigned char>(name[i]);
+    if(!std::isalnum(c))
+    {
+      if(!words.back().empty())
+        words.emplace_back();
+      continue;
+    }
+    if(
+      std::isupper(c) && i > 0 &&
+      std::islower(static_cast<unsigned char>(name[i - 1])) &&
+      !words.back().empty())
+    {
+      words.emplace_back();
+    }
+    words.back() += static_cast<char>(std::tolower(c));
+  }
+  while(!words.empty() &&
+        (words.back().empty() || qualifiers.count(words.back()) != 0 ||
+         std::isdigit(static_cast<unsigned char>(words.back()[0]))))
+  {
+    words.pop_back();
+  }
+  if(words.empty())
+    return false;
+  if(setup.count(words.back()) != 0)
+    return true;
+  return words.size() >= 2 && words.back() == "signals" &&
+         (words[words.size() - 2] == "handle" ||
+          words[words.size() - 2] == "install");
+}
+
 bool censust::in_loop(const irep_idt &id, targett t)
 {
   auto entry = loop_instructions.find(id);
@@ -2951,6 +3024,41 @@ void censust::compute_call_graph()
       if(all)
       {
         init_only.insert(f);
+        changed = true;
+      }
+    }
+  }
+  // functions only called on set-up paths, the same way
+  std::vector<irep_idt> setup_candidates;
+  for(const auto &f : functions)
+  {
+    if(!f.second.body_available() || init_only.count(f.first) != 0)
+      continue;
+    if(is_setup_root(f.first))
+      setup_only.insert(f.first);
+    else if(entries.count(f.first) == 0 && call_sites.count(f.first) != 0)
+      setup_candidates.push_back(f.first);
+  }
+  for(bool changed = !setup_only.empty(); changed;)
+  {
+    changed = false;
+    for(const auto &f : setup_candidates)
+    {
+      if(setup_only.count(f) != 0)
+        continue;
+      bool all = true;
+      for(const auto &site : call_sites.at(f))
+      {
+        if(
+          setup_only.count(site.first) == 0 && init_only.count(site.first) == 0)
+        {
+          all = false;
+          break;
+        }
+      }
+      if(all)
+      {
+        setup_only.insert(f);
         changed = true;
       }
     }
@@ -3183,6 +3291,7 @@ void censust::frequency(recordt &record)
   const irep_idt &id = record.function;
   const regiont &region = *record.region;
   record.init_only = init_only.count(id) != 0;
+  record.setup_only = !record.init_only && setup_only.count(id) != 0;
   if(!record.acquisition)
   {
     // the acquisition lies only on the miss sides of cache tests: the
@@ -4243,6 +4352,8 @@ void censust::score(recordt &record) const
   // frequency hints: initialisation, once-guards, per-request paths
   if(record.init_only)
     factor *= 0.3;
+  if(record.setup_only)
+    factor *= 0.3;
   if(record.once_guard)
     factor *= 0.3;
   // (the kernel's .init and .exit code runs once: no finding; nor is code
@@ -4273,7 +4384,7 @@ void censust::score(recordt &record) const
   record.global_hot = !record.acquisition && record.scope == scopet::GLOBAL &&
                       region.event.kind != lock_kindt::RCU &&
                       !record.signal_wait && !record.init_only &&
-                      !record.once_guard && hot &&
+                      !record.setup_only && !record.once_guard && hot &&
                       (expensive || own_loops || size_estimate >= 64);
   // (the kernel's entries are nearly all address-taken: only data-path
   // entries make a path per request; control paths rank down)
@@ -4460,6 +4571,8 @@ void censust::describe(recordt &record) const
   std::string frequency = "unknown";
   if(record.init_only)
     frequency = "init";
+  else if(record.setup_only)
+    frequency = "setup";
   else if(record.once_guard)
     frequency = "once";
   else if(record.in_loop || !record.called_in_loop.empty())
@@ -4476,6 +4589,7 @@ void censust::describe(recordt &record) const
   if(!record.control_path.empty())
     j["controlPath"] = json_stringt{record.control_path};
   j["initOnly"] = jsont::json_boolean(record.init_only);
+  j["setupOnly"] = jsont::json_boolean(record.setup_only);
   j["onceGuard"] = jsont::json_boolean(record.once_guard);
   j["signalWait"] = jsont::json_boolean(record.signal_wait);
   j["globalHot"] = jsont::json_boolean(record.global_hot);
@@ -4554,6 +4668,7 @@ void censust::add_record(
     counts.atomic_sleep += record.atomic_sleep ? 1 : 0;
     counts.global_hot += record.global_hot ? 1 : 0;
     counts.init_only += record.init_only ? 1 : 0;
+    counts.setup_only += record.setup_only ? 1 : 0;
     counts.once_guard += record.once_guard ? 1 : 0;
     counts.signal_wait += record.signal_wait ? 1 : 0;
     counts.callback += std::count(
@@ -4701,6 +4816,9 @@ perf_findingt censust::finding(const recordt &record)
   }
   if(record.init_only)
     finding.notes.push_back("only called during initialisation");
+  if(record.setup_only)
+    finding.notes.push_back(
+      "only called when an object is opened, loaded, created or registered");
   if(record.once_guard)
     finding.notes.push_back("behind a check of a global that the region sets");
   if(!record.facts.unknown_calls.empty())
@@ -4739,11 +4857,13 @@ json_objectt censust::statistics(double seconds) const
   result["atomicSleep"] = number(counts.atomic_sleep);
   result["globalHot"] = number(counts.global_hot);
   result["initOnly"] = number(counts.init_only);
+  result["setupOnly"] = number(counts.setup_only);
   result["onceGuarded"] = number(counts.once_guard);
   result["signalWaits"] = number(counts.signal_wait);
   result["callbackRegions"] = number(counts.callback);
   result["entryFunctions"] = number(entries.size());
   result["initOnlyFunctions"] = number(init_only.size());
+  result["setupOnlyFunctions"] = number(setup_only.size());
   result["threadFunctions"] = number(thread_functions.size());
   json_objectt scopes;
   for(const auto &s : counts.by_scope)
