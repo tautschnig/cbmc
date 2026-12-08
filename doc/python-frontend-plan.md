@@ -3755,6 +3755,8 @@ of point fixes, with the measurements that support them.
 | The function and method default writers are two copies (defs.cpp): the positional alignment was fixed in one only, and mutable defaults are frozen differently (`mutable_default_objects` for functions, `__mdef_` symbols for methods) | 8.7 | architecture | OPEN: one writer for both, keyed by the qualified function |
 | **A typed argument of another type than its annotated parameter** raised nothing (`Foo().bar("oops")`, `def bar(self, n: int)`); a tagged one raised TypeError at the binding | 3.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-08, `54d39d86ca4`); `typed-argument-into-annotated-parameter`. The TypeError at the binding is the model's approximation (CPython raises where the str is used as an int, or not at all: `def f(n: int): return n`): an annotated parameter is typed by its annotation. With the type analysis, a parameter can be typed by the arguments that reach it instead (stage 3) |
 | Iterating a typed int under a handler for TypeError reported the property `object is not iterable` (the tagged case raised the catchable TypeError) | 8.3, 8.4 | imprecision | CLOSED (2026-12-08, `a3fb8995844`); `iterate-typed-scalar-typeerror` |
+| **match literal and singleton patterns**: the subject cast to the literal's type and compared bitwise (`"x"` matched `case 1`; a tagged True did not match `case 1`), `case None:` matched anything, and the comparisons' statements were dropped when a case body was converted | 8.6.4.2 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-08, `6dc0439dd1f`): found by the fuzz oracle; `match-literal-and-singleton-patterns` |
+| **Two local classes of one name** in different functions are one class: the later definition replaces the earlier (`def a(): class Pt: ...` and `def b(): class Pt: ...`; `a()` used b's Pt) | 4.2, 9 | **false proof** (present at 43e67a737c5; found by the fuzz oracle) | OPEN: classes are keyed by their bare name (class_types, class_tag_ids, the symbols `python::Pt::m`, the struct tag `python_class_Pt`); functions are qualified by their scope. One naming scheme for every definition (the scope-qualified name, with the bare name kept for `__name__`) would close it; the probes are c4/c5 of the 2026-12-08 round |
 | get, pop, setdefault and del convert their key to the key slot type instead of comparing: `d.get(1)` of str keys and `e.get(1.0)` of int keys report the model bound (CPython: None and the value) | 6.10.1 | imprecision (fail-closed since `bcb14e38d18`) | OPEN: passing the key unconverted (a `dict_lookup_probe` that keeps a tagged or other-numeric key for scalar slots) is correct on 14 probes; it changes the library's Counter._count, where the key is tagged but inside `isinstance` branches, and 1p1lo_tight's solver time went from 295 to 350 s (mut_false 127 to 93 s). With the type analysis (16.3) the key in those branches is known to be an int or a str and needs neither the conversion's bound nor the comparison by tag |
 | A dict store `d[k] = v` repeats the value expression at each of the 16 slots of its scan and at the append; `d[k] = d.get(k, 0) + 1` repeats the get's scan 17 times | 7.2 | performance | OPEN: evaluating the value once into a temporary before the scan (correct by PLR 7.2, the value is evaluated first) shrinks 1p1lo_tight by 13 % of its variables, mut_false's solver time goes from 127 to 85 s, but 1p1lo_tight's from 300 to 339 s (measured three times under the same load, within 1 %); set aside |
 | The functional TypedDict syntax `DF = TypedDict("DF", {"N": list[str]})` fails verification ("no body for callee TypedDict") | typing | imprecision (fail-closed) | OPEN |
@@ -4287,6 +4289,29 @@ Next: the C++ analysis (16.3 recommendation), with the prototype as its
 reference on the suite; then the other consumers (`len`, iteration,
 `in`, the hashability and slot checks, dict views for record dicts) and
 stage 3.
+
+**Fuzzing (2026-12-08).** `scripts/python_type_analysis/fuzz_oracle.sh`
+runs three oracles on generated programs that CPython runs: the
+analysis' predictions against CPython (check.py), CBMC with and without
+the annotations (a different verdict or a failing `python-type-analysis`
+property is an unsound annotation or a one-representation check), and
+CBMC's verdict against CPython (only Python assertions failing on a
+program CPython runs to the end). The programs come from the existing
+generator (`scripts/python-fuzz/gen_random_python.py`, semantic mode,
+`--unrestricted`; hypothesmith's syntax mode makes programs CPython
+mostly cannot run, useful for robustness only). On 1900 programs (seeds
+7, 11, 21 to 23): no analysis violation, no verdict difference with
+annotations, no refuted annotation; CBMC disagreed with CPython on three
+programs, two bugs: match literal and singleton patterns (fixed,
+`6dc0439dd1f`) and two local classes of one name (16.1, open). The 47
+hypothesmith programs analysed without an error. The other failures were
+unwinding assertions (`--unwind 5`).
+
+The generator's programs are small and mostly monomorphic: they test
+the converter more than the analysis. A generator aimed at the analysis
+would mix types through containers, aliases and calls (the shapes of
+16.1's false proofs), or mutate the suite's programs (constants of
+another type, an alias, a mutation through a call).
 
 Limits of the prototype: one module (star imports make the module
 "any"; local imports were concatenated by hand); context-insensitive;
