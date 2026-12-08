@@ -1,8 +1,12 @@
-KNOWNBUG
+CORE
 main.c
---pointer-check --bounds-check
+
 ^EXIT=0$
 ^SIGNAL=0$
 ^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
+--
+__sort_of_CPROVER_remainder passed its arguments to
+__CPROVER_round_to_integral in the wrong order, which made the simplifier
+fail an invariant.

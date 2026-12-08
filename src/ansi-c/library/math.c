@@ -1893,7 +1893,7 @@ double __sort_of_CPROVER_remainder (int rounding_mode, double x, double y)
 
   // Extended precision helps... a bit...
   long double div = x/y;
-  long double n = __CPROVER_round_to_integrald(rounding_mode, div);
+  long double n = __CPROVER_round_to_integrald(div, rounding_mode);
   long double res = (-y * n) + x;   // TODO : FMA would be an improvement
   return res;
 }
@@ -1908,7 +1908,7 @@ float __sort_of_CPROVER_remainderf (int rounding_mode, float x, float y)
 
   // Extended precision helps... a bit...
   long double div = x/y;
-  long double n = __CPROVER_round_to_integralf(rounding_mode, div);
+  long double n = __CPROVER_round_to_integralf(div, rounding_mode);
   long double res = (-y * n) + x;   // TODO : FMA would be an improvement
   return res;
 }
@@ -1923,7 +1923,7 @@ long double __sort_of_CPROVER_remainderl (int rounding_mode, long double x, long
 
   // Extended precision helps... a bit...
   long double div = x/y;
-  long double n = __CPROVER_round_to_integralld(rounding_mode, div);
+  long double n = __CPROVER_round_to_integralld(div, rounding_mode);
   long double res = (-y * n) + x;   // TODO : FMA would be an improvement
   return res;
 }
