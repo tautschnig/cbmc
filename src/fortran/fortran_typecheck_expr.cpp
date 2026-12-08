@@ -53,10 +53,8 @@ exprt fortran_typecheckt::convert_to(const exprt &value, const typet &type)
   const typet &from = value.type();
   if(is_character(type))
   {
-    return character_value(
-      value,
-      numeric_cast_v<std::size_t>(
-        to_constant_expr(to_array_type(type).size())));
+    return character_of_length(
+      value, to_array_type(type).size(), value.source_location());
   }
   if(is_logical(type))
   {
@@ -145,137 +143,6 @@ exprt fortran_typecheckt::constant_value(const fortran_exprt &expr)
   if(!is_constant_value(value))
     error(expr.location, "a constant expression is required");
   return value;
-}
-
-exprt fortran_typecheckt::character_value(
-  const exprt &value,
-  std::size_t length)
-{
-  if(!is_character(value.type()))
-    error(value.source_location(), "a CHARACTER value is required");
-  const auto value_length =
-    numeric_cast<mp_integer>(to_array_type(value.type()).size());
-  CHECK_RETURN(value_length.has_value());
-  if(*value_length == length)
-    return value;
-  // F2023 10.2.1.3p10: truncated, or padded with blanks
-  const typet type = character_type(length);
-  array_exprt result{{}, to_array_type(type)};
-  for(std::size_t i = 0; i < length; ++i)
-  {
-    if(i >= *value_length)
-      result.operands().push_back(from_integer(' ', unsignedbv_typet{8}));
-    else if(value.id() == ID_array)
-      result.operands().push_back(value.operands()[i]);
-    else
-    {
-      result.operands().push_back(index_exprt{
-        value, from_integer(i, integer_type(8)), unsignedbv_typet{8}});
-    }
-  }
-  result.add_source_location() = value.source_location();
-  return std::move(result);
-}
-
-std::size_t fortran_typecheckt::character_length(const typet &type)
-{
-  return numeric_cast_v<std::size_t>(
-    to_constant_expr(to_array_type(type).size()));
-}
-
-exprt fortran_typecheckt::character_at(const exprt &value, const exprt &index)
-{
-  if(value.id() == ID_array && index.is_constant())
-  {
-    const auto i = numeric_cast<mp_integer>(index);
-    if(i.has_value() && *i >= 0 && *i < value.operands().size())
-      return value.operands()[numeric_cast_v<std::size_t>(*i)];
-  }
-  const exprt typed_index = index.type() == integer_type(8)
-                              ? index
-                              : exprt{typecast_exprt{index, integer_type(8)}};
-  return index_exprt{value, typed_index, unsignedbv_typet{8}};
-}
-
-exprt fortran_typecheckt::character_relation(
-  const exprt &lhs,
-  const irep_idt &relation,
-  const exprt &rhs)
-{
-  const std::size_t length =
-    std::max(character_length(lhs.type()), character_length(rhs.type()));
-  const exprt a = character_value(lhs, length);
-  const exprt b = character_value(rhs, length);
-  auto at = [](const exprt &value, std::size_t i)
-  { return character_at(value, from_integer(i, integer_type(8))); };
-  if(relation == ID_equal || relation == ID_notequal)
-  {
-    exprt::operandst equal;
-    for(std::size_t i = 0; i < length; ++i)
-      equal.push_back(equal_exprt{at(a, i), at(b, i)});
-    const exprt all = conjunction(equal);
-    return relation == ID_equal ? all : exprt{not_exprt{all}};
-  }
-  // less(x, y): x precedes y in the collating sequence
-  auto less = [&](const exprt &x, const exprt &y)
-  {
-    exprt result = false_exprt{};
-    for(std::size_t i = length; i-- > 0;)
-    {
-      result = or_exprt{
-        binary_relation_exprt{at(x, i), ID_lt, at(y, i)},
-        and_exprt{equal_exprt{at(x, i), at(y, i)}, result}};
-    }
-    return result;
-  };
-  if(relation == ID_lt)
-    return less(a, b);
-  if(relation == ID_gt)
-    return less(b, a);
-  if(relation == ID_le)
-    return not_exprt{less(b, a)};
-  return not_exprt{less(a, b)};
-}
-
-bool fortran_typecheckt::is_substring(const fortran_exprt &expr)
-{
-  return expr.kind == fortran_exprt::kindt::SUBSTRING ||
-         (expr.kind == fortran_exprt::kindt::PART_REF &&
-          expr.operands.size() == 2 &&
-          expr.operands[1]->kind == fortran_exprt::kindt::RANGE);
-}
-
-const fortran_exprt &
-fortran_typecheckt::substring_parent(const fortran_exprt &expr)
-{
-  return *expr.operands[0];
-}
-
-std::pair<exprt, std::size_t> fortran_typecheckt::substring_range(
-  const exprt &string,
-  const fortran_exprt &range,
-  const source_locationt &location)
-{
-  if(!is_character(string.type()))
-    error(location, "a substring requires a CHARACTER variable");
-  if(range.operands[2])
-    error(location, "a substring has no stride");
-  const std::size_t length = character_length(string.type());
-  const exprt first =
-    range.operands[0]
-      ? convert_to(convert_expr(*range.operands[0]), integer_type(8))
-      : from_integer(1, integer_type(8));
-  const exprt last =
-    range.operands[1]
-      ? convert_to(convert_expr(*range.operands[1]), integer_type(8))
-      : from_integer(length, integer_type(8));
-  const exprt count = simplify_expr(
-    plus_exprt{minus_exprt{last, first}, from_integer(1, integer_type(8))}, ns);
-  const auto n = numeric_cast<mp_integer>(count);
-  if(!n.has_value())
-    error(location, "substrings of variable length are not supported yet");
-  return {
-    simplify_expr(first, ns), *n < 0 ? 0 : numeric_cast_v<std::size_t>(*n)};
 }
 
 // ---- literals ----
@@ -398,15 +265,7 @@ exprt fortran_typecheckt::convert_literal(const fortran_exprt &expr)
   {
     if(kind > 1)
       error(expr.location, "CHARACTER kinds other than 1 are not supported");
-    const typet type = character_type(expr.text.size());
-    array_exprt result{{}, to_array_type(type)};
-    for(const char c : expr.text)
-    {
-      result.operands().push_back(
-        from_integer(static_cast<unsigned char>(c), unsignedbv_typet{8}));
-    }
-    result.add_source_location() = expr.location;
-    return std::move(result);
+    return character_literal(expr.text, expr.location);
   }
   case kt::UNSIGNED_LITERAL:
   case kt::BOZ_LITERAL:
@@ -459,7 +318,11 @@ exprt fortran_typecheckt::address_of_entity(
   {
     const symbolt &symbol = variable_symbol(entity);
     if(entity.is_dummy)
-      result = symbol_expr(symbol, location);
+    {
+      // a CHARACTER dummy is passed as a pointer to its first character
+      result = typecast_exprt::conditional_cast(
+        symbol_expr(symbol, location), pointer_type(entity.type));
+    }
     else if(!entity.dimensions.empty())
     {
       result = address_of_exprt{index_exprt{
@@ -487,6 +350,15 @@ exprt fortran_typecheckt::element_at(
   {
     result = index_exprt{
       symbol_expr(variable_symbol(entity), location), index, entity.type};
+  }
+  else if(is_character(entity.type))
+  {
+    // the length need not be constant: compute the address in bytes
+    const exprt first = typecast_exprt{
+      address_of_entity(entity, location), pointer_type(unsignedbv_typet{8})};
+    result = dereference_exprt{typecast_exprt{
+      plus_exprt{first, mult_exprt{index, to_array_type(entity.type).size()}},
+      pointer_type(entity.type)}};
   }
   else
   {
@@ -620,6 +492,13 @@ exprt fortran_typecheckt::convert_designator(const fortran_exprt &expr)
       error(expr.location, "'" + expr.text + "' is not a variable");
     }
     return scalar_designator(entity, expr.location);
+  }
+  if(is_substring(expr))
+  {
+    return substring(
+      convert_designator(substring_parent(expr)),
+      *expr.operands[1],
+      expr.location);
   }
   if(expr.kind == kt::PART_REF && expr.operands[0]->kind == kt::NAME)
   {
@@ -925,7 +804,11 @@ exprt fortran_typecheckt::convert_binary(const fortran_exprt &expr)
                           : expr.binary_op == op::LE ? ID_le
                           : expr.binary_op == op::GT ? ID_gt
                                                      : ID_ge;
-      result = character_relation(lhs, id, rhs);
+      // F2023 10.1.5.5.1: the shorter operand padded with blanks
+      result = binary_relation_exprt{
+        character_compare(lhs, rhs, location),
+        id,
+        from_integer(0, signed_int_type())};
       break;
     }
     const typet type = numeric_result_type(lhs.type(), rhs.type(), location);
@@ -985,21 +868,8 @@ exprt fortran_typecheckt::convert_binary(const fortran_exprt &expr)
     // the second
     if(!is_character(lhs.type()) || !is_character(rhs.type()))
       error(location, "concatenation requires CHARACTER operands");
-    const std::size_t a = character_length(lhs.type());
-    const std::size_t b = character_length(rhs.type());
-    array_exprt concatenation{{}, to_array_type(character_type(a + b))};
-    for(std::size_t i = 0; i < a; ++i)
-    {
-      concatenation.operands().push_back(
-        character_at(lhs, from_integer(i, integer_type(8))));
-    }
-    for(std::size_t i = 0; i < b; ++i)
-    {
-      concatenation.operands().push_back(
-        character_at(rhs, from_integer(i, integer_type(8))));
-    }
-    result = std::move(concatenation);
-    break;
+    // a temporary object, which is not an expression to locate
+    return character_concatenation(lhs, rhs, location);
   }
   }
   result.add_source_location() = location;
@@ -1012,10 +882,14 @@ exprt::operandst fortran_typecheckt::convert_arguments(
   const fortran_exprst &arguments,
   std::size_t first,
   const code_typet *callee_type,
+  std::size_t leading,
   const source_locationt &location)
 {
+  // F2023 15.5.2: by reference, as gfortran passes them; the lengths of
+  // CHARACTER arguments follow as hidden arguments, in order
   using kt = fortran_exprt::kindt;
   exprt::operandst result;
+  exprt::operandst lengths;
   for(std::size_t i = first; i < arguments.size(); ++i)
   {
     const fortran_exprt &actual = *arguments[i];
@@ -1028,6 +902,30 @@ exprt::operandst fortran_typecheckt::convert_arguments(
     entityt *entity =
       actual.kind == kt::NAME ? &lookup(actual.text, actual.location) : nullptr;
     if(
+      entity != nullptr && entity->type.is_nil() &&
+      (entity->kind == entityt::kindt::VARIABLE ||
+       entity->kind == entityt::kindt::UNKNOWN))
+    {
+      entity->type = implicit_type(entity->name, entity->location);
+    }
+    if(
+      entity != nullptr && is_character(entity->type) &&
+      (entity->kind == entityt::kindt::VARIABLE ||
+       entity->kind == entityt::kindt::UNKNOWN ||
+       entity->kind == entityt::kindt::CONSTANT))
+    {
+      // a CHARACTER variable or array: its first character, and the
+      // length of an element
+      const exprt object =
+        entity->kind == entityt::kindt::CONSTANT ? entity->value
+        : entity->dimensions.empty()
+          ? scalar_designator(*entity, actual.location)
+          : element_at(
+              *entity, from_integer(0, integer_type(8)), actual.location);
+      address = character_address(object);
+      lengths.push_back(typecast_exprt{character_length(object), size_type()});
+    }
+    else if(
       entity != nullptr && (entity->kind == entityt::kindt::VARIABLE ||
                             entity->kind == entityt::kindt::UNKNOWN))
     {
@@ -1035,52 +933,75 @@ exprt::operandst fortran_typecheckt::convert_arguments(
       address = address_of_entity(*entity, actual.location);
     }
     else if(
-      actual.kind == kt::PART_REF && actual.operands[0]->kind == kt::NAME &&
-      !lookup(actual.operands[0]->text, actual.location).dimensions.empty())
-    {
-      // an array element: the address of the element, which the dummy
-      // may take as the start of an array (sequence association)
-      address = address_of_exprt{convert_designator(actual)};
-    }
-    else if(
       entity != nullptr && (entity->kind == entityt::kindt::EXTERNAL ||
                             entity->kind == entityt::kindt::INTRINSIC))
     {
       error(actual.location, "procedures as arguments are not supported yet");
     }
+    else if(
+      is_substring(actual) ||
+      (actual.kind == kt::PART_REF && actual.operands[0]->kind == kt::NAME &&
+       !lookup(actual.operands[0]->text, actual.location).dimensions.empty()))
+    {
+      // an array element or a substring: its address, which the dummy
+      // may take as the start of an array (sequence association)
+      const exprt designator = convert_designator(actual);
+      if(is_character(designator.type()))
+      {
+        address = character_address(designator);
+        lengths.push_back(
+          typecast_exprt{character_length(designator), size_type()});
+      }
+      else
+        address = address_of_exprt{designator};
+    }
     else
     {
       // an expression: its value in a temporary
       exprt value = convert_expr(actual);
-      if(value.type().id() == ID_bool)
-        value = convert_to(value, logical_type());
-      const symbol_exprt temporary =
-        new_temporary(value.type(), actual.location);
-      side_effect_exprt assignment{
-        ID_assign, {temporary, value}, value.type(), actual.location};
-      address = binary_exprt{
-        std::move(assignment),
-        ID_comma,
-        address_of_exprt{temporary},
-        pointer_type(value.type())};
-    }
-    const std::size_t index = result.size();
-    if(callee_type != nullptr && index < callee_type->parameters().size())
-    {
-      const typet &parameter_type = callee_type->parameters()[index].type();
-      if(address.type() != parameter_type)
-        address = typecast_exprt{address, parameter_type};
+      if(is_character(value.type()))
+      {
+        address = character_address(value);
+        lengths.push_back(typecast_exprt{character_length(value), size_type()});
+      }
+      else
+      {
+        if(value.type().id() == ID_bool)
+          value = convert_to(value, logical_type());
+        const symbol_exprt temporary =
+          new_temporary(value.type(), actual.location);
+        side_effect_exprt assignment{
+          ID_assign, {temporary, value}, value.type(), actual.location};
+        address = binary_exprt{
+          std::move(assignment),
+          ID_comma,
+          address_of_exprt{temporary},
+          pointer_type(value.type())};
+      }
     }
     address.add_source_location() = actual.location;
     result.push_back(std::move(address));
   }
-  if(
-    callee_type != nullptr && result.size() != callee_type->parameters().size())
+  for(auto &length : lengths)
+    result.push_back(std::move(length));
+  if(callee_type != nullptr)
   {
-    error(
-      location,
-      "the procedure has " + std::to_string(callee_type->parameters().size()) +
-        " arguments, the reference " + std::to_string(result.size()));
+    const auto &parameters = callee_type->parameters();
+    if(result.size() + leading != parameters.size())
+    {
+      error(
+        location,
+        "the arguments do not match the dummy arguments of the procedure "
+        "(" +
+          std::to_string(result.size() + leading) + " instead of " +
+          std::to_string(parameters.size()) + ", with the hidden ones)");
+    }
+    for(std::size_t k = 0; k < result.size(); ++k)
+    {
+      const typet &parameter_type = parameters[k + leading].type();
+      if(result[k].type() != parameter_type)
+        result[k] = typecast_exprt{result[k], parameter_type};
+    }
   }
   return result;
 }
@@ -1102,32 +1023,80 @@ exprt fortran_typecheckt::convert_function_call(
 
   const irep_idt callee = entity.name + "_";
   const symbolt *symbol = symbol_table.lookup(callee);
+  const bool character_result = is_character(entity.type);
+  if(is_assumed_length(entity.type))
+  {
+    error(
+      expr.location,
+      "the length of CHARACTER function '" + entity.name + "' is not known");
+  }
+  // a CHARACTER function writes its result to an object of the length
+  // that the reference declares (F2023 15.5.2.4), as in gfortran
+  const std::size_t leading = character_result ? 2 : 0;
+  exprt::operandst arguments;
   if(symbol == nullptr)
   {
     // an external procedure that no Fortran file defines: declare it
     // with the types of this reference
-    exprt::operandst arguments =
-      convert_arguments(expr.operands, 1, nullptr, expr.location);
+    arguments =
+      convert_arguments(expr.operands, 1, nullptr, leading, expr.location);
     code_typet::parameterst parameters;
+    if(character_result)
+    {
+      parameters.emplace_back(pointer_type(unsignedbv_typet{8}));
+      parameters.emplace_back(size_type());
+    }
     for(const auto &argument : arguments)
       parameters.emplace_back(argument.type());
     // as gfortran does, it is called as a C function would be
-    symbolt declaration{callee, code_typet{parameters, entity.type}, ID_C};
+    symbolt declaration{
+      callee,
+      code_typet{
+        parameters, character_result ? typet{empty_typet{}} : entity.type},
+      ID_C};
     declaration.base_name = callee;
     declaration.pretty_name = callee;
     declaration.location = expr.location;
     symbol_table.add(declaration);
-    return side_effect_expr_function_callt{
-      symbol_expr(ns.lookup(callee), expr.location),
-      std::move(arguments),
-      entity.type,
-      expr.location};
+    symbol = symbol_table.lookup(callee);
+  }
+  else
+  {
+    if(symbol->type.id() != ID_code)
+      error(expr.location, "'" + entity.name + "' is not a function");
+    const code_typet &type = to_code_type(symbol->type);
+    if(type.return_type().id() == ID_empty && !character_result)
+      error(expr.location, "'" + entity.name + "' is a subroutine");
+    arguments =
+      convert_arguments(expr.operands, 1, &type, leading, expr.location);
   }
   const code_typet &type = to_code_type(symbol->type);
-  if(type.return_type().id() == ID_empty)
-    error(expr.location, "'" + entity.name + "' is a subroutine");
-  exprt::operandst arguments =
-    convert_arguments(expr.operands, 1, &type, expr.location);
+  if(character_result)
+  {
+    const exprt length = to_array_type(entity.type).size();
+    const symbol_exprt function = symbol_expr(*symbol, expr.location);
+    const typet result_pointer = type.parameters().size() >= 2
+                                   ? type.parameters()[0].type()
+                                   : pointer_type(unsignedbv_typet{8});
+    const typet result_length =
+      type.parameters().size() >= 2 ? type.parameters()[1].type() : size_type();
+    const source_locationt &location = expr.location;
+    return character_temporary(
+      length,
+      [&](const exprt &result) -> codet
+      {
+        exprt::operandst all{
+          typecast_exprt::conditional_cast(
+            character_address(result), result_pointer),
+          typecast_exprt::conditional_cast(length, result_length)};
+        all.insert(all.end(), arguments.begin(), arguments.end());
+        code_expressiont code{side_effect_expr_function_callt{
+          function, std::move(all), empty_typet{}, location}};
+        code.add_source_location() = location;
+        return std::move(code);
+      },
+      location);
+  }
   exprt call = side_effect_expr_function_callt{
     symbol_expr(*symbol, expr.location),
     std::move(arguments),
@@ -1161,10 +1130,22 @@ exprt fortran_typecheckt::convert_statement_function(
       dummy_type = implicit_type(dummy, expr.location);
     if(value.type().id() == ID_bool)
       value = convert_to(value, logical_type());
-    value = convert_to(value, dummy_type);
+    if(is_assumed_length(dummy_type))
+      error(expr.location, "the length of '" + dummy + "' is not known");
     const symbol_exprt temporary = new_temporary(dummy_type, expr.location);
-    assignments.push_back(side_effect_exprt{
-      ID_assign, {temporary, value}, dummy_type, expr.location});
+    if(is_character(dummy_type))
+    {
+      // the value, padded or truncated to the dummy's length
+      assignments.push_back(
+        to_code_expression(character_assign(temporary, value, expr.location))
+          .expression());
+    }
+    else
+    {
+      value = convert_to(value, dummy_type);
+      assignments.push_back(side_effect_exprt{
+        ID_assign, {temporary, value}, dummy_type, expr.location});
+    }
     // bind the dummy to the temporary
     entityt bound;
     bound.kind = entityt::kindt::VARIABLE;
@@ -1194,6 +1175,26 @@ exprt fortran_typecheckt::convert_statement_function(
   if(value.type().id() == ID_bool)
     value = convert_to(value, logical_type());
   value = convert_to(value, entity.type);
+  if(is_character(value.type()))
+  {
+    // the arguments are evaluated before the value, which is an object
+    exprt::operandst sequence = assignments;
+    if(sequence.empty())
+      return value;
+    exprt evaluated = sequence.front();
+    for(std::size_t k = 1; k < sequence.size(); ++k)
+      evaluated = binary_exprt{evaluated, ID_comma, sequence[k], empty_typet{}};
+    return character_temporary(
+      character_length(value),
+      [&](const exprt &result) -> codet
+      {
+        code_blockt block;
+        block.add(code_expressiont{evaluated});
+        block.add(character_assign(result, value, expr.location));
+        return std::move(block);
+      },
+      expr.location);
+  }
   for(auto it = assignments.rbegin(); it != assignments.rend(); ++it)
     value = binary_exprt{*it, ID_comma, value, value.type()};
   value.add_source_location() = expr.location;
@@ -1226,21 +1227,8 @@ exprt fortran_typecheckt::convert_part_ref(const fortran_exprt &expr)
   case entityt::kindt::VARIABLE:
     if(is_substring(expr))
     {
-      const exprt string = convert_expr(*expr.operands[0]);
-      const auto range =
-        substring_range(string, *expr.operands[1], expr.location);
-      array_exprt substring{{}, to_array_type(character_type(range.second))};
-      for(std::size_t i = 0; i < range.second; ++i)
-      {
-        substring.operands().push_back(character_at(
-          string,
-          simplify_expr(
-            plus_exprt{
-              range.first, from_integer(mp_integer{i} - 1, integer_type(8))},
-            ns)));
-      }
-      substring.add_source_location() = expr.location;
-      return std::move(substring);
+      return substring(
+        convert_expr(*expr.operands[0]), *expr.operands[1], expr.location);
     }
     if(entity.is_dummy || entity.kind == entityt::kindt::VARIABLE)
     {
@@ -1290,23 +1278,8 @@ exprt fortran_typecheckt::convert_expr(const fortran_exprt &expr)
   case kt::PAREN:
     return convert_expr(*expr.operands[0]);
   case kt::SUBSTRING:
-  {
-    const exprt string = convert_expr(*expr.operands[0]);
-    const auto range =
-      substring_range(string, *expr.operands[1], expr.location);
-    array_exprt substring{{}, to_array_type(character_type(range.second))};
-    for(std::size_t i = 0; i < range.second; ++i)
-    {
-      substring.operands().push_back(character_at(
-        string,
-        simplify_expr(
-          plus_exprt{
-            range.first, from_integer(mp_integer{i} - 1, integer_type(8))},
-          ns)));
-    }
-    substring.add_source_location() = expr.location;
-    return std::move(substring);
-  }
+    return substring(
+      convert_expr(*expr.operands[0]), *expr.operands[1], expr.location);
   case kt::COMPONENT:
   case kt::ARRAY_CONSTRUCTOR:
   case kt::IMPLIED_DO:
@@ -1412,7 +1385,7 @@ exprt fortran_typecheckt::convert_intrinsic(
     "atan2", "sinh", "cosh",  "tanh",  "aint",  "anint", "nint",
     "int",   "real", "dble",  "max",   "min",   "amax0", "amin0",
     "max1",  "min1", "dprod", "len",   "ichar", "char",  "lge",
-    "lgt",   "lle",  "llt",   "cmplx", "aimag", "conjg"};
+    "lgt",   "lle",  "llt",   "cmplx", "aimag", "conjg", "index"};
   if(generics.count(generic) == 0)
     return nil_exprt{};
 
@@ -1424,27 +1397,51 @@ exprt fortran_typecheckt::convert_intrinsic(
   {
     expect(1);
     require(args[0], is_character(args[0].type()), "a CHARACTER argument");
-    return from_integer(character_length(args[0].type()), i4);
+    // an inquiry: the argument is not evaluated (F2023 16.1)
+    return simplify_expr(typecast_exprt{character_length(args[0]), i4}, ns);
+  }
+  if(generic == "index")
+  {
+    expect(2);
+    require(
+      args[0],
+      is_character(args[0].type()) && is_character(args[1].type()),
+      "CHARACTER arguments");
+    return with_location(typecast_exprt::conditional_cast(
+      character_index(args[0], args[1], location), i4));
   }
   if(generic == "ichar")
   {
     // the ASCII code (gfortran's collating sequence)
     expect(1);
+    require(args[0], is_character(args[0].type()), "a CHARACTER argument");
+    const exprt length = simplify_expr(character_length(args[0]), ns);
     require(
       args[0],
-      is_character(args[0].type()) && character_length(args[0].type()) == 1,
+      !length.is_constant() || length == from_integer(1, length.type()),
       "a CHARACTER argument of length 1");
     return with_location(typecast_exprt{
-      character_at(args[0], from_integer(0, integer_type(8))), i4});
+      index_exprt{
+        args[0], from_integer(0, integer_type(8)), unsignedbv_typet{8}},
+      i4});
   }
   if(generic == "char")
   {
     expect(1);
     require(args[0], is_integer(args[0].type()), "an INTEGER argument");
-    array_exprt character{{}, to_array_type(character_type(1))};
-    character.operands().push_back(
-      typecast_exprt{args[0], unsignedbv_typet{8}});
-    return with_location(std::move(character));
+    const exprt code = args[0];
+    return character_temporary(
+      from_integer(1, integer_type(8)),
+      [&](const exprt &result) -> codet
+      {
+        code_frontend_assignt assignment{
+          index_exprt{
+            result, from_integer(0, integer_type(8)), unsignedbv_typet{8}},
+          typecast_exprt{code, unsignedbv_typet{8}}};
+        assignment.add_source_location() = location;
+        return std::move(assignment);
+      },
+      location);
   }
   if(
     generic == "lge" || generic == "lgt" || generic == "lle" ||
@@ -1459,7 +1456,10 @@ exprt fortran_typecheckt::convert_intrinsic(
                               : generic == "lgt" ? ID_gt
                               : generic == "lle" ? ID_le
                                                  : ID_lt;
-    return with_location(character_relation(args[0], relation, args[1]));
+    return with_location(binary_relation_exprt{
+      character_compare(args[0], args[1], location),
+      relation,
+      from_integer(0, signed_int_type())});
   }
   if(generic == "abs")
   {

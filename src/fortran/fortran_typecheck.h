@@ -176,6 +176,8 @@ protected:
     const fortran_array_spect *array_spec = nullptr;
     std::vector<dimensiont> dimensions;
     bool is_dummy = false;
+    /// the result of a CHARACTER function, which is passed like a dummy
+    bool is_result = false;
     bool is_saved = false;
     /// the position of the dummy argument, for a dummy argument
     std::size_t dummy_index = 0;
@@ -224,7 +226,16 @@ protected:
     /// the size in bytes of each common block as this unit declares it
     std::map<irep_idt, mp_integer> common_sizes;
     /// the initial values from DATA statements: per entity, per element
-    std::map<std::string, std::map<mp_integer, exprt>> data;
+    struct data_assignmentt
+    {
+      std::string entity;
+      mp_integer offset;
+      const fortran_exprt *range;
+      exprt value;
+    };
+    std::vector<data_assignmentt> data;
+    /// the elements that DATA statements define entirely
+    std::set<std::pair<std::string, mp_integer>> data_defined;
     /// the labels of executable statements, normalised
     std::set<std::string> branch_targets;
     /// the EQUIVALENCE statements
@@ -244,6 +255,22 @@ protected:
   /// converts the bounds of the array specification of an entity
   void convert_dimensions(entityt &);
   void process_parameter(const std::string &, const fortran_exprt &);
+  /// the CHARACTER type of a length selector (R722): constant, `*`
+  /// (a nil size until the length is known) or a specification
+  /// expression
+  typet
+  character_type_of_length(const fortran_exprt &, const source_locationt &);
+  static bool is_assumed_length(const typet &);
+  /// the pointer type of a dummy argument of \p type, as gfortran passes it
+  static typet dummy_pointer_type(const typet &type);
+  /// the length of an assumed-length dummy or function result: its hidden
+  /// parameter
+  void resolve_assumed_lengths();
+  /// the symbol of a hidden parameter of the current procedure, such as
+  /// the length of a CHARACTER dummy
+  symbol_exprt hidden_parameter(const std::string &base, const typet &);
+  /// whether the current unit is a CHARACTER function
+  bool has_character_result() const;
   void process_implicit(const fortran_stmtt &);
   void process_common(const fortran_stmtt &);
   /// computes the offsets of the objects in common blocks
@@ -261,10 +288,18 @@ protected:
   exprt scalar_designator(entityt &, const source_locationt &);
   /// gives the bounds of adjustable arrays the values they have on entry
   void fix_bounds_on_entry();
+  /// an element, or a substring of one, that a DATA statement defines
+  struct data_targett
+  {
+    entityt *entity;
+    /// the element of an array, 0 for a scalar
+    mp_integer offset;
+    /// the substring range, or null
+    const fortran_exprt *range;
+  };
   /// the elements that a DATA statement object (R839) designates
-  void data_targets(
-    const fortran_exprt &object,
-    std::vector<std::pair<entityt *, mp_integer>> &targets);
+  void
+  data_targets(const fortran_exprt &object, std::vector<data_targett> &targets);
   /// gives the variables initialized by DATA statements static storage,
   /// and adds a function that assigns their initial values before the
   /// program starts
@@ -320,10 +355,14 @@ protected:
 
   /// the arguments of a call by reference, with the types of the
   /// dummies if known
+  /// the arguments of a call by reference, then the lengths of the
+  /// CHARACTER arguments; converted to the types of the dummies if
+  /// known, after \p leading hidden ones (a CHARACTER result)
   exprt::operandst convert_arguments(
     const fortran_exprst &arguments,
     std::size_t first,
     const code_typet *callee_type,
+    std::size_t leading,
     const source_locationt &);
 
   /// \p value converted to \p type, as assignment and argument
@@ -336,28 +375,63 @@ protected:
   numeric_result_type(const typet &a, const typet &b, const source_locationt &);
   /// the value of a constant expression (array bounds, PARAMETER, DATA)
   exprt constant_value(const fortran_exprt &);
-  /// \p value, a CHARACTER value, blank-padded or truncated to \p length
-  exprt character_value(const exprt &value, std::size_t length);
-  static std::size_t character_length(const typet &);
-  /// the character at the 0-based \p index of a CHARACTER value
-  static exprt character_at(const exprt &value, const exprt &index);
-  /// a CHARACTER relation (F2023 10.1.5.5.1): the shorter operand is
-  /// padded with blanks, and characters compare as their ASCII codes
-  exprt character_relation(
-    const exprt &lhs,
-    const irep_idt &relation,
-    const exprt &rhs);
+  // ---- CHARACTER data (fortran_typecheck_character.cpp) ----
+
+  /// CHARACTER(len=length), for a length of type signedbv 64 that need
+  /// not be constant
+  static typet character_type(const exprt &length);
+  /// the length of a CHARACTER object, as signedbv 64
+  static exprt character_length(const exprt &object);
+  /// a pointer to the first character of a CHARACTER object
+  static exprt character_address(const exprt &object);
+  /// the generated function `__fortran_character_<helper>`: assign,
+  /// compare, concatenate, index or havoc
+  irep_idt character_helper(const std::string &helper);
+  /// code that assigns \p value to \p target (F2023 10.2.1.3)
+  codet character_assign(
+    const exprt &target,
+    const exprt &value,
+    const source_locationt &);
+  /// -1, 0 or 1 as \p a collates before, as or after \p b
+  exprt
+  character_compare(const exprt &a, const exprt &b, const source_locationt &);
+  /// INDEX(s, t)
+  exprt
+  character_index(const exprt &s, const exprt &t, const source_locationt &);
+  /// code that gives \p object nondeterministic characters
+  codet character_havoc(const exprt &object, const source_locationt &);
+  /// a temporary CHARACTER object of \p length that \p initialize
+  /// defines, given the object
+  exprt character_temporary(
+    const exprt &length,
+    const std::function<codet(const exprt &)> &initialize,
+    const source_locationt &);
+  exprt character_concatenation(
+    const exprt &a,
+    const exprt &b,
+    const source_locationt &);
+  /// \p value with \p length characters, as assignment gives it
+  exprt character_of_length(
+    const exprt &value,
+    const exprt &length,
+    const source_locationt &);
+  /// the static object that holds a literal
+  exprt character_literal(const std::string &text, const source_locationt &);
+  /// the text of a literal object
+  std::optional<std::string> character_text(const exprt &object);
+  /// the value of a constant CHARACTER expression (F2023 10.1.12)
+  std::optional<std::string> character_constant(const fortran_exprt &);
   /// whether \p expr is a substring designator (R908), `name(range)` or
   /// `element(range)`
   static bool is_substring(const fortran_exprt &expr);
-  /// the start (1-based) and the length of a substring, which must be
-  /// constant
-  std::pair<exprt, std::size_t> substring_range(
-    const exprt &string,
+  /// the CHARACTER variable or array element of a substring designator
+  static const fortran_exprt &substring_parent(const fortran_exprt &expr);
+  /// the substring \p range of \p parent (F2023 9.4.1), with checks of
+  /// its starting and ending points
+  exprt substring(
+    const exprt &parent,
     const fortran_exprt &range,
     const source_locationt &);
-  /// the CHARACTER variable or array element of a substring designator
-  const fortran_exprt &substring_parent(const fortran_exprt &expr);
   std::optional<mp_integer> integer_constant(const fortran_exprt &);
 
   // ---- statements ----
@@ -395,6 +469,8 @@ protected:
   /// code that assigns \p value to \p target (F2023 10.2.1.3)
   codet
   assign(const exprt &target, const exprt &value, const source_locationt &);
+  /// code that gives \p target a nondeterministic value
+  codet havoc(const exprt &target, const source_locationt &);
   /// \p value in a temporary, unless it is a constant
   exprt evaluate_once(
     const exprt &value,

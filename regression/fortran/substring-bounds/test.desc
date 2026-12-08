@@ -1,0 +1,12 @@
+CORE
+main.f
+
+^EXIT=10$
+^SIGNAL=0$
+^\[MAIN__\.array_bounds\.\d+\] line 10 substring ending point within the string: FAILURE$
+^VERIFICATION FAILED$
+--
+line [89] .*: FAILURE$
+^warning: ignoring
+--
+S(5:3) is empty and valid; S(3:5) extends beyond the string.

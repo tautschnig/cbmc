@@ -1,6 +1,10 @@
-/* checks the characters that the Fortran program passes */
-void bytes_(const char *text, const int *length)
+#include <stddef.h>
+
+/* checks the characters that the Fortran program passes, with their
+   length after the arguments, as gfortran passes it */
+void bytes_(const char *text, const int *length, size_t text_length)
 {
+  __CPROVER_assert(text_length == (size_t)*length, "hidden length");
   static int call;
   ++call;
   if(call == 1)

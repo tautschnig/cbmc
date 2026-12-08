@@ -115,7 +115,9 @@ codet fortran_typecheckt::return_code(
   const source_locationt &location,
   const exprt &alternate)
 {
-  if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+  if(
+    unit.kind == fortran_program_unitt::kindt::FUNCTION &&
+    !has_character_result())
   {
     fortran_exprt name{fortran_exprt::kindt::NAME};
     name.text = unit.result;
@@ -141,7 +143,21 @@ codet fortran_typecheckt::assign(
   const exprt &value,
   const source_locationt &location)
 {
+  if(is_character(target.type()))
+    return character_assign(target, value, location);
   code_frontend_assignt code{target, convert_to(value, target.type())};
+  code.add_source_location() = location;
+  return std::move(code);
+}
+
+codet fortran_typecheckt::havoc(
+  const exprt &target,
+  const source_locationt &location)
+{
+  if(is_character(target.type()))
+    return character_havoc(target, location);
+  code_frontend_assignt code{
+    target, side_effect_expr_nondett{target.type(), location}};
   code.add_source_location() = location;
   return std::move(code);
 }
@@ -462,31 +478,6 @@ void fortran_typecheckt::convert_assignment(
   code_blockt &dest)
 {
   const auto &assignment = stmt.get<fortran_assignment_stmtt>();
-  if(is_substring(*assignment.lhs))
-  {
-    // F2023 10.2.1.3: the characters of the substring are defined
-    const exprt string = convert_designator(substring_parent(*assignment.lhs));
-    const auto range = substring_range(
-      string, *assignment.lhs->operands[1], assignment.lhs->location);
-    const exprt rhs = convert_expr(*assignment.rhs);
-    if(!is_character(rhs.type()))
-      error(stmt.location, "incompatible types in assignment");
-    exprt value = character_value(rhs, range.second);
-    if(value.id() != ID_array)
-      value = evaluate_once(value, dest, stmt.location);
-    for(std::size_t i = 0; i < range.second; ++i)
-    {
-      const exprt index = simplify_expr(
-        plus_exprt{
-          range.first, from_integer(mp_integer{i} - 1, integer_type(8))},
-        ns);
-      dest.add(assign(
-        character_at(string, index),
-        character_at(value, from_integer(i, integer_type(8))),
-        stmt.location));
-    }
-    return;
-  }
   const exprt target = convert_designator(*assignment.lhs);
   const exprt value = convert_expr(*assignment.rhs);
   if(is_character(target.type()) != is_character(value.type()))
@@ -660,7 +651,7 @@ void fortran_typecheckt::convert_call(
   {
     // an external subroutine that no Fortran file defines, for example
     // one written in C: declare it with the types of this call
-    arguments = convert_arguments(call.arguments, 0, nullptr, stmt.location);
+    arguments = convert_arguments(call.arguments, 0, nullptr, 0, stmt.location);
     code_typet::parameterst parameters;
     for(const auto &argument : arguments)
       parameters.emplace_back(argument.type());
@@ -679,7 +670,7 @@ void fortran_typecheckt::convert_call(
     if(symbol->type.id() != ID_code)
       error(stmt.location, "'" + name + "' is not a subroutine");
     arguments = convert_arguments(
-      call.arguments, 0, &to_code_type(symbol->type), stmt.location);
+      call.arguments, 0, &to_code_type(symbol->type), 0, stmt.location);
     if(
       !alternate_returns.empty() &&
       to_code_type(symbol->type).return_type() != return_type)
@@ -775,24 +766,6 @@ void fortran_typecheckt::convert_io_items(
     if(is_input)
     {
       // the value read is not modelled
-      if(is_substring(*item))
-      {
-        const exprt string = convert_designator(substring_parent(*item));
-        const auto range =
-          substring_range(string, *item->operands[1], item->location);
-        for(std::size_t i = 0; i < range.second; ++i)
-        {
-          const exprt index = simplify_expr(
-            plus_exprt{
-              range.first, from_integer(mp_integer{i} - 1, integer_type(8))},
-            ns);
-          dest.add(assign(
-            character_at(string, index),
-            side_effect_expr_nondett{unsignedbv_typet{8}, location},
-            location));
-        }
-        continue;
-      }
       if(item->kind == kt::NAME)
       {
         entityt &entity = lookup(item->text, location);
@@ -812,11 +785,7 @@ void fortran_typecheckt::convert_io_items(
             const symbol_exprt k = new_temporary(integer_type(8), location);
             dest.add(assign(k, from_integer(0, integer_type(8)), location));
             code_blockt body;
-            const exprt element = element_at(entity, k, location);
-            body.add(assign(
-              element,
-              side_effect_expr_nondett{element.type(), location},
-              location));
+            body.add(havoc(element_at(entity, k, location), location));
             body.add(assign(
               k, plus_exprt{k, from_integer(1, integer_type(8))}, location));
             code_whilet loop{
@@ -834,9 +803,7 @@ void fortran_typecheckt::convert_io_items(
           continue;
         }
       }
-      const exprt target = convert_designator(*item);
-      dest.add(assign(
-        target, side_effect_expr_nondett{target.type(), location}, location));
+      dest.add(havoc(convert_designator(*item), location));
       continue;
     }
     // an output item: evaluated, for its function references and so
@@ -900,11 +867,8 @@ void fortran_typecheckt::convert_io(
         (stmt.kind == sk::INQUIRE && not_defined.count(keyword) == 0) ||
         keyword == "size" || keyword == "newunit" || keyword == "id")
       {
-        const exprt variable = convert_designator(*specifier.operands[0]);
-        dest.add(assign(
-          variable,
-          side_effect_expr_nondett{variable.type(), specifier.location},
-          specifier.location));
+        dest.add(havoc(
+          convert_designator(*specifier.operands[0]), specifier.location));
       }
       continue;
     }
@@ -929,11 +893,7 @@ void fortran_typecheckt::convert_io(
             error(
               specifier.location,
               "internal files that are arrays are not supported yet");
-          const exprt file = convert_designator(specifier);
-          dest.add(assign(
-            file,
-            side_effect_expr_nondett{file.type(), specifier.location},
-            specifier.location));
+          dest.add(havoc(convert_designator(specifier), specifier.location));
         }
       }
     }

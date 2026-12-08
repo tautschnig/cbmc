@@ -773,9 +773,22 @@ Modules and internal procedures are not converted yet.
   as IEEE numbers.
 * **Arguments** are passed by reference, as gfortran passes them: each
   dummy argument is a pointer to its type (to the first element, for
-  an array). An expression is passed as a temporary. Procedures that no
-  Fortran file defines are declared as C functions with the types of
-  the first reference. CHARACTER lengths are not passed.
+  an array; to the first character, for CHARACTER), and the lengths of
+  CHARACTER arguments follow the others as hidden `size_t` arguments.
+  A CHARACTER function takes a pointer to its result and the result's
+  length as its first two arguments. An expression is passed as a
+  temporary; a substring and an array element are passed by reference.
+  Procedures that no Fortran file defines are declared as C functions
+  with the types of the first reference.
+* **CHARACTER data** are objects of type `unsignedbv 8` array of their
+  length, which need not be constant (assumed-length dummies and
+  results, substrings with variable points). Assignment, comparison,
+  concatenation and INDEX call generated functions that loop over the
+  characters, as gfortran calls its run-time library; values that are
+  not variables (concatenations, function results, CHAR) are temporary
+  objects that goto_convert declares for the statement, and literals
+  are static objects. Substring points are checked under
+  `--bounds-check`.
 * **Arrays** are one-dimensional arrays in column-major order; a
   subscript becomes the offset from the first element. A dummy array
   may be adjustable or assumed-size.

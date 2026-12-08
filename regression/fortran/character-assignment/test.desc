@@ -3,12 +3,15 @@ main.f
 fail.c
 ^EXIT=0$
 ^SIGNAL=0$
-^\[bytes_\.assertion\.1\] .* A is padded: SUCCESS$
-^\[bytes_\.assertion\.2\] .* B is truncated: SUCCESS$
-^\[bytes_\.assertion\.3\] .* C is padded: SUCCESS$
-^\[bytes_\.assertion\.4\] .* D has its initial value: SUCCESS$
+^\[bytes_\.assertion\.1\] .* hidden length: SUCCESS$
+^\[bytes_\.assertion\.2\] .* A is padded: SUCCESS$
+^\[bytes_\.assertion\.3\] .* B is truncated: SUCCESS$
+^\[bytes_\.assertion\.4\] .* C is padded: SUCCESS$
+^\[bytes_\.assertion\.5\] .* D has its initial value: SUCCESS$
 ^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
 --
-CHARACTER variables are arrays of bytes. Lengths are not passed yet.
+CHARACTER variables are arrays of bytes; a CHARACTER argument is passed
+as a pointer to its first character, with its length in a hidden
+argument after the others, as gfortran passes it.

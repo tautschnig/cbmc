@@ -90,7 +90,8 @@ bool fortran_typecheckt::is_logical(const typet &type)
 
 bool fortran_typecheckt::is_character(const typet &type)
 {
-  return type.id() == ID_array;
+  return type.id() == ID_array &&
+         to_array_type(type).element_type() == unsignedbv_typet{8};
 }
 
 bool fortran_typecheckt::is_numeric(const typet &type)
@@ -146,19 +147,9 @@ typet fortran_typecheckt::convert_type(
       error(location, "unsupported LOGICAL kind " + std::to_string(kind));
     return logical_type(kind);
   case kt::CHARACTER:
-  {
-    std::size_t length = 1;
     if(spec.char_length)
-    {
-      if(spec.char_length->kind == fortran_exprt::kindt::STAR)
-        error(location, "assumed-length CHARACTER is not supported yet");
-      const auto l = integer_constant(*spec.char_length);
-      if(!l.has_value())
-        error(location, "CHARACTER length is not a constant");
-      length = *l < 0 ? 0 : numeric_cast_v<std::size_t>(*l);
-    }
-    return character_type(length);
-  }
+      return character_type_of_length(*spec.char_length, location);
+    return character_type(1);
   case kt::NONE:
   case kt::UNSIGNED:
   case kt::DERIVED:
@@ -243,6 +234,7 @@ void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
   }
 
   process_specification_part();
+  resolve_assumed_lengths();
   // arrays other than dummy arrays have constant bounds, which give the
   // layout of common blocks and equivalence classes; the bounds of a
   // dummy array may refer to objects in common blocks
@@ -457,18 +449,16 @@ void fortran_typecheckt::process_type_declaration(const fortran_stmtt &stmt)
     entity.has_explicit_type = true;
     if(declared.char_length)
     {
-      if(declared.char_length->kind == fortran_exprt::kindt::STAR)
-        error(stmt.location, "assumed-length CHARACTER is not supported yet");
-      const auto length = integer_constant(*declared.char_length);
-      if(!length.has_value())
-        error(stmt.location, "the length is not a constant");
       if(is_character(base_type))
       {
-        entity.type = character_type(
-          *length < 0 ? 0 : numeric_cast_v<std::size_t>(*length));
+        entity.type =
+          character_type_of_length(*declared.char_length, stmt.location);
       }
       else
       {
+        const auto length = integer_constant(*declared.char_length);
+        if(!length.has_value())
+          error(stmt.location, "the size is not a constant");
         // the size extension, e.g. `INTEGER X*2`
         fortran_type_spect sized;
         sized.kind = decl.type.kind;
@@ -574,7 +564,8 @@ mp_integer fortran_typecheckt::object_size(const entityt &entity)
       "the bounds of array '" + entity.name + "' are not constant");
   }
   const auto element = pointer_offset_size(entity.type, ns);
-  CHECK_RETURN(element.has_value());
+  if(!element.has_value())
+    error(entity.location, "the size of '" + entity.name + "' is not constant");
   return *count * *element;
 }
 
@@ -634,6 +625,36 @@ void fortran_typecheckt::ensure_common_block(
   symbol_table.add(symbol);
 }
 
+typet fortran_typecheckt::character_type_of_length(
+  const fortran_exprt &length,
+  const source_locationt &location)
+{
+  // F2023 7.4.4.2: `*` assumes the length, which only a dummy argument,
+  // a function result and a named constant may do; a negative length is
+  // zero
+  if(length.kind == fortran_exprt::kindt::STAR)
+  {
+    if(length.text == ":")
+      error(location, "deferred-length CHARACTER is not supported yet");
+    return character_type(nil_exprt{});
+  }
+  if(const auto constant = integer_constant(length))
+    return character_type(
+      *constant < 0 ? 0 : numeric_cast_v<std::size_t>(*constant));
+  // a specification expression, for a dummy argument or a function
+  // result; its value on entry counts (F2023 10.1.11)
+  const exprt value = convert_to(convert_expr(length), integer_type(8));
+  return character_type(if_exprt{
+    binary_relation_exprt{value, ID_lt, from_integer(0, integer_type(8))},
+    from_integer(0, integer_type(8)),
+    value});
+}
+
+bool fortran_typecheckt::is_assumed_length(const typet &type)
+{
+  return is_character(type) && to_array_type(type).size().is_nil();
+}
+
 void fortran_typecheckt::process_parameter(
   const std::string &name,
   const fortran_exprt &value)
@@ -644,14 +665,46 @@ void fortran_typecheckt::process_parameter(
   if(entity.type.is_nil())
     entity.type = implicit_type(name, value.location);
   entity.kind = entityt::kindt::CONSTANT;
+  if(is_character(entity.type))
+  {
+    // the text, truncated or padded to the declared length, or with its
+    // own length for `*`
+    auto text = character_constant(value);
+    if(!text.has_value())
+      error(value.location, "a constant CHARACTER expression is required");
+    if(!is_assumed_length(entity.type))
+    {
+      const auto length =
+        numeric_cast<mp_integer>(to_array_type(entity.type).size());
+      if(!length.has_value())
+        error(value.location, "the length of a named constant is constant");
+      text->resize(numeric_cast_v<std::size_t>(*length), ' ');
+    }
+    entity.value = character_literal(*text, value.location);
+    entity.type = entity.value.type();
+    return;
+  }
   entity.value = convert_to(constant_value(value), entity.type);
 }
 
 void fortran_typecheckt::data_targets(
   const fortran_exprt &object,
-  std::vector<std::pair<entityt *, mp_integer>> &targets)
+  std::vector<data_targett> &targets)
 {
   using kt = fortran_exprt::kindt;
+  if(is_substring(object))
+  {
+    // a substring of a variable or of an array element
+    std::vector<data_targett> parent;
+    data_targets(substring_parent(object), parent);
+    if(parent.size() != 1 || parent.front().range != nullptr)
+      error(
+        object.location,
+        "a substring of a scalar or an array element is required");
+    parent.front().range = object.operands[1].get();
+    targets.push_back(parent.front());
+    return;
+  }
   if(object.kind == kt::NAME)
   {
     // a whole array, in array element order (F2023 8.6.7p6)
@@ -662,16 +715,16 @@ void fortran_typecheckt::data_targets(
         object.location,
         "the bounds of '" + object.text + "' are not constant");
     for(mp_integer k = 0; k < *count; ++k)
-      targets.emplace_back(&entity, k);
+      targets.push_back({&entity, k, nullptr});
     return;
   }
   if(object.kind == kt::PART_REF && object.operands[0]->kind == kt::NAME)
   {
     entityt &entity = lookup(object.operands[0]->text, object.location);
     if(entity.dimensions.empty())
-      error(
-        object.location, "substrings in DATA statements are not supported yet");
-    targets.emplace_back(&entity, constant_element_offset(entity, object));
+      error(object.location, "'" + entity.name + "' is not an array");
+    targets.push_back(
+      {&entity, constant_element_offset(entity, object), nullptr});
     return;
   }
   if(object.kind == kt::IMPLIED_DO)
@@ -962,7 +1015,7 @@ void fortran_typecheckt::process_data(const fortran_stmtt &stmt)
 {
   for(const auto &set : stmt.get<fortran_data_stmtt>().sets)
   {
-    std::vector<std::pair<entityt *, mp_integer>> targets;
+    std::vector<data_targett> targets;
     for(const auto &object : set.objects)
       data_targets(*object, targets);
     std::vector<exprt> values;
@@ -977,7 +1030,10 @@ void fortran_typecheckt::process_data(const fortran_stmtt &stmt)
             stmt.location, "the repeat factor is not a nonnegative constant");
         repeat = *r;
       }
-      const exprt constant = constant_value(*value.value);
+      const auto text = character_constant(*value.value);
+      const exprt constant = text.has_value()
+                               ? character_literal(*text, value.value->location)
+                               : constant_value(*value.value);
       for(mp_integer k = 0; k < repeat && values.size() <= targets.size(); ++k)
         values.push_back(constant);
     }
@@ -994,7 +1050,7 @@ void fortran_typecheckt::process_data(const fortran_stmtt &stmt)
     }
     for(std::size_t i = 0; i < targets.size(); ++i)
     {
-      entityt &entity = *targets[i].first;
+      entityt &entity = *targets[i].entity;
       if(entity.is_dummy)
         error(
           stmt.location,
@@ -1009,18 +1065,22 @@ void fortran_typecheckt::process_data(const fortran_stmtt &stmt)
       if(entity.type.is_nil())
         entity.type = implicit_type(entity.name, entity.location);
       exprt value = values[i];
-      if(is_character(entity.type))
-      {
-        value = character_value(
-          value,
-          numeric_cast_v<std::size_t>(
-            to_constant_expr(to_array_type(entity.type).size())));
-      }
-      else
+      // F2023 8.6.7p6: as intrinsic assignment would define it
+      if(is_character(entity.type) != is_character(value.type()))
+        error(
+          stmt.location,
+          "the value for '" + entity.name + "' has the wrong type");
+      if(!is_character(entity.type))
         value = simplify_expr(convert_to(value, entity.type), ns);
-      auto &elements = unit.data[entity.name];
-      if(!elements.emplace(targets[i].second, value).second)
+      // F2023 C886: an object is initialized at most once
+      if(
+        targets[i].range == nullptr &&
+        !unit.data_defined.emplace(entity.name, targets[i].offset).second)
+      {
         error(stmt.location, "'" + entity.name + "' is initialized twice");
+      }
+      unit.data.push_back(
+        {entity.name, targets[i].offset, targets[i].range, value});
     }
   }
 }
@@ -1035,40 +1095,43 @@ void fortran_typecheckt::apply_data()
   // have their (undefined) initial values
   const source_locationt &location = unit.unit->statements.front()->location;
   code_blockt body;
-  for(const auto &initialized : unit.data)
+  std::set<std::string> done;
+  for(const auto &assignment : unit.data)
   {
-    entityt &entity = unit.entities.at(initialized.first);
-    if(!entity.storage.empty())
+    entityt &entity = unit.entities.at(assignment.entity);
+    if(done.insert(entity.name).second)
     {
-      // an equivalence class of local variables gets static storage
-      symbolt &storage = symbol_table.get_writeable_ref(entity.storage);
-      if(!storage.is_static_lifetime)
+      if(!entity.storage.empty())
       {
-        storage.is_static_lifetime = true;
-        storage.is_thread_local = false;
-        storage.value = side_effect_expr_nondett{storage.type, location};
-        unit.locals.erase(
-          std::remove(unit.locals.begin(), unit.locals.end(), storage.name),
-          unit.locals.end());
+        // an equivalence class of local variables gets static storage
+        symbolt &storage = symbol_table.get_writeable_ref(entity.storage);
+        if(!storage.is_static_lifetime)
+        {
+          storage.is_static_lifetime = true;
+          storage.is_thread_local = false;
+          storage.value = side_effect_expr_nondett{storage.type, location};
+          unit.locals.erase(
+            std::remove(unit.locals.begin(), unit.locals.end(), storage.name),
+            unit.locals.end());
+        }
+      }
+      else
+      {
+        // F2023 8.5.16p4: a variable with an initial value has the SAVE
+        // attribute
+        entity.is_saved = true;
+        variable_symbol(entity);
       }
     }
-    else
-    {
-      // F2023 8.5.16p4: a variable with an initial value has the SAVE
-      // attribute
-      entity.is_saved = true;
-      variable_symbol(entity);
-    }
-    for(const auto &element : initialized.second)
-    {
-      const exprt target = entity.dimensions.empty()
-                             ? scalar_designator(entity, entity.location)
-                             : element_at(
-                                 entity,
-                                 from_integer(element.first, integer_type(8)),
-                                 entity.location);
-      body.add(assign(target, element.second, entity.location));
-    }
+    exprt target = entity.dimensions.empty()
+                     ? scalar_designator(entity, entity.location)
+                     : element_at(
+                         entity,
+                         from_integer(assignment.offset, integer_type(8)),
+                         entity.location);
+    if(assignment.range != nullptr)
+      target = substring(target, *assignment.range, assignment.range->location);
+    body.add(assign(target, assignment.value, entity.location));
   }
   const std::string file = id2string(location.get_file());
   symbolt initializer{
@@ -1093,6 +1156,20 @@ void fortran_typecheckt::fix_bounds_on_entry()
   for(auto &entry : unit.entities)
   {
     entityt &entity = entry.second;
+    // and so is the length of a CHARACTER dummy given by a specification
+    // expression (F2023 7.4.4.2)
+    if(is_character(entity.type) && entity.is_dummy)
+    {
+      exprt &size = to_array_type(entity.type).size();
+      const bool hidden = size.id() == ID_typecast &&
+                          to_typecast_expr(size).op().id() == ID_symbol;
+      if(!size.is_constant() && !hidden)
+      {
+        const symbol_exprt value = new_temporary(size.type(), entity.location);
+        unit.entry.add(assign(value, size, entity.location));
+        size = value;
+      }
+    }
     for(auto &d : entity.dimensions)
     {
       for(exprt *bound : {&d.lower, &d.upper})
@@ -1256,8 +1333,17 @@ const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
     return *existing;
 
   typet type = entity.type;
+  if(
+    is_character(entity.type) && !entity.is_dummy &&
+    !to_array_type(entity.type).size().is_constant())
+  {
+    error(
+      entity.location,
+      "automatic CHARACTER objects are not supported yet: '" + entity.name +
+        "'");
+  }
   if(entity.is_dummy)
-    type = pointer_type(entity.type);
+    type = dummy_pointer_type(entity.type);
   else if(!entity.dimensions.empty())
   {
     const auto count = element_count(entity);
@@ -1294,30 +1380,123 @@ const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
   return *symbol_table.lookup(entity.symbol);
 }
 
-code_typet fortran_typecheckt::procedure_type()
+typet fortran_typecheckt::dummy_pointer_type(const typet &type)
 {
-  code_typet::parameterst parameters;
-  for(const auto &name : unit.dummies)
+  // as gfortran passes it: a CHARACTER dummy as a pointer to its first
+  // character, with its length in a hidden argument
+  return pointer_type(is_character(type) ? unsignedbv_typet{8} : type);
+}
+
+symbol_exprt
+fortran_typecheckt::hidden_parameter(const std::string &base, const typet &type)
+{
+  const irep_idt id = id2string(unit.function) + "::" + base;
+  if(!symbol_table.has_symbol(id))
   {
-    entityt &dummy = unit.entities.at(name);
-    if(dummy.type.is_nil())
-      dummy.type = implicit_type(name, dummy.location);
-    code_typet::parametert parameter{pointer_type(dummy.type)};
-    parameter.set_identifier(dummy.symbol);
-    parameter.set_base_name(name);
-    parameters.push_back(std::move(parameter));
+    symbolt parameter{id, type, ID_fortran};
+    parameter.base_name = base;
+    parameter.pretty_name = base;
+    parameter.module = unit.name;
+    parameter.location = unit.unit->statements.front()->location;
+    parameter.is_parameter = true;
+    parameter.is_lvalue = true;
+    parameter.is_file_local = true;
+    parameter.is_thread_local = true;
+    symbol_table.add(parameter);
   }
-  typet return_type =
-    unit.alternate_returns != 0 ? integer_type() : typet{empty_typet{}};
+  return symbol_exprt{id, type};
+}
+
+bool fortran_typecheckt::has_character_result() const
+{
+  if(unit.kind != fortran_program_unitt::kindt::FUNCTION)
+    return false;
+  const auto it = unit.entities.find(unit.result);
+  return it != unit.entities.end() && is_character(it->second.type);
+}
+
+void fortran_typecheckt::resolve_assumed_lengths()
+{
+  // a CHARACTER function returns its result through a pointer and a
+  // length that the caller passes first, as in gfortran
   if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
   {
     entityt &result = unit.entities.at(unit.result);
     if(result.type.is_nil())
       result.type = implicit_type(unit.result, result.location);
     if(is_character(result.type))
-      error(result.location, "CHARACTER functions are not supported yet");
-    return_type = result.type;
+    {
+      result.is_dummy = true;
+      result.is_result = true;
+      result.symbol = id2string(unit.function) + "::$result";
+      if(is_assumed_length(result.type))
+      {
+        result.type = character_type(typecast_exprt{
+          hidden_parameter("$result_len", size_type()), integer_type(8)});
+      }
+    }
   }
+  for(auto &entry : unit.entities)
+  {
+    entityt &entity = entry.second;
+    if(!is_assumed_length(entity.type))
+      continue;
+    if(entity.kind == entityt::kindt::CONSTANT)
+      entity.type = entity.value.type();
+    else if(entity.is_dummy && !entity.is_result)
+    {
+      // F2023 15.5.2.4: the length of the actual argument, which the
+      // caller passes in a hidden argument
+      entity.type = character_type(typecast_exprt{
+        hidden_parameter("$len_" + entity.name, size_type()), integer_type(8)});
+    }
+    else
+    {
+      error(
+        entity.location,
+        "only a dummy argument, a function result or a named constant may "
+        "assume its length");
+    }
+  }
+}
+
+code_typet fortran_typecheckt::procedure_type()
+{
+  // as gfortran passes them: the result of a CHARACTER function and its
+  // length, the arguments by reference, then the lengths of the
+  // CHARACTER arguments
+  code_typet::parameterst parameters;
+  auto add = [&parameters](
+               const typet &type, const irep_idt &id, const std::string &base)
+  {
+    code_typet::parametert parameter{type};
+    parameter.set_identifier(id);
+    parameter.set_base_name(base);
+    parameters.push_back(std::move(parameter));
+  };
+  const std::string scope = id2string(unit.function) + "::";
+  const bool character_result = has_character_result();
+  if(character_result)
+  {
+    add(pointer_type(unsignedbv_typet{8}), scope + "$result", "$result");
+    add(size_type(), scope + "$result_len", "$result_len");
+  }
+  for(const auto &name : unit.dummies)
+  {
+    entityt &dummy = unit.entities.at(name);
+    if(dummy.type.is_nil())
+      dummy.type = implicit_type(name, dummy.location);
+    add(dummy_pointer_type(dummy.type), dummy.symbol, name);
+  }
+  for(const auto &name : unit.dummies)
+  {
+    if(is_character(unit.entities.at(name).type))
+      add(size_type(), scope + "$len_" + name, "$len_" + name);
+  }
+  typet return_type =
+    unit.alternate_returns != 0 ? integer_type() : typet{empty_typet{}};
+  if(unit.kind == fortran_program_unitt::kindt::FUNCTION && !character_result)
+    return_type = unit.entities.at(unit.result).type;
   return code_typet{std::move(parameters), std::move(return_type)};
 }
 
@@ -1420,13 +1599,20 @@ void fortran_typecheckt::convert(
         symbol_table.add(symbol);
     }
 
-    // the dummy arguments are the parameters
+    // the dummy arguments are the parameters, with the hidden ones
     for(const auto &name : unit.dummies)
     {
       entityt &dummy = unit.entities.at(name);
       if(dummy.type.is_nil())
         dummy.type = implicit_type(name, dummy.location);
       variable_symbol(dummy);
+      if(is_character(dummy.type))
+        hidden_parameter("$len_" + name, size_type());
+    }
+    if(has_character_result())
+    {
+      variable_symbol(unit.entities.at(unit.result));
+      hidden_parameter("$result_len", size_type());
     }
     fix_bounds_on_entry();
 

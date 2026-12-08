@@ -1,0 +1,11 @@
+CORE
+main.f
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A CHARACTER function writes its result through a pointer and a length
+that the reference passes first, as in gfortran.
