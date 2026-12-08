@@ -1,8 +1,7 @@
 ! The intrinsic inquiry functions about types and the kind selection
 ! functions (F2023 16.9) in constant expressions (10.1.12), with the
-! model numbers of 16.4. The values are gfortran's on x86_64, except
-! that REAL kind 10 is not supported, so that SELECTED_REAL_KIND(R=400)
-! is 16 where gfortran gives 10.
+! model numbers of 16.4. The values are gfortran's on x86_64, whose
+! REAL(10) is x87 extended precision.
 program inquiry
   implicit none
   integer, parameter :: dp = kind(0.0d0), sp = selected_real_kind(6)
@@ -20,7 +19,7 @@ program inquiry
   if (dp /= 8 .or. sp /= 4 .or. qp /= 16 .or. i8 /= 8 .or. none /= -1) &
     call fail(1)
   if (kind(big) /= 8 .or. kind(.true.) /= 4 .or. kind('a') /= 1) call fail(2)
-  if (selected_real_kind(r=400) /= 16 .or. selected_real_kind(p=40) /= -1 &
+  if (selected_real_kind(r=400) /= 10 .or. selected_real_kind(p=40) /= -1 &
       .or. selected_real_kind(40, 5000) /= -3 &
       .or. selected_real_kind(radix=10) /= -5) call fail(3)
   if (dy /= 24 .or. dx /= 53 .or. db /= 63 .or. ls /= 3 .or. &
@@ -42,4 +41,10 @@ program inquiry
       tiny(x) /= 2.2250738585072014d-308 .or. &
       epsilon(x) /= 2.220446049250313d-16) call fail(11)
   if (r /= 2.44140625d-4) call fail(12)
+  ! REAL(10): a 64-bit significand and the exponent range of REAL(16)
+  if (selected_real_kind(18) /= 10 .or. kind(1.0_10) /= 10) call fail(13)
+  if (digits(1.0_10) /= 64 .or. precision(1.0_10) /= 18 .or. &
+      range(1.0_10) /= 4931 .or. maxexponent(1.0_10) /= 16384 .or. &
+      minexponent(1.0_10) /= -16381) call fail(14)
+  if (epsilon(1.0_10) /= 2.0_10**(-63)) call fail(15)
 end program inquiry

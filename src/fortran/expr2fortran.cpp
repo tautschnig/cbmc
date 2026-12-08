@@ -23,6 +23,8 @@ Author: Kiro
 #include <util/std_expr.h>
 #include <util/symbol.h>
 
+#include "fortran_typecheck.h"
+
 #include <sstream>
 
 namespace
@@ -206,12 +208,12 @@ std::string expr2fortrant::convert(const exprt &expr)
   {
     const exprt &op = to_typecast_expr(expr).op();
     const typet &type = expr.type();
-    const auto width = [&type]()
-    { return std::to_string(to_bitvector_type(type).get_width() / 8); };
+    const auto kind = [&type]()
+    { return std::to_string(fortran_typecheckt::kind_of(type)); };
     if(type.id() == ID_signedbv)
-      return "INT(" + convert(op) + ", " + width() + ")";
+      return "INT(" + convert(op) + ", " + kind() + ")";
     if(type.id() == ID_floatbv)
-      return "REAL(" + convert(op) + ", " + width() + ")";
+      return "REAL(" + convert(op) + ", " + kind() + ")";
     if(type.id() == ID_bool || type.id() == ID_c_bool)
       return convert(op);
     return convert(op);
@@ -248,22 +250,16 @@ std::string expr2fortrant::convert(const exprt &expr)
 std::string expr2fortrant::convert(const typet &type)
 {
   const irep_idt &id = type.id();
+  const auto kind = [&type]()
+  { return std::to_string(fortran_typecheckt::kind_of(type)); };
   if(id == ID_signedbv)
-    return "INTEGER(" + std::to_string(to_signedbv_type(type).get_width() / 8) +
-           ")";
+    return "INTEGER(" + kind() + ")";
   if(id == ID_floatbv)
-    return "REAL(" + std::to_string(to_floatbv_type(type).get_width() / 8) +
-           ")";
+    return "REAL(" + kind() + ")";
   if(id == ID_complex)
-  {
-    return "COMPLEX(" +
-           std::to_string(
-             to_floatbv_type(to_complex_type(type).subtype()).get_width() / 8) +
-           ")";
-  }
+    return "COMPLEX(" + kind() + ")";
   if(id == ID_c_bool)
-    return "LOGICAL(" + std::to_string(to_c_bool_type(type).get_width() / 8) +
-           ")";
+    return "LOGICAL(" + kind() + ")";
   if(id == ID_bool)
     return "LOGICAL";
   if(id == ID_array)

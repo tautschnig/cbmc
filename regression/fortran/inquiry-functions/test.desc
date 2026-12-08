@@ -1,6 +1,6 @@
 CORE
 main.f90
-fail.c
+fail.c --arch x86_64
 ^EXIT=0$
 ^SIGNAL=0$
 ^VERIFICATION SUCCESSFUL$
@@ -9,4 +9,5 @@ fail.c
 --
 Inquiry functions take the type of a variable without referring to it,
 so that they are constant expressions; a REAL division of constants
-converts with rounding to nearest, so that it simplifies.
+converts with rounding to nearest, so that it simplifies. The
+architecture is x86_64, which has REAL(10).

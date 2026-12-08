@@ -106,6 +106,10 @@ public:
     return result;
   }
 
+  /// the kind type parameter of an INTEGER, REAL, COMPLEX or LOGICAL
+  /// type
+  static std::size_t kind_of(const typet &);
+
 protected:
   symbol_table_baset &symbol_table;
   namespacet ns;
@@ -137,6 +141,9 @@ protected:
     const source_locationt &,
     const fortran_exprt **length_spec = nullptr);
   static typet integer_type(std::size_t kind = 4);
+  /// whether REAL(\p kind) and COMPLEX(\p kind) exist on the target:
+  /// kinds 4, 8 and 16, and 10 on x86
+  static bool is_real_kind(std::size_t kind);
   static typet real_type(std::size_t kind = 4);
   static typet logical_type(std::size_t kind = 4);
   static typet complex_type(std::size_t kind = 4);
@@ -455,6 +462,13 @@ protected:
   exprt convert_power(exprt base, exprt exponent, const source_locationt &);
   exprt convert_function_call(entityt &, const fortran_exprt &);
   exprt convert_intrinsic(const std::string &name, const fortran_exprt &);
+  /// the name of the function of the C library that computes \p base for
+  /// \p type, a REAL or COMPLEX type: sqrtf, sqrt or sqrtl for the C type
+  /// with the representation of \p type
+  std::string c_math_name(
+    const std::string &base,
+    const typet &type,
+    const source_locationt &);
   /// whether \p name is that of a standard intrinsic function, or with
   /// \p subroutine of a standard intrinsic subroutine (F2023 Tables
   /// 16.1, 16.2 and 16.3): a reference of that kind to a name that the

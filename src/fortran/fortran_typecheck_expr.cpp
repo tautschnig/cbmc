@@ -30,15 +30,6 @@ Author: Kiro
 
 #include <algorithm>
 
-/// the kind of an INTEGER, REAL or LOGICAL type: its size in bytes; of
-/// a COMPLEX type, that of its parts
-static std::size_t kind_of(const typet &type)
-{
-  if(type.id() == ID_complex)
-    return kind_of(to_complex_type(type).subtype());
-  return to_bitvector_type(type).get_width() / 8;
-}
-
 exprt fortran_typecheckt::to_bool(const exprt &value)
 {
   if(value.type().id() == ID_bool)
@@ -284,6 +275,9 @@ exprt fortran_typecheckt::convert_literal(const fortran_exprt &expr)
       else if(expr.text.find('q') != std::string::npos)
         real_kind = 16;
     }
+    if(!is_real_kind(real_kind))
+      error(
+        expr.location, "unsupported REAL kind " + std::to_string(real_kind));
     return real_literal(expr.text, real_type(real_kind), expr.location);
   }
   case kt::LOGICAL_LITERAL:
@@ -632,7 +626,7 @@ static irep_idt power_function(
     (is_complex ? "c"
      : is_float ? "r"
                 : "i") +
-    std::to_string(8 * kind_of(base_type)) + "_i" +
+    std::to_string(8 * fortran_typecheckt::kind_of(base_type)) + "_i" +
     std::to_string(to_bitvector_type(exponent_type).get_width());
   if(symbol_table.lookup(name) != nullptr)
     return name;
@@ -770,14 +764,27 @@ static symbol_exprt c_library_function(
   return fortran_typecheckt::symbol_expr(symbol, location);
 }
 
-/// the suffix of the C library function for a REAL kind: sqrtf, sqrt,
-/// sqrtl
-static std::string c_suffix(const typet &type)
+std::string fortran_typecheckt::c_math_name(
+  const std::string &base,
+  const typet &type,
+  const source_locationt &location)
 {
-  if(type.id() == ID_complex)
-    return c_suffix(to_complex_type(type).subtype());
-  const std::size_t width = to_floatbv_type(type).get_width();
-  return width == 32 ? "f" : width == 64 ? "" : "l";
+  // the function for the C type that has the representation of the
+  // Fortran type, as gfortran calls sqrtf, sqrt and sqrtl for REAL(4),
+  // REAL(8) and REAL(10) on x86
+  const typet &real = is_complex(type) ? to_complex_type(type).subtype() : type;
+  if(real == float_type())
+    return base + "f";
+  if(real == double_type())
+    return base;
+  if(real == long_double_type())
+    return base + "l";
+  error(
+    location,
+    "'" + base + "' for " + (is_complex(type) ? "COMPLEX(" : "REAL(") +
+      std::to_string(kind_of(type)) +
+      ") is not supported: the C library has no function for it on this "
+      "architecture");
 }
 
 exprt fortran_typecheckt::convert_power(
@@ -804,7 +811,7 @@ exprt fortran_typecheckt::convert_power(
     numeric_result_type(base.type(), exponent.type(), location);
   const symbol_exprt pow = c_library_function(
     symbol_table,
-    (is_complex(type) ? "cpow" : "pow") + c_suffix(type),
+    c_math_name(is_complex(type) ? "cpow" : "pow", type, location),
     {type, type},
     type,
     location);
@@ -1627,7 +1634,9 @@ exprt fortran_typecheckt::convert_inquiry(
   const typet i4 = integer_type();
   // the INTEGER kinds and REAL kinds that convert_type supports
   static const std::vector<std::size_t> integer_kinds{1, 2, 4, 8, 16};
-  static const std::vector<std::size_t> real_kinds{4, 8, 16};
+  const std::vector<std::size_t> real_kinds =
+    is_real_kind(10) ? std::vector<std::size_t>{4, 8, 10, 16}
+                     : std::vector<std::size_t>{4, 8, 16};
 
   // F2023 16.4: the parameters of the models of INTEGER and REAL types
   auto integer_huge = [](std::size_t width) { return power(2, width - 1) - 1; };
@@ -2190,7 +2199,7 @@ exprt fortran_typecheckt::convert_intrinsic(
     const std::size_t k = *result_kind;
     const bool ok =
       is_integer(type) ? (k == 1 || k == 2 || k == 4 || k == 8 || k == 16)
-      : is_real(type) || is_complex(type) ? (k == 4 || k == 8 || k == 16)
+      : is_real(type) || is_complex(type) ? is_real_kind(k)
                                           : is_character(type) && k == 1;
     if(!ok)
       error(location, "unsupported kind " + std::to_string(k));
@@ -2364,7 +2373,11 @@ exprt fortran_typecheckt::convert_intrinsic(
       const exprt re = complex_real_exprt{args[0]};
       const exprt im = complex_imag_exprt{args[0]};
       const symbol_exprt sqrt = c_library_function(
-        symbol_table, "sqrt" + c_suffix(part), {part}, part, location);
+        symbol_table,
+        c_math_name("sqrt", part, location),
+        {part},
+        part,
+        location);
       return side_effect_expr_function_callt{
         sqrt,
         {plus_exprt{mult_exprt{re, re}, mult_exprt{im, im}}},
@@ -2516,7 +2529,7 @@ exprt fortran_typecheckt::convert_intrinsic(
   // csqrtf, csqrt and csqrtl for COMPLEX arguments
   const symbol_exprt function = c_library_function(
     symbol_table,
-    (is_complex(type) ? "c" : "") + generic + c_suffix(type),
+    c_math_name((is_complex(type) ? "c" : "") + generic, type, location),
     parameters,
     type,
     location);

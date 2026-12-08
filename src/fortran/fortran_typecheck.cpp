@@ -13,6 +13,7 @@ Author: Kiro
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
+#include <util/config.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_initializer.h>
 #include <util/find_symbols.h>
@@ -44,13 +45,50 @@ typet fortran_typecheckt::integer_type(std::size_t kind)
   return signedbv_typet{8 * kind};
 }
 
+/// The representation of REAL(10), gfortran's x87 extended precision, in
+/// the storage that gfortran gives it: 16 bytes on x86_64 and x32, 12
+/// bytes on i386. Other architectures have no REAL(10).
+static std::optional<ieee_float_spect> extended_real_spec()
+{
+  const irep_idt &arch = config.ansi_c.arch;
+  if(arch == "x86_64" || arch == "x32")
+    return ieee_float_spect::x86_128();
+  if(arch == "i386")
+    return ieee_float_spect::x86_96();
+  return {};
+}
+
+bool fortran_typecheckt::is_real_kind(std::size_t kind)
+{
+  return kind == 4 || kind == 8 || kind == 16 ||
+         (kind == 10 && extended_real_spec().has_value());
+}
+
 typet fortran_typecheckt::real_type(std::size_t kind)
 {
+  PRECONDITION(is_real_kind(kind));
+  // IEEE binary32, binary64 and binary128, and x87 extended precision
+  if(kind == 4)
+    return ieee_float_spect::single_precision().to_type();
   if(kind == 8)
     return ieee_float_spect::double_precision().to_type();
-  if(kind == 16)
-    return ieee_float_spect::quadruple_precision().to_type();
-  return ieee_float_spect::single_precision().to_type();
+  if(kind == 10)
+    return extended_real_spec()->to_type();
+  return ieee_float_spect::quadruple_precision().to_type();
+}
+
+std::size_t fortran_typecheckt::kind_of(const typet &type)
+{
+  if(type.id() == ID_complex)
+    return kind_of(to_complex_type(type).subtype());
+  // the x87 extended format is wider than its 10 bytes of value
+  if(
+    type.id() == ID_floatbv &&
+    ieee_float_spect{to_floatbv_type(type)}.x86_extended)
+  {
+    return 10;
+  }
+  return to_bitvector_type(type).get_width() / 8;
 }
 
 typet fortran_typecheckt::logical_type(std::size_t kind)
@@ -136,12 +174,12 @@ typet fortran_typecheckt::convert_type(
     return integer_type(kind);
   case kt::REAL:
   case kt::DOUBLE_PRECISION:
-    if(kind != 4 && kind != 8 && kind != 16)
+    if(!is_real_kind(kind))
       error(location, "unsupported REAL kind " + std::to_string(kind));
     return real_type(kind);
   case kt::COMPLEX:
   case kt::DOUBLE_COMPLEX:
-    if(kind != 4 && kind != 8 && kind != 16)
+    if(!is_real_kind(kind))
       error(location, "unsupported COMPLEX kind " + std::to_string(kind));
     return complex_type(kind);
   case kt::LOGICAL:

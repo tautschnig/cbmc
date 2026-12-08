@@ -780,11 +780,16 @@ allocatables, pointers) are not converted yet.
   symbol `__fortran_module_m`, from which USE creates local entities
   that name the module's symbols, with ONLY and renaming (F2023
   14.2.2).
-* **Types**: INTEGER(k) is a signed bit vector of 8k bits, REAL(k) the
-  IEEE binary format of k bytes, COMPLEX(k) CBMC's complex type of two
-  REAL(k) parts, LOGICAL(k) a `c_bool` of 8k bits, and
-  CHARACTER(len=n) an array of n bytes. REAL and COMPLEX values compare
-  as IEEE numbers.
+* **Types**: INTEGER(k) is a signed bit vector of 8k bits, REAL(4),
+  REAL(8) and REAL(16) the IEEE binary formats of 4, 8 and 16 bytes,
+  REAL(10) on x86 gfortran's x87 extended precision (in 16 bytes on
+  x86_64 and x32, 12 on i386, as CBMC's C `long double` there),
+  COMPLEX(k) CBMC's complex type of two REAL(k) parts, LOGICAL(k) a
+  `c_bool` of 8k bits, and CHARACTER(len=n) an array of n bytes. REAL
+  and COMPLEX values compare as IEEE numbers. Mathematical intrinsics
+  call the function of the C library for the C type with the same
+  representation (`sqrtf`, `sqrt`, `sqrtl`); on x86, where `long
+  double` is the x87 format, there is none for REAL(16).
 * **Arguments** are passed by reference, as gfortran passes them: each
   dummy argument is a pointer to its type (to the first element, for
   an array; to the first character, for CHARACTER), and the lengths of

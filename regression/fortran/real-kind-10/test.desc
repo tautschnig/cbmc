@@ -1,0 +1,12 @@
+CORE
+main.f90
+fail.c --arch x86_64
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+REAL(10) and COMPLEX(10) have the x87 extended format, in 16 bytes on
+x86_64; maths intrinsics call the long double functions of the C
+library.

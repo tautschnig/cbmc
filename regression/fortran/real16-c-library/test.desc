@@ -1,0 +1,12 @@
+CORE
+main.f90
+--arch x86_64
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f90 line 6 column 7: 'sqrt' for REAL\(16\) is not supported: the C library has no function for it on this architecture$
+--
+^warning: ignoring
+--
+The maths intrinsics call the C library function whose C type has the
+representation of the Fortran type; there is none for binary128 on
+x86_64, where long double is the x87 format.
