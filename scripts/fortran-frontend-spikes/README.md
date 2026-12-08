@@ -34,6 +34,7 @@ are too old for this comparison.
 | `analyse.py` | Per-corpus and per-group acceptance rates, median times and the most common failure messages. |
 | `compare_tools.py A B` | Cross-tabulates two tool modes, for example `flang-sema` and `flang-helper`. |
 | `std_census.sh FILE` | Prints the strictest `gfortran-14 -std=` level that accepts a file. |
+| `convert_corpus.py CBMC OUT` | Converts every file with `cbmc --show-goto-functions` under a per-file limit of time and address space and classifies the outcomes into `OUT/results.json` (plan section 8.4). |
 | `project_sema.py TOOL DIR...` | Checks a multi-file project in module-dependency order (tools: `flang`, `lfortran`, `gfortran`). |
 | `flang-plugin/` | A Flang front-end plugin that prints each assignment with the resolved symbol and type; needs the `flang-20` driver. |
 | `flang-standalone/` | `flang_sema_helper`, a stand-alone program linked against Flang's parser, semantics and evaluation libraries; needs `libLLVM.so.20.1` but not the `flang` driver. |
@@ -82,6 +83,17 @@ ones for the same tool and file. In the helper pass, aborts were
 recorded as `crash134`; `run_one.sh` reports them as `fail`. Times
 were measured with 12 to 24 jobs running in parallel and are only
 comparable within one run.
+
+The conversion sweep of plan section 8.4, with a CBMC built from this
+repository (`--jobs`, `--timeout` and `--address-space` set the
+parallelism and the limits per file):
+
+```sh
+systemd-run --user --scope --collect --unit=fortran-conversion-sweep \
+  -p MemoryMax=14G -p MemorySwapMax=0 -p OOMPolicy=continue -- \
+  timeout -k 30 10800 ./convert_corpus.py ../../build/bin/cbmc \
+  ~/fortran-corpus/eval/conversion </dev/null
+```
 
 The standard census and the project checks:
 

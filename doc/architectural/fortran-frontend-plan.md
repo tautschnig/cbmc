@@ -914,3 +914,71 @@ features rather than one:
   checks.
 * Module information is a symbol in the symbol table, which goto-cc's
   linking of separately compiled files does not carry over yet.
+
+### 8.4 Conversion sweep over the corpus
+
+Each of the 15,062 files of the corpus (§6.1) was converted on its own
+with `cbmc --show-goto-functions`, with 2 GiB of address space and
+120 seconds per file. A file that converts has GOTO functions; that says
+nothing about whether verifying it would succeed. Files that use modules
+from other files fail with "module 'X' is not known" in this setting.
+
+| | before | after |
+| --- | --- | --- |
+| converted | 6,095 | 6,722 |
+| error reported | 8,453 | 7,910 |
+| parse error | 429 | 429 |
+| crash | 84 | 0 |
+| out of time or memory | 1 | 1 |
+
+"Before" is the front-end at the commit "Fortran: automatic objects",
+"after" at "Fortran: the standard's intrinsic procedures, also those not
+supported". LAPACK went from 3,186 to 3,418 of 3,713 files, SLATEC from
+729 to all 735, the gfortran tests from 1,433 to 1,823 of 8,977. 89
+files that converted before now report a standard intrinsic that is not
+implemented, which they had called as an external procedure without a
+body. The file that runs out of memory is a gfortran test with a DATA
+statement of 10,000,000 elements, which become as many assignments.
+
+The crashes and the misleading errors had a few causes, each removed as a
+whole:
+
+1. The first statement of a unit was taken to be its unit statement. A
+   main program need not have a PROGRAM statement, and may consist of
+   its END statement alone (R1401). `first_statement()` and
+   `has_unit_statement()` of `fortran_program_unitt` replace the
+   assumption: 73 crashes, and 567 files whose first specification
+   statement was converted as an executable one.
+2. Specification expressions converted in the order of the statements,
+   before storage association was known. An expression that must be
+   constant now converts with `constant_only`, in which a reference to a
+   variable or a procedure throws before it has any effect; the other
+   bounds and lengths convert after the common blocks and equivalence
+   classes have their layout, on demand when another declaration refers
+   to them. This removed the crashes on objects in common in bounds and
+   lengths, and made a later COMMON or EQUIVALENCE statement apply to an
+   object that an earlier bound refers to.
+3. A name was an intrinsic procedure only if the front-end implemented
+   it. `is_standard_intrinsic` holds the names of Tables 16.1 to 16.3,
+   functions apart from subroutines, so that a reference resolves as
+   15.5.5.4 says: 179 files whose error was "'X' has no type" now name
+   the intrinsic they need.
+4. Inquiry functions take the type of their argument without referring
+   to it, so they are constant expressions also about variables; with
+   them came KIND, SELECTED_INT_KIND, SELECTED_REAL_KIND and the numeric
+   model inquiries, and keyword and KIND arguments of intrinsic
+   functions (F2023 Table 16.1), which LAPACK uses in
+   `CMPLX(..., KIND=DP)` in 182 files.
+
+The FCVS outcomes of §8.2 did not change with these commits (run at
+"Fortran: keyword and KIND arguments of intrinsic functions"; all 192
+programs still convert at the last commit).
+
+The largest groups of remaining errors are features: derived types
+(2,049 files), attributes in type declarations (908: ALLOCATABLE 439,
+POINTER 173, TARGET 108, OPTIONAL 73, VALUE 60), INTERFACE blocks (591),
+unsupported intrinsics (538: ANY 63, LEN_TRIM 31, CPU_TIME 26, TRANSFER
+26, TRIM 25, CEILING 22), whole-array assignment (448), named constant
+arrays (276) and intrinsic modules (217). Array descriptors and a
+scalarizer (§8.3) are the common mechanism of ALLOCATABLE, POINTER,
+assumed shape, whole-array assignment and the array intrinsics.
