@@ -1418,9 +1418,9 @@ void fortran_typecheckt::fix_bounds_on_entry()
   for(auto &entry : unit.entities)
   {
     entityt &entity = entry.second;
-    // and so is the length of a CHARACTER dummy given by a specification
-    // expression (F2023 7.4.4.2)
-    if(is_character(entity.type) && entity.is_dummy)
+    // and so is the length of a CHARACTER dummy or automatic object given
+    // by a specification expression (F2023 7.4.4.2)
+    if(is_character(entity.type) && entity.kind != entityt::kindt::CONSTANT)
     {
       exprt &size = to_array_type(entity.type).size();
       const bool hidden = size.id() == ID_typecast &&
@@ -1673,28 +1673,54 @@ const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
   }
 
   typet type = entity.type;
-  if(
-    is_character(entity.type) && !entity.is_dummy &&
-    !to_array_type(entity.type).size().is_constant())
-  {
-    error(
-      entity.location,
-      "automatic CHARACTER objects are not supported yet: '" + entity.name +
-        "'");
-  }
+  // an automatic object (F2023 8.3.1): a local variable whose bounds or
+  // length are not constant, which exists from entry, with the values
+  // the bounds have then (8.5.8.2)
+  bool automatic = is_character(entity.type) && !entity.is_dummy &&
+                   !to_array_type(entity.type).size().is_constant();
   if(entity.is_dummy)
     type = dummy_pointer_type(entity);
   else if(!entity.dimensions.empty())
   {
-    const auto count = element_count(entity);
-    if(!count.has_value())
+    if(const auto count = element_count(entity))
+      type = array_typet{entity.type, from_integer(*count, integer_type(8))};
+    else
     {
-      error(
-        entity.location,
-        "the bounds of local array '" + entity.name + "' are not constant");
+      exprt elements = from_integer(1, integer_type(8));
+      for(const auto &d : entity.dimensions)
+      {
+        const exprt extent = plus_exprt{
+          minus_exprt{d.upper, d.lower}, from_integer(1, d.upper.type())};
+        elements = mult_exprt{
+          elements,
+          typecast_exprt::conditional_cast(
+            if_exprt{
+              binary_relation_exprt{
+                extent, ID_lt, from_integer(0, extent.type())},
+              from_integer(0, extent.type()),
+              extent},
+            integer_type(8))};
+      }
+      // the number of elements in a variable of its own, as symex
+      // expects of the size of a declared array
+      const symbol_exprt size = new_temporary(integer_type(8), entity.location);
+      const exprt value = simplify_expr(elements, ns);
+      unit.entry.emplace_back(
+        assign(size, value, entity.location), find_symbols_sett{});
+      find_symbols(value, unit.entry.back().second);
+      type = array_typet{entity.type, size};
+      automatic = true;
     }
-    type = array_typet{entity.type, from_integer(*count, integer_type(8))};
   }
+  if(automatic && (entity.is_saved || entity.scope != unit.function))
+  {
+    error(
+      entity.location,
+      "'" + entity.name +
+        "' has non-constant bounds or length and is not a dummy argument");
+  }
+  if(automatic)
+    locals = &unit.automatic;
 
   symbolt symbol{entity.symbol, type, ID_fortran};
   symbol.base_name = entity.name;

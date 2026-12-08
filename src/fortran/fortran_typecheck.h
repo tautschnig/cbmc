@@ -238,6 +238,9 @@ protected:
     bool save_all = false;
     /// the local variables, which the body declares
     std::vector<irep_idt> locals;
+    /// the automatic objects, which the body declares after the code on
+    /// entry has evaluated their bounds
+    std::vector<irep_idt> automatic;
     /// the objects of each common block, in order
     std::map<irep_idt, std::vector<std::string>> common_members;
     /// the size in bytes of each common block as this unit declares it

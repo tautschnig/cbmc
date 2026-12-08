@@ -1,0 +1,12 @@
+CORE
+main.f90
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The number of elements of an automatic array is a variable that the
+code on entry computes, as the C front-end does for arrays of variable
+length.

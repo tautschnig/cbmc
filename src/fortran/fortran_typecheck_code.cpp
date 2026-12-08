@@ -261,6 +261,19 @@ code_blockt fortran_typecheckt::assemble_body(code_blockt statements)
   }
   else
     setup(0, body);
+  if(!unit.automatic.empty() && has_entries())
+  {
+    error(
+      unit.unit->statements.front()->location,
+      "automatic objects in a subprogram with ENTRY are not supported yet");
+  }
+  for(const auto &object : unit.automatic)
+  {
+    const symbolt &symbol = ns.lookup(object);
+    code_frontend_declt decl{symbol_expr(symbol, symbol.location)};
+    decl.add_source_location() = symbol.location;
+    body.add(std::move(decl));
+  }
   body.append(statements);
   body.add_source_location() = unit.unit->statements.front()->location;
   return body;

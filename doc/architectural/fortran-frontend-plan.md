@@ -817,7 +817,11 @@ allocatables, pointers) are not converted yet.
   through the buffer (F2023 15.6.2.6).
 * **Arrays** are one-dimensional arrays in column-major order; a
   subscript becomes the offset from the first element. A dummy array
-  may be adjustable or assumed-size.
+  may be adjustable or assumed-size. An automatic object (a local array
+  or CHARACTER variable whose bounds or length are not constant, F2023
+  8.3.1) is declared after the code on entry, with its number of
+  elements in a variable, as the C front-end declares arrays of
+  variable length.
 * **Storage association**: a common block, and an equivalence class not
   in common, is an array of bytes; each object in it is accessed
   through a pointer at its offset. Units may declare a block with
