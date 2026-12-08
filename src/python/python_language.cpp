@@ -29,7 +29,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <set>
 #include <sstream>
 #include <tuple>
 #include <unistd.h>
@@ -206,6 +208,376 @@ void attach_type_annotations(jsont &node, const type_annotation_tablet &tab)
     obj["_ty"] = a->second;
 }
 } // namespace
+
+namespace
+{
+std::string node_type(const jsont &n)
+{
+  if(!n.is_object())
+    return {};
+  const jsont &t = to_json_object(n)["_type"];
+  return t.is_string() ? t.value : std::string{};
+}
+
+bool is_scope_node(const std::string &t)
+{
+  return t == "FunctionDef" || t == "AsyncFunctionDef" || t == "Lambda" ||
+         t == "ClassDef" || t == "ListComp" || t == "SetComp" ||
+         t == "DictComp" || t == "GeneratorExp";
+}
+
+/// The fields of a scope node evaluated in the enclosing scope (decorators,
+/// defaults, bases, annotations, a comprehension's first iterable), and
+/// those that are its own body.
+void split_scope_fields(
+  const std::string &t,
+  json_objectt &obj,
+  std::vector<jsont *> &outer,
+  std::vector<jsont *> &inner)
+{
+  for(auto &kv : obj)
+  {
+    const std::string &f = kv.first;
+    if(t == "ClassDef")
+      (f == "body" ? inner : outer).push_back(&kv.second);
+    else if(t == "FunctionDef" || t == "AsyncFunctionDef")
+    {
+      if(f == "body")
+        inner.push_back(&kv.second);
+      else if(f == "args")
+      {
+        // parameters are the function's own; defaults and annotations are
+        // evaluated outside
+        auto &a = to_json_object(kv.second);
+        for(auto &akv : a)
+        {
+          if(akv.first == "defaults" || akv.first == "kw_defaults")
+            outer.push_back(&akv.second);
+          else
+            inner.push_back(&akv.second);
+        }
+      }
+      else
+        outer.push_back(&kv.second);
+    }
+    else if(t == "Lambda")
+    {
+      if(f == "body")
+        inner.push_back(&kv.second);
+      else if(f == "args")
+      {
+        auto &a = to_json_object(kv.second);
+        for(auto &akv : a)
+          (akv.first == "defaults" || akv.first == "kw_defaults" ? outer
+                                                                 : inner)
+            .push_back(&akv.second);
+      }
+    }
+    else
+    {
+      // comprehensions: the first generator's iterable is outside
+      if(f == "generators" && kv.second.is_array())
+      {
+        bool first = true;
+        for(auto &g : to_json_array(kv.second))
+        {
+          if(!g.is_object())
+            continue;
+          for(auto &gkv : to_json_object(g))
+            (first && gkv.first == "iter" ? outer : inner)
+              .push_back(&gkv.second);
+          first = false;
+        }
+      }
+      else
+        inner.push_back(&kv.second);
+    }
+  }
+}
+
+/// The names a scope's own body binds (not its nested scopes'), and those
+/// it declares global or nonlocal.
+void scope_bindings(
+  const jsont &body,
+  std::set<std::string> &bound,
+  std::set<std::string> &declared)
+{
+  std::function<void(const jsont &)> walk = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : to_json_array(n))
+        walk(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    const std::string t = node_type(n);
+    const auto &obj = to_json_object(n);
+    if(t == "Name")
+    {
+      const std::string ctx = node_type(obj["ctx"]);
+      if(ctx == "Store" || ctx == "Del")
+        bound.insert(obj["id"].value);
+      return;
+    }
+    if(t == "arg")
+    {
+      bound.insert(obj["arg"].value);
+      return;
+    }
+    if(t == "Global" || t == "Nonlocal")
+    {
+      if(obj["names"].is_array())
+        for(const auto &x : to_json_array(obj["names"]))
+          declared.insert(x.value);
+      return;
+    }
+    if(t == "ExceptHandler" && obj["name"].is_string())
+      bound.insert(obj["name"].value);
+    if(t == "alias")
+    {
+      const jsont &as = obj["asname"];
+      std::string nm = as.is_string() ? as.value : obj["name"].value;
+      bound.insert(nm.substr(0, nm.find('.')));
+      return;
+    }
+    if(is_scope_node(t))
+    {
+      if(t == "FunctionDef" || t == "AsyncFunctionDef" || t == "ClassDef")
+        bound.insert(obj["name"].value);
+      // what the nested scope evaluates outside is this scope's
+      json_objectt copy = obj;
+      std::vector<jsont *> outer, inner;
+      split_scope_fields(t, copy, outer, inner);
+      for(jsont *o : outer)
+        walk(*o);
+      return;
+    }
+    for(const auto &kv : obj)
+      walk(kv.second);
+  };
+  walk(body);
+}
+
+/// Rename the variable \p from of the scope whose own parts are \p parts
+/// to \p to: every occurrence that resolves to it (PLR 4.2.2), nested
+/// scopes that bind the name or declare it global excluded.
+void rename_in_scope(
+  std::vector<jsont *> parts,
+  const std::string &from,
+  const std::string &to)
+{
+  std::function<void(jsont &, bool)> walk = [&](jsont &n, bool in_class_body)
+  {
+    (void)in_class_body;
+    if(n.is_array())
+    {
+      for(auto &e : to_json_array(n))
+        walk(e, false);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    const std::string t = node_type(n);
+    auto &obj = to_json_object(n);
+    if(t == "Name")
+    {
+      if(obj["id"].value == from)
+        obj["id"] = json_stringt{to};
+      return;
+    }
+    if(t == "arg")
+    {
+      if(obj["arg"].value == from)
+        obj["arg"] = json_stringt{to};
+      return;
+    }
+    if(t == "Nonlocal")
+    {
+      if(obj["names"].is_array())
+        for(auto &x : to_json_array(obj["names"]))
+          if(x.value == from)
+            x = json_stringt{to};
+      return;
+    }
+    if(
+      t == "Constant" && obj["value"].is_string() && obj["value"].value == from)
+    {
+      // a forward reference in a string annotation
+      obj["value"] = json_stringt{to};
+      return;
+    }
+    if(is_scope_node(t))
+    {
+      if(
+        (t == "FunctionDef" || t == "AsyncFunctionDef" || t == "ClassDef") &&
+        obj["name"].value == from)
+        obj["name"] = json_stringt{to};
+      std::vector<jsont *> outer, inner;
+      split_scope_fields(t, obj, outer, inner);
+      for(jsont *o : outer)
+        walk(*o, false);
+      std::set<std::string> bound, declared;
+      for(jsont *i : inner)
+        scope_bindings(*i, bound, declared);
+      bool nonlocal_from = false;
+      for(jsont *i : inner)
+      {
+        std::function<bool(const jsont &)> has_nonlocal = [&](const jsont &x)
+        {
+          if(x.is_array())
+          {
+            for(const auto &e : to_json_array(x))
+              if(has_nonlocal(e))
+                return true;
+            return false;
+          }
+          if(!x.is_object())
+            return false;
+          if(
+            node_type(x) == "Nonlocal" && to_json_object(x)["names"].is_array())
+            for(const auto &nm : to_json_array(to_json_object(x)["names"]))
+              if(nm.value == from)
+                return true;
+          if(is_scope_node(node_type(x)))
+            return false;
+          for(const auto &kv : to_json_object(x))
+            if(has_nonlocal(kv.second))
+              return true;
+          return false;
+        };
+        nonlocal_from = nonlocal_from || has_nonlocal(*i);
+      }
+      const bool shadowed =
+        !nonlocal_from && (bound.count(from) != 0 || declared.count(from) != 0);
+      if(shadowed && t != "ClassDef")
+        return;
+      if(shadowed && t == "ClassDef")
+      {
+        // the class body's own uses of the name are the class's; its
+        // methods resolve past the class body
+        for(jsont *i : inner)
+        {
+          if(!i->is_array())
+            continue;
+          for(auto &st : to_json_array(*i))
+          {
+            const std::string st_t = node_type(st);
+            if(st_t == "FunctionDef" || st_t == "AsyncFunctionDef")
+              rename_in_scope({&st}, from, to);
+          }
+        }
+        return;
+      }
+      for(jsont *i : inner)
+        walk(*i, t == "ClassDef");
+      return;
+    }
+    for(auto &kv : obj)
+      walk(kv.second, false);
+  };
+  for(jsont *p : parts)
+    walk(*p, false);
+}
+} // namespace
+
+/// PLR 4.2.2, 9: a class defined in a function is a local of that
+/// function. The converter names classes by their bare name, so two local
+/// classes of one name (or a local and a module-level one) were one class,
+/// the later definition replacing the earlier (a false proof). Each local
+/// class whose name is defined more than once in the module is renamed,
+/// with every use that resolves to it, to a name of its own.
+static void qualify_local_classes(jsont &ast)
+{
+  std::map<std::string, std::size_t> class_defs;
+  std::set<std::string> idents;
+  std::function<void(const jsont &)> count = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : to_json_array(n))
+        count(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    const auto &obj = to_json_object(n);
+    const std::string t = node_type(n);
+    if(t == "ClassDef")
+      ++class_defs[obj["name"].value];
+    if(t == "Name")
+      idents.insert(obj["id"].value);
+    if(t == "ClassDef" || t == "FunctionDef" || t == "AsyncFunctionDef")
+      idents.insert(obj["name"].value);
+    for(const auto &kv : obj)
+      count(kv.second);
+  };
+  count(ast);
+  bool any = false;
+  for(const auto &c : class_defs)
+    any = any || c.second > 1;
+  if(!any)
+    return;
+  // the functions, innermost first, holding a ClassDef of a repeated name
+  // in their own scope
+  std::function<void(jsont &)> visit = [&](jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(auto &e : to_json_array(n))
+        visit(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    for(auto &kv : to_json_object(n))
+      visit(kv.second);
+    const std::string t = node_type(n);
+    if(t != "FunctionDef" && t != "AsyncFunctionDef")
+      return;
+    auto &obj = to_json_object(n);
+    std::vector<jsont *> outer, inner;
+    split_scope_fields(t, obj, outer, inner);
+    std::set<std::string> bound, declared;
+    for(jsont *i : inner)
+      scope_bindings(*i, bound, declared);
+    // the ClassDefs of this function's own body
+    std::vector<std::string> local_classes;
+    std::function<void(const jsont &)> find = [&](const jsont &x)
+    {
+      if(x.is_array())
+      {
+        for(const auto &e : to_json_array(x))
+          find(e);
+        return;
+      }
+      if(!x.is_object())
+        return;
+      const std::string xt = node_type(x);
+      if(xt == "ClassDef")
+        local_classes.push_back(to_json_object(x)["name"].value);
+      if(is_scope_node(xt))
+        return;
+      for(const auto &kv : to_json_object(x))
+        find(kv.second);
+    };
+    for(jsont *i : inner)
+      find(*i);
+    for(const auto &cn : local_classes)
+    {
+      if(class_defs[cn] < 2 || declared.count(cn) != 0)
+        continue;
+      std::string to = cn + "__in_" + obj["name"].value;
+      for(unsigned k = 2; idents.count(to) != 0; ++k)
+        to = cn + "__in_" + obj["name"].value + "_" + std::to_string(k);
+      idents.insert(to);
+      --class_defs[cn];
+      rename_in_scope(inner, cn, to);
+    }
+  };
+  visit(ast);
+}
 
 /// Attach the type annotations of \p path to its AST: each annotated
 /// expression node gets the member "_ty", the kinds of value it can have
@@ -523,6 +895,7 @@ bool python_languaget::parse(
   }
 
   parse_tree.filename = path;
+  qualify_local_classes(parse_tree.ast_json);
   apply_type_annotations(path, parse_tree.ast_json, message_handler);
 
   return false;
@@ -975,6 +1348,7 @@ const jsont *python_languaget::resolve_module(
     return nullptr;
   }
 
+  qualify_local_classes(module_ast);
   apply_type_annotations(found_path, module_ast, handler);
   parsed_modules[module_name] = std::move(module_ast);
   parsed_module_paths[module_name] = found_path;
