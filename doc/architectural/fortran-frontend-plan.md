@@ -856,11 +856,57 @@ allocatables, pointers) are not converted yet.
 
 `integration/fortran-fcvs/run_fcvs.py` makes each failure report of an
 FCVS program an assertion and runs CBMC on all 192 programs; its
-`README.md` records and explains the results. With the front-end of
-that commit, 93 programs pass, 14 have only inspection tests, 72 reach
-failure reports because input/output is not modelled (30), because the
-C library models of mathematical functions are over-approximations or
-missing (41), or by design (FM001), 10 use features not supported yet
-(dummy procedures, ENTRY, assumed-length CHARACTER, substrings in DATA
-and of variable length), and 3 time out.
+`README.md` records and explains the results. With the front-end at the
+commit that last updated it, 102 programs pass, 14 have only inspection
+tests, and 72 reach failure reports: because input/output is not
+modelled (30), because the C library's models of mathematical functions
+are over-approximations or missing (41), or by design (FM001). 4 time
+out; none fails to convert.
 
+### 8.3 Architectural review
+
+Several limitations that would each have needed point fixes had one
+cause each, and were removed together:
+
+1. CHARACTER values were arrays of constant length built character by
+   character. As objects of any length whose operations call generated
+   functions, passed as gfortran passes them, they gave assumed-length
+   dummies and results, variable substrings, CHARACTER functions,
+   substrings passed by reference, hidden lengths for C, and substrings
+   in DATA.
+2. Initial values were built per kind of storage (local arrays, byte
+   updates of common blocks). DATA as assignments through ordinary
+   designators, in a constructor, covers every designator and BLOCK
+   DATA; undefined initial values became nondeterministic.
+3. The standard's restrictions on executions that CBMC's generic checks
+   cannot see (per-dimension subscripts of arrays stored in one
+   dimension, substring points, zero to a negative power) became one
+   mechanism: assertions in statement expressions, under CBMC's options.
+4. One flat set of entities per unit became scopes with a host, which
+   gave modules, module procedures, internal procedures and USE.
+5. Procedure references share one argument lowering (by reference,
+   hidden lengths, a leading CHARACTER result), with dummy procedures as
+   function pointers, wrappers for specific intrinsics, and master
+   functions for ENTRY.
+
+Remaining structural issues, each of which would cover a group of
+features rather than one:
+
+* Arrays are stored in one dimension and their shape is known only to
+  the front-end. Assumed-shape dummies, array sections as arguments,
+  allocatable and pointer arrays all need array descriptors (base
+  address, bounds, strides), as gfortran passes them; one descriptor
+  representation would serve all of them.
+* Whole-array expressions, elemental intrinsics, WHERE and FORALL all
+  need loops over elements. A scalarizer that turns an array expression
+  into a loop of scalar expressions, as compilers do, would be the one
+  mechanism for them.
+* Interfaces are computed by processing a unit's specification part a
+  second time (in a scratch symbol table for external procedures, with
+  DATA skipped for contained ones). Declaring the specification parts of
+  all units once, before converting any body, would avoid this.
+* Input/output is not modelled. A model of formatted transfer, at least
+  for internal files, would turn many of FCVS's input/output tests into
+  checks.
+* Module information is a symbol in the symbol table, which goto-cc's
+  linking of separately compiled files does not carry over yet.

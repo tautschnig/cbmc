@@ -20,7 +20,7 @@ git clone https://github.com/gklimowicz/FCVS_95
 ```
 
 Options: `--jobs` (default: the number of processors), `--timeout`
-(seconds per program, default 300; `expected.txt` was produced with 240),
+(seconds per program, default 300; `expected.txt` was produced with 600),
 `--out` (default `fcvs-results`), `--cbmc-option=<option>` (repeatable),
 and the names of programs to run, such as `FM001`.
 
@@ -48,21 +48,23 @@ The outcome of a program, in `<out>/outcomes.txt` and `results.json`:
 
 ## Results
 
-Fortran front-end at the commit that adds this directory, on x86_64
-Linux, `--jobs 16 --timeout 240`; the run took four minutes.
+Fortran front-end at the commit that last changed `expected.txt`, on
+x86_64 Linux, `--jobs 16 --timeout 600`; the run took about ten
+minutes.
 
 | Outcome   | Programs |
 |-----------|---------:|
-| PASSED    | 93 |
+| PASSED    | 102 |
 | NO-CHECKS | 14 |
 | FAILED    | 72 |
-| ERROR     | 10 |
-| TIMEOUT   | 3 |
+| ERROR     | 0 |
+| TIMEOUT   | 4 |
 
 Of the 3,226 failure reports, 762 are reachable. Apart from the
 `.no-body` properties of C library functions without a model, CBMC's
-default checks (array bounds, pointers, division by zero, overflow) found
-no violations.
+checks (array bounds, including the front-end's checks of subscripts
+per dimension and of substrings, pointers, division by zero, overflow)
+found no violations.
 
 The failures have these causes:
 
@@ -82,12 +84,9 @@ The failures have these causes:
   has no model of others (`tan`, `atan`, `sinh`, the complex functions),
   whose results are then arbitrary.
 
-The errors are the features not supported yet: dummy procedures (FM317,
-FM328, FM722), ENTRY (FM509, FM517, FM719), assumed-length CHARACTER
-(FM715, FM903), a substring in a DATA statement (FM700) and a substring
-of variable length (FM710).
-
-The timeouts: FM110 and FM912 repeat READ statements until the data read
-have certain values, so with nondeterministic input the loops have no
-bound; FM812 has double-precision arithmetic that the solver does not
-finish within the limit.
+The timeouts: FM110, FM903 and FM912 repeat READ statements, or read
+the number of items to read, so with nondeterministic input their loops
+have no bound; FM812 has double-precision arithmetic that the solver
+does not finish within the limit. Times vary with the load of the
+machine: FM824, which needs about three minutes alone, did not finish
+within 240 seconds with 16 programs in parallel.

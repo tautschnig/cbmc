@@ -1,4 +1,4 @@
-# Outcomes of run_fcvs.py with the default options and --timeout 240,
+# Outcomes of run_fcvs.py with the default options and --timeout 600,
 # for comparison with --expected. FAILED lists the lines of the failure
 # counts (IVFAIL = IVFAIL + 1) whose report CBMC reaches. README.md
 # explains each outcome other than PASSED.
