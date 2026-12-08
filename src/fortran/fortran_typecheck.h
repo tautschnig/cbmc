@@ -186,8 +186,9 @@ protected:
     /// constant expression (F2023 8.3): converted, like the bounds, once
     /// the specification part has given each object its storage
     const fortran_exprt *length_spec = nullptr;
-    /// the bounds or the length are being converted: they cannot refer
-    /// to the entity itself
+    /// the bounds or the length, or the definition of a statement
+    /// function, are being converted: they cannot refer to the entity
+    /// itself
     bool completing = false;
     bool is_dummy = false;
     /// the result of a CHARACTER function, which is passed like a dummy

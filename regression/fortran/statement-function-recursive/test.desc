@@ -1,0 +1,11 @@
+CORE
+main.f
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f line 6 column 14: statement function 'f' is recursive$
+--
+^warning: ignoring
+--
+The expansion of a statement function that references itself stops with
+an error.

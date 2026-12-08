@@ -1329,10 +1329,15 @@ exprt fortran_typecheckt::convert_statement_function(
   // associated with the values of the actual arguments
   if(expr.operands.size() - 1 != entity.statement_function_dummies.size())
     error(expr.location, "wrong number of arguments to statement function");
+  // C1586: a statement function does not reference itself
+  if(entity.completing)
+    error(
+      expr.location, "statement function '" + entity.name + "' is recursive");
   // evaluate the arguments into temporaries, then the definition with
-  // the dummies bound to them
-  std::vector<std::pair<std::string, entityt>> saved;
+  // the dummies bound to them; the arguments refer to the entities of
+  // the unit, not to the dummies
   exprt::operandst assignments;
+  std::vector<entityt> bindings;
   for(std::size_t i = 0; i < entity.statement_function_dummies.size(); ++i)
   {
     const std::string &dummy = entity.statement_function_dummies[i];
@@ -1362,25 +1367,33 @@ exprt fortran_typecheckt::convert_statement_function(
       assignments.push_back(side_effect_exprt{
         ID_assign, {temporary, value}, dummy_type, expr.location});
     }
-    // bind the dummy to the temporary
     entityt bound;
     bound.kind = entityt::kindt::VARIABLE;
     bound.name = dummy;
     bound.type = dummy_type;
     bound.symbol = temporary.get_identifier();
     bound.location = expr.location;
+    bindings.push_back(std::move(bound));
+  }
+  // bind the dummies to the temporaries
+  std::vector<std::pair<std::string, entityt>> saved;
+  for(auto &bound : bindings)
+  {
+    auto it = unit.entities.find(bound.name);
     if(it != unit.entities.end())
     {
-      saved.emplace_back(dummy, it->second);
-      it->second = bound;
+      saved.emplace_back(bound.name, it->second);
+      it->second = std::move(bound);
     }
     else
     {
-      saved.emplace_back(dummy, entityt{});
-      unit.entities[dummy] = bound;
+      saved.emplace_back(bound.name, entityt{});
+      unit.entities[bound.name] = std::move(bound);
     }
   }
+  entity.completing = true;
   exprt value = convert_expr(*entity.definition);
+  entity.completing = false;
   for(auto &restore : saved)
   {
     if(restore.second.name.empty())
