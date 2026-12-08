@@ -1,0 +1,11 @@
+CORE
+main.f90
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f90 line 5 column 3: the CHARACTER length is too large$
+--
+^warning: ignoring
+--
+Without the check, the conversion of the length to size_t failed an
+invariant.

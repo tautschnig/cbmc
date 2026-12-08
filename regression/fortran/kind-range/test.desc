@@ -1,0 +1,10 @@
+CORE
+main.f90
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f90 line 4 column 3: unsupported kind 170141183460469231731687303715884105727$
+--
+^warning: ignoring
+--
+Without the check, a kind that size_t cannot hold failed an invariant.

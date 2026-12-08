@@ -616,6 +616,11 @@ protected:
   /// variable of constant length, is constant (F2023 10.1.12) but counts
   /// as not constant here.
   std::optional<exprt> try_constant(const fortran_exprt &expr);
+  /// Reports an error at \p location if an INTEGER operation or
+  /// conversion in \p expr, a constant expression whose rounding mode is
+  /// bound, has a value that the kind of its result cannot represent:
+  /// 10.1.5.2.4 prohibits it, and the simplifier would wrap around.
+  void check_integer_range(const exprt &expr, const source_locationt &);
 
   // ---- statements ----
 

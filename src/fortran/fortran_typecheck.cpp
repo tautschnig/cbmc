@@ -155,6 +155,8 @@ typet fortran_typecheckt::convert_type(
     const auto k = integer_constant(*spec.kind_selector);
     if(!k.has_value())
       error(location, "kind type parameter is not a constant");
+    if(*k < 0 || !k->is_ulong())
+      error(location, "unsupported kind " + integer2string(*k));
     kind = numeric_cast_v<std::size_t>(*k);
   }
   if(!spec.star_size.empty() && spec.kind != kt::CHARACTER)
@@ -802,8 +804,14 @@ std::optional<typet> fortran_typecheckt::character_type_of_length(
     return character_type(nil_exprt{});
   }
   if(const auto constant = integer_constant(length))
+  {
+    // the size of an object, which the target's ptrdiff_t holds, as
+    // gfortran requires
+    if(*constant > to_signedbv_type(signed_size_type()).largest())
+      error(location, "the CHARACTER length is too large");
     return character_type(
       *constant < 0 ? 0 : numeric_cast_v<std::size_t>(*constant));
+  }
   return {};
 }
 

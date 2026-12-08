@@ -123,7 +123,89 @@ exprt fortran_typecheckt::convert_constant(
 {
   exprt result = convert_to(value, type);
   round_constant_to_nearest(result);
+  check_integer_range(result, value.source_location());
   return simplify_expr(std::move(result), ns);
+}
+
+void fortran_typecheckt::check_integer_range(
+  const exprt &expr,
+  const source_locationt &location)
+{
+  for(const auto &op : expr.operands())
+    check_integer_range(op, location);
+  if(expr.type().id() != ID_signedbv)
+    return;
+
+  // the exact value of an operand, if it is an INTEGER or REAL constant;
+  // that of a REAL one truncated, as in a conversion to INTEGER
+  auto value = [this](const exprt &operand) -> std::optional<mp_integer>
+  {
+    const exprt simplified = simplify_expr(operand, ns);
+    if(!simplified.is_constant())
+      return {};
+    if(simplified.type().id() == ID_floatbv)
+    {
+      const ieee_float_valuet f{to_constant_expr(simplified)};
+      if(f.is_NaN() || f.is_infinity())
+        return {};
+      return f.to_integer();
+    }
+    if(simplified.type().id() != ID_signedbv)
+      return {};
+    return numeric_cast<mp_integer>(simplified);
+  };
+
+  std::optional<mp_integer> result;
+  if(
+    (expr.id() == ID_plus || expr.id() == ID_minus || expr.id() == ID_mult ||
+     expr.id() == ID_div || expr.id() == ID_mod) &&
+    expr.operands().size() == 2)
+  {
+    const auto lhs = value(expr.operands()[0]);
+    const auto rhs = value(expr.operands()[1]);
+    if(!lhs.has_value() || !rhs.has_value())
+      return;
+    if((expr.id() == ID_div || expr.id() == ID_mod) && *rhs == 0)
+      error(location, "INTEGER division by zero in a constant expression");
+    result = expr.id() == ID_plus    ? *lhs + *rhs
+             : expr.id() == ID_minus ? *lhs - *rhs
+             : expr.id() == ID_mult  ? *lhs * *rhs
+             : expr.id() == ID_div   ? *lhs / *rhs
+                                     : *lhs % *rhs;
+  }
+  else if(expr.id() == ID_unary_minus || expr.id() == ID_abs)
+  {
+    const auto operand = value(to_unary_expr(expr).op());
+    if(!operand.has_value())
+      return;
+    result = expr.id() == ID_unary_minus ? -*operand
+             : *operand < 0              ? -*operand
+                                         : *operand;
+  }
+  else if(expr.id() == ID_typecast || expr.id() == ID_floatbv_typecast)
+  {
+    // a conversion from another INTEGER kind or from REAL
+    const exprt &operand = expr.operands().front();
+    if(operand.type().id() != ID_signedbv && operand.type().id() != ID_floatbv)
+      return;
+    if(operand.type().id() == ID_floatbv)
+    {
+      const exprt simplified = simplify_expr(operand, ns);
+      if(simplified.is_constant())
+      {
+        const ieee_float_valuet f{to_constant_expr(simplified)};
+        if(f.is_NaN() || f.is_infinity())
+          error(location, "INTEGER overflow in a constant expression");
+      }
+    }
+    result = value(operand);
+  }
+  if(!result.has_value())
+    return;
+
+  const auto &type = to_signedbv_type(expr.type());
+  if(*result < type.smallest() || *result > type.largest())
+    error(location, "INTEGER overflow in a constant expression");
 }
 
 std::optional<exprt> fortran_typecheckt::try_constant(const fortran_exprt &expr)
@@ -135,6 +217,7 @@ std::optional<exprt> fortran_typecheckt::try_constant(const fortran_exprt &expr)
   {
     exprt converted = convert_expr(expr);
     round_constant_to_nearest(converted);
+    check_integer_range(converted, expr.location);
     value = simplify_expr(std::move(converted), ns);
   }
   catch(const not_constantt &)
@@ -2178,6 +2261,11 @@ exprt fortran_typecheckt::convert_intrinsic(
         const auto kind = integer_constant(*actual[k]);
         if(!kind.has_value() || *kind < 0)
           error(actual[k]->location, "the KIND argument is not constant");
+        if(!kind->is_ulong())
+        {
+          error(
+            actual[k]->location, "unsupported kind " + integer2string(*kind));
+        }
         result_kind = numeric_cast_v<std::size_t>(*kind);
         continue;
       }

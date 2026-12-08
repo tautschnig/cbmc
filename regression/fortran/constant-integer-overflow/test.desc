@@ -1,0 +1,11 @@
+CORE
+main.f90
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f90 line 6 column 29: INTEGER overflow in a constant expression$
+--
+^warning: ignoring
+--
+gfortran 13.3 accepts this sum and wraps around, but reports the same
+overflow for 2 ** 31, INT(3.0E10) and INT(HUGE(0_8), 4).
