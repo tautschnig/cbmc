@@ -2347,8 +2347,10 @@ void fortran_typecheckt::write_module_manifest()
   symbol.pretty_name = "module " + unit.module;
   symbol.module = unit.module;
   symbol.location = unit.unit->first_statement().location;
-  // not an object or a function: a description for USE
-  symbol.is_macro = true;
+  // not an object, a function or an alias: a description for USE, which
+  // the linker and the static initialization leave alone as they do the
+  // symbols of types
+  symbol.is_type = true;
   symbol.value = std::move(manifest);
   if(symbol_table.add(symbol))
     error(symbol.location, "module '" + unit.module + "' is defined twice");

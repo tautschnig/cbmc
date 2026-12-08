@@ -1,0 +1,11 @@
+CORE
+main.f90
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The description of a module that USE reads is a type symbol, which the
+linker leaves alone when it adds the C library's sinf.
