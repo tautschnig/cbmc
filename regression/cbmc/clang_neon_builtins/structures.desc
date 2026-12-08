@@ -1,0 +1,23 @@
+CORE
+structures.i
+--arch arm64 --os freebsd --pointer-check
+^\[main\.assertion\.\d+\] line \d+ vld2q_s32: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vld3_u16: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vld4q_u8: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vld2_dup_f32: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vld3q_lane_s16: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vst2q_s32: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vst3q_lane_s16: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vld2_s64: SUCCESS$
+^\[main\.assertion\.\d+\] line \d+ vst4_lane_u8: SUCCESS$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+no body for callee
+--
+In Clang mode (here selected with --os freebsd), the loads of two to four
+vectors de-interleave the elements of memory into the lanes of the vectors,
+the stores interleave them. structures_bounds.desc checks the memory they
+access.

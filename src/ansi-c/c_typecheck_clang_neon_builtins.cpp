@@ -8,7 +8,8 @@ Author: Michael Tautschnig
 
 /// \file
 /// The semantics of the __builtin_neon_* builtins with which Clang's
-/// arm_neon.h implements the lane access, load and store intrinsics
+/// arm_neon.h implements the lane access, load and store intrinsics,
+/// including the loads and stores of multiple structures
 
 #include <util/arith_tools.h>
 #include <util/bitvector_types.h>
@@ -26,6 +27,7 @@ Author: Michael Tautschnig
 #include "c_typecheck_base.h"
 
 #include <optional>
+#include <vector>
 
 /// The size in bytes of the elements of the vectors that a NEON type code
 /// (Clang's NeonTypeFlags, clang/include/clang/Basic/TargetBuiltins.h)
@@ -300,6 +302,222 @@ static exprt neon_load_store(
   return nil_exprt{};
 }
 
+/// The type of a vector of \p lanes lanes of type \p element_type.
+/// \param element_type: the type of the lanes
+/// \param lanes: the number of lanes
+/// \return the vector type
+static vector_typet lanes_type(const typet &element_type, std::size_t lanes)
+{
+  return vector_typet{
+    c_index_type(), element_type, from_integer(lanes, c_index_type())};
+}
+
+/// A vector of lanes of a vector, which is an operand once, so that side
+/// effects in it happen once.
+/// \param vector: a vector
+/// \param indices: the lanes of \p vector that make up the result
+/// \return the vector of the selected lanes
+static shuffle_vector_exprt
+shuffle_lanes(exprt vector, const std::vector<std::size_t> &indices)
+{
+  exprt::operandst index_operands;
+  index_operands.reserve(indices.size());
+  for(const std::size_t index : indices)
+    index_operands.push_back(from_integer(index, c_index_type()));
+  return shuffle_vector_exprt{std::move(vector), {}, std::move(index_operands)};
+}
+
+/// The loads and stores of multiple structures
+enum class structure_accesst
+{
+  /// vld2 to vld4: de-interleave the elements of memory into the vectors
+  LOAD,
+  /// vld2_dup to vld4_dup: element j of memory in all lanes of vector j
+  LOAD_DUP,
+  /// vld2_lane to vld4_lane: element j of memory in one lane of vector j
+  LOAD_LANE,
+  /// vst2 to vst4: interleave the lanes of the vectors into memory
+  STORE,
+  /// vst2_lane to vst4_lane: one lane of vector j to element j of memory
+  STORE_LANE
+};
+
+/// The lanes of the source of a load or store of multiple structures that make
+/// up its destination. For loads, the source is the memory that the load
+/// reads, which follows the lanes of the vector arguments for `_lane`; for
+/// stores, it is the lanes of the vectors, one vector after another.
+/// \param access: the kind of load or store
+/// \param tuple_size: the number n of vectors, 2 to 4
+/// \param lanes: the number l of lanes of each vector
+/// \param lane: the lane of a `_lane` variant
+/// \return the source lane of each lane of the destination
+static std::vector<std::size_t> structure_indices(
+  structure_accesst access,
+  std::size_t tuple_size,
+  std::size_t lanes,
+  std::size_t lane)
+{
+  const std::size_t elements = tuple_size * lanes;
+  std::vector<std::size_t> indices;
+  if(access == structure_accesst::STORE_LANE)
+  {
+    for(std::size_t j = 0; j < tuple_size; ++j)
+      indices.push_back(j * lanes + lane);
+    return indices;
+  }
+
+  indices.resize(elements);
+  for(std::size_t j = 0; j < tuple_size; ++j)
+  {
+    for(std::size_t k = 0; k < lanes; ++k)
+    {
+      // lane k of vector j is element k * n + j of memory
+      if(access == structure_accesst::LOAD)
+        indices[j * lanes + k] = k * tuple_size + j;
+      else if(access == structure_accesst::LOAD_DUP)
+        indices[j * lanes + k] = j;
+      else if(access == structure_accesst::LOAD_LANE)
+        indices[j * lanes + k] = k == lane ? elements + j : j * lanes + k;
+      else
+        indices[k * tuple_size + j] = j * lanes + k;
+    }
+  }
+  return indices;
+}
+
+/// The value of a load or store of two to four vectors that de-interleaves or
+/// interleaves their lanes: vld2* to vld4* and vst2* to vst4* (the ACLE's
+/// loads and stores of multiple 2-, 3- or 4-element structures), for vectors
+/// of a type that the last argument, a type code, gives (`_v`), or of
+/// bfloat16 (`_bf16`). For n vectors of l lanes, lane k of vector j is element
+/// k * n + j of memory. The variants `_lane` load or store lane k of vector j
+/// from or to element j of memory, and `_dup` loads element j into all lanes
+/// of vector j. Loads store the n vectors through their first argument. Each
+/// argument is an operand of the value once.
+/// \param builtin: the name of the builtin without `__builtin_neon_`
+/// \param expr: the call, with type-checked arguments
+/// \param ns: the namespace
+/// \return an assignment cast to void, or nil if the call is not of one of
+///   these forms
+static exprt neon_load_store_multiple(
+  const std::string &builtin,
+  const side_effect_expr_function_callt &expr,
+  const namespacet &ns)
+{
+  // vld<n>[q][_lane|_dup]_{v|bf16} and vst<n>[q][_lane]_{v|bf16}
+  if(
+    builtin.size() < 6 ||
+    (!has_prefix(builtin, "vld") && !has_prefix(builtin, "vst")) ||
+    builtin[3] < '2' || builtin[3] > '4')
+  {
+    return nil_exprt{};
+  }
+  const bool load = builtin[2] == 'd';
+  const std::size_t tuple_size = static_cast<std::size_t>(builtin[3] - '0');
+  const bool q = builtin[4] == 'q';
+  const std::string variant = builtin.substr(q ? 5 : 4);
+  structure_accesst access;
+  if(variant == "_v" || variant == "_bf16")
+    access = load ? structure_accesst::LOAD : structure_accesst::STORE;
+  else if(variant == "_lane_v" || variant == "_lane_bf16")
+    access =
+      load ? structure_accesst::LOAD_LANE : structure_accesst::STORE_LANE;
+  else if(load && (variant == "_dup_v" || variant == "_dup_bf16"))
+    access = structure_accesst::LOAD_DUP;
+  else
+    return nil_exprt{};
+  const bool lane_variant = access == structure_accesst::LOAD_LANE ||
+                            access == structure_accesst::STORE_LANE;
+
+  // loads: (result, pointer, [vectors..., lane,] code);
+  // stores: (pointer, vectors..., [lane,] code)
+  const exprt::operandst &arguments = expr.arguments();
+  const std::size_t first_vector = load ? 2 : 1;
+  const std::size_t vector_arguments = load && !lane_variant ? 0 : tuple_size;
+  if(
+    arguments.size() !=
+    first_vector + vector_arguments + (lane_variant ? 1 : 0) + 1)
+  {
+    return nil_exprt{};
+  }
+
+  const std::size_t vector_bytes = q ? 16 : 8;
+  for(std::size_t i = 0; i < vector_arguments; ++i)
+  {
+    const typet &type = arguments[first_vector + i].type();
+    const auto size = pointer_offset_size(type, ns);
+    if(
+      type.id() != ID_vector || type != arguments[first_vector].type() ||
+      !size.has_value() || numeric_cast_v<std::size_t>(*size) != vector_bytes)
+    {
+      return nil_exprt{};
+    }
+  }
+
+  const auto element_size =
+    neon_element_size(simplify_expr(arguments.back(), ns));
+  if(
+    !element_size.has_value() || *element_size > vector_bytes ||
+    vector_bytes % *element_size != 0)
+  {
+    return nil_exprt{};
+  }
+  const unsignedbv_typet element_type{*element_size * 8};
+  const std::size_t lanes = vector_bytes / *element_size;
+  const std::size_t elements = tuple_size * lanes;
+
+  std::size_t lane = 0;
+  if(lane_variant)
+  {
+    const auto lane_value = neon_lane(
+      arguments[first_vector + vector_arguments],
+      lanes,
+      to_symbol_expr(expr.function()).identifier(),
+      ns);
+    if(!lane_value.has_value())
+      return nil_exprt{};
+    lane = numeric_cast_v<std::size_t>(*lane_value);
+  }
+
+  // the vector arguments, one after another
+  const array_exprt vectors{
+    exprt::operandst(
+      arguments.begin() + first_vector,
+      arguments.begin() + first_vector + vector_arguments),
+    array_typet{
+      arguments[first_vector].type(),
+      from_integer(vector_arguments, c_index_type())}};
+
+  // the source of the lanes and the destination
+  exprt source;
+  if(access == structure_accesst::LOAD)
+    source = object(arguments[1], lanes_type(element_type, elements));
+  else if(access == structure_accesst::LOAD_DUP)
+    source = object(arguments[1], lanes_type(element_type, tuple_size));
+  else if(access == structure_accesst::LOAD_LANE)
+  {
+    const vector_typet loaded_type = lanes_type(element_type, tuple_size);
+    source = reinterpret(
+      struct_exprt{
+        {vectors, object(arguments[1], loaded_type)},
+        struct_typet{{{"vectors", vectors.type()}, {"loaded", loaded_type}}}},
+      lanes_type(element_type, elements + tuple_size));
+  }
+  else
+    source = reinterpret(vectors, lanes_type(element_type, elements));
+  const exprt destination = object(
+    arguments[0],
+    lanes_type(
+      element_type,
+      access == structure_accesst::STORE_LANE ? tuple_size : elements));
+
+  return store(
+    destination,
+    shuffle_lanes(
+      std::move(source), structure_indices(access, tuple_size, lanes, lane)),
+    expr.source_location());
+}
+
 exprt c_typecheck_baset::typecheck_clang_neon_builtin(
   side_effect_expr_function_callt &expr)
 {
@@ -332,6 +550,8 @@ exprt c_typecheck_baset::typecheck_clang_neon_builtin(
   exprt result = neon_lane_access(builtin, expr, *this);
   if(result.is_nil())
     result = neon_load_store(builtin, expr, *this);
+  if(result.is_nil())
+    result = neon_load_store_multiple(builtin, expr, *this);
 
   if(result.is_not_nil())
     result.add_source_location() = expr.source_location();

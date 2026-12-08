@@ -262,8 +262,8 @@ protected:
   /// without a body (see clang_builtin_headers_neon.h). In Clang mode, give
   /// those that access lanes, load or store vectors their meaning:
   /// vget_lane_*, vgetq_lane_*, vdup[bhsd]_lane*, vset_lane_*, vsetq_lane_*,
-  /// and vld1*, vldap1*, vst1* and vstl1*, except for the structure loads and
-  /// stores vld2 to vld4 and vst2 to vst4. As in Clang, a lane must be a
+  /// vld1*, vldap1*, vst1* and vstl1*, and the structure loads and stores
+  /// vld2* to vld4* and vst2* to vst4*. As in Clang, a lane must be a
   /// constant within the vector.
   /// \param expr: a call, with type-checked function and arguments
   /// \return the value of the call (an assignment cast to void for stores),

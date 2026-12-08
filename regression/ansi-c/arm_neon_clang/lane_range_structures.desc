@@ -1,0 +1,11 @@
+CORE clang-only
+lane_range_structures.c
+-target aarch64-linux-gnu -ffreestanding
+^EXIT=1$
+^SIGNAL=0$
+argument value 8 of '__builtin_neon_vst3q_lane_v' is outside the valid range \[0, 7\]
+--
+^warning: ignoring
+--
+As in Clang, the lane of a store of multiple structures must be a constant
+within the vector, whose number of lanes the type code gives.

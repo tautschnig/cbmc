@@ -1,0 +1,17 @@
+CORE broken-cprover-smt-backend
+structures_bounds.i
+--arch arm64 --os freebsd --pointer-check
+^\[main\.pointer_dereference\.\d+\] line \d+ dereference failure: pointer outside object bounds in .*small_store.*: FAILURE$
+^\[main\.pointer_dereference\.\d+\] line \d+ dereference failure: pointer outside object bounds in .*small_load.*: FAILURE$
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+no body for callee
+--
+--pointer-check checks the memory that the loads and stores of multiple
+structures access. CPROVER's SMT2 solver reports an error instead of a
+counterexample (an invariant violation in to_bitvector_type) for a failing
+property of a program that writes a structure of vectors through a pointer of
+another type, also without NEON builtins.
