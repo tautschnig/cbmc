@@ -117,7 +117,7 @@ codet fortran_typecheckt::return_code(
 {
   if(
     unit.kind == fortran_program_unitt::kindt::FUNCTION &&
-    !has_character_result())
+    !has_character_result() && !has_entries())
   {
     fortran_exprt name{fortran_exprt::kindt::NAME};
     name.text = unit.result;
@@ -201,7 +201,62 @@ code_blockt fortran_typecheckt::convert_body()
     decl.add_source_location() = symbol.location;
     body.add(std::move(decl));
   }
-  body.append(unit.entry);
+  // the bounds of adjustable arrays, from the dummies of the entry
+  // point; with ENTRY statements, a dispatch on the index of the entry
+  // point first
+  std::set<irep_idt> master_dummies;
+  const std::string scope = id2string(unit.function) + "::";
+  for(const auto &name : unit.dummies)
+  {
+    master_dummies.insert(scope + name);
+    master_dummies.insert(scope + "$len_" + name);
+  }
+  auto setup = [&](std::size_t k, code_blockt &dest)
+  {
+    std::set<irep_idt> present;
+    if(has_entries())
+    {
+      for(const auto &name : unit.entry_points[k].dummies)
+      {
+        present.insert(scope + name);
+        present.insert(scope + "$len_" + name);
+      }
+    }
+    for(const auto &assignment : unit.entry)
+    {
+      bool reads_absent_dummy = false;
+      for(const auto &id : assignment.second)
+      {
+        if(
+          has_entries() && master_dummies.count(id) != 0 &&
+          present.count(id) == 0)
+          reads_absent_dummy = true;
+      }
+      if(!reads_absent_dummy)
+        dest.add(assignment.first);
+    }
+  };
+  if(has_entries())
+  {
+    const symbol_exprt index{scope + "$entry", integer_type()};
+    for(std::size_t k = 1; k < unit.entry_points.size(); ++k)
+    {
+      body.add(code_ifthenelset{
+        equal_exprt{index, from_integer(k, integer_type())},
+        code_gotot{"$setup" + std::to_string(k)}});
+    }
+    setup(0, body);
+    body.add(code_gotot{"$start"});
+    for(std::size_t k = 1; k < unit.entry_points.size(); ++k)
+    {
+      body.add(code_labelt{"$setup" + std::to_string(k), code_skipt{}});
+      setup(k, body);
+      body.add(code_gotot{entry_label(k)});
+    }
+    body.add(code_labelt{"$start", code_skipt{}});
+  }
+  else
+    setup(0, body);
   body.append(statements);
   body.add_source_location() = unit.unit->statements.front()->location;
   return body;
@@ -226,6 +281,17 @@ void fortran_typecheckt::convert_node(
   }
   const fortran_stmtt &stmt = *node.stmt;
   using sk = fortran_stmt_kindt;
+  if(stmt.kind == sk::ENTRY)
+  {
+    // F2023 15.6.2.6: execution of the entry point begins here; an ENTRY
+    // statement that execution reaches has no effect
+    for(std::size_t k = 1; k < unit.entry_points.size(); ++k)
+    {
+      if(unit.entry_points[k].stmt == &stmt)
+        dest.add(code_labelt{entry_label(k), code_skipt{}});
+    }
+    return;
+  }
   if(
     unit.specification.count(&stmt) != 0 || stmt.kind == sk::PROGRAM ||
     stmt.kind == sk::SUBROUTINE || stmt.kind == sk::FUNCTION)

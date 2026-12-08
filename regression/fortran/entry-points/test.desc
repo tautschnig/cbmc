@@ -1,0 +1,12 @@
+CORE
+main.f
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+As in gfortran, a subprogram with ENTRY statements is a master function
+with the index of the entry point as its first argument; the function of
+each entry point calls it.

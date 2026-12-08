@@ -15,6 +15,7 @@ Author: Kiro
 #include <util/c_types.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_initializer.h>
+#include <util/find_symbols.h>
 #include <util/ieee_float.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
@@ -206,6 +207,7 @@ void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
   }
   else
     unit.name = "main";
+  collect_entry_points();
 
   // F2023 8.7: I to N are INTEGER, other letters REAL
   for(char c = 'a'; c <= 'z'; ++c)
@@ -226,6 +228,13 @@ void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
     const auto &header = first.get<fortran_unit_stmtt>();
     entityt &result = lookup(unit.result, first.location);
     result.kind = entityt::kindt::VARIABLE;
+    // the result variables of the entry points are storage associated
+    // (F2023 15.6.2.6p10): they share the buffer of the master function
+    for(std::size_t k = 1; k < unit.entry_points.size(); ++k)
+    {
+      entityt &other = lookup(unit.entry_points[k].name, first.location);
+      other.kind = entityt::kindt::VARIABLE;
+    }
     if(!header.prefix.type.empty())
     {
       result.type = convert_type(header.prefix.type, first.location);
@@ -1149,6 +1158,206 @@ void fortran_typecheckt::apply_data()
     error(location, "the program unit '" + unit.name + "' is defined twice");
 }
 
+irep_idt fortran_typecheckt::entry_label(std::size_t k)
+{
+  return "$entry" + std::to_string(k);
+}
+
+void fortran_typecheckt::collect_entry_points()
+{
+  if(
+    unit.kind != fortran_program_unitt::kindt::SUBROUTINE &&
+    unit.kind != fortran_program_unitt::kindt::FUNCTION)
+  {
+    return;
+  }
+  // the subprogram itself is the first entry point
+  const fortran_stmtt &first = *unit.unit->statements.front();
+  unitt::entry_pointt self;
+  self.name = unit.name;
+  self.stmt = &first;
+  for(const auto &dummy : first.get<fortran_unit_stmtt>().dummies)
+  {
+    if(dummy == "*")
+      ++self.alternate_returns;
+    else
+      self.dummies.push_back(dummy);
+  }
+  unit.entry_points.push_back(std::move(self));
+  for(const auto &stmt : unit.unit->statements)
+  {
+    if(stmt->kind != fortran_stmt_kindt::ENTRY)
+      continue;
+    const auto &entry = stmt->get<fortran_unit_stmtt>();
+    if(!entry.result.empty())
+      error(stmt->location, "ENTRY with RESULT is not supported yet");
+    unitt::entry_pointt point;
+    point.name = entry.name;
+    point.stmt = stmt.get();
+    for(const auto &dummy : entry.dummies)
+    {
+      if(dummy == "*")
+      {
+        if(unit.kind != fortran_program_unitt::kindt::SUBROUTINE)
+          error(stmt->location, "only a subroutine has alternate returns");
+        ++point.alternate_returns;
+        continue;
+      }
+      point.dummies.push_back(dummy);
+      // the dummies of all entry points are the master's
+      if(
+        std::find(unit.dummies.begin(), unit.dummies.end(), dummy) ==
+        unit.dummies.end())
+      {
+        unit.dummies.push_back(dummy);
+      }
+    }
+    unit.alternate_returns =
+      std::max(unit.alternate_returns, point.alternate_returns);
+    unit.entry_points.push_back(std::move(point));
+  }
+  if(has_entries())
+    unit.function = "__fortran_master_" + unit.name + "_";
+}
+
+code_typet fortran_typecheckt::entry_type(std::size_t k)
+{
+  const unitt::entry_pointt &point = unit.entry_points.at(k);
+  const std::string scope = point.name + "_::";
+  code_typet::parameterst parameters;
+  auto add =
+    [&parameters](
+      const typet &type, const std::string &id, const std::string &base)
+  {
+    code_typet::parametert parameter{type};
+    parameter.set_identifier(id);
+    parameter.set_base_name(base);
+    parameters.push_back(std::move(parameter));
+  };
+  for(const auto &name : point.dummies)
+  {
+    entityt &dummy = unit.entities.at(name);
+    if(dummy.type.is_nil() && dummy.kind != entityt::kindt::EXTERNAL)
+      dummy.type = implicit_type(name, dummy.location);
+    add(dummy_pointer_type(dummy), scope + name, name);
+  }
+  for(const auto &name : point.dummies)
+  {
+    const entityt &dummy = unit.entities.at(name);
+    if(dummy.kind != entityt::kindt::EXTERNAL && is_character(dummy.type))
+      add(size_type(), scope + "$len_" + name, "$len_" + name);
+  }
+  typet return_type =
+    point.alternate_returns != 0 ? integer_type() : typet{empty_typet{}};
+  if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+  {
+    return_type = unit.entities.at(k == 0 ? unit.result : point.name).type;
+  }
+  return code_typet{std::move(parameters), std::move(return_type)};
+}
+
+mp_integer fortran_typecheckt::result_buffer_size()
+{
+  mp_integer size = 1;
+  for(std::size_t k = 0; k < unit.entry_points.size(); ++k)
+  {
+    const entityt &result =
+      unit.entities.at(k == 0 ? unit.result : unit.entry_points[k].name);
+    const auto bytes = pointer_offset_size(result.type, ns);
+    CHECK_RETURN(bytes.has_value());
+    size = std::max(size, *bytes);
+  }
+  return size;
+}
+
+void fortran_typecheckt::define_entry(
+  std::size_t k,
+  const source_locationt &location)
+{
+  // the function of an entry point calls the master function with the
+  // index of the entry point, its own arguments and null pointers for
+  // the dummies it does not have, which it shall not reference
+  // (F2023 15.6.2.6p8)
+  const unitt::entry_pointt &point = unit.entry_points.at(k);
+  const irep_idt id = point.name + "_";
+  const code_typet type = entry_type(k);
+  const symbolt &master = ns.lookup(unit.function);
+  const code_typet &master_type = to_code_type(master.type);
+  std::map<irep_idt, symbol_exprt> parameters;
+  for(const auto &parameter : type.parameters())
+  {
+    symbolt symbol{parameter.get_identifier(), parameter.type(), ID_fortran};
+    symbol.base_name = parameter.get_base_name();
+    symbol.pretty_name = parameter.get_base_name();
+    symbol.module = unit.name;
+    symbol.location = location;
+    symbol.is_parameter = true;
+    symbol.is_lvalue = true;
+    symbol.is_file_local = true;
+    symbol_table.add(symbol);
+    parameters.emplace(
+      parameter.get_base_name(), symbol_expr(symbol, location));
+  }
+  code_blockt body;
+  exprt::operandst arguments;
+  arguments.push_back(from_integer(k, integer_type()));
+  std::optional<symbol_exprt> buffer;
+  if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+  {
+    symbolt symbol{
+      id2string(id) + "::$result",
+      array_typet{
+        unsignedbv_typet{8},
+        from_integer(result_buffer_size(), integer_type(8))},
+      ID_fortran};
+    symbol.base_name = "$result";
+    symbol.location = location;
+    symbol.is_lvalue = true;
+    symbol.is_file_local = true;
+    symbol.is_thread_local = true;
+    symbol_table.add(symbol);
+    buffer = symbol_expr(symbol, location);
+    body.add(code_frontend_declt{*buffer});
+    arguments.push_back(address_of_exprt{index_exprt{
+      *buffer, from_integer(0, integer_type(8)), unsignedbv_typet{8}}});
+  }
+  const std::size_t first = arguments.size();
+  for(std::size_t i = first; i < master_type.parameters().size(); ++i)
+  {
+    const auto &parameter = master_type.parameters()[i];
+    auto it = parameters.find(parameter.get_base_name());
+    if(it != parameters.end())
+    {
+      arguments.push_back(
+        typecast_exprt::conditional_cast(it->second, parameter.type()));
+    }
+    else if(parameter.type().id() == ID_pointer)
+      arguments.push_back(
+        null_pointer_exprt{to_pointer_type(parameter.type())});
+    else
+      arguments.push_back(from_integer(0, parameter.type()));
+  }
+  side_effect_expr_function_callt call{
+    symbol_expr(master, location),
+    std::move(arguments),
+    master_type.return_type(),
+    location};
+  if(buffer.has_value())
+  {
+    body.add(code_expressiont{std::move(call)});
+    body.add(code_frontend_returnt{dereference_exprt{typecast_exprt{
+      address_of_exprt{index_exprt{
+        *buffer, from_integer(0, integer_type(8)), unsignedbv_typet{8}}},
+      pointer_type(type.return_type())}}});
+  }
+  else if(type.return_type().id() != ID_empty)
+    body.add(code_frontend_returnt{call});
+  else
+    body.add(code_expressiont{std::move(call)});
+  symbolt &function = symbol_table.get_writeable_ref(id);
+  function.value = std::move(body);
+}
+
 void fortran_typecheckt::fix_bounds_on_entry()
 {
   // F2023 8.5.8.2: the bounds of an adjustable array are determined on
@@ -1167,7 +1376,8 @@ void fortran_typecheckt::fix_bounds_on_entry()
       if(!size.is_constant() && !hidden)
       {
         const symbol_exprt value = new_temporary(size.type(), entity.location);
-        unit.entry.add(assign(value, size, entity.location));
+        unit.entry.emplace_back(
+          assign(value, size, entity.location), find_symbol_identifiers(size));
         size = value;
       }
     }
@@ -1179,7 +1389,8 @@ void fortran_typecheckt::fix_bounds_on_entry()
           continue;
         const source_locationt &location = entity.location;
         const symbol_exprt value = new_temporary(bound->type(), location);
-        unit.entry.add(assign(value, *bound, location));
+        unit.entry.emplace_back(
+          assign(value, *bound, location), find_symbol_identifiers(*bound));
         *bound = value;
       }
     }
@@ -1246,7 +1457,15 @@ void fortran_typecheckt::process_specification(const fortran_stmtt &stmt)
     // DATA statements are processed after all declarations
   }
   else if(stmt.kind == sk::ENTRY)
-    error(stmt.location, "ENTRY is not supported yet");
+  {
+    // collected with the unit's header
+    if(
+      unit.kind != fortran_program_unitt::kindt::SUBROUTINE &&
+      unit.kind != fortran_program_unitt::kindt::FUNCTION)
+    {
+      error(stmt.location, "ENTRY is only allowed in a subprogram");
+    }
+  }
   else
   {
     error(
@@ -1388,6 +1607,8 @@ typet fortran_typecheckt::dummy_pointer_type(const entityt &dummy)
   // as a function pointer
   if(dummy.kind == entityt::kindt::EXTERNAL)
     return procedure_pointer_type();
+  if(dummy.is_result)
+    return pointer_type(unsignedbv_typet{8});
   return pointer_type(
     is_character(dummy.type) ? typet{unsignedbv_typet{8}} : dummy.type);
 }
@@ -1549,7 +1770,26 @@ void fortran_typecheckt::resolve_assumed_lengths()
 {
   // a CHARACTER function returns its result through a pointer and a
   // length that the caller passes first, as in gfortran
-  if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+  if(unit.kind == fortran_program_unitt::kindt::FUNCTION && has_entries())
+  {
+    for(std::size_t k = 0; k < unit.entry_points.size(); ++k)
+    {
+      entityt &result =
+        unit.entities.at(k == 0 ? unit.result : unit.entry_points[k].name);
+      if(result.type.is_nil())
+        result.type = implicit_type(result.name, result.location);
+      if(is_character(result.type))
+      {
+        error(
+          result.location,
+          "ENTRY in a CHARACTER function is not supported yet");
+      }
+      result.is_dummy = true;
+      result.is_result = true;
+      result.symbol = id2string(unit.function) + "::$result";
+    }
+  }
+  else if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
   {
     entityt &result = unit.entities.at(unit.result);
     if(result.type.is_nil())
@@ -1623,6 +1863,12 @@ code_typet fortran_typecheckt::procedure_type()
   };
   const std::string scope = id2string(unit.function) + "::";
   const bool character_result = has_character_result();
+  if(has_entries())
+  {
+    add(integer_type(), scope + "$entry", "$entry");
+    if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+      add(pointer_type(unsignedbv_typet{8}), scope + "$result", "$result");
+  }
   if(character_result)
   {
     add(pointer_type(unsignedbv_typet{8}), scope + "$result", "$result");
@@ -1643,8 +1889,12 @@ code_typet fortran_typecheckt::procedure_type()
   }
   typet return_type =
     unit.alternate_returns != 0 ? integer_type() : typet{empty_typet{}};
-  if(unit.kind == fortran_program_unitt::kindt::FUNCTION && !character_result)
+  if(
+    unit.kind == fortran_program_unitt::kindt::FUNCTION && !character_result &&
+    !has_entries())
+  {
     return_type = unit.entities.at(unit.result).type;
+  }
   return code_typet{std::move(parameters), std::move(return_type)};
 }
 
@@ -1694,6 +1944,24 @@ void fortran_typecheckt::add_interfaces(const fortran_filet &file)
     symbol.module = scratch.unit.name;
     symbol.location = location;
     symbol_table.add(symbol);
+    // the functions of the entry points of a master function
+    for(std::size_t k = 0;
+        scratch.has_entries() && k < scratch.unit.entry_points.size();
+        ++k)
+    {
+      const auto &point = scratch.unit.entry_points[k];
+      const irep_idt entry_id = point.name + "_";
+      if(symbol_table.lookup(entry_id) != nullptr)
+        error(
+          point.stmt->location,
+          "'" + point.name + "' is defined more than once");
+      symbolt entry{entry_id, scratch.entry_type(k), ID_fortran};
+      entry.base_name = point.name;
+      entry.pretty_name = point.name;
+      entry.module = scratch.unit.name;
+      entry.location = point.stmt->location;
+      symbol_table.add(entry);
+    }
     for(const auto &block : scratch.unit.common_sizes)
       ensure_common_block(block.first, block.second, location);
   }
@@ -1767,10 +2035,21 @@ void fortran_typecheckt::convert(
       variable_symbol(unit.entities.at(unit.result));
       hidden_parameter("$result_len", size_type());
     }
+    if(has_entries())
+    {
+      hidden_parameter("$entry", integer_type());
+      if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
+        variable_symbol(unit.entities.at(unit.result));
+    }
     fix_bounds_on_entry();
 
     code_blockt body = convert_body();
     symbol_table.get_writeable_ref(unit.function).value = std::move(body);
+    if(has_entries())
+    {
+      for(std::size_t k = 0; k < unit.entry_points.size(); ++k)
+        define_entry(k, unit.entry_points[k].stmt->location);
+    }
   }
 }
 

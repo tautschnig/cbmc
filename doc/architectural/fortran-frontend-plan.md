@@ -795,6 +795,12 @@ Modules and internal procedures are not converted yet.
   objects that goto_convert declares for the statement, and literals
   are static objects. Substring points are checked under
   `--bounds-check`.
+* **ENTRY**: as in gfortran, a subprogram with ENTRY statements is a
+  master function that takes the index of the entry point, a buffer for
+  the result of a function, and the dummies of all entry points; the
+  function of each entry point passes its own arguments and null
+  pointers for the others. The result variables are storage associated
+  through the buffer (F2023 15.6.2.6).
 * **Arrays** are one-dimensional arrays in column-major order; a
   subscript becomes the offset from the first element. A dummy array
   may be adjustable or assumed-size.

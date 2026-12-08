@@ -25,6 +25,7 @@ Author: Kiro
 #define CPROVER_FORTRAN_FORTRAN_TYPECHECK_H
 
 #include <util/exception_utils.h>
+#include <util/find_symbols.h>
 #include <util/message.h>
 #include <util/namespace.h>
 #include <util/std_code.h>
@@ -241,8 +242,19 @@ protected:
     /// the EQUIVALENCE statements
     std::vector<const fortran_stmtt *> equivalences;
     /// code that runs on entry, before the first executable statement:
-    /// the bounds of adjustable arrays (F2023 8.5.8.2)
-    code_blockt entry;
+    /// the bounds of adjustable arrays (F2023 8.5.8.2), with the dummy
+    /// arguments each assignment reads
+    std::vector<std::pair<codet, find_symbols_sett>> entry;
+    /// the entry points (F2023 15.6.2.6): the subprogram itself, then
+    /// those of its ENTRY statements
+    struct entry_pointt
+    {
+      std::string name;
+      std::vector<std::string> dummies;
+      std::size_t alternate_returns = 0;
+      const fortran_stmtt *stmt = nullptr;
+    };
+    std::vector<entry_pointt> entry_points;
   };
   unitt unit;
 
@@ -290,6 +302,23 @@ protected:
   symbol_exprt hidden_parameter(const std::string &base, const typet &);
   /// whether the current unit is a CHARACTER function
   bool has_character_result() const;
+  /// whether the current unit has ENTRY statements; it is then a master
+  /// function with the index of the entry point as its first argument,
+  /// which a function for each entry point calls, as in gfortran
+  bool has_entries() const
+  {
+    return unit.entry_points.size() > 1;
+  }
+  /// collects the ENTRY statements of the unit
+  void collect_entry_points();
+  /// the type of the function of entry point \p k
+  code_typet entry_type(std::size_t k);
+  /// the function of entry point \p k, which calls the master function
+  void define_entry(std::size_t k, const source_locationt &);
+  /// the size of the largest result of the entry points of a function
+  mp_integer result_buffer_size();
+  /// the code label of entry point \p k
+  static irep_idt entry_label(std::size_t k);
   void process_implicit(const fortran_stmtt &);
   void process_common(const fortran_stmtt &);
   /// computes the offsets of the objects in common blocks
