@@ -1,0 +1,12 @@
+CORE
+main.f90
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The rounding mode of constant expressions is bound explicitly, as the C
+front-end does, so that they do not depend on the simplifier's implicit
+rounding of plain floating-point operations.

@@ -515,6 +515,9 @@ protected:
   numeric_result_type(const typet &a, const typet &b, const source_locationt &);
   /// the value of a constant expression (array bounds, PARAMETER, DATA)
   exprt constant_value(const fortran_exprt &);
+  /// the constant \p value converted to \p type as intrinsic assignment
+  /// converts it (F2023 10.2.1.3), rounding as constant expressions do
+  exprt convert_constant(const exprt &value, const typet &type);
   // ---- CHARACTER data (fortran_typecheck_character.cpp) ----
 
   /// CHARACTER(len=length), for a length of type signedbv 64 that need

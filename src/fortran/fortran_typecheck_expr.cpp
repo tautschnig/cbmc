@@ -24,6 +24,8 @@ Author: Kiro
 #include <util/std_types.h>
 #include <util/symbol.h>
 
+#include <goto-programs/adjust_float_expressions.h>
+
 #include "fortran_typecheck.h"
 
 #include <algorithm>
@@ -113,6 +115,26 @@ typet fortran_typecheckt::numeric_result_type(
   return kind_of(a) >= kind_of(b) ? a : b;
 }
 
+/// Binds the rounding mode of the floating-point operations and
+/// conversions in the constant expression \p expr: the initial rounding
+/// mode, to nearest (F2023 17.4), which __CPROVER_rounding_mode starts
+/// with. The C front-end binds the rounding mode of its constant
+/// expressions in the same way, so that the simplifier folds them.
+static void round_constant_to_nearest(exprt &expr)
+{
+  adjust_float_expressions(
+    expr, from_integer(ieee_floatt::ROUND_TO_EVEN, signed_int_type()));
+}
+
+exprt fortran_typecheckt::convert_constant(
+  const exprt &value,
+  const typet &type)
+{
+  exprt result = convert_to(value, type);
+  round_constant_to_nearest(result);
+  return simplify_expr(std::move(result), ns);
+}
+
 std::optional<exprt> fortran_typecheckt::try_constant(const fortran_exprt &expr)
 {
   const bool outer = constant_only;
@@ -120,7 +142,9 @@ std::optional<exprt> fortran_typecheckt::try_constant(const fortran_exprt &expr)
   std::optional<exprt> value;
   try
   {
-    value = simplify_expr(convert_expr(expr), ns);
+    exprt converted = convert_expr(expr);
+    round_constant_to_nearest(converted);
+    value = simplify_expr(std::move(converted), ns);
   }
   catch(const not_constantt &)
   {
@@ -284,8 +308,8 @@ exprt fortran_typecheckt::convert_literal(const fortran_exprt &expr)
     }
     const typet part_type = real_type(complex_kind);
     exprt result = complex_exprt{
-      simplify_expr(convert_to(real, part_type), ns),
-      simplify_expr(convert_to(imag, part_type), ns),
+      convert_constant(real, part_type),
+      convert_constant(imag, part_type),
       to_complex_type(complex_type(complex_kind))};
     result.add_source_location() = expr.location;
     return result;
@@ -810,21 +834,7 @@ exprt fortran_typecheckt::convert_binary(const fortran_exprt &expr)
     if(expr.binary_op == op::MULTIPLY)
       result = mult_exprt{lhs, rhs};
     else if(expr.binary_op == op::DIVIDE)
-    {
-      // a constant expression: with the initial rounding mode, to
-      // nearest (F2023 17.4), which __CPROVER_rounding_mode starts with,
-      // so that it simplifies to a constant
-      if(constant_only && type.id() == ID_floatbv)
-      {
-        result = ieee_float_op_exprt{
-          lhs,
-          ID_floatbv_div,
-          rhs,
-          from_integer(ieee_floatt::ROUND_TO_EVEN, signed_int_type())};
-      }
-      else
-        result = div_exprt{lhs, rhs};
-    }
+      result = div_exprt{lhs, rhs};
     else if(expr.binary_op == op::ADD)
       result = plus_exprt{lhs, rhs};
     else

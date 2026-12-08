@@ -296,7 +296,7 @@ void fortran_typecheckt::begin_unit(
         entity.location,
         "the initial value of '" + entity.name + "' has the wrong type");
     if(!is_character(entity.type))
-      value = simplify_expr(convert_to(value, entity.type), ns);
+      value = convert_constant(value, entity.type);
     for(mp_integer k = 0; k < *count; ++k)
       unit.data.push_back({entity.name, k, nullptr, value});
   }
@@ -823,7 +823,7 @@ void fortran_typecheckt::process_parameter(
     entity.kind = entityt::kindt::CONSTANT;
     return;
   }
-  exprt constant = convert_to(constant_value(value), entity.type);
+  exprt constant = convert_constant(constant_value(value), entity.type);
   entity.value = std::move(constant);
   entity.kind = entityt::kindt::CONSTANT;
 }
@@ -1213,7 +1213,7 @@ void fortran_typecheckt::process_data(const fortran_stmtt &stmt)
           stmt.location,
           "the value for '" + entity.name + "' has the wrong type");
       if(!is_character(entity.type))
-        value = simplify_expr(convert_to(value, entity.type), ns);
+        value = convert_constant(value, entity.type);
       // F2023 C886: an object is initialized at most once
       if(
         targets[i].range == nullptr &&
