@@ -965,6 +965,15 @@ private:
   ///   before it (without a jump target in between)
   std::vector<targett>
   jumps_over(const function_infot &info, targett acquire) const;
+  /// \return the conditional jumps of function \p id before \p acquire
+  ///   that decide whether the acquisition runs: one successor can reach
+  ///   it and the other cannot (`if(init) return; lock(&m);`)
+  std::vector<targett> deciding_branches(const irep_idt &id, targett acquire);
+  /// The predecessors of the instructions of each function.
+  std::map<
+    irep_idt,
+    std::map<targett, std::vector<targett>, goto_programt::target_less_than>>
+    predecessors_of;
   void traverse(
     const function_infot &info,
     regiont &region,
@@ -1915,6 +1924,52 @@ censust::jumps_over(const function_infot &info, targett acquire) const
     {
       result.push_back(t);
     }
+  }
+  return result;
+}
+
+std::vector<targett>
+censust::deciding_branches(const irep_idt &id, targett acquire)
+{
+  std::vector<targett> result;
+  const goto_functiont *f = body_of(id);
+  if(f == nullptr)
+    return result;
+  const auto &instructions = f->body.instructions;
+  auto &predecessors = predecessors_of[id];
+  if(predecessors.empty())
+  {
+    for(auto t = instructions.begin(); t != instructions.end(); ++t)
+    {
+      for(const auto &next : f->body.get_successors(t))
+        predecessors[next].push_back(t);
+    }
+  }
+  // the instructions from which the acquisition can be reached
+  target_sett reaches{acquire};
+  std::vector<targett> work{acquire};
+  while(!work.empty())
+  {
+    const targett t = work.back();
+    work.pop_back();
+    const auto p = predecessors.find(t);
+    if(p == predecessors.end())
+      continue;
+    for(const auto &before : p->second)
+    {
+      if(reaches.insert(before).second)
+        work.push_back(before);
+    }
+  }
+  for(const auto &t : reaches)
+  {
+    if(t == acquire || !t->is_goto() || t->condition().is_true())
+      continue;
+    const bool taken = reaches.count(t->get_target()) != 0;
+    const bool fall_through =
+      std::next(t) != instructions.end() && reaches.count(std::next(t)) != 0;
+    if(taken != fall_through)
+      result.push_back(t);
   }
   return result;
 }
@@ -3094,9 +3149,14 @@ void censust::frequency(recordt &record)
   if(!record.acquisition)
   {
     // a check of a global before the acquisition, which the region sets:
-    // if(!cache) { lock(); if(!cache) cache = create(); unlock(); }
+    // if(!cache) { lock(); if(!cache) cache = create(); unlock(); }, or
+    // with an early return, also of a static local variable (rdma-core's
+    // rs_configure: static int init; if(init) return; lock(&mut); ...)
     std::set<irep_idt> guards;
-    for(const auto &t : jumps_over(infos.at(id), region.acquire))
+    std::vector<targett> tests = jumps_over(infos.at(id), region.acquire);
+    for(const auto &t : deciding_branches(id, region.acquire))
+      tests.push_back(t);
+    for(const auto &t : tests)
     {
       for(const auto &v : symbols_of(t->condition()))
       {

@@ -1,0 +1,15 @@
+CORE
+once-local.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"frequency": "once",\n.*"function": "rs_configure",
+"frequency": "entry",\n.*"function": "rs_reconfigure",
+"onceGuarded": 1,
+--
+--
+A once-guard that returns before the lock (`if(init) return;`, here of a
+function-local static variable, as in rdma-core's rs_configure()) ranks the
+region down like a guard that jumps over the acquisition; the same region
+without the guard is per call.
