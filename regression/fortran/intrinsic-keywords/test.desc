@@ -1,0 +1,12 @@
+CORE
+main.f90
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Keyword arguments match the dummy arguments of each intrinsic function;
+a KIND argument is a constant expression that selects the kind of the
+result.

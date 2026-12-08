@@ -1713,11 +1713,14 @@ exprt fortran_typecheckt::convert_inquiry(
   const auto args = intrinsic_arguments(
     name,
     expr,
-    {name == "bit_size" ? "i"
-     : name == "len"    ? "string"
-                        : "x"});
+    name == "bit_size" ? std::vector<std::string>{"i"}
+    : name == "len"    ? std::vector<std::string>{"string", "kind"}
+                       : std::vector<std::string>{"x"});
   if(args[0] == nullptr)
     error(location, "'" + name + "' takes 1 argument");
+  // LEN with KIND converts as other intrinsic functions do
+  if(name == "len" && args[1] != nullptr)
+    return nil_exprt{};
   const typet type = inquiry_type(*args[0]);
   auto require = [&](bool ok, const char *what)
   {
@@ -1803,14 +1806,106 @@ exprt fortran_typecheckt::convert_intrinsic(
   }
   const source_locationt &location = expr.location;
   std::vector<exprt> args;
-  auto arguments = [&]()
+  // the KIND argument, which selects the kind of the result
+  std::optional<std::size_t> result_kind;
+  // F2023 Table 16.1: the names of the dummy arguments, for keyword
+  // arguments; MAX and MIN take any number of arguments
+  static const std::map<std::string, std::vector<std::string>> keywords{
+    {"abs", {"a"}},
+    {"mod", {"a", "p"}},
+    {"sign", {"a", "b"}},
+    {"dim", {"x", "y"}},
+    {"sqrt", {"x"}},
+    {"exp", {"x"}},
+    {"log", {"x"}},
+    {"log10", {"x"}},
+    {"sin", {"x"}},
+    {"cos", {"x"}},
+    {"tan", {"x"}},
+    {"asin", {"x"}},
+    {"acos", {"x"}},
+    {"atan", {"x"}},
+    {"atan2", {"y", "x"}},
+    {"sinh", {"x"}},
+    {"cosh", {"x"}},
+    {"tanh", {"x"}},
+    {"aint", {"a", "kind"}},
+    {"anint", {"a", "kind"}},
+    {"nint", {"a", "kind"}},
+    {"int", {"a", "kind"}},
+    {"real", {"a", "kind"}},
+    {"dble", {"a"}},
+    {"dprod", {"x", "y"}},
+    {"len", {"string", "kind"}},
+    {"ichar", {"c", "kind"}},
+    {"char", {"i", "kind"}},
+    {"lge", {"string_a", "string_b"}},
+    {"lgt", {"string_a", "string_b"}},
+    {"lle", {"string_a", "string_b"}},
+    {"llt", {"string_a", "string_b"}},
+    {"cmplx", {"x", "y", "kind"}},
+    {"aimag", {"z"}},
+    {"conjg", {"z"}},
+    {"index", {"string", "substring", "back", "kind"}}};
+  auto arguments = [&](const std::string &generic, bool is_specific)
   {
-    for(std::size_t i = 1; i < expr.operands.size(); ++i)
+    const auto table = keywords.find(generic);
+    if(table == keywords.end())
     {
-      if(expr.operands[i]->kind == fortran_exprt::kindt::KEYWORD)
-        error(location, "keyword arguments are not supported yet");
-      args.push_back(convert_expr(*expr.operands[i]));
+      for(std::size_t i = 1; i < expr.operands.size(); ++i)
+      {
+        if(expr.operands[i]->kind == fortran_exprt::kindt::KEYWORD)
+          error(location, "keyword arguments are not supported yet");
+        args.push_back(convert_expr(*expr.operands[i]));
+      }
+      return;
     }
+    const auto actual = intrinsic_arguments(name, expr, table->second);
+    bool absent = false;
+    for(std::size_t k = 0; k < actual.size(); ++k)
+    {
+      if(actual[k] == nullptr)
+      {
+        absent = true;
+        continue;
+      }
+      if(table->second[k] == "kind")
+      {
+        // a specific name has no KIND argument (F2023 16.8)
+        if(is_specific)
+          error(actual[k]->location, "'" + name + "' has no KIND argument");
+        const auto kind = integer_constant(*actual[k]);
+        if(!kind.has_value() || *kind < 0)
+          error(actual[k]->location, "the KIND argument is not constant");
+        result_kind = numeric_cast_v<std::size_t>(*kind);
+        continue;
+      }
+      if(absent)
+      {
+        error(
+          actual[k]->location,
+          "an optional argument of '" + name +
+            "' before this one is absent, which is not supported yet");
+      }
+      args.push_back(convert_expr(*actual[k]));
+    }
+  };
+  // the type of kind result_kind, if present, of the type of \p type
+  auto of_result_kind = [&](const typet &type) -> typet
+  {
+    if(!result_kind.has_value())
+      return type;
+    const std::size_t k = *result_kind;
+    const bool ok =
+      is_integer(type) ? (k == 1 || k == 2 || k == 4 || k == 8 || k == 16)
+      : is_real(type) || is_complex(type) ? (k == 4 || k == 8 || k == 16)
+                                          : is_character(type) && k == 1;
+    if(!ok)
+      error(location, "unsupported kind " + std::to_string(k));
+    return is_integer(type)   ? integer_type(k)
+           : is_real(type)    ? real_type(k)
+           : is_complex(type) ? complex_type(k)
+                              : type;
   };
   auto expect = [&](std::size_t n)
   {
@@ -1891,7 +1986,7 @@ exprt fortran_typecheckt::convert_intrinsic(
   if(generics.count(generic) == 0)
     return nil_exprt{};
 
-  arguments();
+  arguments(generic, specific_type != 0);
   if(specific_type != 0)
     specific(specific_type);
 
@@ -1900,7 +1995,8 @@ exprt fortran_typecheckt::convert_intrinsic(
     expect(1);
     require(args[0], is_character(args[0].type()), "a CHARACTER argument");
     // an inquiry: the argument is not evaluated (F2023 16.1)
-    return simplify_expr(typecast_exprt{character_length(args[0]), i4}, ns);
+    return simplify_expr(
+      typecast_exprt{character_length(args[0]), of_result_kind(i4)}, ns);
   }
   if(generic == "index")
   {
@@ -1910,7 +2006,7 @@ exprt fortran_typecheckt::convert_intrinsic(
       is_character(args[0].type()) && is_character(args[1].type()),
       "CHARACTER arguments");
     return with_location(typecast_exprt::conditional_cast(
-      character_index(args[0], args[1], location), i4));
+      character_index(args[0], args[1], location), of_result_kind(i4)));
   }
   if(generic == "ichar")
   {
@@ -1925,12 +2021,13 @@ exprt fortran_typecheckt::convert_intrinsic(
     return with_location(typecast_exprt{
       index_exprt{
         args[0], from_integer(0, integer_type(8)), unsignedbv_typet{8}},
-      i4});
+      of_result_kind(i4)});
   }
   if(generic == "char")
   {
     expect(1);
     require(args[0], is_integer(args[0].type()), "an INTEGER argument");
+    of_result_kind(character_type(1));
     const exprt code = args[0];
     return character_temporary(
       from_integer(1, integer_type(8)),
@@ -2055,7 +2152,7 @@ exprt fortran_typecheckt::convert_intrinsic(
       require(x, is_real(x.type()), "a REAL argument");
       x = rounded(x, ieee_floatt::ROUND_TO_AWAY);
     }
-    return with_location(convert_to(x, i4));
+    return with_location(convert_to(x, of_result_kind(i4)));
   }
   if(generic == "real" || generic == "dble")
   {
@@ -2065,7 +2162,7 @@ exprt fortran_typecheckt::convert_intrinsic(
     typet type = generic == "dble" ? r8 : r4;
     if(generic == "real" && is_complex(args[0].type()))
       type = real_type(kind_of(args[0].type()));
-    return with_location(convert_to(args[0], type));
+    return with_location(convert_to(args[0], of_result_kind(type)));
   }
   if(generic == "cmplx")
   {
@@ -2073,14 +2170,19 @@ exprt fortran_typecheckt::convert_intrinsic(
       error(location, "'cmplx' takes one or two arguments");
     for(const auto &a : args)
       require(a, is_numeric(a.type()), "numeric arguments");
+    // default COMPLEX unless KIND is present (F2023 16.9.55)
+    const typet type = of_result_kind(c4);
     if(args.size() == 1)
-      return with_location(convert_to(args[0], c4));
+      return with_location(convert_to(args[0], type));
     require(
       args[0],
       !is_complex(args[0].type()) && !is_complex(args[1].type()),
       "INTEGER or REAL arguments");
+    const typet &part = to_complex_type(type).subtype();
     return with_location(complex_exprt{
-      convert_to(args[0], r4), convert_to(args[1], r4), to_complex_type(c4)});
+      convert_to(args[0], part),
+      convert_to(args[1], part),
+      to_complex_type(type)});
   }
   if(generic == "aimag" || generic == "conjg")
   {
@@ -2097,10 +2199,12 @@ exprt fortran_typecheckt::convert_intrinsic(
   {
     expect(1);
     require(args[0], is_real(args[0].type()), "a REAL argument");
-    return with_location(rounded(
-      args[0],
-      generic == "aint" ? ieee_floatt::ROUND_TO_ZERO
-                        : ieee_floatt::ROUND_TO_AWAY));
+    return with_location(convert_to(
+      rounded(
+        args[0],
+        generic == "aint" ? ieee_floatt::ROUND_TO_ZERO
+                          : ieee_floatt::ROUND_TO_AWAY),
+      of_result_kind(args[0].type())));
   }
   // functions of the C library: sqrt, exp, log, ... (F2023 16.9)
   if(args.empty())
