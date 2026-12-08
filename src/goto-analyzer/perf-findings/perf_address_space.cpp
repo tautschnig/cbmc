@@ -38,8 +38,11 @@ Author: Michael Tautschnig
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <fstream>
 #include <map>
 #include <memory>
+#include <sstream>
 
 std::string as_string(perf_aspace_kindt kind)
 {
@@ -1016,7 +1019,24 @@ public:
     std::vector<perf_findingt> &dropped,
     messaget &log);
 
+  /// Read the client packages that start threads and call each function
+  /// (lines `function<TAB>count<TAB>package,package,...`) from \p file.
+  void read_threaded_clients(const std::string &file, messaget &log);
+
 private:
+  /// From read_threaded_clients: the packages per function name; whether a
+  /// file was read.
+  std::map<std::string, std::set<std::string>> threaded_clients;
+  bool threaded_clients_known = false;
+  /// \return the client packages that start threads and call an exported
+  ///   function from which \p function is reached within max_depth calls
+  ///   (\p function itself, and \p evidence, included), and the first such
+  ///   function in \p via
+  std::set<std::string> clients_with_threads(
+    const irep_idt &function,
+    const irep_idt &evidence,
+    const std::optional<std::set<irep_idt>> &exported,
+    std::string &via);
   const goto_modelt &goto_model;
   const namespacet &ns;
   const perf_function_pointerst &function_pointers;
@@ -2299,6 +2319,87 @@ aspace_analysist::lazy_tests(const irep_idt &function)
   return lazy_cache[function] = std::move(result);
 }
 
+void aspace_analysist::read_threaded_clients(
+  const std::string &file,
+  messaget &log)
+{
+  std::ifstream in{file};
+  if(!in)
+  {
+    log.warning() << "perf-findings: cannot read threaded clients from '"
+                  << file << "'" << messaget::eom;
+    return;
+  }
+  threaded_clients_known = true;
+  std::string line;
+  while(std::getline(in, line))
+  {
+    std::istringstream fields{line};
+    std::string function, count, packages;
+    if(!std::getline(fields, function, '\t') || function.empty())
+      continue;
+    std::getline(fields, count, '\t');
+    std::getline(fields, packages, '\t');
+    auto &set = threaded_clients[function];
+    std::istringstream names{packages};
+    std::string name;
+    while(std::getline(names, name, ','))
+    {
+      if(!name.empty())
+        set.insert(name);
+    }
+    if(set.empty())
+    {
+      const long n = std::strtol(count.c_str(), nullptr, 10);
+      for(long i = 0; i < n; ++i)
+        set.insert("#" + std::to_string(i + 1));
+    }
+    if(set.empty())
+      threaded_clients.erase(function);
+  }
+}
+
+std::set<std::string> aspace_analysist::clients_with_threads(
+  const irep_idt &function,
+  const irep_idt &evidence,
+  const std::optional<std::set<irep_idt>> &exported,
+  std::string &via)
+{
+  std::set<std::string> result;
+  // (by the goto name: libraries that rename their functions internally
+  // export them under other ELF names, which the client file maps)
+  auto note = [&](const irep_idt &f)
+  {
+    if(!is_public(f) && !(exported.has_value() && exported->count(f) != 0))
+      return;
+    const auto clients = threaded_clients.find(display_name(f));
+    if(clients == threaded_clients.end())
+      return;
+    if(via.empty())
+      via = display_name(f);
+    result.insert(clients->second.begin(), clients->second.end());
+  };
+  note(evidence);
+  std::set<irep_idt> seen{function};
+  std::vector<std::pair<irep_idt, std::size_t>> queue{{function, 0}};
+  for(std::size_t next = 0; next < queue.size() && next < 400; ++next)
+  {
+    const irep_idt f = queue[next].first;
+    note(f);
+    if(queue[next].second >= max_depth)
+      continue;
+    const auto sites = callers.find(f);
+    if(sites == callers.end())
+      continue;
+    for(const auto &s : sites->second)
+    {
+      if(seen.insert(s.caller).second)
+        queue.emplace_back(s.caller, queue[next].second + 1);
+    }
+  }
+  return result;
+}
+
 std::optional<goto_programt::const_targett> aspace_analysist::call_at(
   const irep_idt &function,
   const irep_idt &callee,
@@ -2564,12 +2665,52 @@ void aspace_analysist::findings(
       if(library)
       {
         record.evidence = perf_evidencet::ASSUMED;
+        std::string clients_text;
+        if(thread_starts.empty())
+        {
+          std::string via;
+          const irep_idt evidence =
+            frequency.path.empty() ? f.first : frequency.path.front().function;
+          const std::set<std::string> clients =
+            clients_with_threads(f.first, evidence, exported, via);
+          if(!clients.empty())
+          {
+            clients_text = "; " + std::to_string(clients.size()) +
+                           " client packages that start threads call " + via +
+                           " (";
+            std::size_t shown = 0;
+            for(const auto &c : clients)
+            {
+              if(shown++ == 5)
+              {
+                clients_text += ", ...";
+                break;
+              }
+              clients_text += (shown == 1 ? "" : ", ") + c;
+            }
+            clients_text += ")";
+          }
+          else if(threaded_clients_known)
+          {
+            record.notes.push_back(
+              "threads: conditional: a library that starts no threads, and "
+              "no client package that starts threads calls a function on "
+              "the path");
+            record.reason =
+              "a library that starts no threads, and no client package "
+              "that starts threads calls a function on the path";
+            dropped.push_back(std::move(record));
+            continue;
+          }
+          else
+            clients_text = "; the library starts no threads (clients unknown)";
+        }
         record.notes.push_back(
           std::string{"threads: conditional: a library; the kernel lock is "
                       "contended only if a client runs this on several "
                       "threads"} +
           (thread_starts.empty()
-             ? std::string{}
+             ? clients_text
              : "; the library starts threads (" + thread_starts.front() + ")"));
       }
       else if(thread_starts.empty())
@@ -2848,10 +2989,13 @@ void perf_address_space_findings(
   const perf_function_pointerst &function_pointers,
   const perf_summary_databaset &database,
   const std::optional<std::set<irep_idt>> &exported,
+  const std::string &threaded_clients_file,
   std::vector<perf_findingt> &findings,
   std::vector<perf_findingt> &dropped,
   messaget &log)
 {
   aspace_analysist analysis{goto_model, ns, function_pointers, database};
+  if(!threaded_clients_file.empty())
+    analysis.read_threaded_clients(threaded_clients_file, log);
   analysis.findings(exported, findings, dropped, log);
 }

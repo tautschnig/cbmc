@@ -53,7 +53,12 @@ Author: Michael Tautschnig
 /// (perf_cache_tests.h) or when a flag or predicate named for a change is
 /// set is made once per object or change (lazy) and ranks at 0.3, as does
 /// one on a path through a function that opens, loads, creates, registers
-/// or attaches an object (set-up).
+/// or attaches an object (set-up). A library's finding needs threads: the
+/// library starts threads, or a client package that starts threads calls
+/// an exported function on a path to the operation (from a file of such
+/// clients, \p threaded_clients_file of perf_address_space_findings); if
+/// the file is given and neither holds, the finding is dropped; without
+/// the file a note says that the library starts no threads.
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H
@@ -183,6 +188,9 @@ void perf_address_space_summaries(
 /// \param function_pointers: the candidates of calls through pointers
 /// \param database: the summaries read from summary files
 /// \param exported: the functions the ELF file exports, if known
+/// \param threaded_clients_file: if not empty, a file with the client
+///   packages that start threads and call each function (lines
+///   `function<TAB>count<TAB>package,package,...`)
 /// \param [out] findings: the findings
 /// \param [out] dropped: the candidates dropped, with the reason
 /// \param log: for status messages
@@ -192,6 +200,7 @@ void perf_address_space_findings(
   const perf_function_pointerst &function_pointers,
   const perf_summary_databaset &database,
   const std::optional<std::set<irep_idt>> &exported,
+  const std::string &threaded_clients_file,
   std::vector<perf_findingt> &findings,
   std::vector<perf_findingt> &dropped,
   messaget &log);

@@ -184,6 +184,11 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
       "perf-address-space", cmdline.isset("perf-address-space"));
     options.set_option(
       "perf-address-space-only", cmdline.isset("perf-address-space-only"));
+    if(cmdline.isset("perf-threaded-clients"))
+    {
+      options.set_option(
+        "perf-threaded-clients", cmdline.get_value("perf-threaded-clients"));
+    }
   }
   else if(cmdline.isset("sarif"))
   {
@@ -924,6 +929,11 @@ void goto_analyzer_parse_optionst::help()
     " {y--perf-address-space} \t also report P1 findings: mappings, large"
     " allocations and descriptors per request in multi-threaded programs\n"
     " {y--perf-address-space-only} \t report only the P1 findings\n"
+    " {y--perf-threaded-clients} {ufile} \t read, per function, the client"
+    " packages that start threads and call it (lines: function, count,"
+    " packages separated by commas); a library's P1 finding needs that the"
+    " library starts threads or that such a client calls a function on its"
+    " path\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

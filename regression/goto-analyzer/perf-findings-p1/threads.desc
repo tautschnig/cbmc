@@ -1,0 +1,15 @@
+CORE
+threads.c
+--perf-findings --perf-address-space-only --perf-threaded-clients threaded-clients.tsv --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"threads: conditional: a library; the kernel lock is contended only if a client runs this on several threads; 1 client packages that start threads call crypt_r \(openldap\)"
+"function": "physmap_common",\n(.*\n){0,40}.*"reason": "a library that starts no threads, and no client package that starts threads calls a function on the path"
+--
+"function": "alloc_region",\n(.*\n){0,40}.*"reason": "a library that starts no threads
+--
+With the client packages that start threads (--perf-threaded-clients), a
+library that starts no threads keeps a finding if such a client calls an
+exported function on the path (libxcrypt's crypt_r, called by OpenLDAP),
+and drops it otherwise (flashrom's physical-memory mapping).

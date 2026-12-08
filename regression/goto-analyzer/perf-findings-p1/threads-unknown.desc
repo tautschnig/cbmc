@@ -1,0 +1,11 @@
+CORE
+threads.c
+--perf-findings --perf-address-space-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^threads.c:32: P1 \[assumed\] in physmap_common: mmap\(.*\)\n(  .*\n)*?  note: threads: conditional: a library; the kernel lock is contended only if a client runs this on several threads; the library starts no threads \(clients unknown\)\n(  .*\n)*?  note: rank: 5310$
+--
+--
+Without the list of threaded clients, a library's finding whose library
+starts no threads is kept with its rank, and a note says so.

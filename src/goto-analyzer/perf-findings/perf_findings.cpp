@@ -227,6 +227,7 @@ int perf_findings(
       function_pointers,
       database,
       exported,
+      options.get_option("perf-threaded-clients"),
       findings,
       dropped,
       log);
