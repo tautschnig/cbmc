@@ -3750,6 +3750,11 @@ of point fixes, with the measurements that support them.
 | **Returned tuples of two shapes** were one kind of return: the other shape became some value (`f(0)[1] != [2]` verified) | 3.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-06, `c36b0841270`): the result is a tagged value; `return-tuples-of-two-shapes` |
 | **A tagged value into a str slot** read its `__str` payload: an int key of a `dict[str, int]` was stored as `""`, and `d.get(f())` found `d[""]` | 3.2 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-06, `bcb14e38d18`): the tag-guarded model bound, as for numeric slots (fail-closed); `tagged-value-into-str-slot-bound` |
 | **Membership took a key of another type as unequal**: `1.0 in {1: "x"}` and `f() in d` (f returning "a", tagged, among str keys) were false | 6.10.1 | **false proofs** (present at 43e67a737c5) | CLOSED (2026-12-07, `1d411d06890`): such a key is compared by `container_slot_equal`; a typed scalar against a tagged value by tag and payload (`typed_scalar_equal_tagged`, `6fdc89e5d5f`); `dict-membership-compares-key` |
+| **Defaults of constructors and methods**: `A(1)` with `def __init__(self, a, b=2)` bound b to 0; two classes' methods of one name shared their defaults; a keyword-only parameter shifted a method's positional defaults; a function's keyword-only defaults were misplaced with `**kwargs` | 8.7 | **false proofs** (the first two, present at 43e67a737c5) | CLOSED (2026-12-08, `c8ace167ff4`): keyed by "Class::method", aligned to the positional parameters, used by constructors; found by the type analysis cross-check; `constructor-and-method-defaults` |
+| A method with `*args` and a keyword-only default: `C().m(1)` with `def m(self, a, *args, c=3, **kw)` does not get c's default (some value) | 8.7 | imprecision (no false proof found) | OPEN: the method call path that packs `*args` fills defaults by position only |
+| The function and method default writers are two copies (defs.cpp): the positional alignment was fixed in one only, and mutable defaults are frozen differently (`mutable_default_objects` for functions, `__mdef_` symbols for methods) | 8.7 | architecture | OPEN: one writer for both, keyed by the qualified function |
+| **A typed argument of another type than its annotated parameter** raised nothing (`Foo().bar("oops")`, `def bar(self, n: int)`); a tagged one raised TypeError at the binding | 3.2 | **false proof** (present at 43e67a737c5) | CLOSED (2026-12-08, `54d39d86ca4`); `typed-argument-into-annotated-parameter`. The TypeError at the binding is the model's approximation (CPython raises where the str is used as an int, or not at all: `def f(n: int): return n`): an annotated parameter is typed by its annotation. With the type analysis, a parameter can be typed by the arguments that reach it instead (stage 3) |
+| Iterating a typed int under a handler for TypeError reported the property `object is not iterable` (the tagged case raised the catchable TypeError) | 8.3, 8.4 | imprecision | CLOSED (2026-12-08, `a3fb8995844`); `iterate-typed-scalar-typeerror` |
 | get, pop, setdefault and del convert their key to the key slot type instead of comparing: `d.get(1)` of str keys and `e.get(1.0)` of int keys report the model bound (CPython: None and the value) | 6.10.1 | imprecision (fail-closed since `bcb14e38d18`) | OPEN: passing the key unconverted (a `dict_lookup_probe` that keeps a tagged or other-numeric key for scalar slots) is correct on 14 probes; it changes the library's Counter._count, where the key is tagged but inside `isinstance` branches, and 1p1lo_tight's solver time went from 295 to 350 s (mut_false 127 to 93 s). With the type analysis (16.3) the key in those branches is known to be an int or a str and needs neither the conversion's bound nor the comparison by tag |
 | A dict store `d[k] = v` repeats the value expression at each of the 16 slots of its scan and at the append; `d[k] = d.get(k, 0) + 1` repeats the get's scan 17 times | 7.2 | performance | OPEN: evaluating the value once into a temporary before the scan (correct by PLR 7.2, the value is evaluated first) shrinks 1p1lo_tight by 13 % of its variables, mut_false's solver time goes from 127 to 85 s, but 1p1lo_tight's from 300 to 339 s (measured three times under the same load, within 1 %); set aside |
 | The functional TypedDict syntax `DF = TypedDict("DF", {"N": list[str]})` fails verification ("no body for callee TypedDict") | typing | imprecision (fail-closed) | OPEN |
@@ -3918,6 +3923,19 @@ of the main module is converted against the final signatures; the
 remaining order dependence is in imported modules' statements (converted
 at import) and in special-method dispatch sites, which do not record the
 callee's signature.
+
+**The converse: checks only the tagged representation has (2026-12-08).**
+Narrowing tagged values to their types (16.3, stage 1) showed checks
+that exist for one representation only: the call-argument TypeError for
+an annotated scalar parameter and the catchable TypeError of iterating a
+non-iterable were emitted for tagged values, not for typed ones. Each
+check should be decided by the value's Python type, statically for a
+typed value and by the tag for a tagged one, at one place; the two fixed
+(`54d39d86ca4`, `a3fb8995844`) follow `unhashable_condition`. Running the
+suite with annotations for every test is the search for the rest: each
+difference between a narrowed and an unnarrowed program is a check of
+this kind, or a converter model that differs from CPython (the
+constructor defaults).
 
 **A check written for static types misses tagged values (2026-12-06).**
 The by-reference work makes more values tagged (elements of lists,
@@ -4245,6 +4263,30 @@ Results:
   of 2266 (91 %).
 - This share is an upper estimate of what stage 1 removes: the
   instructions on a precise line are not all type dispatch.
+
+**Stage 1 (2026-12-08, `45e05c18b67`).** `--python-type-annotations
+FILE` (experimental) gives the converter the prototype's types, attached
+to the AST nodes as "_ty". A load or call of one scalar kind converted to
+a tagged value becomes that kind's payload (`narrow_by_type_analysis`, in
+`convert_expression`); a tagged subscript base or method receiver of
+kind list becomes the list it refers to (`view_by_type_analysis`). Each
+asserts the tag (property class `python-type-analysis`): the annotations
+are checked, not trusted. Results with annotations:
+- 1p1lo_tight: 11373 to 4717 instructions, type-tag instructions 3375 to
+  261, 6514716 to 2713127 variables, 412 to 268 s (solver 287 to 153 s);
+  mut_false 249 to 163 s (solver 125 to 47 s); h1 7754 to 3143
+  instructions, 86 to 87 s (its time is symex). Verdicts unchanged; no
+  `python-type-analysis` property fails.
+- The regression suite with annotations made for every test passes; the
+  run found three converter bugs (16.1: constructor and method defaults,
+  a typed argument into an annotated parameter, iterating a typed int).
+- Symex time (about 110 s on 1p1lo_tight and mut_false, 80 s on h1) did
+  not change: it is the next cost, and not type dispatch.
+
+Next: the C++ analysis (16.3 recommendation), with the prototype as its
+reference on the suite; then the other consumers (`len`, iteration,
+`in`, the hashability and slot checks, dict views for record dicts) and
+stage 3.
 
 Limits of the prototype: one module (star imports make the module
 "any"; local imports were concatenated by hand); context-insensitive;
