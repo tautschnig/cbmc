@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.3, 8.4: iterating an int raises TypeError, which the handler
+catches. For a typed int the model reported the property `object is not
+iterable` (a false alarm under a handler); a tagged int raised the
+TypeError. It now raises it when a handler covers TypeError, as for a
+tagged value.

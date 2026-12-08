@@ -1803,6 +1803,11 @@ codet python_convertert::convert_for(const jsont &stmt)
   {
     if(provably_non_iterable_scalar(iterable))
     {
+      // PLR §8.4: catchable when an enclosing handler covers TypeError, as
+      // for a tagged value (the typed value had only the property, so
+      // narrowing a value to its type lost the handler's path).
+      if(exception_is_caught("TypeError"))
+        return finalize_for(raise_if(true_exprt{}, "TypeError"));
       source_locationt tloc = loc;
       tloc.set_property_class("type-error");
       tloc.set_comment("object is not iterable");
