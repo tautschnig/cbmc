@@ -936,7 +936,7 @@ exprt::operandst fortran_typecheckt::convert_arguments(
       entity != nullptr && (entity->kind == entityt::kindt::EXTERNAL ||
                             entity->kind == entityt::kindt::INTRINSIC))
     {
-      error(actual.location, "procedures as arguments are not supported yet");
+      address = procedure_argument(*entity, actual.location);
     }
     else if(
       is_substring(actual) ||
@@ -1014,12 +1014,20 @@ exprt fortran_typecheckt::convert_function_call(
     entity.type = implicit_type(entity.name, expr.location);
   if(entity.kind == entityt::kindt::UNKNOWN)
     entity.kind = entityt::kindt::EXTERNAL;
-  if(entity.is_dummy)
-    error(expr.location, "dummy procedures are not supported yet");
   if(
     entity.name == unit.result &&
     unit.kind == fortran_program_unitt::kindt::FUNCTION)
     error(expr.location, "recursive function references are not supported yet");
+  if(entity.is_dummy)
+  {
+    // F2023 15.5.3: a reference to the actual procedure
+    if(is_character(entity.type))
+      error(expr.location, "CHARACTER dummy functions are not supported yet");
+    exprt::operandst arguments =
+      convert_arguments(expr.operands, 1, nullptr, 0, expr.location);
+    return call_dummy_procedure(
+      entity, std::move(arguments), entity.type, expr.location);
+  }
 
   const irep_idt callee = entity.name + "_";
   const symbolt *symbol = symbol_table.lookup(callee);
@@ -1103,6 +1111,163 @@ exprt fortran_typecheckt::convert_function_call(
     type.return_type(),
     expr.location};
   return convert_to(call, entity.type);
+}
+
+exprt fortran_typecheckt::procedure_argument(
+  entityt &entity,
+  const source_locationt &location)
+{
+  // F2023 15.5.2.9: the procedure itself, as a function pointer
+  if(entity.is_dummy)
+    return symbol_expr(procedure_symbol(entity), location);
+  irep_idt function;
+  if(entity.kind == entityt::kindt::INTRINSIC)
+    function = intrinsic_wrapper(entity.name, location);
+  else
+  {
+    function = entity.name + "_";
+    if(!symbol_table.has_symbol(function))
+    {
+      // an external procedure that no Fortran file defines: its
+      // interface is not known
+      code_typet type{{}, empty_typet{}};
+      type.make_ellipsis();
+      symbolt declaration{function, type, ID_C};
+      declaration.base_name = function;
+      declaration.pretty_name = function;
+      declaration.location = location;
+      symbol_table.add(declaration);
+    }
+  }
+  return typecast_exprt{
+    address_of_exprt{symbol_expr(ns.lookup(function), location)},
+    procedure_pointer_type()};
+}
+
+side_effect_expr_function_callt fortran_typecheckt::call_dummy_procedure(
+  entityt &entity,
+  exprt::operandst arguments,
+  const typet &return_type,
+  const source_locationt &location)
+{
+  // the interface is that of this reference (F2023 15.4.3.6); CBMC
+  // resolves the call among the procedures whose addresses are passed
+  code_typet::parameterst parameters;
+  for(const auto &argument : arguments)
+    parameters.emplace_back(argument.type());
+  const code_typet type{std::move(parameters), return_type};
+  const exprt function = dereference_exprt{typecast_exprt{
+    symbol_expr(procedure_symbol(entity), location), pointer_type(type)}};
+  return side_effect_expr_function_callt{
+    function, std::move(arguments), return_type, location};
+}
+
+irep_idt fortran_typecheckt::intrinsic_wrapper(
+  const std::string &name,
+  const source_locationt &location)
+{
+  // the specific names that may be actual arguments, with the types of
+  // their arguments (F77 15.10 Table 5, F2023 Table 16.3)
+  static const std::map<std::string, std::pair<char, std::size_t>> specifics{
+    {"abs", {'r', 1}},    {"iabs", {'i', 1}},   {"dabs", {'d', 1}},
+    {"cabs", {'c', 1}},   {"aint", {'r', 1}},   {"dint", {'d', 1}},
+    {"anint", {'r', 1}},  {"dnint", {'d', 1}},  {"nint", {'r', 1}},
+    {"idnint", {'d', 1}}, {"mod", {'i', 2}},    {"amod", {'r', 2}},
+    {"dmod", {'d', 2}},   {"isign", {'i', 2}},  {"sign", {'r', 2}},
+    {"dsign", {'d', 2}},  {"idim", {'i', 2}},   {"dim", {'r', 2}},
+    {"ddim", {'d', 2}},   {"dprod", {'r', 2}},  {"sqrt", {'r', 1}},
+    {"dsqrt", {'d', 1}},  {"csqrt", {'c', 1}},  {"exp", {'r', 1}},
+    {"dexp", {'d', 1}},   {"cexp", {'c', 1}},   {"alog", {'r', 1}},
+    {"dlog", {'d', 1}},   {"clog", {'c', 1}},   {"alog10", {'r', 1}},
+    {"dlog10", {'d', 1}}, {"sin", {'r', 1}},    {"dsin", {'d', 1}},
+    {"csin", {'c', 1}},   {"cos", {'r', 1}},    {"dcos", {'d', 1}},
+    {"ccos", {'c', 1}},   {"tan", {'r', 1}},    {"dtan", {'d', 1}},
+    {"asin", {'r', 1}},   {"dasin", {'d', 1}},  {"acos", {'r', 1}},
+    {"dacos", {'d', 1}},  {"atan", {'r', 1}},   {"datan", {'d', 1}},
+    {"atan2", {'r', 2}},  {"datan2", {'d', 2}}, {"sinh", {'r', 1}},
+    {"dsinh", {'d', 1}},  {"cosh", {'r', 1}},   {"dcosh", {'d', 1}},
+    {"tanh", {'r', 1}},   {"dtanh", {'d', 1}},  {"aimag", {'c', 1}},
+    {"conjg", {'c', 1}}};
+  const auto it = specifics.find(name);
+  if(it == specifics.end())
+  {
+    error(
+      location,
+      "the intrinsic function '" + name + "' cannot be an actual argument");
+  }
+  const std::string id = "__fortran_intrinsic_" + name;
+  if(symbol_table.has_symbol(id))
+    return id;
+  const char kind = it->second.first;
+  const typet argument_type = kind == 'i'   ? integer_type()
+                              : kind == 'r' ? real_type(4)
+                              : kind == 'd' ? real_type(8)
+                                            : complex_type(4);
+  // the arguments are dummies of the wrapper, bound to its parameters
+  // while the reference converts
+  code_typet::parameterst parameters;
+  fortran_exprt reference{fortran_exprt::kindt::PART_REF};
+  reference.location = location;
+  auto callee = std::make_unique<fortran_exprt>(fortran_exprt::kindt::NAME);
+  callee->text = name;
+  reference.operands.push_back(std::move(callee));
+  std::vector<std::pair<std::string, std::optional<entityt>>> saved;
+  for(std::size_t k = 0; k < it->second.second; ++k)
+  {
+    const std::string base = "$x" + std::to_string(k + 1);
+    symbolt parameter{
+      id + "::" + base, pointer_type(argument_type), ID_fortran};
+    parameter.base_name = base;
+    parameter.pretty_name = base;
+    parameter.location = location;
+    parameter.is_parameter = true;
+    parameter.is_lvalue = true;
+    parameter.is_file_local = true;
+    symbol_table.add(parameter);
+    code_typet::parametert p{parameter.type};
+    p.set_identifier(parameter.name);
+    p.set_base_name(base);
+    parameters.push_back(std::move(p));
+    entityt bound;
+    bound.kind = entityt::kindt::VARIABLE;
+    bound.name = base;
+    bound.type = argument_type;
+    bound.is_dummy = true;
+    bound.symbol = parameter.name;
+    bound.location = location;
+    auto existing = unit.entities.find(base);
+    saved.emplace_back(
+      base,
+      existing == unit.entities.end()
+        ? std::optional<entityt>{}
+        : std::optional<entityt>{existing->second});
+    unit.entities[base] = std::move(bound);
+    auto argument = std::make_unique<fortran_exprt>(fortran_exprt::kindt::NAME);
+    argument->text = base;
+    argument->location = location;
+    reference.operands.push_back(std::move(argument));
+  }
+  const exprt value = convert_intrinsic(name, reference);
+  for(auto &restore : saved)
+  {
+    if(restore.second.has_value())
+      unit.entities[restore.first] = std::move(*restore.second);
+    else
+      unit.entities.erase(restore.first);
+  }
+  code_blockt body;
+  code_frontend_returnt result{value};
+  result.add_source_location() = location;
+  body.add(std::move(result));
+  symbolt wrapper{
+    id, code_typet{std::move(parameters), value.type()}, ID_fortran};
+  wrapper.base_name = id;
+  wrapper.pretty_name = name;
+  wrapper.location = location;
+  wrapper.is_file_local = true;
+  wrapper.value = std::move(body);
+  symbol_table.add(wrapper);
+  return id;
 }
 
 exprt fortran_typecheckt::convert_statement_function(

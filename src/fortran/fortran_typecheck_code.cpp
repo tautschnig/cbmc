@@ -618,8 +618,6 @@ void fortran_typecheckt::convert_call(
     error(stmt.location, "type-bound procedures are not supported yet");
   const std::string &name = call.callee->text;
   entityt &entity = lookup(name, stmt.location);
-  if(entity.is_dummy)
-    error(stmt.location, "dummy procedures are not supported yet");
   if(entity.kind == entityt::kindt::INTRINSIC)
     error(stmt.location, "intrinsic subroutines are not supported yet");
   if(
@@ -643,6 +641,25 @@ void fortran_typecheckt::convert_call(
   }
   const typet return_type =
     alternate_returns.empty() ? typet{empty_typet{}} : integer_type();
+
+  if(entity.is_dummy)
+  {
+    // F2023 15.5.3: a reference to the actual procedure
+    exprt::operandst arguments =
+      convert_arguments(call.arguments, 0, nullptr, 0, stmt.location);
+    side_effect_expr_function_callt call_expr = call_dummy_procedure(
+      entity, std::move(arguments), return_type, stmt.location);
+    if(alternate_returns.empty())
+    {
+      code_expressiont code{std::move(call_expr)};
+      code.add_source_location() = stmt.location;
+      dest.add(std::move(code));
+      return;
+    }
+    branch_on_alternate_return(
+      call_expr, alternate_returns, stmt.location, dest);
+    return;
+  }
 
   const irep_idt callee = name + "_";
   const symbolt *symbol = symbol_table.lookup(callee);
@@ -691,14 +708,23 @@ void fortran_typecheckt::convert_call(
     dest.add(std::move(code));
     return;
   }
-  const symbol_exprt which = new_temporary(integer_type(), stmt.location);
-  dest.add(assign(which, call_expr, stmt.location));
-  for(std::size_t i = 0; i < alternate_returns.size(); ++i)
+  branch_on_alternate_return(call_expr, alternate_returns, stmt.location, dest);
+}
+
+void fortran_typecheckt::branch_on_alternate_return(
+  const exprt &call,
+  const std::vector<std::string> &labels,
+  const source_locationt &location,
+  code_blockt &dest)
+{
+  const symbol_exprt which = new_temporary(integer_type(), location);
+  dest.add(assign(which, call, location));
+  for(std::size_t i = 0; i < labels.size(); ++i)
   {
     code_ifthenelset code{
       equal_exprt{which, from_integer(i + 1, integer_type())},
-      code_gotot{branch_target(alternate_returns[i], stmt.location)}};
-    code.add_source_location() = stmt.location;
+      code_gotot{branch_target(labels[i], location)}};
+    code.add_source_location() = location;
     dest.add(std::move(code));
   }
 }

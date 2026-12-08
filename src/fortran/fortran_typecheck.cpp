@@ -217,7 +217,7 @@ void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
     entityt &dummy = lookup(unit.dummies[i], first.location);
     dummy.is_dummy = true;
     dummy.dummy_index = i;
-    dummy.kind = entityt::kindt::VARIABLE;
+    // a variable or, if referenced as one, a procedure (F2023 15.2.2.4)
     dummy.symbol = id2string(unit.function) + "::" + unit.dummies[i];
   }
 
@@ -235,6 +235,7 @@ void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
 
   process_specification_part();
   resolve_assumed_lengths();
+  classify_dummy_procedures();
   // arrays other than dummy arrays have constant bounds, which give the
   // layout of common blocks and equivalence classes; the bounds of a
   // dummy array may refer to objects in common blocks
@@ -1343,7 +1344,7 @@ const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
         "'");
   }
   if(entity.is_dummy)
-    type = dummy_pointer_type(entity.type);
+    type = dummy_pointer_type(entity);
   else if(!entity.dimensions.empty())
   {
     const auto count = element_count(entity);
@@ -1380,11 +1381,140 @@ const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
   return *symbol_table.lookup(entity.symbol);
 }
 
-typet fortran_typecheckt::dummy_pointer_type(const typet &type)
+typet fortran_typecheckt::dummy_pointer_type(const entityt &dummy)
 {
   // as gfortran passes it: a CHARACTER dummy as a pointer to its first
-  // character, with its length in a hidden argument
-  return pointer_type(is_character(type) ? unsignedbv_typet{8} : type);
+  // character, with its length in a hidden argument; a dummy procedure
+  // as a function pointer
+  if(dummy.kind == entityt::kindt::EXTERNAL)
+    return procedure_pointer_type();
+  return pointer_type(
+    is_character(dummy.type) ? typet{unsignedbv_typet{8}} : dummy.type);
+}
+
+typet fortran_typecheckt::procedure_pointer_type()
+{
+  code_typet type{{}, empty_typet{}};
+  type.make_ellipsis();
+  return pointer_type(type);
+}
+
+/// Calls \p visit for each expression of \p stmt and their operands.
+static void for_each_expression(
+  const fortran_stmtt &stmt,
+  const std::function<void(const fortran_exprt &)> &visit)
+{
+  std::function<void(const fortran_exprt &)> walk =
+    [&](const fortran_exprt &expr)
+  {
+    visit(expr);
+    for(const auto &operand : expr.operands)
+    {
+      if(operand)
+        walk(*operand);
+    }
+    for(const auto &control : expr.control)
+    {
+      if(control)
+        walk(*control);
+    }
+  };
+  auto walk_all = [&](const fortran_exprst &exprs)
+  {
+    for(const auto &e : exprs)
+    {
+      if(e)
+        walk(*e);
+    }
+  };
+  if(const auto *a = std::get_if<fortran_assignment_stmtt>(&stmt.data))
+  {
+    walk(*a->lhs);
+    walk(*a->rhs);
+  }
+  else if(const auto *i = std::get_if<fortran_if_stmtt>(&stmt.data))
+  {
+    if(i->condition)
+      walk(*i->condition);
+    if(i->action)
+      for_each_expression(*i->action, visit);
+  }
+  else if(const auto *g = std::get_if<fortran_goto_stmtt>(&stmt.data))
+  {
+    if(g->expr)
+      walk(*g->expr);
+  }
+  else if(const auto *d = std::get_if<fortran_do_stmtt>(&stmt.data))
+    walk_all(d->exprs);
+  else if(const auto *c = std::get_if<fortran_call_stmtt>(&stmt.data))
+    walk_all(c->arguments);
+  else if(const auto *io = std::get_if<fortran_io_stmtt>(&stmt.data))
+  {
+    walk_all(io->control);
+    if(io->format)
+      walk(*io->format);
+    walk_all(io->items);
+  }
+  else if(const auto *simple = std::get_if<fortran_simple_stmtt>(&stmt.data))
+  {
+    if(simple->expr)
+      walk(*simple->expr);
+  }
+}
+
+/// the CALL statements of \p stmt, including the action of a logical IF
+static void for_each_call(
+  const fortran_stmtt &stmt,
+  const std::function<void(const fortran_call_stmtt &)> &visit)
+{
+  if(const auto *c = std::get_if<fortran_call_stmtt>(&stmt.data))
+    visit(*c);
+  else if(const auto *i = std::get_if<fortran_if_stmtt>(&stmt.data))
+  {
+    if(i->action)
+      for_each_call(*i->action, visit);
+  }
+}
+
+void fortran_typecheckt::classify_dummy_procedures()
+{
+  auto mark = [this](const std::string &name)
+  {
+    auto it = unit.entities.find(name);
+    if(
+      it != unit.entities.end() && it->second.is_dummy &&
+      it->second.array_spec == nullptr && !it->second.is_result &&
+      (it->second.kind == entityt::kindt::UNKNOWN ||
+       it->second.kind == entityt::kindt::VARIABLE))
+    {
+      it->second.kind = entityt::kindt::EXTERNAL;
+    }
+  };
+  for(const auto &stmt : unit.unit->statements)
+  {
+    if(unit.specification.count(stmt.get()) != 0)
+      continue;
+    for_each_call(
+      *stmt,
+      [&](const fortran_call_stmtt &call)
+      {
+        if(call.callee->kind == fortran_exprt::kindt::NAME)
+          mark(call.callee->text);
+      });
+    for_each_expression(
+      *stmt,
+      [&](const fortran_exprt &expr)
+      {
+        // a function reference; a substring has a range instead
+        if(
+          expr.kind == fortran_exprt::kindt::PART_REF &&
+          expr.operands[0]->kind == fortran_exprt::kindt::NAME &&
+          !is_substring(expr))
+        {
+          mark(expr.operands[0]->text);
+        }
+      });
+  }
 }
 
 symbol_exprt
@@ -1460,6 +1590,23 @@ void fortran_typecheckt::resolve_assumed_lengths()
   }
 }
 
+const symbolt &fortran_typecheckt::procedure_symbol(entityt &dummy)
+{
+  PRECONDITION(dummy.is_dummy && dummy.kind == entityt::kindt::EXTERNAL);
+  if(const symbolt *existing = symbol_table.lookup(dummy.symbol))
+    return *existing;
+  symbolt symbol{dummy.symbol, procedure_pointer_type(), ID_fortran};
+  symbol.base_name = dummy.name;
+  symbol.pretty_name = dummy.name;
+  symbol.module = unit.name;
+  symbol.location = dummy.location;
+  symbol.is_lvalue = true;
+  symbol.is_file_local = true;
+  symbol.is_parameter = true;
+  symbol_table.add(symbol);
+  return *symbol_table.lookup(dummy.symbol);
+}
+
 code_typet fortran_typecheckt::procedure_type()
 {
   // as gfortran passes them: the result of a CHARACTER function and its
@@ -1484,13 +1631,14 @@ code_typet fortran_typecheckt::procedure_type()
   for(const auto &name : unit.dummies)
   {
     entityt &dummy = unit.entities.at(name);
-    if(dummy.type.is_nil())
+    if(dummy.type.is_nil() && dummy.kind != entityt::kindt::EXTERNAL)
       dummy.type = implicit_type(name, dummy.location);
-    add(dummy_pointer_type(dummy.type), dummy.symbol, name);
+    add(dummy_pointer_type(dummy), dummy.symbol, name);
   }
   for(const auto &name : unit.dummies)
   {
-    if(is_character(unit.entities.at(name).type))
+    const entityt &dummy = unit.entities.at(name);
+    if(dummy.kind != entityt::kindt::EXTERNAL && is_character(dummy.type))
       add(size_type(), scope + "$len_" + name, "$len_" + name);
   }
   typet return_type =
@@ -1603,6 +1751,11 @@ void fortran_typecheckt::convert(
     for(const auto &name : unit.dummies)
     {
       entityt &dummy = unit.entities.at(name);
+      if(dummy.kind == entityt::kindt::EXTERNAL)
+      {
+        procedure_symbol(dummy);
+        continue;
+      }
       if(dummy.type.is_nil())
         dummy.type = implicit_type(name, dummy.location);
       variable_symbol(dummy);

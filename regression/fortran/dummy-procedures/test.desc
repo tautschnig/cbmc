@@ -1,0 +1,12 @@
+CORE
+main.f
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A dummy procedure is a function pointer; a specific intrinsic function
+passed as an argument is a generated function that takes its arguments
+by reference.

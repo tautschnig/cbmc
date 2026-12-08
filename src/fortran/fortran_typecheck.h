@@ -261,8 +261,27 @@ protected:
   typet
   character_type_of_length(const fortran_exprt &, const source_locationt &);
   static bool is_assumed_length(const typet &);
-  /// the pointer type of a dummy argument of \p type, as gfortran passes it
-  static typet dummy_pointer_type(const typet &type);
+  /// the pointer type of a dummy argument, as gfortran passes it
+  static typet dummy_pointer_type(const entityt &);
+  /// the type of a procedure argument whose interface is not known: a
+  /// pointer to a function of any arguments
+  static typet procedure_pointer_type();
+  /// marks the dummy arguments that are procedures (F2023 15.2.2.4): those
+  /// with the EXTERNAL attribute and those referenced as procedures
+  void classify_dummy_procedures();
+  /// the address of a procedure that is an actual argument (F2023
+  /// 15.5.2.9)
+  exprt procedure_argument(entityt &, const source_locationt &);
+  /// a function that computes the intrinsic function \p name with its
+  /// arguments by reference, for a specific name that is an actual
+  /// argument (F77 15.10, F2023 Table 16.3)
+  irep_idt intrinsic_wrapper(const std::string &name, const source_locationt &);
+  /// a reference to a dummy procedure: a call through its pointer
+  side_effect_expr_function_callt call_dummy_procedure(
+    entityt &,
+    exprt::operandst arguments,
+    const typet &return_type,
+    const source_locationt &);
   /// the length of an assumed-length dummy or function result: its hidden
   /// parameter
   void resolve_assumed_lengths();
@@ -318,6 +337,8 @@ protected:
   typet implicit_type(const std::string &name, const source_locationt &);
   /// creates the symbol of a variable on first use
   const symbolt &variable_symbol(entityt &);
+  /// the parameter symbol of a dummy procedure
+  const symbolt &procedure_symbol(entityt &);
   symbol_exprt new_temporary(const typet &, const source_locationt &);
 
   /// the type of the procedure \p unit as gfortran passes its arguments
@@ -448,6 +469,12 @@ protected:
   void convert_stmt(const fortran_stmtt &, code_blockt &dest);
   void convert_assignment(const fortran_stmtt &, code_blockt &dest);
   void convert_call(const fortran_stmtt &, code_blockt &dest);
+  /// the branches to the alternate return labels (F2023 15.6.2.7)
+  void branch_on_alternate_return(
+    const exprt &call,
+    const std::vector<std::string> &labels,
+    const source_locationt &,
+    code_blockt &dest);
   void convert_io(const fortran_stmtt &, code_blockt &dest);
   /// the items of an input/output list: input items are given
   /// nondeterministic values, output items are evaluated

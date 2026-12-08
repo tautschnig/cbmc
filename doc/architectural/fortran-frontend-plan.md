@@ -779,7 +779,13 @@ Modules and internal procedures are not converted yet.
   length as its first two arguments. An expression is passed as a
   temporary; a substring and an array element are passed by reference.
   Procedures that no Fortran file defines are declared as C functions
-  with the types of the first reference.
+  with the types of the first reference. A procedure that is an actual
+  argument is passed as a function pointer, a specific intrinsic
+  function as a generated function that takes its arguments by
+  reference; a dummy argument is a dummy procedure if it has the
+  EXTERNAL attribute or is referenced as a procedure (F2023 15.2.2.4),
+  and a reference to it calls through the pointer with the interface of
+  the reference.
 * **CHARACTER data** are objects of type `unsignedbv 8` array of their
   length, which need not be constant (assumed-length dummies and
   results, substrings with variable points). Assignment, comparison,
