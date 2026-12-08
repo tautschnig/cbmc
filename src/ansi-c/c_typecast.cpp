@@ -21,6 +21,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/std_expr.h>
 
 #include "c_qualifiers.h"
+#include "gcc_types.h"
 
 #include <algorithm>
 
@@ -357,6 +358,10 @@ c_typecastt::c_typet c_typecastt::get_c_type(
       return DOUBLE;
     else if(c_type == ID_long_double)
       return LONGDOUBLE;
+    // _Float128 is not long double, even where both have 128 bits, as the
+    // x87 format on x86_64 has
+    else if(c_type == ID_gcc_float128)
+      return FLOAT128;
 
     const std::size_t width = to_bitvector_type(type).get_width();
 
@@ -470,8 +475,9 @@ void c_typecastt::implicit_typecast_arithmetic(
   case SINGLE:     new_type=float_type(); break;
   case DOUBLE:     new_type=double_type(); break;
   case LONGDOUBLE: new_type=long_double_type(); break;
-  // NOLINTNEXTLINE(whitespace/line_length)
-  case FLOAT128:   new_type=ieee_float_spect::quadruple_precision().to_type(); break;
+  case FLOAT128:
+    new_type = gcc_float128_type();
+    break;
   case RATIONAL:   new_type=rational_typet(); break;
   case REAL:       new_type=real_typet(); break;
   case INTEGER:    new_type=integer_typet(); break;
