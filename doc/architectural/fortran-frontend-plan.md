@@ -866,10 +866,10 @@ allocatables, pointers) are not converted yet.
 `integration/fortran-fcvs/run_fcvs.py` makes each failure report of an
 FCVS program an assertion and runs CBMC on all 192 programs; its
 `README.md` records and explains the results. With the front-end at the
-commit that last updated it, 102 programs pass, 14 have only inspection
+commit that last updated it, 103 programs pass, 14 have only inspection
 tests, and 72 reach failure reports: because input/output is not
 modelled (30), because the C library's models of mathematical functions
-are over-approximations or missing (41), or by design (FM001). 4 time
+are over-approximations or missing (41), or by design (FM001). 3 time
 out; none fails to convert.
 
 ### 8.3 Architectural review
@@ -977,7 +977,10 @@ whole:
 
 The FCVS outcomes of §8.2 did not change with these commits (run at
 "Fortran: keyword and KIND arguments of intrinsic functions"; all 192
-programs still convert at the last commit).
+programs still convert at the last commit). After the merge of CBMC's
+develop branch and REAL(10) ("Fortran: REAL(10), x87 extended precision
+on x86"), 6,726 files convert, none crashes, and FM812 passes in time,
+so that 103 FCVS programs pass.
 
 The largest groups of remaining errors are features: derived types
 (2,049 files), attributes in type declarations (908: ALLOCATABLE 439,

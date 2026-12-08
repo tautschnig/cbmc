@@ -49,16 +49,16 @@ The outcome of a program, in `<out>/outcomes.txt` and `results.json`:
 ## Results
 
 Fortran front-end at the commit that last changed `expected.txt`, on
-x86_64 Linux, `--jobs 16 --timeout 600`; the run took about ten
+x86_64 Linux, `--jobs 8 --timeout 600`; the run took about eleven
 minutes.
 
 | Outcome   | Programs |
 |-----------|---------:|
-| PASSED    | 102 |
+| PASSED    | 103 |
 | NO-CHECKS | 14 |
 | FAILED    | 72 |
 | ERROR     | 0 |
-| TIMEOUT   | 4 |
+| TIMEOUT   | 3 |
 
 Of the 3,226 failure reports, 762 are reachable. Apart from the
 `.no-body` properties of C library functions without a model, CBMC's
@@ -86,7 +86,9 @@ The failures have these causes:
 
 The timeouts: FM110, FM903 and FM912 repeat READ statements, or read
 the number of items to read, so with nondeterministic input their loops
-have no bound; FM812 has double-precision arithmetic that the solver
-does not finish within the limit. Times vary with the load of the
-machine: FM824, which needs about three minutes alone, did not finish
-within 240 seconds with 16 programs in parallel.
+have no bound. Times vary with the load of the machine: FM812, whose
+double-precision arithmetic is the slowest to solve, passed in 472
+seconds with 8 programs in parallel, and did not finish within 600
+seconds with 8 in parallel before CBMC's develop branch was merged;
+FM824, which needs about three minutes alone, did not finish within 240
+seconds with 16 programs in parallel.
