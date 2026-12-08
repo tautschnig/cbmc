@@ -166,7 +166,7 @@ irep_idt fortran_typecheckt::procedure_id(const fortran_program_unitt &unit)
 {
   if(unit.kind == fortran_program_unitt::kindt::MAIN_PROGRAM)
     return "MAIN__";
-  const auto &first = unit.statements.front()->get<fortran_unit_stmtt>();
+  const auto &first = unit.first_statement().get<fortran_unit_stmtt>();
   // a block data program unit has no code; the name scopes its entities
   if(unit.kind == fortran_program_unitt::kindt::BLOCK_DATA)
     return "__BLOCK_DATA__" + first.name;
@@ -185,7 +185,7 @@ void fortran_typecheckt::begin_unit(
   unit.kind = program_unit.kind;
   unit.host = host;
   unit.interface_only = interface_only;
-  const fortran_stmtt &first = *program_unit.statements.front();
+  const fortran_stmtt &first = program_unit.first_statement();
   if(program_unit.kind == fortran_program_unitt::kindt::MODULE)
   {
     unit.module = first.get<fortran_unit_stmtt>().name;
@@ -1155,7 +1155,7 @@ void fortran_typecheckt::apply_data()
   // assignments that run before the program: a constructor, which
   // __CPROVER_initialize calls after the variables with static storage
   // have their (undefined) initial values
-  const source_locationt &location = unit.unit->statements.front()->location;
+  const source_locationt &location = unit.unit->first_statement().location;
   code_blockt body;
   std::set<std::string> done;
   for(const auto &assignment : unit.data)
@@ -1224,7 +1224,7 @@ void fortran_typecheckt::collect_entry_points()
     return;
   }
   // the subprogram itself is the first entry point
-  const fortran_stmtt &first = *unit.unit->statements.front();
+  const fortran_stmtt &first = unit.unit->first_statement();
   unitt::entry_pointt self;
   self.name = unit.name;
   self.stmt = &first;
@@ -1894,7 +1894,7 @@ fortran_typecheckt::hidden_parameter(const std::string &base, const typet &type)
     parameter.base_name = base;
     parameter.pretty_name = base;
     parameter.module = unit.name;
-    parameter.location = unit.unit->statements.front()->location;
+    parameter.location = unit.unit->first_statement().location;
     parameter.is_parameter = true;
     parameter.is_lvalue = true;
     parameter.is_file_local = true;
@@ -2072,8 +2072,7 @@ void fortran_typecheckt::add_interfaces(const fortran_filet &file)
     fortran_typecheckt scratch{
       scratch_table, log.get_message_handler(), checks};
     scratch.begin_unit(*program_unit);
-    const source_locationt &location =
-      program_unit->statements.front()->location;
+    const source_locationt &location = program_unit->first_statement().location;
     // a block data program unit contributes the sizes of its blocks
     if(program_unit->kind == kt::BLOCK_DATA)
     {
@@ -2132,7 +2131,7 @@ void fortran_typecheckt::convert(
     if(program_unit->kind == kt::SUBMODULE)
     {
       error(
-        program_unit->statements.front()->location,
+        program_unit->first_statement().location,
         "submodules are not supported yet");
     }
     convert_unit(*program_unit, nullptr);
@@ -2147,11 +2146,11 @@ void fortran_typecheckt::declare_contained(
   for(const auto &contained : program_unit.subprograms)
   {
     using kt = fortran_program_unitt::kindt;
-    const source_locationt &location = contained->statements.front()->location;
+    const source_locationt &location = contained->first_statement().location;
     if(contained->kind != kt::SUBROUTINE && contained->kind != kt::FUNCTION)
       error(location, "unsupported contained program unit");
     const std::string name =
-      contained->statements.front()->get<fortran_unit_stmtt>().name;
+      contained->first_statement().get<fortran_unit_stmtt>().name;
     unitt host = std::move(unit);
     begin_unit(*contained, &host, true);
     if(has_entries())
@@ -2189,7 +2188,7 @@ void fortran_typecheckt::convert_unit(
 {
   using kt = fortran_program_unitt::kindt;
   begin_unit(program_unit, host);
-  const source_locationt &location = program_unit.statements.front()->location;
+  const source_locationt &location = program_unit.first_statement().location;
   if(program_unit.kind == kt::MODULE)
   {
     // the variables of the module have symbols for USE, then the module
@@ -2347,7 +2346,7 @@ void fortran_typecheckt::write_module_manifest()
   symbol.base_name = unit.module;
   symbol.pretty_name = "module " + unit.module;
   symbol.module = unit.module;
-  symbol.location = unit.unit->statements.front()->location;
+  symbol.location = unit.unit->first_statement().location;
   // not an object or a function: a description for USE
   symbol.is_macro = true;
   symbol.value = std::move(manifest);

@@ -912,6 +912,14 @@ struct fortran_program_unitt
   /// subprograms after CONTAINS
   std::vector<std::unique_ptr<fortran_program_unitt>> subprograms;
   fortran_stmt_ptrt end;
+
+  /// The unit's first statement: its END statement if that is all it has,
+  /// as in a main program without a PROGRAM statement and without other
+  /// statements (R1401).
+  const fortran_stmtt &first_statement() const
+  {
+    return statements.empty() ? *end : *statements.front();
+  }
 };
 
 /// A source file: a sequence of program units.

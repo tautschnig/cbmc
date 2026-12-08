@@ -264,7 +264,7 @@ code_blockt fortran_typecheckt::assemble_body(code_blockt statements)
   if(!unit.automatic.empty() && has_entries())
   {
     error(
-      unit.unit->statements.front()->location,
+      unit.unit->first_statement().location,
       "automatic objects in a subprogram with ENTRY are not supported yet");
   }
   for(const auto &object : unit.automatic)
@@ -275,7 +275,7 @@ code_blockt fortran_typecheckt::assemble_body(code_blockt statements)
     body.add(std::move(decl));
   }
   body.append(statements);
-  body.add_source_location() = unit.unit->statements.front()->location;
+  body.add_source_location() = unit.unit->first_statement().location;
   return body;
 }
 

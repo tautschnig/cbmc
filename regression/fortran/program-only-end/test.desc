@@ -1,0 +1,11 @@
+CORE
+main.f
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A main program may consist of its END statement alone (F2023 R1401, R1403):
+the program unit has no statements other than END.

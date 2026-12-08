@@ -174,7 +174,7 @@ irep_idt fortran_typecheckt::character_helper(const std::string &helper)
     return name;
   const typet pointer = pointer_type(byte_type());
   const typet length = index_type();
-  const source_locationt location = unit.unit->statements.front()->location;
+  const source_locationt location = unit.unit->first_statement().location;
   helper_buildert f{symbol_table, name, location};
   const exprt zero = from_integer(0, length);
 

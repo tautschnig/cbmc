@@ -218,7 +218,7 @@ fortran_languaget::module_name(const fortran_program_unitt &unit) const
   using kindt = fortran_program_unitt::kindt;
   if(unit.kind != kindt::MODULE && unit.kind != kindt::SUBMODULE)
     return get_base_name(parse_path, true);
-  const auto &first = unit.statements.front()->get<fortran_unit_stmtt>();
+  const auto &first = unit.first_statement().get<fortran_unit_stmtt>();
   if(unit.kind == kindt::MODULE)
     return module_entry(first.name);
   const std::string ancestor = first.parent.substr(0, first.parent.find(':'));
@@ -247,8 +247,8 @@ void fortran_languaget::dependencies(
     collect_uses(*unit, modules);
     if(unit->kind == fortran_program_unitt::kindt::SUBMODULE)
     {
-      modules.insert(parent_entry(
-        unit->statements.front()->get<fortran_unit_stmtt>().parent));
+      modules.insert(
+        parent_entry(unit->first_statement().get<fortran_unit_stmtt>().parent));
     }
   }
 }
