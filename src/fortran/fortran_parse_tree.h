@@ -920,6 +920,17 @@ struct fortran_program_unitt
   {
     return statements.empty() ? *end : *statements.front();
   }
+
+  /// Whether the first statement names the unit: PROGRAM, SUBROUTINE,
+  /// FUNCTION and so on. A main program need not have one (R1401), and
+  /// its first statement then belongs to its specification part or its
+  /// execution part.
+  bool has_unit_statement() const
+  {
+    return kind != kindt::MAIN_PROGRAM ||
+           (!statements.empty() &&
+            statements.front()->kind == fortran_stmt_kindt::PROGRAM);
+  }
 };
 
 /// A source file: a sequence of program units.

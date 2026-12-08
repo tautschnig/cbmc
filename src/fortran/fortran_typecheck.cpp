@@ -205,12 +205,7 @@ void fortran_typecheckt::begin_unit(
   else
     unit.function = procedure_id(program_unit);
 
-  const bool has_unit_stmt = first.kind == fortran_stmt_kindt::PROGRAM ||
-                             first.kind == fortran_stmt_kindt::SUBROUTINE ||
-                             first.kind == fortran_stmt_kindt::FUNCTION ||
-                             first.kind == fortran_stmt_kindt::BLOCK_DATA ||
-                             first.kind == fortran_stmt_kindt::MODULE;
-  if(has_unit_stmt)
+  if(program_unit.has_unit_statement())
   {
     const auto &header = first.get<fortran_unit_stmtt>();
     unit.name = header.name;
@@ -360,7 +355,9 @@ void fortran_typecheckt::process_specification_part()
 {
   const auto &statements = unit.unit->statements;
   bool in_specification = true;
-  for(std::size_t i = 1; i < statements.size(); ++i)
+  for(std::size_t i = unit.unit->has_unit_statement() ? 1 : 0;
+      i < statements.size();
+      ++i)
   {
     const fortran_stmtt &stmt = *statements[i];
     if(stmt.kind == fortran_stmt_kindt::CONTAINS)
