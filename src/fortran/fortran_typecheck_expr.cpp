@@ -222,9 +222,17 @@ exprt fortran_typecheckt::convert_literal(const fortran_exprt &expr)
     else
     {
       entityt &constant = lookup(expr.kind_param, expr.location);
-      if(constant.kind != entityt::kindt::CONSTANT)
-        error(expr.location, "kind parameter is not a named constant");
-      kind = numeric_cast_v<std::size_t>(to_constant_expr(constant.value));
+      const auto value =
+        constant.kind == entityt::kindt::CONSTANT && is_integer(constant.type)
+          ? numeric_cast<std::size_t>(constant.value)
+          : std::optional<std::size_t>{};
+      if(!value.has_value())
+      {
+        error(
+          expr.location,
+          "kind parameter is not a named constant of type INTEGER");
+      }
+      kind = *value;
     }
   }
 

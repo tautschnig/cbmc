@@ -794,7 +794,8 @@ void fortran_typecheckt::process_parameter(
     error(value.location, "'" + name + "' cannot be a named constant");
   if(entity.type.is_nil())
     entity.type = implicit_type(name, value.location);
-  entity.kind = entityt::kindt::CONSTANT;
+  // the entity becomes a named constant once its value is known, so that
+  // a reference to it in its own value is not one to a named constant
   if(entity.length_spec != nullptr)
   {
     error(
@@ -819,9 +820,12 @@ void fortran_typecheckt::process_parameter(
     }
     entity.value = character_literal(*text, value.location);
     entity.type = entity.value.type();
+    entity.kind = entityt::kindt::CONSTANT;
     return;
   }
-  entity.value = convert_to(constant_value(value), entity.type);
+  exprt constant = convert_to(constant_value(value), entity.type);
+  entity.value = std::move(constant);
+  entity.kind = entityt::kindt::CONSTANT;
 }
 
 void fortran_typecheckt::data_targets(

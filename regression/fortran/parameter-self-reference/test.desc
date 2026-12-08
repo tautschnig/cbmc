@@ -1,0 +1,10 @@
+CORE
+main.f90
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f90 line 5 column 35: kind parameter is not a named constant of type INTEGER$
+--
+^warning: ignoring
+--
+The entity becomes a named constant after its value has converted.
