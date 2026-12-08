@@ -58,12 +58,24 @@ public:
 /// The language id of symbols that the Fortran front-end creates.
 #define ID_fortran "fortran"
 
+/// Which of the restrictions that the standard places on executions are
+/// checked by assertions, following CBMC's options of the same names.
+struct fortran_checkst
+{
+  /// subscripts within the bounds of their dimension (F2023 9.5.3.1),
+  /// substrings within their parent string (F2023 9.4.1)
+  bool bounds = true;
+  /// an INTEGER zero raised to a negative power (F2023 10.1.5.2.4)
+  bool div_by_zero = true;
+};
+
 class fortran_typecheckt
 {
 public:
   fortran_typecheckt(
     symbol_table_baset &symbol_table,
-    message_handlert &message_handler);
+    message_handlert &message_handler,
+    const fortran_checkst &checks = {});
 
   /// Adds a symbol for each external procedure and the main program of
   /// \p file, with its type but without its body, so that calls in
@@ -96,6 +108,21 @@ protected:
   symbol_table_baset &symbol_table;
   namespacet ns;
   messaget log;
+  fortran_checkst checks;
+
+  /// a restriction on executions that an assertion checks
+  struct checkt
+  {
+    exprt condition;
+    irep_idt property_class;
+    std::string description;
+  };
+  /// \p value, evaluated after \p setup and assertions of \p conditions
+  exprt with_checks(
+    exprt value,
+    code_blockt setup,
+    const std::vector<checkt> &conditions,
+    const source_locationt &);
 
   // ---- types ----
 
@@ -202,6 +229,9 @@ protected:
     std::set<std::string> branch_targets;
     /// the EQUIVALENCE statements
     std::vector<const fortran_stmtt *> equivalences;
+    /// code that runs on entry, before the first executable statement:
+    /// the bounds of adjustable arrays (F2023 8.5.8.2)
+    code_blockt entry;
   };
   unitt unit;
 
@@ -227,11 +257,17 @@ protected:
     const mp_integer &size,
     const source_locationt &);
   void process_data(const fortran_stmtt &);
+  /// the entity as a scalar variable
+  exprt scalar_designator(entityt &, const source_locationt &);
+  /// gives the bounds of adjustable arrays the values they have on entry
+  void fix_bounds_on_entry();
   /// the elements that a DATA statement object (R839) designates
   void data_targets(
     const fortran_exprt &object,
     std::vector<std::pair<entityt *, mp_integer>> &targets);
-  /// gives the variables initialised by DATA statements their values
+  /// gives the variables initialized by DATA statements static storage,
+  /// and adds a function that assigns their initial values before the
+  /// program starts
   void apply_data();
   /// the offset from the first element of an array of the element that
   /// \p part_ref designates with constant subscripts

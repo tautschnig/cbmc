@@ -7,5 +7,5 @@ fail.c
 --
 ^warning: ignoring
 --
-Initial values of objects in common blocks and equivalence classes are
-byte updates of the array of bytes that holds them.
+DATA statements, also those of a block data unit, are assignments in a
+function that __CPROVER_initialize calls before the program starts.

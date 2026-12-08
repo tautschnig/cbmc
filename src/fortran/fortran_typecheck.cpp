@@ -12,7 +12,6 @@ Author: Kiro
 #include "fortran_typecheck.h"
 
 #include <util/arith_tools.h>
-#include <util/byte_operators.h>
 #include <util/c_types.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_initializer.h>
@@ -28,8 +27,12 @@ Author: Kiro
 
 fortran_typecheckt::fortran_typecheckt(
   symbol_table_baset &_symbol_table,
-  message_handlert &message_handler)
-  : symbol_table(_symbol_table), ns(_symbol_table), log(message_handler)
+  message_handlert &message_handler,
+  const fortran_checkst &_checks)
+  : symbol_table(_symbol_table),
+    ns(_symbol_table),
+    log(message_handler),
+    checks(_checks)
 {
 }
 
@@ -610,7 +613,11 @@ void fortran_typecheckt::ensure_common_block(
     // F2023 8.10.2.5: a named common block has the same size everywhere,
     // blank common need not; the largest size is used
     if(*existing_size < size)
+    {
       existing->type = type;
+      if(existing->value.id() == ID_side_effect)
+        existing->value = side_effect_expr_nondett{type, location};
+    }
     return;
   }
   symbolt symbol{id, type, ID_fortran};
@@ -622,6 +629,8 @@ void fortran_typecheckt::ensure_common_block(
   symbol.location = location;
   symbol.is_static_lifetime = true;
   symbol.is_lvalue = true;
+  // undefined unless initialized (F2023 19.6.6)
+  symbol.value = side_effect_expr_nondett{type, location};
   symbol_table.add(symbol);
 }
 
@@ -931,7 +940,10 @@ void fortran_typecheckt::process_equivalences()
     symbol.is_lvalue = true;
     symbol.is_file_local = true;
     if(saved)
+    {
       symbol.is_static_lifetime = true;
+      symbol.value = side_effect_expr_nondett{symbol.type, location};
+    }
     else
     {
       symbol.is_thread_local = true;
@@ -1015,69 +1027,84 @@ void fortran_typecheckt::process_data(const fortran_stmtt &stmt)
 
 void fortran_typecheckt::apply_data()
 {
+  if(unit.data.empty())
+    return;
+  // F2023 8.6.7: the objects are initially defined with the values, as
+  // assignments that run before the program: a constructor, which
+  // __CPROVER_initialize calls after the variables with static storage
+  // have their (undefined) initial values
+  const source_locationt &location = unit.unit->statements.front()->location;
+  code_blockt body;
   for(const auto &initialized : unit.data)
   {
     entityt &entity = unit.entities.at(initialized.first);
     if(!entity.storage.empty())
     {
-      // the bytes of the elements in the array of bytes that holds the
-      // object, which has static storage then (F2023 8.5.16, 8.6.7)
+      // an equivalence class of local variables gets static storage
       symbolt &storage = symbol_table.get_writeable_ref(entity.storage);
       if(!storage.is_static_lifetime)
       {
         storage.is_static_lifetime = true;
         storage.is_thread_local = false;
+        storage.value = side_effect_expr_nondett{storage.type, location};
         unit.locals.erase(
           std::remove(unit.locals.begin(), unit.locals.end(), storage.name),
           unit.locals.end());
       }
-      exprt value = storage.value;
-      if(value.is_nil())
-      {
-        const auto zero = zero_initializer(storage.type, storage.location, ns);
-        CHECK_RETURN(zero.has_value());
-        value = *zero;
-      }
-      const auto element_size = pointer_offset_size(entity.type, ns);
-      CHECK_RETURN(element_size.has_value());
-      for(const auto &element : initialized.second)
-      {
-        value = make_byte_update(
-          value,
-          from_integer(
-            entity.storage_offset + element.first * *element_size,
-            integer_type(8)),
-          element.second);
-      }
-      storage.value = simplify_expr(value, ns);
-      continue;
     }
-    // F2023 8.5.16p4: a variable with an initial value has the SAVE
-    // attribute
-    entity.is_saved = true;
-    const symbolt &symbol = variable_symbol(entity);
-    exprt value;
-    if(entity.dimensions.empty())
-      value = initialized.second.at(0);
     else
     {
-      // elements without an initial value are zero, as in a
-      // program that gfortran compiles
-      const array_typet &type = to_array_type(symbol.type);
-      const auto count =
-        numeric_cast_v<mp_integer>(to_constant_expr(type.size()));
-      const auto zero = zero_initializer(entity.type, entity.location, ns);
-      CHECK_RETURN(zero.has_value());
-      array_exprt elements{{}, type};
-      for(mp_integer k = 0; k < count; ++k)
-      {
-        auto it = initialized.second.find(k);
-        elements.operands().push_back(
-          it == initialized.second.end() ? *zero : it->second);
-      }
-      value = std::move(elements);
+      // F2023 8.5.16p4: a variable with an initial value has the SAVE
+      // attribute
+      entity.is_saved = true;
+      variable_symbol(entity);
     }
-    symbol_table.get_writeable_ref(symbol.name).value = std::move(value);
+    for(const auto &element : initialized.second)
+    {
+      const exprt target = entity.dimensions.empty()
+                             ? scalar_designator(entity, entity.location)
+                             : element_at(
+                                 entity,
+                                 from_integer(element.first, integer_type(8)),
+                                 entity.location);
+      body.add(assign(target, element.second, entity.location));
+    }
+  }
+  const std::string file = id2string(location.get_file());
+  symbolt initializer{
+    "__fortran_data_" + id2string(unit.function) + "@" + file,
+    code_typet{{}, typet{ID_constructor}},
+    ID_fortran};
+  initializer.base_name = initializer.name;
+  initializer.pretty_name = "DATA of " + unit.name;
+  initializer.module = unit.name;
+  initializer.location = location;
+  initializer.is_file_local = true;
+  initializer.value = std::move(body);
+  if(symbol_table.add(initializer))
+    error(location, "the program unit '" + unit.name + "' is defined twice");
+}
+
+void fortran_typecheckt::fix_bounds_on_entry()
+{
+  // F2023 8.5.8.2: the bounds of an adjustable array are determined on
+  // entry, and later changes of the variables in the bounds do not
+  // affect them
+  for(auto &entry : unit.entities)
+  {
+    entityt &entity = entry.second;
+    for(auto &d : entity.dimensions)
+    {
+      for(exprt *bound : {&d.lower, &d.upper})
+      {
+        if(bound->is_nil() || bound->is_constant())
+          continue;
+        const source_locationt &location = entity.location;
+        const symbol_exprt value = new_temporary(bound->type(), location);
+        unit.entry.add(assign(value, *bound, location));
+        *bound = value;
+      }
+    }
   }
 }
 
@@ -1253,7 +1280,11 @@ const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
   if(entity.is_dummy)
     symbol.is_parameter = true;
   else if(entity.is_saved)
+  {
+    // undefined unless initialized (F2023 19.6.6)
     symbol.is_static_lifetime = true;
+    symbol.value = side_effect_expr_nondett{type, entity.location};
+  }
   else
   {
     symbol.is_thread_local = true;
@@ -1315,7 +1346,8 @@ void fortran_typecheckt::add_interfaces(const fortran_filet &file)
     // the specification part is processed again when the unit is
     // converted; the symbols that processing it creates are discarded
     symbol_tablet scratch_table;
-    fortran_typecheckt scratch{scratch_table, log.get_message_handler()};
+    fortran_typecheckt scratch{
+      scratch_table, log.get_message_handler(), checks};
     scratch.begin_unit(*program_unit);
     const source_locationt &location =
       program_unit->statements.front()->location;
@@ -1396,6 +1428,7 @@ void fortran_typecheckt::convert(
         dummy.type = implicit_type(name, dummy.location);
       variable_symbol(dummy);
     }
+    fix_bounds_on_entry();
 
     code_blockt body = convert_body();
     symbol_table.get_writeable_ref(unit.function).value = std::move(body);

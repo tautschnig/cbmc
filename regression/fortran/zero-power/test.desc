@@ -1,0 +1,12 @@
+CORE
+main.f
+
+^EXIT=10$
+^SIGNAL=0$
+^\[__fortran_pow_i32_i32\.division-by-zero\.1\] line 7 INTEGER zero raised to a negative power: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+The check is in the function that computes INTEGER ** INTEGER; its
+location is that of the first exponentiation.

@@ -1,0 +1,16 @@
+CORE
+main.f
+
+^EXIT=10$
+^SIGNAL=0$
+^\[MAIN__\.array_bounds\.2\] line 9 array 'a' upper bound in dimension 1: FAILURE$
+^\[MAIN__\.array_bounds\.\d+\] line 10 array 'a' upper bound in dimension 2: SUCCESS$
+^\[s_\.array_bounds\.3\] line 20 array 'b' upper bound in dimension 1: FAILURE$
+^VERIFICATION FAILED$
+--
+dimension 2: FAILURE
+^\[s_\..*dimension 2
+^warning: ignoring
+--
+The front-end checks subscripts per dimension, as the arrays are stored
+in one dimension.

@@ -15,6 +15,7 @@ Author: Kiro
 #include <langapi/language.h>
 
 #include "fortran_parse_tree.h"
+#include "fortran_typecheck.h"
 
 #include <memory>
 
@@ -104,9 +105,15 @@ public:
             "F90", "F95", "F03", "F08", "F18", "F23"};
   }
 
+  /// Takes the checks of restrictions on executions from CBMC's
+  /// options --bounds-check and --div-by-zero-check; where an option is
+  /// not set, as in goto-cc, the check is on.
+  void set_language_options(const optionst &, message_handlert &) override;
+
 protected:
   std::unique_ptr<fortran_filet> file;
   std::string parse_path;
+  fortran_checkst checks;
 
   /// The name in the module map that \p unit is typechecked under.
   std::string module_name(const fortran_program_unitt &unit) const;

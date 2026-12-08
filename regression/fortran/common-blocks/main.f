@@ -17,9 +17,10 @@ C     units may declare a block with different objects
 
       SUBROUTINE CHECK
       INTEGER L(5)
-      REAL S
+      REAL S, T
       COMMON /BLK/ L
-      COMMON // S
+C     blank common may be longer in another unit (F2023 8.10.2.5)
+      COMMON // S, T
       IF (L(1) .NE. 1 .OR. L(4) .NE. 4 .OR. L(5) .NE. 5) CALL FAIL(1)
       IF (S .NE. 1.5) CALL FAIL(3)
       L(2) = 20

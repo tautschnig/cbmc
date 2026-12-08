@@ -1,0 +1,11 @@
+CORE
+main.f
+--no-bounds-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+array_bounds
+^warning: ignoring
+--
+--no-bounds-check turns the checks of subscripts off.

@@ -14,6 +14,7 @@ Author: Kiro
 #include <util/bitvector_expr.h>
 #include <util/c_types.h>
 #include <util/cprover_prefix.h>
+#include <util/expr_util.h>
 #include <util/floatbv_expr.h>
 #include <util/ieee_float.h>
 #include <util/mathematical_types.h>
@@ -496,6 +497,51 @@ exprt fortran_typecheckt::element_at(
   return result;
 }
 
+exprt fortran_typecheckt::with_checks(
+  exprt value,
+  code_blockt setup,
+  const std::vector<checkt> &conditions,
+  const source_locationt &location)
+{
+  code_blockt block = std::move(setup);
+  for(const auto &check : conditions)
+  {
+    const exprt condition = simplify_expr(check.condition, ns);
+    if(condition.is_true())
+      continue;
+    code_assertt assertion{condition};
+    source_locationt annotated = location;
+    annotated.set_function(unit.function);
+    annotated.set_property_class(check.property_class);
+    annotated.set_comment(check.description);
+    assertion.add_source_location() = annotated;
+    block.add(std::move(assertion));
+  }
+  if(block.statements().empty())
+    return value;
+  // a statement expression: the setup, the assertions, then the value
+  const typet type = value.type();
+  code_expressiont result_code{std::move(value)};
+  result_code.add_source_location() = location;
+  block.add(std::move(result_code));
+  block.add_source_location() = location;
+  side_effect_exprt result{ID_statement_expression, type, location};
+  result.add_to_operands(std::move(block));
+  return std::move(result);
+}
+
+exprt fortran_typecheckt::scalar_designator(
+  entityt &entity,
+  const source_locationt &location)
+{
+  exprt result =
+    has_own_storage(entity)
+      ? exprt{symbol_expr(variable_symbol(entity), location)}
+      : exprt{dereference_exprt{address_of_entity(entity, location)}};
+  result.add_source_location() = location;
+  return result;
+}
+
 exprt fortran_typecheckt::array_element(
   entityt &entity,
   const fortran_exprt &part_ref,
@@ -509,13 +555,39 @@ exprt fortran_typecheckt::array_element(
   // fastest
   exprt offset = from_integer(0, integer_type());
   exprt stride = from_integer(1, integer_type());
+  // F2023 9.5.3.1: each subscript within the bounds of its dimension;
+  // a subscript with side effects is evaluated once, into a temporary
+  code_blockt setup;
+  std::vector<checkt> bounds;
   for(std::size_t k = 0; k < rank; ++k)
   {
     const fortran_exprt &subscript = *part_ref.operands[k + 1];
     if(subscript.kind == fortran_exprt::kindt::RANGE)
       error(subscript.location, "array sections are not supported yet");
-    const exprt value = convert_to(convert_expr(subscript), integer_type());
+    exprt value = convert_to(convert_expr(subscript), integer_type());
     const dimensiont &d = entity.dimensions[k];
+    if(checks.bounds)
+    {
+      if(has_subexpr(value, ID_side_effect))
+      {
+        const symbol_exprt once = new_temporary(value.type(), location);
+        setup.add(assign(once, value, location));
+        value = once;
+      }
+      const std::string dimension = std::to_string(k + 1);
+      bounds.push_back(
+        {binary_relation_exprt{value, ID_ge, d.lower},
+         "array bounds",
+         "array '" + entity.name + "' lower bound in dimension " + dimension});
+      if(d.upper.is_not_nil())
+      {
+        bounds.push_back(
+          {binary_relation_exprt{value, ID_le, d.upper},
+           "array bounds",
+           "array '" + entity.name + "' upper bound in dimension " +
+             dimension});
+      }
+    }
     offset =
       plus_exprt{offset, mult_exprt{minus_exprt{value, d.lower}, stride}};
     if(k + 1 < rank)
@@ -525,7 +597,10 @@ exprt fortran_typecheckt::array_element(
       stride = mult_exprt{stride, extent};
     }
   }
-  return element_at(entity, simplify_expr(offset, ns), location);
+  return element_at(
+    entity,
+    with_checks(simplify_expr(offset, ns), std::move(setup), bounds, location),
+    location);
 }
 
 exprt fortran_typecheckt::convert_designator(const fortran_exprt &expr)
@@ -544,12 +619,7 @@ exprt fortran_typecheckt::convert_designator(const fortran_exprt &expr)
     {
       error(expr.location, "'" + expr.text + "' is not a variable");
     }
-    exprt result =
-      has_own_storage(entity)
-        ? exprt{symbol_expr(variable_symbol(entity), expr.location)}
-        : exprt{dereference_exprt{address_of_entity(entity, expr.location)}};
-    result.add_source_location() = expr.location;
-    return result;
+    return scalar_designator(entity, expr.location);
   }
   if(expr.kind == kt::PART_REF && expr.operands[0]->kind == kt::NAME)
   {
@@ -619,6 +689,7 @@ static irep_idt power_function(
   symbol_table_baset &symbol_table,
   const typet &base_type,
   const typet &exponent_type,
+  bool check_zero_base,
   const source_locationt &location)
 {
   const bool is_complex = base_type.id() == ID_complex;
@@ -697,6 +768,18 @@ static irep_idt power_function(
     // for a negative exponent, the integer quotient 1 / i ** -n
     // (F2023 10.1.5.2.2): 1 for i = 1, +-1 for i = -1, 0 otherwise
     code_blockt negative;
+    if(check_zero_base)
+    {
+      // F2023 10.1.5.2.4: the result is not defined, as it would be a
+      // division by zero
+      code_assertt nonzero{notequal_exprt{base, from_integer(0, base_type)}};
+      source_locationt annotated = location;
+      annotated.set_function(name);
+      annotated.set_property_class("division-by-zero");
+      annotated.set_comment("INTEGER zero raised to a negative power");
+      nonzero.add_source_location() = annotated;
+      negative.add(std::move(nonzero));
+    }
     const exprt minus_one = from_integer(-1, base_type);
     negative.add(code_frontend_returnt{if_exprt{
       equal_exprt{base, one},
@@ -773,8 +856,8 @@ exprt fortran_typecheckt::convert_power(
     error(location, "a numeric operand is required");
   if(is_integer(exponent.type()))
   {
-    const irep_idt function =
-      power_function(symbol_table, base.type(), exponent.type(), location);
+    const irep_idt function = power_function(
+      symbol_table, base.type(), exponent.type(), checks.div_by_zero, location);
     const typet type = base.type();
     exprt result = side_effect_expr_function_callt{
       symbol_expr(ns.lookup(function), location),

@@ -185,6 +185,7 @@ code_blockt fortran_typecheckt::convert_body()
     decl.add_source_location() = symbol.location;
     body.add(std::move(decl));
   }
+  body.append(unit.entry);
   body.append(statements);
   body.add_source_location() = unit.unit->statements.front()->location;
   return body;

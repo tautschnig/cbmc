@@ -783,10 +783,18 @@ Modules and internal procedures are not converted yet.
   in common, is an array of bytes; each object in it is accessed
   through a pointer at its offset. Units may declare a block with
   different objects (F2023 8.10.2.5).
-* **DATA** gives variables static storage and initial values. For an
-  object in a common block or an equivalence class, the initial value
-  of the array of bytes is a byte update of it, which BLOCK DATA and
-  other program units may contribute to.
+* **Initial values**: variables are undefined until defined (F2023
+  19.6), so static storage without an initial value is nondeterministic.
+  DATA statements, also those of block data program units, become
+  assignments in a constructor function, which `__CPROVER_initialize`
+  calls before the program starts; this works for any designator,
+  including objects in common blocks and equivalence classes.
+* **Restrictions on executions** that the standard states and CBMC's
+  generic checks cannot see are assertions: each subscript within the
+  bounds of its dimension (F2023 9.5.3.1, under `--bounds-check`), and
+  no INTEGER zero raised to a negative power (F2023 10.1.5.2.4, under
+  `--div-by-zero-check`). The bounds of adjustable arrays are evaluated
+  on entry (F2023 8.5.8.2).
 * **Control flow**: DO loops run for the iteration count of F77 11.10.3
   and F2023 11.1.7.4.1, computed when the loop starts; labels are code
   labels; computed, assigned and arithmetic-IF branches are

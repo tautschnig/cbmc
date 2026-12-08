@@ -1,0 +1,11 @@
+CORE
+main.f
+fail.c
+^EXIT=10$
+^SIGNAL=0$
+^\[found_\.assertion\.1\] line 10 undefined value: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Static storage without an initial value is nondeterministic, not zero.

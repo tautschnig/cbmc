@@ -8,7 +8,8 @@ C     values; so may DATA for an equivalence class
       EQUIVALENCE (M, N(2))
       DATA N /5, 6/
       IF (I .NE. 7 .OR. X .NE. 2.5) CALL FAIL(1)
-      IF (K(1) .NE. 0 .OR. K(3) .NE. 9) CALL FAIL(2)
+C     K(1) and K(2) are undefined: they have no initial value
+      IF (K(3) .NE. 9) CALL FAIL(2)
       IF (M .NE. 6) CALL FAIL(3)
       CALL OTHER
       END

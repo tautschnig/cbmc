@@ -15,6 +15,7 @@ Author: Kiro
 #include <util/exception_utils.h>
 #include <util/get_base_name.h>
 #include <util/message.h>
+#include <util/options.h>
 #include <util/std_code.h>
 #include <util/symbol_table_base.h>
 
@@ -262,6 +263,16 @@ static void report(
   log.error() << e.get_reason() << messaget::eom;
 }
 
+void fortran_languaget::set_language_options(
+  const optionst &options,
+  message_handlert &)
+{
+  auto enabled = [&options](const std::string &option)
+  { return !options.is_set(option) || options.get_bool_option(option); };
+  checks.bounds = enabled("bounds-check");
+  checks.div_by_zero = enabled("div-by-zero-check");
+}
+
 bool fortran_languaget::interfaces(
   symbol_table_baset &symbol_table,
   message_handlert &message_handler)
@@ -270,7 +281,8 @@ bool fortran_languaget::interfaces(
     return false;
   try
   {
-    fortran_typecheckt{symbol_table, message_handler}.add_interfaces(*file);
+    fortran_typecheckt{symbol_table, message_handler, checks}.add_interfaces(
+      *file);
   }
   catch(const invalid_source_file_exceptiont &e)
   {
@@ -344,7 +356,7 @@ bool fortran_languaget::typecheck(
   try
   {
     fortran_typecheckt::add_support_symbols(symbol_table);
-    fortran_typecheckt{symbol_table, message_handler}.convert(
+    fortran_typecheckt{symbol_table, message_handler, checks}.convert(
       *file,
       [this, &name](const fortran_program_unitt &unit)
       { return module_name(unit) == name; });
