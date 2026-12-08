@@ -2027,7 +2027,14 @@ codet python_convertert::convert_function_def(const jsont &stmt)
       // regular params if no *args). We can scan parameters by
       // identifier-prefix to locate them.
       std::size_t kwonly_count = as_array(kwonly).size();
-      std::size_t kwonly_start = parameters.size() - kwonly_count;
+      // after the positional parameters and *args (**kwargs comes after
+      // them: counting from the end misplaced them by one)
+      std::size_t kwonly_start = 0;
+      for(const char *g : {"posonlyargs", "args"})
+        if(json_member(args_node, g).is_array())
+          kwonly_start += as_array(json_member(args_node, g)).size();
+      if(json_member(args_node, "vararg").is_object())
+        ++kwonly_start;
       auto kw_it = as_array(kwonly).begin();
       auto def_it = as_array(kw_defaults).begin();
       for(std::size_t k = 0; k < kwonly_count; k++, ++kw_it, ++def_it)
@@ -6365,13 +6372,25 @@ codet python_convertert::convert_class_def(const jsont &stmt)
           {
             const jsont &m_args_node = json_member(item, "args");
             const jsont &m_defaults = json_member(m_args_node, "defaults");
-            if(m_defaults.is_array() && !as_array(m_defaults).empty())
+            // `defaults` belong to the last positional parameters
+            // (posonlyargs + args, self included); *args, keyword-only and
+            // **kwargs parameters come after them and must not shift the
+            // alignment (as for functions; a keyword-only parameter shifted
+            // every default by one).
+            std::size_t m_pos = 0;
+            for(const char *g : {"posonlyargs", "args"})
+              if(json_member(m_args_node, g).is_array())
+                m_pos += as_array(json_member(m_args_node, g)).size();
+            if(m_pos > parameters.size())
+              m_pos = parameters.size();
+            if(
+              m_defaults.is_array() && !as_array(m_defaults).empty() &&
+              as_array(m_defaults).size() <= m_pos)
             {
               std::size_t mn_defaults = as_array(m_defaults).size();
-              std::size_t mfirst_default = parameters.size() - mn_defaults;
+              std::size_t mfirst_default = m_pos - mn_defaults;
               auto m_def_it = as_array(m_defaults).begin();
-              for(std::size_t i = mfirst_default; i < parameters.size();
-                  i++, ++m_def_it)
+              for(std::size_t i = mfirst_default; i < m_pos; i++, ++m_def_it)
               {
                 exprt val = convert_expression(*m_def_it);
                 if(val.is_nil())
@@ -6422,11 +6441,36 @@ codet python_convertert::convert_class_def(const jsont &stmt)
                       code_frontend_assignt{
                         symbol_table.lookup_ref(ti).symbol_expr(), val});
                   }
-                  default_values[{method_name, i}] =
+                  default_values[{class_name + "::" + method_name, i}] =
                     symbol_table.lookup_ref(ti).symbol_expr();
                 }
                 else
-                  default_values[{method_name, i}] = val;
+                  default_values[{class_name + "::" + method_name, i}] = val;
+              }
+            }
+            // Keyword-only parameters' defaults (`def m(self, a, *, c=3)`):
+            // they come after the positional parameters and *args.
+            const jsont &m_kwonly = json_member(m_args_node, "kwonlyargs");
+            const jsont &m_kw_defaults =
+              json_member(m_args_node, "kw_defaults");
+            if(
+              m_kwonly.is_array() && m_kw_defaults.is_array() &&
+              as_array(m_kwonly).size() == as_array(m_kw_defaults).size())
+            {
+              const std::size_t kw_start =
+                m_pos +
+                (json_member(m_args_node, "vararg").is_object() ? 1 : 0);
+              std::size_t k = 0;
+              for(const auto &d : as_array(m_kw_defaults))
+              {
+                const std::size_t idx = kw_start + k++;
+                if(d.is_null() || idx >= parameters.size())
+                  continue;
+                exprt val = convert_expression(d);
+                if(
+                  !val.is_nil() && val.type().id() != ID_struct &&
+                  val.type().id() != ID_pointer)
+                  default_values[{class_name + "::" + method_name, idx}] = val;
               }
             }
           }

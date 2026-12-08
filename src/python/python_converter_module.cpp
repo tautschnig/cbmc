@@ -4330,8 +4330,11 @@ python_convertert::callee_signature_key(const symbolt *sym) const
     return key;
   key.known = true;
   key.type = sym->type;
-  // Defaults and *args, keyed by the function's base name.
-  const std::string bn = id2string(sym->base_name);
+  // Defaults and *args, keyed by the function's base name (a method's by
+  // its class and name).
+  const std::string bn = id2string(sym->name).find("::", 8) != std::string::npos
+                           ? method_defaults_key(sym->name)
+                           : id2string(sym->base_name);
   for(auto it = default_values.lower_bound({bn, 0});
       it != default_values.end() && it->first.first == bn;
       ++it)

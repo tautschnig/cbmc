@@ -3689,16 +3689,16 @@ std::optional<exprt> python_convertert::try_method_call(
                                           const code_typet &mty,
                                           exprt::operandst &mcall_args)
           {
-            (void)owner_cls;
             const std::size_t nparams = mty.parameters().size();
             // default_values is populated for every module (including the
-            // library) at definition time, keyed by {method_name, param
+            // library) at definition time, keyed by {Class::method, param
             // index incl. self}. Python defaults are contiguous at the end,
             // so stop at the first missing param (a genuinely required arg
             // is left for the GOTO layer).
             for(std::size_t i = mcall_args.size(); i < nparams; i++)
             {
-              auto dit = default_values.find({method_name, i});
+              auto dit =
+                default_values.find({owner_cls + "::" + method_name, i});
               if(dit == default_values.end())
                 break;
               exprt dv = dit->second;
@@ -4276,7 +4276,8 @@ std::optional<exprt> python_convertert::try_method_call(
             const auto &mparams = method_type.parameters();
             for(std::size_t i = arguments.size(); i < mparams.size(); i++)
             {
-              auto def_it = default_values.find({method_name, i});
+              auto def_it =
+                default_values.find({method_defaults_key(method_sym->name), i});
               if(def_it == default_values.end())
                 break;
               exprt d = def_it->second;
@@ -4642,12 +4643,11 @@ std::optional<exprt> python_convertert::try_method_call(
               if(arguments[i].is_nil())
               {
                 // PLR §8.7: try the default-values map first
-                // (definition-time-evaluated defaults). Class
-                // method defaults are stored under the bare
-                // method name (the same key used for top-level
-                // functions). Fall back to safe_zero only if
+                // (definition-time-evaluated defaults), keyed by the
+                // method's class and name. Fall back to safe_zero only if
                 // no default is registered.
-                auto def_it = default_values.find({method_name, i});
+                auto def_it =
+                  default_values.find({method_defaults_key(method_id), i});
                 if(def_it != default_values.end())
                 {
                   arguments[i] = def_it->second;

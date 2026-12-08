@@ -8241,15 +8241,21 @@ python_convertert::build_class_init_call(
     }
   }
 
-  // Pad any unprovided positional with safe_zero(param_type).
+  // PLR 8.7: a parameter not supplied takes its default value (evaluated
+  // at definition time). They were padded with zero: `C(1)` with
+  // `def __init__(self, a, b=2)` bound b to 0 (a false proof). A parameter
+  // without a default (a missing argument, TypeError at the call, which
+  // validate_call_signature reports) keeps the zero.
   while(init_args.size() < params.size())
-    init_args.push_back(safe_zero(params[init_args.size()].type()));
-
-  // Replace nil entries (left as gaps by keyword matching) with
-  // the same safe_zero default.
+    init_args.push_back(nil_exprt{});
   for(std::size_t i = 0; i < init_args.size() && i < params.size(); i++)
   {
-    if(init_args[i].is_nil())
+    if(!init_args[i].is_nil())
+      continue;
+    const auto def_it = default_values.find({method_defaults_key(init_id), i});
+    if(def_it != default_values.end())
+      init_args[i] = def_it->second;
+    else
       init_args[i] = safe_zero(params[i].type());
   }
 

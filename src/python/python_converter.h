@@ -962,7 +962,17 @@ private:
   std::set<irep_idt> function_has_kwargs;
   // Default parameter values evaluated at definition time
   // Maps (function_name, param_index) → default value expression
+  /// Definition-time default values, by {function, parameter index}: a
+  /// function by its qualified name, a method by "Class::method" (two
+  /// classes' methods of one name have their own defaults).
   std::map<std::pair<std::string, std::size_t>, exprt> default_values;
+  /// The default_values key of the method symbol \p id ("python::C::m":
+  /// "C::m").
+  static std::string method_defaults_key(const irep_idt &id)
+  {
+    const std::string s = id2string(id);
+    return s.rfind("python::", 0) == 0 ? s.substr(8) : s;
+  }
   // PLR §8.7 mutable-default gotcha for METHODS: a method`s mutable
   // (list/dict/set) default is frozen into a static-lifetime symbol so the
   // shared state persists across calls (the module-level def path freezes its

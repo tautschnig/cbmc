@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.7: a parameter without an argument takes its default value. A
+constructor call padded such parameters with zero (`A(1)` with `b=2` gave
+b = 0) and method defaults were stored under the bare method name (B.m's
+x=5 replaced A.m's x=1): false proofs, present at 43e67a737c5. A
+keyword-only parameter shifted every positional default of a method by
+one, and a function's keyword-only defaults were misplaced by one when it
+had **kwargs (wrong values). Defaults are now keyed by class and method
+and aligned to the positional parameters, and constructors use them.
