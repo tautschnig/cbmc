@@ -180,13 +180,13 @@ void print_global_state_size(const goto_modelt &goto_model)
         if(ode.root_object().id() == ID_symbol)
         {
           const symbol_exprt &symbol_expr = to_symbol_expr(ode.root_object());
-          initialized.insert(symbol_expr.get_identifier());
+          initialized.insert(symbol_expr.identifier());
         }
       }
     }
   }
 
-  mp_integer total_size = 0;
+  bitst total_size{0};
 
   for(const auto &symbol_entry : goto_model.symbol_table.symbols)
   {
@@ -201,7 +201,7 @@ void print_global_state_size(const goto_modelt &goto_model)
     }
 
     const auto bits = pointer_offset_bits(symbol.type, ns);
-    if(bits.has_value() && bits.value() > 0)
+    if(bits.has_value() && bits.value() > bitst{0})
       total_size += bits.value();
   }
 

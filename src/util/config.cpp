@@ -21,6 +21,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <climits>
 #include <cstdlib>
+#include <type_traits>
 
 configt config;
 
@@ -59,8 +60,8 @@ void configt::ansi_ct::set_LP64()
   char_is_unsigned=false;
   wchar_t_is_unsigned=false;
   wchar_t_width=4*8;
-  alignment=1;
-  memory_operand_size=int_width/8;
+  alignment = bytest{1};
+  memory_operand_size = bytest{int_width / 8};
 }
 
 /// int=64, long=64, pointer=64
@@ -83,8 +84,8 @@ void configt::ansi_ct::set_ILP64()
   char_is_unsigned=false;
   wchar_t_is_unsigned=false;
   wchar_t_width=4*8;
-  alignment=1;
-  memory_operand_size=int_width/8;
+  alignment = bytest{1};
+  memory_operand_size = bytest{int_width / 8};
 }
 
 /// int=32, long=32, pointer=64
@@ -103,8 +104,8 @@ void configt::ansi_ct::set_LLP64()
   char_is_unsigned=false;
   wchar_t_is_unsigned=false;
   wchar_t_width=4*8;
-  alignment=1;
-  memory_operand_size=int_width/8;
+  alignment = bytest{1};
+  memory_operand_size = bytest{int_width / 8};
 }
 
 /// int=32, long=32, pointer=32
@@ -123,8 +124,8 @@ void configt::ansi_ct::set_ILP32()
   char_is_unsigned=false;
   wchar_t_is_unsigned=false;
   wchar_t_width=4*8;
-  alignment=1;
-  memory_operand_size=int_width/8;
+  alignment = bytest{1};
+  memory_operand_size = bytest{int_width / 8};
 }
 
 /// int=16, long=32, pointer=32
@@ -143,8 +144,27 @@ void configt::ansi_ct::set_LP32()
   char_is_unsigned=false;
   wchar_t_is_unsigned=false;
   wchar_t_width=4*8;
-  alignment=1;
-  memory_operand_size=int_width/8;
+  alignment = bytest{1};
+  memory_operand_size = bytest{int_width / 8};
+}
+
+/// Sets the architectural parameter recording the order in which compilers
+/// evaluate the arguments of a function call from `mode` and
+/// `arch_is_x86_family`: Visual Studio evaluates right-to-left on all
+/// architectures (verified on x86, x64, arm64), GCC evaluates right-to-left
+/// on the x86 family only, and left-to-right is used in all other cases.
+/// This needs to be re-invoked when either input changes; in particular,
+/// goto-cc switches `mode` after the architecture has been configured.
+void configt::ansi_ct::set_argument_evaluation_order()
+{
+  if(
+    mode == flavourt::VISUAL_STUDIO ||
+    (arch_is_x86_family && mode == flavourt::GCC))
+  {
+    argument_evaluation_order = argument_evaluation_ordert::RIGHT_TO_LEFT;
+  }
+  else
+    argument_evaluation_order = argument_evaluation_ordert::LEFT_TO_RIGHT;
 }
 
 /// Reports that the Visual Studio flavour, which --os windows selects
@@ -161,6 +181,8 @@ void configt::ansi_ct::set_LP32()
 void configt::ansi_ct::set_arch_spec_i386()
 {
   arch_defines.clear();
+  arch_is_x86_family = true;
+  set_argument_evaluation_order();
   set_ILP32();
   endianness=endiannesst::IS_LITTLE_ENDIAN;
   char_is_unsigned=false;
@@ -194,6 +216,8 @@ void configt::ansi_ct::set_arch_spec_i386()
 void configt::ansi_ct::set_arch_spec_x86_64()
 {
   arch_defines.clear();
+  arch_is_x86_family = true;
+  set_argument_evaluation_order();
   set_LP64();
   endianness=endiannesst::IS_LITTLE_ENDIAN;
   long_double_width=16*8;
@@ -233,6 +257,8 @@ void configt::ansi_ct::set_arch_spec_x86_64()
 void configt::ansi_ct::set_arch_spec_power(const irep_idt &subarch)
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   if(subarch=="powerpc")
     set_ILP32();
   else // ppc64 or ppc64le
@@ -295,6 +321,8 @@ void configt::ansi_ct::set_arch_spec_power(const irep_idt &subarch)
 void configt::ansi_ct::set_arch_spec_arm(const irep_idt &subarch)
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   if(subarch=="arm64")
   {
     set_LP64();
@@ -308,6 +336,10 @@ void configt::ansi_ct::set_arch_spec_arm(const irep_idt &subarch)
 
   endianness=endiannesst::IS_LITTLE_ENDIAN;
   char_is_unsigned=true;
+  // The procedure call standards for both 32-bit and 64-bit Arm (AAPCS and
+  // AAPCS64) make wchar_t an unsigned integer type. Apple, NetBSD, and OpenBSD
+  // deviate from this, see configt::set_os_arch_overrides.
+  wchar_t_is_unsigned = true;
   NULL_is_zero=true;
 
   switch(mode)
@@ -342,6 +374,8 @@ void configt::ansi_ct::set_arch_spec_arm(const irep_idt &subarch)
 void configt::ansi_ct::set_arch_spec_alpha()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_LP64();
   endianness=endiannesst::IS_LITTLE_ENDIAN;
   long_double_width=16*8;
@@ -372,6 +406,8 @@ void configt::ansi_ct::set_arch_spec_alpha()
 void configt::ansi_ct::set_arch_spec_mips(const irep_idt &subarch)
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   if(subarch=="mipsel" ||
      subarch=="mips" ||
      subarch=="mipsn32el" ||
@@ -422,6 +458,8 @@ void configt::ansi_ct::set_arch_spec_mips(const irep_idt &subarch)
 void configt::ansi_ct::set_arch_spec_riscv64()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_LP64();
   endianness = endiannesst::IS_LITTLE_ENDIAN;
   long_double_width = 16 * 8;
@@ -449,6 +487,8 @@ void configt::ansi_ct::set_arch_spec_riscv64()
 void configt::ansi_ct::set_arch_spec_s390()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_ILP32();
   endianness=endiannesst::IS_BIG_ENDIAN;
   long_double_width=16*8;
@@ -478,6 +518,8 @@ void configt::ansi_ct::set_arch_spec_s390()
 void configt::ansi_ct::set_arch_spec_s390x()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_LP64();
   endianness=endiannesst::IS_BIG_ENDIAN;
   char_is_unsigned=true;
@@ -506,6 +548,8 @@ void configt::ansi_ct::set_arch_spec_s390x()
 void configt::ansi_ct::set_arch_spec_sparc(const irep_idt &subarch)
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   if(subarch=="sparc64")
   {
     set_LP64();
@@ -546,6 +590,8 @@ void configt::ansi_ct::set_arch_spec_sparc(const irep_idt &subarch)
 void configt::ansi_ct::set_arch_spec_ia64()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_LP64();
   long_double_width=16*8;
   endianness=endiannesst::IS_LITTLE_ENDIAN;
@@ -578,6 +624,8 @@ void configt::ansi_ct::set_arch_spec_ia64()
 void configt::ansi_ct::set_arch_spec_x32()
 {
   arch_defines.clear();
+  arch_is_x86_family = true;
+  set_argument_evaluation_order();
   // This is a variant of x86_64 that has
   // 32-bit long int and 32-bit pointers.
   set_ILP32();
@@ -614,6 +662,8 @@ void configt::ansi_ct::set_arch_spec_x32()
 void configt::ansi_ct::set_arch_spec_v850()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   // The Renesas V850 is a 32-bit microprocessor used in
   // many automotive applications.  This spec is written from the
   // architecture manual rather than having access to a running
@@ -638,6 +688,8 @@ void configt::ansi_ct::set_arch_spec_v850()
 void configt::ansi_ct::set_arch_spec_hppa()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_ILP32();
   long_double_width=8*8; // different from i386
   endianness=endiannesst::IS_BIG_ENDIAN;
@@ -667,6 +719,8 @@ void configt::ansi_ct::set_arch_spec_hppa()
 void configt::ansi_ct::set_arch_spec_sh4()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_ILP32();
   long_double_width=8*8; // different from i386
   endianness=endiannesst::IS_LITTLE_ENDIAN;
@@ -697,6 +751,8 @@ void configt::ansi_ct::set_arch_spec_sh4()
 void configt::ansi_ct::set_arch_spec_loongarch64()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_LP64();
   endianness = endiannesst::IS_LITTLE_ENDIAN;
   long_double_width = 16 * 8;
@@ -726,6 +782,8 @@ void configt::ansi_ct::set_arch_spec_loongarch64()
 void configt::ansi_ct::set_arch_spec_emscripten()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_ILP32();
   endianness = endiannesst::IS_LITTLE_ENDIAN;
   long_double_width = 16 * 8;
@@ -789,6 +847,8 @@ configt::cppt::cpp_standardt configt::cppt::default_cpp_standard()
 void configt::ansi_ct::set_arch_spec_cray_t3e()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_ILP64();
   short_int_width = 4 * 8;
   wchar_t_width = 8 * 8;
@@ -842,6 +902,8 @@ void configt::ansi_ct::set_arch_spec_cray_t3e()
 void configt::ansi_ct::set_arch_spec_avr()
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_LP32();
   pointer_width = 2 * 8;
   double_width = 4 * 8;
@@ -885,6 +947,8 @@ void configt::ansi_ct::set_arch_spec_avr()
 void configt::ansi_ct::set_arch_spec_msp430(const irep_idt &subarch)
 {
   arch_defines.clear();
+  arch_is_x86_family = false;
+  set_argument_evaluation_order();
   set_LP32();
   if(subarch == "msp430")
     pointer_width = 2 * 8;
@@ -934,6 +998,8 @@ void configt::set_arch(const irep_idt &arch)
     ansi_c.endianness=configt::ansi_ct::endiannesst::NO_ENDIANNESS;
     ansi_c.lib=configt::ansi_ct::libt::LIB_NONE;
     ansi_c.NULL_is_zero=false;
+    ansi_c.arch_is_x86_family = false;
+    ansi_c.set_argument_evaluation_order();
 
     if(sizeof(long int)==8)
       ansi_c.set_64();
@@ -1030,6 +1096,67 @@ configt::bv_encodingt parse_object_bits_encoding(
   return bv_encoding;
 }
 
+void configt::set_os_arch_overrides()
+{
+  const irep_idt &os = ansi_c.os_name;
+  const irep_idt &arch = ansi_c.arch;
+  const bool is_arm =
+    arch == "arm64" || arch == "armhf" || arch == "armel" || arch == "arm";
+
+  if(os == "windows")
+  {
+    // 64-bit Windows uses the LLP64 data model, whatever the
+    // architecture: sizeof(void *)==8, but sizeof(long)==4!
+    if(ansi_c.pointer_width == 64)
+      ansi_c.set_LLP64();
+
+    // On Windows, char is signed (Visual Studio's /J makes it
+    // unsigned), and wchar_t is unsigned 16 bit, regardless of the
+    // compiler used.
+    ansi_c.char_is_unsigned = false;
+    ansi_c.wchar_t_width = 2 * 8;
+    ansi_c.wchar_t_is_unsigned = true;
+
+    // long double is the same as double in Visual Studio,
+    // but it's 16 bytes with GCC with the 64-bit target.
+    if(arch == "x86_64" && ansi_c.mode == ansi_ct::flavourt::GCC)
+      ansi_c.long_double_width = 16 * 8;
+    else
+      ansi_c.long_double_width = 8 * 8;
+  }
+  else if(os == "macos" && is_arm)
+  {
+    // Apple's Arm platforms deviate from AAPCS/AAPCS64, see
+    // https://developer.apple.com/documentation/xcode/
+    // writing_arm64_code_for_apple_platforms#//apple_ref/doc/uid/TP40013702-SW1
+    ansi_c.char_is_unsigned = false;
+    ansi_c.wchar_t_is_unsigned = false;
+    ansi_c.long_double_width = 8 * 8;
+  }
+  else if((os == "netbsd" || os == "openbsd") && is_arm)
+  {
+    // NetBSD and OpenBSD deviate from AAPCS/AAPCS64: wchar_t is int.
+    ansi_c.wchar_t_is_unsigned = false;
+  }
+  else if(
+    os == "freebsd" &&
+    (arch == "powerpc" || arch == "ppc64" || arch == "ppc64le"))
+  {
+    // FreeBSD/PowerPC does not use the 128-bit long double assumed by
+    // set_arch_spec_power(): it is 64-bit, except on powerpc64le since
+    // FreeBSD 16.0, where it is IEEE binary128.  The width is a property
+    // of the release, which the target triple does not carry, so follow
+    // the toolchain when verifying natively and assume FreeBSD >= 16.0
+    // when cross-verifying.
+    if(arch == this_architecture() && os == this_operating_system())
+      ansi_c.long_double_width = sizeof(long double) * CHAR_BIT;
+    else if(arch == "ppc64le")
+      ansi_c.long_double_width = 16 * 8;
+    else
+      ansi_c.long_double_width = 8 * 8;
+  }
+}
+
 bool configt::set(const cmdlinet &cmdline)
 {
   // defaults -- we match the architecture we have ourselves
@@ -1037,6 +1164,7 @@ bool configt::set(const cmdlinet &cmdline)
   cpp.cpp_standard=cppt::default_cpp_standard();
 
   ansi_c.single_precision_constant=false;
+  ansi_c.allow_anonymous_struct_embedding = false;
   ansi_c.for_has_scope=true; // C99 or later
   ansi_c.ts_18661_3_Floatn_types=false;
   ansi_c.__float128_is_keyword = false;
@@ -1250,41 +1378,9 @@ bool configt::set(const cmdlinet &cmdline)
   if(ansi_c.preprocessor == ansi_ct::preprocessort::GCC)
     ansi_c.gcc__float128_type = true;
 
-  // the architecture, adjusted for the operating system
-  const auto set_arch_for_os = [&]()
-  {
-    set_arch(arch);
-
-    if(os == "windows")
-    {
-      // 64-bit Windows uses the LLP64 data model, whatever the
-      // architecture: sizeof(void *)==8, but sizeof(long)==4!
-      if(ansi_c.pointer_width == 64)
-        ansi_c.set_LLP64();
-
-      // On Windows, char is signed (Visual Studio's /J makes it
-      // unsigned), and wchar_t is unsigned 16 bit, regardless of the
-      // compiler used.
-      ansi_c.char_is_unsigned = false;
-      ansi_c.wchar_t_width = 2 * 8;
-      ansi_c.wchar_t_is_unsigned = true;
-
-      // long double is the same as double in Visual Studio,
-      // but it's 16 bytes with GCC with the 64-bit target.
-      if(arch == "x86_64" && cmdline.isset("gcc"))
-        ansi_c.long_double_width = 16 * 8;
-      else
-        ansi_c.long_double_width = 8 * 8;
-    }
-    else if(os == "macos" && arch == "arm64")
-    {
-      // https://developer.apple.com/documentation/xcode/
-      // writing_arm64_code_for_apple_platforms#//apple_ref/doc/uid/TP40013702-SW1
-      ansi_c.char_is_unsigned = false;
-      ansi_c.long_double_width = 8 * 8;
-    }
-  };
-  set_arch_for_os();
+  ansi_c.os_name = os;
+  set_arch(arch);
+  set_os_arch_overrides();
 
   // Let's check some of the type widths in case we run
   // the same architecture and OS that we are verifying for.
@@ -1321,6 +1417,12 @@ bool configt::set(const cmdlinet &cmdline)
       ansi_c.char_is_unsigned ==
         (static_cast<char>((1 << CHAR_BIT) - 1) == (1 << CHAR_BIT) - 1),
       "char_is_unsigned flag shall indicate system char unsignedness");
+    INVARIANT(
+      ansi_c.wchar_t_width == sizeof(wchar_t) * CHAR_BIT,
+      "wchar_t width shall be equal to the system wchar_t width");
+    INVARIANT(
+      ansi_c.wchar_t_is_unsigned == std::is_unsigned<wchar_t>::value,
+      "wchar_t_is_unsigned flag shall indicate system wchar_t unsignedness");
 
 #ifndef _WIN32
     // On Windows, long double width varies by compiler
@@ -1368,7 +1470,8 @@ bool configt::set(const cmdlinet &cmdline)
     ((arch == "i386" || arch == "x32") && ansi_c.pointer_width == 64))
   {
     arch = ansi_c.pointer_width == 32 ? "i386" : "x86_64";
-    set_arch_for_os();
+    set_arch(arch);
+    set_os_arch_overrides();
     set_data_model();
   }
 
@@ -1610,9 +1713,10 @@ void configt::set_from_symbol_table(const symbol_table_baset &symbol_table)
   // ts_18661_3_Floatn_types, __float128_is_keyword, float16_type, bf16_type,
   // fp16_type are not architectural features, and thus not stored in namespace
 
-  ansi_c.alignment=unsigned_from_ns(ns, "alignment");
+  ansi_c.alignment = bytest{unsigned_from_ns(ns, "alignment")};
 
-  ansi_c.memory_operand_size=unsigned_from_ns(ns, "memory_operand_size");
+  ansi_c.memory_operand_size =
+    bytest{unsigned_from_ns(ns, "memory_operand_size")};
 
   ansi_c.endianness=(ansi_ct::endiannesst)unsigned_from_ns(ns, "endianness");
 
@@ -1623,6 +1727,22 @@ void configt::set_from_symbol_table(const symbol_table_baset &symbol_table)
     ansi_c.os=ansi_ct::string_to_os(id2string(string_from_ns(ns, "os")));
 
   ansi_c.NULL_is_zero = unsigned_from_ns(ns, "NULL_is_zero") != 0;
+
+  // goto binaries created before this architecture parameter was introduced
+  // may lack the symbol; keep the default set via set_arch above in that
+  // case. Note that this fallback depends on the loading tool's compiler
+  // flavour (`mode` is not stored in goto binaries), so, e.g., an old
+  // Clang-produced x86-family binary loaded with GCC defaults is modelled
+  // as right-to-left.
+  if(
+    symbol_table.symbols.find(CPROVER_PREFIX "architecture_"
+                                             "argument_evaluation_order") !=
+    symbol_table.symbols.end())
+  {
+    ansi_c.argument_evaluation_order =
+      static_cast<ansi_ct::argument_evaluation_ordert>(
+        unsigned_from_ns(ns, "argument_evaluation_order"));
+  }
 
   // mode, preprocessor (and all preprocessor command line options),
   // lib, string_abstraction not stored in namespace
@@ -1824,4 +1944,9 @@ mp_integer configt::max_malloc_size() const
   // is number of bits, less the signed bit.
   const auto bits_for_positive_offset = offset_bits - 1;
   return ((mp_integer)1) << (mp_integer)bits_for_positive_offset;
+}
+
+irep_idt configt::rounding_mode_identifier()
+{
+  return CPROVER_PREFIX "rounding_mode";
 }

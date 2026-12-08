@@ -9,20 +9,19 @@ Author: Diffblue Ltd.
 /// \file
 /// Unit tests for miniBDD
 
-#include <testing-utils/message.h>
-#include <testing-utils/use_catch.h>
-
-#include <solvers/bdd/miniBDD/miniBDD.h>
-#include <solvers/flattening/boolbv.h>
-#include <solvers/prop/bdd_expr.h>
-
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
 #include <util/expanding_vector.h>
 #include <util/format_expr.h>
 #include <util/namespace.h>
-#include <util/symbol_table.h>
+
+#include <solvers/bdd/miniBDD/miniBDD.h>
+#include <solvers/flattening/boolbv.h>
+#include <solvers/prop/bdd_expr.h>
+#include <testing-utils/empty_namespace.h>
+#include <testing-utils/message.h>
+#include <testing-utils/use_catch.h>
 
 class bdd_propt : public propt
 {
@@ -202,11 +201,9 @@ SCENARIO("miniBDD", "[core][solver][miniBDD]")
 
   GIVEN("A bdd for x&!x==0")
   {
-    symbol_tablet symbol_table;
-    namespacet ns(symbol_table);
     mini_bdd_mgrt bdd_mgr;
     bdd_propt bdd_prop(bdd_mgr);
-    boolbvt boolbv(ns, bdd_prop, null_message_handler);
+    boolbvt boolbv(empty_namespace, bdd_prop, null_message_handler);
 
     unsignedbv_typet type(2);
     symbol_exprt var("x", type);
@@ -220,11 +217,9 @@ SCENARIO("miniBDD", "[core][solver][miniBDD]")
 
   GIVEN("A bdd for x+x==1")
   {
-    symbol_tablet symbol_table;
-    namespacet ns(symbol_table);
     mini_bdd_mgrt bdd_mgr;
     bdd_propt bdd_prop(bdd_mgr);
-    boolbvt boolbv(ns, bdd_prop, null_message_handler);
+    boolbvt boolbv(empty_namespace, bdd_prop, null_message_handler);
 
     unsignedbv_typet type(32);
     symbol_exprt var("x", type);
@@ -237,11 +232,9 @@ SCENARIO("miniBDD", "[core][solver][miniBDD]")
 
   GIVEN("A bdd for x*y==y*x")
   {
-    symbol_tablet symbol_table;
-    namespacet ns(symbol_table);
     mini_bdd_mgrt bdd_mgr;
     bdd_propt bdd_prop(bdd_mgr);
-    boolbvt boolbv(ns, bdd_prop, null_message_handler);
+    boolbvt boolbv(empty_namespace, bdd_prop, null_message_handler);
 
     unsignedbv_typet type(4);
     symbol_exprt var_x("x", type);
@@ -255,11 +248,9 @@ SCENARIO("miniBDD", "[core][solver][miniBDD]")
 
   GIVEN("A bdd for x*x==2")
   {
-    symbol_tablet symbol_table;
-    namespacet ns(symbol_table);
     mini_bdd_mgrt bdd_mgr;
     bdd_propt bdd_prop(bdd_mgr);
-    boolbvt boolbv(ns, bdd_prop, null_message_handler);
+    boolbvt boolbv(empty_namespace, bdd_prop, null_message_handler);
 
     unsignedbv_typet type(8);
     symbol_exprt var_x("x", type);
@@ -272,11 +263,9 @@ SCENARIO("miniBDD", "[core][solver][miniBDD]")
 
   GIVEN("A bdd for x*x==4")
   {
-    symbol_tablet symbol_table;
-    namespacet ns(symbol_table);
     mini_bdd_mgrt bdd_mgr;
     bdd_propt bdd_prop(bdd_mgr);
-    boolbvt boolbv(ns, bdd_prop, null_message_handler);
+    boolbvt boolbv(empty_namespace, bdd_prop, null_message_handler);
 
     unsignedbv_typet type(8);
     symbol_exprt var_x("x", type);
@@ -334,9 +323,6 @@ SCENARIO("miniBDD", "[core][solver][miniBDD]")
 
     or_exprt o(and_exprt(a, b), not_exprt(a));
 
-    symbol_tablet symbol_table;
-    namespacet ns(symbol_table);
-
     {
       std::ostringstream oss;
       oss << format(o);
@@ -350,6 +336,117 @@ SCENARIO("miniBDD", "[core][solver][miniBDD]")
       std::ostringstream oss;
       oss << format(bdd_expr_converter.as_expr(t));
       REQUIRE(oss.str() == "¬a ∨ b");
+    }
+  }
+}
+
+SCENARIO("miniBDD restrict", "[core][solver][miniBDD]")
+{
+  GIVEN("A BDD for (x & y) | z")
+  {
+    mini_bdd_mgrt mgr;
+    mini_bddt x = mgr.Var("x");
+    mini_bddt y = mgr.Var("y");
+    mini_bddt z = mgr.Var("z");
+    mini_bddt f = (x & y) | z;
+
+    // BDDs are canonical, hence node-number equality is semantic equality
+    REQUIRE(restrict(f, x.var(), true).node_number() == (y | z).node_number());
+    REQUIRE(restrict(f, x.var(), false).node_number() == z.node_number());
+    REQUIRE(restrict(f, z.var(), true).is_true());
+    REQUIRE(restrict(f, z.var(), false).node_number() == (x & y).node_number());
+    REQUIRE(exists(f, y.var()).node_number() == (x | z).node_number());
+    REQUIRE(substitute(f, z.var(), !x).node_number() == (y | !x).node_number());
+  }
+
+  GIVEN("A parity BDD, which has linear size but exponentially many paths")
+  {
+    mini_bdd_mgrt mgr;
+    const std::size_t n = 64;
+    std::vector<mini_bddt> vars;
+    for(std::size_t i = 0; i < n; ++i)
+      vars.push_back(mgr.Var("x" + std::to_string(i)));
+
+    mini_bddt parity = mgr.False();
+    mini_bddt parity_prefix = mgr.False();
+    for(std::size_t i = 0; i < n; ++i)
+    {
+      parity = parity ^ vars[i];
+      if(i + 1 < n)
+        parity_prefix = parity;
+    }
+
+    // Without a computed table this would visit 2^63 paths.
+    REQUIRE(
+      restrict(parity, vars.back().var(), false).node_number() ==
+      parity_prefix.node_number());
+    REQUIRE(
+      restrict(parity, vars.back().var(), true).node_number() ==
+      (!parity_prefix).node_number());
+    REQUIRE(exists(parity, vars.back().var()).is_true());
+  }
+}
+
+/// \return The value of \p f for \p assignment, whose bit `i - 1` is the
+///   value of the variable with index i
+static bool evaluate(const mini_bddt &f, unsigned assignment)
+{
+  const mini_bddt *node = &f;
+  while(!node->is_constant())
+  {
+    node =
+      ((assignment >> (node->var() - 1)) & 1) ? &node->high() : &node->low();
+  }
+  return node->is_true();
+}
+
+SCENARIO("miniBDD unique table", "[core][solver][miniBDD]")
+{
+  GIVEN("A manager with three variables")
+  {
+    mini_bdd_mgrt mgr;
+    mini_bddt a = mgr.Var("a");
+    mini_bddt b = mgr.Var("b");
+    mini_bddt c = mgr.Var("c");
+    const std::size_t baseline = mgr.number_of_nodes();
+
+    THEN("Equivalent functions share a node, and released nodes are freed")
+    {
+      // later rounds reuse the nodes that earlier rounds released
+      for(int round = 0; round < 3; ++round)
+      {
+        mini_bddt f1 = (a & b) | c;
+        mini_bddt f2 = !(!c & !(b & a));
+        REQUIRE(f1.node_number() == f2.node_number());
+      }
+      REQUIRE(mgr.number_of_nodes() == baseline);
+    }
+
+    THEN("mk returns the node that exists for its arguments")
+    {
+      mini_bddt n1 = mgr.mk(a.var(), b, c);
+      mini_bddt n2 = mgr.mk(a.var(), b, c);
+      REQUIRE(n1.node_number() == n2.node_number());
+    }
+
+    THEN("A reused node is found under its new arguments only")
+    {
+      unsigned released;
+      {
+        mini_bddt f = a & b;
+        released = f.node_number();
+      }
+      // the node of a & b, now free, is reused for a | c
+      mini_bddt g = a | c;
+      REQUIRE(g.node_number() == released);
+      mini_bddt h = a & b;
+      REQUIRE(h.node_number() != g.node_number());
+      REQUIRE((a | c).node_number() == g.node_number());
+      for(unsigned x = 0; x < 8; ++x)
+      {
+        REQUIRE(evaluate(g, x) == ((x & 1) || (x & 4)));
+        REQUIRE(evaluate(h, x) == ((x & 1) && (x & 2)));
+      }
     }
   }
 }

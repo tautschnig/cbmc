@@ -10,6 +10,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <util/arith_tools.h>
 
+#include <algorithm>
 #include <list>
 #include <utility>
 
@@ -22,6 +23,16 @@ bvt bv_utilst::build_constant(const mp_integer &n, std::size_t width)
   for(std::size_t i=0; i<width; i++)
     result[i]=const_literal(n_str[width-i-1]=='1');
   return result;
+}
+
+mp_integer bv_utilst::from_constant(const bvt &bv)
+{
+  PRECONDITION(is_constant(bv));
+  const std::size_t width = bv.size();
+  std::string s(width, '0');
+  for(std::size_t i = 0; i < width; i++)
+    s[width - i - 1] = bv[i].is_true() ? '1' : '0';
+  return binary2integer(s, false);
 }
 
 literalt bv_utilst::is_one(const bvt &bv)
@@ -924,6 +935,20 @@ bvt bv_utilst::unsigned_multiplier(const bvt &_op0, const bvt &_op1)
   if(is_constant(op1))
     std::swap(op0, op1);
 
+  // With a constant operand, there is one partial product per one bit of the
+  // constant. Modulo 2^width, the product is also the negation of the product
+  // with the negated constant, which has fewer one bits when the constant has
+  // only few zero bits, e.g., when it represents a negative number of small
+  // magnitude in two's complement.
+  if(is_constant(op0) && !is_constant(op1))
+  {
+    const bvt negated_op0 = negate(op0);
+    const auto ones = [](const bvt &bv)
+    { return std::count(bv.begin(), bv.end(), const_literal(true)); };
+    if(ones(negated_op0) + 1 < ones(op0))
+      return negate(unsigned_multiplier(negated_op0, op1));
+  }
+
   // build the usual quadratic number of partial products
   std::vector<bvt> pps;
   pps.reserve(op0.size());
@@ -1161,7 +1186,24 @@ void bv_utilst::unsigned_divider(
   bvt &res,
   bvt &rem)
 {
+  PRECONDITION(op0.size() == op1.size());
   std::size_t width=op0.size();
+
+  // If both operands are constant, compute the result directly so it folds to
+  // constant literals downstream instead of introducing fresh variables and a
+  // multiplier constraint.  Division by zero falls through to the general
+  // (non-deterministic) encoding below.
+  if(is_constant(op0) && is_constant(op1))
+  {
+    const mp_integer n1 = from_constant(op1);
+    if(n1 != 0)
+    {
+      const mp_integer n0 = from_constant(op0);
+      res = build_constant(n0 / n1, width);
+      rem = build_constant(n0 % n1, width);
+      return;
+    }
+  }
 
   // check if we divide by a power of two
   #if 0
@@ -1409,6 +1451,7 @@ literalt bv_utilst::lt_or_le(
   representationt rep)
 {
   PRECONDITION(bv0.size() == bv1.size());
+  PRECONDITION(!bv0.empty());
 
 #ifdef COMPACT_LT_OR_LE
   if(prop.has_set_to() && prop.cnf_handled_well())
@@ -1422,8 +1465,18 @@ literalt bv_utilst::lt_or_le(
       else if(top0.is_true() && top1.is_false())
         return const_literal(true);
 
+      // 1-bit signed: the sign bit is the only bit
+      if(bv0.size() == 1)
+      {
+        if(or_equal)
+          return prop.lor(top0, !top1);
+        else
+          return prop.land(top0, !top1);
+      }
+
       INVARIANT(
-        bv0.size() >= 2, "signed bitvectors should have at least two bits");
+        bv0.size() >= 2,
+        "the compact signed comparison encoding requires at least two bits");
       // 1 if a compare is needed below this bit
       bvt compareBelow = prop.new_variables(bv0.size() - 1);
       size_t start = compareBelow.size() - 1;

@@ -11,8 +11,6 @@ Author: Peter Schrammel
 
 #include "constant_propagator.h"
 
-#include <goto-programs/adjust_float_expressions.h>
-
 #ifdef DEBUG
 #include <iostream>
 #include <util/format_expr.h>
@@ -20,6 +18,7 @@ Author: Peter Schrammel
 
 #include <util/arith_tools.h>
 #include <util/c_types.h>
+#include <util/config.h>
 #include <util/cprover_prefix.h>
 #include <util/expr_util.h>
 #include <util/ieee_float.h>
@@ -200,7 +199,7 @@ void constant_propagator_domaint::transform(
     {
       // called function identifier
       const symbol_exprt &symbol_expr=to_symbol_expr(function);
-      const irep_idt id=symbol_expr.get_identifier();
+      const irep_idt id = symbol_expr.identifier();
 
       // Functions with no body
       if(function_from == function_to)
@@ -435,7 +434,7 @@ protected:
   bool is_constant(const exprt &expr) const override
   {
     if(expr.id() == ID_symbol)
-      return is_constant(to_symbol_expr(expr).get_identifier());
+      return is_constant(to_symbol_expr(expr).identifier());
 
     return can_forward_propagatet::is_constant(expr);
   }
@@ -462,7 +461,7 @@ bool constant_propagator_domaint::valuest::is_constant(
 bool constant_propagator_domaint::valuest::set_to_top(
   const symbol_exprt &symbol_expr)
 {
-  const auto n_erased = replace_const.erase(symbol_expr.get_identifier());
+  const auto n_erased = replace_const.erase(symbol_expr.identifier());
 
   INVARIANT(n_erased==0 || !is_bottom, "bottom should have no elements at all");
 
@@ -663,7 +662,7 @@ bool constant_propagator_domaint::partial_evaluate(
   // if the current rounding mode is top we can
   // still get a non-top result by trying all rounding
   // modes and checking if the results are all the same
-  if(!known_values.is_constant(rounding_mode_identifier(), ns))
+  if(!known_values.is_constant(configt::rounding_mode_identifier(), ns))
     return partial_evaluate_with_all_rounding_modes(known_values, expr, ns);
 
   return replace_constants_and_simplify(known_values, expr, ns);
@@ -693,7 +692,7 @@ bool constant_propagator_domaint::partial_evaluate_with_all_rounding_modes(
   {
     valuest tmp_values = known_values;
     tmp_values.set_to(
-      symbol_exprt(rounding_mode_identifier(), integer_typet()),
+      symbol_exprt(configt::rounding_mode_identifier(), integer_typet()),
       from_integer(rounding_modes[i], integer_typet()));
     exprt result = expr;
     if(replace_constants_and_simplify(tmp_values, result, ns))

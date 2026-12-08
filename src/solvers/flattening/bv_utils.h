@@ -29,6 +29,11 @@ public:
 
   static bvt build_constant(const mp_integer &i, std::size_t width);
 
+  /// Returns the unsigned integer value of the constant bitvector \p bv.
+  /// This is the inverse of \ref build_constant for non-negative values.
+  /// \pre all literals in \p bv are constant (see \ref is_constant)
+  static mp_integer from_constant(const bvt &bv);
+
   bvt incrementer(const bvt &op, literalt carry_in);
   bvt inc(const bvt &op) { return incrementer(op, const_literal(true)); }
   void incrementer(bvt &op, literalt carry_in, literalt &carry_out);
@@ -78,6 +83,8 @@ public:
   static bvt shift(const bvt &op, const shiftt shift, std::size_t distance);
   bvt shift(const bvt &op, const shiftt shift, const bvt &distance);
 
+  /// \return the product of \p op0 and \p op1 modulo 2^width, where width
+  ///   is the width of the operands
   bvt unsigned_multiplier(const bvt &op0, const bvt &op1);
   bvt signed_multiplier(const bvt &op0, const bvt &op1);
   bvt multiplier(const bvt &op0, const bvt &op1, representationt rep);

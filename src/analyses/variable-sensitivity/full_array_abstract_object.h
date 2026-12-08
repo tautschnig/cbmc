@@ -12,11 +12,11 @@
 #ifndef CPROVER_ANALYSES_VARIABLE_SENSITIVITY_FULL_ARRAY_ABSTRACT_OBJECT_H
 #define CPROVER_ANALYSES_VARIABLE_SENSITIVITY_FULL_ARRAY_ABSTRACT_OBJECT_H
 
-#include <iosfwd>
+#include <util/mp_arith.h>
 
 #include <analyses/variable-sensitivity/abstract_aggregate_object.h>
 
-class ai_baset;
+#include <iosfwd>
 
 class full_array_abstract_objectt : public abstract_aggregate_objectt<
                                       full_array_abstract_objectt,

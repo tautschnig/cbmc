@@ -32,9 +32,9 @@ class goto_modelt;
 /// // Populates write_set_to_fill with targets of the assigns clause
 /// // checks its own body against write_set_to_check:
 /// void contract_id::c_assigns(
-///     function-params,
+///     write_set_to_check,
 ///     write_set_to_fill,
-///     write_set_to_check);
+///     function-params);
 /// ```
 ///
 /// ```c
@@ -47,9 +47,9 @@ class goto_modelt;
 /// // Populates write_set_to_fill with targets of the frees clause
 /// // checks its own body against write_set_to_check:
 /// void contract_id::frees(
-///     function-params,
+///     write_set_to_check,
 ///     write_set_to_fill,
-///     write_set_to_check);
+///     function-params);
 /// ```
 class dfcc_contract_functionst
 {
@@ -122,7 +122,7 @@ protected:
   std::size_t nof_frees_targets;
 
   /// Translates the contract's assigns clause to a GOTO function that uses the
-  /// `assignable`, `object_upto`, `object_from`, object_whole` built-ins to
+  /// `assignable`, `object_upto`, `object_from`, `object_whole` built-ins to
   /// express targets.
   void gen_spec_assigns_function();
 

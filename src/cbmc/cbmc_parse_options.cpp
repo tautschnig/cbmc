@@ -18,12 +18,12 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/unicode.h>
 #include <util/version.h>
 
+#include <goto-programs/if_conversion.h>
 #include <goto-programs/initialize_goto_model.h>
 #include <goto-programs/loop_ids.h>
 #include <goto-programs/process_goto_program.h>
 #include <goto-programs/read_goto_binary.h>
 #include <goto-programs/remove_skip.h>
-#include <goto-programs/remove_unused_functions.h>
 #include <goto-programs/set_properties.h>
 #include <goto-programs/show_goto_functions.h>
 #include <goto-programs/show_properties.h>
@@ -95,6 +95,7 @@ void cbmc_parse_optionst::set_default_options(optionst &options)
   // Default true
   options.set_option("built-in-assertions", true);
   options.set_option("propagation", true);
+  options.set_option("if-conversion", true);
   options.set_option("simple-slice", true);
   options.set_option("simplify", true);
   options.set_option("show-goto-symex-steps", false);
@@ -400,6 +401,11 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
   if(cmdline.isset("no-propagation"))
     options.set_option("propagation", false);
 
+  // if-conversion of side-effect-free conditional assignments (only used in
+  // --paths mode, to avoid forking the symbolic-execution path tree)
+  if(cmdline.isset("no-if-conversion"))
+    options.set_option("if-conversion", false);
+
   // transform self loops to assumptions
   options.set_option(
     "self-loops-to-assumptions",
@@ -430,6 +436,19 @@ void cbmc_parse_optionst::get_command_line_options(optionst &options)
 
   if(cmdline.isset("refine-strings"))
   {
+    // The refined-string solver is a SAT (bit-vector refinement) procedure and
+    // cannot run on an SMT2 back-end. The SMT2 back-end instead lowers string
+    // operations to the SMT-LIB theory of strings directly. Reject the
+    // contradictory combination rather than silently ignoring one of them.
+    if(cmdline.isset("smt2") || cmdline.isset("incremental-smt2-solver"))
+    {
+      log.error() << "--refine-strings is not supported with an SMT2 back-end; "
+                     "the SMT2 back-end handles strings via the SMT-LIB theory "
+                     "of strings"
+                  << messaget::eom;
+      exit(CPROVER_EXIT_USAGE_ERROR);
+    }
+
     options.set_option("refine-strings", true);
     options.set_option("string-printable", cmdline.isset("string-printable"));
   }
@@ -925,6 +944,17 @@ bool cbmc_parse_optionst::process_goto_program(
       goto_model, log.get_message_handler(), cprover_c_library_factory);
   }
 
+  // In --paths mode every GOTO branch forks the path tree. Replace simple
+  // conditional assignments (in the user program and the just-linked CPROVER
+  // library alike) with branch-free guarded assignments first. This must
+  // happen before goto_check (run by ::process_goto_program below) so that the
+  // safety checks of the generated conditional expressions stay guarded by the
+  // branch condition.
+  if(
+    options.get_bool_option("paths") &&
+    options.get_bool_option("if-conversion"))
+    if_conversion(goto_model, log.get_message_handler());
+
   // Common removal of types and complex constructs
   if(::process_goto_program(goto_model, options, log))
     return true;
@@ -942,13 +972,6 @@ bool cbmc_parse_optionst::process_goto_program(
   // add failed symbols
   // needs to be done before pointer analysis
   add_failed_symbols(goto_model.symbol_table);
-
-  if(options.get_bool_option("drop-unused-functions"))
-  {
-    // Entry point will have been set before and function pointers removed
-    log.status() << "Removing unused functions" << messaget::eom;
-    remove_unused_functions(goto_model, log.get_message_handler());
-  }
 
   // remove skips such that trivial GOTOs are deleted and not considered
   // for coverage annotation:

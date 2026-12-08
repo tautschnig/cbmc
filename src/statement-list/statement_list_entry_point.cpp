@@ -18,7 +18,6 @@ Author: Matthias Weiss, matthias.weiss@diffblue.com
 #include <util/std_code.h>
 #include <util/symbol_table_base.h>
 
-#include <goto-programs/adjust_float_expressions.h>
 #include <goto-programs/goto_functions.h>
 
 #include <linking/static_lifetime_init.h>
@@ -52,8 +51,9 @@ static bool is_main_symbol_invalid(
       if(found)
       {
         messaget message(message_handler);
-        message.error() << "main symbol `" << main_symbol_name
-                        << "' is ambiguous" << messaget::eom;
+        message.error() << "main symbol " << messaget::quote_begin
+                        << main_symbol_name << messaget::quote_end
+                        << " is ambiguous" << messaget::eom;
         return true;
       }
       else
@@ -66,7 +66,8 @@ static bool is_main_symbol_invalid(
   else
   {
     messaget message(message_handler);
-    message.error() << "main symbol `" << main_symbol_name << "' not found"
+    message.error() << "main symbol " << messaget::quote_begin
+                    << main_symbol_name << messaget::quote_end << " not found"
                     << messaget::eom;
     return true;
   }
@@ -142,7 +143,8 @@ generate_statement_list_init_function(symbol_table_baset &symbol_table)
 /// \param [out] symbol_table: Symbol table that should contain the symbol.
 static void generate_rounding_mode(symbol_table_baset &symbol_table)
 {
-  symbolt rounding_mode{rounding_mode_identifier(), signed_int_type(), ID_C};
+  symbolt rounding_mode{
+    configt::rounding_mode_identifier(), signed_int_type(), ID_C};
   rounding_mode.is_thread_local = true;
   rounding_mode.is_static_lifetime = true;
   const constant_exprt rounding_val{
@@ -225,8 +227,9 @@ bool statement_list_entry_point(
   if(main.value.is_nil())
   {
     messaget message(message_handler);
-    message.error() << "main symbol `" << id2string(main_symbol_name)
-                    << "' has no body" << messaget::eom;
+    message.error() << "main symbol " << messaget::quote_begin
+                    << main_symbol_name << messaget::quote_end << " has no body"
+                    << messaget::eom;
     return true;
   }
 

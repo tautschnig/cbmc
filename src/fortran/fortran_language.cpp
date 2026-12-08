@@ -122,7 +122,7 @@ bool fortran_languaget::parse(
   catch(const invalid_source_file_exceptiont &e)
   {
     log.error().source_location = e.get_source_location();
-    log.error() << e.get_reason() << messaget::eom;
+    log.error() << e.reason() << messaget::eom;
     return true;
   }
   return false;
@@ -260,7 +260,7 @@ static void report(
 {
   messaget log{message_handler};
   log.error().source_location = e.get_source_location();
-  log.error() << e.get_reason() << messaget::eom;
+  log.error() << e.reason() << messaget::eom;
 }
 
 void fortran_languaget::set_language_options(

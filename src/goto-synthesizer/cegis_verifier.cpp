@@ -46,7 +46,7 @@ static bool contains_symbol_prefix(const exprt &expr, const std::string &prefix)
   {
     if(
       it->id() == ID_symbol &&
-      to_symbol_expr(*it).get_identifier().starts_with(prefix))
+      to_symbol_expr(*it).identifier().starts_with(prefix))
     {
       return true;
     }
@@ -367,13 +367,13 @@ cext cegis_verifiert::build_cex(
   const source_locationt &loop_entry_loc)
 {
   // Valuations of havoced variables right after havoc instructions.
-  std::unordered_map<exprt, mp_integer, irep_hash> object_sizes;
+  std::unordered_map<exprt, bytest, irep_hash> object_sizes;
   std::unordered_map<exprt, mp_integer, irep_hash> havoced_values;
-  std::unordered_map<exprt, mp_integer, irep_hash> havoced_pointer_offsets;
+  std::unordered_map<exprt, bytest, irep_hash> havoced_pointer_offsets;
 
   // Loop-entry valuations of havoced variables.
   std::unordered_map<exprt, mp_integer, irep_hash> loop_entry_values;
-  std::unordered_map<exprt, mp_integer, irep_hash> loop_entry_offsets;
+  std::unordered_map<exprt, bytest, irep_hash> loop_entry_offsets;
 
   // Live variables upon the loop head.
   std::set<exprt> live_variables;
@@ -416,7 +416,7 @@ cext cegis_verifiert::build_cex(
             expr_try_dynamic_cast<symbol_exprt>(step.full_lhs);
 
           // malloc_size is not-hidden tmp variable.
-          if(id2string(symbol->get_identifier()) != "malloc::malloc_size")
+          if(id2string(symbol->identifier()) != "malloc::malloc_size")
           {
             live_variables.emplace(step.full_lhs);
           }
@@ -439,8 +439,8 @@ cext cegis_verifiert::build_cex(
               step.full_lhs_value.get_string(ID_value), width, is_signed);
           }
 
-          // Store the value into the the map for havoced value if this step
-          // is a loop havocing instruction.
+          // Store the value into the map for havoced value if this step is a
+          // loop havocing instruction.
           if(loop_havoc_set.count(step.pc))
           {
             havoced_values[step.full_lhs] = bvrep2integer(
@@ -482,33 +482,33 @@ cext cegis_verifiert::build_cex(
             }
             UNREACHABLE;
           }
-          mp_integer object_size =
+          bytest object_size =
             pointer_offset_size(to_array_type(underlying_array.type()), ns)
               .value();
-          object_sizes[step.full_lhs] = object_size;
+          object_sizes.insert_or_assign(step.full_lhs, object_size);
 
           // Extract offsets.
-          mp_integer offset = 0;
+          bytest offset{0};
           if(pointer_arithmetic.offset.is_not_nil())
           {
             constant_exprt offset_expr =
               expr_dynamic_cast<constant_exprt>(pointer_arithmetic.offset);
-            offset = bvrep2integer(
-              offset_expr.get_value(), size_type().get_width(), false);
+            offset = bytest{bvrep2integer(
+              offset_expr.get_value(), size_type().get_width(), false)};
           }
 
           // Store the offset into the map for loop_entry if we haven't
           // entered the loop.
           if(!entered_loop)
           {
-            loop_entry_offsets[step.full_lhs] = offset;
+            loop_entry_offsets.insert_or_assign(step.full_lhs, offset);
           }
 
-          // Store the offset into the the map for havoced offset if this step
-          // is a loop havocing instruction.
+          // Store the offset into the map for havoced offset if this step is a
+          // loop havocing instruction.
           if(loop_havoc_set.count(step.pc))
           {
-            havoced_pointer_offsets[step.full_lhs] = offset;
+            havoced_pointer_offsets.insert_or_assign(step.full_lhs, offset);
           }
         }
       }

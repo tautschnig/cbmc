@@ -282,9 +282,9 @@ void replace_invalid_object_by_null(exprt &expr)
 {
   if(
     expr.id() == ID_symbol && expr.type().id() == ID_pointer &&
-    (id2string(to_symbol_expr(expr).get_identifier()).rfind("invalid_object") !=
+    (id2string(to_symbol_expr(expr).identifier()).rfind("invalid_object") !=
        std::string::npos ||
-     id2string(to_symbol_expr(expr).get_identifier()).rfind("$object") !=
+     id2string(to_symbol_expr(expr).identifier()).rfind("$object") !=
        std::string::npos))
   {
     expr = null_pointer_exprt(to_pointer_type(expr.type()));
@@ -988,8 +988,7 @@ normalize(const object_descriptor_exprt &expr, const namespacet &ns)
   }
 
   object_descriptor_exprt result = expr;
-  mp_integer offset =
-    numeric_cast_v<mp_integer>(to_constant_expr(expr.offset()));
+  bytest offset = numeric_cast_v<bytest>(to_constant_expr(expr.offset()));
   exprt object = expr.object();
 
   while(true)

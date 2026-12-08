@@ -122,7 +122,8 @@ simplify_exprt::simplify_address_of_arg(const exprt &expr)
           pointer_type.base_type() = new_index_expr.type();
 
           typecast_exprt typecast_expr(
-            from_integer((*step_size) * (*index) + address, c_index_type()),
+            from_integer(
+              (*step_size) * (*index) + bytest{address}, c_index_type()),
             pointer_type);
 
           return dereference_exprt{typecast_expr};
@@ -170,7 +171,8 @@ simplify_exprt::simplify_address_of_arg(const exprt &expr)
             to_dereference_expr(new_member_expr.struct_op()).pointer().type());
           pointer_type.base_type() = new_member_expr.type();
           typecast_exprt typecast_expr(
-            from_integer(address + *offset, c_index_type()), pointer_type);
+            from_integer(bytest{address} + *offset, c_index_type()),
+            pointer_type);
           return dereference_exprt{typecast_expr};
         }
       }
@@ -448,8 +450,8 @@ simplify_exprt::resultt<> simplify_exprt::simplify_inequality_address_of(
 
   if(tmp0_object.id() == ID_symbol && tmp1_object.id() == ID_symbol)
   {
-    bool equal = to_symbol_expr(tmp0_object).get_identifier() ==
-                 to_symbol_expr(tmp1_object).get_identifier();
+    bool equal = to_symbol_expr(tmp0_object).identifier() ==
+                 to_symbol_expr(tmp1_object).identifier();
 
     return make_boolean_expr(expr.id() == ID_equal ? equal : !equal);
   }
@@ -581,7 +583,7 @@ simplify_exprt::simplify_is_dynamic_object(const unary_exprt &expr)
 
     if(op_object.id() == ID_symbol)
     {
-      const irep_idt identifier = to_symbol_expr(op_object).get_identifier();
+      const irep_idt identifier = to_symbol_expr(op_object).identifier();
 
       // this is for the benefit of symex
       return make_boolean_expr(

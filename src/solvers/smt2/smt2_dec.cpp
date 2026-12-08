@@ -25,8 +25,6 @@ std::string smt2_dect::decision_procedure_text() const
      solver==solvert::BITWUZLA?"Bitwuzla":
      solver==solvert::BOOLECTOR?"Boolector":
      solver==solvert::CPROVER_SMT2?"CPROVER SMT2":
-     solver==solvert::CVC3?"CVC3":
-     solver==solvert::CVC4?"CVC4":
      solver==solvert::CVC5?"CVC5":
      solver==solvert::MATHSAT?"MathSAT":
      solver==solvert::YICES?"Yices":
@@ -89,26 +87,22 @@ decision_proceduret::resultt smt2_dect::dec_solve(const exprt &assumption)
     stdin_filename = temp_file_problem();
     break;
 
-  case solvert::CVC3:
-    argv = {
-      solver_binary_name("cvc3"),
-      "+model",
-      "-lang",
-      "smtlib",
-      "-output-lang",
-      "smtlib",
-      temp_file_problem()};
-    break;
-
-  case solvert::CVC4:
-    // The flags --bitblast=eager --bv-div-zero-const help but only
-    // work for pure bit-vector formulas.
-    argv = {solver_binary_name("cvc4"), "-L", "smt2", temp_file_problem()};
-    break;
-
   case solvert::CVC5:
-    argv = {
-      solver_binary_name("cvc5"), "--lang", "smtlib", temp_file_problem()};
+    argv = {solver_binary_name("cvc5"), "--lang", "smtlib"};
+    // A user-supplied binary or wrapper (--external-smt2-solver) chooses its
+    // own options.
+    if(solver_binary_or_empty.empty())
+    {
+      // needed for (as const ...) arrays as of cvc5 1.3.4
+      argv.push_back("--arrays-exp");
+      // --arrays-exp implies --fmf-bound, which disables prenexing of nested
+      // quantifiers, leaving them without triggers
+      argv.push_back("--no-fmf-bound");
+      // needed for floating-point formats other than Float32 and Float64,
+      // such as x86's 80-bit long double
+      argv.push_back("--fp-exp");
+    }
+    argv.push_back(temp_file_problem());
     break;
 
   case solvert::MATHSAT:
@@ -229,7 +223,8 @@ decision_proceduret::resultt smt2_dect::read_result(std::istream &in)
         const auto &message = id2string(parsed.get_sub()[1].id());
         messaget log{message_handler};
         log.error() << "SMT2 solver returned error message:\n"
-                    << "\t\"" << message << "\"" << messaget::eom;
+                    << "\t" << messaget::quote_begin << message
+                    << messaget::quote_end << messaget::eom;
         return decision_proceduret::resultt::D_ERROR;
       }
     }

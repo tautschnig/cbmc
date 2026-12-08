@@ -9,10 +9,13 @@ Author: Fotis Koutoulakis, fotis.koutoulakis@diffblue.com
 #ifndef CPROVER_UTIL_EXCEPTION_UTILS_H
 #define CPROVER_UTIL_EXCEPTION_UTILS_H
 
-#include <string>
-
 #include "invariant.h"
 #include "source_location.h"
+
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <utility>
 
 /// Base class for exceptions thrown in the cprover project.
 /// Intended to be used as a convenient way to have a
@@ -30,19 +33,64 @@ public:
   virtual std::string what() const;
   virtual ~cprover_exception_baset() = default;
 
+  cprover_exception_baset(cprover_exception_baset &&) = default;
+
+  // std::ostringstream does not have a copy constructor
+  cprover_exception_baset(const cprover_exception_baset &src)
+  {
+    reason_stream << src.reason();
+  }
+
+  // std::ostringstream is not copy-assignable, and exceptions need not be
+  // assignable
+  cprover_exception_baset &operator=(const cprover_exception_baset &) = delete;
+
+  std::string reason() const
+  {
+    return reason_stream.str();
+  }
+
 protected:
-  /// This constructor is marked protected to ensure this class isn't used
+  /// The constructors are marked protected to ensure this class isn't used
   /// directly. Deriving classes should be used to more precisely describe the
   /// problem that occurred.
+  cprover_exception_baset() = default;
+
   explicit cprover_exception_baset(std::string reason)
-    : reason(std::move(reason))
+    : reason_stream{std::move(reason), std::ios_base::out | std::ios_base::ate}
   {
   }
 
   /// The reason this exception was generated. This is the string returned by
-  /// `what()` unless that method is overridden
-  std::string reason;
+  /// `what()` unless that method is overridden.  This is an ostringstream
+  /// to enable efficient appending with <<.
+  std::ostringstream reason_stream;
+
+  // to provide access to the reason_stream field
+  template <typename E, typename T>
+  friend std::enable_if_t<
+    std::is_base_of<cprover_exception_baset, std::decay_t<E>>::value,
+    E>
+  operator<<(E &&, const T &);
 };
+
+/// add to the diagnostic information in the given
+/// cprover_exception_baset exception; the type of the
+/// exception is preserved, enabling
+/// `throw some_exceptiont{...} << "text"`
+/// \return a reference to \p e if it is an lvalue, and otherwise the
+///   exception itself (moved from \p e), so that the result does not refer to
+///   a temporary that may no longer exist when the result is used
+template <typename E, typename T>
+std::
+  enable_if_t<
+    std::is_base_of<cprover_exception_baset, std::decay_t<E>>::value,
+    E>
+  operator<<(E &&e, const T &message)
+{
+  e.reason_stream << message;
+  return std::forward<E>(e);
+}
 
 /// Thrown when users pass incorrect command line arguments,
 /// for example passing no files to analysis or setting
@@ -175,11 +223,6 @@ public:
     std::string reason,
     source_locationt source_location);
   std::string what() const override;
-
-  const std::string &get_reason() const
-  {
-    return reason;
-  }
 
   const source_locationt &get_source_location() const
   {

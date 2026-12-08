@@ -17,6 +17,16 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include <iostream>
 
+/// Combine \p value into the hash \p seed of the values so far: multiply
+/// the seed by an odd constant, then add the next value. 0x9e3779b1
+/// (2654435761) is the prime closest to 2^32 / phi, a common multiplier in
+/// multiplicative hashing (Knuth, TAOCP vol. 3, section 6.4).
+/// \return The combined hash
+static std::size_t combine_hash(std::size_t seed, unsigned value)
+{
+  return seed * 0x9e3779b1 + value;
+}
+
 void mini_bdd_nodet::remove_reference()
 {
   PRECONDITION_WITH_DIAGNOSTICS(
@@ -198,7 +208,20 @@ protected:
   mini_bddt APP_rec(const mini_bddt &x, const mini_bddt &y);
   mini_bddt APP_non_rec(const mini_bddt &x, const mini_bddt &y);
 
-  typedef std::map<std::pair<unsigned, unsigned>, mini_bddt> Gt;
+  /// Hash of a pair of node numbers, the key of the computed table
+  struct node_pair_hasht
+  {
+    std::size_t operator()(const std::pair<unsigned, unsigned> &key) const
+    {
+      return combine_hash(key.first, key.second);
+    }
+  };
+
+  // Computed table: the result for each pair of node numbers. It is
+  // consulted at every step, so it is a hash table rather than a tree.
+  typedef std::
+    unordered_map<std::pair<unsigned, unsigned>, mini_bddt, node_pair_hasht>
+      Gt;
   Gt G;
 };
 
@@ -466,21 +489,16 @@ mini_bdd_mgrt::mk(unsigned var, const mini_bddt &low, const mini_bddt &high)
   }
 }
 
-bool mini_bdd_mgrt::reverse_keyt::
-operator<(const mini_bdd_mgrt::reverse_keyt &y) const
+bool mini_bdd_mgrt::reverse_keyt::operator==(
+  const mini_bdd_mgrt::reverse_keyt &y) const
 {
-  const reverse_keyt &x = *this;
+  return var == y.var && low == y.low && high == y.high;
+}
 
-  if(x.var < y.var)
-    return true;
-  else if(x.var > y.var)
-    return false;
-  else if(x.low < y.low)
-    return true;
-  else if(x.low > y.low)
-    return false;
-  else
-    return x.high < y.high;
+std::size_t mini_bdd_mgrt::reverse_key_hasht::operator()(
+  const mini_bdd_mgrt::reverse_keyt &key) const
+{
+  return combine_hash(combine_hash(key.var, key.low), key.high);
 }
 
 void mini_bdd_mgrt::DumpTable(std::ostream &out) const
@@ -525,6 +543,18 @@ protected:
   const bool value;
 
   mini_bddt RES(const mini_bddt &u);
+
+  // Memoisation (a.k.a. computed table): a BDD is a DAG whose sub-graphs
+  // are shared, so a plain recursion revisits shared sub-graphs
+  // repeatedly, which is exponential in the worst case. We cache results
+  // keyed on the node number. 'var' and 'value' are fixed for a given
+  // restrictt instance, hence need not be part of the key. Node numbers
+  // are stable keys for as long as the root passed to operator() stays
+  // referenced: every key is a node reachable from that root, so none of
+  // them can be freed and recycled by remove_reference(). Hence, use a
+  // restrictt instance for a single root only (as restrict() does).
+  typedef std::map<unsigned, mini_bddt> Gt;
+  Gt G;
 };
 
 mini_bddt restrictt::RES(const mini_bddt &u)
@@ -536,6 +566,12 @@ mini_bddt restrictt::RES(const mini_bddt &u)
     "restricting variables can only be done in initialized BDDs");
   mini_bdd_mgrt *mgr = u.node->mgr;
 
+  // dynamic programming
+  const unsigned key = u.node_number();
+  Gt::const_iterator G_it = G.find(key);
+  if(G_it != G.end())
+    return G_it->second;
+
   mini_bddt t;
 
   if(u.var() > var)
@@ -544,6 +580,8 @@ mini_bddt restrictt::RES(const mini_bddt &u)
     t = mgr->mk(u.var(), RES(u.low()), RES(u.high()));
   else // u.var()==var
     t = RES(value ? u.high() : u.low());
+
+  G[key] = t;
 
   return t;
 }

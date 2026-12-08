@@ -93,14 +93,14 @@ void output_vcd(
       auto lhs_object=step.get_lhs_object();
       if(lhs_object.has_value())
       {
-        irep_idt identifier=lhs_object->get_identifier();
+        irep_idt identifier = lhs_object->identifier();
         const typet &type=lhs_object->type();
 
         const auto number=n.number(identifier);
 
         const auto width = pointer_offset_bits(type, ns);
 
-        if(width.has_value() && (*width) >= 1)
+        if(width.has_value() && (*width) >= bitst{1})
           out << "$var reg " << (*width) << " V" << number << " " << identifier
               << " $end"
               << "\n";
@@ -120,7 +120,7 @@ void output_vcd(
       auto lhs_object = step.get_lhs_object();
       if(lhs_object.has_value())
       {
-        irep_idt identifier = lhs_object->get_identifier();
+        irep_idt identifier = lhs_object->identifier();
         const typet &type = lhs_object->type();
 
         out << '#' << timestamp << "\n";

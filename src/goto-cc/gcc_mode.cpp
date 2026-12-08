@@ -34,6 +34,7 @@ Author: CM Wintersteiger, 2006
 #include "hybrid_binary.h"
 #include "linker_script_merge.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream> // IWYU pragma: keep
 #include <iostream>
@@ -293,16 +294,13 @@ gcc_modet::gcc_modet(
 
 bool gcc_modet::needs_preprocessing(const std::string &file)
 {
-  if(has_suffix(file, ".c") ||
-     has_suffix(file, ".cc") ||
-     has_suffix(file, ".cp") ||
-     has_suffix(file, ".cpp") ||
-     has_suffix(file, ".CPP") ||
-     has_suffix(file, ".c++") ||
-     has_suffix(file, ".C"))
-    return true;
-  else
-    return false;
+  // the C and C++ source files that GCC preprocesses (GCC manual, "Options
+  // Controlling the Kind of Output"); keep in sync with detect_file_type in
+  // compile.cpp
+  return has_suffix(file, ".c") || has_suffix(file, ".cc") ||
+         has_suffix(file, ".cp") || has_suffix(file, ".cxx") ||
+         has_suffix(file, ".cpp") || has_suffix(file, ".CPP") ||
+         has_suffix(file, ".c++") || has_suffix(file, ".C");
 }
 
 /// does it.
@@ -469,6 +467,14 @@ int gcc_modet::doit()
       config.ansi_c.mode = configt::ansi_ct::flavourt::GCC;
   }
 
+  // the architecture was configured with the flavour that configt::set
+  // assumed, so re-derive the parameters that depend on the flavour
+  config.ansi_c.set_argument_evaluation_order();
+
+  // The options below may change the architecture, which requires
+  // re-applying the operating-system-specific settings.
+  bool arch_changed = false;
+
   // Intel-specific
   // in GCC, m16 is 32-bit (!), as documented here:
   // https://gcc.gnu.org/bugzilla/show_bug.cgi?id=59672
@@ -477,11 +483,13 @@ int gcc_modet::doit()
   {
     config.ansi_c.arch="i386";
     config.ansi_c.set_arch_spec_i386();
+    arch_changed = true;
   }
   else if(cmdline.isset("m64"))
   {
     config.ansi_c.arch="x86_64";
     config.ansi_c.set_arch_spec_x86_64();
+    arch_changed = true;
   }
 
   // ARM-specific
@@ -491,7 +499,10 @@ int gcc_modet::doit()
     config.ansi_c.endianness=configt::ansi_ct::endiannesst::IS_LITTLE_ENDIAN;
 
   if(cmdline.isset("mthumb") || cmdline.isset("mthumb-interwork"))
+  {
     config.ansi_c.set_arch_spec_arm("armhf");
+    arch_changed = true;
+  }
 
   // -mcpu sets both the arch and tune, but should only be used if
   // neither -march nor -mtune are passed on the command line.
@@ -507,6 +518,7 @@ int gcc_modet::doit()
       for(auto &processor : pair.second)
         if(processor==target_cpu)
         {
+          arch_changed = true;
           if(pair.first.find("mips")==std::string::npos)
             config.set_arch(pair.first);
           else
@@ -587,7 +599,11 @@ int gcc_modet::doit()
       config.set_arch("none");
     else
       config.set_arch(it->second);
+    arch_changed = true;
   }
+
+  if(arch_changed)
+    config.set_os_arch_overrides();
 
   // -fshort-wchar makes wchar_t "short unsigned int"
   if(cmdline.isset("fshort-wchar"))
@@ -596,9 +612,18 @@ int gcc_modet::doit()
     config.ansi_c.wchar_t_is_unsigned=true;
   }
 
+  // -fms-extensions enables MS/GCC extensions such as anonymous members
+  // that are a *tagged* struct/union type (used throughout the Linux
+  // kernel, e.g. struct __filename_head embedded in struct filename).
+  // Only anonymous struct/union embedding is implemented here.
+  // Note: goto_cc_cmdlinet stores long options without the leading '-',
+  // so we query "fms-extensions" (cf. the "fshort-double" check below).
+  if(cmdline.isset("fms-extensions"))
+    config.ansi_c.allow_anonymous_struct_embedding = true;
+
   // -fsingle-precision-constant makes floating-point constants "float"
   // instead of double
-  if(cmdline.isset("-fsingle-precision-constant"))
+  if(cmdline.isset("fsingle-precision-constant"))
     config.ansi_c.single_precision_constant=true;
 
   // -fshort-double makes double the same as float
@@ -979,26 +1004,25 @@ int gcc_modet::gcc_hybrid_binary(compilet &compiler)
 
   if(cmdline.isset('c'))
   {
-    if(cmdline.isset('o'))
+    // gcc writes the object file of a source file to the last -o, if given,
+    // and to <base name>.o otherwise, and so did compilet for each source file
+    // it compiled: C or C++, to be preprocessed or not (.i, .ii), named by
+    // suffix or given a language with -x
+    for(const auto &object_file : compiler.compiled_object_files())
     {
-      // there should be only one input file
-      output_files.push_back(cmdline.get_value('o'));
-    }
-    else
-    {
-      for(goto_cc_cmdlinet::parsed_argvt::const_iterator
-          i_it=cmdline.parsed_argv.begin();
-          i_it!=cmdline.parsed_argv.end();
-          i_it++)
-        if(i_it->is_infile_name &&
-           needs_preprocessing(i_it->arg))
-          output_files.push_back(get_base_name(i_it->arg, true)+".o");
+      // gcc -c a/x.c b/x.c writes x.o twice
+      if(
+        std::find(output_files.begin(), output_files.end(), object_file) ==
+        output_files.end())
+      {
+        output_files.push_back(object_file);
+      }
     }
   }
   else
   {
-    // -c is not given
-    output_files.push_back(cmdline.value_opt('o').value_or("a.out"));
+    // -c is not given; this is the last -o, if any
+    output_files.push_back(compiler.output_file_executable);
   }
 
   if(output_files.empty() ||

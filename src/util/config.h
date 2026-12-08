@@ -11,6 +11,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "ieee_float.h"
 #include "irep.h"
+#include "mp_arith.h"
 
 #include <list>
 #include <optional>
@@ -150,7 +151,7 @@ class configt
 public:
   struct ansi_ct
   {
-    // for ANSI-C
+    // for ANSI-C, measured in bits (using bitst would add some type safety)
     std::size_t int_width;
     std::size_t long_int_width;
     std::size_t bool_width;
@@ -173,6 +174,7 @@ public:
     bool bf16_type;               // __bf16 (Clang >= 15, GCC >= 13)
     bool fp16_type;               // __fp16 (GCC >= 4.5 on ARM, Clang >= 6)
     bool single_precision_constant;
+    bool allow_anonymous_struct_embedding; // -fms-extensions (partial)
     enum class c_standardt
     {
       C89,
@@ -223,11 +225,11 @@ public:
     void set_LP32();  // int=16, long=32, pointer=32
 
     // minimum alignment (in structs) measured in bytes
-    std::size_t alignment;
+    bytest alignment = bytest{0};
 
     // maximum minimum size of the operands for a machine
     // instruction (in bytes)
-    std::size_t memory_operand_size;
+    bytest memory_operand_size = bytest{0};
 
     enum class endiannesst
     {
@@ -236,6 +238,32 @@ public:
       IS_BIG_ENDIAN
     };
     endiannesst endianness;
+
+    // Order in which compilers evaluate the arguments of a function call.
+    // The C and C++ standards leave this order unspecified, but any given
+    // compiler/architecture combination uses a fixed order, which is
+    // observable when argument expressions have side effects. Empirically
+    // confirmed (test programs on native and cross-compiled targets, and
+    // via Compiler Explorer): GCC evaluates right-to-left on the x86 family
+    // (i386, x86_64, x32) and left-to-right on all other architectures
+    // tested (arm64, arm, riscv64, ppc64le, mips64el, s390x, sparc64);
+    // Visual Studio evaluates right-to-left on all architectures tested
+    // (x86, x64, arm64); Clang evaluates left-to-right on all architectures
+    // tested (x86_64, arm64).
+    enum class argument_evaluation_ordert
+    {
+      LEFT_TO_RIGHT,
+      RIGHT_TO_LEFT
+    };
+    argument_evaluation_ordert argument_evaluation_order;
+
+    // whether the architecture set via one of the set_arch_spec_* functions
+    // is a member of the x86 family (i386, x86_64, x32); used to compute
+    // argument_evaluation_order, including when the compiler flavour changes
+    // after the architecture has been configured
+    bool arch_is_x86_family = false;
+
+    void set_argument_evaluation_order();
 
     enum class ost
     {
@@ -250,6 +278,10 @@ public:
     static ost string_to_os(const std::string &);
 
     irep_idt arch;
+
+    /// The operating system as configured by configt::set (e.g., "netbsd"),
+    /// which is more specific than \ref os.
+    irep_idt os_name;
 
     // architecture-specific integer value of null pointer constant
     bool NULL_is_zero;
@@ -406,6 +438,13 @@ public:
 
   void set_arch(const irep_idt &);
 
+  /// Apply the settings that depend on the combination of operating system
+  /// (ansi_c.os_name) and architecture (ansi_c.arch), and which override the
+  /// architecture's defaults. As \ref set_arch and the
+  /// ansi_ct::set_arch_spec_* methods restore those defaults, call this method
+  /// again after changing the architecture.
+  void set_os_arch_overrides();
+
   void set_from_symbol_table(const symbol_table_baset &);
 
   bool set(const cmdlinet &cmdline);
@@ -416,6 +455,10 @@ public:
 
   static irep_idt this_architecture();
   static irep_idt this_operating_system();
+
+  /// Return the identifier of the program symbol used to
+  /// store the current rounding mode.
+  static irep_idt rounding_mode_identifier();
 
 private:
   void set_classpath(const std::string &cp);

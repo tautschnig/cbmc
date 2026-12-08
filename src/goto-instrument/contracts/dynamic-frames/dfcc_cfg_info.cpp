@@ -235,8 +235,7 @@ static bool is_assigned(dirtyt &dirty, const irep_idt &ident, assignst assigns)
     {
       if(
         root_object.id() == ID_symbol &&
-        expr_try_dynamic_cast<symbol_exprt>(root_object)->get_identifier() ==
-          ident)
+        expr_try_dynamic_cast<symbol_exprt>(root_object)->identifier() == ident)
       {
         return true;
       }
@@ -404,14 +403,15 @@ static dfcc_loop_infot gen_dfcc_loop_info(
   symbol_table_baset &symbol_table)
 {
   const namespacet ns(symbol_table);
-  std::unordered_set<irep_idt> loop_locals = gen_loop_locals_set(
-    function_id,
-    goto_function,
-    loop_nesting_graph[loop_id],
-    message_handler,
-    ns);
+  std::unordered_set<irep_idt> loop_locals =
+    gen_loop_locals_set(goto_function, loop_nesting_graph[loop_id]);
 
   // Exclude locals of inner nested loops.
+  // A skipped (contract-less) loop can only be nested in another skipped loop
+  // (see check_inner_loops_have_contracts), and dfcc_cfg_infot::get_local_set
+  // never returns the local set of a skipped loop. The locals of skipped loops
+  // are instead collected in top_level_local by the dfcc_cfg_infot
+  // constructor, so they need no special treatment here.
   for(const auto &inner_loop : loop_nesting_graph.get_predecessors(loop_id))
   {
     INVARIANT(
@@ -595,8 +595,12 @@ dfcc_cfg_infot::dfcc_cfg_infot(
       target != goto_function.body.instructions.end();
       target++)
   {
-    if(target->is_decl() && dfcc_is_loop_top_level(target))
-      top_level_local.insert(target->decl_symbol().get_identifier());
+    // A DECL belongs to the top level either when it is directly at the top
+    // level, or when it is declared inside a skipped (contract-less) loop.
+    // Such loops are not abstracted and share the top-level write set, so
+    // their locals must be considered top-level locals.
+    if(target->is_decl() && is_top_level_id(get_scope_id(target)))
+      top_level_local.insert(target->decl_symbol().identifier());
   }
 
   top_level_tracked =
@@ -658,14 +662,20 @@ std::size_t dfcc_cfg_infot::get_first_id_not_skipped_or_top_level_id(
     get_outer_loop_identifier(loop_id).value_or(top_level_id()));
 }
 
-const exprt &
-dfcc_cfg_infot::get_write_set(goto_programt::const_targett target) const
+std::size_t
+dfcc_cfg_infot::get_scope_id(goto_programt::const_targett target) const
 {
-  auto loop_id_opt = dfcc_get_loop_id(target);
+  const auto loop_id_opt = dfcc_get_loop_id(target);
   PRECONDITION(
     loop_id_opt.has_value() &&
     is_valid_loop_or_top_level_id(loop_id_opt.value()));
-  auto loop_id = get_first_id_not_skipped_or_top_level_id(loop_id_opt.value());
+  return get_first_id_not_skipped_or_top_level_id(loop_id_opt.value());
+}
+
+const exprt &
+dfcc_cfg_infot::get_write_set(goto_programt::const_targett target) const
+{
+  const auto loop_id = get_scope_id(target);
   if(is_top_level_id(loop_id))
   {
     return top_level_write_set;
@@ -679,11 +689,7 @@ dfcc_cfg_infot::get_write_set(goto_programt::const_targett target) const
 const std::unordered_set<irep_idt> &
 dfcc_cfg_infot::get_tracked_set(goto_programt::const_targett target) const
 {
-  auto loop_id_opt = dfcc_get_loop_id(target);
-  PRECONDITION(
-    loop_id_opt.has_value() &&
-    is_valid_loop_or_top_level_id(loop_id_opt.value()));
-  auto loop_id = loop_id_opt.value();
+  const auto loop_id = get_scope_id(target);
   if(is_top_level_id(loop_id))
   {
     return top_level_tracked;
@@ -697,11 +703,7 @@ dfcc_cfg_infot::get_tracked_set(goto_programt::const_targett target) const
 const std::unordered_set<irep_idt> &
 dfcc_cfg_infot::get_local_set(goto_programt::const_targett target) const
 {
-  auto loop_id_opt = dfcc_get_loop_id(target);
-  PRECONDITION(
-    loop_id_opt.has_value() &&
-    is_valid_loop_or_top_level_id(loop_id_opt.value()));
-  auto loop_id = loop_id_opt.value();
+  const auto loop_id = get_scope_id(target);
   if(is_top_level_id(loop_id))
   {
     return top_level_local;
@@ -773,8 +775,8 @@ bool dfcc_cfg_infot::must_track_decl_or_dead(
   goto_programt::const_targett target) const
 {
   PRECONDITION(target->is_decl() || target->is_dead());
-  auto &ident = target->is_decl() ? target->decl_symbol().get_identifier()
-                                  : target->dead_symbol().get_identifier();
+  auto &ident = target->is_decl() ? target->decl_symbol().identifier()
+                                  : target->dead_symbol().identifier();
   auto &tracked = get_tracked_set(target);
   return tracked.find(ident) != tracked.end();
 }
@@ -805,7 +807,7 @@ static bool must_check_lhs_from_local_and_tracked(
       // non-tracked identifiers the check will fail but this is sound anyway.
       return true;
     }
-    const auto &id = to_symbol_expr(expr).get_identifier();
+    const auto &id = to_symbol_expr(expr).identifier();
     if(dfcc_is_cprover_static_symbol(id))
     {
       // Skip the check if we have a single cprover symbol as root object

@@ -20,7 +20,7 @@ Author: Daniel Kroening, kroening@kroening.com
 void array_typet::check(const typet &type, const validation_modet vm)
 {
   PRECONDITION(type.id() == ID_array);
-  type_with_subtypet::check(type);
+  type_with_subtypet::check(type, vm);
   const array_typet &array_type = static_cast<const array_typet &>(type);
   if(array_type.size().is_nil())
   {
@@ -163,43 +163,6 @@ std::size_t bitvector_typet::width() const
 void bitvector_typet::width(const mp_integer &width)
 {
   set_width(numeric_cast_v<std::size_t>(width));
-}
-
-bool range_typet::includes(const mp_integer &singleton) const
-{
-  return get_from() <= singleton && singleton <= get_to();
-}
-
-constant_exprt range_typet::one_expr() const
-{
-  PRECONDITION(includes(1));
-  return constant_exprt{ID_1, *this};
-}
-
-constant_exprt range_typet::zero_expr() const
-{
-  PRECONDITION(includes(0));
-  return constant_exprt{ID_0, *this};
-}
-
-void range_typet::set_from(const mp_integer &from)
-{
-  set(ID_from, integer2string(from));
-}
-
-void range_typet::set_to(const mp_integer &to)
-{
-  set(ID_to, integer2string(to));
-}
-
-mp_integer range_typet::get_from() const
-{
-  return string2integer(get_string(ID_from));
-}
-
-mp_integer range_typet::get_to() const
-{
-  return string2integer(get_string(ID_to));
 }
 
 /// Identify whether a given type is constant itself or contains constant

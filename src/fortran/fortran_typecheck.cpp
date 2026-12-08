@@ -690,7 +690,7 @@ mp_integer fortran_typecheckt::object_size(const entityt &entity)
   const auto element = pointer_offset_size(entity.type, ns);
   if(!element.has_value())
     error(entity.location, "the size of '" + entity.name + "' is not constant");
-  return *count * *element;
+  return *count * element->get();
 }
 
 void fortran_typecheckt::layout_common_blocks()
@@ -1020,8 +1020,9 @@ void fortran_typecheckt::process_equivalences()
         const auto element_size = pointer_offset_size(entity.type, ns);
         CHECK_RETURN(element_size.has_value());
         const mp_integer offset =
-          is_element ? constant_element_offset(entity, *object) * *element_size
-                     : 0;
+          is_element
+            ? constant_element_offset(entity, *object) * element_size->get()
+            : 0;
         if(parent.count(name) == 0)
           order.push_back(name);
         if(first.empty())
@@ -1397,7 +1398,7 @@ mp_integer fortran_typecheckt::result_buffer_size()
       unit.entities.at(k == 0 ? unit.result : unit.entry_points[k].name);
     const auto bytes = pointer_offset_size(result.type, ns);
     CHECK_RETURN(bytes.has_value());
-    size = std::max(size, *bytes);
+    size = std::max(size, bytes->get());
   }
   return size;
 }

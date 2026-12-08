@@ -11,6 +11,7 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "goto_convert_class.h"
 
+#include <util/config.h>
 #include <util/expr_util.h>
 #include <util/fresh_symbol.h>
 #include <util/mathematical_expr.h>
@@ -20,6 +21,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/symbol.h>
 
 #include <analyses/natural_loops.h>
+#include <ansi-c/gcc_conditional_expression.h>
 
 #include "destructor.h"
 
@@ -577,7 +579,7 @@ goto_convertt::clean_expr_resultt goto_convertt::clean_expr(
     side_effects.temporaries.clear();
 
     if(expr.is_not_nil())
-      side_effects.add_temporary(to_symbol_expr(expr).get_identifier());
+      side_effects.add_temporary(to_symbol_expr(expr).identifier());
 
     return side_effects;
   }
@@ -732,10 +734,20 @@ goto_convertt::clean_expr_resultt goto_convertt::clean_expr(
 
   clean_expr_resultt side_effects;
 
-  // TODO: evaluation order
-
-  Forall_operands(it, expr)
-    side_effects.add(clean_expr(*it, mode));
+  if(
+    expr.id() == ID_side_effect &&
+    to_side_effect_expr(expr).get_statement() == ID_function_call)
+  {
+    side_effect_expr_function_callt &call =
+      to_side_effect_expr_function_call(expr);
+    side_effects.add(
+      clean_function_call_operands(call.function(), call.arguments(), mode));
+  }
+  else
+  {
+    Forall_operands(it, expr)
+      side_effects.add(clean_expr(*it, mode));
+  }
 
   if(expr.id() == ID_side_effect)
   {
@@ -834,24 +846,47 @@ goto_convertt::remove_gcc_conditional_expression(
   clean_expr_resultt side_effects;
 
   {
-    auto &binary_expr = to_binary_expr(expr);
-
     // first remove side-effects from condition
     side_effects = clean_expr(to_binary_expr(expr).op0(), mode);
 
     // now we can copy op0 safely
-    if_exprt if_expr(
-      typecast_exprt::conditional_cast(binary_expr.op0(), bool_typet()),
-      binary_expr.op0(),
-      binary_expr.op1(),
-      expr.type());
-    if_expr.add_source_location() = expr.source_location();
+    if_exprt if_expr =
+      lower_gcc_conditional_expression(to_side_effect_expr(expr));
 
     expr.swap(if_expr);
   }
 
   // there might still be junk in expr.op2()
   side_effects.add(clean_expr(expr, mode));
+
+  return side_effects;
+}
+
+goto_convertt::clean_expr_resultt goto_convertt::clean_function_call_operands(
+  exprt &function,
+  exprt::operandst &arguments,
+  const irep_idt &mode)
+{
+  clean_expr_resultt side_effects;
+
+  // The function operand is evaluated before the arguments either way.
+  side_effects.add(clean_expr(function, mode));
+
+  // The C and C++ standards leave the order of evaluation of function call
+  // arguments unspecified; model the fixed order that the configured
+  // architecture/compiler combination uses.
+  if(
+    config.ansi_c.argument_evaluation_order ==
+    configt::ansi_ct::argument_evaluation_ordert::RIGHT_TO_LEFT)
+  {
+    for(auto it = arguments.rbegin(); it != arguments.rend(); ++it)
+      side_effects.add(clean_expr(*it, mode));
+  }
+  else
+  {
+    for(auto &argument : arguments)
+      side_effects.add(clean_expr(argument, mode));
+  }
 
   return side_effects;
 }

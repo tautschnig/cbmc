@@ -27,6 +27,7 @@ Author: Kiro
 #include <util/exception_utils.h>
 #include <util/find_symbols.h>
 #include <util/message.h>
+#include <util/mp_arith.h>
 #include <util/namespace.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
