@@ -1,0 +1,18 @@
+CORE
+logging.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"function": "rist_log_priv3",\n(.*\n){0,40}.*"serialisesLogging": true,
+"function": "log_message",\n(.*\n){0,40}.*"serialisesLogging": true,
+"function": "wal_append",\n(.*\n){0,40}.*"serialisesLogging": false,
+"function": "table_dump",\n(.*\n){0,40}.*"serialisesLogging": false,
+"loggingLocks": 2,
+--
+--
+A region of a lock (or in a function) named for logging whose only work is
+log output (a callback, fputs, a write, a send) is a logging lock: its
+score is multiplied by 0.3 and it is not C1c-global-hot. A write-ahead log
+lock held across write() and fsync(), and the same fputs under a lock with
+another name, are not.

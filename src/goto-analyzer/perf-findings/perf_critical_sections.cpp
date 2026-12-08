@@ -801,6 +801,10 @@ struct recordt
   /// The region is a wait on a semaphore that counts events (initialised
   /// to 0, or never posted in the region's function), not a lock.
   bool signal_wait = false;
+  /// The lock serialises logging: the lock or the function is named for
+  /// logging and the region's only work is log output (see
+  /// censust::is_logging).
+  bool logging = false;
   /// A global lock on a path called per request or per item.
   bool global_hot = false;
   /// For the kernel: the region's function is called (within a few levels)
@@ -836,6 +840,7 @@ struct census_countst
   std::size_t setup_only = 0;
   std::size_t once_guard = 0;
   std::size_t signal_wait = 0;
+  std::size_t logging = 0;
   std::size_t callback = 0;
   std::size_t unpaired = 0;
   std::size_t escaping = 0;
@@ -1036,6 +1041,16 @@ private:
   ///   counts events rather than holding a lock: it is initialised to 0, or
   ///   the function never posts it
   bool is_signal_wait(const irep_idt &id, const regiont &region) const;
+  /// \return true if \p record is a region of a logging lock: the lock's
+  ///   text or the function's name has the word log, logs, logging or
+  ///   logger, and each kind of work of the region is a callback, a copy,
+  ///   an allocation, a traversal, a C library function with a lock (time
+  ///   stamps), or I/O whose first site is a print, a write or a send
+  ///   (librist's global_logs_lock around the log callback, fputs and a
+  ///   send to a log server; sane-airscan's log_mutex around a write to its
+  ///   log file); a write-ahead log lock held across write() and fsync() is
+  ///   not (fsync is no output)
+  bool is_logging(const recordt &record) const;
   /// Compute call_sites, entries, kernel and init_only.
   void compute_call_graph();
   /// \return true if \p function is an initialisation or finalisation
@@ -2717,6 +2732,119 @@ void censust::find_event_semaphores()
   }
 }
 
+/// \return true if the identifier \p text has one of the words of
+///   \p words (split at non-alphanumeric characters and lower-to-upper
+///   case changes, compared in lower case)
+static bool
+has_word(const std::string &text, const std::set<std::string> &words)
+{
+  std::string word;
+  auto ends_word = [&word, &words]()
+  {
+    const bool found = words.count(word) != 0;
+    word.clear();
+    return found;
+  };
+  for(std::size_t i = 0; i < text.size(); ++i)
+  {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if(!std::isalnum(c))
+    {
+      if(ends_word())
+        return true;
+      continue;
+    }
+    if(
+      std::isupper(c) && i > 0 &&
+      std::islower(static_cast<unsigned char>(text[i - 1])) && ends_word())
+    {
+      return true;
+    }
+    word += static_cast<char>(std::tolower(c));
+  }
+  return ends_word();
+}
+
+bool censust::is_logging(const recordt &record) const
+{
+  static const std::set<std::string> log_words = {
+    "log", "logs", "logging", "logger"};
+  if(
+    !has_word(record.region->event.text, log_words) &&
+    !has_word(id2string(without_link_suffix(record.function)), log_words))
+  {
+    return false;
+  }
+  static const std::set<std::string> output = {
+    "fprintf",
+    "vfprintf",
+    "__fprintf_chk",
+    "__vfprintf_chk",
+    "fputs",
+    "fputc",
+    "fwrite",
+    "fflush",
+    "printf",
+    "vprintf",
+    "__printf_chk",
+    "__vprintf_chk",
+    "puts",
+    "putc",
+    "putchar",
+    "syslog",
+    "vsyslog",
+    "__syslog_chk",
+    "__vsyslog_chk",
+    "dprintf",
+    "vdprintf",
+    "__dprintf_chk",
+    "perror",
+    "g_print",
+    "g_printerr",
+    "g_log",
+    "g_logv",
+    "fputs_unlocked",
+    "fwrite_unlocked",
+    "write",
+    "writev",
+    "send",
+    "sendto",
+    "sendmsg"};
+  // (the last callee of a work site "f -> g (file:line)")
+  auto last_callee = [](const std::string &site)
+  {
+    const std::size_t arrow = site.rfind("-> ");
+    std::string tail =
+      arrow == std::string::npos ? site : site.substr(arrow + 3);
+    const std::size_t end = tail.find_first_of(" :(");
+    return end == std::string::npos ? tail : tail.substr(0, end);
+  };
+  bool output_found = false;
+  for(const auto &w : record.facts.work)
+  {
+    switch(w.first)
+    {
+    case workt::CALLBACK:
+    case workt::COPY:
+    case workt::TRAVERSAL:
+    case workt::ALLOCATION:
+    case workt::LIBC_LOCK:
+      break;
+    case workt::IO:
+    case workt::SLEEP:
+    case workt::SYSCALL:
+      if(output.count(last_callee(w.second.first)) == 0)
+        return false;
+      output_found = true;
+      break;
+    case workt::IO_SUBMIT:
+    case workt::LOCK_WAIT:
+      return false;
+    }
+  }
+  return output_found || record.facts.work.count(workt::CALLBACK) != 0;
+}
+
 bool censust::is_signal_wait(const irep_idt &id, const regiont &region) const
 {
   if(region.event.kind != lock_kindt::SEMAPHORE || region.event.key.is_nil())
@@ -4371,6 +4499,10 @@ void censust::score(recordt &record) const
     expensive = false;
     factor = 0;
   }
+  // (a logging lock exists to serialise the output it is held across)
+  record.logging = !record.acquisition && is_logging(record);
+  if(record.logging)
+    factor *= 0.3;
   const bool hot =
     record.in_loop || !record.called_in_loop.empty() || !record.entry.empty();
   const bool own_loops = count(facts.loops, loop_classt::SYMBOLIC) +
@@ -4384,7 +4516,8 @@ void censust::score(recordt &record) const
   record.global_hot = !record.acquisition && record.scope == scopet::GLOBAL &&
                       region.event.kind != lock_kindt::RCU &&
                       !record.signal_wait && !record.init_only &&
-                      !record.setup_only && !record.once_guard && hot &&
+                      !record.setup_only && !record.logging &&
+                      !record.once_guard && hot &&
                       (expensive || own_loops || size_estimate >= 64);
   // (the kernel's entries are nearly all address-taken: only data-path
   // entries make a path per request; control paths rank down)
@@ -4592,6 +4725,7 @@ void censust::describe(recordt &record) const
   j["setupOnly"] = jsont::json_boolean(record.setup_only);
   j["onceGuard"] = jsont::json_boolean(record.once_guard);
   j["signalWait"] = jsont::json_boolean(record.signal_wait);
+  j["serialisesLogging"] = jsont::json_boolean(record.logging);
   j["globalHot"] = jsont::json_boolean(record.global_hot);
   j["atomicSleep"] = jsont::json_boolean(record.atomic_sleep);
   json_arrayt patterns;
@@ -4671,6 +4805,7 @@ void censust::add_record(
     counts.setup_only += record.setup_only ? 1 : 0;
     counts.once_guard += record.once_guard ? 1 : 0;
     counts.signal_wait += record.signal_wait ? 1 : 0;
+    counts.logging += record.logging ? 1 : 0;
     counts.callback += std::count(
       record.sub_patterns.begin(), record.sub_patterns.end(), "C1a-callback");
   }
@@ -4819,6 +4954,8 @@ perf_findingt censust::finding(const recordt &record)
   if(record.setup_only)
     finding.notes.push_back(
       "only called when an object is opened, loaded, created or registered");
+  if(record.logging)
+    finding.notes.push_back("a logging lock held across log output");
   if(record.once_guard)
     finding.notes.push_back("behind a check of a global that the region sets");
   if(!record.facts.unknown_calls.empty())
@@ -4860,6 +4997,7 @@ json_objectt censust::statistics(double seconds) const
   result["setupOnly"] = number(counts.setup_only);
   result["onceGuarded"] = number(counts.once_guard);
   result["signalWaits"] = number(counts.signal_wait);
+  result["loggingLocks"] = number(counts.logging);
   result["callbackRegions"] = number(counts.callback);
   result["entryFunctions"] = number(entries.size());
   result["initOnlyFunctions"] = number(init_only.size());
