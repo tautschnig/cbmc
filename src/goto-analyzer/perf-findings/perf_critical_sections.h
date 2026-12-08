@@ -54,6 +54,13 @@ Author: Michael Tautschnig
 /// the caller's choosing (callbacks through parameters or registered in
 /// globals) are work.
 ///
+/// Frequency from clients: with the client packages that call a
+/// library's exported functions in a loop (from other models' loop-callee
+/// lists, --perf-client-loops), a region of a global lock on a path from
+/// such a function adds 2 log2(1 + clients) to its work, so that short
+/// regions that every lookup takes (libical's changes_mutex) rank by how
+/// many programs run them per item.
+///
 /// Frequency hints from the call graph: a function only called from
 /// initialisation or finalisation (the kernel's .init and .exit sections,
 /// names such as *_init, *Finalize, and main outside its loops) and a
@@ -120,6 +127,19 @@ struct perf_critical_section_optionst
   /// Work found deeper in the calls than this does not make a region a
   /// finding (it still adds to the score, with a decay per call level).
   std::size_t max_finding_depth = 2;
+  /// If not empty, write the functions without a body that the model calls
+  /// in a loop (directly, or from a function that is called in a loop
+  /// within two calls), all functions without a body that it calls, the
+  /// thread-starting functions it calls, and the functions it exports to
+  /// this file (`-`: standard output): lines
+  /// `loop<TAB>callee<TAB>direct<TAB>indirect`, `call<TAB>callee<TAB>sites`,
+  /// `threads<TAB>function` and `export<TAB>function`.
+  std::string loop_callees_file;
+  /// If not empty, read the client packages that call a function in a loop
+  /// from this file (lines `function<TAB>count<TAB>package,package,...`):
+  /// regions of global locks on paths from such functions (within three
+  /// calls) rank by the number of clients (sub-pattern C1c-client-loop).
+  std::string client_loops_file;
 };
 
 /// Run the census on \p goto_model (as read, before the library is

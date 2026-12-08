@@ -383,6 +383,8 @@ int perf_findings(
     perf_critical_section_optionst census_options;
     census_options.loop_bounds =
       !options.get_bool_option("perf-critical-sections-no-bounds");
+    census_options.loop_callees_file = options.get_option("perf-loop-callees");
+    census_options.client_loops_file = options.get_option("perf-client-loops");
     statistics.critical_sections = perf_critical_sections(
       goto_model, census_options, message_handler, findings);
     if(options.get_bool_option("perf-critical-sections-only"))

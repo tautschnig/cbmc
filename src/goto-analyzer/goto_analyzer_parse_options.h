@@ -155,7 +155,8 @@ class optionst;
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
-  "(perf-critical-sections-no-bounds)"
+  "(perf-critical-sections-no-bounds)" \
+  "(perf-loop-callees):(perf-client-loops):"
 
 #define GOTO_ANALYSER_OPTIONS \
   OPT_FUNCTIONS \

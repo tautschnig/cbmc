@@ -40,8 +40,11 @@ Author: Michael Tautschnig
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <functional>
 #include <iomanip>
+#include <iostream>
 #include <iterator>
 #include <list>
 #include <map>
@@ -807,6 +810,14 @@ struct recordt
   bool logging = false;
   /// A global lock on a path called per request or per item.
   bool global_hot = false;
+  /// Client packages that call an exported function on a path to the
+  /// region (within a few levels) in a loop (--perf-client-loops), and the
+  /// first such function.
+  std::set<std::string> client_packages;
+  std::string client_entry;
+  /// A region of a global lock that client packages run per item (adds
+  /// to the work, sub-pattern C1c-client-loop).
+  bool client_hot = false;
   /// For the kernel: the region's function is called (within a few levels)
   /// from a data-path entry (a hot system call, a file, address space,
   /// socket or block operation), as text; or only from control entries
@@ -841,6 +852,7 @@ struct census_countst
   std::size_t once_guard = 0;
   std::size_t signal_wait = 0;
   std::size_t logging = 0;
+  std::size_t client_hot = 0;
   std::size_t callback = 0;
   std::size_t unpaired = 0;
   std::size_t escaping = 0;
@@ -896,6 +908,16 @@ private:
   std::set<irep_idt> setup_only;
   /// The model is the Linux kernel (it has start_kernel).
   bool kernel = false;
+  /// The model is a library (no main).
+  bool library_model = false;
+  /// The client packages that call each function in a loop (by name,
+  /// without goto-cc's link suffixes), from --perf-client-loops.
+  std::map<std::string, std::set<std::string>> client_loops;
+  /// Read options.client_loops_file into client_loops.
+  void read_client_loops();
+  /// Write options.loop_callees_file: the functions without a body that
+  /// the model calls in a loop, and the functions it exports.
+  void write_loop_callees();
   /// The instructions of each function that are in a loop.
   std::map<irep_idt, target_sett> loop_instructions;
   /// The members of static objects (operation tables) that each function
@@ -3073,6 +3095,7 @@ void censust::compute_call_graph()
   const auto main = functions.find("main");
   const bool library =
     !kernel && (main == functions.end() || !main->second.body_available());
+  library_model = library;
   auto note_addresses = [this](const exprt &expr)
   {
     expr.visit_pre(
@@ -3482,6 +3505,17 @@ void censust::frequency(recordt &record)
     };
     if(record.entry.empty() && entries.count(f) != 0 && depth <= 3)
       record.entry = entry_text("");
+    if(!client_loops.empty() && entries.count(f) != 0 && depth <= 3)
+    {
+      const auto clients = client_loops.find(id2string(without_link_suffix(f)));
+      if(clients != client_loops.end())
+      {
+        if(record.client_entry.empty())
+          record.client_entry = entry_text("");
+        record.client_packages.insert(
+          clients->second.begin(), clients->second.end());
+      }
+    }
     if(kernel && depth <= 3)
     {
       static const std::set<irep_idt> none;
@@ -3498,8 +3532,12 @@ void censust::frequency(recordt &record)
       if(!record.data_path.empty() && !record.called_in_loop.empty())
         break;
     }
-    else if(!record.entry.empty() && !record.called_in_loop.empty())
+    else if(
+      !record.entry.empty() && !record.called_in_loop.empty() &&
+      client_loops.empty())
+    {
       break;
+    }
     const auto sites = call_sites.find(f);
     if(depth >= max_depth || sites == call_sites.end())
       continue;
@@ -4503,6 +4541,17 @@ void censust::score(recordt &record) const
   record.logging = !record.acquisition && is_logging(record);
   if(record.logging)
     factor *= 0.3;
+  // frequency from clients: a region of a global lock (above all a short
+  // one, which has no other work) that client packages run in loops
+  record.client_hot =
+    !record.acquisition && !record.client_packages.empty() &&
+    (record.scope == scopet::GLOBAL || record.scope == scopet::GLOBAL_POINTER ||
+     record.scope == scopet::GLOBAL_ARRAY) &&
+    !record.init_only && !record.setup_only && !record.once_guard &&
+    !record.signal_wait && !record.logging && !is_cold(record.function);
+  if(record.client_hot)
+    work +=
+      2 * std::log2(1 + static_cast<double>(record.client_packages.size()));
   const bool hot =
     record.in_loop || !record.called_in_loop.empty() || !record.entry.empty();
   const bool own_loops = count(facts.loops, loop_classt::SYMBOLIC) +
@@ -4513,12 +4562,12 @@ void censust::score(recordt &record) const
     record.scored != nullptr ? record.scored->body.size() : region.body.size();
   const double size_estimate =
     static_cast<double>(own_size + facts.callee_instructions);
-  record.global_hot = !record.acquisition && record.scope == scopet::GLOBAL &&
-                      region.event.kind != lock_kindt::RCU &&
-                      !record.signal_wait && !record.init_only &&
-                      !record.setup_only && !record.logging &&
-                      !record.once_guard && hot &&
-                      (expensive || own_loops || size_estimate >= 64);
+  record.global_hot =
+    !record.acquisition && record.scope == scopet::GLOBAL &&
+    region.event.kind != lock_kindt::RCU && !record.signal_wait &&
+    !record.init_only && !record.setup_only && !record.logging &&
+    !record.once_guard && hot &&
+    (expensive || own_loops || size_estimate >= 64 || record.client_hot);
   // (the kernel's entries are nearly all address-taken: only data-path
   // entries make a path per request; control paths rank down)
   if(kernel)
@@ -4563,6 +4612,8 @@ void censust::score(recordt &record) const
     record.sub_patterns.push_back("C1a-callback");
   if(record.global_hot)
     record.sub_patterns.push_back("C1c-global-hot");
+  if(record.client_hot)
+    record.sub_patterns.push_back("C1c-client-loop");
   if(record.atomic_sleep)
     record.sub_patterns.push_back("sleep-in-atomic");
 }
@@ -4717,6 +4768,19 @@ void censust::describe(recordt &record) const
     j["calledInLoop"] = json_stringt{record.called_in_loop};
   if(!record.entry.empty())
     j["entry"] = json_stringt{record.entry};
+  if(!record.client_packages.empty())
+  {
+    j["clientLoops"] =
+      json_numbert{std::to_string(record.client_packages.size())};
+    j["clientEntry"] = json_stringt{record.client_entry};
+    json_arrayt packages;
+    for(const auto &p : record.client_packages)
+    {
+      if(packages.size() < 10)
+        packages.push_back(json_stringt{p});
+    }
+    j["clientPackages"] = std::move(packages);
+  }
   if(!record.data_path.empty())
     j["dataPath"] = json_stringt{record.data_path};
   if(!record.control_path.empty())
@@ -4806,6 +4870,7 @@ void censust::add_record(
     counts.once_guard += record.once_guard ? 1 : 0;
     counts.signal_wait += record.signal_wait ? 1 : 0;
     counts.logging += record.logging ? 1 : 0;
+    counts.client_hot += record.client_hot ? 1 : 0;
     counts.callback += std::count(
       record.sub_patterns.begin(), record.sub_patterns.end(), "C1a-callback");
   }
@@ -4956,6 +5021,12 @@ perf_findingt censust::finding(const recordt &record)
       "only called when an object is opened, loaded, created or registered");
   if(record.logging)
     finding.notes.push_back("a logging lock held across log output");
+  if(record.client_hot)
+  {
+    finding.notes.push_back(
+      std::to_string(record.client_packages.size()) + " client packages call " +
+      record.client_entry + " in a loop");
+  }
   if(record.once_guard)
     finding.notes.push_back("behind a check of a global that the region sets");
   if(!record.facts.unknown_calls.empty())
@@ -4998,6 +5069,8 @@ json_objectt censust::statistics(double seconds) const
   result["onceGuarded"] = number(counts.once_guard);
   result["signalWaits"] = number(counts.signal_wait);
   result["loggingLocks"] = number(counts.logging);
+  result["clientLoopRegions"] = number(counts.client_hot);
+  result["clientLoopFunctions"] = number(client_loops.size());
   result["callbackRegions"] = number(counts.callback);
   result["entryFunctions"] = number(entries.size());
   result["initOnlyFunctions"] = number(init_only.size());
@@ -5027,13 +5100,176 @@ json_objectt censust::statistics(double seconds) const
   return result;
 }
 
+void censust::read_client_loops()
+{
+  if(options.client_loops_file.empty())
+    return;
+  std::ifstream in{options.client_loops_file};
+  if(!in)
+  {
+    log.warning() << "perf-findings: cannot read client loops from '"
+                  << options.client_loops_file << "'" << messaget::eom;
+    return;
+  }
+  std::string line;
+  while(std::getline(in, line))
+  {
+    std::istringstream fields{line};
+    std::string function, count, packages;
+    if(!std::getline(fields, function, '\t') || function.empty())
+      continue;
+    std::getline(fields, count, '\t');
+    std::getline(fields, packages, '\t');
+    auto &set = client_loops[function];
+    std::istringstream names{packages};
+    std::string name;
+    while(std::getline(names, name, ','))
+    {
+      if(!name.empty())
+        set.insert(name);
+    }
+    // (a count without names: anonymous clients)
+    if(set.empty())
+    {
+      const long n = std::strtol(count.c_str(), nullptr, 10);
+      for(long i = 0; i < n; ++i)
+        set.insert("#" + std::to_string(i + 1));
+    }
+    if(set.empty())
+      client_loops.erase(function);
+  }
+}
+
+void censust::write_loop_callees()
+{
+  if(options.loop_callees_file.empty())
+    return;
+  const auto &functions = goto_model.goto_functions.function_map;
+  // functions that the model calls in a loop, and their callees to two
+  // levels
+  std::set<irep_idt> looped;
+  std::vector<std::pair<irep_idt, std::size_t>> queue;
+  for(const auto &sites : call_sites)
+  {
+    if(body_of(sites.first) == nullptr)
+      continue;
+    for(const auto &site : sites.second)
+    {
+      if(init_only.count(site.first) == 0 && in_loop(site.first, site.second))
+      {
+        queue.emplace_back(sites.first, 0);
+        break;
+      }
+    }
+  }
+  for(std::size_t next = 0; next < queue.size(); ++next)
+  {
+    const irep_idt f = queue[next].first;
+    const std::size_t depth = queue[next].second;
+    if(!looped.insert(f).second || depth >= 2)
+      continue;
+    for(const auto &instruction : body_of(f)->body.instructions)
+    {
+      const irep_idt callee = callee_of(instruction);
+      if(!callee.empty() && body_of(callee) != nullptr)
+        queue.emplace_back(callee, depth + 1);
+    }
+  }
+  // (functions that start threads, or run work on other threads)
+  static const std::set<irep_idt> thread_starters = {
+    "pthread_create",
+    "thrd_create",
+    "g_thread_new",
+    "g_thread_try_new",
+    "g_thread_create",
+    "g_thread_create_full",
+    "g_thread_pool_new",
+    "g_thread_pool_push",
+    "g_task_run_in_thread",
+    "g_task_run_in_thread_sync",
+    "uv_thread_create",
+    "uv_thread_create_ex",
+    "uv_queue_work",
+    "apr_thread_create",
+    "apr_thread_pool_push",
+    "PR_CreateThread"};
+  std::map<std::string, std::pair<std::size_t, std::size_t>> calls;
+  std::map<std::string, std::size_t> all_calls;
+  std::set<std::string> starters;
+  for(const auto &f : functions)
+  {
+    if(!f.second.body_available())
+      continue;
+    const auto &instructions = f.second.body.instructions;
+    for(auto t = instructions.begin(); t != instructions.end(); ++t)
+    {
+      const irep_idt callee = callee_of(*t);
+      if(callee.empty())
+        continue;
+      const irep_idt base = without_link_suffix(callee);
+      if(
+        thread_starters.count(base) != 0 ||
+        has_prefix(id2string(base), "_ZNSt6thread15_M_start_thread"))
+      {
+        starters.insert(id2string(base));
+      }
+      if(
+        init_only.count(f.first) != 0 || body_of(callee) != nullptr ||
+        primitive(callee) != nullptr || is_cold(callee))
+      {
+        continue;
+      }
+      ++all_calls[id2string(base)];
+      const bool direct = in_loop(f.first, t);
+      if(!direct && looped.count(f.first) == 0)
+        continue;
+      auto &entry = calls[id2string(base)];
+      ++(direct ? entry.first : entry.second);
+    }
+  }
+  std::ofstream file;
+  if(options.loop_callees_file != "-")
+  {
+    file.open(options.loop_callees_file);
+    if(!file)
+    {
+      log.warning() << "perf-findings: cannot write loop callees to '"
+                    << options.loop_callees_file << "'" << messaget::eom;
+      return;
+    }
+  }
+  std::ostream &out = options.loop_callees_file == "-" ? std::cout : file;
+  for(const auto &c : calls)
+    out << "loop\t" << c.first << '\t' << c.second.first << '\t'
+        << c.second.second << '\n';
+  for(const auto &c : all_calls)
+    out << "call\t" << c.first << '\t' << c.second << '\n';
+  for(const auto &t : starters)
+    out << "threads\t" << t << '\n';
+  if(library_model)
+  {
+    std::set<std::string> exported;
+    for(const auto &e : entries)
+    {
+      const symbolt *symbol = goto_model.symbol_table.lookup(e);
+      if(body_of(e) != nullptr && symbol != nullptr && !symbol->is_file_local)
+        exported.insert(id2string(without_link_suffix(e)));
+    }
+    for(const auto &e : exported)
+      out << "export\t" << e << '\n';
+  }
+  out << std::flush;
+}
+
 jsont censust::operator()(std::vector<perf_findingt> &findings)
 {
   const auto start = std::chrono::steady_clock::now();
+  read_client_loops();
   compute_locks();
   find_event_semaphores();
   find_thread_functions();
   compute_call_graph();
+  write_loop_callees();
   add_region_records();
   add_acquisition_records();
 

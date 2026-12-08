@@ -1,0 +1,20 @@
+CORE
+client-program.c
+--perf-findings --perf-critical-sections-only --perf-loop-callees -
+^EXIT=0$
+^SIGNAL=0$
+^loop\ticaltime_compare\t0\t1$
+^loop\ticaltime_convert_to_zone\t1\t1$
+^call\ticaltime_convert_to_zone\t2$
+^call\ticaltimezone_dump_count\t1$
+^threads\tpthread_create$
+--
+^loop\ticaltimezone_dump_count
+^export\t
+--
+The loop-callee list of a program: the functions without a body that it
+calls in a loop, directly (the count of call sites in loops) or from a
+function that is called in a loop (the second count). The single call
+after the loops is not a loop call; every call of a function without a
+body is counted in the `call` lines, and the thread start is listed; a
+program exports nothing.

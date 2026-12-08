@@ -1,0 +1,17 @@
+CORE
+client-loops.c
+--perf-findings --perf-critical-sections-only --perf-client-loops client-loops.tsv --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"clientEntry": "icaltime_convert_to_zone \(1 calls up\)",\n.*"clientLoops": 3,\n.*"clientPackages": \[ "evolution", "evolution-data-server", "evolution-ews" \],
+"function": "get_utc_offset",\n(.*\n){0,50}.*"subPatterns": \[ "C1c-global-hot", "C1c-client-loop" \],
+"function": "icaltimezone_dump_count",\n(.*\n){0,50}.*"score": 0.00,
+"clientLoopFunctions": 2,\n.*"clientLoopRegions": 1,
+--
+"function": "icaltimezone_dump_count",\n(.*\n){0,50}.*"C1c-client-loop"
+--
+A short region of a global lock (a lookup under libical's changes_mutex) on a path from an exported function that three client
+packages call in a loop (--perf-client-loops) adds 2 log2(1 + 3) to its
+work and is C1c-client-loop and C1c-global-hot; the region on a path that
+no client calls in a loop keeps its score of 0.

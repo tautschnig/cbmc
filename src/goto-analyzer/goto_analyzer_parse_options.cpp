@@ -210,6 +210,16 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
     options.set_option(
       "perf-critical-sections-no-bounds",
       cmdline.isset("perf-critical-sections-no-bounds"));
+    if(cmdline.isset("perf-loop-callees"))
+    {
+      options.set_option(
+        "perf-loop-callees", cmdline.get_value("perf-loop-callees"));
+    }
+    if(cmdline.isset("perf-client-loops"))
+    {
+      options.set_option(
+        "perf-client-loops", cmdline.get_value("perf-client-loops"));
+    }
   }
   else if(cmdline.isset("sarif"))
   {
@@ -230,7 +240,8 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
   else if(
     cmdline.isset("perf-critical-sections") ||
     cmdline.isset("perf-critical-sections-only") ||
-    cmdline.isset("perf-critical-sections-no-bounds"))
+    cmdline.isset("perf-critical-sections-no-bounds") ||
+    cmdline.isset("perf-loop-callees") || cmdline.isset("perf-client-loops"))
   {
     throw invalid_command_line_argument_exceptiont(
       "the critical-section census is only supported with --perf-findings",
@@ -991,6 +1002,13 @@ void goto_analyzer_parse_optionst::help()
     " census, not the loop detectors\n"
     " {y--perf-critical-sections-no-bounds} \t do not run the loop bound"
     " analysis for the loops in critical sections\n"
+    " {y--perf-loop-callees} {ufile} \t write the functions without a body"
+    " that the model calls in a loop, and the functions it exports, to"
+    " {ufile} ({y-}: standard output), for {y--perf-client-loops}\n"
+    " {y--perf-client-loops} {ufile} \t read, per function, the client"
+    " packages that call it in a loop (lines: function, count, packages"
+    " separated by commas); short regions of global locks on paths from"
+    " such functions rank by the number of clients\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP
