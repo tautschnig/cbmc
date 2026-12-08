@@ -756,16 +756,30 @@ rejects and gfortran accepts (2).
 `fortran_typecheckt` (`src/fortran/fortran_typecheck*.cpp`) converts
 the main programs, external subroutines and external functions of a
 file into symbols and code that `goto_convert` turns into GOTO
-programs, and applies the DATA statements of block data program units.
-Modules and internal procedures are not converted yet.
+programs, applies the DATA statements of block data program units, and
+converts modules with their module procedures, and internal procedures.
+Submodules, derived types, generic interfaces and array features of
+Fortran 90 and later (sections, whole-array operations, assumed shape,
+allocatables, pointers) are not converted yet.
 
 ### 8.1 Representation
 
 * **Names** follow gfortran, so that Fortran and C code link: an
   external procedure `p` is the function `p_`, the main program is
-  `MAIN__`, a common block `/b/` is `b_` and blank common `__BLNK__`.
-  Local entities of `p_` are `p_::name`. `__CPROVER_start` initializes
-  the static objects and calls `MAIN__`.
+  `MAIN__`, a common block `/b/` is `b_` and blank common `__BLNK__`,
+  a module variable or procedure `x` of module `m` is `__m_MOD_x`.
+  Local entities of `p_` are `p_::name`; an internal procedure `q` of
+  `p_` is `p_::q`. `__CPROVER_start` initializes the static objects and
+  calls `MAIN__`.
+* **Scopes**: each program unit has its entities; a specification
+  statement declares a local entity, and a reference to a name that the
+  unit does not declare is to the host's entity if the host has one
+  (host association, F2023 19.5.1.4). An internal procedure references
+  the symbols of its host directly: symex resolves them to the host's
+  instance that called it. A module records its public entities in a
+  symbol `__fortran_module_m`, from which USE creates local entities
+  that name the module's symbols, with ONLY and renaming (F2023
+  14.2.2).
 * **Types**: INTEGER(k) is a signed bit vector of 8k bits, REAL(k) the
   IEEE binary format of k bytes, COMPLEX(k) CBMC's complex type of two
   REAL(k) parts, LOGICAL(k) a `c_bool` of 8k bits, and

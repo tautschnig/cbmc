@@ -1,14 +1,13 @@
 CORE
 main.f90
 stack.f90
-^EXIT=6$
+^EXIT=0$
 ^SIGNAL=0$
 ^Type-checking stack\.mod$
-^file stack\.f90 line 1 column 1: modules are not supported yet$
---
 ^Type-checking main$
+^VERIFICATION SUCCESSFUL$
+--
 ^warning: ignoring
 --
-A Fortran module is typechecked before the program units that use it.
-The conversion of modules is not implemented yet, so typechecking stops
-at the first module.
+A Fortran module is typechecked before the program units that use it,
+which could not be converted otherwise.

@@ -1,0 +1,11 @@
+CORE
+main.f90
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+An internal procedure references the symbols of its host, the instance
+that called it.

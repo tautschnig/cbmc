@@ -185,6 +185,11 @@ protected:
     /// the symbol of the variable; for a dummy, a pointer to the actual
     /// argument
     irep_idt symbol;
+    /// the function of the scoping unit that declares the entity
+    irep_idt scope;
+    /// EXTERNAL: the function, if not `name_` (module and internal
+    /// procedures)
+    irep_idt procedure;
     /// for an object in a common block or an equivalence class: the
     /// symbol of the array of bytes that holds it, and its offset there
     irep_idt storage;
@@ -201,6 +206,17 @@ protected:
   struct unitt
   {
     const fortran_program_unitt *unit = nullptr;
+    /// the host of a module procedure or an internal procedure, whose
+    /// entities are accessible by host association (F2023 19.5.1.4)
+    unitt *host = nullptr;
+    /// a module, or the module of a module procedure
+    std::string module;
+    /// only the interface is computed: DATA is not applied
+    bool interface_only = false;
+    /// accessibility in a module (F2023 8.5.2)
+    bool default_private = false;
+    std::set<std::string> private_names;
+    std::set<std::string> public_names;
     fortran_program_unitt::kindt kind;
     std::string name;
     irep_idt function;
@@ -235,6 +251,9 @@ protected:
       exprt value;
     };
     std::vector<data_assignmentt> data;
+    /// initializations in type declarations (F2023 8.4): applied as
+    /// DATA statements once the bounds are known
+    std::vector<std::pair<std::string, exprt>> initializers;
     /// the elements that DATA statements define entirely
     std::set<std::pair<std::string, mp_integer>> data_defined;
     /// the labels of executable statements, normalised
@@ -258,7 +277,12 @@ protected:
   };
   unitt unit;
 
-  void begin_unit(const fortran_program_unitt &);
+  /// processes the specification part of a program unit, which \p host
+  /// contains if it is a module or an internal procedure
+  void begin_unit(
+    const fortran_program_unitt &,
+    unitt *host = nullptr,
+    bool interface_only = false);
   void process_specification_part();
   void process_specification(const fortran_stmtt &);
   void process_type_declaration(const fortran_stmtt &);
@@ -362,7 +386,25 @@ protected:
   /// the size in bytes of an object
   mp_integer object_size(const entityt &);
 
+  /// the entity that a reference names: local, or by host association
   entityt &lookup(const std::string &name, const source_locationt &);
+  /// the local entity that a specification statement names
+  entityt &declare(const std::string &name, const source_locationt &);
+  /// the function of a module procedure or an internal procedure
+  static irep_idt contained_id(const unitt &host, const std::string &name);
+  /// the function that an EXTERNAL entity names
+  static irep_idt callee_id(const entityt &);
+  /// converts a program unit with its internal or module procedures
+  void convert_unit(const fortran_program_unitt &, unitt *host);
+  /// adds the interfaces of the procedures that \p program_unit
+  /// contains, and entities for them in the current unit
+  void declare_contained(const fortran_program_unitt &program_unit);
+  /// USE association (F2023 14.2.2)
+  void use_module(const fortran_stmtt &);
+  /// records the public entities of the current module for USE
+  void write_module_manifest();
+  /// the symbol that describes module \p name for USE
+  static irep_idt manifest_id(const std::string &name);
   typet implicit_type(const std::string &name, const source_locationt &);
   /// creates the symbol of a variable on first use
   const symbolt &variable_symbol(entityt &);
@@ -486,7 +528,11 @@ protected:
 
   // ---- statements ----
 
-  code_blockt convert_body();
+  /// the statements of the current unit, up to its END statement
+  code_blockt convert_statements();
+  /// the body: the declarations of the local variables, the code on
+  /// entry, then \p statements
+  code_blockt assemble_body(code_blockt statements);
   /// collects the labels of branch targets and of ASSIGN statements
   void collect_labels();
   void convert_block(const fortran_blockt &, code_blockt &dest);

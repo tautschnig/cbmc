@@ -1029,7 +1029,7 @@ exprt fortran_typecheckt::convert_function_call(
       entity, std::move(arguments), entity.type, expr.location);
   }
 
-  const irep_idt callee = entity.name + "_";
+  const irep_idt callee = callee_id(entity);
   const symbolt *symbol = symbol_table.lookup(callee);
   const bool character_result = is_character(entity.type);
   if(is_assumed_length(entity.type))
@@ -1125,7 +1125,7 @@ exprt fortran_typecheckt::procedure_argument(
     function = intrinsic_wrapper(entity.name, location);
   else
   {
-    function = entity.name + "_";
+    function = callee_id(entity);
     if(!symbol_table.has_symbol(function))
     {
       // an external procedure that no Fortran file defines: its

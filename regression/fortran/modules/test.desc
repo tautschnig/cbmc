@@ -1,0 +1,11 @@
+CORE
+main.f90
+counter.f90 fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Module variables have gfortran's names __m_MOD_x and static storage;
+USE gives access to the public entities, with ONLY and renaming.

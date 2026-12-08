@@ -173,20 +173,37 @@ irep_idt fortran_typecheckt::procedure_id(const fortran_program_unitt &unit)
   return first.name + "_";
 }
 
-void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
+void fortran_typecheckt::begin_unit(
+  const fortran_program_unitt &program_unit,
+  unitt *host,
+  bool interface_only)
 {
   unit = unitt{};
   loops.clear();
   next_internal_label = 0;
   unit.unit = &program_unit;
   unit.kind = program_unit.kind;
-  unit.function = procedure_id(program_unit);
-
+  unit.host = host;
+  unit.interface_only = interface_only;
   const fortran_stmtt &first = *program_unit.statements.front();
+  if(program_unit.kind == fortran_program_unitt::kindt::MODULE)
+  {
+    unit.module = first.get<fortran_unit_stmtt>().name;
+    unit.function = "__" + unit.module + "_MOD";
+  }
+  else if(host != nullptr)
+  {
+    unit.module = host->module;
+    unit.function = contained_id(*host, first.get<fortran_unit_stmtt>().name);
+  }
+  else
+    unit.function = procedure_id(program_unit);
+
   const bool has_unit_stmt = first.kind == fortran_stmt_kindt::PROGRAM ||
                              first.kind == fortran_stmt_kindt::SUBROUTINE ||
                              first.kind == fortran_stmt_kindt::FUNCTION ||
-                             first.kind == fortran_stmt_kindt::BLOCK_DATA;
+                             first.kind == fortran_stmt_kindt::BLOCK_DATA ||
+                             first.kind == fortran_stmt_kindt::MODULE;
   if(has_unit_stmt)
   {
     const auto &header = first.get<fortran_unit_stmtt>();
@@ -209,14 +226,19 @@ void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
     unit.name = "main";
   collect_entry_points();
 
-  // F2023 8.7: I to N are INTEGER, other letters REAL
+  // F2023 8.7: I to N are INTEGER, other letters REAL, unless the host
+  // has other rules
   for(char c = 'a'; c <= 'z'; ++c)
-    unit.implicit_types[c - 'a'] =
-      (c >= 'i' && c <= 'n') ? integer_type() : real_type();
+  {
+    unit.implicit_types[c - 'a'] = host != nullptr
+                                     ? host->implicit_types[c - 'a']
+                                   : (c >= 'i' && c <= 'n') ? integer_type()
+                                                            : real_type();
+  }
 
   for(std::size_t i = 0; i < unit.dummies.size(); ++i)
   {
-    entityt &dummy = lookup(unit.dummies[i], first.location);
+    entityt &dummy = declare(unit.dummies[i], first.location);
     dummy.is_dummy = true;
     dummy.dummy_index = i;
     // a variable or, if referenced as one, a procedure (F2023 15.2.2.4)
@@ -226,13 +248,13 @@ void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
   if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
   {
     const auto &header = first.get<fortran_unit_stmtt>();
-    entityt &result = lookup(unit.result, first.location);
+    entityt &result = declare(unit.result, first.location);
     result.kind = entityt::kindt::VARIABLE;
     // the result variables of the entry points are storage associated
     // (F2023 15.6.2.6p10): they share the buffer of the master function
     for(std::size_t k = 1; k < unit.entry_points.size(); ++k)
     {
-      entityt &other = lookup(unit.entry_points[k].name, first.location);
+      entityt &other = declare(unit.entry_points[k].name, first.location);
       other.kind = entityt::kindt::VARIABLE;
     }
     if(!header.prefix.type.empty())
@@ -262,12 +284,32 @@ void fortran_typecheckt::begin_unit(const fortran_program_unitt &program_unit)
     if(entry.second.array_spec != nullptr && entry.second.dimensions.empty())
       convert_dimensions(entry.second);
   }
+  // initializations in type declarations, as DATA statements
+  for(const auto &initializer : unit.initializers)
+  {
+    entityt &entity = unit.entities.at(initializer.first);
+    const auto count = element_count(entity);
+    if(!count.has_value())
+      error(
+        entity.location,
+        "the bounds of '" + entity.name + "' are not constant");
+    exprt value = initializer.second;
+    if(is_character(entity.type) != is_character(value.type()))
+      error(
+        entity.location,
+        "the initial value of '" + entity.name + "' has the wrong type");
+    if(!is_character(entity.type))
+      value = simplify_expr(convert_to(value, entity.type), ns);
+    for(mp_integer k = 0; k < *count; ++k)
+      unit.data.push_back({entity.name, k, nullptr, value});
+  }
   for(const auto &stmt : program_unit.statements)
   {
     if(stmt->kind == fortran_stmt_kindt::DATA)
       process_data(*stmt);
   }
-  apply_data();
+  if(!interface_only)
+    apply_data();
 }
 
 /// Whether a statement belongs to the specification part (F2023 R504,
@@ -322,7 +364,7 @@ void fortran_typecheckt::process_specification_part()
   {
     const fortran_stmtt &stmt = *statements[i];
     if(stmt.kind == fortran_stmt_kindt::CONTAINS)
-      error(stmt.location, "internal procedures are not supported yet");
+      break;
     if(is_specification_kind(stmt.kind))
     {
       unit.specification.insert(&stmt);
@@ -442,14 +484,15 @@ void fortran_typecheckt::process_type_declaration(const fortran_stmtt &stmt)
       dimension = &attribute;
     else if(
       attribute.kind != ak::SAVE && attribute.kind != ak::EXTERNAL &&
-      attribute.kind != ak::INTRINSIC && attribute.kind != ak::INTENT)
+      attribute.kind != ak::INTRINSIC && attribute.kind != ak::INTENT &&
+      attribute.kind != ak::PUBLIC && attribute.kind != ak::PRIVATE)
     {
       error(stmt.location, "unsupported attribute in a type declaration");
     }
   }
   for(const auto &declared : decl.entities)
   {
-    entityt &entity = lookup(declared.name, stmt.location);
+    entityt &entity = declare(declared.name, stmt.location);
     if(entity.has_explicit_type)
     {
       error(
@@ -481,6 +524,10 @@ void fortran_typecheckt::process_type_declaration(const fortran_stmtt &stmt)
       using ak = fortran_attributet::kindt;
       if(attribute.kind == ak::SAVE)
         entity.is_saved = true;
+      else if(attribute.kind == ak::PUBLIC)
+        unit.public_names.insert(entity.name);
+      else if(attribute.kind == ak::PRIVATE)
+        unit.private_names.insert(entity.name);
       else if(attribute.kind == ak::EXTERNAL)
         entity.kind = entityt::kindt::EXTERNAL;
       else if(attribute.kind == ak::INTRINSIC)
@@ -490,15 +537,20 @@ void fortran_typecheckt::process_type_declaration(const fortran_stmtt &stmt)
       process_dimension(declared.array_spec, entity);
     else if(dimension != nullptr)
       process_dimension(dimension->array_spec, entity);
-    if(declared.initializer)
-    {
-      if(!is_parameter)
-      {
-        error(
-          stmt.location,
-          "initialization in a declaration is not supported yet");
-      }
+    if(declared.initializer && declared.is_pointer_init)
+      error(stmt.location, "pointer initialization is not supported yet");
+    if(declared.initializer && is_parameter)
       process_parameter(declared.name, *declared.initializer);
+    else if(declared.initializer)
+    {
+      // F2023 8.4: an initial value, which implies SAVE (8.5.16)
+      entity.is_saved = true;
+      const auto text = character_constant(*declared.initializer);
+      unit.initializers.emplace_back(
+        entity.name,
+        text.has_value()
+          ? character_literal(*text, declared.initializer->location)
+          : constant_value(*declared.initializer));
     }
     else if(is_parameter)
     {
@@ -518,7 +570,7 @@ void fortran_typecheckt::process_common(const fortran_stmtt &stmt)
     const irep_idt id = block.name.empty() ? "__BLNK__" : block.name + "_";
     for(const auto &object : block.objects)
     {
-      entityt &entity = lookup(object.name, stmt.location);
+      entityt &entity = declare(object.name, stmt.location);
       if(entity.is_dummy)
       {
         error(
@@ -669,7 +721,7 @@ void fortran_typecheckt::process_parameter(
   const std::string &name,
   const fortran_exprt &value)
 {
-  entityt &entity = lookup(name, value.location);
+  entityt &entity = declare(name, value.location);
   if(entity.kind != entityt::kindt::UNKNOWN)
     error(value.location, "'" + name + "' cannot be a named constant");
   if(entity.type.is_nil())
@@ -718,7 +770,7 @@ void fortran_typecheckt::data_targets(
   if(object.kind == kt::NAME)
   {
     // a whole array, in array element order (F2023 8.6.7p6)
-    entityt &entity = lookup(object.text, object.location);
+    entityt &entity = declare(object.text, object.location);
     const auto count = element_count(entity);
     if(!count.has_value())
       error(
@@ -730,7 +782,7 @@ void fortran_typecheckt::data_targets(
   }
   if(object.kind == kt::PART_REF && object.operands[0]->kind == kt::NAME)
   {
-    entityt &entity = lookup(object.operands[0]->text, object.location);
+    entityt &entity = declare(object.operands[0]->text, object.location);
     if(entity.dimensions.empty())
       error(object.location, "'" + entity.name + "' is not an array");
     targets.push_back(
@@ -863,7 +915,7 @@ void fortran_typecheckt::process_equivalences()
         }
         const std::string &name =
           is_element ? object->operands[0]->text : object->text;
-        entityt &entity = lookup(name, object->location);
+        entityt &entity = declare(name, object->location);
         if(entity.is_dummy)
         {
           error(
@@ -1417,7 +1469,7 @@ void fortran_typecheckt::process_specification(const fortran_stmtt &stmt)
     for(const auto &declared : stmt.get<fortran_attribute_stmtt>().entities)
     {
       process_dimension(
-        declared.array_spec, lookup(declared.name, stmt.location));
+        declared.array_spec, declare(declared.name, stmt.location));
     }
   }
   else if(stmt.kind == sk::COMMON)
@@ -1428,7 +1480,7 @@ void fortran_typecheckt::process_specification(const fortran_stmtt &stmt)
   {
     for(const auto &declared : stmt.get<fortran_attribute_stmtt>().entities)
     {
-      entityt &entity = lookup(declared.name, stmt.location);
+      entityt &entity = declare(declared.name, stmt.location);
       if(entity.kind != entityt::kindt::UNKNOWN)
         error(stmt.location, "'" + declared.name + "' cannot be a procedure");
       entity.kind = stmt.kind == sk::EXTERNAL ? entityt::kindt::EXTERNAL
@@ -1449,7 +1501,24 @@ void fortran_typecheckt::process_specification(const fortran_stmtt &stmt)
     {
       // common blocks are saved anyway
       if(!declared.is_common_block)
-        lookup(declared.name, stmt.location).is_saved = true;
+        declare(declared.name, stmt.location).is_saved = true;
+    }
+  }
+  else if(stmt.kind == sk::USE)
+    use_module(stmt);
+  else if(stmt.kind == sk::PUBLIC || stmt.kind == sk::PRIVATE)
+  {
+    // F2023 8.6.1: without names, the default accessibility of the module
+    if(unit.kind != fortran_program_unitt::kindt::MODULE)
+      error(
+        stmt.location, "accessibility statements are only allowed in a module");
+    const auto &names = stmt.get<fortran_attribute_stmtt>().entities;
+    if(names.empty())
+      unit.default_private = stmt.kind == sk::PRIVATE;
+    for(const auto &name : names)
+    {
+      (stmt.kind == sk::PRIVATE ? unit.private_names : unit.public_names)
+        .insert(name.name);
     }
   }
   else if(stmt.kind == sk::DATA || stmt.kind == sk::FORMAT)
@@ -1478,7 +1547,7 @@ void fortran_typecheckt::add_statement_function(const fortran_stmtt &stmt)
 {
   const auto &assignment = stmt.get<fortran_assignment_stmtt>();
   const auto &lhs = *assignment.lhs;
-  entityt &entity = lookup(lhs.operands[0]->text, stmt.location);
+  entityt &entity = declare(lhs.operands[0]->text, stmt.location);
   if(entity.kind != entityt::kindt::UNKNOWN)
     error(
       stmt.location, "'" + entity.name + "' cannot be a statement function");
@@ -1506,7 +1575,7 @@ typet fortran_typecheckt::implicit_type(
   return type;
 }
 
-fortran_typecheckt::entityt &fortran_typecheckt::lookup(
+fortran_typecheckt::entityt &fortran_typecheckt::declare(
   const std::string &name,
   const source_locationt &location)
 {
@@ -1516,8 +1585,50 @@ fortran_typecheckt::entityt &fortran_typecheckt::lookup(
   entityt &entity = unit.entities[name];
   entity.name = name;
   entity.location = location;
+  entity.scope = unit.function;
   entity.is_saved = unit.save_all;
+  if(unit.kind == fortran_program_unitt::kindt::MODULE)
+  {
+    // a module variable has static storage (F2023 8.5.16p4), with
+    // gfortran's name
+    entity.symbol = "__" + unit.module + "_MOD_" + name;
+    entity.is_saved = true;
+  }
   return entity;
+}
+
+fortran_typecheckt::entityt &fortran_typecheckt::lookup(
+  const std::string &name,
+  const source_locationt &location)
+{
+  auto it = unit.entities.find(name);
+  if(it != unit.entities.end())
+    return it->second;
+  // F2023 19.5.1.4: a name that the scoping unit does not declare is
+  // that of the host, if the host has it
+  for(unitt *host = unit.host; host != nullptr; host = host->host)
+  {
+    auto found = host->entities.find(name);
+    if(found != host->entities.end())
+      return found->second;
+  }
+  return declare(name, location);
+}
+
+irep_idt
+fortran_typecheckt::contained_id(const unitt &host, const std::string &name)
+{
+  // gfortran's names of module procedures; an internal procedure is
+  // local to its host
+  if(host.kind == fortran_program_unitt::kindt::MODULE)
+    return "__" + host.module + "_MOD_" + name;
+  return id2string(host.function) + "::" + name;
+}
+
+irep_idt fortran_typecheckt::callee_id(const entityt &entity)
+{
+  return entity.procedure.empty() ? irep_idt{entity.name + "_"}
+                                  : entity.procedure;
 }
 
 symbol_exprt fortran_typecheckt::new_temporary(
@@ -1547,10 +1658,19 @@ const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
     entity.kind = entityt::kindt::VARIABLE;
   if(entity.type.is_nil())
     entity.type = implicit_type(entity.name, entity.location);
+  if(entity.scope.empty())
+    entity.scope = unit.function;
   if(entity.symbol.empty())
-    entity.symbol = id2string(unit.function) + "::" + entity.name;
+    entity.symbol = id2string(entity.scope) + "::" + entity.name;
   if(const symbolt *existing = symbol_table.lookup(entity.symbol))
     return *existing;
+  // a local variable of the host is declared there
+  std::vector<irep_idt> *locals = &unit.locals;
+  for(unitt *host = unit.host; host != nullptr; host = host->host)
+  {
+    if(host->function == entity.scope)
+      locals = &host->locals;
+  }
 
   typet type = entity.type;
   if(
@@ -1594,7 +1714,7 @@ const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
   else
   {
     symbol.is_thread_local = true;
-    unit.locals.push_back(symbol.name);
+    locals->push_back(symbol.name);
   }
   symbol_table.add(symbol);
   return *symbol_table.lookup(entity.symbol);
@@ -1983,72 +2103,318 @@ void fortran_typecheckt::convert(
       begin_unit(*program_unit);
       continue;
     }
-    if(
-      program_unit->kind != kt::MAIN_PROGRAM &&
-      program_unit->kind != kt::SUBROUTINE &&
-      program_unit->kind != kt::FUNCTION)
+    if(program_unit->kind == kt::SUBMODULE)
     {
       error(
         program_unit->statements.front()->location,
-        "modules are not supported yet");
+        "submodules are not supported yet");
     }
-    begin_unit(*program_unit);
-    symbolt *existing = symbol_table.get_writeable(unit.function);
-    if(existing == nullptr || existing->mode != ID_fortran)
-    {
-      // a unit whose interface add_interfaces left to its conversion; a
-      // declaration of it, from a reference or from C, is replaced
-      if(existing != nullptr && existing->value.is_not_nil())
-      {
-        error(
-          program_unit->statements.front()->location,
-          "'" + unit.name + "' is also defined in another language");
-      }
-      symbolt symbol{unit.function, procedure_type(), ID_fortran};
-      symbol.base_name = unit.name;
-      symbol.pretty_name = unit.name;
-      symbol.module = unit.name;
-      symbol.location = program_unit->statements.front()->location;
-      if(existing != nullptr)
-        *existing = std::move(symbol);
-      else
-        symbol_table.add(symbol);
-    }
+    convert_unit(*program_unit, nullptr);
+  }
+}
 
-    // the dummy arguments are the parameters, with the hidden ones
-    for(const auto &name : unit.dummies)
+void fortran_typecheckt::declare_contained(
+  const fortran_program_unitt &program_unit)
+{
+  // the interfaces first, as the host and the contained procedures may
+  // reference each other (F2023 15.4.2.2: they have explicit interfaces)
+  for(const auto &contained : program_unit.subprograms)
+  {
+    using kt = fortran_program_unitt::kindt;
+    const source_locationt &location = contained->statements.front()->location;
+    if(contained->kind != kt::SUBROUTINE && contained->kind != kt::FUNCTION)
+      error(location, "unsupported contained program unit");
+    const std::string name =
+      contained->statements.front()->get<fortran_unit_stmtt>().name;
+    unitt host = std::move(unit);
+    begin_unit(*contained, &host, true);
+    if(has_entries())
+      error(location, "ENTRY in a contained procedure is not supported yet");
+    const code_typet type = procedure_type();
+    typet result_type = typet{ID_nil};
+    if(contained->kind == kt::FUNCTION)
+      result_type = unit.entities.at(unit.result).type;
+    const irep_idt id = unit.function;
+    unit = std::move(host);
+    if(symbol_table.lookup(id) != nullptr)
+      error(location, "'" + name + "' is defined more than once");
+    symbolt symbol{id, type, ID_fortran};
+    symbol.base_name = name;
+    symbol.pretty_name = name;
+    symbol.module = unit.name;
+    symbol.location = location;
+    symbol_table.add(symbol);
+    entityt &entity = declare(name, location);
+    if(entity.kind != entityt::kindt::UNKNOWN)
+      error(location, "'" + name + "' is declared in its host");
+    entity.kind = entityt::kindt::EXTERNAL;
+    entity.procedure = id;
+    if(result_type.is_not_nil())
     {
-      entityt &dummy = unit.entities.at(name);
-      if(dummy.kind == entityt::kindt::EXTERNAL)
+      entity.type = result_type;
+      entity.has_explicit_type = true;
+    }
+  }
+}
+
+void fortran_typecheckt::convert_unit(
+  const fortran_program_unitt &program_unit,
+  unitt *host)
+{
+  using kt = fortran_program_unitt::kindt;
+  begin_unit(program_unit, host);
+  const source_locationt &location = program_unit.statements.front()->location;
+  if(program_unit.kind == kt::MODULE)
+  {
+    // the variables of the module have symbols for USE, then the module
+    // procedures are converted with the module as their host
+    for(auto &entry : unit.entities)
+    {
+      entityt &entity = entry.second;
+      if(
+        (entity.kind == entityt::kindt::UNKNOWN ||
+         entity.kind == entityt::kindt::VARIABLE) &&
+        entity.storage.empty() &&
+        (entity.has_explicit_type || !entity.dimensions.empty()))
       {
-        procedure_symbol(dummy);
+        variable_symbol(entity);
+      }
+    }
+    declare_contained(program_unit);
+    for(const auto &contained : program_unit.subprograms)
+    {
+      unitt module = std::move(unit);
+      convert_unit(*contained, &module);
+      unit = std::move(module);
+    }
+    write_module_manifest();
+    return;
+  }
+
+  symbolt *existing = symbol_table.get_writeable(unit.function);
+  if(existing == nullptr || existing->mode != ID_fortran)
+  {
+    // a unit whose interface add_interfaces left to its conversion; a
+    // declaration of it, from a reference or from C, is replaced
+    if(existing != nullptr && existing->value.is_not_nil())
+    {
+      error(
+        location, "'" + unit.name + "' is also defined in another language");
+    }
+    symbolt symbol{unit.function, procedure_type(), ID_fortran};
+    symbol.base_name = unit.name;
+    symbol.pretty_name = unit.name;
+    symbol.module = unit.name;
+    symbol.location = location;
+    if(existing != nullptr)
+      *existing = std::move(symbol);
+    else
+      symbol_table.add(symbol);
+  }
+
+  // the dummy arguments are the parameters, with the hidden ones
+  for(const auto &name : unit.dummies)
+  {
+    entityt &dummy = unit.entities.at(name);
+    if(dummy.kind == entityt::kindt::EXTERNAL)
+    {
+      procedure_symbol(dummy);
+      continue;
+    }
+    if(dummy.type.is_nil())
+      dummy.type = implicit_type(name, dummy.location);
+    variable_symbol(dummy);
+    if(is_character(dummy.type))
+      hidden_parameter("$len_" + name, size_type());
+  }
+  if(has_character_result())
+  {
+    variable_symbol(unit.entities.at(unit.result));
+    hidden_parameter("$result_len", size_type());
+  }
+  if(has_entries())
+  {
+    hidden_parameter("$entry", integer_type());
+    if(unit.kind == kt::FUNCTION)
+      variable_symbol(unit.entities.at(unit.result));
+  }
+  fix_bounds_on_entry();
+
+  // internal procedures (F2023 15.6.2.1): their host's statements first,
+  // so that its local variables exist; then the internal procedures,
+  // which may reference them; then the declarations of the host
+  declare_contained(program_unit);
+  code_blockt statements = convert_statements();
+  for(const auto &contained : program_unit.subprograms)
+  {
+    unitt saved = std::move(unit);
+    convert_unit(*contained, &saved);
+    unit = std::move(saved);
+  }
+  code_blockt body = assemble_body(std::move(statements));
+  symbol_table.get_writeable_ref(unit.function).value = std::move(body);
+  if(has_entries())
+  {
+    for(std::size_t k = 0; k < unit.entry_points.size(); ++k)
+      define_entry(k, unit.entry_points[k].stmt->location);
+  }
+}
+
+irep_idt fortran_typecheckt::manifest_id(const std::string &name)
+{
+  return "__fortran_module_" + name;
+}
+
+void fortran_typecheckt::write_module_manifest()
+{
+  // the public entities (F2023 8.5.2) with what USE needs of them
+  exprt manifest{"fortran_module"};
+  for(const auto &entry : unit.entities)
+  {
+    const entityt &entity = entry.second;
+    const bool is_private =
+      unit.private_names.count(entity.name) != 0 ||
+      (unit.default_private && unit.public_names.count(entity.name) == 0);
+    if(is_private)
+      continue;
+    exprt item{"fortran_entity"};
+    item.set(ID_name, entity.name);
+    item.add(ID_type) = entity.type;
+    if(entity.kind == entityt::kindt::CONSTANT)
+    {
+      item.set("fortran_kind", "constant");
+      item.add(ID_value) = entity.value;
+    }
+    else if(
+      entity.kind == entityt::kindt::EXTERNAL && !entity.procedure.empty())
+    {
+      item.set("fortran_kind", "procedure");
+      item.set(ID_identifier, entity.procedure);
+    }
+    else if(
+      entity.kind == entityt::kindt::VARIABLE ||
+      entity.kind == entityt::kindt::UNKNOWN)
+    {
+      if(!entity.storage.empty())
+      {
+        // an object in a common block: its block and offset
+        item.set("storage", entity.storage);
+        item.set("offset", integer2string(entity.storage_offset));
+      }
+      else if(!symbol_table.has_symbol(entity.symbol))
+        continue;
+      item.set("fortran_kind", "variable");
+      item.set(ID_identifier, entity.symbol);
+      exprt bounds{ID_array};
+      for(const auto &d : entity.dimensions)
+      {
+        bounds.add_to_operands(d.lower);
+        bounds.add_to_operands(d.upper);
+      }
+      item.add("bounds") = bounds;
+    }
+    else
+      continue;
+    manifest.add_to_operands(std::move(item));
+  }
+  symbolt symbol{manifest_id(unit.module), typet{"fortran_module"}, ID_fortran};
+  symbol.base_name = unit.module;
+  symbol.pretty_name = "module " + unit.module;
+  symbol.module = unit.module;
+  symbol.location = unit.unit->statements.front()->location;
+  // not an object or a function: a description for USE
+  symbol.is_macro = true;
+  symbol.value = std::move(manifest);
+  if(symbol_table.add(symbol))
+    error(symbol.location, "module '" + unit.module + "' is defined twice");
+}
+
+void fortran_typecheckt::use_module(const fortran_stmtt &stmt)
+{
+  // F2023 14.2.2
+  const auto &use = stmt.get<fortran_use_stmtt>();
+  if(use.nature == "intrinsic")
+    error(stmt.location, "intrinsic modules are not supported yet");
+  const symbolt *manifest = symbol_table.lookup(manifest_id(use.module));
+  if(manifest == nullptr)
+    error(stmt.location, "module '" + use.module + "' is not known");
+  std::map<std::string, const exprt *> entities;
+  for(const auto &item : manifest->value.operands())
+    entities.emplace(id2string(item.get(ID_name)), &item);
+  // the local name and the module's name of each entity
+  std::vector<std::pair<std::string, std::string>> imported;
+  std::set<std::string> renamed;
+  for(const auto &item : use.items)
+  {
+    if(item.first.find('(') != std::string::npos)
+      error(
+        stmt.location, "generic specifications in USE are not supported yet");
+    const std::string &local = item.first;
+    const std::string &name = item.second.empty() ? item.first : item.second;
+    if(entities.count(name) == 0)
+    {
+      error(
+        stmt.location,
+        "module '" + use.module + "' has no public entity '" + name + "'");
+    }
+    imported.emplace_back(local, name);
+    renamed.insert(name);
+  }
+  if(!use.only)
+  {
+    // all public entities, under their own names unless renamed
+    for(const auto &entity : entities)
+    {
+      if(renamed.count(entity.first) == 0)
+        imported.emplace_back(entity.first, entity.first);
+    }
+  }
+  for(const auto &import : imported)
+  {
+    const exprt &item = *entities.at(import.second);
+    entityt &entity = declare(import.first, stmt.location);
+    if(entity.has_explicit_type || entity.kind != entityt::kindt::UNKNOWN)
+    {
+      // the same entity may be accessed twice
+      if(
+        entity.symbol == item.get(ID_identifier) ||
+        entity.procedure == item.get(ID_identifier))
+      {
         continue;
       }
-      if(dummy.type.is_nil())
-        dummy.type = implicit_type(name, dummy.location);
-      variable_symbol(dummy);
-      if(is_character(dummy.type))
-        hidden_parameter("$len_" + name, size_type());
+      error(
+        stmt.location,
+        "'" + import.first + "' is declared here and accessed by USE");
     }
-    if(has_character_result())
+    entity.type = static_cast<const typet &>(item.find(ID_type));
+    entity.has_explicit_type = entity.type.is_not_nil();
+    const irep_idt &kind = item.get("fortran_kind");
+    if(kind == "constant")
     {
-      variable_symbol(unit.entities.at(unit.result));
-      hidden_parameter("$result_len", size_type());
+      entity.kind = entityt::kindt::CONSTANT;
+      entity.value = static_cast<const exprt &>(item.find(ID_value));
     }
-    if(has_entries())
+    else if(kind == "procedure")
     {
-      hidden_parameter("$entry", integer_type());
-      if(unit.kind == fortran_program_unitt::kindt::FUNCTION)
-        variable_symbol(unit.entities.at(unit.result));
+      entity.kind = entityt::kindt::EXTERNAL;
+      entity.procedure = item.get(ID_identifier);
     }
-    fix_bounds_on_entry();
-
-    code_blockt body = convert_body();
-    symbol_table.get_writeable_ref(unit.function).value = std::move(body);
-    if(has_entries())
+    else
     {
-      for(std::size_t k = 0; k < unit.entry_points.size(); ++k)
-        define_entry(k, unit.entry_points[k].stmt->location);
+      entity.kind = entityt::kindt::VARIABLE;
+      entity.is_saved = true;
+      entity.scope = "";
+      if(!item.get("storage").empty())
+      {
+        entity.storage = item.get("storage");
+        entity.storage_offset = string2integer(id2string(item.get("offset")));
+      }
+      else
+        entity.symbol = item.get(ID_identifier);
+      const exprt &bounds = static_cast<const exprt &>(item.find("bounds"));
+      for(std::size_t k = 0; k + 1 < bounds.operands().size(); k += 2)
+        entity.dimensions.push_back(
+          {bounds.operands()[k], bounds.operands()[k + 1]});
     }
   }
 }

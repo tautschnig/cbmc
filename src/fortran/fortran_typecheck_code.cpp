@@ -177,7 +177,7 @@ exprt fortran_typecheckt::evaluate_once(
   return temporary;
 }
 
-code_blockt fortran_typecheckt::convert_body()
+code_blockt fortran_typecheckt::convert_statements()
 {
   collect_labels();
   code_blockt statements;
@@ -190,7 +190,11 @@ code_blockt fortran_typecheckt::convert_body()
   // F2023 11.1.2: executing the END statement of a subprogram returns
   // from it, that of the main program terminates it
   statements.add(return_code(end_location));
+  return statements;
+}
 
+code_blockt fortran_typecheckt::assemble_body(code_blockt statements)
+{
   // the local variables, declared at the start so that branches never
   // enter their scope
   code_blockt body;
@@ -294,7 +298,8 @@ void fortran_typecheckt::convert_node(
   }
   if(
     unit.specification.count(&stmt) != 0 || stmt.kind == sk::PROGRAM ||
-    stmt.kind == sk::SUBROUTINE || stmt.kind == sk::FUNCTION)
+    stmt.kind == sk::SUBROUTINE || stmt.kind == sk::FUNCTION ||
+    stmt.kind == sk::CONTAINS)
   {
     return;
   }
@@ -727,7 +732,7 @@ void fortran_typecheckt::convert_call(
     return;
   }
 
-  const irep_idt callee = name + "_";
+  const irep_idt callee = callee_id(entity);
   const symbolt *symbol = symbol_table.lookup(callee);
   exprt::operandst arguments;
   if(symbol == nullptr)
