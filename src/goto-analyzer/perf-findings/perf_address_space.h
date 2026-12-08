@@ -48,7 +48,10 @@ Author: Michael Tautschnig
 /// Findings are ranked by kind, size category, frequency and whether the
 /// model is a program (the note `rank:`), with factors: a mapping that a
 /// function on the path from the evidence down to it also unmaps is made
-/// and released per call (transient) and ranks twice as high.
+/// and released per call (transient) and ranks twice as high; one that a
+/// function on that path only reaches on the miss side of a cache test
+/// (perf_cache_tests.h) or when a flag or predicate named for a change is
+/// set is made once per object or change (lazy) and ranks at 0.3.
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H

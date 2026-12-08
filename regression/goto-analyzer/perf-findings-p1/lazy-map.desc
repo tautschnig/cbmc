@@ -1,0 +1,19 @@
+CORE
+lazy-map.c
+--perf-findings --perf-address-space-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^lazy-map.c:24: P1 \[assumed\] in load_pack_mtimes: mmap\(.*\)\n(  .*\n)*?  note: lazy: load_pack_mtimes makes the call at lazy-map.c:24 only on a miss or a change: cache test !\(p->mtimes_map != NULL\) \(lazy-map.c:20\), filled at line 24\n  note: rank: [0-9]+ \(lazy x0.3\)
+^lazy-map.c:51: P1 \[assumed\] in new_rbptr: mmap\(.*\)\n(  .*\n)*?  note: lazy: shm_action makes the call at lazy-map.c:58 only on a miss or a change: change test !\(c->hw.changed != 0\) \(lazy-map.c:56\)
+^lazy-map.c:87: P1 \[assumed\] in shm_open_map: mmap\(.*\)\n(  .*\n)*?  note: lazy: source_refresh makes the call at lazy-map.c:101 only on a miss or a change: change test
+^lazy-map.c:120: P1 \[assumed\] in map_request: mmap\(.*\)\n(  .*\n)*?  note: rank: 5310$
+--
+^lazy-map.c:120: P1 \[assumed\] in map_request: mmap\(.*\)\n(  .*\n)*?  note: lazy
+--
+A mapping that a function on the frequency path makes only on the miss
+side of a cache test (git's per-pack mtimes map) or on the set side of a
+test of a flag or predicate named for a change (ALSA's hw.changed, dconf's
+needs_reopen through its vtable) is made once per object or change: the
+finding has a lazy note and its rank is multiplied by 0.3. A mapping per
+request without such a test keeps its rank.

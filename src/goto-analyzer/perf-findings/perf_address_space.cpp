@@ -30,6 +30,7 @@ Author: Michael Tautschnig
 #include <langapi/language_util.h>
 #include <linking/static_lifetime_init.h>
 
+#include "perf_cache_tests.h"
 #include "perf_findings.h"
 #include "perf_function_pointers.h"
 #include "perf_summary.h"
@@ -1121,6 +1122,35 @@ private:
     const irep_idt &function,
     targett site,
     const frequencyt &frequency);
+
+  /// The cache tests and change tests of a function, and its hit path.
+  struct lazy_testst
+  {
+    std::vector<perf_cache_testt> tests;
+    std::vector<std::string> texts;
+    perf_target_sett hit;
+  };
+  std::map<irep_idt, lazy_testst> lazy_cache;
+  /// \return the cache tests of \p function (perf_cache_tests.h) and its
+  ///   change tests: jumps on a flag or predicate named for a change
+  ///   (`if(ctrl->hw.changed)`, `if(source->vtable->needs_reopen(source))`),
+  ///   whose miss edge is the one on which the flag is set; none for
+  ///   functions with more than 3000 instructions
+  const lazy_testst &lazy_tests(const irep_idt &function);
+  /// \return why the operation that \p function performs at \p site runs
+  ///   only when an object is absent or changed: a function on the path
+  ///   from \p frequency's evidence down to \p function makes the call
+  ///   that continues the path only on the miss side of a cache test or
+  ///   the set side of a change test; empty otherwise
+  std::string lazy_reason(
+    const irep_idt &function,
+    targett site,
+    const frequencyt &frequency);
+  /// \return the call of \p callee at \p location in \p function
+  std::optional<targett> call_at(
+    const irep_idt &function,
+    const irep_idt &callee,
+    const std::string &location) const;
 };
 
 std::string
@@ -2066,6 +2096,208 @@ std::string aspace_analysist::transient_release(
   return {};
 }
 
+/// \return true if the identifier \p name has a word that names a change
+///   of what a mapping holds (changed, dirty, invalid, stale, reopen,
+///   reload, flagged, expired, outdated, needs)
+bool is_change_name(const std::string &name)
+{
+  static const std::set<std::string> words = {
+    "changed",
+    "dirty",
+    "invalid",
+    "invalidated",
+    "stale",
+    "reopen",
+    "reload",
+    "flagged",
+    "expired",
+    "outdated",
+    "needs"};
+  for(const auto &word : words_of(name))
+  {
+    if(words.count(word) != 0)
+      return true;
+  }
+  return false;
+}
+
+/// \return the successor of the conditional jump \p t on which the flag
+///   or predicate that its condition tests is set (non-zero), if the
+///   condition is such a test
+std::optional<goto_programt::const_targett>
+set_edge(goto_programt::const_targett t)
+{
+  bool negated = false;
+  const exprt *c = &skip_typecast(t->condition());
+  while(c->id() == ID_not)
+  {
+    negated = !negated;
+    c = &skip_typecast(to_not_expr(*c).op());
+  }
+  bool set_if_true = true;
+  if(c->id() == ID_equal || c->id() == ID_notequal)
+  {
+    const auto &r = to_binary_relation_expr(*c);
+    const exprt &lhs = skip_typecast(r.lhs());
+    const exprt &rhs = skip_typecast(r.rhs());
+    if(
+      !(lhs.is_constant() && lhs.is_zero()) &&
+      !(rhs.is_constant() && rhs.is_zero()))
+    {
+      return {};
+    }
+    set_if_true = c->id() == ID_notequal;
+  }
+  else if(
+    c->id() != ID_symbol && c->id() != ID_member && c->id() != ID_dereference)
+  {
+    return {};
+  }
+  if(negated)
+    set_if_true = !set_if_true;
+  return set_if_true ? t->get_target() : std::next(t);
+}
+
+const aspace_analysist::lazy_testst &
+aspace_analysist::lazy_tests(const irep_idt &function)
+{
+  const auto known = lazy_cache.find(function);
+  if(known != lazy_cache.end())
+    return known->second;
+  lazy_testst result;
+  const goto_functiont *f = body_of(function);
+  if(
+    f != nullptr && !f->body.instructions.empty() &&
+    f->body.instructions.size() <= 3000)
+  {
+    const auto &body = f->body;
+    // (lock operations and reports fill nothing)
+    const auto no_fill = [](targett t)
+    {
+      const exprt &callee = t->call_function();
+      if(callee.id() != ID_symbol)
+        return false;
+      const std::string name =
+        display_name(to_symbol_expr(callee).identifier());
+      for(const auto &word : words_of(name))
+      {
+        if(
+          word == "lock" || word == "unlock" || word == "log" ||
+          word == "printf")
+          return true;
+      }
+      return false;
+    };
+    result.tests = perf_find_cache_tests(
+      body, nullptr, body.instructions.begin(), ns, no_fill);
+    for(const auto &test : result.tests)
+      result.texts.push_back(
+        "cache test " + perf_cache_test_text(test, ns, function));
+    // the local variables that hold the result of a call of a function, or
+    // a function pointer member, named for a change
+    std::set<irep_idt> change_results;
+    for(const auto &t : body.instructions)
+    {
+      if(!t.is_function_call() || t.call_lhs().id() != ID_symbol)
+        continue;
+      bool change = false;
+      t.call_function().visit_pre(
+        [&change](const exprt &e)
+        {
+          if(e.id() == ID_symbol)
+            change |=
+              is_change_name(display_name(to_symbol_expr(e).identifier()));
+          else if(e.id() == ID_member)
+            change |=
+              is_change_name(id2string(to_member_expr(e).get_component_name()));
+        });
+      if(change)
+        change_results.insert(to_symbol_expr(t.call_lhs()).identifier());
+    }
+    for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+    {
+      if(!t->is_goto() || t->condition().is_true())
+        continue;
+      bool change = false;
+      t->condition().visit_pre(
+        [&](const exprt &e)
+        {
+          if(e.id() == ID_member)
+            change |=
+              is_change_name(id2string(to_member_expr(e).get_component_name()));
+          else if(e.id() == ID_symbol)
+          {
+            const irep_idt &id = to_symbol_expr(e).identifier();
+            change |=
+              change_results.count(id) != 0 ||
+              (e.type().id() != ID_code && is_change_name(display_name(id)));
+          }
+        });
+      if(!change)
+        continue;
+      const auto set = set_edge(t);
+      if(!set.has_value() || *set == body.instructions.end())
+        continue;
+      result.tests.push_back({t, *set, t});
+      result.texts.push_back(
+        "change test " + text(function, t->condition()) + " (" +
+        location_text(t->source_location()) + ")");
+    }
+    if(!result.tests.empty())
+    {
+      result.hit =
+        perf_hit_path(body, nullptr, body.instructions.begin(), result.tests);
+    }
+  }
+  return lazy_cache[function] = std::move(result);
+}
+
+std::optional<goto_programt::const_targett> aspace_analysist::call_at(
+  const irep_idt &function,
+  const irep_idt &callee,
+  const std::string &location) const
+{
+  const auto sites = call_sites.find(function);
+  if(sites == call_sites.end())
+    return {};
+  for(const auto &s : sites->second)
+  {
+    if(
+      s.callee == callee &&
+      location_text(s.call->source_location()) == location)
+    {
+      return s.call;
+    }
+  }
+  return {};
+}
+
+std::string aspace_analysist::lazy_reason(
+  const irep_idt &function,
+  targett site,
+  const frequencyt &frequency)
+{
+  std::vector<std::pair<irep_idt, std::optional<targett>>> levels;
+  for(const auto &step : frequency.path)
+  {
+    levels.emplace_back(
+      step.function, call_at(step.function, step.callee, step.location));
+  }
+  levels.emplace_back(function, site);
+  for(const auto &level : levels)
+  {
+    if(!level.second.has_value())
+      continue;
+    const lazy_testst &lazy = lazy_tests(level.first);
+    if(lazy.tests.empty() || lazy.hit.count(*level.second) != 0)
+      continue;
+    return display_name(level.first) + " makes the call at " +
+           location_text((*level.second)->source_location()) +
+           " only on a miss or a change: " + lazy.texts.front();
+  }
+  return {};
+}
+
 /// \return the size of \p op as text
 std::string size_text(const perf_aspace_opt &op)
 {
@@ -2442,6 +2674,15 @@ void aspace_analysist::findings(
           rank *= 2;
           factors.push_back("transient x2");
         }
+      }
+      // (lazy initialisation and re-mapping after a change run once per
+      // object or change, not per request)
+      const std::string lazy = lazy_reason(f.first, site, frequency);
+      if(!lazy.empty())
+      {
+        record.notes.push_back("lazy: " + lazy);
+        rank *= 0.3;
+        factors.push_back("lazy x0.3");
       }
       std::string rank_text =
         "rank: " + std::to_string(static_cast<long long>(rank));
