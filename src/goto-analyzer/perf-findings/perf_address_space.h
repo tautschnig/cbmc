@@ -44,6 +44,11 @@ Author: Michael Tautschnig
 ///    allocation only counts if it is at least the mmap threshold. The
 ///    finding records the cheaper alternative if the code has one (a read
 ///    of the same data, a pool, a free in the same call).
+///
+/// Findings are ranked by kind, size category, frequency and whether the
+/// model is a program (the note `rank:`), with factors: a mapping that a
+/// function on the path from the evidence down to it also unmaps is made
+/// and released per call (transient) and ranks twice as high.
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H

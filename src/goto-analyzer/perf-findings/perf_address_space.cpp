@@ -1110,6 +1110,17 @@ private:
     const frequencyt &frequency,
     const irep_idt &function,
     targett site);
+  /// \return how a mapping that \p function makes at \p site is released
+  ///   within one call of the function where \p frequency's evidence is:
+  ///   a function on the path from there down to \p function also calls
+  ///   a function that unmaps (libxcrypt's crypt_yescrypt_rn() maps the
+  ///   region in yescrypt_kdf_body() and unmaps it in
+  ///   yescrypt_free_local()), as text; empty if no function on the path
+  ///   does
+  std::string transient_release(
+    const irep_idt &function,
+    targett site,
+    const frequencyt &frequency);
 };
 
 std::string
@@ -1996,6 +2007,65 @@ std::vector<std::string> aspace_analysist::alternatives(
   return result;
 }
 
+std::string aspace_analysist::transient_release(
+  const irep_idt &function,
+  targett site,
+  const frequencyt &frequency)
+{
+  // the functions on the path, each with its call that continues the path
+  struct levelt
+  {
+    irep_idt function;
+    irep_idt callee;
+    std::string location;
+  };
+  std::vector<levelt> levels;
+  for(const auto &step : frequency.path)
+    levels.push_back({step.function, step.callee, step.location});
+  levels.push_back({function, {}, location_text(site->source_location())});
+  const std::string evidence = display_name(levels.front().function);
+  for(const auto &level : levels)
+  {
+    const auto sites = call_sites.find(level.function);
+    if(sites == call_sites.end())
+      continue;
+    for(const auto &s : sites->second)
+    {
+      if(
+        location_text(s.call->source_location()) == level.location &&
+        (level.callee.empty() || s.callee == level.callee))
+      {
+        continue;
+      }
+      const std::string where = display_name(level.function) + " calls " +
+                                display_name(s.callee) + " at " +
+                                location_text(s.call->source_location());
+      const primitivet *p = primitive_of(display_name(s.callee));
+      if(p != nullptr)
+      {
+        if(p->kind == perf_aspace_kindt::UNMAP)
+          return "unmapped before " + evidence + " returns: " + where;
+        continue;
+      }
+      std::vector<perf_aspace_opt> callee_ops;
+      if(body_of(s.callee) != nullptr)
+        callee_ops = ops(s.callee);
+      else if(const auto *summary = database.find(s.callee))
+        callee_ops = summary->address_space_ops;
+      for(const auto &o : callee_ops)
+      {
+        if(o.kind == perf_aspace_kindt::UNMAP)
+        {
+          return "unmapped before " + evidence + " returns: " + where + " (" +
+                 id2string(o.primitive) + " at " + o.chain.back().location +
+                 ")";
+        }
+      }
+    }
+  }
+  return {};
+}
+
 /// \return the size of \p op as text
 std::string size_text(const perf_aspace_opt &op)
 {
@@ -2079,7 +2149,7 @@ void aspace_analysist::findings(
 {
   struct rankedt
   {
-    int rank;
+    double rank;
     std::string key;
     perf_findingt record;
   };
@@ -2353,8 +2423,33 @@ void aspace_analysist::findings(
       }
       else
         record.fix = "cache open descriptors across requests";
+      // the rank, with factors for what the frequency evidence does not
+      // say
+      double rank = rank_of(op, frequency.kind, gate.category, library);
+      std::vector<std::string> factors;
+      // (a mapping made and unmapped within one call is per call; one kept
+      // across calls may be made once)
+      if(op.kind == perf_aspace_kindt::MAP)
+      {
+        std::string transient;
+        if(!unmaps.empty())
+          transient = "unmapped in the same function: " + unmaps.front();
+        else
+          transient = transient_release(f.first, site, frequency);
+        if(!transient.empty())
+        {
+          record.notes.push_back("transient: " + transient);
+          rank *= 2;
+          factors.push_back("transient x2");
+        }
+      }
+      std::string rank_text =
+        "rank: " + std::to_string(static_cast<long long>(rank));
+      for(std::size_t i = 0; i < factors.size(); ++i)
+        rank_text += (i == 0 ? " (" : ", ") + factors[i];
+      record.notes.push_back(rank_text + (factors.empty() ? "" : ")"));
       ranked.push_back(
-        {rank_of(op, frequency.kind, gate.category, library),
+        {rank,
          as_string(op.kind) + " " + id2string(op.primitive) + " " +
            op.chain.back().location + " " + as_string(gate.category),
          std::move(record)});
