@@ -13,6 +13,8 @@ Author: Diffblue Ltd.
 
 #define FUNCTION_HARNESS_GENERATOR_FUNCTION_OPT "function"
 #define FUNCTION_HARNESS_GENERATOR_NONDET_GLOBALS_OPT "nondet-globals"
+#define FUNCTION_HARNESS_GENERATOR_NONDET_REACHABLE_GLOBALS_OPT                \
+  "nondet-reachable-globals"
 #define FUNCTION_HARNESS_GENERATOR_TREAT_POINTER_AS_ARRAY_OPT                  \
   "treat-pointer-as-array"
 #define FUNCTION_HARNESS_GENERATOR_TREAT_POINTERS_EQUAL_OPT                    \
@@ -28,6 +30,8 @@ Author: Diffblue Ltd.
   "(" FUNCTION_HARNESS_GENERATOR_FUNCTION_OPT                                  \
   "):"                                                                         \
   "(" FUNCTION_HARNESS_GENERATOR_NONDET_GLOBALS_OPT                            \
+  ")"                                                                          \
+  "(" FUNCTION_HARNESS_GENERATOR_NONDET_REACHABLE_GLOBALS_OPT                  \
   ")"                                                                          \
   "(" FUNCTION_HARNESS_GENERATOR_TREAT_POINTER_AS_ARRAY_OPT                    \
   "):"                                                                         \
@@ -47,7 +51,12 @@ Author: Diffblue Ltd.
   " {y--" FUNCTION_HARNESS_GENERATOR_NONDET_GLOBALS_OPT                        \
   "} \t "                                                                      \
   "set global variables to non-deterministic values in "                       \
-  "harness\n" COMMON_HARNESS_GENERATOR_HELP                                    \
+  "harness\n"                                                                  \
+  " {y--" FUNCTION_HARNESS_GENERATOR_NONDET_REACHABLE_GLOBALS_OPT              \
+  "} \t "                                                                      \
+  "set only those global variables to non-deterministic values that the "      \
+  "functions reachable from the entry function through direct calls "          \
+  "use\n" COMMON_HARNESS_GENERATOR_HELP                                        \
   " {y--" FUNCTION_HARNESS_GENERATOR_TREAT_POINTER_AS_ARRAY_OPT                \
   "} {up} \t "                                                                 \
   "treat the function parameter with the name {up} as an array\n"              \

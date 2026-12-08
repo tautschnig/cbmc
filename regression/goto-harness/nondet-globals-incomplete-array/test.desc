@@ -1,0 +1,17 @@
+CORE
+main.c
+harness.gb --harness-type call-function --function entry_function --nondet-globals
+^not initialising global incomplete: array of unknown size$
+^\[entry_function.assertion.1\] line \d+ assertion complete == 0: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Invariant check failed
+--
+An array declared without a size and not defined anywhere has no value that
+the harness could assign; goto-harness used to fail an invariant when
+building a name for its type. It is now skipped with a warning, and the other
+globals are still set to non-deterministic values. The harness is written as
+a goto binary: dumping it as C fails an invariant for the incomplete array
+type in expr2c, a separate issue.

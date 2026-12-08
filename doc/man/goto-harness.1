@@ -78,6 +78,11 @@ Set the maximum size of arrays of non-constant size allocated by the harness to
 \fB\-\-nondet\-globals\fR
 Set global variables to non-deterministic values in harness.
 .TP
+\fB\-\-nondet\-reachable\-globals\fR
+Like \fB\-\-nondet\-globals\fR, but only for the global variables that occur
+in the entry function or in the functions reachable from it through direct
+calls (calls through function pointers are not followed).
+.TP
 \fB\-\-havoc\-member\fR \fImember\-expr\fR
 Non-deterministically initialize \fImember\-expr\fR of some global object (may
 be given multiple times).

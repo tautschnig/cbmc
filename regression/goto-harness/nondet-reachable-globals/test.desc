@@ -1,0 +1,17 @@
+CORE
+main.c
+--harness-type call-function --function entry_function --nondet-reachable-globals
+^\[entry_function.assertion.1\] line \d+ assertion used_directly == 0: FAILURE$
+^\[callee.assertion.1\] line \d+ assertion used_in_callee == 0: FAILURE$
+^\[called_through_function_pointer.assertion.1\] line \d+ assertion used_through_function_pointer == 0: SUCCESS$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+--nondet-reachable-globals sets only the globals to non-deterministic values
+that occur in the entry function or in a function reachable from it through
+direct calls. Calls through function pointers are not followed, so
+used_through_function_pointer, which only a function called through a
+function pointer reads, keeps its initial value (with --nondet-globals, all
+three assertions fail).

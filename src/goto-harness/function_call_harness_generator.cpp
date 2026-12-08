@@ -11,6 +11,7 @@ Author: Diffblue Ltd.
 #include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/exception_utils.h>
+#include <util/find_symbols.h>
 #include <util/prefix.h>
 #include <util/std_code.h>
 #include <util/string_utils.h>
@@ -42,6 +43,9 @@ struct function_call_harness_generatort::implt
   symbol_tablet *symbol_table;
   goto_functionst *goto_functions;
   bool nondet_globals = false;
+  /// Restrict \ref nondet_globals to the globals used by the functions
+  /// reachable from the entry function.
+  bool nondet_reachable_globals_only = false;
 
   recursive_initialization_configt recursive_initialization_config;
   std::unique_ptr<recursive_initializationt> recursive_initialization;
@@ -65,6 +69,10 @@ struct function_call_harness_generatort::implt
   /// Iterate over the symbol table and generate initialisation code for
   /// globals into the function body.
   void generate_nondet_globals(code_blockt &function_body);
+  /// Collect the identifiers of the symbols that occur in the bodies of the
+  /// entry function and of the functions reachable from it through direct
+  /// calls (calls through function pointers are not followed).
+  find_symbols_sett symbols_used_by_reachable_functions() const;
   /// Return a reference to the entry function or throw if it doesn't exist.
   const symbolt &lookup_function_to_call();
   /// Generate initialisation code for one lvalue inside block.
@@ -120,6 +128,11 @@ void function_call_harness_generatort::handle_option(
   else if(option == FUNCTION_HARNESS_GENERATOR_NONDET_GLOBALS_OPT)
   {
     p_impl->nondet_globals = true;
+  }
+  else if(option == FUNCTION_HARNESS_GENERATOR_NONDET_REACHABLE_GLOBALS_OPT)
+  {
+    p_impl->nondet_globals = true;
+    p_impl->nondet_reachable_globals_only = true;
   }
   else if(option == FUNCTION_HARNESS_GENERATOR_TREAT_POINTER_AS_ARRAY_OPT)
   {
@@ -278,20 +291,69 @@ void function_call_harness_generatort::implt::generate_nondet_globals(
     // a good idea, therefore we just collect the names of globals
     // we need to initialise first and then generate the
     // initialisation code for all of them.
+    std::optional<find_symbols_sett> used;
+    if(nondet_reachable_globals_only)
+      used = symbols_used_by_reachable_functions();
     auto globals = std::vector<symbol_exprt>{};
     for(const auto &symbol_table_entry : *symbol_table)
     {
       const auto &symbol = symbol_table_entry.second;
-      if(recursive_initializationt::is_initialization_allowed(symbol))
+      if(
+        !recursive_initializationt::is_initialization_allowed(symbol) ||
+        (used.has_value() && used->find(symbol.name) == used->end()))
       {
-        globals.push_back(symbol.symbol_expr());
+        continue;
       }
+      // An array declared without a size (`extern int a[];`) has no
+      // definition in the goto model, and no value can be assigned to it.
+      if(
+        symbol.type.id() == ID_array &&
+        !to_array_type(symbol.type).size().is_constant())
+      {
+        messaget{*message_handler}.warning()
+          << "not initialising global " << symbol.name
+          << ": array of unknown size" << messaget::eom;
+        continue;
+      }
+      globals.push_back(symbol.symbol_expr());
     }
     for(auto const &global : globals)
     {
       generate_initialisation_code_for(function_body, global);
     }
   }
+}
+
+find_symbols_sett
+function_call_harness_generatort::implt::symbols_used_by_reachable_functions()
+  const
+{
+  find_symbols_sett used;
+  std::set<irep_idt> visited{function};
+  std::vector<irep_idt> work{function};
+  while(!work.empty())
+  {
+    const irep_idt current = work.back();
+    work.pop_back();
+    const auto entry = goto_functions->function_map.find(current);
+    if(entry == goto_functions->function_map.end())
+      continue;
+    for(const auto &instruction : entry->second.body.instructions)
+    {
+      instruction.apply([&used](const exprt &expr)
+                        { find_symbols(expr, used); });
+      if(
+        instruction.is_function_call() &&
+        instruction.call_function().id() == ID_symbol)
+      {
+        const irep_idt &callee =
+          to_symbol_expr(instruction.call_function()).get_identifier();
+        if(visited.insert(callee).second)
+          work.push_back(callee);
+      }
+    }
+  }
+  return used;
 }
 
 void function_call_harness_generatort::implt::generate_initialisation_code_for(
