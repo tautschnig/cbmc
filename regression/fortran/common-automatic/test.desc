@@ -1,0 +1,12 @@
+CORE
+main.f90
+
+^EXIT=6$
+^SIGNAL=0$
+^file main\.f90 line 4 column 3: 'z' is in a common block or an equivalence class, but its bounds or length are not constant expressions$
+--
+^warning: ignoring
+--
+The layout of a common block needs constant bounds and lengths. The
+reference to n in the length of z does not look up the common block
+before it exists.

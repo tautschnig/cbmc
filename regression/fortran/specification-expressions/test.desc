@@ -1,0 +1,12 @@
+CORE
+main.f
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Bounds and lengths that are not constant expressions convert after the
+common blocks have their layout, and an array whose bounds another
+declaration refers to converts first.

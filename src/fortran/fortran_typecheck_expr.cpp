@@ -113,13 +113,34 @@ typet fortran_typecheckt::numeric_result_type(
   return kind_of(a) >= kind_of(b) ? a : b;
 }
 
+std::optional<exprt> fortran_typecheckt::try_constant(const fortran_exprt &expr)
+{
+  const bool outer = constant_only;
+  constant_only = true;
+  std::optional<exprt> value;
+  try
+  {
+    value = simplify_expr(convert_expr(expr), ns);
+  }
+  catch(const not_constantt &)
+  {
+  }
+  catch(...)
+  {
+    constant_only = outer;
+    throw;
+  }
+  constant_only = outer;
+  return value;
+}
+
 std::optional<mp_integer>
 fortran_typecheckt::integer_constant(const fortran_exprt &expr)
 {
-  exprt value = simplify_expr(convert_expr(expr), ns);
-  if(!is_integer(value.type()))
+  const auto value = try_constant(expr);
+  if(!value.has_value() || !is_integer(value->type()))
     return {};
-  return numeric_cast<mp_integer>(value);
+  return numeric_cast<mp_integer>(*value);
 }
 
 /// whether \p value is a constant or an array of constants
@@ -139,10 +160,10 @@ static bool is_constant_value(const exprt &value)
 
 exprt fortran_typecheckt::constant_value(const fortran_exprt &expr)
 {
-  exprt value = simplify_expr(convert_expr(expr), ns);
-  if(!is_constant_value(value))
+  const auto value = try_constant(expr);
+  if(!value.has_value() || !is_constant_value(*value))
     error(expr.location, "a constant expression is required");
-  return value;
+  return *value;
 }
 
 // ---- literals ----
@@ -300,6 +321,7 @@ exprt fortran_typecheckt::address_of_entity(
   entityt &entity,
   const source_locationt &location)
 {
+  non_constant_reference();
   exprt result;
   if(!entity.storage.empty())
   {
@@ -1010,6 +1032,8 @@ exprt fortran_typecheckt::convert_function_call(
   entityt &entity,
   const fortran_exprt &expr)
 {
+  // not a constant expression (F2023 10.1.12)
+  non_constant_reference();
   if(entity.type.is_nil())
     entity.type = implicit_type(entity.name, expr.location);
   if(entity.kind == entityt::kindt::UNKNOWN)
@@ -1021,6 +1045,8 @@ exprt fortran_typecheckt::convert_function_call(
   if(entity.is_dummy)
   {
     // F2023 15.5.3: a reference to the actual procedure
+    if(entity.kind != entityt::kindt::EXTERNAL)
+      error(expr.location, "'" + entity.name + "' is not a function");
     if(is_character(entity.type))
       error(expr.location, "CHARACTER dummy functions are not supported yet");
     exprt::operandst arguments =
@@ -1117,6 +1143,7 @@ exprt fortran_typecheckt::procedure_argument(
   entityt &entity,
   const source_locationt &location)
 {
+  non_constant_reference();
   // F2023 15.5.2.9: the procedure itself, as a function pointer
   if(entity.is_dummy)
     return symbol_expr(procedure_symbol(entity), location);
@@ -1274,6 +1301,8 @@ exprt fortran_typecheckt::convert_statement_function(
   entityt &entity,
   const fortran_exprt &expr)
 {
+  // not a constant expression (F2023 10.1.12)
+  non_constant_reference();
   // F2023 15.6.4: the value of the expression with the dummies
   // associated with the values of the actual arguments
   if(expr.operands.size() - 1 != entity.statement_function_dummies.size())

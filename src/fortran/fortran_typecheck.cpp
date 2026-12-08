@@ -102,7 +102,8 @@ bool fortran_typecheckt::is_numeric(const typet &type)
 
 typet fortran_typecheckt::convert_type(
   const fortran_type_spect &spec,
-  const source_locationt &location)
+  const source_locationt &location,
+  const fortran_exprt **length_spec)
 {
   using kt = fortran_type_spect::kindt;
   // the kind: KIND=k, (k) or the *n extension
@@ -148,9 +149,14 @@ typet fortran_typecheckt::convert_type(
       error(location, "unsupported LOGICAL kind " + std::to_string(kind));
     return logical_type(kind);
   case kt::CHARACTER:
-    if(spec.char_length)
-      return character_type_of_length(*spec.char_length, location);
-    return character_type(1);
+    if(!spec.char_length)
+      return character_type(1);
+    if(auto type = character_type_of_length(*spec.char_length, location))
+      return *type;
+    if(length_spec == nullptr)
+      error(location, "the length is not a constant expression");
+    *length_spec = spec.char_length.get();
+    return character_type(nil_exprt{});
   case kt::NONE:
   case kt::UNSIGNED:
   case kt::DERIVED:
@@ -259,31 +265,25 @@ void fortran_typecheckt::begin_unit(
     }
     if(!header.prefix.type.empty())
     {
-      result.type = convert_type(header.prefix.type, first.location);
+      result.type =
+        convert_type(header.prefix.type, first.location, &result.length_spec);
       result.has_explicit_type = true;
     }
   }
 
   process_specification_part();
-  resolve_assumed_lengths();
   classify_dummy_procedures();
-  // arrays other than dummy arrays have constant bounds, which give the
-  // layout of common blocks and equivalence classes; the bounds of a
-  // dummy array may refer to objects in common blocks
-  for(auto &entry : unit.entities)
-  {
-    if(entry.second.array_spec != nullptr && !entry.second.is_dummy)
-      convert_dimensions(entry.second);
-  }
+  // the objects of common blocks and equivalence classes have constant
+  // bounds and lengths (C8110, C8123), which give the layout of their
+  // storage; the bounds and lengths of the other objects are
+  // specification expressions, which may refer to objects in common
   layout_common_blocks();
   process_equivalences();
   for(const auto &block : unit.common_sizes)
     ensure_common_block(block.first, block.second, first.location);
   for(auto &entry : unit.entities)
-  {
-    if(entry.second.array_spec != nullptr && entry.second.dimensions.empty())
-      convert_dimensions(entry.second);
-  }
+    complete_specification(entry.second);
+  resolve_assumed_lengths();
   // initializations in type declarations, as DATA statements
   for(const auto &initializer : unit.initializers)
   {
@@ -437,6 +437,8 @@ void fortran_typecheckt::process_dimension(
 void fortran_typecheckt::convert_dimensions(entityt &entity)
 {
   const fortran_array_spect &array_spec = *entity.array_spec;
+  // the dimensions are set once all bounds have converted
+  std::vector<dimensiont> dimensions;
   for(std::size_t k = 0; k < array_spec.size(); ++k)
   {
     const fortran_dimensiont &dimension = array_spec[k];
@@ -465,14 +467,71 @@ void fortran_typecheckt::convert_dimensions(entityt &entity)
     d.lower = simplify_expr(d.lower, ns);
     if(d.upper.is_not_nil())
       d.upper = simplify_expr(d.upper, ns);
-    entity.dimensions.push_back(std::move(d));
+    dimensions.push_back(std::move(d));
   }
+  entity.dimensions = std::move(dimensions);
+}
+
+void fortran_typecheckt::complete_specification(entityt &entity)
+{
+  const bool bounds = entity.array_spec != nullptr && entity.dimensions.empty();
+  if(entity.length_spec == nullptr && !bounds)
+    return;
+  if(entity.completing)
+  {
+    error(
+      entity.location,
+      "the bounds or the length of '" + entity.name + "' depend on itself");
+  }
+  entity.completing = true;
+  try
+  {
+    if(entity.length_spec != nullptr)
+    {
+      entity.type = specification_length_type(*entity.length_spec);
+      entity.length_spec = nullptr;
+    }
+    if(bounds)
+      convert_dimensions(entity);
+  }
+  catch(...)
+  {
+    entity.completing = false;
+    throw;
+  }
+  entity.completing = false;
+}
+
+void fortran_typecheckt::complete_storage_layout(entityt &entity)
+{
+  const bool outer = constant_only;
+  constant_only = true;
+  try
+  {
+    complete_specification(entity);
+  }
+  catch(const not_constantt &)
+  {
+    constant_only = outer;
+    error(
+      entity.location,
+      "'" + entity.name +
+        "' is in a common block or an equivalence class, but its bounds "
+        "or length are not constant expressions");
+  }
+  catch(...)
+  {
+    constant_only = outer;
+    throw;
+  }
+  constant_only = outer;
 }
 
 void fortran_typecheckt::process_type_declaration(const fortran_stmtt &stmt)
 {
   const auto &decl = stmt.get<fortran_type_declt>();
-  const typet base_type = convert_type(decl.type, stmt.location);
+  const fortran_exprt *base_length = nullptr;
+  const typet base_type = convert_type(decl.type, stmt.location, &base_length);
   bool is_parameter = false;
   const fortran_attributet *dimension = nullptr;
   for(const auto &attribute : decl.attributes)
@@ -499,13 +558,17 @@ void fortran_typecheckt::process_type_declaration(const fortran_stmtt &stmt)
         stmt.location, "'" + declared.name + "' has its type declared twice");
     }
     entity.type = base_type;
+    entity.length_spec = base_length;
     entity.has_explicit_type = true;
     if(declared.char_length)
     {
       if(is_character(base_type))
       {
-        entity.type =
+        const auto type =
           character_type_of_length(*declared.char_length, stmt.location);
+        entity.type = type.value_or(character_type(nil_exprt{}));
+        entity.length_spec =
+          type.has_value() ? nullptr : declared.char_length.get();
       }
       else
       {
@@ -644,6 +707,7 @@ void fortran_typecheckt::layout_common_blocks()
       entityt &entity = unit.entities.at(name);
       if(entity.type.is_nil())
         entity.type = implicit_type(name, entity.location);
+      complete_storage_layout(entity);
       entity.storage_offset = offset;
       offset += object_size(entity);
     }
@@ -687,7 +751,7 @@ void fortran_typecheckt::ensure_common_block(
   symbol_table.add(symbol);
 }
 
-typet fortran_typecheckt::character_type_of_length(
+std::optional<typet> fortran_typecheckt::character_type_of_length(
   const fortran_exprt &length,
   const source_locationt &location)
 {
@@ -703,8 +767,13 @@ typet fortran_typecheckt::character_type_of_length(
   if(const auto constant = integer_constant(length))
     return character_type(
       *constant < 0 ? 0 : numeric_cast_v<std::size_t>(*constant));
-  // a specification expression, for a dummy argument or a function
-  // result; its value on entry counts (F2023 10.1.11)
+  return {};
+}
+
+typet fortran_typecheckt::specification_length_type(const fortran_exprt &length)
+{
+  // for a dummy argument, a function result or an automatic object
+  // (F2023 8.3); its value on entry counts (10.1.11)
   const exprt value = convert_to(convert_expr(length), integer_type(8));
   return character_type(if_exprt{
     binary_relation_exprt{value, ID_lt, from_integer(0, integer_type(8))},
@@ -727,6 +796,13 @@ void fortran_typecheckt::process_parameter(
   if(entity.type.is_nil())
     entity.type = implicit_type(name, value.location);
   entity.kind = entityt::kindt::CONSTANT;
+  if(entity.length_spec != nullptr)
+  {
+    error(
+      value.location,
+      "the length of named constant '" + name +
+        "' is not a constant expression");
+  }
   if(is_character(entity.type))
   {
     // the text, truncated or padded to the declared length, or with its
@@ -931,6 +1007,7 @@ void fortran_typecheckt::process_equivalences()
         entity.kind = entityt::kindt::VARIABLE;
         if(entity.type.is_nil())
           entity.type = implicit_type(name, entity.location);
+        complete_storage_layout(entity);
         if(is_element && entity.dimensions.empty())
         {
           error(
@@ -1603,7 +1680,12 @@ fortran_typecheckt::entityt &fortran_typecheckt::lookup(
 {
   auto it = unit.entities.find(name);
   if(it != unit.entities.end())
+  {
+    // a specification expression may refer to an array or a CHARACTER
+    // object whose bounds or length have not converted yet
+    complete_specification(it->second);
     return it->second;
+  }
   // F2023 19.5.1.4: a name that the scoping unit does not declare is
   // that of the host, if the host has it
   for(unitt *host = unit.host; host != nullptr; host = host->host)
@@ -1653,6 +1735,7 @@ symbol_exprt fortran_typecheckt::new_temporary(
 
 const symbolt &fortran_typecheckt::variable_symbol(entityt &entity)
 {
+  non_constant_reference();
   PRECONDITION(entity.storage.empty());
   if(entity.kind == entityt::kindt::UNKNOWN)
     entity.kind = entityt::kindt::VARIABLE;

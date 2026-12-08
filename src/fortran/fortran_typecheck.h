@@ -127,8 +127,14 @@ protected:
 
   // ---- types ----
 
-  /// The type of a type specifier, or of the implicit type rule.
-  typet convert_type(const fortran_type_spect &, const source_locationt &);
+  /// The type of a type specifier, or of the implicit type rule. A
+  /// CHARACTER length that is a specification expression but not
+  /// constant is returned in \p length_spec, with a type of nil length
+  /// until it converts; without \p length_spec it is an error.
+  typet convert_type(
+    const fortran_type_spect &,
+    const source_locationt &,
+    const fortran_exprt **length_spec = nullptr);
   static typet integer_type(std::size_t kind = 4);
   static typet real_type(std::size_t kind = 4);
   static typet logical_type(std::size_t kind = 4);
@@ -176,6 +182,13 @@ protected:
     /// declarations are known
     const fortran_array_spect *array_spec = nullptr;
     std::vector<dimensiont> dimensions;
+    /// a CHARACTER length that is a specification expression but not a
+    /// constant expression (F2023 8.3): converted, like the bounds, once
+    /// the specification part has given each object its storage
+    const fortran_exprt *length_spec = nullptr;
+    /// the bounds or the length are being converted: they cannot refer
+    /// to the entity itself
+    bool completing = false;
     bool is_dummy = false;
     /// the result of a CHARACTER function, which is passed like a dummy
     bool is_result = false;
@@ -293,12 +306,22 @@ protected:
   void process_dimension(const fortran_array_spect &, entityt &);
   /// converts the bounds of the array specification of an entity
   void convert_dimensions(entityt &);
+  /// converts the bounds and the length of \p entity that the
+  /// specification part gives as expressions, if not done yet; they may
+  /// refer to other entities, which are completed first
+  void complete_specification(entityt &);
+  /// completes an object of a common block or an equivalence class,
+  /// whose bounds and length are constant (C8110, C8123)
+  void complete_storage_layout(entityt &);
   void process_parameter(const std::string &, const fortran_exprt &);
-  /// the CHARACTER type of a length selector (R722): constant, `*`
-  /// (a nil size until the length is known) or a specification
-  /// expression
-  typet
+  /// the CHARACTER type of a length selector (R722): constant, or `*`
+  /// (a nil size until the length is known); nullopt for a
+  /// specification expression that is not constant, which converts
+  /// later with complete_specification
+  std::optional<typet>
   character_type_of_length(const fortran_exprt &, const source_locationt &);
+  /// the CHARACTER type of a length that is a specification expression
+  typet specification_length_type(const fortran_exprt &);
   static bool is_assumed_length(const typet &);
   /// the pointer type of a dummy argument, as gfortran passes it
   static typet dummy_pointer_type(const entityt &);
@@ -528,6 +551,31 @@ protected:
     const fortran_exprt &range,
     const source_locationt &);
   std::optional<mp_integer> integer_constant(const fortran_exprt &);
+
+  /// Thrown while a constant expression (F2023 10.1.12) is converted when
+  /// the expression refers to a variable or to a procedure that is not
+  /// intrinsic: the expression is not constant.
+  struct not_constantt
+  {
+  };
+  /// set while an expression converts that must be constant; a
+  /// reference to a variable or a procedure then throws not_constantt
+  /// before it creates a symbol or classifies an entity
+  bool constant_only = false;
+  /// for a reference to a variable or a procedure, which a constant
+  /// expression cannot contain: throws not_constantt if only a constant
+  /// expression may convert
+  void non_constant_reference() const
+  {
+    if(constant_only)
+      throw not_constantt{};
+  }
+  /// the value of \p expr if it is a constant expression; it refers to
+  /// named constants only, so that it converts the same anywhere in the
+  /// specification part. An inquiry about a variable, such as LEN of a
+  /// variable of constant length, is constant (F2023 10.1.12) but counts
+  /// as not constant here.
+  std::optional<exprt> try_constant(const fortran_exprt &expr);
 
   // ---- statements ----
 
