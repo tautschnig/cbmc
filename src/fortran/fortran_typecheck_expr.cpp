@@ -802,7 +802,21 @@ exprt fortran_typecheckt::convert_binary(const fortran_exprt &expr)
     if(expr.binary_op == op::MULTIPLY)
       result = mult_exprt{lhs, rhs};
     else if(expr.binary_op == op::DIVIDE)
-      result = div_exprt{lhs, rhs};
+    {
+      // a constant expression: with the initial rounding mode, to
+      // nearest (F2023 17.4), which __CPROVER_rounding_mode starts with,
+      // so that it simplifies to a constant
+      if(constant_only && type.id() == ID_floatbv)
+      {
+        result = ieee_float_op_exprt{
+          lhs,
+          ID_floatbv_div,
+          rhs,
+          from_integer(ieee_floatt::ROUND_TO_EVEN, signed_int_type())};
+      }
+      else
+        result = div_exprt{lhs, rhs};
+    }
     else if(expr.binary_op == op::ADD)
       result = plus_exprt{lhs, rhs};
     else
@@ -1489,10 +1503,283 @@ exprt fortran_typecheckt::convert_expr(const fortran_exprt &expr)
 
 // ---- intrinsic procedures ----
 
+std::vector<const fortran_exprt *> fortran_typecheckt::intrinsic_arguments(
+  const std::string &name,
+  const fortran_exprt &expr,
+  const std::vector<std::string> &keywords)
+{
+  // F2023 15.5.2.2: positional arguments, then arguments with the
+  // keywords of the dummy arguments
+  std::vector<const fortran_exprt *> result(keywords.size(), nullptr);
+  bool after_keyword = false;
+  for(std::size_t i = 1; i < expr.operands.size(); ++i)
+  {
+    const fortran_exprt &actual = *expr.operands[i];
+    std::size_t k = i - 1;
+    const fortran_exprt *value = &actual;
+    if(actual.kind == fortran_exprt::kindt::KEYWORD)
+    {
+      after_keyword = true;
+      const auto it = std::find(keywords.begin(), keywords.end(), actual.text);
+      if(it == keywords.end())
+      {
+        error(
+          actual.location,
+          "'" + name + "' has no argument '" + actual.text + "'");
+      }
+      k = static_cast<std::size_t>(it - keywords.begin());
+      value = actual.operands[0].get();
+    }
+    else if(after_keyword)
+    {
+      error(
+        actual.location, "a positional argument follows a keyword argument");
+    }
+    if(k >= keywords.size())
+    {
+      error(
+        actual.location,
+        "'" + name + "' takes at most " + std::to_string(keywords.size()) +
+          " argument" + (keywords.size() == 1 ? "" : "s"));
+    }
+    if(result[k] != nullptr)
+    {
+      error(
+        actual.location,
+        "argument '" + keywords[k] + "' of '" + name + "' appears twice");
+    }
+    result[k] = value;
+  }
+  return result;
+}
+
+typet fortran_typecheckt::inquiry_type(const fortran_exprt &arg)
+{
+  using kt = fortran_exprt::kindt;
+  const bool element = arg.kind == kt::PART_REF &&
+                       arg.operands[0]->kind == kt::NAME && !is_substring(arg);
+  if(arg.kind == kt::NAME || element)
+  {
+    const std::string &name = element ? arg.operands[0]->text : arg.text;
+    entityt &entity = lookup(name, arg.location);
+    const bool is_object = entity.kind == entityt::kindt::UNKNOWN ||
+                           entity.kind == entityt::kindt::VARIABLE ||
+                           entity.kind == entityt::kindt::CONSTANT;
+    // a reference to a function has the type of its result, which the
+    // reference converts to
+    if(is_object && (!element || !entity.dimensions.empty()))
+    {
+      if(entity.type.is_nil())
+        entity.type = implicit_type(name, arg.location);
+      return entity.type;
+    }
+  }
+  return convert_expr(arg).type();
+}
+
+/// floor(log10(\p value)) for \p value of at least 1: the decimal
+/// exponent range of the model numbers up to \p value (F2023 16.4)
+static mp_integer decimal_exponent(const mp_integer &value)
+{
+  return integer2string(value).size() - 1;
+}
+
+exprt fortran_typecheckt::convert_inquiry(
+  const std::string &name,
+  const fortran_exprt &expr)
+{
+  const source_locationt &location = expr.location;
+  const typet i4 = integer_type();
+  // the INTEGER kinds and REAL kinds that convert_type supports
+  static const std::vector<std::size_t> integer_kinds{1, 2, 4, 8, 16};
+  static const std::vector<std::size_t> real_kinds{4, 8, 16};
+
+  // F2023 16.4: the parameters of the models of INTEGER and REAL types
+  auto integer_huge = [](std::size_t width) { return power(2, width - 1) - 1; };
+  struct real_modelt
+  {
+    mp_integer digits, emin, emax;
+  };
+  auto real_model = [](const typet &type)
+  {
+    const ieee_float_spect spec{to_floatbv_type(type)};
+    const mp_integer emax = power(2, spec.e - 1);
+    return real_modelt{spec.f + 1, 3 - emax, emax};
+  };
+  auto real_precision = [](const real_modelt &m)
+  { return decimal_exponent(power(2, m.digits - 1)); };
+  auto real_range = [](const real_modelt &m)
+  {
+    // the smaller of LOG10(HUGE) and -LOG10(TINY), TINY = 2**(emin-1)
+    return std::min(
+      decimal_exponent(power(2, m.emax) - power(2, m.emax - m.digits)),
+      decimal_exponent(power(2, 1 - m.emin)));
+  };
+  auto constant_argument = [&](const fortran_exprt *arg)
+  {
+    if(arg == nullptr)
+      return mp_integer{0};
+    const auto value = integer_constant(*arg);
+    if(!value.has_value())
+    {
+      error(
+        arg->location,
+        "'" + name +
+          "' with arguments that are not constant is not "
+          "supported yet");
+    }
+    return *value;
+  };
+
+  if(name == "selected_int_kind")
+  {
+    // F2023 16.9.182
+    const auto args = intrinsic_arguments(name, expr, {"r"});
+    if(args[0] == nullptr)
+      error(location, "'" + name + "' takes 1 argument");
+    const mp_integer r = constant_argument(args[0]);
+    for(const std::size_t kind : integer_kinds)
+    {
+      if(decimal_exponent(integer_huge(8 * kind)) >= r)
+        return from_integer(kind, i4);
+    }
+    return from_integer(-1, i4);
+  }
+  if(name == "selected_real_kind")
+  {
+    // F2023 16.9.183
+    const auto args = intrinsic_arguments(name, expr, {"p", "r", "radix"});
+    if(args[0] == nullptr && args[1] == nullptr && args[2] == nullptr)
+      error(location, "'" + name + "' takes at least 1 argument");
+    const mp_integer p = constant_argument(args[0]);
+    const mp_integer r = constant_argument(args[1]);
+    if(args[2] != nullptr && constant_argument(args[2]) != 2)
+      return from_integer(-5, i4);
+    bool precision = false;
+    bool range = false;
+    for(const std::size_t kind : real_kinds)
+    {
+      const real_modelt m = real_model(real_type(kind));
+      precision |= real_precision(m) >= p;
+      range |= real_range(m) >= r;
+      // in the order of increasing precision
+      if(real_precision(m) >= p && real_range(m) >= r)
+        return from_integer(kind, i4);
+    }
+    return from_integer(
+      !precision && range   ? -1
+      : precision && !range ? -2
+      : !precision          ? -3
+                            : -4,
+      i4);
+  }
+
+  static const std::set<std::string> inquiries{
+    "bit_size",
+    "digits",
+    "epsilon",
+    "huge",
+    "kind",
+    "len",
+    "maxexponent",
+    "minexponent",
+    "precision",
+    "radix",
+    "range",
+    "tiny"};
+  if(inquiries.count(name) == 0)
+    return nil_exprt{};
+  const auto args = intrinsic_arguments(
+    name,
+    expr,
+    {name == "bit_size" ? "i"
+     : name == "len"    ? "string"
+                        : "x"});
+  if(args[0] == nullptr)
+    error(location, "'" + name + "' takes 1 argument");
+  const typet type = inquiry_type(*args[0]);
+  auto require = [&](bool ok, const char *what)
+  {
+    if(!ok)
+      error(location, std::string{"'"} + name + "' requires " + what);
+  };
+
+  if(name == "len")
+  {
+    // a length that is not constant converts with the argument
+    if(!is_character(type) || !to_array_type(type).size().is_constant())
+      return nil_exprt{};
+    return typecast_exprt::conditional_cast(to_array_type(type).size(), i4);
+  }
+  if(name == "kind")
+  {
+    // F2023 16.9.113; CHARACTER has kind 1 only
+    if(is_character(type))
+      return from_integer(1, i4);
+    // a logical value that an operation or a literal gives has the type
+    // bool here; a literal has default kind
+    if(type.id() == ID_bool)
+      return from_integer(kind_of(logical_type()), i4);
+    require(
+      is_numeric(type) || is_logical(type), "an argument of intrinsic type");
+    return from_integer(kind_of(type), i4);
+  }
+  if(name == "radix")
+  {
+    require(is_integer(type) || is_real(type), "an INTEGER or REAL argument");
+    return from_integer(2, i4);
+  }
+  if(name == "bit_size")
+  {
+    require(is_integer(type), "an INTEGER argument");
+    return from_integer(to_signedbv_type(type).get_width(), type);
+  }
+  if(is_integer(type))
+  {
+    const std::size_t width = to_signedbv_type(type).get_width();
+    if(name == "digits")
+      return from_integer(width - 1, i4);
+    if(name == "huge")
+      return from_integer(integer_huge(width), type);
+    if(name == "range")
+      return from_integer(decimal_exponent(integer_huge(width)), i4);
+    require(false, "a REAL argument");
+  }
+  const bool complex = is_complex(type);
+  require(
+    is_real(type) || (complex && (name == "precision" || name == "range")),
+    "a REAL argument");
+  const typet &real = complex ? to_complex_type(type).subtype() : type;
+  const real_modelt m = real_model(real);
+  if(name == "digits")
+    return from_integer(m.digits, i4);
+  if(name == "maxexponent")
+    return from_integer(m.emax, i4);
+  if(name == "minexponent")
+    return from_integer(m.emin, i4);
+  if(name == "precision")
+    return from_integer(real_precision(m), i4);
+  if(name == "range")
+    return from_integer(real_range(m), i4);
+  ieee_floatt value{to_floatbv_type(real), ieee_floatt::ROUND_TO_EVEN};
+  if(name == "huge")
+    value.make_fltmax();
+  else if(name == "tiny")
+    value.make_fltmin();
+  else
+    value.build(1, 1 - m.digits); // EPSILON: 2**(1-p)
+  return value.to_expr();
+}
+
 exprt fortran_typecheckt::convert_intrinsic(
   const std::string &name,
   const fortran_exprt &expr)
 {
+  if(exprt inquiry = convert_inquiry(name, expr); inquiry.is_not_nil())
+  {
+    inquiry.add_source_location() = expr.location;
+    return inquiry;
+  }
   const source_locationt &location = expr.location;
   std::vector<exprt> args;
   auto arguments = [&]()

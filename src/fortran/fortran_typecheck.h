@@ -453,6 +453,22 @@ protected:
   exprt convert_power(exprt base, exprt exponent, const source_locationt &);
   exprt convert_function_call(entityt &, const fortran_exprt &);
   exprt convert_intrinsic(const std::string &name, const fortran_exprt &);
+  /// the intrinsic inquiry functions about the type of their argument
+  /// (F2023 16.7, 16.9) and SELECTED_INT_KIND and SELECTED_REAL_KIND, all
+  /// of them constant expressions if their arguments are (10.1.12); nil
+  /// if \p name is none of them
+  exprt convert_inquiry(const std::string &name, const fortran_exprt &);
+  /// the type of the argument of an inquiry function: the declared type
+  /// of a variable or an array element, whose value need not be defined
+  /// and whose storage is not referenced (F2023 16.1)
+  typet inquiry_type(const fortran_exprt &);
+  /// the actual arguments of intrinsic procedure \p name, in the order of
+  /// its dummy arguments \p keywords (F2023 Table 16.1): positional ones,
+  /// then keyword ones; nullptr for an absent optional argument
+  std::vector<const fortran_exprt *> intrinsic_arguments(
+    const std::string &name,
+    const fortran_exprt &,
+    const std::vector<std::string> &keywords);
   exprt convert_statement_function(entityt &, const fortran_exprt &);
 
   /// The object that a variable, array element or dummy argument

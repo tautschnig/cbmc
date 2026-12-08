@@ -1,0 +1,12 @@
+CORE
+main.f90
+fail.c
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Inquiry functions take the type of a variable without referring to it,
+so that they are constant expressions; a REAL division of constants
+converts with rounding to nearest, so that it simplifies.
