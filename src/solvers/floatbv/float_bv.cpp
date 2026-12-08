@@ -675,8 +675,9 @@ exprt float_bvt::round_to_integral(
   const exprt exp_ge_f =
     binary_relation_exprt{exponent, ID_ge, from_integer(spec.f, exp_type)};
 
-  // magnitudes of non-NaN values order like their unsigned encodings
-  const mp_integer magnitude_mask = power(2, width - 1) - 1;
+  // magnitudes of non-NaN values order like their unsigned encodings; the
+  // magnitude excludes the sign bit and any storage padding above it
+  const mp_integer magnitude_mask = power(2, spec.value_width() - 1) - 1;
   const exprt magnitude =
     bitand_exprt{src_uint, from_integer(magnitude_mask, uint_type)};
   ieee_floatt one_float{spec, ieee_floatt::ROUND_TO_ZERO};

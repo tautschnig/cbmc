@@ -210,9 +210,11 @@ bvt float_utilst::round_to_integral(const bvt &src)
   const literalt exp_ge_f = !bv_utils.signed_less_than(
     exponent, bv_utils.build_constant(spec.f, exp_width));
 
-  // magnitudes of non-NaN values order like their unsigned encodings
+  // magnitudes of non-NaN values order like their unsigned encodings; the
+  // magnitude excludes the sign bit and any storage padding above it
   bvt magnitude = src;
-  magnitude.back() = const_literal(false);
+  for(std::size_t i = spec.value_width() - 1; i < width; ++i)
+    magnitude[i] = const_literal(false);
   ieee_floatt one_float{spec, ieee_floatt::ROUND_TO_ZERO};
   one_float.from_integer(1);
   ieee_floatt half_float{spec, ieee_floatt::ROUND_TO_ZERO};
@@ -249,7 +251,8 @@ bvt float_utilst::round_to_integral(const bvt &src)
   const literalt sticky_lt1 = !bv_utils.equal(magnitude, half_packed);
 
   bvt magnitude_mask(width, const_literal(true));
-  magnitude_mask.back() = const_literal(false);
+  for(std::size_t i = spec.value_width() - 1; i < width; ++i)
+    magnitude_mask[i] = const_literal(false);
   const bvt low_mask = bv_utils.select(abs_lt_1, magnitude_mask, low_mask_ge1);
   const bvt unit = bv_utils.select(abs_lt_1, one_packed, unit_ge1);
   const literalt inc = round_up(
