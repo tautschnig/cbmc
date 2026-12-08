@@ -1009,6 +1009,17 @@ private:
   ///   initialisation (pthread_once, g_once_init_enter, GObject's
   ///   *_get_type)
   bool is_cold(const irep_idt &callee) const;
+  /// \return true if a call of \p callee does not return: abort, exit,
+  ///   assertion failures, panics and functions declared noreturn
+  bool is_noreturn(const irep_idt &callee) const;
+  /// \return the instructions of function \p id from which every path
+  ///   reaches a call of a function that does not return (or an
+  ///   assumption of false): the blocks of an assertion failure or a fatal
+  ///   error, as PulseAudio's pa_assert (a log call, then abort()), whose
+  ///   calls and loops are cold
+  const target_sett &cold_instructions(const irep_idt &id);
+  /// The results of cold_instructions.
+  std::map<irep_idt, target_sett> cold_of;
   /// \return how the indirect call \p t of function \p id calls code of
   ///   its caller's choosing ("parameter callback ...", "registered
   ///   callback ..."), or the empty string if the function pointer does
@@ -3207,6 +3218,86 @@ bool censust::is_cold(const irep_idt &callee) const
           to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn));
 }
 
+bool censust::is_noreturn(const irep_idt &callee) const
+{
+  static const std::set<irep_idt> names = []
+  {
+    std::set<irep_idt> result;
+    std::istringstream list{
+      "abort exit _exit _Exit quick_exit __assert_fail __assert_perror_fail "
+      "__assert __stack_chk_fail __chk_fail __fortify_fail err errx verr "
+      "verrx g_abort g_assertion_message_expr g_assertion_message_cmpstr "
+      "g_assertion_message_cmpint g_assertion_message_cmpnum "
+      "g_assertion_message_error OPENSSL_die ExceptionalCondition "
+      "pg_re_throw Tcl_Panic Tcl_PanicVA panic BUG longjmp siglongjmp "
+      "_longjmp __longjmp_chk pthread_exit __builtin_trap "
+      "__builtin_unreachable"};
+    std::string name;
+    while(list >> name)
+      result.insert(name);
+    return result;
+  }();
+  if(names.count(without_link_suffix(callee)) != 0)
+    return true;
+  const symbolt *symbol = goto_model.symbol_table.lookup(callee);
+  return symbol != nullptr && symbol->type.id() == ID_code &&
+         (symbol->type.get_bool(ID_C_noreturn) ||
+          to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn));
+}
+
+const target_sett &censust::cold_instructions(const irep_idt &id)
+{
+  const auto known = cold_of.find(id);
+  if(known != cold_of.end())
+    return known->second;
+  target_sett cold;
+  const goto_functiont *f = body_of(id);
+  if(f != nullptr)
+  {
+    // (the least fixpoint: a noreturn call, or an instruction all of whose
+    // successors are cold; a loop without such a call is never cold)
+    const auto &instructions = f->body.instructions;
+    for(bool changed = true; changed;)
+    {
+      changed = false;
+      for(auto it = instructions.end(); it != instructions.begin();)
+      {
+        --it;
+        const targett t = it;
+        if(cold.count(t) != 0)
+          continue;
+        bool is_cold_here = false;
+        if(t->is_function_call())
+        {
+          const irep_idt callee = callee_of(*t);
+          is_cold_here = !callee.empty() && is_noreturn(callee);
+        }
+        else if(t->is_assume())
+          is_cold_here = simplify_expr(t->condition(), ns).is_false();
+        if(!is_cold_here && !t->is_end_function())
+        {
+          const auto successors = f->body.get_successors(t);
+          is_cold_here = !successors.empty();
+          for(const auto &next : successors)
+          {
+            if(next == instructions.end() || cold.count(next) == 0)
+            {
+              is_cold_here = false;
+              break;
+            }
+          }
+        }
+        if(is_cold_here)
+        {
+          cold.insert(t);
+          changed = true;
+        }
+      }
+    }
+  }
+  return cold_of[id] = std::move(cold);
+}
+
 std::string censust::callback_kind(const irep_idt &id, targett t) const
 {
   const exprt &function = skip_typecast(t->call_function());
@@ -3359,15 +3450,21 @@ const own_factst &censust::own_facts(const irep_idt &id)
   if(f != nullptr)
   {
     facts.instructions = f->body.instructions.size();
+    const target_sett &cold = cold_instructions(id);
     for(auto t = f->body.instructions.begin(); t != f->body.instructions.end();
         ++t)
     {
-      if(t->is_function_call())
+      if(!t->is_function_call())
+        continue;
+      // (the calls of a block that ends in abort() are its error report)
+      if(cold.count(t) != 0)
+        ++facts.cold_calls;
+      else
         classify_call(id, t, nullptr, facts);
     }
     for(const auto &loop : natural_loops(id).loop_map)
     {
-      if(!iterates(loop.first, loop.second, ns))
+      if(!iterates(loop.first, loop.second, ns) || cold.count(loop.first) != 0)
         continue;
       std::string bound_text;
       bound_exprt bound = bound_exprt::infinity();
@@ -3471,12 +3568,18 @@ factst censust::region_facts(const irep_idt &id, const regiont &region)
   own_factst own;
   factst facts;
   const goto_programt &body = body_of(id)->body;
+  const target_sett &cold = cold_instructions(id);
   std::vector<std::pair<irep_idt, std::string>> first_level;
   for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
   {
     if(region.body.count(t) == 0 || !t->is_function_call())
       continue;
     ++facts.calls;
+    if(cold.count(t) != 0)
+    {
+      ++own.cold_calls;
+      continue;
+    }
     const std::size_t callees_before = own.callees.size();
     const std::size_t work_before = own.work.size();
     classify_call(id, t, &region, own);
@@ -3558,7 +3661,7 @@ factst censust::region_facts(const irep_idt &id, const regiont &region)
   for(const auto &loop : natural_loops(id).loop_map)
   {
     if(
-      region.body.count(loop.first) == 0 ||
+      region.body.count(loop.first) == 0 || cold.count(loop.first) != 0 ||
       !iterates(loop.first, loop.second, ns))
       continue;
     // a loop that waits on a condition variable with the region's lock

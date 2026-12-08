@@ -1,0 +1,15 @@
+CORE
+cold-block.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"coldCalls": 2,\n(.*\n){0,12}.*"function": "remove_item",\n(.*\n){0,40}.*"subPatterns": \[ \],\n(.*\n){0,6}.*"work": \{\},
+"function": "remove_logged",\n(.*\n){0,60}.*"io": \{\n.*"depth": 1,\n.*"site": "log_meta -> write
+"findings": 1,
+--
+--
+The calls of a block that ends in abort() are cold as a whole (the
+assertion of PulseAudio's PA_LLIST_REMOVE logs and then aborts), so the
+region of remove_item has no work and two cold calls; the same log call on
+a path that continues (remove_logged) is I/O under the lock.
