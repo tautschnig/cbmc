@@ -6,11 +6,15 @@ activate-multi-line-match
 ^SIGNAL=0$
 ^transient.c:20: P1 \[assumed\] in alloc_region: mmap\(.*\)\n(  .*\n)*?  note: transient: unmapped before crypt_rn returns: crypt_rn calls free_region at transient.c:47 \(munmap at transient.c:28\)\n(  .*\n)*?  note: rank: [0-9]+ \(transient x2\)
 ^transient.c:55: P1 \[assumed\] in map_table: mmap\(.*\)
+^transient.c:74: P1 \[assumed\] in nic_map: mmap\(.*\)
 --
 ^transient.c:55: P1 \[assumed\] in map_table: mmap\(.*\)\n(  .*\n)*?  note: transient
+^transient.c:74: P1 \[assumed\] in nic_map: mmap\(.*\)\n(  .*\n)*?  note: transient
 --
 A mapping that a function on the path from the evidence (the exported
 crypt_rn) down to the mapping also unmaps, through another call, is made
 and released per call (libxcrypt's yescrypt region): the finding says so
 and its rank is doubled, so it is listed before the mapping that the
-library keeps across calls (table_grow).
+library keeps across calls (table_grow). The unmapping must be on every
+path from the mapping call to the function's end: a mapping that is only
+unmapped when a check fails (nic_map) is kept and not transient.

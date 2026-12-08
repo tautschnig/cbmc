@@ -63,3 +63,21 @@ int table_grow(size_t need)
     return -1;
   return map_table(need) != 0 ? 0 : -1;
 }
+
+// unmapped only if a check fails: the mapping is kept on success
+static region_t nic;
+
+int nic_map(int fd, size_t need)
+{
+  if(need < 512)
+    return -1;
+  void *base = mmap(0, need, 3, 1, fd, 0);
+  if(base == 0 || *(int *)base != 0x51ed1)
+  {
+    munmap(base, need);
+    return -1;
+  }
+  nic.base = base;
+  nic.size = need;
+  return 0;
+}

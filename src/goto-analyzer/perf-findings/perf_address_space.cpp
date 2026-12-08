@@ -2142,38 +2142,37 @@ std::string aspace_analysist::transient_release(
   const frequencyt &frequency)
 {
   // the functions on the path, each with its call that continues the path
-  struct levelt
-  {
-    irep_idt function;
-    irep_idt callee;
-    std::string location;
-  };
-  std::vector<levelt> levels;
+  std::vector<std::pair<irep_idt, std::optional<targett>>> levels;
   for(const auto &step : frequency.path)
-    levels.push_back({step.function, step.callee, step.location});
-  levels.push_back({function, {}, location_text(site->source_location())});
-  const std::string evidence = display_name(levels.front().function);
+  {
+    levels.emplace_back(
+      step.function, call_at(step.function, step.callee, step.location));
+  }
+  levels.emplace_back(function, site);
+  const std::string evidence = display_name(levels.front().first);
   for(const auto &level : levels)
   {
-    const auto sites = call_sites.find(level.function);
-    if(sites == call_sites.end())
+    const goto_functiont *body = body_of(level.first);
+    const auto sites = call_sites.find(level.first);
+    if(
+      body == nullptr || !level.second.has_value() || sites == call_sites.end())
+    {
       continue;
+    }
+    // the calls of the function that unmap, with a description
+    std::map<targett, std::string, goto_programt::target_less_than> unmaps;
     for(const auto &s : sites->second)
     {
-      if(
-        location_text(s.call->source_location()) == level.location &&
-        (level.callee.empty() || s.callee == level.callee))
-      {
+      if(s.call == *level.second)
         continue;
-      }
-      const std::string where = display_name(level.function) + " calls " +
+      const std::string where = display_name(level.first) + " calls " +
                                 display_name(s.callee) + " at " +
                                 location_text(s.call->source_location());
       const primitivet *p = primitive_of(display_name(s.callee));
       if(p != nullptr)
       {
         if(p->kind == perf_aspace_kindt::UNMAP)
-          return "unmapped before " + evidence + " returns: " + where;
+          unmaps.emplace(s.call, where);
         continue;
       }
       std::vector<perf_aspace_opt> callee_ops;
@@ -2185,12 +2184,46 @@ std::string aspace_analysist::transient_release(
       {
         if(o.kind == perf_aspace_kindt::UNMAP)
         {
-          return "unmapped before " + evidence + " returns: " + where + " (" +
-                 id2string(o.primitive) + " at " + o.chain.back().location +
-                 ")";
+          unmaps.emplace(
+            s.call,
+            where + " (" + id2string(o.primitive) + " at " +
+              o.chain.back().location + ")");
+          break;
         }
       }
     }
+    if(unmaps.empty())
+      continue;
+    // every path from the call to the end of the function unmaps (an
+    // unmapping on error paths only, as a cleanup after a failed check,
+    // does not make the mapping transient)
+    std::set<targett, goto_programt::target_less_than> visited;
+    std::vector<targett> work{std::next(*level.second)};
+    bool escapes = false;
+    std::string first;
+    while(!work.empty() && !escapes)
+    {
+      const targett t = work.back();
+      work.pop_back();
+      if(t == body->body.instructions.end() || !visited.insert(t).second)
+        continue;
+      const auto u = unmaps.find(t);
+      if(u != unmaps.end())
+      {
+        if(first.empty())
+          first = u->second;
+        continue;
+      }
+      if(t->is_end_function())
+      {
+        escapes = true;
+        break;
+      }
+      for(const auto &next : body->body.get_successors(t))
+        work.push_back(next);
+    }
+    if(!escapes && !first.empty())
+      return "unmapped before " + evidence + " returns: " + first;
   }
   return {};
 }
@@ -2883,11 +2916,8 @@ void aspace_analysist::findings(
       // across calls may be made once)
       if(op.kind == perf_aspace_kindt::MAP)
       {
-        std::string transient;
-        if(!unmaps.empty())
-          transient = "unmapped in the same function: " + unmaps.front();
-        else
-          transient = transient_release(f.first, site, frequency);
+        const std::string transient =
+          transient_release(f.first, site, frequency);
         if(!transient.empty())
         {
           record.notes.push_back("transient: " + transient);
