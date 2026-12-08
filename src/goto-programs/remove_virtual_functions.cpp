@@ -52,6 +52,7 @@ private:
     const irep_idt &,
     const std::optional<symbol_exprt> &,
     const irep_idt &,
+    const std::optional<resolve_inherited_componentt::inherited_componentt> &,
     dispatch_table_entriest &,
     dispatch_table_entries_mapt &) const;
   exprt
@@ -496,6 +497,11 @@ goto_programt::targett remove_virtual_functionst::remove_virtual_function(
 /// \param last_method_defn: the most-derived parent of `this_id` to define
 ///   the requested function
 /// \param component_name: name of the function searched for
+/// \param resolved_method: the method that the call resolves to in the class
+///   it names. A method of a child is an override only if
+///   \ref can_select_method says so: for Java, a static method, a private
+///   method or a method that cannot override \p resolved_method because it is
+///   declared in another package does not override it.
 /// \param [out] functions: `functions` is assigned a list of
 ///   {class name, function symbol} pairs indicating that if `this` is of the
 ///   given class, then the call will target the given function. Thus if
@@ -507,6 +513,8 @@ void get_virtual_calleest::get_child_functions_rec(
   const irep_idt &this_id,
   const std::optional<symbol_exprt> &last_method_defn,
   const irep_idt &component_name,
+  const std::optional<resolve_inherited_componentt::inherited_componentt>
+    &resolved_method,
   dispatch_table_entriest &functions,
   dispatch_table_entries_mapt &entry_map) const
 {
@@ -528,6 +536,17 @@ void get_virtual_calleest::get_child_functions_rec(
       continue;
     }
     exprt method = get_method(child, component_name);
+    if(method.is_not_nil())
+    {
+      // A method of the same name and descriptor that does not override the
+      // called method, such as a static one, takes no part in the dispatch.
+      const symbolt &method_symbol = ns.lookup(to_symbol_expr(method));
+      if(!can_select_method(
+           method_symbol, child, component_name, resolved_method, symbol_table))
+      {
+        method = nil_exprt{};
+      }
+    }
     dispatch_table_entryt function(child);
     if(method.is_not_nil())
     {
@@ -540,8 +559,8 @@ void get_virtual_calleest::get_child_functions_rec(
     }
     if(!function.symbol_expr.has_value())
     {
-      const auto resolved_call = get_inherited_method_implementation(
-        component_name, child, symbol_table);
+      const auto resolved_call = get_selected_method_implementation(
+        component_name, child, resolved_method, symbol_table);
       if(resolved_call)
       {
         function.class_id = resolved_call->get_class_identifier();
@@ -557,7 +576,12 @@ void get_virtual_calleest::get_child_functions_rec(
     entry_map.emplace(child, function);
 
     get_child_functions_rec(
-      child, function.symbol_expr, component_name, functions, entry_map);
+      child,
+      function.symbol_expr,
+      component_name,
+      resolved_method,
+      functions,
+      entry_map);
   }
 }
 
@@ -597,7 +621,12 @@ void get_virtual_calleest::get_functions(
   // iterate over all children, transitively
   dispatch_table_entries_mapt entry_map;
   get_child_functions_rec(
-    class_id, root_function.symbol_expr, function_name, functions, entry_map);
+    class_id,
+    root_function.symbol_expr,
+    function_name,
+    resolved_call,
+    functions,
+    entry_map);
 
   if(root_function.symbol_expr.has_value())
     functions.push_back(root_function);

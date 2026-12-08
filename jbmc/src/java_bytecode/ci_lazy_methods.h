@@ -12,16 +12,17 @@ Author: Diffblue Ltd.
 #ifndef CPROVER_JAVA_BYTECODE_GATHER_METHODS_LAZILY_H
 #define CPROVER_JAVA_BYTECODE_GATHER_METHODS_LAZILY_H
 
+#include <util/irep.h>
+
+#include <goto-programs/class_hierarchy.h>
+#include <goto-programs/resolve_inherited_component.h>
+
 #include "java_bytecode_parse_tree.h"
 #include "synthetic_methods_map.h"
 
 #include <functional>
 #include <map>
 #include <unordered_set>
-
-#include <util/irep.h>
-
-#include <goto-programs/class_hierarchy.h>
 
 class ci_lazy_methods_neededt;
 class java_class_loadert;
@@ -140,6 +141,8 @@ private:
     const std::unordered_set<irep_idt> &instantiated_classes,
     const irep_idt &call_basename,
     const irep_idt &classname,
+    const std::optional<resolve_inherited_componentt::inherited_componentt>
+      &resolved_method,
     const symbol_table_baset &symbol_table);
 
   static irep_idt build_virtual_method_name(

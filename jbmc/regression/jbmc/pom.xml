@@ -408,6 +408,8 @@
         <module>validate-trace</module>
         <module>VarLengthArrayTrace1</module>
         <module>very-long-jumps</module>
+        <module>virtual-dispatch-package-private</module>
+        <module>virtual-dispatch-private</module>
         <module>virtual1</module>
         <module>virtual10</module>
         <module>virtual2</module>

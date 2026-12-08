@@ -68,4 +68,20 @@ get_inherited_method_implementation(
   const irep_idt &classname,
   const symbol_table_baset &symbol_table);
 
+bool can_select_method(
+  const symbolt &method,
+  const irep_idt &class_id,
+  const irep_idt &component_name,
+  const std::optional<resolve_inherited_componentt::inherited_componentt>
+    &resolved_method,
+  const symbol_table_baset &symbol_table);
+
+std::optional<resolve_inherited_componentt::inherited_componentt>
+get_selected_method_implementation(
+  const irep_idt &call_basename,
+  const irep_idt &classname,
+  const std::optional<resolve_inherited_componentt::inherited_componentt>
+    &resolved_method,
+  const symbol_table_baset &symbol_table);
+
 #endif // CPROVER_GOTO_PROGRAMS_RESOLVE_INHERITED_COMPONENT_H

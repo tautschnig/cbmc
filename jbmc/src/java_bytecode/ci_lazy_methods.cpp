@@ -308,7 +308,12 @@ bool ci_lazy_methodst::handle_virtual_methods_with_no_callees(
     // Check that `get_virtual_method_target` returns a method now
     const irep_idt &method_name = virtual_function.mangled_method_name();
     const irep_idt method_id = get_virtual_method_target(
-      instantiated_classes, method_name, call_class, symbol_table);
+      instantiated_classes,
+      method_name,
+      call_class,
+      get_inherited_method_implementation(
+        method_name, call_class, symbol_table),
+      symbol_table);
     CHECK_RETURN(!method_id.empty());
 
     // Add what it returns to methods_to_convert_later
@@ -496,6 +501,8 @@ void ci_lazy_methodst::get_virtual_method_targets(
 {
   const auto &call_class = called_function.class_id();
   const auto &method_name = called_function.mangled_method_name();
+  const auto resolved_method =
+    get_inherited_method_implementation(method_name, call_class, symbol_table);
 
   class_hierarchyt::idst self_and_child_classes =
     class_hierarchy.get_children_trans(call_class);
@@ -504,7 +511,11 @@ void ci_lazy_methodst::get_virtual_method_targets(
   for(const irep_idt &class_name : self_and_child_classes)
   {
     const irep_idt method_id = get_virtual_method_target(
-      instantiated_classes, method_name, class_name, symbol_table);
+      instantiated_classes,
+      method_name,
+      class_name,
+      resolved_method,
+      symbol_table);
     if(!method_id.empty())
       callable_methods.insert(method_id);
   }
@@ -551,22 +562,29 @@ void ci_lazy_methodst::gather_needed_globals(
 ///   "f:(I)")
 /// \param classname: class name that may define or override a function named
 ///   `call_basename`.
+/// \param resolved_method: the method that the call resolves to in the class
+///   it names. Methods of `classname` and its ancestors that a virtual call of
+///   it cannot select (\ref can_select_method), such as static methods and
+///   methods that do not override it because of their packages, are skipped.
 /// \param symbol_table: global symtab
-/// \return Returns the fully qualified name of `classname`'s definition of
-///   `call_basename` if found and `classname` is present in
-///   `instantiated_classes`, or irep_idt() otherwise.
+/// \return Returns the fully qualified name of the definition of
+///   `call_basename` that the call selects for objects of `classname` if found
+///   and `classname` is present in `instantiated_classes`, or irep_idt()
+///   otherwise.
 irep_idt ci_lazy_methodst::get_virtual_method_target(
   const std::unordered_set<irep_idt> &instantiated_classes,
   const irep_idt &call_basename,
   const irep_idt &classname,
+  const std::optional<resolve_inherited_componentt::inherited_componentt>
+    &resolved_method,
   const symbol_table_baset &symbol_table)
 {
   // Program-wide, is this class ever instantiated?
   if(!instantiated_classes.count(classname))
     return irep_idt();
 
-  auto resolved_call =
-    get_inherited_method_implementation(call_basename, classname, symbol_table);
+  auto resolved_call = get_selected_method_implementation(
+    call_basename, classname, resolved_method, symbol_table);
 
   if(resolved_call)
     return resolved_call->get_full_component_identifier();
