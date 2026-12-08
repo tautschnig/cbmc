@@ -409,6 +409,38 @@ bool is_setup_name(const irep_idt &function)
          setup.count(words[words.size() - 2]) != 0;
 }
 
+/// \return true if the name of \p function says that it manages memory
+///   for an allocator: a segment cache, a pool, an arena, a slab, a garbage
+///   collector, or the return of memory to the system (Erlang's
+///   mseg_drop_cache_size, Boehm GC's GC_unmap_gap)
+bool is_allocator_name(const irep_idt &function)
+{
+  static const std::set<std::string> words = {
+    "mseg",
+    "cache",
+    "caches",
+    "pool",
+    "pools",
+    "arena",
+    "arenas",
+    "slab",
+    "slabs",
+    "gc",
+    "unmap",
+    "unmapped",
+    "munmap",
+    "unreserve",
+    "trim",
+    "purge",
+    "decommit"};
+  for(const auto &word : words_of(display_name(function)))
+  {
+    if(words.count(word) != 0)
+      return true;
+  }
+  return false;
+}
+
 bool is_init_registrar(const irep_idt &registrar)
 {
   static const std::set<std::string> words = {
@@ -2863,24 +2895,36 @@ void aspace_analysist::findings(
           factors.push_back("transient x2");
         }
       }
+      std::vector<irep_idt> on_path;
+      for(const auto &step : frequency.path)
+        on_path.push_back(step.function);
+      on_path.push_back(f.first);
       // (set-up of an object: a function on the path opens, loads,
       // creates, registers or attaches it)
+      for(const auto &g : on_path)
       {
-        std::vector<irep_idt> on_path;
-        for(const auto &step : frequency.path)
-          on_path.push_back(step.function);
-        on_path.push_back(f.first);
-        for(const auto &g : on_path)
+        if(is_setup_name(g))
         {
-          if(is_setup_name(g))
-          {
-            record.notes.push_back(
-              "set-up: on the path through " + display_name(g) +
-              ", which sets an object up");
-            rank *= 0.3;
-            factors.push_back("set-up x0.3");
-            break;
-          }
+          record.notes.push_back(
+            "set-up: on the path through " + display_name(g) +
+            ", which sets an object up");
+          rank *= 0.3;
+          factors.push_back("set-up x0.3");
+          break;
+        }
+      }
+      // (an allocator's cache of segments exists to avoid mappings per
+      // call; its own mappings and advice are its management)
+      for(const auto &g : on_path)
+      {
+        if(is_allocator_name(g))
+        {
+          record.notes.push_back(
+            "allocator: on the path through " + display_name(g) +
+            ", which manages a cache or pool of memory");
+          rank *= 0.3;
+          factors.push_back("allocator x0.3");
+          break;
         }
       }
       // (lazy initialisation and re-mapping after a change run once per

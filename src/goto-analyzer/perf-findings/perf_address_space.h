@@ -53,7 +53,9 @@ Author: Michael Tautschnig
 /// (perf_cache_tests.h) or when a flag or predicate named for a change is
 /// set is made once per object or change (lazy) and ranks at 0.3, as does
 /// one on a path through a function that opens, loads, creates, registers
-/// or attaches an object (set-up). A library's finding needs threads: the
+/// or attaches an object (set-up), or through an allocator's management of
+/// a segment cache, pool, arena or collected heap (allocator). A library's
+/// finding needs threads: the
 /// library starts threads, or a client package that starts threads calls
 /// an exported function on a path to the operation (from a file of such
 /// clients, \p threaded_clients_file of perf_address_space_findings); if

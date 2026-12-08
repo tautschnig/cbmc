@@ -1,0 +1,16 @@
+CORE
+allocator.c
+--perf-findings --perf-address-space-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^allocator.c:16: P1 \[assumed\] in os_unreserve_physical: mmap\(.*\)\n(  .*\n)*?  note: allocator: on the path through mseg_drop_cache_size, which manages a cache or pool of memory\n  note: rank: [0-9]+ \(allocator x0.3\)
+^allocator.c:39: P1 \[assumed\] in block_unmap_inner: madvise\(.*\)\n(  .*\n)*?  note: allocator: on the path through GC_merge_unmapped
+^allocator.c:57: P1 \[assumed\] in map_request: mmap\(.*\)\n(  .*\n)*?  note: rank: 5310$
+--
+^allocator.c:57: P1 \[assumed\] in map_request: mmap\(.*\)\n(  .*\n)*?  note: allocator
+--
+Mappings and advice on a path through functions that manage an
+allocator's memory (Erlang's mseg segment cache, Boehm GC's return of
+free blocks) are the allocator's design: the finding has an allocator note
+and its rank is multiplied by 0.3. A mapping per request keeps its rank.
