@@ -473,7 +473,8 @@ protected:
   exprt convert_intrinsic(const std::string &name, const fortran_exprt &);
   /// the name of the function of the C library that computes \p base for
   /// \p type, a REAL or COMPLEX type: sqrtf, sqrt or sqrtl for the C type
-  /// with the representation of \p type
+  /// with the representation of \p type, or sqrtf128 for binary128 where
+  /// that is not long double
   std::string c_math_name(
     const std::string &base,
     const typet &type,

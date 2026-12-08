@@ -788,8 +788,9 @@ allocatables, pointers) are not converted yet.
   `c_bool` of 8k bits, and CHARACTER(len=n) an array of n bytes. REAL
   and COMPLEX values compare as IEEE numbers. Mathematical intrinsics
   call the function of the C library for the C type with the same
-  representation (`sqrtf`, `sqrt`, `sqrtl`); on x86, where `long
-  double` is the x87 format, there is none for REAL(16).
+  representation (`sqrtf`, `sqrt`, `sqrtl`); for REAL(16) on x86,
+  where `long double` is the x87 format, it is the `_Float128` function
+  (`sqrtf128`), which gfortran calls too.
 * **Arguments** are passed by reference, as gfortran passes them: each
   dummy argument is a pointer to its type (to the first element, for
   an array; to the first character, for CHARACTER), and the lengths of

@@ -869,7 +869,8 @@ std::string fortran_typecheckt::c_math_name(
 {
   // the function for the C type that has the representation of the
   // Fortran type, as gfortran calls sqrtf, sqrt and sqrtl for REAL(4),
-  // REAL(8) and REAL(10) on x86
+  // REAL(8) and REAL(10) on x86, and sqrtf128 for REAL(16) where long
+  // double is not binary128
   const typet &real = is_complex(type) ? to_complex_type(type).subtype() : type;
   if(real == float_type())
     return base + "f";
@@ -877,6 +878,8 @@ std::string fortran_typecheckt::c_math_name(
     return base;
   if(real == long_double_type())
     return base + "l";
+  if(real == ieee_float_spect::quadruple_precision().to_type())
+    return base + "f128";
   error(
     location,
     "'" + base + "' for " + (is_complex(type) ? "COMPLEX(" : "REAL(") +
