@@ -1,10 +1,11 @@
 C     Procedures as actual arguments (F77 15.9.3.5): external functions
 C     and subroutines, specific intrinsic functions, and dummy procedures
-C     passed on
+C     passed on, and a dummy procedure that only a statement function
+C     references
       PROGRAM DUMPRO
       EXTERNAL TWICE, ADD1
       INTRINSIC IABS, SQRT
-      INTEGER TWICE, APPLY, K
+      INTEGER TWICE, APPLY, APPLY2, K
       REAL RAPPLY
       IF (APPLY(TWICE, 5) .NE. 10) CALL FAIL(1)
       IF (APPLY(IABS, -7) .NE. 7) CALL FAIL(2)
@@ -14,6 +15,7 @@ C     passed on
       IF (K .NE. 2) CALL FAIL(4)
       CALL PASSON(ADD1, K)
       IF (K .NE. 3) CALL FAIL(5)
+      IF (APPLY2(TWICE, 3) .NE. 12) CALL FAIL(6)
       END
 
       INTEGER FUNCTION TWICE(I)
@@ -27,6 +29,12 @@ C     passed on
       INTEGER FUNCTION APPLY(F, I)
       INTEGER F
       APPLY = F(I)
+      END
+
+      INTEGER FUNCTION APPLY2(F, I)
+      INTEGER F, G
+      G(J) = F(J) + F(J)
+      APPLY2 = G(I)
       END
 
       REAL FUNCTION RAPPLY(F, X)

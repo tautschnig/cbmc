@@ -1859,8 +1859,14 @@ void fortran_typecheckt::classify_dummy_procedures()
   };
   for(const auto &stmt : unit.unit->statements)
   {
-    if(unit.specification.count(stmt.get()) != 0)
+    // the expression of a statement function (R1544) may reference
+    // procedures as well; its own dummy arguments are scalars
+    if(
+      unit.specification.count(stmt.get()) != 0 &&
+      stmt->kind != fortran_stmt_kindt::ASSIGNMENT)
+    {
       continue;
+    }
     for_each_call(
       *stmt,
       [&](const fortran_call_stmtt &call)
