@@ -836,6 +836,38 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
     const jsont &cases = json_member(stmt, "cases");
     if(!cases.is_array() || subject.is_nil())
       return code_skipt{};
+    // PLR 8.6: the subject is evaluated once, before the cases. The
+    // statements its conversion needs, and those of each pattern and guard
+    // (a str comparison's solver call), are placed where they run: the
+    // conversion of a case body clears pending_checks, which dropped them
+    // (`case "x"` read an unassigned comparison result).
+    code_blockt match_prefix;
+    for(auto &c : pending_checks)
+      match_prefix.add(std::move(c));
+    pending_checks.clear();
+    if(subject.id() != ID_symbol && !subject.is_constant())
+    {
+      static unsigned match_subject_ctr = 0;
+      const std::string tn =
+        "__match_subject_" + std::to_string(match_subject_ctr++);
+      const irep_idt tid{qualify_name(tn)};
+      symbolt ts{tid, subject.type(), "python"};
+      ts.base_name = tn;
+      ts.is_lvalue = true;
+      ts.is_state_var = true;
+      ts.is_static_lifetime = current_function.empty();
+      symbol_table.add(ts);
+      match_prefix.add(code_frontend_assignt{ts.symbol_expr(), subject});
+      subject = ts.symbol_expr();
+    }
+    auto take_pending = [&]()
+    {
+      code_blockt out;
+      for(auto &c : pending_checks)
+        out.add(std::move(c));
+      pending_checks.clear();
+      return out;
+    };
 
     // Helper: compile a pattern into a (condition, bindings)
     // pair. Bindings are statements that bind names from the
@@ -858,9 +890,61 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
         exprt val = convert_expression(json_member(pat, "value"));
         if(val.is_nil())
           return {false_exprt{}, std::move(binds)};
-        if(val.type() != subj.type())
-          val = safe_typecast(val, subj.type());
-        return {equal_exprt{subj, val}, std::move(binds)};
+        // PLR 8.6.4.2: a literal pattern succeeds when `subject == value`.
+        // The subject was cast to the literal's type and compared bitwise:
+        // the str 'other' matched `case 1` (a false alarm) and True did
+        // not match `case 1` when tagged (a false proof).
+        return {container_slot_equal(subj, val, nullptr), std::move(binds)};
+      }
+      // MatchSingleton: None, True, False, compared by identity (PLR
+      // 8.6.4.2): True is not 1.
+      if(
+        is_node_type(pat, "MatchSingleton") &&
+        json_member(pat, "value").is_boolean())
+      {
+        const bool b = json_member(pat, "value").is_true();
+        if(is_python_value_type(subj.type()))
+          return {
+            and_exprt{
+              python_value_is(subj, python_type_tagt::BOOL),
+              b ? exprt{notequal_exprt{
+                    python_value_bool(subj),
+                    from_integer(0, signedbv_typet{32})}}
+                : exprt{equal_exprt{
+                    python_value_bool(subj),
+                    from_integer(0, signedbv_typet{32})}}},
+            std::move(binds)};
+        if(subj.type().id() == ID_bool)
+          return {b ? subj : exprt{not_exprt{subj}}, std::move(binds)};
+        return {false_exprt{}, std::move(binds)};
+      }
+      // `case None:` (its value is the JSON null, which converted to nil
+      // and matched anything: a false proof): the subject is None.
+      if(
+        is_node_type(pat, "MatchSingleton") &&
+        json_member(pat, "value").is_null())
+      {
+        if(is_python_none(subj, symbol_table))
+          return {true_exprt{}, std::move(binds)};
+        if(is_python_value_type(subj.type()))
+          return {
+            python_value_is(subj, python_type_tagt::NONE), std::move(binds)};
+        const irep_idt &k = subj.type().id();
+        if(
+          k == ID_signedbv || k == ID_unsignedbv || k == ID_integer ||
+          k == ID_floatbv || k == ID_bool || k == ID_c_bool)
+          return {false_exprt{}, std::move(binds)};
+        if(is_python_string_type(subj.type()))
+          return {
+            equal_exprt{
+              member_exprt{
+                subj, "data", pointer_typet{unsignedbv_typet{8}, 64}},
+              null_pointer_exprt{pointer_typet{unsignedbv_typet{8}, 64}}},
+            std::move(binds)};
+        // a typed container or instance slot may hold its None marker
+        return {
+          side_effect_expr_nondett{bool_typet{}, get_location(pat)},
+          std::move(binds)};
       }
       // MatchSingleton: None, True, False.
       if(is_node_type(pat, "MatchSingleton"))
@@ -1287,6 +1371,7 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
 
       pattern_captures.clear();
       auto [cond, binds] = compile_pattern(pattern, subject);
+      code_blockt pre_cond = take_pending();
       code_blockt body_block;
       // Restore tracking to pre-match so this arm starts fresh.
       restore_tracking(pre_match_tracking);
@@ -1322,8 +1407,11 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
       if(guard.is_object() && !guard.is_null())
       {
         exprt g = convert_expression(guard);
+        code_blockt pre_guard = take_pending();
         if(!g.is_nil())
         {
+          for(auto &c : pre_guard.statements())
+            matched.add(std::move(c));
           matched.add(code_ifthenelset{
             std::move(g), std::move(body_block), codet{chain}});
         }
@@ -1338,7 +1426,14 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
         for(const auto &st : body_block.statements())
           matched.add(st);
       }
-      chain = code_ifthenelset{cond, std::move(matched), std::move(chain)};
+      code_ifthenelset step{cond, std::move(matched), std::move(chain)};
+      if(pre_cond.statements().empty())
+        chain = std::move(step);
+      else
+      {
+        pre_cond.add(std::move(step));
+        chain = std::move(pre_cond);
+      }
     }
     // Merge arm states: starting from the first arm's post-state,
     // pairwise merge with the rest. This produces a final
@@ -1362,7 +1457,8 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
         merge_tracking(current, arm_states[i]);
       }
     }
-    result = std::move(chain);
+    match_prefix.add(std::move(chain));
+    result = std::move(match_prefix);
   }
   else if(node_type == "With")
     result = convert_with(stmt);

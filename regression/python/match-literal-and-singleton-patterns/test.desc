@@ -1,0 +1,19 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.6.4.2: a literal pattern succeeds when `subject == value`; None,
+True and False compare by identity. The subject was cast to the
+literal's type and compared bitwise (the str "x" matched `case 1`, True
+did not match `case 1` when tagged), `case None:` matched anything (its
+JSON value converted to nil), and the comparisons' solver calls were
+dropped when a case body was converted (false proofs, present at
+43e67a737c5). Literal patterns now compare with container_slot_equal,
+singletons by tag or type, the subject is evaluated once, and the
+patterns' and guards' statements are placed before their tests. Found by
+the fuzz generator's programs (scripts/python-fuzz).
