@@ -15,14 +15,17 @@ except for the bound N):
     entry function to the finding's function, the finding's function and
     the functions it calls directly (to --function-depth), the named
     callees and the functions they call directly (to --callee-depth) keep
-    their bodies. C library functions that these call get CBMC's library
-    models (realloc, malloc, strlen, fgets, ...), whose loops and cost
-    summaries are counted (--no-library-models: none). The other functions
-    that they call directly get generated bodies that return a
-    non-deterministic value: NULL or a fresh object for pointers
-    (goto-instrument --generate-function-body, nondet-return). Their cost
-    is not counted, and their side effects on arguments and globals are
-    not modelled.
+    their bodies. The other functions that these call directly get
+    generated bodies that return a non-deterministic value: NULL or a
+    fresh object for pointers (goto-instrument --generate-function-body,
+    nondet-return). Their cost is not counted, and their side effects on
+    arguments and globals are not modelled. This includes C library
+    functions: malloc and realloc return 1-byte objects, so realloc's
+    copying cost is at most one byte per call, and strlen, strcat, ...
+    cost nothing. With --library-models, these get CBMC's library models
+    instead, whose loops and cost summaries are counted; on the breadth
+    findings that made queries slower and string operations quadratic
+    for true and false findings alike, so it is not the default.
   - State: the entry function's parameters and the globals that the kept
     functions use are non-deterministic (goto-harness --harness-type
     call-function --nondet-reachable-globals), pointers as trees of fresh
@@ -703,12 +706,18 @@ class Confirmer:
         reachable from the entry point, and without one it links none, so
         that realloc, for example, got a generated body that returns a
         1-byte object and its copying cost was never counted. Return the
-        new program, or the reduced one if goto-cc fails (then the library
-        functions get generated bodies, as before)."""
+        new program, or the reduced one if goto-cc fails or exceeds the
+        tool limits (then the library functions get generated bodies, as
+        without --library-models)."""
         with_entry = self.path("reduced-entry.gb")
-        code, out, err, _ = self.tools.run(
-            [self.tools.goto_cc, "--function", entry, reduced, "-o",
-             with_entry], self.args.tool_timeout, "entry point")
+        try:
+            code, out, err, _ = self.tools.run(
+                [self.tools.goto_cc, "--function", entry, reduced, "-o",
+                 with_entry], self.args.tool_timeout, "entry point")
+        except PipelineFailure as failure:
+            self.result["library_models"] = "not linked: " + \
+                failure.reason
+            return reduced
         if code != 0:
             self.result["library_models"] = "not linked: " + \
                 error_summary(out, err)
@@ -797,12 +806,10 @@ def main():
                         type=lambda v: v if v == "n" else int(v),
                         help="depth of the non-deterministic pointer trees "
                         "of the harness (default 3; n: the size)")
-    parser.add_argument("--no-library-models", dest="library_models",
-                        action="store_false",
-                        help="do not link CBMC's C library models; library "
-                        "functions then get generated bodies like other "
-                        "functions without a body (the behaviour before "
-                        "the models were linked)")
+    parser.add_argument("--library-models", action="store_true",
+                        help="link CBMC's C library models (realloc, "
+                        "malloc, strlen, ...) instead of generating bodies "
+                        "for C library functions")
     parser.add_argument("--stub-tree-depth", type=int, default=2,
                         help="depth of the pointer trees that generated "
                         "bodies return (default 2)")
