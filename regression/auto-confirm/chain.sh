@@ -14,5 +14,5 @@ script="$(dirname "$0")/../../scripts/auto_confirm.py"
 rm -rf work
 python3 "$script" --goto-cc "$goto_cc" --goto-instrument "$goto_instrument" \
   --goto-harness "$goto_harness" --cbmc "$cbmc" --work-dir work \
-  --output result.json --summary $args "${name%.c}.o"
+  --output work/result.json --summary $args "${name%.c}.o"
 rm -rf work
