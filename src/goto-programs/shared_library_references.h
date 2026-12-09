@@ -29,7 +29,8 @@ class symbol_table_baset;
 /// Name of the symbol that records the shared libraries a goto binary was
 /// linked against. Its value is a string constant with one line per shared
 /// library; each line holds the relative path, a tab character, and the
-/// absolute path of the library (see \ref shared_library_referencet).
+/// absolute path of the library, which is usually empty (see
+/// \ref shared_library_referencet).
 #define SHARED_LIBRARIES_SYMBOL CPROVER_PREFIX "shared_libraries"
 
 /// A shared library that a goto binary was linked against.
@@ -39,7 +40,9 @@ struct shared_library_referencet
   /// that records the reference. Empty if no relative path exists.
   std::string relative_path;
 
-  /// Absolute path of the library when the reference was recorded.
+  /// Absolute path of the library when the reference was recorded, if it has
+  /// no relative path (as for a library on another drive on Windows), else
+  /// empty. goto binaries written by earlier versions record it always.
   std::string absolute_path;
 };
 
@@ -53,7 +56,11 @@ canonical_shared_library_path(const std::string &file_name);
 /// Create a reference to the shared library \p library_file for a goto binary
 /// that is written to \p goto_binary_file. Symbolic links in either path are
 /// resolved, so that the reference names the file that the native toolchain
-/// would load.
+/// would load. The reference holds the path of the library relative to the
+/// directory of \p goto_binary_file, and its absolute path only if there is
+/// no such relative path: absolute paths name the directories of the build,
+/// which the output should not depend on (and which, for example, rpm's
+/// check-buildroot rejects in installed files).
 shared_library_referencet make_shared_library_reference(
   const std::string &library_file,
   const std::string &goto_binary_file);
@@ -64,8 +71,9 @@ shared_library_referencest
 get_shared_library_references(const symbol_table_baset &symbol_table);
 
 /// Replace the shared libraries recorded in \p symbol_table by \p references.
-/// References with an absolute path that is already present are dropped. An
-/// empty list removes the record.
+/// References that name a library already present are dropped: by absolute
+/// path if they have one, else by relative path (all relative paths are
+/// relative to the same directory). An empty list removes the record.
 void set_shared_library_references(
   symbol_table_baset &symbol_table,
   const shared_library_referencest &references);

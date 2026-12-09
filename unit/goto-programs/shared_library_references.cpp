@@ -41,6 +41,19 @@ TEST_CASE(
   REQUIRE(references[1].relative_path == "libb.so.1");
   REQUIRE(references[1].absolute_path == "/build/bin/libb.so.1");
 
+  // without absolute paths, references with the same relative path name the
+  // same library
+  set_shared_library_references(
+    symbol_table,
+    {{"../lib/liba.so", ""}, {"libb.so.1", ""}, {"../lib/liba.so", ""}});
+  const shared_library_referencest relative_references =
+    get_shared_library_references(symbol_table);
+  REQUIRE(relative_references.size() == 2);
+  REQUIRE(relative_references[0].relative_path == "../lib/liba.so");
+  REQUIRE(relative_references[0].absolute_path.empty());
+  REQUIRE(relative_references[1].relative_path == "libb.so.1");
+  REQUIRE(relative_references[1].absolute_path.empty());
+
   set_shared_library_references(symbol_table, {});
   REQUIRE(!symbol_table.has_symbol(SHARED_LIBRARIES_SYMBOL));
 }
@@ -55,18 +68,17 @@ TEST_CASE(
   const std::string library = (base / "lib" / "libc.so.1").string();
   const std::string goto_binary = (base / "bin" / "main").string();
 
+  // the absolute path names a directory of the build, and is not recorded
   shared_library_referencet reference =
     make_shared_library_reference(library, goto_binary);
   REQUIRE(reference.relative_path == "../lib/libc.so.1");
-  REQUIRE(
-    reference.absolute_path ==
-    (base / "lib" / "libc.so.1").lexically_normal().generic_string());
+  REQUIRE(reference.absolute_path.empty());
 
   shared_library_referencest references{reference};
   rebase_shared_library_references(
     references, goto_binary, (base / "main").string());
   REQUIRE(references[0].relative_path == "lib/libc.so.1");
-  REQUIRE(references[0].absolute_path == reference.absolute_path);
+  REQUIRE(references[0].absolute_path.empty());
 }
 
 TEST_CASE(
@@ -94,7 +106,5 @@ TEST_CASE(
     get_shared_library_references(symbol_table);
   REQUIRE(references.size() == 1);
   REQUIRE(references[0].relative_path == "../../lib/libc.so.1");
-  REQUIRE(
-    references[0].absolute_path ==
-    (base / "lib" / "libc.so.1").lexically_normal().generic_string());
+  REQUIRE(references[0].absolute_path.empty());
 }

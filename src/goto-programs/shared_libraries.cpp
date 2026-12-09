@@ -46,7 +46,11 @@ void parse_shared_library_options(const cmdlinet &cmdline, optionst &options)
 
 /// Find the file of the shared library that \p reference refers to, trying
 /// in this order: \p search_paths with the library's file name, the relative
-/// path from the directory containing \p needed_by, and the absolute path.
+/// path from the directory containing \p needed_by, the absolute path (which
+/// only goto binaries of earlier versions and libraries without a relative
+/// path record), and the library's file name in the directory containing
+/// \p needed_by (where a library that is installed next to the libraries it
+/// needs finds them, as with `$ORIGIN` in a `DT_RUNPATH`).
 /// \return The canonical path of the library if it was found, else nothing.
 static std::optional<std::string> find_shared_library(
   const shared_library_referencet &reference,
@@ -66,15 +70,17 @@ static std::optional<std::string> find_shared_library(
       candidates.push_back(std::filesystem::path{directory} / file_name);
   }
 
+  const std::filesystem::path needed_by_directory =
+    canonical_shared_library_path(needed_by).parent_path();
+
   if(!reference.relative_path.empty())
-  {
-    candidates.push_back(
-      canonical_shared_library_path(needed_by).parent_path() /
-      reference.relative_path);
-  }
+    candidates.push_back(needed_by_directory / reference.relative_path);
 
   if(!reference.absolute_path.empty())
     candidates.emplace_back(reference.absolute_path);
+
+  if(!file_name.empty())
+    candidates.push_back(needed_by_directory / file_name);
 
   for(const auto &candidate : candidates)
   {
@@ -86,11 +92,20 @@ static std::optional<std::string> find_shared_library(
   return {};
 }
 
-/// Return the name of \p reference to use in messages.
-static std::string reference_name(const shared_library_referencet &reference)
+/// Return the path at which \p reference, recorded in \p needed_by, names the
+/// library: its absolute path if it has one, else its relative path from the
+/// directory containing \p needed_by.
+static std::string reference_name(
+  const shared_library_referencet &reference,
+  const std::string &needed_by)
 {
-  return reference.absolute_path.empty() ? reference.relative_path
-                                         : reference.absolute_path;
+  if(!reference.absolute_path.empty() || reference.relative_path.empty())
+    return reference.absolute_path;
+
+  return (canonical_shared_library_path(needed_by).parent_path() /
+          reference.relative_path)
+    .lexically_normal()
+    .generic_string();
 }
 
 /// A shared library that is needed, and the goto binary that needs it
@@ -164,7 +179,7 @@ static bool link_needed_shared_library(
   shared_library_linkingt &linking,
   message_handlert &message_handler)
 {
-  const std::string name = reference_name(needed.reference);
+  const std::string name = reference_name(needed.reference, needed.needed_by);
   const auto library_file =
     find_shared_library(needed.reference, needed.needed_by, search_paths);
   if(!linking.visited.insert(library_file.value_or(name)).second)

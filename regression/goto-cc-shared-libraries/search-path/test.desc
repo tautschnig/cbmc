@@ -10,5 +10,6 @@ test.sh
 ^SIGNAL=0$
 --
 --
-A shared library that is neither at its relative nor at its absolute path is
-reported as not found. --shared-library-path adds directories to search.
+A shared library that is neither at its relative path nor in the directory of
+main is reported as not found. --shared-library-path adds directories to
+search.

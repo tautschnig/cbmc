@@ -1,0 +1,21 @@
+CORE gnu-ld-only
+test.sh
+
+^== build tree$
+^Reading GOTO program of shared library '.*/work/BUILDROOT/usr/lib64/liba\.so\.1' needed by 'build/libb\.so\.1'$
+^== installed$
+^Reading GOTO program of shared library '.*/work/installed/usr/lib64/liba\.so\.1' needed by 'installed/usr/lib64/libb\.so\.1'$
+^\[b_get\.assertion\.1\] line 6 a_get returns 1: SUCCESS$
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+install tree path recorded
+not found
+no body for callee
+--
+A library that libtool relinks at "make install" against the copies of its
+dependencies in the install tree, as rpm builds do, does not record the
+install tree's absolute path, which rpm's check-buildroot rejects. Its record
+holds the path relative to its build directory; once installed elsewhere, it
+finds liba.so.1 in its own directory.

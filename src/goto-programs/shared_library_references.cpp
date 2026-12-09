@@ -42,9 +42,11 @@ shared_library_referencet make_shared_library_reference(
   const std::filesystem::path directory =
     canonical_shared_library_path(goto_binary_file).parent_path();
 
+  const std::string relative_path =
+    library.lexically_relative(directory).generic_string();
   return shared_library_referencet{
-    library.lexically_relative(directory).generic_string(),
-    library.generic_string()};
+    relative_path,
+    relative_path.empty() ? library.generic_string() : std::string{}};
 }
 
 shared_library_referencest
@@ -80,13 +82,18 @@ void set_shared_library_references(
 {
   symbol_table.remove(SHARED_LIBRARIES_SYMBOL);
 
-  std::set<std::string> seen;
+  std::set<std::string> seen_absolute, seen_relative;
   std::string text;
   for(const auto &reference : references)
   {
     if(!reference.absolute_path.empty())
     {
-      if(!seen.insert(reference.absolute_path).second)
+      if(!seen_absolute.insert(reference.absolute_path).second)
+        continue;
+    }
+    else if(!reference.relative_path.empty())
+    {
+      if(!seen_relative.insert(reference.relative_path).second)
         continue;
     }
     text += reference.relative_path + '\t' + reference.absolute_path + '\n';

@@ -135,9 +135,12 @@ When goto-cc links an executable or a shared library against a shared
 library that carries a goto program, it does not copy that goto program
 into its output. Instead, as the native linker does with `DT_NEEDED`
 entries, the output records a reference to the shared library: its path
-relative to the directory of the output and its absolute path, both after
-resolving symbolic links. A shared library is a goto binary that is an ELF
-shared object (as `goto-gcc -shared` builds), or whose file name ends in
+relative to the directory of the output, after resolving symbolic links.
+The output does not record absolute paths of the build (except for a
+library that has no relative path, such as one on another drive on
+Windows), so that packaging checks such as rpm's `check-buildroot` accept
+it. A shared library is a goto binary that is an ELF shared object (as
+`goto-gcc -shared` builds), or whose file name ends in
 `.so`, `.so.<version>` or `.dylib` (as `goto-cc -shared -o libfoo.so`
 builds). As with `ld`, `-lfoo` picks `libfoo.so` over `libfoo.a` in the
 same directory, unless `-static` is given; a `libfoo.so` without a goto
@@ -168,11 +171,16 @@ scripts and symbol versioning (`.symver`) are not modelled.
 
 The analysis tools look for each library in the directories given with
 `--shared-library-path` (by file name), then at its path relative to the
-goto binary that records it (so that a whole build tree can be moved), and
-then at its absolute path. A library that is not found is reported, and
-its functions have no body. As the libraries are loaded at analysis time,
-the analysis uses the libraries as they are then, like the dynamic linker
-at run time, not as they were when the executable was linked.
+goto binary that records it (so that a whole build tree can be moved), then
+at its absolute path if the record has one (goto binaries of earlier
+versions of goto-cc record it), and then by file name in the directory of
+the goto binary that records it (so that libraries installed in the same
+directory find each other). A library that is not found is reported, and
+its functions have no body; a goto binary that is moved without the
+libraries it records needs `--shared-library-path`. As the libraries are
+loaded at analysis time, the analysis uses the libraries as they are then,
+like the dynamic linker at run time, not as they were when the executable
+was linked.
 
 The options of the analysis tools are:
 
