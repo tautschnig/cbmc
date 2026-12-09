@@ -3765,6 +3765,7 @@ of point fixes, with the measurements that support them.
 | The local-class renaming renamed every str equal to the class's name (`return "Pt"` returned "Pt__in_a") | — | **false proof** introduced by `553f1cc5763` | CLOSED (2026-12-09, `89fab8108fa`): only strs in annotations are renamed; `local-classes-names-in-strings` |
 | A function of a package's submodule (`from pkg.util import twice`) gives some value without the type analysis (`twice("ab") == "abab"` fails; it verifies with it) | 7.11 | imprecision | OPEN |
 | Bytes literals reach the converter as their repr (`b'x'` is the JSON string "b'x'"), so a str literal `"b'x'"` is converted as bytes | 2.4.1 | **wrong value** (not probed for a false proof) | OPEN: the AST server and the inline parse script should serialise bytes distinctly (as complex numbers are); the type analysis gives such a literal the kinds str and bytes |
+| CBMC's `--symex-coverage-report` aborts on the 1p1lo_tight harness (with or without the type analysis) | — | tool | OPEN: a CBMC core issue, not the front end's; the per-line symex counts it would give are what the performance work needs |
 | get, pop, setdefault and del convert their key to the key slot type instead of comparing: `d.get(1)` of str keys and `e.get(1.0)` of int keys report the model bound (CPython: None and the value) | 6.10.1 | imprecision (fail-closed since `bcb14e38d18`) | OPEN: passing the key unconverted (a `dict_lookup_probe` that keeps a tagged or other-numeric key for scalar slots) is correct on 14 probes; it changes the library's Counter._count, where the key is tagged but inside `isinstance` branches, and 1p1lo_tight's solver time went from 295 to 350 s (mut_false 127 to 93 s). With the type analysis (16.3) the key in those branches is known to be an int or a str and needs neither the conversion's bound nor the comparison by tag |
 | A dict store `d[k] = v` repeats the value expression at each of the 16 slots of its scan and at the append; `d[k] = d.get(k, 0) + 1` repeats the get's scan 17 times | 7.2 | performance | OPEN: evaluating the value once into a temporary before the scan (correct by PLR 7.2, the value is evaluated first) shrinks 1p1lo_tight by 13 % of its variables, mut_false's solver time goes from 127 to 85 s, but 1p1lo_tight's from 300 to 339 s (measured three times under the same load, within 1 %); set aside |
 | The functional TypedDict syntax `DF = TypedDict("DF", {"N": list[str]})` fails verification ("no body for callee TypedDict") | typing | imprecision (fail-closed) | OPEN |
@@ -4353,6 +4354,39 @@ str keys whose uses are all constant-key reads): OPEN, the next
 performance step. Also OPEN: typing locals and fields the same way, and
 the parameters of library functions (37 tagged parameters in
 1p1lo_tight are the models'; analysed alone, their kinds are "any").
+
+**Design: typed records (2026-12-09, not started).** The dict
+parameter of 1p1lo_tight's hot function, a display with four constant
+str keys whose values are lists of two element kinds, is held as a dict
+of tagged values: each list is rebuilt element by element into the
+tagged layout (or boxed by pointer when it has two holders), and every
+read goes through the box. A record representation (a struct with one
+typed field per key) would remove that. Constraints, each from the PLR:
+- Eligibility, decided by the analysis per allocation site: a dict
+  display whose keys are all constant strs, not escaped, and every use of
+  which is a constant-key read `d["k"]` of a key it has, a binding to a
+  name, or an argument to a user function whose parameter is used the
+  same way. Any other use (a store of a new key, `len`, `in`, iteration,
+  a method, `==`, returning it, storing it in a container) makes the site
+  a dict.
+- Aliasing (PLR 3.1): a dict's values are the objects stored, so a field
+  holding a list must refer to that list (a pointer, the holder rule's
+  representation), not copy it: a list appended to after the dict is
+  built must show the append through the record. A record passed to a
+  function is the same object, so a store `d["k"] = v` in the callee must
+  be seen by the caller (records passed by reference, or stores
+  ineligible in a first version).
+- Order: parameter types are decided before the module's statements are
+  converted, so the record's type comes from the analysis (each key's
+  kinds one level deep: list[str], list[int]) and the holder rule, not
+  from the converted display.
+- Checked, not trusted: the construction coerces each value to its
+  field's type with the tag asserted where a value is tagged.
+Expected: the 1699 tag instructions of the hot line's dict reads (16.3's
+measurement, before narrowing) are already gone; what the record saves
+is the rebuilt copies at construction and the box per read, and the
+SSA symbols of a dict of tagged values (16 keys, 16 values of seven
+fields) that symex carries through every call.
 
 **Where the time goes now (2026-12-09).** With the analysis,
 1p1lo_tight's type-tag instructions are 261 of 4717 and its time is
