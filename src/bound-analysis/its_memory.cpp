@@ -1332,8 +1332,14 @@ its_write_summariest::its_write_summariest(
       const its_points_tot &pt = *points_to.at(entry.first);
       its_write_summaryt summary;
       summary_buildert builder{summary, pt, function, ns};
+      // One std::function for the whole body: passing the builder itself
+      // converts it at each call, which copies its map of parameters and
+      // its set of locals per instruction (quadratic in the size of
+      // functions with many locals, minutes for Rust models).
+      const std::function<void(const its_memory_writet &)> add =
+        [&builder](const its_memory_writet &write) { builder(write); };
       for(const auto &instruction : function.body.instructions)
-        its_instruction_writes(instruction, pt, this, functions, ns, builder);
+        its_instruction_writes(instruction, pt, this, functions, ns, add);
       if(summary != entry.second)
       {
         entry.second = std::move(summary);
