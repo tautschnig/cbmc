@@ -21,6 +21,7 @@ Author: Michael Tautschnig
 
 #include <util/irep.h>
 
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -40,5 +41,31 @@ struct perf_exported_functionst
 ///   executables without dynamic symbols)
 std::optional<perf_exported_functionst>
 perf_read_exported_functions(const std::string &file);
+
+/// The interface of a shared object: what other code can link against.
+struct perf_elf_interfacet
+{
+  /// `DT_SONAME` of `.dynamic`; empty if there is none.
+  std::string soname;
+  /// The exported functions, as perf_read_exported_functions.
+  std::set<irep_idt> functions;
+  /// The exported data objects (`STT_OBJECT`, `STT_TLS`, `STT_COMMON`, with
+  /// the binding, visibility and definedness of exported functions).
+  std::set<irep_idt> objects;
+  /// For each exported function, the names of the other function symbols
+  /// (of `.symtab` and `.dynsym`) at its address, without symbol versions:
+  /// aliases defined with `__attribute__((alias))` such as fontconfig's
+  /// `IA__FcPatternDestroy` or libxml2's `xmlStrlen__internal_alias`,
+  /// versioned implementations such as `lzma_get_progress_522`, and GCC's
+  /// local aliases (`cJSON_Delete.localalias`). The goto program may have
+  /// the body only under one of these names.
+  std::map<irep_idt, std::set<irep_idt>> aliases;
+};
+
+/// \param file: a file name
+/// \return the interface of \p file if it is a little-endian ELF shared
+///   object with `.dynsym`; nothing for other files
+std::optional<perf_elf_interfacet>
+perf_read_elf_interface(const std::string &file);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_VISIBILITY_H

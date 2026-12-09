@@ -1,0 +1,31 @@
+CORE gnu-ld-only
+test.sh
+
+^perf-findings: interface summary of 2 of 2 exported functions \(1 under an alias\), [0-9]+ types$
+^full: "kind": "full"$
+^full: "name": "IA__table_add"$
+^full: "name": "counter_slot"$
+^full: "soname": "libtable\.so\.1"$
+^full: "tag-counter"$
+^interface: "kind": "interface"$
+^interface: "name": "table_add"$
+^interface: "name": "table_find"$
+^interface: "soname": "libtable\.so\.1"$
+^interface: "tag-table"$
+^\.\./client\.c:22: F4 \[proven\] in load: table_add\(t, .*\)$
+^\.\./client\.c:29: F2 \[proven\] in count: table_find\(t, .*\)$
+^EXIT=0$
+^SIGNAL=0$
+--
+^interface: "name": "IA__table_add"$
+^interface: "name": "counter_slot"$
+^interface: "tag-counter"$
+^warning
+--
+The interface summary of a hybrid shared library has the summaries of the
+functions in .dynsym under their exported names: table_add's body is
+IA__table_add, which the library exports under an alias; the hidden
+counter_slot is left out. Its type facts are restricted to the struct types
+that the exported functions and objects reach (struct counter is only used
+by counter_slot). Both files take the soname from DT_SONAME. A client that
+reads only the interface summary gets the summaries of both functions.

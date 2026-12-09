@@ -15,6 +15,8 @@ Author: Michael Tautschnig
 #include "perf_findings.h"
 
 #include <cstddef>
+#include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -41,6 +43,27 @@ struct perf_statisticst
   double bound_seconds = 0;
   /// Analysis time per function.
   std::vector<std::pair<double, irep_idt>> function_seconds;
+  /// Summary files read: number, bytes, summaries, seconds.
+  std::size_t summary_files = 0;
+  std::size_t summary_bytes = 0;
+  std::size_t summaries_loaded = 0;
+  double load_seconds = 0;
+  /// Time to compute the summaries of the model, and to run the detectors
+  /// (with the gating).
+  double summaries_seconds = 0;
+  double detectors_seconds = 0;
+  /// Peak resident set size (KB, 0 if not known) after reading the model,
+  /// after reading the summary files, after computing the summaries, and
+  /// at the end.
+  std::size_t peak_rss_kb_model = 0;
+  std::size_t peak_rss_kb_loaded = 0;
+  std::size_t peak_rss_kb_summarised = 0;
+  std::size_t peak_rss_kb_end = 0;
+  /// Direct call sites of functions without a body (in the analysed
+  /// functions), by how the callee is described: "summary", "alternative"
+  /// (a summary of an alternative flavour), "ambiguous" (summaries of
+  /// different code), "table" (perf_library.cpp), "builtin", "none".
+  std::map<std::string, std::size_t> external_calls;
 };
 
 /// Write the reports selected by \p options: SARIF to the file given by

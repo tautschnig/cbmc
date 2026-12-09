@@ -57,6 +57,43 @@ irep_idt perf_type_factst::representative(const irep_idt &tag) const
   return result;
 }
 
+perf_type_factst
+perf_type_factst::restricted(const std::set<irep_idt> &tags) const
+{
+  std::set<irep_idt> classes;
+  for(const auto &tag : tags)
+    classes.insert(representative(tag));
+  std::set<irep_idt> kept = tags;
+  perf_type_factst result;
+  for(const auto &entry : parent)
+  {
+    if(classes.count(representative(entry.first)) != 0)
+    {
+      result.parent.insert(entry);
+      kept.insert(entry.first);
+      kept.insert(entry.second);
+    }
+  }
+  const auto keep = [&kept](const perf_fieldt &field)
+  { return field.tag.empty() || kept.count(field.tag) != 0; };
+  for(const auto &field : address_taken)
+  {
+    if(keep(field))
+      result.address_taken.insert(field);
+  }
+  for(const auto &entry : assigned_constants)
+  {
+    if(keep(entry.first))
+      result.assigned_constants.insert(entry);
+  }
+  for(const auto &field : self_updated)
+  {
+    if(keep(field))
+      result.self_updated.insert(field);
+  }
+  return result;
+}
+
 bool perf_type_factst::overlaps(
   const perf_fieldt &written,
   const perf_fieldt &read) const

@@ -324,6 +324,14 @@ struct function_summaryt
   irep_idt file;
   /// True if the summary was read from a summary file.
   bool from_file = false;
+  /// For summaries read from a summary file: the library it describes (its
+  /// soname, or the file name if the file does not say), for reports.
+  irep_idt origin;
+  /// For summaries read from a summary file: true if the file describes an
+  /// alternative flavour of its library (a debug, test or installer build
+  /// of a library whose regular build has its own file), whose summaries
+  /// are used only where no other file has a summary of the name.
+  bool alternative = false;
 };
 
 using summariest = std::map<irep_idt, function_summaryt>;
@@ -335,6 +343,23 @@ std::string perf_fingerprint(
   const irep_idt &function_id,
   const goto_functiont &goto_function);
 
+/// What a summary file describes: the `library` member of the file.
+struct perf_summary_headert
+{
+  /// "full": the summaries computed for one model (all its functions with a
+  /// body); "interface": those of the functions a shared library exports,
+  /// under their exported names, with the type facts of the types its
+  /// exported functions and objects can reach.
+  std::string kind = "full";
+  /// Key-value pairs given by the driver (`--perf-summaries-meta`), such as
+  /// `soname`, `source`, `version`, `build` (a fingerprint of the library
+  /// file), `flavour` ("canonical" or "alternative") and `converged`
+  /// ("false" for a library of a dependency cycle whose summaries had not
+  /// converged when the rounds ended: its summaries are read with unknown
+  /// effects and cost).
+  std::map<std::string, std::string> values;
+};
+
 /// Summaries read from summary files.
 class perf_summary_databaset
 {
@@ -342,6 +367,23 @@ public:
   /// Read the summaries in \p file and add them.
   /// \return false if the file cannot be read or is malformed
   bool load(const std::string &file, messaget &log);
+
+  /// How a name is found in the summary files.
+  enum class lookupt
+  {
+    /// No summary file has a summary of the name.
+    ABSENT,
+    /// One summary, or several of the same code, or several of which only
+    /// one is from a file that is not an alternative flavour.
+    FOUND,
+    /// Several summaries of different code, none preferred: the functions
+    /// of that name in different models differ, and the one called is not
+    /// known.
+    AMBIGUOUS
+  };
+
+  /// \return how \p name is found
+  lookupt lookup(const irep_idt &name) const;
 
   /// \return the summary of \p name with fingerprint \p fingerprint, or
   ///   nullptr
@@ -363,6 +405,11 @@ public:
     return summaries.size();
   }
 
+  /// The number of files read, their size in bytes, and the time it took.
+  std::size_t files = 0;
+  std::size_t bytes = 0;
+  double seconds = 0;
+
 private:
   std::multimap<irep_idt, function_summaryt> summaries;
 };
@@ -370,11 +417,57 @@ private:
 /// Write \p summaries and \p type_facts to \p file (standard output if
 /// \p file is "-"). Summaries that were read from summary files are not
 /// written.
+/// \param file: the file
+/// \param summaries: the summaries
+/// \param type_facts: the type facts
+/// \param header: what the file describes
 /// \return false if the file cannot be written
 bool perf_write_summaries(
   const std::string &file,
   const summariest &summaries,
-  const perf_type_factst &type_facts);
+  const perf_type_factst &type_facts,
+  const perf_summary_headert &header);
+
+/// What an interface summary file contains.
+struct perf_interface_statisticst
+{
+  /// Exported functions, those with a summary (under their own name or
+  /// under an alias), and those found under an alias.
+  std::size_t exported = 0;
+  std::size_t written = 0;
+  std::size_t aliased = 0;
+  /// Struct and union tags that the exported functions and objects reach.
+  std::size_t tags = 0;
+};
+
+/// Write the interface summary of a shared library to \p file: the
+/// summaries of the functions in \p exported (also those read from
+/// summary files), under their exported names (a function whose body the
+/// goto program has only under another name at the same address, in
+/// \p aliases, gets that summary), and the type facts of \p type_facts
+/// about the struct and union types that the exported functions and the
+/// objects in \p objects can reach through their types, and that the
+/// written summaries refer to.
+/// \param file: the file
+/// \param summaries: the summaries of the model
+/// \param type_facts: the type facts of the model and its summary files
+/// \param exported: the exported functions
+/// \param objects: the exported data objects
+/// \param aliases: other names of the exported functions
+/// \param ns: the namespace of the model
+/// \param header: what the file describes (kind is set to "interface")
+/// \param [out] statistics: what was written
+/// \return false if the file cannot be written
+bool perf_write_interface_summaries(
+  const std::string &file,
+  const summariest &summaries,
+  const perf_type_factst &type_facts,
+  const std::set<irep_idt> &exported,
+  const std::set<irep_idt> &objects,
+  const std::map<irep_idt, std::set<irep_idt>> &aliases,
+  const namespacet &ns,
+  perf_summary_headert header,
+  perf_interface_statisticst &statistics);
 
 /// Compute the summaries of all functions with a body, bottom-up over the
 /// call graph. Functions whose summary (with the same fingerprint) is in

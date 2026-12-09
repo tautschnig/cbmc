@@ -141,6 +141,12 @@ public:
     const mp_integer &index,
     const mp_integer &value);
 
+  /// \param tags: struct and union tags
+  /// \return the facts about the members of \p tags and of the tags merged
+  ///   with them (with the merges of their classes), for a summary file
+  ///   that describes only some types (an interface summary)
+  perf_type_factst restricted(const std::set<irep_idt> &tags) const;
+
 private:
   /// Union-find over tags, as parent links (absent: a root).
   std::map<irep_idt, irep_idt> parent;

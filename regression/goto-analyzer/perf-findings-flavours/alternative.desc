@@ -1,0 +1,14 @@
+CORE
+client.c
+--perf-findings --perf-summaries main.summaries,debug-alternative.summaries --perf-callee-report -
+^EXIT=0$
+^SIGNAL=0$
+^table_add\t1\tsummary\tlibtable.so.1\tlinear\t0$
+^table_find\t1\tsummary\tlibtable.so.1\tlinear\t0$
+^client.c:22: F4 \[proven\] in load: table_add\(t, .*\)$
+^client.c:29: F2 \[proven\] in count: table_find\(t, .*\)$
+--
+^warning
+--
+The second build is marked as an alternative flavour (a debug, test or
+installer build): the summaries of the regular build are used.

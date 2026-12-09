@@ -1,0 +1,15 @@
+CORE
+client.c
+--perf-findings --perf-summaries main.summaries,debug.summaries --perf-callee-report -
+^EXIT=0$
+^SIGNAL=0$
+^table_add\t1\tambiguous\t
+^table_find\t1\tambiguous\t
+^perf-findings: 0 findings, 0 dropped candidates
+--
+^client.c:[0-9]+: F[124]
+^warning
+--
+Two summary files describe different builds of the library (different
+fingerprints) and neither says which is the regular one: the summaries are
+ambiguous and none is used.

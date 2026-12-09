@@ -1,0 +1,13 @@
+CORE
+client.c
+--perf-findings --perf-summaries main.summaries,moved.summaries --perf-callee-report -
+^EXIT=0$
+^SIGNAL=0$
+^table_add\t1\tsummary\t
+^client.c:22: F4 \[proven\] in load: table_add\(t, .*\)$
+^client.c:29: F2 \[proven\] in count: table_find\(t, .*\)$
+--
+^warning
+--
+Two builds of the same code in different directories: their fingerprints
+differ only in the directory of the file, so the summaries agree.

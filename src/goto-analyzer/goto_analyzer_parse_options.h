@@ -152,7 +152,8 @@ class optionst;
   "(perf-no-visibility)(perf-recall)" \
   "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
   "(perf-address-space)(perf-address-space-only)" \
-  "(perf-threaded-clients):"
+  "(perf-threaded-clients):" \
+  "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):"
 
 #define GOTO_ANALYSER_OPTIONS \
   OPT_FUNCTIONS \

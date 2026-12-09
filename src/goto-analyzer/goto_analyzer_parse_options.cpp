@@ -189,6 +189,17 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
       options.set_option(
         "perf-threaded-clients", cmdline.get_value("perf-threaded-clients"));
     }
+    if(cmdline.isset("perf-summaries-meta"))
+    {
+      options.set_option(
+        "perf-summaries-meta",
+        cmdline.get_comma_separated_values("perf-summaries-meta"));
+    }
+    for(const char *option : {"perf-interface-out", "perf-callee-report"})
+    {
+      if(cmdline.isset(option))
+        options.set_option(option, cmdline.get_value(option));
+    }
   }
   else if(cmdline.isset("sarif"))
   {
@@ -197,7 +208,9 @@ void goto_analyzer_parse_optionst::get_command_line_options(optionst &options)
   }
   else if(
     cmdline.isset("perf-summaries") || cmdline.isset("perf-summaries-out") ||
-    cmdline.isset("perf-skip-summarised"))
+    cmdline.isset("perf-skip-summarised") ||
+    cmdline.isset("perf-summaries-meta") ||
+    cmdline.isset("perf-interface-out") || cmdline.isset("perf-callee-report"))
   {
     throw invalid_command_line_argument_exceptiont(
       "summary files are only supported with --perf-findings",
@@ -934,6 +947,18 @@ void goto_analyzer_parse_optionst::help()
     " packages separated by commas); a library's P1 finding needs that the"
     " library starts threads or that such a client calls a function on its"
     " path\n"
+    " {y--perf-summaries-meta} {ukey}={uvalue}[,...] \t record what the"
+    " summary files written describe (soname, source, version, build,"
+    " flavour, converged); a file with flavour=alternative is used only"
+    " for names no other file has, one with converged=false with unknown"
+    " effects and cost\n"
+    " {y--perf-interface-out} {ufile} \t write the interface summary of a"
+    " shared library to {ufile}: the summaries of its exported functions,"
+    " under their exported names, and the type facts of the types they"
+    " reach\n"
+    " {y--perf-callee-report} {ufile} \t write the calls to functions"
+    " without a body, by callee, with how they are described (summary,"
+    " library table, none), to {ufile}\n"
     "\n"
     "C/C++ frontend options:\n"
     HELP_CONFIG_C_CPP

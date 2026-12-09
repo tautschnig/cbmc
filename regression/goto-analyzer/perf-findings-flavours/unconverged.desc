@@ -1,0 +1,14 @@
+CORE
+client.c
+--perf-findings --perf-summaries unconverged.summaries --perf-callee-report -
+^EXIT=0$
+^SIGNAL=0$
+^table_add\t1\tsummary\tlibtable.so.1\tunknown\t1$
+^client.c:22: F4 \[assumed\] in load: table_add\(t, .*\)$
+--
+^client.c:22: F4 \[proven\]
+^warning
+--
+A summary file of a library in a dependency cycle whose summaries had not
+converged (converged=false): its summaries are read with unknown effects and
+cost, so the finding that rests on them is only assumed.
