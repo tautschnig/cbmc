@@ -1,0 +1,14 @@
+CORE
+main.py
+--python-type-analysis
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^\[python-type-analysis\.\d+\] .*: FAILURE$
+--
+Stage 3 of the type analysis: the unannotated parameters n, s and k hold
+one kind each (int, str, int) at every call, so they are of that type
+instead of tagged values; binding a tagged argument to one asserts its
+tag.

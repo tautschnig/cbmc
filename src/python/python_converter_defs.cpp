@@ -1711,6 +1711,35 @@ codet python_convertert::convert_function_def(const jsont &stmt)
         }
       }
     }
+    // Stage 3 of the type analysis (plan section 16.3): an unannotated
+    // parameter the analysis gives one scalar kind (every argument of every
+    // call, and every value the body binds it to) is of that type, not a
+    // tagged value. The binding asserts the tag (coerce_call_argument).
+    if(
+      annotation.is_null() && is_in_args_section &&
+      is_python_value_type(param_type))
+    {
+      const jsont &ty = json_member(param, "_ty");
+      if(ty.is_array() && as_array(ty).size() == 1)
+      {
+        const std::string k = json_string(*as_array(ty).begin());
+        typet t = empty_typet{};
+        if(k == "int")
+          t = python_int_type();
+        else if(k == "float")
+          t = double_type();
+        else if(k == "bool")
+          t = bool_typet{};
+        else if(k == "str")
+          t = python_string_type();
+        if(t.id() != ID_empty)
+        {
+          param_type = t;
+          analysis_typed_params.insert(
+            irep_idt{"python::" + qualified_func_name + "::" + param_name});
+        }
+      }
+    }
     // Mark Optional[T] / Union[..., None] / T | None parameters
     // as nullable so the Is/IsNot fast-path doesn't lie.
     if(!annotation.is_null() && annotation_includes_none(annotation))

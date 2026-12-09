@@ -3778,6 +3778,41 @@ std::size_t annotate(analysist &an, jsont &node)
   for(auto &kv : to_json_object(node))
     n += annotate(an, kv.second);
   const std::string t = type_of(node);
+  // a function's parameters: the kinds of value they hold (every value
+  // the function body binds them to included, the analysis being
+  // flow-insensitive)
+  if(t == "FunctionDef" || t == "AsyncFunctionDef")
+  {
+    const auto sc = an.scope_of_node.find(&node);
+    if(sc == an.scope_of_node.end())
+      return n;
+    auto &args = to_json_object(node)["args"];
+    if(!args.is_object())
+      return n;
+    for(const char *g : {"posonlyargs", "args", "kwonlyargs"})
+    {
+      auto &lst = to_json_object(args)[g];
+      if(!lst.is_array())
+        continue;
+      for(auto &a : to_json_array(lst))
+      {
+        if(!a.is_object())
+          continue;
+        const auto v = an.vars.find({sc->second->qual, sval(mem(a, "arg"))});
+        if(v == an.vars.end() || v->second.empty() || v->second.count(ANY))
+          continue;
+        std::set<std::string> kinds;
+        for(const atomt &d : v->second)
+          kinds.insert(annotation_kind(d));
+        json_arrayt ty;
+        for(const auto &k : kinds)
+          ty.push_back(json_stringt{k});
+        to_json_object(a)["_ty"] = std::move(ty);
+        ++n;
+      }
+    }
+    return n;
+  }
   if(t != "Name" && t != "Attribute" && t != "Subscript" && t != "Call")
     return n;
   auto it = an.exprs.find(&node);

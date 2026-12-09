@@ -4337,6 +4337,23 @@ definitions escape, the suite passes with the library's models analysed
 too, and they are now (harness programs unchanged by it: the consumers
 do not narrow Counter's code, whose keys are int or bool there).
 
+**Stage 3, parameters (2026-12-09).** An unannotated parameter the
+analysis gives one scalar kind (int, float, bool, str; every argument of
+every call and every value the body binds it to) is of that type
+(the analysis annotates parameters too); binding a tagged argument
+asserts its tag. Measured on the harnesses (tagged parameters the
+analysis types: 1p1lo_tight 2 int and 2 str of 37, h1 4 int and 1 str):
+1p1lo_tight 4717 to 4711 instructions, 2713127 to 2668625 variables,
+time within noise (246 to 255 s); h1 512526 to 452042 variables, 84 s;
+mut_false 151 s. Small, as the counts said: what remains tagged in the
+hot code is the dict parameter whose values are lists of two element
+kinds (a record: three keys of list[str], one of list[int]), which needs
+a typed record representation (per-key storage for a dict with constant
+str keys whose uses are all constant-key reads): OPEN, the next
+performance step. Also OPEN: typing locals and fields the same way, and
+the parameters of library functions (37 tagged parameters in
+1p1lo_tight are the models'; analysed alone, their kinds are "any").
+
 **Where the time goes now (2026-12-09).** With the analysis,
 1p1lo_tight's type-tag instructions are 261 of 4717 and its time is
 symex (about 105 s) and the solver (135 to 145 s). A perf profile of the

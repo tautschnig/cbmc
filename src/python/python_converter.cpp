@@ -7343,6 +7343,36 @@ exprt python_convertert::coerce_call_argument(
   const typet &param_type,
   const irep_idt &param_id)
 {
+  // A parameter the type analysis typed: a tagged argument holds the
+  // parameter's kind, checked (python-type-analysis), never assumed.
+  if(
+    !param_id.empty() && analysis_typed_params.count(param_id) != 0 &&
+    is_python_value_type(arg.type()))
+  {
+    python_type_tagt tag = python_type_tagt::INT;
+    if(param_type.id() == ID_floatbv)
+      tag = python_type_tagt::FLOAT;
+    else if(param_type.id() == ID_bool)
+      tag = python_type_tagt::BOOL;
+    else if(is_python_string_type(param_type))
+      tag = python_type_tagt::STR;
+    const exprt v = evaluate_once(arg);
+    const exprt holds = python_value_is(v, tag);
+    source_locationt aloc = arg.source_location();
+    if(aloc.get_file().empty())
+      aloc = current_statement_location;
+    aloc.set_property_class("python-type-analysis");
+    aloc.set_comment(
+      "argument of the type the type analysis gives its parameter "
+      "(analysis consistency)");
+    code_assertt a{holds};
+    a.add_source_location() = aloc;
+    pending_checks.push_back(std::move(a));
+    code_assumet c{holds};
+    c.add_source_location() = aloc;
+    pending_checks.push_back(std::move(c));
+    return unwrap_value(v, param_type);
+  }
   if(is_python_value_type(param_type) && is_python_list_type(arg.type()))
     return wrap_argument(arg);
   // PLR §3.2 / type-safety: Python annotations are NOT runtime coercions.

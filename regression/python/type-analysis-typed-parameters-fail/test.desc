@@ -1,0 +1,11 @@
+CORE
+main.py
+--python-type-analysis
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 9 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of type-analysis-typed-parameters: g(3) is 8.

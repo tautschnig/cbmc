@@ -2166,6 +2166,9 @@ private:
   /// class python-type-analysis): a converter or analysis error is
   /// reported, never assumed away.
   exprt narrow_by_type_analysis(const jsont &expr, exprt result);
+  /// The parameters typed by the type analysis (stage 3): binding a tagged
+  /// argument to one asserts its tag (coerce_call_argument).
+  std::set<irep_idt> analysis_typed_params;
   /// The type analysis gives the node \p node of a tagged \p value the
   /// one kind list: the list the value refers to (its list slot, the
   /// object itself, so a mutation through it changes that object), with
