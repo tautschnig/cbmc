@@ -1,0 +1,16 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:[0-9]+: F7 \[proven\] in slow: Slow::push\(&t, .*\)$
+^  cost: each iteration costs O\(`t\.len`\) and grows it by 1: O\(n\^2\) for n iterations$
+--
+^src/lib.rs:[0-9]+: .*F7 .* in table:
+--
+Table::grow_to doubles the capacity through `checked_mul(2)`, `expect`,
+`max`, `min`, `u32::try_from` and `expect` (function_summaryt::
+scaled_fields), and Table::push calls it only when `len == cap`: the copy
+of the old items is amortised, so the loop in `table` is linear.
+Slow::grow_to adds 16 to the capacity (`checked_add(16)`): the copy is a
+cost per push, linear in the length, and the loop in `slow` is quadratic.

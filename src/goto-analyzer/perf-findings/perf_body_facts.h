@@ -197,7 +197,8 @@ struct perf_body_factst
   /// paths happen once, not per call.
   std::set<unsigned> once;
   /// Integer fields that the function assigns a multiple of a value (a
-  /// capacity that grows geometrically).
+  /// capacity that grows geometrically), also those of the callees
+  /// (function_summaryt::scaled_fields).
   std::set<perf_patht> scaled_fields;
   /// For each realloc-like call (index in `calls`): the block's path, the
   /// size terms, whether the size grows geometrically, and whether the

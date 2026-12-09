@@ -306,6 +306,13 @@ struct function_summaryt
   /// walks each item at most once after it was added, so the walk is not
   /// linear per call for F7.
   std::set<perf_patht> consumed_paths;
+  /// Integer fields (rooted at parameters) that the function, or a callee,
+  /// sets to a geometrically grown value of themselves: a capacity
+  /// (`cap = cap * 2`, Rust's `u32::try_from((cap as
+  /// usize).checked_mul(2).expect(..).max(min)).expect(..)` in a `grow_to`).
+  /// A caller that calls the resize only when a size reaches such a
+  /// capacity (`if len == cap { grow_to(len + 1) }`) amortises its cost.
+  std::set<perf_patht> scaled_fields;
   std::set<perf_patht> bounded_fields;
   /// The smallest constant that the function compares each field of
   /// bounded_fields with.

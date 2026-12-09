@@ -25,6 +25,7 @@ Author: Michael Tautschnig
 #include <analyses/natural_loops.h>
 
 #include "perf_function_context.h"
+#include "perf_rust.h"
 #include "perf_tail.h"
 #include "perf_util.h"
 
@@ -207,10 +208,82 @@ static bool reads_path_anywhere(
   return false;
 }
 
+static bool scaled_through_locals(
+  const function_contextt &context,
+  const exprt &expr,
+  const perf_patht &path,
+  int depth);
+
+/// \return true if the call \p d computes a geometrically grown value of
+///   \p path with a std function of perf_rust_valuet: a product with a
+///   constant of at least 2 (`(cap as usize).checked_mul(2)`), a sum of a
+///   value with itself, a left shift, the next power of two, or a value
+///   passed through an unwrapping, a conversion, a minimum or a maximum of
+///   such a value (`u32::try_from(x.max(min_cap)).expect(..)`)
+static bool scaled_by_value_function(
+  const function_contextt &context,
+  const goto_programt::instructiont &d,
+  const perf_patht &path,
+  int depth)
+{
+  const auto kind =
+    perf_rust_value_function(perf_callee_name(d.call_function()), context.ns);
+  if(!kind.has_value())
+    return false;
+  const auto &arguments = d.call_arguments();
+  auto constant_at_least = [](const exprt &e, int minimum)
+  {
+    const auto value = numeric_cast<mp_integer>(skip_typecast(e));
+    return value.has_value() && *value >= minimum;
+  };
+  switch(*kind)
+  {
+  case perf_rust_valuet::PASS:
+    for(const auto &argument : arguments)
+    {
+      if(
+        argument.type().id() != ID_pointer &&
+        (scaled_through_locals(context, argument, path, depth + 1) ||
+         (perf_scales_variable(expand(context, argument, 0)) &&
+          reads_path_anywhere(context, argument, path))))
+      {
+        return true;
+      }
+    }
+    return false;
+  case perf_rust_valuet::MULTIPLY:
+  case perf_rust_valuet::SHIFT_LEFT:
+    if(arguments.size() != 2)
+      return false;
+    for(std::size_t i = 0; i < 2; ++i)
+    {
+      if(
+        constant_at_least(
+          arguments[1 - i], *kind == perf_rust_valuet::MULTIPLY ? 2 : 1) &&
+        reads_path_anywhere(context, arguments[i], path))
+      {
+        return true;
+      }
+    }
+    return false;
+  case perf_rust_valuet::ADD:
+    return arguments.size() == 2 &&
+           reads_path_anywhere(context, arguments[0], path) &&
+           skip_typecast(expand(context, arguments[0], 0)) ==
+             skip_typecast(expand(context, arguments[1], 0));
+  case perf_rust_valuet::POWER_OF_TWO:
+    return arguments.size() == 1 &&
+           reads_path_anywhere(context, arguments[0], path);
+  }
+  return false;
+}
+
 /// \return true if \p expr is a local variable one of whose definitions
 ///   (looking through copies) is a geometrically grown value of \p path:
-///   `n = cap ? cap * 2 : 16; if(n > max) n = max; cap = n;`, or the result
-///   of a function that grows a capacity, `n = xmlGrowCapacity(cap, ...)`
+///   `n = cap ? cap * 2 : 16; if(n > max) n = max; cap = n;`, the result
+///   of a function that grows a capacity, `n = xmlGrowCapacity(cap, ...)`,
+///   or computed by Rust's checked arithmetic and conversions
+///   (scaled_by_value_function)
 static bool scaled_through_locals(
   const function_contextt &context,
   const exprt &expr,
@@ -218,7 +291,7 @@ static bool scaled_through_locals(
   int depth)
 {
   const exprt &e = skip_typecast(expr);
-  if(e.id() != ID_symbol || depth > 3)
+  if(e.id() != ID_symbol || depth > 8)
     return false;
   const auto definitions =
     context.definitions.find(to_symbol_expr(e).identifier());
@@ -228,6 +301,10 @@ static bool scaled_through_locals(
   {
     if(d->is_assign())
     {
+      // Copies (Rust moves between the calls of a chain) to the full
+      // depth, other assignments to a depth of 3.
+      if(depth > 3 && skip_typecast(d->assign_rhs()).id() != ID_symbol)
+        continue;
       if(
         perf_scales_variable(expand(context, d->assign_rhs(), 0)) &&
         reads_path_anywhere(context, d->assign_rhs(), path))
@@ -240,6 +317,8 @@ static bool scaled_through_locals(
     }
     if(!d->is_function_call())
       continue;
+    if(scaled_by_value_function(context, *d, path, depth))
+      return true;
     const function_summaryt *callee =
       context.body_summary(perf_callee_name(d->call_function()));
     if(
@@ -4012,6 +4091,28 @@ perf_body_factst perf_body_facts(const function_contextt &context)
       {
         facts.tested_undo_fields.insert(undo.first);
         break;
+      }
+    }
+  }
+  // The capacities that callees grow geometrically: a resize called when
+  // the size reaches the capacity (`if len == cap { grow_to(len + 1) }`).
+  for(const auto &call : facts.calls)
+  {
+    const function_summaryt *callee = context.body_summary(call.callee);
+    if(callee == nullptr)
+      continue;
+    for(const auto &path : callee->scaled_fields)
+    {
+      if(
+        path.root != perf_patht::roott::PARAMETER ||
+        path.parameter >= call.object.size() || !call.object[path.parameter])
+      {
+        continue;
+      }
+      if(
+        const auto lifted = perf_substitute(path, *call.object[path.parameter]))
+      {
+        facts.scaled_fields.insert(*lifted);
       }
     }
   }

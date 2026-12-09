@@ -493,6 +493,83 @@ perf_rust_operation(const irep_idt &function, const namespacet &ns)
   return operation_of_name(perf_rust_std_name(id2string(symbol->pretty_name)));
 }
 
+/// \return the value kind of the std function with the demangled path
+///   \p name (perf_rust_std_name), if it is one of perf_rust_value_function
+static std::optional<perf_rust_valuet> value_of_name(const std::string &name)
+{
+  const std::size_t separator = name.rfind("::");
+  if(separator == std::string::npos)
+    return {};
+  const std::string method = name.substr(separator + 2);
+  using valuet = perf_rust_valuet;
+  // Unwrapping an Option or Result.
+  if(
+    (name.compare(0, 16, "option::Option::") == 0 ||
+     name.compare(0, 16, "result::Result::") == 0) &&
+    (method == "expect" || method == "unwrap" || method == "unwrap_or" ||
+     method == "unwrap_unchecked"))
+  {
+    return valuet::PASS;
+  }
+  // Conversions between integer types.
+  if(
+    name.find("convert::") != std::string::npos &&
+    (method == "try_from" || method == "try_into" || method == "from" ||
+     method == "into"))
+  {
+    return valuet::PASS;
+  }
+  // `a.max(b)`, `a.min(b)`, `cmp::max(a, b)`.
+  if(
+    (method == "max" || method == "min") &&
+    (name.find("cmp::Ord>::") != std::string::npos ||
+     name == "cmp::Ord::" + method || name == "cmp::" + method))
+  {
+    return valuet::PASS;
+  }
+  // The methods of the integer types (`core::num::<impl usize>`).
+  if(name.compare(0, 11, "num::<impl ") != 0)
+    return {};
+  const std::size_t underscore = method.find('_');
+  const std::string operation =
+    underscore == std::string::npos ? method : method.substr(underscore + 1);
+  const std::string prefix =
+    underscore == std::string::npos ? "" : method.substr(0, underscore);
+  if(
+    prefix != "checked" && prefix != "saturating" && prefix != "wrapping" &&
+    prefix != "strict" && prefix != "unchecked")
+  {
+    if(method == "next_power_of_two")
+      return valuet::POWER_OF_TWO;
+    if(method == "next_multiple_of")
+      return valuet::PASS;
+    return {};
+  }
+  if(operation == "mul")
+    return valuet::MULTIPLY;
+  if(operation == "add")
+    return valuet::ADD;
+  if(operation == "shl")
+    return valuet::SHIFT_LEFT;
+  if(operation == "next_power_of_two")
+    return valuet::POWER_OF_TWO;
+  if(operation == "next_multiple_of")
+    return valuet::PASS;
+  return {};
+}
+
+std::optional<perf_rust_valuet>
+perf_rust_value_function(const irep_idt &function, const namespacet &ns)
+{
+  const std::string &id = id2string(function);
+  if(id.compare(0, 2, "_R") != 0)
+    return {};
+  const symbolt *symbol = nullptr;
+  if(ns.lookup(function, symbol) || symbol->pretty_name.empty())
+    return {};
+  return value_of_name(perf_rust_std_name(id2string(symbol->pretty_name)));
+}
+
 bool perf_is_rust_model(const goto_modelt &goto_model)
 {
   for(const auto &entry : goto_model.goto_functions.function_map)

@@ -579,6 +579,12 @@ void summarisert::cost(
   }
   summary.grown_fields = facts.grown_fields;
   summary.reset_fields = facts.reset_fields;
+  summary.scaled_fields.clear();
+  for(const auto &path : facts.scaled_fields)
+  {
+    if(perf_summary_root(path))
+      summary.scaled_fields.insert(path);
+  }
   summary.shrunk_fields = facts.shrunk_fields;
   summary.truncated_fields.clear();
   summary.bounded_fields = facts.bounded_fields;
@@ -1872,6 +1878,7 @@ void summarisert::prune_global_scalars(function_summaryt &summary) const
   prune_set(summary.truncated_fields);
   prune_set(summary.emptied_fields);
   prune_set(summary.consumed_paths);
+  prune_set(summary.scaled_fields);
   prune_set(summary.bounded_fields);
   prune_set(summary.grown_lists);
   prune_set(summary.reset_lists);

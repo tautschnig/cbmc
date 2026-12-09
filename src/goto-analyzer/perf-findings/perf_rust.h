@@ -112,6 +112,39 @@ std::string perf_rust_std_name(const std::string &pretty_name);
 std::optional<perf_rust_operationt>
 perf_rust_operation(const irep_idt &function, const namespacet &ns);
 
+/// How a std function computes its integer result from its arguments
+/// (perf_rust_value_function).
+enum class perf_rust_valuet
+{
+  /// The result is one of the arguments, converted or wrapped, or derived
+  /// from one without shrinking it: `Option::expect`, `Result::unwrap`,
+  /// `TryFrom::try_from`, `From::from`, `Ord::max`, `Ord::min`,
+  /// `next_multiple_of`.
+  PASS,
+  /// The product of the two arguments: `checked_mul`, `saturating_mul`,
+  /// `wrapping_mul`, `strict_mul`, `unchecked_mul` (also returning an
+  /// Option).
+  MULTIPLY,
+  /// The sum of the two arguments (`checked_add` and the like).
+  ADD,
+  /// The first argument shifted left by the second (`checked_shl` and the
+  /// like).
+  SHIFT_LEFT,
+  /// The smallest power of two not below the argument
+  /// (`next_power_of_two`, `checked_next_power_of_two`).
+  POWER_OF_TWO
+};
+
+/// \param function: a function of the model
+/// \param ns: the namespace
+/// \return how \p function computes its result, if it is one of the std
+///   functions of perf_rust_valuet: the body facts follow a capacity
+///   through them (`self.cap = u32::try_from((self.cap as
+///   usize).checked_mul(2).expect(..).max(min_cap)).expect(..)` doubles
+///   the capacity)
+std::optional<perf_rust_valuet>
+perf_rust_value_function(const irep_idt &function, const namespacet &ns);
+
 /// \return true if the model was compiled from Rust by Kani (it has
 ///   v0-mangled functions with std pretty names)
 bool perf_is_rust_model(const goto_modelt &goto_model);
