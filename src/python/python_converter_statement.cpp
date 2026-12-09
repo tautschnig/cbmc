@@ -144,6 +144,18 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
 {
   std::string node_type = json_string(json_member(stmt, "_type"));
 
+  // A statement a pass before conversion could not encode
+  // (python_language.cpp): a definite not-encoded property.
+  if(node_type == "CbmcNotEncoded")
+  {
+    source_locationt loc = get_location(stmt);
+    loc.set_property_class("python-not-encoded");
+    loc.set_comment(json_string(json_member(stmt, "message")));
+    code_assertt na{false_exprt{}};
+    na.add_source_location() = loc;
+    return std::move(na);
+  }
+
   // Clear pending checks before converting this statement
   pending_checks.clear();
 

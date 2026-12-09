@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A star import, then a definition of the same name: the later definition
+wins for every use (PLR 4.2.2), so the name is left alone.

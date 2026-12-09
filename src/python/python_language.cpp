@@ -786,12 +786,23 @@ jsont located_name(
 /// the new name: `from m import X` binds X from it, `m.X` uses it.
 static void qualify_module_variables(
   jsont &main_ast,
-  const std::vector<std::pair<std::string, jsont *>> &users)
+  const std::vector<std::pair<std::string, jsont *>> &users,
+  const std::vector<std::pair<std::string, jsont *>> &library)
 {
   std::vector<std::pair<std::string, jsont *>> all{{"", &main_ast}};
   for(const auto &u : users)
     if(u.second != nullptr && u.second->is_object())
       all.push_back(u);
+  // the library's models: renamed where they collide with the user's
+  // names, never the user's (a user's `def dumps` replaced the json
+  // model's)
+  std::set<std::string> library_modules;
+  for(const auto &l : library)
+    if(l.second != nullptr && l.second->is_object())
+    {
+      all.push_back(l);
+      library_modules.insert(l.first);
+    }
   std::map<std::string, std::set<std::string>> vars, defs, names;
   for(const auto &m : all)
   {
@@ -827,17 +838,24 @@ static void qualify_module_variables(
   { return defs[mod].count(x) != 0; };
   for(const auto &m : all)
   {
-    if(m.first.empty())
+    // the library's models keep their names: the converter keys its
+    // intrinsics on them (math.floor); the user's code is renamed instead
+    if(library_modules.count(m.first) != 0)
       continue;
-    std::string tag = m.first;
-    for(auto &ch : tag)
-      if(ch == '.')
-        ch = '_';
+    std::string tag = m.first.empty() ? std::string{"main"} : m.first;
     for(const auto &x : names[m.first])
     {
+      // a user module's name shared with another module of the program,
+      // or a main-module name shared with a library model (the main
+      // module's names give way to the library's only)
       bool shared = false;
       for(const auto &o : all)
-        shared = shared || (o.first != m.first && names[o.first].count(x));
+      {
+        if(o.first == m.first || names[o.first].count(x) == 0)
+          continue;
+        const bool o_library = library_modules.count(o.first) != 0;
+        shared = shared || !m.first.empty() || o_library;
+      }
       if(!shared)
         continue;
       std::string to = x + "__mod_" + tag;
@@ -868,20 +886,101 @@ static void qualify_module_variables(
   {
     // names bound to a module by `import m [as k]`
     std::map<std::string, std::string> module_names;
-    // importer names of a renamed function or class: renamed uses
-    std::vector<std::pair<std::string, std::string>> def_uses;
+    // importer names of a renamed function or class, in the scope (a
+    // function's or the module's body) the import binds them: renamed uses
+    struct def_uset
+    {
+      jsont *scope;
+      bool module_level;
+      std::string from, to;
+    };
+    std::vector<def_uset> def_uses;
+    std::vector<jsont *> scopes{&to_json_object(*w.second)["body"]};
+    // the names a scope binds other than by its imports
+    auto bound_otherwise = [&](jsont *body, bool module_level)
+    {
+      if(module_level)
+        return names[w.first];
+      std::set<std::string> b, d;
+      json_arrayt no_imports;
+      for(const auto &st : to_json_array(*body))
+        if(node_type(st) != "ImportFrom" && node_type(st) != "Import")
+          no_imports.push_back(st);
+      scope_bindings(no_imports, b, d);
+      return b;
+    };
+    auto not_encoded = [&](const json_objectt &at, const std::string &nm)
+    {
+      json_objectt ne;
+      ne["_type"] = json_stringt{"CbmcNotEncoded"};
+      ne["message"] = json_stringt{
+        "the name " + nm +
+        " is bound both here and by an import of a function or class of "
+        "another module that the front end renamed; which binding a use "
+        "sees depends on the order"};
+      for(const char *k :
+          {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      {
+        const auto f = at.find(k);
+        if(f != at.end())
+          ne[k] = f->second;
+      }
+      return ne;
+    };
     std::function<void(jsont &)> rewrite = [&](jsont &n)
     {
       if(n.is_array())
       {
         auto &arr = to_json_array(n);
         json_arrayt out;
+        // at the module's top level: whether only later statements bind nm
+        // and none in between uses it (the later binding then wins for
+        // every use, PLR 4.2.2: no renaming, and no ambiguity)
+        auto later_binding_wins = [&](std::size_t at, const std::string &nm)
+        {
+          std::size_t i = at + 1;
+          for(auto it = std::next(arr.begin(), at + 1); it != arr.end();
+              ++it, ++i)
+          {
+            std::set<std::string> b, d;
+            json_arrayt one;
+            one.push_back(*it);
+            scope_bindings(one, b, d);
+            if(b.count(nm))
+              return true;
+            std::vector<const jsont *> uses;
+            std::function<bool(const jsont &)> uses_nm = [&](const jsont &x)
+            {
+              if(x.is_array())
+              {
+                for(const auto &e : to_json_array(x))
+                  if(uses_nm(e))
+                    return true;
+                return false;
+              }
+              if(!x.is_object())
+                return false;
+              if(node_type(x) == "Name" && to_json_object(x)["id"].value == nm)
+                return true;
+              for(const auto &kv : to_json_object(x))
+                if(uses_nm(kv.second))
+                  return true;
+              return false;
+            };
+            if(uses_nm(*it))
+              return false;
+          }
+          return false;
+        };
+        std::size_t index = 0;
         for(auto &st : arr)
         {
+          const std::size_t at = index++;
           rewrite(st);
+          // moved, not copied: a scope recorded inside it stays valid
           if(node_type(st) != "ImportFrom")
           {
-            out.push_back(st);
+            out.push_back(std::move(st));
             continue;
           }
           auto &so = to_json_object(st);
@@ -890,10 +989,15 @@ static void qualify_module_variables(
             (so["level"].is_number() && so["level"].value != "0") ||
             r == renamed.end() || !so["names"].is_array())
           {
-            out.push_back(st);
+            out.push_back(std::move(st));
             continue;
           }
           std::vector<std::pair<std::string, std::string>> binds;
+          std::vector<std::string> ambiguous;
+          jsont *scope = scopes.back();
+          const bool module_level = scopes.size() == 1;
+          const std::set<std::string> other =
+            bound_otherwise(scope, module_level);
           for(auto &a : to_json_array(so["names"]))
           {
             auto &ao = to_json_object(a);
@@ -906,10 +1010,11 @@ static void qualify_module_variables(
                   continue;
                 if(!is_def(so["module"].value, kv.first))
                   binds.emplace_back(kv.first, kv.second);
-                else if(
-                  &n == &to_json_object(*w.second)["body"] &&
-                  names[w.first].count(kv.first) == 0)
-                  def_uses.emplace_back(kv.first, kv.second);
+                else if(other.count(kv.first) == 0)
+                  def_uses.push_back(
+                    def_uset{scope, module_level, kv.first, kv.second});
+                else if(!(module_level && later_binding_wins(at, kv.first)))
+                  ambiguous.push_back(kv.first);
               }
               continue;
             }
@@ -922,19 +1027,23 @@ static void qualify_module_variables(
             ao["asname"] = jsont{};
             if(is_def(so["module"].value, nm))
             {
-              // a function or class: the importer's uses name it directly
-              // (the converter does not follow a function bound to another
-              // name); at the top level only, and not when the importer
-              // defines the name too
-              if(
-                &n == &to_json_object(*w.second)["body"] &&
-                names[w.first].count(as) == 0)
-                def_uses.emplace_back(as, x->second);
+              // a function or class: the importer's uses, in the scope the
+              // import binds, name it directly (the converter does not
+              // follow a function bound to another name); where the scope
+              // binds the name otherwise too, which binding a use sees
+              // depends on the order: not encoded
+              if(other.count(as) == 0)
+                def_uses.push_back(
+                  def_uset{scope, module_level, as, x->second});
+              else if(!(module_level && later_binding_wins(at, as)))
+                ambiguous.push_back(as);
               continue;
             }
             binds.emplace_back(as, x->second);
           }
-          out.push_back(st);
+          std::vector<jsont> extra;
+          for(const auto &nm : ambiguous)
+            extra.push_back(not_encoded(so, nm));
           // PLR 7.11: the import binds the importer's name to the object
           for(const auto &b : binds)
           {
@@ -947,8 +1056,11 @@ static void qualify_module_variables(
             for(const char *k :
                 {"lineno", "col_offset", "end_lineno", "end_col_offset"})
               asg[k] = so[k];
-            out.push_back(std::move(asg));
+            extra.push_back(std::move(asg));
           }
+          out.push_back(std::move(st));
+          for(auto &x : extra)
+            out.push_back(std::move(x));
         }
         arr = std::move(out);
         return;
@@ -956,8 +1068,14 @@ static void qualify_module_variables(
       if(!n.is_object())
         return;
       auto &o = to_json_object(n);
+      const bool fn =
+        node_type(n) == "FunctionDef" || node_type(n) == "AsyncFunctionDef";
+      if(fn)
+        scopes.push_back(&o["body"]);
       for(auto &kv : o)
         rewrite(kv.second);
+      if(fn)
+        scopes.pop_back();
       if(node_type(n) == "Attribute" && node_type(o["value"]) == "Name")
       {
         const auto mn =
@@ -1001,8 +1119,7 @@ static void qualify_module_variables(
     imports(*w.second);
     rewrite(*w.second);
     for(const auto &du : def_uses)
-      rename_in_scope(
-        {&to_json_object(*w.second)["body"]}, du.first, du.second, true);
+      rename_in_scope({du.scope}, du.from, du.to, du.module_level);
   }
 }
 
@@ -1338,6 +1455,7 @@ bool python_languaget::parse(
     }
     std::set<std::string> seen;
     std::vector<std::pair<std::string, jsont *>> user;
+    std::vector<std::pair<std::string, jsont *>> libs;
     init_library_paths_if_needed();
     while(!todo.empty())
     {
@@ -1363,7 +1481,13 @@ bool python_languaget::parse(
         library =
           library || p->second.compare(0, lib.size() + 1, lib + "/") == 0;
       if(library)
+      {
+        libs.emplace_back(name, &parsed_modules.at(name));
+        std::set<std::string> lnames;
+        imported_module_names(*m, lnames);
+        todo.insert(todo.end(), lnames.begin(), lnames.end());
         continue;
+      }
       user.emplace_back(name, &parsed_modules.at(name));
       std::set<std::string> names;
       imported_module_names(*m, names);
@@ -1371,7 +1495,7 @@ bool python_languaget::parse(
     }
     discovering_program_modules() = false;
     // each module's globals its own (the converter's namespace is one)
-    qualify_module_variables(parse_tree.ast_json, user);
+    qualify_module_variables(parse_tree.ast_json, user, libs);
     if(python_type_analysis_enabled())
     {
       for(const auto &u : user)

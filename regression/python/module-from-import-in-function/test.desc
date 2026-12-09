@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.11: `from m2 import scale` inside a function binds the function's
+local scale to m2's. The module renaming handled top-level imports only,
+so use() called main's scale (a false proof, present at 43e67a737c5);
+the uses in the scope the import binds are renamed now.
