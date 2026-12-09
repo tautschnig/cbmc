@@ -485,38 +485,105 @@ static void find_bounds(
   collect(*other);
 }
 
-/// Record in \p implied the flags (by flag_key) whose value \p condition
-/// fixes when it has the value \p polarity: true if the flag is non-zero.
+/// A tested value that tells whether a flag is set: the flag (by its key)
+/// and whether the value is non-zero when the flag is unset (the result of
+/// Rust's `Option::is_none`).
+using perf_flag_testt = std::optional<std::pair<std::string, bool>>;
+
+/// Record in \p implied the flags (by test_key) whose value \p condition
+/// fixes when it has the value \p polarity: true if the flag is set.
 static void implied_flags(
   const exprt &condition,
   bool polarity,
-  const std::function<std::optional<std::string>(const exprt &)> &flag_key,
+  const std::function<perf_flag_testt(const exprt &)> &test_key,
   std::map<std::string, bool> &implied)
 {
   const exprt &c = skip_typecast(condition);
   if(c.id() == ID_not)
   {
-    implied_flags(to_not_expr(c).op(), !polarity, flag_key, implied);
+    implied_flags(to_not_expr(c).op(), !polarity, test_key, implied);
     return;
   }
   if((c.id() == ID_and && polarity) || (c.id() == ID_or && !polarity))
   {
     for(const auto &op : c.operands())
-      implied_flags(op, polarity, flag_key, implied);
+      implied_flags(op, polarity, test_key, implied);
     return;
   }
   if(
     (c.id() == ID_notequal || c.id() == ID_equal) &&
     skip_typecast(to_binary_expr(c).rhs()).is_zero())
   {
-    if(const auto key = flag_key(to_binary_expr(c).lhs()))
-      implied.emplace(*key, (c.id() == ID_notequal) == polarity);
+    if(const auto key = test_key(to_binary_expr(c).lhs()))
+    {
+      implied.emplace(
+        key->first, ((c.id() == ID_notequal) == polarity) != key->second);
+    }
     return;
   }
   if(c.type().id() == ID_bool && c.id() != ID_symbol)
     return;
-  if(const auto key = flag_key(c))
-    implied.emplace(*key, polarity);
+  if(const auto key = test_key(c))
+    implied.emplace(key->first, polarity != key->second);
+}
+
+/// \return the object that \p pointer points to, if it is the address of
+///   an object, also through local copies (`p = &self.cache; ...(p)`)
+static std::optional<exprt>
+pointee_object(const function_contextt &context, const exprt &pointer)
+{
+  exprt p = skip_typecast(pointer);
+  for(std::size_t depth = 0; depth < 4; ++depth)
+  {
+    if(p.id() == ID_address_of)
+      return to_address_of_expr(p).object();
+    if(p.id() != ID_symbol)
+      return {};
+    const auto definition =
+      context.single_definition(to_symbol_expr(p).identifier());
+    if(!definition.has_value())
+      return {};
+    p = skip_typecast((*definition)->assign_rhs());
+  }
+  return {};
+}
+
+/// \return true if \p value, a value of a Rust `Option` type, is built as
+///   `Some(..)`: a local (also through copies) whose `Some` variant the
+///   function assigns (`t.Some = {b}`, or `t.cases.Some` for a tagged
+///   layout), the lowering of `x = Some(b)`
+static bool built_as_some(const function_contextt &context, const exprt &value)
+{
+  exprt v = skip_typecast(value);
+  for(std::size_t depth = 0; depth < 4 && v.id() == ID_symbol; ++depth)
+  {
+    const irep_idt &identifier = to_symbol_expr(v).identifier();
+    auto is_local = [&identifier](const exprt &e) {
+      return e.id() == ID_symbol &&
+             to_symbol_expr(e).identifier() == identifier;
+    };
+    forall_goto_program_instructions(t, context.goto_function.body)
+    {
+      if(!t->is_assign() || t->assign_lhs().id() != ID_member)
+        continue;
+      const member_exprt &member = to_member_expr(t->assign_lhs());
+      if(member.get_component_name() != "Some")
+        continue;
+      const exprt &compound = member.compound();
+      if(
+        is_local(compound) || (compound.id() == ID_member &&
+                               is_local(to_member_expr(compound).compound())))
+      {
+        return true;
+      }
+    }
+    // a copy of another local (`v = tmp; x = v`)
+    const auto definition = context.single_definition(identifier);
+    if(!definition.has_value())
+      return false;
+    v = skip_typecast((*definition)->assign_rhs());
+  }
+  return false;
 }
 
 std::set<unsigned> perf_once_region(
@@ -548,6 +615,16 @@ std::set<unsigned> perf_once_region(
   {
     if(!t->is_assign())
       continue;
+    // A Rust `Option` set to `Some(..)` (`self.cache = Some(b)`) is a flag
+    // that is set; `is_none()` tests it.
+    if(
+      perf_rust_option_type(t->assign_lhs().type(), context.ns) &&
+      built_as_some(context, t->assign_rhs()))
+    {
+      if(const auto key = flag_key(t->assign_lhs()))
+        flags[*key].push_back(t);
+      continue;
+    }
     const auto value = numeric_cast<mp_integer>(skip_typecast(t->assign_rhs()));
     if(!value.has_value() || *value == 0)
       continue;
@@ -557,6 +634,37 @@ std::set<unsigned> perf_once_region(
   std::set<unsigned> result;
   if(flags.empty())
     return result;
+  // The tested values: the flags themselves, and the results of
+  // `Option::is_none(&F)` (non-zero when F is unset) and `is_some(&F)`.
+  auto test_key = [&context, &flag_key](const exprt &value) -> perf_flag_testt
+  {
+    if(const auto key = flag_key(value))
+      return std::make_pair(*key, false);
+    const exprt &e = skip_typecast(value);
+    if(e.id() != ID_symbol)
+      return {};
+    const auto definitions =
+      context.definitions.find(to_symbol_expr(e).identifier());
+    if(
+      definitions == context.definitions.end() ||
+      definitions->second.size() != 1 ||
+      !definitions->second.front()->is_function_call() ||
+      definitions->second.front()->call_arguments().size() != 1)
+    {
+      return {};
+    }
+    const auto &call = *definitions->second.front();
+    const auto none =
+      perf_rust_option_test(perf_callee_name(call.call_function()), context.ns);
+    if(!none.has_value())
+      return {};
+    const auto object = pointee_object(context, call.call_arguments().front());
+    if(!object.has_value())
+      return {};
+    if(const auto key = flag_key(*object))
+      return std::make_pair(*key, *none);
+    return {};
+  };
   std::map<unsigned, std::vector<unsigned>> all_predecessors;
   // Reachability from the entry, without one edge.
   auto reachable = [&body](
@@ -596,7 +704,7 @@ std::set<unsigned> perf_once_region(
     for(const bool jump : {true, false})
     {
       std::map<std::string, bool> implied;
-      implied_flags(t->condition(), jump, flag_key, implied);
+      implied_flags(t->condition(), jump, test_key, implied);
       const goto_programt::const_targett unset = jump ? t->get_target() : next;
       for(const auto &flag : implied)
       {
@@ -1905,6 +2013,7 @@ find_own_loops(const function_contextt &context, perf_body_factst &facts)
     // header (walk_sites).
     std::set<perf_patht> earlier;
     earlier.swap(facts.own_cost.paths);
+    const std::set<std::size_t> earlier_parameters = facts.own_cost.parameters;
     const std::size_t member_walks = dest.arguments.size();
     std::set<std::size_t> walked;
     const bool walks = list_walk_facts(context, loop, walked, facts);
@@ -1952,6 +2061,15 @@ find_own_loops(const function_contextt &context, perf_body_factst &facts)
       comparison_scan = true;
     const bool counted =
       counted_loop_facts(context, loop_entry->first, loop, facts);
+    // A loop on a one-time path (it runs only while a flag is unset, and
+    // the path sets it: `if self.cache.is_none() { walk; self.cache =
+    // Some(..) }`) costs nothing per call.
+    if(facts.once.count(loop_entry->first->location_number) != 0)
+    {
+      facts.own_cost.paths.swap(earlier);
+      facts.own_cost.parameters = earlier_parameters;
+      continue;
+    }
     if(!walks && traversed.empty() && !counted)
       facts.own_cost.cost_class = perf_costt::classt::UNKNOWN;
     for(const auto &path : facts.own_cost.paths)

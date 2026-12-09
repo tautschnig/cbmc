@@ -47,6 +47,7 @@ class goto_modelt;
 class message_handlert;
 class namespacet;
 class perf_summary_databaset;
+class typet;
 struct perf_findingt;
 
 /// What a std operation does to the collection its receiver points to.
@@ -144,6 +145,17 @@ enum class perf_rust_valuet
 ///   the capacity)
 std::optional<perf_rust_valuet>
 perf_rust_value_function(const irep_idt &function, const namespacet &ns);
+
+/// \param function: a function of the model
+/// \param ns: the namespace
+/// \return true if \p function is `Option::is_none`, false if it is
+///   `Option::is_some`, nothing otherwise
+std::optional<bool>
+perf_rust_option_test(const irep_idt &function, const namespacet &ns);
+
+/// \return true if \p type is a Rust `Option` (a struct tag whose pretty
+///   name is `std::option::Option<..>`)
+bool perf_rust_option_type(const typet &type, const namespacet &ns);
 
 /// \return true if the model was compiled from Rust by Kani (it has
 ///   v0-mangled functions with std pretty names)

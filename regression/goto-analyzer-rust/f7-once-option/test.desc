@@ -1,0 +1,17 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:[0-9]+: F7 \[proven\] in eager: Eager::push\(&e, .*\)$
+^  cost: each iteration costs O\(`e\.items\.len`\) and grows it by 1: O\(n\^2\) for n iterations$
+--
+^src/lib.rs:[0-9]+: .*F7 .* in lazy:
+^src/lib.rs:[0-9]+: .*F7 .* in cached:
+--
+An Option tested with `is_none()` (or `!is_some()`) is a flag
+(perf_once_region): the then-branch runs while it is None, and the path
+sets it to `Some(..)`, so the loop in Lazy::build_index and the call of
+Cached::scan are on one-time paths and cost nothing per call. Eager::total
+tests the same Option but never sets it: its walk runs on every push, and
+the loop in `eager` is quadratic.

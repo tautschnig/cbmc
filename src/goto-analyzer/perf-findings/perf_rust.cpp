@@ -570,6 +570,35 @@ perf_rust_value_function(const irep_idt &function, const namespacet &ns)
   return value_of_name(perf_rust_std_name(id2string(symbol->pretty_name)));
 }
 
+std::optional<bool>
+perf_rust_option_test(const irep_idt &function, const namespacet &ns)
+{
+  const std::string &id = id2string(function);
+  if(id.compare(0, 2, "_R") != 0)
+    return {};
+  const symbolt *symbol = nullptr;
+  if(ns.lookup(function, symbol) || symbol->pretty_name.empty())
+    return {};
+  const std::string name = perf_rust_std_name(id2string(symbol->pretty_name));
+  if(name == "option::Option::is_none")
+    return true;
+  if(name == "option::Option::is_some")
+    return false;
+  return {};
+}
+
+bool perf_rust_option_type(const typet &type, const namespacet &ns)
+{
+  if(type.id() != ID_struct_tag)
+    return false;
+  const symbolt *symbol = nullptr;
+  if(ns.lookup(to_struct_tag_type(type).get_identifier(), symbol))
+    return false;
+  const std::string &pretty = id2string(symbol->pretty_name);
+  return pretty.compare(0, 20, "std::option::Option<") == 0 ||
+         pretty.compare(0, 21, "core::option::Option<") == 0;
+}
+
 bool perf_is_rust_model(const goto_modelt &goto_model)
 {
   for(const auto &entry : goto_model.goto_functions.function_map)
