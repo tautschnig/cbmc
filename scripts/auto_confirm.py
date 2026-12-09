@@ -23,7 +23,9 @@ except for the bound N):
   - State: the entry function's parameters and the globals that the kept
     functions use are non-deterministic (goto-harness --harness-type
     call-function --nondet-reachable-globals), pointers as trees of fresh
-    objects (--max-nondet-tree-depth).
+    objects (--tree-depth levels deep, default 3; with --tree-depth n as
+    deep as the size, so that lists the harness creates have up to N
+    elements).
   - Size: every loop runs at most N iterations per entry, and recursion is
     at most N deep (cbmc --unwind N --no-unwinding-assertions: executions
     that need more are discarded). Arrays that the harness allocates for
@@ -600,7 +602,8 @@ class Confirmer:
                    "--harness-function-name", HARNESS, "--harness-type",
                    "call-function", "--function", entry,
                    "--nondet-reachable-globals", "--min-null-tree-depth",
-                   "1", "--max-nondet-tree-depth", str(args.tree_depth),
+                   "1", "--max-nondet-tree-depth",
+                   str(size if args.tree_depth == "n" else args.tree_depth),
                    "--min-array-size", "1", "--max-array-size", str(size)]
         command += NO_LIBRARIES
         for parameter in self.array_parameters:
@@ -763,8 +766,10 @@ def main():
     parser.add_argument("--sizes", type=parse_sizes,
                         default=[2, 3, 4, 6, 8],
                         help="comma-separated sizes (default 2,3,4,6,8)")
-    parser.add_argument("--tree-depth", type=int, default=3,
-                        help="depth of non-deterministic pointer trees")
+    parser.add_argument("--tree-depth", default="3",
+                        type=lambda v: v if v == "n" else int(v),
+                        help="depth of the non-deterministic pointer trees "
+                        "of the harness (default 3; n: the size)")
     parser.add_argument("--stub-tree-depth", type=int, default=2,
                         help="depth of the pointer trees that generated "
                         "bodies return (default 2)")

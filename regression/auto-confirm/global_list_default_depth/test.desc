@@ -1,0 +1,14 @@
+CORE
+main.c
+--function count_negative --loop-line 14 --sizes 2,3,4,5,6
+^EXIT=0$
+^SIGNAL=0$
+^failure: none$
+^growth __CPROVER_cost_loop_count_negative_0: O\(1\) \(2: 2, 3: 3, 4: 3, 5: 3, 6: 3\)$
+--
+O\(n\)
+--
+With the default pointer-tree depth of the harness (3), the global list has at
+most 3 elements: the walk is capped at 3 iterations from n = 3 on and is
+classified as constant. global_list_tree_depth_n shows the same function with
+--tree-depth n.

@@ -1,0 +1,16 @@
+CORE
+main.c
+--function count_negative --loop-line 14 --sizes 2,3,4,5,6 --tree-depth n
+^EXIT=0$
+^SIGNAL=0$
+^failure: none$
+^growth __CPROVER_cost_loop_count_negative_0: O\(n\) \(2: 2, 3: 3, 4: 4, 5: 5, 6: 6\)$
+^growth __CPROVER_cost_steps: O\(n\) \(2: 3, 3: 4, 4: 5, 5: 6, 6: 7\)$
+--
+O\(1\)
+--
+The list is a global that the harness creates as a tree of fresh objects
+(--nondet-reachable-globals). With --tree-depth n, the tree is as deep as the
+size, so the list has up to n elements and the walk grows linearly; with the
+default depth 3 (global_list_default_depth) the list has at most 3 elements
+and the walk looks constant.
