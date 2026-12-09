@@ -1,0 +1,12 @@
+CORE
+main.py
+--python-type-analysis
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Dicts the type analysis does not make records: one passed into *a (a tuple
+element), one stored into, one whose list value's name is bound to another
+list afterwards (the dict holds the first list, PLR 3.1).

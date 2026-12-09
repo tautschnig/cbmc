@@ -123,6 +123,10 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   // in them: qualified name -> scope.
   std::map<std::string, inference_scopet> scopes;
   std::set<std::string> classes, decorated;
+  // Slots holding a record of the type analysis ("_rec": a name bound to
+  // one, a parameter): their classes are records, not dicts (plan section
+  // 16.3), which none of the decisions below apply to.
+  std::set<std::string> record_slots;
   // Names bound to a conditional expression with an arm that is a slot.
   std::set<std::string> conditional_aliases;
   std::map<std::string, std::set<std::string>> class_bases_of;
@@ -1253,6 +1257,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       if(is_node_type(t, "Name"))
       {
         const std::string s = slot(t);
+        if(json_member(v, "_rec").is_array() && !s.empty())
+          record_slots.insert(s);
         const auto cs = cats(v, si, shadow);
         if(!s.empty())
           bound_categories[s].insert(cs.begin(), cs.end());
@@ -2018,10 +2024,28 @@ void python_convertert::infer_container_element_classes(const jsont &body)
           break;
         }
     }
+  // The parameters holding a record.
+  for(const auto &[q, si] : scopes)
+  {
+    if(si.def == nullptr)
+      continue;
+    const jsont &a = json_member(*si.def, "args");
+    for(const char *g : {"posonlyargs", "args", "kwonlyargs"})
+      if(json_member(a, g).is_array())
+        for(const auto &p : as_array(json_member(a, g)))
+          if(json_member(p, "_rec").is_array())
+            record_slots.insert(
+              "python::" + q + "::" + json_string(json_member(p, "arg")));
+  }
+  std::set<std::string> record_roots;
+  for(const auto &s : record_slots)
+    record_roots.insert(uf.find(s));
   const std::set<std::string> members = all_slots();
   for(const auto &m : members)
   {
     if(widened_roots.count(uf.find(m)) == 0)
+      continue;
+    if(record_roots.count(uf.find(m)) != 0)
       continue;
     if(m.rfind("python::", 0) == 0)
     {
@@ -2096,6 +2120,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     class_members[uf.find(m)].insert(m);
   for(const auto &[r, ms] : class_members)
   {
+    if(record_roots.count(r) != 0)
+      continue;
     const bool is_list = joined_kinds[r] == std::set<std::string>{"list"};
     const bool is_dict = joined_kinds[r] == std::set<std::string>{"dict"};
     if(unknown_roots.count(r) != 0 || !(is_list || is_dict))

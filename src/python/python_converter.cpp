@@ -9782,6 +9782,125 @@ exprt python_convertert::narrow_by_type_analysis(
   return unwrap_value(v, target);
 }
 
+struct_typet python_convertert::record_type_of(const jsont &rec) const
+{
+  struct_typet::componentst comps;
+  std::string tag = "python_record$";
+  for(const auto &p : to_json_array(rec))
+  {
+    const auto &pa = to_json_array(p);
+    const std::string key = json_string(*pa.begin());
+    const std::string kind = json_string(*std::next(pa.begin()));
+    typet t = python_value_type();
+    if(kind == "int")
+      t = python_int_type();
+    else if(kind == "float")
+      t = double_type();
+    else if(kind == "bool")
+      t = bool_typet{};
+    else if(kind == "str")
+      t = python_string_type();
+    struct_typet::componentt c{"f" + std::to_string(comps.size()), t};
+    c.set_pretty_name(key);
+    comps.push_back(std::move(c));
+    tag += std::to_string(key.size()) + ":" + key + ":" + kind + ";";
+  }
+  struct_typet r{std::move(comps)};
+  r.set_tag(tag);
+  return r;
+}
+
+bool python_convertert::is_python_record_type(const typet &t)
+{
+  return t.id() == ID_struct &&
+         id2string(to_struct_type(t).get_tag()).rfind("python_record$", 0) == 0;
+}
+
+exprt python_convertert::checked_as(
+  exprt v,
+  const typet &t,
+  const source_locationt &loc)
+{
+  if(v.type() == t)
+    return v;
+  if(is_python_value_type(t))
+    return wrap_value(v);
+  if(is_python_value_type(v.type()))
+  {
+    python_type_tagt tag = python_type_tagt::INT;
+    if(t.id() == ID_floatbv)
+      tag = python_type_tagt::FLOAT;
+    else if(t.id() == ID_bool)
+      tag = python_type_tagt::BOOL;
+    else if(is_python_string_type(t))
+      tag = python_type_tagt::STR;
+    const exprt e = evaluate_once(std::move(v));
+    const exprt holds = python_value_is(e, tag);
+    source_locationt aloc = loc;
+    aloc.set_property_class("python-type-analysis");
+    aloc.set_comment(
+      "value of the type the type analysis gives its record field "
+      "(analysis consistency)");
+    code_assertt a{holds};
+    a.add_source_location() = aloc;
+    pending_checks.push_back(std::move(a));
+    code_assumet c{holds};
+    c.add_source_location() = loc;
+    pending_checks.push_back(std::move(c));
+    return unwrap_value(e, t);
+  }
+  if(
+    (t.id() == ID_signedbv || t.id() == ID_unsignedbv ||
+     t.id() == ID_floatbv) &&
+    (v.type().id() == ID_signedbv || v.type().id() == ID_unsignedbv ||
+     v.type().id() == ID_bool))
+    return typecast_exprt::conditional_cast(v, t);
+  // a representation the record does not encode: fail closed
+  source_locationt nloc = loc;
+  nloc.set_property_class("python-not-encoded");
+  nloc.set_comment(
+    "a value of a representation the record of the type analysis does not "
+    "encode");
+  code_assertt a{false_exprt{}};
+  a.add_source_location() = nloc;
+  pending_checks.push_back(std::move(a));
+  return side_effect_expr_nondett{t, loc};
+}
+
+exprt python_convertert::convert_record_display(const jsont &expr)
+{
+  const struct_typet rt = record_type_of(json_member(expr, "_rec"));
+  exprt::operandst ops(rt.components().size());
+  std::vector<bool> set(ops.size(), false);
+  const auto &keys = as_array(json_member(expr, "keys"));
+  const auto &values = as_array(json_member(expr, "values"));
+  auto k_it = keys.begin();
+  auto v_it = values.begin();
+  // PLR 6.2.7: the keys and values in order (the keys are constants)
+  for(; k_it != keys.end() && v_it != values.end(); ++k_it, ++v_it)
+  {
+    const std::string key = json_string(json_member(*k_it, "value"));
+    exprt v = convert_expression(*v_it);
+    for(std::size_t i = 0; i < ops.size(); ++i)
+      if(id2string(rt.components()[i].get_pretty_name()) == key)
+      {
+        ops[i] = checked_as(
+          std::move(v), rt.components()[i].type(), get_location(*v_it));
+        set[i] = true;
+        break;
+      }
+  }
+  for(std::size_t i = 0; i < ops.size(); ++i)
+    if(!set[i])
+      ops[i] = checked_as(
+        side_effect_expr_nondett{rt.components()[i].type(), get_location(expr)},
+        rt.components()[i].type(),
+        get_location(expr));
+  struct_exprt r{std::move(ops), rt};
+  r.add_source_location() = get_location(expr);
+  return std::move(r);
+}
+
 exprt python_convertert::view_by_type_analysis(const jsont &node, exprt value)
 {
   if(!is_python_value_type(value.type()))

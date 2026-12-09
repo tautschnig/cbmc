@@ -3765,6 +3765,8 @@ of point fixes, with the measurements that support them.
 | The local-class renaming renamed every str equal to the class's name (`return "Pt"` returned "Pt__in_a") | — | **false proof** introduced by `553f1cc5763` | CLOSED (2026-12-09, `89fab8108fa`): only strs in annotations are renamed; `local-classes-names-in-strings` |
 | A function of a package's submodule (`from pkg.util import twice`) gives some value without the type analysis (`twice("ab") == "abab"` fails; it verifies with it) | 7.11 | imprecision | OPEN |
 | Bytes literals reach the converter as their repr (`b'x'` is the JSON string "b'x'"), so a str literal `"b'x'"` is converted as bytes | 2.4.1 | **wrong value** (not probed for a false proof) | OPEN: the AST server and the inline parse script should serialise bytes distinctly (as complex numbers are); the type analysis gives such a literal the kinds str and bytes |
+| `for q in rows: q.append(x)` over a list of lists made by a comprehension (`rows = [[] for i in range(n)]`, also `[[0] for ...]` and `[{} for ...]`) changes a copy: a false proof (`assert rows[1] == []` proven), present at 43e67a737c5. The container inference marks a comprehension's slot unknown unless its element is an arithmetic of range variables, so the list-of-lists rule (tagged elements, each the list's reference) does not apply, and the converter's nested-empty-list rebuild makes the inner lists by value; a list display of lists is right | PLR 3.1, 8.3 | soundness | OPEN: the categories of a comprehension whose element is a list or dict display (a new object per iteration), and the comprehension's conversion honouring a widened target (one allocation per element) |
+| goto-symex records SHARED_WRITE events for every write to a global or address-taken object in a single-threaded program (19% of the 1p1lo_tight steps, symex 111 to 103 s without them) | — | performance, CBMC core | OPEN: record only when the program can start a thread; a core change, to ask about |
 | CBMC's `--symex-coverage-report` aborts on the 1p1lo_tight harness (with or without the type analysis) | — | tool | OPEN: a CBMC core issue, not the front end's; the per-line symex counts it would give are what the performance work needs |
 | get, pop, setdefault and del convert their key to the key slot type instead of comparing: `d.get(1)` of str keys and `e.get(1.0)` of int keys report the model bound (CPython: None and the value) | 6.10.1 | imprecision (fail-closed since `bcb14e38d18`) | OPEN: passing the key unconverted (a `dict_lookup_probe` that keeps a tagged or other-numeric key for scalar slots) is correct on 14 probes; it changes the library's Counter._count, where the key is tagged but inside `isinstance` branches, and 1p1lo_tight's solver time went from 295 to 350 s (mut_false 127 to 93 s). With the type analysis (16.3) the key in those branches is known to be an int or a str and needs neither the conversion's bound nor the comparison by tag |
 | A dict store `d[k] = v` repeats the value expression at each of the 16 slots of its scan and at the append; `d[k] = d.get(k, 0) + 1` repeats the get's scan 17 times | 7.2 | performance | OPEN: evaluating the value once into a temporary before the scan (correct by PLR 7.2, the value is evaluated first) shrinks 1p1lo_tight by 13 % of its variables, mut_false's solver time goes from 127 to 85 s, but 1p1lo_tight's from 300 to 339 s (measured three times under the same load, within 1 %); set aside |
@@ -4354,6 +4356,46 @@ str keys whose uses are all constant-key reads): OPEN, the next
 performance step. Also OPEN: typing locals and fields the same way, and
 the parameters of library functions (37 tagged parameters in
 1p1lo_tight are the models'; analysed alone, their kinds are "any").
+
+**Typed records (2026-12-09, landed, first version).** With
+`--python-type-analysis`, a dict display the analysis makes a record is a
+struct with one field per key (`python_record$...`, the field's
+pretty name the key): python_type_analysis's `record_shapes` decides per
+display (constant str keys, each key one kind: int, float, bool, str, or
+a list of one scalar element kind held by a name; every use a
+constant-key read of one of its keys, a binding to a name, `len`, or a
+positional argument of a user function whose parameter is unannotated
+and holds only it; the display itself in such a context) and annotates
+the display, the names and the parameters ("_rec"). The converter builds
+the struct (convert_record_display; a tagged value's tag asserted), reads
+a field for `d["k"]`, folds `len(d)`, and types such a parameter by the
+record (by value: nothing stores into a record, and a list field is a
+tagged value holding the list's pointer, as a dict value is, so the list
+is the object stored, PLR 3.1). Container inference leaves the classes of
+records alone. Measured: 1p1lo_tight 4711 to 4477 instructions, h1 3133
+to 2498 (tag 266 to 165), times unchanged (1p1lo_tight 247 to 280 s
+over runs, mut_false 164 to 179 s, h1 76 to 84 s): the dict lookups were
+not what the time is spent on. OPEN: list fields as typed lists (the
+lists' elements are tagged because the container inference does not
+follow stores through the dict; the analysis does), stores of existing
+keys, records returned or stored in containers.
+
+**Where symex time goes (2026-12-09, 1p1lo_tight with the analysis).**
+`--program-only`: 65534 steps after slicing, 50982 of them SHARED_WRITE
+events, which goto-symex records for every write to a global or
+address-taken object even in a program that starts no thread
+(goto_symex_statet::record_events starts true). Not recording them
+(experiment, an environment switch in goto_symex_state.cpp, reverted):
+269745 to 218779 steps, symex 111 to 103 s, verdicts unchanged: a CBMC
+core change (record events only when the program has a START_THREAD),
+OPEN, to ask about. The steps by source line: the hot loop's `pop(0)` of
+a list of lists (`rows[k].pop(0)`, 9264 steps) and an append of an
+instance to a list (10758 steps), both writes at a symbolic index into
+field-sensitive arrays of wide elements (a tagged value has 8 leaves; a
+list of 10 lists of 10 of them is 800). `--no-array-field-sensitivity`:
+symex 108 to 28 s, but the solver ran out of memory in the propositional
+reduction (24 GiB). The lever is narrower elements: the inner lists hold
+strs only (the analysis proves it), a str element is 2 leaves.
 
 **Design: typed records (2026-12-09, not started).** The dict
 parameter of 1p1lo_tight's hot function, a display with four constant

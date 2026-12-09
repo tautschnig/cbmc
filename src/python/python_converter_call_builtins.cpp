@@ -1365,6 +1365,10 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         }
       }
       exprt arg = convert_expression(*as_array(args).begin());
+      // len of a record (the type analysis's): the number of its keys
+      if(is_python_record_type(arg.type()))
+        return from_integer(
+          to_struct_type(arg.type()).components().size(), python_int_type());
       if(!arg.is_nil())
       {
         // PLR §6.10: len(None) raises TypeError. Set

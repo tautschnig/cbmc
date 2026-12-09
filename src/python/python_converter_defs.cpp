@@ -1740,6 +1740,13 @@ codet python_convertert::convert_function_def(const jsont &stmt)
         }
       }
     }
+    // A parameter holding a record of the type analysis (plan section
+    // 16.3): of the record's type, by value (the analysis admits no store
+    // into it, and its lists are held by pointer).
+    if(
+      annotation.is_null() && is_in_args_section &&
+      json_member(param, "_rec").is_array())
+      param_type = record_type_of(json_member(param, "_rec"));
     // Mark Optional[T] / Union[..., None] / T | None parameters
     // as nullable so the Is/IsNot fast-path doesn't lie.
     if(!annotation.is_null() && annotation_includes_none(annotation))

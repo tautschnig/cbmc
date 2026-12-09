@@ -2166,6 +2166,17 @@ private:
   /// class python-type-analysis): a converter or analysis error is
   /// reported, never assumed away.
   exprt narrow_by_type_analysis(const jsont &expr, exprt result);
+  /// The record type of a "_rec" shape of the type analysis (plan section
+  /// 16.3, typed records): a struct with one field per key, in key order,
+  /// each of the key's kind (a list a tagged value holding its pointer).
+  struct_typet record_type_of(const jsont &rec) const;
+  /// Whether \p t is a record type (record_type_of).
+  static bool is_python_record_type(const typet &t);
+  /// A dict display the type analysis made a record: the record.
+  exprt convert_record_display(const jsont &expr);
+  /// \p v as the value of a field of type \p t: a tagged value's tag is
+  /// asserted (python-type-analysis) and the value unwrapped.
+  exprt checked_as(exprt v, const typet &t, const source_locationt &loc);
   /// The parameters typed by the type analysis (stage 3): binding a tagged
   /// argument to one asserts its tag (coerce_call_argument).
   std::set<irep_idt> analysis_typed_params;

@@ -607,6 +607,7 @@ public:
   std::map<std::string, vsett> returns, yields;
   std::set<std::string> fescaped;
   std::map<const jsont *, vsett> exprs;
+  std::map<std::string, const jsont *> display_of_site;
   bool changed = false;
   bool dynamic_attrs = false;
   bool failed = false;
@@ -2133,6 +2134,7 @@ vsett analysist::ev_inner(const jsont &e, ctxt &c)
   {
     const std::string site = site_of(e, "");
     obj(site, "dict");
+    display_of_site[site] = &e;
     const auto ks = items(mem(e, "keys"));
     const auto vs = items(mem(e, "values"));
     for(std::size_t i = 0; i < ks.size() && i < vs.size(); ++i)
@@ -3752,6 +3754,211 @@ vsett analysist::call_bimeth(
   return {ANY};
 }
 
+/// Whether the variable \p v is an annotated parameter of its function.
+bool annotated_param(
+  const analysist &an,
+  const std::pair<std::string, std::string> &v)
+{
+  const auto sc = an.scopes.find(v.first);
+  if(
+    sc == an.scopes.end() || sc->second.node == nullptr ||
+    sc->second.kind != "func")
+    return false;
+  const jsont &args = mem(*sc->second.node, "args");
+  for(const char *g : {"posonlyargs", "args", "kwonlyargs"})
+    for(const jsont *a : items(mem(args, g)))
+      if(sval(mem(*a, "arg")) == v.second && !mem(*a, "annotation").is_null())
+        return true;
+  for(const char *g : {"vararg", "kwarg"})
+    if(mem(args, g).is_object() && sval(mem(mem(args, g), "arg")) == v.second)
+      return true;
+  return false;
+}
+
+/// A dict display whose keys are constant strs and whose every use is a
+/// constant-key read of one of its keys, a binding to a name, or an
+/// argument to a user function (whose parameter is used the same way):
+/// its shape, a kind per key (int, float, bool, str, or list[K] of one
+/// scalar element kind K). Others (any other use, an escape, a store, a
+/// value of several kinds) are not records.
+std::map<std::string, std::vector<std::pair<std::string, std::string>>>
+record_shapes(analysist &an)
+{
+  std::map<std::string, std::vector<std::pair<std::string, std::string>>>
+    shapes;
+  std::set<std::string> bad;
+  auto scalar_kind = [](const vsett &v) -> std::string
+  {
+    if(v.size() != 1)
+      return {};
+    const atomt &d = *v.begin();
+    return (d == INT || d == FLOAT || d == BOOL || d == STR) ? d
+                                                             : std::string{};
+  };
+  for(const auto &kv : an.display_of_site)
+  {
+    const objt &o = an.heap.at(kv.first);
+    if(!o.recok || o.escaped || o.rec.empty())
+    {
+      bad.insert(kv.first);
+      continue;
+    }
+    // the display's values: a list value is a name's (the record refers
+    // to the list that name is bound to, held by pointer)
+    std::map<std::string, const jsont *> value_of_key;
+    {
+      const auto ks = items(mem(*kv.second, "keys"));
+      const auto vs = items(mem(*kv.second, "values"));
+      for(std::size_t i = 0; i < ks.size() && i < vs.size(); ++i)
+      {
+        bool cs_ok = false;
+        const std::string k =
+          ks[i] == nullptr ? std::string{} : const_str(*ks[i], cs_ok);
+        if(!cs_ok || value_of_key.count(k))
+        {
+          value_of_key.clear();
+          break;
+        }
+        value_of_key[k] = vs[i];
+      }
+    }
+    if(value_of_key.size() != o.rec.size())
+    {
+      bad.insert(kv.first);
+      continue;
+    }
+    std::vector<std::pair<std::string, std::string>> shape;
+    for(const auto &r : o.rec)
+    {
+      std::string k = scalar_kind(r.second);
+      if(
+        k.empty() && r.second.size() == 1 &&
+        kind_of(*r.second.begin()) == "list")
+      {
+        const objt &l = an.heap.at(payload(*r.second.begin()));
+        const std::string e = scalar_kind(l.elems);
+        const auto vk = value_of_key.find(r.first);
+        if(
+          !e.empty() && !l.escaped && vk != value_of_key.end() &&
+          is(*vk->second, "Name"))
+          k = "list[" + e + "]";
+      }
+      if(k.empty())
+      {
+        bad.insert(kv.first);
+        break;
+      }
+      shape.emplace_back(r.first, k);
+    }
+    if(!bad.count(kv.first))
+      shapes[kv.first] = shape;
+  }
+  // the uses: every node holding a record site, by its parent
+  std::function<void(const jsont &, const jsont *, const std::string &)> walk =
+    [&](const jsont &n, const jsont *parent, const std::string &field)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : to_json_array(n))
+        walk(e, parent, field);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    // the values the node holds: its own record when it is a display
+    vsett held;
+    const auto it = an.exprs.find(&n);
+    if(it != an.exprs.end())
+      held = it->second;
+    if(type_of(n) == "Dict")
+      for(const auto &kv : an.display_of_site)
+        if(kv.second == &n)
+          held.insert("dict:" + kv.first);
+    if(!held.empty())
+    {
+      for(const atomt &d : held)
+      {
+        if(kind_of(d) != "dict" || !shapes.count(payload(d)))
+          continue;
+        const std::string site = payload(d);
+        bool ok = held.size() == 1;
+        const std::string pt = parent != nullptr ? type_of(*parent) : "";
+        if(ok && pt == "Subscript" && field == "value")
+        {
+          bool cs_ok;
+          const std::string key = const_str(mem(*parent, "slice"), cs_ok);
+          bool known = false;
+          for(const auto &f : shapes[site])
+            known = known || f.first == key;
+          ok = cs_ok && known && is(mem(*parent, "ctx"), "Load");
+        }
+        else if(ok && pt == "Assign" && field == "value")
+        {
+          for(const jsont *t : items(mem(*parent, "targets")))
+            ok = ok && is(*t, "Name");
+        }
+        else if(ok && pt == "Call" && field == "args")
+        {
+          // len(d): the number of its keys
+          const jsont &fn = mem(*parent, "func");
+          const bool is_len = is(fn, "Name") && sval(mem(fn, "id")) == "len" &&
+                              items(mem(*parent, "args")).size() == 1 &&
+                              items(mem(*parent, "keywords")).empty();
+          // the argument's position, a positional parameter of each callee
+          std::size_t idx = 0;
+          bool starred = false;
+          for(const jsont *a : items(mem(*parent, "args")))
+          {
+            if(a == &n)
+              break;
+            starred = starred || is(*a, "Starred");
+            ++idx;
+          }
+          const auto f = an.exprs.find(&fn);
+          ok = f != an.exprs.end() && !f->second.empty() && !starred;
+          if(ok)
+            for(const atomt &fd : f->second)
+            {
+              if(is_len && kind_of(fd) == "builtin")
+                continue;
+              const auto sc = an.scopes.find(payload(fd));
+              ok = ok && kind_of(fd) == "func" && sc != an.scopes.end() &&
+                   idx < sc->second.params.size();
+            }
+        }
+        else if(!(ok && pt == "Expr"))
+          ok = false;
+        if(!ok)
+          bad.insert(site);
+      }
+    }
+    for(const auto &kv : to_json_object(n))
+      walk(kv.second, &n, kv.first);
+  };
+  for(const auto &m : an.modules)
+    walk(*m.second, nullptr, "");
+  // a parameter of a function that escapes, or that holds several
+  // values, makes its records not records
+  for(const auto &v : an.vars)
+  {
+    bool has_rec = false;
+    for(const atomt &d : v.second)
+      has_rec = has_rec || (kind_of(d) == "dict" && shapes.count(payload(d)));
+    if(!has_rec)
+      continue;
+    const auto sc = an.scopes.find(v.first.first);
+    const bool escaped_fn =
+      sc != an.scopes.end() && an.fescaped.count(sc->first) != 0;
+    if(v.second.size() != 1 || escaped_fn || annotated_param(an, v.first))
+      for(const atomt &d : v.second)
+        if(kind_of(d) == "dict")
+          bad.insert(payload(d));
+  }
+  for(const auto &b : bad)
+    shapes.erase(b);
+  return shapes;
+}
+
 std::string annotation_kind(const atomt &d)
 {
   if(is_scalar(d))
@@ -3762,6 +3969,37 @@ std::string annotation_kind(const atomt &d)
     k == "module")
     return k;
   return "callable";
+}
+
+/// The record shapes of the program (record_shapes), while annotating.
+std::map<std::string, std::vector<std::pair<std::string, std::string>>>
+  *current_shapes = nullptr;
+
+/// A node holding the record of site \p d: "_rec", its shape (pairs of
+/// key and kind, the keys sorted).
+void attach_record(jsont &node, const atomt &d)
+{
+  if(current_shapes == nullptr || kind_of(d) != "dict")
+    return;
+  const auto s = current_shapes->find(payload(d));
+  if(s == current_shapes->end())
+    return;
+  json_arrayt rec;
+  for(const auto &f : s->second)
+  {
+    json_arrayt pair;
+    pair.push_back(json_stringt{f.first});
+    pair.push_back(json_stringt{f.second});
+    rec.push_back(std::move(pair));
+  }
+  to_json_object(node)["_rec"] = std::move(rec);
+}
+
+/// The record displays (record_shapes): "_rec" on the Dict node.
+void annotate_record_displays(analysist &an)
+{
+  for(const auto &kv : an.display_of_site)
+    attach_record(const_cast<jsont &>(*kv.second), "dict:" + kv.first);
 }
 
 std::size_t annotate(analysist &an, jsont &node)
@@ -3801,6 +4039,8 @@ std::size_t annotate(analysist &an, jsont &node)
         const auto v = an.vars.find({sc->second->qual, sval(mem(a, "arg"))});
         if(v == an.vars.end() || v->second.empty() || v->second.count(ANY))
           continue;
+        if(v->second.size() == 1)
+          attach_record(a, *v->second.begin());
         std::set<std::string> kinds;
         for(const atomt &d : v->second)
           kinds.insert(annotation_kind(d));
@@ -3816,6 +4056,8 @@ std::size_t annotate(analysist &an, jsont &node)
   if(t != "Name" && t != "Attribute" && t != "Subscript" && t != "Call")
     return n;
   auto it = an.exprs.find(&node);
+  if(it != an.exprs.end() && it->second.size() == 1)
+    attach_record(node, *it->second.begin());
   if(it == an.exprs.end() || it->second.empty() || it->second.count(ANY))
     return n;
   std::set<std::string> kinds;
@@ -3838,7 +4080,12 @@ std::size_t python_type_analysis(jsont &module_ast, bool main_module)
   an.run();
   if(an.failed)
     return 0;
-  return annotate(an, module_ast);
+  auto shapes = record_shapes(an);
+  current_shapes = &shapes;
+  annotate_record_displays(an);
+  const std::size_t n = annotate(an, module_ast);
+  current_shapes = nullptr;
+  return n;
 }
 
 std::size_t python_type_analysis_program(
@@ -3855,9 +4102,13 @@ std::size_t python_type_analysis_program(
   an.run();
   if(an.failed)
     return 0;
+  auto shapes = record_shapes(an);
+  current_shapes = &shapes;
+  annotate_record_displays(an);
   std::size_t n = annotate(an, main_ast);
   for(const auto &m : modules)
     if(m.second != nullptr)
       n += annotate(an, *m.second);
+  current_shapes = nullptr;
   return n;
 }

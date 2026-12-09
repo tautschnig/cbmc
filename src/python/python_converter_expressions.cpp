@@ -786,6 +786,20 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
     return nil_exprt{};
   value = view_by_type_analysis(json_member(expr, "value"), std::move(value));
 
+  // A record (the type analysis's, plan section 16.3): `d["k"]` of one of
+  // its keys is that field (the analysis admits no other subscript).
+  if(is_python_record_type(value.type()))
+  {
+    const jsont &sl = json_member(expr, "slice");
+    const struct_typet &rt = to_struct_type(value.type());
+    if(is_node_type(sl, "Constant") && json_member(sl, "value").is_string())
+      for(const auto &c : rt.components())
+        if(id2string(c.get_pretty_name()) == json_member(sl, "value").value)
+          return member_exprt{value, c.get_name(), c.type()};
+    emit_eq_semantics_guard(get_location(expr), "record subscript");
+    return side_effect_expr_nondett{python_value_type(), get_location(expr)};
+  }
+
   // SPIKE structure-of-arrays: a BARE xs[i] row read outside the
   // safe consumers (the chained field read arm above; the
   // r = xs[i] binding at the assign converters) has no value
@@ -5421,6 +5435,9 @@ exprt python_convertert::build_dict_value(
 // "A dictionary display yields a new dictionary object."
 exprt python_convertert::convert_dict(const jsont &expr)
 {
+  // A display the type analysis made a record (plan section 16.3).
+  if(json_member(expr, "_rec").is_array())
+    return convert_record_display(expr);
   const jsont &keys = json_member(expr, "keys");
   const jsont &values = json_member(expr, "values");
 

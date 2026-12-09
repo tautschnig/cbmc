@@ -1,0 +1,11 @@
+CORE
+main.py
+--python-type-analysis
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 30 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of type-analysis-record: count(d) is 24.
