@@ -1,0 +1,12 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+GCC's __builtin_addc and __builtin_subc families, and in Clang mode also
+Clang's unsigned char and unsigned short variants, are declared with the
+return types of GCC and Clang, also when selected by _Generic.

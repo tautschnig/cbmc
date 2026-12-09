@@ -8,7 +8,7 @@ for f in "$@"; do
     cp "${f}" __libcheck.c
     perl -p -i -e 's/(__builtin_[^v])/s$1/' __libcheck.c
     perl -p -i -e 's/s(__builtin_unreachable)/$1/' __libcheck.c
-    perl -p -i -e 's/s(__builtin_(add|mul)_overflow)/$1/' __libcheck.c
+    perl -p -i -e 's/s(__builtin_(add|mul|sub)_overflow)/$1/' __libcheck.c
     perl -p -i -e 's/(_mm_.fence)/s$1/' __libcheck.c
     perl -p -i -e 's/(__sync_)/s$1/' __libcheck.c
     perl -p -i -e 's/(__atomic_)/s$1/' __libcheck.c
@@ -88,6 +88,7 @@ perl -p -i -e 's/^__vfprintf_chk\n//' __functions # vfprintf/__vfprintf_chk.desc
 # Some functions are covered by tests in other folders:
 perl -p -i -e 's/^__spawned_thread\n//' __functions # any pthread_create tests
 perl -p -i -e 's/^__builtin_ffsl?l?\n//' __functions # cbmc/__builtin_ffs-01
+perl -p -i -e 's/^__builtin_(add|sub)c(b|s|l|ll)?\n//' __functions # cbmc/gcc_builtin_addc_subc
 perl -p -i -e 's/^__builtin_[su]addl?l?_overflow\n//' __functions # cbmc/gcc_builtin_add_overflow
 perl -p -i -e 's/^__builtin_[su]mull?l?_overflow\n//' __functions # cbmc/gcc_builtin_mul_overflow
 perl -p -i -e 's/^__builtin_[su]subl?l?_overflow\n//' __functions # cbmc/gcc_builtin_sub_overflow

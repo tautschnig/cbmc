@@ -294,3 +294,233 @@ __gcc_v4hi __builtin_ia32_vec_init_v4hi(short e0, short e1, short e2, short e3)
 {
   return (__gcc_v4hi){e0, e1, e2, e3};
 }
+
+/* FUNCTION: __builtin_addc */
+
+#ifndef __GNUC__
+_Bool __builtin_add_overflow();
+#endif
+
+unsigned int __builtin_addc(
+  unsigned int a,
+  unsigned int b,
+  unsigned int carry_in,
+  unsigned int *carry_out)
+{
+__CPROVER_HIDE:;
+  // a + b + carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two additions overflows, and to 0 otherwise (GCC manual, "Integer
+  // Overflow Builtins", and Clang's "Multiprecision Arithmetic Builtins").
+  unsigned int result;
+  _Bool carry1 = __builtin_add_overflow(a, b, &result);
+  _Bool carry2 = __builtin_add_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_addcl */
+
+#ifndef __GNUC__
+_Bool __builtin_add_overflow();
+#endif
+
+unsigned long __builtin_addcl(
+  unsigned long a,
+  unsigned long b,
+  unsigned long carry_in,
+  unsigned long *carry_out)
+{
+__CPROVER_HIDE:;
+  // a + b + carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two additions overflows, and to 0 otherwise (GCC manual, "Integer
+  // Overflow Builtins", and Clang's "Multiprecision Arithmetic Builtins").
+  unsigned long result;
+  _Bool carry1 = __builtin_add_overflow(a, b, &result);
+  _Bool carry2 = __builtin_add_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_addcll */
+
+#ifndef __GNUC__
+_Bool __builtin_add_overflow();
+#endif
+
+unsigned long long __builtin_addcll(
+  unsigned long long a,
+  unsigned long long b,
+  unsigned long long carry_in,
+  unsigned long long *carry_out)
+{
+__CPROVER_HIDE:;
+  // a + b + carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two additions overflows, and to 0 otherwise (GCC manual, "Integer
+  // Overflow Builtins", and Clang's "Multiprecision Arithmetic Builtins").
+  unsigned long long result;
+  _Bool carry1 = __builtin_add_overflow(a, b, &result);
+  _Bool carry2 = __builtin_add_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_addcb */
+
+#ifndef __GNUC__
+_Bool __builtin_add_overflow();
+#endif
+
+unsigned char __builtin_addcb(
+  unsigned char a,
+  unsigned char b,
+  unsigned char carry_in,
+  unsigned char *carry_out)
+{
+__CPROVER_HIDE:;
+  // a + b + carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two additions overflows, and to 0 otherwise (Clang's "Multiprecision
+  // Arithmetic Builtins").
+  unsigned char result;
+  _Bool carry1 = __builtin_add_overflow(a, b, &result);
+  _Bool carry2 = __builtin_add_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_addcs */
+
+#ifndef __GNUC__
+_Bool __builtin_add_overflow();
+#endif
+
+unsigned short __builtin_addcs(
+  unsigned short a,
+  unsigned short b,
+  unsigned short carry_in,
+  unsigned short *carry_out)
+{
+__CPROVER_HIDE:;
+  // a + b + carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two additions overflows, and to 0 otherwise (Clang's "Multiprecision
+  // Arithmetic Builtins").
+  unsigned short result;
+  _Bool carry1 = __builtin_add_overflow(a, b, &result);
+  _Bool carry2 = __builtin_add_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_subc */
+
+#ifndef __GNUC__
+_Bool __builtin_sub_overflow();
+#endif
+
+unsigned int __builtin_subc(
+  unsigned int a,
+  unsigned int b,
+  unsigned int carry_in,
+  unsigned int *carry_out)
+{
+__CPROVER_HIDE:;
+  // a - b - carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two subtractions overflows, and to 0 otherwise (GCC manual, "Integer
+  // Overflow Builtins", and Clang's "Multiprecision Arithmetic Builtins").
+  unsigned int result;
+  _Bool carry1 = __builtin_sub_overflow(a, b, &result);
+  _Bool carry2 = __builtin_sub_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_subcl */
+
+#ifndef __GNUC__
+_Bool __builtin_sub_overflow();
+#endif
+
+unsigned long __builtin_subcl(
+  unsigned long a,
+  unsigned long b,
+  unsigned long carry_in,
+  unsigned long *carry_out)
+{
+__CPROVER_HIDE:;
+  // a - b - carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two subtractions overflows, and to 0 otherwise (GCC manual, "Integer
+  // Overflow Builtins", and Clang's "Multiprecision Arithmetic Builtins").
+  unsigned long result;
+  _Bool carry1 = __builtin_sub_overflow(a, b, &result);
+  _Bool carry2 = __builtin_sub_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_subcll */
+
+#ifndef __GNUC__
+_Bool __builtin_sub_overflow();
+#endif
+
+unsigned long long __builtin_subcll(
+  unsigned long long a,
+  unsigned long long b,
+  unsigned long long carry_in,
+  unsigned long long *carry_out)
+{
+__CPROVER_HIDE:;
+  // a - b - carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two subtractions overflows, and to 0 otherwise (GCC manual, "Integer
+  // Overflow Builtins", and Clang's "Multiprecision Arithmetic Builtins").
+  unsigned long long result;
+  _Bool carry1 = __builtin_sub_overflow(a, b, &result);
+  _Bool carry2 = __builtin_sub_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_subcb */
+
+#ifndef __GNUC__
+_Bool __builtin_sub_overflow();
+#endif
+
+unsigned char __builtin_subcb(
+  unsigned char a,
+  unsigned char b,
+  unsigned char carry_in,
+  unsigned char *carry_out)
+{
+__CPROVER_HIDE:;
+  // a - b - carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two subtractions overflows, and to 0 otherwise (Clang's "Multiprecision
+  // Arithmetic Builtins").
+  unsigned char result;
+  _Bool carry1 = __builtin_sub_overflow(a, b, &result);
+  _Bool carry2 = __builtin_sub_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}
+
+/* FUNCTION: __builtin_subcs */
+
+#ifndef __GNUC__
+_Bool __builtin_sub_overflow();
+#endif
+
+unsigned short __builtin_subcs(
+  unsigned short a,
+  unsigned short b,
+  unsigned short carry_in,
+  unsigned short *carry_out)
+{
+__CPROVER_HIDE:;
+  // a - b - carry_in, wrapping around; *carry_out is set to 1 if either of
+  // the two subtractions overflows, and to 0 otherwise (Clang's "Multiprecision
+  // Arithmetic Builtins").
+  unsigned short result;
+  _Bool carry1 = __builtin_sub_overflow(a, b, &result);
+  _Bool carry2 = __builtin_sub_overflow(result, carry_in, &result);
+  *carry_out = carry1 || carry2;
+  return result;
+}

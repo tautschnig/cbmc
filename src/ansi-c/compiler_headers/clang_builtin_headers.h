@@ -92,6 +92,13 @@ unsigned short __builtin_rotateright16(unsigned short, unsigned short);
 unsigned int __builtin_rotateright32(unsigned int, unsigned int);
 unsigned long long __builtin_rotateright64(unsigned long long, unsigned long long);
 
+// multiprecision arithmetic of unsigned char and unsigned short; those of
+// unsigned int, long and long long are GCC built-ins, too
+unsigned char __builtin_addcb(unsigned char, unsigned char, unsigned char, unsigned char*);
+unsigned short __builtin_addcs(unsigned short, unsigned short, unsigned short, unsigned short*);
+unsigned char __builtin_subcb(unsigned char, unsigned char, unsigned char, unsigned char*);
+unsigned short __builtin_subcs(unsigned short, unsigned short, unsigned short, unsigned short*);
+
 void __builtin_assume(__CPROVER_bool);
 
 void __builtin_cpu_init(void);

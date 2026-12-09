@@ -1,0 +1,13 @@
+CORE no-new-smt
+main.c
+
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+The values of GCC's __builtin_addc, __builtin_subc and their long and long
+long variants, and of Clang's unsigned char and unsigned short variants, for
+constants that GCC 15 and 16 and Clang 21 evaluate the same way and for
+nondeterministic operands.

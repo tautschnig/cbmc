@@ -1,0 +1,11 @@
+CORE gcc-only no-new-smt
+generic.c
+
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+A built-in selected by _Generic and called, as in AWS-LC's crypto/internal.h,
+compared with implementations that do not use the built-ins.

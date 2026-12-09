@@ -1,0 +1,12 @@
+CORE no-new-smt
+null.c
+--pointer-check
+^\[__builtin_addc\.pointer_dereference\.\d+\] line \d+ dereference failure: pointer NULL in \*carry_out: FAILURE$
+^VERIFICATION FAILED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+The carry is stored through the pointer argument, which must be valid (GCC
+declares the built-ins nonnull).
