@@ -638,8 +638,12 @@ void summarisert::cost(
     // body whose cost is linear in its length parameter)
     for(const auto parameter : callee->cost.parameters)
     {
-      if(call.amortised || parameter >= call.value.size())
+      if(
+        call.amortised || parameter >= call.value.size() ||
+        call.growth_arguments.count(parameter) != 0)
+      {
         continue;
+      }
       const perf_value_termst &terms = call.value[parameter];
       substituted.paths.insert(terms.paths.begin(), terms.paths.end());
       substituted.parameters.insert(
@@ -959,7 +963,9 @@ void summarisert::consumption(
       }
       for(const auto parameter : callee->cost.parameters)
       {
-        if(parameter < call.value.size())
+        if(
+          parameter < call.value.size() &&
+          call.growth_arguments.count(parameter) == 0)
         {
           const auto &terms = call.value[parameter].paths;
           c.walked.insert(terms.begin(), terms.end());

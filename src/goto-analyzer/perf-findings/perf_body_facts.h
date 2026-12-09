@@ -66,6 +66,13 @@ struct perf_call_sitet
   /// capacity (it resizes a growable array or a hash table): its cost is
   /// amortised over the additions.
   bool amortised = false;
+  /// The integer arguments whose value is the amount by which the function
+  /// then grows a size: `n - P` where every path from the call to the end
+  /// of the function assigns `P = n` (a fill or copy of the new tail,
+  /// `write_bytes(p + len, v, new_len - len); len = new_len;`). A cost
+  /// linear in such an argument is the cost of what is added, not a cost
+  /// per call in the size.
+  std::set<std::size_t> growth_arguments;
   /// For each argument, the parameters its value depends on, also through
   /// local copies and the arguments of calls that compute it (`other` if
   /// it depends on something else): the key of a search, for conditional

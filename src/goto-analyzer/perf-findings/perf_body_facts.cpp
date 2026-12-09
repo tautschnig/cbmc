@@ -2329,7 +2329,7 @@ static void library_call_cost(
   const auto &arguments = call.instruction->call_arguments();
   if(const auto length = perf_library_linear_cost_argument(call.callee))
   {
-    if(*length < arguments.size())
+    if(*length < arguments.size() && call.growth_arguments.count(*length) == 0)
     {
       // Only the fields the length grows with: `n - pos` does not grow with
       // pos, and `alloc - head % alloc` not with head.
@@ -4053,6 +4053,76 @@ find_returns_scaled(const function_contextt &context, perf_body_factst &facts)
   facts.returns_scaled = scaled;
 }
 
+/// \return true if every path from \p from to the end of the function of
+///   \p body passes through \p through (paths that do not return, such as
+///   a panic's `assume(false)`, do not count)
+static bool always_reaches(
+  const goto_programt &body,
+  goto_programt::const_targett from,
+  goto_programt::const_targett through)
+{
+  std::set<unsigned> seen{from->location_number};
+  std::vector<goto_programt::const_targett> work{from};
+  while(!work.empty())
+  {
+    const auto t = work.back();
+    work.pop_back();
+    if(t == through)
+      continue;
+    if(t->is_end_function())
+      return false;
+    if(t->is_assume() && t->condition().is_false())
+      continue;
+    for(const auto &s : body.get_successors(t))
+    {
+      if(seen.insert(s->location_number).second)
+        work.push_back(s);
+    }
+  }
+  return true;
+}
+
+/// Record in the calls of \p facts the arguments that are the amount by
+/// which the function grows a size to a new value
+/// (perf_call_sitet::growth_arguments).
+static void
+find_growth_arguments(const function_contextt &context, perf_body_factst &facts)
+{
+  const goto_programt &body = context.goto_function.body;
+  for(auto &call : facts.calls)
+  {
+    const auto &arguments = call.instruction->call_arguments();
+    for(std::size_t i = 0; i < arguments.size(); ++i)
+    {
+      if(
+        arguments[i].type().id() != ID_unsignedbv &&
+        arguments[i].type().id() != ID_signedbv)
+      {
+        continue;
+      }
+      const exprt amount = skip_typecast(expand(context, arguments[i], 0));
+      if(amount.id() != ID_minus || amount.operands().size() != 2)
+        continue;
+      const exprt &target = skip_typecast(to_minus_expr(amount).op0());
+      const auto size =
+        context.lvalue_path(skip_typecast(to_minus_expr(amount).op1()));
+      if(!size.has_value() || target.is_constant())
+        continue;
+      forall_goto_program_instructions(t, body)
+      {
+        if(
+          t->is_assign() && context.lvalue_path(t->assign_lhs()) == size &&
+          skip_typecast(expand(context, t->assign_rhs(), 0)) == target &&
+          always_reaches(body, call.instruction, t))
+        {
+          call.growth_arguments.insert(i);
+          break;
+        }
+      }
+    }
+  }
+}
+
 perf_body_factst perf_body_facts(const function_contextt &context)
 {
   perf_body_factst facts;
@@ -4094,6 +4164,7 @@ perf_body_factst perf_body_facts(const function_contextt &context)
       }
     }
   }
+  find_growth_arguments(context, facts);
   // The capacities that callees grow geometrically: a resize called when
   // the size reaches the capacity (`if len == cap { grow_to(len + 1) }`).
   for(const auto &call : facts.calls)

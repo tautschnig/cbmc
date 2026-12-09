@@ -1,0 +1,17 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-recall --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:[0-9]+: F7 \[proven\] in bits_refill: Bits::append_n_refill\(b, .*\)$
+^  cost: each iteration costs O\(`b->len`\) and grows it by additional: O\(n\^2\) for n iterations$
+--
+^src/lib.rs:[0-9]+: .*F7 .* in bits:
+--
+Buffer::resize writes `new_len - self.len` bytes and then sets `self.len =
+new_len` on every path (perf_call_sitet::growth_arguments): the cost of the
+write is the cost of what is added, so Bits::append_n costs a constant per
+added item and the loop in `bits` is linear. Buffer::refill writes
+`new_len` bytes from the start: linear in the length on every call, and the
+loop in `bits_refill` is quadratic (reported with --perf-recall, at low
+confidence, because the length grows by a variable amount).
