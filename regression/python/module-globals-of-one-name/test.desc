@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2.2, 7.11: each module has its own globals. The converter keeps an
+imported module's globals in the main module's namespace, so `COUNT = 9`
+in main changed what m2.scale reads (a false proof, present at
+43e67a737c5). A user module's variable that another module of the
+program also assigns is now renamed in its module; `m2.COUNT` and
+`from m2 import COUNT` read it under the new name, the latter binding
+the importer's name at the import (PLR 7.11).

@@ -700,6 +700,245 @@ static void qualify_local_classes(jsont &ast)
   visit(ast);
 }
 
+namespace
+{
+/// The variables a module's top level assigns (not its functions,
+/// classes or imports).
+std::set<std::string> module_variables(const jsont &ast)
+{
+  std::set<std::string> out;
+  const auto &obj = to_json_object(ast);
+  const auto body = obj.find("body");
+  if(body == obj.end() || !body->second.is_array())
+    return out;
+  std::function<void(const jsont &)> targets = [&](const jsont &t)
+  {
+    if(node_type(t) == "Name")
+      out.insert(to_json_object(t)["id"].value);
+    else if(node_type(t) == "Tuple" || node_type(t) == "List")
+    {
+      const jsont &e = to_json_object(t)["elts"];
+      if(e.is_array())
+        for(const auto &x : to_json_array(e))
+          targets(x);
+    }
+  };
+  for(const auto &st : to_json_array(body->second))
+  {
+    const std::string t = node_type(st);
+    const auto &so = to_json_object(st);
+    if(t == "Assign" && so["targets"].is_array())
+      for(const auto &x : to_json_array(so["targets"]))
+        targets(x);
+    else if(t == "AnnAssign" || t == "AugAssign")
+      targets(so["target"]);
+  }
+  for(auto it = out.begin(); it != out.end();)
+    it = it->rfind("__", 0) == 0 ? out.erase(it) : std::next(it);
+  return out;
+}
+
+jsont located_name(
+  const json_objectt &at,
+  const std::string &id,
+  const char *ctx)
+{
+  json_objectt n;
+  n["_type"] = json_stringt{"Name"};
+  n["id"] = json_stringt{id};
+  json_objectt c;
+  c["_type"] = json_stringt{ctx};
+  n["ctx"] = std::move(c);
+  for(const char *k : {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+  {
+    const auto f = at.find(k);
+    if(f != at.end())
+      n[k] = f->second;
+  }
+  return std::move(n);
+}
+} // namespace
+
+/// PLR 4.2.2, 7.11: each module has its own globals. The converter keeps
+/// an imported module's globals as python::<name>, one namespace with the
+/// main module's, so a global of one name in two modules was one
+/// variable (`import m2; COUNT = 9` changed what m2's functions read, a
+/// false proof). A module variable of a user module whose name another
+/// module of the program also assigns at its top level is renamed in its
+/// module (with every use that resolves to it); importers read it under
+/// the new name: `from m import X` binds X from it, `m.X` uses it.
+static void qualify_module_variables(
+  jsont &main_ast,
+  const std::vector<std::pair<std::string, jsont *>> &users)
+{
+  std::vector<std::pair<std::string, jsont *>> all{{"", &main_ast}};
+  for(const auto &u : users)
+    if(u.second != nullptr && u.second->is_object())
+      all.push_back(u);
+  std::map<std::string, std::set<std::string>> vars;
+  for(const auto &m : all)
+    vars[m.first] = module_variables(*m.second);
+  std::set<std::string> idents;
+  for(const auto &m : all)
+  {
+    std::function<void(const jsont &)> count = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &e : to_json_array(n))
+          count(e);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      const auto &o = to_json_object(n);
+      if(node_type(n) == "Name")
+        idents.insert(o["id"].value);
+      for(const auto &kv : o)
+        count(kv.second);
+    };
+    count(*m.second);
+  }
+  // module name -> its renamed variables
+  std::map<std::string, std::map<std::string, std::string>> renamed;
+  for(const auto &m : all)
+  {
+    if(m.first.empty())
+      continue;
+    std::string tag = m.first;
+    for(auto &ch : tag)
+      if(ch == '.')
+        ch = '_';
+    for(const auto &x : vars[m.first])
+    {
+      bool shared = false;
+      for(const auto &o : all)
+        shared = shared || (o.first != m.first && vars[o.first].count(x));
+      if(!shared)
+        continue;
+      std::string to = x + "__mod_" + tag;
+      for(unsigned k = 2; idents.count(to); ++k)
+        to = x + "__mod_" + tag + "_" + std::to_string(k);
+      idents.insert(to);
+      auto &obj = to_json_object(*m.second);
+      rename_in_scope({&obj["body"]}, x, to, true);
+      renamed[m.first][x] = to;
+    }
+  }
+  if(renamed.empty())
+    return;
+  // the importers
+  for(const auto &w : all)
+  {
+    // names bound to a module by `import m [as k]`
+    std::map<std::string, std::string> module_names;
+    std::function<void(jsont &)> rewrite = [&](jsont &n)
+    {
+      if(n.is_array())
+      {
+        auto &arr = to_json_array(n);
+        json_arrayt out;
+        for(auto &st : arr)
+        {
+          rewrite(st);
+          out.push_back(st);
+          if(node_type(st) != "ImportFrom")
+            continue;
+          auto &so = to_json_object(st);
+          if(so["level"].is_number() && so["level"].value != "0")
+            continue;
+          const auto r = renamed.find(so["module"].value);
+          if(r == renamed.end() || !so["names"].is_array())
+            continue;
+          std::vector<std::pair<std::string, std::string>> binds;
+          for(auto &a : to_json_array(so["names"]))
+          {
+            auto &ao = to_json_object(a);
+            const std::string nm = ao["name"].value;
+            if(nm == "*")
+            {
+              for(const auto &kv : r->second)
+                if(kv.first.empty() || kv.first[0] != '_')
+                  binds.emplace_back(kv.first, kv.second);
+              continue;
+            }
+            const auto x = r->second.find(nm);
+            if(x == r->second.end())
+              continue;
+            const std::string as =
+              ao["asname"].is_string() ? ao["asname"].value : nm;
+            ao["name"] = json_stringt{x->second};
+            ao["asname"] = jsont{};
+            binds.emplace_back(as, x->second);
+          }
+          // PLR 7.11: the import binds the importer's name to the object
+          for(const auto &b : binds)
+          {
+            json_objectt asg;
+            asg["_type"] = json_stringt{"Assign"};
+            json_arrayt tg;
+            tg.push_back(located_name(so, b.first, "Store"));
+            asg["targets"] = std::move(tg);
+            asg["value"] = located_name(so, b.second, "Load");
+            for(const char *k :
+                {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+              asg[k] = so[k];
+            out.push_back(std::move(asg));
+          }
+        }
+        arr = std::move(out);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      auto &o = to_json_object(n);
+      for(auto &kv : o)
+        rewrite(kv.second);
+      if(node_type(n) == "Attribute" && node_type(o["value"]) == "Name")
+      {
+        const auto mn =
+          module_names.find(to_json_object(o["value"])["id"].value);
+        if(mn != module_names.end())
+        {
+          const auto r = renamed.find(mn->second);
+          if(r != renamed.end())
+          {
+            const auto x = r->second.find(o["attr"].value);
+            if(x != r->second.end())
+              o["attr"] = json_stringt{x->second};
+          }
+        }
+      }
+    };
+    std::function<void(const jsont &)> imports = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &e : to_json_array(n))
+          imports(e);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      const auto &o = to_json_object(n);
+      if(node_type(n) == "Import" && o["names"].is_array())
+        for(const auto &a : to_json_array(o["names"]))
+        {
+          const auto &ao = to_json_object(a);
+          const std::string full = ao["name"].value;
+          if(ao["asname"].is_string())
+            module_names[ao["asname"].value] = full;
+          else if(full.find('.') == std::string::npos)
+            module_names[full] = full;
+        }
+      for(const auto &kv : o)
+        imports(kv.second);
+    };
+    imports(*w.second);
+    rewrite(*w.second);
+  }
+}
+
 /// Attach the type annotations of \p path to its AST: each annotated
 /// expression node gets the member "_ty", the kinds of value it can have
 /// (python_convertert::narrow_by_type_analysis reads it).
@@ -1017,11 +1256,12 @@ bool python_languaget::parse(
 
   parse_tree.filename = path;
   qualify_local_classes(parse_tree.ast_json);
-  if(python_type_analysis_enabled())
   {
-    // The user modules the main module imports, transitively, analysed
-    // with it as one program (their functions take what the importers
-    // pass). Resolved now; the converter finds them in the cache.
+    // The user modules the main module imports, transitively: their
+    // module variables are qualified, and with --python-type-analysis
+    // they are analysed with it as one program (their functions take what
+    // the importers pass). Resolved now; the converter finds them in the
+    // cache.
     discovering_program_modules() = true;
     std::vector<std::string> todo;
     {
@@ -1063,9 +1303,14 @@ bool python_languaget::parse(
       todo.insert(todo.end(), names.begin(), names.end());
     }
     discovering_program_modules() = false;
-    for(const auto &u : user)
-      program_analysed_modules().insert(u.first);
-    python_type_analysis_program(parse_tree.ast_json, user);
+    // each module's globals its own (the converter's namespace is one)
+    qualify_module_variables(parse_tree.ast_json, user);
+    if(python_type_analysis_enabled())
+    {
+      for(const auto &u : user)
+        program_analysed_modules().insert(u.first);
+      python_type_analysis_program(parse_tree.ast_json, user);
+    }
   }
   apply_type_annotations(path, parse_tree.ast_json, message_handler);
 
