@@ -289,6 +289,8 @@ std::optional<perf_quantityt> perf_gatingt::loop_bound_size(
   loop_bound_analysist &analysis = bound_analysis();
   const auto start = std::chrono::steady_clock::now();
   const bool first = bounded_functions.insert(context.function_id).second;
+  if(first)
+    analysis.set_max_seconds(options.bound_total_seconds - bound_seconds);
   const loop_boundt *bound =
     analysis.loop_bound(context.function_id, loop.header);
   const function_boundst &function = analysis.analyse(context.function_id);
@@ -881,6 +883,8 @@ std::optional<perf_quantityt> perf_gatingt::callee_bound_size(
   loop_bound_analysist &analysis = bound_analysis();
   const auto start = std::chrono::steady_clock::now();
   const bool first = bounded_functions.insert(callee).second;
+  if(first)
+    analysis.set_max_seconds(options.bound_total_seconds - bound_seconds);
   const function_boundst &bounds = analysis.analyse(callee);
   if(first)
     record_bound_time(callee, start);

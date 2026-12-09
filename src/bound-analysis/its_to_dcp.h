@@ -105,6 +105,7 @@ Author: Michael Tautschnig
 #include "its.h"
 #include "its_solver.h"
 
+#include <chrono>
 #include <map>
 #include <optional>
 #include <string>
@@ -132,6 +133,9 @@ struct its_to_dcp_optionst
   /// variables not modified in the SCC (normally such constraints cannot
   /// limit the number of iterations)
   bool all_guard_norms = false;
+  /// If set, the solver queries of the abstraction throw an
+  /// analysis_exceptiont once this time has passed (its_solvert::deadline)
+  std::optional<std::chrono::steady_clock::time_point> deadline;
 };
 
 /// A norm of the abstraction: an integer expression over the ITS variables.

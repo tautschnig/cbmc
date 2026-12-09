@@ -104,6 +104,7 @@ Author: Daniel Kroening, kroening@kroening.com
   "(show-loop-bounds)(loop-bounds-complete-runs)(loop-bounds-no-per-entry)" \
   "(loop-bounds-show-dcp)(loop-bounds-no-contextualize)" \
   "(loop-bounds-time-budget):(loop-bounds-max-instructions):" \
+  "(loop-bounds-max-seconds):" \
   "(verbosity):(version)(xml-ui)(json-ui)" \
   "(accelerate)(constant-propagator)" \
   "(k-induction):(step-case)(base-case)" \

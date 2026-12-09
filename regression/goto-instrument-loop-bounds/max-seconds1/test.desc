@@ -1,0 +1,17 @@
+CORE
+main.c
+--show-loop-bounds --its-function count --loop-bounds-max-seconds 0.000001
+^EXIT=0$
+^SIGNAL=0$
+^  not analysed: the loop bound analysis of the function took more than 1e-06 seconds$
+--
+^    bound: max\(n, 0\)
+--
+With --loop-bounds-max-seconds, the analysis of a function is abandoned
+once it has taken that long (loop_bound_optionst::max_seconds; checked
+after inlining, the ITS translation, each variant of the abstraction and
+bound computation, and in the ITS solver's queries): its loops get no
+bounds, with the reason. The size gate of goto-analyzer --perf-findings
+sets it to what is left of its total budget, so that one function cannot
+take more than the budget. A limit of a microsecond is used up before the
+translation.

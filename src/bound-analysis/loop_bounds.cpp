@@ -126,6 +126,7 @@ its_analysist analyse_its(
   if(contextualize_its)
   {
     its_solvert solver{original, message_handler};
+    solver.deadline = options.abstraction.deadline;
     refined =
       contextualize(original, solver, options.max_contextualized_transitions);
   }
@@ -666,6 +667,26 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
   const auto start = clockt::now();
   function_boundst &result = cache[function];
   result.function = function;
+  // the limit of options.max_seconds
+  std::optional<clockt::time_point> limit;
+  if(options.max_seconds > 0)
+  {
+    limit = start + std::chrono::duration_cast<clockt::duration>(
+                      std::chrono::duration<double>(options.max_seconds));
+  }
+  auto out_of_time = [&limit]()
+  { return limit.has_value() && clockt::now() >= *limit; };
+  auto give_up = [&]() -> const function_boundst &
+  {
+    std::ostringstream limit_text;
+    limit_text << options.max_seconds;
+    result.error = "the loop bound analysis of the function took more than " +
+                   limit_text.str() + " seconds";
+    result.loops.clear();
+    result.cost = bound_exprt::infinity();
+    result.statistics.seconds = seconds_since(start);
+    return result;
+  };
 
   const auto f = goto_model.goto_functions.function_map.find(function);
   PRECONDITION(f != goto_model.goto_functions.function_map.end());
@@ -747,6 +768,9 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
     return result;
   }
 
+  if(out_of_time())
+    return give_up();
+
   std::optional<itst> its;
   auto phase = clockt::now();
   try
@@ -755,7 +779,18 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
     // not change what a function writes
     if(!context)
       context = std::make_unique<its_translation_contextt>(goto_model);
-    its = goto_to_its(*model, function, options.its, *context, message_handler);
+    if(out_of_time())
+      return give_up();
+    // the translation stops at the limit, too
+    goto_to_its_optionst its_options = options.its;
+    if(limit.has_value())
+    {
+      const double left =
+        std::chrono::duration<double>(*limit - clockt::now()).count();
+      if(its_options.max_seconds <= 0 || left < its_options.max_seconds)
+        its_options.max_seconds = left;
+    }
+    its = goto_to_its(*model, function, its_options, *context, message_handler);
   }
   catch(const analysis_exceptiont &e)
   {
@@ -780,6 +815,9 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
     wanted.push_back(iteration_starts(*its, l));
   }
 
+  if(out_of_time())
+    return give_up();
+
   std::optional<clockt::time_point> deadline;
   if(options.time_budget_seconds > 0)
   {
@@ -787,11 +825,26 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
       start + std::chrono::duration_cast<clockt::duration>(
                 std::chrono::duration<double>(options.time_budget_seconds));
   }
+  // the optional parts stop at the limit, too
+  if(limit.has_value() && (!deadline.has_value() || *limit < *deadline))
+    deadline = limit;
+  // the solver queries stop at the limit
+  loop_bound_optionst limited = options;
+  limited.abstraction.deadline = limit;
   // without loops, there is nothing to bound
-  const combined_analysist analysis =
-    headers.empty()
-      ? combined_analysist{}
-      : analyse_variants(*its, wanted, options, deadline, message_handler);
+  combined_analysist analysis;
+  try
+  {
+    if(!headers.empty())
+      analysis =
+        analyse_variants(*its, wanted, limited, deadline, message_handler);
+  }
+  catch(const analysis_exceptiont &)
+  {
+    return give_up();
+  }
+  if(out_of_time())
+    return give_up();
   result.statistics.abstraction_seconds = analysis.abstraction_seconds;
   result.statistics.bound_seconds = analysis.bound_seconds;
   result.statistics.norms = analysis.norms;
@@ -886,12 +939,20 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
     {
       its_locationt new_header = 0;
       const itst sub = loop_its(*its, h, new_header);
-      const combined_analysist sub_analysis = analyse_variants(
-        sub,
-        {back_edges(sub, new_header), iteration_starts(sub, new_header)},
-        options,
-        deadline,
-        message_handler);
+      combined_analysist sub_analysis;
+      try
+      {
+        sub_analysis = analyse_variants(
+          sub,
+          {back_edges(sub, new_header), iteration_starts(sub, new_header)},
+          limited,
+          deadline,
+          message_handler);
+      }
+      catch(const analysis_exceptiont &)
+      {
+        return give_up();
+      }
       loop.per_entry_bound =
         tighter(sub_analysis.bounds[0], sub_analysis.bounds[1]);
       loop.per_entry_symbols =
@@ -899,6 +960,8 @@ const function_boundst &loop_bound_analysist::analyse(const irep_idt &function)
       loop.per_entry_dcp = sub_analysis.debug;
       result.statistics.solver_queries += sub_analysis.solver_queries;
       result.statistics.sat_calls += sub_analysis.sat_calls;
+      if(out_of_time())
+        return give_up();
     }
 
     result.loops.push_back(std::move(loop));

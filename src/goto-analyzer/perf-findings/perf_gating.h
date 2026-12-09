@@ -84,7 +84,9 @@ struct perf_gating_optionst
   double bound_its_seconds = 10;
   /// Once the loop bound analysis has taken this long (seconds) for one
   /// model, it is not run again; trip counts then come from the exit
-  /// conditions only.
+  /// conditions only. The analysis of each function stops when what is
+  /// left of it is used up (loop_bound_optionst::max_seconds): one function
+  /// cannot take more than the whole budget.
   double bound_total_seconds = 60;
   /// If set, the functions that the model exports (perf_visibility.h): the
   /// parameters of other functions are not input.

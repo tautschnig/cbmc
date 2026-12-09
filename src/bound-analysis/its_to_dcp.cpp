@@ -82,6 +82,7 @@ public:
       log(message_handler),
       solver(its, message_handler)
   {
+    solver.deadline = options.deadline;
   }
 
   its_to_dcp_resultt operator()();

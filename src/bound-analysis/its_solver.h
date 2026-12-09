@@ -108,6 +108,11 @@ public:
   /// Largest bit-vector width used in a query
   std::size_t max_width = 256;
 
+  /// If set, check(), implies() and fixed_value() throw an
+  /// analysis_exceptiont once this time has passed (the time limit of the
+  /// loop bound analysis of one function, loop_bound_optionst::max_seconds)
+  std::optional<std::chrono::steady_clock::time_point> deadline;
+
   /// Time limit per SAT call in seconds (0 for no limit), where supported
   /// by the SAT solver
   unsigned time_limit_seconds = 2;

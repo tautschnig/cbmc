@@ -129,6 +129,16 @@ struct loop_bound_optionst
   /// If positive, the contextualized variant and the per-entry analyses are
   /// skipped once the analysis of a function has taken this long
   double time_budget_seconds = 0;
+  /// If positive, the analysis of a function is abandoned once it has taken
+  /// this long (seconds): its loops get no bounds, and
+  /// function_boundst::error says why. It is checked after inlining, after
+  /// the ITS translation (which itself stops at the smaller of
+  /// its.max_seconds and the time left), after each variant of the
+  /// abstraction and bound computation, and before each per-entry
+  /// analysis; the optional parts also stop at it. The model-wide facts
+  /// that the first analysed function computes (the private copy of the
+  /// model, the write summaries) count against that function.
+  double max_seconds = 0;
   /// Whether to record the DCP, the local bounds and the transition bounds
   /// in function_boundst::dcp (for debugging and tests)
   bool record_dcp = false;
@@ -307,9 +317,17 @@ public:
     const irep_idt &function,
     goto_programt::const_targett loop_header);
 
+  /// Set loop_bound_optionst::max_seconds for the functions analysed from
+  /// now on (results already computed are kept): a caller with a time
+  /// budget for all functions passes what is left of it.
+  void set_max_seconds(double seconds)
+  {
+    options.max_seconds = seconds;
+  }
+
 private:
   const goto_modelt &goto_model;
-  const loop_bound_optionst options;
+  loop_bound_optionst options;
   message_handlert &message_handler;
   /// private copy of the model, for inlining
   std::unique_ptr<goto_modelt> working_copy;

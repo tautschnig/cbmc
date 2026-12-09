@@ -13,6 +13,7 @@ Author: Michael Tautschnig
 
 #include <util/arith_tools.h>
 #include <util/bitvector_types.h>
+#include <util/exception_utils.h>
 #include <util/message.h>
 #include <util/namespace.h>
 #include <util/std_expr.h>
@@ -130,6 +131,8 @@ its_solvert::resultt its_solvert::check(
   const its_conjunctiont &premise,
   const std::vector<its_constraintt> &constraints)
 {
+  if(deadline.has_value() && std::chrono::steady_clock::now() >= *deadline)
+    throw analysis_exceptiont{"the ITS solver's time limit is used up"};
   ++stats.queries;
   const auto ranges = [this](its_vart v) { return its.range(v); };
 
@@ -214,6 +217,8 @@ its_solvert::resultt its_solvert::bit_blast(
   const std::vector<its_constraintt> &constraints,
   std::map<its_vart, mp_integer> *model)
 {
+  if(deadline.has_value() && std::chrono::steady_clock::now() >= *deadline)
+    throw analysis_exceptiont{"the ITS solver's time limit is used up"};
   // the width needed by the constraints to be checked, which must all be
   // encoded, and by the premise constraints that can be encoded
   std::size_t width = 2;
