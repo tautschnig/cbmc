@@ -216,6 +216,8 @@
         <module>jsr2</module>
         <module>JumpSimplification</module>
         <module>lambda-boxing</module>
+        <module>lambda-boxing-class-path</module>
+        <module>lambda-boxing-unreferenced-class</module>
         <module>lambda-defined-on-string-type</module>
         <module>lambda-generic-boxing</module>
         <module>lambda-inherited-interface</module>

@@ -1,0 +1,13 @@
+CORE
+UnboxReturn
+--function UnboxReturn.check --java-assume-inputs-non-null -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The lambda for Holder::get implements long apply(Object): the interface
+method's argument is the receiver of Holder.get, and the lambda unboxes the
+result with Number.longValue.

@@ -1,0 +1,14 @@
+CORE
+UnboxNumber
+--function UnboxNumber.check --java-assume-inputs-non-null -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The lambda synthesised for UnboxNumber::record unboxes its Object argument
+with Number.longValue. No class file refers to java.lang.Number, so the class
+was neither loaded nor given a stub class, and converting the lambda failed
+an invariant ("must exist in the symbol table").

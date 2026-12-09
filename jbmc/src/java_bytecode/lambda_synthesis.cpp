@@ -620,6 +620,34 @@ get_unboxing_method(const pointer_typet &maybe_boxed_type)
                          : std::optional<irep_idt>{};
 }
 
+/// \return the identifier of the method that box_or_unbox_type_if_necessary
+///   calls to convert a value of type \p original_type to \p required_type:
+///   a boxing method such as `java.lang.Long.valueOf(J)` if only
+///   \p required_type is a reference type, an unboxing method such as
+///   `java.lang.Number.longValue()` or `java.lang.Long.longValue()` if only
+///   \p original_type is one, and an empty optional if both or neither are
+///   reference types or the other type is not a Java primitive type
+static std::optional<irep_idt>
+get_boxing_method(const typet &original_type, const typet &required_type)
+{
+  const bool original_is_pointer = can_cast_type<pointer_typet>(original_type);
+  if(original_is_pointer == can_cast_type<pointer_typet>(required_type))
+    return {};
+
+  const auto *primitive_type_info = get_java_primitive_type_info(
+    original_is_pointer ? required_type : original_type);
+  if(primitive_type_info == nullptr)
+    return {};
+
+  if(original_is_pointer)
+  {
+    // Use the static type if it is a boxed type
+    return get_unboxing_method(to_pointer_type(original_type))
+      .value_or(primitive_type_info->unboxing_function_name);
+  }
+  return primitive_type_info->boxed_type_factory_method;
+}
+
 /// Produce a class_method_descriptor_exprt or symbol_exprt for
 /// \p function_symbol depending on whether virtual dispatch could be required
 /// (i.e., if it is non-static and its 'this' parameter is a non-final type)
@@ -745,10 +773,10 @@ exprt box_or_unbox_type_if_necessary(
   // One is a pointer, the other a primitive -- box or unbox as necessary, and
   // check the types are consistent:
 
-  const auto *primitive_type_info = get_java_primitive_type_info(
-    original_is_pointer ? required_type : original_type);
+  const std::optional<irep_idt> transform_function_id =
+    get_boxing_method(original_type, required_type);
   INVARIANT(
-    primitive_type_info != nullptr,
+    transform_function_id.has_value(),
     "A Java non-pointer type involved in a type disagreement should"
     " be a primitive");
 
@@ -758,15 +786,8 @@ exprt box_or_unbox_type_if_necessary(
   const symbol_exprt fresh_local = create_and_declare_local(
     function_id, fresh_local_name, required_type, symbol_table, code_block);
 
-  const irep_idt transform_function_id =
-    original_is_pointer
-      ? get_unboxing_method(
-          to_pointer_type(original_type)) // Use static type if known
-          .value_or(primitive_type_info->unboxing_function_name)
-      : primitive_type_info->boxed_type_factory_method;
-
   const symbolt &transform_function_symbol = get_or_create_boxing_method(
-    transform_function_id, original_is_pointer, symbol_table);
+    *transform_function_id, original_is_pointer, symbol_table);
 
   const typet &transform_function_param_type =
     to_code_type(transform_function_symbol.type).parameters()[0].type();
@@ -796,6 +817,72 @@ exprt adjust_type_if_necessary(
     box_or_unbox_type_if_necessary(
       expr, required_type, code_block, symbol_table, function_id, role),
     required_type);
+}
+
+/// If box_or_unbox_type_if_necessary boxes or unboxes a value of type
+/// \p original_type to convert it to \p required_type, add the name of the
+/// class declaring the method it calls to \p class_refs.
+static void add_boxing_class_ref(
+  const typet &original_type,
+  const typet &required_type,
+  std::set<irep_idt> &class_refs)
+{
+  const std::optional<irep_idt> method_id =
+    get_boxing_method(original_type, required_type);
+  if(!method_id.has_value())
+    return;
+  // The identifiers are java::<class>.<method>:<descriptor>
+  const std::string name = id2string(strip_java_namespace_prefix(*method_id));
+  const std::size_t dot = name.rfind('.', name.find(':'));
+  INVARIANT(
+    dot != std::string::npos,
+    "boxing methods are named class.method:descriptor");
+  class_refs.insert(name.substr(0, dot));
+}
+
+std::set<irep_idt> lambda_boxing_class_refs(
+  const java_method_typet &interface_method_type,
+  const java_bytecode_parse_treet::classt::lambda_method_handlet
+    &lambda_method_handle)
+{
+  std::set<irep_idt> class_refs;
+  const auto &implementation_type =
+    to_java_method_type(lambda_method_handle.get_method_descriptor().type());
+  const auto &interface_parameters = interface_method_type.parameters();
+  const auto &implementation_parameters = implementation_type.parameters();
+
+  // As in invokedynamic_synthetic_method, the interface method's parameters
+  // are passed to the last parameters of the implementation method. The
+  // parameters before them take the captured values, which have the same
+  // types (see the linkage invariants of LambdaMetafactory). If the
+  // implementation is an instance method without captured values, the first
+  // interface parameter is its receiver, which is not in
+  // implementation_parameters.
+  const std::size_t interface_arity = interface_parameters.size();
+  const std::size_t implementation_arity = implementation_parameters.size();
+  const std::size_t first = interface_arity > implementation_arity
+                              ? interface_arity - implementation_arity
+                              : 0;
+  for(std::size_t i = first; i < interface_arity; ++i)
+  {
+    add_boxing_class_ref(
+      interface_parameters[i].type(),
+      implementation_parameters[i + implementation_arity - interface_arity]
+        .type(),
+      class_refs);
+  }
+
+  if(
+    lambda_method_handle.handle_type !=
+    java_class_typet::method_handle_kindt::LAMBDA_CONSTRUCTOR_HANDLE)
+  {
+    add_boxing_class_ref(
+      implementation_type.return_type(),
+      interface_method_type.return_type(),
+      class_refs);
+  }
+
+  return class_refs;
 }
 
 /// Create the body for the synthetic method implementing an invokedynamic

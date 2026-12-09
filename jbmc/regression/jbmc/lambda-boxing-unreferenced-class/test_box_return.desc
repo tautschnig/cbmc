@@ -1,0 +1,13 @@
+CORE
+BoxReturn
+--function BoxReturn.check --java-assume-inputs-non-null -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The lambda for BoxReturn::seven boxes its long result with Long.valueOf.
+No class file refers to java.lang.Long, so converting the lambda failed an
+invariant (identifier java::java.lang.Long was not found).

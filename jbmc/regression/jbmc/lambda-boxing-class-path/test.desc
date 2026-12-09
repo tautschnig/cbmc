@@ -1,0 +1,17 @@
+CORE
+ClassPathNumber
+--function ClassPathNumber.check --java-assume-inputs-non-null -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The lambda synthesised for ClassPathNumber::record unboxes its argument with
+Number.longValue. java.lang.Number is on the class path (target/classes has
+the stand-in of src/main/java/java/lang), but no class file refers to it, so
+it was not loaded and converting the lambda failed an invariant ("must exist
+in the symbol table"). It is now loaded from the class path: with a stub
+class instead, longValue would return a nondeterministic value and the
+assertion would fail.

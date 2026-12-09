@@ -8,11 +8,6 @@ Author: Daniel Kroening, kroening@kroening.com
 
 #include "java_bytecode_parser.h"
 
-#include <algorithm>
-#include <fstream>
-#include <map>
-#include <string>
-
 #include <util/arith_tools.h>
 #include <util/ieee_float.h>
 #include <util/parser.h>
@@ -23,6 +18,12 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "java_bytecode_parse_tree.h"
 #include "java_string_literal_expr.h"
 #include "java_types.h"
+#include "lambda_synthesis.h"
+
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <string>
 
 class java_bytecode_parsert final : public parsert
 {
@@ -2106,6 +2107,23 @@ void java_bytecode_parsert::read_bootstrapmethods_entry()
       << messaget::quote_end << "\n  interface type is "
       << pool_entry(interface_type_argument.ref1).s << "\n  method type is "
       << pool_entry(method_type_argument.ref1).s << messaget::eom;
+
+    // The method synthesised for the lambda may box or unbox arguments and
+    // the return value with methods of classes (such as java.lang.Number)
+    // that this class file need not refer to, as at run time the JVM's
+    // LambdaMetafactory converts them. Load these classes as if it did.
+    const std::optional<typet> interface_method_type = java_type_from_string(
+      id2string(pool_entry(interface_type_argument.ref1).s));
+    if(
+      interface_method_type.has_value() &&
+      can_cast_type<java_method_typet>(*interface_method_type))
+    {
+      const std::set<irep_idt> boxing_class_refs = lambda_boxing_class_refs(
+        to_java_method_type(*interface_method_type), *lambda_method_handle);
+      parse_tree.class_refs.insert(
+        boxing_class_refs.begin(), boxing_class_refs.end());
+    }
+
     parse_tree.parsed_class.add_method_handle(
       bootstrap_method_index, *lambda_method_handle);
   }

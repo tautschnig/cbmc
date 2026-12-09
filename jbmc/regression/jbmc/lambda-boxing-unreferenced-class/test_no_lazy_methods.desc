@@ -1,0 +1,11 @@
+CORE
+UnboxNumber
+--function UnboxNumber.check --java-assume-inputs-non-null --no-lazy-methods -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+As test.desc, converting all methods up front.

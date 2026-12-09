@@ -1,0 +1,11 @@
+CORE
+UnboxCharacter
+--function UnboxCharacter.check --java-assume-inputs-non-null -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+As test.desc, unboxing with Character.charValue.

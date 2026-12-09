@@ -1,0 +1,12 @@
+CORE
+BoxParameter
+--function BoxParameter.check --java-assume-inputs-non-null -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+Invariant check failed
+--
+The lambda for BoxParameter::record boxes its int argument with
+Integer.valueOf; no class file refers to java.lang.Integer.
