@@ -1,0 +1,14 @@
+CORE
+main.c
+--function collect --loop-line 10 --site-line 12 --callee realloc --sizes 2,3,4,5,6 --no-library-models
+^EXIT=0$
+^SIGNAL=0$
+^failure: none$
+^growth __CPROVER_cost_steps: O\(n\) \(2: 4, 3: 6, 4: 8, 5: 10, 6: 12\)$
+--
+O\(n\^2\)
+--
+With --no-library-models, realloc gets a generated body that returns a fresh
+1-byte object, so the copying cost (the old object's size) stays at most one
+byte per call and the steps counter grows linearly: the old behaviour, kept
+for comparisons with earlier runs.

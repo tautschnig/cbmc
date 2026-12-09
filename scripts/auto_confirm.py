@@ -15,11 +15,14 @@ except for the bound N):
     entry function to the finding's function, the finding's function and
     the functions it calls directly (to --function-depth), the named
     callees and the functions they call directly (to --callee-depth) keep
-    their bodies. The other functions that these call directly, if CBMC's
-    C library has no model for them, get generated bodies that return a
+    their bodies. C library functions that these call get CBMC's library
+    models (realloc, malloc, strlen, fgets, ...), whose loops and cost
+    summaries are counted (--no-library-models: none). The other functions
+    that they call directly get generated bodies that return a
     non-deterministic value: NULL or a fresh object for pointers
-    (goto-instrument --generate-function-body, nondet-return). Their cost is not counted, and their side effects on
-    arguments and globals are not modelled.
+    (goto-instrument --generate-function-body, nondet-return). Their cost
+    is not counted, and their side effects on arguments and globals are
+    not modelled.
   - State: the entry function's parameters and the globals that the kept
     functions use are non-deterministic (goto-harness --harness-type
     call-function --nondet-reachable-globals), pointers as trees of fresh
@@ -691,6 +694,28 @@ class Confirmer:
                     entry["fit"] = fitted[0] if fitted else None
             self.result["growth"][symbol] = entry
 
+    def add_entry_point(self, reduced, entry):
+        """Give the reduced program an entry point that calls the entry
+        function (goto-cc --function), so that goto-instrument
+        --cost-instrument links CBMC's C library models (realloc, malloc,
+        strlen, ...) into it before the remaining functions without a body
+        get generated bodies: goto-instrument links only the functions
+        reachable from the entry point, and without one it links none, so
+        that realloc, for example, got a generated body that returns a
+        1-byte object and its copying cost was never counted. Return the
+        new program, or the reduced one if goto-cc fails (then the library
+        functions get generated bodies, as before)."""
+        with_entry = self.path("reduced-entry.gb")
+        code, out, err, _ = self.tools.run(
+            [self.tools.goto_cc, "--function", entry, reduced, "-o",
+             with_entry], self.args.tool_timeout, "entry point")
+        if code != 0:
+            self.result["library_models"] = "not linked: " + \
+                error_summary(out, err)
+            return reduced
+        self.result["library_models"] = "linked"
+        return with_entry
+
     def main(self):
         start = time.monotonic()
         counters = []
@@ -705,6 +730,8 @@ class Confirmer:
                  "^(?!(?:%s)$)(?!__CPROVER).*" % keep_names, program,
                  reduced] + self.library_options(), self.args.tool_timeout,
                 "remove bodies")
+            if self.args.library_models:
+                reduced = self.add_entry_point(reduced, entry)
             counters = self.counters(finding_loop, site_loop)
             self.result["counters"] = [s for _, s in counters]
             for size in self.args.sizes:
@@ -770,6 +797,12 @@ def main():
                         type=lambda v: v if v == "n" else int(v),
                         help="depth of the non-deterministic pointer trees "
                         "of the harness (default 3; n: the size)")
+    parser.add_argument("--no-library-models", dest="library_models",
+                        action="store_false",
+                        help="do not link CBMC's C library models; library "
+                        "functions then get generated bodies like other "
+                        "functions without a body (the behaviour before "
+                        "the models were linked)")
     parser.add_argument("--stub-tree-depth", type=int, default=2,
                         help="depth of the pointer trees that generated "
                         "bodies return (default 2)")

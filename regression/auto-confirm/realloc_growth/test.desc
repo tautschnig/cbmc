@@ -1,0 +1,17 @@
+CORE
+main.c
+--function collect --loop-line 10 --site-line 12 --callee realloc --sizes 2,3,4,5,6
+^EXIT=0$
+^SIGNAL=0$
+^failure: none$
+^growth __CPROVER_cost_loop_collect_0: O\(n\) \(2: 2, 3: 3, 4: 4, 5: 5, 6: 6\)$
+^growth __CPROVER_cost_steps: O\(n\^2\) \(2: 10, 3: 21, 4: 36, 5: 55, 6: 78\)$
+--
+--
+The array grows by one element per item, and realloc may copy the whole
+block: realloc is CBMC's library model (linked by goto-instrument
+--cost-instrument once the program has an entry point), and its cost summary
+min(old size, new size) adds 4k bytes for the k-th reallocation, quadratic in
+total (2n^2 + n steps with the function entries and back-edges). Before the
+library models were linked, realloc got a generated body that returned a
+1-byte object, and the steps counter grew linearly.
