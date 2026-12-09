@@ -4337,6 +4337,20 @@ definitions escape, the suite passes with the library's models analysed
 too, and they are now (harness programs unchanged by it: the consumers
 do not narrow Counter's code, whose keys are int or bool there).
 
+**Where the time goes now (2026-12-09).** With the analysis,
+1p1lo_tight's type-tag instructions are 261 of 4717 and its time is
+symex (about 105 s) and the solver (135 to 145 s). A perf profile of the
+symex phase (199 Hz, 115 s): `irept::operator==` 18 %, sharing-tree
+reference counting and detach 9 %, `irept::find`/`get` 9 %, malloc/free
+7 %, and SSA identifier strings (`build_ssa_identifier_rec`, ostream
+inserts, string hashing) about 10 %. These are CBMC's symex costs per
+SSA symbol and expression: field sensitivity expands each python_value
+(seven fields) and each list[python_value] (16 elements of seven fields)
+into separate symbols. The front end's levers are fewer tagged values
+and smaller ones: stage 3 (typed representations where the analysis
+gives one kind), a python_value without the fields a value's kinds do
+not use, and fewer temporaries. OPEN.
+
 Next: the other consumers (`len`, iteration, `in`, the hashability and
 slot checks, per-key dict views; a set of two kinds, int or bool, could
 narrow a numeric slot's bound) and stage 3.
