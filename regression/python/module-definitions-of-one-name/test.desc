@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2.2, 7.11: a function or class of a module is that module's. Main's
+`def scale` and `class K` replaced m2's of the same names in the
+converter's one namespace, so `m2.scale(1)` called main's (a false proof,
+present at 43e67a737c5). A user module's function or class whose name
+another module of the program also defines is now renamed in its module;
+`m.f` and `from m import f [as g]` (the importer's uses renamed: the
+converter does not follow a function bound to another name) use it.

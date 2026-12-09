@@ -738,6 +738,23 @@ std::set<std::string> module_variables(const jsont &ast)
   return out;
 }
 
+/// The functions and classes a module's top level defines.
+std::set<std::string> module_definitions(const jsont &ast)
+{
+  std::set<std::string> out;
+  const auto &obj = to_json_object(ast);
+  const auto body = obj.find("body");
+  if(body == obj.end() || !body->second.is_array())
+    return out;
+  for(const auto &st : to_json_array(body->second))
+  {
+    const std::string t = node_type(st);
+    if(t == "FunctionDef" || t == "AsyncFunctionDef" || t == "ClassDef")
+      out.insert(to_json_object(st)["name"].value);
+  }
+  return out;
+}
+
 jsont located_name(
   const json_objectt &at,
   const std::string &id,
@@ -775,9 +792,14 @@ static void qualify_module_variables(
   for(const auto &u : users)
     if(u.second != nullptr && u.second->is_object())
       all.push_back(u);
-  std::map<std::string, std::set<std::string>> vars;
+  std::map<std::string, std::set<std::string>> vars, defs, names;
   for(const auto &m : all)
+  {
     vars[m.first] = module_variables(*m.second);
+    defs[m.first] = module_definitions(*m.second);
+    names[m.first] = vars[m.first];
+    names[m.first].insert(defs[m.first].begin(), defs[m.first].end());
+  }
   std::set<std::string> idents;
   for(const auto &m : all)
   {
@@ -799,8 +821,10 @@ static void qualify_module_variables(
     };
     count(*m.second);
   }
-  // module name -> its renamed variables
+  // module name -> its renamed variables, functions and classes
   std::map<std::string, std::map<std::string, std::string>> renamed;
+  auto is_def = [&](const std::string &mod, const std::string &x)
+  { return defs[mod].count(x) != 0; };
   for(const auto &m : all)
   {
     if(m.first.empty())
@@ -809,11 +833,11 @@ static void qualify_module_variables(
     for(auto &ch : tag)
       if(ch == '.')
         ch = '_';
-    for(const auto &x : vars[m.first])
+    for(const auto &x : names[m.first])
     {
       bool shared = false;
       for(const auto &o : all)
-        shared = shared || (o.first != m.first && vars[o.first].count(x));
+        shared = shared || (o.first != m.first && names[o.first].count(x));
       if(!shared)
         continue;
       std::string to = x + "__mod_" + tag;
@@ -827,11 +851,25 @@ static void qualify_module_variables(
   }
   if(renamed.empty())
     return;
+  // the new names are bound names of every module (the converter's
+  // NameError check reads _all_bound_names, computed before the renaming)
+  for(const auto &m : all)
+  {
+    auto &obj = to_json_object(*m.second);
+    jsont &bn = obj["_all_bound_names"];
+    if(!bn.is_array())
+      bn = json_arrayt{};
+    for(const auto &r : renamed)
+      for(const auto &kv : r.second)
+        to_json_array(bn).push_back(json_stringt{kv.second});
+  }
   // the importers
   for(const auto &w : all)
   {
     // names bound to a module by `import m [as k]`
     std::map<std::string, std::string> module_names;
+    // importer names of a renamed function or class: renamed uses
+    std::vector<std::pair<std::string, std::string>> def_uses;
     std::function<void(jsont &)> rewrite = [&](jsont &n)
     {
       if(n.is_array())
@@ -841,15 +879,20 @@ static void qualify_module_variables(
         for(auto &st : arr)
         {
           rewrite(st);
-          out.push_back(st);
           if(node_type(st) != "ImportFrom")
+          {
+            out.push_back(st);
             continue;
+          }
           auto &so = to_json_object(st);
-          if(so["level"].is_number() && so["level"].value != "0")
-            continue;
           const auto r = renamed.find(so["module"].value);
-          if(r == renamed.end() || !so["names"].is_array())
+          if(
+            (so["level"].is_number() && so["level"].value != "0") ||
+            r == renamed.end() || !so["names"].is_array())
+          {
+            out.push_back(st);
             continue;
+          }
           std::vector<std::pair<std::string, std::string>> binds;
           for(auto &a : to_json_array(so["names"]))
           {
@@ -858,8 +901,16 @@ static void qualify_module_variables(
             if(nm == "*")
             {
               for(const auto &kv : r->second)
-                if(kv.first.empty() || kv.first[0] != '_')
+              {
+                if(!kv.first.empty() && kv.first[0] == '_')
+                  continue;
+                if(!is_def(so["module"].value, kv.first))
                   binds.emplace_back(kv.first, kv.second);
+                else if(
+                  &n == &to_json_object(*w.second)["body"] &&
+                  names[w.first].count(kv.first) == 0)
+                  def_uses.emplace_back(kv.first, kv.second);
+              }
               continue;
             }
             const auto x = r->second.find(nm);
@@ -869,8 +920,21 @@ static void qualify_module_variables(
               ao["asname"].is_string() ? ao["asname"].value : nm;
             ao["name"] = json_stringt{x->second};
             ao["asname"] = jsont{};
+            if(is_def(so["module"].value, nm))
+            {
+              // a function or class: the importer's uses name it directly
+              // (the converter does not follow a function bound to another
+              // name); at the top level only, and not when the importer
+              // defines the name too
+              if(
+                &n == &to_json_object(*w.second)["body"] &&
+                names[w.first].count(as) == 0)
+                def_uses.emplace_back(as, x->second);
+              continue;
+            }
             binds.emplace_back(as, x->second);
           }
+          out.push_back(st);
           // PLR 7.11: the import binds the importer's name to the object
           for(const auto &b : binds)
           {
@@ -936,6 +1000,9 @@ static void qualify_module_variables(
     };
     imports(*w.second);
     rewrite(*w.second);
+    for(const auto &du : def_uses)
+      rename_in_scope(
+        {&to_json_object(*w.second)["body"]}, du.first, du.second, true);
   }
 }
 
