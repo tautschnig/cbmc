@@ -1,0 +1,21 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-recall --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^src/lib.rs:[0-9]+: F7 \[proven\] in print_appending: Printer::write_appending\(p, .*\)$
+^  cost: each iteration costs O\(`p->line`\) and grows it by 1: O\(n\^2\) for n iterations$
+^src/lib.rs:[0-9]+: F7 \[proven\] in print_doubling: Map::double_lines\(&p->map\)$
+^  cost: each iteration costs O\(`\(&p->map\)->lines\.len`\) and grows it by 1: O\(n\^2\) for n iterations$
+--
+^src/lib.rs:[0-9]+: .*F7 .* in print:
+--
+Map::ensure_lines counts `line` up from `self.lines.len()` to
+`generated_line` and pushes a line in every iteration: it runs only until
+the lines reach the bound, so its cost is the growth (counts_own_growth in
+counted_loop_facts), and the loop in `print`, which writes one source map
+entry per output line, is linear. Map::append_lines counts from 0: it adds
+`generated_line + 1` lines on every call, and the loop in `print_appending`
+is quadratic. Map::double_lines counts down from `self.lines.len()`: it
+adds as many lines as there are, a cost linear in the length, and the loop
+in `print_doubling` is reported.

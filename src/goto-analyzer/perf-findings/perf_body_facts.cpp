@@ -30,6 +30,7 @@ Author: Michael Tautschnig
 #include "perf_util.h"
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <limits>
 #include <tuple>
@@ -1954,6 +1955,142 @@ bound_terms(const function_contextt &context, const exprt &bound)
   return depends(context, bound, true);
 }
 
+/// \return true if \p increment, as source text, is a positive integer
+///   constant, possibly with a suffix such as `1u` (as constant_increment
+///   of perf_detect_f7.cpp)
+static bool positive_constant_text(const std::string &increment)
+{
+  std::size_t digits = 0;
+  while(digits < increment.size() && std::isdigit(increment[digits]))
+    ++digits;
+  if(digits == 0 || increment.find_first_not_of('0') >= digits)
+    return false;
+  return increment.find_first_not_of("uUlL", digits) == std::string::npos;
+}
+
+/// \return the instructions of \p loop that grow location \p size by a
+///   constant of at least 1: own-code growth sites, and calls whose
+///   callee's summary grows the location by a constant through a pointer
+///   argument
+static std::set<unsigned> loop_growth_sites(
+  const function_contextt &context,
+  const perf_body_factst &facts,
+  const natural_loopst::loopt &loop,
+  const perf_patht &size)
+{
+  std::set<unsigned> in_loop;
+  for(const auto &t : loop)
+    in_loop.insert(t->location_number);
+  std::set<unsigned> result;
+  const auto own = facts.growth_sites.find(size);
+  if(own != facts.growth_sites.end())
+  {
+    for(const auto n : own->second)
+    {
+      if(in_loop.count(n) != 0)
+        result.insert(n);
+    }
+  }
+  for(const auto &call : facts.calls)
+  {
+    if(in_loop.count(call.instruction->location_number) == 0)
+      continue;
+    const function_summaryt *callee = context.body_summary(call.callee);
+    if(callee == nullptr)
+      continue;
+    for(const auto &grown : callee->grown_fields)
+    {
+      const perf_patht &path = grown.first;
+      if(
+        path.root != perf_patht::roott::PARAMETER ||
+        path.parameter >= call.object.size() || !call.object[path.parameter])
+      {
+        continue;
+      }
+      const auto lifted = perf_substitute(path, *call.object[path.parameter]);
+      if(positive_constant_text(grown.second) && lifted == size)
+        result.insert(call.instruction->location_number);
+    }
+  }
+  return result;
+}
+
+/// \return true if every cycle of \p loop through its header \p header
+///   passes through one of the instructions \p sites (by location number)
+static bool every_iteration_passes(
+  const goto_programt &body,
+  goto_programt::const_targett header,
+  const natural_loopst::loopt &loop,
+  const std::set<unsigned> &sites)
+{
+  if(sites.count(header->location_number) != 0)
+    return true;
+  std::set<unsigned> seen;
+  std::vector<goto_programt::const_targett> work{header};
+  while(!work.empty())
+  {
+    const auto t = work.back();
+    work.pop_back();
+    for(const auto &s : body.get_successors(t))
+    {
+      if(s == header)
+        return false;
+      if(
+        !loop.contains(s) || sites.count(s->location_number) != 0 ||
+        !seen.insert(s->location_number).second)
+      {
+        continue;
+      }
+      work.push_back(s);
+    }
+  }
+  return true;
+}
+
+/// \return true if counted loop \p loop (header \p header) counts \p counter
+///   up from the size of a collection to a bound, and every iteration grows
+///   the collection by at least one item (`line = v.len(); while line <= n {
+///   v.push(..); line += 1 }`, parcel_sourcemap's `SourceMap::ensure_lines`):
+///   it runs only until the collection reaches the bound, so over all calls
+///   it runs at most as often as it adds, and its cost is that of the growth
+///   (as a fill of the new tail, perf_call_sitet::growth_arguments)
+static bool counts_own_growth(
+  const function_contextt &context,
+  const perf_body_factst &facts,
+  goto_programt::const_targett header,
+  const natural_loopst::loopt &loop,
+  const irep_idt &counter)
+{
+  // Counting down from the size (`i = v.len(); while i > 0 { v.push(..);
+  // i -= 1 }`) adds as many items as there are: a cost linear in the size.
+  if(counter_direction(context, loop, counter) <= 0)
+    return false;
+  const auto definitions = context.definitions.find(counter);
+  if(definitions == context.definitions.end())
+    return false;
+  std::optional<perf_patht> size;
+  for(const auto &d : definitions->second)
+  {
+    if(loop.contains(d))
+      continue;
+    if(!d->is_assign())
+      return false;
+    const auto path =
+      context.lvalue_path(skip_typecast(expand(context, d->assign_rhs(), 0)));
+    if(!path.has_value() || (size.has_value() && !(*size == *path)))
+      return false;
+    size = path;
+  }
+  if(!size.has_value())
+    return false;
+  const std::set<unsigned> sites =
+    loop_growth_sites(context, facts, loop, *size);
+  if(sites.empty())
+    return false;
+  const goto_programt &body = context.goto_function.body;
+  return every_iteration_passes(body, header, loop, sites);
+}
+
 /// Record the cost of counted loop \p loop: linear in the locations and
 /// parameters its bound depends on.
 /// \return true if the bound depends on nothing else
@@ -1966,6 +2103,10 @@ static bool counted_loop_facts(
   const auto bound = perf_counted_bound(context, loop);
   if(!bound.has_value())
     return false;
+  // A loop that counts up from a size to the bound while it grows that size
+  // costs what it adds.
+  if(counts_own_growth(context, facts, header, loop, bound->counter))
+    return true;
   bool known = true;
   std::optional<perf_buckett> bucket;
   std::set<perf_patht> paths;
