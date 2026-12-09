@@ -438,15 +438,17 @@ void scope_bindings(
 void rename_in_scope(
   std::vector<jsont *> parts,
   const std::string &from,
-  const std::string &to)
+  const std::string &to,
+  bool module_level = false)
 {
-  std::function<void(jsont &, bool)> walk = [&](jsont &n, bool in_class_body)
+  // in_annotation: within an annotation, where a str is a forward
+  // reference to the name; elsewhere a str is data and stays
+  std::function<void(jsont &, bool)> walk = [&](jsont &n, bool in_annotation)
   {
-    (void)in_class_body;
     if(n.is_array())
     {
       for(auto &e : to_json_array(n))
-        walk(e, false);
+        walk(e, in_annotation);
       return;
     }
     if(!n.is_object())
@@ -463,6 +465,18 @@ void rename_in_scope(
     {
       if(obj["arg"].value == from)
         obj["arg"] = json_stringt{to};
+      // its annotation names a type, the name's when it is the class
+      if(obj.find("annotation") != obj.end())
+        walk(obj["annotation"], true);
+      return;
+    }
+    if(t == "Global" && module_level)
+    {
+      // `global from` in a function refers to the module's name
+      if(obj["names"].is_array())
+        for(auto &x : to_json_array(obj["names"]))
+          if(x.value == from)
+            x = json_stringt{to};
       return;
     }
     if(t == "Nonlocal")
@@ -474,7 +488,8 @@ void rename_in_scope(
       return;
     }
     if(
-      t == "Constant" && obj["value"].is_string() && obj["value"].value == from)
+      in_annotation && t == "Constant" && obj["value"].is_string() &&
+      obj["value"].value == from)
     {
       // a forward reference in a string annotation
       obj["value"] = json_stringt{to};
@@ -521,8 +536,40 @@ void rename_in_scope(
         };
         nonlocal_from = nonlocal_from || has_nonlocal(*i);
       }
+      // at module level, a scope declaring the name global uses the
+      // module's
+      bool global_from = false;
+      if(module_level)
+        for(jsont *i : inner)
+        {
+          std::function<bool(const jsont &)> has_global = [&](const jsont &x)
+          {
+            if(x.is_array())
+            {
+              for(const auto &e : to_json_array(x))
+                if(has_global(e))
+                  return true;
+              return false;
+            }
+            if(!x.is_object())
+              return false;
+            if(
+              node_type(x) == "Global" && to_json_object(x)["names"].is_array())
+              for(const auto &nm : to_json_array(to_json_object(x)["names"]))
+                if(nm.value == from)
+                  return true;
+            if(is_scope_node(node_type(x)))
+              return false;
+            for(const auto &kv : to_json_object(x))
+              if(has_global(kv.second))
+                return true;
+            return false;
+          };
+          global_from = global_from || has_global(*i);
+        }
       const bool shadowed =
-        !nonlocal_from && (bound.count(from) != 0 || declared.count(from) != 0);
+        !nonlocal_from && !global_from &&
+        (bound.count(from) != 0 || declared.count(from) != 0);
       if(shadowed && t != "ClassDef")
         return;
       if(shadowed && t == "ClassDef")
@@ -537,17 +584,19 @@ void rename_in_scope(
           {
             const std::string st_t = node_type(st);
             if(st_t == "FunctionDef" || st_t == "AsyncFunctionDef")
-              rename_in_scope({&st}, from, to);
+              rename_in_scope({&st}, from, to, module_level);
           }
         }
         return;
       }
       for(jsont *i : inner)
-        walk(*i, t == "ClassDef");
+        walk(*i, false);
       return;
     }
     for(auto &kv : obj)
-      walk(kv.second, false);
+      walk(
+        kv.second,
+        in_annotation || kv.first == "annotation" || kv.first == "returns");
   };
   for(jsont *p : parts)
     walk(*p, false);

@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The renaming of local classes of one name (qualify_local_classes) renamed
+every str equal to the class's name, so `return "Pt"` returned
+"Pt__in_a" and `len(a()) == 2` failed while its negation verified (a false
+proof introduced by that renaming). A str is renamed only within an
+annotation now, where it is a forward reference; parameter annotations
+are renamed too.
