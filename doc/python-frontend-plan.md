@@ -4329,10 +4329,17 @@ constructors now, as the prototype did. h1: 7754 to 3143 instructions
 s; no `python-type-analysis` property fails; the suite with the
 analysis on every test passes.
 
+**The library (2026-12-09).** The decimal-p3 difference came from the
+first C++ version, which analysed an imported module as if only its own
+calls existed (its functions' parameters then had only the model's
+internal argument types): with a module analysed alone letting its
+definitions escape, the suite passes with the library's models analysed
+too, and they are now (harness programs unchanged by it: the consumers
+do not narrow Counter's code, whose keys are int or bool there).
+
 Next: the other consumers (`len`, iteration, `in`, the hashability and
-slot checks, per-key dict views) and stage 3. The decimal-p3 difference
-is a converter or analysis error to find before the library's models
-are analysed.
+slot checks, per-key dict views; a set of two kinds, int or bool, could
+narrow a numeric slot's bound) and stage 3.
 
 **Fuzzing (2026-12-08).** `scripts/python_type_analysis/fuzz_oracle.sh`
 runs three oracles on generated programs that CPython runs: the

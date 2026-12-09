@@ -1834,17 +1834,12 @@ const jsont *python_languaget::resolve_module(
   qualify_local_classes(module_ast);
   if(python_type_analysis_enabled())
   {
-    // Not the library's models: they are written against the converter's
-    // model (intrinsics, representation fields), and a narrowing there
-    // changed a model's result (decimal-p3; plan section 16.3).
-    init_library_paths_if_needed();
-    bool library = false;
-    for(const auto &lib : library_paths)
-      library =
-        library || found_path.compare(0, lib.size() + 1, lib + "/") == 0;
-    // analysed with the main module, as one program (see parse)
+    // The library's models too, each alone (its definitions escape: the
+    // user's code calls them). The decimal model's result changed under
+    // the first version, which analysed an imported module as if only its
+    // own calls existed (decimal-p3).
     if(
-      !library && !discovering_program_modules() &&
+      !discovering_program_modules() &&
       program_analysed_modules().count(module_name) == 0)
       python_type_analysis(module_ast, false);
   }
