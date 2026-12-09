@@ -1,0 +1,12 @@
+CORE gcc-only
+undeclared.c
+
+failed to find symbol 'undeclared_function'$
+CONVERSION ERROR
+^EXIT=(1|64)$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+A generic selection does not declare its result expression implicitly, as
+C89 did for a function that is called directly.

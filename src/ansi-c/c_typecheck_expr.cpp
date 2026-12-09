@@ -447,57 +447,8 @@ void c_typecheck_baset::typecheck_expr_main(exprt &expr)
     // This is C11.
     // The operand is already typechecked. Depending
     // on its type, we return one of the generic associations.
-    auto &op = to_unary_expr(expr).op();
-
-    // This is one of the few places where it's detectable
-    // that we are using "bool" for boolean operators instead
-    // of "int". We convert for this reason.
-    if(op.is_boolean())
-      op = typecast_exprt(op, signed_int_type());
-
-    irept::subt &generic_associations=
-      expr.add(ID_generic_associations).get_sub();
-
-    // first typecheck all types
-    for(auto &irep : generic_associations)
-    {
-      if(irep.get(ID_type_arg) != ID_default)
-      {
-        typet &type = static_cast<typet &>(irep.add(ID_type_arg));
-        typecheck_type(type);
-      }
-    }
-
-    // first try non-default match
-    exprt default_match=nil_exprt();
-    exprt assoc_match=nil_exprt();
-
-    const typet &op_type = op.type();
-
-    for(const auto &irep : generic_associations)
-    {
-      if(irep.get(ID_type_arg) == ID_default)
-        default_match = static_cast<const exprt &>(irep.find(ID_value));
-      else if(op_type == static_cast<const typet &>(irep.find(ID_type_arg)))
-      {
-        assoc_match = static_cast<const exprt &>(irep.find(ID_value));
-      }
-    }
-
-    if(assoc_match.is_nil())
-    {
-      if(default_match.is_not_nil())
-        expr.swap(default_match);
-      else
-      {
-        error().source_location = expr.source_location();
-        error() << "unmatched generic selection: " << to_string(op.type())
-                << eom;
-        throw 0;
-      }
-    }
-    else
-      expr.swap(assoc_match);
+    exprt result = generic_selection_result(expr);
+    expr.swap(result);
 
     // still need to typecheck the result
     typecheck_expr(expr);
@@ -542,6 +493,56 @@ void c_typecheck_baset::typecheck_expr_main(exprt &expr)
     error() << "unexpected expression: " << expr.pretty() << eom;
     throw 0;
   }
+}
+
+exprt c_typecheck_baset::generic_selection_result(exprt &expr)
+{
+  PRECONDITION(expr.id() == ID_generic_selection);
+  auto &op = to_unary_expr(expr).op();
+
+  // This is one of the few places where it's detectable
+  // that we are using "bool" for boolean operators instead
+  // of "int". We convert for this reason.
+  if(op.is_boolean())
+    op = typecast_exprt(op, signed_int_type());
+
+  irept::subt &generic_associations =
+    expr.add(ID_generic_associations).get_sub();
+
+  // first typecheck all types
+  for(auto &irep : generic_associations)
+  {
+    if(irep.get(ID_type_arg) != ID_default)
+    {
+      typet &type = static_cast<typet &>(irep.add(ID_type_arg));
+      typecheck_type(type);
+    }
+  }
+
+  // first try non-default match
+  exprt default_match = nil_exprt();
+  exprt assoc_match = nil_exprt();
+
+  const typet &op_type = op.type();
+
+  for(const auto &irep : generic_associations)
+  {
+    if(irep.get(ID_type_arg) == ID_default)
+      default_match = static_cast<const exprt &>(irep.find(ID_value));
+    else if(op_type == static_cast<const typet &>(irep.find(ID_type_arg)))
+    {
+      assoc_match = static_cast<const exprt &>(irep.find(ID_value));
+    }
+  }
+
+  if(assoc_match.is_not_nil())
+    return assoc_match;
+  else if(default_match.is_not_nil())
+    return default_match;
+
+  error().source_location = expr.source_location();
+  error() << "unmatched generic selection: " << to_string(op.type()) << eom;
+  throw 0;
 }
 
 void c_typecheck_baset::typecheck_expr_comma(exprt &expr)
@@ -2161,6 +2162,19 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
   // f_op is not yet typechecked, in contrast to the other arguments.
   // This is a big special case!
 
+  // A generic selection is a function designator if its result expression
+  // is one (C11 6.5.1.1(4)). GCC and Clang treat calling it as a direct call
+  // of the selected function, which may be a built-in function that has to
+  // be called directly; select it now so that it is handled as such below.
+  bool selected_by_generic_selection = false;
+  while(f_op.id() == ID_generic_selection)
+  {
+    typecheck_expr(to_unary_expr(f_op).op());
+    exprt result = generic_selection_result(f_op);
+    f_op.swap(result);
+    selected_by_generic_selection = true;
+  }
+
   if(f_op.id()==ID_symbol)
   {
     irep_idt identifier = to_symbol_expr(f_op).identifier();
@@ -2511,6 +2525,13 @@ void c_typecheck_baset::typecheck_side_effect_function_call(
         }
 
         f_op = std::move(*gcc_polymorphic);
+      }
+      else if(selected_by_generic_selection)
+      {
+        // only an identifier that is called directly is declared implicitly
+        error().source_location = f_op.source_location();
+        error() << "failed to find symbol '" << identifier << "'" << eom;
+        throw 0;
       }
       else
       {

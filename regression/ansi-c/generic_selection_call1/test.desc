@@ -1,0 +1,11 @@
+CORE gcc-only
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+^CONVERSION ERROR$
+--
+Calling a generic selection whose result expression is a built-in function
+is a direct call of the built-in, as in GCC and Clang (C11 6.5.1.1(4)).

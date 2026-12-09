@@ -1,0 +1,13 @@
+CORE gcc-only
+main.c
+
+^VERIFICATION SUCCESSFUL$
+^EXIT=0$
+^SIGNAL=0$
+--
+^warning: ignoring
+--
+Calling a generic selection whose result expression is a built-in function
+is a direct call of the built-in, as in GCC and Clang (C11 6.5.1.1(4): the
+generic selection is a function designator if its result expression is).
+Without this, the built-in was not declared ("failed to find symbol").
