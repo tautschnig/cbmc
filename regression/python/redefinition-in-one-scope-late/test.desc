@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] .* line 13 the name Pt is defined more than once in this scope and read where the position does not decide the definition \(in a function body, or with another binding of the name\); which definition a use sees depends on when it runs: FAILURE$
+--
+^warning: ignoring
+--
+A function body reads Pt when it is called (late binding), between or
+after the definitions: not encoded (it was a false proof).

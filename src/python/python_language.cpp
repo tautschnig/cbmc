@@ -609,6 +609,236 @@ void rename_in_scope(
 /// the later definition replacing the earlier (a false proof). Each local
 /// class whose name is defined more than once in the module is renamed,
 /// with every use that resolves to it, to a name of its own.
+/// PLR 7.1, 9 (a def or class statement binds its name), 4.2.2: a name
+/// that several undecorated def or class statements of one scope's body
+/// bind is a different object after each. The converter keeps one
+/// definition per name, so every definition but the last is renamed
+/// (`N__def1`, ...) and the scope's straight-line uses between it and the
+/// next definition (with the next one's bases, defaults and annotations,
+/// evaluated before it binds) are renamed with it; the last keeps the
+/// name (what an importer, or the scope after it, sees). A read the
+/// position does not decide, in a function or lambda body (bound when it
+/// is called) or with another binding of the name in the scope, is not
+/// encoded (a CbmcNotEncoded statement after the second definition).
+/// Definitions in a compound statement, decorated ones (an overload, a
+/// property's setter) and class bodies are left as they were.
+static void qualify_redefinitions(jsont &ast)
+{
+  std::set<std::string> idents;
+  std::function<void(const jsont &)> collect = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : to_json_array(n))
+        collect(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    const auto &obj = to_json_object(n);
+    const std::string t = node_type(n);
+    if(t == "Name")
+      idents.insert(obj["id"].value);
+    if(t == "ClassDef" || t == "FunctionDef" || t == "AsyncFunctionDef")
+      idents.insert(obj["name"].value);
+    for(const auto &kv : obj)
+      collect(kv.second);
+  };
+  collect(ast);
+  auto is_def = [](const std::string &t)
+  { return t == "FunctionDef" || t == "AsyncFunctionDef" || t == "ClassDef"; };
+  // whether a nested function or lambda of \p n reads \p nm free (late)
+  std::function<bool(const jsont &, const std::string &, bool)> late_read =
+    [&](const jsont &n, const std::string &nm, bool in_function) -> bool
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : to_json_array(n))
+        if(late_read(e, nm, in_function))
+          return true;
+      return false;
+    }
+    if(!n.is_object())
+      return false;
+    const std::string t = node_type(n);
+    const auto &obj = to_json_object(n);
+    if(t == "Name")
+      return in_function && obj["id"].value == nm;
+    if(t == "FunctionDef" || t == "AsyncFunctionDef" || t == "Lambda")
+    {
+      json_objectt copy = obj;
+      std::vector<jsont *> outer, inner;
+      split_scope_fields(t, copy, outer, inner);
+      for(jsont *o : outer)
+        if(late_read(*o, nm, in_function))
+          return true;
+      std::set<std::string> bound, declared;
+      for(jsont *i : inner)
+        scope_bindings(*i, bound, declared);
+      // a body binding the name has its own (a global declaration reads
+      // the module's, late)
+      if(bound.count(nm) != 0 && declared.count(nm) == 0)
+        return false;
+      for(jsont *i : inner)
+        if(late_read(*i, nm, true))
+          return true;
+      return false;
+    }
+    for(const auto &kv : obj)
+      if(late_read(kv.second, nm, in_function))
+        return true;
+    return false;
+  };
+  std::function<void(jsont &)> visit_body = [&](jsont &body)
+  {
+    if(!body.is_array())
+      return;
+    std::vector<jsont *> stmts;
+    for(auto &e : to_json_array(body))
+      stmts.push_back(&e);
+    std::map<std::size_t, std::vector<json_objectt>> insert_after;
+    // the direct, undecorated definitions of each name, and the names
+    // defined otherwise in the scope
+    std::map<std::string, std::vector<std::size_t>> defs;
+    std::set<std::string> skip;
+    for(std::size_t i = 0; i < stmts.size(); ++i)
+    {
+      const std::string t = node_type(*stmts[i]);
+      if(!is_def(t))
+        continue;
+      const auto &o = to_json_object(*stmts[i]);
+      const std::string nm = o["name"].value;
+      const jsont &decos = o["decorator_list"];
+      if(decos.is_array() && !to_json_array(decos).empty())
+        skip.insert(nm);
+      defs[nm].push_back(i);
+    }
+    for(auto &d : defs)
+    {
+      const std::string &nm = d.first;
+      if(d.second.size() < 2 || skip.count(nm) != 0)
+        continue;
+      // other bindings of the name in the scope (not its definitions)
+      json_arrayt others;
+      for(std::size_t i = 0; i < stmts.size(); ++i)
+        if(!(is_def(node_type(*stmts[i])) &&
+             to_json_object(*stmts[i])["name"].value == nm))
+          others.push_back(*stmts[i]);
+      std::set<std::string> bound, declared;
+      scope_bindings(others, bound, declared);
+      // a definition of the name inside a compound statement
+      bool nested_def = false;
+      std::function<void(const jsont &, bool)> find =
+        [&](const jsont &x, bool top)
+      {
+        if(x.is_array())
+        {
+          for(const auto &e : to_json_array(x))
+            find(e, top);
+          return;
+        }
+        if(!x.is_object())
+          return;
+        const std::string xt = node_type(x);
+        if(is_def(xt) && to_json_object(x)["name"].value == nm && !top)
+          nested_def = true;
+        if(is_scope_node(xt))
+          return;
+        for(const auto &kv : to_json_object(x))
+          find(kv.second, false);
+      };
+      for(const jsont *st : stmts)
+        if(!is_def(node_type(*st)))
+          find(*st, false);
+      if(nested_def)
+        continue;
+      bool late = bound.count(nm) != 0 || declared.count(nm) != 0;
+      for(const jsont *st : stmts)
+        late = late || late_read(*st, nm, false);
+      if(late)
+      {
+        const auto &at = to_json_object(*stmts[d.second[1]]);
+        json_objectt ne;
+        ne["_type"] = json_stringt{"CbmcNotEncoded"};
+        ne["message"] = json_stringt{
+          "the name " + nm +
+          " is defined more than once in this scope and read where the "
+          "position does not decide the definition (in a function body, or "
+          "with another binding of the name); which definition a use sees "
+          "depends on when it runs"};
+        for(const char *k :
+            {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+        {
+          const auto f = at.find(k);
+          if(f != at.end())
+            ne[k] = f->second;
+        }
+        insert_after[d.second[1]].push_back(std::move(ne));
+        continue;
+      }
+      const auto &pos = d.second;
+      for(std::size_t j = 0; j + 1 < pos.size(); ++j)
+      {
+        std::string to = nm + "__def" + std::to_string(j + 1);
+        for(unsigned k = 2; idents.count(to) != 0; ++k)
+          to = nm + "__def" + std::to_string(j + 1) + "_" + std::to_string(k);
+        idents.insert(to);
+        std::vector<jsont *> parts;
+        for(std::size_t i = pos[j]; i < pos[j + 1]; ++i)
+          parts.push_back(stmts[i]);
+        // the next definition's parts evaluated before it binds
+        auto &next = to_json_object(*stmts[pos[j + 1]]);
+        std::vector<jsont *> outer, inner;
+        split_scope_fields(node_type(*stmts[pos[j + 1]]), next, outer, inner);
+        for(jsont *o : outer)
+          parts.push_back(o);
+        rename_in_scope(parts, nm, to);
+      }
+    }
+    // the functions' bodies
+    for(jsont *stp : stmts)
+    {
+      jsont &st = *stp;
+      std::function<void(jsont &)> into = [&](jsont &x)
+      {
+        if(x.is_array())
+        {
+          for(auto &e : to_json_array(x))
+            into(e);
+          return;
+        }
+        if(!x.is_object())
+          return;
+        const std::string xt = node_type(x);
+        auto &xo = to_json_object(x);
+        if(xt == "FunctionDef" || xt == "AsyncFunctionDef")
+        {
+          visit_body(xo["body"]);
+          return;
+        }
+        for(auto &kv : xo)
+          into(kv.second);
+      };
+      into(st);
+    }
+    if(insert_after.empty())
+      return;
+    json_arrayt rebuilt;
+    std::size_t i = 0;
+    for(auto &e : to_json_array(body))
+    {
+      rebuilt.push_back(std::move(e));
+      const auto ins = insert_after.find(i++);
+      if(ins != insert_after.end())
+        for(auto &ne : ins->second)
+          rebuilt.push_back(std::move(ne));
+    }
+    body = std::move(rebuilt);
+  };
+  if(ast.is_object())
+    visit_body(to_json_object(ast)["body"]);
+}
+
 static void qualify_local_classes(jsont &ast)
 {
   std::map<std::string, std::size_t> class_defs;
@@ -1439,6 +1669,7 @@ bool python_languaget::parse(
   }
 
   parse_tree.filename = path;
+  qualify_redefinitions(parse_tree.ast_json);
   qualify_local_classes(parse_tree.ast_json);
   {
     // The user modules the main module imports, transitively: their
@@ -1955,6 +2186,7 @@ const jsont *python_languaget::resolve_module(
     return nullptr;
   }
 
+  qualify_redefinitions(module_ast);
   qualify_local_classes(module_ast);
   if(python_type_analysis_enabled())
   {

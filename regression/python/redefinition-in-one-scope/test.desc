@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.1, 9: a def or class statement binds its name; a name defined twice
+in one scope is a different object after each definition. The converter
+kept the last definition only: p.get(), Pt.v and x = f(3) before the
+second definitions were false proofs. Every definition but the last is
+renamed with the uses its position decides (and the next definition's
+bases: class Pt(Pt)).
