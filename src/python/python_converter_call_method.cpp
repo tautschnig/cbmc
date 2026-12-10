@@ -605,6 +605,51 @@ bool python_convertert::builtin_has_attribute(
   return it == attributes.end() || it->second.count(name) > 0;
 }
 
+std::vector<const jsont *>
+python_convertert::preconvert_call_arguments(const jsont &call)
+{
+  std::vector<const jsont *> nodes;
+  auto add = [&](const jsont &a)
+  {
+    if(preconverted_values.count(&a) != 0)
+      return;
+    exprt v = convert_expression(a);
+    if(v.is_nil())
+      return;
+    if(v.id() != ID_symbol && v.id() != ID_constant)
+    {
+      static unsigned ctr = 0;
+      const std::string nm = "__method_arg_" + std::to_string(ctr++);
+      const irep_idt id{qualify_name(nm)};
+      symbolt ts{id, v.type(), "python"};
+      ts.base_name = nm;
+      ts.is_lvalue = true;
+      ts.is_state_var = true;
+      ts.is_static_lifetime = current_function.empty();
+      symbol_table.add(ts);
+      const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
+      pending_checks.push_back(code_frontend_assignt{t, v});
+      v = t;
+    }
+    preconverted_values[&a] = v;
+    nodes.push_back(&a);
+  };
+  const jsont &args = json_member(call, "args");
+  if(args.is_array())
+    for(const auto &a : as_array(args))
+    {
+      if(is_node_type(a, "Starred"))
+        return nodes;
+      add(a);
+    }
+  const jsont &kws = json_member(call, "keywords");
+  if(kws.is_array())
+    for(const auto &k : as_array(kws))
+      if(json_member(k, "arg").is_string())
+        add(json_member(k, "value"));
+  return nodes;
+}
+
 bool python_convertert::is_container_method_name(const std::string &m)
 {
   static const std::set<std::string> names = {
@@ -2891,6 +2936,18 @@ std::optional<exprt> python_convertert::try_method_call(
       const exprt unsplit_obj = obj;
       obj = evaluate_once(std::move(obj));
       const exprt is_instance = python_value_is(obj, python_type_tagt::CLASS);
+      // the arguments, once, before either branch
+      const std::vector<const jsont *> pre = preconvert_call_arguments(expr);
+      struct erase_pret
+      {
+        std::map<const jsont *, exprt> &m;
+        const std::vector<const jsont *> &ns;
+        ~erase_pret()
+        {
+          for(const jsont *n : ns)
+            m.erase(n);
+        }
+      } erase_pre{preconverted_values, pre};
       auto branch = [&](bool container, const exprt &cond) -> exprt
       {
         const std::size_t before = pending_checks.size();

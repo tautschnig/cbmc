@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.4: the arguments of a method call split on the receiver's tag
+(tagged-receiver-method-by-tag) are evaluated once, before either branch.
+Converting them in each branch left the second branch reading a
+temporary the first branch's guarded code assigned (the slice appended
+to lanes[...] was any string).

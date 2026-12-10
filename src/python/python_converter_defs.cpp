@@ -7749,6 +7749,9 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
           obj = evaluate_once(std::move(obj));
           const exprt is_instance =
             python_value_is(obj, python_type_tagt::CLASS);
+          // the arguments, once, before either branch (PLR 6.3.4)
+          const std::vector<const jsont *> pre =
+            preconvert_call_arguments(value);
           const jsont *saved_call = tag_split_call;
           const bool saved_forced = container_dispatch_forced;
           tag_split_call = &value;
@@ -7775,6 +7778,8 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
           guard_pending_checks(before, not_exprt{is_instance});
           tag_split_call = saved_call;
           container_dispatch_forced = saved_forced;
+          for(const jsont *n : pre)
+            preconverted_values.erase(n);
           code_ifthenelset split{is_instance, on_instance, on_list};
           split.add_source_location() = get_location(stmt);
           return std::move(split);

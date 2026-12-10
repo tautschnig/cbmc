@@ -2996,6 +2996,11 @@ private:
   /// branch is the container's (a class defining the method then does not
   /// take the call).
   std::optional<std::pair<const jsont *, exprt>> forced_method_receiver;
+  /// PLR 6.3.4: the arguments of the call \p call, evaluated once (each
+  /// bound to a temporary when it is not a symbol or a constant) and
+  /// registered in preconverted_values, for a call converted more than
+  /// once (the branches of a tag split). Returns the registered nodes.
+  std::vector<const jsont *> preconvert_call_arguments(const jsont &call);
   bool container_dispatch_forced = false;
   const jsont *tag_split_call = nullptr;
 
