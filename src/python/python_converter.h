@@ -2408,6 +2408,9 @@ private:
   /// An arithmetic operator (+ - * / // % **) with a tagged operand: the
   /// scalar lowering per combination of the operands' runtime types (int,
   /// float, bool), selected by the tags, the result tagged (PLR 6.1).
+  /// PLib stdtypes, str: `left + right` of two strs, a new str of the
+  /// characters of left followed by right's.
+  exprt string_concat(exprt left, exprt right, const jsont &expr);
   exprt tagged_arithmetic(
     const std::string &op,
     exprt left,

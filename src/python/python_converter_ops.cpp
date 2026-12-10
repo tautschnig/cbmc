@@ -98,15 +98,18 @@ binop_verdict compute_binop_verdict(
   const bool l_is_value = is_python_value_type(left.type());
   const bool r_is_value = is_python_value_type(right.type());
   bool incompatible = false;
+  // PLR 6.7: a tagged operand may be a list (or a str) at run time:
+  // tagged_arithmetic decides by its tag.
+  (void)ref_mutables;
   if(l_is_list && !r_is_list)
     if(
       !(op == "Mult" && (r_is_intlike || r_is_value)) &&
-      !(op == "Add" && r_is_value && ref_mutables))
+      !(op == "Add" && r_is_value))
       incompatible = true;
   if(r_is_list && !l_is_list)
     if(
       !(op == "Mult" && (l_is_intlike || l_is_value)) &&
-      !(op == "Add" && l_is_value && ref_mutables))
+      !(op == "Add" && l_is_value))
       incompatible = true;
   // PLR §6.3: a tuple mixed with a concrete non-tuple is a TypeError for + (and
   // only tuple*int repetition is valid for *). tuple+tuple concat is handled
@@ -122,10 +125,14 @@ binop_verdict compute_binop_verdict(
   if(l_is_set != r_is_set && (l_is_num || r_is_num))
     incompatible = true;
   if(l_is_str && !r_is_str)
-    if(!(op == "Mult" && (r_is_intlike || r_is_value)))
+    if(
+      !(op == "Mult" && (r_is_intlike || r_is_value)) &&
+      !(op == "Add" && r_is_value))
       incompatible = true;
   if(r_is_str && !l_is_str)
-    if(!(op == "Mult" && (l_is_intlike || l_is_value)))
+    if(
+      !(op == "Mult" && (l_is_intlike || l_is_value)) &&
+      !(op == "Add" && l_is_value))
       incompatible = true;
   if(l_is_str && r_is_str && op == "Mult")
     incompatible = true;
@@ -978,112 +985,7 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
   if(
     is_python_string_type(left.type()) && is_python_string_type(right.type()) &&
     op == "Add")
-  {
-    // Constant-string optimization for concat
-    {
-      auto lv = extract_string_value(left);
-      if(!lv.has_value() && left.id() == ID_symbol)
-      {
-        auto it = string_constants.find(to_symbol_expr(left).get_identifier());
-        if(it != string_constants.end())
-          lv = it->second;
-      }
-      auto rv = extract_string_value(right);
-      if(!rv.has_value() && right.id() == ID_symbol)
-      {
-        auto it = string_constants.find(to_symbol_expr(right).get_identifier());
-        if(it != string_constants.end())
-          rv = it->second;
-      }
-      if(lv.has_value() && rv.has_value())
-        return python_string_literal(lv.value() + rv.value());
-    }
-    if(use_smt_string_native)
-    {
-      // Native SMT-String back-end (Plan A): s + t is a native str.++; the
-      // result is an SMT String carrying its own length (no truncation). Wrap
-      // it with an exact length hint (len(left)+len(right)) so that an exact
-      // len() relation over the result is decidable -- without the hint the
-      // solver must reason across the int2bv(str.len ...) boundary, which
-      // times out (`len(s + t) == len(s) + len(t)` would not discharge).
-      const exprt concat = string_concat(left, right);
-      return bind_string_length_hint(
-        concat,
-        plus_exprt{
-          native_or_member_string_length(left),
-          native_or_member_string_length(right)},
-        get_location(expr));
-    }
-    // Fallback: use string solver for non-constant concat
-    {
-      // Decompose symbols into struct_exprt so the solver can process them.
-      // The solver requires struct_exprt (not symbol_exprt) for source strings.
-      auto to_string_struct = [](const exprt &s) -> exprt
-      {
-        if(s.id() == ID_struct && s.operands().size() == 2)
-          return s; // already a struct
-        return struct_exprt(
-          {member_exprt(s, "length", signedbv_typet{64}),
-           member_exprt(s, "data", pointer_typet(unsignedbv_typet{8}, 64))},
-          s.type());
-      };
-      return emit_string_function(
-        ID_cprover_string_concat_func,
-        {to_string_struct(left), to_string_struct(right)},
-        symbol_table,
-        pending_checks,
-        loop_depth > 0,
-        current_function);
-    }
-    typet str_type = python_string_type();
-    const auto &data_type = array_typet(
-      unsignedbv_typet{8},
-      from_integer(PYTHON_MAX_STRING_LENGTH, signedbv_typet{64}));
-    member_exprt left_len{left, "length", signedbv_typet{64}};
-    member_exprt right_len{right, "length", signedbv_typet{64}};
-    member_exprt left_data{left, "data", data_type};
-    member_exprt right_data{right, "data", data_type};
-
-    // Create temporary for result
-    static unsigned str_concat_counter = 0;
-    std::string tmp_name =
-      "__str_concat_" + std::to_string(str_concat_counter++);
-    std::string tmp_qname = qualify_name(tmp_name);
-    irep_idt tmp_id{tmp_qname};
-
-    if(symbol_table.lookup(tmp_id) == nullptr)
-    {
-      symbolt tmp_sym{tmp_id, str_type, "python"};
-      tmp_sym.base_name = tmp_name;
-      tmp_sym.is_lvalue = true;
-      tmp_sym.is_state_var = true;
-      symbol_table.add(tmp_sym);
-    }
-
-    const symbolt &tmp_sym = symbol_table.lookup_ref(tmp_id);
-    symbol_exprt tmp = tmp_sym.symbol_expr();
-
-    // Set length
-    pending_checks.push_back(code_frontend_assignt{
-      member_exprt{tmp, "length", signedbv_typet{64}},
-      plus_exprt{left_len, right_len}});
-
-    // Copy data: for each index i, tmp.data[i] =
-    //   i < left.length ? left.data[i] : right.data[i - left.length]
-    member_exprt tmp_data{tmp, "data", data_type};
-    for(std::size_t i = 0; i < PYTHON_MAX_STRING_LENGTH; i++)
-    {
-      exprt idx = from_integer(i, signedbv_typet{64});
-      exprt from_left = index_exprt{left_data, idx};
-      exprt from_right = index_exprt{right_data, minus_exprt{idx, left_len}};
-      exprt val = if_exprt{
-        binary_relation_exprt{idx, ID_lt, left_len}, from_left, from_right};
-      pending_checks.push_back(
-        code_frontend_assignt{index_exprt{tmp_data, idx}, val});
-    }
-
-    return std::move(tmp);
-  }
+    return string_concat(left, right, expr);
 
   // PLR §6.7: string repeat. `s * n` and `n * s` produce a new
   // string consisting of `n` copies of `s`. We constant-fold the
@@ -1158,16 +1060,131 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
      op == "FloorDiv" || op == "Mod" || op == "Pow") &&
     (is_python_value_type(left.type()) || is_python_value_type(right.type())))
   {
-    auto numeric_or_tagged = [](const typet &t)
+    // A str or a list operand with a tagged one: + and * (concatenation,
+    // repetition; tagged_arithmetic).
+    const bool seq_op = op == "Add" || op == "Mult";
+    auto numeric_or_tagged = [&](const typet &t)
     {
       return is_python_value_type(t) || t.id() == ID_signedbv ||
-             t.id() == ID_integer || t.id() == ID_floatbv || t.id() == ID_bool;
+             t.id() == ID_integer || t.id() == ID_floatbv ||
+             t.id() == ID_bool ||
+             (seq_op && (is_python_string_type(t) || is_python_list_type(t)));
     };
     if(numeric_or_tagged(left.type()) && numeric_or_tagged(right.type()))
       return tagged_arithmetic(op, left, right, expr);
   }
 
   return convert_scalar_bin_op(op, left, right, expr);
+}
+
+exprt python_convertert::string_concat(
+  exprt left,
+  exprt right,
+  const jsont &expr)
+{
+  // Constant-string optimization for concat
+  {
+    auto lv = extract_string_value(left);
+    if(!lv.has_value() && left.id() == ID_symbol)
+    {
+      auto it = string_constants.find(to_symbol_expr(left).get_identifier());
+      if(it != string_constants.end())
+        lv = it->second;
+    }
+    auto rv = extract_string_value(right);
+    if(!rv.has_value() && right.id() == ID_symbol)
+    {
+      auto it = string_constants.find(to_symbol_expr(right).get_identifier());
+      if(it != string_constants.end())
+        rv = it->second;
+    }
+    if(lv.has_value() && rv.has_value())
+      return python_string_literal(lv.value() + rv.value());
+  }
+  if(use_smt_string_native)
+  {
+    // Native SMT-String back-end (Plan A): s + t is a native str.++; the
+    // result is an SMT String carrying its own length (no truncation). Wrap
+    // it with an exact length hint (len(left)+len(right)) so that an exact
+    // len() relation over the result is decidable -- without the hint the
+    // solver must reason across the int2bv(str.len ...) boundary, which
+    // times out (`len(s + t) == len(s) + len(t)` would not discharge).
+    const exprt concat = string_concat(left, right);
+    return bind_string_length_hint(
+      concat,
+      plus_exprt{
+        native_or_member_string_length(left),
+        native_or_member_string_length(right)},
+      get_location(expr));
+  }
+  // Fallback: use string solver for non-constant concat
+  {
+    // Decompose symbols into struct_exprt so the solver can process them.
+    // The solver requires struct_exprt (not symbol_exprt) for source strings.
+    auto to_string_struct = [](const exprt &s) -> exprt
+    {
+      if(s.id() == ID_struct && s.operands().size() == 2)
+        return s; // already a struct
+      return struct_exprt(
+        {member_exprt(s, "length", signedbv_typet{64}),
+         member_exprt(s, "data", pointer_typet(unsignedbv_typet{8}, 64))},
+        s.type());
+    };
+    return emit_string_function(
+      ID_cprover_string_concat_func,
+      {to_string_struct(left), to_string_struct(right)},
+      symbol_table,
+      pending_checks,
+      loop_depth > 0,
+      current_function);
+  }
+  typet str_type = python_string_type();
+  const auto &data_type = array_typet(
+    unsignedbv_typet{8},
+    from_integer(PYTHON_MAX_STRING_LENGTH, signedbv_typet{64}));
+  member_exprt left_len{left, "length", signedbv_typet{64}};
+  member_exprt right_len{right, "length", signedbv_typet{64}};
+  member_exprt left_data{left, "data", data_type};
+  member_exprt right_data{right, "data", data_type};
+
+  // Create temporary for result
+  static unsigned str_concat_counter = 0;
+  std::string tmp_name = "__str_concat_" + std::to_string(str_concat_counter++);
+  std::string tmp_qname = qualify_name(tmp_name);
+  irep_idt tmp_id{tmp_qname};
+
+  if(symbol_table.lookup(tmp_id) == nullptr)
+  {
+    symbolt tmp_sym{tmp_id, str_type, "python"};
+    tmp_sym.base_name = tmp_name;
+    tmp_sym.is_lvalue = true;
+    tmp_sym.is_state_var = true;
+    symbol_table.add(tmp_sym);
+  }
+
+  const symbolt &tmp_sym = symbol_table.lookup_ref(tmp_id);
+  symbol_exprt tmp = tmp_sym.symbol_expr();
+
+  // Set length
+  pending_checks.push_back(code_frontend_assignt{
+    member_exprt{tmp, "length", signedbv_typet{64}},
+    plus_exprt{left_len, right_len}});
+
+  // Copy data: for each index i, tmp.data[i] =
+  //   i < left.length ? left.data[i] : right.data[i - left.length]
+  member_exprt tmp_data{tmp, "data", data_type};
+  for(std::size_t i = 0; i < PYTHON_MAX_STRING_LENGTH; i++)
+  {
+    exprt idx = from_integer(i, signedbv_typet{64});
+    exprt from_left = index_exprt{left_data, idx};
+    exprt from_right = index_exprt{right_data, minus_exprt{idx, left_len}};
+    exprt val = if_exprt{
+      binary_relation_exprt{idx, ID_lt, left_len}, from_left, from_right};
+    pending_checks.push_back(
+      code_frontend_assignt{index_exprt{tmp_data, idx}, val});
+  }
+
+  return std::move(tmp);
 }
 
 exprt python_convertert::tagged_arithmetic(
@@ -1239,9 +1256,14 @@ exprt python_convertert::tagged_arithmetic(
   const auto lv = views_of(left), rv = views_of(right);
   // The result of each combination, tagged.
   std::vector<std::pair<exprt, exprt>> results;
+  auto is_seq = [](const typet &t)
+  { return is_python_string_type(t) || is_python_list_type(t); };
   for(const auto &l : lv)
     for(const auto &r : rv)
     {
+      // a str or a list operand: below
+      if(is_seq(l.value.type()) || is_seq(r.value.type()))
+        continue;
       const exprt cond = and_exprt{l.cond, r.cond};
       const std::size_t before = pending_checks.size();
       // Two int operands of different representations (a 64-bit int and a
@@ -1264,6 +1286,135 @@ exprt python_convertert::tagged_arithmetic(
       results.emplace_back(
         simplify_expr(cond, namespacet{symbol_table}), wrap_value(v));
     }
+  // The combinations above (numbers) are valid.
+  exprt valid = false_exprt{};
+  for(const auto &r : results)
+    valid = or_exprt{valid, r.first};
+  const bool numeric_results = !results.empty();
+  // The sequence results unboxed: returned as they are when they are all
+  // of one type and there is no numeric one (`[0] + row` of a tagged row).
+  std::vector<std::pair<exprt, exprt>> raw_results;
+  // PLR 6.7: `+` of two strs or two lists concatenates them, `*` of a str
+  // or a list and an int (a bool is one) repeats it; a tagged operand may
+  // be a str or a list at run time (an element of a list of several
+  // kinds).
+  if(op == "Add" || op == "Mult")
+  {
+    auto seq_views = [&](const exprt &e) -> std::vector<viewt>
+    {
+      if(!is_python_value_type(e.type()))
+        return {};
+      return {
+        {python_value_is(e, python_type_tagt::STR), python_value_str(e)},
+        {python_value_is(e, python_type_tagt::LIST), python_value_list(e)}};
+    };
+    const auto ls = seq_views(left), rs = seq_views(right);
+    auto all_l = lv, all_r = rv;
+    all_l.insert(all_l.end(), ls.begin(), ls.end());
+    all_r.insert(all_r.end(), rs.begin(), rs.end());
+    for(const auto &l : all_l)
+      for(const auto &r : all_r)
+      {
+        const bool l_str = is_python_string_type(l.value.type());
+        const bool r_str = is_python_string_type(r.value.type());
+        const bool l_list = is_python_list_type(l.value.type());
+        const bool r_list = is_python_list_type(r.value.type());
+        if(!(l_str || r_str || l_list || r_list))
+          continue;
+        auto is_int = [](const exprt &x)
+        {
+          return x.type().id() == ID_signedbv || x.type().id() == ID_integer ||
+                 x.type().id() == ID_bool;
+        };
+        const bool ok = op == "Add" ? ((l_str && r_str) || (l_list && r_list))
+                                    : (((l_str || l_list) && is_int(r.value)) ||
+                                       ((r_str || r_list) && is_int(l.value)));
+        if(!ok)
+          continue;
+        const exprt cond = and_exprt{l.cond, r.cond};
+        const std::size_t before = pending_checks.size();
+        exprt lval = l.value, rval = r.value;
+        // two lists of different element types: both as lists of tagged
+        // values (copies; the concatenation is a new list)
+        if(l_list && r_list && lval.type() != rval.type())
+        {
+          if(!is_python_value_type(
+               to_array_type(to_struct_type(lval.type()).components()[1].type())
+                 .element_type()))
+            lval = python_value_list(wrap_value(lval));
+          if(!is_python_value_type(
+               to_array_type(to_struct_type(rval.type()).components()[1].type())
+                 .element_type()))
+            rval = python_value_list(wrap_value(rval));
+        }
+        exprt v = op == "Add" && l_str
+                    ? string_concat(lval, rval, expr)
+                    : convert_scalar_bin_op(op, lval, rval, expr);
+        if(v.is_nil())
+        {
+          guard_pending_checks(before, cond);
+          continue;
+        }
+        const exprt simple_cond = simplify_expr(cond, namespacet{symbol_table});
+        raw_results.emplace_back(simple_cond, v);
+        v = wrap_value(v);
+        guard_pending_checks(before, cond);
+        valid = or_exprt{valid, cond};
+        results.emplace_back(simple_cond, v);
+      }
+  }
+  // A tuple, a complex number or an instance (its __add__, __radd__, ...),
+  // and the formatting `str % x`, are not encoded here: fail closed. Any
+  // other combination of the operands' types raises TypeError (PLR 6.7:
+  // None + 1, [1] + "a", "a" * 1.5).
+  {
+    // A typed number with a tagged operand: convert_bin_op's obligation
+    // raises TypeError for a non-numeric tag already (but for *), and a
+    // complex number is numeric there.
+    const bool both_tagged =
+      is_python_value_type(left.type()) && is_python_value_type(right.type());
+    const bool own_obligation = both_tagged || op == "Mult" ||
+                                is_seq(left.type()) || is_seq(right.type());
+    auto opaque = [&](const exprt &e) -> exprt
+    {
+      if(!is_python_value_type(e.type()))
+        return false_exprt{};
+      if(!own_obligation)
+        return python_value_is(e, python_type_tagt::COMPLEX);
+      return or_exprt{
+        or_exprt{
+          python_value_is(e, python_type_tagt::TUPLE),
+          python_value_is(e, python_type_tagt::COMPLEX)},
+        python_value_is(e, python_type_tagt::CLASS)};
+    };
+    exprt not_encoded = or_exprt{opaque(left), opaque(right)};
+    if(op == "Mod" && is_python_value_type(left.type()))
+      not_encoded =
+        or_exprt{not_encoded, python_value_is(left, python_type_tagt::STR)};
+    if(op == "Mod" && is_python_string_type(left.type()))
+      not_encoded = true_exprt{};
+    source_locationt nloc = get_location(expr);
+    nloc.set_property_class("python-not-encoded");
+    nloc.set_comment(
+      "arithmetic on a tagged tuple, complex number or instance, or str "
+      "formatting of a tagged value");
+    code_assertt na{not_exprt{not_encoded}};
+    na.add_source_location() = nloc;
+    pending_checks.push_back(std::move(na));
+    if(own_obligation)
+      emit_conditional_exception(
+        and_exprt{not_exprt{valid}, not_exprt{not_encoded}}, "TypeError");
+  }
+  bool one_type = !numeric_results && !raw_results.empty();
+  for(const auto &r : raw_results)
+    one_type = one_type && r.second.type() == raw_results.front().second.type();
+  if(one_type)
+  {
+    exprt raw = raw_results.back().second;
+    for(std::size_t i = raw_results.size() - 1; i-- > 0;)
+      raw = if_exprt{raw_results[i].first, raw_results[i].second, raw};
+    return raw;
+  }
   if(results.empty())
     return side_effect_expr_nondett{python_value_type(), get_location(expr)};
   // Select by the operands' tags (the last view is the default: some view

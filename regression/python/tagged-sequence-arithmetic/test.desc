@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+^\[python-not-encoded\.\d+\] .*: FAILURE$
+--
+PLR 6.7: + and * on tagged operands (elements of lists of several kinds)
+dispatch on the operands' runtime types: str and list concatenation, list
+repetition by an int, and TypeError for any other combination. The
+lowering had computed numeric views only: v[0] + v[4] of two strs, v[0] +
+v[1] of a str and an int, None + 1, and the concatenation of two lists
+held in a list were false proofs.
