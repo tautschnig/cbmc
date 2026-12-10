@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2, 3.3.1: dict(pairs) raises TypeError for a key of an unhashable
+runtime type (a tagged list), and a boxed tuple holding an instance of a
+class defining __eq__ without __hash__ is unhashable. dict(pairs)
+checked the pairs' static key type only and the box's flag knew the tags
+only: false proofs.

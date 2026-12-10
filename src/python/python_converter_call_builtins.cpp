@@ -3553,7 +3553,8 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
           make_python_value(python_type_tagt::TUPLE, p),
           member_exprt{stored, "length", signedbv_typet{64}},
           member_exprt{stored, "data", data_t},
-          numeric_cast_v<std::size_t>(to_constant_expr(data_t.size())));
+          numeric_cast_v<std::size_t>(to_constant_expr(data_t.size())),
+          [this](const exprt &e) { return tagged_unhashable(e); });
       }
     }
     // Non-constant iterable (e.g. `tuple(zip(...))`): a fixed-arity python_tuple

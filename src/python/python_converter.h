@@ -3084,6 +3084,10 @@ private:
   /// level), and the components' conditions for a tuple. \p v is replaced
   /// by its value evaluated once when the condition reads it.
   exprt unhashable_condition(exprt &v);
+  /// PLR 3.2, 3.3.1: whether the tagged value \p x is unhashable: a list,
+  /// dict or set, a tuple recorded so, or an instance of a class defining
+  /// __eq__ without __hash__ (by its class tag).
+  exprt tagged_unhashable(const exprt &x);
   /// Emit TypeError into pending_checks when \p v may be unhashable at
   /// run time (unhashable_condition is not false).
   void raise_if_unhashable(exprt &v);

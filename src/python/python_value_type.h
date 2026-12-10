@@ -31,6 +31,8 @@
 
 #include "python_types.h"
 
+#include <functional>
+
 /// Type tags for the Python tagged-union value type.
 enum class python_type_tagt
 {
@@ -435,18 +437,21 @@ inline exprt python_value_unhashable(const exprt &value)
 /// A TUPLE-tagged value \p boxed whose list (of \p capacity tagged
 /// elements, \p length of them used) is \p elements, with its
 /// unhashability recorded (python_value_unhashable).
+/// \p unhashable decides an element (python_value_unhashable, or the
+/// converter's class-aware tagged_unhashable).
 inline exprt tuple_box_with_hashability(
   exprt boxed,
   const exprt &length,
   const exprt &elements,
-  std::size_t capacity)
+  std::size_t capacity,
+  const std::function<exprt(const exprt &)> &unhashable =
+    python_value_unhashable)
 {
   exprt::operandst any;
   for(std::size_t i = 0; i < capacity; ++i)
     any.push_back(and_exprt{
       binary_relation_exprt{from_integer(i, length.type()), ID_lt, length},
-      python_value_unhashable(
-        index_exprt{elements, from_integer(i, signedbv_typet{64})})});
+      unhashable(index_exprt{elements, from_integer(i, signedbv_typet{64})})});
   boxed.operands()[3] = typecast_exprt{disjunction(any), signedbv_typet{32}};
   return boxed;
 }

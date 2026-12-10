@@ -3959,35 +3959,37 @@ exprt python_convertert::unhashable_condition(exprt &v)
   if(!reads_tagged(v.type()))
     return false_exprt{};
   v = evaluate_once(v);
-  // A tagged value by its tag (and a tuple's recorded unhashability); an
-  // instance of a class whose body defines __eq__ without __hash__ by its
-  // class tag (PLR 3.3.1; the classes is_unhashable_type takes).
-  auto tagged = [&](const exprt &x) -> exprt
-  {
-    exprt::operandst classes;
-    for(const auto &name : class_eq_without_hash)
-    {
-      auto id = class_tag_ids.find(name);
-      if(id != class_tag_ids.end())
-        classes.push_back(equal_exprt{
-          dereference_exprt{typecast_exprt{
-            python_value_class_ptr(x), pointer_typet{signedbv_typet{32}, 64}}},
-          from_integer(id->second, signedbv_typet{32})});
-    }
-    if(classes.empty())
-      return python_value_unhashable(x);
-    return or_exprt{
-      python_value_unhashable(x),
-      and_exprt{
-        python_value_is(x, python_type_tagt::CLASS), disjunction(classes)}};
-  };
   if(is_python_value_type(v.type()))
-    return tagged(v);
+    return tagged_unhashable(v);
   exprt::operandst parts;
   for(const auto &c : to_struct_type(v.type()).components())
     if(is_python_value_type(c.type()))
-      parts.push_back(tagged(member_exprt{v, c.get_name(), c.type()}));
+      parts.push_back(
+        tagged_unhashable(member_exprt{v, c.get_name(), c.type()}));
   return disjunction(parts);
+}
+
+exprt python_convertert::tagged_unhashable(const exprt &x)
+{
+  // A tagged value by its tag (and a tuple's recorded unhashability); an
+  // instance of a class whose body defines __eq__ without __hash__ by its
+  // class tag (PLR 3.3.1; the classes is_unhashable_type takes).
+  exprt::operandst classes;
+  for(const auto &name : class_eq_without_hash)
+  {
+    auto id = class_tag_ids.find(name);
+    if(id != class_tag_ids.end())
+      classes.push_back(equal_exprt{
+        dereference_exprt{typecast_exprt{
+          python_value_class_ptr(x), pointer_typet{signedbv_typet{32}, 64}}},
+        from_integer(id->second, signedbv_typet{32})});
+  }
+  if(classes.empty())
+    return python_value_unhashable(x);
+  return or_exprt{
+    python_value_unhashable(x),
+    and_exprt{
+      python_value_is(x, python_type_tagt::CLASS), disjunction(classes)}};
 }
 
 void python_convertert::raise_if_unhashable(exprt &v)

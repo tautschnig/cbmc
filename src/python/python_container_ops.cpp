@@ -2108,6 +2108,8 @@ exprt python_convertert::dict_of_pairs(
         pairs.emplace_back(e.operands()[0], e.operands()[1]);
       else
         pairs.emplace_back(key_of(e), value_of(e));
+      // PLR 3.2: a key of an unhashable runtime type raises TypeError
+      raise_if_unhashable(pairs.back().first);
     }
     return build_dict_value(std::move(pairs), loc);
   }
@@ -2141,11 +2143,15 @@ exprt python_convertert::dict_of_pairs(
     const index_exprt pair{src_data, idx};
     exprt key = key_of(pair);
     exprt value = value_of(pair);
+    // PLR 3.2: a key of an unhashable runtime type raises TypeError
+    const exprt key_unhashable = unhashable_condition(key);
     if(key.type() != keys_type.element_type())
       key = coerce_element(key, keys_type.element_type());
     if(value.type() != values_type.element_type())
       value = coerce_element(value, values_type.element_type());
     code_blockt store;
+    if(!key_unhashable.is_false())
+      store.add(raise_if(key_unhashable, "TypeError"));
     emit_dict_store(store, keys, values, length, key, value, loc);
     block.add(code_ifthenelset{
       binary_relation_exprt{idx, ID_lt, src_len}, std::move(store)});

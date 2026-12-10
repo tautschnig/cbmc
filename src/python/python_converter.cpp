@@ -7239,7 +7239,8 @@ exprt python_convertert::box_tuple(const exprt &e)
     make_python_value(python_type_tagt::TUPLE, tmp_ptr),
     from_integer(comps.size(), signedbv_typet{64}),
     member_exprt{stored, "data", pv_data_type},
-    std::min<std::size_t>(comps.size(), PYTHON_MAX_LIST_LENGTH));
+    std::min<std::size_t>(comps.size(), PYTHON_MAX_LIST_LENGTH),
+    [this](const exprt &e) { return tagged_unhashable(e); });
 }
 
 exprt python_convertert::unbox_tuple(const exprt &v, const typet &tuple_type)
