@@ -5544,6 +5544,17 @@ exprt python_convertert::unwrap_any_container_receiver(
   if(any_user_class_defines_method(method_name) && !container_dispatch_forced)
     return obj;
 
+  // PLR 6.3.1: a value whose runtime type has no such method raises
+  // AttributeError (`"s".append(1)`); the container's view below is read
+  // only when the tag is the container's.
+  {
+    const exprt is_owner = python_value_is(
+      obj,
+      is_list  ? python_type_tagt::LIST
+      : is_set ? python_type_tagt::SET
+               : python_type_tagt::DICT);
+    emit_conditional_exception(not_exprt{is_owner}, "AttributeError");
+  }
   // Unwrap to the concrete, by-reference container lvalue. The container is
   // shared via __list_ptr / __class_ptr (see make_python_value), so methods
   // that mutate the returned lvalue propagate to the caller's object.
@@ -5619,6 +5630,7 @@ std::optional<exprt> python_convertert::dispatch_any_container_method_by_tag(
   const symbol_exprt result_sym = symbol_table.lookup_ref(tid).symbol_expr();
 
   bool any_branch = false;
+  std::vector<python_type_tagt> branch_tags;
 
   // Run a container handler on its by-reference view, then guard everything it
   // emitted (effects + result assignment) by __tag == tag so it only fires
@@ -5649,6 +5661,7 @@ std::optional<exprt> python_convertert::dispatch_any_container_method_by_tag(
     pending_checks.push_back(code_frontend_assignt{result_sym, res});
     guard_pending_checks(before, python_value_is(obj, tag));
     any_branch = true;
+    branch_tags.push_back(tag);
   };
 
   const typet list_type = python_list_type(python_value_type());
@@ -5678,6 +5691,11 @@ std::optional<exprt> python_convertert::dispatch_any_container_method_by_tag(
 
   if(!any_branch)
     return std::nullopt;
+  // PLR 6.3.1: a runtime type without the method raises AttributeError
+  exprt::operandst owners;
+  for(const auto t : branch_tags)
+    owners.push_back(python_value_is(obj, t));
+  emit_conditional_exception(not_exprt{disjunction(owners)}, "AttributeError");
   return result_sym;
 }
 

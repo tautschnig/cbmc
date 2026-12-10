@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.1: a method a tagged receiver's runtime type lacks raises
+AttributeError. A list-only, dict-only or set-only method unwrapped the
+receiver as that container whatever its tag, and an ambiguous one left
+any value: `"s".append(1)` of a tagged str raised nothing (a false
+proof).

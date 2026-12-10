@@ -2997,8 +2997,22 @@ std::optional<exprt> python_convertert::try_method_call(
                           : wrap_value(on_other);
         return exprt{if_exprt{is_instance, a, b}};
       }
-      // A reading method whose two results differ in type: the previous
-      // dispatch, by the name (plan section 16.1, open).
+      // A reading method whose two results differ in type (an instance's
+      // method returning an instance, a container's a tagged value): the
+      // instance's, and a value that is not an instance is not encoded
+      // (fail closed; plan section 16.1).
+      if(on_instance.type().id() != ID_empty)
+      {
+        source_locationt nloc = get_location(expr);
+        nloc.set_property_class("python-not-encoded");
+        nloc.set_comment(
+          "a method of a tagged value that may be a container, which a class "
+          "defines too with a result of another type");
+        code_assertt na{is_instance};
+        na.add_source_location() = nloc;
+        pending_checks.push_back(std::move(na));
+        return on_instance;
+      }
       pending_checks.erase(
         pending_checks.begin() + static_cast<std::ptrdiff_t>(split_start),
         pending_checks.end());
@@ -3460,7 +3474,7 @@ std::optional<exprt> python_convertert::try_method_call(
             user_class_defines = true;
             break;
           }
-        if(!user_class_defines)
+        if(!user_class_defines || container_dispatch_forced)
         {
           const typet canon = canonical_str_dict_type();
           dereference_exprt unboxed = boxed_dict_deref(obj);
