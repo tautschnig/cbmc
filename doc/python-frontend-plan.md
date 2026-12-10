@@ -4382,6 +4382,25 @@ lists' elements are tagged because the container inference does not
 follow stores through the dict; the analysis does), stores of existing
 keys, records returned or stored in containers.
 
+**The analysis's slowdown on 1p1lo_tight (2026-12-10).** After lists
+made by a comprehension of lists became references, 1p1lo_tight with the
+analysis was slower than without it (285 against 227 s). Switching the
+consumers off one at a time (environment switches, reverted) located it:
+without the receiver view the first formula had 2305603 variables
+against 2755984, symex 58 against 84 s, and the hot append line 451
+steps against 5002. The statement form of append split the call on the
+receiver's tag before the analysis's view; the instance branch then saw
+the viewed list, which its dispatch does not model, and havocked the
+whole list (every list the symbolic index may select), under a guard
+symex cannot decide. convert_expr_stmt now views the receiver first, as
+try_method_call does: a receiver the analysis proves a list is not
+split. 1p1lo_tight with the analysis 285 to 180 s (symex 87 to 58,
+solver 193 to 118), mut_false 137 to 99 s, h1 88 to 83 s; without it
+unchanged (233 s). Architectural note: the view and the tag split are
+two decisions about one receiver made in two places (the statement and
+the expression forms of a method call); OPEN: one entry that decides a
+receiver's representation once (view, unwrap, split) for both.
+
 **Where symex time goes (2026-12-09, 1p1lo_tight with the analysis).**
 `--program-only`: 65534 steps after slicing, 50982 of them SHARED_WRITE
 events, which goto-symex records for every write to a global or

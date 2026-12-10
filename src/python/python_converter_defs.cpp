@@ -7744,6 +7744,12 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
       {
         exprt obj =
           bind_receiver_once(convert_expression(json_member(func, "value")));
+        // a receiver the type analysis proves a list is that list (no
+        // split; try_method_call views it the same way)
+        if(!obj.is_nil())
+          obj = view_by_type_analysis(json_member(func, "value"), obj);
+        if(!obj.is_nil() && !is_python_value_type(obj.type()))
+          forced_method_receiver = std::make_pair(&value, obj);
         if(!obj.is_nil() && is_python_value_type(obj.type()))
         {
           obj = evaluate_once(std::move(obj));
@@ -7784,7 +7790,7 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
           split.add_source_location() = get_location(stmt);
           return std::move(split);
         }
-        // not tagged: converted once more below (as before)
+        // not tagged: used below as it is (forced_method_receiver)
       }
       if(method == "append")
       {
