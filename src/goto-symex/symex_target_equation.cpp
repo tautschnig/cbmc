@@ -443,9 +443,29 @@ void symex_target_equationt::convert_decls(
 void symex_target_equationt::convert_guards(
   decision_proceduret &decision_procedure)
 {
+  // The guards of the shared writes kept aside (no thread was spawned) are
+  // converted where their steps would have been. Nothing uses these
+  // literals: converting them keeps the propositional formula as it was
+  // when the steps were recorded, variable numbering included. Without
+  // them the numbering changes, and with it the solver's run time, in
+  // either direction: with MiniSAT and string refinement, one Python
+  // program's query took under a second or over ten minutes depending on
+  // as few as one extra unrelated variable.
+  auto deferred = deferred_shared_writes.begin();
+  auto convert_deferred = [&](std::size_t position)
+  {
+    for(; deferred != deferred_shared_writes.end() &&
+          deferred->position <= position;
+        ++deferred)
+    {
+      if(!deferred->ignore)
+        (void)decision_procedure.handle(deferred->guard);
+    }
+  };
   std::size_t step_index = 0;
   for(auto &step : SSA_steps)
   {
+    convert_deferred(step_index);
     if(step.ignore)
       step.guard_handle = false_exprt();
     else
@@ -463,6 +483,7 @@ void symex_target_equationt::convert_guards(
     }
     ++step_index;
   }
+  convert_deferred(step_index);
 }
 
 void symex_target_equationt::convert_assumptions(

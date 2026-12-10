@@ -275,6 +275,16 @@ public:
     spawned = false;
   }
 
+  /// Mark the shared writes kept aside before the first spawn that come
+  /// after the first \p position steps as ignored (simple_slice, which
+  /// ignores the steps after the last assertion), or none of them for
+  /// \p position std::numeric_limits<std::size_t>::max() (revert_slice).
+  void ignore_deferred_shared_writes_from(std::size_t position)
+  {
+    for(auto &write : deferred_shared_writes)
+      write.ignore = write.position >= position;
+  }
+
   bool has_threads() const
   {
     return std::any_of(
@@ -305,6 +315,8 @@ protected:
     ssa_exprt ssa_object;
     unsigned atomic_section_id;
     sourcet source;
+    /// as SSA_stept::ignore (simple_slice)
+    bool ignore = false;
   };
   /// The shared writes recorded before the first spawn, in their order;
   /// put into SSA_steps by add_deferred_shared_writes() when a thread is

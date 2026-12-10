@@ -17,6 +17,9 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/mathematical_expr.h>
 #include <util/std_expr.h>
 
+#include <iterator>
+#include <limits>
+
 /// True iff the expression contains a function application whose
 /// callee is a CPROVER string-refinement intrinsic. These functions
 /// (`cprover_string_*`, `cprover_char_*`, `cprover_associate_*`) have
@@ -303,6 +306,9 @@ void simple_slice(symex_target_equationt &equation)
 
   if(s_it!=equation.SSA_steps.end())
   {
+    // the shared writes kept aside after it, too
+    equation.ignore_deferred_shared_writes_from(static_cast<std::size_t>(
+      std::distance(equation.SSA_steps.begin(), last_assertion) + 1));
     for(s_it++;
         s_it!=equation.SSA_steps.end();
         s_it++)
@@ -317,4 +323,6 @@ void revert_slice(symex_target_equationt &equation)
   {
     step.ignore = false;
   }
+  equation.ignore_deferred_shared_writes_from(
+    std::numeric_limits<std::size_t>::max());
 }
