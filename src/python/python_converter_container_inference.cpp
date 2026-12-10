@@ -1239,6 +1239,18 @@ void python_convertert::infer_container_element_classes(const jsont &body)
             cs.insert(has_float(elt) ? "float" : "int");
           }
         }
+        // PLR 3.1, 6.2.4: an element that is a list or dict display is a
+        // new object at each iteration, which the comprehension's list
+        // holds (`for q in rows: q.append(x)` changes rows's lists).
+        const jsont &elt = json_member(v, "elt");
+        if(
+          is_node_type(v, "ListComp") &&
+          (is_node_type(elt, "List") || is_node_type(elt, "ListComp")))
+          cs = {"list"};
+        else if(
+          is_node_type(v, "ListComp") &&
+          (is_node_type(elt, "Dict") || is_node_type(elt, "DictComp")))
+          cs = {"dict"};
         for(auto it = env.begin(); it != env.end();)
           it = it->first.rfind("comp:", 0) == 0 ? env.erase(it) : std::next(it);
         shadow = saved;

@@ -2501,6 +2501,46 @@ codet python_convertert::convert_assign(const jsont &stmt)
     }
   }
 
+  // PLR 3.1, 6.2.4: a comprehension whose element is a list or dict display
+  // makes a new object at each iteration; a name of a class holding tagged
+  // values (container inference: a list of lists) holds each as its
+  // reference. The comprehension's result holds them by value: each is
+  // boxed into an allocation of its own (wrap_value), nothing else holding
+  // them yet.
+  if(
+    is_node_type(value, "ListComp") && as_array(targets).size() == 1 &&
+    is_node_type(*as_array(targets).begin(), "Name") &&
+    is_python_list_type(rhs.type()) &&
+    container_pv_slots.count(irep_idt{qualify_name(
+      json_string(json_member(*as_array(targets).begin(), "id")))}) != 0)
+  {
+    const jsont &elt = json_member(value, "elt");
+    const typet &et =
+      to_array_type(to_struct_type(rhs.type()).components()[1].type())
+        .element_type();
+    if(
+      (is_node_type(elt, "List") || is_node_type(elt, "ListComp") ||
+       is_node_type(elt, "Dict") || is_node_type(elt, "DictComp")) &&
+      (is_python_list_type(et) || is_python_dict_type(et)))
+    {
+      const exprt src = evaluate_once(rhs);
+      const auto &src_data_t =
+        to_array_type(to_struct_type(src.type()).components()[1].type());
+      const member_exprt src_data{src, "data", src_data_t};
+      struct_typet new_list_type = python_list_type(python_value_type());
+      const auto &new_data_type =
+        to_array_type(new_list_type.components()[1].type());
+      exprt::operandst wrapped;
+      for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+        wrapped.push_back(wrap_value(
+          index_exprt{src_data, from_integer(i, signedbv_typet{64})}));
+      rhs = struct_exprt{
+        {member_exprt{src, "length", signedbv_typet{64}},
+         build_list_data(std::move(wrapped), new_data_type)},
+        new_list_type};
+    }
+  }
+
   // §list widening: a NON-empty list literal whose element inference widened to
   // python_value (the pre-pass detected a later `xs[i] = <mismatch>` store) is
   // rebuilt with python_value elements so the runtime tag is PRESERVED -- else
