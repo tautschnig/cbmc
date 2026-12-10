@@ -120,26 +120,43 @@ instruction that is not modeled, then
 1. the input operands (and the in-out operands, those with a `+`
    constraint) are read, which makes them subject to the checks that CBMC
    performs, for example `--pointer-check`;
-2. the objects that the input and in-out operands point to are assigned
-   nondeterministic values. This includes operands of pointer type, arrays
-   (which decay to pointers), pointers cast to integer types (as in
-   `(uintptr_t)&x`), and the pointer members of operands of struct or union
-   type;
+2. the objects that the input and in-out operands point to, and all objects
+   reachable from these, are assigned nondeterministic values. This includes
+   operands of pointer type, arrays (which decay to pointers), pointers cast
+   to integer types (as in `(uintptr_t)&x`), and the pointer members of
+   operands of struct or union type;
 3. if the statement has a `"memory"` clobber, or no operands and no clobbers
-   at all (basic assembly), all objects of static lifetime, the objects that
-   those of them that are pointers (or structs or unions with pointer
-   members) point to, and all local variables of the enclosing function whose
-   address is taken are assigned nondeterministic values;
+   at all (basic assembly), all objects of static lifetime, all local
+   variables whose address is taken of all functions on the call stack, and
+   all objects reachable from these are assigned nondeterministic values;
 4. the output operands are assigned nondeterministic values, at the
    addresses they had before the statement and, for outputs whose address
    depends on the program state, also at the addresses they have after it;
 5. the rounding mode is assigned a nondeterministic value.
 
-Step 2 uses `__CPROVER_havoc_object`. The abstract domains of
-`goto-analyzer` do not track what pointers point to; for such a statement,
-the constant propagation domain forgets the values of the objects of static
-lifetime and of the address-taken variables, and the interval and
-variable-sensitivity domains forget all values.
+Symbolic execution computes the reachable objects from the value sets of the
+pointers stored in the objects (following pointers transitively), so this
+includes, for example, all nodes of a linked list whose head is stored in a
+variable of static lifetime. The pointers stored in the objects that are
+changed are not made arbitrary: each of them is assigned a nondeterministic
+choice among its previous value, null, the following candidates, and a
+pointer to any aligned position (see below) within the objects that the
+candidates point to, at which an object of the pointer's target type fits: the
+pointers previously stored in the changed objects, and the reachable objects
+(of a compatible type). The statement can thus relink a list or advance a
+pointer within an array, and dereferencing the pointers afterwards remains
+precise.
+
+Two kinds of memory have no address that CBMC knows, and are changed as
+well. Dereferencing a pointer variable whose target is not known (for
+example, the result of a function without a body) yields a placeholder
+object for that variable; the placeholder objects of the reachable pointer
+variables are changed (the pointers stored in them are not candidate values
+of other pointers, as they are mostly not written). Memory at integer
+addresses (such as a memory-mapped register accessed as
+`*(volatile int *)0x1000`), which CBMC models as the array
+`__CPROVER_memory`, is changed if the statement may access arbitrary memory
+(item 3 above), or if a reachable pointer may point to an integer address.
 
 MSVC-style blocks have no operand interface. If a block contains an
 instruction that is not modeled, each local variable (or parameter) of the
@@ -151,12 +168,82 @@ member access such as `s.a` names the variable `s`.
 ### Limitations
 
 - The approximation only reaches the objects listed above. Objects that the
-  statement can reach only through other pointers, for example heap objects
-  or local variables of a caller that are not pointed to by an operand or an
-  object of static lifetime, keep their values. Objects of static lifetime
-  that are added when linking the CPROVER library are not changed.
-- Constant objects and the objects that pointers to constant types point to
-  are not changed.
+  statement can reach only through pointers that CBMC does not track (for
+  example, pointers stored in local variables of a caller whose address is
+  not taken) keep their values. If an operand whose target is not known is
+  not a pointer variable (or computed from one by pointer arithmetic and
+  casts), for example a pointer read from uninitialized memory, a warning is
+  printed, as the object it points to is not changed. As for C code, CBMC
+  does not consider that two pointers whose targets are not known may point
+  to the same object: changing the placeholder object of one of them does not
+  change that of the other.
+- A pointer stored in a changed object is restricted to the candidate values
+  described above. The approximation thus assumes that the statement does
+  not store other pointers in it: no pointer one past the end of an object or
+  to a position at which an object of the pointer's target type does not fit
+  entirely, no pointer to an object that is not reachable, no pointer into an
+  object of a different type unless a pointer of a compatible type previously
+  pointed into it, and no pointer computed from an integer. Dereferencing a
+  pointer that may point to other positions than the start of an object, such
+  as `p[1]` for a pointer `p` into an array, may fail the pointer checks after
+  the statement, as the statement may have moved `p` to the last element.
+- A pointer that the statement may move within an object is also assumed to
+  be aligned: its offset from the start of the object is a multiple of the
+  alignment of the pointer's target type, which is its size for scalars
+  whose size is a power of two (and 1 for other scalars), the alignment of
+  the elements for arrays, and the largest alignment of the members for
+  structs and unions (1 if they are packed); a smaller alignment given with
+  `__attribute__((aligned))` is used instead. The statement is thus assumed
+  not to store pointers such as `(int *)((char *)a + 1)` for an `int` array
+  `a`, although the processor may be able to access them. Pointers of type
+  `char *` and `void *` may point to any byte. Objects that contain a packed
+  struct or union, or a type whose given alignment is smaller than that of its
+  members, are exempt: pointers may point to any byte in them. The
+  assumption also applies to objects of unknown type, such as the objects
+  behind pointers whose targets are unknown. Arbitrary positions are not used
+  in general, as dereferencing a pointer that may point to them is costly
+  (25 times slower for four pointers into an array of 256 `int`).
+- The candidate values are only used if there are at most 64 of them
+  (counting the pointer's own previous value), and only until the pointers
+  that one statement restricts to their candidates have 65536 candidate
+  values in total. Otherwise, the pointer is assigned an arbitrary value,
+  and a warning is printed. Such a pointer may point to any object whose
+  address is stored anywhere, to any reachable object of a compatible type,
+  or be invalid: dereferencing it considers all these objects, which is slow
+  if there are many, and the pointer checks of the dereference fail.
+  Pointers in unions and in arrays of more than 64 elements, or of a size
+  that is not constant, are assigned arbitrary values as well, and a warning
+  is printed.
+- Constant objects are not changed.
+- Objects of static lifetime that the CPROVER library adds to the program
+  (such as `optind` for `getopt`) are changed like the objects of the
+  program. Objects whose names start with `__CPROVER_` hold CBMC's internal
+  state (for example, the bookkeeping of dynamic memory) and are not
+  changed, except the rounding mode, `__CPROVER_memory` (see above), and the
+  objects of the library that stand for state the program can access:
+  `__CPROVER_errno` (`errno`), `__CPROVER_passwd` (the result of `getpwnam`
+  and `getpwuid`), and `__CPROVER_fpu_control_word` (the control word of
+  `_controlfp`).
+- Symbolic execution (`cbmc`) computes the reachable objects most
+  precisely. The static analyses use their own pointer analyses: the value
+  set analyses (as used by `goto-instrument`) and the reaching definitions and
+  dependence graph (as used by `goto-analyzer`) follow pointers using their
+  value sets, but do not track the contents of heap objects. The other
+  abstract domains of `goto-analyzer` treat the statement as changing all
+  variables (constant propagation: all objects of static lifetime and all
+  address-taken variables). `--full-slice` does not slice programs that
+  contain approximated inline assembly with pointer operands, a `"memory"`
+  clobber, or no operands (basic assembly). The race check
+  (`goto-instrument --race-check`) and the instrumentation of interrupt
+  handlers (`--isr`) take the statement to write the reachable variables (all
+  objects of static lifetime, if it may access arbitrary memory) found by the
+  value set analysis. The objects that the static analyses take the
+  statement to read and write (for the dependence graph, the race check, and
+  `--isr`) do not include `__CPROVER_memory` and the placeholder objects of
+  pointers whose targets are not known. The weak memory instrumentation
+  (`--mm`) ignores the
+  statement: its writes are not delayed, but become visible to other threads
+  at once.
 - Control flow out of a statement is not modeled: `asm goto` statements
   always continue with the next statement.
 - In C++ code, the C++ front end discards the operands and clobbers of
