@@ -605,6 +605,15 @@ bool python_convertert::builtin_has_attribute(
   return it == attributes.end() || it->second.count(name) > 0;
 }
 
+bool python_convertert::is_container_method_name(const std::string &m)
+{
+  static const std::set<std::string> names = {
+    "append", "extend", "insert", "sort",  "reverse", "setdefault", "popitem",
+    "keys",   "values", "items",  "add",   "discard", "pop",        "remove",
+    "clear",  "copy",   "update", "index", "count",   "get"};
+  return names.count(m) != 0;
+}
+
 std::optional<exprt> python_convertert::try_method_call(
   const jsont &expr,
   std::string &func_name,
@@ -2836,8 +2845,18 @@ std::optional<exprt> python_convertert::try_method_call(
       }
     }
 
-    // Method call: obj.method(args)
-    exprt obj = convert_expression(json_member(func, "value"));
+    // Method call: obj.method(args). A receiver already converted (the
+    // tag split below) is not converted again.
+    exprt obj = nil_exprt{};
+    if(
+      forced_method_receiver.has_value() &&
+      forced_method_receiver->first == &expr)
+    {
+      obj = forced_method_receiver->second;
+      forced_method_receiver.reset();
+    }
+    else
+      obj = convert_expression(json_member(func, "value"));
     if(obj.is_nil())
     {
       // Receiver failed to convert: sound NONDET, not nil (an engaged
@@ -2853,6 +2872,81 @@ std::optional<exprt> python_convertert::try_method_call(
     // method still mutates that object.
     obj = bind_receiver_once(obj);
     obj = view_by_type_analysis(json_member(func, "value"), std::move(obj));
+
+    // PLR 3.3, 6.3.1: a tagged receiver's method is its runtime type's. A
+    // container method's name that a class (the user's, or a library
+    // model's such as collections.deque) defines too is split on the tag:
+    // an instance calls its class's method, any other value the container
+    // method (the dispatch of each by its tag below). One branch's code
+    // runs, guarded by its condition.
+    if(
+      is_python_value_type(obj.type()) && tag_split_call != &expr &&
+      is_container_method_name(method_name) &&
+      any_user_class_defines_method(method_name))
+    {
+      static const std::set<std::string> reading = {
+        "keys", "values", "items", "copy", "index", "count", "get"};
+      const bool reads = reading.count(method_name) != 0;
+      const std::size_t split_start = pending_checks.size();
+      const exprt unsplit_obj = obj;
+      obj = evaluate_once(std::move(obj));
+      const exprt is_instance = python_value_is(obj, python_type_tagt::CLASS);
+      auto branch = [&](bool container, const exprt &cond) -> exprt
+      {
+        const std::size_t before = pending_checks.size();
+        forced_method_receiver = std::make_pair(&expr, obj);
+        const bool saved = container_dispatch_forced;
+        const jsont *saved_call = tag_split_call;
+        container_dispatch_forced = container;
+        tag_split_call = &expr;
+        std::string fn = func_name;
+        auto r = try_method_call(expr, fn, args);
+        container_dispatch_forced = saved;
+        tag_split_call = saved_call;
+        forced_method_receiver.reset();
+        exprt v = r.has_value() && r->is_not_nil()
+                    ? *r
+                    : exprt{side_effect_expr_nondett{
+                        python_value_type(), get_location(expr)}};
+        if(
+          !reads && v.type().id() != ID_empty &&
+          !is_python_value_type(v.type()))
+          v = wrap_value(v);
+        guard_pending_checks(before, cond);
+        return v;
+      };
+      const exprt on_instance = branch(false, is_instance);
+      const exprt on_other = branch(true, not_exprt{is_instance});
+      if(
+        on_instance.type() == on_other.type() &&
+        on_instance.type().id() != ID_empty)
+        return exprt{if_exprt{is_instance, on_instance, on_other}};
+      if(!reads)
+        return on_other.type().id() != ID_empty ? on_other : on_instance;
+      // a scalar and a tagged value, or two scalars: joined as tagged values
+      auto joinable = [](const typet &t)
+      {
+        return is_python_value_type(t) || t.id() == ID_signedbv ||
+               t.id() == ID_integer || t.id() == ID_floatbv ||
+               t.id() == ID_bool || is_python_string_type(t);
+      };
+      if(joinable(on_instance.type()) && joinable(on_other.type()))
+      {
+        const exprt a = is_python_value_type(on_instance.type())
+                          ? on_instance
+                          : wrap_value(on_instance);
+        const exprt b = is_python_value_type(on_other.type())
+                          ? on_other
+                          : wrap_value(on_other);
+        return exprt{if_exprt{is_instance, a, b}};
+      }
+      // A reading method whose two results differ in type: the previous
+      // dispatch, by the name (plan section 16.1, open).
+      pending_checks.erase(
+        pending_checks.begin() + static_cast<std::ptrdiff_t>(split_start),
+        pending_checks.end());
+      obj = unsplit_obj;
+    }
 
     // PLR §3.1/§3.3: an Any (python_value) receiver of an unambiguous built-in
     // container method is a list/dict shared by reference -- unwrap it to the

@@ -7735,10 +7735,65 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
           }
         }
       }
-      if(method == "append")
+      // PLR 3.3: append or insert on a tagged receiver whose method a class
+      // defines too: an instance calls its class's method, any other value
+      // the list's (try_method_call's tag split, at the statement).
+      if(
+        (method == "append" || method == "insert") &&
+        tag_split_call != &value && any_user_class_defines_method(method))
       {
         exprt obj =
           bind_receiver_once(convert_expression(json_member(func, "value")));
+        if(!obj.is_nil() && is_python_value_type(obj.type()))
+        {
+          obj = evaluate_once(std::move(obj));
+          const exprt is_instance =
+            python_value_is(obj, python_type_tagt::CLASS);
+          const jsont *saved_call = tag_split_call;
+          const bool saved_forced = container_dispatch_forced;
+          tag_split_call = &value;
+          // the instance's class method
+          std::size_t before = pending_checks.size();
+          forced_method_receiver = std::make_pair(&value, obj);
+          container_dispatch_forced = false;
+          exprt call = convert_expression(value);
+          forced_method_receiver.reset();
+          guard_pending_checks(before, is_instance);
+          code_blockt on_instance;
+          if(call.is_not_nil())
+          {
+            code_expressiont ce{call};
+            ce.add_source_location() = get_location(stmt);
+            on_instance.add(std::move(ce));
+          }
+          // the list's method
+          before = pending_checks.size();
+          forced_method_receiver = std::make_pair(&value, obj);
+          container_dispatch_forced = true;
+          codet on_list = convert_expr_stmt(stmt);
+          forced_method_receiver.reset();
+          guard_pending_checks(before, not_exprt{is_instance});
+          tag_split_call = saved_call;
+          container_dispatch_forced = saved_forced;
+          code_ifthenelset split{is_instance, on_instance, on_list};
+          split.add_source_location() = get_location(stmt);
+          return std::move(split);
+        }
+        // not tagged: converted once more below (as before)
+      }
+      if(method == "append")
+      {
+        exprt obj = nil_exprt{};
+        if(
+          forced_method_receiver.has_value() &&
+          forced_method_receiver->first == &value)
+        {
+          obj = forced_method_receiver->second;
+          forced_method_receiver.reset();
+        }
+        else
+          obj =
+            bind_receiver_once(convert_expression(json_member(func, "value")));
         obj = unwrap_any_container_receiver(obj, method);
         const jsont &call_args = json_member(value, "args");
         if(
@@ -7790,8 +7845,17 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
       }
       else if(method == "insert")
       {
-        exprt obj =
-          bind_receiver_once(convert_expression(json_member(func, "value")));
+        exprt obj = nil_exprt{};
+        if(
+          forced_method_receiver.has_value() &&
+          forced_method_receiver->first == &value)
+        {
+          obj = forced_method_receiver->second;
+          forced_method_receiver.reset();
+        }
+        else
+          obj =
+            bind_receiver_once(convert_expression(json_member(func, "value")));
         obj = unwrap_any_container_receiver(obj, method);
         const jsont &call_args = json_member(value, "args");
         if(

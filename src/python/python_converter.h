@@ -2989,6 +2989,15 @@ private:
   /// ambiguous/builtin name on an Any receiver should go to virtual dispatch
   /// rather than be treated as a built-in container method).
   bool any_user_class_defines_method(const std::string &method_name);
+  /// Whether \p m names a method of a built-in list, dict or set.
+  static bool is_container_method_name(const std::string &m);
+  /// The tag split of a container method on a tagged receiver
+  /// (try_method_call): the receiver, converted once, and whether the
+  /// branch is the container's (a class defining the method then does not
+  /// take the call).
+  std::optional<std::pair<const jsont *, exprt>> forced_method_receiver;
+  bool container_dispatch_forced = false;
+  const jsont *tag_split_call = nullptr;
 
   /// True if class `cls` (or any ancestor on its C3 MRO) defines `method` as a
   /// code symbol. Used to detect unmodelled dynamic attribute dunders

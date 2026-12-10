@@ -5538,8 +5538,10 @@ exprt python_convertert::unwrap_any_container_receiver(
     return obj;
 
   // If a user class defines this method, it is not a built-in container
-  // method on this receiver -- leave it for the virtual-dispatch path.
-  if(any_user_class_defines_method(method_name))
+  // method on this receiver -- leave it for the virtual-dispatch path
+  // (unless the receiver is known not to be an instance: the tag split of
+  // try_method_call).
+  if(any_user_class_defines_method(method_name) && !container_dispatch_forced)
     return obj;
 
   // Unwrap to the concrete, by-reference container lvalue. The container is
@@ -5597,7 +5599,7 @@ std::optional<exprt> python_convertert::dispatch_any_container_method_by_tag(
     "pop", "remove", "clear", "copy", "update", "index", "count"};
   if(!ambiguous.count(method_name))
     return std::nullopt;
-  if(any_user_class_defines_method(method_name))
+  if(any_user_class_defines_method(method_name) && !container_dispatch_forced)
     return std::nullopt;
 
   // A shared temp holds the method result on whichever branch is live; it is

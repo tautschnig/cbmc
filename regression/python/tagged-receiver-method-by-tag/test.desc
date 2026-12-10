@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.3: a method of a tagged receiver (an element of a list of lists, or
+of a list of an instance and a list) is its runtime type's. When a class
+(Box here, collections.deque among the library's) defines a list method's
+name, a list receiver's call had gone to the class's method and the list
+was unchanged: false proofs. The call is split on the tag: an instance
+calls its class's method, any other value the list's.
