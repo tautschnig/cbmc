@@ -1,0 +1,11 @@
+CORE
+client.c
+--perf-findings --perf-x1-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: library operations: 0 operations, 0 per item or request, 0 X1 findings, 0 X1b findings$
+--
+^client.c:[0-9]*: X1
+^warning
+--
+Without the library's summary file the client has no library operation.

@@ -1,0 +1,124 @@
+{
+  "addressTakenFields": [ ],
+  "fieldConstants": [ ],
+  "fields": [ ],
+  "format": "cbmc-perf-summaries",
+  "functions": [
+    {
+      "accumulations": [ ],
+      "boundedFields": [ ],
+      "boundedValues": [ ],
+      "buckets": [ ],
+      "cachedAppends": [ ],
+      "caps": [ ],
+      "consumedPaths": [ ],
+      "cost": {
+        "class": "unknown",
+        "parameters": [ ],
+        "paths": [
+          {
+            "root": 0,
+            "steps": [ ],
+            "text": "*p0"
+          }
+        ]
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": true,
+        "untypedWritesAnywhere": false,
+        "writesArguments": [ 0, 1 ],
+        "writesFields": [ ],
+        "writesGlobals": [ ]
+      },
+      "emptiedFields": [ ],
+      "emptyGrowth": [ ],
+      "file": "nss_lib.c",
+      "fingerprint": "nss_lib.c:8:36:914245524",
+      "flagGrowth": [ ],
+      "grownFields": [ ],
+      "grownLists": [ ],
+      "growthConditions": [ ],
+      "libraryOps": [
+        {
+          "chain": [
+            {
+              "callee": "getgrnam",
+              "function": "user_in_group",
+              "location": "nss_lib.c:8",
+              "throughPointer": false
+            }
+          ],
+          "family": "nss",
+          "key": {
+            "globals": [ ],
+            "input": false,
+            "literals": [ ],
+            "parameters": [ 1 ],
+            "restore": false,
+            "text": "group",
+            "unknown": false
+          },
+          "notes": [ ],
+          "primitive": "getgrnam",
+          "tier": "A"
+        },
+        {
+          "chain": [
+            {
+              "callee": "getpwnam",
+              "function": "user_in_group",
+              "location": "nss_lib.c:16",
+              "throughPointer": false
+            }
+          ],
+          "family": "nss",
+          "key": {
+            "globals": [ ],
+            "input": false,
+            "literals": [ ],
+            "parameters": [ 0 ],
+            "restore": false,
+            "text": "user",
+            "unknown": false
+          },
+          "notes": [ ],
+          "primitive": "getpwnam",
+          "tier": "A"
+        }
+      ],
+      "name": "user_in_group",
+      "netGrownFields": [ ],
+      "ownWritesFields": [ ],
+      "resetFields": [ ],
+      "resetLists": [ ],
+      "returnsFresh": false,
+      "scaledFields": [ ],
+      "shrunkFields": [ ],
+      "steps": [ ],
+      "switchedFields": [ ],
+      "tailWalks": [ ],
+      "traversal": {
+        "arguments": [
+          {
+            "argument": 0,
+            "list": false,
+            "readsFields": [ ],
+            "readsUntyped": true,
+            "steps": [ ]
+          }
+        ],
+        "comparison": true,
+        "list": false
+      },
+      "truncatedFields": [ ]
+    }
+  ],
+  "library": {
+    "kind": "full"
+  },
+  "mergedTags": [ ],
+  "selfUpdatedFields": [ ],
+  "version": 4
+}

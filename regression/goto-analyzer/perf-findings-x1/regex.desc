@@ -1,0 +1,17 @@
+CORE
+regex.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nregex.c:40: X1 \[proven\] in main: matches\(line\)\n  loop at regex.c:39\n  cost: per iteration: in the loop of main at regex.c:39: regcomp \(regex, key constant\)
+^  note: key: constant: "\^\(\[a-z\]\+\)=\(\[0-9\]\+\)\$" \(`"\^\(\[a-z\]\+\)=\(\[0-9\]\+\)\$"` in matches\)$
+small findings \(not reported by default\):\nregex.c:26: X1 \[proven\] in read_config: regcomp\(&re, "\^#", 0\)
+^  size reason: the loop runs during initialisation$
+--
+^warning
+--
+A regular expression compiled from a literal in a helper called per input
+line is a large-saving candidate; the same per line of a configuration file
+read once at start-up (read_config, called from main outside its loops) is
+small.

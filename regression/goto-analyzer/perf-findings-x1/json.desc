@@ -1,0 +1,14 @@
+CORE
+regex.c
+--perf-findings --perf-x1-only --json -
+^EXIT=0$
+^SIGNAL=0$
+"class": "X1"
+"callee": "matches"
+"category": "large"
+"saving": "one regcomp per iteration -> one per distinct key \(hoist, or cache by key\)"
+"X1/proven": 2
+--
+^warning
+--
+The JSON report has the X1 findings with their size gate.

@@ -1,0 +1,20 @@
+CORE
+locale.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nlocale.c:43: X1 \[proven\] in main: parse_named\(line\)\n  loop at locale.c:39\n  cost: per iteration: in the loop of main at locale.c:39: newlocale \(locale, key constant\)
+small findings \(not reported by default\):\nlocale.c:41: X1 \[proven\] in main: parse_c\(line\)
+^  note: argument: the locale is C or POSIX: 0.32 to 0.50 us per switch and restore$
+^  note: argument: restores a locale that setlocale returned \(a save and restore pair\)$
+^  size reason: a cheap operation \(tier C, below 1 us\)$
+^perf-findings: library operations: 3 operations, 3 per item or request, 2 X1 findings, 0 X1b findings$
+--
+^locale.c:42: X1
+newlocale\(.*"C"
+^warning
+--
+Per number: setlocale to "C" and back around strtod is a tier C operation
+(small); newlocale of "C" is no operation; newlocale of a named locale is a
+large-saving candidate with a constant key.

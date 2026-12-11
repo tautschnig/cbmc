@@ -1,0 +1,14 @@
+CORE
+zone_lib.c
+--perf-findings --perf-x1-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+findings of unknown size:\nassumed findings.*\nzone_lib.c:33: X1b \[assumed\] in zone_new_local: zone_identifier\(\)
+^  size reason: per call of an exported function; no client is known to call it in a loop$
+--
+^large-saving candidates:$
+^warning
+--
+Without a client-loops file, the per-call system calls of an exported
+function are of unknown size.

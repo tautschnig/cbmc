@@ -1,0 +1,25 @@
+CORE
+zone_lib.c
+--perf-findings --perf-x1-only --perf-show-small --perf-client-loops zone-clients.tsv
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nassumed findings.*\nzone_lib.c:33: X1b
+^zone_lib.c:33: X1b \[assumed\] in zone_new_local: zone_identifier\(\)\n  loop at zone_lib.c:33\n  cost: per call: exported zone_new_local \(called in a loop by 3 client packages\): lstat \(path, key constant\), readlink \(path, key constant\), stat \(path, key constant\)
+^  note: clients: 3 client packages call zone_new_local in a loop \(client-a, client-b, client-c\)$
+^  note: key: constant: "/etc/localtime" \(`"/etc/localtime"` in zone_identifier\)$
+^  note: path: zone_new_local -> zone_identifier \(zone_lib.c:33\) -> readlink \(zone_lib.c:21\)$
+^zone_lib.c:55: X1b \[assumed\] in worker_count: sysconf\(84\)
+^  note: argument: sysconf\(84\) reads /sys or /proc$
+^zone_lib.c:46: X1b \[assumed\] in zone_new_local_cached: zone_identifier\(\)
+^  size reason: the caller caches: zone_new_local_cached makes the call at zone_lib.c:46 only on a cache miss
+^perf-findings: library operations: 4 operations, 4 per item or request, 0 X1 findings, 3 X1b findings$
+--
+^zone_lib.c:61: X1b
+^warning
+--
+X1b: a library function that clients call in loops (zone-clients.tsv) makes
+three system calls on constant paths on every call (the GLib
+g_time_zone_new_local pattern): a large-saving candidate; the same behind a
+cache is small; sysconf(_SC_NPROCESSORS_ONLN) per call is of unknown size
+without clients; sysconf(_SC_PAGESIZE) is no operation.

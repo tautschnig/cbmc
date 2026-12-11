@@ -221,6 +221,49 @@ static json_objectt json_address_space_op(const perf_aspace_opt &op)
   return result;
 }
 
+/// \return the X1 operation \p op as JSON
+static json_objectt json_library_op(const perf_x1_opt &op)
+{
+  json_objectt result;
+  result["family"] = json_stringt{as_string(op.family)};
+  result["tier"] = json_stringt{as_string(op.tier)};
+  result["primitive"] = json_stringt{op.primitive};
+  json_arrayt chain;
+  for(const auto &step : op.chain)
+  {
+    json_objectt s;
+    s["function"] = json_stringt{step.function};
+    s["callee"] = json_stringt{step.callee};
+    s["location"] = json_stringt{step.location};
+    s["throughPointer"] = jsont::json_boolean(step.through_pointer);
+    chain.push_back(std::move(s));
+  }
+  result["chain"] = std::move(chain);
+  json_objectt key;
+  json_arrayt parameters;
+  for(const auto p : op.key.parameters)
+    parameters.push_back(json_index(p));
+  key["parameters"] = std::move(parameters);
+  json_arrayt globals;
+  for(const auto &g : op.key.globals)
+    globals.push_back(json_stringt{g});
+  key["globals"] = std::move(globals);
+  json_arrayt literals;
+  for(const auto &l : op.key.literals)
+    literals.push_back(json_stringt{l});
+  key["literals"] = std::move(literals);
+  key["input"] = jsont::json_boolean(op.key.input);
+  key["unknown"] = jsont::json_boolean(op.key.unknown);
+  key["restore"] = jsont::json_boolean(op.key.restore);
+  key["text"] = json_stringt{op.key.text};
+  result["key"] = std::move(key);
+  json_arrayt notes;
+  for(const auto &n : op.notes)
+    notes.push_back(json_stringt{n});
+  result["notes"] = std::move(notes);
+  return result;
+}
+
 static json_objectt
 to_json(const function_summaryt &summary, field_tablet &table)
 {
@@ -423,6 +466,13 @@ to_json(const function_summaryt &summary, field_tablet &table)
     for(const auto &op : summary.address_space_ops)
       ops.push_back(json_address_space_op(op));
     result["addressSpaceOps"] = std::move(ops);
+  }
+  if(!summary.library_ops.empty())
+  {
+    json_arrayt ops;
+    for(const auto &op : summary.library_ops)
+      ops.push_back(json_library_op(op));
+    result["libraryOps"] = std::move(ops);
   }
   return result;
 }
@@ -641,6 +691,49 @@ static perf_aspace_opt address_space_op_of(const jsont &json)
   return op;
 }
 
+/// \return the X1 operation in \p json
+static perf_x1_opt library_op_of(const jsont &json)
+{
+  perf_x1_opt op;
+  const auto family = perf_x1_family_of(member(json, "family").value);
+  if(!family.has_value())
+    throw malformedt{};
+  op.family = *family;
+  const std::string &tier = member(json, "tier").value;
+  op.tier = tier == "A"   ? perf_x1_tiert::A
+            : tier == "C" ? perf_x1_tiert::C
+                          : perf_x1_tiert::B;
+  op.primitive = member(json, "primitive").value;
+  for(const auto &s : array_of(member(json, "chain")))
+  {
+    perf_aspace_stept step;
+    step.function = member(s, "function").value;
+    step.callee = member(s, "callee").value;
+    step.location = member(s, "location").value;
+    step.through_pointer = boolean_of(member(s, "throughPointer"));
+    op.chain.push_back(std::move(step));
+  }
+  const jsont &key = member(json, "key");
+  for(const auto &p : array_of(member(key, "parameters")))
+  {
+    const auto index = optional_index(p);
+    if(!index.has_value())
+      throw malformedt{};
+    op.key.parameters.insert(*index);
+  }
+  for(const auto &g : array_of(member(key, "globals")))
+    op.key.globals.insert(g.value);
+  for(const auto &l : array_of(member(key, "literals")))
+    op.key.literals.insert(l.value);
+  op.key.input = boolean_of(member(key, "input"));
+  op.key.unknown = boolean_of(member(key, "unknown"));
+  op.key.restore = boolean_of(member(key, "restore"));
+  op.key.text = member(key, "text").value;
+  for(const auto &n : array_of(member(json, "notes")))
+    op.notes.push_back(n.value);
+  return op;
+}
+
 static std::optional<function_summaryt> from_json(const jsont &json)
 {
   try
@@ -799,6 +892,8 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     }
     for(const auto &o : optional_array_of(member(json, "addressSpaceOps")))
       result.address_space_ops.push_back(address_space_op_of(o));
+    for(const auto &o : optional_array_of(member(json, "libraryOps")))
+      result.library_ops.push_back(library_op_of(o));
     result.source = perf_summary_sourcet::FILE;
     return result;
   }

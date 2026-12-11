@@ -54,6 +54,7 @@ Author: Michael Tautschnig
 #include "perf_gating.h"
 #include "perf_jvm.h"
 #include "perf_library.h"
+#include "perf_library_ops.h"
 #include "perf_output.h"
 #include "perf_rust.h"
 #include "perf_summary.h"
@@ -433,6 +434,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
       "perf-address-space", cmdline.isset("perf-address-space"));
     options.set_option(
       "perf-address-space-only", cmdline.isset("perf-address-space-only"));
+    options.set_option("perf-x1", cmdline.isset("perf-x1"));
+    options.set_option("perf-x1-only", cmdline.isset("perf-x1-only"));
     if(cmdline.isset("perf-threaded-clients"))
     {
       options.set_option(
@@ -645,17 +648,20 @@ int perf_findings(
   perf_function_pointerst function_pointers;
   function_pointers.collect(goto_model);
 
-  // P1 (perf_address_space.h): with --perf-address-space-only, the loop
-  // detectors do not run, and the summaries are only computed for the
-  // outputs that need them (summary files, interface summaries, the callee
-  // report)
+  // P1 (perf_address_space.h) and X1 (perf_library_ops.h): with
+  // --perf-address-space-only or --perf-x1-only, the loop detectors do not
+  // run, and the summaries are only computed for the outputs that need them
+  // (summary files, interface summaries, the callee report)
+  const bool x1_only = options.get_bool_option("perf-x1-only");
+  const bool x1 = x1_only || options.get_bool_option("perf-x1");
   const bool address_space_only =
     options.get_bool_option("perf-address-space-only");
   const bool address_space =
     address_space_only || options.get_bool_option("perf-address-space");
+  const bool detectors_only = address_space_only || x1_only;
   const bool summaries_out = options.is_set("perf-summaries-out");
   const bool interface_out = options.is_set("perf-interface-out");
-  const bool compute_summaries = !address_space_only || summaries_out ||
+  const bool compute_summaries = !detectors_only || summaries_out ||
                                  interface_out ||
                                  options.is_set("perf-callee-report");
   const auto summaries_start = std::chrono::steady_clock::now();
@@ -668,6 +674,8 @@ int perf_findings(
   if(summaries_out || interface_out)
   {
     perf_address_space_summaries(
+      goto_model, ns, function_pointers, database, summaries);
+    perf_library_ops_summaries(
       goto_model, ns, function_pointers, database, summaries);
   }
   statistics.summaries_seconds =
@@ -752,15 +760,31 @@ int perf_findings(
 
   const auto detectors_start = std::chrono::steady_clock::now();
   std::unique_ptr<perf_gatingt> gating;
-  if(address_space)
+  std::optional<std::set<irep_idt>> exported;
+  if(address_space || x1)
   {
-    std::optional<std::set<irep_idt>> exported;
     const auto files = options.get_list_option("perf-input-files");
     if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
     {
       if(const auto e = perf_read_exported_functions(files.front()))
         exported = e->functions;
     }
+  }
+  if(x1)
+  {
+    perf_library_ops_findings(
+      goto_model,
+      ns,
+      function_pointers,
+      database,
+      exported,
+      options.get_option("perf-client-loops"),
+      findings,
+      dropped,
+      log);
+  }
+  if(address_space)
+  {
     perf_address_space_findings(
       goto_model,
       ns,
@@ -772,7 +796,7 @@ int perf_findings(
       dropped,
       log);
   }
-  if(address_space_only)
+  if(detectors_only)
   {
     const auto end = std::chrono::steady_clock::now();
     statistics.detectors_seconds =

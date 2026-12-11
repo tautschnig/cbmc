@@ -72,6 +72,7 @@ class optionst;
   "(perf-show-rust-lowering)(perf-no-jvm)(perf-show-jvm-lowering)" \
   "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
   "(perf-address-space)(perf-address-space-only)" \
+  "(perf-x1)(perf-x1-only)" \
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
@@ -124,6 +125,14 @@ class optionst;
   " {y--perf-address-space} \t also report P1 findings: mappings, large" \
   " allocations and descriptors per request in multi-threaded programs\n" \
   " {y--perf-address-space-only} \t report only the P1 findings\n" \
+  " {y--perf-x1} \t also report X1 findings: expensive library operations" \
+  " (NSS lookups, name resolution, regular-expression compilation, locale" \
+  " loads, dlopen, popen, system) per item or per request with a key that" \
+  " does not change, and X1b findings: system calls on constant paths per" \
+  " call of a library function that clients call in loops" \
+  " ({y--perf-client-loops})\n" \
+  " {y--perf-x1-only} \t report only the X1 and X1b findings (with" \
+  " {y--perf-address-space-only}: also the P1 findings)\n" \
   " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
   " packages that start threads and call it (lines: function, count," \
   " packages separated by commas); a library's P1 finding needs that the" \

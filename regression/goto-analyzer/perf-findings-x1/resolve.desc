@@ -1,0 +1,20 @@
+CORE
+resolve.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nresolve.c:37: X1 \[proven\] in main: connect_host\("example.org"\)\n  loop at resolve.c:34\n  cost: per iteration: in the loop of main at resolve.c:34: getaddrinfo \(resolver, key constant\)
+^  note: key: constant: "example.org", "http" \(`host` in connect_host\)$
+findings of unknown size:\nresolve.c:42: X1 \[proven\] in main: connect_host\(line\)
+^  fix: memoise the results by key, if the keys repeat$
+^  size reason: the key variant: one operation per distinct key$
+^perf-findings: library operations: 1 operations, 1 per item or request, 2 X1 findings, 0 X1b findings$
+--
+^resolve.c:38: X1
+^resolve.c:13: X1
+^warning
+--
+getaddrinfo of the same host name per line is a large-saving candidate;
+of a numeric host with AI_NUMERICHOST it is no operation; of a host read per
+line it is of unknown size (memoise by key if hosts repeat).

@@ -43,6 +43,7 @@ Author: Michael Tautschnig
 #include "perf_address_space.h"
 #include "perf_function_pointers.h"
 #include "perf_library.h"
+#include "perf_library_ops.h"
 #include "perf_path.h"
 
 #include <map>
@@ -400,6 +401,9 @@ struct function_summaryt
   /// call may perform (perf_address_space.h); computed only when summaries
   /// are written or for the P1 detector.
   std::vector<perf_aspace_opt> address_space_ops;
+  /// The expensive library operations (class X1) that a call may perform
+  /// (perf_library_ops.h); computed only when summaries are written.
+  std::vector<perf_x1_opt> library_ops;
   /// Identifies the code the summary was computed from: file, line, and
   /// size of the body.
   std::string fingerprint;

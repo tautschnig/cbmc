@@ -1,0 +1,37 @@
+CORE
+server.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nserver.c:108: X1 \[proven\] in main: get_jobs\(req\)
+server.c:64: X1 \[proven\] in get_jobs: private_attrs\(req, job->owner\)\n  loop at server.c:61\n  cost: per iteration: in the loop of get_jobs at server.c:61: getgrnam \(nss, key constant\), getpwnam \(nss, key invariant\), getgrouplist \(nss, key invariant\)
+^  note: key: constant: global `system_groups` \(`name` in check_group\)$
+^  note: path: get_jobs -> private_attrs \(server.c:64\) -> check_group \(server.c:50\) -> getgrnam \(server.c:26\)$
+^  note: key: invariant: depends on `req`, not assigned in the loop \(`username` in private_attrs\)$
+^  note: path: get_jobs -> private_attrs \(server.c:64\) -> getpwnam \(server.c:45\)$
+^  note: path: get_jobs -> private_attrs \(server.c:64\) -> check_group \(server.c:50\) -> getgrouplist \(server.c:31\)$
+^  note: configuration: the cost depends on /etc/nsswitch.conf
+small findings \(not reported by default\):\nserver.c:50: X1 \[proven\] in private_attrs: check_group
+^  size reason: the loop runs a small number of times: at most max\(num_system_groups, 0\) iterations
+^server.c:90: X1 \[proven\] in get_printers: lookup_user\(&cache, req->username\)$
+^  note: cache: lookup_user makes the call at server.c:80 only on a cache miss: !\(cache->valid != 0\)
+^  size reason: the caller caches
+^perf-findings: library operations: 4 operations, 4 per item or request, 4 X1 findings, 0 X1b findings$
+--
+^server.c:106: X1
+^server.c:90: X1 .*\n  loop.*\n  cost: .*\n  fix: .*\n  note: frequency: event-loop
+^  note: key: variant: `req`
+^warning
+--
+The cupsd Get-Jobs shape: a request loop calls a helper that looks up the
+requester (getpwnam of a name copied from the request) and checks it against
+constant groups (getgrnam of a constant table, getgrouplist of the account):
+a large-saving candidate at the call in the job loop, with the key of each
+lookup (invariant: it depends on the request, which the loop does not
+change; constant: the group table); and per request in the event loop for
+the constant group. The same lookup through a per-request cache
+(lookup_user, the miss side of cache->valid) is small. The groups loop
+inside the helper runs a constant number of times (small). Evidence at which
+the key changes (the event loop, for the requester) is not reported when the
+path passes through evidence at which it does not.

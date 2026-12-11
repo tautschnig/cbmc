@@ -1,0 +1,17 @@
+CORE
+client.c
+--perf-findings --perf-x1-only --perf-summaries nss_lib.summaries
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nclient.c:10: X1 \[proven\] in list_files: user_in_group\(requester, "admin"\)\n  loop at client.c:8\n  cost: per iteration: in the loop of list_files at client.c:8: getgrnam \(nss, key constant\), getpwnam \(nss, key invariant\)
+^  note: key: constant: "admin" \(`group` in user_in_group\)$
+^  note: path: list_files -> user_in_group \(client.c:10\) -> getgrnam \(nss_lib.c:8\)$
+^  note: key: invariant: depends on `requester`, not assigned in the loop \(`user` in user_in_group\)$
+--
+^warning
+--
+With the summary file of the library (nss_lib.summaries, written by
+summaries-out.desc), the client's call of user_in_group in its loop performs
+the library's lookups; the group is a literal and the user does not change
+in the loop.

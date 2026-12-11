@@ -29,6 +29,7 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_gating.cpp \
       perf-findings/perf_input.cpp \
       perf-findings/perf_library.cpp \
+      perf-findings/perf_library_ops.cpp \
       perf-findings/perf_output.cpp \
       perf-findings/perf_path.cpp \
       perf-findings/perf_jvm.cpp \

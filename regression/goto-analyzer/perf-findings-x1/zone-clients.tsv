@@ -1,0 +1,2 @@
+zone_new_local	3	client-a,client-b,client-c
+zone_new_local_cached	2	client-a,client-d

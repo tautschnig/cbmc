@@ -1,0 +1,25 @@
+CORE
+retry.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+findings of unknown size:\nassumed findings
+^retry.c:14: X1 \[assumed\] in xgetpwnam: getpwnam\(name\)$
+^  note: frequency: exported: exported xgetpwnam$
+^  note: not evidence: a retry loop at retry.c:13$
+^retry.c:28: X1 \[assumed\] in lookup_uid: getpwnam_r\(name, &pwd, buffer, length, &result\)$
+^  note: not evidence: a retry loop at retry.c:28$
+^  size reason: per call of an exported function; no client is known to call it in a loop$
+--
+^large-saving candidates:$
+in the loop of xgetpwnam
+in the loop of lookup_uid
+^warning
+--
+A loop that repeats a lookup until it does not fail with EINTR, and one that
+doubles the buffer of getpwnam_r on ERANGE, are retry loops, not per-item
+loops: the lookups are reported only as per call of the exported functions
+(unknown size), with the retry loops named. The loop over the names in
+count_users has a key that changes per item, so the exported function is the
+evidence.

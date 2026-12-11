@@ -1,0 +1,17 @@
+CORE
+nss_lib.c
+--perf-findings --perf-x1-only --perf-summaries-out -
+^EXIT=0$
+^SIGNAL=0$
+"libraryOps": \[
+"family": "nss"
+"primitive": "getgrnam"
+"primitive": "getpwnam"
+"parameters": \[ 1 \]
+"parameters": \[ 0 \]
+"tier": "A"
+--
+^warning
+--
+The summary file records the lookups of user_in_group with their keys: the
+group is parameter 2 (index 1), the user parameter 1 (index 0).
