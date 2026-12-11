@@ -393,6 +393,20 @@ bool is_sizeof(const exprt &expr)
   }
 }
 
+/// \return true if \p type can be that of a descriptor or a stream: an
+///   integer of at most 64 bits or a pointer (assignments of other types,
+///   such as the byte updates of large constant arrays in the
+///   initialisation of globals, are not simplified)
+bool descriptor_type(const typet &type)
+{
+  if(type.id() == ID_pointer)
+    return true;
+  return (type.id() == ID_signedbv || type.id() == ID_unsignedbv ||
+          type.id() == ID_c_enum_tag) &&
+         (type.id() == ID_c_enum_tag ||
+          to_bitvector_type(type).get_width() <= 64);
+}
+
 /// The channel of a descriptor with its evidence.
 struct channel_factt
 {
@@ -918,6 +932,8 @@ void perf_small_io_implt::collect_facts()
         is_static(to_symbol_expr(root).identifier());
       if(!member && !global)
         continue;
+      if(!descriptor_type(lhs->type()))
+        continue;
       const exprt rhs = simplify_expr(t->assign_rhs(), ns);
       if(const auto value = numeric_cast<mp_integer>(rhs))
       {
@@ -953,6 +969,8 @@ perf_s1_descriptort perf_small_io_implt::classify(
   perf_s1_descriptort result;
   if(describe)
     result.text = from_expr(ns, function, expr);
+  if(!descriptor_type(expr.type()))
+    return result;
   std::function<void(const exprt &)> names = [&](const exprt &e)
   {
     if(e.id() == ID_symbol)
