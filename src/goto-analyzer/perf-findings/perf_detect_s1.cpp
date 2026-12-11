@@ -80,7 +80,7 @@ perf_detectort::s1_reporting_loop(goto_programt::const_targett call) const
     { return a.first < b.first; });
   for(const auto &entry : containing)
   {
-    if(small_io->retry_loop(context.function_id, entry.second).has_value())
+    if(small_io->retry_loop(context.function_id, entry.second, call))
       continue;
     const loop_contextt candidate =
       make_loop_context(entry.second, natural_loops.loop_map.at(entry.second));
@@ -124,7 +124,9 @@ void perf_detectort::s1_report(
     dropped.push_back(std::move(record));
     return;
   }
-  if(const auto retry = small_io->retry_loop(context.function_id, loop.header))
+  if(
+    const auto retry =
+      small_io->retry_loop(context.function_id, loop.header, call))
   {
     record.reason = "a retry loop: " + *retry;
     dropped.push_back(std::move(record));

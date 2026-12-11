@@ -1,0 +1,12 @@
+CORE
+test-harness.c
+--perf-findings --perf-s1-only
+^EXIT=0$
+^SIGNAL=0$
+^test-harness.c:8: S1 \[proven\] in run_cases: write\(fd, .*&results\[.*i\], .*1\)$
+^  note: test code: run_cases at test-harness.c:8$
+^  note: rank: 966 \(test code x0.3\)$
+--
+^warning
+--
+A finding in test code (a file whose name starts with test) ranks down.

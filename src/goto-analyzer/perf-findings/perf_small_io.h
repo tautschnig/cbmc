@@ -239,11 +239,16 @@ public:
 
   /// \param function: a function with a body
   /// \param header: the header of a natural loop of \p function
-  /// \return a description if the loop only retries its system calls
-  ///   (it reads errno, and assigns nothing but the results of its calls)
+  /// \param call: a call in that loop
+  /// \return a description if the loop does not repeat \p call per item:
+  ///   it only retries its system calls (it reads errno, and assigns
+  ///   nothing but the results of its calls), or it cannot reach its header
+  ///   again after \p call returns success (the size of a read or write,
+  ///   0 for a sync or flush): a retry or poll loop
   std::optional<std::string> retry_loop(
     const irep_idt &function,
-    goto_programt::const_targett header) const;
+    goto_programt::const_targett header,
+    goto_programt::const_targett call) const;
 
   /// \param function: a function with a body
   /// \return the call in \p function, if any, that asks whether a

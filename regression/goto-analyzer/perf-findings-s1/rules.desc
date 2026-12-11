@@ -1,0 +1,27 @@
+CORE
+rules.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^rules.c:30: S1 \[proven\] in query_all: device_read\(fd, answer, .*\)$
+^  note: path: query_all -> device_read \(rules.c:30\) -> read \(rules.c:16\)$
+^rules.c:68: S1 \[proven\] in process_lines: log_line\(line\)$
+^  note: diagnostics: `log_file` is named for errors, warnings or logging$
+^  note: rank: 934 \(diagnostics x0.3\)$
+^rules.c:79: S1 \[proven\] in echo_lines: fflush\(out\)$
+^  note: descriptor: `out`: standard \(stdout\)$
+^  size reason: a flush of `out`: a terminal, a pipe or a file at run time$
+^rules.c:38: S1 \[proven\] in report_problem: fputc\(.*, stderr\)$
+^  note: diagnostics: the output goes to standard error$
+^rules.c:16: dropped S1 candidate in device_read: read\(fd, .*buffer, .*8\)$
+^  reason: a retry loop: the loop repeats the call only when it fails or moves nothing \(a retry or poll loop\)$
+^perf-findings: small I/O: 5 S1 findings, 1 dropped$
+--
+^warning
+--
+A device polled until a read returns data repeats the read only while
+there is nothing to read: not a finding at the poll loop, but the read
+counts once per call of the polling function, here once per command.
+Output to standard error and through a function or descriptor named for
+logging ranks down (diagnostics). A stream that is standard output or
+standard error (a conditional expression) is a standard stream.

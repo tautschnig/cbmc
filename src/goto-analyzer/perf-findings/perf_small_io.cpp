@@ -252,6 +252,56 @@ std::optional<std::string> terminal_name(const std::vector<std::string> &names)
   return word_in(names, words);
 }
 
+/// \return the name that marks diagnostic output (staden's verror, the
+///   Vulkan loader's loader_log), if one of \p names has a word for errors,
+///   warnings, logging, tracing or debugging
+std::optional<std::string>
+diagnostic_name(const std::vector<std::string> &names)
+{
+  static const std::set<std::string> words = {
+    "error",      "errors", "err",   "verror", "perror",  "warn",    "warning",
+    "warnings",   "vwarn",  "log",   "logs",   "logger",  "logging", "vlog",
+    "syslog",     "debug",  "dbg",   "trace",  "tracing", "verbose", "diag",
+    "diagnostic", "fatal",  "panic", "die",    "assert"};
+  return word_in(names, words);
+}
+
+/// \return true if \p file (a source path) or \p function names test
+///   code: a directory test, tests, testsuite or unittest, a file whose name
+///   starts with test or ends in test.c, or a function with the word test
+bool test_code(const std::string &file, const std::string &function)
+{
+  static const std::set<std::string> directories = {
+    "test", "tests", "testsuite", "testsuites", "unittest", "unittests"};
+  std::string component;
+  std::vector<std::string> components;
+  for(const char c : file)
+  {
+    if(c == '/')
+    {
+      components.push_back(component);
+      component.clear();
+    }
+    else
+      component += c;
+  }
+  for(const auto &d : components)
+  {
+    if(directories.count(d) != 0)
+      return true;
+  }
+  const std::string base = component.substr(0, component.rfind('.'));
+  if(
+    base.rfind("test", 0) == 0 ||
+    (base.size() > 4 && base.compare(base.size() - 4, 4, "test") == 0))
+  {
+    return true;
+  }
+  static const std::set<std::string> words = {
+    "test", "tests", "testing", "selftest", "unittest"};
+  return word_in({function}, words).has_value();
+}
+
 /// \return true if the name \p function says that it initialises, sets up
 ///   or configures: a word for initialisation or finalisation (as the
 ///   critical-section census), or its last word, after qualifiers, is
@@ -518,6 +568,21 @@ public:
   ///   (and calls that), and assigns nothing but the results of its calls
   ///   and temporaries
   std::optional<std::string> is_retry(const natural_loopst::loopt &loop) const;
+  /// \return the value that \p call returns when it succeeds, if it is a
+  ///   call of a primitive with a known one: the constant size of a read or
+  ///   write, 0 for a sync or flush
+  std::optional<exprt> success_value(targett call) const;
+  /// \return false if \p loop (of \p function, with header \p header)
+  ///   cannot reach its header again from \p call when the call returns
+  ///   success_value: the loop then repeats the call only when it fails or
+  ///   moves nothing (a retry or poll loop). The result and its copies in
+  ///   the loop are replaced by the value in the conditions of the loop;
+  ///   conditions that still depend on other values may go either way.
+  bool continues_after_success(
+    const irep_idt &function,
+    targett header,
+    const natural_loopst::loopt &loop,
+    targett call) const;
   /// \return true if \p identifier is a variable of static lifetime
   bool is_static(const irep_idt &identifier) const
   {
@@ -919,6 +984,26 @@ perf_s1_descriptort perf_small_io_implt::classify(
     return result;
   }
   const exprt &e = skip_typecast(expr);
+  if(e.id() == ID_if && depth > 0)
+  {
+    // (`fd == 1 ? stdout : stderr`)
+    const perf_s1_descriptort a =
+      classify(function, t, to_if_expr(e).true_case(), depth - 1);
+    const perf_s1_descriptort b =
+      classify(function, t, to_if_expr(e).false_case(), depth - 1);
+    if(!a.parameter.has_value() && !b.parameter.has_value())
+    {
+      const channel_factt joined =
+        join_channels({{a.channel, a.evidence}, {b.channel, b.evidence}});
+      if(a.channel != ct::UNKNOWN && b.channel != ct::UNKNOWN)
+      {
+        result.channel = joined.channel;
+        result.evidence = joined.evidence;
+      }
+      result.unbuffered = a.unbuffered && b.unbuffered;
+    }
+    return result;
+  }
   const std::string key = key_of(e);
   if(unbuffered.count(key) != 0)
     result.unbuffered = true;
@@ -1176,9 +1261,151 @@ perf_small_io_implt::loops(const irep_idt &function) const
       continue;
     }
     for(const auto &t : loop.second)
+    {
+      // (a call that the loop repeats only when it fails is not repeated
+      // per item)
+      if(
+        t->is_function_call() &&
+        !continues_after_success(function, loop.first, loop.second, t))
+      {
+        continue;
+      }
       l.in_data_loop.insert(t->location_number);
+    }
   }
   return l;
+}
+
+std::optional<exprt> perf_small_io_implt::success_value(targett call) const
+{
+  const exprt &f = call->call_function();
+  if(f.id() != ID_symbol || call->call_lhs().is_nil())
+    return {};
+  const primitivet *p = primitive_of(unlinked(to_symbol_expr(f).identifier()));
+  const typet &type = call->call_lhs().type();
+  if(p == nullptr || (type.id() != ID_signedbv && type.id() != ID_unsignedbv))
+    return {};
+  if(p->kind == perf_s1_kindt::SYNC || p->kind == perf_s1_kindt::FLUSH)
+    return from_integer(0, type);
+  if(
+    (p->kind != perf_s1_kindt::READ && p->kind != perf_s1_kindt::WRITE) ||
+    static_cast<std::size_t>(p->size) >= call->call_arguments().size())
+  {
+    return {};
+  }
+  const auto size = numeric_cast<mp_integer>(
+    simplify_expr(call->call_arguments()[p->size], ns));
+  if(!size.has_value())
+    return {};
+  return from_integer(*size, type);
+}
+
+bool perf_small_io_implt::continues_after_success(
+  const irep_idt &function,
+  targett header,
+  const natural_loopst::loopt &loop,
+  targett call) const
+{
+  const auto success = success_value(call);
+  const goto_functiont *f = body_of(function);
+  if(!success.has_value() || f == nullptr || call->call_lhs().id() != ID_symbol)
+    return true;
+  // the result and its copies, if the loop assigns them nothing else
+  std::set<irep_idt> result{to_symbol_expr(call->call_lhs()).identifier()};
+  for(bool changed = true; changed;)
+  {
+    changed = false;
+    for(const auto &t : loop)
+    {
+      if(
+        t->is_assign() && t->assign_lhs().id() == ID_symbol &&
+        skip_typecast(t->assign_rhs()).id() == ID_symbol &&
+        result.count(
+          to_symbol_expr(skip_typecast(t->assign_rhs())).identifier()) != 0)
+      {
+        changed |=
+          result.insert(to_symbol_expr(t->assign_lhs()).identifier()).second;
+      }
+    }
+  }
+  for(const auto &t : loop)
+  {
+    const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
+                       : t->is_function_call() ? &t->call_lhs()
+                                               : nullptr;
+    if(lhs == nullptr || lhs->id() != ID_symbol || t == call)
+      continue;
+    const exprt &rhs = t->is_assign() ? skip_typecast(t->assign_rhs())
+                                      : static_cast<exprt>(*lhs);
+    if(
+      result.count(to_symbol_expr(*lhs).identifier()) != 0 &&
+      !(t->is_assign() && rhs.id() == ID_symbol &&
+        result.count(to_symbol_expr(rhs).identifier()) != 0))
+    {
+      result.erase(to_symbol_expr(*lhs).identifier());
+    }
+  }
+  // \return the condition with the result replaced by the success value,
+  //   simplified, if it then depends on constants only
+  const auto decide = [&](const exprt &condition) -> std::optional<bool>
+  {
+    exprt c = condition;
+    std::function<void(exprt &)> substitute = [&](exprt &e)
+    {
+      if(
+        e.id() == ID_symbol &&
+        result.count(to_symbol_expr(e).identifier()) != 0)
+      {
+        e = typecast_exprt::conditional_cast(*success, e.type());
+        return;
+      }
+      for(auto &op : e.operands())
+        substitute(op);
+    };
+    substitute(c);
+    c = simplify_expr(c, ns);
+    if(c.is_true())
+      return true;
+    if(c.is_false())
+      return false;
+    return {};
+  };
+  std::set<unsigned> visited;
+  std::vector<targett> work{call};
+  while(!work.empty())
+  {
+    const targett t = work.back();
+    work.pop_back();
+    if(t->is_function_call() && perf_does_not_return(*t, ns))
+      continue;
+    std::vector<targett> next;
+    if(t->is_goto() && t->has_condition())
+    {
+      const auto taken = decide(t->condition());
+      if(!taken.has_value() || *taken)
+        next.push_back(t->get_target());
+      if(!taken.has_value() || !*taken)
+        next.push_back(std::next(t));
+    }
+    else
+    {
+      for(const auto &successor : f->body.get_successors(t))
+        next.push_back(successor);
+    }
+    for(const auto &n : next)
+    {
+      if(n == header)
+        return true;
+      if(
+        n == f->body.instructions.end() || !loop.contains(n) ||
+        !visited.insert(n->location_number).second)
+      {
+        continue;
+      }
+      work.push_back(n);
+    }
+  }
+  return false;
 }
 
 std::optional<std::string>
@@ -1544,13 +1771,22 @@ bool perf_small_iot::has_candidates(const irep_idt &function) const
 
 std::optional<std::string> perf_small_iot::retry_loop(
   const irep_idt &function,
-  goto_programt::const_targett header) const
+  goto_programt::const_targett header,
+  goto_programt::const_targett call) const
 {
   const function_loopst &l = impl->loops(function);
   const auto retry = l.retry.find(header->location_number);
-  if(retry == l.retry.end())
-    return {};
-  return retry->second;
+  if(retry != l.retry.end())
+    return retry->second;
+  const auto loop = l.loops.loop_map.find(header);
+  if(
+    loop != l.loops.loop_map.end() &&
+    !impl->continues_after_success(function, header, loop->second, call))
+  {
+    return "the loop repeats the call only when it fails or moves nothing "
+           "(a retry or poll loop)";
+  }
+  return {};
 }
 
 std::optional<std::string>
@@ -1710,6 +1946,36 @@ perf_s1_judgementt perf_small_iot::judge(
     {
       result.not_large =
         "a flush of `" + d.text + "`: a terminal, a pipe or a file at run time";
+    }
+  }
+  // diagnostics: standard error, or a function or descriptor on the path
+  // named for errors, warnings or logging
+  std::optional<std::string> diagnostics;
+  if(
+    d.channel == ct::STANDARD &&
+    (d.evidence == "stderr" || d.evidence == "standard error"))
+  {
+    diagnostics = "the output goes to standard error";
+  }
+  else if(const auto name = diagnostic_name(names))
+  {
+    diagnostics = "`" + *name + "` is named for errors, warnings or logging";
+  }
+  if(diagnostics.has_value() && op.kind != kt::READ)
+  {
+    result.notes.push_back("diagnostics: " + *diagnostics);
+    result.factors.emplace_back("diagnostics", 0.3);
+  }
+  // test code
+  for(const auto &step : op.chain)
+  {
+    const std::string file = step.location.substr(0, step.location.rfind(':'));
+    if(test_code(file, id2string(step.function)))
+    {
+      result.notes.push_back(
+        "test code: " + id2string(step.function) + " at " + step.location);
+      result.factors.emplace_back("test code", 0.3);
+      break;
     }
   }
   if(op.kind == kt::SYNC)
