@@ -1,0 +1,14 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --json -
+activate-multi-line-match
+"externalCalls": \{\n\s*"none": [0-9]+,\n\s*"rust-table": 4,\n\s*"table": [0-9]+\n
+^EXIT=0$
+^SIGNAL=0$
+--
+"summary": [0-9]+
+"externalSummaries"
+--
+The JSON statistics count the 4 calls of the operations of the Rust std
+table under rust-table, not as calls described by summary files, and
+findings do not list table summaries as summaries of other models.

@@ -2153,7 +2153,9 @@ summariest perf_compute_summaries(
          !function->second.body_available()))
       {
         aliases.emplace_back(alias, entry.second);
-        aliases.back().second.from_file = true;
+        // not written again; a summary read from a file keeps its library
+        if(entry.second.from_model())
+          aliases.back().second.source = perf_summary_sourcet::ALIAS;
       }
     }
   }

@@ -1,0 +1,14 @@
+CORE
+alias.c
+--perf-findings --perf-callee-report -
+^EXIT=0$
+^SIGNAL=0$
+^lookup\t1\talias\t\tlinear\t0$
+^alias\.c:18: F2 \[proven\] in count: lookup\(a, n, .*\)$
+--
+\tsummary\t
+^warning
+--
+A call of a function without a body whose summary is this model's summary of
+its internal alias (`name__internal_alias`) is reported with the status alias
+and no library: it is not a summary read from a summary file.

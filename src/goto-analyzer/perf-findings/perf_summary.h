@@ -37,6 +37,7 @@ Author: Michael Tautschnig
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SUMMARY_H
 
+#include <util/invariant.h>
 #include <util/mp_arith.h>
 
 #include "perf_address_space.h"
@@ -255,6 +256,25 @@ struct perf_growth_conditiont
 /// \return "unconditional", "new key" or "guarded"
 std::string as_string(perf_growth_conditiont::kindt kind);
 
+/// Where a function summary comes from.
+enum class perf_summary_sourcet
+{
+  /// Computed from the function's body in this model.
+  MODEL,
+  /// Read from a summary file (function_summaryt::origin names its
+  /// library).
+  FILE,
+  /// The summary that this model computed for the function's internal
+  /// alias (libxml2's `name__internal_alias` for `name`, which has no
+  /// body).
+  ALIAS,
+  /// The table of Rust std operations (perf_rust.h).
+  RUST_TABLE,
+  /// The table of JVM collection operations and platform methods
+  /// (perf_jvm.h).
+  JVM_TABLE
+};
+
 /// Summary of a function with a body.
 struct function_summaryt
 {
@@ -385,10 +405,20 @@ struct function_summaryt
   std::string fingerprint;
   /// Source file of the function.
   irep_idt file;
-  /// True if the summary was read from a summary file.
-  bool from_file = false;
-  /// For summaries read from a summary file: the library it describes (its
-  /// soname, or the file name if the file does not say), for reports.
+  /// Where the summary comes from: summaries that were not computed from
+  /// this model's code (from_model() is false) are not written to summary
+  /// files, and with --perf-skip-summarised the functions they describe are
+  /// not analysed.
+  perf_summary_sourcet source = perf_summary_sourcet::MODEL;
+  /// \return whether the summary was computed from the function's body in
+  ///   this model
+  bool from_model() const
+  {
+    return source == perf_summary_sourcet::MODEL;
+  }
+  /// For summaries read from a summary file (source FILE): the library it
+  /// describes (its soname, or the file name if the file does not say), for
+  /// reports.
   irep_idt origin;
   /// For summaries read from a summary file: true if the file describes an
   /// alternative flavour of its library (a debug, test or installer build
@@ -473,11 +503,19 @@ public:
   std::size_t bytes = 0;
   double seconds = 0;
 
-  /// Add \p summary as the summary of \p name, as if read from a summary
-  /// file (the summaries of the Rust std table, perf_rust.h).
-  void add(const irep_idt &name, function_summaryt summary)
+  /// Add \p summary as the summary of \p name from the built-in table
+  /// \p table (the Rust std table of perf_rust.h, the JVM table of
+  /// perf_jvm.h): it is used as a summary read from a summary file, but
+  /// reports and statistics name the table, not a library.
+  void add(
+    const irep_idt &name,
+    function_summaryt summary,
+    perf_summary_sourcet table)
   {
-    summary.from_file = true;
+    PRECONDITION(
+      table == perf_summary_sourcet::RUST_TABLE ||
+      table == perf_summary_sourcet::JVM_TABLE);
+    summary.source = table;
     summaries.emplace(name, std::move(summary));
   }
 

@@ -1,0 +1,14 @@
+CORE
+alias.c
+--perf-findings --json -
+activate-multi-line-match
+"externalCalls": \{\n\s*"alias": 1\n\s*\}
+^EXIT=0$
+^SIGNAL=0$
+--
+"externalSummaries"
+"summary": [0-9]+
+--
+The JSON statistics count the call of the alias under alias, and the finding
+does not list the alias's summary among the summaries of other models
+(externalSummaries).

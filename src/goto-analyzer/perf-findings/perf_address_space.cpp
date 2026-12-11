@@ -3051,7 +3051,7 @@ void perf_address_space_summaries(
     if(!f.second.body_available())
       continue;
     const auto entry = summaries.find(f.first);
-    if(entry == summaries.end() || entry->second.from_file)
+    if(entry == summaries.end() || !entry->second.from_model())
       continue;
     entry->second.address_space_ops = analysis.ops(f.first);
   }

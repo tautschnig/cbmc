@@ -900,7 +900,7 @@ void jvm_lowert::summarise(
   case opt::CONSTANT:
     break;
   }
-  database.add(name, summary);
+  database.add(name, summary, perf_summary_sourcet::JVM_TABLE);
   table_functions()[name] = operation;
   ++statistics.table_functions;
 }
@@ -1717,7 +1717,7 @@ perf_jvm_statisticst perf_jvm_lower(
       ++statistics.platform_functions;
     }
     summary.fingerprint = perf_fingerprint(entry.first, entry.second);
-    database.add(entry.first, summary);
+    database.add(entry.first, summary, perf_summary_sourcet::JVM_TABLE);
   }
   for(const auto &name : functions)
   {

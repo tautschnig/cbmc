@@ -200,9 +200,11 @@ static perf_summary_headert summary_header(
 /// \param name: a function without a body in the model
 /// \param summaries: the summaries of the model
 /// \param database: the summary files read
-/// \param [out] origin: the library of the summary used, if any
+/// \param [out] origin: the library of the summary used, if it was read
+///   from a summary file
 /// \return how calls of \p name are described: "summary", "alternative",
-///   "ambiguous", "table", "builtin" or "none" (perf_statisticst)
+///   "alias", "rust-table", "jvm-table", "ambiguous", "table", "builtin" or
+///   "none" (perf_statisticst)
 static std::string callee_status(
   const irep_idt &name,
   const summariest &summaries,
@@ -210,10 +212,22 @@ static std::string callee_status(
   irep_idt &origin)
 {
   const auto summary = summaries.find(name);
-  if(summary != summaries.end() && summary->second.from_file)
+  if(summary != summaries.end())
   {
-    origin = summary->second.origin;
-    return summary->second.alternative ? "alternative" : "summary";
+    switch(summary->second.source)
+    {
+    case perf_summary_sourcet::FILE:
+      origin = summary->second.origin;
+      return summary->second.alternative ? "alternative" : "summary";
+    case perf_summary_sourcet::ALIAS:
+      return "alias";
+    case perf_summary_sourcet::RUST_TABLE:
+      return "rust-table";
+    case perf_summary_sourcet::JVM_TABLE:
+      return "jvm-table";
+    case perf_summary_sourcet::MODEL:
+      break;
+    }
   }
   if(database.lookup(name) == perf_summary_databaset::lookupt::AMBIGUOUS)
     return "ambiguous";
@@ -315,8 +329,12 @@ static void add_external_summaries(
     {
       const irep_idt callee = perf_callee_name(it->call_function());
       const auto summary = summaries.find(callee);
-      if(summary != summaries.end() && summary->second.from_file)
+      if(
+        summary != summaries.end() &&
+        summary->second.source == perf_summary_sourcet::FILE)
+      {
         result.emplace(callee, summary->second.origin);
+      }
     }
     if(it == last)
       break;
@@ -362,8 +380,12 @@ static std::map<irep_idt, irep_idt> external_summaries(
       instructions.begin(), std::prev(instructions.end()), summaries, result);
   }
   const auto summary = summaries.find(finding.callee);
-  if(summary != summaries.end() && summary->second.from_file)
+  if(
+    summary != summaries.end() &&
+    summary->second.source == perf_summary_sourcet::FILE)
+  {
     result.emplace(finding.callee, summary->second.origin);
+  }
   return result;
 }
 
@@ -818,7 +840,7 @@ int perf_findings(
     const auto summary = summaries.find(entry.first);
     if(
       options.get_bool_option("perf-skip-summarised") &&
-      summary != summaries.end() && summary->second.from_file)
+      summary != summaries.end() && !summary->second.from_model())
     {
       ++statistics.summarised_functions;
       continue;

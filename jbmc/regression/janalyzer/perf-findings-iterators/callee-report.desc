@@ -1,0 +1,13 @@
+CORE
+Iterators1
+--no-lazy-methods --perf-findings --perf-no-gating -cp target/classes --perf-callee-report -
+^EXIT=0$
+^SIGNAL=0$
+^perf_jvm::ArrayList\.add:\(Ljava/lang/Object;\)\t1\tjvm-table\t\tconstant\t0$
+^java::java\.lang\.String\.equals:\(Ljava/lang/Object;\)Z\t1\tjvm-table\t\tconstant\t0$
+--
+\tsummary\t
+--
+The calls of the operations and platform methods that the JVM table describes
+(perf_jvm.h) are reported with the status jvm-table and no library: they are
+not summaries read from a summary file.

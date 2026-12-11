@@ -1,0 +1,14 @@
+CORE
+lib.rs
+--perf-findings --perf-no-gating --perf-callee-report -
+^EXIT=0$
+^SIGNAL=0$
+^perf_rust::contains\$[0-9]+\t1\trust-table\t\tlinear\t0$
+^perf_rust::count\$[0-9]+\t[0-9]+\trust-table\t\tlinear\t0$
+^src/lib.rs:6: F7 \[proven\] in dedup: contains\(&out, x\)$
+--
+^perf_rust::.*\tsummary\t
+--
+The calls of the operations that the Rust std table describes (perf_rust.h)
+are reported with the status rust-table and no library: they are not
+summaries read from a summary file.

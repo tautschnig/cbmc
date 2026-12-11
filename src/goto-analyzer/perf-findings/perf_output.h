@@ -61,8 +61,10 @@ struct perf_statisticst
   std::size_t peak_rss_kb_end = 0;
   /// Direct call sites of functions without a body (in the analysed
   /// functions), by how the callee is described: "summary", "alternative"
-  /// (a summary of an alternative flavour), "ambiguous" (summaries of
-  /// different code), "table" (perf_library.cpp), "builtin", "none".
+  /// (a summary of an alternative flavour), "alias" (this model's summary of
+  /// the function's internal alias), "rust-table" and "jvm-table" (the
+  /// built-in tables of perf_rust.h and perf_jvm.h), "ambiguous" (summaries
+  /// of different code), "table" (perf_library.cpp), "builtin", "none".
   std::map<std::string, std::size_t> external_calls;
   /// The critical-section census (perf_critical_sections), if it ran: an
   /// object with `regions` and `statistics`; null otherwise.

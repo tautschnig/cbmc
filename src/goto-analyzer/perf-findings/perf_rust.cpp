@@ -1578,7 +1578,7 @@ irep_idt rust_lowert::tail_function(
   cursor.parameter = 1;
   summary.tail_walks.emplace(std::make_pair(collection, cursor), "");
   summary.fingerprint = perf_fingerprint(name, function);
-  database.add(name, summary);
+  database.add(name, summary, perf_summary_sourcet::RUST_TABLE);
   tail_walks.emplace(key, name);
   return name;
 }
@@ -1632,7 +1632,7 @@ irep_idt rust_lowert::walk_function(
     summary.traversal.comparison = true;
   }
   summary.fingerprint = perf_fingerprint(name, function);
-  database.add(name, summary);
+  database.add(name, summary, perf_summary_sourcet::RUST_TABLE);
   walks.emplace(key, name);
   return name;
 }
@@ -2636,7 +2636,7 @@ void rust_lowert::table_summary(
     break;
   }
   }
-  database.add(function, summary);
+  database.add(function, summary, perf_summary_sourcet::RUST_TABLE);
   ++statistics.table_functions;
 }
 

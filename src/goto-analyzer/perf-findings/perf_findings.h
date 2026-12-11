@@ -139,8 +139,8 @@ class optionst;
   " under their exported names, and the type facts of the types they" \
   " reach\n" \
   " {y--perf-callee-report} {ufile} \t write the calls to functions" \
-  " without a body, by callee, with how they are described (summary," \
-  " library table, none), to {ufile}\n" \
+  " without a body, by callee, with how they are described (summary" \
+  " file, alias, Rust or JVM table, library table, none), to {ufile}\n" \
   " {y--perf-critical-sections} \t also report critical sections with" \
   " expensive work (C1: input/output, sleeping calls, allocation," \
   " input-dependent loops while a lock is held), ranked by a score; the" \

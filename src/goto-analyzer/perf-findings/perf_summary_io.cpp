@@ -799,7 +799,7 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     }
     for(const auto &o : optional_array_of(member(json, "addressSpaceOps")))
       result.address_space_ops.push_back(address_space_op_of(o));
-    result.from_file = true;
+    result.source = perf_summary_sourcet::FILE;
     return result;
   }
   catch(const malformedt &)
@@ -1062,8 +1062,9 @@ bool perf_write_summaries(
   json_arrayt functions;
   for(const auto &entry : summaries)
   {
-    // Summaries read from other files are not repeated.
-    if(entry.second.from_file)
+    // Summaries read from other files (or tables, or copied from an
+    // alias) are not repeated.
+    if(!entry.second.from_model())
       continue;
     json_objectt f = to_json(entry.second, table);
     f["name"] = json_stringt{entry.first};
