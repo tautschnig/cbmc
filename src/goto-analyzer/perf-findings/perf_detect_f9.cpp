@@ -296,6 +296,25 @@ static bool head_item(const exprt &value, const exprt &list)
            skip_typecast(list);
 }
 
+/// \return the number of items of the array that \p collection, the
+///   collection argument of a removal (`a->items`, `&a->items[0]`), is, if
+///   it is an array of constant size: a removal moves at most that many
+static std::optional<mp_integer> fixed_items(const exprt &collection)
+{
+  exprt e = skip_typecast(collection);
+  if(
+    e.id() == ID_address_of &&
+    to_address_of_expr(e).object().id() == ID_index &&
+    skip_typecast(to_index_expr(to_address_of_expr(e).object()).index())
+      .is_zero())
+  {
+    e = to_index_expr(to_address_of_expr(e).object()).array();
+  }
+  if(e.type().id() != ID_array)
+    return {};
+  return numeric_cast<mp_integer>(to_array_type(e.type()).size());
+}
+
 void perf_detectort::detect_f9c(const loop_contextt &loop)
 {
   for(const auto &call : loop.calls)
@@ -501,6 +520,20 @@ void perf_detectort::f9c_report(
   record.notes.push_back(
     through + (insertion ? " inserts into `" : " removes from `") + text +
     "` " + as_string(kind) + (direct ? "" : " (from its summary)"));
+  // an array of constant size holds at most that many items (frr's
+  // `memmove(gm_ifp->pending, gm_ifp->pending + 1, ...)` over an array of
+  // GM_MAX_PENDING entries): the size gating makes a small cap small
+  if(direct)
+  {
+    if(const auto items = fixed_items(base))
+    {
+      perf_finding_capt cap;
+      cap.value = *items;
+      cap.text =
+        "`" + text + "` is an array of " + integer2string(*items) + " items";
+      record.cap = cap;
+    }
+  }
   record.work.kind = perf_workt::kindt::QUADRATIC;
   f9_reported.emplace(loop.header->location_number, call->location_number);
   findings.push_back(record);

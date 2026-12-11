@@ -133,3 +133,20 @@ void clear_registry(void)
   while(registry != NULL)
     registry = g_list_remove(registry, registry->data);
 }
+
+struct pending_queue
+{
+  int pending[8];
+  unsigned char n_pending;
+};
+
+// Small with the size gating: the queue is an array of 8 items (frr's
+// gm_t_expire)
+void expire(struct pending_queue *q)
+{
+  while(q->n_pending)
+  {
+    q->n_pending--;
+    memmove(q->pending, q->pending + 1, q->n_pending * sizeof(q->pending[0]));
+  }
+}

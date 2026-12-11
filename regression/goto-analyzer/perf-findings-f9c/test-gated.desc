@@ -1,0 +1,12 @@
+CORE
+main.c
+--perf-findings --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^small findings \(not reported by default\):$
+^main.c:150: F9 \[proven\] in expire: memmove\(
+^  size reason: the collection is capped at 8 items, below 10000: `q->pending` is an array of 8 items$
+--
+--
+With the size gating, a removal from an array of constant size is small: the
+array holds at most that many items.

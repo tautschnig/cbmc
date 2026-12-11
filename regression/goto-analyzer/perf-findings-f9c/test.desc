@@ -13,6 +13,7 @@ main.c
 ^main.c:107: F9 \[proven\] in lines: g_string_erase\(text,
 ^main.c:127: F9 \[proven\] in free_all: item_free\(
 ^  note: `item_free` \(through `g_list_remove` in `item_free` \(line 118\)\) removes from `registry` by value \(from its summary\)$
+^main.c:150: F9 \[proven\] in expire: memmove\(
 --
 in drain_from_end:
 in refill:
