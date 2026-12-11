@@ -1,0 +1,22 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^main\.c:23: F7 \[proven\] in unique: inner loop over `s->n` items$
+^main\.c:37: F7 \[proven\] in unique_reserved: inner loop over `s->n` items$
+^main\.c:62: dropped F7 candidate in words$
+^  reason: no evidence that `s->n` grows: `parse_one` also resets the size it increases$
+^main\.c:82: dropped F7 candidate in batches$
+^  reason: no evidence that `s->n` grows: `clear` resets the size \(line 80\)$
+^main\.c:96: dropped F7 candidate in groups$
+^  reason: no evidence that `s->n` grows: the loop writes `s->n` \(line 94\)$
+--
+^main\.c:[0-9]+: F7 .*in (words|batches|groups):
+--
+F7 for an inner counted loop over a size in memory that a call of the outer
+loop grows: reported only with the evidence of growth that the other F7
+findings need. Not when the growing function also resets the size (words:
+a parser that sets the count to 0 and counts up), another call of the loop
+resets it (batches), or the loop's own code writes it (groups); the loop's
+own increments of the size are growth (unique_reserved).

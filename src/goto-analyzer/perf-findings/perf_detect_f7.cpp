@@ -1450,9 +1450,20 @@ bool perf_detectort::detect_f7_nested_size(
     if(!grown.has_value() || !(*grown == *path))
       continue;
     const std::string name = context.to_string(size);
+    perf_findingt record = make_record("F7", loop, inner_header);
+    // The evidence of growth that the other F7 findings need (f7_report):
+    // the growing function does not also reset or decrease the size (a
+    // parser that sets the word count to 0 and then counts the words of one
+    // command), no call of the loop resets or decreases it, and the loop
+    // does not write it (`set.nelem = 0` before the set is refilled).
+    if(const auto limited = f7_nested_size_limited(loop, growth, name))
+    {
+      record.reason = "no evidence that `" + name + "` grows: " + *limited;
+      dropped.push_back(record);
+      return false;
+    }
     if(!edited.insert({loop.header->location_number, name}).second)
       return true;
-    perf_findingt record = make_record("F7", loop, inner_header);
     f7_nested.insert(
       {loop.header->location_number, inner_header->location_number});
     record.operation = "inner loop over `" + name + "` items";
@@ -1470,6 +1481,67 @@ bool perf_detectort::detect_f7_nested_size(
     return true;
   }
   return false;
+}
+
+std::optional<std::string> perf_detectort::f7_nested_size_limited(
+  const loop_contextt &loop,
+  const f7_sitet &growth,
+  const std::string &name) const
+{
+  if(
+    const auto limited = growth_limited(
+      growth.summary_path, std::set<irep_idt>{growth.callee}, false))
+  {
+    return limited;
+  }
+  if(const auto limited = f7_limited(loop, growth))
+    return limited;
+  const auto size = growth.path.last_field();
+  if(!size.has_value())
+    return {};
+  for(const auto &t : loop.memory_writes)
+  {
+    const exprt &lhs = t->is_assign() ? t->assign_lhs() : t->call_lhs();
+    // Writes of the member or of a struct that contains it; a write of an
+    // integer through a pointer (`*d = ...` for the items of `data` in
+    // num-bigint's from_radix_digits_be) writes the items, not the size.
+    const typet &type = lhs.type();
+    if(
+      !context.typed_member(lhs).has_value() && lhs.id() != ID_member &&
+      type.id() != ID_struct_tag && type.id() != ID_union_tag &&
+      type.id() != ID_struct && type.id() != ID_union)
+    {
+      continue;
+    }
+    if(
+      !f7_may_write_size(lhs, *size) ||
+      !context.may_alias(t, address_of_exprt{lhs}, growth.base))
+    {
+      continue;
+    }
+    // The loop's own increments (`cd->names_found++`) are growth too.
+    if(t->is_assign())
+    {
+      const exprt &rhs = skip_typecast(t->assign_rhs());
+      if(rhs.id() == ID_plus && rhs.operands().size() == 2)
+      {
+        bool increment = false;
+        for(std::size_t i = 0; i < 2; ++i)
+        {
+          const auto value =
+            numeric_cast<mp_integer>(skip_typecast(rhs.operands()[1 - i]));
+          increment |= value.has_value() && *value >= 1 &&
+                       skip_typecast(rhs.operands()[i]) == lhs;
+        }
+        if(increment)
+          continue;
+      }
+    }
+    const std::string written = context.to_string(lhs);
+    return "the loop writes `" + written + "`" + perf_line_of(*t) +
+           (written == name ? std::string{} : ", which may be `" + name + "`");
+  }
+  return {};
 }
 
 /// \return true if \p target is reachable from the header of \p loop within

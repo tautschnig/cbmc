@@ -624,6 +624,14 @@ protected:
     goto_programt::const_targett inner_header,
     const natural_loopst::loopt &inner,
     const exprt &bound);
+  /// F7, nested loops: \return the reason, if the size \p name that
+  ///   \p growth grows in \p loop does not accumulate: the growing function
+  ///   also resets or decreases it (growth_limited), a call of the loop
+  ///   resets or decreases it (f7_limited), or the loop writes it
+  std::optional<std::string> f7_nested_size_limited(
+    const loop_contextt &loop,
+    const f7_sitet &growth,
+    const std::string &name) const;
   /// The inner loops that detect_f7_nested reported, by the location
   /// numbers of the outer and inner loop headers.
   std::set<std::pair<unsigned, unsigned>> f7_nested;
