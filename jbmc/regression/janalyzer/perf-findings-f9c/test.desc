@@ -14,10 +14,11 @@ removes from `this->queue` at the front
 in Removals1\.drainFromEnd
 in Removals1\.forget
 in Removals1\.removeFromEach
+in Removals1\.sum
 --
 F9c: a call in a loop removes from the same array-backed collection in every
 iteration through a callee, whose summary records the removal. An insertion
 at a position through a callee walks and grows the collection, which F7
 reports (once: not also as F9c). Removals of the last item, removals from a
-hash set and removals from a collection that differs between iterations are
-not reported.
+hash set, removals from a collection that differs between iterations and the
+insertions of a static initialiser (run once) are not reported.

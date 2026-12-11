@@ -87,4 +87,26 @@ public class Removals1
     for(Removals1 bag : bags)
       bag.remove(o);
   }
+
+  // Negative: the static initialiser of Names, which inserts at the front,
+  // runs once, although its wrapper is called in every iteration
+  public static int sum(int[] items)
+  {
+    int s = 0;
+    for(int i : items)
+      s += i * Names.COUNT;
+    return s;
+  }
+}
+
+class Names
+{
+  static final ArrayList<String> LIST = new ArrayList<>();
+  static int COUNT;
+  static
+  {
+    for(String s : new String[] {"a", "b", "c"})
+      LIST.add(0, s);
+    COUNT = LIST.size();
+  }
 }

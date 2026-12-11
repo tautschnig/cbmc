@@ -788,8 +788,14 @@ void summarisert::removals(
   const goto_programt &body = f->second.body;
   for(const auto &call : facts.calls)
   {
-    if(call.callee.empty() || call.once)
+    // a Java static initialiser (`C.<clinit>:()V`, called through
+    // `C.<clinit_wrapper>` before the class is used) runs once
+    if(
+      call.callee.empty() || call.once ||
+      id2string(call.callee).find(".<clinit") != std::string::npos)
+    {
       continue;
+    }
     const auto &arguments = call.instruction->call_arguments();
     const std::string where =
       "`" + function_name + "`" + perf_line_of(*call.instruction);
