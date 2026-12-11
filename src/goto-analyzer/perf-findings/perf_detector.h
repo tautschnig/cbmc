@@ -112,6 +112,17 @@ std::optional<exprt> f7_base(
 ///   rooted at a parameter pointing to the global
 perf_patht f7_callee_path(const perf_patht &path);
 
+/// \param call: a function call
+/// \param removing: the functions whose summaries have a removal fact
+///   (function_summaryt::removals)
+/// \return true if F9c (perf_detectort::detect_f9c) may report \p call: it
+///   calls a function of the C removal table, memmove or a function in
+///   \p removing, or it calls through a pointer and \p removing is not
+///   empty; detect_f9c reports no other calls
+bool perf_f9c_candidate(
+  goto_programt::const_targett call,
+  const std::set<irep_idt> &removing);
+
 /// The detectors, run per function.
 class perf_detectort
 {
@@ -147,8 +158,17 @@ public:
 
   /// If set, the detector for S1 runs (perf_small_io.h).
   const perf_small_iot *small_io = nullptr;
-  /// If set, only the detector for S1 runs.
-  bool s1_only = false;
+  /// If set (detector-only options), the loop detectors do not run: only
+  /// S1 (if `small_io` is set) and F9c (if `f9c_only` is set).
+  bool detectors_only = false;
+  /// If set (`--perf-f9c-only`): the functions whose summaries have a
+  /// removal fact. Only the F9c findings and dropped candidates are kept,
+  /// and only the loops with a call that F9c may report (perf_f9c_candidate)
+  /// are analysed, by F9c and by the detectors whose findings F9c does not
+  /// repeat (F7 and F9, and F4, whose findings F7 does not repeat), so that
+  /// the F9c findings are those of a run of all detectors. The S1 findings
+  /// (with `small_io`) are kept as well.
+  const std::set<irep_idt> *f9c_only = nullptr;
 
   std::size_t loops = 0;
   std::size_t bmc_checks = 0;

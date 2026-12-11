@@ -315,6 +315,17 @@ static std::optional<mp_integer> fixed_items(const exprt &collection)
   return numeric_cast<mp_integer>(to_array_type(e.type()).size());
 }
 
+bool perf_f9c_candidate(
+  goto_programt::const_targett call,
+  const std::set<irep_idt> &removing)
+{
+  // (the three kinds of call that detect_f9c reports)
+  const irep_idt name = perf_callee_name(call->call_function());
+  return perf_library_removal(name) != nullptr || perf_library_memmove(name) ||
+         removing.count(name) != 0 ||
+         (call->call_function().id() != ID_symbol && !removing.empty());
+}
+
 void perf_detectort::detect_f9c(const loop_contextt &loop)
 {
   for(const auto &call : loop.calls)

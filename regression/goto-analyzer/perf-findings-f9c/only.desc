@@ -1,0 +1,19 @@
+CORE
+main.c
+--perf-findings --perf-no-gating --perf-show-dropped --perf-f9c-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 6 findings, 0 dropped candidates
+^main.c:39: F9 \[proven\] in remove_items: g_ptr_array_remove\(
+^main.c:48: F9 \[proven\] in drain: g_ptr_array_remove_index\(queue,
+^main.c:84: F9 \[proven\] in consume: memmove\(
+^main.c:107: F9 \[proven\] in lines: g_string_erase\(text,
+^main.c:127: F9 \[proven\] in free_all: item_free\(
+^main.c:150: F9 \[proven\] in expire: memmove\(
+--
+dropped F2
+^main.c:\d+: F[0-8]
+--
+With --perf-f9c-only, the F9c findings are those of test.desc, and the other
+detectors do not run: the F2 candidate of `lines` (strchr), dropped in
+test.desc, is not listed.

@@ -113,6 +113,13 @@ public class Removals1
       s += i * Names.COUNT;
     return s;
   }
+
+  // J1, for the detector-only options: removeAll with a list argument
+  // searches the list once per item of the receiver
+  public static void removeListed(ArrayList<String> items, List<String> done)
+  {
+    items.removeAll(done);
+  }
 }
 
 class Names

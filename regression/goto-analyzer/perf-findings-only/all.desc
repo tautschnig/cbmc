@@ -1,0 +1,19 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-address-space --perf-critical-sections --perf-x1 --perf-s1
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 7 findings, 0 dropped candidates
+^union.c:33: C1 \[proven\] in log_line: pthread_mutex_lock\(&log_lock\)$
+^union.c:22: P1 \[proven\] in send_mapped: mmap\(
+^union.c:111: X1 \[proven\] in worker: handle\(client, parts, 2\)$
+^union.c:48: S1 \[proven\] in reply: write\(client,
+^union.c:65: F9 \[proven\] in consume: memmove\(
+^  pattern: F9c$
+^union.c:77: F4 \[proven\] in join: strcat\(buffer,
+^union.c:84: F2 \[proven\] in count_spaces: strlen\(s\)$
+--
+^warning
+--
+All detectors: the findings of each class in union.c, for the
+detector-only runs of the other descriptors.

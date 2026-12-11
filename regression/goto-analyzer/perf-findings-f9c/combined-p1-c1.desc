@@ -1,0 +1,14 @@
+CORE
+combined.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-address-space-only --perf-critical-sections-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^combined.c:30: C1 \[proven\] in log_line: pthread_mutex_lock\(&log_lock\)$
+^combined.c:19: P1 \[proven\] in send_mapped: mmap\(
+--
+^combined.c:\d+: F\d
+^warning
+--
+--perf-critical-sections-only with --perf-address-space-only reports both
+the C1 and the P1 findings (before, the census returned before P1 ran).

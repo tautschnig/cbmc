@@ -391,6 +391,20 @@ static std::map<irep_idt, irep_idt> external_summaries(
   return result;
 }
 
+/// \return true if \p function has a call that F9c may report
+///   (perf_f9c_candidate)
+static bool f9c_candidates(
+  const goto_functiont &function,
+  const std::set<irep_idt> &removing)
+{
+  forall_goto_program_instructions(t, function.body)
+  {
+    if(t->is_function_call() && perf_f9c_candidate(t, removing))
+      return true;
+  }
+  return false;
+}
+
 void perf_findings_options(const cmdlinet &cmdline, optionst &options)
 {
   if(cmdline.isset("perf-findings"))
@@ -439,6 +453,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("perf-x1-only", cmdline.isset("perf-x1-only"));
     options.set_option("perf-s1", cmdline.isset("perf-s1"));
     options.set_option("perf-s1-only", cmdline.isset("perf-s1-only"));
+    options.set_option("perf-f9c-only", cmdline.isset("perf-f9c-only"));
+    options.set_option("perf-j1-only", cmdline.isset("perf-j1-only"));
     if(cmdline.isset("perf-threaded-clients"))
     {
       options.set_option(
@@ -502,6 +518,19 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
       "the critical-section census is only supported with --perf-findings",
       "--perf-critical-sections");
   }
+  else
+  {
+    for(const char *option :
+        {"perf-x1-only", "perf-s1-only", "perf-f9c-only", "perf-j1-only"})
+    {
+      if(cmdline.isset(option))
+      {
+        throw invalid_command_line_argument_exceptiont(
+          "detector-only options are only supported with --perf-findings",
+          std::string{"--"} + option);
+      }
+    }
+  }
 }
 
 int perf_findings(
@@ -520,6 +549,24 @@ int perf_findings(
 
   const bool critical_sections =
     options.get_bool_option("perf-critical-sections");
+  // The detector-only options select their classes; several select the
+  // findings of each, together with the classes that --perf-address-space,
+  // --perf-critical-sections, --perf-x1 and --perf-s1 add. Without one, the
+  // loop detectors run (and J1).
+  const bool address_space_only =
+    options.get_bool_option("perf-address-space-only");
+  const bool critical_sections_only =
+    options.get_bool_option("perf-critical-sections-only");
+  const bool x1_only = options.get_bool_option("perf-x1-only");
+  const bool s1_only = options.get_bool_option("perf-s1-only");
+  const bool f9c_only = options.get_bool_option("perf-f9c-only");
+  const bool j1_only = options.get_bool_option("perf-j1-only");
+  const bool loop_detectors = !address_space_only && !critical_sections_only &&
+                              !x1_only && !s1_only && !f9c_only && !j1_only;
+  const bool address_space =
+    address_space_only || options.get_bool_option("perf-address-space");
+  const bool x1 = x1_only || options.get_bool_option("perf-x1");
+  const bool s1 = s1_only || options.get_bool_option("perf-s1");
   if(critical_sections)
   {
     perf_critical_section_optionst census_options;
@@ -529,7 +576,9 @@ int perf_findings(
     census_options.client_loops_file = options.get_option("perf-client-loops");
     statistics.critical_sections = perf_critical_sections(
       goto_model, census_options, message_handler, findings);
-    if(options.get_bool_option("perf-critical-sections-only"))
+    if(
+      critical_sections_only && !address_space && !x1 && !s1 && !f9c_only &&
+      !j1_only)
     {
       const auto end = std::chrono::steady_clock::now();
       statistics.seconds = std::chrono::duration<double>(end - start).count();
@@ -655,23 +704,14 @@ int perf_findings(
   function_pointers.collect(goto_model);
 
   // P1 (perf_address_space.h), X1 (perf_library_ops.h) and S1
-  // (perf_small_io.h): with --perf-address-space-only, --perf-x1-only or
-  // --perf-s1-only, the loop detectors do not run, and the summaries are
-  // only computed for the outputs that need them (summary files, interface
-  // summaries, the callee report)
-  const bool x1_only = options.get_bool_option("perf-x1-only");
-  const bool x1 = x1_only || options.get_bool_option("perf-x1");
-  const bool address_space_only =
-    options.get_bool_option("perf-address-space-only");
-  const bool address_space =
-    address_space_only || options.get_bool_option("perf-address-space");
-  const bool s1_only = options.get_bool_option("perf-s1-only");
-  const bool s1 = s1_only || options.get_bool_option("perf-s1");
-  const bool loop_detectors = !address_space_only && !x1_only && !s1_only;
+  // (perf_small_io.h): with detector-only options, the loop detectors do not
+  // run, and the summaries are only computed for the outputs that need them
+  // (summary files, interface summaries, the callee report) and for F9c and
+  // J1, which read their facts from them (P1, X1 and S1 do not read them)
   const bool summaries_out = options.is_set("perf-summaries-out");
   const bool interface_out = options.is_set("perf-interface-out");
-  const bool compute_summaries = loop_detectors || summaries_out ||
-                                 interface_out ||
+  const bool compute_summaries = loop_detectors || f9c_only || j1_only ||
+                                 summaries_out || interface_out ||
                                  options.is_set("perf-callee-report");
   const auto summaries_start = std::chrono::steady_clock::now();
   summariest summaries;
@@ -809,7 +849,7 @@ int perf_findings(
       dropped,
       log);
   }
-  if(!loop_detectors && !s1)
+  if(!loop_detectors && !s1 && !f9c_only && !j1_only)
   {
     const auto end = std::chrono::steady_clock::now();
     statistics.detectors_seconds =
@@ -822,7 +862,9 @@ int perf_findings(
     return perf_write_reports(
       findings, dropped, std::move(statistics), options, log);
   }
-  if(!options.get_bool_option("perf-no-gating"))
+  if(
+    !options.get_bool_option("perf-no-gating") &&
+    (loop_detectors || s1 || f9c_only))
   {
     perf_gating_optionst gating_options;
     if(options.is_set("perf-bound-time-budget"))
@@ -847,7 +889,7 @@ int perf_findings(
       gating_options.exported_functions = jvm_exported;
     gating = std::make_unique<perf_gatingt>(
       goto_model, ns, gating_options, message_handler);
-    if(s1 && loop_detectors)
+    if(s1 && (loop_detectors || f9c_only))
     {
       s1_gating = std::make_unique<perf_gatingt>(
         goto_model, ns, gating_options, message_handler);
@@ -859,12 +901,26 @@ int perf_findings(
     small_io =
       std::make_unique<perf_small_iot>(goto_model, ns, function_pointers);
   }
+  // With --perf-f9c-only (and no loop detectors otherwise), F9c runs only
+  // in the functions with a call that it may report, and S1 (with
+  // --perf-s1-only or --perf-s1) only in those with a call that it may
+  // report (none with the other detector-only options alone).
+  std::set<irep_idt> removing;
+  for(const auto &entry : summaries)
+  {
+    if(!loop_detectors && f9c_only && !entry.second.removals.empty())
+      removing.insert(entry.first);
+  }
   for(const auto &entry : goto_model.goto_functions.function_map)
   {
     if(!entry.second.body_available())
       continue;
-    // (without the loop detectors, only the functions that S1 may report)
-    if(!loop_detectors && !small_io->has_candidates(entry.first))
+    const bool s1_function =
+      small_io != nullptr &&
+      (loop_detectors || small_io->has_candidates(entry.first));
+    const bool f9c_function =
+      !loop_detectors && f9c_only && f9c_candidates(entry.second, removing);
+    if(!loop_detectors && !s1_function && !f9c_function)
       continue;
     if(!perf_analysed(entry.second))
     {
@@ -907,8 +963,11 @@ int perf_findings(
     detector.gating = gating.get();
     detector.s1_gating = s1_gating.get();
     detector.cached_appends = &cached_appends;
-    detector.small_io = small_io.get();
-    detector.s1_only = !loop_detectors;
+    if(s1_function)
+      detector.small_io = small_io.get();
+    detector.detectors_only = !loop_detectors;
+    if(f9c_function)
+      detector.f9c_only = &removing;
     detector();
     statistics.loops += detector.loops;
     statistics.bmc_checks += detector.bmc_checks;
@@ -919,7 +978,7 @@ int perf_findings(
         .count(),
       entry.first);
   }
-  if(jvm_model)
+  if(jvm_model && (loop_detectors || j1_only))
   {
     // J1: the JDK's bulk operations that repeat a linear search, called or
     // inherited; there is no loop in the model, so the size is not known
@@ -929,7 +988,7 @@ int perf_findings(
     bulk.insert(bulk.end(), inherited.begin(), inherited.end());
     for(auto &finding : bulk)
     {
-      if(gating)
+      if(!options.get_bool_option("perf-no-gating"))
       {
         perf_size_gatet size;
         size.category = perf_size_categoryt::UNKNOWN;

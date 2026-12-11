@@ -1,0 +1,14 @@
+CORE
+Removals1
+--no-lazy-methods --perf-findings --perf-no-gating --perf-show-dropped --perf-j1-only -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates, 0 functions, 0 loops
+^Removals1\.java:121: F6 \[proven\] in Removals1\.removeListed\(java\.util\.ArrayList, java\.util\.List\): removeAll
+^  pattern: J1$
+--
+^Removals1\.java:\d+: F[0-57-9]
+pattern: F9c
+--
+With --perf-j1-only, only the J1 finding of removeListed is reported; the
+loop detectors do not run (no function is analysed).

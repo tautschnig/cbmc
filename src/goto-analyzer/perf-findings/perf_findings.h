@@ -77,6 +77,7 @@ class optionst;
   "(perf-address-space)(perf-address-space-only)" \
   "(perf-x1)(perf-x1-only)" \
   "(perf-s1)(perf-s1-only)" \
+  "(perf-f9c-only)(perf-j1-only)" \
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
@@ -135,15 +136,24 @@ class optionst;
   " does not change, and X1b findings: system calls on constant paths per" \
   " call of a library function that clients call in loops" \
   " ({y--perf-client-loops})\n" \
-  " {y--perf-x1-only} \t report only the X1 and X1b findings (with" \
-  " {y--perf-address-space-only}: also the P1 findings)\n" \
+  " {y--perf-x1-only} \t report only the X1, X1b and X1p findings\n" \
   " {y--perf-s1} \t also report S1 findings: a system call that moves at" \
   " most 512 bytes (read, write, send, recv, pread, pwrite), a sync" \
   " (fsync, fdatasync), a flush (fflush), or a byte of output to a stream" \
   " without a buffer, once per iteration of a loop over data\n" \
-  " {y--perf-s1-only} \t report only the S1 findings (with" \
-  " {y--perf-address-space-only} or {y--perf-x1-only}: also their" \
-  " findings)\n" \
+  " {y--perf-s1-only} \t report only the S1 findings\n" \
+  " {y--perf-f9c-only} \t report only the F9 findings of pattern F9c" \
+  " (removals and insertions through callees, in GLib's collections, and" \
+  " front consumption of a buffer by memmove), the same ones as without" \
+  " the option; only the loops with a candidate call are analysed\n" \
+  " {y--perf-j1-only} \t report only the F6 findings of pattern J1 (JDK" \
+  " bulk operations that search a list once per item); the detector-only" \
+  " options {y--perf-address-space-only}," \
+  " {y--perf-critical-sections-only}, {y--perf-x1-only}, {y--perf-s1-only}," \
+  " {y--perf-f9c-only} and {y--perf-j1-only} can be combined: the findings" \
+  " of each selected class are reported, and with one of them" \
+  " {y--perf-address-space}, {y--perf-critical-sections}, {y--perf-x1} and" \
+  " {y--perf-s1} select their classes as well\n" \
   " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
   " packages that start threads and call it (lines: function, count," \
   " packages separated by commas); a library's P1 finding needs that the" \

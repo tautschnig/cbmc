@@ -1,0 +1,15 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-s1-only --perf-f9c-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^union.c:48: S1 \[proven\] in reply: write\(client,
+^union.c:65: F9 \[proven\] in consume: memmove\(
+^  pattern: F9c$
+--
+^union.c:\d+: (C1|P1|X1|F[0-8])
+^warning
+--
+--perf-s1-only with --perf-f9c-only: the S1 and the F9c findings; the F4,
+F7 and F9 detectors that run in F9c's loops report nothing.

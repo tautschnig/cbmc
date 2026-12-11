@@ -1,0 +1,16 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-critical-sections-only --perf-x1 --perf-s1
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings, 0 dropped candidates
+^union.c:33: C1 \[proven\] in log_line: pthread_mutex_lock\(&log_lock\)$
+^union.c:111: X1 \[proven\] in worker: handle\(client, parts, 2\)$
+^union.c:48: S1 \[proven\] in reply: write\(client,
+--
+^union.c:\d+: (P1|F\d)
+^warning
+--
+With a detector-only option, --perf-x1 and --perf-s1 select their classes:
+--perf-critical-sections-only with them reports the C1, X1 and S1 findings
+(before, the census returned before the others ran).

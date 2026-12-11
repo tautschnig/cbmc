@@ -1,0 +1,13 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-x1-only --perf-s1-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^union.c:111: X1 \[proven\] in worker: handle\(client, parts, 2\)$
+^union.c:48: S1 \[proven\] in reply: write\(client,
+--
+^union.c:\d+: (C1|P1|F\d)
+^warning
+--
+--perf-x1-only with --perf-s1-only: the X1 and the S1 findings.

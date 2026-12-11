@@ -1,0 +1,21 @@
+CORE
+Removals1
+--no-lazy-methods --perf-findings --perf-no-gating --perf-show-dropped --perf-f9c-only -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 2 dropped candidates
+^Removals1\.java:27: F9 \[proven\] in Removals1\.removeAll\(java\.util\.Collection\): remove
+^Removals1\.java:41: F9 \[proven\] in Removals1\.drain\(\): takeFirst
+^Removals1\.java:88: dropped F9 candidate in Removals1\.removeFromEach
+^Removals1\.java:104: dropped F9 candidate in Removals1\.writeAll
+--
+^Removals1\.java:54:
+^Removals1\.java:\d+: F[0-8]
+^Removals1\.java:\d+: dropped F[0-8]
+pattern: J1
+--
+With --perf-f9c-only, the F9c findings and dropped candidates are those of a
+run of all detectors (test.desc). The insertion through insertAt (line 54),
+which F7 reports, is not reported as F9c: F7 runs so that F9c does not repeat
+its findings, but its findings are not kept. The J1 finding of removeListed
+and the dropped F7 and F9 candidates of the other detectors are not listed.

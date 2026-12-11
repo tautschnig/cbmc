@@ -1,0 +1,13 @@
+CORE
+Removals1
+--no-lazy-methods --perf-findings --perf-no-gating --perf-f9c-only --perf-j1-only -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings
+^Removals1\.java:27: F9 \[proven\] in Removals1\.removeAll\(java\.util\.Collection\): remove
+^Removals1\.java:41: F9 \[proven\] in Removals1\.drain\(\): takeFirst
+^Removals1\.java:121: F6 \[proven\] in Removals1\.removeListed\(java\.util\.ArrayList, java\.util\.List\): removeAll
+--
+^Removals1\.java:54:
+--
+--perf-f9c-only and --perf-j1-only combine: the F9c and the J1 findings.

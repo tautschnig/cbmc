@@ -1,0 +1,17 @@
+CORE
+combined.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-f9c-only --perf-address-space-only --perf-critical-sections-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings, 0 dropped candidates
+^combined.c:30: C1 \[proven\] in log_line: pthread_mutex_lock\(&log_lock\)$
+^combined.c:19: P1 \[proven\] in send_mapped: mmap\(
+^combined.c:48: F9 \[proven\] in consume: memmove\(
+^  pattern: F9c$
+--
+^combined.c:\d+: F[0-8]
+^warning
+--
+The detector-only options combine: --perf-f9c-only with
+--perf-address-space-only and --perf-critical-sections-only reports the F9c,
+P1 and C1 findings of combined-all.desc, and not the F4 and F2 ones.

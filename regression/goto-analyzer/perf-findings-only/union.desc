@@ -1,0 +1,19 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-address-space-only --perf-critical-sections-only --perf-x1-only --perf-s1-only --perf-f9c-only --perf-j1-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 5 findings, 0 dropped candidates
+^union.c:33: C1 \[proven\] in log_line: pthread_mutex_lock\(&log_lock\)$
+^union.c:22: P1 \[proven\] in send_mapped: mmap\(
+^union.c:111: X1 \[proven\] in worker: handle\(client, parts, 2\)$
+^union.c:48: S1 \[proven\] in reply: write\(client,
+^union.c:65: F9 \[proven\] in consume: memmove\(
+^  pattern: F9c$
+--
+^union.c:\d+: F[0-8]
+^warning
+--
+All six detector-only options together report the union of their classes:
+the C1, P1, X1, S1 and F9c findings of all.desc (J1 has none in C), and
+not the F4 and F2 ones, whose detectors do not run.

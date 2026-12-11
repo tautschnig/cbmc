@@ -26,6 +26,8 @@ Author: Michael Tautschnig
 #include "perf_library.h"
 #include "perf_util.h"
 
+#include <algorithm>
+
 /// Objects known to have a size of at most this many bytes are not
 /// considered worth a finding: traversing them costs a constant.
 static const std::size_t small_object_bytes = 64;
@@ -1148,12 +1150,15 @@ bool perf_detectort::iterates(
 
 void perf_detectort::operator()()
 {
-  if(!s1_only)
+  // (with detector-only options: S1, and with --perf-f9c-only F9c and the
+  // detectors it depends on)
+  const bool all = !detectors_only;
+  if(all)
     detect_f8();
   natural_loops(context.goto_function.body);
   if(natural_loops.loop_map.empty())
     return;
-  if(!s1_only)
+  if(all || f9c_only != nullptr)
     compute_escaped();
 
   for(const auto &loop : natural_loops.loop_map)
@@ -1176,17 +1181,33 @@ void perf_detectort::operator()()
     // never taken.
     if(!iterates(loop_entry.first, loop_entry.second))
       continue;
+    // (the loop detectors run in all loops, F9c alone in those with a call
+    // that it may report, S1 in all)
+    bool f9c_loop = all;
+    if(!all && f9c_only != nullptr)
+    {
+      for(const auto &t : loop_entry.second)
+      {
+        f9c_loop |= t->is_function_call() &&
+                    innermost.at(t) == loop_entry.first &&
+                    perf_f9c_candidate(t, *f9c_only);
+      }
+    }
+    if(!f9c_loop && small_io == nullptr)
+      continue;
     ++loops;
     const loop_contextt loop =
       make_loop_context(loop_entry.first, loop_entry.second);
     const std::size_t first_finding = findings.size();
-    if(!s1_only)
+    const std::size_t first_dropped = dropped.size();
+    if(f9c_loop)
     {
       for(const auto &call : loop.calls)
       {
         if(innermost.at(call) != loop.header)
           continue;
-        detect_f2(loop, call);
+        if(all)
+          detect_f2(loop, call);
         const std::size_t before = findings.size();
         detect_f4(loop, call);
         // (a finding of low confidence does not stop F7)
@@ -1194,12 +1215,29 @@ void perf_detectort::operator()()
           f4_reported.emplace(
             loop.header->location_number, call->location_number);
       }
-      detect_f1(loop);
+      if(all)
+        detect_f1(loop);
       detect_f7(loop);
-      detect_f6(loop);
+      if(all)
+        detect_f6(loop);
       detect_f9(loop);
       detect_f9c(loop);
-      detect_f2_tail(loop);
+      if(all)
+        detect_f2_tail(loop);
+      else
+      {
+        // (F4, F7 and F9 ran only so that F9c does not repeat their
+        // findings)
+        const auto other = [](const perf_findingt &record)
+        { return record.pattern != "F9c"; };
+        findings.erase(
+          std::remove_if(
+            findings.begin() + first_finding, findings.end(), other),
+          findings.end());
+        dropped.erase(
+          std::remove_if(dropped.begin() + first_dropped, dropped.end(), other),
+          dropped.end());
+      }
     }
     if(small_io != nullptr)
       detect_s1(loop);
