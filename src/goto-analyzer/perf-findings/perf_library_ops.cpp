@@ -3962,24 +3962,38 @@ void x1_analysist::findings(
     auto &group = groups.at(key);
     const bool is_x1b = key.compare(0, 4, "X1b ") == 0;
     const bool is_x1p = key.compare(0, 4, "X1p ") == 0;
-    // X1b: the system calls on constant paths per call add up
-    std::set<std::string> distinct;
-    std::set<std::string> expensive_ops;
+    // X1b: the system calls on constant paths per call add up. The
+    // operations are counted per callee of the call at the site: the
+    // candidates of a call through a function pointer are alternatives
+    // (cupsd's select loop calls one read callback per descriptor), so their
+    // operations do not add up
+    auto first_callee = [](const entryt &entry)
+    {
+      const evidencet &e = entry.evidence;
+      return e.path.empty() ? entry.op.chain.front().callee
+                            : e.path.front().callee;
+    };
+    std::map<irep_idt, std::set<std::string>> distinct;
+    std::map<irep_idt, std::set<std::string>> expensive_ops;
     for(const auto &entry : group)
     {
       const std::string id =
         id2string(entry.op.primitive) + " " + entry.op.chain.back().location;
-      distinct.insert(id);
+      distinct[first_callee(entry)].insert(id);
       if(entry.op.tier != perf_x1_tiert::C)
-        expensive_ops.insert(id);
+        expensive_ops[first_callee(entry)].insert(id);
     }
-    const std::size_t expensive =
-      std::max<std::size_t>(expensive_ops.size(), 1);
     for(auto &entry : group)
     {
+      const irep_idt callee = first_callee(entry);
+      const std::size_t expensive =
+        std::max<std::size_t>(expensive_ops[callee].size(), 1);
       perf_x1_tiert tier = entry.op.tier;
       if(is_x1b && entry.op.family == perf_x1_familyt::PATH)
-        tier = distinct.size() >= 3 ? perf_x1_tiert::B : perf_x1_tiert::C;
+      {
+        tier =
+          distinct[callee].size() >= 3 ? perf_x1_tiert::B : perf_x1_tiert::C;
+      }
       if(!entry.dlclose)
         tier = perf_x1_tiert::C;
       const evidencet &e = entry.evidence;

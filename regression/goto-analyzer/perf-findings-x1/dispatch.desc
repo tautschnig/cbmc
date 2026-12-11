@@ -1,0 +1,20 @@
+CORE
+dispatch.c
+--perf-findings --perf-x1-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\ndispatch.c:57: X1 \[proven\] in get_jobs: private_attrs\(\)\n(.*\n)*dispatch.c:43: X1 \[proven\] in do_select: descriptors
+^  note: rank: 3337$
+^  note: rank: 3336$
+--
+^  note: rank: 3339$
+^warning
+--
+The operations reached through a call through a function pointer are
+counted per candidate: cupsd's select loop calls one read callback per
+ready descriptor, so the lookups of the request callback and those of the
+accept callback do not add up to more operations per iteration. The loop
+over jobs, whose helper makes two lookups per job, ranks first (3337
+against 3336 for the dispatch; before, the dispatch counted four
+operations, 3339).
