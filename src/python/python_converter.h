@@ -2989,6 +2989,10 @@ private:
   /// ambiguous/builtin name on an Any receiver should go to virtual dispatch
   /// rather than be treated as a built-in container method).
   bool any_user_class_defines_method(const std::string &method_name);
+  /// PLR 8.7: whether a returned value of type \p value is of another kind
+  /// than the annotated return slot \p slot holds, a container or an
+  /// instance on either side (convert_return: a tagged result).
+  bool return_kinds_differ(const typet &value, const typet &slot) const;
   /// Whether \p m names a method of a built-in list, dict or set.
   static bool is_container_method_name(const std::string &m);
   /// The tag split of a container method on a tagged receiver

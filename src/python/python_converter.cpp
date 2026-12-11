@@ -5499,6 +5499,43 @@ exprt python_convertert::python_truthiness(const exprt &e)
   return side_effect_expr_nondett{bool_typet{}, source_locationt{}};
 }
 
+bool python_convertert::return_kinds_differ(
+  const typet &value,
+  const typet &slot) const
+{
+  auto kind = [](typet t) -> std::string
+  {
+    if(t.id() == ID_pointer)
+      t = to_pointer_type(t).base_type();
+    if(is_python_list_type(t))
+      return "list";
+    if(is_python_dict_type(t))
+      return "dict";
+    if(is_python_set_type(t))
+      return "set";
+    if(is_python_tuple_type(t))
+      return "tuple";
+    if(is_python_string_type(t))
+      return "str";
+    if(
+      t.id() == ID_struct &&
+      id2string(to_struct_type(t).get_tag()).rfind("python_class_", 0) == 0)
+      return "instance";
+    if(
+      t.id() == ID_signedbv || t.id() == ID_integer || t.id() == ID_floatbv ||
+      t.id() == ID_bool)
+      return "number";
+    return {};
+  };
+  const std::string v = kind(value), s = kind(slot);
+  if(v.empty() || s.empty() || v == s)
+    return false;
+  // scalars of other types: tagged_return_functions
+  const auto scalar = [](const std::string &k)
+  { return k == "number" || k == "str"; };
+  return !(scalar(v) && scalar(s));
+}
+
 bool python_convertert::any_user_class_defines_method(
   const std::string &method_name)
 {
@@ -7019,73 +7056,6 @@ exprt python_convertert::coerce_to_typed_slot(
 
   if(expr.type() == target_type)
     return expr;
-
-  // Class instance into a LIST-typed slot (PLR §3.3.1): the value converts
-  // through ITS OWN __iter__ (a `return response.get(k, [])` under a
-  // `-> List[...]` annotation flows the stub response object here;
-  // safe_typecast could only relabel/nondet it, severing provenance -- the
-  // bedrock family). Statically-known receiver class: dispatch is direct
-  // (no identity guard needed). VALID/UNKNOWN protocol only; an INVALID
-  // __iter__ falls through (the iteration sites raise the TypeError).
-  if(is_python_list_type(target_type) && expr.type().id() == ID_struct)
-  {
-    const std::string ctag = id2string(to_struct_type(expr.type()).get_tag());
-    if(ctag.substr(0, 13) == "python_class_")
-    {
-      const std::string bare = ctag.substr(13);
-      const symbolt *isym =
-        symbol_table.lookup(irep_idt{"python::" + bare + "::__iter__"});
-      if(
-        isym != nullptr && isym->type.id() == ID_code &&
-        iter_protocol_of(bare) != iter_protocol_kindt::INVALID)
-      {
-        const code_typet &it_t = to_code_type(isym->type);
-        if(is_python_list_type(it_t.return_type()))
-        {
-          // Materialise the receiver (an rvalue call result cannot be
-          // address-taken) and the dispatched call.
-          static unsigned cls2list_ctr = 0;
-          const std::string rn =
-            "__cls2list_recv_" + std::to_string(cls2list_ctr);
-          const std::string tn = "__cls2list_" + std::to_string(cls2list_ctr);
-          ++cls2list_ctr;
-          const irep_idt rid{qualify_name(rn)}, tid{qualify_name(tn)};
-          if(symbol_table.lookup(rid) == nullptr)
-          {
-            symbolt rs{rid, expr.type(), "python"};
-            rs.base_name = rn;
-            rs.is_lvalue = true;
-            rs.is_state_var = true;
-            rs.is_static_lifetime = current_function.empty();
-            symbol_table.add(rs);
-          }
-          if(symbol_table.lookup(tid) == nullptr)
-          {
-            symbolt ts{tid, it_t.return_type(), "python"};
-            ts.base_name = tn;
-            ts.is_lvalue = true;
-            ts.is_state_var = true;
-            ts.is_static_lifetime = current_function.empty();
-            symbol_table.add(ts);
-          }
-          symbol_exprt rsym = symbol_table.lookup_ref(rid).symbol_expr();
-          symbol_exprt tsym = symbol_table.lookup_ref(tid).symbol_expr();
-          pending_checks.push_back(code_frontend_assignt{rsym, expr});
-          side_effect_expr_function_callt icall{
-            isym->symbol_expr(),
-            {typecast_exprt{
-              address_of_exprt{rsym},
-              to_code_type(isym->type).parameters()[0].type()}},
-            it_t.return_type(),
-            source_locationt{}};
-          pending_checks.push_back(code_frontend_assignt{tsym, icall});
-          if(it_t.return_type() == target_type)
-            return tsym;
-          return safe_typecast(tsym, target_type);
-        }
-      }
-    }
-  }
 
   return safe_typecast(expr, target_type);
 }

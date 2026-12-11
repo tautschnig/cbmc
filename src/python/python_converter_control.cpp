@@ -3579,7 +3579,29 @@ codet python_convertert::convert_return(const jsont &stmt)
       if(func_sym != nullptr && func_sym->type.id() == ID_code)
       {
         typet ret_type = to_code_type(func_sym->type).return_type();
-        ret_expr = coerce_return_value(ret_expr, ret_type);
+        // PLR 8.7: an instance under an annotation of another kind is
+        // returned as it is (see the general return below)
+        if(
+          !is_python_value_type(ret_type) && !python_check_annotations &&
+          annotated_return_functions.count(current_function) != 0 &&
+          id2string(func_id)
+              .substr(id2string(func_id).rfind(':') + 1)
+              .rfind("__", 0) != 0 &&
+          return_kinds_differ(ret_expr.type(), ret_type))
+        {
+          widened_return_functions.insert(current_function);
+          self_stale_roots.insert(
+            current_function.substr(0, current_function.find("::")));
+          code_typet new_type = to_code_type(func_sym->type);
+          new_type.return_type() = python_value_type();
+          symbol_table.get_writeable_ref(func_id).type = new_type;
+          ret_expr = wrap_value(ret_expr);
+          for(auto &c : pending_checks)
+            block.add(std::move(c));
+          pending_checks.clear();
+        }
+        else
+          ret_expr = coerce_return_value(ret_expr, ret_type);
       }
       block.add(code_frontend_returnt{ret_expr});
       return std::move(block);
@@ -3919,6 +3941,29 @@ codet python_convertert::convert_return(const jsont &stmt)
         code_typet new_type = to_code_type(func_sym->type);
         new_type.return_type() = python_value_type();
         symbol_table.get_writeable_ref(func_id).type = new_type;
+      }
+      // PLR 8.7, 8.11: a return annotation does not convert the value. An
+      // instance, or a container or scalar of another kind than an
+      // annotated container (a container or an instance under a scalar
+      // annotation), is the result as it is: a tagged value, and the
+      // definition is converted again (`-> List[...]` returning an
+      // instance: `len()` of the result is the instance's). Not for a
+      // special method, whose callers read its result by its declared type.
+      else if(
+        !is_python_value_type(ret_type) && !python_check_annotations &&
+        annotated_return_functions.count(current_function) != 0 &&
+        id2string(func_id)
+            .substr(id2string(func_id).rfind(':') + 1)
+            .rfind("__", 0) != 0 &&
+        return_kinds_differ(ret_val.type(), ret_type))
+      {
+        widened_return_functions.insert(current_function);
+        self_stale_roots.insert(
+          current_function.substr(0, current_function.find("::")));
+        code_typet new_type = to_code_type(func_sym->type);
+        new_type.return_type() = python_value_type();
+        symbol_table.get_writeable_ref(func_id).type = new_type;
+        ret_val = wrap_value(ret_val);
       }
       // If declared type doesn't match actual return, update function type.
       // This handles: int→float, int→string, int→list, and

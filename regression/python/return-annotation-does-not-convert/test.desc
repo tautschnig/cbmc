@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.7, 8.11: a return annotation does not convert the value: an
+instance under `-> List[int]`, a list under `-> int`, a tuple under
+`-> List[int]` are the results as they are (a tagged result).

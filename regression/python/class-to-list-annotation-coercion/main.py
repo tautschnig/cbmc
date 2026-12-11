@@ -1,9 +1,9 @@
-# Class instance into a LIST-typed slot converts through ITS OWN __iter__
-# (PLR §3.3.1): `return resp.get(k, [])` under a `-> List[...]` return
-# annotation flows a response OBJECT into a list slot; safe_typecast could
-# only relabel/nondet it, so the returned list had nondet length and every
-# downstream use false-alarmed (bedrock's list_foundation_models shape).
-# The stub's iter([]) yields nothing, so the result is length 0.
+# A return annotation does not convert the value (PLR 8.7, 8.11):
+# `return r.get("items", [])` under `-> List[...]` returns the Resp
+# instance Resp.get makes, and len() of it raises TypeError: Resp has
+# __iter__ but no __len__ (PLR 3.3, 3.3.7), as in CPython. (The converter
+# had turned the instance into a list through its __iter__ for library
+# stubs of this shape; a stub should return what the library returns.)
 from typing import Any, Dict, List
 
 

@@ -1,8 +1,16 @@
 CORE
 main.py
 --unwind 3 --no-unwinding-assertions
-^VERIFICATION SUCCESSFUL$
-^EXIT=0$
+^EXIT=10$
 ^SIGNAL=0$
+^\[exception\.\d+\] file main.py line 28 uncaught exception: FAILURE$
+^VERIFICATION FAILED$
 --
+^\[assertion\.\d+\] .* line 28 Python assertion: FAILURE$
 --
+PLR 8.7, 8.11: a return annotation does not convert the value.
+`return r.get("items", [])` under `-> List[Dict[str, Any]]` returns the
+Resp instance that Resp.get makes, and len() of it raises TypeError: Resp
+defines __iter__ but not __len__ (PLR 3.3, 3.3.7), as CPython does
+("object of type 'Resp' has no len()"). The converter had converted the
+instance into the list slot through its __iter__, an empty list.
