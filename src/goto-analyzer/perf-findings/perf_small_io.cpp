@@ -21,6 +21,7 @@ Author: Michael Tautschnig
 #include <util/pointer_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
+#include <util/string2int.h>
 #include <util/symbol.h>
 
 #include <goto-programs/goto_model.h>
@@ -34,6 +35,8 @@ Author: Michael Tautschnig
 #include <algorithm>
 #include <cctype>
 #include <functional>
+#include <limits>
+#include <tuple>
 
 std::string as_string(perf_s1_kindt kind)
 {
@@ -1757,6 +1760,19 @@ perf_s1_judgementt perf_small_iot::judge(
   return result;
 }
 
+/// \return the position of \p location in the source, for an order: the
+///   file, the line and the column (locations without a line or column
+///   after those with one)
+static std::tuple<std::string, std::size_t, std::size_t>
+source_position(const source_locationt &location)
+{
+  const std::size_t none = std::numeric_limits<std::size_t>::max();
+  return {
+    id2string(location.get_file()),
+    string2optional_size_t(id2string(location.get_line())).value_or(none),
+    string2optional_size_t(id2string(location.get_column())).value_or(none)};
+}
+
 void perf_small_io_rank(std::vector<perf_findingt> &findings)
 {
   using ct = perf_s1_channelt;
@@ -1823,10 +1839,23 @@ void perf_small_io_rank(std::vector<perf_findingt> &findings)
        kind + " " + details["site"].value + " " + as_string(category),
        std::move(f)});
   }
+  // (findings of equal rank in the order of their loops and calls in the
+  // source: the detector visits the calls of a loop in the order of the
+  // instructions' addresses, which differs between builds)
   std::stable_sort(
     ranked.begin(),
     ranked.end(),
-    [](const rankedt &a, const rankedt &b) { return a.rank > b.rank; });
+    [](const rankedt &a, const rankedt &b)
+    {
+      if(a.rank != b.rank)
+        return a.rank > b.rank;
+      return std::make_pair(
+               source_position(a.record.loop_location),
+               source_position(a.record.site_location)) <
+             std::make_pair(
+               source_position(b.record.loop_location),
+               source_position(b.record.site_location));
+    });
   // one finding per system call site, kind and size category
   std::map<std::string, std::size_t> group_of;
   std::vector<std::vector<std::string>> others;
