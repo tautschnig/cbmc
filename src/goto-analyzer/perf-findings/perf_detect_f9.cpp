@@ -385,6 +385,23 @@ void perf_detectort::detect_f9c(const loop_contextt &loop)
         const auto base = f7_base(entry.first, arguments, context.ns);
         if(!base.has_value())
           continue;
+        // a callee that also resets or empties the collection (jdeparser's
+        // writers insert into the current line and empty it at its end)
+        // moves only what the call added
+        if(
+          summary->reset_fields.count(entry.first) != 0 ||
+          summary->emptied_fields.count(entry.first) != 0)
+        {
+          perf_findingt record = make_record("F9", loop, call);
+          record.pattern = "F9c";
+          record.callee = target;
+          record.reason = "`" + id2string(target) +
+                          "` also resets the collection it removes from or "
+                          "inserts into (" +
+                          entry.second.operation + ")";
+          dropped.push_back(record);
+          continue;
+        }
         f9c_report(loop, call, target, *base, entry.first, entry.second, false);
         if(f9_reported.count(key) != 0)
           break;

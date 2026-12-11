@@ -88,6 +88,22 @@ public class Removals1
       bag.remove(o);
   }
 
+  private final StringBuilder line = new StringBuilder();
+
+  private void writeLine(String s)
+  {
+    line.insert(0, s);
+    System.out.println(line);
+    line.setLength(0);
+  }
+
+  // Negative: the callee empties the builder it inserts into
+  public void writeAll(String[] items)
+  {
+    for(String s : items)
+      writeLine(s);
+  }
+
   // Negative: the static initialiser of Names, which inserts at the front,
   // runs once, although its wrapper is called in every iteration
   public static int sum(int[] items)
