@@ -388,6 +388,37 @@ bool is_config_name(const irep_idt &name)
   return false;
 }
 
+/// \return true if the name of \p callee says that it recovers from a
+///   failed request before the request is repeated: it authenticates,
+///   logs in, reconnects or waits (libcups's cupsDoAuthentication and
+///   httpReconnect2)
+bool is_recovery_name(const irep_idt &callee)
+{
+  static const std::set<std::string> words = {
+    "auth",
+    "authenticate",
+    "authentication",
+    "reauth",
+    "reauthenticate",
+    "login",
+    "relogin",
+    "reconnect",
+    "retry",
+    "backoff",
+    "sleep",
+    "usleep",
+    "nanosleep",
+    "credentials"};
+  for(auto w : perf_aspace_name_words(perf_aspace_display_name(callee)))
+  {
+    while(!w.empty() && std::isdigit(static_cast<unsigned char>(w.back())))
+      w.pop_back();
+    if(words.count(w) != 0)
+      return true;
+  }
+  return false;
+}
+
 /// \return true if \p text is a numeric host or service (digits, dots,
 ///   colons, hexadecimal digits of IPv6 addresses)
 bool is_numeric_host(const std::string &text)
@@ -836,6 +867,31 @@ private:
   bool
   compute_retry_loop(const irep_idt &function, targett header, targett call);
   std::map<std::tuple<irep_idt, unsigned, unsigned>, bool> retry_cache;
+  /// A test of a status before a call (see status_guard).
+  struct status_guardt
+  {
+    std::optional<targett> guard;
+    std::string text;
+  };
+  /// \return the test of a status before \p call in \p function: a test
+  ///   of an integer variable that only the results of other calls set (a
+  ///   status) against a constant, such that \p call is only made when the
+  ///   status equals the constant and the function recovers on that side
+  ///   (a call named for authenticating, reconnecting or waiting); libcups
+  ///   calls cupsDoAuthentication when the server answered HTTP 401
+  const status_guardt &status_guard(const irep_idt &function, targett call);
+  status_guardt compute_status_guard(const irep_idt &function, targett call);
+  std::map<std::pair<irep_idt, unsigned>, status_guardt> status_guard_cache;
+  /// \return a description of the status test if the test of
+  ///   status_guard is in the loop with header \p header: the loop repeats
+  ///   a request after a failed status (libcups's request functions);
+  ///   empty otherwise
+  std::string
+  status_retry(const irep_idt &function, targett header, targett call);
+  /// \return why a function on the path makes its call only when a request
+  ///   is retried after a failed status, or empty
+  std::string retried_reason(
+    const std::vector<std::pair<irep_idt, std::optional<targett>>> &levels);
 
   std::optional<perf_x1_opt> primitive_op(
     const irep_idt &function,
@@ -1975,7 +2031,204 @@ bool x1_analysist::retry_loop(
   const auto known = retry_cache.find(id);
   if(known != retry_cache.end())
     return known->second;
-  return retry_cache[id] = compute_retry_loop(function, header, call);
+  return retry_cache[id] = compute_retry_loop(function, header, call) ||
+                           !status_retry(function, header, call).empty();
+}
+
+std::string x1_analysist::status_retry(
+  const irep_idt &function,
+  targett header,
+  targett call)
+{
+  const status_guardt &g = status_guard(function, call);
+  if(!g.guard.has_value())
+    return {};
+  const auto &loop = loops(function).loop_map.at(header);
+  return loop.contains(*g.guard) ? g.text : std::string{};
+}
+
+const x1_analysist::status_guardt &
+x1_analysist::status_guard(const irep_idt &function, targett call)
+{
+  const auto id = std::make_pair(function, call->location_number);
+  const auto known = status_guard_cache.find(id);
+  if(known != status_guard_cache.end())
+    return known->second;
+  return status_guard_cache[id] = compute_status_guard(function, call);
+}
+
+x1_analysist::status_guardt
+x1_analysist::compute_status_guard(const irep_idt &function, targett call)
+{
+  status_guardt result;
+  const goto_functiont *f = body_of(function);
+  if(f == nullptr || f->body.instructions.size() > 20000)
+    return result;
+  const goto_programt &body = f->body;
+  const auto &d = defs(function);
+  // a status: an integer variable that the function sets only from the
+  // results of calls other than \p call that do more than compute (not
+  // strcmp), also through a temporary or a buffer the call fills, and from
+  // constants
+  auto is_call_def = [&](const deft &def)
+  {
+    return def.call && def.at != call && !def.fresh &&
+           (def.through_pointer || !pure(def.callee));
+  };
+  auto from_calls = [&](const irep_idt &v)
+  {
+    const auto entry = d.find(v);
+    if(entry == d.end())
+      return false;
+    bool any_call = false;
+    for(const auto &def : entry->second)
+    {
+      if(def.call)
+      {
+        if(!is_call_def(def))
+          return false;
+        any_call = true;
+        continue;
+      }
+      if(def.sources.size() != 1)
+        return false;
+      const exprt &rhs = skip_typecast(def.sources.front());
+      if(rhs.is_constant())
+        continue;
+      if(rhs.id() != ID_symbol)
+        return false;
+      const auto temporary = d.find(to_symbol_expr(rhs).identifier());
+      if(temporary == d.end())
+        return false;
+      for(const auto &td : temporary->second)
+      {
+        if(!is_call_def(td))
+          return false;
+      }
+      any_call = true;
+    }
+    return any_call;
+  };
+  auto is_status = [&](const exprt &e)
+  {
+    const exprt &v = skip_typecast(e);
+    if(v.id() != ID_symbol)
+      return false;
+    const typet &type = v.type();
+    if(
+      type.id() != ID_signedbv && type.id() != ID_unsignedbv &&
+      type.id() != ID_c_enum_tag && type.id() != ID_c_enum &&
+      type.id() != ID_c_bool && type.id() != ID_bool)
+    {
+      return false;
+    }
+    const symbolt *symbol =
+      goto_model.symbol_table.lookup(to_symbol_expr(v).identifier());
+    if(symbol == nullptr || symbol->is_static_lifetime)
+      return false;
+    return from_calls(to_symbol_expr(v).identifier());
+  };
+  // the instructions that the entry reaches without the edge of \p guard
+  // to its target (\p avoid_target) or to the next instruction
+  auto reach = [&](targett guard, bool avoid_target)
+  {
+    perf_target_sett seen;
+    std::vector<targett> work{body.instructions.begin()};
+    while(!work.empty())
+    {
+      const targett t = work.back();
+      work.pop_back();
+      if(t == body.instructions.end() || !seen.insert(t).second)
+        continue;
+      for(const auto &next : body.get_successors(t))
+      {
+        if(t == guard)
+        {
+          const bool is_target = next == t->get_target();
+          const bool is_fallthrough = next == std::next(t);
+          // (a goto to the next instruction is both edges)
+          if(
+            (avoid_target && is_target && !is_fallthrough) ||
+            (!avoid_target && is_fallthrough && !is_target))
+          {
+            continue;
+          }
+        }
+        work.push_back(next);
+      }
+    }
+    return seen;
+  };
+  for(auto g = body.instructions.begin(); g != body.instructions.end(); ++g)
+  {
+    if(!g->is_goto() || g->condition().is_true() || g->targets.size() != 1)
+      continue;
+    // the side of the test on which the status equals a constant
+    exprt c = g->condition();
+    bool positive = true;
+    while(c.id() == ID_not)
+    {
+      positive = !positive;
+      c = to_not_expr(c).op();
+    }
+    if(
+      (c.id() != ID_equal && c.id() != ID_notequal) || c.operands().size() != 2)
+    {
+      continue;
+    }
+    if(c.id() == ID_notequal)
+      positive = !positive;
+    const exprt &a = c.operands()[0];
+    const exprt &b = c.operands()[1];
+    const exprt *status = nullptr;
+    const exprt *value = nullptr;
+    if(skip_typecast(b).is_constant() && is_status(a))
+    {
+      status = &a;
+      value = &b;
+    }
+    else if(skip_typecast(a).is_constant() && is_status(b))
+    {
+      status = &b;
+      value = &a;
+    }
+    if(status == nullptr)
+      continue;
+    // `positive`: the status equals the constant when the goto is taken;
+    // the call must not be reachable from the entry without that edge
+    const perf_target_sett without = reach(g, positive);
+    if(without.count(call) != 0)
+      continue;
+    // the recovery: the call or a call made only on that side
+    bool recovers = false;
+    for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+    {
+      if(
+        t->is_function_call() && t->call_function().id() == ID_symbol &&
+        without.count(t) == 0 &&
+        is_recovery_name(to_symbol_expr(t->call_function()).identifier()))
+      {
+        recovers = true;
+        break;
+      }
+    }
+    if(!recovers)
+      continue;
+    // (the nearest test before the call: the status of the request, not
+    // the success of an earlier call)
+    if(
+      result.guard.has_value() &&
+      !(g->location_number < call->location_number &&
+        g->location_number > (*result.guard)->location_number))
+    {
+      continue;
+    }
+    result.guard = g;
+    result.text = "`" + text(function, skip_typecast(*status)) + "` is " +
+                  text(function, skip_typecast(*value)) + " (" +
+                  perf_aspace_location_text(g->source_location()) + ")";
+  }
+  return result;
 }
 
 bool x1_analysist::compute_retry_loop(
@@ -2918,6 +3171,36 @@ std::string x1_analysist::cold_reason(
   return {};
 }
 
+std::string x1_analysist::retried_reason(
+  const std::vector<std::pair<irep_idt, std::optional<targett>>> &levels)
+{
+  for(const auto &level : levels)
+  {
+    if(!level.second.has_value())
+      continue;
+    const status_guardt &g = status_guard(level.first, *level.second);
+    if(!g.guard.has_value())
+      continue;
+    std::string result =
+      perf_aspace_display_name(level.first) + " makes the call at " +
+      perf_aspace_location_text((*level.second)->source_location()) +
+      " only when " + g.text +
+      " and it recovers before repeating the "
+      "request";
+    for(const auto &header : loops_of(level.first, *level.second))
+    {
+      if(loops(level.first).loop_map.at(header).contains(*g.guard))
+      {
+        result += ", in its retry loop at " +
+                  perf_aspace_location_text(loop_location(level.first, header));
+        break;
+      }
+    }
+    return result;
+  }
+  return {};
+}
+
 tript x1_analysist::trip_count(const irep_idt &function, targett header)
 {
   const auto id = std::make_pair(function, header->location_number);
@@ -3084,6 +3367,9 @@ struct entryt
   evidencet evidence;
   irep_idt start;
   std::string setup, cached, cold, retry;
+  /// The operation is made only when a request is retried after a failed
+  /// status.
+  std::string retried;
   /// Other evidence beyond the sites at which the operation is reported.
   std::vector<std::string> others;
   tript trip;
@@ -3249,6 +3535,7 @@ void x1_analysist::findings(
         const auto path_levels = levels(e, f.first, site);
         entry.cached = cached_reason(path_levels);
         entry.cold = cold_reason(path_levels);
+        entry.retried = retried_reason(path_levels);
         entry.init = init_only.count(e.function) != 0;
         if(!e.retry.empty())
           entry.retry = e.retry.front();
@@ -3361,7 +3648,7 @@ void x1_analysist::findings(
       double rank = static_cast<int>(tier) * 1000 + kind_score(e.kind) * 100 +
                     key_score(e.key_class) * 10 + trip * 3 + more;
       for(const std::string *factor :
-          {&entry.setup, &entry.cached, &entry.cold})
+          {&entry.setup, &entry.cached, &entry.cold, &entry.retried})
       {
         if(!factor->empty())
           rank *= 0.3;
@@ -3389,6 +3676,11 @@ void x1_analysist::findings(
       {
         entry.category = perf_size_categoryt::SMALL;
         entry.reason = "an error path: " + entry.cold;
+      }
+      else if(!entry.retried.empty())
+      {
+        entry.category = perf_size_categoryt::SMALL;
+        entry.reason = "only when a request is retried: " + entry.retried;
       }
       else if(entry.trip.category == perf_size_categoryt::SMALL)
       {
@@ -3521,7 +3813,8 @@ void x1_analysist::findings(
         "group, hosts: files, systemd, sss, ldap, dns) and on caches (nscd, "
         "sssd, systemd-resolved)");
     }
-    for(const std::string *s : {&main.setup, &main.cached, &main.cold})
+    for(const std::string *s :
+        {&main.setup, &main.cached, &main.cold, &main.retried})
     {
       if(!s->empty())
       {
@@ -3529,7 +3822,8 @@ void x1_analysist::findings(
           std::string{
             s == &main.setup    ? "set-up: "
             : s == &main.cached ? "cache: "
-                                : "error path: "} +
+            : s == &main.cold   ? "error path: "
+                                : "retry: "} +
           *s);
       }
     }
@@ -3546,6 +3840,8 @@ void x1_analysist::findings(
       factors.push_back("cache x0.3");
     if(!main.cold.empty())
       factors.push_back("error path x0.3");
+    if(!main.retried.empty())
+      factors.push_back("retry x0.3");
     std::string rank_text =
       "rank: " + std::to_string(static_cast<long long>(main.rank));
     for(std::size_t i = 0; i < factors.size(); ++i)

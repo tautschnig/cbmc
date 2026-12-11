@@ -1,0 +1,27 @@
+CORE
+retry_status.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nretry_status.c:132: X1 \[proven\] in count_rows: getpwnam\("daemon"\)\n  loop at retry_status.c:130\n  cost: per iteration: in the loop of count_rows at retry_status.c:130: getpwnam \(nss, key constant\)
+small findings \(not reported by default\):\n(.*\n)*retry_status.c:75: X1 \[proven\] in get_strings: send_request\(c, languages\[\(signed long int\)i\]\)
+^  note: retry: send_request makes the call at retry_status.c:43 only when `status` is 401 \(retry_status.c:42\) and it recovers before repeating the request, in its retry loop at retry_status.c:36$
+^  size reason: only when a request is retried: send_request makes the call at retry_status.c:43
+^retry_status.c:118: X1 \[proven\] in get_all: do_request\(c, resources\[\(signed long int\)i\]\)
+^  note: retry: get_response makes the call at retry_status.c:94 only when `status` is 401 \(retry_status.c:92\) and it recovers before repeating the request$
+^  note: retry: get_file makes the call at retry_status.c:63 only when `status` is 401 \(retry_status.c:61\)
+--
+^retry_status.c:[0-9]+: X1 \[proven\] in (send_request|get_file|do_request):
+in the loop of (send_request|get_file|do_request)
+^warning
+--
+libcups's request functions repeat a request after cupsDoAuthentication
+(getpwnam_r of the current user, a constant key) when the server answered
+401: cupsSendRequest's switch on the status, cupsGetFd's if and continue
+(both retry loops, no evidence), and cupsGetResponse, which authenticates
+without a loop of its own while its caller repeats the request. The loops
+over requests above them (get_strings, as _ppdCreateFromIPP2's loop over
+languages, and get_all) make the lookup only when a request is retried:
+small, ranked down. A loop over rows that a status selects, with no recovery
+call, is a per-item loop (count_rows, large).
