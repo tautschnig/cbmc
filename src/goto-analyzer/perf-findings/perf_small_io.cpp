@@ -696,15 +696,14 @@ public:
     return !ns.lookup(identifier, symbol) && symbol->is_static_lifetime;
   }
   /// \return true if \p target is reachable from \p start in \p body without
-  ///   taking the edge from \p skip_from to \p skip_to; within \p loop and
-  ///   without coming back to \p start if \p loop is set
+  ///   taking an edge for which \p skip holds; within \p loop and without
+  ///   coming back to \p start if \p loop is set
   bool reaches(
     const goto_programt &body,
     targett start,
     targett target,
     const natural_loopst::loopt *loop,
-    targett skip_from,
-    targett skip_to) const;
+    const std::function<bool(targett, targett)> &skip) const;
   /// \return the guard that lets \p target run once per K passes from
   ///   \p start only (perf_s1_batcht): every path from \p start to
   ///   \p target (in \p loop if set, else in the whole body of \p function)
@@ -727,6 +726,11 @@ public:
   /// Per function, computed on demand: its batch edges.
   mutable std::map<irep_idt, std::vector<batch_edget>> batch_edges_of;
   const std::vector<batch_edget> &batch_edges(const irep_idt &function) const;
+  /// \return the bytes that \p call moves if it is a call of a block read
+  ///   or write (read, pread, recv, recvfrom, write, pwrite, send, fread,
+  ///   fwrite and their variants) with a constant size of more than
+  ///   perf_s1_short_bytes bytes
+  std::optional<mp_integer> chunk_bytes(targett call) const;
 };
 
 std::string perf_small_io_implt::key_of(const exprt &expr) const
@@ -1610,8 +1614,7 @@ bool perf_small_io_implt::reaches(
   targett start,
   targett target,
   const natural_loopst::loopt *loop,
-  targett skip_from,
-  targett skip_to) const
+  const std::function<bool(targett, targett)> &skip) const
 {
   std::set<unsigned> visited{start->location_number};
   std::vector<targett> work{start};
@@ -1624,7 +1627,7 @@ bool perf_small_io_implt::reaches(
     for(const auto &n : body.get_successors(t))
     {
       if(
-        n == body.instructions.end() || (t == skip_from && n == skip_to) ||
+        n == body.instructions.end() || skip(t, n) ||
         (loop != nullptr && (n == start || !loop->contains(n))))
       {
         continue;
@@ -1674,6 +1677,56 @@ perf_small_io_implt::batch_edges(const irep_idt &function) const
   return batch_edges_of[function] = std::move(result);
 }
 
+std::optional<mp_integer> perf_small_io_implt::chunk_bytes(targett call) const
+{
+  const std::string name = unlinked(perf_callee_name(call->call_function()));
+  // (the arguments with the size and the number of items)
+  static const std::map<std::string, std::pair<std::size_t, int>> blocks = {
+    {"read", {2, -1}},
+    {"__read_chk", {2, -1}},
+    {"pread", {2, -1}},
+    {"pread64", {2, -1}},
+    {"__pread_chk", {2, -1}},
+    {"__pread64_chk", {2, -1}},
+    {"recv", {2, -1}},
+    {"__recv_chk", {2, -1}},
+    {"recvfrom", {2, -1}},
+    {"__recvfrom_chk", {2, -1}},
+    {"write", {2, -1}},
+    {"pwrite", {2, -1}},
+    {"pwrite64", {2, -1}},
+    {"send", {2, -1}},
+    {"sendto", {2, -1}},
+    {"safe_read", {2, -1}},
+    {"full_read", {2, -1}},
+    {"safe_write", {2, -1}},
+    {"full_write", {2, -1}},
+    {"fread", {1, 2}},
+    {"fread_unlocked", {1, 2}},
+    {"__fread_chk", {2, 3}},
+    {"__fread_unlocked_chk", {2, 3}},
+    {"fwrite", {1, 2}},
+    {"fwrite_unlocked", {1, 2}}};
+  const auto block = blocks.find(name);
+  const auto &arguments = call->call_arguments();
+  if(block == blocks.end() || block->second.first >= arguments.size())
+    return {};
+  auto bytes =
+    numeric_cast<mp_integer>(simplify_expr(arguments[block->second.first], ns));
+  if(block->second.second >= 0 && bytes.has_value())
+  {
+    const std::size_t index = static_cast<std::size_t>(block->second.second);
+    const auto count =
+      index < arguments.size()
+        ? numeric_cast<mp_integer>(simplify_expr(arguments[index], ns))
+        : std::optional<mp_integer>{};
+    bytes = count.has_value() ? *bytes * *count : std::optional<mp_integer>{};
+  }
+  if(!bytes.has_value() || *bytes <= perf_s1_short_bytes)
+    return {};
+  return bytes;
+}
+
 std::optional<perf_s1_batcht> perf_small_io_implt::batch_guard(
   const irep_idt &function,
   targett start,
@@ -1686,9 +1739,11 @@ std::optional<perf_s1_batcht> perf_small_io_implt::batch_guard(
   const goto_programt &body = f->body;
   for(const auto &edge : batch_edges(function))
   {
+    const auto behind = [&edge](targett from, targett to)
+    { return from == edge.from && to == edge.to; };
     if(
       (loop != nullptr && !loop->contains(edge.from)) ||
-      reaches(body, start, target, loop, edge.from, edge.to))
+      reaches(body, start, target, loop, behind))
     {
       continue;
     }
@@ -1709,7 +1764,7 @@ std::optional<perf_s1_batcht> perf_small_io_implt::batch_guard(
         const auto value =
           numeric_cast<mp_integer>(simplify_expr(t->assign_rhs(), ns));
         reset = value.has_value() && *value < edge.condition.per &&
-                !reaches(body, start, t, loop, edge.from, edge.to);
+                !reaches(body, start, t, loop, behind);
       }
       if(!reset)
         continue;
@@ -2070,6 +2125,38 @@ std::optional<perf_s1_batcht> perf_small_iot::batch_guard(
   goto_programt::const_targett call) const
 {
   return impl->batch_guard(function, header, &loop, call);
+}
+
+std::optional<std::string> perf_small_iot::chunk_transfer(
+  const irep_idt &function,
+  goto_programt::const_targett header,
+  const natural_loopst::loopt &loop,
+  goto_programt::const_targett call) const
+{
+  const goto_functiont *f = impl->body_of(function);
+  if(f == nullptr)
+    return {};
+  for(const auto &t : loop)
+  {
+    if(!t->is_function_call() || t == call)
+      continue;
+    const auto bytes = impl->chunk_bytes(t);
+    if(!bytes.has_value())
+      continue;
+    // the transfer is on every path from the header to the call or from
+    // the call back to the header
+    const auto into = [&t](targett, targett to) { return to == t; };
+    if(
+      t == header || !impl->reaches(f->body, header, call, &loop, into) ||
+      !impl->reaches(f->body, call, header, &loop, into))
+    {
+      return "per chunk: the loop moves " + integer2string(*bytes) +
+             " bytes per iteration (" +
+             unlinked(perf_callee_name(t->call_function())) + " at " +
+             location_text(t->source_location()) + ")";
+    }
+  }
+  return {};
 }
 
 std::optional<std::string>

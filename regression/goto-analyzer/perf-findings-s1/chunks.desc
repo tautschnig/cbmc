@@ -1,0 +1,24 @@
+CORE
+chunks.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^chunks.c:63: S1 \[proven\] in copy_bytes: write\(out, .*&buf\[.*\], .*1\)$
+^chunks.c:75: S1 \[proven\] in small_chunks: fflush\(out\)$
+^chunks.c:21: dropped S1 candidate in pipe_output: show\(buf\)$
+^  reason: per chunk: the loop moves 8192 bytes per iteration \(read at chunks.c:18\)$
+^chunks.c:33: dropped S1 candidate in frame_chunks: write\(out, .*&length, .*\)$
+^  reason: per chunk: the loop moves 4096 bytes per iteration \(fread at chunks.c:30\)$
+^chunks.c:44: dropped S1 candidate in save_blocks: fflush\(out\)$
+^  reason: per chunk: the loop moves 8192 bytes per iteration \(fwrite at chunks.c:43\)$
+^perf-findings: small I/O: 2 S1 findings, 3 dropped$
+--
+^chunks.c:(21|33|44): S1
+^warning
+--
+A loop that reads or writes a chunk of more than 512 bytes (a constant
+size) on every iteration runs its flushes and small writes once per
+chunk: a flush per 8 KiB read from a pipe, a 4-byte length before each
+4 KiB chunk, a flush after each 8 KiB block. A byte per element from a
+buffer that is refilled only when it is empty, and chunks of 256 bytes,
+are still findings.

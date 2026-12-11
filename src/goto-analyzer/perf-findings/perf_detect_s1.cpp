@@ -132,6 +132,14 @@ void perf_detectort::s1_report(
     dropped.push_back(std::move(record));
     return;
   }
+  if(
+    const auto chunk = small_io->chunk_transfer(
+      context.function_id, loop.header, *loop.loop, call))
+  {
+    record.reason = *chunk;
+    dropped.push_back(std::move(record));
+    return;
+  }
   perf_s1_judgementt judgement =
     small_io->judge(context.function_id, *loop.loop, op);
   if(judgement.drop.has_value())

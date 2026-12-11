@@ -70,7 +70,10 @@ Author: Michael Tautschnig
 /// not a finding when K is at least perf_small_trip_count, and ranks down
 /// by K otherwise (perf_s1_batcht); output through a function named for
 /// progress ranks down (progress bars and dots are updated once per percent
-/// or per star in most programs).
+/// or per star in most programs). A loop that moves a chunk of more than
+/// perf_s1_short_bytes bytes on every iteration (a block read or write of a
+/// constant size) runs its other operations once per chunk: they are not
+/// findings (perf_small_iot::chunk_transfer).
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SMALL_IO_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SMALL_IO_H
@@ -314,6 +317,21 @@ public:
   ///   passes a condition that holds once per K iterations only
   ///   (perf_s1_batcht)
   std::optional<perf_s1_batcht> batch_guard(
+    const irep_idt &function,
+    goto_programt::const_targett header,
+    const natural_loopst::loopt &loop,
+    goto_programt::const_targett call) const;
+
+  /// \param function: a function with a body
+  /// \param header: the header of \p loop, a natural loop of \p function
+  /// \param loop: the loop
+  /// \param call: a call in \p loop
+  /// \return a description if \p loop moves a chunk of more than
+  ///   perf_s1_short_bytes bytes per iteration: a direct call of a block
+  ///   read or write of a constant size (read, recv, fread, write, fwrite,
+  ///   ...) on every path from \p header to \p call or from \p call back
+  ///   to \p header; \p call then runs once per chunk, not per element
+  std::optional<std::string> chunk_transfer(
     const irep_idt &function,
     goto_programt::const_targett header,
     const natural_loopst::loopt &loop,
