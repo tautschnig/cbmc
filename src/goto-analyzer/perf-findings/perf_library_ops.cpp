@@ -525,6 +525,35 @@ points_to_const(goto_programt::const_targett call, std::size_t index)
          to_pointer_type(p).base_type().get_bool(ID_C_constant);
 }
 
+/// \return true if \p type points to characters or to void: a buffer that
+///   string and memory functions write (a path, a name), not a structure
+static bool is_buffer_pointer(const typet &type)
+{
+  if(type.id() != ID_pointer)
+    return false;
+  const typet &base = to_pointer_type(type).base_type();
+  if(base.id() == ID_empty)
+    return true;
+  return (base.id() == ID_signedbv || base.id() == ID_unsignedbv) &&
+         to_bitvector_type(base).get_width() == 8;
+}
+
+/// \return the variable that the pointer \p pointer is derived from
+///   (`p`, `p + k`, `&a[k]`, an element `ptrs[i]` of an array of pointers),
+///   or nothing
+static std::optional<irep_idt> buffer_base(const exprt &pointer)
+{
+  const exprt &p = skip_typecast(pointer);
+  if(p.id() == ID_index)
+  {
+    const exprt &root = perf_lhs_root(p);
+    if(root.id() == ID_symbol)
+      return to_symbol_expr(root).identifier();
+    return {};
+  }
+  return perf_pointer_base(p);
+}
+
 /// A call site of a function with a body or of a primitive.
 struct call_sitet
 {
@@ -649,6 +678,36 @@ private:
   std::map<irep_idt, std::map<irep_idt, std::vector<deft>>> defs_cache;
   std::map<std::pair<irep_idt, irep_idt>, perf_x1_keyt> resolved_cache;
   std::set<std::pair<irep_idt, irep_idt>> resolving;
+  /// The writes into character buffers through pointer values in a
+  /// function: the pointer variables (locals and parameters) that may
+  /// point into the same buffer form a class (through assignments of one
+  /// to another, pointer arithmetic and arrays of pointers; the parameters
+  /// that point to characters that are not const are one class, as a
+  /// buffer and a pointer into it), with the writes through any of them.
+  struct buffer_writest
+  {
+    std::map<irep_idt, irep_idt> parent;
+    std::map<irep_idt, std::vector<deft>> writes;
+    /// \return the representative of the class of \p id
+    irep_idt find(const irep_idt &id) const;
+  };
+  std::map<irep_idt, buffer_writest> buffer_writes_cache;
+  /// \return the buffer writes of \p function
+  const buffer_writest &buffer_writes(const irep_idt &function);
+  /// \return the writes into the buffer that the pointer variable \p id
+  ///   of \p function points to (empty if it is not a buffer pointer)
+  const std::vector<deft> &
+  writes_into(const irep_idt &function, const irep_idt &id);
+  /// \return true if \p id is a local variable or parameter of a buffer
+  ///   pointer type
+  bool is_buffer_variable(const irep_idt &id) const;
+  /// Add what the definition \p def of \p variable in \p function is
+  ///   computed from to \p part (with the locals resolved).
+  void join_definition(
+    const irep_idt &function,
+    const irep_idt &variable,
+    const deft &def,
+    perf_x1_keyt &part);
   std::map<std::pair<irep_idt, unsigned>, std::set<irep_idt>> variant_cache;
   std::map<irep_idt, perf_target_sett> cold_cache;
   struct cache_testst
@@ -1360,6 +1419,208 @@ x1_analysist::defs(const irep_idt &function)
   return defs_cache[function] = std::move(result);
 }
 
+void x1_analysist::join_definition(
+  const irep_idt &function,
+  const irep_idt &variable,
+  const deft &def,
+  perf_x1_keyt &result)
+{
+  perf_x1_keyt part;
+  if(def.fresh)
+    part.input = true;
+  if(def.through_pointer)
+    part.unknown = true;
+  if(def.call && perf_aspace_display_name(def.callee) == "setlocale")
+    part.restore = true;
+  if(
+    def.result && !def.fresh && !def.through_pointer &&
+    body_of(def.callee) != nullptr &&
+    !is_primitive_name(perf_aspace_display_name(def.callee)))
+  {
+    // the result of a function with a body: what its return values are
+    // computed from, with its parameters replaced by the arguments
+    const perf_x1_keyt returned = return_roots(def.callee);
+    part.join(returned);
+    part.parameters.clear();
+    for(const auto p : returned.parameters)
+    {
+      if(p < def.sources.size())
+        roots(function, def.sources[p], part);
+      else
+        part.unknown = true;
+    }
+  }
+  else
+  {
+    for(const auto &s : def.sources)
+      roots(function, s, part);
+  }
+  const std::set<irep_idt> locals = std::move(part.locals);
+  part.locals.clear();
+  for(const auto &l : locals)
+  {
+    if(l != variable)
+      part.join(resolve_local(function, l));
+  }
+  // (the parameters of a resolved key are what the caller passes; those
+  // that the function assigns are also resolved)
+  const goto_functiont *body = body_of(function);
+  if(body != nullptr)
+  {
+    const std::set<std::size_t> parameters = part.parameters;
+    for(const auto p : parameters)
+    {
+      if(p < body->parameter_identifiers.size())
+      {
+        const irep_idt &id = body->parameter_identifiers[p];
+        if(id != variable)
+          part.join(resolve_local(function, id));
+      }
+    }
+  }
+  result.join(part);
+}
+
+irep_idt x1_analysist::buffer_writest::find(const irep_idt &id) const
+{
+  irep_idt current = id;
+  for(auto it = parent.find(current);
+      it != parent.end() && it->second != current;
+      it = parent.find(current))
+  {
+    current = it->second;
+  }
+  return current;
+}
+
+bool x1_analysist::is_buffer_variable(const irep_idt &id) const
+{
+  const symbolt *symbol = goto_model.symbol_table.lookup(id);
+  if(symbol == nullptr || symbol->is_static_lifetime)
+    return false;
+  const typet &type = symbol->type;
+  if(type.id() == ID_array)
+    return is_buffer_pointer(to_array_type(type).element_type());
+  return is_buffer_pointer(type);
+}
+
+const x1_analysist::buffer_writest &
+x1_analysist::buffer_writes(const irep_idt &function)
+{
+  const auto known = buffer_writes_cache.find(function);
+  if(known != buffer_writes_cache.end())
+    return known->second;
+  buffer_writest result;
+  const goto_functiont *body = body_of(function);
+  if(body != nullptr)
+  {
+    auto unite = [&result](const irep_idt &a, const irep_idt &b)
+    {
+      const irep_idt ra = result.find(a), rb = result.find(b);
+      if(ra != rb)
+        result.parent[ra] = rb;
+    };
+    // the parameters that point to characters that are not const: a
+    // buffer and pointers into it
+    std::optional<irep_idt> first;
+    for(const auto &p : body->parameter_identifiers)
+    {
+      const symbolt *symbol = goto_model.symbol_table.lookup(p);
+      if(
+        symbol == nullptr || !is_buffer_pointer(symbol->type) ||
+        to_pointer_type(symbol->type).base_type().get_bool(ID_C_constant))
+      {
+        continue;
+      }
+      if(first.has_value())
+        unite(p, *first);
+      else
+        first = p;
+    }
+    const auto &instructions = body->body.instructions;
+    // the classes: assignments of a pointer derived from another
+    for(const auto &t : instructions)
+    {
+      if(!t.is_assign())
+        continue;
+      const exprt &lhs_root = perf_lhs_root(t.assign_lhs());
+      if(
+        lhs_root.id() != ID_symbol ||
+        !is_buffer_variable(to_symbol_expr(lhs_root).identifier()))
+      {
+        continue;
+      }
+      const auto base = buffer_base(t.assign_rhs());
+      if(base.has_value() && is_buffer_variable(*base))
+        unite(to_symbol_expr(lhs_root).identifier(), *base);
+    }
+    // the writes: through a pointer (`*p = c`, `p[i] = c`), and calls that
+    // are passed a pointer to a parameter that does not point to const
+    // (memcpy, strcpy, sprintf, a function that fills the buffer)
+    for(auto t = instructions.begin(); t != instructions.end(); ++t)
+    {
+      if(t->is_assign())
+      {
+        const exprt &root = perf_lhs_root(t->assign_lhs());
+        if(root.id() != ID_dereference)
+          continue;
+        const auto base = buffer_base(to_dereference_expr(root).pointer());
+        if(!base.has_value() || !is_buffer_variable(*base))
+          continue;
+        deft d;
+        d.at = t;
+        d.sources.push_back(t->assign_rhs());
+        result.writes[result.find(*base)].push_back(std::move(d));
+        continue;
+      }
+      if(!t->is_function_call())
+        continue;
+      const exprt &function_expr = t->call_function();
+      const bool through_pointer = function_expr.id() != ID_symbol;
+      const irep_idt callee = through_pointer
+                                ? irep_idt{}
+                                : to_symbol_expr(function_expr).identifier();
+      const auto &arguments = t->call_arguments();
+      for(std::size_t i = 0; i < arguments.size(); ++i)
+      {
+        const exprt &a = skip_typecast(arguments[i]);
+        // (an address of a variable is a definition of it, see add_defs)
+        if(a.id() == ID_address_of || !is_buffer_pointer(a.type()))
+          continue;
+        if(points_to_const(t, i))
+          continue;
+        const auto base = buffer_base(a);
+        if(!base.has_value() || !is_buffer_variable(*base))
+          continue;
+        deft d;
+        d.at = t;
+        d.call = true;
+        d.callee = callee;
+        for(std::size_t j = 0; j < arguments.size(); ++j)
+        {
+          if(j != i)
+            d.sources.push_back(arguments[j]);
+        }
+        d.fresh = is_fresh(callee);
+        d.through_pointer = through_pointer;
+        result.writes[result.find(*base)].push_back(std::move(d));
+      }
+    }
+  }
+  return buffer_writes_cache[function] = std::move(result);
+}
+
+const std::vector<deft> &
+x1_analysist::writes_into(const irep_idt &function, const irep_idt &id)
+{
+  static const std::vector<deft> none;
+  if(!is_buffer_variable(id))
+    return none;
+  const buffer_writest &b = buffer_writes(function);
+  const auto entry = b.writes.find(b.find(id));
+  return entry == b.writes.end() ? none : entry->second;
+}
+
 perf_x1_keyt
 x1_analysist::resolve_local(const irep_idt &function, const irep_idt &local)
 {
@@ -1372,52 +1633,29 @@ x1_analysist::resolve_local(const irep_idt &function, const irep_idt &local)
   perf_x1_keyt result;
   const auto &d = defs(function);
   const auto entry = d.find(local);
+  const goto_functiont *body = body_of(function);
+  const bool parameter =
+    body != nullptr && std::find(
+                         body->parameter_identifiers.begin(),
+                         body->parameter_identifiers.end(),
+                         local) != body->parameter_identifiers.end();
   if(entry == d.end())
-    result.unknown = true;
+  {
+    // (a parameter that the function does not assign is what the caller
+    // passes)
+    if(!parameter)
+      result.unknown = true;
+  }
   else
   {
     for(const auto &def : entry->second)
-    {
-      perf_x1_keyt part;
-      if(def.fresh)
-        part.input = true;
-      if(def.through_pointer)
-        part.unknown = true;
-      if(def.call && perf_aspace_display_name(def.callee) == "setlocale")
-        part.restore = true;
-      if(
-        def.result && !def.fresh && !def.through_pointer &&
-        body_of(def.callee) != nullptr &&
-        !is_primitive_name(perf_aspace_display_name(def.callee)))
-      {
-        // the result of a function with a body: what its return values
-        // are computed from, with its parameters replaced by the arguments
-        const perf_x1_keyt returned = return_roots(def.callee);
-        part.join(returned);
-        part.parameters.clear();
-        for(const auto p : returned.parameters)
-        {
-          if(p < def.sources.size())
-            roots(function, def.sources[p], part);
-          else
-            part.unknown = true;
-        }
-      }
-      else
-      {
-        for(const auto &s : def.sources)
-          roots(function, s, part);
-      }
-      const std::set<irep_idt> locals = std::move(part.locals);
-      part.locals.clear();
-      for(const auto &l : locals)
-      {
-        if(l != local)
-          part.join(resolve_local(function, l));
-      }
-      result.join(part);
-    }
+      join_definition(function, local, def, result);
   }
+  // what is written into the buffer that it points to (a path built in a
+  // heap or caller buffer with memcpy or strcpy, or through a pointer into
+  // it)
+  for(const auto &def : writes_into(function, local))
+    join_definition(function, local, def, result);
   resolving.erase(id);
   resolved_cache.emplace(id, result);
   return result;
@@ -1499,6 +1737,18 @@ x1_analysist::resolve(const irep_idt &function, const perf_x1_keyt &key)
   result.locals.clear();
   for(const auto &l : key.locals)
     result.join(resolve_local(function, l));
+  // a parameter that the function assigns (libbfd's try_load_plugin
+  // replaces its name by that of a list entry) or whose buffer it writes
+  // also depends on what is assigned or written
+  const goto_functiont *body = body_of(function);
+  if(body != nullptr)
+  {
+    for(const auto p : key.parameters)
+    {
+      if(p < body->parameter_identifiers.size())
+        result.join(resolve_local(function, body->parameter_identifiers[p]));
+    }
+  }
   result.locals.clear();
   return result;
 }
@@ -1632,6 +1882,39 @@ key_classt x1_analysist::classify_loop(
     description = "variant: " + list + " changes in the loop (key from " +
                   roots + "); a cache by key helps if the keys repeat";
     return key_classt::VARIANT;
+  }
+  // a buffer that the key points to and that the loop writes with values
+  // that change (a path built from each directory entry); the pointer
+  // itself is not variant, nor what else depends on it
+  {
+    std::vector<irep_idt> pointers{key.locals.begin(), key.locals.end()};
+    for(const auto p : key.parameters)
+    {
+      if(body != nullptr && p < body->parameter_identifiers.size())
+        pointers.push_back(body->parameter_identifiers[p]);
+    }
+    const auto &loop = loops(function).loop_map.at(header);
+    for(const auto &pointer : pointers)
+    {
+      for(const auto &w : writes_into(function, pointer))
+      {
+        if(!loop.contains(w.at))
+          continue;
+        bool changes = w.fresh || w.through_pointer;
+        for(const auto &source : w.sources)
+        {
+          for(const auto &symbol : find_symbol_identifiers(source))
+            changes |= v.count(symbol) != 0;
+        }
+        if(changes)
+        {
+          description = "variant: the buffer of `" + name(function, pointer) +
+                        "` is written in the loop (key from " + roots +
+                        "); a cache by key helps if the keys repeat";
+          return key_classt::VARIANT;
+        }
+      }
+    }
   }
   if(key.unknown)
   {
