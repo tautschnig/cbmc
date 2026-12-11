@@ -101,11 +101,19 @@ struct loop_bound_optionst
   /// Inline loop-free callees with at most this many instructions; 0
   /// disables inlining
   std::size_t inline_limit = 64;
-  /// If positive, functions with more instructions (after inlining) are not
-  /// analysed: their bounds are unknown, with an error that says why. The
-  /// translation's cost grows with the inlined body, which can be many
-  /// times the original (a Rust `quote!` expansion)
-  std::size_t max_instructions = 0;
+  /// If positive, the limit of the inlining of callees: a call is not
+  /// inlined if the function's body and the callee have more instructions
+  /// than this together, and no further nesting level is inlined once that
+  /// happens (its_inline_callees). The function is then analysed with the
+  /// calls that were not inlined. Without a limit, the inlined body can
+  /// be many times the original, and so the translation's cost: a Rust
+  /// `quote!` expansion of 1,022 instructions grew to 88,538, and virtual
+  /// calls of a JVM model resolved to up to 16 implementations grow the
+  /// body exponentially in the nesting depth (48 GB for
+  /// commons-collections4 4.0). goto-instrument:
+  /// --loop-bounds-max-instructions; goto-analyzer --perf-findings and the
+  /// critical-section census use the default.
+  std::size_t max_instructions = 8192;
   /// Options of the abstraction into a DCP
   its_to_dcp_optionst abstraction;
   /// Bound complete runs only (runs that return from the function), see the

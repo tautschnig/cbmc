@@ -1,13 +1,16 @@
 CORE
 main.c
---show-loop-bounds --its-function count --loop-bounds-max-instructions 20
+--show-loop-bounds --its-function count --loop-bounds-max-instructions 30 --verbosity 10
 ^EXIT=0$
 ^SIGNAL=0$
-^  not analysed: more than 20 instructions after inlining \([0-9]+\)$
---
+^loop bounds of count: 32 instructions after inlining \(20 before\)$
 ^    bound: max\(n, 0\)
 --
-With --loop-bounds-max-instructions, a function whose body is larger after
-the loop-free callees are inlined is not analysed (its bounds are unknown,
-with the reason). The size gate of goto-analyzer --perf-findings sets the
-limit to 20,000 (perf_gating_optionst::bound_max_inlined_instructions).
+not analysed
+--
+With --loop-bounds-max-instructions, a call is not inlined if the callee's
+instructions would make the body larger than the limit: of the two calls of
+step (10 instructions each), only the first is inlined (the body grows from
+20 to 32 instructions), and the function is analysed with the second call,
+as without inlining. Without the option the limit is 8192
+(default.desc), which goto-analyzer --perf-findings and the census use too.

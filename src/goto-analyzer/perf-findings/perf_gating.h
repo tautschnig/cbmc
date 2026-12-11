@@ -65,13 +65,10 @@ struct perf_gating_optionst
   /// Functions with more instructions are not analysed by the loop bound
   /// analysis: the translation into an integer transition system
   /// enumerates paths, which can take minutes and many GB for the largest
-  /// functions (SQLite's amalgamation).
+  /// functions (SQLite's amalgamation). The analysis inlines the loop-free
+  /// callees of the others up to loop_bound_optionst::max_instructions
+  /// (8192).
   std::size_t bound_max_instructions = 1500;
-  /// ... and functions with more instructions after the loop bound
-  /// analysis has inlined their loop-free callees
-  /// (loop_bound_optionst::max_instructions): a Rust `quote!` expansion of
-  /// fewer than 1500 instructions grows to many times that.
-  std::size_t bound_max_inlined_instructions = 20000;
   /// The path limit of the translation into an integer transition system
   /// (goto_to_its_optionst::max_paths): with the default of 256, the
   /// translation of single functions of fewer than 300 instructions in

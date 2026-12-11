@@ -1021,6 +1021,10 @@ int goto_instrument_parse_optionst::show_its()
     cmdline.isset("its-inline-limit")
       ? unsafe_string2size_t(cmdline.get_value("its-inline-limit"))
       : 64;
+  const std::size_t max_instructions =
+    cmdline.isset("loop-bounds-max-instructions")
+      ? unsafe_string2size_t(cmdline.get_value("loop-bounds-max-instructions"))
+      : loop_bound_optionst{}.max_instructions;
 
   // the write summaries of all functions, computed once; inlining does not
   // change what a function writes
@@ -1029,8 +1033,14 @@ int goto_instrument_parse_optionst::show_its()
   for(const auto &function : functions)
   {
     if(inline_limit > 0)
+    {
       its_inline_callees(
-        goto_model, function, inline_limit, ui_message_handler);
+        goto_model,
+        function,
+        inline_limit,
+        max_instructions,
+        ui_message_handler);
+    }
 
     std::optional<itst> its;
     try
@@ -2303,8 +2313,9 @@ void goto_instrument_parse_optionst::help()
     " their incoming transitions\n"
     " {y--loop-bounds-time-budget} {us} \t skip the optional parts of the"
     " analysis of a function after {us} seconds\n"
-    " {y--loop-bounds-max-instructions} {un} \t do not analyse functions of"
-    " more than {un} instructions after inlining\n"
+    " {y--loop-bounds-max-instructions} {un} \t inline callees only while"
+    " a function has at most {un} instructions (default 8192, 0: no"
+    " limit; also for {y--show-its})\n"
     " {y--loop-bounds-max-seconds} {us} \t abandon the analysis of a"
     " function after {us} seconds\n"
     "\n"

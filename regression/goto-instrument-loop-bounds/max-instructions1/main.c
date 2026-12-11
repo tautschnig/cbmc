@@ -1,5 +1,6 @@
 // A loop-free callee is inlined before the translation, so the function
-// that the loop bound analysis translates is larger than its own body.
+// that the loop bound analysis translates is larger than its own body, up
+// to the limit of --loop-bounds-max-instructions.
 static int step(int x)
 {
   int y = x + 1;

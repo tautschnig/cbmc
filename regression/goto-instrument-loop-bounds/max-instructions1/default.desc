@@ -1,0 +1,12 @@
+CORE
+main.c
+--show-loop-bounds --its-function count --verbosity 10
+^EXIT=0$
+^SIGNAL=0$
+^loop bounds of count: 44 instructions after inlining \(20 before\)$
+^    bound: max\(n, 0\)
+--
+not analysed
+--
+Without --loop-bounds-max-instructions, both calls of step are inlined: the
+function is far below the default limit of 8192 instructions.

@@ -33,7 +33,7 @@ static itst translate(
   goto_model.goto_functions.update();
   null_message_handlert message_handler;
   if(inline_limit > 0)
-    its_inline_callees(goto_model, function, inline_limit, message_handler);
+    its_inline_callees(goto_model, function, inline_limit, 0, message_handler);
   return goto_to_its(goto_model, function, options, message_handler);
 }
 

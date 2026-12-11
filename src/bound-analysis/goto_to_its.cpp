@@ -3707,8 +3707,8 @@ std::size_t its_inline_callees(
   goto_modelt &goto_model,
   const irep_idt &function,
   std::size_t size_limit,
-  message_handlert &message_handler,
-  std::size_t max_instructions)
+  std::size_t max_instructions,
+  message_handlert &message_handler)
 {
   auto &functions = goto_model.goto_functions;
   auto it = functions.function_map.find(function);
@@ -3750,7 +3750,7 @@ std::size_t its_inline_callees(
         continue;
       const std::size_t callee_size =
         functions.function_map.at(callee).body.instructions.size();
-      if(size + callee_size > max_instructions)
+      if(max_instructions > 0 && size + callee_size > max_instructions)
       {
         exhausted = true;
         continue;
