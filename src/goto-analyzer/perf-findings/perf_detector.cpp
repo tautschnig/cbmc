@@ -1219,13 +1219,12 @@ void perf_detectort::operator()()
       }
       findings.resize(first_finding);
     }
-    if(gating != nullptr)
+    for(auto it = findings.begin() + first_finding; it != findings.end(); ++it)
     {
-      for(auto it = findings.begin() + first_finding; it != findings.end();
-          ++it)
-      {
-        gating->gate(context, loop, trip_count, *it);
-      }
+      perf_gatingt *g =
+        it->finding_class == "S1" && s1_gating != nullptr ? s1_gating : gating;
+      if(g != nullptr)
+        g->gate(context, loop, trip_count, *it);
     }
   }
 }

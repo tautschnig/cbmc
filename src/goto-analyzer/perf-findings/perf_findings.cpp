@@ -766,6 +766,10 @@ int perf_findings(
 
   const auto detectors_start = std::chrono::steady_clock::now();
   std::unique_ptr<perf_gatingt> gating;
+  // (with the loop detectors, S1 has a gating of its own, so that its loops
+  // do not use up the time budget of the loop bound analysis that the
+  // other classes' findings need)
+  std::unique_ptr<perf_gatingt> s1_gating;
   std::optional<std::set<irep_idt>> exported;
   if(address_space || x1)
   {
@@ -840,6 +844,11 @@ int perf_findings(
       gating_options.exported_functions = jvm_exported;
     gating = std::make_unique<perf_gatingt>(
       goto_model, ns, gating_options, message_handler);
+    if(s1 && loop_detectors)
+    {
+      s1_gating = std::make_unique<perf_gatingt>(
+        goto_model, ns, gating_options, message_handler);
+    }
   }
   std::unique_ptr<perf_small_iot> small_io;
   if(s1)
@@ -893,6 +902,7 @@ int perf_findings(
     perf_detectort detector{
       goto_model, context, options, message_handler, findings, dropped};
     detector.gating = gating.get();
+    detector.s1_gating = s1_gating.get();
     detector.cached_appends = &cached_appends;
     detector.small_io = small_io.get();
     detector.s1_only = !loop_detectors;
@@ -920,6 +930,11 @@ int perf_findings(
   {
     statistics.bound_functions = gating->bound_functions;
     statistics.bound_seconds = gating->bound_seconds;
+  }
+  if(s1_gating)
+  {
+    statistics.bound_functions += s1_gating->bound_functions;
+    statistics.bound_seconds += s1_gating->bound_seconds;
   }
 
   if(rust_model)

@@ -117,6 +117,9 @@ public:
 
   /// If set, findings are gated by size (perf_gating.h).
   perf_gatingt *gating = nullptr;
+  /// If set, the S1 findings are gated by this gating instead of `gating`
+  /// (with a time budget of the loop bound analysis of their own).
+  perf_gatingt *s1_gating = nullptr;
 
   /// The appends with a cache of the model and of the summary files read
   /// (F8); none if not set.
