@@ -21,6 +21,7 @@ Author: Michael Tautschnig
 #include <langapi/language_util.h>
 
 #include <map>
+#include <optional>
 
 namespace
 {
@@ -234,6 +235,107 @@ readst reads_of(const goto_programt &body, const exprt &c, const namespacet &ns)
   return reads;
 }
 
+/// \return 1 if \p name compares strings or memory and returns zero when
+///   they are equal (strcmp, memcmp, g_strcmp0), 2 if it returns non-zero
+///   when they are equal (g_str_equal, streq), 0 otherwise
+int key_comparison_kind(const irep_idt &name)
+{
+  static const std::set<std::string> zero = {
+    "strcmp",
+    "strncmp",
+    "strcasecmp",
+    "strncasecmp",
+    "memcmp",
+    "bcmp",
+    "wcscmp",
+    "g_strcmp0",
+    "g_ascii_strcasecmp",
+    "g_ascii_strncasecmp",
+    "xmlStrcmp"};
+  static const std::set<std::string> equal = {
+    "g_str_equal", "streq", "str_equal", "xmlStrEqual", "strEQ"};
+  std::string n = id2string(name);
+  // (goto-cc's names of several definitions of a function)
+  const auto link = n.find("$link");
+  if(link != std::string::npos)
+    n = n.substr(0, link);
+  return zero.count(n) != 0 ? 1 : equal.count(n) != 0 ? 2 : 0;
+}
+
+/// A test of the result of a comparison of a cached key with the current
+/// one: the result of strcmp tested against zero (`strcmp(cache->name,
+/// name) == 0`), or that of g_str_equal.
+struct key_testt
+{
+  /// True if the keys are equal (a hit) when the goto is taken.
+  bool equal_when_taken = false;
+  /// The calls that compare the keys.
+  std::vector<targett> comparisons;
+};
+
+/// \return the key test of the condition \p c (without typecasts) in
+///   \p body, if it is one: \p c tests a local variable that only the
+///   results of comparison calls define
+std::optional<key_testt>
+key_test(const goto_programt &body, const exprt &c, const namespacet &ns)
+{
+  exprt e = c;
+  bool negated = false;
+  while(e.id() == ID_not)
+  {
+    negated = !negated;
+    e = to_not_expr(e).op();
+  }
+  // the form of the test: `r == 0`, `r != 0` or `r`
+  const exprt *r = &e;
+  bool true_when_zero = false;
+  if(e.id() == ID_equal || e.id() == ID_notequal)
+  {
+    const auto &b = to_binary_expr(e);
+    if(is_zero_constant(b.rhs()))
+      r = &b.lhs();
+    else if(is_zero_constant(b.lhs()))
+      r = &b.rhs();
+    else
+      return {};
+    true_when_zero = e.id() == ID_equal;
+  }
+  if(r->id() != ID_symbol)
+    return {};
+  const irep_idt &id = to_symbol_expr(*r).identifier();
+  const symbolt *symbol = nullptr;
+  if(ns.lookup(id, symbol) || symbol->is_static_lifetime)
+    return {};
+  key_testt result;
+  int kind = 0;
+  for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+  {
+    const exprt *lhs = t->is_function_call() ? &t->call_lhs()
+                       : t->is_assign()      ? &t->assign_lhs()
+                                             : nullptr;
+    if(
+      lhs == nullptr || lhs->id() != ID_symbol ||
+      to_symbol_expr(*lhs).identifier() != id)
+    {
+      continue;
+    }
+    if(!t->is_function_call() || t->call_function().id() != ID_symbol)
+      return {};
+    const int k =
+      key_comparison_kind(to_symbol_expr(t->call_function()).identifier());
+    if(k == 0 || (kind != 0 && k != kind))
+      return {};
+    kind = k;
+    result.comparisons.push_back(t);
+  }
+  if(kind == 0)
+    return {};
+  // the keys are equal when the result is zero (strcmp) or not (g_str_equal)
+  const bool true_when_equal = kind == 1 ? true_when_zero : !true_when_zero;
+  result.equal_when_taken = negated ? !true_when_equal : true_when_equal;
+  return result;
+}
+
 /// \return true if the instruction \p t fills what \p reads describes
 bool fills(targett t, const readst &reads, const namespacet &ns)
 {
@@ -353,14 +455,40 @@ std::vector<perf_cache_testt> perf_find_cache_tests(
       continue;
     const exprt c = without_typecasts(t->condition());
     candidatet candidate{t, target, next, {}, {}};
-    if(present_negated(c))
+    readst reads;
+    if(const auto key = key_test(body, c, ns))
+    {
+      // a comparison of a cached key: what it compares (the cached key) is
+      // what the miss side fills
+      if(!key->equal_when_taken)
+      {
+        candidate.hit = next;
+        candidate.miss = target;
+      }
+      // (only writes of the compared lvalues fill a key: a call that is
+      // passed the object of a compared member, as a check of a looked-up
+      // name `strcmp(pw->pw_name, owner)` followed by a use of `pw`, does
+      // not)
+      for(const auto &comparison : key->comparisons)
+      {
+        for(const auto &argument : comparison->call_arguments())
+        {
+          const readst more = reads_of(body, without_typecasts(argument), ns);
+          reads.lvalues.insert(more.lvalues.begin(), more.lvalues.end());
+        }
+        reads.lookups.insert(comparison);
+      }
+    }
+    else if(present_negated(c))
     {
       candidate.hit = next;
       candidate.miss = target;
+      reads = reads_of(body, c, ns);
     }
-    else if(!present(c))
+    else if(present(c))
+      reads = reads_of(body, c, ns);
+    else
       continue;
-    const readst reads = reads_of(body, c, ns);
     for(auto f = body.instructions.begin(); f != body.instructions.end(); ++f)
     {
       if(

@@ -26,7 +26,12 @@ Author: Michael Tautschnig
 ///   lookup, and the miss side passes the lookup's container to another
 ///   function (`tree = g_hash_table_lookup(cached_trees, name); if(tree)
 ///   return tree; ... g_hash_table_insert(cached_trees, ...)`), or assigns
-///   a member of the object it found (`plugin->module = module`).
+///   a member of the object it found (`plugin->module = module`);
+/// - the condition tests the result of a comparison of keys (strcmp,
+///   strncmp, strcasecmp, memcmp, g_strcmp0 against zero, or g_str_equal,
+///   streq), the hit being the edge on which they are equal, and the miss
+///   side fills what the comparison reads (`if(strcmp(cache->name, name)
+///   == 0) return cache->value; ... strcpy(cache->name, name)`).
 ///
 /// The miss side is what the miss edge reaches and the hit edge does not.
 /// Tests are found to a fixpoint: once a test's miss edge is cut, an outer

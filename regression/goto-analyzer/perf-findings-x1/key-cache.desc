@@ -1,0 +1,21 @@
+CORE
+key_cache.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nkey_cache.c:70: X1 \[proven\] in count_daemons: getpwnam\("daemon"\)\n  loop at key_cache.c:68\n  cost: per iteration: in the loop of count_daemons at key_cache.c:68: getpwnam \(nss, key constant\)
+small findings \(not reported by default\):\nkey_cache.c:58: X1 \[proven\] in count_matches: compile_cached\(pattern\)
+^  note: cache: compile_cached makes the call at key_cache.c:47 only on a cache miss: !\(return_value_g_str_equal != 0\) \(key_cache.c:45\), filled at line 49$
+^key_cache.c:28: X1 \[assumed\] in count_known: lookup_cached\(names\[\(signed long int\)i\]\)
+^  note: cache: lookup_cached makes the call at key_cache.c:18 only on a cache miss: !\(return_value_strcmp == 0\) \(key_cache.c:16\), filled at line 19$
+^  size reason: the caller caches: lookup_cached makes the call at key_cache.c:18
+--
+^warning
+--
+A comparison of a cached key with the current one is a cache test: the hit
+is the edge on which strcmp returns zero (lookup_cached, the last account by
+name) or g_str_equal returns non-zero (compile_cached, the last pattern), and
+the miss side fills the cached key after the operation. Both findings are
+small. A comparison of the item with a literal fills nothing and is no cache
+(count_daemons, large).
