@@ -1,0 +1,18 @@
+CORE
+short-read.c
+--perf-findings
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^short-read.c:14: F4 \[proven\] in slurp_bytes: realloc\(.*\)$
+^  trip count \(n\): while `return_value_read == 1l`$
+^short-read.c:29: F4 \[proven\] in slurp_values: realloc\(.*\)$
+^  trip count \(n\): while `return_value_fread == 1ul`$
+--
+^findings of unknown size:$
+tests a result against a status
+^warning
+--
+A loop that stops when a read returns fewer bytes or items than it asks for
+(`read(fd, &c, 1) == 1`, `fread(&v, sizeof v, 1, f) == 1`) has reached the
+end of its input: its trip count grows with the input.

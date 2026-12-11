@@ -1,0 +1,17 @@
+CORE
+short-read-linked1.c
+short-read-linked2.c --perf-findings
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^short-read-linked1.c:22: F4 \[proven\] in slurp1: realloc\(.*\)$
+^short-read-linked2.c:22: F4 \[proven\] in slurp2: realloc\(.*\)$
+^  trip count \(n\): while `return_value_read == 1l`$
+--
+^findings of unknown size:$
+tests a result against a status
+^warning
+--
+A read whose body is a file-local function named `read` (glibc's fortified
+inline read) has the name `read$link1` in the second translation unit after
+linking; it is still a read that returns the number of bytes read.

@@ -522,9 +522,11 @@ perf_provenancet perf_gatingt::exit_provenance(
   }
   const irep_idt op = std::get<0>(*relation);
   // Which side changes in the loop.
-  auto changes = [&](const exprt &side, loop_changet &kind)
+  auto changes = [&](
+                   const exprt &side,
+                   loop_changet &kind,
+                   std::optional<goto_programt::const_targett> &call)
   {
-    std::optional<goto_programt::const_targett> call;
     kind = loop_changet::INVARIANT;
     for(const auto &id : find_symbol_identifiers(side))
     {
@@ -538,8 +540,10 @@ perf_provenancet perf_gatingt::exit_provenance(
   const exprt &b = std::get<2>(*relation);
   loop_changet a_kind;
   loop_changet b_kind;
-  const bool a_changes = changes(a, a_kind);
-  const bool b_changes = b.is_not_nil() && changes(b, b_kind);
+  std::optional<goto_programt::const_targett> a_call;
+  std::optional<goto_programt::const_targett> b_call;
+  const bool a_changes = changes(a, a_kind, a_call);
+  const bool b_changes = b.is_not_nil() && changes(b, b_kind, b_call);
   if(a_changes == b_changes)
   {
     // `ctx->pos < ctx->len`, where a callee advances the position: the
@@ -574,10 +578,38 @@ perf_provenancet perf_gatingt::exit_provenance(
   if(kind == loop_changet::CALL)
   {
     // The end of a sequence of results (0, NULL, EOF, a negative value):
-    // an iterator or a read; otherwise a retry or a status test.
+    // an iterator or a read; otherwise a retry or a status test. A read
+    // that returns fewer items than requested (`read(fd, &c, 1) != 1`,
+    // `fread(b, 4, 1, f) != 1`) has reached the end of its input.
+    static const std::set<irep_idt> counted_reads = {
+      "read",
+      "__read_chk",
+      "pread",
+      "pread64",
+      "readv",
+      "fread",
+      "fread_unlocked",
+      "__fread_chk",
+      "__fread_unlocked_chk",
+      "recv",
+      "__recv_chk",
+      "recvfrom",
+      "__recvfrom_chk",
+      "safe_read",
+      "full_read"};
+    const auto &call = a_changes ? a_call : b_call;
+    // (without the suffix `$link<n>` of goto-cc's linker: the fortified
+    // inline `read` of each translation unit is a function of its own)
+    const std::string callee =
+      call.has_value() && (*call)->is_function_call()
+        ? id2string(perf_callee_name((*call)->call_function()))
+        : std::string{};
+    const bool short_read =
+      op == ID_notequal && *k >= 1 &&
+      counted_reads.count(callee.substr(0, callee.find("$link"))) != 0;
     const bool end = (op == ID_equal && (*k == 0 || *k == -1)) ||
                      (op == ID_le && *k == 0) ||
-                     (op == ID_lt && (*k == 0 || *k == 1));
+                     (op == ID_lt && (*k == 0 || *k == 1)) || short_read;
     if(!end)
     {
       return perf_provenancet::make_unknown(
