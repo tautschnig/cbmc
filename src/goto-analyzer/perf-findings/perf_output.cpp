@@ -180,6 +180,11 @@ static const char *class_description(const std::string &finding_class)
            "resolution, a regular-expression compilation, a locale load, "
            "dlopen, popen or system per iteration or request, with a key "
            "that does not change, so that its result could be cached";
+  if(finding_class == "X1p")
+    return "A process per item: popen or system per iteration or request "
+           "with a command that is not a query of fixed facts, so that its "
+           "result is not cacheable; running the command once for all items "
+           "removes the cost";
   if(finding_class == "X1b")
     return "System calls on constant paths per call: a library function "
            "that its clients call in loops stats, opens or reads a constant "
@@ -196,7 +201,7 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
   for(const char *id :
-      {"F1", "F2", "F4", "F6", "F7", "F8", "P1", "X1", "X1b", "C1"})
+      {"F1", "F2", "F4", "F6", "F7", "F8", "P1", "X1", "X1p", "X1b", "C1"})
   {
     json_objectt rule;
     rule["id"] = json_stringt{id};

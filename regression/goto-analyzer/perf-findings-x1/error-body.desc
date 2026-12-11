@@ -4,7 +4,7 @@ error_body.c
 activate-multi-line-match
 ^EXIT=0$
 ^SIGNAL=0$
-small findings \(not reported by default\):\nerror_body.c:17: X1 \[proven\] in walk: assert_failed\("items\[i\] >= 0"\)
+small findings \(not reported by default\):\nerror_body.c:17: X1p \[proven\] in walk: assert_failed\("items\[i\] >= 0"\)
 ^  size reason: an error path: walk makes the call at error_body.c:17 on a path that ends the process$
 --
 ^large-saving candidates:$

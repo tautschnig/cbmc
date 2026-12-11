@@ -1,0 +1,24 @@
+CORE
+process.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: library operations: 3 operations, 3 per item or request, 3 X1 findings \(2 of them X1p\), 0 X1b findings$
+large-saving candidates:\nprocess.c:41: X1 \[proven\] in count_matching: popen\("uname -r", "r"\)\n  loop at process.c:38\n  cost: per iteration: in the loop of count_matching at process.c:38: popen \(process, key constant\)
+small findings \(not reported by default\):\nprocess.c:22: X1p \[proven\] in analyse: solve\(d\)
+^  fix: run the command once for all items, or replace it by a library call$
+^  note: not cacheable: a process per iteration whose command \("bridge -d -q %s >%s"\) is not a query of fixed facts
+^  note: rank: [0-9]+ \(not cacheable x0.3\)$
+^process.c:29: X1p \[assumed\] in lock_cb: system\("xscreensaver-command -lock"\)
+^  size reason: not cacheable: a process per call whose command \("xscreensaver-command -lock"\)
+--
+^process.c:(22|29): X1 \[
+^warning
+--
+popen and system are class X1p, small and ranked down, when their command is
+not a query of fixed facts: dealer runs an external solver per deal on files
+that it writes (a redirection), and xscreensaver-systemd runs an action per
+event, so neither result can be cached; running the command once for all
+items is the fix. A query such as `uname -r` is cacheable and stays a large
+X1 finding.

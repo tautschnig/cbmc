@@ -419,6 +419,52 @@ bool is_recovery_name(const irep_idt &callee)
   return false;
 }
 
+/// \return true if \p command (a literal of the command of popen or
+///   system) only queries facts that do not change while the program runs
+///   (`uname -r`, `id -u`, `getconf PAGESIZE`, `pkg-config --libs x`,
+///   `foo --version`), so that its output could be cached; a redirection
+///   (`>`) writes a file
+bool is_query_command(const std::string &command)
+{
+  if(command.find('>') != std::string::npos)
+    return false;
+  std::istringstream words{command};
+  std::string program;
+  if(!(words >> program))
+    return false;
+  const auto slash = program.rfind('/');
+  if(slash != std::string::npos)
+    program = program.substr(slash + 1);
+  static const std::set<std::string> queries = {
+    "uname",
+    "hostname",
+    "id",
+    "whoami",
+    "logname",
+    "groups",
+    "getconf",
+    "arch",
+    "nproc",
+    "lsb_release",
+    "which",
+    "pkg-config"};
+  if(queries.count(program) != 0)
+    return true;
+  if(
+    program.size() > 7 &&
+    program.compare(program.size() - 7, 7, "-config") == 0)
+  {
+    return true;
+  }
+  std::string word;
+  while(words >> word)
+  {
+    if(word == "--version")
+      return true;
+  }
+  return false;
+}
+
 /// \return true if \p text is a numeric host or service (digits, dots,
 ///   colons, hexadecimal digits of IPv6 addresses)
 bool is_numeric_host(const std::string &text)
@@ -3426,6 +3472,9 @@ struct entryt
   /// The operation is made only when a request is retried after a failed
   /// status.
   std::string retried;
+  /// The operation starts a process whose result is not cacheable (class
+  /// X1p).
+  std::string uncacheable;
   /// Other evidence beyond the sites at which the operation is reported.
   std::vector<std::string> others;
   tript trip;
@@ -3644,12 +3693,42 @@ void x1_analysist::findings(
             entry.trip.text += "; the bound is not a constant";
           }
         }
+        // a process whose command is not a query of fixed facts: its
+        // result may depend on state that the loop changes (a file it
+        // writes), so it is not cacheable (class X1p)
+        bool uncacheable = op.family == perf_x1_familyt::PROCESS;
+        if(uncacheable && !e.op.key.literals.empty())
+        {
+          uncacheable = !std::all_of(
+            e.op.key.literals.begin(),
+            e.op.key.literals.end(),
+            is_query_command);
+        }
+        if(uncacheable)
+        {
+          entry.uncacheable =
+            "a process per " +
+            std::string{
+              e.kind == evidence_kindt::LOOP ||
+                  e.kind == evidence_kindt::EVENT_LOOP
+                ? "iteration"
+                : "call"} +
+            " whose command (" +
+            (e.op.key.literals.empty()
+               ? std::string{"not a literal"}
+               : "\"" + *e.op.key.literals.begin() + "\"") +
+            ") is not a query of fixed facts: its result may depend on "
+            "state that the program changes (files it writes), so a cache "
+            "or a hoist would change the behaviour; running the command "
+            "once for all items or a library call would remove the cost";
+        }
         const std::string key =
           std::string{
             op.family == perf_x1_familyt::PATH ||
                 op.family == perf_x1_familyt::SYSTEM_INFO
               ? "X1b"
-              : "X1"} +
+            : uncacheable ? "X1p"
+                          : "X1"} +
           " " + where;
         picked.emplace_back(key, std::move(entry));
       }
@@ -3670,11 +3749,12 @@ void x1_analysist::findings(
     perf_findingt record;
   };
   std::vector<rankedt> ranked;
-  std::size_t x1b = 0;
+  std::size_t x1b = 0, x1p = 0;
   for(const auto &key : order)
   {
     auto &group = groups.at(key);
     const bool is_x1b = key.compare(0, 4, "X1b ") == 0;
+    const bool is_x1p = key.compare(0, 4, "X1p ") == 0;
     // X1b: the system calls on constant paths per call add up
     std::set<std::string> distinct;
     std::set<std::string> expensive_ops;
@@ -3705,7 +3785,11 @@ void x1_analysist::findings(
       double rank = static_cast<int>(tier) * 1000 + kind_score(e.kind) * 100 +
                     key_score(e.key_class) * 10 + trip * 3 + more;
       for(const std::string *factor :
-          {&entry.setup, &entry.cached, &entry.cold, &entry.retried})
+          {&entry.setup,
+           &entry.cached,
+           &entry.cold,
+           &entry.retried,
+           &entry.uncacheable})
       {
         if(!factor->empty())
           rank *= 0.3;
@@ -3738,6 +3822,11 @@ void x1_analysist::findings(
       {
         entry.category = perf_size_categoryt::SMALL;
         entry.reason = "only when a request is retried: " + entry.retried;
+      }
+      else if(!entry.uncacheable.empty())
+      {
+        entry.category = perf_size_categoryt::SMALL;
+        entry.reason = "not cacheable: " + entry.uncacheable;
       }
       else if(entry.trip.category == perf_size_categoryt::SMALL)
       {
@@ -3779,8 +3868,9 @@ void x1_analysist::findings(
     const entryt &main = group.front();
     const evidencet &e = main.evidence;
     perf_findingt record;
-    record.finding_class = is_x1b ? "X1b" : "X1";
+    record.finding_class = is_x1b ? "X1b" : is_x1p ? "X1p" : "X1";
     x1b += is_x1b;
+    x1p += is_x1p;
     record.function = perf_aspace_display_name(e.function);
     record.site_location = e.site->source_location();
     record.loop_location = e.location;
@@ -3871,16 +3961,21 @@ void x1_analysist::findings(
         "sssd, systemd-resolved)");
     }
     for(const std::string *s :
-        {&main.setup, &main.cached, &main.cold, &main.retried})
+        {&main.setup,
+         &main.cached,
+         &main.cold,
+         &main.retried,
+         &main.uncacheable})
     {
       if(!s->empty())
       {
         record.notes.push_back(
           std::string{
-            s == &main.setup    ? "set-up: "
-            : s == &main.cached ? "cache: "
-            : s == &main.cold   ? "error path: "
-                                : "retry: "} +
+            s == &main.setup     ? "set-up: "
+            : s == &main.cached  ? "cache: "
+            : s == &main.cold    ? "error path: "
+            : s == &main.retried ? "retry: "
+                                 : "not cacheable: "} +
           *s);
       }
     }
@@ -3899,6 +3994,8 @@ void x1_analysist::findings(
       factors.push_back("error path x0.3");
     if(!main.retried.empty())
       factors.push_back("retry x0.3");
+    if(!main.uncacheable.empty())
+      factors.push_back("not cacheable x0.3");
     std::string rank_text =
       "rank: " + std::to_string(static_cast<long long>(main.rank));
     for(std::size_t i = 0; i < factors.size(); ++i)
@@ -3917,7 +4014,9 @@ void x1_analysist::findings(
                   " -> one per distinct key (hoist, or cache by key)";
     record.size = gate;
     record.fix =
-      e.key_class == key_classt::VARIANT
+      is_x1p ? "run the command once for all items, or replace it by a "
+               "library call"
+      : e.key_class == key_classt::VARIANT
         ? "memoise the results by key, if the keys repeat"
         : "do the operation once before the loop or cache its result (per "
           "request or per process)";
@@ -3933,7 +4032,10 @@ void x1_analysist::findings(
   log.status() << "perf-findings: library operations: " << operations
                << " operations, " << operations - without_evidence
                << " per item or request, " << ranked.size() - x1b
-               << " X1 findings, " << x1b << " X1b findings" << messaget::eom;
+               << " X1 findings"
+               << (x1p == 0 ? std::string{}
+                            : " (" + std::to_string(x1p) + " of them X1p)")
+               << ", " << x1b << " X1b findings" << messaget::eom;
 }
 
 void perf_library_ops_summaries(
