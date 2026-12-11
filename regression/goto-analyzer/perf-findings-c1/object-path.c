@@ -76,13 +76,17 @@ void object_unref(struct object *object)
 }
 
 // CUPS: a short region (no expensive work) in a free function called by a
-// delete function, after a null test of the argument
+// delete function, after null tests of the argument and of the pool, which
+// exists once a string was allocated
 static pthread_mutex_t pool_mutex;
 static int pool_refs[64];
+static int *pool;
 
 static void str_free(const char *s)
 {
   if(!s)
+    return;
+  if(!pool)
     return;
   pthread_mutex_lock(&pool_mutex);
   pool_refs[(size_t)s % 64]--;
@@ -115,6 +119,21 @@ void item_free(struct object *item)
     pthread_mutex_unlock(&registry_mutex);
   }
   free(item);
+}
+
+// negative: the lock only when a global flag is set
+static pthread_mutex_t trace_mutex;
+static int tracing;
+static int traced_frees;
+
+void trace_free(void *p)
+{
+  if(!tracing)
+    return;
+  pthread_mutex_lock(&trace_mutex);
+  traced_frees++;
+  pthread_mutex_unlock(&trace_mutex);
+  free(p);
 }
 
 // negative: the same short region on a path that no lifetime function

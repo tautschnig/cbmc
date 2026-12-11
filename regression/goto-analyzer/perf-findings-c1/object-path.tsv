@@ -5,3 +5,4 @@ lookup_count	5	a,b,c,d,e
 connection_free	2	a,b
 object_release	2	a,b
 watches_destroy	1	a
+trace_free	2	a,b

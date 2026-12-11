@@ -1117,16 +1117,17 @@ private:
   ///   g_signal_handlers_destroy, ippDelete, ldap_memfree)
   bool is_lifetime_root(const irep_idt &function) const;
   /// \return whether the jump with \p condition in the function of \p info
-  ///   is taken when a parameter that the function does not assign is null
-  ///   (`p == NULL`, `!p`: true; `p != NULL`, `p`: false), or nothing for
-  ///   other conditions
+  ///   is taken when a parameter that the function does not assign, or a
+  ///   pointer with static lifetime, is null (`p == NULL`, `!p`: true;
+  ///   `p != NULL`, `p`: false), or nothing for other conditions
   std::optional<bool>
-  null_parameter_jump(const exprt &condition, const function_infot &info) const;
+  null_guard_jump(const exprt &condition, const function_infot &info) const;
   /// \return true if every path from the entry of function \p id to its
   ///   end passes \p acquire, apart from paths that report an error (calls
   ///   of cold functions other than one-time initialisation, and the cold
   ///   blocks of cold_instructions) or that leave on a null test of a
-  ///   parameter (`if(!object) return;`)
+  ///   parameter or of a global pointer (`if(!object) return;`, CUPS'
+  ///   `if(!stringpool) return;` before the pool exists)
   bool acquired_on_every_path(const irep_idt &id, targett acquire);
   /// Set the per-object path of \p record (C1c-object-path): a region of a
   ///   global lock that closes, acquired on every path of its function,
@@ -3656,17 +3657,23 @@ void censust::frequency(recordt &record)
   }
 }
 
-std::optional<bool> censust::null_parameter_jump(
+std::optional<bool> censust::null_guard_jump(
   const exprt &condition,
   const function_infot &info) const
 {
   const exprt &c = skip_typecast(condition);
-  auto parameter = [&info](const exprt &e)
+  auto guard = [this, &info](const exprt &e)
   {
     const exprt &p = skip_typecast(e);
-    return p.id() == ID_symbol &&
-           info.parameters.count(to_symbol_expr(p).identifier()) != 0 &&
-           info.assigned_parameters.count(to_symbol_expr(p).identifier()) == 0;
+    if(p.id() != ID_symbol)
+      return false;
+    const irep_idt &name = to_symbol_expr(p).identifier();
+    if(info.parameters.count(name) != 0)
+      return info.assigned_parameters.count(name) == 0;
+    // (a global table that exists once something was registered)
+    const symbolt *symbol = goto_model.symbol_table.lookup(name);
+    return symbol != nullptr && symbol->is_static_lifetime &&
+           p.type().id() == ID_pointer;
   };
   auto null = [](const exprt &e)
   {
@@ -3676,7 +3683,7 @@ std::optional<bool> censust::null_parameter_jump(
   };
   if(c.id() == ID_not)
   {
-    const auto inner = null_parameter_jump(to_not_expr(c).op(), info);
+    const auto inner = null_guard_jump(to_not_expr(c).op(), info);
     if(inner.has_value())
       return !*inner;
     return {};
@@ -3684,15 +3691,11 @@ std::optional<bool> censust::null_parameter_jump(
   if(c.id() == ID_equal || c.id() == ID_notequal)
   {
     const auto &b = to_binary_expr(c);
-    if(
-      (parameter(b.lhs()) && null(b.rhs())) ||
-      (parameter(b.rhs()) && null(b.lhs())))
-    {
+    if((guard(b.lhs()) && null(b.rhs())) || (guard(b.rhs()) && null(b.lhs())))
       return c.id() == ID_equal;
-    }
     return {};
   }
-  if(parameter(c))
+  if(guard(c))
     return false;
   return {};
 }
@@ -3722,11 +3725,12 @@ bool censust::acquired_on_every_path(const irep_idt &id, targett acquire)
       if(!callee.empty() && is_cold(callee) && !is_one_time(callee))
         continue;
     }
-    // (the edge of an argument check: `if(!object) return;`)
+    // (the edge of an argument check, `if(!object) return;`, or of a check
+    // that a global table exists)
     std::optional<targett> skip;
     if(t->is_goto() && !t->condition().is_true())
     {
-      const auto taken = null_parameter_jump(t->condition(), info->second);
+      const auto taken = null_guard_jump(t->condition(), info->second);
       if(taken.has_value())
         skip = *taken ? t->get_target() : std::next(t);
     }
