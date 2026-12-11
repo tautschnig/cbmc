@@ -5,8 +5,8 @@ activate-multi-line-match
 ^EXIT=0$
 ^SIGNAL=0$
 small findings \(not reported by default\):\nerror_path.c:18: X1 \[proven\] in check_lines: report_bad\(lines\[\(signed long int\)i\]\)
-^  note: error path: report_bad makes the call at error_path.c:9 on a path that ends the process$
-^  size reason: an error path: report_bad makes the call at error_path.c:9 on a path that ends the process$
+^  note: error path: check_lines makes the call at error_path.c:18 on a path that ends the process$
+^  size reason: an error path: check_lines makes the call at error_path.c:18 on a path that ends the process$
 --
 ^large-saving candidates:$
 ^warning

@@ -1,0 +1,14 @@
+CORE
+error_body.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+small findings \(not reported by default\):\nerror_body.c:17: X1 \[proven\] in walk: assert_failed\("items\[i\] >= 0"\)
+^  size reason: an error path: walk makes the call at error_body.c:17 on a path that ends the process$
+--
+^large-saving candidates:$
+^warning
+--
+A call of a function with a body from whose entry every path ends the
+process (a failure report that calls system and abort) is on an error path.

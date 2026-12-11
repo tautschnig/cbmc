@@ -814,6 +814,7 @@ private:
   ///   a function whose return type is `_Noreturn` (goto-cc puts
   ///   `__attribute__((noreturn))` there)
   bool does_not_return(targett call) const;
+  std::set<irep_idt> cold_in_progress;
   const cache_testst &cache_tests(const irep_idt &function);
   /// \return the call of \p callee at \p location in \p function
   std::optional<targett> call_at(
@@ -2324,11 +2325,27 @@ bool x1_analysist::does_not_return(targett call) const
   const exprt &function = call->call_function();
   if(function.id() != ID_symbol)
     return false;
+  const irep_idt &callee = to_symbol_expr(function).get_identifier();
   const symbolt *symbol = nullptr;
-  if(ns.lookup(to_symbol_expr(function).get_identifier(), symbol))
+  if(ns.lookup(callee, symbol))
     return false;
-  return symbol->type.id() == ID_code &&
-         to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn);
+  if(
+    symbol->type.id() == ID_code &&
+    to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn))
+  {
+    return true;
+  }
+  // a function with a body from whose entry every path ends the process
+  // (Ruby's rb_assert_failure ends in rb_bug and abort)
+  const goto_functiont *body = body_of(callee);
+  if(
+    body == nullptr || body->body.instructions.empty() ||
+    cold_in_progress.count(callee) != 0)
+  {
+    return false;
+  }
+  return const_cast<x1_analysist *>(this)->cold(callee).count(
+           body->body.instructions.begin()) != 0;
 }
 
 const perf_target_sett &x1_analysist::cold(const irep_idt &function)
@@ -2340,12 +2357,14 @@ const perf_target_sett &x1_analysist::cold(const irep_idt &function)
   const goto_functiont *body = body_of(function);
   if(body != nullptr && body->body.instructions.size() <= 20000)
   {
+    cold_in_progress.insert(function);
     const auto &instructions = body->body.instructions;
     for(auto t = instructions.begin(); t != instructions.end(); ++t)
     {
       if(t->is_function_call() && does_not_return(t))
         result.insert(t);
     }
+    cold_in_progress.erase(function);
     for(bool changed = !result.empty(); changed;)
     {
       changed = false;
