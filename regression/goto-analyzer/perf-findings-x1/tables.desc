@@ -1,0 +1,21 @@
+CORE
+tables.c
+--perf-findings --perf-x1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^tables.c:72: X1 \[assumed\] in files_lookup: getpwnam\("files"\)$
+^  note: frequency: callback: callback files_lookup \(stored in files_backend.lookup\)$
+^tables.c:16: dropped X1 candidate in cmd_whoami: getpwuid\(return_value_getuid\)$
+^tables.c:42: dropped X1 candidate in list_owner: getpwnam\("git"\)$
+^  reason: no per-item evidence within 6 calls \(no loop that is not a retry loop, callback that is not a command or option handler, or exported function\)$
+--
+^tables.c:(16|42): X1 \[
+callback (cmd_whoami|list_owner)
+^warning
+--
+Handlers stored only in entries of command or option tables (elements of an
+array of structures that a string literal names: git.c's commands[] and
+parse-options' OPT_SUBCOMMAND in a local array) run once per command, so
+they are no callback evidence; the lookups in cmd_whoami and list_owner have
+no per-item evidence. A method stored in a structure that is not a table
+entry (files_backend, a vtable) is still a callback.

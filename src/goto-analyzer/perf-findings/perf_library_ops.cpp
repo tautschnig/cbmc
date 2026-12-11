@@ -598,6 +598,10 @@ struct call_sitet
 struct address_uset
 {
   std::set<std::string> members;
+  /// The members of entries of command or option tables among `members`:
+  /// elements of an array of structures that name the entry with a string
+  /// literal (git's `commands[]` and `OPT_SUBCOMMAND`).
+  std::set<std::string> table_members;
   std::set<irep_idt> registrars;
   bool thread_start = false;
   bool other = false;
@@ -804,10 +808,17 @@ private:
 
   std::string call_text(const irep_idt &function, targett call) const;
   void collect();
+  /// Record the uses of the addresses of functions in \p expr: stored in
+  ///   \p member, passed to \p registrar, or otherwise; \p in_array is
+  ///   true for an element of an array literal.
   void note_addresses(
     const exprt &expr,
     const std::optional<std::string> &member,
-    const std::optional<irep_idt> &registrar);
+    const std::optional<irep_idt> &registrar,
+    bool in_array = false);
+  /// \return true if the address of \p function is only stored in entries
+  ///   of command or option tables (see address_uset::table_members)
+  bool only_in_tables(const irep_idt &function) const;
   void compute_init_only();
 
   /// \return the iterating loops of \p function that contain \p t,
@@ -977,7 +988,8 @@ x1_analysist::call_text(const irep_idt &function, targett call) const
 void x1_analysist::note_addresses(
   const exprt &expr,
   const std::optional<std::string> &member,
-  const std::optional<irep_idt> &registrar)
+  const std::optional<irep_idt> &registrar,
+  bool in_array)
 {
   const exprt &e = skip_typecast(expr);
   const exprt *f = &e;
@@ -1003,18 +1015,45 @@ void x1_analysist::note_addresses(
                           : perf_aspace_display_name(
                               to_struct_tag_type(e.type()).get_identifier())) +
       ".";
+    // an entry of a command or option table: an element of an array that
+    // a string literal names (`{"add", cmd_add, ...}`)
+    bool named = false;
+    if(in_array)
+    {
+      for(const auto &op : e.operands())
+      {
+        named |= perf_string_literal(op).has_value() ||
+                 skip_typecast(op).id() == ID_string_constant;
+      }
+    }
     for(std::size_t i = 0; i < components.size() && i < e.operands().size();
         ++i)
     {
-      note_addresses(
-        e.operands()[i], prefix + id2string(components[i].get_name()), {});
+      const std::string name = prefix + id2string(components[i].get_name());
+      if(named)
+      {
+        const exprt *f = &skip_typecast(e.operands()[i]);
+        if(f->id() == ID_address_of)
+          f = &skip_typecast(to_address_of_expr(*f).object());
+        if(f->id() == ID_symbol && f->type().id() == ID_code)
+        {
+          address_uses[to_symbol_expr(*f).get_identifier()]
+            .table_members.insert(name);
+        }
+      }
+      note_addresses(e.operands()[i], name, {});
     }
     return;
   }
-  if(e.id() == ID_array && member.has_value())
+  if(e.id() == ID_array)
   {
     for(const auto &op : e.operands())
-      note_addresses(op, *member + "[]", {});
+    {
+      if(member.has_value())
+        note_addresses(op, *member + "[]", {}, true);
+      else
+        note_addresses(op, {}, registrar, true);
+    }
     return;
   }
   if(e.id() == ID_union && e.operands().size() == 1)
@@ -1027,6 +1066,21 @@ void x1_analysist::note_addresses(
   }
   for(const auto &op : e.operands())
     note_addresses(op, {}, registrar);
+}
+
+bool x1_analysist::only_in_tables(const irep_idt &function) const
+{
+  const auto use = address_uses.find(function);
+  if(use == address_uses.end() || use->second.table_members.empty())
+    return false;
+  const address_uset &u = use->second;
+  if(!u.registrars.empty() || u.other || u.thread_start)
+    return false;
+  return std::includes(
+    u.table_members.begin(),
+    u.table_members.end(),
+    u.members.begin(),
+    u.members.end());
 }
 
 void x1_analysist::collect()
@@ -2783,7 +2837,9 @@ std::vector<evidencet> x1_analysist::frequency(
     if(init_only.count(node.function) == 0)
     {
       const auto use = address_uses.find(node.function);
-      if(use != address_uses.end())
+      // (a command or option handler runs once per command, not per
+      // request)
+      if(use != address_uses.end() && !only_in_tables(node.function))
       {
         std::string as;
         if(!use->second.members.empty())
@@ -3441,7 +3497,8 @@ void x1_analysist::findings(
                             : "no per-item evidence within " +
                                 std::to_string(max_depth) +
                                 " calls (no loop that is not a retry loop, "
-                                "callback or exported function)";
+                                "callback that is not a command or option "
+                                "handler, or exported function)";
           dropped.push_back(std::move(record));
         }
         continue;
