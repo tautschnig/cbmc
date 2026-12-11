@@ -1,0 +1,18 @@
+CORE
+cold-noreturn.c
+--perf-findings --perf-critical-sections-only --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"coldCalls": 2,\n(.*\n){0,12}.*"function": "remove_die",\n(.*\n){0,40}.*"subPatterns": \[ \],\n(.*\n){0,6}.*"work": \{\},
+"coldCalls": 2,\n(.*\n){0,12}.*"function": "remove_fatal",\n(.*\n){0,40}.*"subPatterns": \[ \],\n(.*\n){0,6}.*"work": \{\},
+"function": "remove_warn",\n(.*\n){0,60}.*"io": \{\n.*"depth": 1,\n.*"site": "log_meta -> write
+"findings": 1,
+--
+--
+The calls of a block that ends in a call of a user function declared
+noreturn (`__attribute__((noreturn))` as git's die(), or `_Noreturn`) are
+cold as a whole: the regions of remove_die and remove_fatal have no work and
+two cold calls. The same log call before warn(), which returns, is I/O under
+the lock (remove_warn). goto-cc records the noreturn flag on the return type;
+the census reads it there.

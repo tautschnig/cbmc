@@ -284,5 +284,11 @@ bool perf_does_not_return(
   if(library.count(id2string(name)) != 0)
     return true;
   const symbolt *symbol = nullptr;
-  return !ns.lookup(name, symbol) && symbol->type.get_bool(ID_C_noreturn);
+  if(ns.lookup(name, symbol))
+    return false;
+  // (the C front end records `_Noreturn` and `__attribute__((noreturn))`
+  // on the return type)
+  return symbol->type.get_bool(ID_C_noreturn) ||
+         (symbol->type.id() == ID_code &&
+          to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn));
 }

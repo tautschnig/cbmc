@@ -1,0 +1,14 @@
+CORE
+noreturn.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^noreturn.c:[0-9]+: F7 \[proven\] in check_warn: 
+--
+^noreturn.c:[0-9]+: F7 .*in check_(die|fatal):
+--
+A growth followed by a call of a user function declared noreturn
+(`__attribute__((noreturn))` as git's die(), or `_Noreturn`) runs once per
+loop: the call ends the path, as abort() and exit() do. goto-cc records the
+flag on the function's return type. check_warn, whose call returns, is the
+positive control.

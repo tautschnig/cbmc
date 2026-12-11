@@ -811,8 +811,7 @@ private:
   ///   a call that does not return
   const perf_target_sett &cold(const irep_idt &function);
   /// \return true if \p call does not return: perf_does_not_return, or
-  ///   a function whose return type is `_Noreturn` (goto-cc puts
-  ///   `__attribute__((noreturn))` there)
+  ///   a function with a body from whose entry every path ends the process
   bool does_not_return(targett call) const;
   std::set<irep_idt> cold_in_progress;
   const cache_testst &cache_tests(const irep_idt &function);
@@ -2326,15 +2325,6 @@ bool x1_analysist::does_not_return(targett call) const
   if(function.id() != ID_symbol)
     return false;
   const irep_idt &callee = to_symbol_expr(function).get_identifier();
-  const symbolt *symbol = nullptr;
-  if(ns.lookup(callee, symbol))
-    return false;
-  if(
-    symbol->type.id() == ID_code &&
-    to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn))
-  {
-    return true;
-  }
   // a function with a body from whose entry every path ends the process
   // (Ruby's rb_assert_failure ends in rb_bug and abort)
   const goto_functiont *body = body_of(callee);

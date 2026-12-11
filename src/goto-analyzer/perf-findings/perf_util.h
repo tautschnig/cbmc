@@ -81,7 +81,8 @@ bool perf_scales_variable(const exprt &expr);
 /// \param ns: the namespace
 /// \return true if the callee does not return: a C library function that
 ///   ends the process or jumps (`abort`, `exit`, `longjmp`, `__assert_fail`,
-///   `err`), or a function declared `noreturn`
+///   `err`), or a function declared `noreturn` or `_Noreturn` (the flag on
+///   the function type or, as goto-cc records it, on its return type)
 bool perf_does_not_return(
   const goto_programt::instructiont &call,
   const namespacet &ns);
