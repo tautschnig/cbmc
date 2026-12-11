@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+
 #include <dirent.h>
 #include <dlfcn.h>
 #include <pwd.h>
@@ -103,5 +105,26 @@ int serve(struct request *req, int n)
     if(getpwnam(req->user) != 0)
       count++;
   }
+  return count;
+}
+
+void log_message(const char *format, ...);
+
+// a constant path in a heap buffer, logged when it is missing: the log call
+// reads its variable arguments, it does not write the path
+int count_present(int n)
+{
+  struct stat st;
+  char *path = malloc(64);
+  strcpy(path, "/etc/tool.conf");
+  int count = 0;
+  for(int i = 0; i < n; i++)
+  {
+    if(stat(path, &st) == 0)
+      count++;
+    else
+      log_message("%s: missing\n", path);
+  }
+  free(path);
   return count;
 }

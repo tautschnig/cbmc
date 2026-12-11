@@ -4,13 +4,15 @@ buffers.c
 activate-multi-line-match
 ^EXIT=0$
 ^SIGNAL=0$
-large-saving candidates:\n(.*\n)*buffers.c:79: X1 \[proven\] in probe: dlopen\(path, 0x2\)\n  loop at buffers.c:77\n  cost: per iteration: in the loop of probe at buffers.c:77: dlopen \(dlopen, key constant\)
-^buffers.c:103: X1 \[proven\] in serve: getpwnam\(req->user\)\n  loop at buffers.c:100\n  cost: per iteration: in the loop of serve at buffers.c:100: getpwnam \(nss, key invariant\)
-^buffers.c:20: X1 \[proven\] in collect: dlopen\(path, 0x1\)\n  loop at buffers.c:15\n  cost: per iteration: in the loop of collect at buffers.c:15: dlopen \(dlopen, key variant\)
+large-saving candidates:\n(.*\n)*buffers.c:81: X1 \[proven\] in probe: dlopen\(path, 0x2\)\n  loop at buffers.c:79\n  cost: per iteration: in the loop of probe at buffers.c:79: dlopen \(dlopen, key constant\)
+^buffers.c:105: X1 \[proven\] in serve: getpwnam\(req->user\)\n  loop at buffers.c:102\n  cost: per iteration: in the loop of serve at buffers.c:102: getpwnam \(nss, key invariant\)
+^buffers.c:22: X1 \[proven\] in collect: dlopen\(path, 0x1\)\n  loop at buffers.c:17\n  cost: per iteration: in the loop of collect at buffers.c:17: dlopen \(dlopen, key variant\)
 ^  note: key: variant: the buffer of `path` is written in the loop
+^buffers.c:123: X1b \[proven\] in count_present: stat\(path, &st\)$
+^  note: key: constant: "/etc/tool.conf" \(`path` in count_present\)$
 --
-^buffers.c:(20|35|65): X1 .*\n  loop .*\n  cost: per iteration: .*key (constant|invariant)
-^buffers.c:35: X1
+^buffers.c:(22|37|67): X1 .*\n  loop .*\n  cost: per iteration: .*key (constant|invariant)
+^buffers.c:37: X1
 ^warning
 --
 Keys built in buffers through pointer values. xine's plugin scan builds the
@@ -24,4 +26,6 @@ read from directory entries changes too, so the finding is only reported at
 the nearest loop (collect). A constant
 path copied into a heap buffer (probe) stays constant, and a write through
 the request pointer in the loop (serve) does not make the request's user
-name variant.
+name variant. A log call that is passed the path among its variable
+arguments reads it (count_present: the key is the literal copied into the
+buffer, not the log format).

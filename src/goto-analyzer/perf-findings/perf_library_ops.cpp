@@ -22,6 +22,7 @@ Author: Michael Tautschnig
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/string_constant.h>
+#include <util/suffix.h>
 #include <util/symbol.h>
 
 #include <goto-programs/goto_model.h>
@@ -629,6 +630,15 @@ static std::optional<irep_idt> buffer_base(const exprt &pointer)
     return {};
   }
   return perf_pointer_base(p);
+}
+
+/// \return true if the function that \p call calls declares a parameter
+///   \p index (not a variable argument of `...`)
+static bool
+is_declared_parameter(goto_programt::const_targett call, std::size_t index)
+{
+  const typet &type = call->call_function().type();
+  return type.id() == ID_code && index < to_code_type(type).parameters().size();
 }
 
 /// A call site of a function with a body or of a primitive.
@@ -1757,6 +1767,14 @@ x1_analysist::buffer_writes(const irep_idt &function)
           continue;
         if(points_to_const(t, i))
           continue;
+        // a variable argument is read (printf, a log function), except by
+        // the scanf family
+        if(
+          !is_declared_parameter(t, i) &&
+          !has_suffix(perf_aspace_display_name(callee), "scanf"))
+        {
+          continue;
+        }
         const auto base = buffer_base(a);
         if(!base.has_value() || !is_buffer_variable(*base))
           continue;
