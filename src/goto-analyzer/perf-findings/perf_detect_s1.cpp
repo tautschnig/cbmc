@@ -169,13 +169,29 @@ void perf_detectort::s1_report(
       "batched", 1.0 / static_cast<double>(batch->per.to_long()));
   }
   const perf_s1_descriptort &descriptor = op.descriptor;
+  if(op.variable)
+  {
+    record.reason =
+      "variable size: the size is not a constant and the "
+      "buffer moved is not an object of known size";
+    dropped.push_back(std::move(record));
+    return;
+  }
   std::string bytes_text;
   if(op.bytes.has_value())
   {
-    bytes_text = integer2string(*op.bytes) +
-                 (*op.bytes == 1 ? " byte" : " bytes") +
-                 (op.size_of ? " (a sizeof)" : "");
+    bytes_text =
+      (op.bounded_by.has_value() ? "at most " : "") +
+      integer2string(*op.bytes) + (*op.bytes == 1 ? " byte" : " bytes") +
+      (op.size_of ? " (a sizeof)" : "") +
+      (op.bounded_by.has_value() ? " (" + *op.bounded_by + ")" : std::string{});
     record.notes.push_back("bytes: " + bytes_text);
+  }
+  if(op.bounded_by.has_value())
+  {
+    judgement.notes.push_back(
+      "variable size: the size is not a constant, the buffer bounds it");
+    judgement.factors.emplace_back("variable size", 0.5);
   }
   record.notes.push_back(
     "descriptor: `" + descriptor.text + "`: " + as_string(descriptor.channel) +
@@ -208,6 +224,8 @@ void perf_detectort::s1_report(
   details["primitive"] = json_stringt{op.primitive};
   if(op.bytes.has_value())
     details["bytes"] = json_numbert{integer2string(*op.bytes)};
+  if(op.bounded_by.has_value())
+    details["bounded_by"] = json_stringt{*op.bounded_by};
   details["channel"] = json_stringt{as_string(descriptor.channel)};
   details["descriptor"] = json_stringt{descriptor.text};
   details["site"] = json_stringt{op.chain.back().location};

@@ -20,10 +20,13 @@ Author: Michael Tautschnig
 /// The operations (perf_s1_opt) are:
 /// - `read`, `pread`, `recv` and `write`, `pwrite`, `send` (and their
 ///   fortified and 64-bit variants) whose size is a constant of at most
-///   perf_s1_short_bytes bytes;
+///   perf_s1_short_bytes bytes, or is not a constant but the buffer moved
+///   is an object of at most that many bytes (a local array, a struct, a
+///   string literal; ranked down by 0.5, the size is only an upper bound);
 /// - `fsync`, `fdatasync`, `fflush`;
 /// - per-byte stdio output (`fputc`, `putc`, `putchar`, `fwrite` of at most
-///   perf_s1_tiny_bytes bytes) to a stream without a buffer: `stderr`, or a
+///   perf_s1_tiny_bytes bytes, `fputs` of a buffer of at most
+///   perf_s1_short_bytes bytes) to a stream without a buffer: `stderr`, or a
 ///   stream that the model gives no buffer (`setvbuf(f, 0, _IONBF, 0)`,
 ///   `setbuf(f, 0)`).
 ///
@@ -231,6 +234,17 @@ struct perf_s1_opt
   /// If set, a function on the chain makes the call only once per so many
   /// calls of it (`static int n; if(++n % 100 == 0) fflush(f);`).
   std::optional<perf_s1_batcht> batch;
+  /// If set, the size is not a constant, and bytes is the size of the
+  /// buffer moved, an upper bound: this text says which (`the buffer
+  /// \`line\` has 256 bytes`, `a string literal`).
+  std::optional<std::string> bounded_by;
+  /// If set (and bytes is not), the size is not a constant and the
+  /// buffer moved is the value of this parameter of the function on entry:
+  /// the callers' arguments may bound it.
+  std::optional<std::size_t> buffer_parameter;
+  /// True if the size is neither a constant nor bounded by a buffer of
+  /// known size: not a finding (recorded as dropped).
+  bool variable = false;
 };
 
 /// What the rules of class S1 say about an operation in a loop.

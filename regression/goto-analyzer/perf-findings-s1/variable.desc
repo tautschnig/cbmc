@@ -1,0 +1,30 @@
+CORE
+variable.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^variable.c:18: S1 \[proven\] in copy_lines: write\(fd, .*line, return_value_strlen\)$
+^  note: bytes: at most 256 bytes \(the buffer `line` has 256 bytes\)$
+^  note: variable size: the size is not a constant, the buffer bounds it$
+^  note: rank: 1561 \(variable size x0.5\)$
+^variable.c:28: S1 \[proven\] in send_items: send\(sock, .*msg, .*len, 0\)$
+^  note: bytes: at most 128 bytes \(the buffer `msg` has 128 bytes\)$
+^variable.c:41: S1 \[proven\] in mark_items: put_string\(fd, "item\\n"\)$
+^  note: bytes: at most 6 bytes \(a string literal\)$
+^variable.c:51: S1 \[proven\] in warn_items: fputs\(line, stderr\)$
+^  note: bytes: at most 64 bytes \(the buffer `line` has 64 bytes\)$
+^  note: rank: 466 \(diagnostics x0.3, variable size x0.5\)$
+^variable.c:59: dropped S1 candidate in write_texts: write\(fd, .*text, return_value_strlen\)$
+^  reason: variable size: the size is not a constant and the buffer moved is not an object of known size$
+^perf-findings: small I/O: 4 S1 findings, 1 dropped$
+--
+^variable.c:(59|68): S1
+^warning
+--
+A write, send or fputs (to a stream without a buffer) whose size is not
+a constant moves at most the size of its buffer: a line of a 256-byte
+buffer, a message formatted into 128 bytes, a string literal passed to a
+callee, a line formatted into 64 bytes to standard error. These are
+findings with the buffer's size as the bound, ranked down by 0.5 (the
+size per call is only an upper bound). Strings of unknown size are not
+findings (dropped, "variable size"), and a buffer of 4 KiB is not small.

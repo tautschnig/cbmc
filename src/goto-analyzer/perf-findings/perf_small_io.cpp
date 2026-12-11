@@ -19,9 +19,11 @@ Author: Michael Tautschnig
 #include <util/json.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/pointer_offset_size.h>
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
 #include <util/string2int.h>
+#include <util/string_constant.h>
 #include <util/symbol.h>
 
 #include <goto-programs/goto_model.h>
@@ -97,7 +99,9 @@ struct primitivet
   /// The argument with the size in bytes (fwrite: the size of an item);
   /// -1 if none.
   int size;
-  /// fwrite: the argument with the number of items; -1 if none.
+  /// fwrite: the argument with the number of items; -1 if none; -2 if the
+  /// argument `size` is a string, whose size is bounded by its buffer
+  /// (fputs).
   int count;
   /// The bytes per call if fixed (putc: 1); -1 otherwise.
   int fixed_bytes;
@@ -141,6 +145,8 @@ const primitivet *primitive_of(const std::string &name)
     {"putchar_unlocked", {kt::STDIO_WRITE, -1, -1, -1, 1, false, true, false}},
     {"fwrite", {kt::STDIO_WRITE, 3, 1, 2, -1, false, true, false}},
     {"fwrite_unlocked", {kt::STDIO_WRITE, 3, 1, 2, -1, false, true, false}},
+    {"fputs", {kt::STDIO_WRITE, 1, 0, -2, -1, false, true, false}},
+    {"fputs_unlocked", {kt::STDIO_WRITE, 1, 0, -2, -1, false, true, false}},
     {"safe_read", {kt::READ, 0, 2, -1, -1, false, false, true}},
     {"full_read", {kt::READ, 0, 2, -1, -1, false, false, true}},
     {"safe_write", {kt::WRITE, 0, 2, -1, -1, false, false, true}},
@@ -465,6 +471,16 @@ channel_factt join_channels(const std::vector<channel_factt> &facts)
   return {ct::UNKNOWN, "assigned from: " + evidence};
 }
 
+/// The size of the buffer that a pointer points into.
+struct buffer_boundt
+{
+  std::optional<mp_integer> bytes;
+  /// What the buffer is (`the buffer \`line\` has 256 bytes`).
+  std::string text;
+  /// The pointer is the value of this parameter on entry.
+  std::optional<std::size_t> parameter;
+};
+
 /// A condition that holds once per K passes (perf_s1_batcht).
 struct batch_conditiont
 {
@@ -636,6 +652,14 @@ public:
   /// \return the bound on the size \p expr, evaluated in \p function
   std::optional<size_boundt>
   size_of(const irep_idt &function, const exprt &expr, std::size_t depth) const;
+  /// \return the size of the buffer that the pointer \p expr, evaluated in
+  ///   \p function, points into (an array, a struct, a string literal), as
+  ///   bytes with a description, or the parameter whose value it is, or
+  ///   neither (following \p depth definitions of local variables)
+  buffer_boundt buffer_bound(
+    const irep_idt &function,
+    const exprt &expr,
+    std::size_t depth) const;
   const std::map<irep_idt, std::vector<targett>> &
   definitions(const irep_idt &function) const;
   const std::set<irep_idt> &dirty(const irep_idt &function) const;
@@ -1380,6 +1404,76 @@ std::optional<size_boundt> perf_small_io_implt::size_of(
   return any ? result : std::optional<size_boundt>{};
 }
 
+buffer_boundt perf_small_io_implt::buffer_bound(
+  const irep_idt &function,
+  const exprt &expr,
+  std::size_t depth) const
+{
+  buffer_boundt result;
+  const exprt &e = skip_typecast(expr);
+  const auto object_bound = [&](const exprt &object)
+  {
+    // (an element: the bound is the whole array)
+    const exprt &whole =
+      object.id() == ID_index ? to_index_expr(object).array() : object;
+    if(whole.id() == ID_string_constant)
+    {
+      result.bytes = to_string_constant(whole).value().size() + 1;
+      result.text = "a string literal";
+      return;
+    }
+    const auto size = pointer_offset_size(whole.type(), ns);
+    if(size.has_value() && size->get() > 0)
+    {
+      result.bytes = size->get();
+      result.text = "the buffer `" + from_expr(ns, function, whole) + "` has " +
+                    integer2string(size->get()) + " bytes";
+    }
+  };
+  if(e.id() == ID_address_of)
+  {
+    object_bound(to_address_of_expr(e).object());
+    return result;
+  }
+  if(e.id() == ID_string_constant)
+  {
+    object_bound(e);
+    return result;
+  }
+  if(e.id() != ID_symbol || depth == 0)
+    return result;
+  const irep_idt &identifier = to_symbol_expr(e).identifier();
+  const auto defs = definitions(function).find(identifier);
+  const bool assigned = defs != definitions(function).end();
+  const auto parameter = parameter_index(function, identifier);
+  if(parameter.has_value() && !assigned)
+  {
+    result.parameter = parameter;
+    return result;
+  }
+  if(
+    !assigned || parameter.has_value() || is_static(identifier) ||
+    dirty(function).count(identifier) != 0)
+  {
+    return result;
+  }
+  // a local pointer: the largest of the buffers of its definitions
+  for(const auto &d : defs->second)
+  {
+    if(d->is_function_call())
+      return {};
+    const buffer_boundt b = buffer_bound(function, d->assign_rhs(), depth - 1);
+    if(!b.bytes.has_value())
+      return {};
+    if(!result.bytes.has_value() || *b.bytes > *result.bytes)
+    {
+      result.bytes = b.bytes;
+      result.text = b.text;
+    }
+  }
+  return result;
+}
+
 const function_loopst &
 perf_small_io_implt::loops(const irep_idt &function) const
 {
@@ -1915,21 +2009,47 @@ std::optional<perf_s1_opt> perf_small_io_implt::primitive_op(
   op.primitive = name;
   op.chain.push_back(
     {function, name, location_text(call->source_location()), through_pointer});
+  // a size that is not a constant: at most the size of the buffer moved
+  const auto bound_by_buffer = [&](std::size_t index)
+  {
+    const buffer_boundt b = buffer_bound(function, arguments[index], 2);
+    if(b.bytes.has_value())
+    {
+      op.bytes = b.bytes;
+      op.bounded_by = b.text;
+    }
+    else if(b.parameter.has_value())
+      op.buffer_parameter = b.parameter;
+    else
+      op.variable = true;
+  };
   if(primitive.kind == kt::READ || primitive.kind == kt::WRITE)
   {
     if(static_cast<std::size_t>(primitive.size) >= arguments.size())
       return {};
     const auto size = size_of(function, arguments[primitive.size], 3);
-    if(!size.has_value())
-      return {};
-    op.bytes = size->bytes;
-    op.size_parameter = size->parameter;
-    op.size_of = size->size_of;
+    if(size.has_value())
+    {
+      op.bytes = size->bytes;
+      op.size_parameter = size->parameter;
+      op.size_of = size->size_of;
+      // (a size that is a parameter may be variable in the callers)
+      if(size->parameter.has_value())
+        op.buffer_parameter = buffer_bound(function, arguments[1], 2).parameter;
+    }
+    else
+      bound_by_buffer(1);
   }
   else if(primitive.kind == kt::STDIO_WRITE)
   {
     if(primitive.fixed_bytes > 0)
       op.bytes = primitive.fixed_bytes;
+    else if(primitive.count == -2)
+    {
+      if(static_cast<std::size_t>(primitive.size) >= arguments.size())
+        return {};
+      bound_by_buffer(static_cast<std::size_t>(primitive.size));
+    }
     else
     {
       if(static_cast<std::size_t>(primitive.count) >= arguments.size())
@@ -1948,9 +2068,10 @@ std::optional<perf_s1_opt> perf_small_io_implt::primitive_op(
   }
   if(op.bytes.has_value())
   {
-    const std::size_t limit = primitive.kind == kt::STDIO_WRITE
-                                ? perf_s1_tiny_bytes
-                                : perf_s1_short_bytes;
+    const std::size_t limit =
+      primitive.kind == kt::STDIO_WRITE && !op.bounded_by.has_value()
+        ? perf_s1_tiny_bytes
+        : perf_s1_short_bytes;
     if(*op.bytes > limit || *op.bytes == 0)
       return {};
   }
@@ -2025,16 +2146,42 @@ std::vector<perf_s1_opt> perf_small_io_implt::target_ops(
         continue;
       const auto size =
         size_of(function, arguments[*callee_op.size_parameter], 3);
-      if(!size.has_value())
+      // (a size that is not a constant here may be bounded by the buffer)
+      if(!size.has_value() && !callee_op.buffer_parameter.has_value())
         continue;
-      op.bytes = size->bytes;
-      op.size_parameter = size->parameter;
-      op.size_of = size->size_of;
+      op.bytes.reset();
+      op.size_parameter.reset();
+      if(size.has_value())
+      {
+        op.bytes = size->bytes;
+        op.size_parameter = size->parameter;
+        op.size_of = size->size_of;
+      }
       const std::size_t limit = op.kind == perf_s1_kindt::STDIO_WRITE
                                   ? perf_s1_tiny_bytes
                                   : perf_s1_short_bytes;
       if(op.bytes.has_value() && (*op.bytes > limit || *op.bytes == 0))
         continue;
+    }
+    if(
+      callee_op.buffer_parameter.has_value() && !op.bytes.has_value() &&
+      !op.size_parameter.has_value())
+    {
+      // (a size bounded by the buffer that the caller passes)
+      if(*callee_op.buffer_parameter >= arguments.size())
+        continue;
+      const buffer_boundt b =
+        buffer_bound(function, arguments[*callee_op.buffer_parameter], 2);
+      op.buffer_parameter = b.parameter;
+      if(b.bytes.has_value())
+      {
+        if(*b.bytes > perf_s1_short_bytes)
+          continue;
+        op.bytes = b.bytes;
+        op.bounded_by = b.text;
+      }
+      else if(!b.parameter.has_value())
+        op.variable = true;
     }
     if(callee_op.descriptor.parameter.has_value())
     {
@@ -2166,6 +2313,14 @@ std::vector<perf_s1_opt> perf_small_iot::call_ops(
       [](const perf_s1_opt &op)
       { return op.size_parameter.has_value() && !op.bytes.has_value(); }),
     result.end());
+  for(auto &op : result)
+  {
+    if(op.buffer_parameter.has_value() && !op.bytes.has_value())
+    {
+      op.buffer_parameter.reset();
+      op.variable = true;
+    }
+  }
   for(auto &op : result)
   {
     if(!op.descriptor.parameter.has_value())
