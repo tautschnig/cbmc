@@ -1594,11 +1594,21 @@ void jvm_lowert::bulk_call(
   {
     return;
   }
-  // a method of the same name that delegates (FastArrayList.containsAll
-  // calling its list's containsAll) has the cost its callers expect
+  // a method of the same name that passes its own argument on
+  // (FastArrayList.containsAll(c) calling its list's containsAll(c)) has the
+  // cost its callers expect
   const auto enclosing = split_method(id2string(function_id));
-  if(enclosing.has_value() && enclosing->name == method.name)
+  const exprt &passed = strip(arguments[1]);
+  const symbolt *parameter =
+    passed.id() == ID_symbol
+      ? goto_model.symbol_table.lookup(to_symbol_expr(passed).identifier())
+      : nullptr;
+  if(
+    enclosing.has_value() && enclosing->name == method.name &&
+    parameter != nullptr && parameter->is_parameter)
+  {
     return;
+  }
   perf_findingt record;
   record.finding_class = "F6";
   record.pattern = "J1";

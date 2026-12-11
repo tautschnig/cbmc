@@ -8,6 +8,7 @@ Bulk1
 AbstractSet\.removeAll, when the set is not larger than the argument\) calls the argument's contains for each item of the receiver, and contains of an ArrayList is linear
 ^Bulk1\.java:33: F6 \[proven\] in Bulk1\.keep\(java\.util\.ArrayList, java\.util\.List\): retainAll
 ^Bulk1\.java:39: F6 \[proven\] in Bulk1\.all\(java\.util\.ArrayList, java\.util\.Collection\): containsAll
+^Bulk1\.java:71: F6 \[proven\] in Bulk1\.removeAll\(java\.util\.Collection\): removeAll
 ^Bulk1\.java:\d+: F6 \[proven\] in Values\.containsAll\(java\.util\.Collection\): inherited java\.util\.AbstractCollection\.containsAll
 ^Bulk1\.java:\d+: F6 \[proven\] in Wrapper\.removeIf\(java\.util\.function\.Predicate\): inherited removeIf, removeAll, retainAll, removeRange$
 --
@@ -23,6 +24,7 @@ item (removeAll and retainAll with a list argument, containsAll on a list), and
 classes that inherit such an implementation: containsAll of a collection view
 without its own contains, and removeIf, removeAll, retainAll and removeRange of
 a list whose remove(int) moves the items after the index. A hash-set argument,
-an argument of unknown implementation (default mode), a method that delegates
-to the operation of the same name, a view with its own contains and a
-read-only list are not reported.
+an argument of unknown implementation (default mode), a method of the same
+name that passes its own argument on (a delegation), a view with its own
+contains and a read-only list are not reported; a method of the same name
+that passes another collection is.

@@ -63,6 +63,13 @@ public class Bulk1
   {
     return a.containsAll(b);
   }
+
+  // Positive: a method of the same name that does not pass its argument on
+  // (Guava's LinkedHashMultimap.SetDecorator.removeAll, guava-1013)
+  public boolean removeAll(Collection<String> values)
+  {
+    return entries.removeAll(copies(values));
+  }
 }
 
 // Positive: a view that inherits AbstractCollection.contains (a walk of the
