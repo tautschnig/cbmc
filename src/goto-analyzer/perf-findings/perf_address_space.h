@@ -77,6 +77,7 @@ Author: Michael Tautschnig
 class goto_modelt;
 class messaget;
 class namespacet;
+class source_locationt;
 class perf_function_pointerst;
 class perf_summary_databaset;
 struct function_summaryt;
@@ -206,5 +207,41 @@ void perf_address_space_findings(
   std::vector<perf_findingt> &findings,
   std::vector<perf_findingt> &dropped,
   messaget &log);
+
+// The name rules and tables of the frequency search, shared with the
+// detector of expensive library operations (perf_library_ops.h).
+
+/// \return \p id without goto-cc's `$link<n>` suffix of renamed file-local
+///   functions
+std::string perf_aspace_display_name(const irep_idt &id);
+
+/// \return the file name (without directories) and line of \p location
+std::string perf_aspace_location_text(const source_locationt &location);
+
+/// \return the words of \p name, split at underscores, other punctuation
+///   and lower-to-upper case changes, in lower case
+std::vector<std::string> perf_aspace_name_words(const std::string &name);
+
+/// \return true if the name of \p function says that it initialises or
+///   finalises (init, term, shutdown, teardown, constructor, ...)
+bool perf_aspace_is_init_name(const irep_idt &function);
+
+/// \return true if the name of \p function says that it sets an object up
+///   (an initialisation word, or a last word open, load, new, create,
+///   register, attach, setup, install or require)
+bool perf_aspace_is_setup_name(const irep_idt &function);
+
+/// \return true if a callback registered with \p registrar runs at
+///   start-up or configuration time
+bool perf_aspace_is_init_registrar(const irep_idt &registrar);
+
+/// \return true if \p name waits for events (the loop that calls it is an
+///   event loop)
+bool perf_aspace_is_event_wait(const irep_idt &name);
+
+/// \return the argument that is the start routine if \p name starts a
+///   thread
+std::optional<std::size_t>
+perf_aspace_thread_start_argument(const irep_idt &name);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_ADDRESS_SPACE_H

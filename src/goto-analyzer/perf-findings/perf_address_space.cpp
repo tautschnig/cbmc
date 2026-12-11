@@ -3073,3 +3073,44 @@ void perf_address_space_findings(
     analysis.read_threaded_clients(threaded_clients_file, log);
   analysis.findings(exported, findings, dropped, log);
 }
+
+std::string perf_aspace_display_name(const irep_idt &id)
+{
+  return display_name(id);
+}
+
+std::string perf_aspace_location_text(const source_locationt &location)
+{
+  return location_text(location);
+}
+
+std::vector<std::string> perf_aspace_name_words(const std::string &name)
+{
+  return words_of(name);
+}
+
+bool perf_aspace_is_init_name(const irep_idt &function)
+{
+  return is_init_name(function);
+}
+
+bool perf_aspace_is_setup_name(const irep_idt &function)
+{
+  return is_setup_name(function);
+}
+
+bool perf_aspace_is_init_registrar(const irep_idt &registrar)
+{
+  return is_init_registrar(registrar);
+}
+
+bool perf_aspace_is_event_wait(const irep_idt &name)
+{
+  return is_event_wait(name);
+}
+
+std::optional<std::size_t>
+perf_aspace_thread_start_argument(const irep_idt &name)
+{
+  return thread_start_argument(name);
+}
