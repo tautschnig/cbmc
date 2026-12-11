@@ -509,6 +509,22 @@ int kind_score(evidence_kindt kind)
   UNREACHABLE;
 }
 
+/// \return true if the parameter \p index of the function that \p call
+///   calls points to const (the call does not write through it)
+static bool
+points_to_const(goto_programt::const_targett call, std::size_t index)
+{
+  const typet &type = call->call_function().type();
+  if(type.id() != ID_code)
+    return false;
+  const auto &parameters = to_code_type(type).parameters();
+  if(index >= parameters.size())
+    return false;
+  const typet &p = parameters[index].type();
+  return p.id() == ID_pointer &&
+         to_pointer_type(p).base_type().get_bool(ID_C_constant);
+}
+
 /// A call site of a function with a body or of a primitive.
 struct call_sitet
 {
@@ -540,6 +556,8 @@ struct deft
   std::vector<exprt> sources;
   bool fresh = false;
   bool through_pointer = false;
+  /// True for a call's result (the sources are the call's arguments).
+  bool result = false;
 };
 
 /// What the frequency search found for one operation.
@@ -617,6 +635,8 @@ private:
   std::map<irep_idt, std::vector<call_sitet>> callers;
   std::map<irep_idt, address_uset> address_uses;
   std::set<irep_idt> init_only;
+  /// In a program: the functions reachable from main (see collect).
+  std::set<irep_idt> reachable;
   /// Globals assigned in a function that is not init-only.
   std::set<irep_idt> runtime_written;
   bool library = false;
@@ -717,6 +737,17 @@ private:
   ///   what they are computed from (flow-insensitively)
   perf_x1_keyt resolve(const irep_idt &function, const perf_x1_keyt &key);
   perf_x1_keyt resolve_local(const irep_idt &function, const irep_idt &local);
+  /// \return what the return values of \p function are computed from, in
+  ///   terms of its parameters
+  perf_x1_keyt return_roots(const irep_idt &function);
+  /// \return true if \p function only computes its result: it (and the
+  ///   functions it calls) writes only its own local variables and calls
+  ///   only such functions and the C library's string and character
+  ///   functions; its result does not change while its arguments do not
+  bool pure(const irep_idt &function);
+  std::map<irep_idt, bool> pure_cache;
+  std::map<irep_idt, perf_x1_keyt> return_cache;
+  std::set<irep_idt> returning;
 
   /// \return the variables of \p function that may change from one
   ///   iteration of the loop with header \p header to the next
@@ -779,6 +810,10 @@ private:
   /// \return the instructions of \p function from which every path reaches
   ///   a call that does not return
   const perf_target_sett &cold(const irep_idt &function);
+  /// \return true if \p call does not return: perf_does_not_return, or
+  ///   a function whose return type is `_Noreturn` (goto-cc puts
+  ///   `__attribute__((noreturn))` there)
+  bool does_not_return(targett call) const;
   const cache_testst &cache_tests(const irep_idt &function);
   /// \return the call of \p callee at \p location in \p function
   std::optional<targett> call_at(
@@ -966,13 +1001,56 @@ void x1_analysist::collect()
     }
   }
   compute_init_only();
-  // the globals written outside initialisation
+  // in a program, the functions that main, the initialisation and the
+  // functions whose address is taken (callbacks, thread start routines)
+  // reach: the code of libraries linked into the model that the program
+  // does not use is no evidence
+  if(!library)
+  {
+    std::vector<irep_idt> work{"main", INITIALIZE_FUNCTION};
+    for(const auto &use : address_uses)
+      work.push_back(use.first);
+    while(!work.empty())
+    {
+      const irep_idt f = work.back();
+      work.pop_back();
+      if(!reachable.insert(f).second)
+        continue;
+      const auto sites = call_sites.find(f);
+      if(sites == call_sites.end())
+        continue;
+      for(const auto &site : sites->second)
+        work.push_back(site.callee);
+    }
+  }
+  // the globals written outside initialisation (also through an address
+  // passed to a parameter that does not point to const)
   for(const auto &f : functions)
   {
     if(!f.second.body_available() || init_only.count(f.first) != 0)
       continue;
-    for(const auto &t : f.second.body.instructions)
+    for(auto it = f.second.body.instructions.begin();
+        it != f.second.body.instructions.end();
+        ++it)
     {
+      const auto &t = *it;
+      if(t.is_function_call())
+      {
+        const auto &arguments = t.call_arguments();
+        for(std::size_t i = 0; i < arguments.size(); ++i)
+        {
+          const exprt &a = skip_typecast(arguments[i]);
+          if(a.id() != ID_address_of || points_to_const(it, i))
+            continue;
+          const exprt &o = perf_lhs_root(to_address_of_expr(a).object());
+          if(o.id() != ID_symbol || o.type().id() == ID_code)
+            continue;
+          const symbolt *symbol =
+            goto_model.symbol_table.lookup(to_symbol_expr(o).identifier());
+          if(symbol != nullptr && symbol->is_static_lifetime)
+            runtime_written.insert(symbol->name);
+        }
+      }
       const exprt *lhs = t.is_assign()          ? &t.assign_lhs()
                          : t.is_function_call() ? &t.call_lhs()
                                                 : nullptr;
@@ -1187,22 +1265,6 @@ void x1_analysist::roots(
     roots(function, op, key);
 }
 
-/// \return true if the parameter \p index of the function that \p call
-///   calls points to const (the call does not write through it)
-static bool
-points_to_const(goto_programt::const_targett call, std::size_t index)
-{
-  const typet &type = call->call_function().type();
-  if(type.id() != ID_code)
-    return false;
-  const auto &parameters = to_code_type(type).parameters();
-  if(index >= parameters.size())
-    return false;
-  const typet &p = parameters[index].type();
-  return p.id() == ID_pointer &&
-         to_pointer_type(p).base_type().get_bool(ID_C_constant);
-}
-
 void x1_analysist::add_defs(
   targett t,
   std::map<irep_idt, std::vector<deft>> &result) const
@@ -1250,6 +1312,7 @@ void x1_analysist::add_defs(
       d.sources = arguments;
       d.fresh = is_fresh(callee);
       d.through_pointer = through_pointer;
+      d.result = true;
       result[to_symbol_expr(root).identifier()].push_back(std::move(d));
     }
   }
@@ -1322,8 +1385,29 @@ x1_analysist::resolve_local(const irep_idt &function, const irep_idt &local)
         part.unknown = true;
       if(def.call && perf_aspace_display_name(def.callee) == "setlocale")
         part.restore = true;
-      for(const auto &s : def.sources)
-        roots(function, s, part);
+      if(
+        def.result && !def.fresh && !def.through_pointer &&
+        body_of(def.callee) != nullptr &&
+        !is_primitive_name(perf_aspace_display_name(def.callee)))
+      {
+        // the result of a function with a body: what its return values
+        // are computed from, with its parameters replaced by the arguments
+        const perf_x1_keyt returned = return_roots(def.callee);
+        part.join(returned);
+        part.parameters.clear();
+        for(const auto p : returned.parameters)
+        {
+          if(p < def.sources.size())
+            roots(function, def.sources[p], part);
+          else
+            part.unknown = true;
+        }
+      }
+      else
+      {
+        for(const auto &s : def.sources)
+          roots(function, s, part);
+      }
       const std::set<irep_idt> locals = std::move(part.locals);
       part.locals.clear();
       for(const auto &l : locals)
@@ -1337,6 +1421,75 @@ x1_analysist::resolve_local(const irep_idt &function, const irep_idt &local)
   resolving.erase(id);
   resolved_cache.emplace(id, result);
   return result;
+}
+
+bool x1_analysist::pure(const irep_idt &function)
+{
+  static const std::set<std::string> library = {
+    "strlen",  "strcmp",        "strncmp", "strcasecmp", "strncasecmp",
+    "strchr",  "strrchr",       "strstr",  "memcmp",     "memchr",
+    "getenv",  "secure_getenv", "tolower", "toupper",    "isalpha",
+    "isdigit", "isalnum",       "isspace", "isupper",    "islower"};
+  const auto known = pure_cache.find(function);
+  if(known != pure_cache.end())
+    return known->second;
+  const goto_functiont *body = body_of(function);
+  if(body == nullptr)
+    return library.count(perf_aspace_display_name(function)) != 0;
+  // (recursion: impure)
+  pure_cache[function] = false;
+  bool result = true;
+  for(const auto &t : body->body.instructions)
+  {
+    const exprt *lhs = t.is_assign()          ? &t.assign_lhs()
+                       : t.is_function_call() ? &t.call_lhs()
+                                              : nullptr;
+    if(lhs != nullptr && lhs->is_not_nil())
+    {
+      const exprt &root = perf_lhs_root(*lhs);
+      if(root.id() != ID_symbol)
+        result = false;
+      else
+      {
+        const symbolt *symbol =
+          goto_model.symbol_table.lookup(to_symbol_expr(root).identifier());
+        if(symbol != nullptr && symbol->is_static_lifetime)
+          result = false;
+      }
+    }
+    if(t.is_function_call())
+    {
+      if(t.call_function().id() != ID_symbol)
+        result = false;
+      else if(!pure(to_symbol_expr(t.call_function()).get_identifier()))
+        result = false;
+    }
+    if(!result)
+      break;
+  }
+  return pure_cache[function] = result;
+}
+
+perf_x1_keyt x1_analysist::return_roots(const irep_idt &function)
+{
+  const auto known = return_cache.find(function);
+  if(known != return_cache.end())
+    return known->second;
+  if(!returning.insert(function).second)
+    return {};
+  perf_x1_keyt key;
+  const goto_functiont *body = body_of(function);
+  if(body != nullptr)
+  {
+    for(const auto &t : body->body.instructions)
+    {
+      if(t.is_set_return_value())
+        roots(function, t.return_value(), key);
+    }
+  }
+  key = resolve(function, key);
+  returning.erase(function);
+  return return_cache[function] = key;
 }
 
 perf_x1_keyt
@@ -1375,7 +1528,9 @@ x1_analysist::variant(const irep_idt &function, targett header)
       bool invariant = true;
       for(const auto &d : in_loop.at(*it))
       {
-        if(d.call)
+        // (the result of a function that only computes it does not change
+        // while its arguments do not)
+        if(d.call && !(d.result && !d.fresh && pure(d.callee)))
         {
           invariant = false;
           break;
@@ -1483,12 +1638,16 @@ key_classt x1_analysist::classify_loop(
     description = "unknown: depends on " + roots;
     return key_classt::UNKNOWN;
   }
-  bool constant = key.parameters.empty() && key.locals.empty();
-  for(const auto &g : key.globals)
+  // (locals that do not change in the loop are constant if what they are
+  // computed from is)
+  const perf_x1_keyt resolved = resolve(function, key);
+  bool constant =
+    resolved.parameters.empty() && !resolved.input && !resolved.unknown;
+  for(const auto &g : resolved.globals)
     constant &= runtime_written.count(g) == 0;
   if(constant)
   {
-    description = "constant: " + roots;
+    description = "constant: " + key_roots_text(function, resolved);
     return key_classt::CONSTANT;
   }
   description = "invariant: depends on " + roots + ", not assigned in the loop";
@@ -2158,6 +2317,20 @@ std::vector<evidencet> x1_analysist::frequency(
   return result;
 }
 
+bool x1_analysist::does_not_return(targett call) const
+{
+  if(perf_does_not_return(*call, ns))
+    return true;
+  const exprt &function = call->call_function();
+  if(function.id() != ID_symbol)
+    return false;
+  const symbolt *symbol = nullptr;
+  if(ns.lookup(to_symbol_expr(function).get_identifier(), symbol))
+    return false;
+  return symbol->type.id() == ID_code &&
+         to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn);
+}
+
 const perf_target_sett &x1_analysist::cold(const irep_idt &function)
 {
   const auto known = cold_cache.find(function);
@@ -2170,7 +2343,7 @@ const perf_target_sett &x1_analysist::cold(const irep_idt &function)
     const auto &instructions = body->body.instructions;
     for(auto t = instructions.begin(); t != instructions.end(); ++t)
     {
-      if(t->is_function_call() && perf_does_not_return(*t, ns))
+      if(t->is_function_call() && does_not_return(t))
         result.insert(t);
     }
     for(bool changed = !result.empty(); changed;)
@@ -2658,14 +2831,19 @@ void x1_analysist::findings(
       const perf_x1_opt &op = own.first;
       const targett site = own.second;
       std::vector<evidencet> evidence = frequency(f.first, site, op, exported);
-      // path operations need a constant path at the evidence
+      // path operations need a constant path at the evidence; in a
+      // program, evidence must be reachable from main
       const bool path_op = op.family == perf_x1_familyt::PATH;
+      const bool unused = !library && reachable.count(f.first) == 0;
       evidence.erase(
         std::remove_if(
           evidence.begin(),
           evidence.end(),
-          [path_op](const evidencet &e)
-          { return path_op && e.key_class != key_classt::CONSTANT; }),
+          [&](const evidencet &e)
+          {
+            return (path_op && e.key_class != key_classt::CONSTANT) ||
+                   (!library && reachable.count(e.function) == 0);
+          }),
         evidence.end());
       if(evidence.empty())
       {
@@ -2678,7 +2856,8 @@ void x1_analysist::findings(
           record.site_location = site->source_location();
           record.callee = perf_aspace_display_name(op.chain.front().callee);
           record.operation = call_text(f.first, site);
-          record.reason = init_only.count(f.first) != 0
+          record.reason = unused ? "not reachable from main"
+                          : init_only.count(f.first) != 0
                             ? "only called during initialisation or from "
                               "main outside its loops"
                             : "no per-item evidence within " +

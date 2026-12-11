@@ -1,0 +1,16 @@
+CORE
+paths.c
+--perf-findings --perf-x1-only --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^paths.c:36: X1b \[proven\] in count_present: stat\(return_value_config_path, &st\)$
+^  note: key: constant: "/etc/tool.conf"
+^perf-findings: library operations: 2 operations, 1 per item or request, 0 X1 findings, 1 X1b findings$
+--
+^paths.c:34: X1b
+^warning
+--
+The result of a function with a body is computed from what its return
+values are: config_path() returns a literal (a constant path), repo_path()
+a static buffer that snprintf fills from a directory set at run time (not
+constant, so its stat is no X1b operation).

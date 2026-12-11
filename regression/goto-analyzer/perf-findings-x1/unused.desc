@@ -1,0 +1,15 @@
+CORE
+unused.c
+--perf-findings --perf-x1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^unused.c:20: X1 \[proven\] in count_used: getpwnam\(requester\)$
+^unused.c:9: dropped X1 candidate in count_users: getpwnam\(requester\)$
+^  reason: not reachable from main$
+--
+^unused.c:9: X1
+^warning
+--
+In a program, code that main (with the initialisation and the functions
+whose address is taken) does not reach, such as the unused functions of a
+library linked into the model, is no evidence.
