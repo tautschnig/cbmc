@@ -1,0 +1,32 @@
+CORE
+batched.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^batched.c:72: S1 \[proven\] in save_marked: fflush\(out\)$
+^batched.c:83: S1 \[proven\] in save_most: fflush\(out\)$
+^batched.c:61: S1 \[proven\] in save_pairs: fflush\(out\)$
+^  note: batched: the call runs once per 4 iterations or calls \(`\(i & 3ul\) == 0ul` at batched.c:60\)$
+^  note: rank: 778 \(batched x0.25\)$
+^batched.c:101: S1 \[proven\] in convert: progress_update\(.*\)$
+^  note: progress: `progress_update` is named for progress output$
+^  note: rank: 111 \(progress x0.1\)$
+^batched.c:14: dropped S1 candidate in read_entries: fflush\(stdout\)$
+^  reason: batched: the call runs once per 1000 iterations or calls \(`count % 1000u == 0u` at batched.c:11\)$
+^batched.c:28: dropped S1 candidate in save_records: fflush\(out\)$
+^  reason: batched: the call runs once per 100 iterations or calls \(`pending == 100` at batched.c:26\)$
+^batched.c:50: dropped S1 candidate in save_values: maybe_flush\(out\)$
+^  reason: batched: the call runs once per 500 iterations or calls \(`calls >= 500` at batched.c:38\)$
+^perf-findings: small I/O: 4 S1 findings, 3 dropped$
+--
+^batched.c:(14|28|50): S1
+^warning
+--
+A flush guarded by `i % K == 0`, or by a counter that the guarded code
+resets every K items (in the loop, or a static counter in a callee), runs
+once per K iterations: with K of at least 64 it is not a finding (a
+progress dot per 1000 lines, a flush per 100 or 500 records); with a
+smaller K it ranks down by K (every fourth line, x0.25). A comparison
+with a value that the code does not reset, and a guard that holds in all
+but one of K iterations, are per iteration. Output through a function
+named for progress ranks down (x0.1).

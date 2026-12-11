@@ -63,6 +63,14 @@ Author: Michael Tautschnig
 /// paths (by name), syncs (durability may be intended) and interactive
 /// output (the loop also reads standard input); and groups the findings of
 /// one system call site.
+///
+/// A call that runs once per K items only, guarded by `i % K == 0`,
+/// `(i & (K - 1)) == 0` or a counter that the guarded code resets every K
+/// items (in the loop, or in a function on the path: a static counter), is
+/// not a finding when K is at least perf_small_trip_count, and ranks down
+/// by K otherwise (perf_s1_batcht); output through a function named for
+/// progress ranks down (progress bars and dots are updated once per percent
+/// or per star in most programs).
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SMALL_IO_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_SMALL_IO_H
@@ -178,6 +186,24 @@ struct perf_s1_stept
   bool through_pointer = false;
 };
 
+/// A guard that lets an operation run once per K iterations or
+/// calls only: a condition `x % K == r` or `(x & (K - 1)) == r`, or a
+/// counter compared with K that the guarded code resets (`if(++n == K) {
+/// fflush(f); n = 0; }`).
+struct perf_s1_batcht
+{
+  /// K: the iterations or calls per operation.
+  mp_integer per;
+  /// The guard as text, with its location.
+  std::string text;
+};
+
+/// \return \p a and \p b nested: the product of their periods; nothing if
+///   neither is set
+std::optional<perf_s1_batcht> combine_batches(
+  const std::optional<perf_s1_batcht> &a,
+  const std::optional<perf_s1_batcht> &b);
+
 /// An operation of class S1 that a call may perform, in terms of the
 /// function that makes the call.
 struct perf_s1_opt
@@ -196,6 +222,9 @@ struct perf_s1_opt
   /// True if the size is a `sizeof` (an element or a record).
   bool size_of = false;
   perf_s1_descriptort descriptor;
+  /// If set, a function on the chain makes the call only once per so many
+  /// calls of it (`static int n; if(++n % 100 == 0) fflush(f);`).
+  std::optional<perf_s1_batcht> batch;
 };
 
 /// What the rules of class S1 say about an operation in a loop.
@@ -276,6 +305,19 @@ public:
     const irep_idt &function,
     const natural_loopst::loopt &loop,
     const perf_s1_opt &op) const;
+
+  /// \param function: a function with a body
+  /// \param header: the header of \p loop, a natural loop of \p function
+  /// \param loop: the loop
+  /// \param call: a call in \p loop
+  /// \return the guard, if every path from \p header to \p call in \p loop
+  ///   passes a condition that holds once per K iterations only
+  ///   (perf_s1_batcht)
+  std::optional<perf_s1_batcht> batch_guard(
+    const irep_idt &function,
+    goto_programt::const_targett header,
+    const natural_loopst::loopt &loop,
+    goto_programt::const_targett call) const;
 
 private:
   std::unique_ptr<perf_small_io_implt> impl;

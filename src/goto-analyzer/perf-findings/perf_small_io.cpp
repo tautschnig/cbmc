@@ -266,6 +266,23 @@ diagnostic_name(const std::vector<std::string> &names)
   return word_in(names, words);
 }
 
+/// \return the name that marks progress output (mtpaint's add_stars,
+///   progress_update), if one of \p names has a word for a progress
+///   indicator
+std::optional<std::string> progress_name(const std::vector<std::string> &names)
+{
+  static const std::set<std::string> words = {
+    "progress",
+    "progressbar",
+    "pbar",
+    "spinner",
+    "throbber",
+    "stars",
+    "percent",
+    "percentage"};
+  return word_in(names, words);
+}
+
 /// \return true if \p file (a source path) or \p function names test
 ///   code: a directory test, tests, testsuite or unittest, a file whose name
 ///   starts with test or ends in test.c, or a function with the word test
@@ -448,6 +465,81 @@ channel_factt join_channels(const std::vector<channel_factt> &facts)
   return {ct::UNKNOWN, "assigned from: " + evidence};
 }
 
+/// A condition that holds once per K passes (perf_s1_batcht).
+struct batch_conditiont
+{
+  mp_integer per;
+  /// For a comparison of a counter with K: the counter, which the guarded
+  /// code must reset to a constant below K; nil for `x % K == r`.
+  exprt counter;
+};
+
+/// \return \p condition as a condition that holds once per K passes:
+///   `x % K == r`, `(x & (K - 1)) == r` (K a power of two), or a comparison
+///   `x == K`, `x >= K`, `x > K - 1` of a variable or member x (a counter,
+///   if the guarded code resets it), with K at least 2
+std::optional<batch_conditiont> batch_condition(const exprt &condition)
+{
+  const exprt &c = skip_typecast(condition);
+  if(c.operands().size() != 2)
+    return {};
+  const auto constant = [](const exprt &e) -> std::optional<mp_integer>
+  {
+    if(!e.is_constant())
+      return {};
+    return numeric_cast<mp_integer>(e);
+  };
+  const auto counter = [](const exprt &e)
+  {
+    const exprt &x = skip_typecast(e);
+    return x.id() == ID_symbol || x.id() == ID_member;
+  };
+  const exprt &a = c.operands()[0];
+  const exprt &b = c.operands()[1];
+  if(c.id() == ID_equal)
+  {
+    for(const auto &order : {std::make_pair(&a, &b), std::make_pair(&b, &a)})
+    {
+      if(!constant(*order.second).has_value())
+        continue;
+      const exprt &x = skip_typecast(*order.first);
+      if((x.id() == ID_mod || x.id() == ID_bitand) && x.operands().size() == 2)
+      {
+        const auto k = constant(skip_typecast(x.operands()[1]));
+        if(!k.has_value() || x.operands()[0].is_constant())
+          continue;
+        if(x.id() == ID_mod && *k >= 2)
+          return batch_conditiont{*k, nil_exprt{}};
+        // (a mask of the low bits: K - 1 with K a power of two)
+        const mp_integer per = *k + 1;
+        if(x.id() == ID_bitand && *k >= 1 && bitwise_and(per, *k) == 0)
+          return batch_conditiont{per, nil_exprt{}};
+        continue;
+      }
+      const auto k = constant(*order.second);
+      if(counter(x) && *k >= 2)
+        return batch_conditiont{*k, skip_typecast(x)};
+    }
+    return {};
+  }
+  // x >= K, x > K - 1, K <= x, K - 1 < x
+  std::optional<mp_integer> k;
+  const exprt *x = nullptr;
+  if((c.id() == ID_ge || c.id() == ID_gt) && constant(b).has_value())
+  {
+    k = *constant(b) + (c.id() == ID_gt ? 1 : 0);
+    x = &a;
+  }
+  else if((c.id() == ID_le || c.id() == ID_lt) && constant(a).has_value())
+  {
+    k = *constant(a) + (c.id() == ID_lt ? 1 : 0);
+    x = &b;
+  }
+  if(!k.has_value() || *k < 2 || !counter(*x))
+    return {};
+  return batch_conditiont{*k, skip_typecast(*x)};
+}
+
 /// The natural loops of one function, and which of them only retry.
 struct function_loopst
 {
@@ -603,6 +695,38 @@ public:
     const symbolt *symbol = nullptr;
     return !ns.lookup(identifier, symbol) && symbol->is_static_lifetime;
   }
+  /// \return true if \p target is reachable from \p start in \p body without
+  ///   taking the edge from \p skip_from to \p skip_to; within \p loop and
+  ///   without coming back to \p start if \p loop is set
+  bool reaches(
+    const goto_programt &body,
+    targett start,
+    targett target,
+    const natural_loopst::loopt *loop,
+    targett skip_from,
+    targett skip_to) const;
+  /// \return the guard that lets \p target run once per K passes from
+  ///   \p start only (perf_s1_batcht): every path from \p start to
+  ///   \p target (in \p loop if set, else in the whole body of \p function)
+  ///   takes an edge of a conditional jump whose condition holds once per K
+  ///   passes
+  std::optional<perf_s1_batcht> batch_guard(
+    const irep_idt &function,
+    targett start,
+    const natural_loopst::loopt *loop,
+    targett target) const;
+  /// An edge of a conditional jump whose condition holds once per K
+  /// passes.
+  struct batch_edget
+  {
+    targett from;
+    targett to;
+    batch_conditiont condition;
+    std::string text;
+  };
+  /// Per function, computed on demand: its batch edges.
+  mutable std::map<irep_idt, std::vector<batch_edget>> batch_edges_of;
+  const std::vector<batch_edget> &batch_edges(const irep_idt &function) const;
 };
 
 std::string perf_small_io_implt::key_of(const exprt &expr) const
@@ -1481,6 +1605,120 @@ perf_small_io_implt::is_retry(const natural_loopst::loopt &loop) const
          *errno_read + " and stores nothing but their results)";
 }
 
+bool perf_small_io_implt::reaches(
+  const goto_programt &body,
+  targett start,
+  targett target,
+  const natural_loopst::loopt *loop,
+  targett skip_from,
+  targett skip_to) const
+{
+  std::set<unsigned> visited{start->location_number};
+  std::vector<targett> work{start};
+  while(!work.empty())
+  {
+    const targett t = work.back();
+    work.pop_back();
+    if(t == target)
+      return true;
+    for(const auto &n : body.get_successors(t))
+    {
+      if(
+        n == body.instructions.end() || (t == skip_from && n == skip_to) ||
+        (loop != nullptr && (n == start || !loop->contains(n))))
+      {
+        continue;
+      }
+      if(visited.insert(n->location_number).second)
+        work.push_back(n);
+    }
+  }
+  return false;
+}
+
+const std::vector<perf_small_io_implt::batch_edget> &
+perf_small_io_implt::batch_edges(const irep_idt &function) const
+{
+  const auto known = batch_edges_of.find(function);
+  if(known != batch_edges_of.end())
+    return known->second;
+  std::vector<batch_edget> result;
+  if(const goto_functiont *f = body_of(function))
+  {
+    const auto &instructions = f->body.instructions;
+    for(auto g = instructions.begin(); g != instructions.end(); ++g)
+    {
+      if(
+        !g->is_goto() || !g->has_condition() || g->get_target() == std::next(g))
+      {
+        continue;
+      }
+      // the two edges of the jump with their conditions
+      const std::pair<targett, exprt> edges[] = {
+        {g->get_target(), simplify_expr(g->condition(), ns)},
+        {std::next(g), simplify_expr(not_exprt{g->condition()}, ns)}};
+      for(const auto &edge : edges)
+      {
+        if(const auto condition = batch_condition(edge.second))
+        {
+          result.push_back(
+            {g,
+             edge.first,
+             *condition,
+             "`" + from_expr(ns, function, edge.second) + "` at " +
+               location_text(g->source_location())});
+        }
+      }
+    }
+  }
+  return batch_edges_of[function] = std::move(result);
+}
+
+std::optional<perf_s1_batcht> perf_small_io_implt::batch_guard(
+  const irep_idt &function,
+  targett start,
+  const natural_loopst::loopt *loop,
+  targett target) const
+{
+  const goto_functiont *f = body_of(function);
+  if(f == nullptr || start == target)
+    return {};
+  const goto_programt &body = f->body;
+  for(const auto &edge : batch_edges(function))
+  {
+    if(
+      (loop != nullptr && !loop->contains(edge.from)) ||
+      reaches(body, start, target, loop, edge.from, edge.to))
+    {
+      continue;
+    }
+    if(edge.condition.counter.is_not_nil())
+    {
+      // a counter: the code behind the edge resets it below K
+      bool reset = false;
+      for(auto t = body.instructions.begin();
+          t != body.instructions.end() && !reset;
+          ++t)
+      {
+        if(
+          !t->is_assign() || (loop != nullptr && !loop->contains(t)) ||
+          skip_typecast(t->assign_lhs()) != edge.condition.counter)
+        {
+          continue;
+        }
+        const auto value =
+          numeric_cast<mp_integer>(simplify_expr(t->assign_rhs(), ns));
+        reset = value.has_value() && *value < edge.condition.per &&
+                !reaches(body, start, t, loop, edge.from, edge.to);
+      }
+      if(!reset)
+        continue;
+    }
+    return perf_s1_batcht{edge.condition.per, edge.text};
+  }
+  return {};
+}
+
 std::optional<perf_s1_opt> perf_small_io_implt::primitive_op(
   const irep_idt &function,
   targett call,
@@ -1683,8 +1921,15 @@ perf_small_io_implt::ops(const irep_idt &function) const
     if(!t->is_function_call() || ends.count(t->location_number) != 0)
       continue;
     const bool repeated = l.in_data_loop.count(t->location_number) != 0;
-    for(auto &op : call_ops(function, t))
+    std::vector<perf_s1_opt> call_result = call_ops(function, t);
+    // (a call that the function makes once per K calls of it only)
+    const auto guard =
+      call_result.empty()
+        ? std::optional<perf_s1_batcht>{}
+        : batch_guard(function, instructions.begin(), nullptr, t);
+    for(auto &op : call_result)
     {
+      op.batch = combine_batches(op.batch, guard);
       // an operation that a loop of this function over data repeats is
       // reported at that loop, unless its size is a parameter (a loop
       // that completes a partial transfer)
@@ -1701,6 +1946,17 @@ perf_small_io_implt::ops(const irep_idt &function) const
   }
   in_progress.erase(function);
   return per_call[function] = std::move(result);
+}
+
+std::optional<perf_s1_batcht> combine_batches(
+  const std::optional<perf_s1_batcht> &a,
+  const std::optional<perf_s1_batcht> &b)
+{
+  if(!a.has_value())
+    return b;
+  if(!b.has_value())
+    return a;
+  return perf_s1_batcht{a->per * b->per, a->text + ", " + b->text};
 }
 
 perf_small_iot::perf_small_iot(
@@ -1805,6 +2061,15 @@ std::optional<std::string> perf_small_iot::retry_loop(
            "(a retry or poll loop)";
   }
   return {};
+}
+
+std::optional<perf_s1_batcht> perf_small_iot::batch_guard(
+  const irep_idt &function,
+  goto_programt::const_targett header,
+  const natural_loopst::loopt &loop,
+  goto_programt::const_targett call) const
+{
+  return impl->batch_guard(function, header, &loop, call);
 }
 
 std::optional<std::string>
@@ -1983,6 +2248,20 @@ perf_s1_judgementt perf_small_iot::judge(
   {
     result.notes.push_back("diagnostics: " + *diagnostics);
     result.factors.emplace_back("diagnostics", 0.3);
+  }
+  // progress indicators: most update once per percent or per star, not per
+  // item
+  std::vector<std::string> functions;
+  for(const auto &f : path)
+    functions.push_back(id2string(f));
+  if(op.kind != kt::READ)
+  {
+    if(const auto name = progress_name(functions))
+    {
+      result.notes.push_back(
+        "progress: `" + *name + "` is named for progress output");
+      result.factors.emplace_back("progress", 0.1);
+    }
   }
   // test code
   for(const auto &step : op.chain)

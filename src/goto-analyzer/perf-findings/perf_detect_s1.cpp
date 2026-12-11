@@ -132,13 +132,33 @@ void perf_detectort::s1_report(
     dropped.push_back(std::move(record));
     return;
   }
-  const perf_s1_judgementt judgement =
+  perf_s1_judgementt judgement =
     small_io->judge(context.function_id, *loop.loop, op);
   if(judgement.drop.has_value())
   {
     record.reason = *judgement.drop;
     dropped.push_back(std::move(record));
     return;
+  }
+  // (a call guarded by `i % K == 0` or by a counter reset every K items,
+  // in this loop or in a function on the path, runs once per K items)
+  const std::optional<perf_s1_batcht> batch = combine_batches(
+    op.batch,
+    small_io->batch_guard(context.function_id, loop.header, *loop.loop, call));
+  if(batch.has_value())
+  {
+    const std::string text = "the call runs once per " +
+                             integer2string(batch->per) +
+                             " iterations or calls (" + batch->text + ")";
+    if(batch->per >= perf_small_trip_count)
+    {
+      record.reason = "batched: " + text;
+      dropped.push_back(std::move(record));
+      return;
+    }
+    judgement.notes.push_back("batched: " + text);
+    judgement.factors.emplace_back(
+      "batched", 1.0 / static_cast<double>(batch->per.to_long()));
   }
   const perf_s1_descriptort &descriptor = op.descriptor;
   std::string bytes_text;
