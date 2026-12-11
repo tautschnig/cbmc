@@ -193,6 +193,9 @@ static const char *class_description(const std::string &finding_class)
     return "Expensive work under a lock: a critical section contains "
            "input/output, sleeping calls, allocation or input-dependent "
            "loops";
+  if(finding_class == "S1")
+    return "Small input/output per element: a system call that moves a few "
+           "bytes, syncs or flushes once per iteration of a loop over data";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -200,8 +203,9 @@ static const char *class_description(const std::string &finding_class)
 static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
-  for(const char *id :
-      {"F1", "F2", "F4", "F6", "F7", "F8", "P1", "X1", "X1p", "X1b", "C1"})
+  const char *const ids[]{
+    "F1", "F2", "F4", "F6", "F7", "F8", "P1", "X1", "X1p", "X1b", "C1", "S1"};
+  for(const char *id : ids)
   {
     json_objectt rule;
     rule["id"] = json_stringt{id};

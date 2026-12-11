@@ -33,6 +33,11 @@ class goto_modelt;
 class message_handlert;
 class optionst;
 class perf_gatingt;
+class perf_small_iot;
+struct perf_s1_opt;
+
+/// Loops with at most this many iterations (a constant) are not reported.
+static const std::size_t perf_small_trip_count = 64;
 
 /// The footprint of one loop.
 struct loop_contextt
@@ -116,6 +121,11 @@ public:
   /// The appends with a cache of the model and of the summary files read
   /// (F8); none if not set.
   const std::set<perf_cached_appendt> *cached_appends = nullptr;
+
+  /// If set, the detector for S1 runs (perf_small_io.h).
+  const perf_small_iot *small_io = nullptr;
+  /// If set, only the detector for S1 runs.
+  bool s1_only = false;
 
   std::size_t loops = 0;
   std::size_t bmc_checks = 0;
@@ -716,6 +726,27 @@ protected:
     const perf_capt &cap,
     const std::string &counter,
     bool size) const;
+  /// \return true if the back edge of \p loop (with header \p header) can
+  ///   be taken: its condition does not simplify to false, as in the
+  ///   `do { ... } while(0)` of macros
+  bool iterates(
+    goto_programt::const_targett header,
+    const natural_loopst::loopt &loop) const;
+  /// S1 (perf_detect_s1.cpp): the calls of \p loop that move a few bytes,
+  ///   sync or flush per iteration (perf_small_iot::call_ops), reported at
+  ///   the loop that repeats them over data.
+  void detect_s1(const loop_contextt &loop);
+  /// S1: \return the header of the loop that repeats \p call over data:
+  ///   the innermost loop that iterates and contains it, and that is
+  ///   neither a counting loop of at most perf_small_trip_count iterations
+  ///   nor a retry loop; the outermost such loop if all of them are
+  std::optional<goto_programt::const_targett>
+  s1_reporting_loop(goto_programt::const_targett call) const;
+  /// S1: report \p op, an operation of \p call in \p loop, or drop it.
+  void s1_report(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const perf_s1_opt &op);
 };
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_DETECTOR_H

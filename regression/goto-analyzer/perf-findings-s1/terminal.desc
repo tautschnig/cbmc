@@ -1,0 +1,20 @@
+CORE
+terminal.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^terminal.c:13: dropped S1 candidate in read_secret: read\(fd, .*&c, .*1\)$
+^  reason: terminal \(open at terminal.c:8 of "/dev/tty"\)$
+^terminal.c:26: dropped S1 candidate in echo_keys: read\(0, .*&c, .*1\)$
+^  reason: terminal: isatty in echo_keys at terminal.c:24$
+^terminal.c:27: dropped S1 candidate in echo_keys: write\(1, .*&c, .*1\)$
+^terminal.c:35: dropped S1 candidate in get_password: read\(0, .*&c, .*1\)$
+^  reason: terminal: `get_password` is named for a terminal or a passphrase$
+^perf-findings: small I/O: 0 S1 findings, 4 dropped$
+--
+S1 \[
+^warning
+--
+Terminal input and output are not findings: a passphrase read from
+/dev/tty one byte at a time, standard input echoed after an isatty()
+check, and a password read from standard input in a function named for it.

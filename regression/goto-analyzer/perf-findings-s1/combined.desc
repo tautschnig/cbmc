@@ -1,0 +1,13 @@
+CORE
+combined.c
+--perf-findings --perf-s1
+^EXIT=0$
+^SIGNAL=0$
+^combined.c:8: F4 \[proven\] in join: strcat\(text, words\[.*i\]\)$
+^combined.c:15: S1 \[proven\] in emit: write\(fd, .*&text\[.*i\], .*1\)$
+^perf-findings: small I/O: 1 S1 findings, 0 dropped$
+--
+^warning
+--
+With --perf-s1, the S1 findings are reported with those of the loop
+detectors.

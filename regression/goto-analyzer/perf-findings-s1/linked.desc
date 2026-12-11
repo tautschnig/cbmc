@@ -1,0 +1,25 @@
+CORE
+linked1.c
+linked2.c linked3.c --perf-findings --perf-s1-only
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^linked1.c:19: S1 \[proven\] in scan_1: read\(fd, .*&c, .*1\)$
+^  note: path: scan_1 -> read \(linked1.c:19\)$
+^linked2.c:19: S1 \[proven\] in scan_2: read\(fd, .*&c, .*1\)$
+^  note: path: scan_2 -> read \(linked2.c:19\)$
+^linked3.c:19: S1 \[proven\] in scan_3: read\(fd, .*&c, .*1\)$
+^  note: path: scan_3 -> read \(linked3.c:19\)$
+^perf-findings: small I/O: 3 S1 findings, 0 dropped$
+--
+__read_chk \(
+read\$link
+^findings of unknown size:$
+^warning
+--
+A body for a primitive's name (glibc's fortified inline read) is the
+primitive, also when the linker renames the body of the second and third
+translation unit to read$link1 and read$link2: the path ends at the call in
+the model's code (so that the findings of different loops are not grouped
+under the one system call in the header) and the loop's trip count is that
+of a read loop.

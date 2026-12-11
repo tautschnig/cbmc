@@ -30,9 +30,6 @@ Author: Michael Tautschnig
 /// considered worth a finding: traversing them costs a constant.
 static const std::size_t small_object_bytes = 64;
 
-/// Loops with at most this many iterations (a constant) are not reported.
-static const mp_integer small_trip_count = 64;
-
 loop_contextt perf_detectort::make_loop_context(
   goto_programt::const_targett header,
   const natural_loopst::loopt &loop) const
@@ -1133,13 +1130,31 @@ perf_findingt perf_detectort::make_record(
   return record;
 }
 
+bool perf_detectort::iterates(
+  goto_programt::const_targett header,
+  const natural_loopst::loopt &loop) const
+{
+  for(const auto &t : loop)
+  {
+    if(
+      t->is_goto() && t->get_target() == header &&
+      !simplify_expr(t->condition(), context.ns).is_false())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 void perf_detectort::operator()()
 {
-  detect_f8();
+  if(!s1_only)
+    detect_f8();
   natural_loops(context.goto_function.body);
   if(natural_loops.loop_map.empty())
     return;
-  compute_escaped();
+  if(!s1_only)
+    compute_escaped();
 
   for(const auto &loop : natural_loops.loop_map)
   {
@@ -1159,45 +1174,40 @@ void perf_detectort::operator()()
   {
     // `do { ... } while(0)`, as used in macros, has a back edge that is
     // never taken.
-    bool iterates = false;
-    for(const auto &t : loop_entry.second)
-    {
-      if(
-        t->is_goto() && t->get_target() == loop_entry.first &&
-        !simplify_expr(t->condition(), context.ns).is_false())
-      {
-        iterates = true;
-      }
-    }
-    if(!iterates)
+    if(!iterates(loop_entry.first, loop_entry.second))
       continue;
     ++loops;
     const loop_contextt loop =
       make_loop_context(loop_entry.first, loop_entry.second);
     const std::size_t first_finding = findings.size();
-    for(const auto &call : loop.calls)
+    if(!s1_only)
     {
-      if(innermost.at(call) != loop.header)
-        continue;
-      detect_f2(loop, call);
-      const std::size_t before = findings.size();
-      detect_f4(loop, call);
-      // (a finding of low confidence does not stop F7)
-      if(findings.size() > before && !findings.back().low_confidence)
-        f4_reported.emplace(
-          loop.header->location_number, call->location_number);
+      for(const auto &call : loop.calls)
+      {
+        if(innermost.at(call) != loop.header)
+          continue;
+        detect_f2(loop, call);
+        const std::size_t before = findings.size();
+        detect_f4(loop, call);
+        // (a finding of low confidence does not stop F7)
+        if(findings.size() > before && !findings.back().low_confidence)
+          f4_reported.emplace(
+            loop.header->location_number, call->location_number);
+      }
+      detect_f1(loop);
+      detect_f7(loop);
+      detect_f6(loop);
+      detect_f9(loop);
+      detect_f2_tail(loop);
     }
-    detect_f1(loop);
-    detect_f7(loop);
-    detect_f6(loop);
-    detect_f9(loop);
-    detect_f2_tail(loop);
+    if(small_io != nullptr)
+      detect_s1(loop);
 
     // A loop with a small constant number of iterations saves only a
     // constant amount of work.
     const auto trip_count = constant_trip_count(loop);
     if(
-      trip_count.has_value() && *trip_count <= small_trip_count &&
+      trip_count.has_value() && *trip_count <= perf_small_trip_count &&
       findings.size() > first_finding)
     {
       for(auto it = findings.begin() + first_finding; it != findings.end();

@@ -1,0 +1,29 @@
+CORE
+elements.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^elements.c:21: S1 \[proven\] in save_values: write\(fd, .*&values\[.*i\], sizeof\(const uint32_t\).*\)$
+^  note: bytes: 4 bytes \(a sizeof\)$
+^  note: descriptor: `fd`: unknown \(parameter `fd` of save_values\)$
+^elements.c:28: S1 \[proven\] in save_values_through_callee: put_u32\(fd, values\[.*i\]\)$
+^  cost: per iteration: one write of 4 bytes \(a sizeof\) \(through put_u32\)$
+^  note: path: save_values_through_callee -> put_u32 \(elements.c:28\) -> write \(elements.c:14\)$
+^elements.c:52: S1 \[proven\] in save_headers: write\(fd, .*&headers\[.*i\]\[.*j\], .*1\)$
+^  loop at elements.c:49$
+^elements.c:35: S1 \[proven\] in save_records: write\(fd, .*&records\[.*i\], sizeof\(const struct record\).*\)$
+^  note: bytes: 64 bytes \(a sizeof\)$
+^  note: rank: 3122$
+^elements.c:42: dropped S1 candidate in save_header: write\(fd, .*&header\[.*i\], .*1\)$
+^  reason: the loop runs at most 4 times$
+^perf-findings: small I/O: 4 S1 findings, 1 dropped$
+--
+^elements.c:60: .*S1
+^warning
+--
+One system call per element of an array (4 bytes, 64 bytes, through a
+callee that writes its 4-byte argument) is a candidate; records of more
+than 16 bytes rank below byte-sized transfers. Four writes in a counting
+loop of four iterations save a constant, unless an outer loop over data
+repeats them (save_headers is reported at its outer loop). Pages of 4096
+bytes are not candidates.

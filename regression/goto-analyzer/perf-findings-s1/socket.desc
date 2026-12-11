@@ -1,0 +1,16 @@
+CORE
+socket.c
+--perf-findings --perf-s1-only
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^socket.c:10: S1 \[proven\] in read_line: recv\(sock, .*&c, .*1, 0\)$
+^  note: descriptor: `sock`: socket \(recv\)$
+^  note: rank: 2222$
+^socket.c:24: S1 \[proven\] in send_reply: send\(client, .*&reply\[.*i\], .*1, 0\)$
+^  note: descriptor: `client`: socket \(send\)$
+--
+^warning
+--
+A line read from a socket one byte at a time, and a reply sent one byte at
+a time, are candidates that rank below data streams (sockets).

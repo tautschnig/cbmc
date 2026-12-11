@@ -1,0 +1,26 @@
+CORE
+errors.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^errors.c:48: S1 \[proven\] in save: put_byte\(fd, data\[.*i\]\)$
+^  note: path: save -> put_byte \(errors.c:48\) -> write \(errors.c:40\)$
+^errors.c:69: S1 \[proven\] in save_pairs: write_all\(fd, pairs\[.*i\], .*2\)$
+^  note: path: save_pairs -> write_all \(errors.c:69\) -> write \(errors.c:56\)$
+^  note: bytes: 2 bytes$
+^errors.c:30: dropped S1 candidate in check_all: write\(2, .*\)$
+^  reason: the call is on a path that leaves the loop \(an error or end path\)$
+^errors.c:40: dropped S1 candidate in put_byte: write\(fd, .*&c, .*1\)$
+^  reason: a retry loop: the loop retries its system calls after errors \(it reads errno at errors.c:40 and stores nothing but their results\)$
+^perf-findings: small I/O: 2 S1 findings, 2 dropped$
+--
+^errors.c:15: .*S1
+^errors.c:(84|93): .*S1
+^warning
+--
+Writes on error paths (before a return or abort() in the loop) are not
+findings, nor is the retry loop of a write after EINTR; the loop over data
+that calls the retrying write per element is. A write that completes a
+partial transfer of the size it is given is a write of that size per
+call (2 bytes per element). A buffered writer writes its buffered length,
+so the loop that puts a byte at a time into it has no candidate.

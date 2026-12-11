@@ -1,0 +1,15 @@
+CORE
+ranking.c
+--perf-findings --perf-s1-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nranking.c:24: S1 \[proven\] in scan_file: read\(fd, [^\n]*\n(  [^\n]*\n)*ranking.c:14: S1 \[proven\] in filter: write\(1, [^\n]*\n(  [^\n]*\n)*ranking.c:13: S1 \[proven\] in filter: read\(0, [^\n]*\n(  [^\n]*\n)*ranking.c:33: S1 \[proven\] in serve: recv\(sock, [^\n]*\n(  [^\n]*\n)*ranking.c:44: S1 \[proven\] in read_settings: read\(fd, 
+  note: descriptor: `sock`: socket \(socket at ranking.c:54 \(from main at ranking.c:54\)\)\n
+  note: descriptor: `1`: standard \(standard output\)\n
+--
+^warning
+--
+Ranking: a file read one byte at a time first, then standard input and
+output (data streams of unknown kind), then a socket (its descriptor
+comes from the caller's socket()), then a file read at set-up.

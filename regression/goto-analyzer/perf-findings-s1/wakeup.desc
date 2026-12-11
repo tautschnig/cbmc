@@ -1,0 +1,21 @@
+CORE
+wakeup.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^wakeup.c:34: dropped S1 candidate in push_all: kick\(q\)$
+^  reason: wake-up: a pipe or socket pair that moves at most 8 bytes per call \(pipe at wakeup.c:18\)$
+^wakeup.c:43: dropped S1 candidate in signal_all: write\(q->efd, .*\)$
+^  reason: wake-up: an eventfd, signalfd or timerfd \(eventfd at wakeup.c:19\)$
+^wakeup.c:50: dropped S1 candidate in notify_all: write\(q->notify_fd, .*\)$
+^  reason: wake-up: `notify_fd` is named for waking or notifying$
+^wakeup.c:57: dropped S1 candidate in drain: read\(q->wake\[.*0\], .*\)$
+^  reason: wake-up: `wake` is named for waking or notifying$
+^perf-findings: small I/O: 0 S1 findings, 4 dropped$
+--
+S1 \[
+^warning
+--
+Wake-ups are not findings: a byte into a pipe (through a callee, the
+descriptor from pipe() on the same member), an eventfd counter, a
+descriptor named for notifying, and the loop that drains a wake-up pipe.

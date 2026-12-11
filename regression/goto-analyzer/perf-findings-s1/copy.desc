@@ -1,0 +1,23 @@
+CORE
+copy.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^copy.c:12: S1 \[proven\] in copy_bytes: read\(in, .*&c, .*1\)$
+^  loop at copy.c:12$
+^  cost: per iteration: one read of 1 byte$
+^  note: descriptor: `in`: file \(open at copy.c:7\)$
+^  size: large, saving n system calls -> n/B, B = the items per buffer$
+^  trip count \(n\): while `return_value_read == 1l`$
+^copy.c:13: S1 \[proven\] in copy_bytes: write\(out, .*&c, .*1\)$
+^  note: descriptor: `out`: file \(open at copy.c:8\)$
+^perf-findings: small I/O: 2 S1 findings, 0 dropped$
+--
+^copy.c:(28|29): S1
+^copy.c:(28|29): dropped S1
+^warning
+--
+A byte-wise copy of a file makes a read and a write system call per byte:
+both are large-saving candidates (the loop reads until the end of the
+input). The same copy with a 64 KiB buffer has no candidate.

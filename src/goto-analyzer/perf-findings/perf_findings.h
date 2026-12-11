@@ -34,6 +34,9 @@ Author: Michael Tautschnig
 /// - C1 expensive work under a lock (with --perf-critical-sections): a
 ///   critical section contains input-dependent loops, input/output, system
 ///   calls, sleeping calls or allocation (perf_critical_sections.h).
+/// - S1 small input/output system calls per element (with --perf-s1): a
+///   system call that moves a few bytes, syncs or flushes once per
+///   iteration of a loop over data (perf_small_io.h).
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a
@@ -73,6 +76,7 @@ class optionst;
   "(perf-summaries):(perf-summaries-out):(perf-skip-summarised)" \
   "(perf-address-space)(perf-address-space-only)" \
   "(perf-x1)(perf-x1-only)" \
+  "(perf-s1)(perf-s1-only)" \
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
@@ -133,6 +137,13 @@ class optionst;
   " ({y--perf-client-loops})\n" \
   " {y--perf-x1-only} \t report only the X1 and X1b findings (with" \
   " {y--perf-address-space-only}: also the P1 findings)\n" \
+  " {y--perf-s1} \t also report S1 findings: a system call that moves at" \
+  " most 512 bytes (read, write, send, recv, pread, pwrite), a sync" \
+  " (fsync, fdatasync), a flush (fflush), or a byte of output to a stream" \
+  " without a buffer, once per iteration of a loop over data\n" \
+  " {y--perf-s1-only} \t report only the S1 findings (with" \
+  " {y--perf-address-space-only} or {y--perf-x1-only}: also their" \
+  " findings)\n" \
   " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
   " packages that start threads and call it (lines: function, count," \
   " packages separated by commas); a library's P1 finding needs that the" \
@@ -224,7 +235,11 @@ struct perf_workt
     TRAVERSAL,
     /// A search of a collection per iteration by an inner loop (F6):
     /// O(n*m) -> O(n+m), categorised by the trip count.
-    SEARCH
+    SEARCH,
+    /// A system call that moves a few bytes, syncs or flushes per
+    /// iteration (S1): n system calls -> n/B with a buffer of B bytes,
+    /// categorised by the trip count.
+    SYSTEM_CALLS
   };
   kindt kind = kindt::QUADRATIC;
   /// TRAVERSAL: the call that traverses, the pointer to the traversed

@@ -57,6 +57,7 @@ Author: Michael Tautschnig
 #include "perf_library_ops.h"
 #include "perf_output.h"
 #include "perf_rust.h"
+#include "perf_small_io.h"
 #include "perf_summary.h"
 #include "perf_util.h"
 #include "perf_visibility.h"
@@ -436,6 +437,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
       "perf-address-space-only", cmdline.isset("perf-address-space-only"));
     options.set_option("perf-x1", cmdline.isset("perf-x1"));
     options.set_option("perf-x1-only", cmdline.isset("perf-x1-only"));
+    options.set_option("perf-s1", cmdline.isset("perf-s1"));
+    options.set_option("perf-s1-only", cmdline.isset("perf-s1-only"));
     if(cmdline.isset("perf-threaded-clients"))
     {
       options.set_option(
@@ -648,20 +651,23 @@ int perf_findings(
   perf_function_pointerst function_pointers;
   function_pointers.collect(goto_model);
 
-  // P1 (perf_address_space.h) and X1 (perf_library_ops.h): with
-  // --perf-address-space-only or --perf-x1-only, the loop detectors do not
-  // run, and the summaries are only computed for the outputs that need them
-  // (summary files, interface summaries, the callee report)
+  // P1 (perf_address_space.h), X1 (perf_library_ops.h) and S1
+  // (perf_small_io.h): with --perf-address-space-only, --perf-x1-only or
+  // --perf-s1-only, the loop detectors do not run, and the summaries are
+  // only computed for the outputs that need them (summary files, interface
+  // summaries, the callee report)
   const bool x1_only = options.get_bool_option("perf-x1-only");
   const bool x1 = x1_only || options.get_bool_option("perf-x1");
   const bool address_space_only =
     options.get_bool_option("perf-address-space-only");
   const bool address_space =
     address_space_only || options.get_bool_option("perf-address-space");
-  const bool detectors_only = address_space_only || x1_only;
+  const bool s1_only = options.get_bool_option("perf-s1-only");
+  const bool s1 = s1_only || options.get_bool_option("perf-s1");
+  const bool loop_detectors = !address_space_only && !x1_only && !s1_only;
   const bool summaries_out = options.is_set("perf-summaries-out");
   const bool interface_out = options.is_set("perf-interface-out");
-  const bool compute_summaries = !detectors_only || summaries_out ||
+  const bool compute_summaries = loop_detectors || summaries_out ||
                                  interface_out ||
                                  options.is_set("perf-callee-report");
   const auto summaries_start = std::chrono::steady_clock::now();
@@ -796,7 +802,7 @@ int perf_findings(
       dropped,
       log);
   }
-  if(detectors_only)
+  if(!loop_detectors && !s1)
   {
     const auto end = std::chrono::steady_clock::now();
     statistics.detectors_seconds =
@@ -835,9 +841,18 @@ int perf_findings(
     gating = std::make_unique<perf_gatingt>(
       goto_model, ns, gating_options, message_handler);
   }
+  std::unique_ptr<perf_small_iot> small_io;
+  if(s1)
+  {
+    small_io =
+      std::make_unique<perf_small_iot>(goto_model, ns, function_pointers);
+  }
   for(const auto &entry : goto_model.goto_functions.function_map)
   {
     if(!entry.second.body_available())
+      continue;
+    // (without the loop detectors, only the functions that S1 may report)
+    if(!loop_detectors && !small_io->has_candidates(entry.first))
       continue;
     if(!perf_analysed(entry.second))
     {
@@ -879,6 +894,8 @@ int perf_findings(
       goto_model, context, options, message_handler, findings, dropped};
     detector.gating = gating.get();
     detector.cached_appends = &cached_appends;
+    detector.small_io = small_io.get();
+    detector.s1_only = !loop_detectors;
     detector();
     statistics.loops += detector.loops;
     statistics.bmc_checks += detector.bmc_checks;
@@ -951,6 +968,20 @@ int perf_findings(
       for(auto &finding : *list)
         perf_jvm_demangle(finding, ns);
     }
+  }
+
+  if(small_io)
+  {
+    perf_small_io_rank(findings);
+    std::size_t s1_findings = 0;
+    std::size_t s1_dropped = 0;
+    for(const auto &finding : findings)
+      s1_findings += finding.finding_class == "S1";
+    for(const auto &record : dropped)
+      s1_dropped += record.finding_class == "S1";
+    log.status() << "perf-findings: small I/O: " << s1_findings
+                 << " S1 findings, " << s1_dropped << " dropped"
+                 << messaget::eom;
   }
 
   log.status() << "perf-findings: " << findings.size() << " findings, "

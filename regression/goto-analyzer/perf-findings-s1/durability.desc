@@ -1,0 +1,36 @@
+CORE
+durability.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^durability.c:72: S1 \[proven\] in dump_unbuffered: putc\(c, out\)$
+^  note: descriptor: `out`: file \(fopen at durability.c:66\), without a buffer$
+^durability.c:52: S1 \[proven\] in dump_to_stderr: fputc\(c, stderr\)$
+^  note: descriptor: `stderr`: standard \(stderr\), without a buffer$
+^durability.c:16: S1 \[proven\] in append_lines: fflush\(log\)$
+^  note: descriptor: `log`: file \(fopen at durability.c:9\)$
+^durability.c:17: S1 \[proven\] in append_lines: fsync\(return_value_fileno\)$
+^  note: descriptor: `fileno\(log\)`: file \(fileno at durability.c:17 of fopen at durability.c:9\)$
+^  note: durability: a sync per record may be intended \(databases, mail spools, journals\); check whether each record must be durable on its own$
+^  note: rank: 1612 \(durability x0.5\)$
+^findings of unknown size:$
+^durability.c:29: S1 \[proven\] in print_lines: fflush\(stdout\)$
+^  size reason: a flush of `stdout`: a terminal, a pipe or a file at run time$
+^durability.c:40: S1 \[proven\] in command_loop: fflush\(stdout\)$
+^  note: rank: 111 \(interactive x0.1\)$
+^  size reason: interactive: the loop also reads standard input \(fgets at durability.c:41\)$
+^durability.c:84: dropped S1 candidate in to_memory: fflush\(out\)$
+^  reason: a stream in memory: no system call \(fmemopen at durability.c:79\)$
+^perf-findings: small I/O: 6 S1 findings, 1 dropped$
+--
+^durability.c:60: .*S1
+^warning
+--
+An fsync per line is a candidate with a note on durability (ranked down),
+as is an fflush per line of a file from fopen(); an fflush of standard
+output per line is of unknown size (a terminal, pipe or file at run time),
+and in a loop that reads standard input it is interactive output (ranked
+down). A byte of output per call to a stream without a buffer (stderr, or
+setvbuf with _IONBF) is a candidate; to a stream with a buffer it is not.
+A stream in memory makes no system calls.

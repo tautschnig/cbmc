@@ -1,0 +1,20 @@
+CORE
+copy.c
+--perf-findings --perf-s1-only --json -
+^EXIT=0$
+^SIGNAL=0$
+"class": "S1"
+"callee": "read"
+"category": "large"
+"saving": "n system calls -> n/B, B = the items per buffer"
+"kind": "read"
+"channel": "file"
+"bytes": 1
+"site": "copy.c:13"
+"score": 3224.00
+"S1/proven": 2
+--
+^warning
+--
+The JSON report has the S1 findings with their size gate, the details
+(kind, bytes, channel, site of the system call) and the rank as score.

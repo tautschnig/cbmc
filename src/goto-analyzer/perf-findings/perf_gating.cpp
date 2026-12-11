@@ -1076,6 +1076,11 @@ void perf_gatingt::gate(
     gate.work = "linear in the collection searched";
     small_or_unknown(trips);
     break;
+  case perf_workt::kindt::SYSTEM_CALLS:
+    gate.saving = "n system calls -> n/B, B = the items per buffer";
+    gate.work = "one system call";
+    small_or_unknown(trips);
+    break;
   case perf_workt::kindt::TRAVERSAL:
   {
     const perf_quantityt work = work_size(context, loop, finding);

@@ -1,0 +1,13 @@
+CORE
+setup.c
+--perf-findings --perf-s1-only
+^EXIT=0$
+^SIGNAL=0$
+^setup.c:16: S1 \[proven\] in load_config: read\(fd, .*&c, .*1\)$
+^  note: set-up: on the path through load_config, which sets up, loads or configures$
+^  note: rank: 967 \(set-up x0.3\)$
+--
+^warning
+--
+A configuration file read one byte at a time is a candidate that ranks
+down: the function loads its configuration (set-up).
