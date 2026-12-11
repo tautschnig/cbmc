@@ -1,0 +1,21 @@
+CORE
+environment.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nenvironment.c:54: X1 \[proven\] in count_daemon_paths: getpwnam\("daemon"\)\n  loop at environment.c:52\n  cost: per iteration: in the loop of count_daemon_paths at environment.c:52: getpwnam \(nss, key constant\)
+small findings \(not reported by default\):\nenvironment.c:39: X1 \[proven\] in count_home_paths: home_dir\(\)
+^  note: environment: home_dir makes the call at environment.c:15 only when getenv\("HOME"\) returned NULL or an empty string \(a fallback\)$
+^  note: rank: [0-9]+ \(environment x0.3\)$
+^  size reason: only when the environment lacks a variable: home_dir makes the call at environment.c:15
+^environment.c:41: X1 \[proven\] in count_home_paths: cache_home\(\)
+^  note: environment: cache_home makes the call at environment.c:27 only when getenv\("XDG_CACHE_HOME"\) returned NULL or an empty string \(a fallback\)$
+--
+^environment.c:(39|41): X1 .*\n  loop .*\n  cost: .*\n  fix: .*\n  note: frequency: .*\n(  note: .*\n)*  size: large
+^warning
+--
+Account lookups made only when getenv failed (Ruby's rb_default_home_dir
+looks up the account when HOME is not set; the same when the value is NULL
+or empty) are a fallback: small, ranked x0.3. A lookup made when the
+variable is set (count_daemon_paths) is a large finding.

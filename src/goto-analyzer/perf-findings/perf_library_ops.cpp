@@ -945,6 +945,18 @@ private:
   ///   empty otherwise
   std::string
   status_retry(const irep_idt &function, targett header, targett call);
+  /// \return a description of the failed environment lookup if \p call in
+  ///   \p function is only made when getenv (secure_getenv, g_getenv)
+  ///   returned NULL or an empty string: every path from the entry to the
+  ///   call takes the edge of a test of the result on which it is NULL or
+  ///   empty (Ruby's rb_default_home_dir looks the account up only when
+  ///   `HOME` is not set); empty otherwise
+  std::string environment_guard(const irep_idt &function, targett call);
+  std::map<std::pair<irep_idt, unsigned>, std::string> environment_cache;
+  /// \return why a function on the path makes its call only when the
+  ///   environment lacks a variable, or empty
+  std::string environment_reason(
+    const std::vector<std::pair<irep_idt, std::optional<targett>>> &levels);
   /// \return why a function on the path makes its call only when a request
   ///   is retried after a failed status, or empty
   std::string retried_reason(
@@ -3273,6 +3285,180 @@ std::string x1_analysist::cold_reason(
   return {};
 }
 
+std::string
+x1_analysist::environment_guard(const irep_idt &function, targett call)
+{
+  const auto id = std::make_pair(function, call->location_number);
+  const auto known = environment_cache.find(id);
+  if(known != environment_cache.end())
+    return known->second;
+  std::string &result = environment_cache[id];
+  const goto_functiont *f = body_of(function);
+  if(f == nullptr || f->body.instructions.size() > 20000)
+    return result;
+  const goto_programt &body = f->body;
+  const auto &d = defs(function);
+  // the local variables that hold the result of getenv (also through a
+  // copy), with the name of the variable
+  auto getenv_call = [](const irep_idt &callee)
+  {
+    const std::string n = perf_aspace_display_name(callee);
+    return n == "getenv" || n == "secure_getenv" || n == "__secure_getenv" ||
+           n == "g_getenv";
+  };
+  std::map<irep_idt, std::string> results;
+  for(const auto &entry : d)
+  {
+    std::string name;
+    bool all = !entry.second.empty();
+    for(const auto &def : entry.second)
+    {
+      const deft *call_def = &def;
+      if(!def.call && def.sources.size() == 1)
+      {
+        // (a copy of another local that holds a call's result)
+        const exprt &rhs = skip_typecast(def.sources.front());
+        const auto other = rhs.id() == ID_symbol
+                             ? d.find(to_symbol_expr(rhs).identifier())
+                             : d.end();
+        call_def = other != d.end() && other->second.size() == 1
+                     ? &other->second.front()
+                     : nullptr;
+      }
+      if(
+        call_def == nullptr || !call_def->result ||
+        !getenv_call(call_def->callee))
+      {
+        all = false;
+        break;
+      }
+      if(!call_def->sources.empty())
+      {
+        if(const auto literal = perf_string_literal(call_def->sources.front()))
+          name = *literal;
+      }
+    }
+    const symbolt *symbol = goto_model.symbol_table.lookup(entry.first);
+    if(
+      all && symbol != nullptr && !symbol->is_static_lifetime &&
+      symbol->type.id() == ID_pointer)
+    {
+      results.emplace(entry.first, name);
+    }
+  }
+  if(results.empty())
+    return result;
+  // the edges on which a tested result is NULL or empty: \p c with the
+  // truth value \p truth implies that the result of getenv in `results`
+  // is NULL or empty (`!dir`, `dir == 0 || *dir == 0`)
+  std::string variable;
+  std::function<bool(const exprt &, bool)> implies_failure =
+    [&](const exprt &c, bool truth) -> bool
+  {
+    const exprt &e = skip_typecast(c);
+    if(e.id() == ID_not)
+      return implies_failure(to_not_expr(e).op(), !truth);
+    if(e.id() == ID_or || e.id() == ID_and)
+    {
+      // (an `or` that holds, or an `and` that does not, needs every operand
+      // to imply the failure)
+      const bool every = (e.id() == ID_or) == truth;
+      bool all = !e.operands().empty(), any = false;
+      for(const auto &op : e.operands())
+      {
+        const bool f = implies_failure(op, truth);
+        all &= f;
+        any |= f;
+      }
+      return every ? all : any;
+    }
+    if(
+      (e.id() != ID_equal && e.id() != ID_notequal) || e.operands().size() != 2)
+    {
+      return false;
+    }
+    const exprt &a = skip_typecast(e.operands()[0]);
+    const exprt &b = skip_typecast(e.operands()[1]);
+    auto is_zero = [](const exprt &x)
+    { return x.is_constant() && (x.is_zero() || x.get(ID_value) == ID_NULL); };
+    const exprt *v = is_zero(b) ? &a : is_zero(a) ? &b : nullptr;
+    if(v == nullptr)
+      return false;
+    // `v == NULL`, or `*v == 0` (an empty value)
+    const exprt *tested = v;
+    if(v->id() == ID_dereference)
+      tested = &skip_typecast(to_dereference_expr(*v).pointer());
+    else if(v->id() == ID_index)
+      tested = &skip_typecast(to_index_expr(*v).array());
+    if(tested->id() != ID_symbol)
+      return false;
+    const auto r = results.find(to_symbol_expr(*tested).identifier());
+    if(r == results.end())
+      return false;
+    if((e.id() == ID_equal) != truth)
+      return false;
+    variable = r->second;
+    return true;
+  };
+  std::map<
+    targett,
+    std::set<targett, goto_programt::target_less_than>,
+    goto_programt::target_less_than>
+    cuts;
+  for(auto g = body.instructions.begin(); g != body.instructions.end(); ++g)
+  {
+    if(!g->is_goto() || g->condition().is_true() || g->targets.size() != 1)
+      continue;
+    if(implies_failure(g->condition(), true))
+      cuts[g].insert(g->get_target());
+    if(implies_failure(g->condition(), false))
+      cuts[g].insert(std::next(g));
+  }
+  if(cuts.empty())
+    return result;
+  perf_target_sett seen;
+  std::vector<targett> work{body.instructions.begin()};
+  while(!work.empty())
+  {
+    const targett t = work.back();
+    work.pop_back();
+    if(t == body.instructions.end() || !seen.insert(t).second)
+      continue;
+    const auto cut = cuts.find(t);
+    for(const auto &next : body.get_successors(t))
+    {
+      if(cut != cuts.end() && cut->second.count(next) != 0)
+        continue;
+      work.push_back(next);
+    }
+  }
+  if(seen.count(call) == 0)
+  {
+    result = "getenv(" +
+             (variable.empty() ? std::string{"..."} : "\"" + variable + "\"") +
+             ") returned NULL or an empty string";
+  }
+  return result;
+}
+
+std::string x1_analysist::environment_reason(
+  const std::vector<std::pair<irep_idt, std::optional<targett>>> &levels)
+{
+  for(const auto &level : levels)
+  {
+    if(!level.second.has_value())
+      continue;
+    const std::string g = environment_guard(level.first, *level.second);
+    if(!g.empty())
+    {
+      return perf_aspace_display_name(level.first) + " makes the call at " +
+             perf_aspace_location_text((*level.second)->source_location()) +
+             " only when " + g + " (a fallback)";
+    }
+  }
+  return {};
+}
+
 std::string x1_analysist::retried_reason(
   const std::vector<std::pair<irep_idt, std::optional<targett>>> &levels)
 {
@@ -3475,6 +3661,8 @@ struct entryt
   /// The operation starts a process whose result is not cacheable (class
   /// X1p).
   std::string uncacheable;
+  /// The operation is made only when an environment variable is not set.
+  std::string environment;
   /// Other evidence beyond the sites at which the operation is reported.
   std::vector<std::string> others;
   tript trip;
@@ -3642,6 +3830,7 @@ void x1_analysist::findings(
         entry.cached = cached_reason(path_levels);
         entry.cold = cold_reason(path_levels);
         entry.retried = retried_reason(path_levels);
+        entry.environment = environment_reason(path_levels);
         entry.init = init_only.count(e.function) != 0;
         if(!e.retry.empty())
           entry.retry = e.retry.front();
@@ -3789,6 +3978,7 @@ void x1_analysist::findings(
            &entry.cached,
            &entry.cold,
            &entry.retried,
+           &entry.environment,
            &entry.uncacheable})
       {
         if(!factor->empty())
@@ -3822,6 +4012,12 @@ void x1_analysist::findings(
       {
         entry.category = perf_size_categoryt::SMALL;
         entry.reason = "only when a request is retried: " + entry.retried;
+      }
+      else if(!entry.environment.empty())
+      {
+        entry.category = perf_size_categoryt::SMALL;
+        entry.reason =
+          "only when the environment lacks a variable: " + entry.environment;
       }
       else if(!entry.uncacheable.empty())
       {
@@ -3965,17 +4161,19 @@ void x1_analysist::findings(
          &main.cached,
          &main.cold,
          &main.retried,
+         &main.environment,
          &main.uncacheable})
     {
       if(!s->empty())
       {
         record.notes.push_back(
           std::string{
-            s == &main.setup     ? "set-up: "
-            : s == &main.cached  ? "cache: "
-            : s == &main.cold    ? "error path: "
-            : s == &main.retried ? "retry: "
-                                 : "not cacheable: "} +
+            s == &main.setup         ? "set-up: "
+            : s == &main.cached      ? "cache: "
+            : s == &main.cold        ? "error path: "
+            : s == &main.retried     ? "retry: "
+            : s == &main.environment ? "environment: "
+                                     : "not cacheable: "} +
           *s);
       }
     }
@@ -3994,6 +4192,8 @@ void x1_analysist::findings(
       factors.push_back("error path x0.3");
     if(!main.retried.empty())
       factors.push_back("retry x0.3");
+    if(!main.environment.empty())
+      factors.push_back("environment x0.3");
     if(!main.uncacheable.empty())
       factors.push_back("not cacheable x0.3");
     std::string rank_text =
