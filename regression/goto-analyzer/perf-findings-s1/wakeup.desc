@@ -10,7 +10,7 @@ wakeup.c
 ^wakeup.c:50: dropped S1 candidate in notify_all: write\(q->notify_fd, .*\)$
 ^  reason: wake-up: `notify_fd` is named for waking or notifying$
 ^wakeup.c:57: dropped S1 candidate in drain: read\(q->wake\[.*0\], .*\)$
-^  reason: wake-up: `wake` is named for waking or notifying$
+^  reason: a retry loop: the loop discards what it reads \(read at wakeup.c:57\)
 ^perf-findings: small I/O: 0 S1 findings, 4 dropped$
 --
 S1 \[

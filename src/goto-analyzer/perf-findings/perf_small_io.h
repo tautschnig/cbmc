@@ -34,10 +34,13 @@ Author: Michael Tautschnig
 /// 4 bytes on the caller's descriptor. A callee's operation is lifted only
 /// if it runs once per call: not in a loop of the callee over data (that
 /// loop is where it is reported), except in a loop that completes a partial
-/// transfer (the size is a parameter) or retries after `EINTR` (a retry
-/// loop). Operations in blocks that end the program (`abort`, `exit`, ...)
-/// are not operations. A wrapper that buffers passes its buffered length,
-/// not a constant, to the system call, so it has no operation.
+/// transfer (the size is a parameter), retries after `EINTR` (a retry
+/// loop), or discards what it reads into a character buffer (it only
+/// compares the data: a loop that drains a descriptor or waits for the
+/// expected reply of a device; perf_small_iot::retry_loop). Operations in
+/// blocks that end the program (`abort`, `exit`, ...) are not operations.
+/// A wrapper that buffers passes its buffered length, not a constant, to
+/// the system call, so it has no operation.
 ///
 /// The descriptor or stream of each operation is classified
 /// (perf_s1_channelt) from its definitions in the function (`open`,
@@ -274,9 +277,12 @@ public:
   /// \param call: a call in that loop
   /// \return a description if the loop does not repeat \p call per item:
   ///   it only retries its system calls (it reads errno, and assigns
-  ///   nothing but the results of its calls), or it cannot reach its header
-  ///   again after \p call returns success (the size of a read or write,
-  ///   0 for a sync or flush): a retry or poll loop
+  ///   nothing but the results of its calls), or it discards what it reads
+  ///   (it reads more than perf_s1_tiny_bytes bytes per call into
+  ///   character buffers, compares the data and stores nothing else), or
+  ///   it cannot reach its header again after \p call returns success (the
+  ///   size of a read or write, 0 for a sync or flush): a retry, drain or
+  ///   poll loop
   std::optional<std::string> retry_loop(
     const irep_idt &function,
     goto_programt::const_targett header,

@@ -1,0 +1,26 @@
+CORE
+replies.c
+--perf-findings --perf-s1-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^replies.c:45: dropped S1 candidate in get_id: read_reply\(fd, .*shm->buf, 511\)$
+^  reason: a retry loop: the loop discards what it reads \(read_reply at replies.c:45\): it stores nothing but the results and into the buffer read into, and only compares the data; it drains a descriptor or waits for an expected reply$
+^replies.c:63: dropped S1 candidate in drain: dev_read\(fd, buf, .*\)$
+^  reason: a retry loop: the loop discards what it reads \(dev_read at replies.c:63\)
+^replies.c:70: S1 \[proven\] in query_all: get_id\(fds\[.*i\]\)$
+^  note: path: query_all -> get_id \(replies.c:70\) -> read_reply \(replies.c:45\) -> dev_read \(replies.c:35\) -> read \(replies.c:23\)$
+^replies.c:83: S1 \[proven\] in find: read\(fd, .*&r, sizeof\(struct record\).*\)$
+^replies.c:95: S1 \[proven\] in skip_line: read\(fd, .*&c, .*1\)$
+^replies.c:104: S1 \[proven\] in serve: recv\(s, .*buf, .*\)$
+^perf-findings: small I/O: 5 S1 findings, 2 dropped$
+--
+^replies.c:(45|63): S1
+^warning
+--
+A loop that only reads into a character buffer (more than 16 bytes per
+call, here through three callees), compares what it read and stores
+nothing else drains a descriptor or waits for the expected reply of a
+device: not a loop over data. Its reads count once per call of its
+function (once per query in query_all). A search through the records of
+a file (a struct per read), a line skipped a byte at a time, and
+messages that the loop processes are still findings.

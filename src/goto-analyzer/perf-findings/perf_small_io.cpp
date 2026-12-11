@@ -674,6 +674,15 @@ public:
   ///   (and calls that), and assigns nothing but the results of its calls
   ///   and temporaries
   std::optional<std::string> is_retry(const natural_loopst::loopt &loop) const;
+  /// \return a description if \p loop (of \p function) discards what it
+  ///   reads: its calls are reads of more than perf_s1_tiny_bytes bytes per
+  ///   call into character buffers, comparisons (strncmp, memcmp, ...) and
+  ///   waits (poll, usleep, gettimeofday, ...), and it assigns nothing but
+  ///   the results of its calls, temporaries and the buffers read into: a
+  ///   loop that drains a descriptor or waits for an expected reply, not a
+  ///   loop over data
+  std::optional<std::string>
+  discards(const irep_idt &function, const natural_loopst::loopt &loop) const;
   /// \return the value that \p call returns when it succeeds, if it is a
   ///   call of a primitive with a known one: the constant size of a read or
   ///   write, 0 for a sync or flush
@@ -1406,6 +1415,11 @@ perf_small_io_implt::loops(const irep_idt &function) const
       l.retry.emplace(loop.first->location_number, *retry);
       continue;
     }
+    if(const auto discarding = discards(function, loop.second))
+    {
+      l.retry.emplace(loop.first->location_number, *discarding);
+      continue;
+    }
     for(const auto &t : loop.second)
     {
       // (a call that the loop repeats only when it fails is not repeated
@@ -1607,6 +1621,119 @@ perf_small_io_implt::is_retry(const natural_loopst::loopt &loop) const
   }
   return "the loop retries its system calls after errors (it reads " +
          *errno_read + " and stores nothing but their results)";
+}
+
+/// \return true if \p expr, below casts, points to characters (a buffer of
+///   bytes, not a record)
+static bool character_data(const exprt &expr)
+{
+  const exprt &e = skip_typecast(expr);
+  if(e.type().id() != ID_pointer)
+    return false;
+  const typet &base = to_pointer_type(e.type()).base_type();
+  return (base.id() == ID_signedbv || base.id() == ID_unsignedbv) &&
+         to_bitvector_type(base).get_width() == 8;
+}
+
+std::optional<std::string> perf_small_io_implt::discards(
+  const irep_idt &function,
+  const natural_loopst::loopt &loop) const
+{
+  static const std::set<std::string> compare = {
+    "strcmp",
+    "strncmp",
+    "strcasecmp",
+    "strncasecmp",
+    "memcmp",
+    "bcmp",
+    "strstr",
+    "strcasestr",
+    "memchr",
+    "strchr",
+    "strrchr",
+    "memmem",
+    "__builtin_memcmp",
+    "__builtin_strcmp",
+    "__builtin_strncmp",
+    "strlen"};
+  static const std::set<std::string> wait = {
+    "__errno_location",
+    "poll",
+    "usleep",
+    "sleep",
+    "nanosleep",
+    "clock_nanosleep",
+    "sched_yield",
+    "gettimeofday",
+    "clock_gettime",
+    "time"};
+  std::set<irep_idt> results;
+  std::set<std::string> buffers;
+  std::optional<std::string> read;
+  for(const auto &t : loop)
+  {
+    if(!t->is_function_call())
+      continue;
+    if(t->call_lhs().id() == ID_symbol)
+      results.insert(to_symbol_expr(t->call_lhs()).identifier());
+    const std::string callee = unlinked(perf_callee_name(t->call_function()));
+    if(compare.count(callee) != 0 || wait.count(callee) != 0)
+      continue;
+    const std::vector<perf_s1_opt> found = call_ops(function, t);
+    if(found.empty())
+      return {};
+    for(const auto &op : found)
+    {
+      // (a byte at a time is a scan for a delimiter, which is per byte)
+      if(
+        op.kind != perf_s1_kindt::READ ||
+        (op.bytes.has_value() && *op.bytes <= perf_s1_tiny_bytes))
+      {
+        return {};
+      }
+    }
+    bool characters = false;
+    for(const auto &a : t->call_arguments())
+    {
+      if(character_data(a))
+      {
+        characters = true;
+        buffers.insert(key_of(a));
+      }
+    }
+    if(!characters)
+      return {};
+    read = callee + " at " + location_text(t->source_location());
+  }
+  if(!read.has_value())
+    return {};
+  for(const auto &t : loop)
+  {
+    if(!t->is_assign())
+      continue;
+    const exprt &lhs = t->assign_lhs();
+    if(lhs.id() == ID_symbol)
+    {
+      const irep_idt &identifier = to_symbol_expr(lhs).identifier();
+      const std::string &name = id2string(identifier);
+      if(
+        results.count(identifier) != 0 ||
+        name.find("::$tmp::") != std::string::npos ||
+        name.find("tmp_if_expr") != std::string::npos)
+      {
+        continue;
+      }
+    }
+    const std::string key = lhs.id() == ID_dereference
+                              ? key_of(to_dereference_expr(lhs).pointer())
+                              : key_of(lhs);
+    if(key.empty() || buffers.count(key) == 0)
+      return {};
+  }
+  return "the loop discards what it reads (" + *read +
+         "): it stores nothing but the results and into the buffer read "
+         "into, and only compares the data; it drains a descriptor or waits "
+         "for an expected reply";
 }
 
 bool perf_small_io_implt::reaches(
