@@ -607,13 +607,16 @@ int perf_findings(
                          perf_is_jvm_model(goto_model);
   // The public and protected methods of a JVM model, for the size gating.
   std::set<irep_idt> jvm_exported;
+  // J1 findings of calls of JDK bulk operations (perf_jvm_lower)
+  std::vector<perf_findingt> jvm_bulk_calls;
   if(jvm_model)
   {
     const auto jvm = perf_jvm_lower(
       goto_model,
       database,
       jvm_exported,
-      options.get_bool_option("perf-recall"));
+      options.get_bool_option("perf-recall"),
+      jvm_bulk_calls);
     log.status() << "perf-findings: JVM model: " << jvm.accessors
                  << " accessor calls rewritten, " << jvm.table_calls
                  << " calls of " << jvm.table_functions << " table operations ("
@@ -915,6 +918,31 @@ int perf_findings(
         std::chrono::steady_clock::now() - function_start)
         .count(),
       entry.first);
+  }
+  if(jvm_model)
+  {
+    // J1: the JDK's bulk operations that repeat a linear search, called or
+    // inherited; there is no loop in the model, so the size is not known
+    std::vector<perf_findingt> bulk = std::move(jvm_bulk_calls);
+    const std::vector<perf_findingt> inherited =
+      perf_jvm_inherited_bulk(goto_model, summaries);
+    bulk.insert(bulk.end(), inherited.begin(), inherited.end());
+    for(auto &finding : bulk)
+    {
+      if(gating)
+      {
+        perf_size_gatet size;
+        size.category = perf_size_categoryt::UNKNOWN;
+        size.reason =
+          "the repetition is in the JDK's implementation: the sizes are "
+          "those of the collections the callers pass";
+        size.saving = "O(n*m) -> O(n+m)";
+        size.trip_count = "the items of one collection (n)";
+        size.work = "a linear search of the other (m)";
+        finding.size = size;
+      }
+      findings.push_back(finding);
+    }
   }
   for(auto &finding : findings)
   {

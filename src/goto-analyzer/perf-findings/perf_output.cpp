@@ -443,7 +443,9 @@ static void text_finding(const perf_findingt &finding, std::ostream &out)
   else
   {
     // F8 findings have no loop: the cost arises in the callers.
-    out << (finding.finding_class == "F8" ? "\n  function at " : "\n  loop at ")
+    out << (finding.finding_class == "F8" || finding.pattern == "J1"
+              ? "\n  function at "
+              : "\n  loop at ")
         << text_location(finding.loop_location);
   }
   out << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix

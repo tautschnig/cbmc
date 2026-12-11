@@ -1,0 +1,14 @@
+CORE
+Bulk1
+--no-lazy-methods --perf-findings --perf-no-gating --perf-recall -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^low-confidence findings
+^Bulk1\.java:51: F6 \[proven\] in Bulk1\.removeAny\(java\.util\.ArrayList, java\.util\.Collection\): removeAll
+^  confidence: low: the argument's implementation is not known: a list is assumed$
+--
+in Bulk1\.removeSet
+--
+With --perf-recall, removeAll and retainAll with an argument whose
+implementation is not known (a Collection parameter) are reported with low
+confidence.

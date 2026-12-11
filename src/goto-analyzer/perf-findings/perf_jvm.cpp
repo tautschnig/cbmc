@@ -27,6 +27,7 @@ Author: Michael Tautschnig
 #include "perf_findings.h"
 #include "perf_summary.h"
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <set>
@@ -629,8 +630,15 @@ public:
   }
 
   void field_kinds();
+  /// Compute the kinds of the collections that the functions with a body
+  /// return (for the arguments of bulk operations, J1).
+  void return_kinds();
   void operator()(const irep_idt &function, goto_programt &body);
   void devirtualise(const irep_idt &function, goto_programt &body);
+
+  /// The calls of bulk operations whose JDK implementation repeats a linear
+  /// search (J1), found by operator().
+  std::vector<perf_findingt> bulk_calls;
 
 private:
   goto_modelt &goto_model;
@@ -660,6 +668,9 @@ private:
   /// The functions that walk and grow the object a variable points to (the
   /// copy per append), by the variable's type.
   std::map<typet, irep_idt> concat_functions;
+  /// The kinds of the collections that functions with a body return, where
+  /// all their returned values are of one kind (return_kinds).
+  std::map<irep_idt, kindt> returns;
 
   void add_collection_type();
   void compute_definitions(const goto_programt &body);
@@ -680,6 +691,21 @@ private:
     bool through_pointer);
   std::optional<exprt> view_collection(const exprt &expr) const;
   bool concatenation(goto_programt &body, goto_programt::targett call);
+  /// \return the kind of the collection \p expr (an argument of a bulk
+  ///   operation) points to: from allocations, from the result of a call
+  ///   (the method's declared return type, or what its body returns), or
+  ///   from its static type
+  std::optional<kindt> argument_kind(const exprt &expr, std::size_t depth);
+  /// \return the kind of the collection that \p call returns
+  std::optional<kindt>
+  call_result_kind(const goto_programt::instructiont &call);
+  /// J1: record the call \p call of \p method (removeAll, retainAll,
+  ///   containsAll) on a receiver of kind \p kind, if the JDK's
+  ///   implementation searches a list once per item.
+  void bulk_call(
+    const goto_programt::instructiont &call,
+    const methodt &method,
+    kindt kind);
 };
 
 void jvm_lowert::add_collection_type()
@@ -1318,6 +1344,7 @@ void jvm_lowert::operator()(const irep_idt &function, goto_programt &body)
         ++statistics.resolved_receivers;
       }
     }
+    bulk_call(*it, *method, kind);
     auto r = table_row(kind, method->name, method->parameters);
     // A Collection or List whose implementation is not known: searches and
     // positional operations cost what they cost on an ArrayList, the most
@@ -1431,6 +1458,207 @@ void jvm_lowert::operator()(const irep_idt &function, goto_programt &body)
       views[to_symbol_expr(lhs).identifier()] = v;
     }
   }
+}
+
+/// \return the kind of the JDK class that \p type (a pointer to a class)
+///   points to, if it is a class of the table
+std::optional<kindt> static_kind(const typet &type)
+{
+  if(type.id() != ID_pointer)
+    return {};
+  const typet &base = to_pointer_type(type).base_type();
+  if(base.id() != ID_struct_tag)
+    return {};
+  const std::string tag = id2string(to_struct_tag_type(base).get_identifier());
+  if(tag.compare(0, 6, "java::") != 0)
+    return {};
+  return class_kind(tag.substr(6));
+}
+
+/// \return the name of \p kind with an indefinite article ("an ArrayList")
+std::string with_article(kindt kind)
+{
+  const std::string name = kind_name(kind);
+  return (std::strchr("AEIOU", name.front()) != nullptr ? "an " : "a ") + name;
+}
+
+/// \return true for the kinds whose `contains` is linear in their size
+bool linear_contains(kindt kind)
+{
+  return kind == kindt::ARRAY_LIST || kind == kindt::LINKED_LIST ||
+         kind == kindt::LIST || kind == kindt::DEQUE ||
+         kind == kindt::PRIORITY_QUEUE;
+}
+
+std::optional<kindt>
+jvm_lowert::call_result_kind(const goto_programt::instructiont &call)
+{
+  const exprt &function = call.call_function();
+  const irep_idt identifier = function.id() == ID_symbol
+                                ? to_symbol_expr(function).identifier()
+                                : function.get(ID_identifier);
+  // the declared return type (`Lists.newArrayList:()Ljava/util/ArrayList;`)
+  const std::string &name = id2string(identifier);
+  const std::size_t close = name.rfind(')');
+  if(
+    close != std::string::npos && close + 2 < name.size() &&
+    name[close + 1] == 'L' && name.back() == ';')
+  {
+    std::string returned = name.substr(close + 2, name.size() - close - 3);
+    std::replace(returned.begin(), returned.end(), '/', '.');
+    const auto k = class_kind(returned);
+    if(k.has_value() && *k != kindt::COLLECTION)
+      return k;
+  }
+  // what a method of the model returns
+  const auto r = returns.find(identifier);
+  if(r != returns.end())
+    return r->second;
+  return {};
+}
+
+std::optional<kindt>
+jvm_lowert::argument_kind(const exprt &expr, std::size_t depth)
+{
+  if(const auto k = allocation_kind(expr, 0))
+    return k;
+  const exprt &e = strip(expr);
+  if(depth < 4 && e.id() == ID_symbol)
+  {
+    const auto d = definitions.find(to_symbol_expr(e).identifier());
+    if(d != definitions.end() && d->second.size() == 1)
+    {
+      const auto &definition = *d->second.front();
+      if(definition.is_function_call())
+      {
+        if(const auto k = call_result_kind(definition))
+          return k;
+      }
+      else if(definition.is_assign())
+      {
+        if(const auto k = argument_kind(definition.assign_rhs(), depth + 1))
+          return k;
+      }
+    }
+  }
+  return static_kind(e.type());
+}
+
+void jvm_lowert::return_kinds()
+{
+  // two rounds: a method that returns what another method returns
+  for(std::size_t round = 0; round < 2; ++round)
+  {
+    for(auto &entry : goto_model.goto_functions.function_map)
+    {
+      if(!entry.second.body_available() || returns.count(entry.first) != 0)
+        continue;
+      function_id = entry.first;
+      compute_definitions(entry.second.body);
+      std::optional<kindt> kind;
+      bool known = false;
+      bool mixed = false;
+      for(const auto &instruction : entry.second.body.instructions)
+      {
+        if(!instruction.is_set_return_value())
+          continue;
+        const exprt &value = strip(instruction.return_value());
+        if(value.is_constant())
+          continue;
+        const auto k = argument_kind(value, 0);
+        if(!k.has_value() || (known && kind != k))
+          mixed = true;
+        kind = k;
+        known = true;
+      }
+      if(known && !mixed && kind.has_value() && *kind != kindt::COLLECTION)
+        returns.emplace(entry.first, *kind);
+    }
+  }
+  definitions.clear();
+}
+
+void jvm_lowert::bulk_call(
+  const goto_programt::instructiont &call,
+  const methodt &method,
+  kindt kind)
+{
+  const bool remove = method.name == "removeAll" || method.name == "retainAll";
+  const bool contains = method.name == "containsAll";
+  const code_function_callt::argumentst &arguments = call.call_arguments();
+  if(
+    (!remove && !contains) || method.parameters != "(Ljava/util/Collection;)" ||
+    arguments.size() != 2 || kind == kindt::MAP || kind == kindt::STRING ||
+    kind == kindt::BUILDER || kind == kindt::KOTLIN_COLLECTIONS ||
+    kind == kindt::KOTLIN_STRINGS)
+  {
+    return;
+  }
+  // a method of the same name that delegates (FastArrayList.containsAll
+  // calling its list's containsAll) has the cost its callers expect
+  const auto enclosing = split_method(id2string(function_id));
+  if(enclosing.has_value() && enclosing->name == method.name)
+    return;
+  perf_findingt record;
+  record.finding_class = "F6";
+  record.pattern = "J1";
+  record.function = function_id;
+  record.site_location = call.source_location();
+  record.loop_location = call.source_location();
+  record.callee = "java::" + method.class_name + "." + method.name;
+  record.operation = method.name + "(...)";
+  record.work.kind = perf_workt::kindt::SEARCH;
+  if(contains)
+  {
+    // AbstractCollection.containsAll: this.contains(e) for each e of the
+    // argument
+    if(!linear_contains(kind))
+      return;
+    record.size_expression =
+      "containsAll searches the receiver (" + with_article(kind) +
+      ") once per item of the argument: O(n*m) for n items in the argument "
+      "and m in the receiver";
+    record.fix =
+      "test against a hash set of the receiver (new HashSet<>(c)."
+      "containsAll(other)), or keep the items in a set";
+    record.notes.push_back(
+      "the JDK's containsAll (AbstractCollection.containsAll) calls the "
+      "receiver's contains for each item of the argument, and contains of " +
+      with_article(kind) + " is linear");
+    bulk_calls.push_back(record);
+    return;
+  }
+  const auto argument = argument_kind(arguments[1], 0);
+  const bool unknown = !argument.has_value() || *argument == kindt::COLLECTION;
+  if(!unknown && !linear_contains(*argument))
+    return;
+  if(unknown)
+  {
+    if(!recall)
+      return;
+    record.low_confidence =
+      "the argument's implementation is not known: a list is assumed";
+  }
+  const std::string argument_text =
+    unknown ? std::string{"a list (assumed)"} : with_article(*argument);
+  record.size_expression =
+    method.name + " calls contains of the argument (" + argument_text +
+    ") once per item of the receiver: O(n*m) for n items in the receiver "
+    "and m in the argument";
+  record.fix = "pass a hash set (" + method.name +
+               "(new HashSet<>(c))), or keep the items to " +
+               (method.name == "removeAll" ? "remove" : "keep") + " in a set";
+  record.notes.push_back(
+    "the JDK's " + method.name + " (" +
+    (kind == kindt::SET && method.name == "removeAll"
+       ? std::string{"AbstractSet.removeAll, when the set is not larger "
+                     "than the argument"}
+       : std::
+           string{"AbstractCollection." + method.name + ", ArrayList.batchRemove"}) +
+    ") calls the argument's contains for each item of the receiver, and "
+    "contains of " +
+    argument_text + " is linear");
+  bulk_calls.push_back(record);
 }
 
 void jvm_lowert::devirtualise(const irep_idt &function, goto_programt &body)
@@ -1656,11 +1884,13 @@ perf_jvm_statisticst perf_jvm_lower(
   goto_modelt &goto_model,
   perf_summary_databaset &database,
   std::set<irep_idt> &exported,
-  bool recall)
+  bool recall,
+  std::vector<perf_findingt> &bulk_calls)
 {
   perf_jvm_statisticst statistics;
   jvm_lowert lower{goto_model, database, statistics, recall};
   lower.field_kinds();
+  lower.return_kinds();
   std::vector<irep_idt> functions;
   for(const auto &entry : goto_model.goto_functions.function_map)
   {
@@ -1672,6 +1902,7 @@ perf_jvm_statisticst perf_jvm_lower(
     goto_functiont &function = goto_model.goto_functions.function_map[name];
     lower(name, function.body);
   }
+  bulk_calls = std::move(lower.bulk_calls);
   for(const auto &name : functions)
   {
     goto_functiont &function = goto_model.goto_functions.function_map[name];
@@ -1824,4 +2055,210 @@ void perf_jvm_demangle(perf_findingt &finding, const namespacet &ns)
     for(auto &evidence : finding.size->evidence)
       evidence = demangle_text(evidence, ns);
   }
+}
+
+/// \return the location of the first instruction of \p body with a line
+static source_locationt first_line(const goto_programt &body)
+{
+  for(const auto &instruction : body.instructions)
+  {
+    if(!instruction.source_location().get_line().empty())
+      return instruction.source_location();
+  }
+  return source_locationt{};
+}
+
+std::vector<perf_findingt> perf_jvm_inherited_bulk(
+  const goto_modelt &goto_model,
+  const std::map<irep_idt, function_summaryt> &summaries)
+{
+  // the methods with a body, by class, keyed by name and parameters
+  std::map<std::string, std::map<std::string, irep_idt>> methods;
+  for(const auto &entry : goto_model.goto_functions.function_map)
+  {
+    if(!entry.second.body_available())
+      continue;
+    const auto method = split_method(id2string(entry.first));
+    if(method.has_value())
+    {
+      methods[method->class_name].emplace(
+        method->name + ":" + method->parameters, entry.first);
+    }
+  }
+  const symbol_table_baset &symbol_table = goto_model.symbol_table;
+  std::vector<perf_findingt> result;
+  for(const auto &class_entry : methods)
+  {
+    const std::string &class_name = class_entry.first;
+    const symbolt *symbol = symbol_table.lookup("java::" + class_name);
+    if(
+      platform_class(class_name) || symbol == nullptr || !symbol->is_type ||
+      symbol->type.id() != ID_struct || symbol->type.get_bool(ID_abstract) ||
+      symbol->type.get_bool(ID_interface))
+    {
+      continue;
+    }
+    // the superclasses of the library, up to the first class of the platform
+    std::vector<std::string> chain{class_name};
+    std::string platform_base;
+    for(std::size_t depth = 0; depth < 16; ++depth)
+    {
+      const symbolt *s = symbol_table.lookup("java::" + chain.back());
+      if(s == nullptr || s->type.id() != ID_struct)
+        break;
+      const auto &bases = to_struct_type(s->type).bases();
+      if(bases.empty())
+        break;
+      const std::string base = id2string(bases.front().type().get_identifier());
+      if(base.compare(0, 6, "java::") != 0)
+        break;
+      if(platform_class(base.substr(6)))
+      {
+        platform_base = base.substr(6);
+        break;
+      }
+      chain.push_back(base.substr(6));
+    }
+    // the implementation in the library of a method, if any
+    auto defined = [&](const std::string &key) -> std::optional<irep_idt>
+    {
+      for(const auto &c : chain)
+      {
+        const auto m = methods.find(c);
+        if(m == methods.end())
+          continue;
+        for(const auto &entry : m->second)
+        {
+          if(entry.first.compare(0, key.size(), key) == 0)
+            return entry.second;
+        }
+      }
+      return {};
+    };
+    const std::string pretty =
+      symbol->pretty_name.empty() ? class_name : id2string(symbol->pretty_name);
+    perf_findingt record;
+    record.finding_class = "F6";
+    record.pattern = "J1";
+    record.work.kind = perf_workt::kindt::SEARCH;
+    // containsAll of a collection or set view without its own contains
+    if(
+      (platform_base == "java.util.AbstractCollection" ||
+       platform_base == "java.util.AbstractSet" ||
+       platform_base == "java.util.AbstractQueue") &&
+      !defined("contains:(Ljava/lang/Object;)").has_value() &&
+      !defined("containsAll:(Ljava/util/Collection;)").has_value())
+    {
+      const auto iterator = defined("iterator:()");
+      if(iterator.has_value())
+      {
+        perf_findingt finding = record;
+        finding.function = pretty + ".containsAll(java.util.Collection)";
+        finding.site_location =
+          first_line(goto_model.goto_functions.function_map.at(*iterator).body);
+        finding.loop_location = finding.site_location;
+        finding.callee = "java::" + platform_base + ".containsAll";
+        finding.operation = "inherited " + platform_base + ".containsAll";
+        finding.size_expression =
+          "containsAll calls contains once per item of the argument, and the "
+          "inherited contains walks the iterator: O(n*m) for n items in the "
+          "argument and m in the collection";
+        finding.fix =
+          "override contains (and containsAll) with a lookup in the "
+          "underlying structure, or let containsAll copy this collection "
+          "into a hash set once";
+        finding.notes.push_back(
+          "`" + pretty + "` extends " + platform_base +
+          " and overrides neither contains(Object) nor "
+          "containsAll(Collection): AbstractCollection.contains walks "
+          "iterator() (`" +
+          id2string(*iterator) + "`)");
+        result.push_back(finding);
+      }
+    }
+    // removals one at a time through the iterator of an array-backed list
+    if(platform_base != "java.util.AbstractList")
+      continue;
+    const auto remove = defined("remove:(I)");
+    if(
+      !remove.has_value() || defined("iterator:()").has_value() ||
+      defined("listIterator:()").has_value() ||
+      defined("listIterator:(I)").has_value())
+    {
+      continue;
+    }
+    const auto summary = summaries.find(*remove);
+    if(summary == summaries.end())
+      continue;
+    const perf_removalt *shift = nullptr;
+    for(const auto &entry : summary->second.removals)
+    {
+      if(
+        (entry.second.kind == perf_removal_kindt::AT_INDEX &&
+         entry.second.position == std::optional<std::size_t>{1}) ||
+        entry.second.kind == perf_removal_kindt::FRONT)
+      {
+        shift = &entry.second;
+        break;
+      }
+    }
+    if(shift == nullptr)
+      continue;
+    std::vector<std::string> inherited;
+    for(const char *key :
+        {"removeIf:(Ljava/util/function/Predicate;)",
+         "removeAll:(Ljava/util/Collection;)",
+         "retainAll:(Ljava/util/Collection;)"})
+    {
+      if(!defined(key).has_value())
+        inherited.push_back(
+          std::string{key}.substr(0, std::strchr(key, ':') - key));
+    }
+    if(!defined("removeRange:(II)").has_value())
+    {
+      inherited.push_back("removeRange");
+      if(!defined("clear:()").has_value())
+        inherited.push_back("clear");
+    }
+    if(inherited.empty())
+      continue;
+    static const std::map<std::string, std::string> parameters = {
+      {"removeIf", "(java.util.function.Predicate)"},
+      {"removeAll", "(java.util.Collection)"},
+      {"retainAll", "(java.util.Collection)"},
+      {"removeRange", "(int, int)"},
+      {"clear", "()"}};
+    std::string list;
+    for(const auto &name : inherited)
+      list += (list.empty() ? "" : ", ") + name;
+    perf_findingt finding = record;
+    finding.function =
+      pretty + "." + inherited.front() + parameters.at(inherited.front());
+    finding.site_location =
+      first_line(goto_model.goto_functions.function_map.at(*remove).body);
+    finding.loop_location = finding.site_location;
+    finding.callee = "java::java.util.AbstractList." + inherited.front();
+    finding.operation = "inherited " + list;
+    finding.size_expression =
+      "the inherited methods remove one item at a time through the list's "
+      "iterator, and each remove(int) moves the items after it: O(n*k) for "
+      "k items removed from n";
+    finding.fix =
+      "override them to delegate to the underlying list (removeIf, "
+      "removeAll, retainAll, subList(from, to).clear()), which remove in "
+      "one pass";
+    finding.notes.push_back(
+      "`" + pretty +
+      "` extends java.util.AbstractList, does not override its iterators, "
+      "and inherits " +
+      list + "; its remove(int) (`" + id2string(*remove) +
+      "`) removes through `" + shift->operation + "`" +
+      (shift->where.empty() ? std::string{} : " in " + shift->where) +
+      ", which moves the items after the index (AbstractList.removeRange, "
+      "used by clear and subList().clear(), and Collection.removeIf, "
+      "AbstractCollection.removeAll and retainAll call the iterator's "
+      "remove per item)");
+    result.push_back(finding);
+  }
+  return result;
 }

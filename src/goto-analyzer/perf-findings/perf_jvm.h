@@ -58,12 +58,15 @@ Author: Michael Tautschnig
 #include "perf_rust.h"
 
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <set>
+#include <vector>
 
 class goto_modelt;
 class namespacet;
 class perf_summary_databaset;
+struct function_summaryt;
 struct perf_findingt;
 
 /// \return true if the model was converted from JVM bytecode (it has
@@ -113,11 +116,35 @@ struct perf_jvm_statisticst
 /// \param recall: give receivers of type Collection or List whose
 ///   implementation is not known the costs of an ArrayList (the findings
 ///   that depend on it are reported with low confidence)
+/// \param [out] bulk_calls: J1 findings (class F6, pattern J1): calls of
+///   `removeAll` and `retainAll` with a list argument and of `containsAll`
+///   on a list, whose JDK implementations search the list once per item
+///   (with \p recall also for arguments of unknown implementation, with
+///   low confidence)
 perf_jvm_statisticst perf_jvm_lower(
   goto_modelt &goto_model,
   perf_summary_databaset &database,
   std::set<irep_idt> &exported,
-  bool recall);
+  bool recall,
+  std::vector<perf_findingt> &bulk_calls);
+
+/// J1: the classes of the model that inherit a bulk operation of the JDK's
+/// abstract collections whose implementation is quadratic for them:
+/// - `containsAll` of a class derived from `AbstractCollection` that does
+///   not override `contains` (nor `containsAll`): the inherited `contains`
+///   walks the iterator, once per item of the argument;
+/// - `removeIf`, `removeAll`, `retainAll`, `clear` and `removeRange` of a
+///   class derived from `AbstractList` whose `remove(int)` moves the items
+///   after the index (its summary has such a removal) and that does not
+///   override its iterators: the inherited implementations remove one item
+///   at a time through the iterator.
+/// \param goto_model: the lowered model (perf_jvm_lower)
+/// \param summaries: the function summaries of the model
+/// \return one finding (class F6, pattern J1) per class and rule; the
+///   finding's function is the inherited method, as a member of the class
+std::vector<perf_findingt> perf_jvm_inherited_bulk(
+  const goto_modelt &goto_model,
+  const std::map<irep_idt, function_summaryt> &summaries);
 
 /// \return true if \p finding depends on a receiver whose implementation
 ///   perf_jvm_lower assumed to be an ArrayList
