@@ -732,8 +732,9 @@ private:
   bool key_conditions(perf_x1_opt &op) const;
   void add(std::vector<perf_x1_opt> &ops, perf_x1_opt op) const;
   /// The operations of \p function that start in its own code, with keys
-  /// in terms of its local variables and parameters.
-  std::vector<perf_x1_opt> own_ops(const irep_idt &function);
+  /// in terms of its local variables and parameters, and their calls.
+  std::vector<std::pair<perf_x1_opt, targett>>
+  own_ops(const irep_idt &function);
 
   std::vector<evidencet> frequency(
     const irep_idt &function,
@@ -764,6 +765,11 @@ private:
   std::string cold_reason(
     const std::vector<std::pair<irep_idt, std::optional<targett>>> &levels);
   tript trip_count(const irep_idt &function, targett header);
+  /// \return true if an exit of the loop with header \p header compares a
+  ///   counter (only incremented or decremented by constants in the loop)
+  ///   with an expression of constants and globals that are only written
+  ///   during initialisation
+  bool constant_bound(const irep_idt &function, targett header);
 };
 
 std::string
@@ -1213,10 +1219,8 @@ void x1_analysist::add_defs(
       result[to_symbol_expr(root).identifier()].push_back(std::move(d));
     }
   }
-  // buffers that the call fills (not by the primitives, which read their
-  // keys, nor through parameters that point to const)
-  if(is_primitive_name(callee_name) && !is_fresh(callee))
-    return;
+  // buffers that the call fills (not through parameters that point to
+  // const, as the keys of the primitives)
   for(std::size_t i = 0; i < arguments.size(); ++i)
   {
     const exprt &a = skip_typecast(arguments[i]);
@@ -1839,9 +1843,10 @@ void x1_analysist::add(std::vector<perf_x1_opt> &ops, perf_x1_opt op) const
   ops.push_back(std::move(op));
 }
 
-std::vector<perf_x1_opt> x1_analysist::own_ops(const irep_idt &function)
+std::vector<std::pair<perf_x1_opt, x1_analysist::targett>>
+x1_analysist::own_ops(const irep_idt &function)
 {
-  std::vector<perf_x1_opt> result;
+  std::vector<std::pair<perf_x1_opt, targett>> result;
   const auto sites = call_sites.find(function);
   if(sites == call_sites.end())
     return result;
@@ -1855,7 +1860,7 @@ std::vector<perf_x1_opt> x1_analysist::own_ops(const irep_idt &function)
     {
       // (the key's locals are kept: the loops of this function see them)
       if(result.size() < max_ops)
-        result.push_back(std::move(*op));
+        result.emplace_back(std::move(*op), site.call);
       continue;
     }
     if(is_primitive_name(callee) || body_of(site.callee) != nullptr)
@@ -1867,7 +1872,7 @@ std::vector<perf_x1_opt> x1_analysist::own_ops(const irep_idt &function)
         if(auto lifted = lift(o, function, site.call, site.callee, false))
         {
           if(result.size() < max_ops)
-            result.push_back(std::move(*lifted));
+            result.emplace_back(std::move(*lifted), site.call);
         }
       }
     }
@@ -1886,10 +1891,10 @@ const std::vector<perf_x1_opt> &x1_analysist::ops(const irep_idt &function)
   std::vector<perf_x1_opt> result;
   if(!is_primitive_name(perf_aspace_display_name(function)))
   {
-    for(auto &op : own_ops(function))
+    for(auto &own : own_ops(function))
     {
-      op.key = resolve(function, op.key);
-      add(result, std::move(op));
+      own.first.key = resolve(function, own.first.key);
+      add(result, std::move(own.first));
     }
     const auto sites = call_sites.find(function);
     if(sites != call_sites.end())
@@ -2305,10 +2310,37 @@ std::string x1_analysist::cached_reason(
     const cache_testst &c = cache_tests(level.first);
     if(c.tests.empty() || c.hit.count(*level.second) != 0)
       continue;
+    // only the tests that the call or code after it fills cache its
+    // result (not a test of a request attribute that the function looks
+    // up before its loop)
+    const goto_programt &body = body_of(level.first)->body;
+    perf_target_sett after;
+    std::vector<targett> work{*level.second};
+    while(!work.empty())
+    {
+      const targett t = work.back();
+      work.pop_back();
+      if(t == body.instructions.end() || !after.insert(t).second)
+        continue;
+      for(const auto &next : body.get_successors(t))
+        work.push_back(next);
+    }
+    std::vector<perf_cache_testt> filled;
+    for(const auto &test : c.tests)
+    {
+      if(after.count(test.fill) != 0)
+        filled.push_back(test);
+    }
+    if(filled.empty())
+      continue;
+    const perf_target_sett hit =
+      perf_hit_path(body, nullptr, body.instructions.begin(), filled);
+    if(hit.count(*level.second) != 0)
+      continue;
     return perf_aspace_display_name(level.first) + " makes the call at " +
            perf_aspace_location_text((*level.second)->source_location()) +
            " only on a cache miss: " +
-           perf_cache_test_text(c.tests.front(), ns, level.first);
+           perf_cache_test_text(filled.front(), ns, level.first);
   }
   return {};
 }
@@ -2399,6 +2431,80 @@ tript x1_analysist::trip_count(const irep_idt &function, targett header)
   return trip_cache[id] = result;
 }
 
+bool x1_analysist::constant_bound(const irep_idt &function, targett header)
+{
+  const auto &loop = loops(function).loop_map.at(header);
+  std::map<irep_idt, std::vector<deft>> in_loop;
+  for(const auto &t : loop)
+    add_defs(t, in_loop);
+  auto counter = [&](const exprt &e)
+  {
+    const exprt &v = skip_typecast(e);
+    if(v.id() != ID_symbol)
+      return false;
+    const auto d = in_loop.find(to_symbol_expr(v).get_identifier());
+    if(d == in_loop.end())
+      return false;
+    for(const auto &def : d->second)
+    {
+      if(def.call || def.sources.empty())
+        return false;
+      const exprt &rhs = skip_typecast(def.sources.front());
+      if(
+        (rhs.id() != ID_plus && rhs.id() != ID_minus) ||
+        rhs.operands().size() != 2 || skip_typecast(rhs.operands()[0]) != v ||
+        !skip_typecast(rhs.operands()[1]).is_constant())
+      {
+        return false;
+      }
+    }
+    return true;
+  };
+  auto constant = [&](const exprt &e)
+  {
+    perf_x1_keyt key;
+    roots(function, e, key);
+    for(const auto &l : key.locals)
+    {
+      if(in_loop.count(l) != 0)
+        return false;
+    }
+    key = resolve(function, key);
+    if(!key.parameters.empty() || key.input || key.unknown)
+      return false;
+    for(const auto &g : key.globals)
+    {
+      if(runtime_written.count(g) != 0)
+        return false;
+    }
+    return true;
+  };
+  for(const auto &t : loop)
+  {
+    if(!t->is_goto() || t->condition().is_true())
+      continue;
+    bool exits = false;
+    for(const auto &target : t->targets)
+      exits |= !loop.contains(target) || target == header;
+    if(!exits)
+      continue;
+    exprt c = t->condition();
+    if(c.id() == ID_not)
+      c = to_not_expr(c).op();
+    if(
+      (c.id() == ID_lt || c.id() == ID_le || c.id() == ID_gt ||
+       c.id() == ID_ge || c.id() == ID_notequal || c.id() == ID_equal) &&
+      c.operands().size() == 2)
+    {
+      const exprt &a = c.operands()[0];
+      const exprt &b = c.operands()[1];
+      if((counter(a) && constant(b)) || (counter(b) && constant(a)))
+        return true;
+    }
+  }
+  return false;
+}
+
 /// \return the path from the evidence's function down to the primitive:
 ///   the chain of \p op, as seen in the evidence's function
 std::string path_text(const perf_x1_opt &op)
@@ -2455,14 +2561,11 @@ void x1_analysist::findings(
       continue;
     if(is_primitive_name(perf_aspace_display_name(f.first)))
       continue;
-    for(const auto &op : own_ops(f.first))
+    for(const auto &own : own_ops(f.first))
     {
       ++operations;
-      targett site = f.second.body.instructions.begin();
-      if(
-        const auto s =
-          call_at(f.first, op.chain.front().callee, op.chain.front().location))
-        site = *s;
+      const perf_x1_opt &op = own.first;
+      const targett site = own.second;
       std::vector<evidencet> evidence = frequency(f.first, site, op, exported);
       // path operations need a constant path at the evidence
       const bool path_op = op.family == perf_x1_familyt::PATH;
@@ -2549,23 +2652,34 @@ void x1_analysist::findings(
       else
         evidence.resize(1);
       std::set<std::string> sites_taken;
+      // the functions and call locations of the sites taken
+      std::set<std::pair<irep_idt, std::string>> taken_calls;
       std::vector<std::string> others;
       std::vector<std::pair<std::string, entryt>> picked;
       for(const auto &e : evidence)
       {
-        const std::string where =
-          id2string(e.function) + " " +
-          perf_aspace_location_text(e.site->source_location()) + " " +
-          std::to_string(e.site->location_number);
+        const std::string location =
+          perf_aspace_location_text(e.site->source_location());
+        const std::string where = id2string(e.function) + " " + location + " " +
+                                  std::to_string(e.site->location_number);
         if(sites_taken.count(where) != 0)
           continue;
-        if(sites_taken.size() >= max_sites)
+        // beyond the first sites, a loop around one of them (the job loop
+        // around a helper's loop over groups) is also reported
+        bool around = false;
+        for(const auto &step : e.op.chain)
+          around |= taken_calls.count({step.function, step.location}) != 0;
+        if(
+          sites_taken.size() >= 2 * max_sites ||
+          (sites_taken.size() >= max_sites &&
+           !(around && key_score(e.key_class) > 0)))
         {
           if(others.size() < 5)
             others.push_back(e.text);
           continue;
         }
         sites_taken.insert(where);
+        taken_calls.insert({e.function, location});
         entryt entry;
         entry.op = e.op;
         entry.evidence = e;
@@ -2613,6 +2727,16 @@ void x1_analysist::findings(
                                    e.kind == evidence_kindt::EVENT_LOOP))
         {
           entry.trip = trip_count(e.function, *e.header);
+          // (the gating takes bounds of unknown provenance, the results of
+          // library calls, for small; per-item costs of microseconds need
+          // a constant bound)
+          if(
+            entry.trip.category == perf_size_categoryt::SMALL &&
+            !constant_bound(e.function, *e.header))
+          {
+            entry.trip.category = perf_size_categoryt::UNKNOWN;
+            entry.trip.text += "; the bound is not a constant";
+          }
         }
         const std::string key =
           std::string{
@@ -2647,9 +2771,17 @@ void x1_analysist::findings(
     const bool is_x1b = key.compare(0, 4, "X1b ") == 0;
     // X1b: the system calls on constant paths per call add up
     std::set<std::string> distinct;
+    std::set<std::string> expensive_ops;
     for(const auto &entry : group)
-      distinct.insert(
-        id2string(entry.op.primitive) + " " + entry.op.chain.back().location);
+    {
+      const std::string id =
+        id2string(entry.op.primitive) + " " + entry.op.chain.back().location;
+      distinct.insert(id);
+      if(entry.op.tier != perf_x1_tiert::C)
+        expensive_ops.insert(id);
+    }
+    const std::size_t expensive =
+      std::max<std::size_t>(expensive_ops.size(), 1);
     for(auto &entry : group)
     {
       perf_x1_tiert tier = entry.op.tier;
@@ -2661,8 +2793,11 @@ void x1_analysist::findings(
       const int trip = entry.trip.category == perf_size_categoryt::LARGE   ? 2
                        : entry.trip.category == perf_size_categoryt::SMALL ? 0
                                                                            : 1;
+      // (more expensive operations per iteration rank higher)
+      const int more =
+        static_cast<int>(std::min<std::size_t>(expensive, 4)) - 1;
       double rank = static_cast<int>(tier) * 1000 + kind_score(e.kind) * 100 +
-                    key_score(e.key_class) * 10 + trip;
+                    key_score(e.key_class) * 10 + trip * 3 + more;
       for(const std::string *factor :
           {&entry.setup, &entry.cached, &entry.cold})
       {

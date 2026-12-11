@@ -1,0 +1,17 @@
+CORE
+fortified_a.c
+fortified_b.c --perf-findings --perf-x1-only --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^fortified_a.c:16: X1b \[proven\] in count_a: open\("/etc/hostname", 00\)$
+^fortified_b.c:16: X1b \[proven\] in count_b: open\("/etc/hostname", 00\)$
+^  note: path: count_b -> open \(fortified_b.c:16\)$
+^  size reason: a cheap operation \(tier C, below 1 us\)$
+--
+^Invariant check failed
+^warning
+--
+Two files with glibc's fortified inline definition of open: goto-cc renames
+one of the two bodies (open$link1), and the calls of the renamed body are
+still the primitive open. A constant path opened per iteration is an X1b
+operation of tier C (small).

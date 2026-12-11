@@ -1,0 +1,20 @@
+CORE
+request_attrs.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nrequest_attrs.c:30: X1 \[proven\] in get_items: is_owner\(req, owners\[\(signed long int\)i\]\)
+^request_attrs.c:35: X1 \[proven\] in get_items: is_owner\(req, owners\[\(signed long int\)i\]\)\n  loop at request_attrs.c:34\n  cost: per iteration: in the loop of get_items at request_attrs.c:34: getpwnam \(nss, key invariant\)
+^request_attrs.c:67: X1 \[proven\] in get_counted: is_owner
+^  note: trip count: .*depends only on constants.*; the bound is not a constant$
+--
+^small findings
+^  note: cache:
+^warning
+--
+A test of a request attribute before the loops (a lookup whose miss side
+passes the container to another function) is no cache of the lookups in the
+loops: the cache must be filled by the call or after it. A loop bound that
+the size gating takes for constants, read through a global pointer that is
+assigned at run time, does not make the loop small.
