@@ -428,6 +428,35 @@ struct candidatet
   /// does not hide the fill from the outer one).
   perf_target_sett miss_side;
 };
+
+/// \return whether the condition \p e (without typecasts) holds when the
+///   lvalue it tests is zero (`x == 0`, `!x`: true; `x != 0`, `x`: false),
+///   with that lvalue, or nothing for other conditions
+std::optional<std::pair<bool, exprt>> zero_test(const exprt &e)
+{
+  if(e.id() == ID_not)
+  {
+    auto inner = zero_test(to_not_expr(e).op());
+    if(inner.has_value())
+      inner->first = !inner->first;
+    return inner;
+  }
+  if(e.id() == ID_equal || e.id() == ID_notequal)
+  {
+    const auto &b = to_binary_expr(e);
+    const exprt *lvalue = nullptr;
+    if(is_zero_constant(b.rhs()) && is_lvalue(b.lhs()))
+      lvalue = &b.lhs();
+    else if(is_zero_constant(b.lhs()) && is_lvalue(b.rhs()))
+      lvalue = &b.rhs();
+    if(lvalue == nullptr)
+      return {};
+    return std::make_pair(e.id() == ID_equal, *lvalue);
+  }
+  if(is_lvalue(e))
+    return std::make_pair(false, e);
+  return {};
+}
 } // namespace
 
 std::vector<perf_cache_testt> perf_find_cache_tests(
@@ -555,4 +584,86 @@ std::string perf_cache_test_text(
   return from_expr(ns, function, test.test->condition()) + " (" +
          id2string(location.get_file()) + ":" + id2string(location.get_line()) +
          "), filled at line " + id2string(fill.get_line());
+}
+
+std::optional<perf_empty_testt> perf_find_empty_test(
+  const goto_programt &body,
+  const perf_target_sett &scope,
+  goto_programt::const_targett start,
+  const namespacet &ns,
+  const std::function<bool(goto_programt::const_targett)> &ignore)
+{
+  const std::map<targett, targett, goto_programt::target_less_than> none;
+  const perf_target_sett reachable = reach(body, &scope, start, none);
+  // (no loop, and no call other than those in allowed)
+  auto no_work =
+    [&ignore](
+      const perf_target_sett &instructions, const perf_target_sett &allowed)
+  {
+    for(const auto &t : instructions)
+    {
+      if(t->is_backwards_goto())
+        return false;
+      if(t->is_function_call() && !ignore(t) && allowed.count(t) == 0)
+        return false;
+    }
+    return true;
+  };
+  // (in program order: sets of targets are ordered by address)
+  for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+  {
+    if(reachable.count(t) == 0)
+      continue;
+    if(!t->is_goto() || t->condition().is_true() || t->condition().is_false())
+      continue;
+    const targett target = t->get_target();
+    const targett next = std::next(t);
+    if(target == next || next == body.instructions.end())
+      continue;
+    const exprt c = without_typecasts(t->condition());
+    const auto zero = zero_test(c);
+    if(!zero.has_value())
+      continue;
+    // (a lookup's result, or memory that outlives the function: not an
+    // argument check of a parameter)
+    const readst reads = reads_of(body, c, ns);
+    bool looked_up = !reads.found.empty();
+    for(const auto &lvalue : reads.lvalues)
+      looked_up |= is_shared_lvalue(lvalue, ns);
+    if(!looked_up)
+      continue;
+    const targett empty = zero->first ? target : next;
+    const targett other = zero->first ? next : target;
+    const std::map<targett, targett, goto_programt::target_less_than> cut{
+      {t, other}};
+    const perf_target_sett fast = reach(body, &scope, start, cut);
+    const perf_target_sett empty_side = reach(body, &scope, empty, none);
+    if(
+      !no_work(fast, reads.lookups) || !no_work(empty_side, perf_target_sett{}))
+    {
+      continue;
+    }
+    // (the other edge has work that the empty edge skips)
+    bool skips_work = false;
+    for(const auto &o : reach(body, &scope, other, none))
+    {
+      skips_work |=
+        fast.count(o) == 0 &&
+        (o->is_backwards_goto() || (o->is_function_call() && !ignore(o)));
+    }
+    if(skips_work)
+      return perf_empty_testt{t, empty};
+  }
+  return {};
+}
+
+std::string perf_empty_test_text(
+  const perf_empty_testt &test,
+  const namespacet &ns,
+  const irep_idt &function)
+{
+  const auto &location = test.test->source_location();
+  return from_expr(ns, function, test.test->condition()) + " (" +
+         id2string(location.get_file()) + ":" + id2string(location.get_line()) +
+         ")";
 }

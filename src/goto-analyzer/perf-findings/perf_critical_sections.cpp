@@ -818,6 +818,22 @@ struct recordt
   /// A region of a global lock that client packages run per item (adds
   /// to the work, sub-pattern C1c-client-loop).
   bool client_hot = false;
+  /// For a region of a global lock that closes and that its function
+  /// acquires on every path: the nearest exported function named for the
+  /// end of an object's lifetime (free, unref, destroy, ...) on a path to
+  /// it within three calls, as text (sub-pattern C1c-object-path). Such
+  /// regions run once or more for every object that a client frees.
+  std::string object_path;
+  /// The client packages that call such lifetime functions in a loop.
+  std::set<std::string> object_clients;
+  /// For a region with an object path: a test of a looked-up pointer or of
+  /// a shared pointer on whose null side the region does nothing more
+  /// (perf_find_empty_test), as text; the lock is then taken for nothing
+  /// whenever the object has no entries.
+  std::string empty_test;
+  /// A region with an object path that client packages run per item (adds
+  /// to the work: C1h).
+  bool object_hot = false;
   /// For the kernel: the region's function is called (within a few levels)
   /// from a data-path entry (a hot system call, a file, address space,
   /// socket or block operation), as text; or only from control entries
@@ -853,6 +869,9 @@ struct census_countst
   std::size_t signal_wait = 0;
   std::size_t logging = 0;
   std::size_t client_hot = 0;
+  std::size_t object_path = 0;
+  std::size_t object_hot = 0;
+  std::size_t empty_test = 0;
   std::size_t callback = 0;
   std::size_t unpaired = 0;
   std::size_t escaping = 0;
@@ -1091,6 +1110,32 @@ private:
   ///   (snd_pcm_share_open, ebsql_new_internal, dotlock_create_unix), or it
   ///   installs signal handlers (freerdp_handle_signals)
   bool is_setup_root(const irep_idt &function) const;
+  /// \return true if the name of \p function says that it ends the
+  ///   lifetime of an object or of a part of it: a word of the name is
+  ///   free, unref, destroy, finalize, finalise, dispose, release, delete,
+  ///   del or disconnect, or ends in free or unref (g_object_unref,
+  ///   g_signal_handlers_destroy, ippDelete, ldap_memfree)
+  bool is_lifetime_root(const irep_idt &function) const;
+  /// \return whether the jump with \p condition in the function of \p info
+  ///   is taken when a parameter that the function does not assign is null
+  ///   (`p == NULL`, `!p`: true; `p != NULL`, `p`: false), or nothing for
+  ///   other conditions
+  std::optional<bool>
+  null_parameter_jump(const exprt &condition, const function_infot &info) const;
+  /// \return true if every path from the entry of function \p id to its
+  ///   end passes \p acquire, apart from paths that report an error (calls
+  ///   of cold functions other than one-time initialisation, and the cold
+  ///   blocks of cold_instructions) or that leave on a null test of a
+  ///   parameter (`if(!object) return;`)
+  bool acquired_on_every_path(const irep_idt &id, targett acquire);
+  /// Set the per-object path of \p record (C1c-object-path): a region of a
+  ///   global lock that closes, acquired on every path of its function,
+  ///   that the function or a caller within three calls reaches as an
+  ///   exported function named for the end of an object's lifetime
+  ///   (is_lifetime_root); the client packages that call such functions
+  ///   in loops; and the region's emptiness test, if it has one
+  ///   (perf_find_empty_test).
+  void object_path(recordt &record);
   /// \return true if \p t is in a loop of function \p id
   bool in_loop(const irep_idt &id, targett t);
   /// Set the frequency hints of \p record: init_only, once_guard,
@@ -1108,6 +1153,10 @@ private:
   ///   initialisation (pthread_once, g_once_init_enter, GObject's
   ///   *_get_type)
   bool is_cold(const irep_idt &callee) const;
+  /// \return true if \p callee does one-time initialisation
+  ///   (pthread_once, g_once_init_enter, GObject's *_get_type): after the
+  ///   first call, a check of a flag
+  bool is_one_time(const irep_idt &callee) const;
   /// \return true if a call of \p callee does not return: abort, exit,
   ///   assertion failures, panics and functions declared noreturn
   bool is_noreturn(const irep_idt &callee) const;
@@ -3011,6 +3060,37 @@ bool censust::is_init_root(const irep_idt &function) const
   return ends_word();
 }
 
+/// \return the words of the name of \p function in lower case, split at
+///   characters that are not letters or digits and at changes from lower
+///   to upper case (`ippDeleteAttribute`: ipp, delete, attribute), without
+///   goto-cc's link suffixes
+std::vector<std::string> name_words(const irep_idt &function)
+{
+  const std::string name = id2string(without_link_suffix(function));
+  std::vector<std::string> words{std::string{}};
+  for(std::size_t i = 0; i < name.size(); ++i)
+  {
+    const unsigned char c = static_cast<unsigned char>(name[i]);
+    if(!std::isalnum(c))
+    {
+      if(!words.back().empty())
+        words.emplace_back();
+      continue;
+    }
+    if(
+      std::isupper(c) && i > 0 &&
+      std::islower(static_cast<unsigned char>(name[i - 1])) &&
+      !words.back().empty())
+    {
+      words.emplace_back();
+    }
+    words.back() += static_cast<char>(std::tolower(c));
+  }
+  if(words.back().empty())
+    words.pop_back();
+  return words;
+}
+
 bool censust::is_setup_root(const irep_idt &function) const
 {
   if(kernel)
@@ -3037,26 +3117,7 @@ bool censust::is_setup_root(const irep_idt &function) const
     "cb",
     "func",
     "fn"};
-  const std::string name = id2string(without_link_suffix(function));
-  std::vector<std::string> words{std::string{}};
-  for(std::size_t i = 0; i < name.size(); ++i)
-  {
-    const unsigned char c = static_cast<unsigned char>(name[i]);
-    if(!std::isalnum(c))
-    {
-      if(!words.back().empty())
-        words.emplace_back();
-      continue;
-    }
-    if(
-      std::isupper(c) && i > 0 &&
-      std::islower(static_cast<unsigned char>(name[i - 1])) &&
-      !words.back().empty())
-    {
-      words.emplace_back();
-    }
-    words.back() += static_cast<char>(std::tolower(c));
-  }
+  std::vector<std::string> words = name_words(function);
   while(!words.empty() &&
         (words.back().empty() || qualifiers.count(words.back()) != 0 ||
          std::isdigit(static_cast<unsigned char>(words.back()[0]))))
@@ -3070,6 +3131,35 @@ bool censust::is_setup_root(const irep_idt &function) const
   return words.size() >= 2 && words.back() == "signals" &&
          (words[words.size() - 2] == "handle" ||
           words[words.size() - 2] == "install");
+}
+
+bool censust::is_lifetime_root(const irep_idt &function) const
+{
+  if(kernel)
+    return false;
+  static const std::set<std::string> lifetime = {
+    "free",
+    "unref",
+    "destroy",
+    "finalize",
+    "finalise",
+    "dispose",
+    "release",
+    "delete",
+    "del",
+    "disconnect"};
+  for(const auto &word : name_words(function))
+  {
+    // (also compounds such as ldap_memfree, ber_bvfree, xfree)
+    if(
+      lifetime.count(word) != 0 ||
+      (word.size() > 4 &&
+       (has_suffix(word, "free") || has_suffix(word, "unref"))))
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool censust::in_loop(const irep_idt &id, targett t)
@@ -3566,6 +3656,154 @@ void censust::frequency(recordt &record)
   }
 }
 
+std::optional<bool> censust::null_parameter_jump(
+  const exprt &condition,
+  const function_infot &info) const
+{
+  const exprt &c = skip_typecast(condition);
+  auto parameter = [&info](const exprt &e)
+  {
+    const exprt &p = skip_typecast(e);
+    return p.id() == ID_symbol &&
+           info.parameters.count(to_symbol_expr(p).identifier()) != 0 &&
+           info.assigned_parameters.count(to_symbol_expr(p).identifier()) == 0;
+  };
+  auto null = [](const exprt &e)
+  {
+    const exprt &z = skip_typecast(e);
+    return z.is_constant() &&
+           (z.is_zero() || to_constant_expr(z).is_null_pointer());
+  };
+  if(c.id() == ID_not)
+  {
+    const auto inner = null_parameter_jump(to_not_expr(c).op(), info);
+    if(inner.has_value())
+      return !*inner;
+    return {};
+  }
+  if(c.id() == ID_equal || c.id() == ID_notequal)
+  {
+    const auto &b = to_binary_expr(c);
+    if(
+      (parameter(b.lhs()) && null(b.rhs())) ||
+      (parameter(b.rhs()) && null(b.lhs())))
+    {
+      return c.id() == ID_equal;
+    }
+    return {};
+  }
+  if(parameter(c))
+    return false;
+  return {};
+}
+
+bool censust::acquired_on_every_path(const irep_idt &id, targett acquire)
+{
+  const goto_functiont *f = body_of(id);
+  const auto info = infos.find(id);
+  if(f == nullptr || info == infos.end())
+    return false;
+  const auto &instructions = f->body.instructions;
+  const target_sett &cold = cold_instructions(id);
+  target_sett seen;
+  std::vector<targett> work{instructions.begin()};
+  while(!work.empty())
+  {
+    const targett t = work.back();
+    work.pop_back();
+    if(t == acquire || cold.count(t) != 0 || !seen.insert(t).second)
+      continue;
+    if(t->is_end_function())
+      return false;
+    if(t->is_function_call())
+    {
+      // (a path that reports an error, as g_return_if_fail's)
+      const irep_idt callee = callee_of(*t);
+      if(!callee.empty() && is_cold(callee) && !is_one_time(callee))
+        continue;
+    }
+    // (the edge of an argument check: `if(!object) return;`)
+    std::optional<targett> skip;
+    if(t->is_goto() && !t->condition().is_true())
+    {
+      const auto taken = null_parameter_jump(t->condition(), info->second);
+      if(taken.has_value())
+        skip = *taken ? t->get_target() : std::next(t);
+    }
+    for(const auto &next : f->body.get_successors(t))
+    {
+      if(next != instructions.end() && (!skip.has_value() || next != *skip))
+        work.push_back(next);
+    }
+  }
+  return true;
+}
+
+void censust::object_path(recordt &record)
+{
+  const regiont &region = *record.region;
+  const bool global = record.scope == scopet::GLOBAL ||
+                      record.scope == scopet::GLOBAL_POINTER ||
+                      record.scope == scopet::GLOBAL_ARRAY;
+  if(
+    kernel || record.acquisition || !global || region.escapes ||
+    region.releases.empty() || record.init_only || record.setup_only ||
+    record.once_guard || record.signal_wait || is_cold(record.function) ||
+    !acquired_on_every_path(record.function, region.acquire))
+  {
+    return;
+  }
+  // the function and its callers to three calls, nearest first (as in
+  // frequency)
+  const std::size_t max_depth = 3;
+  const std::size_t max_seen = 200;
+  std::set<irep_idt> seen{record.function};
+  std::vector<std::pair<irep_idt, std::size_t>> queue{{record.function, 0}};
+  for(std::size_t next = 0; next < queue.size() && seen.size() < max_seen;
+      ++next)
+  {
+    const irep_idt f = queue[next].first;
+    const std::size_t depth = queue[next].second;
+    if(entries.count(f) != 0 && is_lifetime_root(f))
+    {
+      const std::string name = id2string(without_link_suffix(f));
+      if(record.object_path.empty())
+      {
+        record.object_path =
+          name + (depth == 0 ? std::string{}
+                             : " (" + std::to_string(depth) + " calls up)");
+      }
+      const auto clients = client_loops.find(name);
+      if(clients != client_loops.end())
+      {
+        record.object_clients.insert(
+          clients->second.begin(), clients->second.end());
+      }
+    }
+    const auto sites = call_sites.find(f);
+    if(depth >= max_depth || sites == call_sites.end())
+      continue;
+    for(const auto &site : sites->second)
+    {
+      if(init_only.count(site.first) == 0 && seen.insert(site.first).second)
+        queue.emplace_back(site.first, depth + 1);
+    }
+  }
+  if(record.object_path.empty())
+    return;
+  const auto start = std::next(region.acquire);
+  if(region.body.count(start) == 0)
+    return;
+  const auto test = perf_find_empty_test(
+    body_of(record.function)->body,
+    region.body,
+    start,
+    ns,
+    no_fill(record.function));
+  if(test.has_value())
+    record.empty_test = perf_empty_test_text(*test, ns, record.function);
+}
+
 /// \return true if \p loop (with header \p header) can iterate: some
 ///   jump back to the header has a condition that does not simplify to
 ///   false (the `do { ... } while(0)` of macros, `IF 0 != 0 THEN GOTO`, is
@@ -3702,21 +3940,13 @@ bool censust::is_cold(const irep_idt &callee) const
       "pg_re_throw Curl_failf Curl_infof Curl_trc_cf_infof ap_log_error_ "
       "ap_log_rerror_ ap_log_perror_ ap_log_cerror_ ap_log_cserror_ "
       "ngx_log_error_core ngx_log_debug_core "
-      "Tcl_Panic Tcl_PanicVA panic BUG __warn_printk printk _printk "
-      // one-time initialisation: after the first call, a check of a flag
-      "pthread_once call_once __pthread_once g_once_impl g_once_init_enter "
-      "g_once_init_enter_impl g_once_init_enter_pointer g_once_init_leave "
-      "g_once_init_leave_pointer CRYPTO_THREAD_run_once"};
+      "Tcl_Panic Tcl_PanicVA panic BUG __warn_printk printk _printk"};
     std::string name;
     while(names >> name)
       result.insert(name);
     return result;
   }();
-  if(cold.count(without_link_suffix(callee)) != 0)
-    return true;
-  // (GObject's type functions register the type once)
-  const std::string &name = id2string(callee);
-  if(has_suffix(name, "_get_type"))
+  if(cold.count(without_link_suffix(callee)) != 0 || is_one_time(callee))
     return true;
   // (the C front end records _Noreturn and __attribute__((noreturn)) on
   // the return type)
@@ -3724,6 +3954,26 @@ bool censust::is_cold(const irep_idt &callee) const
   return symbol != nullptr && symbol->type.id() == ID_code &&
          (symbol->type.get_bool(ID_C_noreturn) ||
           to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn));
+}
+
+bool censust::is_one_time(const irep_idt &callee) const
+{
+  // (after the first call, a check of a flag)
+  static const std::set<irep_idt> once = {
+    "pthread_once",
+    "call_once",
+    "__pthread_once",
+    "g_once_impl",
+    "g_once_init_enter",
+    "g_once_init_enter_impl",
+    "g_once_init_enter_pointer",
+    "g_once_init_leave",
+    "g_once_init_leave_pointer",
+    "CRYPTO_THREAD_run_once"};
+  if(once.count(without_link_suffix(callee)) != 0)
+    return true;
+  // (GObject's type functions register the type once)
+  return has_suffix(id2string(callee), "_get_type");
 }
 
 bool censust::is_noreturn(const irep_idt &callee) const
@@ -4559,6 +4809,19 @@ void censust::score(recordt &record) const
   if(record.client_hot)
     work +=
       2 * std::log2(1 + static_cast<double>(record.client_packages.size()));
+  // a global lock on a per-object path (C1h): every object that a client
+  // frees takes it, so the clients of the lifetime functions count once
+  // more; a region that does nothing when the object has no entries takes
+  // the lock for nothing then (GLib's signal lock in
+  // g_signal_handlers_destroy for objects without handlers)
+  record.object_hot = record.client_hot && !record.object_path.empty() &&
+                      !record.object_clients.empty();
+  if(record.object_hot)
+  {
+    work +=
+      2 * std::log2(1 + static_cast<double>(record.object_clients.size())) +
+      (record.empty_test.empty() ? 0 : 2);
+  }
   const bool hot =
     record.in_loop || !record.called_in_loop.empty() || !record.entry.empty();
   const bool own_loops = count(facts.loops, loop_classt::SYMBOLIC) +
@@ -4621,6 +4884,8 @@ void censust::score(recordt &record) const
     record.sub_patterns.push_back("C1c-global-hot");
   if(record.client_hot)
     record.sub_patterns.push_back("C1c-client-loop");
+  if(!record.object_path.empty() && !record.logging)
+    record.sub_patterns.push_back("C1c-object-path");
   if(record.atomic_sleep)
     record.sub_patterns.push_back("sleep-in-atomic");
 }
@@ -4788,6 +5053,14 @@ void censust::describe(recordt &record) const
     }
     j["clientPackages"] = std::move(packages);
   }
+  if(!record.object_path.empty())
+  {
+    j["objectPath"] = json_stringt{record.object_path};
+    j["objectClients"] =
+      json_numbert{std::to_string(record.object_clients.size())};
+    if(!record.empty_test.empty())
+      j["objectEmptyTest"] = json_stringt{record.empty_test};
+  }
   if(!record.data_path.empty())
     j["dataPath"] = json_stringt{record.data_path};
   if(!record.control_path.empty())
@@ -4866,6 +5139,7 @@ void censust::add_record(
   }
   shape(record);
   frequency(record);
+  object_path(record);
   score(record);
   if(!acquisition)
   {
@@ -4878,6 +5152,12 @@ void censust::add_record(
     counts.signal_wait += record.signal_wait ? 1 : 0;
     counts.logging += record.logging ? 1 : 0;
     counts.client_hot += record.client_hot ? 1 : 0;
+    counts.object_path += std::count(
+      record.sub_patterns.begin(),
+      record.sub_patterns.end(),
+      "C1c-object-path");
+    counts.object_hot += record.object_hot ? 1 : 0;
+    counts.empty_test += record.empty_test.empty() ? 0 : 1;
     counts.callback += std::count(
       record.sub_patterns.begin(), record.sub_patterns.end(), "C1a-callback");
   }
@@ -4990,6 +5270,15 @@ perf_findingt censust::finding(const recordt &record)
       "do not call functions that take locks or enter the "
       "kernel while spinning for the lock";
   }
+  else if(!record.expensive)
+  {
+    // (C1h: a short region on a per-object path)
+    finding.size_expression = scope + " lock taken on every call of " +
+                              record.object_path + ", per object";
+    finding.fix =
+      "skip the lock when the object has nothing under it (a per-object "
+      "flag, a check before the lock), or make the lock per object";
+  }
   else
   {
     finding.size_expression = scope + " lock held across " + work;
@@ -5034,6 +5323,18 @@ perf_findingt censust::finding(const recordt &record)
       std::to_string(record.client_packages.size()) + " client packages call " +
       record.client_entry + " in a loop");
   }
+  if(record.object_hot)
+  {
+    finding.notes.push_back(
+      "per-object path: the lock is taken on every call of " +
+      record.object_path + "; " + std::to_string(record.object_clients.size()) +
+      " client packages call such lifetime functions in a loop");
+  }
+  if(!record.empty_test.empty())
+  {
+    finding.notes.push_back(
+      "the region does nothing more on the zero side of " + record.empty_test);
+  }
   if(record.once_guard)
     finding.notes.push_back("behind a check of a global that the region sets");
   if(!record.facts.unknown_calls.empty())
@@ -5077,6 +5378,9 @@ json_objectt censust::statistics(double seconds) const
   result["signalWaits"] = number(counts.signal_wait);
   result["loggingLocks"] = number(counts.logging);
   result["clientLoopRegions"] = number(counts.client_hot);
+  result["objectPathRegions"] = number(counts.object_path);
+  result["objectPathClientRegions"] = number(counts.object_hot);
+  result["objectPathEmptyTests"] = number(counts.empty_test);
   result["clientLoopFunctions"] = number(client_loops.size());
   result["callbackRegions"] = number(counts.callback);
   result["entryFunctions"] = number(entries.size());
@@ -5325,7 +5629,7 @@ jsont censust::operator()(std::vector<perf_findingt> &findings)
   json_arrayt regions;
   for(auto &record : records)
   {
-    if(record.expensive)
+    if(record.expensive || record.object_hot)
     {
       ++counts.reported;
       findings.push_back(finding(record));

@@ -61,6 +61,19 @@ Author: Michael Tautschnig
 /// regions that every lookup takes (libical's changes_mutex) rank by how
 /// many programs run them per item.
 ///
+/// Global locks on per-object paths (C1h): a region of a global lock that
+/// closes and that its function takes on every path (apart from error
+/// reports and null tests of an argument), on a path within three calls
+/// from an exported function named for the end of an object's lifetime
+/// (free, unref, destroy, finalize, dispose, release, delete, disconnect),
+/// runs for every object that a client frees (GLib's signal lock in
+/// g_signal_handlers_destroy for every GObject; CUPS' string pool lock for
+/// every string of an IPP message). Sub-pattern C1c-object-path; with
+/// client loops, the clients of the lifetime functions add 2 log2(1 +
+/// clients) to the work once more, and 2 more if the region does nothing
+/// on the null side of a lookup (an emptiness test, perf_cache_tests.h);
+/// such regions are findings even without expensive work.
+///
 /// Frequency hints from the call graph: a function only called from
 /// initialisation or finalisation (the kernel's .init and .exit sections,
 /// names such as *_init, *Finalize, and main outside its loops) and a

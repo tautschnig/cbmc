@@ -176,7 +176,9 @@ class optionst;
   " {y--perf-client-loops} {ufile} \t read, per function, the client" \
   " packages that call it in a loop (lines: function, count, packages" \
   " separated by commas); short regions of global locks on paths from" \
-  " such functions rank by the number of clients\n"
+  " such functions rank by the number of clients, and regions on" \
+  " per-object paths (from functions that free, unref, destroy or delete" \
+  " an object) count the clients of those functions once more\n"
 // clang-format on
 
 /// Set the options of perf_findings from \p cmdline (OPT_PERF_FINDINGS).

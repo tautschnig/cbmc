@@ -39,6 +39,11 @@ Author: Michael Tautschnig
 /// (`if(tree && tree->for_write == for_write)`). The instructions of the
 /// hit path are those reachable without taking a miss edge: work that
 /// lies only on miss paths runs once per object, key or flag.
+///
+/// An emptiness test (perf_find_empty_test) is the reverse shape in a
+/// critical section: the work lies on the side where the looked-up object
+/// is present, and the side where it is absent does nothing more (GLib's
+/// g_signal_handlers_destroy finds no handlers for most objects).
 
 #ifndef CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_CACHE_TESTS_H
 #define CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_CACHE_TESTS_H
@@ -46,6 +51,7 @@ Author: Michael Tautschnig
 #include <goto-programs/goto_program.h>
 
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -100,6 +106,49 @@ perf_target_sett perf_hit_path(
 ///   fill with their source lines
 std::string perf_cache_test_text(
   const perf_cache_testt &test,
+  const namespacet &ns,
+  const irep_idt &function);
+
+/// An emptiness test of a critical section: a conditional jump that tests
+/// whether a pointer that a lookup returned (`hlbsa =
+/// g_hash_table_lookup(table, instance)`), or a pointer or count read from
+/// memory that outlives the function (`object->handlers`), is zero, such
+/// that on the zero edge the section does nothing more before its end.
+/// GLib's g_signal_handlers_destroy() takes the global signal lock for
+/// every object it destroys, looks the object's handlers up and finds none
+/// for most objects.
+struct perf_empty_testt
+{
+  /// The conditional jump.
+  goto_programt::const_targett test;
+  /// Its successor on the edge where the tested value is zero.
+  goto_programt::const_targett empty;
+};
+
+/// Find the first emptiness test of the critical section \p scope that
+/// starts at \p start: on the edge where the tested value is zero, \p scope
+/// has no call (other than those for which \p ignore holds) and no loop;
+/// the instructions reachable from \p start without the other edge have no
+/// loop and call only the lookups whose result is tested (and calls for
+/// which \p ignore holds); the other edge reaches a call or a loop (there
+/// is work to skip).
+/// \param body: the function's body
+/// \param scope: the instructions of the critical section
+/// \param start: its first instruction
+/// \param ns: the namespace, for the types of the symbols
+/// \param ignore: calls that do not count (lock operations, error reports)
+/// \return the test, or nothing
+std::optional<perf_empty_testt> perf_find_empty_test(
+  const goto_programt &body,
+  const perf_target_sett &scope,
+  goto_programt::const_targett start,
+  const namespacet &ns,
+  const std::function<bool(goto_programt::const_targett)> &ignore);
+
+/// \return a description of \p test for reports: the condition and its
+///   source line
+std::string perf_empty_test_text(
+  const perf_empty_testt &test,
   const namespacet &ns,
   const irep_idt &function);
 

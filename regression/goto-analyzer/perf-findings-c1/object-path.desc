@@ -1,0 +1,36 @@
+CORE
+object-path.c
+--perf-findings --perf-critical-sections-only --perf-client-loops object-path.tsv --json -
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+"function": "handlers_destroy",\n(.*\n){0,20}.*"objectClients": 4,\n.*"objectEmptyTest": "!\(list != \(\(struct handler \*\)NULL\)\) \(object-path.c:54\)",\n.*"objectPath": "handlers_destroy",\n(.*\n){0,20}.*"score": 95.23,\n(.*\n){0,6}.*"subPatterns": \[ "C1a", "C1c-global-hot", "C1c-client-loop", "C1c-object-path" \],
+"function": "str_free",\n(.*\n){0,20}.*"objectClients": 3,\n.*"objectPath": "msgDelete \(1 calls up\)",\n(.*\n){0,20}.*"score": 38.25,\n(.*\n){0,6}.*"subPatterns": \[ "C1f-atomic", "C1c-global-hot", "C1c-client-loop", "C1c-object-path" \],
+"function": "watches_destroy",\n(.*\n){0,20}.*"objectClients": 1,\n.*"objectPath": "watches_destroy",
+"function": "lookup_count",\n(.*\n){0,30}.*"score": 27.35,\n(.*\n){0,6}.*"subPatterns": \[ "C1f-atomic", "C1c-global-hot", "C1c-client-loop" \],
+"function": "item_free",\n(.*\n){0,30}.*"score": 15.16,\n(.*\n){0,6}.*"subPatterns": \[ "C1f-atomic", "C1c-global-hot", "C1c-client-loop" \],
+"function": "connection_free",\n(.*\n){0,30}.*"subPatterns": \[ "C1c-global-hot", "C1c-client-loop" \],
+"function": "object_release",\n(.*\n){0,30}.*"subPatterns": \[ "C1f-atomic" \],
+"fix": "skip the lock when the object has nothing under it .*",\n.*"function": "str_free",
+"size": "global lock taken on every call of msgDelete \(1 calls up\), per object"
+"objectPathClientRegions": 3,\n.*"objectPathEmptyTests": 1,\n.*"objectPathRegions": 3,
+"C1/proven": 3
+--
+"function": "(item_free|lookup_count|connection_free|object_release)",\n(.*\n){0,25}.*"objectPath"
+"function": "watches_destroy",\n(.*\n){0,20}.*"objectEmptyTest"
+--
+Global locks on per-object paths (C1h): a region of a global lock that
+closes, that its function takes on every path (apart from error reports and
+null tests of an argument), on a path from an exported function named for
+the end of an object's lifetime (free, unref, destroy, delete, ...) within
+three calls, is C1c-object-path; the client packages that call such
+functions in a loop (--perf-client-loops) count once more in its work, and 2
+more if the region does nothing on the null side of a lookup
+(objectEmptyTest: GLib's g_signal_handlers_destroy, which finds no handlers
+for most objects). A short region on such a path (CUPS' string pool)
+becomes a finding. Not on a per-object path: a conditional acquisition
+(item_free), a path from a function that is not named for a lifetime
+(lookup_count, which keeps its score), a region that returns with the lock
+held (connection_free) and a per-object lock (object_release). A region
+whose null side still calls a function (watches_destroy) has no emptiness
+test.
