@@ -17,9 +17,14 @@ batched.c
 ^  reason: batched: the call runs once per 100 iterations or calls \(`pending == 100` at batched.c:26\)$
 ^batched.c:50: dropped S1 candidate in save_values: maybe_flush\(out\)$
 ^  reason: batched: the call runs once per 500 iterations or calls \(`calls >= 500` at batched.c:38\)$
-^perf-findings: small I/O: 4 S1 findings, 3 dropped$
+^batched.c:118: S1 \[proven\] in histogram_lines: fflush\(out\)$
+^batched.c:130: S1 \[proven\] in save_versions: fflush\(out\)$
+^batched.c:132: S1 \[proven\] in save_versions: fflush\(out\)$
+^perf-findings: small I/O: 7 S1 findings, 3 dropped$
 --
 ^batched.c:(14|28|50): S1
+^batched.c:(118|130|132): dropped
+^  note: batched: .*(flags|versions|i >= 256)
 ^warning
 --
 A flush guarded by `i % K == 0`, or by a counter that the guarded code
@@ -29,4 +34,7 @@ progress dot per 1000 lines, a flush per 100 or 500 records); with a
 smaller K it ranks down by K (every fourth line, x0.25). A comparison
 with a value that the code does not reset, and a guard that holds in all
 but one of K iterations, are per iteration. Output through a function
-named for progress ranks down (x0.1).
+named for progress ranks down (x0.1). The exit of a nested counting loop
+is not a guard (it is taken on every pass of the outer loop), nor is a
+modulo or mask of a value that is not a counter (a field of each item, a
+flag that the loop does not change).

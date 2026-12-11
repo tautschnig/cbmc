@@ -101,3 +101,34 @@ void convert(FILE *in, FILE *out, size_t total)
     progress_update((double)++done / total);
   }
 }
+
+// two counting loops per line, then a flush per line: the exit of the first
+// counting loop is not a guard
+void histogram_lines(FILE *out, const unsigned char *rows, size_t n, int width)
+{
+  unsigned hist[256];
+  for(size_t j = 0; j < n; j++)
+  {
+    int i;
+    for(i = 0; i < 256; i++)
+      hist[i] = 0;
+    for(i = 0; i < width; i++)
+      hist[rows[j * width + i]]++;
+    fprintf(out, "%u\n", hist[0]);
+    fflush(out);
+  }
+}
+
+// a field of each value, and a flag that the loop does not change: not
+// counters
+void save_versions(FILE *out, const unsigned *versions, size_t n, int flags)
+{
+  for(size_t i = 0; i < n; i++)
+  {
+    fprintf(out, "%u\n", versions[i]);
+    if(((versions[i] >> 12) & 0x3ff) == 0)
+      fflush(out);
+    if((flags & 3) == 0)
+      fflush(out);
+  }
+}

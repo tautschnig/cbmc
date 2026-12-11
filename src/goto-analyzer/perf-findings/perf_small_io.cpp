@@ -488,6 +488,9 @@ struct batch_conditiont
   /// For a comparison of a counter with K: the counter, which the guarded
   /// code must reset to a constant below K; nil for `x % K == r`.
   exprt counter;
+  /// For `x % K == r` and `(x & (K - 1)) == r`: x, a variable or member
+  /// that must change between the passes; nil otherwise.
+  exprt operand;
 };
 
 /// \return \p condition as a condition that holds once per K passes:
@@ -522,19 +525,21 @@ std::optional<batch_conditiont> batch_condition(const exprt &condition)
       if((x.id() == ID_mod || x.id() == ID_bitand) && x.operands().size() == 2)
       {
         const auto k = constant(skip_typecast(x.operands()[1]));
-        if(!k.has_value() || x.operands()[0].is_constant())
+        const exprt &operand = skip_typecast(x.operands()[0]);
+        // (a counter, not a field of a value: `(version >> 12 & 0x3ff) == 0`)
+        if(!k.has_value() || !counter(operand))
           continue;
         if(x.id() == ID_mod && *k >= 2)
-          return batch_conditiont{*k, nil_exprt{}};
+          return batch_conditiont{*k, nil_exprt{}, operand};
         // (a mask of the low bits: K - 1 with K a power of two)
         const mp_integer per = *k + 1;
         if(x.id() == ID_bitand && *k >= 1 && bitwise_and(per, *k) == 0)
-          return batch_conditiont{per, nil_exprt{}};
+          return batch_conditiont{per, nil_exprt{}, operand};
         continue;
       }
       const auto k = constant(*order.second);
       if(counter(x) && *k >= 2)
-        return batch_conditiont{*k, skip_typecast(x)};
+        return batch_conditiont{*k, skip_typecast(x), nil_exprt{}};
     }
     return {};
   }
@@ -553,7 +558,7 @@ std::optional<batch_conditiont> batch_condition(const exprt &condition)
   }
   if(!k.has_value() || *k < 2 || !counter(*x))
     return {};
-  return batch_conditiont{*k, skip_typecast(*x)};
+  return batch_conditiont{*k, skip_typecast(*x), nil_exprt{}};
 }
 
 /// The natural loops of one function, and which of them only retry.
@@ -1967,6 +1972,35 @@ std::optional<perf_s1_batcht> perf_small_io_implt::batch_guard(
       reaches(body, start, target, loop, behind))
     {
       continue;
+    }
+    // (the exit of a nested loop, `for(i = 0; i < 256; i++)`, is taken on
+    // every pass)
+    bool exit = false;
+    for(const auto &other : loops(function).loops.loop_map)
+      exit |=
+        other.second.contains(edge.from) && !other.second.contains(edge.to);
+    if(exit)
+      continue;
+    if(edge.condition.operand.is_not_nil())
+    {
+      // x of `x % K == r` changes between the passes: it is assigned in the
+      // region, or it is a parameter of a function called per item
+      const exprt &x = edge.condition.operand;
+      bool changes =
+        loop == nullptr && x.id() == ID_symbol &&
+        parameter_index(function, to_symbol_expr(x).identifier()).has_value();
+      for(auto t = body.instructions.begin();
+          t != body.instructions.end() && !changes;
+          ++t)
+      {
+        const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
+                           : t->is_function_call() ? &t->call_lhs()
+                                                   : nullptr;
+        changes = lhs != nullptr && (loop == nullptr || loop->contains(t)) &&
+                  skip_typecast(*lhs) == x;
+      }
+      if(!changes)
+        continue;
     }
     if(edge.condition.counter.is_not_nil())
     {
