@@ -328,6 +328,37 @@ bool is_fresh(const irep_idt &name)
          perf_input_analysist::is_input_function(name);
 }
 
+/// \return true if \p name runs a function once per process
+///   (pthread_once, call_once, g_once_impl): the callback it is passed is
+///   initialisation
+bool is_once_call(const irep_idt &name)
+{
+  static const std::set<std::string> names = {
+    "pthread_once", "__pthread_once", "call_once", "g_once_impl"};
+  return names.count(perf_aspace_display_name(name)) != 0;
+}
+
+/// \return 1 if \p name enters a region that runs once (g_once_init_enter
+///   and its variants, the guard of a C++ static), 2 if it leaves one, 0
+///   otherwise
+int once_region_call(const irep_idt &name)
+{
+  static const std::set<std::string> enter = {
+    "g_once_init_enter",
+    "g_once_init_enter_impl",
+    "g_once_init_enter_pointer",
+    "g_once_init_enter_pointer_impl",
+    "__cxa_guard_acquire"};
+  static const std::set<std::string> leave = {
+    "g_once_init_leave",
+    "g_once_init_leave_impl",
+    "g_once_init_leave_pointer",
+    "g_once_init_leave_pointer_impl",
+    "__cxa_guard_release"};
+  const std::string n = perf_aspace_display_name(name);
+  return enter.count(n) != 0 ? 1 : leave.count(n) != 0 ? 2 : 0;
+}
+
 /// \return true if \p name is a call that closes a shared object
 bool is_dlclose(const irep_idt &name)
 {
@@ -972,24 +1003,27 @@ void x1_analysist::compute_init_only()
     {
       // an entry point of the library
     }
-    else if(f.first != "main" && callers.count(f.first) != 0)
+    else if(f.first != "main")
     {
       const auto use = address_uses.find(f.first);
       if(use != address_uses.end())
       {
-        // a callback only registered for start-up is init-only
+        // a callback only registered for start-up, or to run once, is
+        // init-only
         const bool init_callback =
           !use->second.registrars.empty() && use->second.members.empty() &&
           !use->second.other && !use->second.thread_start &&
           std::all_of(
             use->second.registrars.begin(),
             use->second.registrars.end(),
-            perf_aspace_is_init_registrar);
+            [](const irep_idt &r)
+            { return perf_aspace_is_init_registrar(r) || is_once_call(r); });
         if(init_callback)
           init_only.insert(f.first);
         continue;
       }
-      candidates.push_back(f.first);
+      if(callers.count(f.first) != 0)
+        candidates.push_back(f.first);
     }
   }
   for(bool changed = true; changed;)
@@ -2059,9 +2093,17 @@ std::vector<evidencet> x1_analysist::frequency(
         std::string as;
         if(!use->second.members.empty())
           as = "stored in " + *use->second.members.begin();
-        else if(!use->second.registrars.empty())
-          as = "passed to " +
-               perf_aspace_display_name(*use->second.registrars.begin());
+        else
+        {
+          for(const auto &r : use->second.registrars)
+          {
+            if(!is_once_call(r))
+            {
+              as = "passed to " + perf_aspace_display_name(r);
+              break;
+            }
+          }
+        }
         if(!as.empty())
         {
           result.push_back(entry_evidence(
@@ -2307,6 +2349,55 @@ std::string x1_analysist::cached_reason(
   {
     if(!level.second.has_value())
       continue;
+    // a lazy static: the call is between the entry into a region that
+    // runs once and its exit
+    {
+      const goto_programt &body = body_of(level.first)->body;
+      auto reachable = [&body](targett from, auto &&pred)
+      {
+        perf_target_sett seen;
+        std::vector<targett> work{from};
+        while(!work.empty())
+        {
+          const targett t = work.back();
+          work.pop_back();
+          if(t == body.instructions.end() || !seen.insert(t).second)
+            continue;
+          if(t != from && pred(t))
+            return true;
+          for(const auto &next : body.get_successors(t))
+            work.push_back(next);
+        }
+        return false;
+      };
+      auto is_region = [](int kind)
+      {
+        return [kind](targett t)
+        {
+          return t->is_function_call() &&
+                 t->call_function().id() == ID_symbol &&
+                 once_region_call(
+                   to_symbol_expr(t->call_function()).get_identifier()) == kind;
+        };
+      };
+      bool enters = false;
+      for(auto t = body.instructions.begin(); t != body.instructions.end(); ++t)
+      {
+        if(
+          is_region(1)(t) &&
+          reachable(t, [&](targett u) { return u == *level.second; }))
+        {
+          enters = true;
+          break;
+        }
+      }
+      if(enters && reachable(*level.second, is_region(2)))
+      {
+        return perf_aspace_display_name(level.first) + " makes the call at " +
+               perf_aspace_location_text((*level.second)->source_location()) +
+               " once per process (a lazy static)";
+      }
+    }
     const cache_testst &c = cache_tests(level.first);
     if(c.tests.empty() || c.hit.count(*level.second) != 0)
       continue;

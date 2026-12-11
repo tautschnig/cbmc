@@ -1,0 +1,19 @@
+CORE
+once.c
+--perf-findings --perf-x1-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+^once.c:38: X1 \[assumed\] in user_name: user_entry\(\)$
+^  note: cache: user_entry makes the call at once.c:30 once per process \(a lazy static\)$
+^once.c:44: X1 \[assumed\] in user_name_uncached: getpwnam\("nobody"\)
+--
+compile_name_re: regcomp
+regcomp.*\n  loop
+^  note: cache: user_name_uncached
+^warning
+--
+Lazy statics: a regular expression compiled in a pthread_once callback, and
+a lookup in a region of g_once_init_enter_pointer, run once per process; the
+first is no evidence (the callback is initialisation), the second is small.
+The same lookup made on every call of an exported function is reported.
