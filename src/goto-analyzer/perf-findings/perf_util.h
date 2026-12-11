@@ -55,6 +55,12 @@ perf_read_expressions(const goto_programt::instructiont &instruction);
 /// \return " (line N)" for the line of \p instruction, or empty
 std::string perf_line_of(const goto_programt::instructiont &instruction);
 
+/// \return true if \p source is \p destination advanced by an offset that
+///   is not the constant 0 (`b + k`, `&b[k]` for `b` or `&b[0]`): a
+///   `memmove` from \p source to \p destination moves the rest of a buffer
+///   to its start
+bool perf_advanced_pointer(const exprt &destination, const exprt &source);
+
 /// \param instruction: the instruction
 /// \param identifier: a symbol
 /// \return true if \p instruction reads \p identifier

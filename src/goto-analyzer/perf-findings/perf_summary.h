@@ -276,6 +276,25 @@ enum class perf_summary_sourcet
   JVM_TABLE
 };
 
+/// A removal from, or an insertion at a position into, a collection that
+/// moves the items after the position or searches the collection first
+/// (F9c): a call costs time linear in the collection's size and shrinks it
+/// (or grows it, for an insertion), so a loop that does it once per
+/// iteration on the same collection is quadratic.
+struct perf_removalt
+{
+  perf_removal_kindt kind = perf_removal_kindt::BY_VALUE;
+  /// AT_INDEX and INSERT: the parameter that holds the position, if it is a
+  /// parameter (so that a caller can tell a removal of the last item).
+  std::optional<std::size_t> position;
+  /// The primitive operation (`ArrayList.remove(Object)`, `g_ptr_array_remove`)
+  /// for reports.
+  std::string operation;
+  /// Where the primitive is called: the function and line of the first
+  /// function with a body on the way (empty in a table's summary).
+  std::string where;
+};
+
 /// Summary of a function with a body.
 struct function_summaryt
 {
@@ -361,6 +380,11 @@ struct function_summaryt
   /// The paths of cost.paths and steps that are one bucket of an array of
   /// collections.
   std::map<perf_patht, perf_buckett> buckets;
+  /// Collections (by the path of their size, or of the buffer for a front
+  /// consumption) from which every call may remove an item at a cost linear
+  /// in their size, or insert at a position (perf_removalt), in its own code
+  /// or in its callees: the facts of F9c.
+  std::map<perf_patht, perf_removalt> removals;
   /// For collections in grown_fields and grown_lists: the limits that the
   /// function compares a counter with before every growth of the
   /// collection (in its own code, or in the callees that grow it).

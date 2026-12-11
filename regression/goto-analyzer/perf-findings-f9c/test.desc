@@ -1,0 +1,25 @@
+CORE
+main.c
+--perf-findings --perf-no-gating --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^main.c:39: F9 \[proven\] in remove_items: g_ptr_array_remove\(
+^  pattern: F9c$
+^  note: `g_ptr_array_remove` removes from `array` by value$
+^main.c:48: F9 \[proven\] in drain: g_ptr_array_remove_index\(queue,
+^  note: `g_ptr_array_remove_index` removes from `queue` at the front$
+^main.c:84: F9 \[proven\] in consume: memmove\(
+^  note: `memmove` removes from `buf` at the front$
+^main.c:107: F9 \[proven\] in lines: g_string_erase\(text,
+^main.c:127: F9 \[proven\] in free_all: item_free\(
+^  note: `item_free` \(through `g_list_remove` in `item_free` \(line 118\)\) removes from `registry` by value \(from its summary\)$
+--
+in drain_from_end:
+in refill:
+in clear_registry:
+--
+F9c in C: removals from GLib's arrays, lists and strings that search or move
+the items after the position, a memmove that moves the rest of a buffer to its
+start, and a removal through a callee (a teardown that unlinks each item from
+a registry by a search). Removals of the last item, the _fast removals, copies
+from another buffer and removals of the head's own item are not reported.

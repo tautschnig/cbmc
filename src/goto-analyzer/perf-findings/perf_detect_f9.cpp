@@ -20,10 +20,12 @@ Author: Michael Tautschnig
 
 #include <util/arith_tools.h>
 #include <util/expr_util.h>
+#include <util/pointer_expr.h>
 #include <util/std_expr.h>
 
 #include "perf_detector.h"
 #include "perf_jvm.h"
+#include "perf_library.h"
 #include "perf_rust.h"
 #include "perf_util.h"
 
@@ -213,6 +215,7 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
         "`" + id2string(context.ns.lookup(callee).pretty_name) +
         "` at an index other than the last shifts the items after it");
       record.work.kind = perf_workt::kindt::QUADRATIC;
+      f9_reported.emplace(loop.header->location_number, call->location_number);
       findings.push_back(record);
       continue;
     }
@@ -229,6 +232,7 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
         "`" + id2string(context.ns.lookup(callee).pretty_name) +
         "` searches the list by value and shifts the remaining items down");
       record.work.kind = perf_workt::kindt::QUADRATIC;
+      f9_reported.emplace(loop.header->location_number, call->location_number);
       findings.push_back(record);
       continue;
     }
@@ -260,6 +264,244 @@ void perf_detectort::detect_f9(const loop_contextt &loop)
       "` at the front " +
       (removal ? "shifts the remaining items down" : "shifts all items up"));
     record.work.kind = perf_workt::kindt::QUADRATIC;
+    f9_reported.emplace(loop.header->location_number, call->location_number);
     findings.push_back(record);
   }
+}
+
+/// \return true if \p position, an index argument, is the last item:
+///   `n - 1` for a member `n` (`a->len - 1`, `list.size() - 1`), where
+///   either value may be a local with a single definition
+static bool
+last_position(const function_contextt &context, const exprt &position)
+{
+  const exprt p = assigned_value(context, position);
+  if(p.id() != ID_minus || p.operands().size() != 2)
+    return false;
+  const exprt size = assigned_value(context, to_minus_expr(p).op0());
+  return skip_typecast(to_minus_expr(p).op1()).is_one() &&
+         size.id() == ID_member;
+}
+
+/// \return true if \p value, the value argument of a removal by value from
+///   the linked list \p list, is the item of the list's head (`l->data`):
+///   the removal finds it at once
+static bool head_item(const exprt &value, const exprt &list)
+{
+  const exprt &v = skip_typecast(value);
+  return v.id() == ID_member &&
+         to_member_expr(v).struct_op().id() == ID_dereference &&
+         skip_typecast(
+           to_dereference_expr(to_member_expr(v).struct_op()).pointer()) ==
+           skip_typecast(list);
+}
+
+void perf_detectort::detect_f9c(const loop_contextt &loop)
+{
+  for(const auto &call : loop.calls)
+  {
+    const auto key =
+      std::make_pair(loop.header->location_number, call->location_number);
+    if(
+      innermost.at(call) != loop.header || f9_reported.count(key) != 0 ||
+      f7_reported.count(key) != 0 || !continues_iterating(loop, call))
+    {
+      continue;
+    }
+    const auto &arguments = call->call_arguments();
+    const irep_idt name = perf_callee_name(call->call_function());
+    // the C library tables
+    if(const auto *row = perf_library_removal(name))
+    {
+      if(row->collection >= arguments.size())
+        continue;
+      const exprt &collection = skip_typecast(arguments[row->collection]);
+      if(
+        row->list && row->value.has_value() && *row->value < arguments.size() &&
+        head_item(arguments[*row->value], collection))
+      {
+        continue;
+      }
+      perf_removalt removal;
+      removal.kind = row->kind;
+      removal.position = row->position;
+      removal.operation = id2string(name);
+      perf_patht path;
+      path.root = perf_patht::roott::PARAMETER;
+      path.parameter = row->collection;
+      f9c_report(loop, call, name, collection, path, removal, true);
+      continue;
+    }
+    // memmove(b, b + k, n): the rest of the buffer moved to its start
+    if(
+      perf_library_memmove(name) && arguments.size() >= 3 &&
+      !skip_typecast(arguments[2]).is_constant() &&
+      perf_advanced_pointer(arguments[0], arguments[1]))
+    {
+      perf_removalt removal;
+      removal.kind = perf_removal_kindt::FRONT;
+      removal.operation = id2string(name);
+      perf_patht path;
+      path.root = perf_patht::roott::PARAMETER;
+      path.parameter = 0;
+      f9c_report(
+        loop, call, name, skip_typecast(arguments[0]), path, removal, true);
+      continue;
+    }
+    // callees whose summaries remove or insert
+    for(const auto &target : context.call_targets(call))
+    {
+      if(
+        perf_library_effects(target).has_value() ||
+        perf_jvm_operation(target, context.ns).has_value() ||
+        perf_rust_operation(target, context.ns).has_value())
+      {
+        continue;
+      }
+      const function_summaryt *summary = context.body_summary(target);
+      if(summary == nullptr)
+        continue;
+      for(const auto &entry : summary->removals)
+      {
+        const auto base = f7_base(entry.first, arguments, context.ns);
+        if(!base.has_value())
+          continue;
+        f9c_report(loop, call, target, *base, entry.first, entry.second, false);
+        if(f9_reported.count(key) != 0)
+          break;
+      }
+      if(f9_reported.count(key) != 0)
+        break;
+    }
+  }
+}
+
+void perf_detectort::f9c_report(
+  const loop_contextt &loop,
+  goto_programt::const_targett call,
+  const irep_idt &callee,
+  const exprt &base,
+  const perf_patht &summary_path,
+  const perf_removalt &removal,
+  bool direct)
+{
+  const auto &arguments = call->call_arguments();
+  perf_removal_kindt kind = removal.kind;
+  // the position at this call: removals of the last item (and backward
+  // walks that remove at their index) move nothing
+  if(removal.position.has_value() && *removal.position < arguments.size())
+  {
+    const exprt &position = arguments[*removal.position];
+    const exprt p = assigned_value(context, position);
+    if(
+      last_position(context, position) || decremented_in_loop(loop, position) ||
+      (p.is_constant() && numeric_cast<mp_integer>(p).value_or(0) < 0))
+    {
+      return;
+    }
+    if(front_position(context, position))
+    {
+      kind = kind == perf_removal_kindt::INSERT
+               ? perf_removal_kindt::INSERT_FRONT
+               : perf_removal_kindt::FRONT;
+    }
+  }
+  f7_sitet site;
+  site.call = call;
+  site.callee = callee;
+  site.base = base;
+  site.path = f7_callee_path(summary_path);
+  site.summary_path = summary_path;
+  // (the size member of a JVM collection is not shown)
+  perf_patht shown = site.path;
+  if(
+    !shown.steps.empty() &&
+    shown.steps.back().field.tag == "java::perf$collection")
+  {
+    shown.steps.pop_back();
+  }
+  const std::string text = argument_path_text(shown, context.to_string(base));
+  perf_findingt record = make_record("F9", loop, call);
+  record.pattern = "F9c";
+  record.callee = callee;
+  std::set<irep_idt> growing{callee, perf_callee_name(call->call_function())};
+  if(summary_path.steps.empty())
+  {
+    // the collection is the object the argument points to: the pointer
+    // must be the same in every iteration (calls that write the object's
+    // contents do not make it another collection)
+    if(const auto fresh = fresh_in_iteration(loop, base, call))
+    {
+      record.reason = "`" + text + "` is created anew in each iteration" +
+                      perf_line_of(**fresh);
+      dropped.push_back(record);
+      return;
+    }
+    interferencet why;
+    if(!value_invariant(loop, call, base, call, why))
+    {
+      record.reason = "the collection may differ between iterations" +
+                      (why.reason.empty() ? std::string{} : ": " + why.reason);
+      dropped.push_back(record);
+      return;
+    }
+  }
+  else if(const auto reason = f7_judge(loop, site, site, growing, text, record))
+  {
+    record.reason = *reason;
+    dropped.push_back(record);
+    return;
+  }
+  const bool insertion = kind == perf_removal_kindt::INSERT ||
+                         kind == perf_removal_kindt::INSERT_FRONT;
+  const std::string through =
+    direct
+      ? std::string{"`"} + removal.operation + "`"
+      : "`" + id2string(callee) + "` (through `" + removal.operation + "`" +
+          (removal.where.empty() ? "" : " in " + removal.where) + ")";
+  switch(kind)
+  {
+  case perf_removal_kindt::BY_VALUE:
+    record.size_expression =
+      "each iteration searches `" + text +
+      "` for a value and removes it: O(length) per iteration, O(n*m) for n "
+      "removals from m items";
+    record.fix =
+      "remove the items in one pass (collect them in a hash set and filter "
+      "once), or index the collection";
+    break;
+  case perf_removal_kindt::AT_INDEX:
+    record.size_expression =
+      "each iteration moves the items of `" + text +
+      "` after the removed position: O(length) per iteration, O(n*m) for n "
+      "removals from m items";
+    record.fix =
+      "remove the items in one pass (compact the items to keep), or remove "
+      "from the end";
+    break;
+  case perf_removal_kindt::FRONT:
+    record.size_expression =
+      "each iteration moves all remaining items of `" + text +
+      "` to its start: O(length) per iteration, O(n^2) for n items consumed";
+    record.fix =
+      "keep a read position (or use a double-ended queue) and move or "
+      "release the consumed part once after the loop";
+    break;
+  case perf_removal_kindt::INSERT:
+  case perf_removal_kindt::INSERT_FRONT:
+    record.size_expression =
+      "each iteration moves the items of `" + text +
+      "` after the insertion position: O(length) per iteration, O(n^2) for "
+      "n items inserted";
+    record.fix =
+      "insert all items in one operation (an insertion of a collection), or "
+      "append and reorder once after the loop";
+    break;
+  }
+  record.notes.push_back(
+    through + (insertion ? " inserts into `" : " removes from `") + text +
+    "` " + as_string(kind) + (direct ? "" : " (from its summary)"));
+  record.work.kind = perf_workt::kindt::QUADRATIC;
+  f9_reported.emplace(loop.header->location_number, call->location_number);
+  findings.push_back(record);
 }

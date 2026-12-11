@@ -1,0 +1,90 @@
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public class Removals1
+{
+  private final List<Object> order = new ArrayList<>();
+  private final Set<Object> members = new HashSet<>();
+  private final ArrayList<String> queue = new ArrayList<>();
+
+  // removes by value from the list: a search and a shift per call
+  public boolean remove(Object o)
+  {
+    boolean removed = members.remove(o);
+    order.remove(o);
+    return removed;
+  }
+
+  // Positive: one removal by value per item, through remove(Object)
+  // (Commons Collections' ListOrderedSet.removeAll, COLLECTIONS-407)
+  public boolean removeAll(Collection<?> c)
+  {
+    boolean changed = false;
+    for(Object o : c)
+      changed |= remove(o);
+    return changed;
+  }
+
+  private String takeFirst()
+  {
+    return queue.remove(0);
+  }
+
+  // Positive: a removal at the front per item, through takeFirst
+  public int drain()
+  {
+    int n = 0;
+    while(!queue.isEmpty())
+      n += takeFirst().length();
+    return n;
+  }
+
+  private void insertAt(int index, String s)
+  {
+    queue.add(index, s);
+  }
+
+  // Positive: an insertion at the front per item, through insertAt
+  public void prependAll(String[] items)
+  {
+    for(String s : items)
+      insertAt(0, s);
+  }
+
+  private String takeLast()
+  {
+    int size = queue.size();
+    return queue.remove(size - 1);
+  }
+
+  // Negative: the callee removes the last item, which moves nothing
+  public int drainFromEnd()
+  {
+    int n = 0;
+    while(!queue.isEmpty())
+      n += takeLast().length();
+    return n;
+  }
+
+  // Negative: a removal from a hash set costs a constant
+  public void forget(Object[] items)
+  {
+    for(Object o : items)
+      dropMember(o);
+  }
+
+  private void dropMember(Object o)
+  {
+    members.remove(o);
+  }
+
+  // Negative: each iteration removes from another bag
+  public static void removeFromEach(List<Removals1> bags, Object o)
+  {
+    for(Removals1 bag : bags)
+      bag.remove(o);
+  }
+}

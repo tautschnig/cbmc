@@ -92,6 +92,26 @@ struct interferencet
   }
 };
 
+/// \return the path \p path of a callee in terms of the call's argument
+///   \p argument, as text
+std::string argument_path_text(const perf_patht &path, std::string argument);
+
+/// \param path: a path of a callee's summary
+/// \param arguments: the arguments of a call of the callee
+/// \param ns: the namespace
+/// \return the expression that \p path is rooted at in the caller: the
+///   argument for a path rooted at a parameter, the address of the global
+///   for a path rooted at a global; none if there is no such argument
+std::optional<exprt> f7_base(
+  const perf_patht &path,
+  const exprt::operandst &arguments,
+  const namespacet &ns);
+
+/// \return \p path of a callee's summary rooted at the parameter that
+///   f7_base returns the argument of: a path rooted at a global becomes one
+///   rooted at a parameter pointing to the global
+perf_patht f7_callee_path(const perf_patht &path);
+
 /// The detectors, run per function.
 class perf_detectort
 {
@@ -363,6 +383,27 @@ protected:
   /// F9: a call in \p loop removes or inserts at the front of an
   /// array-backed collection (perf_detect_f9.cpp).
   void detect_f9(const loop_contextt &loop);
+  /// F9c (perf_detect_f9.cpp): a call in \p loop removes an item from, or
+  /// inserts one at a position into, the same collection in every
+  /// iteration at a cost linear in its size, through a callee (the
+  /// removals of its summary, function_summaryt::removals), or through a
+  /// function of the C library tables (GLib's arrays, lists and strings,
+  /// perf_library_removal), or moves the rest of a buffer to its start
+  /// (`memmove(b, b + k, len - k)`, a consumption of the front).
+  void detect_f9c(const loop_contextt &loop);
+  /// F9c: the call \p call of \p loop removes from or inserts into the
+  /// collection at \p base (with \p path, in terms of the callee
+  /// \p callee): report it, or drop it with the reason.
+  void f9c_report(
+    const loop_contextt &loop,
+    goto_programt::const_targett call,
+    const irep_idt &callee,
+    const exprt &base,
+    const perf_patht &summary_path,
+    const perf_removalt &removal,
+    bool direct);
+  /// The loops and calls reported by F9 and F9c (one finding per call).
+  std::set<std::pair<unsigned, unsigned>> f9_reported;
   void detect_f2_tail(const loop_contextt &loop);
   /// \return the assignment or call in \p loop that replaces the whole
   ///   local object that \p pointer points to (`parts = Vec::new()`), if

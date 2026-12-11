@@ -848,6 +848,18 @@ void jvm_lowert::summarise(
   };
   perf_growth_conditiont unconditional;
   unconditional.kind = perf_growth_conditiont::kindt::UNCONDITIONAL;
+  // removeAll, retainAll and removeIf remove many items in one pass
+  const bool bulk = symbol.base_name == "removeAll" ||
+                    symbol.base_name == "retainAll" ||
+                    symbol.base_name == "removeIf";
+  auto removal = [&](perf_removal_kindt kind)
+  {
+    perf_removalt r;
+    r.kind = kind;
+    r.position = operation.position;
+    r.operation = id2string(symbol.pretty_name);
+    return r;
+  };
   switch(operation.kind)
   {
   case opt::LEN:
@@ -878,6 +890,10 @@ void jvm_lowert::summarise(
     summary.grown_fields[length] = variable ? "n" : "1";
     summary.steps[length] = variable ? "n" : "1";
     summary.growth_conditions[length] = unconditional;
+    // an insertion at a position moves the items after it (F9c, for the
+    // callers of a method that inserts)
+    if(operation.position.has_value() && !operation.deque)
+      summary.removals[length] = removal(perf_removal_kindt::INSERT);
     break;
   case opt::REMOVE:
     writes_receiver();
@@ -888,6 +904,15 @@ void jvm_lowert::summarise(
     // one item per iteration: index the items to remove instead)
     if(!operation.position.has_value())
       search();
+    // the removal searches or moves the items after it (F9c, for the
+    // callers of a method that removes); removeAll, retainAll and removeIf
+    // are one pass
+    if(!operation.deque && !bulk)
+    {
+      summary.removals[length] = removal(
+        operation.position.has_value() ? perf_removal_kindt::AT_INDEX
+                                       : perf_removal_kindt::BY_VALUE);
+    }
     break;
   case opt::POP:
     writes_receiver();

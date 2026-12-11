@@ -354,6 +354,24 @@ to_json(const function_summaryt &summary, field_tablet &table)
     steps.push_back(std::move(step));
   }
   result["steps"] = std::move(steps);
+  json_arrayt removals;
+  for(const auto &entry : summary.removals)
+  {
+    json_objectt removal;
+    removal["path"] = json_path(entry.first, table);
+    removal["kind"] =
+      json_numbert{std::to_string(static_cast<std::size_t>(entry.second.kind))};
+    if(entry.second.position.has_value())
+    {
+      removal["position"] =
+        json_numbert{std::to_string(*entry.second.position)};
+    }
+    removal["operation"] = json_stringt{entry.second.operation};
+    removal["where"] = json_stringt{entry.second.where};
+    removals.push_back(std::move(removal));
+  }
+  if(!removals.empty())
+    result["removals"] = std::move(removals);
   json_arrayt buckets;
   for(const auto &entry : summary.buckets)
   {
@@ -804,6 +822,20 @@ static std::optional<function_summaryt> from_json(const jsont &json)
     }
     for(const auto &step : optional_array_of(member(json, "steps")))
       result.steps[path_of(member(step, "path"))] = member(step, "by").value;
+    for(const auto &r : optional_array_of(member(json, "removals")))
+    {
+      perf_removalt removal;
+      const std::size_t kind = index_of(member(r, "kind"));
+      if(kind > static_cast<std::size_t>(perf_removal_kindt::INSERT_FRONT))
+        throw malformedt{};
+      removal.kind = static_cast<perf_removal_kindt>(kind);
+      const jsont &position = member(r, "position");
+      if(!position.is_null())
+        removal.position = index_of(position);
+      removal.operation = member(r, "operation").value;
+      removal.where = member(r, "where").value;
+      result.removals[path_of(member(r, "path"))] = removal;
+    }
     for(const auto &bucket : optional_array_of(member(json, "buckets")))
     {
       result.buckets[path_of(member(bucket, "path"))] = perf_buckett{

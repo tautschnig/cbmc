@@ -510,3 +510,75 @@ bool perf_library_string_overwrite(const irep_idt &name)
   // clang-format on
   return set.count(canonical(name)) != 0;
 }
+
+const char *as_string(perf_removal_kindt kind)
+{
+  switch(kind)
+  {
+  case perf_removal_kindt::BY_VALUE:
+    return "by value";
+  case perf_removal_kindt::AT_INDEX:
+    return "at an index";
+  case perf_removal_kindt::FRONT:
+    return "at the front";
+  case perf_removal_kindt::INSERT:
+    return "at an index";
+  case perf_removal_kindt::INSERT_FRONT:
+    return "at the front";
+  }
+  return "";
+}
+
+const perf_library_removalt *perf_library_removal(const irep_idt &name)
+{
+  using kindt = perf_removal_kindt;
+  auto at = [](kindt kind, std::size_t position)
+  { return perf_library_removalt{kind, 0, position, {}, false}; };
+  auto front = [](kindt kind)
+  { return perf_library_removalt{kind, 0, {}, {}, false}; };
+  auto by_value = [](bool list)
+  { return perf_library_removalt{kindt::BY_VALUE, 0, {}, 1, list}; };
+  // GLib 2: the `_fast` removals move the last item into the gap (constant
+  // cost), the doubly linked lists unlink a given link at constant cost
+  // (g_list_remove_link, g_list_delete_link); the others move or search.
+  static const std::map<irep_idt, perf_library_removalt> map = {
+    {"g_ptr_array_remove", by_value(false)},
+    {"g_ptr_array_remove_index", at(kindt::AT_INDEX, 1)},
+    {"g_ptr_array_remove_range", at(kindt::AT_INDEX, 1)},
+    {"g_ptr_array_steal_index", at(kindt::AT_INDEX, 1)},
+    {"g_ptr_array_insert", at(kindt::INSERT, 1)},
+    {"g_array_remove_index", at(kindt::AT_INDEX, 1)},
+    {"g_array_remove_range", at(kindt::AT_INDEX, 1)},
+    {"g_array_insert_vals", at(kindt::INSERT, 1)},
+    {"g_array_prepend_vals", front(kindt::INSERT_FRONT)},
+    {"g_byte_array_remove_index", at(kindt::AT_INDEX, 1)},
+    {"g_byte_array_remove_range", at(kindt::AT_INDEX, 1)},
+    {"g_byte_array_prepend", front(kindt::INSERT_FRONT)},
+    {"g_string_erase", at(kindt::AT_INDEX, 1)},
+    {"g_string_insert", at(kindt::INSERT, 1)},
+    {"g_string_insert_c", at(kindt::INSERT, 1)},
+    {"g_string_insert_len", at(kindt::INSERT, 1)},
+    {"g_string_insert_unichar", at(kindt::INSERT, 1)},
+    {"g_string_prepend", front(kindt::INSERT_FRONT)},
+    {"g_string_prepend_c", front(kindt::INSERT_FRONT)},
+    {"g_string_prepend_len", front(kindt::INSERT_FRONT)},
+    {"g_string_prepend_unichar", front(kindt::INSERT_FRONT)},
+    {"g_list_remove", by_value(true)},
+    {"g_list_remove_all", by_value(true)},
+    {"g_slist_remove", by_value(true)},
+    {"g_slist_remove_all", by_value(true)},
+    {"g_slist_remove_link", by_value(true)},
+    {"g_slist_delete_link", by_value(true)},
+    {"g_queue_remove", by_value(true)},
+    {"g_queue_remove_all", by_value(true)},
+  };
+  const auto entry = map.find(canonical(name));
+  return entry == map.end() ? nullptr : &entry->second;
+}
+
+bool perf_library_memmove(const irep_idt &name)
+{
+  static const std::set<irep_idt> set = {
+    "memmove", "__builtin_memmove", "__builtin___memmove_chk", "__memmove_chk"};
+  return set.count(canonical(name)) != 0;
+}

@@ -292,3 +292,36 @@ bool perf_does_not_return(
          (symbol->type.id() == ID_code &&
           to_code_type(symbol->type).return_type().get_bool(ID_C_noreturn));
 }
+
+/// \return true if \p expr is the constant 0 (through casts)
+static bool constant_zero(const exprt &expr)
+{
+  const exprt &e = skip_typecast(expr);
+  return e.is_constant() && e.is_zero();
+}
+
+bool perf_advanced_pointer(const exprt &destination, const exprt &source)
+{
+  const exprt &d = skip_typecast(destination);
+  const exprt &s = skip_typecast(source);
+  if(s.id() == ID_plus && s.operands().size() == 2)
+  {
+    return skip_typecast(to_plus_expr(s).op0()) == d &&
+           !constant_zero(to_plus_expr(s).op1());
+  }
+  if(s.id() != ID_address_of || to_address_of_expr(s).object().id() != ID_index)
+    return false;
+  const index_exprt &source_index =
+    to_index_expr(to_address_of_expr(s).object());
+  if(constant_zero(source_index.index()))
+    return false;
+  // `&b[k]` with destination `b` (a pointer) or `&b[0]` (an array)
+  if(skip_typecast(source_index.array()) == d)
+    return true;
+  if(d.id() != ID_address_of || to_address_of_expr(d).object().id() != ID_index)
+    return false;
+  const index_exprt &destination_index =
+    to_index_expr(to_address_of_expr(d).object());
+  return destination_index.array() == source_index.array() &&
+         constant_zero(destination_index.index());
+}

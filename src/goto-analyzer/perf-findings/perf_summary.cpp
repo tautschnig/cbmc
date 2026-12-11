@@ -344,6 +344,14 @@ private:
   void cost(const perf_body_factst &facts, function_summaryt &summary) const;
   void caps(const perf_body_factst &facts, function_summaryt &summary) const;
   void steps(const perf_body_factst &facts, function_summaryt &summary) const;
+  /// Compute function_summaryt::removals of \p function (F9c): the
+  /// removals and positional insertions of the library tables called by its
+  /// own code (GLib's arrays, lists and strings, a `memmove` that consumes
+  /// the front of a buffer) and those of its callees, lifted.
+  void removals(
+    const irep_idt &function,
+    const perf_body_factst &facts,
+    function_summaryt &summary) const;
   /// Compute function_summaryt::net_grown_fields of \p function (after
   /// cost).
   void net_growth(
@@ -716,6 +724,172 @@ void summarisert::cost(
   // truncated.
   for(const auto &path : facts.shrunk_fields)
     summary.truncated_fields.erase(path);
+}
+
+/// \return the constant value of \p expr, if it is one (through casts)
+static std::optional<mp_integer> constant_value(const exprt &expr)
+{
+  const exprt &e = skip_typecast(expr);
+  if(!e.is_constant())
+    return {};
+  return numeric_cast<mp_integer>(e);
+}
+
+/// \return \p e without casts and, for a local with one assignment in
+///   \p body (up to three in a chain), its assigned value
+static exprt defined_value(const goto_programt &body, const exprt &e)
+{
+  exprt p = skip_typecast(e);
+  for(std::size_t depth = 0; depth < 3 && p.id() == ID_symbol; ++depth)
+  {
+    std::optional<exprt> value;
+    std::size_t definitions = 0;
+    for(const auto &instruction : body.instructions)
+    {
+      if(instruction.is_assign() && instruction.assign_lhs() == p)
+      {
+        ++definitions;
+        value = instruction.assign_rhs();
+      }
+      else if(instruction.is_function_call() && instruction.call_lhs() == p)
+        ++definitions;
+    }
+    if(definitions != 1 || !value.has_value())
+      break;
+    p = skip_typecast(*value);
+  }
+  return p;
+}
+
+/// \return true if \p position, a position argument of a call in \p body,
+///   is the last item of a collection: `n - 1` for a member `n`
+static bool last_item(const goto_programt &body, const exprt &position)
+{
+  const exprt p = defined_value(body, position);
+  return p.id() == ID_minus && p.operands().size() == 2 &&
+         skip_typecast(to_minus_expr(p).op1()).is_one() &&
+         defined_value(body, to_minus_expr(p).op0()).id() == ID_member;
+}
+
+void summarisert::removals(
+  const irep_idt &function,
+  const perf_body_factst &facts,
+  function_summaryt &summary) const
+{
+  summary.removals.clear();
+  const symbolt *symbol = nullptr;
+  const std::string function_name =
+    !ns.lookup(function, symbol) && !symbol->pretty_name.empty()
+      ? id2string(symbol->pretty_name)
+      : id2string(function);
+  const auto f = goto_functions.function_map.find(function);
+  if(f == goto_functions.function_map.end())
+    return;
+  const goto_programt &body = f->second.body;
+  for(const auto &call : facts.calls)
+  {
+    if(call.callee.empty() || call.once)
+      continue;
+    const auto &arguments = call.instruction->call_arguments();
+    const std::string where =
+      "`" + function_name + "`" + perf_line_of(*call.instruction);
+    // The position of a removal or insertion at \p argument of the call:
+    // the caller's parameter it is, a removal at the front for 0, none for
+    // a negative constant (`g_ptr_array_insert(a, -1, x)` appends).
+    auto position = [&](perf_removalt &removal, std::size_t argument)
+    {
+      if(
+        argument < call.value_parameter.size() &&
+        call.value_parameter[argument].has_value())
+      {
+        removal.position = *call.value_parameter[argument];
+        return true;
+      }
+      removal.position.reset();
+      if(argument >= arguments.size())
+        return true;
+      if(last_item(body, arguments[argument]))
+        return false;
+      const auto value = constant_value(arguments[argument]);
+      if(!value.has_value())
+        return true;
+      if(*value < 0)
+        return false;
+      if(value->is_zero())
+      {
+        removal.kind = removal.kind == perf_removal_kindt::INSERT
+                         ? perf_removal_kindt::INSERT_FRONT
+                         : perf_removal_kindt::FRONT;
+      }
+      return true;
+    };
+    if(const auto *callee = find_summary(call.callee))
+    {
+      // (a copy: the callee may be the function itself)
+      const std::map<perf_patht, perf_removalt> callee_removals =
+        callee->removals;
+      for(const auto &entry : callee_removals)
+      {
+        const auto p = lift(call, call.callee, entry.first);
+        if(!p.has_value())
+          continue;
+        perf_removalt removal = entry.second;
+        if(
+          removal.position.has_value() && !position(removal, *removal.position))
+          continue;
+        if(removal.where.empty())
+          removal.where = where;
+        summary.removals.emplace(*p, removal);
+      }
+      continue;
+    }
+    if(const auto *row = perf_library_removal(call.callee))
+    {
+      if(
+        row->collection >= call.object.size() ||
+        !call.object[row->collection].has_value())
+      {
+        continue;
+      }
+      // a removal of the head's own item (`l = g_list_remove(l, l->data)`)
+      // finds it at once
+      if(row->list && row->value.has_value() && *row->value < arguments.size())
+      {
+        const exprt &value = skip_typecast(arguments[*row->value]);
+        if(
+          value.id() == ID_member &&
+          to_member_expr(value).struct_op().id() == ID_dereference &&
+          skip_typecast(
+            to_dereference_expr(to_member_expr(value).struct_op()).pointer()) ==
+            skip_typecast(arguments[row->collection]))
+        {
+          continue;
+        }
+      }
+      perf_removalt removal;
+      removal.kind = row->kind;
+      removal.operation = id2string(call.callee);
+      removal.where = where;
+      if(row->position.has_value() && !position(removal, *row->position))
+        continue;
+      summary.removals.emplace(*call.object[row->collection], removal);
+      continue;
+    }
+    // memmove(b, b + k, n): the rest of a buffer moved to its start, as a
+    // consumer of the front of a buffer does per record
+    if(
+      perf_library_memmove(call.callee) && arguments.size() >= 3 &&
+      !call.object.empty() && call.object[0].has_value() &&
+      !constant_value(arguments[2]).has_value() &&
+      perf_advanced_pointer(arguments[0], arguments[1]))
+    {
+      perf_removalt removal;
+      removal.kind = perf_removal_kindt::FRONT;
+      removal.operation = id2string(call.callee);
+      removal.where = where;
+      summary.removals.emplace(*call.object[0], removal);
+    }
+  }
 }
 
 void summarisert::net_growth(
@@ -1850,6 +2024,7 @@ bool summarisert::summarise(
   consumption(function, facts, summary);
   caps(facts, summary);
   steps(facts, summary);
+  removals(function, facts, summary);
   growth_conditions(facts, summary);
   returns(facts, summary);
   summary.cached_appends = facts.own_cached_appends;
@@ -1893,6 +2068,7 @@ void summarisert::prune_global_scalars(function_summaryt &summary) const
   prune_map(summary.bounded_values);
   prune_map(summary.steps);
   prune_map(summary.buckets);
+  prune_map(summary.removals);
   prune_map(summary.caps);
   prune_map(summary.flag_growth);
   prune_map(summary.growth_conditions);

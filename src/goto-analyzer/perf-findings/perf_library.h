@@ -194,4 +194,52 @@ const perf_formattert *perf_library_formatter(const irep_idt &name);
 ///   resets an accumulating buffer when called on the buffer itself
 bool perf_library_string_overwrite(const irep_idt &name);
 
+/// What a removal from, or an insertion into, a collection moves (F9c).
+enum class perf_removal_kindt
+{
+  /// A removal by value: a search, then a shift of the items after the
+  /// match or an unlink (Java's `List.remove(Object)`, GLib's
+  /// `g_ptr_array_remove` and `g_list_remove`).
+  BY_VALUE,
+  /// A removal at a position: the items after it move down (Java's
+  /// `ArrayList.remove(int)`, GLib's `g_ptr_array_remove_index`).
+  AT_INDEX,
+  /// A removal at the front: all remaining items move down (also the
+  /// consumption of the front of a buffer, `memmove(b, b + k, len - k)`).
+  FRONT,
+  /// An insertion at a position: the items after it move up.
+  INSERT,
+  /// An insertion at the front: all items move up (`g_string_prepend`).
+  INSERT_FRONT
+};
+
+/// \return "by value", "at an index" (also for an insertion) or "at the
+///   front"
+const char *as_string(perf_removal_kindt kind);
+
+/// A library function that removes an item from a collection, or inserts
+/// one at a position, at a cost linear in the collection's size (GLib's
+/// arrays, lists and strings).
+struct perf_library_removalt
+{
+  perf_removal_kindt kind;
+  /// The argument that points to the collection.
+  std::size_t collection;
+  /// AT_INDEX and INSERT: the argument that holds the position.
+  std::optional<std::size_t> position;
+  /// BY_VALUE on a linked list: the argument that holds the value searched
+  /// for (a removal of the head's own value is not a search).
+  std::optional<std::size_t> value;
+  /// True for a linked list (GList, GSList, GQueue): a removal searches by
+  /// walking, a removal at the head costs a constant.
+  bool list = false;
+};
+
+/// \return the removal summary of library function \p name, or nullptr
+const perf_library_removalt *perf_library_removal(const irep_idt &name);
+
+/// \return true if \p name moves memory with the semantics of `memmove`
+///   (arguments destination, source, length)
+bool perf_library_memmove(const irep_idt &name);
+
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_LIBRARY_H

@@ -1,0 +1,23 @@
+CORE
+Removals1
+--no-lazy-methods --perf-findings --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^Removals1\.java:27: F9 \[proven\] in Removals1\.removeAll\(java\.util\.Collection\): remove
+^  pattern: F9c$
+`Removals1\.remove\(java\.lang\.Object\)` \(through `ArrayList\.remove` in `Removals1\.remove\(java\.lang\.Object\)` \(line 17\)\) removes from `this->order` by value
+^Removals1\.java:41: F9 \[proven\] in Removals1\.drain\(\): takeFirst
+removes from `this->queue` at the front
+^Removals1\.java:54: F7 \[proven\] in Removals1\.prependAll\(java\.lang\.String\[\]\): insertAt
+--
+^Removals1\.java:54: F9
+in Removals1\.drainFromEnd
+in Removals1\.forget
+in Removals1\.removeFromEach
+--
+F9c: a call in a loop removes from the same array-backed collection in every
+iteration through a callee, whose summary records the removal. An insertion
+at a position through a callee walks and grows the collection, which F7
+reports (once: not also as F9c). Removals of the last item, removals from a
+hash set and removals from a collection that differs between iterations are
+not reported.

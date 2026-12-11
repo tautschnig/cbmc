@@ -34,8 +34,7 @@ Author: Michael Tautschnig
 
 /// \return the path \p path of a callee in terms of the call's argument
 ///   \p argument, as text
-static std::string
-argument_path_text(const perf_patht &path, std::string argument)
+std::string argument_path_text(const perf_patht &path, std::string argument)
 {
   if(path.steps.empty())
     return argument;
@@ -65,7 +64,7 @@ argument_path_text(const perf_patht &path, std::string argument)
 /// \return the expression that \p path is rooted at in the caller: the
 ///   argument for a path rooted at a parameter, the address of the global
 ///   for a path rooted at a global; none if there is no such argument
-static std::optional<exprt> f7_base(
+std::optional<exprt> f7_base(
   const perf_patht &path,
   const exprt::operandst &arguments,
   const namespacet &ns)
@@ -87,7 +86,7 @@ static std::optional<exprt> f7_base(
 /// \return \p path of a callee's summary rooted at the parameter that
 ///   f7_base returns the argument of: a path rooted at a global becomes one
 ///   rooted at a parameter pointing to the global
-static perf_patht f7_callee_path(const perf_patht &path)
+perf_patht f7_callee_path(const perf_patht &path)
 {
   if(path.root != perf_patht::roott::GLOBAL)
     return path;

@@ -282,6 +282,12 @@ struct perf_findingt
 {
   /// F1, F2, F4, F7 or C1.
   std::string finding_class;
+  /// The form of the class, if the finding is of a form that is reported
+  /// under an existing class: "F9c" (an F9 removal or insertion through a
+  /// callee, in a C library collection, or a front consumption of a buffer)
+  /// or "J1" (an F6 repetition inside a JDK bulk operation). Empty for the
+  /// other findings.
+  std::string pattern;
   /// The function containing the loop.
   irep_idt function;
   /// The header of the loop.

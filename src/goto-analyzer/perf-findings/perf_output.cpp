@@ -86,6 +86,8 @@ static json_objectt json_record(const perf_findingt &record, bool is_dropped)
 {
   json_objectt result;
   result["class"] = json_stringt{record.finding_class};
+  if(!record.pattern.empty())
+    result["pattern"] = json_stringt{record.pattern};
   result["function"] = json_stringt{record.function};
   result["loop"] = json_location(record.loop_location);
   result["site"] = json_location(record.site_location);
@@ -446,6 +448,8 @@ static void text_finding(const perf_findingt &finding, std::ostream &out)
   }
   out << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix
       << '\n';
+  if(!finding.pattern.empty())
+    out << "  pattern: " << finding.pattern << '\n';
   if(finding.low_confidence.has_value())
     out << "  confidence: low: " << *finding.low_confidence << '\n';
   for(const auto &note : finding.notes)
