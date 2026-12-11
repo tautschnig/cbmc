@@ -150,8 +150,9 @@ class optionst;
   " {y--perf-critical-sections-no-bounds} \t do not run the loop bound" \
   " analysis for the loops in critical sections\n" \
   " {y--perf-loop-callees} {ufile} \t write the functions without a body" \
-  " that the model calls in a loop, and the functions it exports, to" \
-  " {ufile} ({y-}: standard output), for {y--perf-client-loops}\n" \
+  " that the model calls in a loop, with the file and line of each call" \
+  " site, and the functions it exports, to {ufile} ({y-}: standard" \
+  " output), for {y--perf-client-loops}\n" \
   " {y--perf-client-loops} {ufile} \t read, per function, the client" \
   " packages that call it in a loop (lines: function, count, packages" \
   " separated by commas); short regions of global locks on paths from" \

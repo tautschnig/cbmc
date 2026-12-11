@@ -916,7 +916,14 @@ private:
   /// Read options.client_loops_file into client_loops.
   void read_client_loops();
   /// Write options.loop_callees_file: the functions without a body that
-  /// the model calls in a loop, and the functions it exports.
+  /// the model calls in a loop (`loop` lines with the counts of call
+  /// sites in a loop and in functions that a loop calls within two calls,
+  /// and a `site` line per such call site: callee, `direct` or
+  /// `indirect`, calling function, file, line, and the function, file and
+  /// line of the call in a loop that it is reached from, the site itself
+  /// for a direct one), all calls of functions without a body (`call`),
+  /// the thread starts (`threads`) and the functions it exports
+  /// (`export`).
   void write_loop_callees();
   /// The instructions of each function that are in a loop.
   std::map<irep_idt, target_sett> loop_instructions;
@@ -5140,15 +5147,30 @@ void censust::read_client_loops()
   }
 }
 
+/// \return the file and line columns of \p location in a site line of the
+///   loop-callee list (empty where unknown)
+static std::string loop_callee_location(const source_locationt &location)
+{
+  return id2string(location.get_file()) + '\t' + id2string(location.get_line());
+}
+
 void censust::write_loop_callees()
 {
   if(options.loop_callees_file.empty())
     return;
   const auto &functions = goto_model.goto_functions.function_map;
   // functions that the model calls in a loop, and their callees to two
-  // levels
-  std::set<irep_idt> looped;
-  std::vector<std::pair<irep_idt, std::size_t>> queue;
+  // levels, each with the call in a loop that it is reached from (the
+  // first one found)
+  using loop_sitet = std::pair<irep_idt, targett>;
+  struct queuedt
+  {
+    irep_idt function;
+    std::size_t depth;
+    loop_sitet loop;
+  };
+  std::map<irep_idt, loop_sitet> looped;
+  std::vector<queuedt> queue;
   for(const auto &sites : call_sites)
   {
     if(body_of(sites.first) == nullptr)
@@ -5157,22 +5179,22 @@ void censust::write_loop_callees()
     {
       if(init_only.count(site.first) == 0 && in_loop(site.first, site.second))
       {
-        queue.emplace_back(sites.first, 0);
+        queue.push_back(queuedt{sites.first, 0, site});
         break;
       }
     }
   }
   for(std::size_t next = 0; next < queue.size(); ++next)
   {
-    const irep_idt f = queue[next].first;
-    const std::size_t depth = queue[next].second;
-    if(!looped.insert(f).second || depth >= 2)
+    // (a copy: the queue grows below)
+    const queuedt q = queue[next];
+    if(!looped.emplace(q.function, q.loop).second || q.depth >= 2)
       continue;
-    for(const auto &instruction : body_of(f)->body.instructions)
+    for(const auto &instruction : body_of(q.function)->body.instructions)
     {
       const irep_idt callee = callee_of(instruction);
       if(!callee.empty() && body_of(callee) != nullptr)
-        queue.emplace_back(callee, depth + 1);
+        queue.push_back(queuedt{callee, q.depth + 1, q.loop});
     }
   }
   // (functions that start threads, or run work on other threads)
@@ -5194,6 +5216,8 @@ void censust::write_loop_callees()
     "apr_thread_pool_push",
     "PR_CreateThread"};
   std::map<std::string, std::pair<std::size_t, std::size_t>> calls;
+  // the call sites that the loop lines count, one site line each
+  std::vector<std::string> sites;
   std::map<std::string, std::size_t> all_calls;
   std::set<std::string> starters;
   for(const auto &f : functions)
@@ -5221,12 +5245,22 @@ void censust::write_loop_callees()
       }
       ++all_calls[id2string(base)];
       const bool direct = in_loop(f.first, t);
-      if(!direct && looped.count(f.first) == 0)
+      const auto loop = looped.find(f.first);
+      if(!direct && loop == looped.end())
         continue;
       auto &entry = calls[id2string(base)];
       ++(direct ? entry.first : entry.second);
+      const loop_sitet &reached_from =
+        direct ? loop_sitet{f.first, t} : loop->second;
+      sites.push_back(
+        "site\t" + id2string(base) + (direct ? "\tdirect\t" : "\tindirect\t") +
+        id2string(without_link_suffix(f.first)) + '\t' +
+        loop_callee_location(t->source_location()) + '\t' +
+        id2string(without_link_suffix(reached_from.first)) + '\t' +
+        loop_callee_location(reached_from.second->source_location()));
     }
   }
+  std::sort(sites.begin(), sites.end());
   std::ofstream file;
   if(options.loop_callees_file != "-")
   {
@@ -5242,6 +5276,8 @@ void censust::write_loop_callees()
   for(const auto &c : calls)
     out << "loop\t" << c.first << '\t' << c.second.first << '\t'
         << c.second.second << '\n';
+  for(const auto &site : sites)
+    out << site << '\n';
   for(const auto &c : all_calls)
     out << "call\t" << c.first << '\t' << c.second << '\n';
   for(const auto &t : starters)
