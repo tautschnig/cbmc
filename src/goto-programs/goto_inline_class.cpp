@@ -81,27 +81,42 @@ void goto_inlinet::parameter_assignments(
         const typet &f_partype = parameter_type;
         const typet &f_acttype = actual.type();
 
-        // we are willing to do some conversion
+        // we are willing to do some conversion: integers, enumerations,
+        // Booleans and pointers are converted to each other, and
+        // floating-point values to floating-point types. In C, a call to a
+        // function without a prototype passes the promoted arguments, whose
+        // types may differ from the parameters' in the function's definition
+        // (a double for a float parameter of an old-style definition, which
+        // is converted, C11 6.9.1p10; otherwise undefined behaviour, C11
+        // 6.5.2.2p6, which compilers accept)
+        auto is_scalar = [](const typet &type)
+        {
+          const irep_idt &id = type.id();
+          return id == ID_signedbv || id == ID_unsignedbv || id == ID_bool ||
+                 id == ID_c_enum || id == ID_c_enum_tag ||
+                 id == ID_c_bit_field || id == ID_pointer;
+        };
         if(
-          (f_partype.id() == ID_pointer && f_acttype.id() == ID_pointer) ||
           (f_partype.id() == ID_pointer && f_acttype.id() == ID_array &&
            to_type_with_subtype(f_partype).subtype() ==
-             to_type_with_subtype(f_acttype).subtype()))
+             to_type_with_subtype(f_acttype).subtype()) ||
+          (is_scalar(f_partype) && is_scalar(f_acttype)) ||
+          (f_partype.id() == ID_floatbv && f_acttype.id() == ID_floatbv))
         {
-          actual = typecast_exprt(actual, f_partype);
-        }
-        else if((f_partype.id()==ID_signedbv ||
-                 f_partype.id()==ID_unsignedbv ||
-                 f_partype.id()==ID_bool) &&
-                (f_acttype.id()==ID_signedbv ||
-                 f_acttype.id()==ID_unsignedbv ||
-                 f_acttype.id()==ID_bool))
-        {
-          actual = typecast_exprt(actual, f_partype);
+          actual = typecast_exprt{actual, f_partype};
         }
         else
         {
-          UNREACHABLE;
+          // other arguments, such as a floating-point value for an integer
+          // parameter, are not converted: as for a missing argument, the
+          // parameter gets a non-deterministic value
+          log.warning().source_location = source_location;
+          log.warning() << "call to '" << function_name << "': "
+                        << "argument of another type for parameter '"
+                        << symbol.base_name << "', "
+                        << "inserting non-deterministic value" << messaget::eom;
+
+          actual = side_effect_expr_nondett{parameter_type, source_location};
         }
       }
 

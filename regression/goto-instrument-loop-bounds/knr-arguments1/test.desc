@@ -1,0 +1,15 @@
+CORE
+main.c
+--show-loop-bounds --its-function f
+^EXIT=0$
+^SIGNAL=0$
+call to 'message': argument of another type for parameter 'a', inserting non-deterministic value$
+^    bound: max\(n, 0\) \[O\(n\)\]$
+--
+^warning: ignoring
+Invariant check failed
+--
+The loop bound analysis inlines the loop-free callee message. Its argument
+of pointer type for an int parameter is converted; the double gives the
+parameter a non-deterministic value. Inlining failed an invariant
+(unreachable) on such arguments.

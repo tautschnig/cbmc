@@ -1,0 +1,20 @@
+CORE
+main.c
+--function-inline main _ --no-standard-checks
+^EXIT=10$
+^SIGNAL=0$
+call to 'message': argument of another type for parameter 'a', inserting non-deterministic value$
+^\[main\.assertion\.1\] line 26 assertion current == COOKED: SUCCESS$
+^\[main\.assertion\.2\] line 29 assertion scaled == 2\.5f: SUCCESS$
+^\[main\.assertion\.3\] line 33 assertion last == 1: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+Invariant check failed
+--
+Inlining calls to functions without a prototype whose arguments have other
+types than the parameters of the functions' definitions: a pointer for an
+int parameter, an int for an enumeration parameter and a double for a float
+parameter are converted, and a double for an int parameter gives a
+non-deterministic value, with a warning. The inliner failed an invariant
+(unreachable) on such arguments.

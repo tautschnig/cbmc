@@ -1,0 +1,15 @@
+CORE
+knr-arguments.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-x1-only --perf-s1-only --perf-f9c-only --perf-critical-sections-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^knr-arguments.c:19: S1 \[proven\] in reply: write\(client, \(const void \*\)\(buf \+
+^  trip count \(n\): at most length iterations \(O\(n\)\)$
+--
+^warning
+Invariant check failed
+--
+The loop bound analysis of the size gating inlines note, whose int
+parameter gets a pointer argument; the inliner converts it (it failed an
+invariant there). The options are those of the broad runs.
