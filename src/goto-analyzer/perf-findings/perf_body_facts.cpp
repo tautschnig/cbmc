@@ -209,11 +209,16 @@ static bool reads_path_anywhere(
   return false;
 }
 
+/// The results of scaled_through_locals for one location, by the local and
+/// the depth at which the search reaches it
+using scaled_cachet = std::map<std::pair<irep_idt, int>, bool>;
+
 static bool scaled_through_locals(
   const function_contextt &context,
   const exprt &expr,
   const perf_patht &path,
-  int depth);
+  int depth,
+  scaled_cachet &cache);
 
 /// \return true if the call \p d computes a geometrically grown value of
 ///   \p path with a std function of perf_rust_valuet: a product with a
@@ -225,7 +230,8 @@ static bool scaled_by_value_function(
   const function_contextt &context,
   const goto_programt::instructiont &d,
   const perf_patht &path,
-  int depth)
+  int depth,
+  scaled_cachet &cache)
 {
   const auto kind =
     perf_rust_value_function(perf_callee_name(d.call_function()), context.ns);
@@ -244,7 +250,7 @@ static bool scaled_by_value_function(
     {
       if(
         argument.type().id() != ID_pointer &&
-        (scaled_through_locals(context, argument, path, depth + 1) ||
+        (scaled_through_locals(context, argument, path, depth + 1, cache) ||
          (perf_scales_variable(expand(context, argument, 0)) &&
           reads_path_anywhere(context, argument, path))))
       {
@@ -279,17 +285,56 @@ static bool scaled_by_value_function(
   return false;
 }
 
+/// \return true if the definition \p d of a local, which the search of
+///   scaled_through_locals reaches at \p depth, is a geometrically grown
+///   value of \p path, possibly through further locals
+static bool scaled_definition(
+  const function_contextt &context,
+  const goto_programt::instructiont &d,
+  const perf_patht &path,
+  int depth,
+  scaled_cachet &cache)
+{
+  if(d.is_assign())
+  {
+    // Copies (Rust moves between the calls of a chain) to the full
+    // depth, other assignments to a depth of 3.
+    if(depth > 3 && skip_typecast(d.assign_rhs()).id() != ID_symbol)
+      return false;
+    return (perf_scales_variable(expand(context, d.assign_rhs(), 0)) &&
+            reads_path_anywhere(context, d.assign_rhs(), path)) ||
+           scaled_through_locals(
+             context, d.assign_rhs(), path, depth + 1, cache);
+  }
+  if(!d.is_function_call())
+    return false;
+  if(scaled_by_value_function(context, d, path, depth, cache))
+    return true;
+  const function_summaryt *callee =
+    context.body_summary(perf_callee_name(d.call_function()));
+  return callee != nullptr && callee->returns_scaled.has_value() &&
+         *callee->returns_scaled < d.call_arguments().size() &&
+         reads_path_anywhere(
+           context, d.call_arguments()[*callee->returns_scaled], path);
+}
+
 /// \return true if \p expr is a local variable one of whose definitions
 ///   (looking through copies) is a geometrically grown value of \p path:
 ///   `n = cap ? cap * 2 : 16; if(n > max) n = max; cap = n;`, the result
 ///   of a function that grows a capacity, `n = xmlGrowCapacity(cap, ...)`,
 ///   or computed by Rust's checked arithmetic and conversions
-///   (scaled_by_value_function)
+///   (scaled_by_value_function).
+///   The result for a local depends only on the depth at which the search
+///   reaches it (and on \p path), so \p cache keeps it: without it, the
+///   search visits every chain of copies up to the depth limit, which is
+///   exponential in that limit when locals are copied into each other in
+///   many places (as in a dynamic programming loop).
 static bool scaled_through_locals(
   const function_contextt &context,
   const exprt &expr,
   const perf_patht &path,
-  int depth)
+  int depth,
+  scaled_cachet &cache)
 {
   const exprt &e = skip_typecast(expr);
   if(e.id() != ID_symbol || depth > 8)
@@ -298,40 +343,17 @@ static bool scaled_through_locals(
     context.definitions.find(to_symbol_expr(e).identifier());
   if(definitions == context.definitions.end())
     return false;
-  for(const auto &d : definitions->second)
-  {
-    if(d->is_assign())
-    {
-      // Copies (Rust moves between the calls of a chain) to the full
-      // depth, other assignments to a depth of 3.
-      if(depth > 3 && skip_typecast(d->assign_rhs()).id() != ID_symbol)
-        continue;
-      if(
-        perf_scales_variable(expand(context, d->assign_rhs(), 0)) &&
-        reads_path_anywhere(context, d->assign_rhs(), path))
-      {
-        return true;
-      }
-      if(scaled_through_locals(context, d->assign_rhs(), path, depth + 1))
-        return true;
-      continue;
-    }
-    if(!d->is_function_call())
-      continue;
-    if(scaled_by_value_function(context, *d, path, depth))
-      return true;
-    const function_summaryt *callee =
-      context.body_summary(perf_callee_name(d->call_function()));
-    if(
-      callee != nullptr && callee->returns_scaled.has_value() &&
-      *callee->returns_scaled < d->call_arguments().size() &&
-      reads_path_anywhere(
-        context, d->call_arguments()[*callee->returns_scaled], path))
-    {
-      return true;
-    }
-  }
-  return false;
+  const std::pair<irep_idt, int> key{definitions->first, depth};
+  const auto cached = cache.find(key);
+  if(cached != cache.end())
+    return cached->second;
+  const bool result = std::any_of(
+    definitions->second.begin(),
+    definitions->second.end(),
+    [&](goto_programt::const_targett d)
+    { return scaled_definition(context, *d, path, depth, cache); });
+  cache.emplace(key, result);
+  return result;
 }
 
 /// Record in \p facts how the assignment \p t changes an integer field:
@@ -354,7 +376,8 @@ static void find_growth(
   // Through a local with several definitions (`n = cap ? cap * 2 : 16;
   // if(n > max) n = max; cap = n;`), or the result of a function that grows
   // a capacity (`n = xmlGrowCapacity(cap, ...); cap = n;`).
-  if(scaled_through_locals(context, t->assign_rhs(), *path, 0))
+  scaled_cachet cache;
+  if(scaled_through_locals(context, t->assign_rhs(), *path, 0, cache))
     facts.scaled_fields.insert(*path);
   if(facts.once.count(t->location_number) != 0)
     return;

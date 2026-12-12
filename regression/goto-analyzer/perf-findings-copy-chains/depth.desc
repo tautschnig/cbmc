@@ -1,0 +1,17 @@
+CORE
+depth.c
+--perf-findings --perf-summaries-out -
+^EXIT=0$
+^SIGNAL=0$
+"name": "grow"
+"scaledFields": \[$
+--
+^warning
+--
+The search for a geometrically grown value follows copies to a depth of 8 and
+other assignments to a depth of 3, so whether a local's definitions show
+growth depends on the depth at which the search reaches the local: `x` is
+reached at depth 5 (through p1 to p4), where `x = t->size * 2` is not looked
+at, and then at depth 1, where it is. Keeping a result per local regardless
+of the depth (a plain set of visited locals) would miss the growth and give
+`"scaledFields": [ ]`.

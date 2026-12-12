@@ -1,0 +1,18 @@
+CORE
+fanout.c
+--perf-findings --perf-summaries-out -
+^EXIT=0$
+^SIGNAL=0$
+"name": "align"
+"scaledFields": \[ \],$
+--
+^warning
+--
+Looking for a geometrically grown value of `t->size` follows chains of up to
+9 copies through the locals (perf_body_facts.cpp, scaled_through_locals).
+Here each of a, b and c has 20 definitions that copy one of the others, so
+there are 20^9 (about 5 * 10^11) such chains: following each separately took
+about 6 hours (measured: 44 s with 10 copies per local, 226 s with 12), so
+this test runs into the time limit of the suite (ctest: 1,200 s for
+goto-analyzer-CORE; test.pl -t) when the results per local and depth are not
+kept. With them, the search visits each local at most once per depth.
