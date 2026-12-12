@@ -147,6 +147,33 @@ constant_value(const exprt &expr, const namespacet &ns)
   return numeric_cast<mp_integer>(simplify_expr(expr, ns));
 }
 
+/// \return the constant 0 of \p type, with which a value of \p type is
+///   compared when it is converted to a truth value (x != 0), or nothing
+///   if \p type has none here (such as complex types). from_integer does
+///   not take enumeration tag types, the types of C enumerations: their 0
+///   is that of the enumeration type, with the tag type, as is_not_zero
+///   makes it for the C front end.
+std::optional<exprt> zero_of_type(const typet &type, const namespacet &ns)
+{
+  const irep_idt &id = type.id();
+  if(id == ID_c_enum_tag)
+  {
+    exprt zero = from_integer(0, ns.follow_tag(to_c_enum_tag_type(type)));
+    zero.type() = type;
+    return zero;
+  }
+  if(
+    id == ID_signedbv || id == ID_unsignedbv || id == ID_bv ||
+    id == ID_c_enum || id == ID_c_bool || id == ID_bool ||
+    id == ID_c_bit_field || id == ID_pointer || id == ID_floatbv ||
+    id == ID_fixedbv || id == ID_integer || id == ID_natural ||
+    id == ID_rational || id == ID_real)
+  {
+    return from_integer(0, type);
+  }
+  return {};
+}
+
 /// Thrown internally when an expression produces too many cases.
 struct case_limit_exceededt
 {
@@ -2302,8 +2329,15 @@ value_casest goto_to_its_convertert::value_typecast(
   if(type.id() == ID_bool || type.id() == ID_c_bool)
   {
     // (bool)x is x != 0
-    return value_of_condition(
-      notequal_exprt{op, from_integer(0, op_type)}, state);
+    const std::optional<exprt> zero = zero_of_type(op_type, ns);
+    if(!zero.has_value())
+      return fresh_value(
+        type,
+        make_reason(
+          its_reasont::kindt::UNSUPPORTED,
+          describe(ns, function, expr),
+          state));
+    return value_of_condition(notequal_exprt{op, *zero}, state);
   }
   if(op_type.id() == ID_bool)
     return value_of_condition(op, state);
@@ -2994,8 +3028,11 @@ conditiont goto_to_its_convertert::condition(
     {
       const exprt &op = to_typecast_expr(expr).op();
       if(is_tracked_type(op.type()))
-        return relation(
-          ID_notequal, op, from_integer(0, op.type()), negate, state);
+      {
+        const std::optional<exprt> zero = zero_of_type(op.type(), ns);
+        if(zero.has_value())
+          return relation(ID_notequal, op, *zero, negate, state);
+      }
     }
     if(
       (expr.type().id() == ID_bool || expr.type().id() == ID_c_bool) &&

@@ -1,0 +1,20 @@
+CORE
+main.c
+--show-loop-bounds
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+loop returned\.0 at file main\.c line 21 function returned\n    bound: max\(n, 0\) \[O\(n\)\]
+loop assigned\.0 at file main\.c line 30 function assigned\n    bound: max\(n, 0\) \[O\(n\)\]
+loop in_guard\.0 at file main\.c line 40 function in_guard\n    bound: max\(n, 0\) \[O\(n\)\]
+loop complex_value\.0 at file main\.c line 46 function complex_value\n    bound: max\(n, 0\) \[O\(n\)\]
+--
+^warning: ignoring
+Invariant check failed
+--
+A value converted to a truth value, (_Bool)x, is translated as x != 0 with
+the 0 of x's type. For an enumeration that is its tag type, which
+from_integer does not take (the loop bound analysis failed an invariant on
+it, from systemd's dev_console_colors_enabled, a bool function that returns
+an enumeration); a complex type has no such 0 in the analysis, and the
+conversion is an unknown value.

@@ -1,0 +1,17 @@
+CORE
+enum-to-bool.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-x1-only --perf-s1-only --perf-f9c-only --perf-critical-sections-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^enum-to-bool.c:25: S1 \[proven\] in reply: write\(client, \(const void \*\)"\\r", \(size_t\)1\)$
+^enum-to-bool.c:26: S1 \[proven\] in reply: write\(client, \(const void \*\)\(buf \+
+^  trip count \(n\): at most length iterations \(O\(n\)\)$
+--
+^warning
+Invariant check failed
+--
+The loop bound analysis of the size gating translates the conversion of
+an enumeration to a truth value, (_Bool)m, as m != 0 with a 0 of the
+enumeration's tag type (it failed an invariant there). The options are
+those of the broad runs.
