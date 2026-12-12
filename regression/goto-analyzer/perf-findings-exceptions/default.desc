@@ -1,0 +1,13 @@
+CORE
+main.cpp
+--perf-findings --perf-show-small --perf-summaries-out -
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^main\.cpp:31: F2 \[proven\] in line_length\(.*\): strlen\(line\)$
+--
+Invariant check failed
+^warning
+--
+With the default detectors and a summary file (written to standard
+output): line_length, which throws, is analysed, and has the F2 finding.

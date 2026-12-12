@@ -63,6 +63,7 @@ Author: Michael Tautschnig
 #include <vector>
 
 class cmdlinet;
+class goto_functionst;
 class goto_modelt;
 class message_handlert;
 class optionst;
@@ -349,11 +350,21 @@ struct perf_findingt
   jsont details;
 };
 
+/// Replace each THROW instruction of \p goto_functions by a jump to the end
+/// of its function and each CATCH instruction by a SKIP: a throw leaves the
+/// function and the handlers are not entered, which is what the detectors
+/// need (their analyses, such as local_may_aliast, do not take THROW and
+/// CATCH). The C++ and the JVM front ends produce these instructions. Call
+/// goto_functionst::update afterwards.
+/// \param [in,out] goto_functions: the functions of the model
+void perf_exceptions_to_exits(goto_functionst &goto_functions);
+
 /// Run the detectors on all functions of \p goto_model and write findings
 /// in the format selected by \p options: `json` (with `outfile`), `sarif`
 /// (file name in `sarif`), or text on standard output.
 /// \param goto_model: the goto model, as read (before the CPROVER library is
-///   linked and before return values are removed); a model compiled from
+///   linked and before return values are removed), without THROW and CATCH
+///   instructions (perf_exceptions_to_exits); a model compiled from
 ///   Rust by Kani is rewritten by perf_rust_lower (perf_rust.h) unless
 ///   `perf-no-rust` is set
 /// \param options: the command-line options

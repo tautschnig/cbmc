@@ -533,6 +533,29 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
   }
 }
 
+void perf_exceptions_to_exits(goto_functionst &goto_functions)
+{
+  for(auto &entry : goto_functions.function_map)
+  {
+    goto_programt &body = entry.second.body;
+    if(body.instructions.empty())
+      continue;
+    const auto end = std::prev(body.instructions.end());
+    for(auto &instruction : body.instructions)
+    {
+      if(instruction.is_throw())
+      {
+        auto labels = instruction.labels;
+        instruction = goto_programt::make_goto(
+          end, true_exprt{}, instruction.source_location());
+        instruction.labels = std::move(labels);
+      }
+      else if(instruction.is_catch())
+        instruction.turn_into_skip();
+    }
+  }
+}
+
 int perf_findings(
   goto_modelt &goto_model,
   const optionst &options,

@@ -681,25 +681,7 @@ bool janalyzer_parse_optionst::process_goto_functions(
     // remove_exceptions needs calls of symbols, but the virtual calls are
     // kept for --write-goto-binary. A throw leaves the function and the
     // handlers are not entered, which is what the performance detectors need.
-    for(auto &entry : goto_model.goto_functions.function_map)
-    {
-      goto_programt &body = entry.second.body;
-      if(body.instructions.empty())
-        continue;
-      const auto end = std::prev(body.instructions.end());
-      for(auto &instruction : body.instructions)
-      {
-        if(instruction.is_throw())
-        {
-          auto labels = instruction.labels;
-          instruction = goto_programt::make_goto(
-            end, true_exprt{}, instruction.source_location());
-          instruction.labels = std::move(labels);
-        }
-        else if(instruction.is_catch())
-          instruction.turn_into_skip();
-      }
-    }
+    perf_exceptions_to_exits(goto_model.goto_functions);
   }
   else
   {

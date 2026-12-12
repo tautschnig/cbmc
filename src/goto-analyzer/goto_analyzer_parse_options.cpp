@@ -442,6 +442,9 @@ int goto_analyzer_parse_optionst::doit()
   // and call sites must keep their left-hand sides (returns not removed).
   if(options.get_bool_option("perf-findings"))
   {
+    // the C++ front end's throw and try, which the detectors' analyses do
+    // not take
+    perf_exceptions_to_exits(goto_model.goto_functions);
     // the loop bound analysis maps loops by their location numbers, which
     // are only unique within the objects that were linked
     goto_model.goto_functions.update();

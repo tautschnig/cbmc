@@ -1,0 +1,17 @@
+CORE
+main.cpp
+--perf-findings --perf-show-dropped --perf-show-small --perf-x1-only --perf-s1-only --perf-f9c-only --perf-critical-sections-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^main\.cpp:24: S1 \[proven\] in reply\(.*\): write\(client,
+^  trip count \(n\): at most length iterations \(O\(n\)\)$
+--
+Invariant check failed
+--
+C++'s throw gives a THROW instruction, which the analyses of perf-findings
+(local_may_aliast) do not take; the summary pass failed an invariant on
+check ("Exceptions must be removed before analysis"). goto-analyzer now
+turns a throw into a jump to the end of the function, as janalyzer does.
+The options are those of the broad runs: S1 reports the loop that calls
+check, with the bound of the loop bound analysis, which inlines check.
