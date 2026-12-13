@@ -5610,7 +5610,13 @@ codet python_convertert::convert_aug_assign(const jsont &stmt)
     // __setitem__) apply.
     {
       const jsont &sub_base = json_member(target, "value");
-      if(is_node_type(sub_base, "Name"))
+      // a base read twice by the desugaring: a name, or a subscript or
+      // attribute chain without calls (no side effect to repeat)
+      if(
+        is_node_type(sub_base, "Name") ||
+        ((is_node_type(sub_base, "Subscript") ||
+          is_node_type(sub_base, "Attribute")) &&
+         !json_has_call(sub_base)))
       {
         exprt obj_probe = convert_expression(sub_base);
         std::string tag;
@@ -5622,10 +5628,17 @@ codet python_convertert::convert_aug_assign(const jsont &stmt)
           else if(ot.id() == ID_struct_tag)
             tag = id2string(to_struct_tag_type(ot).get_identifier());
         }
-        if(tag.rfind("python_class_", 0) == 0)
+        // A tagged base (an element of a list of several kinds, say): the
+        // lowerings below read and store a typed container; the
+        // load-op-store pair dispatches on the base's runtime type (the
+        // store `d["a"] += 10` through a tagged dict was lost).
+        const bool tagged_base =
+          !obj_probe.is_nil() && is_python_value_type(obj_probe.type());
+        if(tag.rfind("python_class_", 0) == 0 || tagged_base)
         {
-          const std::string bare = tag.substr(13);
+          const std::string bare = tagged_base ? std::string{} : tag.substr(13);
           const bool has_setitem =
+            tagged_base ||
             symbol_table.lookup(irep_idt{"python::" + tag + "::__setitem__"}) !=
               nullptr ||
             symbol_table.lookup(

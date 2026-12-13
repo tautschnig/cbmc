@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.2.1: `t[k] op= v` with t a tagged value (a loop variable over a
+list of dicts, an element of a list of several kinds) stores into t. The
+augmented-assignment lowerings read and stored a typed container, and the
+store was lost: `d["a"] += 10` left ds unchanged (a false proof, present
+at 43e67a737c5, found by negating each assertion alone).
