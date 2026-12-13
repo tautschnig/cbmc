@@ -123,6 +123,9 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   // in them: qualified name -> scope.
   std::map<std::string, inference_scopet> scopes;
   std::set<std::string> classes, decorated;
+  // The elements of comprehensions a binding records as held by its slot
+  // (a name repeated at every position): not escapes.
+  std::set<const jsont *> held_comprehension_elements;
   // Slots holding a record of the type analysis ("_rec": a name bound to
   // one, a parameter): their classes are records, not dicts (plan section
   // 16.3), which none of the decisions below apply to.
@@ -1251,6 +1254,39 @@ void python_convertert::infer_container_element_classes(const jsont &body)
           is_node_type(v, "ListComp") &&
           (is_node_type(elt, "Dict") || is_node_type(elt, "DictComp")))
           cs = {"dict"};
+        // An element that is a name of the enclosing scope (not a target of
+        // the comprehension) is the same object at each iteration, which
+        // the comprehension's list holds (`[a for i in r]` repeats a).
+        else if(is_node_type(v, "ListComp") && is_node_type(elt, "Name"))
+        {
+          std::set<std::string> targets;
+          std::function<void(const jsont &)> tnames = [&](const jsont &t)
+          {
+            if(is_node_type(t, "Name"))
+              targets.insert(json_string(json_member(t, "id")));
+            else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+              for(const auto &e : as_array(json_member(t, "elts")))
+                tnames(e);
+          };
+          for(const auto &g : as_array(json_member(v, "generators")))
+            tnames(json_member(g, "target"));
+          const std::string en = json_string(json_member(elt, "id"));
+          if(targets.count(en) == 0)
+          {
+            shadow = saved;
+            const auto ec = cats(elt, si, shadow);
+            if(
+              ec == std::set<std::string>{"list"} ||
+              ec == std::set<std::string>{"dict"})
+            {
+              cs = ec;
+              holder = s;
+              escape_into(elt);
+              holder.clear();
+              held_comprehension_elements.insert(&elt);
+            }
+          }
+        }
         for(auto it = env.begin(); it != env.end();)
           it = it->first.rfind("comp:", 0) == 0 ? env.erase(it) : std::next(it);
         shadow = saved;
@@ -1615,7 +1651,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         for(const char *k : {"elt", "key", "value"})
           if(json_member(n, k).is_object())
           {
-            escape(json_member(n, k));
+            if(held_comprehension_elements.count(&json_member(n, k)) == 0)
+              escape(json_member(n, k));
             visit(json_member(n, k));
           }
         shadow = saved;
@@ -1961,11 +1998,12 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   {
     if(escaped_roots.count(r) == 0 || unknown_roots.count(r) != 0)
       return false;
-    // Lists only: a dict stored as an element is boxed by pointer already
-    // when its names hold tagged values, and re-typing those names as dict
-    // pointers doubled the formula of two harnesses (dicts held by value
-    // and stored as elements remain copies: plan section 16.1).
-    return joined_kinds[r] == std::set<std::string>{"list"};
+    // PLR 3.1: a list or a dict stored as an element is that object (a
+    // dict held by value was copied: `rows = [d, d]; rows[0]["k"] = 5`
+    // left d unchanged). (Dicts had been left out for the formula size of
+    // two harnesses; none of the current ones changes.)
+    return joined_kinds[r] == std::set<std::string>{"list"} ||
+           joined_kinds[r] == std::set<std::string>{"dict"};
   };
   for(const auto &[h, e] : holders)
     if(

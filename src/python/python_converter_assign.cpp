@@ -2539,6 +2539,38 @@ codet python_convertert::convert_assign(const jsont &stmt)
          build_list_data(std::move(wrapped), new_data_type)},
         new_list_type};
     }
+    // An element that is a name of the enclosing scope (not a target of the
+    // comprehension): the one object, at every position (its pointer: the
+    // name is held by pointer, container inference).
+    else if(
+      is_node_type(elt, "Name") &&
+      (is_python_list_type(et) || is_python_dict_type(et)))
+    {
+      std::set<std::string> targets;
+      std::function<void(const jsont &)> tnames = [&](const jsont &t)
+      {
+        if(is_node_type(t, "Name"))
+          targets.insert(json_string(json_member(t, "id")));
+        else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+          for(const auto &e : as_array(json_member(t, "elts")))
+            tnames(e);
+      };
+      for(const auto &g : as_array(json_member(value, "generators")))
+        tnames(json_member(g, "target"));
+      if(targets.count(json_string(json_member(elt, "id"))) == 0)
+      {
+        const exprt src = evaluate_once(rhs);
+        const exprt boxed = evaluate_once(wrap_value(convert_expression(elt)));
+        struct_typet new_list_type = python_list_type(python_value_type());
+        const auto &new_data_type =
+          to_array_type(new_list_type.components()[1].type());
+        exprt::operandst same(PYTHON_MAX_LIST_LENGTH, boxed);
+        rhs = struct_exprt{
+          {member_exprt{src, "length", signedbv_typet{64}},
+           build_list_data(std::move(same), new_data_type)},
+          new_list_type};
+      }
+    }
   }
 
   // §list widening: a NON-empty list literal whose element inference widened to
