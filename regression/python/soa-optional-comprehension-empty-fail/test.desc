@@ -1,0 +1,16 @@
+CORE
+main.py
+--python-smt-containers --python-smt-strings --z3
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 18 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 6.2.6: a comprehension over an empty list has no rows. The
+representative row of a body that may raise was assumed in range
+(0 <= r < len) also for an empty list, which cut every path after the
+comprehension: this assertion was proven (present at 43e67a737c5), and
+the assertion under `if len(xs) == 0` of soa-optional-comprehension was
+proven vacuously.

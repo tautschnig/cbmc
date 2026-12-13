@@ -588,9 +588,14 @@ exprt python_convertert::try_soa_map(
       member_exprt rep_len{iter_val, "length", len_t};
       pending_checks.push_back(
         code_frontend_assignt{rep, side_effect_expr_nondett{len_t, loc}});
-      code_assumet rng{and_exprt{
-        binary_relation_exprt{from_integer(0, len_t), ID_le, rep},
-        binary_relation_exprt{rep, ID_lt, rep_len}}};
+      // Only for a non-empty iterable: assuming 0 <= r < len of an empty
+      // one is false and cut every path after the comprehension (the
+      // rest of the program was proven vacuously).
+      code_assumet rng{implies_exprt{
+        binary_relation_exprt{from_integer(0, len_t), ID_lt, rep_len},
+        and_exprt{
+          binary_relation_exprt{from_integer(0, len_t), ID_le, rep},
+          binary_relation_exprt{rep, ID_lt, rep_len}}}};
       rng.add_source_location() = loc;
       pending_checks.push_back(std::move(rng));
       for(codet rc : relocated)

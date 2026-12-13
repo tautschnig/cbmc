@@ -11,8 +11,11 @@ import sys
 
 
 def assert_lines(src):
+    # a constant test (`assert False` where a branch must not be reached)
+    # says nothing negated
     return sorted(a.lineno for a in ast.walk(ast.parse(src))
-                  if isinstance(a, ast.Assert))
+                  if isinstance(a, ast.Assert)
+                  and not isinstance(a.test, ast.Constant))
 
 
 def negate(src, line):
@@ -21,10 +24,13 @@ def negate(src, line):
     for a in sorted(asserts, key=lambda a: -a.lineno):
         first = lines[a.lineno - 1]
         indent = first[:len(first) - len(first.lstrip())]
-        test = " ".join(ast.get_source_segment(src, a.test).split())
-        new = [indent + ("assert not (%s)" % test if a.lineno == line
-                         else "(%s)" % test)]
-        new += [""] * (a.end_lineno - a.lineno)
+        # verbatim (string literals keep their spaces); within the
+        # parentheses a test spanning lines needs no continuation
+        test = ast.get_source_segment(src, a.test)
+        text = ("assert not (%s)" % test if a.lineno == line
+                else "(%s)" % test)
+        new = (indent + text).split("\n")
+        new += [""] * (a.end_lineno - a.lineno + 1 - len(new))
         lines[a.lineno - 1:a.end_lineno] = new
     return "\n".join(lines)
 
