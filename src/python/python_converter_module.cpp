@@ -324,6 +324,32 @@ code_blockt python_convertert::convert_module_body(const jsont &body)
 
 // --- Main entry point ---
 
+/// Does the AST \p n contain an attribute reference `<expr>.<attr>`?
+static bool mentions_attribute(const jsont &n, const std::string &attr)
+{
+  if(n.is_object())
+  {
+    const json_objectt &o = to_json_object(n);
+    const auto ty = o.find("_type");
+    const auto at = o.find("attr");
+    if(
+      ty != o.end() && ty->second.is_string() &&
+      ty->second.value == "Attribute" && at != o.end() &&
+      at->second.is_string() && at->second.value == attr)
+      return true;
+    for(const auto &kv : o)
+      if(mentions_attribute(kv.second, attr))
+        return true;
+  }
+  else if(n.is_array())
+  {
+    for(const auto &e : to_json_array(n))
+      if(mentions_attribute(e, attr))
+        return true;
+  }
+  return false;
+}
+
 void python_convertert::process_imported_module(
   const std::string &module_name,
   const jsont &module_ast)
@@ -374,6 +400,9 @@ void python_convertert::process_imported_module(
   // re-conversion (function_global_reads). The literal-global
   // registration below stays as the placeholder the bodies first see.
   const bool user_module = is_user_module && is_user_module(module_name);
+  if(user_module)
+    program_registers_abcs =
+      program_registers_abcs || mentions_attribute(body, "register");
   if(user_module)
   {
     std::function<void(const jsont &)> add_target = [&](const jsont &t)
@@ -933,6 +962,8 @@ void python_convertert::process_imported_module(
     {
       // Process class definition from the module
       convert_class_def(stmt);
+      if(!user_module)
+        model_class_names.insert(json_string(json_member(stmt, "name")));
       // Root B (import scoping, PLR §4.2 / §7.11): record that this
       // CLASS name comes from an imported module's stub. Like the
       // function registrations above, the flat `python::<name>`
@@ -1659,6 +1690,31 @@ bool python_convertert::convert()
         const jsont &as_n = json_member(nm, "asname");
         std::string asname = as_n.is_null() ? name : json_string(as_n);
         collections_imports[asname] = name;
+      }
+    }
+    // ABC.register(cls) in the main module (user modules: in
+    // process_imported_module)
+    program_registers_abcs =
+      program_registers_abcs || mentions_attribute(body, "register");
+    // The names abstract base classes and typing aliases are imported as.
+    for(const auto &stmt : as_array(body))
+    {
+      if(!is_node_type(stmt, "ImportFrom"))
+        continue;
+      const jsont &mod_n = json_member(stmt, "module");
+      if(mod_n.is_null())
+        continue;
+      const std::string mod = json_string(mod_n);
+      if(mod != "typing" && mod != "collections.abc" && mod != "numbers")
+        continue;
+      const jsont &names = json_member(stmt, "names");
+      if(!names.is_array())
+        continue;
+      for(const auto &nm : as_array(names))
+      {
+        const std::string name = json_string(json_member(nm, "name"));
+        const jsont &as_n = json_member(nm, "asname");
+        abc_imports[as_n.is_null() ? name : json_string(as_n)] = name;
       }
     }
   }

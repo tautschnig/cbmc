@@ -6064,470 +6064,8 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         to_pointer_type(obj.type()).base_type().id() == ID_struct)
         obj = dereference_exprt{obj};
       ++it;
-      std::string cls_name;
-      if(is_node_type(*it, "Name"))
-        cls_name = json_string(json_member(*it, "id"));
-      // PLR §6.10.2: module-qualified class, e.g. `isinstance(b, ll.Bar)`.
-      // Classes are registered unprefixed (class_types["Bar"]), so when the
-      // attribute base is an imported module resolve to the attribute name.
-      else if(is_node_type(*it, "Attribute"))
-      {
-        const jsont &av = json_member(*it, "value");
-        if(is_node_type(av, "Name"))
-        {
-          std::string base = json_string(json_member(av, "id"));
-          std::string attr = json_string(json_member(*it, "attr"));
-          if(imported_modules.count(base) > 0 && class_types.count(attr) > 0)
-            cls_name = attr;
-        }
-      }
-
-      // PLR §6.10.2: isinstance(x, (A, B)) — tuple of types
-      if(is_node_type(*it, "Tuple"))
-      {
-        const jsont &elts = json_member(*it, "elts");
-        if(elts.is_array() && !obj.is_nil())
-        {
-          // Tagged union: OR the per-tag checks.
-          if(is_python_value_type(obj.type()))
-          {
-            exprt any_match = false_exprt{};
-            for(const auto &elt : as_array(elts))
-            {
-              // type(None) — a Call node. Check NONE tag.
-              if(
-                is_node_type(elt, "Call") &&
-                is_node_type(json_member(elt, "func"), "Name") &&
-                json_string(json_member(json_member(elt, "func"), "id")) ==
-                  "type")
-              {
-                const jsont &t_args = json_member(elt, "args");
-                if(
-                  t_args.is_array() && !as_array(t_args).empty() &&
-                  is_node_type(*as_array(t_args).begin(), "Constant") &&
-                  json_member(*as_array(t_args).begin(), "value").is_null())
-                {
-                  exprt none_match =
-                    python_value_is(obj, python_type_tagt::NONE);
-                  any_match = or_exprt{any_match, std::move(none_match)};
-                }
-                continue;
-              }
-              if(!is_node_type(elt, "Name"))
-                continue;
-              std::string tname = json_string(json_member(elt, "id"));
-              exprt m;
-              if(tname == "int")
-                m = python_value_is(obj, python_type_tagt::INT);
-              else if(tname == "float")
-                m = python_value_is(obj, python_type_tagt::FLOAT);
-              else if(tname == "bool")
-                m = python_value_is(obj, python_type_tagt::BOOL);
-              else if(tname == "str")
-                m = python_value_is(obj, python_type_tagt::STR);
-              else if(tname == "list")
-                m = python_value_is(obj, python_type_tagt::LIST);
-              else if(tname == "tuple")
-                m = python_value_is(obj, python_type_tagt::TUPLE);
-              else if(class_types.count(tname) > 0)
-              {
-                // Precise per-class dispatch on __class_tag.
-                // Same logic as the single-name path below.
-                std::set<std::string> matching;
-                matching.insert(tname);
-                bool grew = true;
-                while(grew)
-                {
-                  grew = false;
-                  for(const auto &[cand, cand_bases] : class_bases)
-                  {
-                    if(matching.count(cand) > 0)
-                      continue;
-                    for(const auto &b : cand_bases)
-                    {
-                      if(matching.count(b) > 0)
-                      {
-                        matching.insert(cand);
-                        grew = true;
-                        break;
-                      }
-                    }
-                  }
-                }
-                exprt class_ptr = python_value_class_ptr(obj);
-                pointer_typet i32_ptr{signedbv_typet{32}, 64};
-                dereference_exprt class_tag{
-                  typecast_exprt{class_ptr, i32_ptr}, signedbv_typet{32}};
-                exprt tag_check = false_exprt{};
-                for(const auto &mm : matching)
-                {
-                  auto ti = class_tag_ids.find(mm);
-                  if(ti == class_tag_ids.end())
-                    continue;
-                  exprt eq = equal_exprt{
-                    class_tag, from_integer(ti->second, signedbv_typet{32})};
-                  if(tag_check.id() == ID_false)
-                    tag_check = std::move(eq);
-                  else
-                    tag_check = or_exprt{std::move(tag_check), std::move(eq)};
-                }
-                m = and_exprt{
-                  python_value_is(obj, python_type_tagt::CLASS),
-                  std::move(tag_check)};
-              }
-              else
-                continue;
-              any_match = or_exprt{any_match, m};
-            }
-            return any_match;
-          }
-          exprt result = false_exprt{};
-          for(const auto &elt : as_array(elts))
-          {
-            if(is_node_type(elt, "Name"))
-            {
-              std::string tname = json_string(json_member(elt, "id"));
-              bool match = false;
-              // A typed int or float slot never holds None (PLR §3.2).
-              if(
-                tname == "int" && (obj.type().id() == ID_signedbv ||
-                                   obj.type().id() == ID_integer))
-                match = true;
-              else if(tname == "float" && obj.type().id() == ID_floatbv)
-                match = true;
-              else if(tname == "bool" && obj.type().id() == ID_bool)
-                match = true;
-              else if(tname == "str" && is_python_string_type(obj.type()))
-              {
-                // The canonical typed-string None marker is
-                // {0, NULL} (coerce_to_typed_slot); a real "" has a
-                // non-NULL interned buffer. Mirrors the `is None`
-                // recognizer in the compare arms.
-                return notequal_exprt{
-                  member_exprt{
-                    obj, "data", pointer_typet{unsignedbv_typet{8}, 64}},
-                  null_pointer_exprt{pointer_typet{unsignedbv_typet{8}, 64}}};
-              }
-              else if(tname == "list" && is_python_list_type(obj.type()))
-                match = true;
-              else if(tname == "set" && is_python_set_type(obj.type()))
-                match = true;
-              else if(tname == "dict" && is_python_dict_type(obj.type()))
-                match = true;
-              else if(
-                tname == "complex" && obj.type().id() == ID_struct &&
-                to_struct_type(obj.type()).get_tag() == "python_complex")
-                match = true;
-              if(match)
-                return true_exprt{};
-            }
-          }
-          return false_exprt{};
-        }
-      }
-
-      // Handle isinstance(x, type(None)) — check for NoneType
-      if(
-        !obj.is_nil() && is_node_type(*it, "Call") &&
-        is_node_type(json_member(*it, "func"), "Name") &&
-        json_string(json_member(json_member(*it, "func"), "id")) == "type")
-      {
-        const jsont &type_args = json_member(*it, "args");
-        if(
-          type_args.is_array() && !as_array(type_args).empty() &&
-          is_node_type(*as_array(type_args).begin(), "Constant") &&
-          json_member(*as_array(type_args).begin(), "value").is_null())
-        {
-          // isinstance(x, type(None)) — whether x is None, which is
-          // always tagged (PLR §3.2).
-          if(is_python_value_type(obj.type()))
-            return python_value_is(obj, python_type_tagt::NONE);
-          return false_exprt{};
-        }
-      }
-
-      if(!obj.is_nil() && !cls_name.empty())
-      {
-        // PLR §6.10.2: if the first argument is a Name bound to
-        // a type object, isinstance(<type-name>, T) is true
-        // ONLY when T == 'type' (which is handled below as a
-        // special case). Other isinstance checks against
-        // type-bound names are False — `int` is not an int
-        // instance, str is not a str instance, etc. Without
-        // this gate, the standard dispatch below would see x's
-        // CBMC type (python_int, since type-tags are stored as
-        // ints) and answer isinstance(x, int) as True.
-        {
-          auto first_arg_it = as_array(args).begin();
-          if(is_node_type(*first_arg_it, "Name"))
-          {
-            std::string nm = json_string(json_member(*first_arg_it, "id"));
-            std::string qn = qualify_name(nm);
-            static const std::set<std::string> type_names = {
-              "int",
-              "float",
-              "bool",
-              "str",
-              "list",
-              "tuple",
-              "dict",
-              "set",
-              "frozenset",
-              "bytes",
-              "bytearray",
-              "object",
-              "type",
-              "Exception",
-              "BaseException",
-              "ValueError",
-              "TypeError",
-              "KeyError",
-              "IndexError",
-              "StopIteration",
-              "AttributeError",
-              "ArithmeticError",
-              "ZeroDivisionError",
-              "NotImplementedError",
-              "RuntimeError",
-              "OSError",
-              "FileNotFoundError"};
-            bool name_is_type = type_names.count(nm) > 0 ||
-                                class_types.count(nm) > 0 ||
-                                name_holds_type_binding.count(irep_idt{qn}) > 0;
-            if(name_is_type && cls_name != "type")
-              return false_exprt{};
-          }
-        }
-        // PLR §6.10.2: isinstance(x, type) — checks whether x
-        // is itself a type. Built-in type names (int, str,
-        // etc.) and user-class names ARE types in Python; their
-        // type-tag value (or class-tag value) is statically
-        // known. Detect the AST-level shape: if the first
-        // argument is a Name whose id is one of the type-tag
-        // table entries OR a registered class name, return True.
-        // For a variable `x = int`, look up x in
-        // `name_holds_type_binding` to see if it was bound to
-        // a type-name.
-        if(cls_name == "type")
-        {
-          auto first_arg_it = as_array(args).begin();
-          if(is_node_type(*first_arg_it, "Name"))
-          {
-            std::string nm = json_string(json_member(*first_arg_it, "id"));
-            static const std::set<std::string> type_names = {
-              "int",
-              "float",
-              "bool",
-              "str",
-              "list",
-              "tuple",
-              "dict",
-              "set",
-              "frozenset",
-              "bytes",
-              "bytearray",
-              "object",
-              "type",
-              "Exception",
-              "BaseException",
-              "ValueError",
-              "TypeError",
-              "KeyError",
-              "IndexError",
-              "StopIteration",
-              "AttributeError",
-              "ArithmeticError",
-              "ZeroDivisionError",
-              "NotImplementedError",
-              "RuntimeError",
-              "OSError",
-              "FileNotFoundError"};
-            if(type_names.count(nm) > 0 || class_types.count(nm) > 0)
-              return true_exprt{};
-            std::string qn = qualify_name(nm);
-            if(name_holds_type_binding.count(irep_idt{qn}) > 0)
-              return true_exprt{};
-            return false_exprt{};
-          }
-        }
-        // Tagged union: isinstance checks the tag field
-        if(is_python_value_type(obj.type()))
-        {
-          if(cls_name == "int")
-            return python_value_is(obj, python_type_tagt::INT);
-          if(cls_name == "float")
-            return python_value_is(obj, python_type_tagt::FLOAT);
-          if(cls_name == "bool")
-            return python_value_is(obj, python_type_tagt::BOOL);
-          if(cls_name == "str")
-            return python_value_is(obj, python_type_tagt::STR);
-          if(cls_name == "list")
-            return python_value_is(obj, python_type_tagt::LIST);
-          if(cls_name == "tuple")
-            return python_value_is(obj, python_type_tagt::TUPLE);
-          if(cls_name == "dict")
-            return python_value_is(obj, python_type_tagt::DICT);
-          if(cls_name == "set" || cls_name == "frozenset")
-            return python_value_is(obj, python_type_tagt::SET);
-          // User-defined class: dispatch precisely on the
-          // __class_tag read through __class_ptr.
-          //
-          // The pointer is typed as opaque (void*); we cast
-          // it to pointer-to-int32 to read __class_tag, which
-          // sits at offset 0 in every class struct. Then we
-          // OR-compare against the tag of cls_name plus the
-          // tags of all classes that inherit from cls_name
-          // (forward BFS through class_bases to find
-          // subclasses).
-          if(class_types.count(cls_name) > 0)
-          {
-            // Collect cls_name + all known subclasses of cls_name
-            // (any class whose ancestor chain includes cls_name).
-            std::set<std::string> matching;
-            matching.insert(cls_name);
-            bool grew = true;
-            while(grew)
-            {
-              grew = false;
-              for(const auto &[cand, cand_bases] : class_bases)
-              {
-                if(matching.count(cand) > 0)
-                  continue;
-                for(const auto &b : cand_bases)
-                {
-                  if(matching.count(b) > 0)
-                  {
-                    matching.insert(cand);
-                    grew = true;
-                    break;
-                  }
-                }
-              }
-            }
-            // Build OR of class_tag equality checks.
-            exprt class_ptr = python_value_class_ptr(obj);
-            pointer_typet i32_ptr{signedbv_typet{32}, 64};
-            dereference_exprt class_tag{
-              typecast_exprt{class_ptr, i32_ptr}, signedbv_typet{32}};
-            exprt tag_check = false_exprt{};
-            for(const auto &m : matching)
-            {
-              auto ti = class_tag_ids.find(m);
-              if(ti == class_tag_ids.end())
-                continue;
-              exprt eq = equal_exprt{
-                class_tag, from_integer(ti->second, signedbv_typet{32})};
-              if(tag_check.id() == ID_false)
-                tag_check = std::move(eq);
-              else
-                tag_check = or_exprt{std::move(tag_check), std::move(eq)};
-            }
-            // Guard with the outer CLASS tag check — the precise
-            // dispatch only applies when tag == CLASS.
-            return and_exprt{
-              python_value_is(obj, python_type_tagt::CLASS),
-              std::move(tag_check)};
-          }
-          return false_exprt{}; // not a known type
-        }
-
-        // Check built-in types first. A typed str slot may carry None
-        // as its {0, NULL} marker (coerce_to_typed_slot): isinstance
-        // must agree with `is None` on the same value. A typed int or
-        // float slot never holds None (PLR §3.2).
-        if(
-          cls_name == "int" &&
-          (obj.type().id() == ID_signedbv || obj.type().id() == ID_integer))
-          return true_exprt{};
-        if(cls_name == "float" && obj.type().id() == ID_floatbv)
-          return true_exprt{};
-        if(cls_name == "bool" && obj.type().id() == ID_bool)
-          return true_exprt{};
-        if(cls_name == "str" && is_python_string_type(obj.type()))
-          return notequal_exprt{
-            member_exprt{obj, "data", pointer_typet{unsignedbv_typet{8}, 64}},
-            null_pointer_exprt{pointer_typet{unsignedbv_typet{8}, 64}}};
-        if(cls_name == "list" && is_python_list_type(obj.type()))
-          return true_exprt{};
-        if(cls_name == "tuple" && is_python_tuple_type(obj.type()))
-          return true_exprt{};
-        if(cls_name == "dict" && is_python_dict_type(obj.type()))
-          return true_exprt{};
-        if(cls_name == "set" && is_python_set_type(obj.type()))
-          return true_exprt{};
-        if(
-          cls_name == "complex" && obj.type().id() == ID_struct &&
-          to_struct_type(obj.type()).get_tag() == "python_complex")
-          return true_exprt{};
-        // Non-complex types are not complex.
-        if(cls_name == "complex")
-        {
-          if(
-            obj.type().id() == ID_signedbv || obj.type().id() == ID_integer ||
-            obj.type().id() == ID_floatbv || obj.type().id() == ID_bool ||
-            is_python_string_type(obj.type()) ||
-            is_python_list_type(obj.type()) ||
-            is_python_tuple_type(obj.type()) || is_python_dict_type(obj.type()))
-            return false_exprt{};
-        }
-
-        // If checking against a built-in type and obj is a different
-        // built-in type, return false (no cross-type isinstance)
-        if(
-          cls_name == "int" || cls_name == "float" || cls_name == "bool" ||
-          cls_name == "str" || cls_name == "list" || cls_name == "tuple" ||
-          cls_name == "dict")
-        {
-          // obj is not the requested built-in type
-          if(
-            obj.type().id() == ID_signedbv || obj.type().id() == ID_integer ||
-            obj.type().id() == ID_floatbv || obj.type().id() == ID_bool ||
-            is_python_string_type(obj.type()) ||
-            is_python_list_type(obj.type()) ||
-            is_python_tuple_type(obj.type()) || is_python_dict_type(obj.type()))
-            return false_exprt{};
-          // python_complex is not int/float/bool/etc.
-          if(
-            obj.type().id() == ID_struct &&
-            to_struct_type(obj.type()).get_tag() == "python_complex")
-            return false_exprt{};
-        }
-
-        // Check user-defined classes
-        if(obj.type().id() == ID_struct)
-        {
-          const auto &st = to_struct_type(obj.type());
-          std::string tag = id2string(st.get_tag());
-          std::string obj_class;
-          if(tag.substr(0, 13) == "python_class_")
-            obj_class = tag.substr(13);
-
-          if(!obj_class.empty())
-          {
-            // BFS through inheritance hierarchy (supports multiple inheritance)
-            std::vector<std::string> queue = {obj_class};
-            std::set<std::string> visited;
-            while(!queue.empty())
-            {
-              std::string check = queue.back();
-              queue.pop_back();
-              if(visited.count(check))
-                continue;
-              visited.insert(check);
-              if(check == cls_name)
-                return true_exprt{};
-              auto base_it = class_bases.find(check);
-              if(base_it != class_bases.end())
-              {
-                for(const auto &b : base_it->second)
-                  queue.push_back(b);
-              }
-            }
-            return false_exprt{};
-          }
-        }
-      }
-      return side_effect_expr_nondett{bool_typet{}, get_location(expr)};
+      return isinstance_of(
+        obj, *it, *as_array(args).begin(), get_location(expr));
     }
     return false_exprt{};
   }
@@ -8056,4 +7594,539 @@ exprt python_convertert::tuple_as_list(const exprt &v)
     {from_integer(static_cast<long long>(n), signedbv_typet{64}),
      build_list_data(std::move(elems), data_type)},
     list_type};
+}
+
+namespace
+{
+/// The runtime types of values the model distinguishes (PLR 3.2). BYTES is
+/// bytes or bytearray (one representation); a frozenset is not represented.
+enum class value_kindt
+{
+  NONE,
+  BOOL,
+  INT,
+  FLOAT,
+  COMPLEX,
+  STR,
+  BYTES,
+  LIST,
+  TUPLE,
+  DICT,
+  SET,
+  FUNC,
+  INSTANCE
+};
+
+/// isinstance(v, C) for a value of built-in kind \p k (not an instance) and
+/// a built-in class, abstract base class (collections.abc, numbers) or
+/// typing alias C, by its canonical name: nullopt when the model cannot
+/// tell (bytes or bytearray) or C is none of those.
+std::optional<bool> builtin_isinstance(value_kindt k, const std::string &c)
+{
+  using K = value_kindt;
+  if(c == "object")
+    return true;
+  // bytes and bytearray share the representation
+  if(
+    k == K::BYTES && (c == "bytes" || c == "bytearray" || c == "Hashable" ||
+                      c == "MutableSequence"))
+    return std::nullopt;
+  static const std::map<std::string, std::set<K>> classes = {
+    {"NoneType", {K::NONE}},
+    {"bool", {K::BOOL}},
+    {"int", {K::BOOL, K::INT}},
+    {"float", {K::FLOAT}},
+    {"complex", {K::COMPLEX}},
+    {"str", {K::STR}},
+    {"Text", {K::STR}},
+    {"list", {K::LIST}},
+    {"List", {K::LIST}},
+    {"tuple", {K::TUPLE}},
+    {"Tuple", {K::TUPLE}},
+    {"dict", {K::DICT}},
+    {"Dict", {K::DICT}},
+    {"set", {K::SET}},
+    {"frozenset", {}},
+    {"FrozenSet", {}},
+    {"bytes", {}},
+    {"bytearray", {}},
+    {"Iterable", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET}},
+    {"Sized", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET}},
+    {"Container", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET}},
+    {"Collection", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET}},
+    {"Reversible", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT}},
+    {"Sequence", {K::STR, K::BYTES, K::LIST, K::TUPLE}},
+    {"MutableSequence", {K::LIST}},
+    {"ByteString", {K::BYTES}},
+    {"Mapping", {K::DICT}},
+    {"MutableMapping", {K::DICT}},
+    {"Set", {K::SET}},
+    {"AbstractSet", {K::SET}},
+    {"MutableSet", {K::SET}},
+    {"Hashable",
+     {K::NONE,
+      K::BOOL,
+      K::INT,
+      K::FLOAT,
+      K::COMPLEX,
+      K::STR,
+      K::TUPLE,
+      K::FUNC}},
+    {"Callable", {K::FUNC}},
+    {"Iterator", {}},
+    {"Generator", {}},
+    {"Number", {K::BOOL, K::INT, K::FLOAT, K::COMPLEX}},
+    {"Complex", {K::BOOL, K::INT, K::FLOAT, K::COMPLEX}},
+    {"Real", {K::BOOL, K::INT, K::FLOAT}},
+    {"Rational", {K::BOOL, K::INT}},
+    {"Integral", {K::BOOL, K::INT}}};
+  const auto it = classes.find(c);
+  if(it == classes.end())
+    return std::nullopt;
+  return it->second.count(k) > 0;
+}
+
+/// Is the abstract base class \p sub a subclass of \p sup (collections.abc,
+/// numbers)? Each is its own subclass.
+bool abc_subclass(const std::string &sub, const std::string &sup)
+{
+  if(sub == sup)
+    return true;
+  static const std::map<std::string, std::set<std::string>> supers = {
+    {"Collection", {"Sized", "Iterable", "Container"}},
+    {"Reversible", {"Iterable"}},
+    {"Iterator", {"Iterable"}},
+    {"Generator", {"Iterator", "Iterable"}},
+    {"Sequence",
+     {"Reversible", "Collection", "Sized", "Iterable", "Container"}},
+    {"MutableSequence",
+     {"Sequence",
+      "Reversible",
+      "Collection",
+      "Sized",
+      "Iterable",
+      "Container"}},
+    {"ByteString",
+     {"Sequence",
+      "Reversible",
+      "Collection",
+      "Sized",
+      "Iterable",
+      "Container"}},
+    {"Mapping", {"Collection", "Sized", "Iterable", "Container"}},
+    {"MutableMapping",
+     {"Mapping", "Collection", "Sized", "Iterable", "Container"}},
+    {"Set", {"Collection", "Sized", "Iterable", "Container"}},
+    {"AbstractSet", {"Collection", "Sized", "Iterable", "Container"}},
+    {"MutableSet", {"Set", "Collection", "Sized", "Iterable", "Container"}},
+    {"Complex", {"Number"}},
+    {"Real", {"Complex", "Number"}},
+    {"Rational", {"Real", "Complex", "Number"}},
+    {"Integral", {"Rational", "Real", "Complex", "Number"}}};
+  const auto it = supers.find(sub);
+  return it != supers.end() && it->second.count(sup) > 0;
+}
+
+/// Is \p c an abstract base class or a typing alias (not a concrete
+/// built-in class)? An instance of a user class may be one by its methods.
+bool is_abstract_class_name(const std::string &c)
+{
+  static const std::set<std::string> concrete = {
+    "object",
+    "NoneType",
+    "bool",
+    "int",
+    "float",
+    "complex",
+    "str",
+    "bytes",
+    "bytearray",
+    "list",
+    "tuple",
+    "dict",
+    "set",
+    "frozenset"};
+  return concrete.count(c) == 0;
+}
+} // namespace
+
+exprt python_convertert::isinstance_of(
+  const exprt &obj,
+  const jsont &cls_node,
+  const jsont &first_arg,
+  const source_locationt &loc)
+{
+  const auto unknown = [&]() -> exprt
+  { return side_effect_expr_nondett{bool_typet{}, loc}; };
+  const auto disjoin = [](exprt a, exprt b) -> exprt
+  {
+    if(a.is_false() || b.is_true())
+      return b;
+    if(b.is_false() || a.is_true())
+      return a;
+    return or_exprt{std::move(a), std::move(b)};
+  };
+  // PLR 6.10.2 / library "Built-in Functions": a tuple of classes (or a
+  // union `A | B`, PEP 604) is any of them.
+  if(is_node_type(cls_node, "Tuple"))
+  {
+    exprt any = false_exprt{};
+    for(const auto &e : as_array(json_member(cls_node, "elts")))
+      any = disjoin(any, isinstance_of(obj, e, first_arg, loc));
+    return any;
+  }
+  if(
+    is_node_type(cls_node, "BinOp") &&
+    is_node_type(json_member(cls_node, "op"), "BitOr"))
+    return disjoin(
+      isinstance_of(obj, json_member(cls_node, "left"), first_arg, loc),
+      isinstance_of(obj, json_member(cls_node, "right"), first_arg, loc));
+  if(obj.is_nil())
+    return unknown();
+
+  // The class: a user's or library class (`class_name`), or a built-in
+  // class, abstract base class or typing alias by its canonical name
+  // (`builtin_name`).
+  std::string class_name, builtin_name;
+  if(is_node_type(cls_node, "Name"))
+  {
+    const std::string n = json_string(json_member(cls_node, "id"));
+    const bool model_class = model_class_names.count(n) > 0;
+    if(class_types.count(n) > 0 && !(model_class && abc_imports.count(n)))
+      class_name = n;
+    else if(abc_imports.count(n) > 0)
+      builtin_name = abc_imports.at(n);
+    else if(name_holds_type_binding.count(irep_idt{qualify_name(n)}) > 0)
+      return unknown(); // `T = list`: which class, the model does not say
+    else if(!is_abstract_class_name(n) || n == "type")
+      builtin_name = n;
+    else
+      return unknown();
+  }
+  else if(is_node_type(cls_node, "Attribute"))
+  {
+    // `mod.C`, `typing.Sequence`, `collections.abc.Sequence`, `numbers.Real`
+    const std::string attr = json_string(json_member(cls_node, "attr"));
+    const jsont &base = json_member(cls_node, "value");
+    std::string base_path;
+    if(is_node_type(base, "Name"))
+      base_path = json_string(json_member(base, "id"));
+    else if(
+      is_node_type(base, "Attribute") &&
+      is_node_type(json_member(base, "value"), "Name"))
+      base_path = json_string(json_member(json_member(base, "value"), "id")) +
+                  "." + json_string(json_member(base, "attr"));
+    if(
+      base_path == "typing" || base_path == "collections.abc" ||
+      base_path == "numbers")
+      builtin_name = attr;
+    else if(imported_modules.count(base_path) > 0 && class_types.count(attr))
+      class_name = attr;
+    else
+      return unknown();
+  }
+  else if(
+    is_node_type(cls_node, "Call") &&
+    is_node_type(json_member(cls_node, "func"), "Name") &&
+    json_string(json_member(json_member(cls_node, "func"), "id")) == "type")
+  {
+    const jsont &targs = json_member(cls_node, "args");
+    if(
+      targs.is_array() && as_array(targs).size() == 1 &&
+      is_node_type(*as_array(targs).begin(), "Constant") &&
+      json_member(*as_array(targs).begin(), "value").is_null())
+      builtin_name = "NoneType";
+    else
+      return unknown();
+  }
+  else
+    return unknown();
+  if(
+    builtin_name == "Any" || builtin_name == "Optional" ||
+    builtin_name == "Union")
+  {
+    // isinstance(v, typing.Any) raises TypeError
+    pending_checks.push_back(raise_if(true_exprt{}, "TypeError"));
+    return false_exprt{};
+  }
+
+  // isinstance(<a class>, C): the first argument is a class object, an
+  // instance of type (and of object); of no other class the model has.
+  if(is_node_type(first_arg, "Name"))
+  {
+    const std::string nm = json_string(json_member(first_arg, "id"));
+    static const std::set<std::string> type_names = {
+      "int",
+      "float",
+      "bool",
+      "str",
+      "list",
+      "tuple",
+      "dict",
+      "set",
+      "frozenset",
+      "bytes",
+      "bytearray",
+      "object",
+      "type",
+      "complex",
+      "Exception",
+      "BaseException"};
+    const bool is_class_object =
+      (type_names.count(nm) > 0 || class_types.count(nm) > 0 ||
+       name_holds_type_binding.count(irep_idt{qualify_name(nm)}) > 0) &&
+      !is_python_value_type(obj.type());
+    if(is_class_object)
+    {
+      if(
+        builtin_name == "type" || builtin_name == "object" ||
+        builtin_name == "Type" || builtin_name == "Hashable" ||
+        builtin_name == "Callable")
+        return true_exprt{};
+      return false_exprt{};
+    }
+  }
+  if(builtin_name == "type" || builtin_name == "Type")
+    return unknown();
+
+  // The classes C names among the model's classes: C and its subclasses.
+  // For a built-in C, the classes deriving from it (class Counter(dict)).
+  const std::string base_of_interest =
+    class_name.empty() ? builtin_name : class_name;
+  std::set<std::string> matching;
+  for(const auto &[cand, cand_bases] : class_bases)
+  {
+    std::vector<std::string> queue{cand};
+    std::set<std::string> seen;
+    while(!queue.empty())
+    {
+      const std::string c = queue.back();
+      queue.pop_back();
+      if(!seen.insert(c).second)
+        continue;
+      // a base named by an ABC import is that ABC
+      const auto ai = abc_imports.find(c);
+      if(
+        c == base_of_interest ||
+        (class_name.empty() && ai != abc_imports.end() &&
+         abc_subclass(ai->second, base_of_interest)))
+      {
+        matching.insert(cand);
+        break;
+      }
+      auto bi = class_bases.find(c);
+      if(bi != class_bases.end())
+        for(const auto &b : bi->second)
+          queue.push_back(b);
+    }
+  }
+  if(!class_name.empty())
+    matching.insert(class_name);
+
+  // Is an instance of class \p cls one of the abstract base class
+  // `builtin_name`? By a built-in base (class Counter(dict) is a Mapping),
+  // by the methods its class defines for the ABCs with a subclass hook
+  // (Iterable: __iter__, ...), else only by deriving from it (in
+  // `matching`) or by ABC.register, which the model does not follow.
+  auto instance_of_abc = [&](const std::string &cls) -> exprt
+  {
+    static const std::map<std::string, value_kindt> builtin_kinds = {
+      {"bool", value_kindt::BOOL},
+      {"int", value_kindt::INT},
+      {"float", value_kindt::FLOAT},
+      {"complex", value_kindt::COMPLEX},
+      {"str", value_kindt::STR},
+      {"bytes", value_kindt::BYTES},
+      {"list", value_kindt::LIST},
+      {"tuple", value_kindt::TUPLE},
+      {"dict", value_kindt::DICT},
+      {"set", value_kindt::SET}};
+    std::vector<std::string> mro{cls};
+    {
+      auto mi = class_mro.find(cls);
+      if(mi != class_mro.end() && !mi->second.empty())
+        mro = mi->second;
+    }
+    for(const auto &c : mro)
+    {
+      auto bk = builtin_kinds.find(c);
+      if(bk != builtin_kinds.end())
+        if(auto b = builtin_isinstance(bk->second, builtin_name); b && *b)
+          return true_exprt{};
+    }
+    static const std::map<std::string, std::vector<std::string>> hooks = {
+      {"Iterable", {"__iter__"}},
+      {"Sized", {"__len__"}},
+      {"Container", {"__contains__"}},
+      {"Callable", {"__call__"}},
+      {"Collection", {"__len__", "__iter__", "__contains__"}},
+      {"Reversible", {"__reversed__", "__iter__"}},
+      {"Iterator", {"__iter__", "__next__"}}};
+    auto h = hooks.find(builtin_name);
+    if(h == hooks.end())
+      return program_registers_abcs ? unknown() : false_exprt{};
+    // The methods of the class's MRO (user and model classes; a built-in
+    // base's methods are covered above).
+    bool all = true;
+    for(const auto &m : h->second)
+    {
+      bool found = false;
+      for(const auto &c : mro)
+        if(symbol_table.lookup(irep_idt{"python::" + c + "::" + m}) != nullptr)
+          found = true;
+      all = all && found;
+    }
+    if(all)
+      return true_exprt{};
+    return program_registers_abcs ? unknown() : false_exprt{};
+  };
+  // An instance of class \p cls (statically known)
+  auto instance_of = [&](const std::string &cls) -> exprt
+  {
+    if(builtin_name == "object" || matching.count(cls) > 0)
+      return true_exprt{};
+    if(builtin_name == "Hashable")
+      return unknown(); // __hash__ may be None (an __eq__ without __hash__)
+    if(!builtin_name.empty() && is_abstract_class_name(builtin_name))
+      return instance_of_abc(cls);
+    return false_exprt{};
+  };
+  // A value of built-in kind \p k
+  auto of_kind = [&](value_kindt k) -> exprt
+  {
+    if(!class_name.empty())
+      return false_exprt{}; // a user's class: no built-in value is one
+    if(auto b = builtin_isinstance(k, builtin_name))
+      return *b ? static_cast<exprt>(true_exprt{})
+                : static_cast<exprt>(false_exprt{});
+    return unknown();
+  };
+
+  // A runtime-typed value: by its tag.
+  if(is_python_value_type(obj.type()))
+  {
+    using T = python_type_tagt;
+    using K = value_kindt;
+    static const std::vector<std::pair<T, K>> kinds = {
+      {T::NONE, K::NONE},
+      {T::BOOL, K::BOOL},
+      {T::INT, K::INT},
+      {T::FLOAT, K::FLOAT},
+      {T::COMPLEX, K::COMPLEX},
+      {T::STR, K::STR},
+      {T::LIST, K::LIST},
+      {T::TUPLE, K::TUPLE},
+      {T::DICT, K::DICT},
+      {T::SET, K::SET},
+      {T::CLOSURE, K::FUNC}};
+    exprt result = false_exprt{};
+    for(const auto &[tag, kind] : kinds)
+    {
+      exprt m = of_kind(kind);
+      if(m.is_false())
+        continue;
+      exprt is = python_value_is(obj, tag);
+      result = disjoin(result, m.is_true() ? is : and_exprt{is, m});
+    }
+    // A class instance: its __class_tag (at offset 0 of every class struct).
+    exprt cls_test;
+    if(builtin_name == "object")
+      cls_test = true_exprt{};
+    else
+    {
+      exprt class_ptr = python_value_class_ptr(obj);
+      pointer_typet i32_ptr{signedbv_typet{32}, 64};
+      dereference_exprt class_tag{
+        typecast_exprt{class_ptr, i32_ptr}, signedbv_typet{32}};
+      cls_test = false_exprt{};
+      for(const auto &m : matching)
+      {
+        auto ti = class_tag_ids.find(m);
+        if(ti != class_tag_ids.end())
+          cls_test = disjoin(
+            cls_test,
+            equal_exprt{
+              class_tag, from_integer(ti->second, signedbv_typet{32})});
+      }
+      if(
+        !builtin_name.empty() && is_abstract_class_name(builtin_name) &&
+        builtin_name != "type")
+      {
+        // each class with a tag: its instances by instance_of
+        for(const auto &[cname, tid] : class_tag_ids)
+        {
+          if(matching.count(cname) > 0)
+            continue;
+          exprt m = instance_of(cname);
+          if(m.is_false())
+            continue;
+          exprt eq =
+            equal_exprt{class_tag, from_integer(tid, signedbv_typet{32})};
+          cls_test = disjoin(cls_test, m.is_true() ? eq : and_exprt{eq, m});
+        }
+      }
+    }
+    if(!cls_test.is_false())
+      result = disjoin(
+        result,
+        cls_test.is_true() ? static_cast<exprt>(python_value_is(obj, T::CLASS))
+                           : static_cast<exprt>(and_exprt{
+                               python_value_is(obj, T::CLASS), cls_test}));
+    return result;
+  }
+
+  // A statically typed value.
+  typet t = obj.type();
+  if(t.id() == ID_struct_tag)
+  {
+    const symbolt *ts =
+      symbol_table.lookup(to_struct_tag_type(t).get_identifier());
+    if(ts != nullptr)
+      t = ts->type;
+  }
+  if(t.id() == ID_struct)
+  {
+    const std::string tag = id2string(to_struct_type(t).get_tag());
+    if(tag.rfind("python_class_", 0) == 0)
+      return instance_of(tag.substr(13));
+  }
+  if(t.id() == ID_signedbv || t.id() == ID_integer)
+    return of_kind(value_kindt::INT);
+  if(t.id() == ID_bool)
+    return of_kind(value_kindt::BOOL);
+  if(t.id() == ID_floatbv)
+    return of_kind(value_kindt::FLOAT);
+  if(t.id() == ID_code)
+    return of_kind(value_kindt::FUNC);
+  if(is_python_string_type(obj.type()))
+  {
+    // A typed str slot may hold None as its {0, NULL} marker
+    // (coerce_to_typed_slot): isinstance agrees with `is None`.
+    const exprt is_none = equal_exprt{
+      member_exprt{obj, "data", pointer_typet{unsignedbv_typet{8}, 64}},
+      null_pointer_exprt{pointer_typet{unsignedbv_typet{8}, 64}}};
+    exprt as_str = of_kind(value_kindt::STR);
+    exprt as_none = of_kind(value_kindt::NONE);
+    if(as_str == as_none)
+      return as_str;
+    return if_exprt{is_none, as_none, as_str};
+  }
+  if(is_python_list_type(obj.type()))
+  {
+    const typet &et =
+      to_array_type(to_struct_type(t).get_component("data").type())
+        .element_type();
+    const bool bytes =
+      et.id() == ID_unsignedbv && to_unsignedbv_type(et).get_width() == 8;
+    return of_kind(bytes ? value_kindt::BYTES : value_kindt::LIST);
+  }
+  if(is_python_tuple_type(obj.type()))
+    return of_kind(value_kindt::TUPLE);
+  if(is_python_dict_type(obj.type()))
+    return of_kind(value_kindt::DICT);
+  if(is_python_set_type(obj.type()))
+    return of_kind(value_kindt::SET);
+  if(t.id() == ID_struct && to_struct_type(t).get_tag() == "python_complex")
+    return of_kind(value_kindt::COMPLEX);
+  return unknown();
 }

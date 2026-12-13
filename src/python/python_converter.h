@@ -1757,6 +1757,33 @@ private:
   /// imported the symbol.
   std::map<std::string, std::string> collections_imports;
 
+  /// Names bound by `from typing / collections.abc / numbers import X [as
+  /// Y]`: Y -> X. isinstance(v, Y) then tests the abstract base class (or
+  /// the typing alias) X (isinstance_of).
+  std::map<std::string, std::string> abc_imports;
+
+  /// Classes defined by CBMC's model library (not the user's code): a model
+  /// class named like an abstract base class (typing.Sequence) is that ABC
+  /// for isinstance.
+  std::set<std::string> model_class_names;
+
+  /// Does the program call `.register(...)` on something (ABC.register makes
+  /// a class an instance of an abstract base class the model cannot
+  /// follow)?
+  bool program_registers_abcs = false;
+
+  /// isinstance(obj, C) for one class expression \p cls_node (a name, a
+  /// module attribute, type(None), a tuple or `A | B` of them), PLR 6.10.2
+  /// and library "Built-in Functions": true, false, a test of obj's runtime
+  /// type tag, or a nondet bool when the model's representation does not
+  /// tell. \p first_arg is isinstance's first argument (a type name there
+  /// is a class object, not an instance).
+  exprt isinstance_of(
+    const exprt &obj,
+    const jsont &cls_node,
+    const jsont &first_arg,
+    const source_locationt &loc);
+
   /// 'from math import comb / factorial / ...'. Maps the
   /// imported alias -> original math-function name. Lets
   /// convert_call route a direct call (e.g. comb(5,2)) to the
