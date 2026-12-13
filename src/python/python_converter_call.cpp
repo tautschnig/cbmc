@@ -1230,7 +1230,7 @@ exprt python_convertert::convert_call_impl(const jsont &expr)
     if(l.id() == ID_symbol && l.type().id() == ID_code)
       func_name = id2string(to_symbol_expr(l).get_identifier()).substr(8);
   }
-  // Verification-primitive dispatch group (nondet_*, randint,
+  // Verification-primitive dispatch group (nondet_*,
   // assume family, __cbmc_re_* regex hooks). Extracted to
   // python_converter_call_nondet.cpp for clarity.
   if(auto r = try_nondet_call(expr, func_name, args))

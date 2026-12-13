@@ -2103,23 +2103,20 @@ std::optional<exprt> python_convertert::try_method_call(
       }
       if(imported_modules.count(obj_name))
       {
-        // PLib stdlib: random module — for these methods we
-        // prefer the inline call-site fold (more precise than
-        // the library function — e.g. getrandbits(k) for
-        // constant k gives [0, (1<<k)-1] precisely, while the
-        // library body can only emit n >= 0). Skip the
-        // library-function dispatch and fall through to the
-        // obj_name == "random" handler below.
+        // PLib stdlib: random module — random() and getrandbits(k) (for a
+        // constant k [0, (1<<k)-1], while the library body can only emit
+        // n >= 0). Skip the library-function dispatch and fall through to
+        // the obj_name == "random" handler below.
         bool intercept_random = false;
         if(obj_name == "random")
         {
+          // The other functions are the library model's (CPython's code
+          // over two nondet primitives); a second implementation here had
+          // drifted from it (vacuous assumes for empty ranges, a > b).
+          // random() stays here: `import random` binds the module object
+          // to the library function's name.
           static const std::set<std::string> intercepted{
-            "random",
-            "uniform",
-            "triangular",
-            "randint",
-            "randrange",
-            "getrandbits"};
+            "random", "getrandbits"};
           intercept_random = intercepted.count(method_name) > 0;
         }
         // Resolve module.func to the function symbol. If the
@@ -2729,8 +2726,9 @@ std::optional<exprt> python_convertert::try_method_call(
         if(obj_name == "re" && method_name != "sub" && method_name != "subn")
           return side_effect_expr_nondett{
             python_int_type(), get_location(expr)};
-        // PLib: random module — constrained nondet for randint /
-        // random / uniform / triangular.
+        // PLib: random module — random() and getrandbits (see above); a
+        // function the library model lacks is a nondet of a best-guess
+        // type.
         if(obj_name == "random")
         {
           // Helper to emit a nondet result with a constrained
@@ -2761,118 +2759,16 @@ std::optional<exprt> python_convertert::try_method_call(
               binary_relation_exprt{tv, high_op, std::move(high)}}});
             return std::move(tv);
           };
-          if(
-            method_name == "randint" && args.is_array() &&
-            as_array(args).size() >= 2)
-          {
-            auto it = as_array(args).begin();
-            exprt lo = convert_expression(*it);
-            ++it;
-            exprt hi = convert_expression(*it);
-            return emit_nondet_with_assume(python_int_type(), lo, hi);
-          }
           if(method_name == "random")
           {
-            // PLib random.random() — float in [0.0, 1.0).
+            // PLib random.random() — float in [0.0, 1.0). (The library's
+            // function of this name is shadowed by the module object
+            // `import random` binds.)
             return emit_nondet_with_assume(
               double_type(),
               double_to_floatbv(0.0),
               double_to_floatbv(1.0),
               /*strict_high=*/true);
-          }
-          if(
-            (method_name == "uniform" || method_name == "triangular") &&
-            args.is_array() && as_array(args).size() >= 2)
-          {
-            auto it = as_array(args).begin();
-            exprt a = convert_expression(*it);
-            ++it;
-            exprt b = convert_expression(*it);
-            // Cast to double if not already.
-            if(a.type() != double_type())
-              a = safe_typecast(a, double_type());
-            if(b.type() != double_type())
-              b = safe_typecast(b, double_type());
-            return emit_nondet_with_assume(double_type(), a, b);
-          }
-          if(method_name == "randrange" && args.is_array())
-          {
-            auto sz = as_array(args).size();
-            if(sz == 1)
-            {
-              // randrange(stop): [0, stop)
-              auto it = as_array(args).begin();
-              exprt stop = convert_expression(*it);
-              exprt zero = from_integer(0, python_int_type());
-              exprt stop_minus_1 =
-                minus_exprt{stop, from_integer(1, python_int_type())};
-              return emit_nondet_with_assume(
-                python_int_type(), zero, stop_minus_1);
-            }
-            if(sz >= 2)
-            {
-              // randrange(start, stop[, step]): a value v
-              // such that v = start + k*step for some k>=0
-              // and (step>0 ? v<stop : v>stop).
-              auto it = as_array(args).begin();
-              exprt start = convert_expression(*it);
-              ++it;
-              exprt stop = convert_expression(*it);
-              exprt step = from_integer(1, python_int_type());
-              if(sz >= 3)
-              {
-                ++it;
-                step = convert_expression(*it);
-              }
-              start = safe_typecast(start, python_int_type());
-              stop = safe_typecast(stop, python_int_type());
-              step = safe_typecast(step, python_int_type());
-              // Build a fresh nondet symbol and assume:
-              //   step > 0 -> start <= v < stop AND
-              //               (v - start) % step == 0
-              //   step < 0 -> stop  <  v <= start AND
-              //               (start - v) % (-step) == 0
-              static unsigned rrng_ctr = 0;
-              std::string vn = "__randrange_" + std::to_string(rrng_ctr++);
-              std::string vq = qualify_name(vn);
-              irep_idt vi{vq};
-              if(symbol_table.lookup(vi) == nullptr)
-              {
-                symbolt vs{vi, python_int_type(), "python"};
-                vs.base_name = vn;
-                vs.is_lvalue = true;
-                vs.is_state_var = true;
-                symbol_table.add(vs);
-              }
-              symbol_exprt v = symbol_table.lookup_ref(vi).symbol_expr();
-              pending_checks.push_back(code_frontend_assignt{
-                v,
-                side_effect_expr_nondett{
-                  python_int_type(), get_location(expr)}});
-              // pos: start <= v < stop && (v - start) % step == 0
-              exprt pos_bounds = and_exprt{
-                binary_relation_exprt{start, ID_le, v},
-                binary_relation_exprt{v, ID_lt, stop}};
-              exprt pos_align = equal_exprt{
-                mod_exprt{minus_exprt{v, start}, step},
-                from_integer(0, python_int_type())};
-              exprt pos_assume = and_exprt{pos_bounds, pos_align};
-              // neg: stop < v <= start && (start - v) % (-step) == 0
-              exprt neg_step = unary_minus_exprt{step, python_int_type()};
-              exprt neg_bounds = and_exprt{
-                binary_relation_exprt{stop, ID_lt, v},
-                binary_relation_exprt{v, ID_le, start}};
-              exprt neg_align = equal_exprt{
-                mod_exprt{minus_exprt{start, v}, neg_step},
-                from_integer(0, python_int_type())};
-              exprt neg_assume = and_exprt{neg_bounds, neg_align};
-              exprt step_pos = binary_relation_exprt{
-                step, ID_gt, from_integer(0, python_int_type())};
-              exprt assumption = if_exprt{step_pos, pos_assume, neg_assume};
-              code_assumet assume{assumption};
-              pending_checks.push_back(std::move(assume));
-              return v;
-            }
           }
           // PLib random.getrandbits(k): nondet int in [0, 2^k - 1].
           // Raises ValueError when k <= 0.
@@ -2888,10 +2784,7 @@ std::optional<exprt> python_convertert::try_method_call(
             long long kval = kconst ? (long long)*kfd : 0;
             if(kconst && kval == 0)
             {
-              // Edge case: getrandbits(0) returns 0 in our model
-              // (no random bits at all). CPython raises
-              // ValueError, but several existing tests rely on
-              // returning 0.
+              // getrandbits(0) is 0 (CPython 3.9+: no random bits).
               return from_integer(0, python_int_type());
             }
             if(kconst && kval < 0)

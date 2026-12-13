@@ -1,0 +1,13 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The random model raises the exceptions CPython 3.12 raises for empty
+ranges and sequences, non-integer bounds, a set population and zero
+rates. Before, most of them cut every path (an assume of an empty range)
+or returned a value (at 43e67a737c5: an invariant failure, randrange(1.5)).

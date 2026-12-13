@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The random model follows CPython 3.12's code over two nondet primitives
+(_randbelow, random): every value CPython can produce is possible.

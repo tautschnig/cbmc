@@ -1,5 +1,5 @@
 /// Python to GOTO converter — verification-primitive call dispatch
-/// (PLR §6.3.4). Handles nondet_*, __VERIFIER_nondet_*, randint,
+/// (PLR §6.3.4). Handles nondet_*, __VERIFIER_nondet_*,
 /// the assume family, and the __cbmc_re_{match,search,fullmatch}
 /// regex frontend hooks. Extracted from python_converter_call.cpp
 /// per doc/python-frontend-architecture.md — pure
@@ -321,38 +321,6 @@ std::optional<exprt> python_convertert::try_nondet_call(
   {
     side_effect_expr_nondett nondet{bool_typet{}, get_location(expr)};
     return std::move(nondet);
-  }
-  else if(func_name == "randint")
-  {
-    // from random import randint — constrained nondet
-    if(args.is_array() && as_array(args).size() >= 2)
-    {
-      auto it = as_array(args).begin();
-      exprt lo = convert_expression(*it);
-      ++it;
-      exprt hi = convert_expression(*it);
-      side_effect_expr_nondett nondet{python_int_type(), get_location(expr)};
-      static unsigned ri_ctr = 0;
-      std::string tn = "__randint_" + std::to_string(ri_ctr++);
-      std::string tq = qualify_name(tn);
-      irep_idt ti{tq};
-      if(symbol_table.lookup(ti) == nullptr)
-      {
-        symbolt ts{ti, python_int_type(), "python"};
-        ts.base_name = tn;
-        ts.is_lvalue = true;
-        ts.is_state_var = true;
-        symbol_table.add(ts);
-      }
-      symbol_exprt tv = symbol_table.lookup_ref(ti).symbol_expr();
-      pending_checks.push_back(code_frontend_assignt{tv, nondet});
-      pending_checks.push_back(
-        code_assumet{binary_relation_exprt{tv, ID_ge, lo}});
-      pending_checks.push_back(
-        code_assumet{binary_relation_exprt{tv, ID_le, hi}});
-      return tv;
-    }
-    return side_effect_expr_nondett{python_int_type(), get_location(expr)};
   }
   else if(func_name == "nondet_str" || func_name == "nondet_string")
   {

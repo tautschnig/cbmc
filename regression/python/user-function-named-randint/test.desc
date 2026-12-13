@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2.2: a call of a name bound to the user's function calls it. A call
+of any name `randint` was a nondet in [a, b] (randint(3, 1) cut every
+path).
