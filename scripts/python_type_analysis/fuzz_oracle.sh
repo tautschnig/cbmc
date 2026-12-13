@@ -13,12 +13,17 @@
 #      check that only one representation has;
 #   3. CBMC's verdict against CPython: VERIFICATION FAILED with only
 #      Python assertions failing, on a program CPython runs to the end,
-#      is a modelling bug (a false alarm, or with the negated assertion a
-#      false proof).
+#      is a modelling bug (a false alarm);
+#   4. false proofs: each of the first NEGATE assertions negated alone
+#      (negate_one.py: the other assertions' tests still evaluated, so
+#      that no other failure cuts the paths) must fail, its assertion
+#      holding under CPython; the negation proven in a run that verifies
+#      is a false proof.
 # Prints one line per program and a summary; exits 1 when it found any.
 #
 # Environment: CBMC (default <repo>/build/bin/cbmc), CBMC_UNWIND (5),
-# CBMC_TIMEOUT (60 s), MEM_KIB (4194304, per process).
+# CBMC_TIMEOUT (60 s), MEM_KIB (4194304, per process), NEGATE (3, the
+# assertions oracle 4 negates per program; 0 skips it).
 
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -27,6 +32,7 @@ CBMC=${CBMC:-$REPO/build/bin/cbmc}
 UNWIND=${CBMC_UNWIND:-5}
 TO=${CBMC_TIMEOUT:-60}
 MEM=${MEM_KIB:-4194304}
+NEGATE=${NEGATE:-3}
 JOBS=1
 if [ "${1:-}" = "-j" ]; then JOBS=$2; shift 2; fi
 
@@ -62,10 +68,27 @@ except Exception:
   [ "$ta" != "0" ] && finding="$finding annotation-refuted"
   [ "$1" = "ok" ] && [ "$pa" != "0" ] && [ "$other" = "0" ] && \
     finding="$finding cbmc-vs-cpython"
+  # 4: each assertion negated alone
+  if [ "$1" = "ok" ] && [ "$NEGATE" != "0" ]; then
+    k=0
+    for ln in $(python3 "$HERE/negate_one.py" "$f"); do
+      k=$((k + 1))
+      [ "$k" -gt "$NEGATE" ] && break
+      var="$d/${b}__neg$ln.py"
+      python3 "$HERE/negate_one.py" "$f" "$ln" > "$var"
+      outn=$( ( ulimit -v "$MEM"; cd "$d" && timeout "$TO" "$CBMC" \
+          "$(basename "$var")" --unwind "$UNWIND" 2>&1 ) )
+      rm -f "$var"
+      if echo "$outn" | grep -qaE "line $ln Python assertion: SUCCESS$" &&
+        echo "$outn" | grep -qa '^VERIFICATION SUCCESSFUL'; then
+        finding="$finding false-proof(line $ln)"
+      fi
+    done
+  fi
   echo "$f|$1|${v1:-none}|${v2:-none}|${finding:- none}"
 }
 export -f one
-export HERE CBMC UNWIND TO MEM
+export HERE CBMC UNWIND TO MEM NEGATE
 
 printf '%s\n' "$@" | xargs -P "$JOBS" -I{} bash -c 'one "$@"' _ {} > "${TMPDIR:-/tmp}/oracle-results.$$"
 cat "${TMPDIR:-/tmp}/oracle-results.$$"
