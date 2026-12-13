@@ -1623,6 +1623,17 @@ exprt python_convertert::convert_user_call(
         // pointer).
         arguments[i] = boxed_list_argument(arguments[i], params[i].type());
       }
+      // A boxed str-keyed dict is a dict[str, python_value]: a parameter
+      // of another value type gets a copy, written back after the call.
+      else if(
+        params[i].type().id() == ID_pointer &&
+        is_python_value_type(arguments[i].type()) &&
+        is_python_dict_type(to_pointer_type(params[i].type()).base_type()) &&
+        boxed_layout_of(to_pointer_type(params[i].type()).base_type()) !=
+          to_pointer_type(params[i].type()).base_type())
+      {
+        arguments[i] = boxed_dict_argument(arguments[i], params[i].type());
+      }
       else if(
         params[i].type().id() == ID_pointer &&
         is_python_value_type(arguments[i].type()) &&

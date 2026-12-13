@@ -2910,6 +2910,9 @@ private:
   /// The argument for a list parameter of type \p param_type (a pointer)
   /// from the tagged value \p boxed: the boxed list itself when the
   /// parameter holds tagged values, else a copy written back after the call.
+  /// A tagged dict passed to a parameter of a str-keyed dict type other
+  /// than the boxed layout: a copy in, written back after the call.
+  exprt boxed_dict_argument(const exprt &boxed, const typet &param_type);
   exprt boxed_list_argument(const exprt &boxed, const typet &param_type);
   /// The list \p v with the element type of \p list_type (each element
   /// coerced).
@@ -2993,6 +2996,10 @@ private:
   /// than the annotated return slot \p slot holds, a container or an
   /// instance on either side (convert_return: a tagged result).
   bool return_kinds_differ(const typet &value, const typet &slot) const;
+  /// The type a tagged value of type \p t's kind is read as: \p t, but a
+  /// str-keyed dict in the layout wrap_value boxes it in
+  /// (canonical_str_dict_type).
+  typet boxed_layout_of(const typet &t) const;
   /// Whether \p m names a method of a built-in list, dict or set.
   static bool is_container_method_name(const std::string &m);
   /// The tag split of a container method on a tagged receiver

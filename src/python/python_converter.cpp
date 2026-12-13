@@ -3726,6 +3726,107 @@ exprt python_convertert::boxed_list_argument(
   return if_exprt{is_list, address_of_exprt{tmp}, other};
 }
 
+exprt python_convertert::boxed_dict_argument(
+  const exprt &boxed,
+  const typet &param_type)
+{
+  // A str-keyed dict is boxed as dict[str, python_value] (wrap_value); a
+  // parameter of another value type gets a copy, its values unwrapped, and
+  // the copy is written back after the call (PLR 3.1: the callee's stores
+  // reach the object), as boxed_list_argument does for lists.
+  const typet &dict_type = to_pointer_type(param_type).base_type();
+  exprt b = boxed;
+  if(
+    b.id() != ID_symbol && b.id() != ID_member && b.id() != ID_index &&
+    b.id() != ID_dereference)
+  {
+    static unsigned bd_ctr = 0;
+    const std::string tn = "__boxed_dict_arg_" + std::to_string(bd_ctr++);
+    const irep_idt tid{qualify_name(tn)};
+    symbolt ts{tid, b.type(), "python"};
+    ts.base_name = tn;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+    const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+    pending_checks.push_back(code_frontend_assignt{t, b});
+    b = t;
+  }
+  const exprt is_dict = python_value_is(b, python_type_tagt::DICT);
+  const typet canon = boxed_layout_of(dict_type);
+  const exprt view = dereference_exprt{
+    typecast_exprt{python_value_class_ptr(b), pointer_typet{canon, 64}}, canon};
+  const exprt other = typecast_exprt{python_value_class_ptr(b), param_type};
+  static unsigned bdc_ctr = 0;
+  const std::string tn = "__boxed_dict_copy_" + std::to_string(bdc_ctr++);
+  const irep_idt tid{qualify_name(tn)};
+  symbolt ts{tid, dict_type, "python"};
+  ts.base_name = tn;
+  ts.is_lvalue = true;
+  ts.is_state_var = true;
+  ts.is_static_lifetime = current_function.empty();
+  symbol_table.add(ts);
+  const symbol_exprt tmp = symbol_table.lookup_ref(tid).symbol_expr();
+  const signedbv_typet i64{64};
+  const auto &t_st = to_struct_type(dict_type);
+  const auto &c_st = to_struct_type(canon);
+  const typet &tkeys = t_st.components()[1].type();
+  const typet &tvals = t_st.components()[2].type();
+  const typet &ckeys = c_st.components()[1].type();
+  const typet &cvals = c_st.components()[2].type();
+  const member_exprt vlen{view, "length", i64};
+  const member_exprt tlen{tmp, "length", i64};
+  code_blockt in, out;
+  in.add(code_frontend_assignt{
+    tmp, side_effect_expr_nondett{dict_type, source_locationt{}}});
+  in.add(code_frontend_assignt{tlen, vlen});
+  for(std::size_t k = 0; k < PYTHON_MAX_DICT_SIZE; ++k)
+  {
+    const exprt idx = from_integer(k, i64);
+    const index_exprt ck{member_exprt{view, "keys", ckeys}, idx};
+    const index_exprt cv{member_exprt{view, "values", cvals}, idx};
+    const index_exprt tk{member_exprt{tmp, "keys", tkeys}, idx};
+    const index_exprt tv{member_exprt{tmp, "values", tvals}, idx};
+    const typet &tv_t = to_array_type(tvals).element_type();
+    const exprt fits = or_exprt{
+      binary_relation_exprt{idx, ID_ge, vlen},
+      tagged_value_fits_slot(cv, tv_t)};
+    source_locationt aloc = current_statement_location;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment(
+      "value of another type in a slot of a scalar type (verifier model "
+      "bound)");
+    code_assertt a{fits};
+    a.add_source_location() = aloc;
+    in.add(std::move(a));
+    in.add(code_assumet{fits});
+    exprt key = ck;
+    if(key.type() != to_array_type(tkeys).element_type())
+      key = safe_typecast(key, to_array_type(tkeys).element_type());
+    exprt val = unwrap_value(cv, tv_t);
+    if(val.type() != tv_t)
+      val = safe_typecast(val, tv_t);
+    code_blockt copy;
+    copy.add(code_frontend_assignt{tk, key});
+    copy.add(code_frontend_assignt{tv, val});
+    in.add(code_ifthenelset{
+      binary_relation_exprt{idx, ID_lt, vlen}, std::move(copy)});
+    exprt back_key = tk;
+    if(back_key.type() != to_array_type(ckeys).element_type())
+      back_key = safe_typecast(back_key, to_array_type(ckeys).element_type());
+    code_blockt back;
+    back.add(code_frontend_assignt{ck, back_key});
+    back.add(code_frontend_assignt{cv, wrap_value(tv)});
+    out.add(code_ifthenelset{
+      binary_relation_exprt{idx, ID_lt, tlen}, std::move(back)});
+  }
+  out.add(code_frontend_assignt{vlen, tlen});
+  pending_checks.push_back(code_ifthenelset{is_dict, std::move(in)});
+  pending_post_checks.push_back(code_ifthenelset{is_dict, std::move(out)});
+  return if_exprt{is_dict, address_of_exprt{tmp}, other};
+}
+
 exprt python_convertert::tagged_value_fits_slot(
   const exprt &v,
   const typet &slot_type) const
@@ -3984,6 +4085,60 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
     // __class_val_N symbol and tags the tagged-union with
     // CLASS + address of that symbol. Unwrap dereferences
     // __class_ptr and casts to the target dict type.
+    // A str-keyed dict is boxed as dict[str, python_value] (wrap_value):
+    // read in that layout, its values unwrapped into the target's value
+    // type (the target layout read through the box was another dict).
+    const typet canon = boxed_layout_of(target_type);
+    if(canon != target_type)
+    {
+      const exprt view = dereference_exprt{
+        typecast_exprt{python_value_class_ptr(e), pointer_typet{canon, 64}},
+        canon};
+      static unsigned uw_dict_ctr = 0;
+      const std::string tn = "__unwrap_dict_" + std::to_string(uw_dict_ctr++);
+      const irep_idt tid{qualify_name(tn)};
+      if(symbol_table.lookup(tid) == nullptr)
+      {
+        symbolt ts{tid, target_type, "python"};
+        ts.base_name = tn;
+        ts.is_lvalue = true;
+        ts.is_state_var = true;
+        ts.is_static_lifetime = current_function.empty();
+        symbol_table.add(ts);
+      }
+      const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+      const signedbv_typet i64{64};
+      const auto &tgt_st = to_struct_type(target_type);
+      const auto &can_st = to_struct_type(canon);
+      const typet &tkeys = tgt_st.components()[1].type();
+      const typet &tvals = tgt_st.components()[2].type();
+      const typet &ckeys = can_st.components()[1].type();
+      const typet &cvals = can_st.components()[2].type();
+      pending_checks.push_back(
+        code_frontend_assignt{t, side_effect_expr_nondett{target_type, {}}});
+      const member_exprt vlen{view, "length", i64};
+      pending_checks.push_back(
+        code_frontend_assignt{member_exprt{t, "length", i64}, vlen});
+      for(std::size_t i = 0; i < PYTHON_MAX_DICT_SIZE; ++i)
+      {
+        const exprt idx = from_integer(i, i64);
+        exprt key = index_exprt{member_exprt{view, "keys", ckeys}, idx};
+        if(key.type() != to_array_type(tkeys).element_type())
+          key =
+            safe_typecast(std::move(key), to_array_type(tkeys).element_type());
+        const exprt val = unwrap_value(
+          index_exprt{member_exprt{view, "values", cvals}, idx},
+          to_array_type(tvals).element_type());
+        code_blockt copy;
+        copy.add(code_frontend_assignt{
+          index_exprt{member_exprt{t, "keys", tkeys}, idx}, std::move(key)});
+        copy.add(code_frontend_assignt{
+          index_exprt{member_exprt{t, "values", tvals}, idx}, val});
+        pending_checks.push_back(code_ifthenelset{
+          binary_relation_exprt{idx, ID_lt, vlen}, std::move(copy)});
+      }
+      return t;
+    }
     pointer_typet cls_ptr_type{target_type, 64};
     return dereference_exprt{
       typecast_exprt{python_value_class_ptr(e), cls_ptr_type}, target_type};
@@ -4029,6 +4184,12 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
     target_type.id() == ID_pointer &&
     is_python_list_type(to_pointer_type(target_type).base_type()))
     return boxed_list_argument(e, target_type);
+  else if(
+    target_type.id() == ID_pointer &&
+    is_python_dict_type(to_pointer_type(target_type).base_type()) &&
+    boxed_layout_of(to_pointer_type(target_type).base_type()) !=
+      to_pointer_type(target_type).base_type())
+    return boxed_dict_argument(e, target_type);
   else if(
     target_type.id() == ID_pointer &&
     (to_pointer_type(target_type).base_type().id() == ID_struct ||
@@ -5497,6 +5658,18 @@ exprt python_convertert::python_truthiness(const exprt &e)
 
   // Unknown type: conservative nondet truthiness.
   return side_effect_expr_nondett{bool_typet{}, source_locationt{}};
+}
+
+typet python_convertert::boxed_layout_of(const typet &t) const
+{
+  // wrap_value boxes a str-keyed dict as dict[str, python_value]
+  if(is_python_dict_type(t))
+  {
+    const typet &keys_t = to_struct_type(t).components()[1].type();
+    if(is_python_string_type(to_array_type(keys_t).element_type()))
+      return canonical_str_dict_type();
+  }
+  return t;
 }
 
 bool python_convertert::return_kinds_differ(

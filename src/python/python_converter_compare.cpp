@@ -1151,7 +1151,8 @@ exprt python_convertert::convert_compare(const jsont &expr)
             left_tag_pred =
               python_value_is(current_left, python_type_tagt::DICT);
         }
-        current_left = unwrap_value(current_left, right.type());
+        current_left =
+          unwrap_value(current_left, boxed_layout_of(right.type()));
       }
       if(is_python_value_type(right.type()))
       {
@@ -1172,7 +1173,7 @@ exprt python_convertert::convert_compare(const jsont &expr)
           else if(is_python_dict_type(current_left.type()))
             right_tag_pred = python_value_is(right, python_type_tagt::DICT);
         }
-        right = unwrap_value(right, current_left.type());
+        right = unwrap_value(right, boxed_layout_of(current_left.type()));
       }
     }
     else if(

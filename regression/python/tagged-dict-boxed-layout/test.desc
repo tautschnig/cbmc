@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A tagged str-keyed dict (an element of a list of several kinds) is boxed
+as dict[str, python_value]; reading it as the other side's dict type
+(dict[str, int]) read another layout: `v[0] == {"a": 1, "b": 2}` was false
+and `plus(v[0])`, `x["b"]` any value (false proofs, present at
+43e67a737c5). It is compared in its boxed layout, unwrapped into a typed
+dict by converting its values, and passed to a typed dict parameter as a
+copy written back after the call (PLR 3.1: bump's stores reach v[0]).
