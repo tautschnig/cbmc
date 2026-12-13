@@ -4384,6 +4384,29 @@ lists' elements are tagged because the container inference does not
 follow stores through the dict; the analysis does), stores of existing
 keys, records returned or stored in containers.
 
+**Where the solver time goes now (2026-12-13, 1p1lo_tight with the
+analysis, 180-190 s: symex about 50 s, solver about 125 s).** The
+SHARED_WRITE events are gone (PR #9635, cherry-picked; steps after
+slicing 67661 to 14475). The solver time is the string refinement loop:
+eight full MiniSAT solves (seven SAT, rejected by the string axioms and
+refined, the last UNSAT), of 2.29M to 2.59M variables and 5.9M to 6.8M
+clauses each; `--write-solver-stats-to` attributes only about 1M clauses
+to SSA steps (the rest is the string and array encodings added in the
+solver), line 108 (`rows[k].pop(0)` of a list behind a tagged reference)
+the largest at 186K. So typed inner lists (2 leaves per element instead
+of 8) would save a few percent: not the next step. The public replica
+`packet-lanes/two-rows-fixed` has the same shape (8 refinement
+iterations, 8 s); the native SMT strings backend (`--python-smt-strings`
+with z3 or cvc5) times out on it (600 s): OPEN for the strings plan; the
+refined backend under `--z3` without it reports spurious failures (string
+operations are uninterpreted; the driver warns). Assert messages are not
+in the formula (dropping the harness's seven gives the same formula).
+OPEN, the lever: fewer refinement iterations for the harness's strings
+(fixed-length nondet hex words, `int(w, 16)`, constant-offset slices and
+concatenations, comparisons with constants), for instance lowering
+operations on strings of constant length to character arrays without
+the refinement intrinsics; a strings-plan item.
+
 **The analysis's slowdown on 1p1lo_tight (2026-12-10).** After lists
 made by a comprehension of lists became references, 1p1lo_tight with the
 analysis was slower than without it (285 against 227 s). Switching the
