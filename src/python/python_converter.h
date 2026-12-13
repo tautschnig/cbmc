@@ -1772,6 +1772,10 @@ private:
   /// follow)?
   bool program_registers_abcs = false;
 
+  /// The call `mod.f(...)` convert_user_call is converting: f is named
+  /// through its module, not bound in the caller's namespace.
+  const jsont *module_attribute_call = nullptr;
+
   /// isinstance(obj, C) for one class expression \p cls_node (a name, a
   /// module attribute, type(None), a tuple or `A | B` of them), PLR 6.10.2
   /// and library "Built-in Functions": true, false, a test of obj's runtime

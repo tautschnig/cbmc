@@ -2166,6 +2166,29 @@ std::optional<exprt> python_convertert::try_method_call(
           sym != nullptr && sym->type.id() == ID_code &&
           c_intrinsic_map.count(func_id) == 0 && !intercept_random)
         {
+          // PLR 6.3.4: bind the arguments as a call of the function by its
+          // name does (keyword-only defaults, *args, **kwargs, a tagged
+          // argument for an unannotated parameter): one implementation for
+          // both forms. convert_user_call resolves the name in the
+          // enclosing function scopes first; a nested def of that name
+          // keeps the binding below.
+          bool nested = false;
+          for(const std::string &scope : enclosing_functions)
+            nested =
+              nested || symbol_table.lookup(irep_idt{
+                          "python::" + scope + "::" + method_name}) != nullptr;
+          if(!current_function.empty())
+            nested =
+              nested ||
+              symbol_table.lookup(irep_idt{
+                "python::" + current_function + "::" + method_name}) != nullptr;
+          if(!nested)
+          {
+            module_attribute_call = &expr;
+            exprt r = convert_user_call(expr, method_name, args);
+            module_attribute_call = nullptr;
+            return r;
+          }
           const code_typet &ft = to_code_type(sym->type);
           const std::size_t nparams = ft.parameters().size();
           exprt::operandst arguments;

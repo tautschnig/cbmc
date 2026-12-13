@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.4, 8.7: a call `mod.f(...)` binds its arguments as a call of f by
+name does. It had its own binding, which lost keyword-only defaults (cw
+was nondet here) and passed a set to an unannotated parameter as a list.

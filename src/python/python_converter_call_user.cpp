@@ -738,10 +738,11 @@ exprt python_convertert::convert_user_call(
   // names, and are converted lazily so !processing_import does not
   // exclude them -- the current_function gate does. Disabled if a
   // `from X import *` was seen (names not enumerable).
+  // A call `mod.f(...)` names f through the module (attribute_call).
+  const bool through_module = module_attribute_call == &expr;
   if(
-    !saw_import_star &&
-    (current_function.empty() ||
-     main_module_defs.count(current_function) > 0))
+    !saw_import_star && !through_module &&
+    (current_function.empty() || main_module_defs.count(current_function) > 0))
   {
     const std::string bn = id2string(sym->base_name);
     if(
