@@ -3002,6 +3002,8 @@ private:
   typet boxed_layout_of(const typet &t) const;
   /// Whether \p m names a method of a built-in list, dict or set.
   static bool is_container_method_name(const std::string &m);
+  /// Whether \p m names a method of str that no built-in container has.
+  static bool is_str_method_name(const std::string &m);
   /// The tag split of a container method on a tagged receiver
   /// (try_method_call): the receiver, converted once, and whether the
   /// branch is the container's (a class defining the method then does not

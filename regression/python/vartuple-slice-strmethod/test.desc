@@ -1,0 +1,14 @@
+CORE
+main.py
+--unwind 4 --no-unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[exception\.\d+\] file main.py line 21 uncaught exception: FAILURE$
+^VERIFICATION FAILED$
+--
+--
+`f` is annotated `-> str` but returns a tuple, so CPython's `f().upper()`
+raises AttributeError. The annotation was trusted (a false proof, ty-010);
+now the result is the tuple, tagged (a return annotation does not convert
+the value, PLR 8.7), and a str method of a tagged value that is not a str
+raises AttributeError.

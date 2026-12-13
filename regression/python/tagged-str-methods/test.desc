@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.1: a str method of a tagged value is the str's for a str and
+raises AttributeError for any other value (an instance calls its class's
+method: the tag split). `v[2].upper()` of a tagged list raised nothing (a
+false proof) and `v[1].upper()` of a tagged str was any value.

@@ -650,6 +650,23 @@ python_convertert::preconvert_call_arguments(const jsont &call)
   return nodes;
 }
 
+bool python_convertert::is_str_method_name(const std::string &m)
+{
+  // The methods of str that no built-in container has (count and index:
+  // dispatch_any_container_method_by_tag).
+  static const std::set<std::string> names = {
+    "capitalize",   "casefold", "center",       "endswith",  "expandtabs",
+    "find",         "format",   "isalnum",      "isalpha",   "isascii",
+    "isdecimal",    "isdigit",  "isidentifier", "islower",   "isnumeric",
+    "isprintable",  "isspace",  "istitle",      "isupper",   "join",
+    "ljust",        "lower",    "lstrip",       "partition", "removeprefix",
+    "removesuffix", "replace",  "rfind",        "rindex",    "rjust",
+    "rpartition",   "rsplit",   "rstrip",       "split",     "splitlines",
+    "startswith",   "strip",    "swapcase",     "title",     "translate",
+    "upper",        "zfill",    "encode"};
+  return names.count(m) != 0;
+}
+
 bool python_convertert::is_container_method_name(const std::string &m)
 {
   static const std::set<std::string> names = {
@@ -2926,12 +2943,14 @@ std::optional<exprt> python_convertert::try_method_call(
     // runs, guarded by its condition.
     if(
       is_python_value_type(obj.type()) && tag_split_call != &expr &&
-      is_container_method_name(method_name) &&
+      (is_container_method_name(method_name) ||
+       is_str_method_name(method_name)) &&
       any_user_class_defines_method(method_name))
     {
       static const std::set<std::string> reading = {
         "keys", "values", "items", "copy", "index", "count", "get"};
-      const bool reads = reading.count(method_name) != 0;
+      const bool reads =
+        reading.count(method_name) != 0 || is_str_method_name(method_name);
       const std::size_t split_start = pending_checks.size();
       const exprt unsplit_obj = obj;
       obj = evaluate_once(std::move(obj));
@@ -3031,6 +3050,44 @@ std::optional<exprt> python_convertert::try_method_call(
       auto r =
         dispatch_any_container_method_by_tag(expr, obj, method_name, args))
       return std::move(*r);
+
+    // PLR 6.3.1: a str method of a tagged receiver is the str's for a str,
+    // and raises AttributeError for any other value (an instance: the
+    // tag split above).
+    if(
+      is_python_value_type(obj.type()) && is_str_method_name(method_name) &&
+      (!any_user_class_defines_method(method_name) ||
+       container_dispatch_forced))
+    {
+      const exprt v = evaluate_once(obj);
+      const exprt is_str = python_value_is(v, python_type_tagt::STR);
+      const std::size_t before = pending_checks.size();
+      const exprt view = unwrap_value(v, python_string_type());
+      auto r =
+        try_string_method(expr, view, python_string_type(), method_name, args);
+      if(r.has_value() && r->is_not_nil())
+      {
+        static unsigned sm_ctr = 0;
+        const std::string tn = "__pv_str_meth_" + std::to_string(sm_ctr++);
+        const irep_idt tid{qualify_name(tn)};
+        symbolt ts{tid, r->type(), "python"};
+        ts.base_name = tn;
+        ts.is_lvalue = true;
+        ts.is_state_var = true;
+        ts.is_static_lifetime = current_function.empty();
+        symbol_table.add(ts);
+        const symbol_exprt res = symbol_table.lookup_ref(tid).symbol_expr();
+        pending_checks.push_back(code_frontend_assignt{
+          res, side_effect_expr_nondett{r->type(), get_location(expr)}});
+        pending_checks.push_back(code_frontend_assignt{res, *r});
+        guard_pending_checks(before, is_str);
+        emit_conditional_exception(not_exprt{is_str}, "AttributeError");
+        return exprt{res};
+      }
+      pending_checks.erase(
+        pending_checks.begin() + static_cast<std::ptrdiff_t>(before),
+        pending_checks.end());
+    }
 
     // Resolve class name from object's type (struct or pointer-to-struct)
     typet obj_base_type = obj.type();
