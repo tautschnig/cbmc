@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.2: membership of a runtime-typed value in a set reads its int
+or bool payload by its tag. The needle was unwrapped through the set as
+if it were a list (an invariant failure in to_struct_type, user report
+10, also for a function never called).

@@ -1209,8 +1209,9 @@ exprt python_convertert::convert_compare(const jsont &expr)
               elem_target = et;
           }
         }
-        else if(
-          is_python_list_type(right.type()) || is_python_set_type(right.type()))
+        // A set is a bitmap of ints (a struct tag, no data array): the
+        // needle stays tagged; the bitmap test below reads it by its tag.
+        else if(is_python_list_type(right.type()))
         {
           const auto &st = to_struct_type(right.type());
           if(
@@ -3212,7 +3213,47 @@ exprt python_convertert::convert_compare(const jsont &expr)
         const bool int_elem = it.id() == ID_signedbv ||
                               it.id() == ID_unsignedbv || it.id() == ID_bool ||
                               it.id() == ID_integer;
-        if(!int_elem)
+        // A bit of the bitmap: is the int \p v an element?
+        auto bit_of = [&](exprt v) -> exprt
+        {
+          if(v.type() != signedbv_typet{64})
+            v = safe_typecast(v, signedbv_typet{64});
+          exprt shifted =
+            lshr_exprt{bm, typecast_exprt{v, unsignedbv_typet{64}}};
+          return notequal_exprt{
+            bitand_exprt{shifted, from_integer(1, unsignedbv_typet{64})},
+            from_integer(0, unsignedbv_typet{64})};
+        };
+        if(is_python_value_type(it))
+        {
+          // PLR 6.10.2: a runtime-typed needle by its tag. An int or bool
+          // (True == 1) by its bit; another type (a float equal to an int,
+          // say) the non-int policy below: some bool.
+          side_effect_expr_nondett other{bool_typet{}, source_locationt{}};
+          static unsigned set_in_tag = 0;
+          const irep_idt nd_id{
+            qualify_name("__set_in_tag_" + std::to_string(set_in_tag++))};
+          if(symbol_table.lookup(nd_id) == nullptr)
+          {
+            symbolt s{nd_id, bool_typet{}, "python"};
+            s.base_name = id2string(nd_id);
+            s.is_lvalue = true;
+            s.is_state_var = true;
+            symbol_table.add(s);
+          }
+          const symbol_exprt nd = symbol_table.lookup_ref(nd_id).symbol_expr();
+          pending_checks.push_back(code_frontend_assignt{nd, other});
+          exprt in_set = if_exprt{
+            python_value_is(item, python_type_tagt::INT),
+            bit_of(python_value_int(item)),
+            if_exprt{
+              python_value_is(item, python_type_tagt::BOOL),
+              bit_of(
+                typecast_exprt{python_value_bool(item), signedbv_typet{64}}),
+              nd}};
+          cmp = (op == "In") ? in_set : exprt{not_exprt{in_set}};
+        }
+        else if(!int_elem)
         {
           static unsigned set_in_nd = 0;
           const irep_idt nd_id{
