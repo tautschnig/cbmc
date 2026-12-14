@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.7, printf-style formatting: `v % x` with a runtime-typed v and a
+tuple x formats when v is a str and raises TypeError for an int (the
+left operand was read as an int: an invariant failure in from_integer,
+user report 14).

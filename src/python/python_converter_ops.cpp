@@ -1072,6 +1072,33 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
     };
     if(numeric_or_tagged(left.type()) && numeric_or_tagged(right.type()))
       return tagged_arithmetic(op, left, right, expr);
+    // `v % x` with a tagged v and x neither a number nor tagged (a tuple, a
+    // dict, a str): printf-style formatting when v is a str (a format the
+    // converter does not know, as for a str variable), a TypeError for the
+    // other built-in types; an instance (its __mod__) and bytes (held as a
+    // list) are not encoded.
+    if(op == "Mod" && is_python_value_type(left.type()))
+    {
+      const exprt v = evaluate_once(left);
+      const exprt opaque = or_exprt{
+        python_value_is(v, python_type_tagt::CLASS),
+        python_value_is(v, python_type_tagt::LIST)};
+      source_locationt nloc = get_location(expr);
+      nloc.set_property_class("python-not-encoded");
+      nloc.set_comment(
+        "`%` of a tagged instance or bytes value with a non-number");
+      code_assertt na{not_exprt{opaque}};
+      na.add_source_location() = nloc;
+      pending_checks.push_back(std::move(na));
+      emit_conditional_exception(
+        and_exprt{
+          not_exprt{python_value_is(v, python_type_tagt::STR)},
+          not_exprt{opaque}},
+        "TypeError");
+      emit_may_raise("TypeError");
+      emit_may_raise("ValueError");
+      return side_effect_expr_nondett{python_string_type(), get_location(expr)};
+    }
   }
 
   return convert_scalar_bin_op(op, left, right, expr);

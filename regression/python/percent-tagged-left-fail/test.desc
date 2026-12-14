@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[exception\.\d+\] .* line 2 uncaught exception: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of percent-tagged-left.

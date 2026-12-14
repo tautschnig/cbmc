@@ -2605,6 +2605,39 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
           return member_exprt{value, field, st.get_component(field).type()};
       }
     }
+    // PLR 6.3.2: a tuple index is an int (a bool is one: `(-1, 1)[b]`); a
+    // runtime-typed index by its tag, a TypeError for another type. Read
+    // once (PLR 6.3.4), as an int of 64 bits.
+    {
+      exprt ix = slice;
+      if(is_python_value_type(ix.type()))
+      {
+        ix = evaluate_once(ix);
+        emit_conditional_exception(
+          not_exprt{or_exprt{
+            python_value_is(ix, python_type_tagt::INT),
+            python_value_is(ix, python_type_tagt::BOOL)}},
+          "TypeError");
+        ix = if_exprt{
+          python_value_is(ix, python_type_tagt::BOOL),
+          typecast_exprt{python_value_bool(ix), signedbv_typet{64}},
+          typecast_exprt::conditional_cast(
+            python_value_int(ix), signedbv_typet{64})};
+      }
+      else if(ix.type().id() == ID_bool || ix.type().id() == ID_c_bool)
+        ix = typecast_exprt{ix, signedbv_typet{64}};
+      else if(ix.type().id() == ID_signedbv || ix.type().id() == ID_integer)
+        ix = typecast_exprt::conditional_cast(ix, signedbv_typet{64});
+      else
+      {
+        emit_conditional_exception(true_exprt{}, "TypeError");
+        return side_effect_expr_nondett{
+          python_value_type(), get_location(expr)};
+      }
+      if(has_subexpr(ix, ID_side_effect))
+        ix = evaluate_once(ix);
+      slice = ix;
+    }
     // PLR §6.3.2: a NON-constant tuple index still has a statically KNOWN tuple
     // arity, so emit the same symbolic IndexError bounds check lists use --
     // `t[i]` with i outside [-len, len) raises IndexError. Previously this
@@ -2638,12 +2671,42 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
         emit_conditional_exception(out_of_range, "IndexError");
       }
     }
-    // With a non-constant index we cannot pick a specific element statically;
-    // return a sound nondet python_value (the OOB path is covered by the check
-    // above). Precision (selecting the in-bounds element) is a follow-up.
-    log_overapprox(
-      "tuple subscript with non-constant index — bounds-checked, "
-      "returning nondet python_value");
+    // The element the index selects (the out-of-range path raised above):
+    // of the items' type when they have one, else tagged.
+    {
+      const exprt tup =
+        has_subexpr(value, ID_side_effect) ? evaluate_once(value) : value;
+      const auto &st = to_struct_type(tup.type());
+      std::vector<exprt> items;
+      for(std::size_t k = 0;; ++k)
+      {
+        const std::string field = "_" + std::to_string(k);
+        if(!st.has_component(field))
+          break;
+        items.push_back(
+          member_exprt{tup, field, st.get_component(field).type()});
+      }
+      if(!items.empty())
+      {
+        bool same = true;
+        for(const auto &i : items)
+          same = same && i.type() == items.front().type();
+        if(!same)
+          for(auto &i : items)
+            if(!is_python_value_type(i.type()))
+              i = wrap_value(i);
+        const exprt len = from_integer(items.size(), signedbv_typet{64});
+        const exprt eff = if_exprt{
+          binary_relation_exprt{slice, ID_lt, from_integer(0, slice.type())},
+          plus_exprt{slice, len},
+          slice};
+        exprt r = items.back();
+        for(std::size_t k = items.size() - 1; k-- > 0;)
+          r = if_exprt{
+            equal_exprt{eff, from_integer(k, signedbv_typet{64})}, items[k], r};
+        return r;
+      }
+    }
     return side_effect_expr_nondett{python_value_type(), get_location(expr)};
   }
 
