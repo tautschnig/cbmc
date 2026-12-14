@@ -3418,6 +3418,55 @@ codet python_convertert::convert_return(const jsont &stmt)
 
   const jsont &value = json_member(stmt, "value");
 
+  // PLR 7.6: `return None` in a function that returns nothing (`__init__`,
+  // whose return type is empty) is a bare return; returning the None value
+  // failed goto-convert's check that such a function returns no value.
+  if(
+    !value.is_null() && !current_function.empty() &&
+    is_node_type(value, "Constant") && json_member(value, "value").is_null())
+  {
+    const symbolt *fs =
+      symbol_table.lookup(irep_idt{"python::" + current_function});
+    if(
+      fs != nullptr && fs->type.id() == ID_code &&
+      to_code_type(fs->type).return_type().id() == ID_empty)
+      return code_frontend_returnt{};
+  }
+  // PLR 3.3.1: "no non-None value may be returned by __init__(); doing so
+  // will cause a TypeError to be raised at runtime" (when the constructor
+  // call receives it, after the body: raised here, as the method returns).
+  const auto is_init = [&]()
+  {
+    const std::string suffix = "::__init__";
+    return !current_class.empty() && current_function.size() > suffix.size() &&
+           current_function.compare(
+             current_function.size() - suffix.size(), suffix.size(), suffix) ==
+             0;
+  };
+  if(!value.is_null() && !current_function.empty() && is_init())
+  {
+    const symbolt *fs =
+      symbol_table.lookup(irep_idt{"python::" + current_function});
+    if(
+      fs != nullptr && fs->type.id() == ID_code &&
+      to_code_type(fs->type).return_type().id() == ID_empty)
+    {
+      exprt v = convert_expression(value);
+      code_blockt b;
+      for(auto &c : pending_checks)
+        b.add(std::move(c));
+      pending_checks.clear();
+      exprt not_none = true_exprt{};
+      if(!v.is_nil() && is_python_value_type(v.type()))
+        not_none = not_exprt{python_value_is(v, python_type_tagt::NONE)};
+      else if(!v.is_nil() && is_python_none(v, symbol_table))
+        not_none = false_exprt{};
+      b.add(raise_if(not_none, "TypeError"));
+      b.add(code_frontend_returnt{});
+      return std::move(b);
+    }
+  }
+
   // Reference-semantics instances: a POINTER-typed return slot
   // (nullable `Class | None` -- see maybe_nullable_instance_return)
   // uses ONE representation for every path: `return None` is the
