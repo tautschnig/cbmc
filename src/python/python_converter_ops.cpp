@@ -977,6 +977,10 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
     }
     if(fmt.has_value())
       return convert_percent_format(*fmt, right, get_location(expr));
+    // A format the converter does not know may not match the arguments
+    // (TypeError) or hold an unsupported conversion (ValueError).
+    emit_may_raise("TypeError");
+    emit_may_raise("ValueError");
     return side_effect_expr_nondett{python_string_type(), get_location(expr)};
   }
 

@@ -1,0 +1,11 @@
+CORE
+main.py
+--python-raising-ops-check
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 10 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of percent-unknown-format-may-raise: r may be 1 (fmt "%s %s").
