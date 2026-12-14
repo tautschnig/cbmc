@@ -839,6 +839,240 @@ static void qualify_redefinitions(jsont &ast)
     visit_body(to_json_object(ast)["body"]);
 }
 
+/// PLR 4.2.2, 7.2, 9: `N = M` at module level, M a class the module
+/// defines, makes N name that class; a `class N` before it is the class
+/// only until then. The converter keys a class and its class object by the
+/// class's name, so a rebound class name was both (an invariant failure in
+/// member_exprt, user report 13) and an alias was no class (`R()`: no body
+/// for callee R). Resolved here, when N and M have no other binding in the
+/// module: the earlier `class N` and the uses between it and the
+/// assignment are renamed (`N__def1`), and the uses after it read M.
+/// Reads the position does not decide (in a function defined before the
+/// assignment) make the module after the assignment not encoded.
+static void resolve_class_aliases(jsont &ast)
+{
+  if(!ast.is_object())
+    return;
+  jsont &body = to_json_object(ast)["body"];
+  if(!body.is_array())
+    return;
+  std::set<std::string> idents;
+  // whether \p nm is declared global anywhere, or bound in any scope but
+  // by the statements \p except (Name stores, parameters, definitions,
+  // imports, except-as)
+  std::function<void(const jsont &)> collect = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : to_json_array(n))
+        collect(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    const auto &obj = to_json_object(n);
+    const std::string t = node_type(n);
+    if(t == "Name")
+      idents.insert(obj["id"].value);
+    if(t == "ClassDef" || t == "FunctionDef" || t == "AsyncFunctionDef")
+      idents.insert(obj["name"].value);
+    for(const auto &kv : obj)
+      collect(kv.second);
+  };
+  collect(ast);
+  std::function<bool(const jsont &, const std::string &, const jsont *)> binds =
+    [&](const jsont &n, const std::string &nm, const jsont *except)
+  {
+    if(&n == except)
+      return false;
+    if(n.is_array())
+    {
+      for(const auto &e : to_json_array(n))
+        if(binds(e, nm, except))
+          return true;
+      return false;
+    }
+    if(!n.is_object())
+      return false;
+    const auto &obj = to_json_object(n);
+    const std::string t = node_type(n);
+    if(t == "Name")
+    {
+      const std::string ctx = node_type(obj["ctx"]);
+      return obj["id"].value == nm && (ctx == "Store" || ctx == "Del");
+    }
+    if(t == "arg")
+      return obj["arg"].value == nm;
+    if(t == "Global" || t == "Nonlocal")
+    {
+      if(obj["names"].is_array())
+        for(const auto &x : to_json_array(obj["names"]))
+          if(x.value == nm)
+            return true;
+      return false;
+    }
+    if(
+      t == "ExceptHandler" && obj["name"].is_string() &&
+      obj["name"].value == nm)
+      return true;
+    if(t == "alias")
+    {
+      const jsont &as = obj["asname"];
+      const std::string a = as.is_string() ? as.value : obj["name"].value;
+      if(a.substr(0, a.find('.')) == nm || a == "*")
+        return true;
+    }
+    if(
+      (t == "ClassDef" || t == "FunctionDef" || t == "AsyncFunctionDef") &&
+      obj["name"].value == nm)
+      return true;
+    for(const auto &kv : obj)
+      if(binds(kv.second, nm, except))
+        return true;
+    return false;
+  };
+  // whether a function or lambda in \p n reads \p nm free
+  std::function<bool(const jsont &, const std::string &, bool)> late_read =
+    [&](const jsont &n, const std::string &nm, bool in_function) -> bool
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : to_json_array(n))
+        if(late_read(e, nm, in_function))
+          return true;
+      return false;
+    }
+    if(!n.is_object())
+      return false;
+    const std::string t = node_type(n);
+    const auto &obj = to_json_object(n);
+    if(t == "Name")
+      return in_function && obj["id"].value == nm;
+    if(t == "FunctionDef" || t == "AsyncFunctionDef" || t == "Lambda")
+    {
+      json_objectt copy = obj;
+      std::vector<jsont *> outer, inner;
+      split_scope_fields(t, copy, outer, inner);
+      for(jsont *o : outer)
+        if(late_read(*o, nm, in_function))
+          return true;
+      for(jsont *i : inner)
+        if(late_read(*i, nm, true))
+          return true;
+      return false;
+    }
+    for(const auto &kv : obj)
+      if(late_read(kv.second, nm, in_function))
+        return true;
+    return false;
+  };
+  std::vector<jsont *> stmts;
+  for(auto &e : to_json_array(body))
+    stmts.push_back(&e);
+  std::map<std::string, std::vector<std::size_t>> class_pos;
+  for(std::size_t i = 0; i < stmts.size(); ++i)
+    if(node_type(*stmts[i]) == "ClassDef")
+      class_pos[to_json_object(*stmts[i])["name"].value].push_back(i);
+  std::map<std::size_t, json_objectt> not_encoded_after;
+  for(std::size_t i = 0; i < stmts.size(); ++i)
+  {
+    if(node_type(*stmts[i]) != "Assign")
+      continue;
+    const auto &as = to_json_object(*stmts[i]);
+    const jsont &tg = as["targets"];
+    if(!tg.is_array() || to_json_array(tg).size() != 1)
+      continue;
+    const jsont &target = *to_json_array(tg).begin();
+    const jsont &value = as["value"];
+    if(node_type(target) != "Name" || node_type(value) != "Name")
+      continue;
+    const std::string n = to_json_object(target)["id"].value;
+    const std::string m = to_json_object(value)["id"].value;
+    if(n == m)
+      continue;
+    // M: one class statement before, no other binding
+    const auto cm = class_pos.find(m);
+    if(cm == class_pos.end() || cm->second.size() != 1 || cm->second[0] > i)
+      continue;
+    if(binds(body, m, stmts[cm->second[0]]))
+      continue;
+    // N: this assignment, at most one class statement before it
+    std::optional<std::size_t> cn;
+    const auto cni = class_pos.find(n);
+    if(cni != class_pos.end())
+    {
+      if(cni->second.size() != 1 || cni->second[0] > i)
+        continue;
+      cn = cni->second[0];
+    }
+    {
+      json_arrayt others;
+      for(std::size_t j = 0; j < stmts.size(); ++j)
+        if(j != i && (!cn || j != *cn))
+          others.push_back(*stmts[j]);
+      if(binds(others, n, nullptr))
+        continue;
+      // the class statement's own parts (bases, body) other than its name
+      if(cn)
+      {
+        json_objectt copy = to_json_object(*stmts[*cn]);
+        copy["name"] = json_stringt{""};
+        if(binds(copy, n, nullptr))
+          continue;
+      }
+    }
+    bool late = false;
+    for(std::size_t j = 0; j < i; ++j)
+      late = late || late_read(*stmts[j], n, false);
+    if(cn)
+    {
+      std::string to = n + "__def1";
+      for(unsigned k = 2; idents.count(to) != 0; ++k)
+        to = n + "__def1_" + std::to_string(k);
+      idents.insert(to);
+      std::vector<jsont *> parts;
+      for(std::size_t j = *cn; j < i; ++j)
+        parts.push_back(stmts[j]);
+      rename_in_scope(parts, n, to, true);
+    }
+    if(late)
+    {
+      json_objectt ne;
+      ne["_type"] = json_stringt{"CbmcNotEncoded"};
+      ne["message"] = json_stringt{
+        "the class name " + n +
+        " is rebound to another class and read in a function defined "
+        "before the rebinding; which class a call sees depends on when it "
+        "runs"};
+      for(const char *k :
+          {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      {
+        const auto f = as.find(k);
+        if(f != as.end())
+          ne[k] = f->second;
+      }
+      not_encoded_after[i] = std::move(ne);
+      continue;
+    }
+    std::vector<jsont *> parts;
+    for(std::size_t j = i + 1; j < stmts.size(); ++j)
+      parts.push_back(stmts[j]);
+    rename_in_scope(parts, n, m, true);
+  }
+  if(not_encoded_after.empty())
+    return;
+  json_arrayt rebuilt;
+  std::size_t i = 0;
+  for(auto &e : to_json_array(body))
+  {
+    rebuilt.push_back(std::move(e));
+    const auto f = not_encoded_after.find(i++);
+    if(f != not_encoded_after.end())
+      rebuilt.push_back(std::move(f->second));
+  }
+  body = std::move(rebuilt);
+}
+
 static void qualify_local_classes(jsont &ast)
 {
   std::map<std::string, std::size_t> class_defs;
@@ -1670,6 +1904,7 @@ bool python_languaget::parse(
 
   parse_tree.filename = path;
   qualify_redefinitions(parse_tree.ast_json);
+  resolve_class_aliases(parse_tree.ast_json);
   qualify_local_classes(parse_tree.ast_json);
   {
     // The user modules the main module imports, transitively: their
@@ -2187,6 +2422,7 @@ const jsont *python_languaget::resolve_module(
   }
 
   qualify_redefinitions(module_ast);
+  resolve_class_aliases(module_ast);
   qualify_local_classes(module_ast);
   if(python_type_analysis_enabled())
   {

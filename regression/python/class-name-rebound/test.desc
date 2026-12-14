@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2.2, 9: `Real = Dummy` rebinds the name, not the class: the
+class statement's class is the name's until then. The converter keyed
+the class and its class object by the name (an invariant failure in
+member_exprt, user report 13), and an alias was no class (`Alias()`: no
+body for callee).
