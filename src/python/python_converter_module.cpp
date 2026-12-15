@@ -463,6 +463,10 @@ void python_convertert::process_imported_module(
             mod_sym.is_lvalue = true;
             mod_sym.is_state_var = true;
             mod_sym.is_static_lifetime = true;
+            // PLR 3.2: a module object (its own identity)
+            mod_sym.value = make_python_value(
+              python_type_tagt::MODULE,
+              address_of_exprt{symbol_exprt{mod_sym_id, python_value_type()}});
             symbol_table.add(mod_sym);
           }
           // Transitive resolution: process the imported module's own
@@ -1612,6 +1616,10 @@ bool python_convertert::convert()
             mod_sym.is_lvalue = true;
             mod_sym.is_state_var = true;
             mod_sym.is_static_lifetime = true;
+            // PLR 3.2: a module object (its own identity)
+            mod_sym.value = make_python_value(
+              python_type_tagt::MODULE,
+              address_of_exprt{symbol_exprt{mod_sym_id, python_value_type()}});
             symbol_table.add(mod_sym);
           }
           // Also process the library file so its decorators
@@ -4067,6 +4075,20 @@ bool python_convertert::convert()
   // (dependencies first) before the main module's body, with
   // `__name__` bound to the module name and locations in its file.
   code_blockt import_inits;
+  // PLR 3.2, 5.3: each name an import binds to a module holds that module
+  // object (MODULE-tagged, its symbol's address its identity); the static
+  // value is not applied at start-up for Python symbols.
+  for(const auto &entry : symbol_table.symbols)
+  {
+    const symbolt &ms = entry.second;
+    if(
+      ms.mode == "python" && is_python_value_type(ms.type) &&
+      ms.value.id() == ID_struct && !ms.value.operands().empty() &&
+      ms.value.operands()[0] ==
+        from_integer(
+          static_cast<int>(python_type_tagt::MODULE), signedbv_typet{32}))
+      import_inits.add(code_frontend_assignt{ms.symbol_expr(), ms.value});
+  }
   for(const auto &[mod_name, mod_body] : user_module_inits)
   {
     json_arrayt stmts;

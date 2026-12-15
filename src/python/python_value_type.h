@@ -80,6 +80,10 @@ enum class python_type_tagt
   /// can treat a boxed tuple as a tuple rather than a user-class instance. See
   /// doc/python-frontend-tuple-tag-plan.md.
   TUPLE = 11,
+  /// A module object (PLR 3.2, `import m` binds m to it). __class_ptr is
+  /// the address of the module's symbol: its identity. The model has no
+  /// value for its attributes here (they are the module's definitions).
+  MODULE = 12,
 };
 
 /// Tag name for the python_value type in the symbol table.
@@ -320,6 +324,10 @@ inline struct_exprt make_python_value(python_type_tagt tag, const exprt &value)
   case python_type_tagt::CLOSURE:
     // Built via make_python_closure (needs both fn index and record
     // pointer); not constructible through the single-value path.
+    break;
+  case python_type_tagt::MODULE:
+    // the module symbol's address (identity)
+    class_ptr = typecast_exprt{value, pointer_typet{empty_typet{}, 64}};
     break;
   }
 

@@ -4028,90 +4028,9 @@ exprt python_convertert::unwrap_value(const exprt &e, const typet &target_type)
   }
   else if(target_type.id() == ID_bool)
   {
-    // PLib stdtypes: Truth Value Testing (precise)
-    // Falsy: None, False, 0, 0.0, empty string "", empty list []
-    exprt bool_true = and_exprt{
-      python_value_is(e, python_type_tagt::BOOL),
-      notequal_exprt{
-        python_value_bool(e), from_integer(0, signedbv_typet{32})}};
-    exprt int_true = and_exprt{
-      python_value_is(e, python_type_tagt::INT),
-      [&]
-      {
-        // Type the literal by the DENOTATION (integer under
-        // --python-unbounded-ints, i64 otherwise): a mixed-type
-        // comparison aborts the smt2 conversion.
-        exprt iv = python_value_int(e);
-        exprt z = from_integer(0, iv.type());
-        return notequal_exprt{std::move(iv), std::move(z)};
-      }()};
-    exprt float_true = and_exprt{
-      python_value_is(e, python_type_tagt::FLOAT),
-      notequal_exprt{python_value_float(e), safe_zero(double_type())}};
-    // For STR: check length-is-nonzero through the string
-    // intrinsic so consumers see the same precise value as
-    // len() does. Previously used member_exprt on .length,
-    // which required producer-side dual-emission ASSUMEs.
-    exprt str_val = python_value_str(e);
-    exprt str_len = emit_string_int_function(
-      ID_cprover_string_length_func, str_val, symbol_table, pending_checks);
-    exprt str_true = and_exprt{
-      python_value_is(e, python_type_tagt::STR),
-      notequal_exprt{str_len, from_integer(0, signedbv_typet{64})}};
-    exprt list_true = and_exprt{
-      python_value_is(e, python_type_tagt::LIST),
-      notequal_exprt{
-        member_exprt{python_value_list(e), "length", signedbv_typet{64}},
-        from_integer(0, signedbv_typet{64})}};
-    // COMPLEX-tagged: dereference __class_ptr as a python_complex
-    // struct; truthy iff real != 0 OR imag != 0 (PLR §6.10.1).
-    struct_typet::componentst cplx_comps;
-    cplx_comps.push_back(struct_typet::componentt{"real", double_type()});
-    cplx_comps.push_back(struct_typet::componentt{"imag", double_type()});
-    struct_typet cplx_struct_type{cplx_comps};
-    cplx_struct_type.set_tag("python_complex");
-    pointer_typet cplx_ptr_type{cplx_struct_type, 64};
-    dereference_exprt cplx_deref{
-      typecast_exprt{python_value_class_ptr(e), cplx_ptr_type},
-      cplx_struct_type};
-    exprt complex_true = and_exprt{
-      python_value_is(e, python_type_tagt::COMPLEX),
-      or_exprt{
-        notequal_exprt{
-          member_exprt{cplx_deref, "real", double_type()},
-          safe_zero(double_type())},
-        notequal_exprt{
-          member_exprt{cplx_deref, "imag", double_type()},
-          safe_zero(double_type())}}};
-    // CLASS tag: per-instance identity-dispatched truthiness (shared
-    // helper; a blanket always-truthy was a false proof -- see
-    // pv_class_truthiness).
-    exprt class_truthy = pv_class_truthiness(e);
-    // TUPLE tag: truthy iff the tuple is non-empty (box_tuple).
-    const exprt tuple_truthy = and_exprt{
-      python_value_is(e, python_type_tagt::TUPLE),
-      notequal_exprt{
-        member_exprt{python_value_list(e), "length", signedbv_typet{64}},
-        from_integer(0, signedbv_typet{64})}};
-    // DICT tag → truthy iff length > 0.
-    {
-      // Read the length from the dict struct via __class_ptr;
-      // the dict layout has length at offset 0.
-      pointer_typet len_ptr_type{signedbv_typet{64}, 64};
-      exprt dict_len = dereference_exprt{
-        typecast_exprt{python_value_class_ptr(e), len_ptr_type},
-        signedbv_typet{64}};
-      exprt dict_truthy_local = and_exprt{
-        python_value_is(e, python_type_tagt::DICT),
-        notequal_exprt{dict_len, from_integer(0, signedbv_typet{64})}};
-      // NONE tag → false (not in any of the above)
-      return or_exprt{
-        or_exprt{bool_true, int_true},
-        or_exprt{
-          or_exprt{
-            float_true, or_exprt{or_exprt{str_true, list_true}, complex_true}},
-          or_exprt{or_exprt{class_truthy, tuple_truthy}, dict_truthy_local}}};
-    }
+    // PLR 4.1 (truth value testing): one implementation for every tag
+    // (python_truthiness); this copy lacked functions, modules and sets.
+    return python_truthiness(e);
   }
   else if(is_python_string_type(target_type))
     return python_value_str(e);
@@ -5643,20 +5562,31 @@ exprt python_convertert::python_truthiness(const exprt &e)
           safe_zero(double_type())}}}};
     // DICT-tagged python_value: __class_ptr points at a dict; deref
     // and read length. Use canonical dict[str, python_value] type.
-    typet dict_type = canonical_str_dict_type();
-    pointer_typet dict_ptr_type{dict_type, 64};
-    dereference_exprt dict_deref{
-      typecast_exprt{python_value_class_ptr(e), dict_ptr_type}, dict_type};
-    auto dict_truthy = and_exprt{
-      python_value_is(e, python_type_tagt::DICT),
-      notequal_exprt{
-        member_exprt{dict_deref, "length", signedbv_typet{64}},
-        from_integer(0, signedbv_typet{64})}};
+    // A dict's length and a set's bitmap are the 64 bits at offset 0 of
+    // the object __class_ptr points to: one dereference for both (a second
+    // one, of another type, cost the harness programs 1.1M clauses).
+    const exprt first_word = dereference_exprt{
+      typecast_exprt{
+        python_value_class_ptr(e), pointer_typet{signedbv_typet{64}, 64}},
+      signedbv_typet{64}};
+    const exprt dict_truthy = and_exprt{
+      or_exprt{
+        python_value_is(e, python_type_tagt::DICT),
+        python_value_is(e, python_type_tagt::SET)},
+      notequal_exprt{first_word, from_integer(0, signedbv_typet{64})}};
+    const exprt set_truthy = false_exprt{};
+    // PLR 4.1 (truth value testing): a function and a module are true (they
+    // define neither __bool__ nor __len__)
+    const exprt always_truthy = or_exprt{
+      python_value_is(e, python_type_tagt::CLOSURE),
+      python_value_is(e, python_type_tagt::MODULE)};
     return or_exprt{
       or_exprt{or_exprt{bool_truthy, int_truthy}, float_truthy},
       or_exprt{
         or_exprt{or_exprt{str_truthy, list_truthy}, complex_truthy},
-        or_exprt{dict_truthy, class_truthy}}};
+        or_exprt{
+          or_exprt{dict_truthy, class_truthy},
+          or_exprt{set_truthy, always_truthy}}}};
   }
 
   // String / list / dict: truthy iff length > 0.
@@ -6129,6 +6059,37 @@ exprt python_convertert::wrap_value(const exprt &e)
   // and an address-of pointer. This preserves non-None identity
   // (tag != NONE) and keeps the underlying struct reachable via
   // python_value_class_ptr for future per-class dispatch.
+  // A set (its type is the struct tag of python_set): boxed by address, a
+  // heap copy per boxing, SET-tagged. It fell through to the int cast
+  // below: a set in a list display was an int (`isinstance(v[0], int)`
+  // held, a false proof).
+  if(is_python_set_type(e.type()) && e.type().id() == ID_struct_tag)
+  {
+    static unsigned set_wrap_counter = 0;
+    const std::string tmp_name =
+      "__set_val_" + std::to_string(set_wrap_counter++);
+    const irep_idt tmp_id{qualify_name(tmp_name)};
+    const pointer_typet box_ptr_type{e.type(), 64};
+    if(symbol_table.lookup(tmp_id) == nullptr)
+    {
+      symbolt tmp_sym{tmp_id, box_ptr_type, "python"};
+      tmp_sym.base_name = tmp_name;
+      tmp_sym.is_lvalue = true;
+      tmp_sym.is_state_var = true;
+      symbol_table.add(tmp_sym);
+    }
+    const symbol_exprt tmp = symbol_table.lookup_ref(tmp_id).symbol_expr();
+    namespacet ns{symbol_table};
+    const exprt size = from_integer(
+      pointer_offset_size(python_set_struct_def(), ns).value_or(bytest{16}),
+      size_type());
+    pending_checks.push_back(code_frontend_assignt{
+      tmp,
+      side_effect_exprt{
+        ID_allocate, {size, false_exprt{}}, box_ptr_type, source_locationt{}}});
+    pending_checks.push_back(code_frontend_assignt{dereference_exprt{tmp}, e});
+    return make_python_value(python_type_tagt::SET, tmp);
+  }
   if(
     e.type().id() == ID_struct && !is_python_string_type(e.type()) &&
     !is_python_list_type(e.type()))
@@ -6552,7 +6513,13 @@ exprt python_convertert::value_equal_same_kind(const exprt &a, const exprt &b)
       tag_is(python_type_tagt::CLASS),
       instance_eq,
       if_exprt{
-        tag_is(python_type_tagt::CLOSURE), closure_eq, exprt{some_bool}}}};
+        tag_is(python_type_tagt::CLOSURE),
+        closure_eq,
+        if_exprt{
+          tag_is(python_type_tagt::MODULE),
+          exprt{
+            equal_exprt{python_value_class_ptr(a), python_value_class_ptr(b)}},
+          exprt{some_bool}}}}};
   return and_exprt{
     tags_eq,
     if_exprt{

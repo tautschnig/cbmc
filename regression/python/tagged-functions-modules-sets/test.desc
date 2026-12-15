@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2, 4.1: a function held by a runtime-typed value is true (it was
+false: `assert not v[0]` proven, present at 43e67a737c5); a set in a list
+display is a set (it was boxed as an int: `isinstance(v[1], int)`
+proven, present at 43e67a737c5); a module is an object of its own (a
+MODULE tag, its symbol's address its identity), true and not None (it
+was a value the model never set: `sys is not None` failed).

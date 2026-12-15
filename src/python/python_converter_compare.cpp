@@ -250,6 +250,9 @@ exprt python_convertert::python_value_structural_eq_same_kind(
     case python_type_tagt::COMPLEX:
     case python_type_tagt::SET:
       return fresh_nondet_bool(); // not yet structurally compared here (sound)
+    case python_type_tagt::MODULE:
+      // a module's equality is identity
+      return equal_exprt{python_value_class_ptr(l), python_value_class_ptr(r)};
     case python_type_tagt::CLOSURE:
       // PLR: closures have no __eq__; equality is identity. Two
       // fat-closures are equal iff same fn and same capture record.
