@@ -4597,6 +4597,22 @@ std::optional<exprt> python_convertert::python_order_compare(
 {
   if(depth > 4)
     return std::nullopt;
+  // A native SMT string held in a container is a handle (an id of 64
+  // bits): ordered by the string it denotes, not as an int (the ids'
+  // order made sorted(["b", "a"]) keep its order).
+  if(
+    is_python_string_handle_type(a.type()) ||
+    is_python_string_handle_type(b.type()))
+    return python_order_compare(
+      op,
+      is_python_string_handle_type(a.type())
+        ? python_string_handle_denotation(a)
+        : a,
+      is_python_string_handle_type(b.type())
+        ? python_string_handle_denotation(b)
+        : b,
+      loc,
+      depth + 1);
   const irep_idt rel = relation_of(op);
   const typet &ta = a.type();
   const typet &tb = b.type();

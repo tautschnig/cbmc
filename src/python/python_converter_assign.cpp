@@ -876,8 +876,17 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
         {src_len, build_list_data(std::move(promoted), dst_data_t)}, sym.type};
     }
   }
+  // The string-handle flag of a native string's slot is an irep comment:
+  // a list of str handles compares equal to a list of ints, and the
+  // symbol kept the type of its first binding (`b = []` is a list of ints
+  // until the appends are inferred), so its elements were compared as
+  // ints. Containers differing in comments are retyped too.
+  const bool container_comments_differ =
+    (is_python_list_type(sym.type) || is_python_dict_type(sym.type)) &&
+    sym.type == rhs.type() && !sym.type.full_eq(rhs.type());
   if(
-    !python_check_annotations && sym.type != rhs.type() && rhs_struct_like &&
+    !python_check_annotations &&
+    (sym.type != rhs.type() || container_comments_differ) && rhs_struct_like &&
     !is_python_value_type(rhs.type()) &&
     (sym.type == python_int_type() || sym.type.id() != ID_struct ||
      (is_python_list_type(sym.type) && is_python_list_type(rhs.type())) ||
@@ -5030,6 +5039,14 @@ codet python_convertert::convert_assign(const jsont &stmt)
     // stale-symbol false proof otherwise -- `xs = xs + [b]; b = ...`).
     invalidate_list_literals_referencing(symbol_id);
     exprt typed_rhs = rhs;
+    // A native string's slot is marked by an irep comment (the handle flag),
+    // which type equality ignores: a list of str handles compares equal to
+    // the list of ints the name was first given (`b = []` before its
+    // appends are inferred), whose elements were then compared as ints.
+    if(
+      typed_rhs.type() == sym.type && !typed_rhs.type().full_eq(sym.type) &&
+      (is_python_list_type(sym.type) || is_python_dict_type(sym.type)))
+      symbol_table.get_writeable_ref(symbol_id).type = typed_rhs.type();
     if(typed_rhs.type() != sym.type)
     {
       // PLR §3.1 retype-on-reassign (see the sibling handling in the versioned/

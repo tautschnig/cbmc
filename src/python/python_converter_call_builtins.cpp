@@ -3726,34 +3726,7 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       // dict's length and reads keys[i] through the logical-key
       // unbox (native string handles become denotations).
       if(is_python_dict_type(arg.type()) && func_name == "list")
-      {
-        const auto &dict_st = to_struct_type(arg.type());
-        const auto &keys_t = to_array_type(dict_st.components()[1].type());
-        const typet elem_t =
-          python_dict_logical_key_type(keys_t.element_type());
-        member_exprt dlen{arg, "length", signedbv_typet{64}};
-        member_exprt dkeys{arg, "keys", keys_t};
-        struct_typet list_type = python_list_type(elem_t);
-        const typet stored_t =
-          to_array_type(list_type.components()[1].type()).element_type();
-        const array_typet data_t =
-          to_array_type(list_type.components()[1].type());
-        exprt::operandst elems;
-        const std::size_t cap = PYTHON_MAX_LIST_LENGTH;
-        if(!python_smt_containers_flag())
-          emit_scan_bound_guard(dlen, get_location(expr));
-        for(std::size_t i = 0; i < cap; i++)
-        {
-          exprt idx = from_integer(i, signedbv_typet{64});
-          exprt in_range = binary_relation_exprt{idx, ID_lt, dlen};
-          exprt key = python_dict_unbox_key(index_exprt{dkeys, idx});
-          if(key.type() != stored_t)
-            key = coerce_element(key, stored_t);
-          elems.push_back(if_exprt{in_range, key, safe_zero(stored_t)});
-        }
-        return struct_exprt{
-          {dlen, build_list_data(std::move(elems), data_t)}, list_type};
-      }
+        return dict_keys_list(arg, get_location(expr));
 
       // list(<tuple>) / reversed(<tuple>): materialise a list from the tuple's
       // fields (PLR §6.2.5 — a tuple is an iterable). Without this the call
@@ -3964,6 +3937,9 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       fold_covers_call_shape(expr, 1, {"key", "reverse"}))
     {
       exprt arg = convert_expression(*as_array(args).begin());
+      // PLR 3.2: sorted(d) sorts d's keys
+      if(!arg.is_nil() && is_python_dict_type(arg.type()))
+        arg = dict_keys_list(arg, get_location(expr));
       // PLR §6.10.1: sorting a list whose CONSTANT elements span 2+ distinct
       // orderable categories raises TypeError (a number compared with a str,
       // int with a list, ...). Shared with min()/max() via
@@ -4169,7 +4145,10 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
               }
               if(sorted_key_len)
               {
-                auto sv = extract_string_value(raw_e);
+                auto sv = extract_string_value(
+                  is_python_string_handle_type(raw_e.type())
+                    ? python_string_handle_denotation(raw_e)
+                    : raw_e);
                 if(!sv.has_value())
                 {
                   all_const_int = false;
@@ -4186,7 +4165,10 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                 }
                 sort_key_e = from_integer(cps, signedbv_typet{64});
               }
-              const exprt &e = sort_key_e;
+              // a native string's handle (an id) denotes its string
+              const exprt e = is_python_string_handle_type(sort_key_e.type())
+                                ? python_string_handle_denotation(sort_key_e)
+                                : sort_key_e;
               if(all_const_int)
               {
                 if(!e.is_constant() || e.type().id() != ID_signedbv)
@@ -4339,6 +4321,33 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                 only_cls->component_type(sorted_key_attr)};
             }
           }
+          // key=len: the element's length (a str's code points)
+          if(sorted_key_len)
+          {
+            exprt str = elem;
+            if(is_python_string_handle_type(str.type()))
+              str = python_string_handle_denotation(str);
+            if(is_python_string_type(str.type()))
+              return native_or_member_string_length(str);
+            if(is_python_list_type(et))
+              return member_exprt{elem, "length", signedbv_typet{64}};
+            return nil_exprt{};
+          }
+          // key=lambda x: x[N] on tuple elements
+          if(sorted_key_index >= 0)
+          {
+            if(et.id() == ID_struct && is_python_tuple_type(et))
+            {
+              const std::string f = "_" + std::to_string(sorted_key_index);
+              const auto &est = to_struct_type(et);
+              if(est.has_component(f))
+                return member_exprt{elem, f, est.component_type(f)};
+            }
+            return nil_exprt{};
+          }
+          // key=attribute not found on the element
+          if(!sorted_key_attr.empty())
+            return nil_exprt{};
           return elem;
         };
         for(std::size_t pass = 0; pass < PYTHON_MAX_LIST_LENGTH; pass++)
@@ -4351,7 +4360,14 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             exprt kb = key_of(index_exprt{data, next});
             const irep_idt rel = sorted_reverse ? ID_lt : ID_gt;
             exprt out_of_order;
-            if(
+            if(ka.is_nil() || kb.is_nil())
+            {
+              // a key the model does not apply to these elements: some
+              // order (the elements are kept, a sound over-approximation)
+              out_of_order =
+                side_effect_expr_nondett{bool_typet{}, get_location(expr)};
+            }
+            else if(
               is_python_value_type(ka.type()) &&
               is_python_value_type(kb.type()))
             {
@@ -4536,8 +4552,11 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         return std::move(stmp);
       }
     }
+    // An iterable the model does not sort: a list of any values (its
+    // elements are not ints: a list of ints compared unequal to every list
+    // of str, a false proof).
     return side_effect_expr_nondett{
-      python_list_type(python_int_type()), get_location(expr)};
+      python_list_type(python_value_type()), get_location(expr)};
   }
   // PLib builtins: sum(iterable) — sum of elements
   else if(func_name == "sum")
@@ -6487,11 +6506,12 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       // unions, etc.) is left to the existing fallback paths so we
       // don't regress lexicographic string comparisons or
       // tagged-union value handling.
+      // (a native string's handle is an id of 64 bits, not a number)
       auto is_numeric = [](const typet &t)
       {
-        return t.id() == ID_signedbv || t.id() == ID_unsignedbv ||
-               t.id() == ID_integer || t.id() == ID_floatbv ||
-               t.id() == ID_bool;
+        return (t.id() == ID_signedbv && !is_python_string_handle_type(t)) ||
+               t.id() == ID_unsignedbv || t.id() == ID_integer ||
+               t.id() == ID_floatbv || t.id() == ID_bool;
       };
 
       irep_idt op = (func_name == "min") ? ID_lt : ID_gt;
@@ -6590,7 +6610,11 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             bool all_str = true;
             for(const auto &e : selems)
             {
-              auto sv = extract_string_value(e);
+              // a native string's handle denotes its string
+              auto sv = extract_string_value(
+                is_python_string_handle_type(e.type())
+                  ? python_string_handle_denotation(e)
+                  : e);
               if(!sv.has_value())
               {
                 all_str = false;
@@ -6741,9 +6765,9 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                                     elems.end(),
                                     [&](const exprt &e)
                                     {
-                                      return e.type().id() == ID_signedbv ||
-                                             e.type().id() == ID_unsignedbv ||
-                                             e.type().id() == ID_bool;
+                                      return is_numeric(e.type()) &&
+                                             e.type().id() != ID_floatbv &&
+                                             e.type().id() != ID_integer;
                                     });
               bool all_num = !elems.empty() && std::all_of(
                                                  elems.begin(),
@@ -6919,6 +6943,7 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             // least/greatest element).
             if(
               !elem_is_value_mm && (is_python_string_type(elem_t_mm) ||
+                                    is_python_string_handle_type(elem_t_mm) ||
                                     is_python_tuple_type(elem_t_mm)))
             {
               member_exprt llen{arg, "length", signedbv_typet{64}};
@@ -6956,7 +6981,9 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                   code_frontend_assignt{acc, elem}});
               }
               if(ordered)
-                return std::move(acc);
+                return is_python_string_handle_type(elem_t_mm)
+                         ? python_string_handle_denotation(acc)
+                         : exprt{acc};
             }
             if(is_numeric(acc_type) || elem_is_value_mm)
             {
@@ -8129,4 +8156,36 @@ exprt python_convertert::isinstance_of(
   if(t.id() == ID_struct && to_struct_type(t).get_tag() == "python_complex")
     return of_kind(value_kindt::COMPLEX);
   return unknown();
+}
+
+exprt python_convertert::dict_keys_list(
+  const exprt &arg,
+  const source_locationt &loc)
+{
+  // PLR 3.2 (mappings): iterating a dict yields its keys, in insertion
+  // order.
+  const auto &dict_st = to_struct_type(arg.type());
+  const auto &keys_t = to_array_type(dict_st.components()[1].type());
+  const typet elem_t = python_dict_logical_key_type(keys_t.element_type());
+  member_exprt dlen{arg, "length", signedbv_typet{64}};
+  member_exprt dkeys{arg, "keys", keys_t};
+  struct_typet list_type = python_list_type(elem_t);
+  const typet stored_t =
+    to_array_type(list_type.components()[1].type()).element_type();
+  const array_typet data_t = to_array_type(list_type.components()[1].type());
+  exprt::operandst elems;
+  const std::size_t cap = PYTHON_MAX_LIST_LENGTH;
+  if(!python_smt_containers_flag())
+    emit_scan_bound_guard(dlen, loc);
+  for(std::size_t i = 0; i < cap; i++)
+  {
+    exprt idx = from_integer(i, signedbv_typet{64});
+    exprt in_range = binary_relation_exprt{idx, ID_lt, dlen};
+    exprt key = python_dict_unbox_key(index_exprt{dkeys, idx});
+    if(key.type() != stored_t)
+      key = coerce_element(key, stored_t);
+    elems.push_back(if_exprt{in_range, key, safe_zero(stored_t)});
+  }
+  return struct_exprt{
+    {dlen, build_list_data(std::move(elems), data_t)}, list_type};
 }

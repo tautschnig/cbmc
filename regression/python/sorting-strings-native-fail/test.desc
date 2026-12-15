@@ -1,0 +1,11 @@
+CORE
+main.py
+--python-smt-strings --z3
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 6 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of sorting-strings-native: sorted(b) is ["p", "q"].

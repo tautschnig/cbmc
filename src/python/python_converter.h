@@ -1829,6 +1829,8 @@ private:
   /// library of the parsing interpreter (sys.stdlib_module_names)? Importing
   /// one that the model library lacks is not an ImportError in CPython.
   bool is_stdlib_module(const std::string &module) const;
+  /// list(\p arg) of a dict \p arg: its keys in insertion order.
+  exprt dict_keys_list(const exprt &arg, const source_locationt &loc);
   /// The modules already warned about as not modelled.
   std::set<std::string> unmodelled_stdlib_warned;
   /// The code for importing the module \p module that resolved to no file
