@@ -726,6 +726,9 @@ codet python_convertert::convert_while(const jsont &stmt)
   // is a no-op when the test has no side effects.
   std::vector<codet> test_side_effects;
   pending_checks.swap(test_side_effects);
+  // PLR 8.2: the test is evaluated before every iteration, after the body's
+  // changes of the previous one
+  invalidate_loop_writes(json_member(stmt, "body"));
   exprt test = convert_nested_expression(json_member(stmt, "test"));
   std::vector<codet> test_pending;
   pending_checks.swap(test_pending);
@@ -758,8 +761,13 @@ codet python_convertert::convert_while(const jsont &stmt)
   auto wrap_with_else = [&](codet &&loop_code) -> codet
   {
     loop_break_flags.pop_back();
+    // the else clause sees the state after any number of iterations
+    invalidate_loop_writes(body);
     if(!have_orelse)
+    {
+      forget_after_loop(stmt);
       return std::move(loop_code);
+    }
 
     code_blockt outer;
     const symbolt &flag_sym = symbol_table.lookup_ref(break_flag_id);
@@ -771,6 +779,7 @@ codet python_convertert::convert_while(const jsont &stmt)
       else_block.add(convert_statement(s));
     outer.add(code_ifthenelset{
       not_exprt{flag_sym.symbol_expr()}, std::move(else_block)});
+    forget_after_loop(stmt);
     return std::move(outer);
   };
 
@@ -800,6 +809,20 @@ codet python_convertert::convert_while(const jsont &stmt)
 // "The for statement is used to iterate over the elements of a sequence
 // (such as a string, tuple or list) or other iterable object."
 codet python_convertert::convert_for(const jsont &stmt)
+{
+  // PLR 8.3: each lowering converts the body once for every iteration (or,
+  // unrolled, once per iteration); the facts after the loop are its own
+  // only when it was unrolled exactly.
+  const bool saved = for_loop_unrolled_exactly;
+  for_loop_unrolled_exactly = false;
+  codet c = convert_for_paths(stmt);
+  if(!for_loop_unrolled_exactly)
+    forget_after_loop(stmt);
+  for_loop_unrolled_exactly = saved;
+  return c;
+}
+
+codet python_convertert::convert_for_paths(const jsont &stmt)
 {
   // A for loop over a call of a generator function: its body inlined at the
   // loop (PLR 6.2.9), see try_fused_generator_for.
@@ -1439,6 +1462,9 @@ codet python_convertert::convert_for(const jsont &stmt)
     outer.add(code_frontend_assignt{flag_sym.symbol_expr(), false_exprt{}});
     outer.add(std::move(c));
     code_blockt else_block;
+    // the else clause runs after the last iteration, of any number
+    if(have_orelse_for && !for_loop_unrolled_exactly)
+      invalidate_loop_writes(json_member(stmt, "body"));
     if(have_orelse_for)
       for(const auto &s : as_array(orelse_stmts_for))
         else_block.add(convert_statement(s));
@@ -2202,6 +2228,7 @@ codet python_convertert::convert_for(const jsont &stmt)
       if(orelse_e.is_array())
         for(const auto &s : as_array(orelse_e))
           unrolled.add(convert_statement(s));
+      for_loop_unrolled_exactly = true;
       return finalize_for(std::move(unrolled));
     }
   }
@@ -2318,6 +2345,7 @@ codet python_convertert::convert_for(const jsont &stmt)
         for(const auto &s : as_array(orelse_for_unroll))
           unrolled.add(convert_statement(s));
       }
+      for_loop_unrolled_exactly = true;
       return finalize_for(std::move(unrolled));
     }
   }
@@ -2409,6 +2437,7 @@ skip_string_unroll:;
       if(orelse_t.is_array())
         for(const auto &st : as_array(orelse_t))
           unrolled.add(convert_statement(st));
+      for_loop_unrolled_exactly = true;
       return finalize_for(std::move(unrolled));
     }
   }
@@ -2801,6 +2830,9 @@ skip_string_unroll:;
         iter_body.add(code_frontend_assignt{loop_sym, val});
         if(body.is_array())
         {
+          // this iteration runs only for a member: the earlier ones may
+          // not have run
+          invalidate_loop_writes(body);
           for(const auto &s : as_array(body))
           {
             codet c = convert_statement(s);
@@ -3299,6 +3331,8 @@ skip_string_unroll:;
     marked_single_char = single_char_strings.insert(var_id).second;
   if(body.is_array())
   {
+    // PLR 8.3: one conversion of the body for every iteration
+    invalidate_loop_writes(body);
     loop_depth++;
     for(const auto &s : as_array(body))
       body_block.add(convert_statement(s));

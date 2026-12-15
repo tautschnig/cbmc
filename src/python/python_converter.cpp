@@ -3328,6 +3328,102 @@ void python_convertert::invalidate_loop_writes(const jsont &body)
   };
   scan(body);
   forget_tracked_values(assigned);
+  // The lists and dicts the body mutates in place: `d[k] = v`, `del
+  // d[k]`, `x.attr = v` on a name, `d[k] += v`, and a method call on a
+  // name (`a.append(x)`); their literal contents, known keys and minimum
+  // lengths hold only until the first iteration's mutation.
+  std::set<std::string> mutated;
+  auto base_name = [&](const jsont &t) -> std::string
+  {
+    const jsont *b = &t;
+    while(is_node_type(*b, "Subscript") || is_node_type(*b, "Attribute"))
+      b = &json_member(*b, "value");
+    return is_node_type(*b, "Name") && b != &t
+             ? json_string(json_member(*b, "id"))
+             : std::string{};
+  };
+  std::function<void(const jsont &)> walk = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        walk(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    if(
+      is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
+      is_node_type(n, "ClassDef") || is_node_type(n, "Lambda"))
+      return;
+    if(is_node_type(n, "Assign") || is_node_type(n, "Delete"))
+    {
+      const jsont &ts = json_member(n, "targets");
+      if(ts.is_array())
+        for(const auto &t : as_array(ts))
+          if(const std::string b = base_name(t); !b.empty())
+            mutated.insert(b);
+    }
+    if(is_node_type(n, "AugAssign") || is_node_type(n, "AnnAssign"))
+      if(const std::string b = base_name(json_member(n, "target")); !b.empty())
+        mutated.insert(b);
+    if(
+      is_node_type(n, "Call") &&
+      is_node_type(json_member(n, "func"), "Attribute"))
+    {
+      const jsont &recv = json_member(json_member(n, "func"), "value");
+      if(is_node_type(recv, "Name"))
+        mutated.insert(json_string(json_member(recv, "id")));
+      else if(const std::string b = base_name(recv); !b.empty())
+        mutated.insert(b);
+    }
+    for(const auto &kv : to_json_object(n))
+      walk(kv.second);
+  };
+  walk(body);
+  for(const std::string &m : mutated)
+    forget_container_value(irep_idt{qualify_name(m)});
+}
+
+bool python_convertert::loop_body_breaks(const jsont &body) const
+{
+  std::function<bool(const jsont &)> walk = [&](const jsont &n) -> bool
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        if(walk(e))
+          return true;
+      return false;
+    }
+    if(!n.is_object())
+      return false;
+    if(is_node_type(n, "Break"))
+      return true;
+    // a nested loop's break, a nested scope's: not this loop's
+    if(
+      is_node_type(n, "For") || is_node_type(n, "While") ||
+      is_node_type(n, "AsyncFor") || is_node_type(n, "FunctionDef") ||
+      is_node_type(n, "AsyncFunctionDef") || is_node_type(n, "ClassDef") ||
+      is_node_type(n, "Lambda"))
+      return walk(json_member(n, "orelse"));
+    for(const auto &kv : to_json_object(n))
+      if(walk(kv.second))
+        return true;
+    return false;
+  };
+  return walk(body);
+}
+
+void python_convertert::forget_after_loop(const jsont &loop)
+{
+  // PLR 8.2, 8.3: after a loop the facts about what its body changes hold
+  // only if the body ran exactly as converted: it may have run zero times,
+  // or stopped at a break. The else clause runs unless a break left the
+  // loop.
+  invalidate_loop_writes(json_member(loop, "body"));
+  if(loop_body_breaks(json_member(loop, "body")))
+    invalidate_loop_writes(json_member(loop, "orelse"));
 }
 
 void python_convertert::forget_container_value(const irep_idt &id)

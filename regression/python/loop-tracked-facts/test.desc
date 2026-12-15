@@ -1,0 +1,17 @@
+CORE
+main.py
+--unwind 6
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.2, 8.3: the facts the converter tracks (constant strings, list and
+dict literals, known keys) about what a loop body changes hold for its
+first iteration only, and after the loop only if the body ran exactly as
+converted. The general for loop and the loop over a set did not forget
+them before the body, and no loop forgot them after it (zero iterations,
+a break, the else clause); stores into a container (`d["k"] = 5`) were
+not counted as changes. `out = out + [x]` in a loop folded to one
+element (user report 17); 17 such false proofs at 43e67a737c5.

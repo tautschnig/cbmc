@@ -1605,6 +1605,19 @@ private:
   /// body to remove tracked constants for assignment / for-target /
   /// AugAssign targets that appear anywhere in the body.
   void invalidate_loop_writes(const jsont &body);
+  /// Does \p body (a loop's) break out of that loop?
+  bool loop_body_breaks(const jsont &body) const;
+  /// The facts that hold after the loop statement \p loop (a For or a
+  /// While): those about what its body changes are forgotten (the body
+  /// may have run zero times, or stopped at a break), and those about
+  /// what its else clause changes when the body may break.
+  void forget_after_loop(const jsont &loop);
+  /// Set by the paths of convert_for that convert the body once per
+  /// iteration, every iteration certainly running (no break or continue):
+  /// their tracked facts after the loop are exact.
+  bool for_loop_unrolled_exactly = false;
+  /// The lowerings of a for statement (convert_for).
+  codet convert_for_paths(const jsont &stmt);
   /// Forget the tracked facts (constants, literals, container kinds,
   /// provable None) about the names \p names of the current scope.
   /// Forget every tracked fact about the value of the list or dict \p id
