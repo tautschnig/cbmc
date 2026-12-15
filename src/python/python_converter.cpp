@@ -6469,15 +6469,19 @@ exprt python_convertert::value_equal_same_kind(const exprt &a, const exprt &b)
           tag_is(python_type_tagt::BOOL),
           bool_eq,
           if_exprt{
-            or_exprt{
-              tag_is(python_type_tagt::INT), tag_is(python_type_tagt::NONE)},
+            tag_is(python_type_tagt::INT),
             int_eq,
+            // PLR 3.2: None is one object (its payload bits are any
+            // value: a nondet or havocked None)
             if_exprt{
-              or_exprt{
-                tag_is(python_type_tagt::LIST),
-                tag_is(python_type_tagt::TUPLE)},
-              list_eq,
-              std::move(other_eq)}}}}}};
+              tag_is(python_type_tagt::NONE),
+              true_exprt{},
+              if_exprt{
+                or_exprt{
+                  tag_is(python_type_tagt::LIST),
+                  tag_is(python_type_tagt::TUPLE)},
+                list_eq,
+                std::move(other_eq)}}}}}}};
 }
 
 exprt python_convertert::safe_typecast(const exprt &e, const typet &target)

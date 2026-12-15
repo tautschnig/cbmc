@@ -4150,15 +4150,19 @@ exprt python_convertert::convert_compare(const jsont &expr)
       }
       else if(is_python_tuple_type(container.type()))
       {
-        // x in (a, b, c) → x==a or x==b or x==c
+        // PLR 6.10.2: x in (a, b, c) is x == a or x == b or x == c, by
+        // Python equality (container_slot_equal: by value across types and
+        // tags, strings by content, containers element by element). The
+        // items were cast to the needle's type and compared bitwise: a
+        // runtime-typed needle matched no item (`a not in ("x",)` after
+        // `a == "x"` was proven) and a list needle failed an invariant.
         const auto &st = to_struct_type(container.type());
         exprt in_expr = false_exprt{};
         for(const auto &comp : st.components())
         {
-          exprt elem = member_exprt{container, comp.get_name(), comp.type()};
-          if(item.type() != elem.type())
-            elem = safe_typecast(elem, item.type());
-          in_expr = or_exprt{in_expr, equal_exprt{item, elem}};
+          const exprt elem =
+            member_exprt{container, comp.get_name(), comp.type()};
+          in_expr = or_exprt{in_expr, container_slot_equal(item, elem)};
         }
         cmp = (op == "In") ? in_expr : exprt{not_exprt{in_expr}};
       }
