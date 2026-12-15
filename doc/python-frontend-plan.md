@@ -3803,6 +3803,7 @@ and the re-check of 01-08: on 2026-12-14 (HEAD `97a9867fbe7`, CPython
 | Requests for cost analyses of the goto program: container and string operations as calls of named operations with today's expansion as body (C1); `",".join(xs)` of a tagged list or tuple fails (C2; index and count of tagged receivers are exact now); loop variables and loop counters have no DECL/DEAD (C4); a cost-faithful lowering mode (C5); `cbmc --write-goto-binary` for Python and goto-analyzer reading Python goto binaries (the report's patches 0001 and 0002) | — | not semantics, except C2 (spurious) | OPEN (user report, cost-model requests C1-C5; a spike of C1 exists on branch `perf/seq-ops-py`) |
 | Tests that depend on the host's CPython: `annotation-nameerror-eager-312` and `annotation-undefined-name` expect CPython 3.13's eager annotations and fail when python3 is 3.14 (the converter follows the parsing interpreter, PEP 649); `quantified-assume` exceeded 300 s in z3 on the reporter's arm64 host | — | test portability | OPEN (user report, test runs): gate the two tests on the interpreter's version |
 | printf-style `fmt % args` with a format the converter does not know (a str variable, a parameter) never raised: `"%s %s" % (1,)` raises TypeError and `"%y" % (1,)` ValueError in CPython | 4.7.1 (printf-style) | **false proof** under --python-raising-ops-check (also at 43e67a737c5); by design without it (the default does not model may-raise operations) | CLOSED 2026-12-14: may raise TypeError and ValueError under --python-raising-ops-check (`percent-unknown-format-may-raise`). OPEN: KeyError for a dict argument with an unknown format |
+| A `with` whose `__exit__` suppresses an exception kept the converter's facts of the body's end: `with Quiet(): raise E; s = "b"` then `assert s == "b"` | 8.5 | **false proof** (present at 43e67a737c5) | CLOSED 2026-12-15: the facts about what the body changes are forgotten after a with whose managers may suppress (`with-suppress-tracked-facts`) |
 | A comprehension over an empty list whose body may raise (an optional TypedDict field, `--python-smt-containers`): the representative row was assumed in range, `0 <= r < len`, also when len is 0, which cut every path after the comprehension | 6.2.6 | **false proof** (present at 43e67a737c5); soa-optional-comprehension's `if len(xs) == 0` branch was proven vacuously | CLOSED 2026-12-13: the assume is `len > 0 => 0 <= r < len`, as in the loop's representative lift (`soa-optional-comprehension-empty-fail`). Found by negating each suite assertion alone (first three per test, 2010 descs): no other hit |
 | `t[k] op= v` with t a tagged value (a loop variable over a list of dicts, an element of a list of several kinds, a chain `c.m[0]`): the store was lost (`for d in ds: d["a"] += 10` left ds unchanged) | 7.2.1 | **false proof** (present at 43e67a737c5) | CLOSED 2026-12-13: convert_aug_assign desugars it to `t[k] = t[k] op v` when t is tagged (as it did for an instance with __setitem__), for a base that is a name or a chain without calls and a key that is a name or a constant (`augmented-store-through-tagged-base`). OPEN: a key with a call or a base with a call keeps the typed lowerings; the in-place `+=` of a tagged list value (`t[k] += [x]` with t[k] a list another name holds) makes a new list (`__iadd__` extends in place), imprecise for aliases |
 | A named list or dict stored as an element was a copy: `[a for i in r]` (the comprehension's element a name of the enclosing scope), and a dict in a display (`rows = [d, d]; rows[0]["k"] = 5` left d unchanged) | 3.1, 6.2.4 | **false proofs** (present at 43e67a737c5) | CLOSED 2026-12-13: the container inference records a comprehension's name element as held by its slot (not an escape), and dicts held as elements are held by pointer like lists (left out before for two harnesses' formula sizes; none of the current harness programs changes); the binding of such a comprehension boxes the one object at every position (`named-objects-held-as-elements`). Found with single-assertion probes: a vacuity check that negates one assertion with the others kept misses false proofs whenever another assertion fails first (its assumption cuts the paths: here `a == [1, 2]` hid the false proof of `rows[1] == [1, 2]`); `scripts/python_type_analysis/negate_one.py` negates one assertion with the others' tests still evaluated, and the fuzz oracle's fourth check uses it (oracle 3 alone could only find false alarms: generated programs pass under CPython) |
@@ -4158,6 +4159,28 @@ known bug. Whole-group fix: one registry of value facts (a fact kind
 declares its merge rule; snapshot, merge, loop and rebind invalidation
 iterate the registry), so a fact kind cannot be added without them.
 Credible and mechanical; its value is preventing the next instance.
+
+**(b), the control-flow events (2026-12-15).** The registry proposed
+above fixes which maps each event touches; the events themselves are
+implemented per construct. `if`, `match` and `try` snapshot and join;
+each of the twelve lowerings of `for` and the one of `while` decided on
+its own whether to forget the facts about what the body changes before
+the body, and none did after the loop. 26 loop programs gave 17 false
+proofs at 43e67a737c5 (user report 17 among them): the general `for`
+lowering and the set lowering kept the facts before the body, no loop
+forgot them after it (zero iterations, a break), the else clause and the
+`while` test saw the pre-loop facts, stores into a container did not
+count as changes, and a `with` whose `__exit__` suppresses an exception
+kept the facts of the body's end. Closed by one rule per event
+(`e06a7b190d6`: forget_after_loop, the convert_for wrapper with
+for_loop_unrolled_exactly; the with fix after it), but the class is the
+same as (b): a new construct, or a new early exit, has to know the rule.
+Whole-group direction: compute the value facts by the abstract
+interpretation of 16.3 (which joins at every control-flow merge and
+widens at loops by construction) instead of during conversion, so that
+the converter reads facts at a program point and implements no joins.
+Not started; it needs the analysis to track constant strings and
+container literals, which it does not yet.
 
 **(c) Each AST walker decides on its own whether to enter nested scopes.**
 Of 38 recursive JSON walkers, 20 enter the bodies of nested functions,

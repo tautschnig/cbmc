@@ -956,6 +956,12 @@ codet python_convertert::convert_with(const jsont &stmt)
     with_cleanup_depth--;
   if(has_cleanup && may_suppress)
     with_suppress_depth--;
+  // PLR 8.5: when __exit__ suppresses an exception the body stopped at,
+  // the statements after the with see the state at that point, not at the
+  // body's end: the tracked facts about what the body changes are
+  // forgotten (`with M(): raise E; s = "b"` left s "b").
+  if(may_suppress && body.is_array())
+    invalidate_loop_writes(body);
 
   // PLR §8.5: build the __exit__(self, exc_type, exc_val, exc_tb)
   // sequence (reverse order of entry). It (a) checks any assertion /
