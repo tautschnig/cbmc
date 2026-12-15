@@ -104,6 +104,38 @@ def _compile_only_syntax_error(src, path):
     return None
 
 
+def _builtin_attrs():
+    """dir() of the built-in types and the extra attributes of the built-in
+    exceptions, of this interpreter (attribute presence: hasattr,
+    AttributeError)."""
+    import builtins
+    import types
+
+    class _E:
+        pass
+
+    class _S:
+        __slots__ = ()
+
+    kinds = {
+        "NoneType": type(None), "bool": bool, "int": int, "float": float,
+        "complex": complex, "str": str, "bytes": bytes,
+        "bytearray": bytearray, "list": list, "tuple": tuple, "dict": dict,
+        "set": set, "frozenset": frozenset, "function": types.FunctionType,
+        "builtin_function": types.BuiltinFunctionType, "type": type,
+        "object": object, "range": range, "module": types.ModuleType,
+        "instance": _E(), "slots_instance": _S(),
+    }
+    out = {k: sorted(dir(v)) for k, v in kinds.items()}
+    base = set(dir(BaseException))
+    for n in dir(builtins):
+        o = getattr(builtins, n)
+        if isinstance(o, type) and issubclass(o, BaseException):
+            out["exc:" + n] = sorted(set(dir(o)) - base)
+    out["BaseException"] = sorted(base)
+    return out
+
+
 def parse_file(path):
     """Parse a single source file. Returns the JSON-serialisable AST or
     an error envelope."""
@@ -143,6 +175,7 @@ def parse_file(path):
     out["_all_bound_names"] = sorted(_collect_bound_names(tree))
     out["_python_version"] = [sys.version_info[0], sys.version_info[1]]
     out["_stdlib_module_names"] = sorted(getattr(sys, "stdlib_module_names", ()))
+    out["_builtin_attrs"] = _builtin_attrs()
     return out
 
 

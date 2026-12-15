@@ -177,60 +177,6 @@ mp_integer python_round_int(const mp_integer &x, long n)
 }
 } // namespace
 
-// Decide hasattr(obj, name) for a built-in (non-class) receiver from
-// the fixed protocol-attribute set of its type. Returns nullopt when
-// undecided (the caller keeps its over-approximation / struct lookup).
-// Sound: only the protocol attributes whose presence is invariant per
-// type are decided. PLR §3.2/§3.3.
-static std::optional<bool>
-builtin_protocol_attr(const typet &t, const std::string &n)
-{
-  // int / float / bool / None: numeric scalars define no container,
-  // iterator, callable or context-manager protocol.
-  bool numeric = t.id() == ID_signedbv || t.id() == ID_unsignedbv ||
-                 t.id() == ID_floatbv || t.id() == ID_integer ||
-                 t.id() == ID_bool;
-  static const std::set<std::string> protocol = {
-    "__len__",
-    "__getitem__",
-    "__setitem__",
-    "__delitem__",
-    "__contains__",
-    "__iter__",
-    "__next__",
-    "__call__",
-    "__enter__",
-    "__exit__",
-    "keys",
-    "values",
-    "items",
-    "append"};
-  if(numeric)
-    return protocol.count(n) ? std::optional<bool>{false} : std::nullopt;
-
-  bool is_str = is_python_string_type(t);
-  bool is_list = is_python_list_type(t);
-  bool is_tuple = is_python_tuple_type(t);
-  bool is_dict = is_python_dict_type(t);
-  bool is_set = is_python_set_type(t);
-  if(!(is_str || is_list || is_tuple || is_dict || is_set))
-    return std::nullopt;
-
-  // Built-in containers are sized, iterable and membership-testable,
-  // but are not iterators / callables / context managers.
-  if(n == "__len__" || n == "__iter__" || n == "__contains__")
-    return true;
-  if(n == "__next__" || n == "__call__" || n == "__enter__" || n == "__exit__")
-    return false;
-  if(n == "__getitem__") // subscriptable: all but set
-    return !is_set;
-  if(n == "__setitem__" || n == "__delitem__") // mutable mapping/sequence
-    return is_list || is_dict;
-  if(n == "keys" || n == "values" || n == "items") // mapping methods
-    return is_dict;
-  return std::nullopt;
-}
-
 std::optional<symbol_exprt>
 python_convertert::generator_cursor_for_arg(const jsont &arg_ast)
 {
@@ -5912,83 +5858,163 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
   // We model this as a static type tag for comparison with type names.
   else if(func_name == "hasattr" || func_name == "callable")
   {
-    // PLR §3.2: callable(x) is True iff x defines __call__. Built-in
-    // scalars and containers are not callable; decide those via the
-    // shared protocol model and leave class instances / functions
-    // over-approximated.
-    if(func_name == "callable" && args.is_array() && !as_array(args).empty())
-    {
-      exprt obj = convert_expression(*as_array(args).begin());
-      if(!obj.is_nil())
-        if(auto decided = builtin_protocol_attr(obj.type(), "__call__"))
-          return *decided ? static_cast<exprt>(true_exprt{})
-                          : static_cast<exprt>(false_exprt{});
-    }
-    // PLR §3.3.5 / §4.4.4: hasattr(obj, name) — True if the
-    // object has an attribute called 'name', else False.
-    // For constant 'name' and a class-instance obj we can
-    // resolve statically against the struct's components.
-    if(func_name == "hasattr" && args.is_array() && as_array(args).size() >= 2)
+    // Library "Built-in Functions": hasattr(obj, name) is whether
+    // getattr(obj, name) raises AttributeError; callable(obj) whether obj
+    // has __call__ (attribute_presence: the interpreter's attributes of the
+    // built-in types, a class's body, MRO and constructed fields, an
+    // unknown answer a nondet bool).
+    const bool is_callable = func_name == "callable";
+    if(
+      args.is_array() &&
+      as_array(args).size() == (is_callable ? std::size_t{1} : std::size_t{2}))
     {
       auto it = as_array(args).begin();
-      exprt obj = convert_expression(*it);
-      ++it;
-      std::string attr;
-      if(is_node_type(*it, "Constant"))
+      std::string attr = "__call__";
+      if(!is_callable)
       {
-        const jsont &v = json_member(*it, "value");
-        if(v.is_string())
-          attr = json_string(v);
+        auto nit = it;
+        ++nit;
+        if(
+          is_node_type(*nit, "Constant") &&
+          json_member(*nit, "value").is_string())
+          attr = json_string(json_member(*nit, "value"));
+        else
+          attr.clear();
       }
+      // a class or function name (not bound to a value) is callable
+      if(is_callable && is_node_type(*it, "Name"))
+      {
+        const std::string n = json_string(json_member(*it, "id"));
+        const symbolt *s = symbol_table.lookup("python::" + n);
+        if(
+          (class_types.count(n) > 0 && s != nullptr &&
+           s->type == class_types.at(n)) ||
+          (s != nullptr && s->type.id() == ID_code))
+          return true_exprt{};
+      }
+      exprt obj = convert_expression(*it);
       if(!attr.empty() && !obj.is_nil())
       {
-        // Built-in (non-class) receivers: decide protocol attributes
-        // from the type's fixed attribute set. This makes hasattr
-        // precise for numeric scalars (no container/iter/call
-        // protocols) and built-in containers (sized/iterable/etc.),
-        // and lets duck-typing guards such as
-        // `len(x) if hasattr(x, "__len__") else ...` fold correctly.
-        if(auto decided = builtin_protocol_attr(obj.type(), attr))
-          return *decided ? static_cast<exprt>(true_exprt{})
-                          : static_cast<exprt>(false_exprt{});
-        // Strip pointer wrap to get to the struct.
-        typet ot = obj.type();
-        if(ot.id() == ID_pointer)
-          ot = to_pointer_type(ot).base_type();
-        struct_typet st;
-        if(ot.id() == ID_struct)
-          st = to_struct_type(ot);
-        else if(ot.id() == ID_struct_tag)
-        {
-          auto sym =
-            symbol_table.lookup(to_struct_tag_type(ot).get_identifier());
-          if(sym != nullptr && sym->type.id() == ID_struct)
-            st = to_struct_type(sym->type);
-        }
-        if(!st.components().empty())
-        {
-          for(const auto &c : st.components())
-          {
-            if(id2string(c.get_name()) == attr)
-              return true_exprt{};
-          }
-          // Also check for a method symbol on the class:
-          // python::<Class>::<attr>.
-          std::string tag = id2string(st.get_tag());
-          if(tag.substr(0, 13) == "python_class_")
-            tag = tag.substr(13);
-          for(const std::string &prefix :
-              {std::string{"python::"} + id2string(st.get_tag()) + "::" + attr,
-               std::string{"python::"} + tag + "::" + attr})
-          {
-            if(symbol_table.lookup(irep_idt{prefix}) != nullptr)
-              return true_exprt{};
-          }
-          return false_exprt{};
-        }
+        obj = evaluate_once(obj);
+        return presence_value(attribute_presence(obj, attr));
+      }
+      // a name the model does not know: evaluated, some bool
+      if(!is_callable)
+      {
+        auto nit = it;
+        ++nit;
+        (void)convert_expression(*nit);
       }
     }
     return side_effect_expr_nondett{bool_typet{}, get_location(expr)};
+  }
+  // Library "Built-in Functions": getattr(obj, name[, default]) is the
+  // attribute read obj.name, for a constant name; with a default, the
+  // default when obj has no attribute name.
+  else if(
+    func_name == "getattr" && args.is_array() &&
+    (as_array(args).size() == 2 || as_array(args).size() == 3))
+  {
+    auto it = as_array(args).begin();
+    const jsont &obj_node = *it;
+    const jsont &name_node = *++it;
+    const bool has_default = as_array(args).size() == 3;
+    const bool constant_name = is_node_type(name_node, "Constant") &&
+                               json_member(name_node, "value").is_string();
+    // the object is read twice below (its presence, the read): a name or a
+    // chain without calls
+    const bool reread = is_node_type(obj_node, "Name") ||
+                        ((is_node_type(obj_node, "Attribute") ||
+                          is_node_type(obj_node, "Subscript")) &&
+                         !json_has_call(obj_node));
+    if(constant_name)
+    {
+      jsont read = obj_node;
+      // an object read once (PLR 6.3.4): bound to a temporary the read
+      // names
+      exprt bound_obj = nil_exprt{};
+      if(has_default && !reread)
+      {
+        bound_obj = convert_expression(obj_node);
+        if(!bound_obj.is_nil())
+        {
+          static unsigned ctr = 0;
+          const std::string nm = "__getattr_obj_" + std::to_string(ctr++);
+          const irep_idt id{qualify_name(nm)};
+          symbolt ts{id, bound_obj.type(), "python"};
+          ts.base_name = nm;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          ts.is_static_lifetime = current_function.empty();
+          symbol_table.add(ts);
+          const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
+          pending_checks.push_back(code_frontend_assignt{t, bound_obj});
+          bound_obj = t;
+          json_objectt name;
+          name["_type"] = json_stringt{"Name"};
+          name["id"] = json_stringt{nm};
+          json_objectt lctx;
+          lctx["_type"] = json_stringt{"Load"};
+          name["ctx"] = lctx;
+          read = name;
+        }
+      }
+      json_objectt &r = to_json_object(read);
+      json_objectt node;
+      for(const char *k :
+          {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      {
+        const jsont &v = json_member(expr, k);
+        if(!v.is_null())
+          node[k] = v;
+      }
+      node["_type"] = json_stringt{"Attribute"};
+      node["value"] = r;
+      node["attr"] = json_stringt{json_string(json_member(name_node, "value"))};
+      json_objectt ctx;
+      ctx["_type"] = json_stringt{"Load"};
+      node["ctx"] = ctx;
+      if(!has_default)
+        return convert_expression(node);
+      exprt obj =
+        bound_obj.is_not_nil() ? bound_obj : convert_expression(obj_node);
+      if(!obj.is_nil())
+      {
+        const exprt present = presence_value(attribute_presence(
+          obj, json_string(json_member(name_node, "value"))));
+        const exprt dflt = convert_expression(*++it);
+        // the read and its checks only where the attribute is present
+        std::vector<codet> saved;
+        saved.swap(pending_checks);
+        exprt value = convert_expression(node);
+        std::vector<codet> read_checks;
+        read_checks.swap(pending_checks);
+        pending_checks.swap(saved);
+        code_blockt guarded;
+        for(auto &c : read_checks)
+          guarded.add(std::move(c));
+        if(!guarded.statements().empty())
+          pending_checks.push_back(
+            code_ifthenelset{present, std::move(guarded)});
+        if(!value.is_nil() && !dflt.is_nil())
+        {
+          exprt a = value, b = dflt;
+          if(a.type() != b.type())
+          {
+            a = is_python_value_type(a.type()) ? a : wrap_value(a);
+            b = is_python_value_type(b.type()) ? b : wrap_value(b);
+          }
+          if(a.type() == b.type())
+            return if_exprt{present, a, b};
+        }
+      }
+    }
+    // a name the model does not know
+    for(const auto &a : as_array(args))
+      (void)convert_expression(a);
+    if(!has_default)
+      emit_may_raise("AttributeError");
+    return side_effect_expr_nondett{python_value_type(), get_location(expr)};
   }
   else if(
     func_name == "TypeVar" || func_name == "NewType" ||

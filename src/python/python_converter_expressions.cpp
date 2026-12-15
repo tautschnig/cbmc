@@ -4611,65 +4611,35 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
     }
   }
 
-  // PLR §6.10: AttributeError for an attribute a numeric scalar does
-  // not define, e.g. (5).foo. Restricted to a *constant* numeric
-  // receiver (a literal, or a variable folded to one): a non-constant
-  // numeric-typed value may be a non-scalar object the frontend
-  // defaulted to int (e.g. a stub return like datetime.now()), where
-  // flagging would be a false positive. Dunders and known public
-  // attributes are left alone.
+  // PLR 6.3.1: reading an attribute a value of a built-in type does not
+  // have raises AttributeError (attribute_presence: the parsing
+  // interpreter's dir() of the type; an int may stand for an object the
+  // model does not know, so only a computed or folded int is decided). A
+  // class instance is handled below.
   {
     const typet &vt = value.type();
-    bool numeric = vt.id() == ID_signedbv || vt.id() == ID_unsignedbv ||
-                   vt.id() == ID_floatbv || vt.id() == ID_integer ||
-                   vt.id() == ID_bool;
-    bool is_dunder = attr.size() >= 4 && attr.compare(0, 2, "__") == 0 &&
-                     attr.compare(attr.size() - 2, 2, "__") == 0;
-    static const std::set<std::string> numeric_attrs = {
-      "bit_length",
-      "bit_count",
-      "to_bytes",
-      "from_bytes",
-      "conjugate",
-      "numerator",
-      "denominator",
-      "real",
-      "imag",
-      "as_integer_ratio",
-      "is_integer",
-      "hex",
-      "fromhex"};
-    // A receiver is a PROVABLE scalar int/float when it is a literal OR a
-    // symbol we have folded to a constant value (float_constants). The
-    // latter extends the check to `x = 5; x.foo` (ESBMC
-    // github_5904_attributeerror_{access,call}_fail) while still sparing
-    // an UNTRACKED numeric-typed symbol -- a stub return the frontend
-    // defaulted to int -- from a false positive.
-    bool provable_scalar = value.is_constant();
-    if(!provable_scalar && value.id() == ID_symbol)
-      provable_scalar =
-        float_constants.count(to_symbol_expr(value).get_identifier()) > 0;
-    if(
-      numeric && provable_scalar && !is_dunder &&
-      numeric_attrs.count(attr) == 0)
+    const bool instance =
+      (vt.id() == ID_pointer &&
+       to_pointer_type(vt).base_type().id() == ID_struct &&
+       id2string(to_struct_type(to_pointer_type(vt).base_type()).get_tag())
+           .rfind("python_class_", 0) == 0) ||
+      (vt.id() == ID_struct &&
+       id2string(to_struct_type(vt).get_tag()).rfind("python_class_", 0) ==
+         0) ||
+      (vt.id() == ID_struct_tag &&
+       id2string(to_struct_tag_type(vt).get_identifier())
+           .rfind("tag-python_class_", 0) == 0);
+    if(!instance && !is_python_value_type(vt))
     {
-      emit_conditional_exception(true_exprt{}, "AttributeError");
-      return side_effect_expr_nondett{python_value_type(), get_location(expr)};
+      const attribute_presencet p = attribute_presence(value, attr);
+      if(p.absent.is_true())
+      {
+        emit_conditional_exception(true_exprt{}, "AttributeError");
+        return side_effect_expr_nondett{
+          python_value_type(), get_location(expr)};
+      }
     }
   }
-  // An attribute that a str or a set does not have raises AttributeError.
-  {
-    const typet &vt = value.type();
-    const char *kind = is_python_string_type(vt) || vt.id() == ID_string
-                         ? "str"
-                         : (is_python_set_type(vt) ? "set" : nullptr);
-    if(kind != nullptr && !builtin_has_attribute(kind, attr))
-    {
-      emit_conditional_exception(true_exprt{}, "AttributeError");
-      return side_effect_expr_nondett{python_value_type(), get_location(expr)};
-    }
-  }
-
   // If value is a pointer (self in a method), dereference first
   if(value.type().id() == ID_pointer)
   {
@@ -4966,6 +4936,17 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
        std::string{PYTHON_VALUE_TAG});
   if(base_is_module_value)
   {
+    // PLR 6.3.1: where the value's runtime type has no such attribute the
+    // read raises AttributeError (attribute_presence, by its tag)
+    {
+      value = evaluate_once(value);
+      // By its tag only: deciding a class instance by its class (a
+      // dereference of its class tag per class) doubled the solver time of
+      // a harness; hasattr decides it.
+      const attribute_presencet p = attribute_presence(value, attr, false);
+      if(!p.absent.is_false())
+        emit_conditional_exception(p.absent, "AttributeError");
+    }
     // If any known user class has this attribute, dereference
     // __class_ptr through its struct type and read the field.
     // We pick the first matching class; when multiple classes

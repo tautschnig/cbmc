@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Library "Built-in Functions" (hasattr, getattr, callable), PLR 3.3.2:
+one attribute-presence query (attribute_presence) from the parsing
+interpreter's dir() of the built-in types (the AST payload's
+_builtin_attrs), a class's body, MRO and constructed fields, and a
+runtime-typed value's tag. 249 of 1680 value/attribute cases proved the
+wrong answer before (hasattr of a str's encode, a list's append, an
+inherited method, __dict__ were False: user report 20, present at
+43e67a737c5); getattr with a default was never decided.

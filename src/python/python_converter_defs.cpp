@@ -3949,6 +3949,116 @@ codet python_convertert::convert_class_def(const jsont &stmt)
   std::string class_name = json_string(json_member(stmt, "name"));
   source_locationt loc = get_location(stmt);
 
+  // PLR 9: the names the class body binds (its attributes), for attribute
+  // presence (attribute_presence)
+  {
+    auto &names = class_body_names[class_name];
+    std::function<void(const jsont &, bool)> bind_targets =
+      [&](const jsont &t, bool always)
+    {
+      if(is_node_type(t, "Name"))
+      {
+        const std::string n = json_string(json_member(t, "id"));
+        names[n] = names[n] || always;
+      }
+      else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+      {
+        for(const auto &e : as_array(json_member(t, "elts")))
+          bind_targets(e, always);
+      }
+      else if(is_node_type(t, "Starred"))
+        bind_targets(json_member(t, "value"), always);
+    };
+    std::function<void(const jsont &, bool)> scan =
+      [&](const jsont &b, bool always)
+    {
+      if(!b.is_array())
+        return;
+      for(const auto &s : as_array(b))
+      {
+        if(
+          is_node_type(s, "FunctionDef") ||
+          is_node_type(s, "AsyncFunctionDef") || is_node_type(s, "ClassDef"))
+        {
+          const std::string n = json_string(json_member(s, "name"));
+          names[n] = names[n] || always;
+        }
+        else if(is_node_type(s, "Assign"))
+        {
+          for(const auto &t : as_array(json_member(s, "targets")))
+            bind_targets(t, always);
+        }
+        else if(
+          (is_node_type(s, "AnnAssign") &&
+           !json_member(s, "value").is_null()) ||
+          is_node_type(s, "AugAssign"))
+          bind_targets(json_member(s, "target"), always);
+        else if(is_node_type(s, "Import") || is_node_type(s, "ImportFrom"))
+        {
+          for(const auto &a : as_array(json_member(s, "names")))
+          {
+            const jsont &as = json_member(a, "asname");
+            std::string n = as.is_null() ? json_string(json_member(a, "name"))
+                                         : json_string(as);
+            n = n.substr(0, n.find('.'));
+            names[n] = names[n] || always;
+          }
+        }
+        else if(is_node_type(s, "For") || is_node_type(s, "AsyncFor"))
+        {
+          bind_targets(json_member(s, "target"), false);
+          scan(json_member(s, "body"), false);
+          scan(json_member(s, "orelse"), false);
+        }
+        else if(
+          is_node_type(s, "If") || is_node_type(s, "While") ||
+          is_node_type(s, "With") || is_node_type(s, "AsyncWith") ||
+          is_node_type(s, "Try") || is_node_type(s, "TryStar") ||
+          is_node_type(s, "Match"))
+        {
+          scan(json_member(s, "body"), false);
+          scan(json_member(s, "orelse"), false);
+          scan(json_member(s, "finalbody"), false);
+          const jsont &hs = json_member(s, "handlers");
+          if(hs.is_array())
+            for(const auto &h : as_array(hs))
+              scan(json_member(h, "body"), false);
+          const jsont &cs = json_member(s, "cases");
+          if(cs.is_array())
+            for(const auto &c : as_array(cs))
+              scan(json_member(c, "body"), false);
+          const jsont &items = json_member(s, "items");
+          if(items.is_array())
+            for(const auto &it : as_array(items))
+              if(!json_member(it, "optional_vars").is_null())
+                bind_targets(json_member(it, "optional_vars"), false);
+        }
+      }
+    };
+    scan(json_member(stmt, "body"), true);
+    // the bases: known classes or built-in types, no metaclass keyword
+    const jsont &kws = json_member(stmt, "keywords");
+    bool known = !kws.is_array() || as_array(kws).empty();
+    const jsont &bs = json_member(stmt, "bases");
+    if(bs.is_array())
+      for(const auto &b : as_array(bs))
+      {
+        if(!is_node_type(b, "Name"))
+        {
+          known = false;
+          continue;
+        }
+        const std::string bn = json_string(json_member(b, "id"));
+        known = known && (class_types.count(bn) > 0 || bn == "object" ||
+                          builtin_type_has_attribute(bn, "__class__") ||
+                          builtin_type_has_attribute("exc:" + bn, "x"));
+      }
+    if(known)
+      classes_with_known_bases.insert(class_name);
+    else
+      classes_with_known_bases.erase(class_name);
+  }
+
   // Phase 6 of the icontract integration plan
   // (see the Contracts section of doc/python-frontend-architecture.md): collect class-level
   // @icontract.invariant decorators. Each invariant lambda is

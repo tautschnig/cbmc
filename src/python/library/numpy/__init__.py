@@ -55,7 +55,9 @@ class ndarray:
         else:
             self.shape = shape
         self.dtype = dtype_ if dtype_ is not None else float64
-        self.ndim = len(self.shape) if hasattr(self.shape, "__len__") else 1
+        self.ndim = (
+            len(self.shape) if isinstance(self.shape, (tuple, list)) else 1
+        )
         self.size = 0
 
     def __len__(self) -> int:

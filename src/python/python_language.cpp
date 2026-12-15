@@ -1670,6 +1670,17 @@ static void apply_type_annotations(
   "r=c(t);r['_filename']=sys.argv[1];r['_all_bound_names']=bn(t)\n" \
   "r['_python_version']=[sys.version_info[0],sys.version_info[1]]\n" \
   "r['_stdlib_module_names']=sorted(getattr(sys,'stdlib_module_names',()))\n" \
+  "import types as _t,builtins as _b\n" \
+  "class _E:pass\n" \
+  "class _S:__slots__=()\n" \
+  "_k={'NoneType':type(None),'bool':bool,'int':int,'float':float,'complex':complex,'str':str,'bytes':bytes,'bytearray':bytearray,'list':list,'tuple':tuple,'dict':dict,'set':set,'frozenset':frozenset,'function':_t.FunctionType,'builtin_function':_t.BuiltinFunctionType,'type':type,'object':object,'range':range,'module':_t.ModuleType,'instance':_E(),'slots_instance':_S()}\n" \
+  "_a={k:sorted(dir(v)) for k,v in _k.items()}\n" \
+  "_x=set(dir(BaseException))\n" \
+  "for _n in dir(_b):\n" \
+  " _o=getattr(_b,_n)\n" \
+  " if isinstance(_o,type) and issubclass(_o,BaseException):_a['exc:'+_n]=sorted(set(dir(_o))-_x)\n" \
+  "_a['BaseException']=sorted(_x)\n" \
+  "r['_builtin_attrs']=_a\n" \
   "json.dump(r,open(sys.argv[2],'w',encoding='utf-8'),default=jd,ensure_ascii=False)\n"
 // clang-format on
 

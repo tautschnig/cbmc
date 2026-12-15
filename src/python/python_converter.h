@@ -1829,6 +1829,51 @@ private:
   /// library of the parsing interpreter (sys.stdlib_module_names)? Importing
   /// one that the model library lacks is not an ImportError in CPython.
   bool is_stdlib_module(const std::string &module) const;
+  /// Attribute presence (PLR 3.3.2, 6.3.1; library "Built-in Functions",
+  /// hasattr): \p present holds where the attribute certainly exists, \p
+  /// absent where it certainly does not; elsewhere (neither) the model
+  /// does not tell.
+  struct attribute_presencet
+  {
+    exprt present;
+    exprt absent;
+  };
+  /// Whether the object \p obj has the attribute \p attr (see
+  /// attribute_presencet): a value of a built-in type by the parsing
+  /// interpreter's dir() of the type, a runtime-typed value by its tag, a
+  /// class instance by its class body, MRO, built-in bases and the fields
+  /// its construction certainly assigns, a class object by its class.
+  /// \p by_class: a runtime-typed class instance by its class (a
+  /// dereference of its class tag); otherwise its CLASS tag gives neither.
+  attribute_presencet attribute_presence(
+    const exprt &obj,
+    const std::string &attr,
+    bool by_class = true);
+  /// The same for an instance (or, \p class_object, the class object) of
+  /// the class \p cls; \p instance is the instance's struct (an lvalue),
+  /// or nil when the model has no access to it.
+  attribute_presencet instance_attribute_presence(
+    const std::string &cls,
+    const std::string &attr,
+    const exprt &instance,
+    bool class_object);
+  /// Does a value of the built-in type \p kind (a key of the AST payload's
+  /// `_builtin_attrs`: "int", "list", "NoneType", "function", "type",
+  /// "instance", "exc:OSError", ...) have the attribute \p attr? nullopt
+  /// when the kind is not known.
+  std::optional<bool> builtin_type_has_attribute(
+    const std::string &kind,
+    const std::string &attr) const;
+  /// hasattr's result for the presence \p p: a nondet bool where the model
+  /// does not tell.
+  exprt presence_value(const attribute_presencet &p);
+  /// The names each class body binds (PLR 9): true when on every path
+  /// through the body (a top-level statement), false when only in a
+  /// compound statement.
+  std::map<std::string, std::map<std::string, bool>> class_body_names;
+  /// The classes whose bases are all names of known classes or built-in
+  /// types, with no metaclass keyword.
+  std::set<std::string> classes_with_known_bases;
   /// list(\p arg) of a dict \p arg: its keys in insertion order.
   exprt dict_keys_list(const exprt &arg, const source_locationt &loc);
   /// The modules already warned about as not modelled.
