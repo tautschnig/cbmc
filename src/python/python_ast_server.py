@@ -142,6 +142,7 @@ def parse_file(path):
     # for-targets / with-as / comprehension targets / walrus uniformly).
     out["_all_bound_names"] = sorted(_collect_bound_names(tree))
     out["_python_version"] = [sys.version_info[0], sys.version_info[1]]
+    out["_stdlib_module_names"] = sorted(getattr(sys, "stdlib_module_names", ()))
     return out
 
 

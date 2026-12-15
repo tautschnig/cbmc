@@ -1,0 +1,12 @@
+CORE
+main.py
+--python-raising-ops-check
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A call of a function the converter does not model may raise under
+--python-raising-ops-check (CPython: zlib.decompress(b"x") raises
+zlib.error). It never raised.

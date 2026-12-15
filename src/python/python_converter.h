@@ -1823,6 +1823,22 @@ private:
   /// intends this as a benign over-approximation rather than
   /// a bug.
   std::set<std::string> unresolved_imports;
+  /// The modules an import names that resolved to no file (by name).
+  std::set<std::string> unresolved_modules;
+  /// Is \p module (or its top-level package) a module of the standard
+  /// library of the parsing interpreter (sys.stdlib_module_names)? Importing
+  /// one that the model library lacks is not an ImportError in CPython.
+  bool is_stdlib_module(const std::string &module) const;
+  /// The modules already warned about as not modelled.
+  std::set<std::string> unmodelled_stdlib_warned;
+  /// The code for importing the module \p module that resolved to no file
+  /// (PLR 5.3, 7.11): a standard-library module, or a submodule of a
+  /// package of the model library, exists but is not modelled (a warning,
+  /// no exception); a submodule of a user package that is not on disk
+  /// raises ImportError; another module (a third-party one not installed
+  /// here, or not modelled) may raise ImportError, as CPython does where it
+  /// is not installed, and is otherwise not modelled.
+  codet unresolved_import(const std::string &module);
   /// Map from TypedDict class name to its required keys.
   /// Populated when processing imported stubs for statements
   /// like 'InputT = TypedDict("InputT", {"K": Required[T], ...})'

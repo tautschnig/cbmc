@@ -2818,7 +2818,12 @@ std::optional<exprt> python_convertert::try_method_call(
           return side_effect_expr_nondett{
             python_int_type(), get_location(expr)};
         }
+        // A function of a module the converter does not model (an
+        // unmodelled standard-library module, say): its result is any
+        // value and it may change its list and dict arguments; under
+        // --python-raising-ops-check it may raise.
         havoc_mutable_arguments(args);
+        emit_may_raise("Exception");
         return side_effect_expr_nondett{python_int_type(), get_location(expr)};
       }
     }

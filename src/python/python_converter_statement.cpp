@@ -312,16 +312,11 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
           // module whose alias was successfully bound (i.e.
           // present in imported_modules but NOT in
           // unresolved_imports).
+          // PLR 5.3: a module that resolved to no file (unresolved_import)
           if(unresolved_imports.count(asname) > 0 && name != "typing")
           {
-            const symbolt *exc_sym =
-              symbol_table.lookup("python::__exception_active");
-
-            if(exc_sym != nullptr)
-            {
-              import_block.add(raise_if(true_exprt{}, "ImportError"));
-              has_assigns = true;
-            }
+            import_block.add(unresolved_import(name));
+            has_assigns = true;
           }
           // Module symbol was registered in Pass 0.1 so function
           // bodies processed earlier can already see it.
@@ -333,6 +328,20 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
     if(node_type == "ImportFrom")
     {
       std::string module = json_string(json_member(stmt, "module"));
+      // PLR 7.11: `from m import x` imports m first (unresolved_import);
+      // a relative import (level > 0) names a package's module.
+      {
+        const jsont &lvl = json_member(stmt, "level");
+        const bool relative =
+          lvl.is_number() && lvl.value != "0" && !lvl.value.empty();
+        if(
+          !relative && unresolved_modules.count(module) > 0 &&
+          module != "typing" && module != "typing_extensions")
+        {
+          import_block.add(unresolved_import(module));
+          has_assigns = true;
+        }
+      }
       const jsont &names = json_member(stmt, "names");
       if(names.is_array())
       {

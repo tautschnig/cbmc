@@ -9914,6 +9914,56 @@ typet python_convertert::convert_type_annotation(const jsont &annotation)
 // PLR §6: Expressions
 // "This chapter explains the meaning of the elements of expressions in Python."
 
+codet python_convertert::unresolved_import(const std::string &module)
+{
+  const symbolt *exc = symbol_table.lookup("python::__exception_active");
+  const std::string top = module.substr(0, module.find('.'));
+  auto warn = [&](const std::string &what)
+  {
+    if(unmodelled_stdlib_warned.insert(module).second)
+      log.warning() << "the module " << module << " " << what << messaget::eom;
+  };
+  if(is_stdlib_module(module))
+  {
+    warn(
+      "of the standard library is not modelled: calls of its functions "
+      "return unconstrained values");
+    return code_skipt{};
+  }
+  const bool package_found = top != module && module_resolver &&
+                             module_resolver(top) != nullptr &&
+                             !module_resolver(top)->is_null();
+  if(package_found && !(is_user_module && is_user_module(top)))
+  {
+    warn(
+      "(of a package the model library has) is not modelled: calls of its "
+      "functions return unconstrained values");
+    return code_skipt{};
+  }
+  if(exc == nullptr)
+    return code_skipt{};
+  if(package_found)
+    return raise_if(true_exprt{}, "ImportError");
+  // installed or not: the environment decides
+  warn(
+    "is neither modelled nor found: its import may raise ImportError, "
+    "and otherwise calls of its functions return unconstrained values");
+  return raise_if(
+    side_effect_expr_nondett{bool_typet{}, source_locationt{}}, "ImportError");
+}
+
+bool python_convertert::is_stdlib_module(const std::string &module) const
+{
+  const std::string top = module.substr(0, module.find('.'));
+  const jsont &names = json_member(parse_tree.ast_json, "_stdlib_module_names");
+  if(!names.is_array())
+    return false;
+  for(const auto &n : as_array(names))
+    if(n.is_string() && n.value == top)
+      return true;
+  return false;
+}
+
 exprt python_convertert::evaluate_once(exprt e)
 {
   if(!has_subexpr(e, ID_side_effect) || e.type().id() == ID_empty)

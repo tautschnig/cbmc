@@ -1669,6 +1669,7 @@ static void apply_type_annotations(
   " return sorted(s)\n" \
   "r=c(t);r['_filename']=sys.argv[1];r['_all_bound_names']=bn(t)\n" \
   "r['_python_version']=[sys.version_info[0],sys.version_info[1]]\n" \
+  "r['_stdlib_module_names']=sorted(getattr(sys,'stdlib_module_names',()))\n" \
   "json.dump(r,open(sys.argv[2],'w',encoding='utf-8'),default=jd,ensure_ascii=False)\n"
 // clang-format on
 
@@ -2027,7 +2028,8 @@ bool python_languaget::typecheck(
           return true;
       return false;
     });
-  return converter.convert();
+  const bool failed = converter.convert();
+  return failed || model_library_missing;
 }
 
 bool python_languaget::generate_support_functions(
@@ -2312,6 +2314,7 @@ void python_languaget::init_library_paths_if_needed()
       bin_dir + "/../share/cbmc/python/library",
       bin_dir + "/../../src/python/library",
       bin_dir + "/../../../src/python/library"};
+    library_candidates = candidates;
     for(const auto &c : candidates)
     {
       if(is_library_dir(c))
@@ -2379,7 +2382,28 @@ const jsont *python_languaget::resolve_module(
 
   if(found_path.empty())
   {
-    // Module not found — not an error, just return null
+    // Module not found: CPython raises ImportError (the converter models
+    // it). Without the model library, though, every library module is
+    // missing: `import re` raised ImportError and `except ImportError`
+    // ran (user report 23). That is a configuration error.
+    const std::string top = module_name.substr(0, module_name.find('.'));
+    if(
+      !python_use_stdlib_source && library_paths.empty() && top != "typing" &&
+      top != "__future__" && !model_library_missing)
+    {
+      model_library_missing = true;
+      auto &err = log.error();
+      err << "the Python model library was not found (needed to import "
+          << module_name << "): set CBMC_PYTHON_LIBRARY to its directory "
+          << "(src/python/library of the CBMC sources)";
+      if(!library_candidates.empty())
+      {
+        err << "; looked in";
+        for(const auto &c : library_candidates)
+          err << " " << c;
+      }
+      err << messaget::eom;
+    }
     parsed_modules[module_name] = jsont{};
     return nullptr;
   }

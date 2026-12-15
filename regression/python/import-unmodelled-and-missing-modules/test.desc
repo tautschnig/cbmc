@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+^the module zlib of the standard library is not modelled
+--
+^warning: ignoring
+--
+PLR 5.3: a module of the standard library (sys.stdlib_module_names of
+the parsing interpreter) that the model library lacks exists: importing
+it does not raise ImportError (it did, so an `except ImportError` branch
+ran: a false proof at 43e67a737c5). A module neither modelled nor found
+may or may not be installed where the program runs: its import may
+raise ImportError (a from-import too; it never did).

@@ -689,6 +689,10 @@ exprt python_convertert::convert_user_call(
         get_location(expr));
     }
     havoc_mutable_arguments(args);
+    // a function the converter does not model may raise (under
+    // --python-raising-ops-check, the mode for operations whose success
+    // the front end cannot prove)
+    emit_may_raise("Exception");
     side_effect_expr_nondett nondet{python_int_type(), get_location(expr)};
     return std::move(nondet);
   }

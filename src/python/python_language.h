@@ -145,6 +145,11 @@ protected:
   /// are consulted *before* python_paths unless
   /// python_use_stdlib_source is true.
   std::vector<std::string> library_paths;
+  /// The directories init_library_paths_if_needed looked in.
+  std::vector<std::string> library_candidates;
+  /// An import needed the model library and it was not found (an error,
+  /// reported once: the conversion fails).
+  bool model_library_missing = false;
 
   /// Set library_paths based on the environment or the cbmc binary
   /// location. Invoked lazily from resolve_module.

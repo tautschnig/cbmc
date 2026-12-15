@@ -1,8 +1,16 @@
 CORE
 main.py
 
-^EXIT=0$
+^EXIT=10$
 ^SIGNAL=0$
-^VERIFICATION SUCCESSFUL$
+^\[exception\.\d+\] file main.py line 6 uncaught exception: FAILURE$
+^VERIFICATION FAILED$
 --
 ^warning: ignoring
+no body for callee
+--
+A module the converter neither models nor finds (custom_unknown_module)
+may be missing where the program runs: its import may raise ImportError
+(CPython raises ModuleNotFoundError here), the uncaught exception at line
+6. Its names do not trigger 'no body for callee' properties: the tool
+cannot be sound about their behaviour, but the user's source is not wrong.

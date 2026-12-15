@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^the Python model library was not found \(needed to import json\): set CBMC_PYTHON_LIBRARY
+^CONVERSION ERROR$
+^EXIT=6$
+^SIGNAL=0$
+--
+^VERIFICATION SUCCESSFUL$
+--
+User report 23: without the model library every library module was
+missing, so `import json` raised ImportError and `assert not have_json`
+was proven (CPython: json is always importable). Now an error names the
+directories tried and CBMC_PYTHON_LIBRARY.

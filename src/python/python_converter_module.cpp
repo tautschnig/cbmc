@@ -1634,6 +1634,7 @@ bool python_convertert::convert()
               std::string alias_name =
                 json_string(json_member(alias, "asname"));
               unresolved_imports.insert(alias_name.empty() ? name : alias_name);
+              unresolved_modules.insert(name);
             }
           }
         }
@@ -1649,6 +1650,7 @@ bool python_convertert::convert()
           process_imported_module(module, *mod_ast);
         else
         {
+          unresolved_modules.insert(module);
           // 'from <module> import X, Y': register X and Y
           // (or asnames) as unresolved names.
           const jsont &names_arr = json_member(stmt, "names");

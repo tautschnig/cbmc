@@ -41,6 +41,7 @@ DIRS = cbmc-shadow-memory \
        goto-analyzer-simplify \
        statement-list \
        python \
+       python-library-missing \
        systemc \
        contracts \
        contracts-dfcc \
