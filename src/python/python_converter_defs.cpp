@@ -7904,7 +7904,7 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
         }
         // not tagged: used below as it is (forced_method_receiver)
       }
-      if(method == "append")
+      if(method == "append" || method == "insert")
       {
         exprt obj = nil_exprt{};
         if(
@@ -7918,137 +7918,12 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
           obj =
             bind_receiver_once(convert_expression(json_member(func, "value")));
         obj = unwrap_any_container_receiver(obj, method);
-        const jsont &call_args = json_member(value, "args");
-        if(
-          !obj.is_nil() && is_python_list_type(obj.type()) &&
-          call_args.is_array() && !as_array(call_args).empty())
+        if(!obj.is_nil() && is_python_list_type(obj.type()))
         {
-          exprt val = convert_expression(*as_array(call_args).begin());
-          source_locationt loc = get_location(stmt);
-
-          const auto &list_st = to_struct_type(obj.type());
-          const auto &data_type = to_array_type(list_st.components()[1].type());
-
-          // lst.data[lst.length] = val
-          member_exprt length{obj, "length", signedbv_typet{64}};
-          member_exprt data{obj, "data", data_type};
-          index_exprt slot{data, length};
-
-          if(val.type() != data_type.element_type())
-          {
-            // PLR §4.5: tagged-union list element. wrap_value
-            // sets the right __tag and underlying field so
-            // numbers.data[k].__int_val (etc.) are observable
-            // after the append. The naive typecast would zero
-            // every field. coerce_element additionally allocates
-            // string-id HANDLES under the native backend (this
-            // SECOND append emitter bypassed it and typecast a
-            // string constant into the handle slot -- the
-            // annotated-empty-list crash).
-            if(is_python_value_type(data_type.element_type()))
-              val = wrap_value(val);
-            else
-              val = coerce_element(val, data_type.element_type());
-          }
-
-          code_blockt block;
-          emit_capacity_guard(block, length, PYTHON_MAX_LIST_LENGTH, loc, true);
-          code_frontend_assignt store{slot, val};
-          store.add_source_location() = loc;
-          block.add(std::move(store));
-
-          // lst.length += 1
-          code_frontend_assignt inc_len{
-            length, plus_exprt{length, from_integer(1, signedbv_typet{64})}};
-          inc_len.add_source_location() = loc;
-          block.add(std::move(inc_len));
-
-          return std::move(block);
-        }
-      }
-      else if(method == "insert")
-      {
-        exprt obj = nil_exprt{};
-        if(
-          forced_method_receiver.has_value() &&
-          forced_method_receiver->first == &value)
-        {
-          obj = forced_method_receiver->second;
-          forced_method_receiver.reset();
-        }
-        else
-          obj =
-            bind_receiver_once(convert_expression(json_member(func, "value")));
-        obj = unwrap_any_container_receiver(obj, method);
-        const jsont &call_args = json_member(value, "args");
-        if(
-          !obj.is_nil() && is_python_list_type(obj.type()) &&
-          call_args.is_array() && as_array(call_args).size() >= 2)
-        {
-          auto arg_it = as_array(call_args).begin();
-          exprt idx_expr = convert_expression(*arg_it);
-          ++arg_it;
-          exprt val = convert_expression(*arg_it);
-          source_locationt loc = get_location(stmt);
-          const auto &list_st = to_struct_type(obj.type());
-          const auto &data_type = to_array_type(list_st.components()[1].type());
-          member_exprt length{obj, "length", signedbv_typet{64}};
-          member_exprt data{obj, "data", data_type};
-          if(idx_expr.type() != python_int_type())
-            idx_expr = safe_typecast(idx_expr, python_int_type());
-          if(val.type() != data_type.element_type())
-            val = coerce_element(val, data_type.element_type());
-          // PLR §4.6.3: list.insert(i, x) clamps i to
-          // [0, len(list)]. Index past the end appends; very
-          // negative index inserts at front (idx + len <= 0 → 0,
-          // else idx + len). We materialise the clamped index
-          // into a temp so the shift loop and the write below
-          // both reference the same value.
-          // clamped =
-          //   idx < 0 ? max(0, idx + length)
-          //           : min(idx, length)
-          exprt zero64 = from_integer(0, python_int_type());
-          exprt neg_branch = if_exprt{
-            binary_relation_exprt{plus_exprt{idx_expr, length}, ID_lt, zero64},
-            zero64,
-            plus_exprt{idx_expr, length}};
-          exprt pos_branch = if_exprt{
-            binary_relation_exprt{idx_expr, ID_gt, length}, length, idx_expr};
-          exprt clamped = if_exprt{
-            binary_relation_exprt{idx_expr, ID_lt, zero64},
-            neg_branch,
-            pos_branch};
-          static unsigned ins_ctr = 0;
-          std::string tname = "__ins_idx_" + std::to_string(ins_ctr++);
-          irep_idt tid{qualify_name(tname)};
-          if(symbol_table.lookup(tid) == nullptr)
-          {
-            symbolt ts{tid, python_int_type(), "python"};
-            ts.base_name = tname;
-            ts.is_lvalue = true;
-            ts.is_state_var = true;
-            ts.is_static_lifetime = current_function.empty();
-            symbol_table.add(ts);
-          }
-          symbol_exprt ins_idx = symbol_table.lookup_ref(tid).symbol_expr();
-          code_blockt block;
-          emit_capacity_guard(block, length, PYTHON_MAX_LIST_LENGTH, loc, true);
-          block.add(code_frontend_assignt{ins_idx, std::move(clamped)});
-          for(int i = PYTHON_MAX_LIST_LENGTH - 1; i >= 1; i--)
-          {
-            exprt ii = from_integer(i, python_int_type());
-            exprt prev = from_integer(i - 1, python_int_type());
-            block.add(code_ifthenelset{
-              and_exprt{
-                binary_relation_exprt{prev, ID_ge, ins_idx},
-                binary_relation_exprt{prev, ID_lt, length}},
-              code_frontend_assignt{
-                index_exprt{data, ii}, index_exprt{data, prev}}});
-          }
-          block.add(code_frontend_assignt{index_exprt{data, ins_idx}, val});
-          block.add(code_frontend_assignt{
-            length, plus_exprt{length, from_integer(1, signedbv_typet{64})}});
-          return std::move(block);
+          if(
+            auto c =
+              lower_list_append_insert(value, obj, method, get_location(stmt)))
+            return std::move(*c);
         }
       }
     }
@@ -8062,6 +7937,126 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
   code_expressiont code_expr{expr};
   code_expr.add_source_location() = get_location(stmt);
   return std::move(code_expr);
+}
+
+std::optional<codet> python_convertert::lower_list_append_insert(
+  const jsont &call,
+  const exprt &obj,
+  const std::string &method,
+  const source_locationt &stmt_loc)
+{
+  const jsont &call_args = json_member(call, "args");
+  if(!is_python_list_type(obj.type()) || !call_args.is_array())
+    return std::nullopt;
+  if(method == "append" && !as_array(call_args).empty())
+  {
+    exprt val = convert_expression(*as_array(call_args).begin());
+    const source_locationt &loc = stmt_loc;
+
+    const auto &list_st = to_struct_type(obj.type());
+    const auto &data_type = to_array_type(list_st.components()[1].type());
+
+    // lst.data[lst.length] = val
+    member_exprt length{obj, "length", signedbv_typet{64}};
+    member_exprt data{obj, "data", data_type};
+    index_exprt slot{data, length};
+
+    if(val.type() != data_type.element_type())
+    {
+      // PLR §4.5: tagged-union list element. wrap_value
+      // sets the right __tag and underlying field so
+      // numbers.data[k].__int_val (etc.) are observable
+      // after the append. The naive typecast would zero
+      // every field. coerce_element additionally allocates
+      // string-id HANDLES under the native backend (this
+      // SECOND append emitter bypassed it and typecast a
+      // string constant into the handle slot -- the
+      // annotated-empty-list crash).
+      if(is_python_value_type(data_type.element_type()))
+        val = wrap_value(val);
+      else
+        val = coerce_element(val, data_type.element_type());
+    }
+
+    code_blockt block;
+    emit_capacity_guard(block, length, PYTHON_MAX_LIST_LENGTH, loc, true);
+    code_frontend_assignt store{slot, val};
+    store.add_source_location() = loc;
+    block.add(std::move(store));
+
+    // lst.length += 1
+    code_frontend_assignt inc_len{
+      length, plus_exprt{length, from_integer(1, signedbv_typet{64})}};
+    inc_len.add_source_location() = loc;
+    block.add(std::move(inc_len));
+
+    return std::move(block);
+  }
+  if(method == "insert" && as_array(call_args).size() >= 2)
+  {
+    auto arg_it = as_array(call_args).begin();
+    exprt idx_expr = convert_expression(*arg_it);
+    ++arg_it;
+    exprt val = convert_expression(*arg_it);
+    const source_locationt &loc = stmt_loc;
+    const auto &list_st = to_struct_type(obj.type());
+    const auto &data_type = to_array_type(list_st.components()[1].type());
+    member_exprt length{obj, "length", signedbv_typet{64}};
+    member_exprt data{obj, "data", data_type};
+    if(idx_expr.type() != python_int_type())
+      idx_expr = safe_typecast(idx_expr, python_int_type());
+    if(val.type() != data_type.element_type())
+      val = coerce_element(val, data_type.element_type());
+    // PLR §4.6.3: list.insert(i, x) clamps i to
+    // [0, len(list)]. Index past the end appends; very
+    // negative index inserts at front (idx + len <= 0 → 0,
+    // else idx + len). We materialise the clamped index
+    // into a temp so the shift loop and the write below
+    // both reference the same value.
+    // clamped =
+    //   idx < 0 ? max(0, idx + length)
+    //           : min(idx, length)
+    exprt zero64 = from_integer(0, python_int_type());
+    exprt neg_branch = if_exprt{
+      binary_relation_exprt{plus_exprt{idx_expr, length}, ID_lt, zero64},
+      zero64,
+      plus_exprt{idx_expr, length}};
+    exprt pos_branch = if_exprt{
+      binary_relation_exprt{idx_expr, ID_gt, length}, length, idx_expr};
+    exprt clamped = if_exprt{
+      binary_relation_exprt{idx_expr, ID_lt, zero64}, neg_branch, pos_branch};
+    static unsigned ins_ctr = 0;
+    std::string tname = "__ins_idx_" + std::to_string(ins_ctr++);
+    irep_idt tid{qualify_name(tname)};
+    if(symbol_table.lookup(tid) == nullptr)
+    {
+      symbolt ts{tid, python_int_type(), "python"};
+      ts.base_name = tname;
+      ts.is_lvalue = true;
+      ts.is_state_var = true;
+      ts.is_static_lifetime = current_function.empty();
+      symbol_table.add(ts);
+    }
+    symbol_exprt ins_idx = symbol_table.lookup_ref(tid).symbol_expr();
+    code_blockt block;
+    emit_capacity_guard(block, length, PYTHON_MAX_LIST_LENGTH, loc, true);
+    block.add(code_frontend_assignt{ins_idx, std::move(clamped)});
+    for(int i = PYTHON_MAX_LIST_LENGTH - 1; i >= 1; i--)
+    {
+      exprt ii = from_integer(i, python_int_type());
+      exprt prev = from_integer(i - 1, python_int_type());
+      block.add(code_ifthenelset{
+        and_exprt{
+          binary_relation_exprt{prev, ID_ge, ins_idx},
+          binary_relation_exprt{prev, ID_lt, length}},
+        code_frontend_assignt{index_exprt{data, ii}, index_exprt{data, prev}}});
+    }
+    block.add(code_frontend_assignt{index_exprt{data, ins_idx}, val});
+    block.add(code_frontend_assignt{
+      length, plus_exprt{length, from_integer(1, signedbv_typet{64})}});
+    return std::move(block);
+  }
+  return std::nullopt;
 }
 
 void python_convertert::classify_iter_protocol(

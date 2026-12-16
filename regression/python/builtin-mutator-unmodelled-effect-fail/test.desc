@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 12 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A mutator whose effect the model does not lower (dict.update of a dict
+that is not a literal) makes the receiver any value of its type
+(builtin_method_result); it was a no-op, and `"c" not in d` held: a false
+proof at 43e67a737c5.

@@ -37,6 +37,21 @@ std::optional<exprt> python_convertert::try_list_method(
   const std::string &method_name,
   const jsont &args)
 {
+  return builtin_method_result(
+    "list",
+    obj,
+    method_name,
+    lower_list_method(expr, obj, obj_base_type, method_name, args),
+    expr);
+}
+
+std::optional<exprt> python_convertert::lower_list_method(
+  const jsont &expr,
+  const exprt &obj,
+  const typet &obj_base_type,
+  const std::string &method_name,
+  const jsont &args)
+{
   // A call with too few or too many arguments raises TypeError.
   static const std::map<std::string, std::pair<std::size_t, std::size_t>>
     arity = {
@@ -280,6 +295,18 @@ std::optional<exprt> python_convertert::try_list_method(
       }
     }
     // not a resolvable generator -> fall through
+  }
+
+  // the statement form's lowering (convert_expr_stmt)
+  if(method_name == "append" || method_name == "insert")
+  {
+    if(
+      auto c =
+        lower_list_append_insert(expr, obj, method_name, get_location(expr)))
+    {
+      pending_checks.push_back(std::move(*c));
+      return python_none_value();
+    }
   }
 
   if(method_name == "reverse")

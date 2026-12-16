@@ -39,6 +39,21 @@ std::optional<exprt> python_convertert::try_dict_method(
   const std::string &method_name,
   const jsont &args)
 {
+  return builtin_method_result(
+    "dict",
+    obj,
+    method_name,
+    lower_dict_method(expr, obj, obj_base_type, method_name, args),
+    expr);
+}
+
+std::optional<exprt> python_convertert::lower_dict_method(
+  const jsont &expr,
+  const exprt &obj,
+  const typet &obj_base_type,
+  const std::string &method_name,
+  const jsont &args)
+{
   // A call with too few or too many arguments raises TypeError.
   static const std::map<std::string, std::pair<std::size_t, std::size_t>>
     arity = {
@@ -395,9 +410,31 @@ std::optional<exprt> python_convertert::try_dict_method(
     // Non-literal 'other' or non-dict — fall through to
     // returning None (no mutation) as an
     // over-approximation.
-    if(args.is_array() && !as_array(args).empty())
+    // PLib dict.update([other], **kwargs): the keyword arguments are
+    // entries after other's; a call with other entries than a literal
+    // dict's and keywords is not lowered here (builtin_method_result
+    // havocs the receiver)
+    const jsont &kws = json_member(expr, "keywords");
+    std::vector<std::pair<exprt, exprt>> kw_entries;
+    bool kw_ok = true;
+    if(kws.is_array())
+      for(const auto &kw : as_array(kws))
+      {
+        if(!json_member(kw, "arg").is_string())
+        {
+          kw_ok = false; // **mapping
+          break;
+        }
+        kw_entries.emplace_back(
+          python_string_literal(json_string(json_member(kw, "arg"))),
+          convert_expression(json_member(kw, "value")));
+      }
+    const bool has_other = args.is_array() && !as_array(args).empty();
+    bool lowered = kw_ok && !has_other && kw_entries.empty(); // d.update()
+    if(kw_ok && (has_other || !kw_entries.empty()))
     {
-      exprt other = convert_expression(*as_array(args).begin());
+      exprt other = has_other ? convert_expression(*as_array(args).begin())
+                              : exprt{nil_exprt{}};
       const exprt *olit = nullptr;
       if(other.id() == ID_struct)
         olit = &other;
@@ -408,10 +445,31 @@ std::optional<exprt> python_convertert::try_dict_method(
           olit = &it->second;
       }
       auto upd_entries =
-        olit != nullptr && is_python_dict_type(obj.type())
+        !has_other
+          ? std::optional<std::vector<std::pair<exprt, exprt>>>{std::vector<
+              std::pair<exprt, exprt>>{}}
+        : olit != nullptr && is_python_dict_type(obj.type())
           ? dict_literal_leading(*olit)
           : std::optional<std::vector<std::pair<exprt, exprt>>>{};
-      if(upd_entries.has_value())
+      // a literal's entries are its leading ones only when its length is
+      // that of the literal
+      if(
+        upd_entries.has_value() && has_other && olit != nullptr &&
+        olit->operands().size() >= 1 && olit->operands()[0].is_constant())
+      {
+        mp_integer n;
+        if(
+          to_integer(to_constant_expr(olit->operands()[0]), n) ||
+          n != mp_integer{upd_entries->size()})
+          upd_entries.reset();
+      }
+      if(upd_entries.has_value() && is_python_dict_type(obj.type()))
+        upd_entries->insert(
+          upd_entries->end(), kw_entries.begin(), kw_entries.end());
+      else
+        upd_entries.reset();
+      lowered = upd_entries.has_value();
+      if(upd_entries.has_value() && !upd_entries->empty())
       {
         {
           // Invalidate dict_literals tracking on obj so
@@ -477,6 +535,8 @@ std::optional<exprt> python_convertert::try_dict_method(
         }
       }
     }
+    if(!lowered)
+      return std::nullopt;
     return from_integer(0, python_int_type());
   }
   if(

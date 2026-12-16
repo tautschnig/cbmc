@@ -22,6 +22,7 @@
 #include "python_converter.h"
 #include "python_converter_helpers.h"
 #include "python_types.h"
+#include "python_value_type.h"
 
 #include <cstdint>
 #include <optional>
@@ -34,6 +35,45 @@ std::optional<exprt> python_convertert::try_set_method(
   const std::string &method_name,
   const jsont &args)
 {
+  return builtin_method_result(
+    "set",
+    obj,
+    method_name,
+    lower_set_method(expr, obj, obj_base_type, method_name, args),
+    expr);
+}
+
+std::optional<exprt> python_convertert::lower_set_method(
+  const jsont &expr,
+  const exprt &obj,
+  const typet &obj_base_type,
+  const std::string &method_name,
+  const jsont &args)
+{
+  // PLib set: the in-place forms are the operators' results stored in the
+  // receiver (a result the bitmap does not represent: any set)
+  {
+    static const std::map<std::string, std::string> in_place = {
+      {"update", "union"},
+      {"intersection_update", "intersection"},
+      {"difference_update", "difference"},
+      {"symmetric_difference_update", "symmetric_difference"}};
+    const auto ip = in_place.find(method_name);
+    const bool lvalue = obj.id() == ID_symbol || obj.id() == ID_member ||
+                        obj.id() == ID_dereference || obj.id() == ID_index;
+    if(ip != in_place.end() && lvalue)
+    {
+      if(!args.is_array() || as_array(args).empty())
+        return python_none_value();
+      auto r = lower_set_method(expr, obj, obj_base_type, ip->second, args);
+      exprt v =
+        r.has_value() && r->is_not_nil() && r->type() == obj.type()
+          ? *r
+          : exprt{side_effect_expr_nondett{obj.type(), get_location(expr)}};
+      pending_checks.push_back(code_frontend_assignt{obj, std::move(v)});
+      return python_none_value();
+    }
+  }
   // A call with too few or too many arguments raises TypeError.
   static const std::map<std::string, std::pair<std::size_t, std::size_t>>
     arity = {

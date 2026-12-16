@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Library "Built-in Types": the mutators of list, dict and set return None
+(builtin_method_returns_none). A call's value was the lowering's (a nondet
+int, 0, the receiver), and append and insert had no expression form (the
+receiver became any list): `xs.append(5) is not None` and
+`d.update(...) is not None` held, false proofs (the second also at
+43e67a737c5). dict.update with keyword arguments and the set's in-place
+operators (update, intersection_update, ...) were no-ops (false proofs at
+43e67a737c5).

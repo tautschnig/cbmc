@@ -2601,6 +2601,51 @@ private:
     const std::string &method_name,
     const jsont &args);
 
+  /// PLib stdtypes: whether a method of a built-in mutable type (\p kind:
+  /// "list", also bytearray, "dict" or "set") mutates its receiver and
+  /// returns None.
+  static bool
+  builtin_method_returns_none(const std::string &kind, const std::string &m);
+  /// The result of a built-in method's lowering \p r (try_list_method,
+  /// try_dict_method, try_set_method): a method that returns None has the
+  /// value None whatever the lowering returned; when its lowering declined
+  /// (nothing: an effect the model does not lower), the receiver \p obj
+  /// becomes any value of its type.
+  std::optional<exprt> builtin_method_result(
+    const std::string &kind,
+    const exprt &obj,
+    const std::string &method_name,
+    std::optional<exprt> r,
+    const jsont &expr);
+  /// The lowerings behind try_list_method, try_dict_method and
+  /// try_set_method.
+  std::optional<exprt> lower_list_method(
+    const jsont &expr,
+    const exprt &obj,
+    const typet &obj_base_type,
+    const std::string &method_name,
+    const jsont &args);
+  std::optional<exprt> lower_dict_method(
+    const jsont &expr,
+    const exprt &obj,
+    const typet &obj_base_type,
+    const std::string &method_name,
+    const jsont &args);
+  std::optional<exprt> lower_set_method(
+    const jsont &expr,
+    const exprt &obj,
+    const typet &obj_base_type,
+    const std::string &method_name,
+    const jsont &args);
+  /// `list.append(x)` and `list.insert(i, x)` of the call \p call on the list
+  /// lvalue \p obj: the statement (both the statement and the expression
+  /// form of the call), or nothing when the arguments are missing.
+  std::optional<codet> lower_list_append_insert(
+    const jsont &call,
+    const exprt &obj,
+    const std::string &method,
+    const source_locationt &stmt_loc);
+
   /// List-method dispatch (handled by
   /// python_converter_call_list_methods.cpp): append, sort,
   /// reverse, pop, copy, extend, remove, index, __iter__,
