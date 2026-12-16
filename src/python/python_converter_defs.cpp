@@ -7478,11 +7478,11 @@ codet python_convertert::convert_class_def(const jsont &stmt)
                 arg = typecast_exprt{arg, want};
               call_args.push_back(arg);
             }
+            // the inherited method itself (a super() call: no dispatch)
+            symbol_exprt parent_fn = parent_sym->symbol_expr();
+            parent_fn.set("#python_nonvirtual", true);
             side_effect_expr_function_callt parent_call{
-              parent_sym->symbol_expr(),
-              std::move(call_args),
-              wrapper_return,
-              loc};
+              std::move(parent_fn), std::move(call_args), wrapper_return, loc};
             if(wrapper_return.id() == ID_empty)
             {
               wrapper_body.add(code_expressiont{std::move(parent_call)});

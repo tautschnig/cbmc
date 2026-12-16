@@ -3187,6 +3187,24 @@ private:
   /// The call dispatch_method_by_tag is converting the branches of (each
   /// branch's call is not dispatched again).
   const jsont *tag_split_call = nullptr;
+  /// Method calls whose callee is resolved by the instance's class already
+  /// (a branch of dispatch_method_by_tag): not dispatched again.
+  std::set<const jsont *> nonvirtual_calls;
+  /// PLR 3.3.10: the classes that an instance of \p cls (or of any class,
+  /// when \p cls is empty) may be at run time, cls and its subclasses
+  /// along class_mro, grouped by the class that defines \p method along
+  /// each one's MRO (their class tags).
+  std::map<std::string, std::vector<int>>
+  method_owner_groups(const std::string &cls, const std::string &method);
+  /// PLR 3.3.10: a call of a method that a subclass overrides is the
+  /// subclass's method for the subclass's instances. For every instance
+  /// method `C::m` that a subclass of C resolves to another class's method,
+  /// a dispatcher `C::m$virtual` switches on the instance's class tag, and
+  /// every call of `C::m` in a converted body is a call of the dispatcher,
+  /// but those of super(), of an unbound `C.m(obj)` and of a branch already
+  /// dispatched (marked #python_nonvirtual). Runs once every body is
+  /// converted and the slot types are final.
+  void dispatch_overridden_methods();
 
   /// True if class `cls` (or any ancestor on its C3 MRO) defines `method` as a
   /// code symbol. Used to detect unmodelled dynamic attribute dunders

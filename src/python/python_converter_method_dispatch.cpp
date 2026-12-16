@@ -142,14 +142,17 @@ std::optional<exprt> python_convertert::dispatch_method_by_tag(
   std::vector<brancht> branches;
 
   // one branch: the typed receiver's call on \p view, guarded by \p cond
-  auto branch = [&](const exprt &cond, const exprt &view)
+  auto branch = [&](const exprt &cond, const exprt &view, bool resolved)
   {
     const std::size_t before = pending_checks.size();
     forced_method_receiver = std::make_pair(&expr, view);
     const jsont *saved_call = tag_split_call;
     tag_split_call = &expr;
+    if(resolved)
+      nonvirtual_calls.insert(&expr);
     std::string fn = func_name;
     auto r = try_method_call(expr, fn, args);
+    nonvirtual_calls.erase(&expr);
     tag_split_call = saved_call;
     forced_method_receiver.reset();
     exprt v = python_none_value();
@@ -233,7 +236,7 @@ std::optional<exprt> python_convertert::dispatch_method_by_tag(
     }
     else
       view = unwrap_value(obj, python_string_type());
-    branch(is, view);
+    branch(is, view, false);
   }
 
   // class instances, by the class that defines the method
@@ -268,7 +271,8 @@ std::optional<exprt> python_convertert::dispatch_method_by_tag(
       covered.push_back(cond);
       branch(
         cond,
-        typecast_exprt{class_ptr, pointer_typet{class_types.at(owner), 64}});
+        typecast_exprt{class_ptr, pointer_typet{class_types.at(owner), 64}},
+        true);
     }
     if(!unknown_classes.empty())
     {

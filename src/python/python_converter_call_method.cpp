@@ -824,9 +824,31 @@ std::optional<exprt> python_convertert::try_method_call(
           // instance, not a fresh Base).
           if(method_name != "__init__")
           {
-            irep_idt base_method_id{
-              "python::" + base_class + "::" + method_name};
-            const symbolt *base_method = symbol_table.lookup(base_method_id);
+            // PLR 3.3.2.1: the method of the first class after the current
+            // one along the MRO that defines it (the next class may inherit
+            // it)
+            const symbolt *base_method = nullptr;
+            {
+              std::vector<std::string> rest{base_class};
+              auto rmit = class_mro.find(root);
+              if(rmit != class_mro.end())
+              {
+                const auto &mro = rmit->second;
+                auto cur = std::find(mro.begin(), mro.end(), current_class);
+                if(cur != mro.end())
+                  rest.assign(std::next(cur), mro.end());
+              }
+              for(const auto &c : rest)
+              {
+                const symbolt *ms = symbol_table.lookup(
+                  irep_idt{"python::" + c + "::" + method_name});
+                if(ms != nullptr && ms->type.id() == ID_code)
+                {
+                  base_method = ms;
+                  break;
+                }
+              }
+            }
             if(
               base_method != nullptr && base_method->type.id() == ID_code &&
               !current_function.empty())
@@ -872,8 +894,11 @@ std::optional<exprt> python_convertert::try_method_call(
                   mparams[ai].type(),
                   mparams[ai].get_identifier());
               }
+              // super() names the method of the next class: no dispatch
+              symbol_exprt callee = base_method->symbol_expr();
+              callee.set("#python_nonvirtual", true);
               return side_effect_expr_function_callt{
-                base_method->symbol_expr(),
+                std::move(callee),
                 std::move(arguments),
                 mt.return_type(),
                 get_location(expr)};
@@ -3533,20 +3558,10 @@ std::optional<exprt> python_convertert::try_method_call(
       // downstream (bedrock line 91).
       if(obj_base_type.id() != ID_struct || is_python_value_type(obj_base_type))
       {
-        // Tagged-union (python_value_type) values: route the
-        // method call through __class_ptr with virtual
-        // dispatch on __class_tag.
-        //
-        // PLR §3.3.2 Method resolution order: Python picks the
-        // override along the MRO. Our CLASS tag stores the
-        // concrete class tag at wrap time; we emit an if-chain
-        // comparing *(__class_ptr as int32*) against the tag
-        // of every class that both (a) defines method_name and
-        // (b) is a compatible entry point (defines or inherits
-        // it). The first matching class wins when multiple
-        // classes share the method name but aren't
-        // subclass-related — matches Python semantics when the
-        // caller has not narrowed via isinstance.
+        // Tagged-union (python_value_type) values: a method that a
+        // built-in type or a class has is dispatch_method_by_tag's (by the
+        // runtime tag, an instance by its class along the MRO); what
+        // reaches here is a method that no type the model knows has.
         if(is_python_value_type(obj_base_type))
         {
           // Collect classes that define method_name directly.
@@ -3589,264 +3604,9 @@ std::optional<exprt> python_convertert::try_method_call(
             return side_effect_expr_nondett{obj.type(), get_location(expr)};
           }
 
-          // Build argument list (shared across all branches).
-          exprt::operandst call_args;
-          if(args.is_array())
-          {
-            for(const auto &a : as_array(args))
-              call_args.push_back(convert_expression(a));
-          }
-
-          // Fill trailing parameter defaults for a method called on an
-          // optional/union (python_value) receiver. Without this, a call that
-          // omits defaulted arguments (e.g. re.search(...).group()) emits a
-          // FUNCTION_CALL with too few arguments and the GOTO layer fills the
-          // gap with nondet, defeating the method's default. This mirrors the
-          // AST-based default binding in convert_user_call so both the
-          // concretely-typed and the optional/union receiver paths behave
-          // identically (one architectural fix for every defaulted method
-          // reached through an optional return). `mcall_args` holds
-          // [self, provided_args...]; Python defaults bind to the trailing
-          // parameters.
-          auto append_method_defaults = [&](
-                                          const std::string &owner_cls,
-                                          const code_typet &mty,
-                                          exprt::operandst &mcall_args)
-          {
-            const std::size_t nparams = mty.parameters().size();
-            // default_values is populated for every module (including the
-            // library) at definition time, keyed by {Class::method, param
-            // index incl. self}. Python defaults are contiguous at the end,
-            // so stop at the first missing param (a genuinely required arg
-            // is left for the GOTO layer).
-            for(std::size_t i = mcall_args.size(); i < nparams; i++)
-            {
-              auto dit =
-                default_values.find({owner_cls + "::" + method_name, i});
-              if(dit == default_values.end())
-                break;
-              exprt dv = dit->second;
-              const typet &pt = mty.parameters()[i].type();
-              // PLR §3.6: a None default for a python_string param binds
-              // as the length-0 empty-string marker, not a nondet int.
-              if(is_python_none_constant(dv) && is_python_string_type(pt))
-                dv = python_string_literal(""); // backend-aware empty-string
-              // marker: the refined {len, ptr} struct_exprt typed
-              // python_string_type() was MALFORMED under the native
-              // backend (a struct expr typed smt_string -- symex
-              // assign_from_struct precondition abort; the str=None
-              // default-binding family, 3 sites)
-              else if(dv.type() != pt)
-                dv = safe_typecast(dv, pt);
-              mcall_args.push_back(std::move(dv));
-            }
-          };
-
-          // Single owner: simple dispatch (common case).
-          if(method_owners.size() == 1)
-          {
-            const std::string &cls_name = method_owners.front();
-            const auto &cls_type = class_types.at(cls_name);
-            irep_idt mid{"python::" + cls_name + "::" + method_name};
-
-            // Constant-directed dispatcher folding through the pv receiver
-            // (`self.session.client("ec2")` -- _Session.client forwards to
-            // the module dispatcher): the literal selects the branch at
-            // conversion time; the 31-way chain never symexes.
-            if(
-              auto folded = try_dispatcher_fold(
-                id2string(mid), args, expr, /*first_param_index=*/1))
-              return std::move(*folded);
-            const symbolt *msym = symbol_table.lookup_ref(mid).name.empty()
-                                    ? nullptr
-                                    : &symbol_table.lookup_ref(mid);
-            const code_typet &mty = to_code_type(msym->type);
-            exprt::operandst mcall_args;
-            pointer_typet cls_ptr_type{cls_type, 64};
-            exprt self_ptr =
-              typecast_exprt{python_value_class_ptr(obj), cls_ptr_type};
-            bool has_self = !mty.parameters().empty() &&
-                            mty.parameters()[0].type().id() == ID_pointer;
-            if(has_self)
-              mcall_args.push_back(self_ptr);
-            for(std::size_t i = 0; i < call_args.size(); i++)
-            {
-              exprt av = call_args[i];
-              std::size_t pidx = mcall_args.size();
-              if(
-                pidx < mty.parameters().size() &&
-                av.type() != mty.parameters()[pidx].type())
-                av = safe_typecast(av, mty.parameters()[pidx].type());
-              mcall_args.push_back(std::move(av));
-            }
-            // Bind KEYWORD arguments into the trailing **kwargs dict param
-            // (the boto3 stub shape: `def list_tags(self, **kwargs)`).
-            // The pv-receiver dispatch silently DROPPED keywords -- the
-            // call went out with too few arguments and the GOTO layer
-            // inserted a nondet for the kwargs param (and exposed a
-            // latent `l2_rename_rvalues nondet_symbol` symex crash on
-            // aws_untagged once the print-elision unmasked it). Mirrors
-            // the concrete path's unmatched->kwargs-dict packing.
-            {
-              const jsont &kws = json_member(expr, "keywords");
-              const auto &mparams2 = mty.parameters();
-              if(
-                kws.is_array() && !as_array(kws).empty() && !mparams2.empty() &&
-                is_python_dict_type(mparams2.back().type()) &&
-                mcall_args.size() < mparams2.size())
-              {
-                typet dt = mparams2.back().type();
-                const auto &dst = to_struct_type(dt);
-                const auto &kat = to_array_type(dst.components()[1].type());
-                const auto &vat = to_array_type(dst.components()[2].type());
-                exprt::operandst ks, vs;
-                std::size_t nkw = 0;
-                for(const auto &kw : as_array(kws))
-                {
-                  const std::string kn = json_string(json_member(kw, "arg"));
-                  if(kn.empty())
-                    continue; // **spread: keep the sound nondet default
-                  exprt kv = convert_expression(json_member(kw, "value"));
-                  if(kv.is_nil())
-                    continue;
-                  // coerce_element interns the key to a string-id
-                  // handle under the native SMT-String backend (a raw
-                  // string struct in a handle-typed array crashed
-                  // simplify_rec's type postcondition -- 39/51 corpus
-                  // TOERRs when this site bypassed it).
-                  ks.push_back(coerce_element(
-                    python_string_literal(kn), kat.element_type()));
-                  if(is_python_value_type(vat.element_type()))
-                    vs.push_back(wrap_value(kv));
-                  else
-                    vs.push_back(coerce_element(kv, vat.element_type()));
-                  ++nkw;
-                }
-                while(ks.size() < PYTHON_MAX_DICT_SIZE)
-                {
-                  ks.push_back(safe_zero(kat.element_type()));
-                  vs.push_back(safe_zero(vat.element_type()));
-                }
-                // Fill any gap params before the kwargs slot with their
-                // defaults (append_method_defaults), then the dict.
-                append_method_defaults(cls_name, mty, mcall_args);
-                while(mcall_args.size() + 1 < mparams2.size())
-                  mcall_args.push_back(
-                    safe_zero(mparams2[mcall_args.size()].type()));
-                if(mcall_args.size() + 1 == mparams2.size())
-                  mcall_args.push_back(struct_exprt{
-                    {from_integer(
-                       static_cast<long long>(nkw), signedbv_typet{64}),
-                     array_exprt{std::move(ks), kat},
-                     array_exprt{std::move(vs), vat}},
-                    dt});
-              }
-              else if(
-                !mparams2.empty() &&
-                is_python_dict_type(mparams2.back().type()) &&
-                mcall_args.size() < mparams2.size())
-              {
-                // No keyword arguments: the **kwargs param is the EMPTY
-                // dict (CPython), never a nondet -- the GOTO layer's
-                // too-few-arguments nondet insertion both lost the
-                // "key not in kwargs" precision (required-kwarg contracts)
-                // and exposed a latent l2_rename_rvalues(nondet_symbol)
-                // symex crash on aws_untagged.
-                append_method_defaults(cls_name, mty, mcall_args);
-                while(mcall_args.size() + 1 < mparams2.size())
-                  mcall_args.push_back(
-                    safe_zero(mparams2[mcall_args.size()].type()));
-                if(mcall_args.size() + 1 == mparams2.size())
-                  mcall_args.push_back(safe_zero(mparams2.back().type()));
-              }
-            }
-            append_method_defaults(cls_name, mty, mcall_args);
-            return side_effect_expr_function_callt{
-              msym->symbol_expr(),
-              std::move(mcall_args),
-              mty.return_type(),
-              get_location(expr)};
-          }
-
-          // Multi-owner: virtual dispatch via __class_tag.
-          // Assign the matching branch's call result to a
-          // shared tmp symbol.
-          //
-          // Return type: use the first owner's return type;
-          // the code_typet contract across overrides is
-          // conventionally the same.
-          irep_idt first_mid{
-            "python::" + method_owners.front() + "::" + method_name};
-          const symbolt *first_sym = symbol_table.lookup(first_mid);
-          typet ret_type = to_code_type(first_sym->type).return_type();
-
-          static unsigned vdisp_ctr = 0;
-          std::string tn = "__vdisp_" + std::to_string(vdisp_ctr++);
-          std::string tq = qualify_name(tn);
-          irep_idt ti{tq};
-          if(symbol_table.lookup(ti) == nullptr)
-          {
-            symbolt ts{ti, ret_type, "python"};
-            ts.base_name = tn;
-            ts.is_lvalue = true;
-            ts.is_state_var = true;
-            symbol_table.add(ts);
-          }
-          symbol_exprt result_sym = symbol_table.lookup_ref(ti).symbol_expr();
-
-          // Read __class_tag from the wrapped struct.
-          pointer_typet i32_ptr{signedbv_typet{32}, 64};
-          dereference_exprt class_tag{
-            typecast_exprt{python_value_class_ptr(obj), i32_ptr},
-            signedbv_typet{32}};
-
-          for(const auto &cls_name : method_owners)
-          {
-            const auto &cls_type = class_types.at(cls_name);
-            irep_idt mid{"python::" + cls_name + "::" + method_name};
-            const symbolt *msym = symbol_table.lookup(mid);
-            const code_typet &mty = to_code_type(msym->type);
-
-            exprt::operandst mcall_args;
-            pointer_typet cls_ptr_type{cls_type, 64};
-            exprt self_ptr =
-              typecast_exprt{python_value_class_ptr(obj), cls_ptr_type};
-            bool has_self = !mty.parameters().empty() &&
-                            mty.parameters()[0].type().id() == ID_pointer;
-            if(has_self)
-              mcall_args.push_back(self_ptr);
-            for(std::size_t i = 0; i < call_args.size(); i++)
-            {
-              exprt av = call_args[i];
-              std::size_t pidx = mcall_args.size();
-              if(
-                pidx < mty.parameters().size() &&
-                av.type() != mty.parameters()[pidx].type())
-                av = safe_typecast(av, mty.parameters()[pidx].type());
-              mcall_args.push_back(std::move(av));
-            }
-            append_method_defaults(cls_name, mty, mcall_args);
-
-            auto tit = class_tag_ids.find(cls_name);
-            if(tit == class_tag_ids.end())
-              continue;
-            exprt tag_match = equal_exprt{
-              class_tag, from_integer(tit->second, signedbv_typet{32})};
-
-            code_blockt branch;
-            side_effect_expr_function_callt call{
-              msym->symbol_expr(),
-              std::move(mcall_args),
-              mty.return_type(),
-              get_location(expr)};
-            exprt call_result = call;
-            if(call_result.type() != ret_type)
-              call_result = safe_typecast(call_result, ret_type);
-            branch.add(code_frontend_assignt{result_sym, call_result});
-            pending_checks.push_back(
-              code_ifthenelset{std::move(tag_match), std::move(branch)});
-          }
-          return std::move(result_sym);
+          // a class that has the method is dispatch_method_by_tag's: not
+          // reached for a tagged receiver
+          return side_effect_expr_nondett{obj.type(), get_location(expr)};
         }
         // Non-struct type (e.g., struct_tag_typet for strings) — return nondet
         return side_effect_expr_nondett{obj.type(), get_location(expr)};
@@ -4037,6 +3797,8 @@ std::optional<exprt> python_convertert::try_method_call(
       if(tag.substr(0, 13) == "python_class_")
       {
         std::string class_name = tag.substr(13);
+        // the receiver's class (class_name becomes the method's owner)
+        const std::string class_name_of_receiver = class_name;
         irep_idt method_id{"python::" + class_name + "::" + method_name};
         const symbolt *method_sym = symbol_table.lookup(method_id);
         // Constant-directed dispatcher folding for bound methods.
@@ -4672,88 +4434,92 @@ std::optional<exprt> python_convertert::try_method_call(
             }
           }
 
-          // Check for dynamic dispatch: if subclasses override this method,
-          // dispatch based on __class_tag
-          std::vector<std::pair<std::string, irep_idt>> dispatch_targets;
-          for(const auto &[sub_name, sub_bases] : class_bases)
+          // PLR 3.3.10: the method is looked up on the instance's class: a
+          // subclass's override is called through the dispatcher of
+          // dispatch_overridden_methods (an unbound `Class.m(obj)` is the
+          // class's own function)
+          symbol_exprt callee = method_sym->symbol_expr();
+          if(is_unbound_class_call || nonvirtual_calls.count(&expr) > 0)
+            callee.set("#python_nonvirtual", true);
+          // Overrides (converted already) whose results are of another type
+          // than the method's: the call here, by the instance's class tag,
+          // and the results joined as tagged values (the dispatcher keeps
+          // the method's result type)
+          else if(
+            obj.type().id() == ID_pointer || obj.id() == ID_symbol ||
+            obj.id() == ID_dereference)
           {
-            for(const auto &base : sub_bases)
+            const typet &rt = method_type.return_type();
+            auto joinable = [this](const typet &t)
             {
-              if(base == class_name)
-              {
-                irep_idt sub_method_id{
-                  "python::" + sub_name + "::" + method_name};
-                if(symbol_table.lookup(sub_method_id) != nullptr)
-                  dispatch_targets.emplace_back(sub_name, sub_method_id);
-                break;
-              }
-            }
-          }
-
-          if(!dispatch_targets.empty())
-          {
-            // Read __class_tag from the object
-            exprt deref_obj =
-              obj.type().id() == ID_pointer ? dereference_exprt{obj} : obj;
-            exprt tag_field =
-              member_exprt{deref_obj, "__class_tag", signedbv_typet{32}};
-
-            // Overrides may return different types (`def m(self): pass`
-            // returns None, an override `return 3` an int): each is called
-            // with its own return type and the results join as a
-            // python_value when they differ and are all scalar or tagged.
-            typet result_type = method_type.return_type();
-            {
-              auto joinable = [](const typet &t)
-              {
-                return is_python_value_type(t) || t.id() == ID_signedbv ||
-                       t.id() == ID_integer || t.id() == ID_floatbv ||
-                       t.id() == ID_bool || is_python_string_type(t);
-              };
-              bool differ = false, all_joinable = joinable(result_type);
-              for(const auto &target : dispatch_targets)
-              {
-                const typet &st =
-                  to_code_type(symbol_table.lookup_ref(target.second).type)
-                    .return_type();
-                differ = differ || st != result_type;
-                all_joinable = all_joinable && joinable(st);
-              }
-              if(differ && all_joinable)
-                result_type = python_value_type();
-            }
-            auto dispatch_call = [&](const symbolt &callee) -> exprt
-            {
-              const typet &own =
-                to_code_type(callee.type).return_type() != result_type &&
-                    is_python_value_type(result_type)
-                  ? to_code_type(callee.type).return_type()
-                  : result_type;
-              exprt c = side_effect_expr_function_callt{
-                callee.symbol_expr(), arguments, own, get_location(expr)};
-              return own == result_type ? c : wrap_value(c);
+              return is_python_value_type(t) || t.id() == ID_signedbv ||
+                     t.id() == ID_integer || t.id() == ID_floatbv ||
+                     t.id() == ID_bool || is_python_string_type(t);
             };
-
-            // Build if-then-else chain: check subclass tags first
-            exprt result_call = dispatch_call(*method_sym);
-
-            for(auto it = dispatch_targets.rbegin();
-                it != dispatch_targets.rend();
-                ++it)
+            const auto groups =
+              method_owner_groups(class_name_of_receiver, method_name);
+            bool differ = false, all_joinable = joinable(rt), same_arity = true;
+            for(const auto &[owner, tags] : groups)
             {
-              const auto &[sub_name, sub_method_id] = *it;
-              const symbolt &sub_sym = symbol_table.lookup_ref(sub_method_id);
-              exprt sub_call = dispatch_call(sub_sym);
-              exprt tag_check = equal_exprt{
-                tag_field,
-                from_integer(class_tag_ids[sub_name], signedbv_typet{32})};
-              result_call = if_exprt{tag_check, sub_call, result_call};
+              const symbolt *os =
+                symbol_table.lookup("python::" + owner + "::" + method_name);
+              if(os == nullptr || os == method_sym)
+                continue;
+              const code_typet &ot = to_code_type(os->type);
+              differ = differ || ot.return_type() != rt;
+              all_joinable = all_joinable && joinable(ot.return_type());
+              same_arity =
+                same_arity && ot.parameters().size() == arguments.size() &&
+                ot.parameters().size() == method_type.parameters().size();
             }
-            return result_call;
+            if(differ && all_joinable && same_arity && !arguments.empty())
+            {
+              const exprt self_arg = evaluate_once(arguments.front());
+              const exprt tag_field = dereference_exprt{
+                typecast_exprt{self_arg, pointer_typet{signedbv_typet{32}, 64}},
+                signedbv_typet{32}};
+              auto call_owner = [&](const symbolt &os) -> exprt
+              {
+                const code_typet &ot = to_code_type(os.type);
+                exprt::operandst oargs;
+                for(std::size_t i = 0; i < ot.parameters().size(); ++i)
+                {
+                  const exprt a = i == 0 ? self_arg : arguments[i];
+                  oargs.push_back(
+                    i == 0 ? typecast_exprt::conditional_cast(
+                               a, ot.parameters()[0].type())
+                           : coerce_call_argument(
+                               a,
+                               ot.parameters()[i].type(),
+                               ot.parameters()[i].get_identifier()));
+                }
+                symbol_exprt f = os.symbol_expr();
+                f.set("#python_nonvirtual", true);
+                exprt c = side_effect_expr_function_callt{
+                  std::move(f),
+                  std::move(oargs),
+                  ot.return_type(),
+                  get_location(expr)};
+                return is_python_value_type(c.type()) ? c : wrap_value(c);
+              };
+              exprt result = call_owner(*method_sym);
+              for(const auto &[owner, tags] : groups)
+              {
+                const symbolt *os =
+                  symbol_table.lookup("python::" + owner + "::" + method_name);
+                if(os == nullptr || os == method_sym)
+                  continue;
+                exprt::operandst eqs;
+                for(const int t : tags)
+                  eqs.push_back(equal_exprt{
+                    tag_field, from_integer(t, signedbv_typet{32})});
+                result = if_exprt{disjunction(eqs), call_owner(*os), result};
+              }
+              return result;
+            }
           }
-
           side_effect_expr_function_callt call{
-            method_sym->symbol_expr(),
+            std::move(callee),
             std::move(arguments),
             method_type.return_type(),
             get_location(expr)};
