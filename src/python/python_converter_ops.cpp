@@ -318,6 +318,19 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
 
   if(left.is_nil() || right.is_nil())
     return nil_exprt{};
+  return convert_bin_op_values(op, std::move(left), std::move(right), expr);
+}
+
+exprt python_convertert::convert_bin_op_values(
+  const std::string &op,
+  exprt left,
+  exprt right,
+  const jsont &expr)
+{
+  // PLR 3.3.8: an operand that may be a class instance: its special method
+  // (instance_binary_operation; the operands' built-in types below)
+  if(auto r = instance_binary_operation(op, left, right, expr))
+    return std::move(*r);
 
   // Set operators on a set held in a list (sets of strings).
   {
@@ -407,107 +420,6 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
       return struct_exprt{std::move(vals), tt};
     }
     return side_effect_expr_nondett{tup.type(), get_location(expr)};
-  }
-
-  // PLR §3.3.1: binary-operator dunder dispatch — if the
-  // left operand is a user-defined class instance with a
-  // matching __<op>__ method, dispatch to it.
-  //
-  // PLR §3.3.1 reflected variant: if left lacks the
-  // method but the right operand has the __r<op>__
-  // reflected method, Python tries right.__r<op>__(left).
-  // We cover both.
-  {
-    static const std::map<std::string, std::pair<std::string, std::string>>
-      op_to_dunder = {
-        {"Add", {"__add__", "__radd__"}},
-        {"Sub", {"__sub__", "__rsub__"}},
-        {"Mult", {"__mul__", "__rmul__"}},
-        {"MatMult", {"__matmul__", "__rmatmul__"}},
-        {"Div", {"__truediv__", "__rtruediv__"}},
-        {"FloorDiv", {"__floordiv__", "__rfloordiv__"}},
-        {"Mod", {"__mod__", "__rmod__"}},
-        {"Pow", {"__pow__", "__rpow__"}},
-        {"LShift", {"__lshift__", "__rlshift__"}},
-        {"RShift", {"__rshift__", "__rrshift__"}},
-        {"BitOr", {"__or__", "__ror__"}},
-        {"BitXor", {"__xor__", "__rxor__"}},
-        {"BitAnd", {"__and__", "__rand__"}}};
-    auto du = op_to_dunder.find(op);
-    if(du != op_to_dunder.end())
-    {
-      auto try_dispatch = [&](
-                            const exprt &self,
-                            const exprt &other,
-                            const std::string &meth) -> exprt
-      {
-        std::string tag;
-        if(self.type().id() == ID_struct)
-          tag = id2string(to_struct_type(self.type()).get_tag());
-        else if(self.type().id() == ID_struct_tag)
-          tag = id2string(to_struct_tag_type(self.type()).get_identifier());
-        if(tag.substr(0, 13) != "python_class_")
-          return nil_exprt{};
-        std::string bare = tag.substr(13);
-        for(const std::string &prefix :
-            {std::string{"python::"} + tag + "::" + meth,
-             std::string{"python::"} + bare + "::" + meth})
-        {
-          const symbolt *ds = symbol_table.lookup(irep_idt{prefix});
-          if(ds != nullptr)
-          {
-            typet ret_type = self.type();
-            exprt other_arg = other;
-            if(ds->type.id() == ID_code)
-            {
-              const auto &ct = to_code_type(ds->type);
-              ret_type = ct.return_type();
-              if(ct.parameters().size() >= 2)
-              {
-                const typet &param1_t = ct.parameters()[1].type();
-                if(other_arg.type() != param1_t)
-                  other_arg = safe_typecast(other_arg, param1_t);
-              }
-            }
-            return exprt{side_effect_expr_function_callt{
-              ds->symbol_expr(),
-              {address_of_exprt{self}, other_arg},
-              ret_type,
-              source_locationt{}}};
-          }
-        }
-        return nil_exprt{};
-      };
-
-      exprt direct = try_dispatch(left, right, du->second.first);
-      if(direct.id() != ID_nil)
-        return direct;
-      exprt reflected = try_dispatch(right, left, du->second.second);
-      if(reflected.id() != ID_nil)
-        return reflected;
-
-      // PLR §3.3.8: both __op__ (left) and __r op__ (right) failed. If a
-      // concrete user-class operand provably cannot handle the operator (its
-      // MRO defines neither the direct nor the reflected dunder) and the other
-      // operand is not Any, the operation is a definite TypeError. Builtins
-      // never reflect-handle a user class, so class-vs-builtin is caught too;
-      // python_value (Any) operands are never flagged (no false positive).
-      // Inherited dunders are respected via class_mro_defines, so this does not
-      // fire when the method is inherited.
-      const bool left_cant =
-        concrete_class_lacks_dunder(left.type(), du->second.first.c_str()) &&
-        concrete_class_lacks_dunder(left.type(), du->second.second.c_str());
-      const bool right_cant =
-        concrete_class_lacks_dunder(right.type(), du->second.first.c_str()) &&
-        concrete_class_lacks_dunder(right.type(), du->second.second.c_str());
-      if(
-        (left_cant && !is_python_value_type(right.type())) ||
-        (right_cant && !is_python_value_type(left.type())))
-      {
-        emit_conditional_exception(true_exprt{}, "TypeError");
-        return side_effect_expr_nondett{python_int_type(), source_locationt{}};
-      }
-    }
   }
 
   // PLR §6.7: type compatibility for binary operators. Python
@@ -1065,8 +977,12 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
     (is_python_value_type(left.type()) || is_python_value_type(right.type())))
   {
     // A str or a list operand with a tagged one: + and * (concatenation,
-    // repetition; tagged_arithmetic).
+    // repetition; tagged_arithmetic). A tuple is boxed (a tagged tuple).
     const bool seq_op = op == "Add" || op == "Mult";
+    if(seq_op && is_python_tuple_type(left.type()))
+      left = wrap_value(left);
+    if(seq_op && is_python_tuple_type(right.type()))
+      right = wrap_value(right);
     auto numeric_or_tagged = [&](const typet &t)
     {
       return is_python_value_type(t) || t.id() == ID_signedbv ||
@@ -1337,7 +1253,18 @@ exprt python_convertert::tagged_arithmetic(
         return {};
       return {
         {python_value_is(e, python_type_tagt::STR), python_value_str(e)},
-        {python_value_is(e, python_type_tagt::LIST), python_value_list(e)}};
+        {python_value_is(e, python_type_tagt::LIST), python_value_list(e)},
+        // a tuple's box has the layout of a list (box_tuple)
+        {python_value_is(e, python_type_tagt::TUPLE), python_value_list(e)}};
+    };
+    // whether a view is a tuple's: its condition is the TUPLE tag test
+    auto tuple_view = [&](const viewt &v)
+    {
+      return v.cond.id() == ID_equal &&
+             to_equal_expr(v.cond).rhs() ==
+               from_integer(
+                 static_cast<int>(python_type_tagt::TUPLE),
+                 to_equal_expr(v.cond).rhs().type());
     };
     const auto ls = seq_views(left), rs = seq_views(right);
     auto all_l = lv, all_r = rv;
@@ -1357,7 +1284,10 @@ exprt python_convertert::tagged_arithmetic(
           return x.type().id() == ID_signedbv || x.type().id() == ID_integer ||
                  x.type().id() == ID_bool;
         };
-        const bool ok = op == "Add" ? ((l_str && r_str) || (l_list && r_list))
+        const bool l_tuple = l_list && tuple_view(l);
+        const bool r_tuple = r_list && tuple_view(r);
+        const bool ok = op == "Add" ? ((l_str && r_str) ||
+                                       (l_list && r_list && l_tuple == r_tuple))
                                     : (((l_str || l_list) && is_int(r.value)) ||
                                        ((r_str || r_list) && is_int(l.value)));
         if(!ok)
@@ -1387,6 +1317,31 @@ exprt python_convertert::tagged_arithmetic(
           continue;
         }
         const exprt simple_cond = simplify_expr(cond, namespacet{symbol_table});
+        if(l_tuple || r_tuple)
+        {
+          // a tuple's concatenation or repetition is a tuple: the list's
+          // box, tagged TUPLE
+          static unsigned tctr = 0;
+          const std::string nm = "__tuple_op_" + std::to_string(tctr++);
+          const irep_idt tid{qualify_name(nm)};
+          symbolt ts{tid, python_value_type(), "python"};
+          ts.base_name = nm;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          ts.is_static_lifetime = current_function.empty();
+          symbol_table.add(ts);
+          const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+          pending_checks.push_back(code_frontend_assignt{t, wrap_value(v)});
+          pending_checks.push_back(code_frontend_assignt{
+            python_value_tag(t),
+            from_integer(
+              static_cast<int>(python_type_tagt::TUPLE),
+              python_value_tag(t).type())});
+          guard_pending_checks(before, cond);
+          valid = or_exprt{valid, cond};
+          results.emplace_back(simple_cond, t);
+          continue;
+        }
         raw_results.emplace_back(simple_cond, v);
         v = wrap_value(v);
         guard_pending_checks(before, cond);
@@ -1394,8 +1349,8 @@ exprt python_convertert::tagged_arithmetic(
         results.emplace_back(simple_cond, v);
       }
   }
-  // A tuple, a complex number or an instance (its __add__, __radd__, ...),
-  // and the formatting `str % x`, are not encoded here: fail closed. Any
+  // A complex number or an instance (its __add__, __radd__, ...), and the
+  // formatting `str % x`, are not encoded here: fail closed. Any
   // other combination of the operands' types raises TypeError (PLR 6.7:
   // None + 1, [1] + "a", "a" * 1.5).
   {
@@ -1412,10 +1367,9 @@ exprt python_convertert::tagged_arithmetic(
         return false_exprt{};
       if(!own_obligation)
         return python_value_is(e, python_type_tagt::COMPLEX);
+      // (a tuple: + and * above; any other operator raises TypeError)
       return or_exprt{
-        or_exprt{
-          python_value_is(e, python_type_tagt::TUPLE),
-          python_value_is(e, python_type_tagt::COMPLEX)},
+        python_value_is(e, python_type_tagt::COMPLEX),
         python_value_is(e, python_type_tagt::CLASS)};
     };
     exprt not_encoded = or_exprt{opaque(left), opaque(right)};
@@ -1427,7 +1381,7 @@ exprt python_convertert::tagged_arithmetic(
     source_locationt nloc = get_location(expr);
     nloc.set_property_class("python-not-encoded");
     nloc.set_comment(
-      "arithmetic on a tagged tuple, complex number or instance, or str "
+      "arithmetic on a tagged complex number or instance, or str "
       "formatting of a tagged value");
     code_assertt na{not_exprt{not_encoded}};
     na.add_source_location() = nloc;

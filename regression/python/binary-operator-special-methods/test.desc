@@ -1,0 +1,22 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.3.8: `x op y` of instances (typed or tagged) calls the special
+methods in CPython's order: the right operand's reflected method first
+when its class is a proper subclass of the left's that overrides it,
+then `x.__op__(y)`, then `y.__rop__(x)` when the types differ; the first
+result that is not NotImplemented, else TypeError
+(instance_binary_operation). `x op= y` of an instance without __iop__ is
+`x = x op y`. At 43e67a737c5 the negations of lines 38 (subclass
+priority), 39 (V.__add__ returning NotImplemented for a str raised
+nothing) and 43 (a tagged str plus an instance raised nothing) verified:
+false proofs; tagged instance operands were not encoded. Line 52: a name
+rebound to a value of another type (a versioned symbol) was read stale by
+the name-to-name alias assignment (`d = c` read the first c: a false
+proof at 43e67a737c5).

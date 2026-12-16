@@ -5575,11 +5575,22 @@ exprt python_convertert::python_truthiness(const exprt &e)
         python_value_is(e, python_type_tagt::SET)},
       notequal_exprt{first_word, from_integer(0, signedbv_typet{64})}};
     const exprt set_truthy = false_exprt{};
-    // PLR 4.1 (truth value testing): a function and a module are true (they
-    // define neither __bool__ nor __len__)
+    // PLR 4.1 (truth value testing): a function, a module and NotImplemented
+    // are true (they define neither __bool__ nor __len__; NotImplemented's
+    // truth is deprecated, true in 3.12)
+    // (MODULE and NOT_IMPLEMENTED are the last tags: one comparison)
+    static_assert(
+      static_cast<int>(python_type_tagt::NOT_IMPLEMENTED) ==
+        static_cast<int>(python_type_tagt::MODULE) + 1,
+      "the always-true tags from MODULE on");
     const exprt always_truthy = or_exprt{
       python_value_is(e, python_type_tagt::CLOSURE),
-      python_value_is(e, python_type_tagt::MODULE)};
+      binary_relation_exprt{
+        python_value_tag(e),
+        ID_ge,
+        from_integer(
+          static_cast<int>(python_type_tagt::MODULE),
+          python_value_tag(e).type())}};
     return or_exprt{
       or_exprt{or_exprt{bool_truthy, int_truthy}, float_truthy},
       or_exprt{
@@ -6319,7 +6330,10 @@ exprt python_convertert::value_equal_same_kind(const exprt &a, const exprt &b)
           tag_is(python_type_tagt::MODULE),
           exprt{
             equal_exprt{python_value_class_ptr(a), python_value_class_ptr(b)}},
-          exprt{some_bool}}}}};
+          if_exprt{
+            tag_is(python_type_tagt::NOT_IMPLEMENTED),
+            exprt{true_exprt{}},
+            exprt{some_bool}}}}}};
   return and_exprt{
     tags_eq,
     if_exprt{

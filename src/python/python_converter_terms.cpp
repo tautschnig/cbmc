@@ -241,11 +241,11 @@ exprt python_convertert::convert_name(const jsont &expr)
     return python_none_value();
   else if(id == "NotImplemented")
   {
-    // NotImplemented is a Python singleton returned by __op__ methods
-    // when the operation is not supported for the given operand types.
-    // A distinct sentinel integer lets callers at least detect it;
-    // precise modelling is left to Step 2 (module support plan).
-    return from_integer(mp_integer{-4611686018427387903LL}, python_int_type());
+    // PLR 3.2: NotImplemented, a singleton of its own type, returned by
+    // the binary special methods for an operand they do not handle
+    // (instance_binary_operation tests for it)
+    return make_python_value(
+      python_type_tagt::NOT_IMPLEMENTED, from_integer(0, signedbv_typet{64}));
   }
   else if(id == "Ellipsis")
   {

@@ -4339,7 +4339,9 @@ exprt python_convertert::convert_attribute(const jsont &expr)
   // A field holding a list or dict by pointer denotes the object (an lvalue: stores
   // through it reach the object every alias refers to).
   if(
-    r.id() == ID_member && r.type().id() == ID_pointer &&
+    (r.id() == ID_member ||
+     (r.id() == ID_symbol && r.get_bool("#python_field_reference"))) &&
+    r.type().id() == ID_pointer &&
     (is_python_list_type(to_pointer_type(r.type()).base_type()) ||
      is_python_dict_type(to_pointer_type(r.type()).base_type())))
     return dereference_exprt{r};
@@ -4975,16 +4977,13 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
           "AttributeError");
       }
     }
-    // If any known user class has this attribute, dereference
-    // __class_ptr through its struct type and read the field.
-    // We pick the first matching class; when multiple classes
-    // share the attribute name the result's type comes from
-    // the first. Callers that need precision should narrow
-    // with isinstance first.
-    for(const auto &[cls_name, cls_type] : class_types)
+    // PLR 3.3.2, 6.3.1: the field of the instance's class. Each class
+    // that has the attribute is read through its own struct type, by the
+    // instance's class tag (read once); the results join as one type or
+    // as tagged values.
+    auto read_of =
+      [&](const std::string &cls_name, const struct_typet &cls_type) -> exprt
     {
-      if(!cls_type.has_component(attr))
-        continue;
       const typet &field_type = cls_type.get_component(attr).type();
       exprt class_ptr = python_value_class_ptr(value);
       pointer_typet cls_ptr_type{cls_type, 64};
@@ -5030,6 +5029,92 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
         }
       }
       return member_exprt{std::move(deref), attr, field_type};
+    };
+    std::vector<std::pair<int, exprt>> reads;
+    for(const auto &[cls_name, cls_type] : class_types)
+    {
+      if(!cls_type.has_component(attr))
+        continue;
+      const auto tid = class_tag_ids.find(cls_name);
+      reads.emplace_back(
+        tid == class_tag_ids.end() ? -1 : tid->second,
+        read_of(cls_name, cls_type));
+    }
+    if(reads.size() == 1)
+      return reads.front().second;
+    if(!reads.empty())
+    {
+      const source_locationt loc = get_location(expr);
+      auto temp = [&](const std::string &stem, const typet &t)
+      {
+        static unsigned ctr = 0;
+        const std::string nm = stem + std::to_string(ctr++);
+        const irep_idt id{qualify_name(nm)};
+        symbolt ts{id, t, "python"};
+        ts.base_name = nm;
+        ts.is_lvalue = true;
+        ts.is_state_var = true;
+        ts.is_static_lifetime = current_function.empty();
+        symbol_table.add(ts);
+        return symbol_table.lookup_ref(id).symbol_expr();
+      };
+      const symbol_exprt class_tag = temp("__attr_class_", signedbv_typet{32});
+      pending_checks.push_back(code_frontend_assignt{
+        class_tag,
+        if_exprt{
+          python_value_is(value, python_type_tagt::CLASS),
+          dereference_exprt{
+            typecast_exprt{
+              python_value_class_ptr(value),
+              pointer_typet{signedbv_typet{32}, 64}},
+            signedbv_typet{32}},
+          from_integer(-1, signedbv_typet{32})}});
+      bool same = true;
+      for(const auto &r : reads)
+        same = same && r.second.type() == reads.front().second.type();
+      // one type: the field itself, of the instance's class (an lvalue, so
+      // that a method mutating it, `o.l.append(x)`, reaches the object)
+      if(same)
+      {
+        exprt chain = reads.back().second;
+        for(std::size_t i = reads.size() - 1; i-- > 0;)
+          if(reads[i].first >= 0)
+            chain = if_exprt{
+              equal_exprt{
+                class_tag, from_integer(reads[i].first, signedbv_typet{32})},
+              reads[i].second,
+              chain};
+        // a reference (a pointer field): the pointer, read once
+        if(chain.type().id() == ID_pointer)
+        {
+          symbol_exprt p = temp("__attr_ref_", chain.type());
+          pending_checks.push_back(code_frontend_assignt{p, std::move(chain)});
+          // (convert_attribute dereferences a list or dict field)
+          p.set("#python_field_reference", true);
+          return exprt{p};
+        }
+        return chain;
+      }
+      const typet rt = python_value_type();
+      const symbol_exprt res = temp("__attr_read_", rt);
+      pending_checks.push_back(
+        code_frontend_assignt{res, side_effect_expr_nondett{rt, loc}});
+      for(auto &[tid, v] : reads)
+      {
+        if(tid < 0)
+          continue;
+        exprt w = v;
+        if(w.type() != rt)
+        {
+          if(!can_wrap_method_result(w.type()))
+            continue; // (any value)
+          w = wrap_value(w);
+        }
+        pending_checks.push_back(code_ifthenelset{
+          equal_exprt{class_tag, from_integer(tid, signedbv_typet{32})},
+          code_frontend_assignt{res, std::move(w)}});
+      }
+      return exprt{res};
     }
     log_overapprox("attribute '" + attr + "': using nondet over-approximation");
     return side_effect_expr_nondett{python_int_type(), source_locationt{}};

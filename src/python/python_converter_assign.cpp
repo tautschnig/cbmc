@@ -1654,6 +1654,14 @@ codet python_convertert::convert_assign(const jsont &stmt)
     {
       std::string lhs_name = json_string(json_member(single_target, "id"));
       std::string rhs_name = json_string(json_member(value, "id"));
+      // A name rebound to a value of another type is a versioned symbol
+      // (variable_versions): the alias shortcuts below read the name's
+      // first symbol, a stale value then (`a = a + b; r = a` read the old
+      // a); the general path reads the current one.
+      if(
+        variable_versions.count(qualify_name(rhs_name)) > 0 ||
+        variable_versions.count(qualify_name(lhs_name)) > 0)
+        rhs_name.clear();
       if(!lhs_name.empty() && !rhs_name.empty())
       {
         irep_idt lhs_id{qualify_name(lhs_name)};
@@ -5588,6 +5596,233 @@ codet python_convertert::convert_aug_assign(const jsont &stmt)
   const jsont &op_node = json_member(stmt, "op");
   const jsont &value = json_member(stmt, "value");
   source_locationt loc = get_location(stmt);
+
+  // PLR 7.2.1, 3.3.8: `x op= y` of an instance is `x = x.__iop__(y)` when
+  // its class defines the in-place method, else `x = x op y` (the binary
+  // operator's special methods, instance_binary_operation). The target is
+  // read twice: a name, or an attribute or subscript without calls.
+  if(
+    is_node_type(target, "Name") ||
+    ((is_node_type(target, "Attribute") || is_node_type(target, "Subscript")) &&
+     !json_has_call(target)))
+  {
+    static const std::map<std::string, std::string> dunder = {
+      {"Add", "add"},
+      {"Sub", "sub"},
+      {"Mult", "mul"},
+      {"MatMult", "matmul"},
+      {"Div", "truediv"},
+      {"FloorDiv", "floordiv"},
+      {"Mod", "mod"},
+      {"Pow", "pow"},
+      {"LShift", "lshift"},
+      {"RShift", "rshift"},
+      {"BitOr", "or"},
+      {"BitXor", "xor"},
+      {"BitAnd", "and"}};
+    const auto d = dunder.find(json_string(json_member(op_node, "_type")));
+    if(d != dunder.end())
+    {
+      // the target's type, without its checks (it is converted again)
+      const std::size_t before = pending_checks.size();
+      const exprt probe = convert_expression(target);
+      pending_checks.erase(
+        pending_checks.begin() + static_cast<std::ptrdiff_t>(before),
+        pending_checks.end());
+      typet t = probe.type();
+      if(t.id() == ID_pointer)
+        t = to_pointer_type(t).base_type();
+      if(t.id() == ID_struct_tag)
+      {
+        const symbolt *ts =
+          symbol_table.lookup(to_struct_tag_type(t).get_identifier());
+        if(ts != nullptr)
+          t = ts->type;
+      }
+      std::string cls;
+      if(t.id() == ID_struct)
+      {
+        const std::string tag = id2string(to_struct_type(t).get_tag());
+        if(
+          tag.rfind("python_class_", 0) == 0 &&
+          class_types.count(tag.substr(13)) > 0)
+          cls = tag.substr(13);
+      }
+      const std::string iop = "__i" + d->second + "__";
+      const std::string op = "__" + d->second + "__",
+                        rop = "__r" + d->second + "__";
+      auto defines = [&](const std::string &c, const std::string &m)
+      {
+        auto mi = class_mro.find(c);
+        const std::vector<std::string> mro =
+          mi != class_mro.end() && !mi->second.empty()
+            ? mi->second
+            : std::vector<std::string>{c};
+        for(const auto &x : mro)
+        {
+          const symbolt *s =
+            symbol_table.lookup(irep_idt{"python::" + x + "::" + m});
+          if(s != nullptr && s->type.id() == ID_code)
+            return true;
+        }
+        return false;
+      };
+      bool tagged_relevant = false;
+      const bool tagged_target =
+        !probe.is_nil() && is_python_value_type(probe.type());
+      for(const auto &[c, tid] : class_tag_ids)
+        if(class_types.count(c) > 0)
+        {
+          tagged_relevant =
+            tagged_relevant || defines(c, op) || defines(c, rop);
+        }
+      // a right operand that may be an instance (`n += V(1)`): the binary
+      // operator's special methods
+      // (an int, float, bool or str target only: an immutable value, for
+      // which `x op= y` is `x = x op y`; a list's += extends it in place)
+      bool value_instance = false;
+      const typet &pt = probe.type();
+      const bool immutable_target =
+        !probe.is_nil() &&
+        (pt.id() == ID_signedbv || pt.id() == ID_integer ||
+         pt.id() == ID_floatbv || pt.id() == ID_bool ||
+         is_python_tuple_type(pt) || is_python_string_type(pt));
+      const bool list_target =
+        !probe.is_nil() && is_python_list_type(probe.type());
+      if(cls.empty() && (tagged_target || immutable_target || list_target))
+      {
+        const std::size_t vb = pending_checks.size();
+        const exprt vprobe =
+          is_node_type(value, "Name") || is_node_type(value, "Constant")
+            ? convert_expression(value)
+            : exprt{nil_exprt{}};
+        pending_checks.erase(
+          pending_checks.begin() + static_cast<std::ptrdiff_t>(vb),
+          pending_checks.end());
+        const typet &vt = vprobe.type();
+        const bool value_tagged = !vprobe.is_nil() && is_python_value_type(vt);
+        // the class of a typed instance value (an instance read through its
+        // pointer is a class struct)
+        std::string vcls;
+        {
+          typet vt2 = vt;
+          if(vt2.id() == ID_pointer)
+            vt2 = to_pointer_type(vt2).base_type();
+          if(!vprobe.is_nil() && vt2.id() == ID_struct)
+          {
+            const std::string tg = id2string(to_struct_type(vt2).get_tag());
+            if(
+              tg.rfind("python_class_", 0) == 0 &&
+              class_types.count(tg.substr(13)) > 0)
+              vcls = tg.substr(13);
+          }
+        }
+        // a tagged value, or another expression (a call making an
+        // instance), with an immutable target: when a class has the
+        // operator's special methods
+        value_instance = immutable_target && tagged_relevant &&
+                         (value_tagged || (vprobe.is_nil() &&
+                                           !is_node_type(value, "Constant") &&
+                                           !is_node_type(value, "Name")));
+        if(!vcls.empty() && immutable_target)
+          value_instance = true;
+        // PLR 7.2.1, 3.3.8: `lst += x` tries the number methods first (x's
+        // reflected method), then extends the list by x: an instance that
+        // is not iterable raises TypeError; an iterable one is not encoded
+        if(!vcls.empty() && list_target && defines(vcls, rop))
+          value_instance = true;
+        else if(!vcls.empty() && list_target)
+        {
+          if(defines(vcls, "__iter__") || defines(vcls, "__getitem__"))
+          {
+            source_locationt nloc = loc;
+            nloc.set_property_class("python-not-encoded");
+            nloc.set_comment("`list += instance` of an iterable instance");
+            code_assertt na{false_exprt{}};
+            na.add_source_location() = nloc;
+            pending_checks.push_back(std::move(na));
+          }
+          else
+            pending_checks.push_back(raise_if(true_exprt{}, "TypeError"));
+          return code_skipt{};
+        }
+        if(!vcls.empty() && tagged_target)
+        {
+          // a mutable built-in target (a list, dict or set) is changed in
+          // place: not encoded; any other is `x = x op y`
+          source_locationt nloc = loc;
+          nloc.set_property_class("python-not-encoded");
+          nloc.set_comment(
+            "an augmented assignment of a runtime-typed list, dict or set and "
+            "an instance");
+          code_assertt na{not_exprt{or_exprt{
+            or_exprt{
+              python_value_is(probe, python_type_tagt::LIST),
+              python_value_is(probe, python_type_tagt::DICT)},
+            python_value_is(probe, python_type_tagt::SET)}}};
+          na.add_source_location() = nloc;
+          pending_checks.push_back(std::move(na));
+          value_instance = true;
+        }
+      }
+      // (a tagged target may be a list, extended in place: the lowerings
+      // below, where an instance is not encoded)
+      if(!cls.empty() || value_instance)
+      {
+        // the target read: a copy in Load context
+        jsont target_load = target;
+        {
+          json_objectt load;
+          load["_type"] = json_stringt("Load");
+          to_json_object(target_load)["ctx"] = load;
+        }
+        // an Assign with the statement's position (not its AugAssign keys)
+        jsont assign_stmt = json_objectt{};
+        json_objectt &an = to_json_object(assign_stmt);
+        for(const auto &kv : to_json_object(stmt))
+          if(kv.first != "target" && kv.first != "op" && kv.first != "value")
+            an[kv.first] = kv.second;
+        an["_type"] = json_stringt("Assign");
+        json_arrayt tgts;
+        tgts.push_back(target);
+        an["targets"] = tgts;
+        if(!cls.empty() && defines(cls, iop))
+        {
+          json_objectt attr;
+          attr["_type"] = json_stringt("Attribute");
+          attr["value"] = target_load;
+          attr["attr"] = json_stringt(iop);
+          json_objectt load;
+          load["_type"] = json_stringt("Load");
+          attr["ctx"] = load;
+          for(const char *k : {"lineno", "col_offset"})
+            attr[k] = json_member(stmt, k);
+          json_objectt call;
+          call["_type"] = json_stringt("Call");
+          call["func"] = attr;
+          json_arrayt args;
+          args.push_back(value);
+          call["args"] = args;
+          call["keywords"] = json_arrayt{};
+          for(const char *k : {"lineno", "col_offset"})
+            call[k] = json_member(stmt, k);
+          an["value"] = call;
+        }
+        else
+        {
+          json_objectt binop;
+          binop["_type"] = json_stringt("BinOp");
+          binop["left"] = target_load;
+          binop["op"] = op_node;
+          binop["right"] = value;
+          for(const char *k : {"lineno", "col_offset"})
+            binop[k] = json_member(stmt, k);
+          an["value"] = binop;
+        }
+        return convert_assign(assign_stmt);
+      }
+    }
+  }
 
   // PLR §7.2.2: augmented assignment evaluates the LHS
   // expression exactly once. For a[idx()] += ... the

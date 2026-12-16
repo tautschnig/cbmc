@@ -3628,35 +3628,49 @@ codet python_convertert::convert_return(const jsont &stmt)
       const struct_typet &cls_type = class_types[call_name];
       source_locationt loc = get_location(stmt);
 
-      std::string tmp_name = "__ret_tmp_" + call_name;
-      std::string tmp_qname = qualify_name(tmp_name);
-      irep_idt tmp_id{tmp_qname};
-
-      if(symbol_table.lookup(tmp_id) == nullptr)
+      const std::string tmp_name = "__ret_tmp_" + call_name;
+      code_blockt block;
+      // PLR 6.3.4: each call makes a new object: constructed on the heap,
+      // through a pointer local to the call (one static temporary made
+      // every call return the same object when the result is a tagged
+      // value, held by its address)
+      const pointer_typet obj_ptr_type{cls_type, 64};
+      const std::string ptr_name = tmp_name + "_object";
+      const irep_idt ptr_id{qualify_name(ptr_name)};
+      if(symbol_table.lookup(ptr_id) == nullptr)
       {
-        symbolt tmp_sym{tmp_id, cls_type, "python"};
-        tmp_sym.base_name = tmp_name;
-        tmp_sym.is_lvalue = true;
-        tmp_sym.is_state_var = true;
-        symbol_table.add(tmp_sym);
+        symbolt ps{ptr_id, obj_ptr_type, "python"};
+        ps.base_name = ptr_name;
+        ps.is_lvalue = true;
+        ps.is_state_var = true;
+        ps.is_file_local = true;
+        symbol_table.add(ps);
       }
       else
+        symbol_table.get_writeable_ref(ptr_id).type = obj_ptr_type;
+      const symbol_exprt obj_ptr =
+        symbol_table.lookup_ref(ptr_id).symbol_expr();
+      block.add(code_frontend_declt{obj_ptr});
       {
-        // Idempotent re-call: refresh the temp's type from
-        // the (now fully populated) class_types entry.
-        symbol_table.get_writeable_ref(tmp_id).type = cls_type;
+        const auto size =
+          pointer_offset_size(cls_type, namespacet{symbol_table});
+        block.add(code_frontend_assignt{
+          obj_ptr,
+          side_effect_exprt{
+            ID_allocate,
+            {from_integer(size.value_or(bytest{8}), size_type()),
+             false_exprt{}},
+            obj_ptr_type,
+            loc}});
       }
-
-      const symbolt &tmp_sym = symbol_table.lookup_ref(tmp_id);
-      code_blockt block;
+      const dereference_exprt obj{obj_ptr};
 
       // Construct: __init__ call, or @dataclass field binding.
-      for(auto &s : build_class_construction(
-            call_name, tmp_sym.symbol_expr(), value, loc))
+      for(auto &s : build_class_construction(call_name, obj, value, loc))
         block.add(std::move(s));
 
       // Typecast to function's return type if needed
-      exprt ret_expr = tmp_sym.symbol_expr();
+      exprt ret_expr = obj;
       irep_idt func_id{"python::" + current_function};
       const symbolt *func_sym = symbol_table.lookup(func_id);
       if(func_sym != nullptr && func_sym->type.id() == ID_code)

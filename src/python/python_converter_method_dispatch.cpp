@@ -296,19 +296,20 @@ std::optional<exprt> python_convertert::dispatch_method_by_tag(
       "AttributeError");
 
   // the result: the branches' values, as one type when they agree
-  typet result_type;
+  // (a default-constructed type is not nil: an optional)
+  std::optional<typet> first_type;
   bool same = true;
   for(const auto &b : branches)
   {
     if(b.value.id() == ID_side_effect)
       continue;
-    if(result_type.is_nil())
-      result_type = b.value.type();
-    else if(b.value.type() != result_type)
+    if(!first_type.has_value())
+      first_type = b.value.type();
+    else if(b.value.type() != *first_type)
       same = false;
   }
-  if(result_type.is_nil() || !same)
-    result_type = python_value_type();
+  const typet result_type =
+    first_type.has_value() && same ? *first_type : typet{python_value_type()};
   static unsigned res_ctr = 0;
   const std::string rn = "__disp_res_" + std::to_string(res_ctr++);
   const irep_idt rid{qualify_name(rn)};

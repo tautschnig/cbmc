@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+`return C(args)` makes a new object each call (constructed on the heap
+through a pointer local to the call); one static temporary was
+constructed, and a tagged result held its address, so every call
+returned the same object. The attribute of a runtime-typed instance is
+its class's field: `vs[0].x` of a Q read the first class's field. At
+43e67a737c5 the negations of lines 28 and 30 verified (false proofs;
+without P and Q, `u.x == 2` held after `u = f(1); w = f(2)`).

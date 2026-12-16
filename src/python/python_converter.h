@@ -2517,6 +2517,28 @@ private:
   // --- Expression converters ---
   exprt convert_name(const jsont &expr);
   exprt convert_constant(const jsont &expr);
+  /// The value of the binary operator \p op (its AST name) of the
+  /// converted operands \p left and \p right, the BinOp \p expr.
+  exprt convert_bin_op_values(
+    const std::string &op,
+    exprt left,
+    exprt right,
+    const jsont &expr);
+  /// PLR 3.3.8: `left op right` when an operand may be a class instance
+  /// (typed, or tagged): for each pair of the operands' runtime types, the
+  /// special methods in CPython's order (the right operand's reflected
+  /// method first when its class is a proper subclass of the left's and
+  /// overrides it; `x.__op__(y)`; `y.__rop__(x)` when the types differ),
+  /// the first result that is not NotImplemented, else TypeError; a pair of
+  /// built-in types is convert_bin_op_values's. Nothing when neither
+  /// operand may be an instance.
+  std::optional<exprt> instance_binary_operation(
+    const std::string &op,
+    const exprt &left,
+    const exprt &right,
+    const jsont &expr);
+  /// The BinOp instance_binary_operation converts the built-in pair of.
+  const jsont *binop_protocol_call = nullptr;
   exprt convert_bin_op(const jsont &expr);
   /// The lowering of the binary operator \p op of convert_bin_op once the
   /// operands \p left and \p right are converted, for operands that are
