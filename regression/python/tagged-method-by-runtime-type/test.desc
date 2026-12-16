@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.3, 6.3.1: the method of a tagged receiver is its runtime type's
+(dispatch_method_by_tag): each runtime type that has it gets a typed view
+of the receiver and the typed call, an instance by the class that defines
+the method along its MRO; a type without the attribute raises
+AttributeError. At 43e67a737c5 the negations of lines 29 (None.m()
+raised nothing), 31 and 33 (get of a list or str, pop of a tuple raised
+nothing) and 34 (set.add's result) verified: false proofs. An inherited
+method of a tagged instance gave some value.

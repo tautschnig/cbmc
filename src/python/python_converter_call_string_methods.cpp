@@ -3800,6 +3800,25 @@ std::optional<exprt> python_convertert::try_string_method(
           convert_expression(*std::next(as_array(args).begin(), i));
       return *converted[i];
     };
+    // PLib str: the substring is a str ("must be str, not int": TypeError)
+    if(args.is_array() && !as_array(args).empty())
+    {
+      const exprt a0 = arg_at(0);
+      const typet &at = a0.type();
+      if(is_python_value_type(at))
+        emit_conditional_exception(
+          not_exprt{python_value_is(a0, python_type_tagt::STR)}, "TypeError");
+      else if(
+        !is_python_string_handle_type(at) &&
+        (at.id() == ID_signedbv || at.id() == ID_integer ||
+         at.id() == ID_floatbv || at.id() == ID_bool ||
+         is_python_list_type(at) || is_python_dict_type(at) ||
+         is_python_set_type(at) || is_python_tuple_type(at)))
+      {
+        emit_conditional_exception(true_exprt{}, "TypeError");
+        return side_effect_expr_nondett{python_int_type(), get_location(expr)};
+      }
+    }
     if(str_val.has_value() && args.is_array() && !as_array(args).empty())
     {
       exprt arg_expr = arg_at(0);
@@ -4541,6 +4560,85 @@ std::optional<exprt> python_convertert::try_string_method(
     {
       exprt list_arg = convert_expression(*as_array(args).begin());
       auto sep_val = extract_string_value(obj);
+      // PLib str.join of a tagged value, by its runtime type: a list or a
+      // tuple joins its elements, which are strs (else TypeError); a value
+      // that is not iterable raises TypeError; another iterable (a str, a
+      // dict, a set, an instance) gives some string
+      if(is_python_value_type(list_arg.type()))
+      {
+        using T = python_type_tagt;
+        const exprt v = evaluate_once(list_arg);
+        const signedbv_typet i64{64};
+        const exprt is_seq =
+          or_exprt{python_value_is(v, T::LIST), python_value_is(v, T::TUPLE)};
+        const dereference_exprt view = python_value_list(v);
+        const member_exprt len{view, "length", i64};
+        const auto &vdata = to_array_type(
+          to_struct_type(view.type()).get_component("data").type());
+        exprt::operandst non_str;
+        for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; ++i)
+        {
+          const exprt idx = from_integer(i, i64);
+          non_str.push_back(and_exprt{
+            binary_relation_exprt{idx, ID_lt, len},
+            not_exprt{python_value_is(
+              index_exprt{member_exprt{view, "data", vdata}, idx}, T::STR)}});
+        }
+        emit_conditional_exception(
+          or_exprt{
+            disjunction(
+              {python_value_is(v, T::NONE),
+               python_value_is(v, T::INT),
+               python_value_is(v, T::FLOAT),
+               python_value_is(v, T::BOOL),
+               python_value_is(v, T::COMPLEX)}),
+            and_exprt{is_seq, disjunction(non_str)}},
+          "TypeError");
+        exprt joined = side_effect_expr_nondett{obj.type(), get_location(expr)};
+        if(
+          is_python_string_type(obj.type()) && obj.type().id() != ID_string &&
+          !python_smt_string_native_flag())
+        {
+          // the elements as a list of strs (a sequence of strs here)
+          static unsigned jt_ctr = 0;
+          const std::string nm = "__join_strs_" + std::to_string(jt_ctr++);
+          const irep_idt id{qualify_name(nm)};
+          const typet lt = python_list_type(python_string_type());
+          symbolt ts{id, lt, "python"};
+          ts.base_name = nm;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          ts.is_static_lifetime = current_function.empty();
+          symbol_table.add(ts);
+          const symbol_exprt strs = symbol_table.lookup_ref(id).symbol_expr();
+          const auto &sdata =
+            to_array_type(to_struct_type(lt).get_component("data").type());
+          code_blockt fill;
+          fill.add(code_frontend_assignt{
+            strs, side_effect_expr_nondett{lt, get_location(expr)}});
+          fill.add(
+            code_frontend_assignt{member_exprt{strs, "length", i64}, len});
+          for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; ++i)
+          {
+            const exprt idx = from_integer(i, i64);
+            fill.add(code_ifthenelset{
+              binary_relation_exprt{idx, ID_lt, len},
+              code_frontend_assignt{
+                index_exprt{member_exprt{strs, "data", sdata}, idx},
+                unwrap_value(
+                  index_exprt{member_exprt{view, "data", vdata}, idx},
+                  python_string_type())}});
+          }
+          pending_checks.push_back(code_ifthenelset{is_seq, std::move(fill)});
+          const exprt j =
+            evaluate_once(join_list(obj, strs, get_location(expr)));
+          joined = if_exprt{
+            is_seq,
+            j,
+            side_effect_expr_nondett{obj.type(), get_location(expr)}};
+        }
+        return evaluate_once(std::move(joined));
+      }
       if(is_python_list_type(list_arg.type()))
       {
         // Look up list literal for symbols

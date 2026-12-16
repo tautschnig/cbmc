@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A tuple read out of a list (a tuple struct, not a literal) has only the
+tuple's methods (pop and copy raise AttributeError), and its count is by
+value; str.find and str.count of a non-str raise TypeError. At
+43e67a737c5 the negations of lines 19, 20, 21, 24 and 25 verified: false
+proofs.

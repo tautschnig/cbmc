@@ -1,12 +1,14 @@
 CORE
 main.py
 
-^EXIT=10$
+^EXIT=0$
 ^SIGNAL=0$
-^\[python-not-encoded\.\d+\] .* line 7 a method of a tagged value that may be a container, which a class defines too with a result of another type: FAILURE$
+^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
 --
 A reading method of a tagged dict whose name a class defines with a result
 of another type (an instance): the class's dispatch took the call (a
-false proof, x == 1 failed and its negation verified); not encoded now.
+false proof, x == 1 failed and its negation verified), then it was not
+encoded; dispatch_method_by_tag gives each runtime type its typed call and
+joins the results as tagged values.

@@ -616,7 +616,10 @@ python_convertert::preconvert_call_arguments(const jsont &call)
     exprt v = convert_expression(a);
     if(v.is_nil())
       return;
-    if(v.id() != ID_symbol && v.id() != ID_constant)
+    // only an operand with a side effect needs a temporary: the branches
+    // are exclusive, and a temporary would copy an object read by value
+    // (a list parameter's `*row`) and hide a literal from the folds
+    if(has_subexpr(v, ID_side_effect))
     {
       static unsigned ctr = 0;
       const std::string nm = "__method_arg_" + std::to_string(ctr++);
@@ -648,32 +651,6 @@ python_convertert::preconvert_call_arguments(const jsont &call)
       if(json_member(k, "arg").is_string())
         add(json_member(k, "value"));
   return nodes;
-}
-
-bool python_convertert::is_str_method_name(const std::string &m)
-{
-  // The methods of str that no built-in container has (count and index:
-  // dispatch_any_container_method_by_tag).
-  static const std::set<std::string> names = {
-    "capitalize",   "casefold", "center",       "endswith",  "expandtabs",
-    "find",         "format",   "isalnum",      "isalpha",   "isascii",
-    "isdecimal",    "isdigit",  "isidentifier", "islower",   "isnumeric",
-    "isprintable",  "isspace",  "istitle",      "isupper",   "join",
-    "ljust",        "lower",    "lstrip",       "partition", "removeprefix",
-    "removesuffix", "replace",  "rfind",        "rindex",    "rjust",
-    "rpartition",   "rsplit",   "rstrip",       "split",     "splitlines",
-    "startswith",   "strip",    "swapcase",     "title",     "translate",
-    "upper",        "zfill",    "encode"};
-  return names.count(m) != 0;
-}
-
-bool python_convertert::is_container_method_name(const std::string &m)
-{
-  static const std::set<std::string> names = {
-    "append", "extend", "insert", "sort",  "reverse", "setdefault", "popitem",
-    "keys",   "values", "items",  "add",   "discard", "pop",        "remove",
-    "clear",  "copy",   "update", "index", "count",   "get"};
-  return names.count(m) != 0;
 }
 
 std::optional<exprt> python_convertert::try_method_call(
@@ -2856,159 +2833,10 @@ std::optional<exprt> python_convertert::try_method_call(
     obj = bind_receiver_once(obj);
     obj = view_by_type_analysis(json_member(func, "value"), std::move(obj));
 
-    // PLR 3.3, 6.3.1: a tagged receiver's method is its runtime type's. A
-    // container method's name that a class (the user's, or a library
-    // model's such as collections.deque) defines too is split on the tag:
-    // an instance calls its class's method, any other value the container
-    // method (the dispatch of each by its tag below). One branch's code
-    // runs, guarded by its condition.
-    if(
-      is_python_value_type(obj.type()) && tag_split_call != &expr &&
-      (is_container_method_name(method_name) ||
-       is_str_method_name(method_name)) &&
-      any_user_class_defines_method(method_name))
-    {
-      static const std::set<std::string> reading = {
-        "keys", "values", "items", "copy", "index", "count", "get"};
-      const bool reads =
-        reading.count(method_name) != 0 || is_str_method_name(method_name);
-      const std::size_t split_start = pending_checks.size();
-      const exprt unsplit_obj = obj;
-      obj = evaluate_once(std::move(obj));
-      const exprt is_instance = python_value_is(obj, python_type_tagt::CLASS);
-      // the arguments, once, before either branch
-      const std::vector<const jsont *> pre = preconvert_call_arguments(expr);
-      struct erase_pret
-      {
-        std::map<const jsont *, exprt> &m;
-        const std::vector<const jsont *> &ns;
-        ~erase_pret()
-        {
-          for(const jsont *n : ns)
-            m.erase(n);
-        }
-      } erase_pre{preconverted_values, pre};
-      auto branch = [&](bool container, const exprt &cond) -> exprt
-      {
-        const std::size_t before = pending_checks.size();
-        forced_method_receiver = std::make_pair(&expr, obj);
-        const bool saved = container_dispatch_forced;
-        const jsont *saved_call = tag_split_call;
-        container_dispatch_forced = container;
-        tag_split_call = &expr;
-        std::string fn = func_name;
-        auto r = try_method_call(expr, fn, args);
-        container_dispatch_forced = saved;
-        tag_split_call = saved_call;
-        forced_method_receiver.reset();
-        exprt v = r.has_value() && r->is_not_nil()
-                    ? *r
-                    : exprt{side_effect_expr_nondett{
-                        python_value_type(), get_location(expr)}};
-        if(
-          !reads && v.type().id() != ID_empty &&
-          !is_python_value_type(v.type()))
-          v = wrap_value(v);
-        guard_pending_checks(before, cond);
-        return v;
-      };
-      const exprt on_instance = branch(false, is_instance);
-      const exprt on_other = branch(true, not_exprt{is_instance});
-      if(
-        on_instance.type() == on_other.type() &&
-        on_instance.type().id() != ID_empty)
-        return exprt{if_exprt{is_instance, on_instance, on_other}};
-      if(!reads)
-        return on_other.type().id() != ID_empty ? on_other : on_instance;
-      // a scalar and a tagged value, or two scalars: joined as tagged values
-      auto joinable = [](const typet &t)
-      {
-        return is_python_value_type(t) || t.id() == ID_signedbv ||
-               t.id() == ID_integer || t.id() == ID_floatbv ||
-               t.id() == ID_bool || is_python_string_type(t);
-      };
-      if(joinable(on_instance.type()) && joinable(on_other.type()))
-      {
-        const exprt a = is_python_value_type(on_instance.type())
-                          ? on_instance
-                          : wrap_value(on_instance);
-        const exprt b = is_python_value_type(on_other.type())
-                          ? on_other
-                          : wrap_value(on_other);
-        return exprt{if_exprt{is_instance, a, b}};
-      }
-      // A reading method whose two results differ in type (an instance's
-      // method returning an instance, a container's a tagged value): the
-      // instance's, and a value that is not an instance is not encoded
-      // (fail closed; plan section 16.1).
-      if(on_instance.type().id() != ID_empty)
-      {
-        source_locationt nloc = get_location(expr);
-        nloc.set_property_class("python-not-encoded");
-        nloc.set_comment(
-          "a method of a tagged value that may be a container, which a class "
-          "defines too with a result of another type");
-        code_assertt na{is_instance};
-        na.add_source_location() = nloc;
-        pending_checks.push_back(std::move(na));
-        return on_instance;
-      }
-      pending_checks.erase(
-        pending_checks.begin() + static_cast<std::ptrdiff_t>(split_start),
-        pending_checks.end());
-      obj = unsplit_obj;
-    }
-
-    // PLR §3.1/§3.3: an Any (python_value) receiver of an unambiguous built-in
-    // container method is a list/dict shared by reference -- unwrap it to the
-    // concrete container lvalue so the container-method handlers below
-    // dispatch and mutate the shared object.
-    obj = unwrap_any_container_receiver(obj, method_name);
-
-    // PLR §3.3: an ambiguous container method (pop / remove / clear / copy /
-    // update) on an Any receiver is disambiguated at runtime on __tag.
-    if(
-      auto r =
-        dispatch_any_container_method_by_tag(expr, obj, method_name, args))
+    // PLR 3.3, 6.3.1: a tagged receiver's method is its runtime type's: one
+    // branch per runtime type that has it, by the typed receivers' call
+    if(auto r = dispatch_method_by_tag(expr, func_name, obj, method_name, args))
       return std::move(*r);
-
-    // PLR 6.3.1: a str method of a tagged receiver is the str's for a str,
-    // and raises AttributeError for any other value (an instance: the
-    // tag split above).
-    if(
-      is_python_value_type(obj.type()) && is_str_method_name(method_name) &&
-      (!any_user_class_defines_method(method_name) ||
-       container_dispatch_forced))
-    {
-      const exprt v = evaluate_once(obj);
-      const exprt is_str = python_value_is(v, python_type_tagt::STR);
-      const std::size_t before = pending_checks.size();
-      const exprt view = unwrap_value(v, python_string_type());
-      auto r =
-        try_string_method(expr, view, python_string_type(), method_name, args);
-      if(r.has_value() && r->is_not_nil())
-      {
-        static unsigned sm_ctr = 0;
-        const std::string tn = "__pv_str_meth_" + std::to_string(sm_ctr++);
-        const irep_idt tid{qualify_name(tn)};
-        symbolt ts{tid, r->type(), "python"};
-        ts.base_name = tn;
-        ts.is_lvalue = true;
-        ts.is_state_var = true;
-        ts.is_static_lifetime = current_function.empty();
-        symbol_table.add(ts);
-        const symbol_exprt res = symbol_table.lookup_ref(tid).symbol_expr();
-        pending_checks.push_back(code_frontend_assignt{
-          res, side_effect_expr_nondett{r->type(), get_location(expr)}});
-        pending_checks.push_back(code_frontend_assignt{res, *r});
-        guard_pending_checks(before, is_str);
-        emit_conditional_exception(not_exprt{is_str}, "AttributeError");
-        return exprt{res};
-      }
-      pending_checks.erase(
-        pending_checks.begin() + static_cast<std::ptrdiff_t>(before),
-        pending_checks.end());
-    }
 
     // Resolve class name from object's type (struct or pointer-to-struct)
     typet obj_base_type = obj.type();
@@ -3201,7 +3029,7 @@ std::optional<exprt> python_convertert::try_method_call(
                     (!id.empty() && list_literals.count(id) > 0 &&
                      !may_be_list_backed_set(obj));
         else if(kind == "tuple")
-          genuine = display || (!id.empty() && tuple_literals.count(id) > 0);
+          genuine = true; // a tuple struct holds only tuples
         else
           genuine = display || (!id.empty() && dict_literals.count(id) > 0 &&
                                 defaultdict_factories.count(id) == 0 &&
@@ -3421,72 +3249,6 @@ std::optional<exprt> python_convertert::try_method_call(
         if(
           auto r = try_dict_method(expr, obj, obj_base_type, method_name, args))
           return std::move(*r);
-      }
-
-      // PLR §6.4.6: dict methods on a BOXED dict (a python_value with
-      // the DICT tag — the shape of any dict that crossed an untyped
-      // call boundary, e.g. `def f(params): params.get('Bucket')`).
-      // wrap_value canonicalizes boxed string-keyed dicts to
-      // dict[str, python_value], so __class_ptr can be dereferenced at
-      // that layout and dispatched to the SAME concrete-dict handler.
-      // Previously this fell through to an opaque nondet: every value
-      // read from a dict parameter was lost (vacuous downstream
-      // checks). Read-only methods only — mutations through the box
-      // would need write-back and stay conservative.
-      if(
-        is_python_value_type(obj_base_type) &&
-        (method_name == "get" || method_name == "keys" ||
-         method_name == "values" || method_name == "items" ||
-         method_name == "copy"))
-      {
-        // If ANY user class defines a method of this name, the pv may
-        // be a CLASS-tagged instance of it — defer to the class-method
-        // dispatch below (which resolves per-instance via __class_ptr)
-        // rather than shadowing it with the dict route.
-        bool user_class_defines = false;
-        for(const auto &p : class_types)
-          if(
-            symbol_table.lookup(
-              irep_idt{"python::" + p.first + "::" + method_name}) != nullptr)
-          {
-            user_class_defines = true;
-            break;
-          }
-        if(!user_class_defines || container_dispatch_forced)
-        {
-          const typet canon = canonical_str_dict_type();
-          dereference_exprt unboxed = boxed_dict_deref(obj);
-          if(auto r = try_dict_method(expr, unboxed, canon, method_name, args))
-          {
-            // Sound only when the runtime tag IS DICT; otherwise keep the
-            // previous opaque nondet result.
-            exprt res = std::move(*r);
-            if(!is_python_value_type(res.type()))
-              res = wrap_value(res);
-            // Materialise: side-effect results nested in if_exprt arms are
-            // not lowered by goto-convert.
-            static unsigned bd_tmp_ctr = 0;
-            const std::string bdn =
-              "__boxdict_res_" + std::to_string(bd_tmp_ctr++);
-            const irep_idt bdid{qualify_name(bdn)};
-            if(symbol_table.lookup(bdid) == nullptr)
-            {
-              symbolt ts{bdid, python_value_type(), "python"};
-              ts.base_name = bdn;
-              ts.is_lvalue = true;
-              ts.is_state_var = true;
-              ts.is_static_lifetime = current_function.empty();
-              symbol_table.add(ts);
-            }
-            symbol_exprt bdsym = symbol_table.lookup_ref(bdid).symbol_expr();
-            pending_checks.push_back(code_frontend_assignt{bdsym, res});
-            return exprt{if_exprt{
-              python_value_is(obj, python_type_tagt::DICT),
-              bdsym,
-              side_effect_expr_nondett{
-                python_value_type(), get_location(expr)}}};
-          }
-        }
       }
 
       // Python set methods. Extracted to
@@ -3737,9 +3499,27 @@ std::optional<exprt> python_convertert::try_method_call(
                 not_exprt{std::move(found)}, "ValueError");
               return result;
             }
-            else
+            else if(all_comparable)
             {
               return from_integer(count_val, python_int_type());
+            }
+            else
+            {
+              // the elements that equal the argument, by value (PLR 6.10.1)
+              exprt count = from_integer(0, python_int_type());
+              for(const auto &elem : elems)
+              {
+                exprt e_eq = value_equal(wrap_value(elem), wrap_value(arg));
+                if(e_eq.type() != bool_typet{})
+                  e_eq = typecast_exprt{std::move(e_eq), bool_typet{}};
+                count = plus_exprt{
+                  count,
+                  if_exprt{
+                    e_eq,
+                    from_integer(1, python_int_type()),
+                    from_integer(0, python_int_type())}};
+              }
+              return count;
             }
           }
         }
@@ -4429,6 +4209,13 @@ std::optional<exprt> python_convertert::try_method_call(
                 d = safe_typecast(d, mparams[i].type());
               arguments.push_back(std::move(d));
             }
+            // PLR 8.7: a **kwargs parameter with no keyword arguments is the
+            // empty dict
+            if(
+              function_has_kwargs.count(method_sym->name) > 0 &&
+              arguments.size() + 1 == mparams.size() &&
+              is_python_dict_type(mparams.back().type()))
+              arguments.push_back(safe_zero(mparams.back().type()));
           }
           if(method_keywords.is_array() && !as_array(method_keywords).empty())
           {

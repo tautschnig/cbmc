@@ -2601,6 +2601,24 @@ private:
     const std::string &method_name,
     const jsont &args);
 
+  /// PLR 3.3, 6.3.1: the call `obj.method(args)` of a tagged receiver
+  /// \p receiver is its runtime type's method. Each runtime type that has
+  /// the method gets a typed view of the receiver and the typed receivers'
+  /// call (try_method_call), guarded by the tag (a class instance: by the
+  /// class that defines the method along its MRO); a type that has no such
+  /// attribute raises AttributeError, one the model does not know may
+  /// raise it (under --python-raising-ops-check) and gives any value.
+  /// Nothing when no built-in type and no class has the method.
+  std::optional<exprt> dispatch_method_by_tag(
+    const jsont &expr,
+    const std::string &func_name,
+    const exprt &receiver,
+    const std::string &method_name,
+    const jsont &args);
+  /// Whether wrap_value boxes a value of type \p t (the join of the results
+  /// of dispatch_method_by_tag's branches).
+  bool can_wrap_method_result(const typet &t);
+
   /// PLib stdtypes: whether a method of a built-in mutable type (\p kind:
   /// "list", also bytearray, "dict" or "set") mutates its receiver and
   /// returns None.
@@ -3148,22 +3166,6 @@ private:
   /// pending_checks) for any other runtime type.
   exprt tagged_int_value(const exprt &v);
 
-  /// PLR §3.1/§3.3: unwrap an Any (`python_value`) *container* receiver to its
-  /// concrete by-reference container lvalue, so the built-in container-method
-  /// handlers (list.append/extend/insert/sort/reverse, dict.setdefault/...)
-  /// dispatch on it and mutate -- and thereby propagate to -- the shared
-  /// object. `method_name` selects the container only when it unambiguously
-  /// belongs to a single built-in type and no user class defines it; otherwise
-  /// `obj` is returned unchanged (so virtual dispatch / the existing paths are
-  /// preserved). Returns `obj` unchanged when it is not a `python_value`.
-  exprt unwrap_any_container_receiver(
-    const exprt &obj,
-    const std::string &method_name);
-
-  /// True iff some user class defines a method named \p method_name (so an
-  /// ambiguous/builtin name on an Any receiver should go to virtual dispatch
-  /// rather than be treated as a built-in container method).
-  bool any_user_class_defines_method(const std::string &method_name);
   /// PLR 8.7: whether a returned value of type \p value is of another kind
   /// than the annotated return slot \p slot holds, a container or an
   /// instance on either side (convert_return: a tagged result).
@@ -3172,21 +3174,18 @@ private:
   /// str-keyed dict in the layout wrap_value boxes it in
   /// (canonical_str_dict_type).
   typet boxed_layout_of(const typet &t) const;
-  /// Whether \p m names a method of a built-in list, dict or set.
-  static bool is_container_method_name(const std::string &m);
-  /// Whether \p m names a method of str that no built-in container has.
-  static bool is_str_method_name(const std::string &m);
-  /// The tag split of a container method on a tagged receiver
-  /// (try_method_call): the receiver, converted once, and whether the
-  /// branch is the container's (a class defining the method then does not
-  /// take the call).
+  /// The receiver of a method call converted already (a branch of
+  /// dispatch_method_by_tag, the statement form of append and insert), by
+  /// the call's node: try_method_call takes it instead of converting the
+  /// receiver.
   std::optional<std::pair<const jsont *, exprt>> forced_method_receiver;
   /// PLR 6.3.4: the arguments of the call \p call, evaluated once (each
-  /// bound to a temporary when it is not a symbol or a constant) and
-  /// registered in preconverted_values, for a call converted more than
-  /// once (the branches of a tag split). Returns the registered nodes.
+  /// bound to a temporary when it has a side effect) and registered in
+  /// preconverted_values, for a call converted more than once (the
+  /// branches of dispatch_method_by_tag). Returns the registered nodes.
   std::vector<const jsont *> preconvert_call_arguments(const jsont &call);
-  bool container_dispatch_forced = false;
+  /// The call dispatch_method_by_tag is converting the branches of (each
+  /// branch's call is not dispatched again).
   const jsont *tag_split_call = nullptr;
 
   /// True if class `cls` (or any ancestor on its C3 MRO) defines `method` as a
@@ -3328,20 +3327,6 @@ private:
   /// return the exception name if the code is INCOMPATIBLE with the value type,
   /// else nullptr. Returns nullptr for cat==0 (unknown) so it is FP-free.
   const char *format_code_violation(char code, int cat, bool percent);
-
-  /// PLR §3.3: dispatch a container method whose name is shared across built-in
-  /// containers (pop / remove / clear / copy / update) on an Any
-  /// (`python_value`) receiver, by branching on the runtime `__tag`. Each
-  /// candidate container's handler runs on its by-reference view and its
-  /// emitted effects are guarded by `__tag == <that container>`, so exactly
-  /// the live container is mutated (and its element/None result selected).
-  /// Returns std::nullopt when \p obj is not a `python_value`, when the method
-  /// is not an ambiguous container method, or when a user class defines it.
-  std::optional<exprt> dispatch_any_container_method_by_tag(
-    const jsont &expr,
-    const exprt &obj,
-    const std::string &method_name,
-    const jsont &args);
 
   /// Tag-aware equality of two python_value operands (string content
   /// for STR, scalar payload otherwise). Used to match value-typed

@@ -7847,83 +7847,31 @@ codet python_convertert::convert_expr_stmt(const jsont &stmt)
           }
         }
       }
-      // PLR 3.3: append or insert on a tagged receiver whose method a class
-      // defines too: an instance calls its class's method, any other value
-      // the list's (try_method_call's tag split, at the statement).
-      if(
-        (method == "append" || method == "insert") &&
-        tag_split_call != &value && any_user_class_defines_method(method))
+      if(method == "append" || method == "insert")
       {
         exprt obj =
           bind_receiver_once(convert_expression(json_member(func, "value")));
-        // a receiver the type analysis proves a list is that list (no
-        // split; try_method_call views it the same way)
         if(!obj.is_nil())
           obj = view_by_type_analysis(json_member(func, "value"), obj);
-        if(!obj.is_nil() && !is_python_value_type(obj.type()))
-          forced_method_receiver = std::make_pair(&value, obj);
-        if(!obj.is_nil() && is_python_value_type(obj.type()))
-        {
-          obj = evaluate_once(std::move(obj));
-          const exprt is_instance =
-            python_value_is(obj, python_type_tagt::CLASS);
-          // the arguments, once, before either branch (PLR 6.3.4)
-          const std::vector<const jsont *> pre =
-            preconvert_call_arguments(value);
-          const jsont *saved_call = tag_split_call;
-          const bool saved_forced = container_dispatch_forced;
-          tag_split_call = &value;
-          // the instance's class method
-          std::size_t before = pending_checks.size();
-          forced_method_receiver = std::make_pair(&value, obj);
-          container_dispatch_forced = false;
-          exprt call = convert_expression(value);
-          forced_method_receiver.reset();
-          guard_pending_checks(before, is_instance);
-          code_blockt on_instance;
-          if(call.is_not_nil())
-          {
-            code_expressiont ce{call};
-            ce.add_source_location() = get_location(stmt);
-            on_instance.add(std::move(ce));
-          }
-          // the list's method
-          before = pending_checks.size();
-          forced_method_receiver = std::make_pair(&value, obj);
-          container_dispatch_forced = true;
-          codet on_list = convert_expr_stmt(stmt);
-          forced_method_receiver.reset();
-          guard_pending_checks(before, not_exprt{is_instance});
-          tag_split_call = saved_call;
-          container_dispatch_forced = saved_forced;
-          for(const jsont *n : pre)
-            preconverted_values.erase(n);
-          code_ifthenelset split{is_instance, on_instance, on_list};
-          split.add_source_location() = get_location(stmt);
-          return std::move(split);
-        }
-        // not tagged: used below as it is (forced_method_receiver)
-      }
-      if(method == "append" || method == "insert")
-      {
-        exprt obj = nil_exprt{};
-        if(
-          forced_method_receiver.has_value() &&
-          forced_method_receiver->first == &value)
-        {
-          obj = forced_method_receiver->second;
-          forced_method_receiver.reset();
-        }
-        else
-          obj =
-            bind_receiver_once(convert_expression(json_member(func, "value")));
-        obj = unwrap_any_container_receiver(obj, method);
         if(!obj.is_nil() && is_python_list_type(obj.type()))
         {
           if(
             auto c =
               lower_list_append_insert(value, obj, method, get_location(stmt)))
             return std::move(*c);
+        }
+        // any other receiver (a tagged one by its runtime type): the call's
+        // lowering, on the receiver converted once
+        if(!obj.is_nil())
+        {
+          forced_method_receiver = std::make_pair(&value, obj);
+          exprt call = convert_expression(value);
+          forced_method_receiver.reset();
+          if(call.is_nil())
+            return code_skipt{};
+          code_expressiont ce{call};
+          ce.add_source_location() = get_location(stmt);
+          return std::move(ce);
         }
       }
     }
