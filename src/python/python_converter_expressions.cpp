@@ -3797,6 +3797,26 @@ void python_convertert::collect_assigned_attr_names(const jsont &node)
       const std::string fn = json_string(json_member(f, "id"));
       if(fn == "setattr" || fn == "vars")
         program_uses_dynamic_attr = true; // string-named attr injection
+      // setattr / delattr with a constant name: the statement it stands
+      // for (an attribute store, a del)
+      const jsont &cargs = json_member(node, "args");
+      if(
+        (fn == "setattr" || fn == "delattr") && cargs.is_array() &&
+        as_array(cargs).size() >= 2)
+      {
+        auto ait = as_array(cargs).begin();
+        ++ait;
+        if(
+          is_node_type(*ait, "Constant") &&
+          json_member(*ait, "value").is_string())
+        {
+          const std::string a = json_string(json_member(*ait, "value"));
+          if(fn == "setattr")
+            assigned_attr_names.insert(a);
+          else
+            deleted_attr_targets.insert(a);
+        }
+      }
     }
   }
   else if(is_node_type(node, "Delete"))
@@ -4748,12 +4768,8 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
             if(
               ae_it != class_attrerror_fields.end() &&
               ae_it->second.count(attr))
-              add_check(
-                shadow_flag,
-                "python-attribute-error",
-                "'" + cls_name + "' object has no attribute '" + attr +
-                  "' (AttributeError)",
-                get_location(expr));
+              emit_conditional_exception(
+                not_exprt{shadow_flag}, "AttributeError");
             return if_exprt{
               shadow_flag, std::move(instance_v), std::move(class_v)};
           }
@@ -4766,17 +4782,11 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
           const std::string present_name = "__present_" + attr;
           if(st.has_component(present_name))
           {
-            std::string tg = id2string(st.get_tag());
-            std::string cn =
-              tg.substr(0, 13) == "python_class_" ? tg.substr(13) : tg;
             member_exprt present_raw{
               dereference_exprt{value}, present_name, c_bool_typet{8}};
-            add_check(
-              typecast_exprt{present_raw, bool_typet{}},
-              "python-attribute-error",
-              "'" + cn + "' object has no attribute '" + attr +
-                "' (AttributeError)",
-              get_location(expr));
+            emit_conditional_exception(
+              not_exprt{typecast_exprt{present_raw, bool_typet{}}},
+              "AttributeError");
           }
         }
         return member_exprt{
@@ -4878,12 +4888,8 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
           // §11: see pointer-receiver branch above.
           auto ae_it = class_attrerror_fields.find(cls_name);
           if(ae_it != class_attrerror_fields.end() && ae_it->second.count(attr))
-            add_check(
-              shadow_flag,
-              "python-attribute-error",
-              "'" + cls_name + "' object has no attribute '" + attr +
-                "' (AttributeError)",
-              get_location(expr));
+            emit_conditional_exception(
+              not_exprt{shadow_flag}, "AttributeError");
           return if_exprt{
             shadow_flag, std::move(instance_v), std::move(class_v)};
         }
@@ -4912,13 +4918,11 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
       {
         const std::string present_name = "__present_" + attr;
         if(st.has_component(present_name))
-          add_check(
-            typecast_exprt{
-              member_exprt{value, present_name, c_bool_typet{8}}, bool_typet{}},
-            "python-attribute-error",
-            "'" + cls_name + "' object has no attribute '" + attr +
-              "' (AttributeError)",
-            get_location(expr));
+          emit_conditional_exception(
+            not_exprt{typecast_exprt{
+              member_exprt{value, present_name, c_bool_typet{8}},
+              bool_typet{}}},
+            "AttributeError");
       }
       return member_exprt{value, attr, st.get_component(attr).type()};
     }
@@ -4946,6 +4950,30 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
       const attribute_presencet p = attribute_presence(value, attr, false);
       if(!p.absent.is_false())
         emit_conditional_exception(p.absent, "AttributeError");
+      // an instance of a class with a presence flag for the attribute:
+      // by its class tag (only such classes are tested)
+      const std::string present = "__present_" + attr;
+      for(const auto &[cname, ct] : class_types)
+      {
+        const auto tid = class_tag_ids.find(cname);
+        if(!ct.has_component(present) || tid == class_tag_ids.end())
+          continue;
+        const exprt class_ptr = python_value_class_ptr(value);
+        const dereference_exprt class_tag{
+          typecast_exprt{class_ptr, pointer_typet{signedbv_typet{32}, 64}},
+          signedbv_typet{32}};
+        const dereference_exprt inst{
+          typecast_exprt{class_ptr, pointer_typet{ct, 64}}};
+        emit_conditional_exception(
+          and_exprt{
+            and_exprt{
+              python_value_is(value, python_type_tagt::CLASS),
+              equal_exprt{
+                class_tag, from_integer(tid->second, signedbv_typet{32})}},
+            not_exprt{typecast_exprt{
+              member_exprt{inst, present, c_bool_typet{8}}, bool_typet{}}}},
+          "AttributeError");
+      }
     }
     // If any known user class has this attribute, dereference
     // __class_ptr through its struct type and read the field.

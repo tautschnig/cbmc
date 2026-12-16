@@ -1871,6 +1871,26 @@ private:
   /// through the body (a top-level statement), false when only in a
   /// compound statement.
   std::map<std::string, std::map<std::string, bool>> class_body_names;
+  /// The attribute names that some class's instances may lack after
+  /// construction (stored by a method, or under a condition in __init__,
+  /// but not certainly by constructing the class): a class field of such a
+  /// name gets a per-instance `__present_<attr>` flag, set by every store
+  /// and read by attribute reads (AttributeError) and hasattr. Program-wide
+  /// by name, so that a base's and a subclass's layouts agree.
+  std::set<std::string> presence_tracked_attrs;
+  /// Per class (by name, from the AST): the attributes its methods store
+  /// on their receiver, those its construction certainly assigns, its base
+  /// names, and whether its __init__ (own or inherited) runs the bases'.
+  struct class_store_summaryt
+  {
+    std::set<std::string> stored, constructed;
+    std::vector<std::string> bases;
+    bool own_init = false, init_calls_base = false, defines_new = false;
+  };
+  std::map<std::string, class_store_summaryt> class_store_summaries;
+  /// Record the class store summaries of every class in \p body (module
+  /// level, nested in functions too) and update presence_tracked_attrs.
+  void collect_presence_tracked_attrs(const jsont &body);
   /// The classes whose bases are all names of known classes or built-in
   /// types, with no metaclass keyword.
   std::set<std::string> classes_with_known_bases;

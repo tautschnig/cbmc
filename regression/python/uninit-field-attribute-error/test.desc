@@ -4,7 +4,7 @@ main.py
 
 ^EXIT=10$
 ^SIGNAL=0$
-^\[python-attribute-error\.\d+\] .*'Obj' object has no attribute 'x' \(AttributeError\): FAILURE$
+^\[exception\.\d+\] file main.py line 15 uncaught exception: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
@@ -15,3 +15,4 @@ it raises AttributeError. The per-field shadow flag (False at
 construction, set True on the instance write) is asserted on reads of
 not-definitely-initialized fields, so the flag=False path is detected
 path-sensitively rather than reading a silent zero.
+The AttributeError is an exception (catchable), not a property.

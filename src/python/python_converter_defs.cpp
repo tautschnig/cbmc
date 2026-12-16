@@ -5171,7 +5171,7 @@ codet python_convertert::convert_class_def(const jsont &stmt)
   // declared on this class, add a per-instance `__present_<attr>` bool flag
   // (mirrors the ripple-safe `__shadow_` bool field). A store sets it true, a
   // `del c.a` sets it false, and a read raises AttributeError when false.
-  if(!deleted_attr_targets.empty())
+  if(!deleted_attr_targets.empty() || !presence_tracked_attrs.empty())
   {
     std::set<std::string> existing_names;
     for(const auto &c : tagged_components)
@@ -5189,8 +5189,10 @@ codet python_convertert::convert_class_def(const jsont &stmt)
       const bool is_class_level =
         cla_it != class_level_attrs.end() && cla_it->second.count(n) > 0;
       if(
-        deleted_attr_targets.count(n) > 0 && !is_class_level &&
-        n.rfind("__", 0) != 0 && existing_names.count("__present_" + n) == 0)
+        (deleted_attr_targets.count(n) > 0 ||
+         presence_tracked_attrs.count(n) > 0) &&
+        !is_class_level && n.rfind("__", 0) != 0 &&
+        existing_names.count("__present_" + n) == 0)
         present_to_add.push_back(n);
     }
     for(const auto &n : present_to_add)

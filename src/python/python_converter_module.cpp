@@ -389,6 +389,7 @@ void python_convertert::process_imported_module(
   // collector must cover the whole program, not just the main module.
   collect_function_global_mutations(body);
   collect_assigned_attr_names(body);
+  collect_presence_tracked_attrs(body);
 
   std::string prefix = module_name + "::";
 
@@ -1317,6 +1318,7 @@ bool python_convertert::convert()
   // module statement is converted.
   collect_function_global_mutations(body);
   collect_assigned_attr_names(body);
+  collect_presence_tracked_attrs(body);
 
   // PLR §8.13: pre-scan top-level `from enum import <base> as <alias>` so
   // a class deriving from the alias is recognised as an enum during the

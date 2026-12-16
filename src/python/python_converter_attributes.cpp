@@ -381,3 +381,225 @@ python_convertert::attribute_presencet python_convertert::attribute_presence(
     return of_kind("set");
   return unknown;
 }
+
+void python_convertert::collect_presence_tracked_attrs(const jsont &body)
+{
+  // the attributes a statement list stores on the name \p recv, and those
+  // its top-level statements store before any return (certainly, once the
+  // list runs to its end)
+  auto stores_of = [&](
+                     const jsont &stmts,
+                     const std::string &recv,
+                     std::set<std::string> &all,
+                     std::set<std::string> *certain,
+                     bool &calls_base)
+  {
+    std::function<void(const jsont &, std::set<std::string> &)> targets =
+      [&](const jsont &t, std::set<std::string> &out)
+    {
+      if(
+        is_node_type(t, "Attribute") &&
+        is_node_type(json_member(t, "value"), "Name") &&
+        json_string(json_member(json_member(t, "value"), "id")) == recv)
+        out.insert(json_string(json_member(t, "attr")));
+      else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+      {
+        for(const auto &e : as_array(json_member(t, "elts")))
+          targets(e, out);
+      }
+      else if(is_node_type(t, "Starred"))
+        targets(json_member(t, "value"), out);
+    };
+    // every store anywhere in the method (nested blocks too, not nested
+    // scopes), and a setattr with a constant name
+    std::function<void(const jsont &)> walk = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &e : as_array(n))
+          walk(e);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      if(
+        is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
+        is_node_type(n, "ClassDef") || is_node_type(n, "Lambda"))
+        return;
+      if(is_node_type(n, "Attribute"))
+      {
+        const jsont &ctx = json_member(n, "ctx");
+        if(ctx.is_object() && json_string(json_member(ctx, "_type")) == "Store")
+          targets(n, all);
+      }
+      if(
+        is_node_type(n, "Call") &&
+        is_node_type(json_member(n, "func"), "Name") &&
+        json_string(json_member(json_member(n, "func"), "id")) == "setattr")
+      {
+        const jsont &a = json_member(n, "args");
+        if(a.is_array() && as_array(a).size() == 3)
+        {
+          auto it = as_array(a).begin();
+          const jsont &o = *it;
+          const jsont &nm = *++it;
+          if(
+            is_node_type(o, "Name") &&
+            json_string(json_member(o, "id")) == recv &&
+            is_node_type(nm, "Constant") &&
+            json_member(nm, "value").is_string())
+            all.insert(json_string(json_member(nm, "value")));
+        }
+      }
+      for(const auto &kv : to_json_object(n))
+        walk(kv.second);
+    };
+    walk(stmts);
+    if(certain == nullptr || !stmts.is_array())
+      return;
+    std::function<bool(const jsont &)> has_return = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &e : as_array(n))
+          if(has_return(e))
+            return true;
+        return false;
+      }
+      if(!n.is_object())
+        return false;
+      if(
+        is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
+        is_node_type(n, "ClassDef") || is_node_type(n, "Lambda"))
+        return false;
+      if(is_node_type(n, "Return"))
+        return true;
+      for(const auto &kv : to_json_object(n))
+        if(has_return(kv.second))
+          return true;
+      return false;
+    };
+    for(const auto &st : as_array(stmts))
+    {
+      if(is_node_type(st, "Assign"))
+      {
+        for(const auto &t : as_array(json_member(st, "targets")))
+          targets(t, *certain);
+      }
+      else if(
+        is_node_type(st, "AnnAssign") && !json_member(st, "value").is_null())
+        targets(json_member(st, "target"), *certain);
+      else if(is_node_type(st, "Expr"))
+      {
+        // super().__init__(...) or Base.__init__(self, ...)
+        const jsont &c = json_member(st, "value");
+        if(
+          is_node_type(c, "Call") &&
+          is_node_type(json_member(c, "func"), "Attribute") &&
+          json_string(json_member(json_member(c, "func"), "attr")) ==
+            "__init__")
+          calls_base = true;
+      }
+      if(has_return(st))
+        break;
+    }
+  };
+  std::function<void(const jsont &)> classes = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        classes(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    if(is_node_type(n, "ClassDef"))
+    {
+      const std::string cname = json_string(json_member(n, "name"));
+      class_store_summaryt sum;
+      const jsont &bs = json_member(n, "bases");
+      if(bs.is_array())
+        for(const auto &b : as_array(bs))
+          if(is_node_type(b, "Name"))
+            sum.bases.push_back(json_string(json_member(b, "id")));
+      bool dataclass = false;
+      const jsont &dl = json_member(n, "decorator_list");
+      if(dl.is_array())
+        for(const auto &d : as_array(dl))
+        {
+          const jsont &f = is_node_type(d, "Call") ? json_member(d, "func") : d;
+          const std::string dn =
+            is_node_type(f, "Name")        ? json_string(json_member(f, "id"))
+            : is_node_type(f, "Attribute") ? json_string(json_member(f, "attr"))
+                                           : std::string{};
+          dataclass = dataclass || dn == "dataclass";
+        }
+      for(const auto &item : as_array(json_member(n, "body")))
+      {
+        if(
+          !is_node_type(item, "FunctionDef") &&
+          !is_node_type(item, "AsyncFunctionDef"))
+          continue;
+        const std::string mname = json_string(json_member(item, "name"));
+        const std::string recv = receiver_name_of_def(item);
+        if(mname == "__new__")
+          sum.defines_new = true;
+        if(recv.empty())
+          continue;
+        const bool init = mname == "__init__";
+        if(init)
+          sum.own_init = true;
+        stores_of(
+          json_member(item, "body"),
+          recv,
+          sum.stored,
+          init ? &sum.constructed : nullptr,
+          sum.init_calls_base);
+      }
+      // a dataclass's generated __init__ assigns its annotated fields
+      if(dataclass && !sum.own_init)
+        for(const auto &item : as_array(json_member(n, "body")))
+          if(
+            is_node_type(item, "AnnAssign") &&
+            is_node_type(json_member(item, "target"), "Name"))
+            sum.constructed.insert(
+              json_string(json_member(json_member(item, "target"), "id")));
+      class_store_summaries[cname] = std::move(sum);
+    }
+    for(const auto &kv : to_json_object(n))
+      classes(kv.second);
+  };
+  classes(body);
+  // per class: its fields (own and inherited stores) minus the ones its
+  // construction certainly assigns (own, and the bases' when its __init__
+  // is inherited or runs the bases')
+  std::function<std::pair<std::set<std::string>, std::set<std::string>>(
+    const std::string &, int)>
+    resolve = [&](const std::string &c, int depth)
+    -> std::pair<std::set<std::string>, std::set<std::string>>
+  {
+    const auto it = class_store_summaries.find(c);
+    if(it == class_store_summaries.end() || depth > 32)
+      return {};
+    const auto &sum = it->second;
+    std::set<std::string> fields = sum.stored, constructed = sum.constructed;
+    for(const auto &b : sum.bases)
+    {
+      const auto [bf, bc] = resolve(b, depth + 1);
+      fields.insert(bf.begin(), bf.end());
+      if(!sum.own_init || sum.init_calls_base)
+        constructed.insert(bc.begin(), bc.end());
+    }
+    if(sum.defines_new)
+      constructed.clear();
+    return {fields, constructed};
+  };
+  for(const auto &entry : class_store_summaries)
+  {
+    const auto [fields, constructed] = resolve(entry.first, 0);
+    for(const auto &f : fields)
+      if(constructed.count(f) == 0)
+        presence_tracked_attrs.insert(f);
+  }
+}

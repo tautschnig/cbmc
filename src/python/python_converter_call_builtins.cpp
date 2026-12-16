@@ -5908,6 +5908,83 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
     }
     return side_effect_expr_nondett{bool_typet{}, get_location(expr)};
   }
+  // Library "Built-in Functions": setattr(obj, name, value) is the
+  // statement `obj.name = value`, delattr(obj, name) the statement `del
+  // obj.name`, for a constant name; both return None. With another name
+  // the attributes of a class instance become unknown (each field any
+  // value); of another object, not encoded.
+  else if(
+    (func_name == "setattr" && args.is_array() && as_array(args).size() == 3) ||
+    (func_name == "delattr" && args.is_array() && as_array(args).size() == 2))
+  {
+    auto it = as_array(args).begin();
+    const jsont &obj_node = *it;
+    const jsont &name_node = *++it;
+    const bool is_set = func_name == "setattr";
+    if(
+      is_node_type(name_node, "Constant") &&
+      json_member(name_node, "value").is_string())
+    {
+      json_objectt target;
+      for(const char *k :
+          {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      {
+        const jsont &v = json_member(expr, k);
+        if(!v.is_null())
+          target[k] = v;
+      }
+      json_objectt stmt = target;
+      target["_type"] = json_stringt{"Attribute"};
+      target["value"] = obj_node;
+      target["attr"] =
+        json_stringt{json_string(json_member(name_node, "value"))};
+      json_objectt ctx;
+      ctx["_type"] = json_stringt{is_set ? "Store" : "Del"};
+      target["ctx"] = ctx;
+      json_arrayt targets;
+      targets.push_back(target);
+      stmt["_type"] = json_stringt{is_set ? "Assign" : "Delete"};
+      stmt["targets"] = targets;
+      if(is_set)
+        stmt["value"] = *++it;
+      codet c = convert_statement(stmt);
+      pending_checks.push_back(std::move(c));
+      return python_none_value();
+    }
+    exprt obj = convert_expression(obj_node);
+    (void)convert_expression(name_node);
+    if(is_set)
+      (void)convert_expression(*++it);
+    typet t = obj.is_nil() ? typet{} : obj.type();
+    exprt inst = obj;
+    if(t.id() == ID_pointer)
+    {
+      t = to_pointer_type(t).base_type();
+      inst = dereference_exprt{obj};
+    }
+    if(
+      t.id() == ID_struct &&
+      id2string(to_struct_type(t).get_tag()).rfind("python_class_", 0) == 0)
+    {
+      for(const auto &c : to_struct_type(t).components())
+        if(c.get_name() != "__class_tag")
+          pending_checks.push_back(code_frontend_assignt{
+            member_exprt{inst, c.get_name(), c.type()},
+            side_effect_expr_nondett{c.type(), get_location(expr)}});
+      emit_may_raise("AttributeError");
+      return python_none_value();
+    }
+    source_locationt nloc = get_location(expr);
+    nloc.set_property_class("python-not-encoded");
+    nloc.set_comment(
+      func_name +
+      " with a name the converter does not know, on an object "
+      "that is not a class instance");
+    code_assertt na{false_exprt{}};
+    na.add_source_location() = nloc;
+    pending_checks.push_back(std::move(na));
+    return python_none_value();
+  }
   // Library "Built-in Functions": getattr(obj, name[, default]) is the
   // attribute read obj.name, for a constant name; with a default, the
   // default when obj has no attribute name.

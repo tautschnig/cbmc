@@ -4,7 +4,7 @@ main.py
 
 ^EXIT=10$
 ^SIGNAL=0$
-^\[python-attribute-error\.\d+\] .*'Sub' object has no attribute 'x' \(AttributeError\): FAILURE$
+^\[exception\.\d+\] file main.py line 19 uncaught exception: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
@@ -14,3 +14,4 @@ inheritance chain: a bare-annotation field is "definitely assigned"
 for a subclass only if the subclass assigns it or calls
 super().__init__() onto a base that does. Sub omits super().__init__(),
 so the inherited x is unassigned and reading s.x is an AttributeError.
+The AttributeError is an exception (catchable), not a property.

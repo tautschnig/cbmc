@@ -8085,7 +8085,9 @@ std::optional<code_frontend_assignt> python_convertert::maybe_present_assign(
   const exprt &obj_lvalue,
   const std::string &attr)
 {
-  if(deleted_attr_targets.count(attr) == 0)
+  if(
+    deleted_attr_targets.count(attr) == 0 &&
+    presence_tracked_attrs.count(attr) == 0)
     return std::nullopt;
   const std::string present_name = "__present_" + attr;
   const struct_typet *st = nullptr;
