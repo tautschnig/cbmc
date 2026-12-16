@@ -371,12 +371,18 @@ python_convertert::attribute_presencet python_convertert::attribute_presence(
         .element_type();
     if(et.id() == ID_unsignedbv && to_unsignedbv_type(et).get_width() == 8)
       return both({"bytes", "bytearray"});
+    // a set of elements that are not small ints is held in a list
+    const std::string kind = known_container_kind(obj);
+    if(kind == "set")
+      return of_kind("set");
+    if(kind.empty() && may_be_list_backed_set(obj))
+      return both({"list", "set"});
     return of_kind("list");
   }
   if(is_python_tuple_type(obj.type()))
     return of_kind("tuple");
   if(is_python_dict_type(obj.type()))
-    return of_kind("dict");
+    return may_hold_set(obj) ? both({"dict", "set"}) : of_kind("dict");
   if(is_python_set_type(obj.type()))
     return of_kind("set");
   return unknown;

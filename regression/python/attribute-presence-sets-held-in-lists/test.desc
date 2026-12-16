@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A set of elements that are not small ints is held in a list; hasattr of
+such a set answered for a list (attribute_presence asks the container
+kind now): `not hasattr({"a", "b"}, "add")` held, a false proof at
+43e67a737c5.
