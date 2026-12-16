@@ -1,0 +1,11 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 40 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of rich-comparison-special-methods: `V(5) < W(1)` is W.__gt__.

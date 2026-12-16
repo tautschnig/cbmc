@@ -5665,28 +5665,41 @@ exprt python_convertert::python_truthiness(const exprt &e)
     }
     if(tag.substr(0, 13) == "python_class_")
     {
-      std::string cls = tag.substr(13);
-      irep_idt bid{"python::" + cls + "::__bool__"};
-      const symbolt *bsym = symbol_table.lookup(bid);
-      if(bsym != nullptr && bsym->type.id() == ID_code)
+      // PLR 3.3.10, 4.1: __bool__, else __len__, along the class's MRO; the
+      // call returns the method's type (a tagged value read by its truth)
+      const std::string cls = tag.substr(13);
+      std::vector<std::string> mro{cls};
       {
-        return side_effect_expr_function_callt{
-          bsym->symbol_expr(),
-          {address_of_exprt{e}},
-          bool_typet{},
-          source_locationt{}};
+        const auto mi = class_mro.find(cls);
+        if(mi != class_mro.end() && !mi->second.empty())
+          mro = mi->second;
       }
-      irep_idt lid{"python::" + cls + "::__len__"};
-      const symbolt *lsym = symbol_table.lookup(lid);
-      if(lsym != nullptr && lsym->type.id() == ID_code)
+      auto method_of = [&](const std::string &m) -> const symbolt *
       {
-        side_effect_expr_function_callt call{
-          lsym->symbol_expr(),
-          {address_of_exprt{e}},
-          to_code_type(lsym->type).return_type(),
-          source_locationt{}};
-        return notequal_exprt{
-          std::move(call), safe_zero(to_code_type(lsym->type).return_type())};
+        for(const auto &c : mro)
+        {
+          const symbolt *ms =
+            symbol_table.lookup(irep_idt{"python::" + c + "::" + m});
+          if(ms != nullptr && ms->type.id() == ID_code)
+            return ms;
+        }
+        return nullptr;
+      };
+      for(const char *m : {"__bool__", "__len__"})
+      {
+        const symbolt *ms = method_of(m);
+        if(ms == nullptr)
+          continue;
+        const code_typet &mt = to_code_type(ms->type);
+        if(mt.parameters().empty())
+          break;
+        const exprt self = typecast_exprt::conditional_cast(
+          address_of_exprt{e}, mt.parameters().front().type());
+        const exprt call = evaluate_once(side_effect_expr_function_callt{
+          ms->symbol_expr(), {self}, mt.return_type(), source_locationt{}});
+        if(call.type().id() == ID_bool)
+          return call;
+        return python_truthiness(call);
       }
     }
     // No dunder available — class instances default to truthy.

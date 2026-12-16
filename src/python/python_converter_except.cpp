@@ -2343,14 +2343,25 @@ std::vector<std::string> python_convertert::keyed_dunder_candidates(
     key_type.id() == ID_bool)
     suffix = "_int__";
   std::vector<std::string> out;
-  if(!suffix.empty() && base.size() > 2)
+  // PLR 3.3.10: along the class's MRO (an inherited special method)
+  std::vector<std::string> mro{bare};
   {
-    const std::string variant = base.substr(0, base.size() - 2) + suffix;
-    out.push_back("python::" + tag + "::" + variant);
-    out.push_back("python::" + bare + "::" + variant);
+    const auto mi = class_mro.find(bare);
+    if(mi != class_mro.end() && !mi->second.empty())
+      mro = mi->second;
   }
-  out.push_back("python::" + tag + "::" + base);
-  out.push_back("python::" + bare + "::" + base);
+  for(const auto &c : mro)
+  {
+    const std::string ctag = c == bare ? tag : "python_class_" + c;
+    if(!suffix.empty() && base.size() > 2)
+    {
+      const std::string variant = base.substr(0, base.size() - 2) + suffix;
+      out.push_back("python::" + ctag + "::" + variant);
+      out.push_back("python::" + c + "::" + variant);
+    }
+    out.push_back("python::" + ctag + "::" + base);
+    out.push_back("python::" + c + "::" + base);
+  }
   return out;
 }
 

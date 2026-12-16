@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.3.1, 3.3.10: rich comparisons of instances by the special-method
+protocol (instance_rich_comparison): a proper subclass's reflected
+method first, the reflected method also for the same type, != by
+__eq__ negated, == and != by identity when neither answers, the
+orderings TypeError; __bool__, __len__ and __contains__ along the MRO
+(an inherited one). At 43e67a737c5 the negations of lines 40 (the
+subclass's reflected __gt__), 43 (identity), 46 (an inherited __bool__)
+and 47 (an inherited __contains__) verified: false proofs.

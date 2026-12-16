@@ -23,6 +23,7 @@ Author: Kiro
 #include "python_value_type.h"
 
 #include <algorithm>
+#include <functional>
 
 std::optional<exprt> python_convertert::instance_binary_operation(
   const std::string &op,
@@ -48,7 +49,34 @@ std::optional<exprt> python_convertert::instance_binary_operation(
   const auto du = dunders.find(op);
   if(du == dunders.end() || binop_protocol_call == &expr)
     return std::nullopt;
-  const std::string &op_name = du->second.first, &rop_name = du->second.second;
+  special_protocolt spec;
+  spec.op_name = du->second.first;
+  spec.rop_name = du->second.second;
+  spec.str_mod_formats = op == "Mod";
+  spec.index_rule = op == "Mult";
+  return special_method_protocol(
+    spec,
+    left_in,
+    right_in,
+    expr,
+    [&](const exprt &l, const exprt &r)
+    {
+      const jsont *saved = binop_protocol_call;
+      binop_protocol_call = &expr;
+      exprt v = convert_bin_op_values(op, l, r, expr);
+      binop_protocol_call = saved;
+      return v;
+    });
+}
+
+std::optional<exprt> python_convertert::special_method_protocol(
+  const special_protocolt &spec,
+  const exprt &left_in,
+  const exprt &right_in,
+  const jsont &expr,
+  const std::function<exprt(const exprt &, const exprt &)> &builtin)
+{
+  const std::string &op_name = spec.op_name, &rop_name = spec.rop_name;
   using T = python_type_tagt;
   const source_locationt loc = get_location(expr);
 
@@ -112,18 +140,22 @@ std::optional<exprt> python_convertert::instance_binary_operation(
         return true;
     return false;
   };
-  auto relevant = [&](const std::string &c)
+  // (!=: a class's __eq__ answers when it has no __ne__)
+  auto defines_op = [&](const std::string &c)
   {
     return !owner(c, op_name).empty() || !owner(c, rop_name).empty() ||
-           unknown_base(c) || (op == "Mult" && !owner(c, "__index__").empty());
+           (spec.ne_from_eq && !owner(c, "__eq__").empty());
+  };
+  auto relevant = [&](const std::string &c)
+  {
+    return defines_op(c) || unknown_base(c) ||
+           (spec.index_rule && !owner(c, "__index__").empty());
   };
   // tagged operands, and no class has the operator's special methods: the
   // built-in path (tagged_arithmetic, where an instance is not encoded)
   bool any_defines = false;
   for(const auto &[c, tid] : class_tag_ids)
-    any_defines = any_defines ||
-                  (class_types.count(c) > 0 &&
-                   (!owner(c, op_name).empty() || !owner(c, rop_name).empty()));
+    any_defines = any_defines || (class_types.count(c) > 0 && defines_op(c));
   if(lcls.empty() && rcls.empty() && !any_defines)
     return std::nullopt;
 
@@ -262,6 +294,17 @@ std::optional<exprt> python_convertert::instance_binary_operation(
     std::string owner;
     std::string method;
     bool self_is_left;
+    bool negate = false; // != by a class's __eq__
+  };
+  // the address of an instance operand (its identity)
+  auto address_of_operand = [&](const exprt &e) -> exprt
+  {
+    const pointer_typet vp{empty_typet{}, 64};
+    if(is_python_value_type(e.type()))
+      return python_value_class_ptr(e);
+    if(e.type().id() == ID_pointer)
+      return typecast_exprt{e, vp};
+    return typecast_exprt{address_of_exprt{e}, vp};
   };
   for(const auto &lk : lks)
     for(const auto &rk : rks)
@@ -274,10 +317,7 @@ std::optional<exprt> python_convertert::instance_binary_operation(
       {
         // two built-in types: the built-in operator
         const std::size_t before = pending_checks.size();
-        const jsont *saved = binop_protocol_call;
-        binop_protocol_call = &expr;
-        exprt v = convert_bin_op_values(op, left, right, expr);
-        binop_protocol_call = saved;
+        exprt v = builtin(left, right);
         for(std::size_t i = before; i < pending_checks.size(); ++i)
           pair.add(std::move(pending_checks[i]));
         pending_checks.erase(
@@ -294,7 +334,7 @@ std::optional<exprt> python_convertert::instance_binary_operation(
       if(
         (!lk.cls.empty() && unknown_base(lk.cls)) ||
         (!rk.cls.empty() && unknown_base(rk.cls)) ||
-        (op == "Mult" &&
+        (spec.index_rule &&
          ((!lk.cls.empty() && !owner(lk.cls, "__index__").empty() && rb) ||
           (!rk.cls.empty() && !owner(rk.cls, "__index__").empty() && lb))))
       {
@@ -309,7 +349,7 @@ std::optional<exprt> python_convertert::instance_binary_operation(
         continue;
       }
       // `str % x` formats for any x (str.__mod__ is tried first)
-      if(op == "Mod" && lb)
+      if(spec.str_mod_formats && lb)
       {
         // (the built-in path, for a str left operand; other types' __mod__
         // return NotImplemented for an instance)
@@ -321,10 +361,7 @@ std::optional<exprt> python_convertert::instance_binary_operation(
                                  ? python_value_is(left, T::STR)
                                  : exprt{true_exprt{}};
           const std::size_t before = pending_checks.size();
-          const jsont *saved = binop_protocol_call;
-          binop_protocol_call = &expr;
-          exprt v = convert_bin_op_values(op, left, right, expr);
-          binop_protocol_call = saved;
+          exprt v = builtin(left, right);
           code_blockt sb;
           for(std::size_t i = before; i < pending_checks.size(); ++i)
             sb.add(std::move(pending_checks[i]));
@@ -350,18 +387,56 @@ std::optional<exprt> python_convertert::instance_binary_operation(
       const std::string rop_l = L.empty() ? std::string{} : owner(L, rop_name);
       const bool same = !L.empty() && L == R;
       std::vector<attemptt> attempts;
+      // (rich comparisons: the reflected method of any proper subclass,
+      // PLR 3.3.1; the numeric operators: of one that overrides it)
       bool reflected_first = !L.empty() && !R.empty() && !same &&
                              subclass_of(R, L) && !rop_r.empty() &&
-                             rop_r != rop_l;
-      if(reflected_first)
-        attempts.push_back({rop_r, rop_name, false});
-      if(!op_l.empty())
-        attempts.push_back({op_l, op_name, true});
-      if(!same && !reflected_first && !rop_r.empty())
-        attempts.push_back({rop_r, rop_name, false});
-      // the chain, innermost the TypeError
+                             (spec.comparison || rop_r != rop_l);
+      // a class without __ne__ answers != by its __eq__, negated
+      auto attempt_of = [&](
+                          const std::string &cls,
+                          const std::string &own,
+                          const std::string &method,
+                          bool self_is_left) -> std::optional<attemptt>
+      {
+        if(!own.empty())
+          return attemptt{own, method, self_is_left, false};
+        if(spec.ne_from_eq && !cls.empty())
+        {
+          const std::string eq = owner(cls, "__eq__");
+          if(!eq.empty())
+            return attemptt{eq, "__eq__", self_is_left, true};
+        }
+        return std::nullopt;
+      };
+      const auto refl = attempt_of(R, rop_r, rop_name, false);
+      if(spec.ne_from_eq)
+        reflected_first = !L.empty() && !R.empty() && !same &&
+                          subclass_of(R, L) && refl.has_value();
+      if(reflected_first && refl.has_value())
+        attempts.push_back(*refl);
+      if(const auto direct = attempt_of(L, op_l, op_name, true))
+        attempts.push_back(*direct);
+      // (a rich comparison tries the reflected method for the same type
+      // too: `a > b` is b.__lt__(a) when a has no __gt__)
+      if((!same || spec.comparison) && !reflected_first && refl.has_value())
+        attempts.push_back(*refl);
+      // the chain, innermost the fallback: TypeError, or identity
       code_blockt chain;
-      chain.add(raise_if(true_exprt{}, "TypeError"));
+      if(spec.fallback == special_protocolt::fallbackt::TYPE_ERROR)
+        chain.add(raise_if(true_exprt{}, "TypeError"));
+      else
+      {
+        exprt same_object = false_exprt{};
+        if(!lb && !rb)
+          same_object =
+            equal_exprt{address_of_operand(left), address_of_operand(right)};
+        if(spec.fallback == special_protocolt::fallbackt::NOT_IDENTITY)
+          same_object = not_exprt{same_object};
+        const symbol_exprt t = new_symbol("identity", bool_typet{});
+        chain.add(code_frontend_assignt{t, std::move(same_object)});
+        chain.add(new_choice(t));
+      }
       for(auto it = attempts.rbegin(); it != attempts.rend(); ++it)
       {
         const symbolt &m = symbol_table.lookup_ref(
@@ -416,6 +491,23 @@ std::optional<exprt> python_convertert::instance_binary_operation(
               loc}});
           step.add(code_frontend_assignt{dereference_exprt{h}, r});
           step.add(new_choice(h));
+          chain = std::move(step);
+          continue;
+        }
+        if(it->negate)
+        {
+          // object.__ne__: the negation of __eq__'s result
+          const symbol_exprt nv = new_symbol("negated", bool_typet{});
+          code_blockt neg;
+          neg.add(code_frontend_assignt{nv, not_exprt{python_truthiness(r)}});
+          neg.add(new_choice(nv));
+          if(is_python_value_type(r.type()))
+            step.add(code_ifthenelset{
+              python_value_is(r, T::NOT_IMPLEMENTED),
+              std::move(chain),
+              std::move(neg)});
+          else
+            step.add(std::move(neg));
           chain = std::move(step);
           continue;
         }
@@ -477,4 +569,32 @@ std::optional<exprt> python_convertert::instance_binary_operation(
       code_ifthenelset{c.flag, code_frontend_assignt{res, std::move(v)}});
   }
   return exprt{res};
+}
+
+std::optional<exprt> python_convertert::instance_rich_comparison(
+  const std::string &op,
+  const exprt &left,
+  const exprt &right,
+  const jsont &expr,
+  const std::function<exprt(const exprt &, const exprt &)> &builtin)
+{
+  using F = special_protocolt::fallbackt;
+  static const std::map<std::string, std::tuple<std::string, std::string, F>>
+    dunders = {
+      {"Eq", {"__eq__", "__eq__", F::IDENTITY}},
+      {"NotEq", {"__ne__", "__ne__", F::NOT_IDENTITY}},
+      {"Lt", {"__lt__", "__gt__", F::TYPE_ERROR}},
+      {"LtE", {"__le__", "__ge__", F::TYPE_ERROR}},
+      {"Gt", {"__gt__", "__lt__", F::TYPE_ERROR}},
+      {"GtE", {"__ge__", "__le__", F::TYPE_ERROR}}};
+  const auto du = dunders.find(op);
+  if(du == dunders.end())
+    return std::nullopt;
+  special_protocolt spec;
+  spec.op_name = std::get<0>(du->second);
+  spec.rop_name = std::get<1>(du->second);
+  spec.fallback = std::get<2>(du->second);
+  spec.comparison = true;
+  spec.ne_from_eq = op == "NotEq";
+  return special_method_protocol(spec, left, right, expr, builtin);
 }

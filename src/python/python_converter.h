@@ -2539,6 +2539,50 @@ private:
     const jsont &expr);
   /// The BinOp instance_binary_operation converts the built-in pair of.
   const jsont *binop_protocol_call = nullptr;
+  /// The one-comparison node instance_rich_comparison converts the built-in
+  /// pair of (convert_compare does not apply the protocol to it).
+  const jsont *comparison_protocol_call = nullptr;
+  /// A binary special-method protocol (PLR 3.3.8 numeric, 3.3.1 rich
+  /// comparison): the method and the reflected one, how the reflected one
+  /// takes precedence, and the outcome when neither answers.
+  struct special_protocolt
+  {
+    std::string op_name, rop_name;
+    /// rich comparison: a proper subclass's reflected method first even
+    /// when it is inherited
+    bool comparison = false;
+    /// `str % x` formats (the built-in path) whatever x is
+    bool str_mod_formats = false;
+    /// `seq * x` of an x with __index__ (not encoded)
+    bool index_rule = false;
+    /// !=: a class without __ne__ answers by its __eq__, negated
+    bool ne_from_eq = false;
+    enum class fallbackt
+    {
+      TYPE_ERROR,
+      IDENTITY,
+      NOT_IDENTITY
+    } fallback = fallbackt::TYPE_ERROR;
+  };
+  /// The protocol \p spec for `left op right`, per pair of the operands'
+  /// runtime kinds; \p builtin gives a pair of built-in types' value.
+  std::optional<exprt> special_method_protocol(
+    const special_protocolt &spec,
+    const exprt &left,
+    const exprt &right,
+    const jsont &expr,
+    const std::function<exprt(const exprt &, const exprt &)> &builtin);
+  /// PLR 3.3.1: the rich comparison \p op (Eq, NotEq, Lt, LtE, Gt, GtE) of
+  /// operands that may be class instances (special_method_protocol: == and
+  /// != fall back to identity, the orderings to TypeError); \p builtin
+  /// gives the comparison of two built-in values. Nothing when neither
+  /// operand may be an instance.
+  std::optional<exprt> instance_rich_comparison(
+    const std::string &op,
+    const exprt &left,
+    const exprt &right,
+    const jsont &expr,
+    const std::function<exprt(const exprt &, const exprt &)> &builtin);
   exprt convert_bin_op(const jsont &expr);
   /// The lowering of the binary operator \p op of convert_bin_op once the
   /// operands \p left and \p right are converted, for operands that are

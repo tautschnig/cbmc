@@ -661,6 +661,59 @@ exprt python_convertert::convert_compare(const jsont &expr)
         right = dereference_exprt{right};
     }
 
+    // PLR 3.3.1: a rich comparison of operands that may be instances: the
+    // special methods by the operands' runtime classes, reflected, ==/!=
+    // by identity when neither answers (instance_rich_comparison); a pair
+    // of built-in values is this function's, on a one-comparison node of
+    // the converted operands
+    if(comparison_protocol_call != &expr)
+    {
+      const jsont &op_node = *ops_it;
+      auto builtin = [&](const exprt &l, const exprt &r) -> exprt
+      {
+        json_objectt synth;
+        synth["_type"] = json_stringt("Compare");
+        for(const char *k :
+            {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+          if(json_member(expr, k).is_number())
+            synth[k] = json_member(expr, k);
+        json_objectt lnode, rnode;
+        lnode["_type"] = json_stringt("Name");
+        lnode["id"] = json_stringt("__compare_operand");
+        rnode = lnode;
+        synth["left"] = lnode;
+        json_arrayt ops_a, comps_a;
+        ops_a.push_back(op_node);
+        comps_a.push_back(rnode);
+        synth["ops"] = ops_a;
+        synth["comparators"] = comps_a;
+        const jsont synth_node = synth;
+        const jsont &ln = json_member(synth_node, "left");
+        const jsont &rn =
+          *as_array(json_member(synth_node, "comparators")).begin();
+        preconverted_values[&ln] = l;
+        preconverted_values[&rn] = r;
+        const jsont *saved = comparison_protocol_call;
+        comparison_protocol_call = &synth_node;
+        exprt v = convert_compare(synth_node);
+        comparison_protocol_call = saved;
+        preconverted_values.erase(&ln);
+        preconverted_values.erase(&rn);
+        return v;
+      };
+      if(
+        auto pc =
+          instance_rich_comparison(op, current_left, right, expr, builtin))
+      {
+        exprt c = *pc;
+        if(as_array(ops).size() > 1 && c.type().id() != ID_bool)
+          c = python_truthiness(c);
+        result = result.is_nil() ? c : exprt{and_exprt{result, c}};
+        current_left = right;
+        continue;
+      }
+    }
+
     // PLR §6.10.1: ordering (< > <= >=) of two operands whose orderable
     // CATEGORIES differ (numeric / str / list / tuple / set / dict / None) is a
     // TypeError -- e.g. `1 < [1]`, `[1] < 1`, `1 < "a"`, `None < 1`. Placed here
@@ -3173,16 +3226,30 @@ exprt python_convertert::convert_compare(const jsont &expr)
               keyed_dunder_candidates(tag, "__contains__", item.type()))
           {
             const symbolt *cs = symbol_table.lookup(irep_idt{prefix});
-            if(cs != nullptr)
+            if(cs != nullptr && cs->type.id() == ID_code)
             {
-              exprt::operandst contains_args{address_of_exprt{container}, item};
+              // (the method may be a base class's: self as its parameter;
+              // `in` is the truth of its result, PLR 6.10.2)
+              const exprt cont = container.id() == ID_symbol ||
+                                     container.id() == ID_member ||
+                                     container.id() == ID_dereference ||
+                                     container.id() == ID_index
+                                   ? container
+                                   : evaluate_once(container);
+              const code_typet &ct = to_code_type(cs->type);
+              exprt::operandst contains_args{address_of_exprt{cont}, item};
+              if(!ct.parameters().empty())
+                contains_args[0] = typecast_exprt::conditional_cast(
+                  contains_args[0], ct.parameters().front().type());
               coerce_call_args(cs->type, contains_args);
-              side_effect_expr_function_callt call{
+              const exprt call = evaluate_once(side_effect_expr_function_callt{
                 cs->symbol_expr(),
                 std::move(contains_args),
-                bool_typet{},
-                source_locationt{}};
-              cmp = (op == "In") ? exprt{call} : exprt{not_exprt{call}};
+                ct.return_type(),
+                source_locationt{}});
+              const exprt holds =
+                call.type().id() == ID_bool ? call : python_truthiness(call);
+              cmp = (op == "In") ? holds : exprt{not_exprt{holds}};
               goto done_cmp;
             }
           }
