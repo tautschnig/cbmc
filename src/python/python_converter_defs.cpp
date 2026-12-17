@@ -3951,6 +3951,86 @@ codet python_convertert::convert_function_def(const jsont &stmt)
 // PLR §3.2: "Class instances have a namespace implemented as a dictionary."
 // We model classes as structs with __class_tag for dispatch.
 // "A class definition defines a class object."
+void python_convertert::make_method_alias(
+  const std::string &cls,
+  const std::string &alias,
+  const std::string &target)
+{
+  const irep_idt tid{"python::" + cls + "::" + target};
+  const irep_idt aid{"python::" + cls + "::" + alias};
+  const symbolt *ts = symbol_table.lookup(tid);
+  if(ts == nullptr || ts->type.id() != ID_code)
+    return;
+  const symbolt *existing = symbol_table.lookup(aid);
+  if(existing != nullptr && existing->type.id() == ID_code)
+    return;
+  code_typet atype = to_code_type(ts->type);
+  exprt::operandst args;
+  for(std::size_t i = 0; i < atype.parameters().size(); ++i)
+  {
+    auto &p = atype.parameters()[i];
+    const std::string pn = id2string(p.get_base_name()).empty()
+                             ? "p" + std::to_string(i)
+                             : id2string(p.get_base_name());
+    const irep_idt pid{id2string(aid) + "::" + pn};
+    symbolt ps{pid, p.type(), "python"};
+    ps.base_name = pn;
+    ps.is_parameter = true;
+    ps.is_lvalue = true;
+    ps.is_state_var = true;
+    ps.is_file_local = true;
+    ps.location = ts->location;
+    symbol_table.insert(ps);
+    p.set_identifier(pid);
+    p.set_base_name(pn);
+    args.push_back(symbol_table.lookup_ref(pid).symbol_expr());
+  }
+  symbol_exprt callee = ts->symbol_expr();
+  callee.set("#python_nonvirtual", true);
+  side_effect_expr_function_callt call{
+    std::move(callee), std::move(args), atype.return_type(), ts->location};
+  code_blockt body;
+  if(atype.return_type().id() == ID_empty)
+  {
+    body.add(code_expressiont{std::move(call)});
+    body.add(code_frontend_returnt{});
+  }
+  else
+    body.add(code_frontend_returnt{std::move(call)});
+  symbolt as{aid, atype, "python"};
+  as.base_name = alias;
+  as.pretty_name = alias;
+  as.location = ts->location;
+  as.is_lvalue = true;
+  as.value = std::move(body);
+  if(existing != nullptr)
+    symbol_table.remove(aid);
+  symbol_table.insert(as);
+  // the target's signature facts and defaults
+  const std::string tk = cls + "::" + target, ak = cls + "::" + alias;
+  if(method_receiver_param.count(tk) > 0)
+    method_receiver_param[ak] = method_receiver_param[tk];
+  if(function_signature_checkable.count(tid) > 0)
+    function_signature_checkable.insert(aid);
+  for(auto *m : {&function_max_positional, &function_required_positional})
+    if(m->count(tid) > 0)
+      (*m)[aid] = (*m)[tid];
+  if(function_vararg_index.count(tid) > 0)
+    function_vararg_index[aid] = function_vararg_index[tid];
+  if(function_has_kwargs.count(tid) > 0)
+    function_has_kwargs.insert(aid);
+  if(function_required_kwonly.count(tid) > 0)
+    function_required_kwonly[aid] = function_required_kwonly[tid];
+  if(function_posonly_params.count(tid) > 0)
+    function_posonly_params[aid] = function_posonly_params[tid];
+  std::vector<std::pair<std::pair<std::string, std::size_t>, exprt>> defs;
+  for(const auto &d : default_values)
+    if(d.first.first == tk)
+      defs.push_back({{ak, d.first.second}, d.second});
+  for(auto &d : defs)
+    default_values[d.first] = d.second;
+}
+
 codet python_convertert::convert_class_def(const jsont &stmt)
 {
   std::string class_name = json_string(json_member(stmt, "name"));
@@ -7304,6 +7384,32 @@ codet python_convertert::convert_class_def(const jsont &stmt)
           symbolt *sym_ptr = symbol_table.get_writeable(func_id);
           if(sym_ptr != nullptr)
             sym_ptr->value = method_body;
+        }
+      }
+    }
+
+    // PLR 9.3: `alias = method` in the class body (`warn = warning`)
+    {
+      std::set<std::string> defined;
+      for(const auto &item : as_array(body))
+      {
+        if(
+          is_node_type(item, "FunctionDef") ||
+          is_node_type(item, "AsyncFunctionDef"))
+          defined.insert(json_string(json_member(item, "name")));
+        else if(is_node_type(item, "Assign"))
+        {
+          const jsont &tg = json_member(item, "targets");
+          const jsont &v = json_member(item, "value");
+          if(
+            tg.is_array() && as_array(tg).size() == 1 &&
+            is_node_type(*as_array(tg).begin(), "Name") &&
+            is_node_type(v, "Name") &&
+            defined.count(json_string(json_member(v, "id"))) > 0)
+            make_method_alias(
+              class_name,
+              json_string(json_member(*as_array(tg).begin(), "id")),
+              json_string(json_member(v, "id")));
         }
       }
     }

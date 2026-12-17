@@ -1,0 +1,21 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.4, 8.7, 9.3: a method with *args or **kwargs binds its arguments
+as a function does: the call is convert_user_call's, with the receiver
+as its first argument (the inline binding left the packed parameters
+unbound: "not enough arguments" for every Logger.warning call of the
+logging model, user report 16); a bound method `f = c.m; f(...)` is the
+same call (its receiver was prepended after *args and keywords were
+bound, and its `__self` capture took a parameter's place); a class-body
+alias `q = p` is a method forwarding to p (`LOG.warn` was a missing
+method). At 43e67a737c5 the bound call of line 22 crashed the
+conversion; the calls of lines 18, 19 and 21 gave wrong values
+(spurious failures), `g(1) != 4` verified (a false proof) and LOG.warn
+was a missing method.

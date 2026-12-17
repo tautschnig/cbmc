@@ -2539,6 +2539,9 @@ private:
     const jsont &expr);
   /// The BinOp instance_binary_operation converts the built-in pair of.
   const jsont *binop_protocol_call = nullptr;
+  /// A method call that convert_user_call binds with the receiver as an
+  /// explicit first argument (the call's node): not an implicit self.
+  const jsont *explicit_receiver_call = nullptr;
   /// The one-comparison node instance_rich_comparison converts the built-in
   /// pair of (convert_compare does not apply the protocol to it).
   const jsont *comparison_protocol_call = nullptr;
@@ -3295,6 +3298,14 @@ private:
   /// is-bound flag (current_function_bit_locals: bound by a plain Assign
   /// only).
   void analyse_function_locals(const jsont &funcdef);
+  /// PLR 9.3: `alias = method` in the body of class \p cls binds the
+  /// function object to another name of the class namespace: the method
+  /// `cls::alias` forwards to `cls::target` (its parameters, defaults and
+  /// signature facts copied).
+  void make_method_alias(
+    const std::string &cls,
+    const std::string &alias,
+    const std::string &target);
   /// PLR 7.2, 7.2.1, 8.3, 8.5: the attribute stores `obj.attr` the
   /// statement \p stmt makes itself (not its nested statements): its
   /// targets (an Assign's, through tuple, list and starred targets; an

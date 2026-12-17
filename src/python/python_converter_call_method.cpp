@@ -3865,6 +3865,73 @@ std::optional<exprt> python_convertert::try_method_call(
           }
           const bool is_unbound_class_call =
             recv_is_class && callee_is_instance_method;
+          // PLR 6.3.4, 8.7: a method with *args or **kwargs binds its
+          // arguments as a function does (convert_user_call), the receiver
+          // its first positional argument (the inline binding below left
+          // the packed parameters unbound)
+          // (not a stub method whose keywords carry a contract: an
+          // Unpack[TypedDict] or a regex assertion, which only the inline
+          // binding checks; plan 16.1)
+          if(
+            has_self && !is_unbound_class_call &&
+            (function_vararg_index.count(method_sym->name) > 0 ||
+             function_has_kwargs.count(method_sym->name) > 0) &&
+            method_kwargs_unpack.count(method_sym->name) == 0 &&
+            method_regex_asserts.count(method_sym->name) == 0)
+          {
+            exprt self_arg = obj;
+            if(self_arg.type().id() != ID_pointer)
+            {
+              if(self_arg.id() == ID_side_effect)
+                self_arg = evaluate_once(self_arg);
+              self_arg = safe_address_of(self_arg, get_location(expr));
+            }
+            self_arg = typecast_exprt::conditional_cast(
+              self_arg, method_type.parameters().front().type());
+            static unsigned recv_ctr = 0;
+            const std::string rn =
+              "__method_self_" + std::to_string(recv_ctr++);
+            const irep_idt rid{qualify_name(rn)};
+            {
+              symbolt rs{rid, self_arg.type(), "python"};
+              rs.base_name = rn;
+              rs.is_lvalue = true;
+              rs.is_state_var = true;
+              rs.is_static_lifetime = current_function.empty();
+              symbol_table.add(rs);
+            }
+            pending_checks.push_back(code_frontend_assignt{
+              symbol_table.lookup_ref(rid).symbol_expr(), self_arg});
+            json_arrayt with_self;
+            json_objectt recv_node;
+            recv_node["_type"] = json_stringt{"Name"};
+            recv_node["id"] = json_stringt{rn};
+            json_objectt load;
+            load["_type"] = json_stringt{"Load"};
+            recv_node["ctx"] = load;
+            for(const char *k : {"lineno", "col_offset"})
+              recv_node[k] = json_member(expr, k);
+            with_self.push_back(recv_node);
+            if(args.is_array())
+              for(const auto &a : as_array(args))
+                with_self.push_back(a);
+            const jsont args_node = with_self;
+            const jsont *saved_explicit = explicit_receiver_call;
+            explicit_receiver_call = &expr;
+            exprt r = convert_user_call(
+              expr, id2string(method_sym->name).substr(8), args_node);
+            explicit_receiver_call = saved_explicit;
+            if(nonvirtual_calls.count(&expr) > 0)
+              r.visit_pre(
+                [&](exprt &e)
+                {
+                  if(
+                    e.id() == ID_symbol &&
+                    to_symbol_expr(e).get_identifier() == method_sym->name)
+                    e.set("#python_nonvirtual", true);
+                });
+            return r;
+          }
           if(has_self && !is_unbound_class_call)
           {
             if(obj.type().id() == ID_pointer)

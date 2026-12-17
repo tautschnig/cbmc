@@ -418,6 +418,58 @@ exprt python_convertert::convert_user_call(
   const std::string &func_name,
   const jsont &args)
 {
+  // PLR 6.3.4: a bound method `m = obj.meth; m(args)` is meth(obj, args):
+  // bound with the receiver as its first positional argument (it was
+  // prepended after *args and keywords were bound, shifting them)
+  {
+    const std::string qn = qualify_name(func_name);
+    const auto bm = bound_methods.find(qn);
+    const auto cands = callable_candidates.find(qn);
+    const symbolt *msym = bm == bound_methods.end()
+                            ? nullptr
+                            : symbol_table.lookup(bm->second.first);
+    if(
+      msym != nullptr && msym->type.id() == ID_code &&
+      (cands == callable_candidates.end() || cands->second.size() <= 1) &&
+      !to_code_type(msym->type).parameters().empty() &&
+      bm->second.second.type() ==
+        to_code_type(msym->type).parameters().front().type())
+    {
+      static unsigned recv_ctr = 0;
+      const std::string rn = "__bound_self_" + std::to_string(recv_ctr++);
+      const irep_idt rid{qualify_name(rn)};
+      {
+        symbolt rs{rid, bm->second.second.type(), "python"};
+        rs.base_name = rn;
+        rs.is_lvalue = true;
+        rs.is_state_var = true;
+        rs.is_static_lifetime = current_function.empty();
+        symbol_table.add(rs);
+      }
+      pending_checks.push_back(code_frontend_assignt{
+        symbol_table.lookup_ref(rid).symbol_expr(), bm->second.second});
+      json_arrayt with_self;
+      json_objectt recv_node;
+      recv_node["_type"] = json_stringt{"Name"};
+      recv_node["id"] = json_stringt{rn};
+      json_objectt load;
+      load["_type"] = json_stringt{"Load"};
+      recv_node["ctx"] = load;
+      for(const char *k : {"lineno", "col_offset"})
+        recv_node[k] = json_member(expr, k);
+      with_self.push_back(recv_node);
+      if(args.is_array())
+        for(const auto &a : as_array(args))
+          with_self.push_back(a);
+      const jsont args_node = with_self;
+      const jsont *saved = explicit_receiver_call;
+      explicit_receiver_call = &expr;
+      exprt r =
+        convert_user_call(expr, id2string(msym->name).substr(8), args_node);
+      explicit_receiver_call = saved;
+      return r;
+    }
+  }
   // PLR §6.2.9 generator identity: a generator is a REFERENCE; passing it to a
   // function that consumes it advances the SAME cursor, visible to the caller.
   // The list-with-cursor model uses a per-Name cursor and passes the backing
@@ -743,7 +795,9 @@ exprt python_convertert::convert_user_call(
   // exclude them -- the current_function gate does. Disabled if a
   // `from X import *` was seen (names not enumerable).
   // A call `mod.f(...)` names f through the module (attribute_call).
-  const bool through_module = module_attribute_call == &expr;
+  // (a method, through its receiver, likewise)
+  const bool through_module =
+    module_attribute_call == &expr || explicit_receiver_call == &expr;
   if(
     !saw_import_star && !through_module &&
     (current_function.empty() || main_module_defs.count(current_function) > 0))
@@ -1050,7 +1104,9 @@ exprt python_convertert::convert_user_call(
     if(qn2.rfind("python::", 0) == 0)
       qn2 = qn2.substr(8);
     const std::size_t implicit_self =
-      method_receiver_param.count(qn2) > 0 ? 1 : 0;
+      method_receiver_param.count(qn2) > 0 && explicit_receiver_call != &expr
+        ? 1
+        : 0;
     validate_call_signature(sym->name, expr, args, implicit_self);
   }
 
@@ -1249,9 +1305,16 @@ exprt python_convertert::convert_user_call(
     }
   }
 
-  // Add closure captures as extra arguments BEFORE padding
+  // Add closure captures as extra arguments BEFORE padding (not a bound
+  // method's `__self` capture when the receiver is an explicit argument:
+  // it is the first parameter)
   {
     auto cap_it2 = closure_captures.find(id2string(sym->name));
+    if(
+      cap_it2 != closure_captures.end() && explicit_receiver_call == &expr &&
+      cap_it2->second.size() == 1 &&
+      std::get<1>(cap_it2->second.front()) == "__self")
+      cap_it2 = closure_captures.end();
     if(cap_it2 != closure_captures.end())
     {
       // Per-closure-variable binding (PLR §4.2.2): if this call is via a
