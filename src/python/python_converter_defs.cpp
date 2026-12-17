@@ -1424,6 +1424,50 @@ void python_convertert::collect_def_time_default_checks(
   }
 }
 
+void python_convertert::analyse_function_locals(const jsont &funcdef)
+{
+  std::set<std::string> assigned, excluded, non_plain;
+  collect_assigned_locals(
+    json_member(funcdef, "body"), assigned, excluded, non_plain);
+  // Names also bound other than by a plain Assign (a for target, say) are
+  // not bit-tracked: the is-bound flag is set only at plain Assigns, so a
+  // read after the other binding was reported as UnboundLocalError.
+  collect_other_bindings(json_member(funcdef, "body"), non_plain);
+  for(const std::string &p : collect_param_names(funcdef))
+    excluded.insert(p);
+  current_function_locals.clear();
+  current_function_bit_locals.clear();
+  for(const std::string &a : assigned)
+    if(excluded.count(a) == 0)
+    {
+      current_function_locals.insert(a);
+      if(non_plain.count(a) == 0)
+        current_function_bit_locals.insert(a);
+    }
+}
+
+void python_convertert::initialise_bound_flags(code_blockt &body)
+{
+  // §12b: each plain-Assign local's runtime is-bound flag, false at
+  // function entry. It is set true after the binding statement
+  // (convert_statement) and tested at each read (convert_name), so a read
+  // on a path that did not assign it raises UnboundLocalError.
+  for(const std::string &nm : current_function_bit_locals)
+  {
+    irep_idt bid{qualify_name(nm) + "$bound"};
+    if(symbol_table.lookup(bid) == nullptr)
+    {
+      symbolt bs{bid, bool_typet{}, "python"};
+      bs.base_name = nm + "$bound";
+      bs.is_lvalue = true;
+      bs.is_state_var = true;
+      symbol_table.add(bs);
+    }
+    body.add(code_frontend_assignt{
+      symbol_table.lookup_ref(bid).symbol_expr(), false_exprt{}});
+  }
+}
+
 codet python_convertert::convert_function_def(const jsont &stmt)
 {
   // PLR §8.7: skip @overload decorated functions (type hints only)
@@ -2327,26 +2371,7 @@ codet python_convertert::convert_function_def(const jsont &stmt)
   // parameters (always bound on entry) and global/nonlocal names.
   auto saved_locals = current_function_locals;
   auto saved_bit_locals = current_function_bit_locals;
-  {
-    std::set<std::string> assigned, excluded, non_plain;
-    collect_assigned_locals(
-      json_member(stmt, "body"), assigned, excluded, non_plain);
-    // Names also bound other than by a plain Assign (a for target, say)
-    // are not bit-tracked: the is-bound flag is set only at plain Assigns,
-    // so a read after the other binding was reported as UnboundLocalError.
-    collect_other_bindings(json_member(stmt, "body"), non_plain);
-    for(const std::string &p : collect_param_names(stmt))
-      excluded.insert(p);
-    current_function_locals.clear();
-    current_function_bit_locals.clear();
-    for(const std::string &a : assigned)
-      if(excluded.count(a) == 0)
-      {
-        current_function_locals.insert(a);
-        if(non_plain.count(a) == 0)
-          current_function_bit_locals.insert(a);
-      }
-  }
+  analyse_function_locals(stmt);
 
   // Phase 4 of the icontract integration plan: create the
   // `result` symbol that lambda bodies can reference to mean
@@ -2892,25 +2917,7 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     collect_escaped_mutables(body);
     collect_empty_list_inferred_types(body);
     collect_tagged_rebound_names(body);
-    // §12b: declare each plain-Assign local's runtime is-bound flag and
-    // initialise it to false at function entry. It is set true after
-    // the binding statement (convert_statement) and asserted at each
-    // read (convert_name), so a read on a path that didn't assign it is
-    // detected as UnboundLocalError.
-    for(const std::string &nm : current_function_bit_locals)
-    {
-      irep_idt bid{qualify_name(nm) + "$bound"};
-      if(symbol_table.lookup(bid) == nullptr)
-      {
-        symbolt bs{bid, bool_typet{}, "python"};
-        bs.base_name = nm + "$bound";
-        bs.is_lvalue = true;
-        bs.is_state_var = true;
-        symbol_table.add(bs);
-      }
-      body_block.add(code_frontend_assignt{
-        symbol_table.lookup_ref(bid).symbol_expr(), false_exprt{}});
-    }
+    initialise_bound_flags(body_block);
     for(const auto &s : as_array(body))
       body_block.add(convert_statement(s));
   }
@@ -6511,6 +6518,11 @@ codet python_convertert::convert_class_def(const jsont &stmt)
           if(!current_function.empty())
             enclosing_functions.push_back(current_function);
           current_function = class_name + "::" + method_name;
+          // PLR 4.2.2: the method's locals, as a function's
+          // (analyse_function_locals; restored below)
+          const auto saved_method_locals = current_function_locals;
+          const auto saved_method_bit_locals = current_function_bit_locals;
+          analyse_function_locals(item);
 
           // PLR §8.7: register class method defaults under the
           // bare method name. The function-call default-fill
@@ -7136,6 +7148,7 @@ codet python_convertert::convert_class_def(const jsont &stmt)
             collect_escaped_mutables(method_body_json);
             collect_empty_list_inferred_types(method_body_json);
             collect_tagged_rebound_names(method_body_json);
+            initialise_bound_flags(method_body);
             for(const auto &s : as_array(method_body_json))
               method_body.add(convert_statement(s));
 
@@ -7281,6 +7294,8 @@ codet python_convertert::convert_class_def(const jsont &stmt)
           }
 
           current_function = saved_func;
+          current_function_locals = saved_method_locals;
+          current_function_bit_locals = saved_method_bit_locals;
           if(
             !enclosing_functions.empty() &&
             enclosing_functions.back() == saved_func)

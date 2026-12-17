@@ -351,15 +351,13 @@ exprt python_convertert::convert_name(const jsont &expr)
     // Path-sensitive: assert the runtime is-bound flag at the read, so
     // a path that didn't assign `id` (e.g. a different if-branch) is
     // caught even though the local symbol exists from another path.
+    // (an exception, PLR 4.2.2: an `except UnboundLocalError` or `except
+    // NameError` catches it)
     const symbolt *bit =
       symbol_table.lookup(irep_idt{qualify_name(id) + "$bound"});
     if(bit != nullptr)
-      add_check(
-        bit->symbol_expr(),
-        "python-unbound-local",
-        "local variable '" + id +
-          "' referenced before assignment (UnboundLocalError)",
-        get_location(expr));
+      emit_conditional_exception(
+        not_exprt{bit->symbol_expr()}, "UnboundLocalError");
     if(sym == nullptr)
       return side_effect_expr_nondett{python_int_type(), get_location(expr)};
   }
@@ -368,12 +366,7 @@ exprt python_convertert::convert_name(const jsont &expr)
     current_function_locals.count(id) > 0 && global_names.count(id) == 0 &&
     nonlocal_names.count(id) == 0)
   {
-    add_check(
-      false_exprt{},
-      "python-unbound-local",
-      "local variable '" + id +
-        "' referenced before assignment (UnboundLocalError)",
-      get_location(expr));
+    emit_conditional_exception(true_exprt{}, "UnboundLocalError");
     return side_effect_expr_nondett{python_int_type(), get_location(expr)};
   }
 

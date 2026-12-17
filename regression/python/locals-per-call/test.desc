@@ -1,0 +1,18 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2.2: a function's variables exist per call. A method's locals and
+the front end's temporaries were not declared, so a recursive call
+overwrote the caller's (`r.child.n == 0` held, the constructor's
+temporary; `a.f(2) == 0` held), and a method's locals had no is-bound
+flag (`a.g(False)` raised no UnboundLocalError). declare_function_locals
+declares every symbol of a function's scope used only in its body;
+analyse_function_locals and initialise_bound_flags serve functions and
+methods alike; UnboundLocalError is an exception. At 43e67a737c5 the
+negations of lines 32, 34 and 35 verified (false proofs).

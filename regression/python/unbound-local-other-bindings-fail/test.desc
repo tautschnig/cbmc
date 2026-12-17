@@ -3,10 +3,11 @@ main.py
 --unwind 4
 ^EXIT=10$
 ^SIGNAL=0$
-^\[python-unbound-local\.[0-9]+\] file main.py line 42 local variable 'y' referenced before assignment \(UnboundLocalError\): FAILURE$
+^\[exception\.\d+\] file main.py line 42 uncaught exception: FAILURE$
 ^VERIFICATION FAILED$
 --
 'i' referenced before assignment
 'j' referenced before assignment
 --
 Twin of unbound-local-other-bindings: y is still bound on one path only.
+UnboundLocalError is an exception (PLR 4.2.2), not a property.

@@ -313,3 +313,105 @@ void python_convertert::dispatch_overridden_methods()
   for(const auto &id : bodies)
     visit(symbol_table.get_writeable_ref(id).value);
 }
+
+void python_convertert::declare_function_locals()
+{
+  // the bodies, and per symbol the bodies that use it and whether its
+  // address is taken
+  std::vector<irep_idt> bodies;
+  for(const auto &sp : symbol_table.symbols)
+    if(
+      sp.second.mode == "python" && sp.second.type.id() == ID_code &&
+      sp.second.value.id() == ID_code &&
+      id2string(sp.first).rfind("python::", 0) == 0 &&
+      id2string(sp.first) != "python::__module_body")
+      bodies.push_back(sp.first);
+  std::sort(
+    bodies.begin(),
+    bodies.end(),
+    [](const irep_idt &a, const irep_idt &b)
+    { return id2string(a) < id2string(b); });
+  std::map<irep_idt, std::set<irep_idt>> users;
+  std::set<irep_idt> address_taken;
+  std::map<irep_idt, std::set<irep_idt>> declared;
+  auto scan = [&](const irep_idt &body_id, const exprt &root)
+  {
+    std::vector<const exprt *> stack{&root};
+    while(!stack.empty())
+    {
+      const exprt &e = *stack.back();
+      stack.pop_back();
+      if(e.id() == ID_symbol)
+        users[to_symbol_expr(e).get_identifier()].insert(body_id);
+      else if(e.id() == ID_address_of)
+      {
+        const exprt *o = &to_address_of_expr(e).object();
+        while(o->id() == ID_member || o->id() == ID_index)
+          o = &o->operands().front();
+        if(o->id() == ID_symbol)
+          address_taken.insert(to_symbol_expr(*o).get_identifier());
+      }
+      else if(e.id() == ID_code && to_code(e).get_statement() == ID_decl)
+      {
+        const exprt &v = to_code(e).op0();
+        if(v.id() == ID_symbol)
+          declared[body_id].insert(to_symbol_expr(v).get_identifier());
+      }
+      for(const auto &op : e.operands())
+        stack.push_back(&op);
+    }
+  };
+  for(const auto &id : bodies)
+    scan(id, symbol_table.lookup_ref(id).value);
+  // the module's statements use symbols too
+  if(const symbolt *mb = symbol_table.lookup("python::__module_body"))
+    scan(mb->name, mb->value);
+  // the symbols of each scope `python::F` (by the id up to its last `::`)
+  std::map<std::string, std::vector<irep_idt>> scope_symbols;
+  for(const auto &sp : symbol_table.symbols)
+  {
+    const std::string n = id2string(sp.first);
+    const auto sep = n.rfind("::");
+    if(n.rfind("python::", 0) == 0 && sep != std::string::npos && sep > 8)
+      scope_symbols[n.substr(0, sep)].push_back(sp.first);
+  }
+  for(auto &ss : scope_symbols)
+    std::sort(
+      ss.second.begin(),
+      ss.second.end(),
+      [](const irep_idt &a, const irep_idt &b)
+      { return id2string(a) < id2string(b); });
+  for(const auto &id : bodies)
+  {
+    const std::string fn = id2string(id).substr(8);
+    if(generator_functions.count(fn) > 0 || fn.find('$') != std::string::npos)
+      continue;
+    std::vector<codet> decls;
+    const auto ss = scope_symbols.find(id2string(id));
+    if(ss == scope_symbols.end())
+      continue;
+    for(const irep_idt &lid : ss->second)
+    {
+      const symbolt &ls = symbol_table.lookup_ref(lid);
+      if(
+        ls.is_parameter || ls.is_static_lifetime || ls.is_type ||
+        ls.type.id() == ID_code || ls.type.id() == ID_empty ||
+        address_taken.count(lid) > 0 || declared[id].count(lid) > 0)
+        continue;
+      const auto u = users.find(lid);
+      if(u == users.end() || u->second.size() != 1 || *u->second.begin() != id)
+        continue;
+      decls.push_back(code_frontend_declt{ls.symbol_expr()});
+    }
+    if(decls.empty())
+      continue;
+    codet &body = to_code(symbol_table.get_writeable_ref(id).value);
+    if(body.get_statement() != ID_block)
+    {
+      code_blockt b{{std::move(body)}};
+      body = std::move(b);
+    }
+    auto &stmts = to_code_block(body).statements();
+    stmts.insert(stmts.begin(), decls.begin(), decls.end());
+  }
+}

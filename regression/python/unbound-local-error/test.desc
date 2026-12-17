@@ -4,7 +4,7 @@ main.py
 
 ^EXIT=10$
 ^SIGNAL=0$
-^\[python-unbound-local\.\d+\] .*local variable 'x' referenced before assignment \(UnboundLocalError\): FAILURE$
+^\[exception\.\d+\] file main.py line 9 uncaught exception: FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring
@@ -14,3 +14,4 @@ for the whole function; reading it before the binding is an
 UnboundLocalError. A pre-scan collects locally-assigned names and a
 read before the local symbol exists emits a python-unbound-local
 property instead of silently resolving the module global.
+UnboundLocalError is an exception (PLR 4.2.2), not a property.

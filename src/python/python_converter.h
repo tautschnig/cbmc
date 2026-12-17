@@ -3271,6 +3271,23 @@ private:
   /// dispatched (marked #python_nonvirtual). Runs once every body is
   /// converted and the slot types are final.
   void dispatch_overridden_methods();
+  /// PLR 4.2.2: the variables of a function exist per call. A local that
+  /// is not declared is one variable for every call, so a recursive call
+  /// overwrote the caller's (a method's locals, the front end's
+  /// temporaries). Declares at the entry of each function body every
+  /// symbol of the function's scope (`python::F::x`) that is not a
+  /// parameter or static, is read or written only in that body, and whose
+  /// address is not taken; a generator's locals outlive its call and are
+  /// not declared. Runs once every body is converted.
+  void declare_function_locals();
+  /// PLR 4.2.2: the local names of the function or method \p funcdef
+  /// (current_function_locals) and those whose binding is tracked by an
+  /// is-bound flag (current_function_bit_locals: bound by a plain Assign
+  /// only).
+  void analyse_function_locals(const jsont &funcdef);
+  /// The is-bound flags of current_function_bit_locals, false at the entry
+  /// of \p body.
+  void initialise_bound_flags(code_blockt &body);
 
   /// True if class `cls` (or any ancestor on its C3 MRO) defines `method` as a
   /// code symbol. Used to detect unmodelled dynamic attribute dunders

@@ -4302,6 +4302,7 @@ bool python_convertert::convert()
 
   finalise_slot_types();
   dispatch_overridden_methods();
+  declare_function_locals();
 
   // PLR 8.4: exception sequencing over every converted body, once it is
   // known which functions can raise at all (a call of one that cannot
